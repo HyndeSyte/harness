@@ -9,6 +9,8 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AnsweringProvider } from "../answering";
 import { AlertTaps } from "../components/Alerts";
+import { seedBack } from "../components/Back";
+import { Frame } from "../components/Frame";
 import { Press } from "../components/Press";
 import { TalkBar } from "../components/TalkBar";
 import { FontScale, T } from "../components/Text";
@@ -20,6 +22,7 @@ import { SERIF, SERIF_ITALIC, useTheme } from "../theme";
 import { ToastProvider } from "../toast";
 
 wireDevice();
+seedBack();
 if (!__DEV__) keepOffline();
 
 // A fault that stops the app is said as that, never as opening.
@@ -64,7 +67,7 @@ export default function Layout() {
                     <SheetProvider>
                       <StatusBar style={theme.dark ? "light" : "dark"} />
                       {fontsLoaded || fontError ? (
-                        <>
+                        <Frame>
                           <Stack
                             screenOptions={{
                               headerShown: false,
@@ -75,7 +78,7 @@ export default function Layout() {
                           />
                           <TalkBar />
                           <AlertTaps />
-                        </>
+                        </Frame>
                       ) : null /* the page's own first line stays (public/index.html) */}
                     </SheetProvider>
                   </BottomSheetModalProvider>

@@ -1,0 +1,109 @@
+// A page in the new look: the sky band with the one finding in it and Cain's mark, a picture under it when the page has
+// one, then the rest on the plain ground.
+import { useContext, type ReactNode } from "react";
+import { ScrollView, StyleSheet, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { PAGE, Rail, usePageWidth } from "../frame";
+import { useLook } from "../look";
+import { BackLink } from "./Back";
+import { CornerMark } from "./Frame";
+import { Press } from "./Press";
+import { Say } from "./Say";
+
+// Side by side from here: what needs him on the left, the rest on the right.
+export const TWO_AT = 860;
+
+export function Page({ finding, sub, act, picture, children, testID }: { finding: string; sub?: string | null; act?: ReactNode; picture?: ReactNode; children: ReactNode; testID?: string }) {
+  const look = useLook();
+  const insets = useSafeAreaInsets();
+  const wide = useContext(Rail) > 0;
+  const side = { paddingLeft: Math.max(wide ? 32 : 18, insets.left), paddingRight: Math.max(wide ? 32 : 18, insets.right) };
+  return (
+    <View style={{ flex: 1, backgroundColor: look.bg }} testID={testID}>
+      <ScrollView contentContainerStyle={{ paddingBottom: 96 + insets.bottom }}>
+        <View style={{ backgroundColor: look.sky, paddingTop: insets.top }}>
+          <View style={[styles.wrap, side, styles.head]}>
+            <View style={{ flex: 1 }}>
+              <BackLink />
+              <Say as={wide ? "findingWide" : "finding"} color={look.onSky} role="heading" aria-level={1} testID="finding">
+                {finding}
+              </Say>
+              {sub ? (
+                <Say as="quiet" color={look.muteSky} style={{ marginTop: 8 }} testID="finding-sub">
+                  {sub}
+                </Say>
+              ) : null}
+              {act}
+            </View>
+            {wide ? null : (
+              <View style={{ alignSelf: "flex-start" }}>
+                <CornerMark sky />
+              </View>
+            )}
+          </View>
+        </View>
+        {picture}
+        <View style={[styles.wrap, side]}>{children}</View>
+      </ScrollView>
+    </View>
+  );
+}
+
+export function Head({ children, testID }: { children: ReactNode; testID?: string }) {
+  return (
+    <Say as="head" role="heading" aria-level={2} style={{ marginTop: 26, marginBottom: 8 }} testID={testID}>
+      {children}
+    </Say>
+  );
+}
+
+// A row that opens something: its name, and one quiet line on the right or under it.
+export function OpenRow({ name, line, under, mark, onPress, label, last, expanded, testID }: { name: string; line?: string | null; under?: string | null; mark?: ReactNode; onPress: () => void; label?: string; last?: boolean; expanded?: boolean; testID?: string }) {
+  const look = useLook();
+  return (
+    <Press onPress={onPress} label={label ?? [name, line, under].filter(Boolean).join(", ")} expanded={expanded} testID={testID} style={[styles.row, { borderColor: look.line, borderBottomWidth: last ? 0 : 1 }]}>
+      {mark}
+      <View style={{ flexGrow: 1, flexShrink: 1 }}>
+        <Say as="strong">{name}</Say>
+        {under ? (
+          <Say as="quiet" color={look.mute}>
+            {under}
+          </Say>
+        ) : null}
+      </View>
+      {line ? (
+        <Say as="quiet" color={look.mute} style={{ flexShrink: 1, textAlign: "right" }}>
+          {line}
+        </Say>
+      ) : null}
+    </Press>
+  );
+}
+
+// A button. go: the one Cain would press. sun: the one in the band. sky: a quiet one there.
+export function Button({ name, onPress, kind = "soft", label, testID, disabled }: { name: string; onPress: () => void; kind?: "soft" | "go" | "sun" | "sky"; label?: string; testID?: string; disabled?: boolean }) {
+  const look = useLook();
+  const [fill, ink] = kind === "go" ? [look.act, look.onAct] : kind === "sun" ? [look.sun, look.onSun] : kind === "sky" ? ["rgba(255,255,255,0.12)", look.onSky] : [look.soft, look.ink];
+  return (
+    <Press onPress={onPress} label={label ?? name} testID={testID} disabled={disabled} containerStyle={{ borderRadius: 12 }} style={[styles.button, { backgroundColor: fill }]}>
+      <Say as="strong" color={ink}>
+        {name}
+      </Say>
+    </Press>
+  );
+}
+
+// How wide the page's own content is, for a picture that has to be drawn to size.
+export function useContent(): { width: number; two: boolean } {
+  const insets = useSafeAreaInsets();
+  const page = usePageWidth();
+  const g = useContext(Rail) > 0 ? 32 : 18;
+  return { width: Math.min(page, PAGE) - Math.max(g, insets.left) - Math.max(g, insets.right), two: page >= TWO_AT };
+}
+
+const styles = StyleSheet.create({
+  wrap: { width: "100%", maxWidth: PAGE, alignSelf: "center" },
+  head: { flexDirection: "row", alignItems: "flex-start", gap: 14, paddingTop: 26, paddingBottom: 22 },
+  row: { flexDirection: "row", alignItems: "center", gap: 14, minHeight: 56, paddingVertical: 10 },
+  button: { minHeight: 46, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 12, alignItems: "center", justifyContent: "center" },
+});

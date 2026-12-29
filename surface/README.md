@@ -1009,6 +1009,20 @@ is "No snapshot could be read". A snapshot dated ahead of the device's
 clock says so, never a negative age. A who or state the app doesn't know is a plain "other"
 label, never dropped.
 
+### The frame and the new look
+
+Four places stand along the bottom, or down the left from 860 points wide: Today, Load, Plan, and Money and home
+(`app/src/frame.ts`, `app/src/components/Frame.tsx`). What Cain is doing sits behind a small mark in the corner, at
+`/cain`. A place with no new page yet opens the page the site already had, and every old page keeps its address.
+
+A page made new uses `app/src/look.ts` and `app/src/components/Page.tsx`: white or deep blue, a sky band with one finding
+in it, yellow for what is live, and one colour for each part of his life, always with its name beside it. Its text is
+measured at 4.5:1 and its marks at 3:1 (`__tests__/look.test.ts`). The older pages keep the tokens below until their turn.
+
+Every page under the four places opens with a link back, since the site opened from the Home Screen has no browser bar
+(`app/src/components/Back.tsx`). It names the page he came from, never a private part. A page opened cold gets the pages
+above it as the entries behind it before the router starts, so the link and the phone's own back do the same.
+
 ### One store of things
 
 `app/src/life.ts` turns his open things (`shared/life.ts`), what waits on his tap and the mail he owes into the sentences and
