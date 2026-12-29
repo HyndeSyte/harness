@@ -30,7 +30,7 @@ the oldest first whenever the inbox passes 200 MB.
 Only one place may run the bot at a time. Stop any other session using the same
 token first, or both will answer.
 
-## What Cain keeps, and for how long (since 0.35.43)
+## What Cain keeps, and for how long (since 0.35.44)
 
 The App's log carries ids, kinds, counts and times, never a calendar event's title, a place, a
 person's name or the words of a message. The Discord plugin's own error lines are logged by their
@@ -343,6 +343,15 @@ send fails any other way, and telling you comes before taking it back: no such a
 however many. With a site that answers nothing else for good, the message stands until the first calendar the site
 takes; nothing in the App ends it sooner. By hand, `/opt/cain/notice.sh clear sitecalendar` in the App's container
 takes the message down and leaves the note. The log says each reason once. (surface/README.md, His calendar.)
+
+**Your open things on your site.** The App reads `state/life.json` in its copy of your record every minute, seals the list for
+the devices you added, and sends it to the site when it changes and about once an hour. The record's own numbers and proofs
+stay home. A file that is gone, broken or can't be read sends nothing: the site keeps the last list with its time showing,
+the log says why once, Cain, who writes the file, is told, and after 20 minutes so are you. Only a file that was never there is quiet. A thing the site wouldn't take is left out
+and counted, and Cain is told its place and field, never its words. All that is said above of the calendar's sending, its
+alarm and a removed device holds here too, with three differences: the note is `/data/link/life-for.json`, the alarm is
+`sitelist` (`/opt/cain/notice.sh clear sitelist`), and a late update is told after 20 minutes, not 10, and only while the
+calendar's alarm isn't already up, so a site that is down is one message. (surface/README.md, His open things.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
 your site is to remind you and sends it those minutes, and your site reminds you on your iPhone. That works only once your site

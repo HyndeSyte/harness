@@ -20,8 +20,8 @@ note() { echo "[image] $*" >&2; }
 
 # The made-up secrets (values only these tests know).
 BOT="MTEST0000000000000000000.GtEsT0.TeStbOtToKeNnOtReAl0000000000000"
-GH="ghp_TESTONLY0123456789abcdefABCDEF0123456"
-GEM="AIzaTESTONLY0123456789abcdefghijklmnopq"
+GH="ghp_TESTONLY0123456789abcdefABCDEF0123456"  # TESTONLY: made up, gitleaks:allow
+GEM="AIzaTESTONLY0123456789abcdefghijklmnopq"  # TESTONLY: made up, gitleaks:allow
 CODEX="eyJTESTONLY.codex.access.token.0123456789abcdefghij"
 PEMLINE="TESTONLYPEMLINE0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKL"
 # The bot token inside a header, base64-encoded as a tool result would show it.
@@ -216,7 +216,7 @@ attach_file() {
   for i in $(seq 1 50); do [ -S "$sock" ] && break; sleep 0.2; done
   bun /t/fake-claude.ts "$sock" 100000000000000001 $D/work/attach.txt > "$g/answer" 2> "$g/client.err" &
   client=$!
-  # The server makes $opened once it has opened the file (the broker's log never shows a plugin's text, Cain 0.35.43),
+  # The server makes $opened once it has opened the file (the broker's log never shows a plugin's text, Cain 0.35.44),
   # then holds its answer until $go.
   for i in $(seq 1 100); do [ -e "$opened" ] && break; kill -0 "$client" 2>/dev/null || break; sleep 0.2; done
   [ -e "$opened" ] || fail "the discord user couldn't open a staged file: $(tail -n 2 "$g/client.err" "$g/broker.log" | tr '\n' ' ')"
