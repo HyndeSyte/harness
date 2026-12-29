@@ -50,6 +50,22 @@ describe("what ends an item ends its thing", () => {
     const gone = { ...FILES, [F]: life([thing("P11", { end: "gone", ended: "2026-10-02" }), ...THINGS.slice(1)]) };
     expect(run([close("P11")], gone).writes.has(F)).toBe(false);
   });
+  test("an end for an item that never had a thing is dropped, said, and the rest lands", () => {
+    const none = { ...FILES, [F]: life(THINGS.slice(1)) };
+    for (const ops of [[close("P11"), set("P11", { end: "gone" })], [set("p11", { end: "gone" }), close("P11")]]) {
+      const out = run([...ops, set("P44", { when: "now" })], none);
+      expect(out).toMatchObject({ state: "ok", note: "P11: no thing to end" });
+      expect(out.things).toBeUndefined();
+      expect(out.writes.get(P)).toContain("it works");
+      expect(kept(out).P44.when).toBe("now");
+      expect(kept(out).P11).toBeUndefined();
+    }
+    const later = { ...FILES, [F]: life(THINGS.filter((t) => t.id !== "L001")) };
+    expect(run([put(L, without("L001")), set("L001", { end: "gone" })], later)).toMatchObject({ state: "ok", note: "L001: no thing to end" });
+    // Only an end, and only beside what closes it: anything else about no item is still refused.
+    expect(run([close("P11"), set("P11", { when: "now" })], none).state).toBe("rejected");
+    expect(run([close("P44"), set("P99", { end: "gone" })]).state).toBe("rejected");
+  });
   test("one put off keeps its id or takes a new one, and one started too: never shown as done", () => {
     const off = PENDING.replace(/\| P44 .*\n/, ""), L044 = LATER + "| P44 | home | Fix the gate |  | 2026-11-10 |\n";
     const same = run([put(P, off), put(L, L044), set("P44", { when: "parked" })], FILES);
@@ -102,6 +118,12 @@ describe("owed, and named, never stopped", () => {
     expect(all(life())).toBeNull();
     expect(all(null)).toBeNull();
     expect(all(life([...THINGS, thing("N8", { t: "x".repeat(40) })]))).toEqual({ count: 0, items: [], why: "things[5]: t: not one plain line of at most 28 characters with no link or address" });
+    // Words where an id belongs, in any of the lists, are named by none of them.
+    const words = life([...THINGS, thing("a secret plan"), thing("N8", { secret: 1 })]);
+    const told = JSON.stringify(owedThings(words, PENDING.replace("| P11 |", "| a secret row |"), LINES, LATER.replace("| L001 |", "| a secret shed |"), T0));
+    expect(told).toContain("things[5]: id: not one");
+    expect(told).not.toContain("SECRET");
+    expect(told).not.toContain("secret");
     expect(all("{ not json")).toEqual({ count: 0, items: [], why: "not JSON" });
   });
 });
@@ -125,10 +147,11 @@ describe("the thing op", () => {
     const why = (op: unknown) => { const out = run([op]); expect(out.state).toBe("rejected"); expect(out.reason).not.toContain("secret"); return out.reason; };
     expect(why(set("P11", { next: "secret ".repeat(20) }))).toStartWith("thing P11: next: not one plain line");
     expect(why(set("P11", { choice: { q: "secret", opts: [{ t: "one" }] } }))).toBe("thing P11: choice.opts: not two to four");
-    expect(why(set("P11", { nxt: "secret" }))).toBe("thing P11: nxt isn't a field of a thing");
-    expect(why(set("P11", { "secret word": "x" }))).toBe("thing P11: one isn't a field of a thing");
-    expect(why(set("P11", { id: "P12" }))).toBe("thing P11: id isn't a field of a thing");
+    expect(why(set("P11", { nxt: "secret" }))).toBe("thing P11: field 1 of it isn't one a thing has");
+    expect(why(set("P11", { when: "now", secret: "x" }))).toBe("thing P11: field 2 of it isn't one a thing has");
+    expect(why(set("P11", { id: "P12" }))).toBe("thing P11: field 1 of it isn't one a thing has");
     expect(why(set("P11", {}))).toContain("needs set");
+    expect(why({ op: "thing", set: { secret: "x" }, was: "L001" })).toBe("thing: needs an item id, like P33, or new");
     expect(why({ op: "thing", new: GOOD, item: "P11" })).toContain("new goes with no item");
     expect(why(set("P99", GOOD))).toContain("neither an open item nor one put off");
     expect(why({ op: "thing", new: { a: "home" } })).toBe("thing N8: t: missing");
