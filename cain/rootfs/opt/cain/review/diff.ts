@@ -15,7 +15,7 @@
 // off as well as on.
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { accountRuns, LIMITS, loadTerms, normalizeText, privacyCheck, type TermsText } from "./core.ts";
+import { accountRuns, LIMITS, loadTerms, normalizeText, privacyCheck, shapeSpans, type TermsText } from "./core.ts";
 
 // Of the body's 60,000 characters, leaving room for Cain's short statement of scope above the diff.
 export const DIFF_ROOM = 50_000;
@@ -115,9 +115,38 @@ const spanPlaceholders = (line: string) => line.replace(HASH_MODE, "[mode]").rep
 // The runs and the excuse are core.ts's own (accountRuns, excusedRun, the same as for a fix-only round's earlier
 // findings since Cain 0.30.4): spaced digits, nine or more digits, Luhn-valid card numbers and eight digits that are no
 // date are never excused, so they still fail the privacy check and the line is left out, as before.
+// First review fixes: a date run is excused only on its own. One that touches another digit group (a digit reached
+// from its first or last digit across at most three of the separators below and nothing else), or that follows a "+"
+// across any of them, is not excused; nor is one that an always-on phone or SSN-shaped match (core.ts's own patterns,
+// shapeSpans) overlaps, in the line as given or in its canonical form. A run that isn't excused stays as it is, so the
+// line still fails the privacy check and is left out, as before Cain 0.35.43.
+const SEP = /[\s./()_+-]/;
+function touchesGroup(line: string, at: number, end: number): boolean {
+  let i = at - 1, n = 0;
+  for (; i >= 0 && SEP.test(line[i]); i--, n++) if (line[i] === "+") return true;
+  if (i >= 0 && n <= 3 && /\d/.test(line[i])) return true;
+  let j = end, k = 0;
+  for (; j < line.length && SEP.test(line[j]); j++, k++);
+  return j < line.length && k <= 3 && /\d/.test(line[j]);
+}
+const overlaps = (s: { at: number; end: number }[], at: number, end: number) => s.some((x) => x.at < end && at < x.end);
+function excusedRuns(line: string): { run: string; at: number }[] {
+  // Positions in the canonical form don't map back exactly (an invisible character dropped, a compatibility character
+  // widened), so a phone or SSN-shaped match anywhere in it excuses no run on the line. Such a line fails the privacy
+  // check anyway once nothing is blanked, so this leaves out nothing that wasn't left out before Cain 0.35.43.
+  if (shapeSpans(normalizeText(line)).length) return [];
+  const here = shapeSpans(line);
+  return accountRuns(line).filter((r) => {
+    const end = r.at + r.run.length;
+    return r.excused && !touchesGroup(line, r.at, end) && !overlaps(here, r.at, end);
+  });
+}
 function blankDates(line: string): string {
   let out = line;
-  for (const r of accountRuns(line).filter((x) => x.excused).reverse()) out = out.slice(0, r.at) + "[date]" + out.slice(r.at + r.run.length);
+  for (const r of excusedRuns(line).reverse()) {
+    if (line.slice(r.at, r.at + r.run.length) !== r.run) return line;
+    out = out.slice(0, r.at) + "[date]" + out.slice(r.at + r.run.length);
+  }
   return out;
 }
 export function placeholders(line: string): string {

@@ -3,7 +3,7 @@
 ## 0.35.43
 
 - **A change whose tests write a date as eight digits, year, month and day, can now be checked in full by an outside review**: such a date in the code is shown as a date mark, as a dashed date already is, instead of the whole line being hidden. Until now a check of a cut could end with "can't check" over those lines alone.
-- Account and card numbers are still hidden as before: spaced digits, nine or more digits, numbers that look like a card, and eight digits that aren't a real date.
+- Account and card numbers are still hidden as before: spaced digits, nine or more digits, numbers that look like a card, eight digits that aren't a real date, and a date's digits that sit next to other numbers or a plus sign, or are part of a phone number.
 
 ## 0.35.42
 

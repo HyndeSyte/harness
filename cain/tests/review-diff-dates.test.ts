@@ -73,3 +73,61 @@ describe("an eight-digit valid date in a diff line", () => {
     expect(privacyCheck(brief("due [date]"), TERMS).ok).toBe(true);
   });
 });
+
+// First review fixes: a date run is excused only on its own. One that touches another digit group, follows a "+", or
+// is part of a phone or SSN-shaped match is not, so the line is left out as before Cain 0.35.43. All numbers fictional.
+const GROUPED = [
+  "+44 (20) 20240101",
+  "+19840101",
+  "12.20240101.34",
+  "sort 12/20240101_9",
+  "call + 20240101",
+  "ref 20240101 / 77",
+  "+1\u200b20261120",
+];
+const INTENDED: [string, string][] = [
+  ["web_search_20250305", "web_search_[date]"],
+  ['"20261120 Last day: Lamp"', '"[date] Last day: Lamp"'],
+  ["x = 20261120;", "x = [date];"],
+  ["[20261120, 20261121]", "[[date], [date]]"],
+];
+
+describe("a date run that is part of a longer number", () => {
+  test("placeholders leaves it as it is", () => {
+    for (const l of GROUPED) expect(placeholders(l)).toBe(l);
+  });
+
+  test("diffBody leaves the line out and the cut check throws", () => {
+    for (const l of GROUPED) {
+      const d = file("cain/x.ts", ["const a = 1;", l]);
+      const t = diffBody(d, TERMS);
+      expect(t).toContain("+const a = 1;");
+      expect(t).not.toContain("[date]");
+      expect(t).not.toContain("20240101");
+      expect(t).not.toContain("20261120");
+      expect(t).toContain("Left out by the privacy check: 1 line of cain/x.ts.");
+      expect(() => cutDiffPart(d, TERMS)).toThrow(PartialDiff);
+    }
+  });
+
+  test("the intended forms still give [date] and a whole cut check", () => {
+    for (const [l, shown] of INTENDED) {
+      expect(placeholders(l)).toBe(shown);
+      const d = file("cain/tests/x.test.ts", [l]);
+      const t = cutDiffPart(file("cain/x.ts", ["const a = 1;"]) + d, TERMS);
+      expect(t.split("\n")).toContain("+" + shown);
+      expect(t).not.toContain("Left out");
+    }
+  });
+
+  test("a zero-width or full-width character well before a date, and two dates apart, are shown as the code says", () => {
+    expect(placeholders("a\u200b = 1; due = 20261120;")).toBe("a\u200b = 1; due = [date];");
+    expect(placeholders("n = \uff11; due = 20261120;")).toBe("n = \uff11; due = [date];");
+    expect(placeholders("from 20261120 until 20261121 then")).toBe("from [date] until [date] then");
+    const d = file("cain/x.ts", ["a\u200b = 1; due = 20261120;", "n = \uff11; due = 20261120;", "from 20261120 until 20261121 then"]);
+    const t = cutDiffPart(d, TERMS).split("\n");
+    expect(t).toContain("+a\u200b = 1; due = [date];");
+    expect(t).toContain("+n = \uff11; due = [date];");
+    expect(t).toContain("+from [date] until [date] then");
+  });
+});
