@@ -14,7 +14,9 @@
 // - It is plain HTTP inside the machine. A program that took this App's name or address there could read a post, the secret
 //   in it too. The most it could then do is send made-up readings of the five kinds: the secret opens nothing else.
 //   To replace the secret: delete `house-key` in the App's data, start the App again, and give Home Assistant the new one.
-// - A kind that isn't one of the five (a door, a lock, motion, who is home, a camera, a light) refuses the whole post.
+// - A kind that isn't one of the five (a door, a lock, motion, who is home, a camera, a light) refuses the whole post. A
+//   reading says too what Home Assistant has its device down as, and one that isn't its kind's sort (SOURCE) is silent: its
+//   value goes no further than here.
 // - Nothing sent is ever logged: refusals are counted by their reason, and the counts said once an hour.
 import { randomBytes } from "node:crypto";
 import { lstatSync } from "node:fs";
@@ -58,11 +60,21 @@ export function houseKey(path: string, read: (path: string) => Buffer | string, 
 }
 
 export interface Heard { kind: HouseKind; val: number | null; state?: HouseRead["state"]; said: boolean; at: number }   // said: it is there and says something; at: when its device last did
-export interface Post { at: number; read: Map<string, Heard>; wild: number }   // wild: numbers its kind can't have, taken as silent
+export interface Post { at: number; read: Map<string, Heard>; wild: number; odd: number }   // taken as silent: wild, numbers its kind can't have; odd, those from another sort of device
 export type Refusal = "address" | "path" | "secret" | "often" | "size" | "slow" | "shape" | "kind" | "time" | "again" | "error";
 const WORDS: Record<Refusal, string> = {
   address: "from another address", path: "not a post to its path", secret: "without the right secret", often: "under a minute after the last", size: "too long", slow: "too slow",
   shape: "not in its shape", kind: "with a kind it never takes", time: "from another time", again: "no newer than the last", error: "stopped by an error",
+};
+
+// What a kind comes from, in Home Assistant's own words: the domain, the device class and the units.
+const SOURCE: Record<HouseKind, { dom: string; cls?: string; units?: string[] }> = {
+  temp: { dom: "sensor", cls: "temperature", units: ["\u00b0F", "\u00b0C"] }, humid: { dom: "sensor", cls: "humidity", units: ["%"] },
+  power: { dom: "sensor", cls: "power", units: ["W"] }, energy: { dom: "sensor", cls: "energy", units: ["kWh"] }, unit: { dom: "climate" },
+};
+const fitsSource = (kind: HouseKind, dom: unknown, cls: unknown, unit: unknown): boolean => {
+  const s = SOURCE[kind];
+  return dom === s.dom && (!s.cls || cls === s.cls) && (!s.units || s.units.some((u) => u === unit));
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -77,19 +89,20 @@ export function postOf(text: string, now: number): Post | Refusal {
   const sent = Date.parse(p.at);
   if (now < CLOCK_SET || Math.abs(now - sent) > POST_SKEW_MS) return "time";
   const read = new Map<string, Heard>();
-  let wild = 0;
+  let wild = 0, odd = 0;
   for (const r of p.read) {
-    if (!isObject(r) || !only(r, ["k", "kind", "val", "state", "at"]) || !isHouseKey(r.k) || !isHouseKind(r.kind) || read.has(r.k)) return "shape";
+    if (!isObject(r) || !only(r, ["k", "kind", "val", "state", "at", "dom", "cls", "unit"]) || !isHouseKey(r.k) || !isHouseKind(r.kind) || read.has(r.k)) return "shape";
     const { kind, val, state } = r;
     if (val !== null && typeof val !== "number") return "shape";
     if (state !== undefined && state !== null && (kind !== "unit" || typeof state !== "string" || !/^[a-z_]{1,24}$/.test(state))) return "shape";
     const fits = fitsKind(kind, val), word = typeof state === "string" && state !== "unknown" && state !== "unavailable";
     if (val !== null && !fits) wild++;
     if (r.at !== null && !isMoment(r.at) || r.at === null && (fits || word)) return "shape";
+    if ((fits || word) && !fitsSource(kind, r.dom, r.cls, r.unit)) { odd++; read.set(r.k, { kind, val: null, said: false, at: 0 }); continue; }
     // A unit that says a word this doesn't know is heard, and shows no word.
     read.set(r.k, { kind, val: fits ? tenth(val) : null, ...(word && isUnitState(state) ? { state } : {}), said: fits || word, at: r.at === null ? 0 : Math.min(Date.parse(r.at), sent) });
   }
-  return { at: sent, read, wild };
+  return { at: sent, read, wild, odd };
 }
 
 export interface HouseInDeps {

@@ -14,7 +14,10 @@ const KEY = "k".repeat(43);
 const iso = (t: number) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
 const file = (p: string) => { try { return readFileSync(p); } catch { return "missing"; } };
 const den = { k: "den_t", kind: "temp", val: 71.24, at: iso(NOW - MIN) }, attic = { k: "attic_u", kind: "unit", val: 68, state: "heating", at: iso(NOW) };
-const body = (reads: unknown[] = [den, attic], more: object = {}) => JSON.stringify({ v: 1, at: iso(NOW), read: reads, ...more });
+// What Home Assistant says each comes from.
+const FROM: Record<string, object> = { temp: { dom: "sensor", cls: "temperature", unit: "\u00b0F" }, humid: { dom: "sensor", cls: "humidity", unit: "%" }, power: { dom: "sensor", cls: "power", unit: "W" }, energy: { dom: "sensor", cls: "energy", unit: "kWh" }, unit: { dom: "climate", cls: null, unit: null } };
+const sourced = (r: any) => (r && typeof r === "object" && !Array.isArray(r) ? { ...FROM[r.kind], ...r } : r);
+const body = (reads: unknown[] = [den, attic], more: object = {}) => JSON.stringify({ v: 1, at: iso(NOW), read: reads.map(sourced), ...more });
 const LIST = { v: 1, tz: "America/New_York", read: [{ k: "den_t", name: "Zebra den", room: "Den", kind: "temp", low: 66, high: 74 }, { k: "attic_u", name: "Quagga unit", kind: "unit" }] };
 const list = (more: object = {}): HouseList => houseList({ ...LIST, ...more })!.list;
 
@@ -91,7 +94,7 @@ test("a secret that can't be read just now is asked for again, and nothing is ta
 });
 
 test("16 KB at most, said or not", async () => {
-  const x = door(), pad = (n: number) => body() + " ".repeat(n - body().length);
+  const x = door(), pad = (n: number) => body() + " ".repeat(n - Buffer.byteLength(body()));
   const stream = (n: number) => new ReadableStream({ start(c) { for (let i = 0; i < n; i += 1024) c.enqueue(new Uint8Array(1024).fill(32)); c.close(); } });
   const ask = async (b: BodyInit, head: Record<string, string> = {}) => { x.s.t += POST_EVERY_MS; const n = x.s.posts.length; await x.ask({ body: b, head: { [HOUSE_HEADER]: KEY, ...head } }); return x.s.posts.length - n; };
   expect([await ask(pad(POST_MAX)), await ask(pad(POST_MAX + 1)), await ask(stream(POST_MAX * 4)), await ask(body(), { "content-length": String(POST_MAX + 1) })]).toEqual([1, 0, 0, 0]);
@@ -193,6 +196,19 @@ test("the secret: made once, for root alone, never said; one that isn't whole is
 });
 
 // ---- what is kept ----
+test("a reading from another sort of device than its kind says is silent, counted, and its value goes no further", () => {
+  const one = (r: object) => { const p = postOf(body([{ ...den, ...r }, attic]), NOW); return typeof p === "string" ? p : [p.read.get("den_t"), p.odd, p.read.get("attic_u")!.said]; };
+  const silent = (kind: string) => [{ kind, val: null, said: false, at: 0 }, 1, true];
+  for (const r of [{ dom: "binary_sensor" }, { dom: "lock" }, { dom: "person" }, { dom: "device_tracker" }, { dom: undefined }, { dom: null }, { dom: ["sensor"] }, { dom: "climate" }, { cls: "humidity" }, { cls: "distance" }, { cls: null }, { cls: undefined }, { unit: "%" }, { unit: "K" }, { unit: null }, { unit: undefined }, { unit: ["\u00b0F"] }])
+    expect([r, one(r)]).toEqual([r, silent("temp")]);
+  expect(one({ unit: "\u00b0C", val: 21 })).toEqual([{ kind: "temp", val: 21, said: true, at: NOW - MIN }, 0, true]);
+  // A thousand times off is as wrong as another device.
+  expect([one({ kind: "power", ...FROM.power, unit: "kW", val: 2 }), one({ kind: "energy", ...FROM.energy, unit: "Wh", val: 2 }), one({ kind: "humid", ...FROM.humid, cls: "battery", val: 50 })]).toEqual([silent("power"), silent("energy"), silent("humid")]);
+  expect(one({ kind: "unit", dom: "lock", cls: null, unit: null, val: null, state: "off" })).toEqual(silent("unit"));
+  // One that says nothing has nothing to be wrong about: Home Assistant drops what it knew of a device that is gone.
+  expect(one({ val: null, at: null, dom: "sensor", cls: null, unit: null })).toEqual([{ kind: "temp", val: null, said: false, at: 0 }, 0, true]);
+});
+
 type Said = [k: string, kind: string, val: number | null, state?: string, at?: number];
 const post = (now: number, r: Said[]): Post => {
   const p = postOf(body(r.map(([k, kind, val, state, at]) => ({ k, kind, val, at: iso(at ?? now), ...(state ? { state } : {}) })), { at: iso(now) }), now);

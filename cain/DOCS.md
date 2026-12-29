@@ -338,19 +338,26 @@ cooling unit is doing, and what the few plugs that measure say. The App only lis
 permission for Home Assistant, so it can't ask the house anything or change anything in it, and `homeassistant_api` and
 `hassio_api` stay off. It listens on port 8101 inside Home Assistant's own network; no port is opened to your home network.
 It takes a post only from Home Assistant's own address there, with the App's secret, at most one a minute and 16 KB, in one
-fixed shape. Doors, locks, motion, who is home, cameras and lights are refused in the code, whatever the list says.
-Everything else gets an empty 404, and the log says how many were turned away and why, never what they held.
-- The list of readings, with their names and rooms, is `state/house.json` in your record. What isn't on it is dropped.
+fixed shape. Doors, locks, motion, who is home, cameras and lights are refused in the code, whatever the list says, and a
+reading counts only if Home Assistant has its device down as what its kind says: a temperature sensor in °F or °C, a
+humidity sensor in %, a power sensor in W, an energy sensor in kWh, or a heating and cooling unit. A stranger gets an empty
+404. Whoever has the secret gets an empty 204, taken or not, since Home Assistant would log a refused post whole. So what was
+refused shows only in the App's own log, by number and reason, never what it held.
+- The list of readings, with their names and rooms, is `state/house.json` in your record. What isn't on it is dropped. The
+  last whole one is kept as `/data/link/house-list.json` and stands while the record's can't be used; Cain is told.
+- Each reading comes with the time its device last reported. One past 12 hours old (temperature, humidity) or a day old
+  (the rest) shows as not heard from.
 - The secret is `/data/link/house-key`. The App makes it, shows it nowhere, and only root can read it. It goes into Home
   Assistant's `secrets.yaml` as `cain_house_key` by one command on the machine itself that prints nothing of it. To change
   it, delete the file, restart the App and run that command again. Like the App's other data it is in your backups; all it
   can do is send readings.
 - The history stays home, in `/data/link/house.json`: a value each quarter hour for 8 days, and each day's low, high and
-  mean for 400 days. A gap stays a gap. A file that can't be used is set aside as `house.json.bad`, and a new one starts.
-- Your site gets the last 2 days and 5 weeks of it, sealed for the devices you added, at most every 15 minutes. The note
+  mean for 400 days. A gap stays a gap. What can't be used in the file is left out, and the file as it was
+  is set aside first, as `house.json.bad-` and the time, five at most.
+- Your site gets the last 2 days and 5 weeks of it, sealed for the devices you added, once each quarter hour. The note
   of what was sent is `/data/link/house-for.json`.
-- If an update hasn't gone through for 30 minutes, the alarm is `sitehouse`. If Home Assistant has sent nothing for 30
-  minutes, that is one alarm for the whole house, `houselist`, told by day. Each ends by itself; by hand,
+- If an update hasn't gone through for 30 minutes, or none can be made for 20, the alarm is `sitehouse`. If Home Assistant
+  has sent nothing on the list for 30 minutes, that is one alarm for the whole house, `houselist`, told by day. Each ends by itself; by hand,
   `/opt/cain/notice.sh clear sitehouse` or `clear houselist`. (surface/README.md, The house.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when

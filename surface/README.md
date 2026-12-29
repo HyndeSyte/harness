@@ -1785,10 +1785,11 @@ a removed device is the calendar's own code (`SealedSender` in `link/calendar.ts
 measures go up as a fourth sealed parcel, at `/readings`, on the same road and under the same rules. The path isn't `/house`,
 because the app has a page there. What always holds:
 
-- Whoever runs the host sees no name and no number. Every parcel holds the same 192 KB (an upload is at most 288 KB). When
-  uploads come still shows: one about each 15 minutes while the house is heard from, and none while it is silent.
+- Whoever runs the host sees no name and no number. Every parcel holds the same 192 KB (an upload is at most 288 KB). They
+  come once each quarter hour, whether the house is heard from or not, so when they come shows only that Cain's App runs.
 - Five kinds: `temp`, `humid`, `power`, `energy`, `unit`. A door, a lock, motion, who is home, a camera and a light have no
-  kind. This file checks the kind's label and that the number fits it. It can't tell which device a number came from.
+  kind. This file checks the kind's label and that the number fits it. It can't tell which device a number came from; the App's
+  way in checks what Home Assistant has it down as (`cain/rootfs/opt/cain/link/house-in.ts`).
 - A gap is null, in the quarter hours (`qs`, two days) and in the days (`days`, five weeks of low, high and mean). `q0` and
   `d0` say where each starts. Longer histories stay at home.
 - `silent` is set when a reading says nothing now, and `at` is its last real word. `silentAt` is the one a page asks: it also

@@ -380,7 +380,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     site-house) T="Your site's home readings aren't updating"
       M="It still shows them as of its last update${c}. The App keeps trying, and you hear once it works again." ;;
     house-list) T="Your home's readings have stopped"
-      M="Home Assistant has sent none for 30 minutes${c}. Your site shows each one's last time instead. The App only listens, so it can't tell why. You hear once they come again." ;;
+      M="None on your site's list have come from Home Assistant for 30 minutes${c}. Your site shows each one's last time instead. The App only listens, so it can't tell why. You hear once they come again." ;;
     reminders-off) T="Reminders may still be on"
       M="Your site hasn't confirmed they're off yet, so some can still come. You hear when it has." ;;
     reminder-missed) T="Your phone hasn't confirmed a reminder"
