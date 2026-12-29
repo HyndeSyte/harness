@@ -33,6 +33,7 @@ import {
 import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
 import { clearDevice, getOptions, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
+import { LifeContext, useLifeLive } from "./life-live";
 import { forgetSeen, OwedContext, useOwedLive } from "./owed-live";
 import { floorOf, forgetFloors } from "./sealed-live";
 import type { Board, Row } from "./snapshot";
@@ -354,11 +355,14 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const sealed = { device, phase, removed, ls: env.ls, board: !!board, inbox: board?.talk?.inbox, now };
   const calendar = useCalendarLive(sealed);
   const owed = useOwedLive(sealed);
+  const life = useLifeLive(sealed);
   return (
     <AnsweringContext.Provider value={value}>
       <TalkingContext.Provider value={talking}>
         <CalendarContext.Provider value={calendar}>
-          <OwedContext.Provider value={owed}>{children}</OwedContext.Provider>
+          <OwedContext.Provider value={owed}>
+            <LifeContext.Provider value={life}>{children}</LifeContext.Provider>
+          </OwedContext.Provider>
         </CalendarContext.Provider>
       </TalkingContext.Provider>
     </AnsweringContext.Provider>

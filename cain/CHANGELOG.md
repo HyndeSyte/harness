@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.35.44
+
+- **The list of what is open in your life keeps up by itself**: when something is closed in your record, or a put-off thing is taken out, its entry on the list ends in the same step.
+- **Nothing goes missing quietly**: an open thing that isn't on the list, or that the list has wrong, is named to Cain at once and again at the check-in, until it is put right.
+- **Cain can change one entry** without sending the whole list, and a change that would break the list is refused. Until the list is in your record, nothing changes.
+
+## 0.35.43
+
+- **Your site can have the list of what is open in your life**: the App reads `state/life.json` from your record and sends it to your site sealed, so only your own devices can open it. Your site's host sees neither a word of it nor how many things there are.
+- **It goes when the list changes, and at least once an hour.** Until that file is in your record, nothing is sent and nothing else changes. It also needs your site's next update.
+- **One bad entry never costs you the rest**: it is left out and counted, and Cain is told. If your site hasn't had the list for 20 minutes, you get one alert, unless your calendar's is up already.
+
+## 0.35.42
+
+- **Reminders on your phone can be turned on**: `site_reminders` now offers `on`, beside `off` and `dry`. It ships `off`, and nothing goes to your phone until you choose it. It also needs your site's next update: a site that can't keep your reminders refuses `on`, and you are told.
+- **You are told more surely when reminders on your phone can't be relied on**: when the App or Home Assistant stops at the wrong moment, and when an event is gone by the time your site's silence is noticed. An App that was off for an hour, or put back from a backup, raises no such alert by itself.
+- **No false alarm to Cain while your site has no part for reminders yet.** If the App's folder is lost, your site is still told off, or Cain hears that it couldn't be.
+- **An event you just moved keeps its reminder**: until its minutes are read again, up to 15 minutes later, it goes by the ones it had.
+
 ## 0.35.41
 
 - A finished change that was checked before it had its version number can now go straight to your Ship card, instead of waiting for another review.

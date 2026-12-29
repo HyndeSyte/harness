@@ -32,7 +32,7 @@ test("a sealed page's GET is the owner's alone and its PUT the link's alone; one
   for (const road of Object.values(ROADS)) expect([road.path, allowed({ method: "GET", road }), allowed({ method: "PUT", road })]).toEqual([road.path, "owner", "link"]);
   // A page somebody wrote but didn't list, and a copy of a listed one.
   for (const road of [OTHER, { ...CALENDAR }] as Names[]) expect([allowed({ method: "GET", road }), allowed({ method: "PUT", road })]).toEqual(["", ""]);
-  for (const route of ["GET /calendar", "PUT /calendar", "GET /mail", "PUT /mail", "GET /nope", "PUT /nope", ""]) expect([route, allowed(route as DataRoute)]).toEqual([route, ""]);
+  for (const route of ["GET /calendar", "PUT /calendar", "GET /mail", "PUT /mail", "GET /life", "PUT /life", "GET /nope", "PUT /nope", ""]) expect([route, allowed(route as DataRoute)]).toEqual([route, ""]);
   // The routes that were there keep who they had.
   expect(["GET /snapshot", "DELETE /snapshot", "POST /answers", "POST /devices", "GET /outages", "GET /alerts", "POST /alerts"].map((r) => allowed(r as DataRoute))).toEqual(Array(7).fill("owner"));
   expect(["PUT /snapshot", "GET /answers", "POST /answers/ack"].map((r) => allowed(r as DataRoute))).toEqual(Array(3).fill("link"));
@@ -97,7 +97,7 @@ test("each page refuses the other's parcel, the other's upload and the other's s
 test("each page is kept under a name of its own, and a body with no true moment isn't sealed", async () => {
   expect([keptAs(CALENDAR), keptAs(OTHER)]).toEqual(["calendar", "parcel:other"]);
   // By what the page is, not which object it is: a copy of the calendar's row is kept where the calendar is.
-  expect([keptAs({ ...CALENDAR }), keptAs({ path: "/calendar" }), keptAs({ path: "/mail" })]).toEqual(["calendar", "calendar", "parcel:mail"]);
+  expect([keptAs({ ...CALENDAR }), keptAs({ path: "/calendar" }), keptAs({ path: "/mail" }), keptAs({ path: "/life" })]).toEqual(["calendar", "calendar", "parcel:mail", "parcel:life"]);
   expect(new Set(Object.values(ROADS).map(keptAs)).size).toBe(Object.keys(ROADS).length);
   await expect(seal({ ...OTHER, problem: () => null, made: () => "2027-01-05 13:59" }, pi.privateKey, days, boxes, NOW)).rejects.toThrow("made: not a moment");
 });
