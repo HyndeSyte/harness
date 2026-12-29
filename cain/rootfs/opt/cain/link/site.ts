@@ -179,6 +179,10 @@ export class SiteStore {
   get lifeForPath() { return join(this.dir, "life-for.json"); }
   lifeFor(): CalendarKept | null { return this.parcelFor(this.lifeForPath); }
   saveLifeFor(k: CalendarKept): void { writeSecret(this.lifeForPath, JSON.stringify(k)); }
+  // The same of his home's readings (house.ts).
+  get houseForPath() { return join(this.dir, "house-for.json"); }
+  houseFor(): CalendarKept | null { return this.parcelFor(this.houseForPath); }
+  saveHouseFor(k: CalendarKept): void { writeSecret(this.houseForPath, JSON.stringify(k)); }
   private parcelFor(path: string): CalendarKept | null {
     if (!existsSync(path)) return { for: [], n: 0, at: "" };
     const f = readJson<any>(path, null);
@@ -276,6 +280,7 @@ export interface SiteDeps {
   // Null when that list can't be read: nothing new is sealed then, so nobody is shut out but one gone from the ids in it.
   calendar?: { devices: (boxes: Record<string, string> | null, ids?: string[]) => void };
   life?: SiteDeps["calendar"];                     // his open things (life.ts), told the same
+  house?: SiteDeps["calendar"];                    // his home's readings (house.ts), told the same
   // His tap, by its copy's id, to the calendar App; its answer, or null when none came (main.ts).
   handTap?: (id: string, user: string) => Promise<{ status: string; him: string } | null>;
 }
@@ -327,8 +332,8 @@ export class SiteAnswers {
       const { list, known } = this.d.store.devicesRead(), now = this.d.now();
       const on = list.filter((x) => !(now - x.last_used > DEVICE_LAPSE_MS)).slice(0, DEVICES_MAX).filter((x) => typeof x.box === "string");
       boxes = known ? Object.fromEntries(on.map((x) => [x.id, x.box as string])) : null; ids = on.map((x) => x.id);
-    } catch { this.log("his calendar and his open things couldn't be told his devices"); return; }
-    for (const [name, page] of [["his calendar", this.d.calendar], ["his open things", this.d.life]] as const)
+    } catch { this.log("his calendar, his open things and his home's readings couldn't be told his devices"); return; }
+    for (const [name, page] of [["his calendar", this.d.calendar], ["his open things", this.d.life], ["his home's readings", this.d.house]] as const)
       try { page?.devices(boxes, ids); } catch { this.log(`${name} couldn't be told his devices`); }
   }
   private boxes(): Record<string, string> {

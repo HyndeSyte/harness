@@ -85,6 +85,9 @@ import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollm
 import { linkRoutes, rootFetch } from "./http";
 import { SITE_HOST, SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
 import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer, SiteCalendar } from "./calendar";
+import { HOUSE_FILE, HOUSE_FILE_MAX, houseLine, quietLine, SiteHouse } from "./house";
+import { HouseIn, houseKey, openHouse } from "./house-in";
+import { HouseStore } from "./house-store";
 import { LIFE_FILE, LIFE_FILE_MAX, lifeLine, LOOK_MS, SiteLife } from "./life";
 import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
@@ -426,7 +429,23 @@ const siteLife = new SiteLife({ host: SITE_HOST, now: Date.now, fetch, tokens: s
     link.relayLine(lifeLine(cause));
   },
   clearAlarm: () => clearAlarm(capLog, "sitelist") });
-const site: SiteAnswers = new SiteAnswers({ link, handTap, load, store: siteStore, calendar: siteCalendar, life: siteLife, now: Date.now, fetch, tokens: siteTokens,
+// His home's readings (house.ts): what Home Assistant posts, for the readings the record lists. Two alarms: his site
+// doesn't take them (kind site-house, group sitehouse), and the house has gone silent (kind house-list, group houselist).
+const siteHouse = new SiteHouse({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
+  key: () => siteStore.talk.key(siteStore.talkLive()), store: { calendarFor: () => siteStore.houseFor(), saveCalendarFor: (k) => siteStore.saveHouseFor(k) }, signer: siteSigner,
+  read: () => { const b = readNoFollow(`${RECORD}/${HOUSE_FILE}`, HOUSE_FILE_MAX); return typeof b === "string" ? null : b.toString("utf8"); },
+  history: new HouseStore(`${DIR}/house.json`, readNoFollow, capLog), tell: (line) => link.relayLine(line), hush: () => siteLife.stands() || siteCalendar.stands(),
+  alarm: (cause) => {
+    raiseAlarm(cause, capLog, "site-house");
+    link.relayLine(houseLine(cause));
+  },
+  clearAlarm: () => clearAlarm(capLog, "sitehouse"),
+  quiet: (cause) => {
+    raiseAlarm(cause, capLog, "house-list");
+    link.relayLine(quietLine(cause));
+  },
+  clearQuiet: () => clearAlarm(capLog, "houselist") });
+const site: SiteAnswers = new SiteAnswers({ link, handTap, load, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
   clearAlarm: () => clearAlarm(capLog, "siteanswers") });
@@ -434,6 +453,12 @@ siteWrite = () => site.soon();
 site.start();
 siteLife.look();
 setInterval(() => siteLife.look(), LOOK_MS);
+// The one way in for the house (house-in.ts), on a port of its own so nothing else of the link is behind it. If it can't
+// open, the rest of the link goes on without it.
+const houseIn = new HouseIn({ key: houseKey(`${DIR}/house-key`, (p) => readNoFollow(p, 256), capLog), now: Date.now, steady: () => performance.now(), log: capLog, take: (post) => siteHouse.take(post) });
+try { openHouse(houseIn); } catch { capLog("the port his home's readings come to can't be opened, so none are taken"); }
+siteHouse.look();
+setInterval(() => { siteHouse.look(); houseIn.report(); }, LOOK_MS);
 
 // Keeper 0.1.5: the last confirmed enrollment of the keeper's Ship key the link saw (ship-pass.ts enrollmentCheck).
 const KEEPER_ENROLL = process.env.CAIN_KEEPER_ENROLL ?? `${TRUST_DIR}/keeper-enrollment.json`;

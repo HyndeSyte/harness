@@ -333,6 +333,26 @@ alarm and a removed device holds here too, with three differences: the note is `
 `sitelist` (`/opt/cain/notice.sh clear sitelist`), and a late update is told after 20 minutes, not 10, and only while the
 calendar's alarm isn't already up, so a site that is down is one message. (surface/README.md, His open things.)
 
+**Your home's readings.** Home Assistant can send the App your rooms' temperature and humidity, what each heating and
+cooling unit is doing, and what the few plugs that measure say. The App only listens. It has no address, token or
+permission for Home Assistant, so it can't ask the house anything or change anything in it, and `homeassistant_api` and
+`hassio_api` stay off. It listens on port 8101 inside Home Assistant's own network; no port is opened to your home network.
+It takes a post only from Home Assistant's own address there, with the App's secret, at most one a minute and 16 KB, in one
+fixed shape. Doors, locks, motion, who is home, cameras and lights are refused in the code, whatever the list says.
+Everything else gets an empty 404, and the log says how many were turned away and why, never what they held.
+- The list of readings, with their names and rooms, is `state/house.json` in your record. What isn't on it is dropped.
+- The secret is `/data/link/house-key`. The App makes it, shows it nowhere, and only root can read it. It goes into Home
+  Assistant's `secrets.yaml` as `cain_house_key` by one command on the machine itself that prints nothing of it. To change
+  it, delete the file, restart the App and run that command again. Like the App's other data it is in your backups; all it
+  can do is send readings.
+- The history stays home, in `/data/link/house.json`: a value each quarter hour for 8 days, and each day's low, high and
+  mean for 400 days. A gap stays a gap. A file that can't be used is set aside as `house.json.bad`, and a new one starts.
+- Your site gets the last 2 days and 5 weeks of it, sealed for the devices you added, at most every 15 minutes. The note
+  of what was sent is `/data/link/house-for.json`.
+- If an update hasn't gone through for 30 minutes, the alarm is `sitehouse`. If Home Assistant has sent nothing for 30
+  minutes, that is one alarm for the whole house, `houselist`, told by day. Each ends by itself; by hand,
+  `/opt/cain/notice.sh clear sitehouse` or `clear houselist`. (surface/README.md, The house.)
+
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
 your site is to remind you and sends it those minutes, and your site reminds you on your iPhone. That works only once your site
 accepts reminders: until then none come, and you are told. With `dry` it sends them marked
