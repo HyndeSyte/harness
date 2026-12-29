@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform } from "react-native";
 import { CALENDAR } from "../../shared/calendar";
+import { clearAlert } from "./alerts";
 import {
   ANSWERS_PATH,
   answerEnvelope,
@@ -32,7 +33,7 @@ import {
 } from "./answers";
 import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
-import { clearDevice, getOptions, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
+import { clearDevice, dropCalendar, getOptions, keepCalendar, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
 import { forgetSeen, OwedContext, useOwedLive } from "./owed-live";
 import { floorOf, forgetFloors } from "./sealed-live";
 import type { Board, Row } from "./snapshot";
@@ -121,6 +122,9 @@ export interface WebEnv {
     save: (d: StoredDevice) => Promise<void>;
     clear: () => Promise<void>;
     addBox?: (d: StoredDevice) => Promise<StoredDevice | null>;
+    // The calendar's sealed parcel where a service worker can read it (device.ts keepCalendar, dropCalendar).
+    keep?: (c: Parameters<typeof keepCalendar>[1]) => Promise<unknown>;
+    drop?: (but?: string) => Promise<unknown>;
   };
   ua: string;
   touchPoints: number;
@@ -140,7 +144,7 @@ function webEnv(): WebEnv | null {
       ls = w.localStorage;
     } catch {}
     const idb = indexedDB;
-    const store = { load: () => loadDevice(idb), save: (d: StoredDevice) => saveDevice(idb, d), clear: () => clearDevice(idb), addBox: (d: StoredDevice) => withBox(idb, d) };
+    const store = { load: () => loadDevice(idb), save: (d: StoredDevice) => saveDevice(idb, d), clear: () => clearDevice(idb), addBox: (d: StoredDevice) => withBox(idb, d), keep: (c: Parameters<typeof keepCalendar>[1]) => keepCalendar(idb, c), drop: (but?: string) => dropCalendar(idb, but) };
     return { credentials: navigator.credentials, store, ua: nav.userAgent, touchPoints: nav.maxTouchPoints ?? 0, standalone, ls };
   } catch {
     return null;
@@ -250,10 +254,11 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   }, [fast, q.refetch]);
 
   const add = useCallback((entries: Pending[]) => setPending((list) => [...entries, ...list]), []);
-  const settle = useCallback((nonces: string[], posted: Posted) => {
+  const settle = useCallback((nonces: string[], cards: string[], posted: Posted) => {
     setPending((list) =>
       list.map((p) => (nonces.includes(p.nonce) ? (posted.ok || posted.failure === "unconfirmed" ? { ...p, state: "sent", failure: undefined, unconfirmed: !posted.ok } : { ...p, state: "failed", failure: posted.failure }) : p)),
     );
+    if (posted.ok) void clearAlert(cards);
     if (posted.ok || posted.failure === "unconfirmed") void q.refetch();
   }, [q.refetch]);
 
@@ -317,7 +322,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
             },
           )
           .then(
-            (p) => settle([a.nonce], p),
+            (p) => settle([a.nonce], [a.card], p),
             () => add([{ ...entry, state: "failed", failure: "cancelled" }]),
           );
         return;
@@ -326,7 +331,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       void answerEnvelope(a, d.pair.privateKey)
         .then((e) => postEnvelope(ANSWERS_PATH, e))
         .catch(() => ({ ok: false, failure: "other" }) as Posted)
-        .then((p) => settle([a.nonce], p));
+        .then((p) => settle([a.nonce], [a.card], p));
     },
     [env, add, settle],
   );
@@ -342,7 +347,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       void batchEnvelope(batchOf(d.id, answers), d.pair.privateKey)
         .then((e) => postEnvelope(ANSWERS_PATH, e))
         .catch(() => ({ ok: false, failure: "other" }) as Posted)
-        .then((p) => settle(nonces, p));
+        .then((p) => settle(nonces, answers.map((a) => a.card), p));
     },
     [add, settle],
   );
@@ -352,7 +357,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const value: Answering = { phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp, startOver, choose, clear };
   const talking = useTalkingLive({ ls: env.ls, device, phase, talk: board?.talk, results: board?.answers, refetch: q.refetch, now });
   const sealed = { device, phase, removed, ls: env.ls, board: !!board, inbox: board?.talk?.inbox, now };
-  const calendar = useCalendarLive(sealed);
+  const calendar = useCalendarLive({ ...sealed, copy: env.store });
   const owed = useOwedLive(sealed);
   return (
     <AnsweringContext.Provider value={value}>

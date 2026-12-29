@@ -22,9 +22,11 @@ import {
   type Enroll,
   type Envelope,
 } from "../../shared/answer";
+import { type Parcel, parcelProblem, replaces } from "../../shared/calendar";
 import { toBase64 } from "../../shared/canonical";
 import { makeBoxPair } from "../../shared/talk";
 import { browserOf, challengeNow, DEVICES_PATH, newNonce, postEnvelope, systemOf, type Failure, type Posted } from "./answers";
+import { spent } from "./sealed-keep";
 
 // What IndexedDB keeps for this device. The key pair is a CryptoKeyPair (its private half never leaves
 // the browser); the device id and the passkey's credential id are what a tap needs, loaded before any tap.
@@ -133,9 +135,53 @@ export async function withBox(idb: IDBFactory, d: StoredDevice): Promise<StoredD
 
 export async function clearDevice(idb: IDBFactory): Promise<void> {
   try {
-    await withStore(idb, "readwrite", (s) => s.delete(KEY));
+    await withStore(idb, "readwrite", (s) => (s.delete(CALENDAR), s.delete(KEY)));
   } catch {}
 }
+
+// --- the calendar, for the service worker ---------------------------------------------------------
+
+// What the service worker needs to word a reminder with nobody at the site (public/sw.js): the sealed parcel this
+// device last opened and home's public box key, kept beside the device's own record, which holds its id and its box
+// key. The app's own copy is in localStorage (src/data.ts), which a service worker can't read. Sealed here as
+// there: only the box key, which never leaves this browser, opens it.
+export interface KeptCalendar {
+  device: string;
+  inbox: string;
+  parcel: Parcel | null; // null once it was past its time (src/sealed-keep.ts): home's key stays, so a newer one can be read
+}
+const CALENDAR = "calendar";
+const isKept = (v: unknown): v is KeptCalendar => {
+  const c = v as KeptCalendar;
+  return !!c && typeof c === "object" && typeof c.device === "string" && typeof c.inbox === "string" && !!c.inbox && (c.parcel === null || parcelProblem(c.parcel) === null);
+};
+// Reads what is kept and, in the same transaction, puts what `next` makes of it: undefined leaves it, null deletes it.
+async function changeCalendar(idb: IDBFactory, next: (cur: KeptCalendar | null) => KeptCalendar | null | undefined): Promise<void> {
+  try {
+    await withStore(idb, "readwrite", (s) => {
+      const r = s.get(CALENDAR);
+      r.onsuccess = () => {
+        const to = next(isKept(r.result) ? r.result : null);
+        if (to) s.put(to, CALENDAR);
+        else if (to === null && r.result !== undefined) s.delete(CALENDAR);
+      };
+      return r;
+    });
+  } catch {}
+}
+export async function loadCalendar(idb: IDBFactory): Promise<KeptCalendar | null> {
+  try {
+    const v = await withStore(idb, "readonly", (s) => s.get(CALENDAR));
+    return isKept(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+// Over none, over another device's, or over an older one of this device's: never an older parcel over a newer.
+export const keepCalendar = (idb: IDBFactory, c: KeptCalendar & { parcel: Parcel }) =>
+  isKept(c) ? changeCalendar(idb, (cur) => (!cur || cur.device !== c.device || replaces(c.parcel, cur.parcel) ? c : undefined)) : Promise.resolve();
+// Wiped with the app's copy: all of it, or with `but` any that isn't that device's, and that device's parcel past its time.
+export const dropCalendar = (idb: IDBFactory, but?: string) => changeCalendar(idb, (cur) => (!cur || cur.device !== but ? null : cur.parcel && spent(cur.parcel.at) ? { ...cur, parcel: null } : undefined));
 
 // --- set-up -------------------------------------------------------------------------------------
 

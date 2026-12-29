@@ -266,7 +266,11 @@ test("one whose push never got through all day is sent again at 7 AM; one opened
   await ring();
   for (const m of TRIES_MIN) await ring(now + m * MIN);
   answers = {};
+  // The count a phone tells a question's push from a reminder's by: a send, however often it was tried.
+  const count = async () => (await ask("GET"))[1].asked;
+  expect(await count()).toBe(1);
   expect([alarm, await ring(MORNING)]).toEqual([MORNING, [PHONE]]);
+  expect(await count()).toBe(2);
   await upload([2, 1]);
   await ring();
   expect((await ask("POST", { opened: true }))[1]).toMatchObject({ on: false, last: [q(2)] });
@@ -555,7 +559,7 @@ async function ask(method: string, body?: unknown, over: Record<string, string> 
 
 test("the route: the owner alone turns a device on, asks and turns it off; no answer carries an address", async () => {
   const [status, got] = await ask("GET");
-  expect([status, got]).toEqual([200, { v: 1, key: expect.stringMatching(/^[\w-]{87}$/), on: false, last: [], devices: 0, had: 0, failed: null, stopped: {} }]);
+  expect([status, got]).toEqual([200, { v: 1, key: expect.stringMatching(/^[\w-]{87}$/), on: false, last: [], asked: 0, devices: 0, had: 0, failed: null, stopped: {} }]);
   expect(await ask("POST", { url: PHONE, on: true, name: "Safari on iPhone" })).toEqual([200, { ...got, on: true, devices: 1 }]);
   expect(await ask("POST", { url: PHONE })).toEqual([200, { ...got, on: true, devices: 1 }]);
   expect(await ask("GET")).toEqual([200, { ...got, devices: 1 }]); // how many, never which
@@ -588,7 +592,7 @@ test("the route: the owner alone turns a device on, asks and turns it off; no an
 test("not set up, with no key or a broken one: said so, and nothing can be turned on", async () => {
   for (const key of [undefined, "", "{}", "not a key"]) {
     env.PUSH_KEY = key;
-    expect(await ask("GET")).toEqual([200, { v: 1, key: null, on: false, last: [], devices: 0, had: 0, failed: null, stopped: {} }]);
+    expect(await ask("GET")).toEqual([200, { v: 1, key: null, on: false, last: [], asked: 0, devices: 0, had: 0, failed: null, stopped: {} }]);
     expect((await ask("POST", { url: PHONE, on: true }))[0]).toBe(503);
   }
   expect(mem.get(DEVICES)).toBe(undefined);

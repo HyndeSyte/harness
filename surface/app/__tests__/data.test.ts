@@ -3,6 +3,7 @@ import NetInfo, { useNetInfo } from "@react-native-community/netinfo";
 import { dehydrate, focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
+import { config } from "../src/config";
 import { BOARD_KEY, LoadError, makePersister, makeQueryClient, persistOptions, useBoard, useNow, wireDevice } from "../src/data";
 import { makeFixture } from "../src/dev/fixture";
 import { toBoard } from "../src/snapshot";
@@ -162,6 +163,21 @@ test("no signal by the phone's word alone gives way to a read that gets through,
     (useNetInfo as jest.Mock).mockImplementation(before);
     jest.useRealTimers();
   }
+});
+
+test("when a view last came from the site: a refresh that fails doesn't move it, though the board stays", async () => {
+  const c = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  c.setQueryData(BOARD_KEY, toBoard(makeFixture()), { updatedAt: 1000 });
+  globalThis.fetch = jest.fn(async () => Promise.reject(new TypeError("offline")));
+  const { result } = renderHook(() => useBoard(), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: c }, children) });
+  const from = Date.now();
+  await act(() => result.current.refresh());
+  expect([result.current.condition, !!result.current.board, result.current.loadedAt]).toEqual(["offline", true, 1000]);
+  config.fixture = true;
+  await act(() => result.current.refresh());
+  config.fixture = false;
+  expect(result.current.condition).toBe("ready");
+  expect(result.current.loadedAt).toBeGreaterThanOrEqual(from);
 });
 
 describe("the clock catches up when the app comes back", () => {
