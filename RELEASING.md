@@ -273,17 +273,20 @@ none for an App (Cain or Harness, no other) whose shipped files it changes, H ma
 App only, and only this: that App's version exactly one patch step above the newest `main` H merged (R's
 own `main` when it merged none), the same on its Dockerfile's label, and one new section headed with it on
 top of that `main`'s `CHANGELOG.md`, every byte below unchanged. It may sit in its own commit or in the merge, and a later `main`
-asks for a new number the same way. Harness says its number once more, on the one line `__version__ = "X"` of
+asks for a new number the same way. Each commit on the way holds the step's files to the same rules, its number
+(and its section's heading) only R's, the `main` merged by then, one patch step above it, or H's. Harness says its number once more, on the one line `__version__ = "X"` of
 `harness/app/harness/__init__.py`: that line is held to the same number, here and when a reviewed step is
 renumbered, and any other change to that file refuses. Every other file is held to the rules above; the
 refusal names the file. A merge of a `main` the reviewed head already has refuses beside a step. No review read the section, so it must be one to 8 lines, each `- ` and plain words:
-unaccented letters, digits, spaces and `.,;:!?'"()/%+$-`, no link, web address, file name or `:emoji:`, at most
+unaccented letters, digits, spaces and `.,;:!?'"()/%+$-`, no link, web address, file name, path (a slash at a word's start, after one, or between two, but for and/or,
+yes/no, on/off, n/a, w/o and digits/digits like 24/7) or `:emoji:`, at most
 1000 characters. Those are rules of form: ordinary words pass, other words about a review among them, and only a sentence that
 reads as a review's verdict ("Reviewed:", "Gemini approved this") is refused for what it says. The Ship card shows the section whole, word
 for word, as a quotation with the mark on every line, between a heading of the card's own (the App's own words
 about itself, added after the review, checked by no reviewer) and a line that ends it; if it can't, there is no card. Only a clean review may be followed by a step: every reviewer approved, OpenAI and
 Gemini both among them, neither stood in for by Claude (so one that failed and left no line refuses it too), and
-the same for every review on record of that head; never a cut check. The record keeps no trace of a review that
+the same for every review on record of that head, at least one of them still there at the tap; never a cut check.
+Reviews that can't be read at the tap leave it waiting to try again; an unclean one or a cut check refuses it. The record keeps no trace of a review that
 ended incomplete, or of one over 30 days old, so the link can't refuse for those. Two Apps that both lack one
 need a review, also when the head steps only one of them.
 A head H already in `main` (it landed but never installed, so its card is shown again, Cain 0.20.2)
