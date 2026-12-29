@@ -208,6 +208,30 @@ def marker_rule_problems(path: str, text: bytes) -> list:
     return problems
 
 
+def tracked_marker_lines(repo) -> tuple:
+    """Every line of the checkout's tracked files that carries the allow marker, read as bytes so no
+    file is skipped for its encoding, and what breaks the marker's rules: ([path:line], problems)."""
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=repo, capture_output=True, check=True).stdout
+    marked, problems = [], []
+    for name in out.split(b"\0"):
+        if not name:
+            continue
+        full = os.path.join(os.fsencode(str(repo)), name)
+        path = name.decode("utf-8", "surrogateescape")
+        if os.path.islink(full):
+            data = os.readlink(full)
+        elif os.path.isdir(full):          # a submodule's folder: its files aren't this repository's
+            continue
+        else:
+            with open(full, "rb") as fh:
+                data = fh.read()
+        for n, line in enumerate(data.split(b"\n"), 1):
+            if ALLOW.encode() in line:
+                marked.append(f"{path}:{n}")
+                problems += [f"{path}:{n} carries the allow marker but {why}" for why in marker_rule_problems(path, line)]
+    return marked, problems
+
+
 def marker_only(everything: list, found: list) -> list:
     """The findings the scan with the allow markers ignored saw beyond those the plain scan saw: the
     values only a marker hides."""

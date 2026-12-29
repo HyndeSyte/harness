@@ -175,22 +175,27 @@ def exempt_problems(paths: list) -> list:
 
 def test_made_up_values_in_new_commits_are_marked_on_their_own_line():
     # gitleaks skips a line carrying its allow marker. Ours always says TESTONLY on the same line, sits
-    # in a tests or fixtures folder, never in what ships (rootfs/), and never names a whole file.
-    marked = []
-    for path in _tracked():
-        try:
-            text = (ROOT / path).read_text(encoding="utf-8")
-        except (UnicodeDecodeError, IsADirectoryError):
-            continue
-        for n, line in enumerate(text.split("\n"), 1):
-            if ALLOW in line:
-                marked.append(f"{path}:{n}")
-                parts = path.split("/")
-                assert "TESTONLY" in line, f"{path}:{n} carries the allow marker without TESTONLY"
-                assert {"tests", "fixtures", "__tests__"} & set(parts[:-1]), f"{path}:{n} isn't in a tests folder"
-                assert "rootfs" not in parts, f"{path}:{n} ships"
+    # in a tests or fixtures folder, never in what ships (rootfs/), and never names a whole file. Every
+    # tracked file is read as bytes, so none is skipped for its encoding.
+    marked, problems = bc.tracked_marker_lines(ROOT)
+    assert problems == []
     # The lines the baseline excuses in history that are still in today's tree, marked (Dec 28).
     assert len(marked) >= 10
+
+
+def test_the_marker_search_reads_every_tracked_file_as_bytes(tmp_path):
+    g, commit = repo(tmp_path)
+    commit({"tests/ok.test.ts": "fine\n"})
+    (tmp_path / "docs").mkdir()
+    # Not valid UTF-8, with the marker outside a tests folder and no TESTONLY: found, not skipped.
+    (tmp_path / "docs" / "latin1.txt").write_bytes(b"caf\xe9 = 1\nkey = x  # " + ALLOW.encode() + b"\n")
+    (tmp_path / "tests" / "bin.dat").write_bytes(b"\xff\xfe\x00 TESTONLY " + ALLOW.encode() + b"\n")
+    g("add", "-A")
+    g("commit", "--quiet", "-m", "x")
+    marked, problems = bc.tracked_marker_lines(tmp_path)
+    assert marked == ["docs/latin1.txt:2", "tests/bin.dat:1"]
+    assert problems == ["docs/latin1.txt:2 carries the allow marker but isn't in a tests folder",
+                        "docs/latin1.txt:2 carries the allow marker but doesn't say TESTONLY on its line"]
 
 
 def _fake_gitleaks(tmp_path, code: int, report: str | None):
