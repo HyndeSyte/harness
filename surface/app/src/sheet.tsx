@@ -9,10 +9,12 @@ import { usePathname } from "expo-router";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Behind } from "./components/Lock";
+import { ThingSheet } from "./components/Thing";
 import { CloseButton, EventSheet, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/Sheets";
 import { useCalendar } from "./calendar-live";
 import { useBoard } from "./data";
 import { tap } from "./haptics";
+import { useLook } from "./look";
 import type { Board, Item } from "./snapshot";
 import { send as sendToCain } from "./talk";
 import { GUTTER, RADII, isWide, sideOf, useTheme } from "./theme";
@@ -20,7 +22,7 @@ import { useToast } from "./toast";
 
 // An item opens with the board it was drawn from; once a board is loaded the sheet shows the item as the
 // current board has it, so a refresh under an open sheet never leaves it disagreeing with its row.
-export type SheetState = { kind: "item"; item: Item; board: Board } | { kind: "talk"; item: Item | null; prefill?: string } | { kind: "event"; k: string };
+export type SheetState = { kind: "item"; item: Item; board: Board } | { kind: "talk"; item: Item | null; prefill?: string } | { kind: "event"; k: string } | { kind: "thing"; k: string };
 
 interface SheetApi {
   // Whether the sheet is up: the talk bar steps aside while it is.
@@ -28,10 +30,11 @@ interface SheetApi {
   openItem: (item: Item, board: Board) => void;
   openTalk: (item: Item | null, prefill?: string) => void;
   openEvent: (event: { k: string }) => void;
+  openThing: (thing: { k: string }) => void;
   close: () => void;
 }
 
-const Ctx = createContext<SheetApi>({ open: false, openItem: () => {}, openTalk: () => {}, openEvent: () => {}, close: () => {} });
+const Ctx = createContext<SheetApi>({ open: false, openItem: () => {}, openTalk: () => {}, openEvent: () => {}, openThing: () => {}, close: () => {} });
 export const useSheet = () => useContext(Ctx);
 
 // The sheet reads the board and the clock as every screen does (useBoard), so its words and the rows behind
@@ -84,7 +87,7 @@ export function SheetProvider({ children }: { children: ReactNode }) {
     if (gone && up) closed(up.id);
   }, [gone, up, closed]);
   const api = useMemo<SheetApi>(
-    () => ({ open: isOpen, openItem: (item, board) => open({ kind: "item", item, board }), openTalk: (item, prefill) => open({ kind: "talk", item, prefill }), openEvent: ({ k }) => open({ kind: "event", k }), close }),
+    () => ({ open: isOpen, openItem: (item, board) => open({ kind: "item", item, board }), openTalk: (item, prefill) => open({ kind: "talk", item, prefill }), openEvent: ({ k }) => open({ kind: "event", k }), openThing: ({ k }) => open({ kind: "thing", k }), close }),
     [open, close, isOpen],
   );
   const onSend = useCallback(
@@ -104,11 +107,13 @@ export function SheetProvider({ children }: { children: ReactNode }) {
     <Ctx.Provider value={api}>
       {children}
       {up && state && !gone ? (
-        <Host key={up.id} id={up.id} leaving={!!up.leaving} onGone={closed} onClose={close} dialogKey={state.kind}>
+        <Host key={up.id} id={up.id} leaving={!!up.leaving} onGone={closed} onClose={close} dialogKey={state.kind} fresh={state.kind === "thing"}>
           {state.kind === "talk" ? (
             <TalkSheet item={state.item} prefill={state.prefill} onSend={onSend} />
           ) : state.kind === "event" ? (
             <EventSheet k={state.k} />
+          ) : state.kind === "thing" ? (
+            <ThingSheet k={state.k} />
           ) : item ? (
             <Behind area={item.area}>{() => <ItemSheet item={item} board={live ?? state.board} now={now} onTalk={talkAbout} />}</Behind>
           ) : null}
@@ -129,6 +134,7 @@ function Host({
   onGone,
   onClose,
   dialogKey,
+  fresh,
   children,
 }: {
   id: number;
@@ -136,9 +142,11 @@ function Host({
   onGone: (id: number) => void;
   onClose: () => void;
   dialogKey: string;
+  fresh: boolean; // drawn in the new look (src/look.ts)
   children: ReactNode;
 }) {
   const theme = useTheme();
+  const look = useLook();
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
   const sheetRef = useRef<BottomSheet>(null);
@@ -171,7 +179,7 @@ function Host({
         keyboardBlurBehavior="restore"
         android_keyboardInputMode="adjustResize"
         style={{ marginHorizontal: sideOf(width, wide) }}
-        backgroundStyle={{ backgroundColor: theme.sheet, borderTopLeftRadius: RADII.need, borderTopRightRadius: RADII.need }}
+        backgroundStyle={{ backgroundColor: fresh ? look.bg : theme.sheet, borderTopLeftRadius: RADII.need, borderTopRightRadius: RADII.need }}
         handleIndicatorStyle={{ backgroundColor: theme.soft2, width: 40, height: 5 }}
         accessible={false}
       >

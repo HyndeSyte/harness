@@ -1031,6 +1031,16 @@ it holds to: a last day never moves, a guess is said to be one, a part of his li
 on Today money is only "needs a look" and health isn't named at all, and nothing of either is read aloud. Pages read it by
 `app/src/life-now.ts`: the sealed copy on the device, or made-up things in the developer build.
 
+### Load
+
+A row for each part of his life (`app/src/app/load.tsx`, `app/src/components/Lane.tsx`): how many jobs stand every week as a
+thin strip, a solid block for each thing that is his, an outlined one for Cain's, a dotted one for what waits on someone. Tapped,
+it lists his by time, then who he waits on, then those standing jobs by name,
+with Cain's and what is set aside each folded into one line. A row with four or more of his shows its first
+two by itself. The day at a row's right is his own nearest one, never Cain's. Health is counted there and nothing of it is named: its row opens its own page. An opened row ends in "All of" that part. A thing opens its own sheet (`app/src/components/Thing.tsx`), from here and from Today, which leaves out what
+the record doesn't say and keeps the background behind "More about it". `app/src/acts.ts` is the one place a thing's buttons come from; it gives none until they can be
+sent, so none are drawn. With no list on the device the page says why. The roadmap keeps its page, one tap down.
+
 ### The lock
 
 Health opens with Face ID or Windows Hello (`app/src/lock.ts`, `app/src/components/Lock.tsx`): its page, its set-aside list, a

@@ -21,12 +21,13 @@ jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering")
 
 import Area from "../src/app/area/[id]";
 import { LockWatch } from "../src/components/Lock";
+import { ThingSheet } from "../src/components/Thing";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
 const mine = lanes(mockLife.things, mockLife.duties, "2027-01-05").find((l) => l.a === "health")!;
 const one = mockLife.things.find((x) => x.t === "Book a check-up")!;
-const PAGES: Record<string, () => React.JSX.Element> = { area: () => <Area /> };
+const PAGES: Record<string, () => React.JSX.Element> = { area: () => <Area />, sheet: () => <ThingSheet k={one.k} /> };
 const show = (page: string) => {
   [mockK, mockPath] = [one.k, `/${page}/${page === "decide" ? one.k : "health"}`];
   render(

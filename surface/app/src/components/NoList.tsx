@@ -1,0 +1,47 @@
+// What a page of the list says when this device has none, and the one line of trouble a page may carry.
+import type { ReactNode } from "react";
+import { StyleSheet, View } from "react-native";
+import type { Life } from "../../../shared/life";
+import { AGAIN, CLOCK_WRONG, FAILED, calendarNotice } from "../calendar";
+import { useLook } from "../look";
+import { MISSED, WHY } from "../no-list";
+import type { Live } from "../sealed-live";
+import { Button, Page } from "./Page";
+import { Say } from "./Say";
+import { reloadPage } from "./Screen";
+
+export function Note({ text, name, busy, onPress }: { text: string; name: string | null; busy?: boolean; onPress: () => void }) {
+  const look = useLook();
+  return (
+    <View style={[styles.note, { backgroundColor: look.soft }]} testID="note">
+      <Say as="quiet" role="status" style={styles.words}>
+        {text}
+      </Say>
+      {name ? <Button name={name} disabled={busy} onPress={onPress} testID="note-act" /> : null}
+    </View>
+  );
+}
+// name: what the page is called while its list opens.
+export function NoList({ live, name, testID, children }: { live: Live<Life>; name: string; testID: string; children?: ReactNode }) {
+  const { state, reason, offline } = live;
+  const missed = reason && reason !== "signin" ? MISSED[reason] : null;
+  const why = state === "none" ? `${offline ? FAILED.offline : (missed ?? "The list hasn't come yet.")} ${AGAIN}` : null;
+  return (
+    <Page finding={state === "opening" ? name : state === "clock" ? CLOCK_WRONG : "Your list isn't here yet"} sub={state === "off" || state === "none" ? null : WHY[state]} testID={testID}>
+      {reason === "signin" ? <Note text="Your sign-in ran out." name="Sign in again" onPress={reloadPage} /> : why ? <Note text={why} name="Try again" busy={live.busy} onPress={() => void live.refresh()} /> : null}
+      {children}
+    </Page>
+  );
+}
+// A list on the device that is old, or whose newer one couldn't be had.
+export function OldList({ live, body, now }: { live: Live<Life>; body: Life; now: Date }) {
+  const note = calendarNotice(body, live.reason, live.offline, now, MISSED);
+  if (!note) return null;
+  const signin = note.action === "signin";
+  return <Note text={note.text} name={signin ? "Sign in again" : note.action ? "Try again" : null} busy={live.busy} onPress={signin ? reloadPage : () => void live.refresh()} />;
+}
+
+const styles = StyleSheet.create({
+  note: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12, marginTop: 16, padding: 14, borderRadius: 14 },
+  words: { flexGrow: 1, flexShrink: 1, flexBasis: 200 },
+});
