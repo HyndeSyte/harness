@@ -3,7 +3,7 @@
 import type { DaysAhead } from "../../shared/calendar";
 import { awayLine, clash, cut, dayHeading, dayHere, dayOf, entries, isStreet, missing, nextOf, opens, over, plusDays, stale, stamp, todayAt, whole, type Day, type Entry } from "./calendar";
 import { needTitle, type Need } from "./life";
-import { clock, longDate } from "./time";
+import { clock, longDate, madeWhen } from "./time";
 
 export interface Sky {
   finding: string;
@@ -13,7 +13,7 @@ export interface Sky {
   place: string | null; // where Directions goes
   next: Entry | null;
   day: Day | null; // today, when this copy can be trusted about it
-  empty: boolean; // every calendar of his was read, and none has a thing for him today
+  empty: boolean; // all three calendars were read, and none has anything of his today, work included
   gaps: string[]; // what may be missing
 }
 
@@ -22,24 +22,28 @@ const line = (...s: (string | false | null | undefined)[]) => s.filter(Boolean).
 // `known`: whether what needs him is here at all. `why`: why there is no calendar, in one line.
 export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boolean, now: Date, why: string | null = null): Sky {
   const date = `${longDate(now)}.`;
-  const bare: Sky = { finding: known ? needTitle(needs.length) : "Nothing to show yet", asks: known, sub: line(date, why), aloud: null, place: null, next: null, day: null, empty: false, gaps: [] };
-  // More than a day old it may be wrong about today, so it says nothing about today.
-  if (!days || stale(days, now)) return bare;
+  const bare: Sky = { finding: known ? needTitle(needs.length) : "Nothing to show yet", asks: known, sub: line(date, why), aloud: why, place: null, next: null, day: null, empty: false, gaps: [] };
+  if (!days) return bare;
+  // More than a day old it may be wrong about today, so it says nothing about today, and that it doesn't is said here, so
+  // no page can leave it out.
+  const old = `Your calendar here is from ${madeWhen(days.made, now).replace(/^(at|on) /, "")}, too old to go by for today.`;
+  if (stale(days, now)) return { ...bare, sub: line(date, old), aloud: old };
   const [all, name] = [entries(days), todayAt(days, now)];
   const day = dayOf(days, all, name, now);
-  if (!day) return bare;
+  if (!day) return { ...bare, sub: line(date, old), aloud: old };
   const away = awayLine(days, now);
   // Times are told against this device's date, as on the calendar page: one on another date carries its own.
   const here: Day = { ...day, day: dayHere(now.getTime()) };
   const next = nextOf(day, now);
   const t = now.getTime();
-  const held = { asks: false, day, next, gaps: missing(days, now), empty: !next && day.read.me && day.read.family && !day.list.some((e) => e.his && !e.work) };
+  const gaps = missing(days, now);
+  const held = { asks: false, day, next, gaps, empty: !next && !gaps.length && !day.blocked && !day.list.some((e) => e.his) };
   const lead = line(date, away && `${away}.`);
   if (!next) {
     const tomorrow = dayOf(days, all, plusDays(name, 1), now);
     const first = tomorrow?.list.find((e) => e.his && !whole(e, tomorrow) && e.from >= tomorrow.from);
     const finding = dayHeading(here, away ? "today at home" : "today", now);
-    return { ...bare, ...held, finding, sub: line(lead, first && `Tomorrow: ${cut(first.title)} at ${stamp(first.from, away ? here : tomorrow!)}.`), aloud: day.list.length ? "Nothing more to be at today." : `${finding}.` };
+    return { ...bare, ...held, finding, sub: line(lead, first && `Tomorrow: ${cut(first.title)} at ${stamp(first.from, away ? here : tomorrow!)}.`), aloud: gaps.length ? "Nothing more to be at today on the calendars that were read." : day.list.length ? "Nothing more to be at today." : `${finding}.` };
   }
   // The next drive after this one, when there is one.
   const then = day.list.find((e) => e !== next && e.his && e.leave !== null && e.leave > t && e.from >= next.from);
@@ -58,11 +62,11 @@ export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boo
   return { ...bare, ...held, place: ahead ? place : null, finding: dayHeading(here, "today", now), sub: line(lead, none, after), aloud: ahead ? `Your next thing is at ${starts}.` : `You have something on until ${stamp(next.to, here)}.` };
 }
 
-// The screen's words for the ear. Money and health are never in it, and what is left out is said to be on the screen.
+// The screen's words for the ear. What may be missing comes before what was found. Money and health are never in it, and what is left out is said to be on the screen.
 export function spoken(sky: Sky, needs: readonly Need[], shown: number, known: boolean, note: string | null): string {
   const said = needs.slice(0, shown).flatMap((n) => (n.aloud ? [/[.?!]$/.test(n.aloud) ? n.aloud : `${n.aloud}.`] : []));
   const same = said.filter((s, i) => said.indexOf(s) === i);
-  return line(note, sky.aloud, known ? `${needTitle(needs.length)}.` : "What needs you isn't here yet.", ...same, same.length < needs.length && "The rest is on the screen.");
+  return line(note, ...sky.gaps, sky.aloud, known ? `${needTitle(needs.length)}.` : "What needs you isn't here yet.", ...same, same.length < needs.length && "The rest is on the screen.");
 }
 
 // --- the day strip -----------------------------------------------------------------------------------------------
@@ -102,6 +106,7 @@ export function stripOf(day: Day, now: Date, width: number, scale = 1): Strip | 
     const fits = !put.some((m) => m.label && at < m.x + m.w + 3 && at + pill + 3 > m.x);
     put.push({ k: e.k, past: over(e, now), ...(fits ? { x: at, w: pill, label: clock(new Date(Math.max(e.from, a)).toISOString()).replace(/\s?[AP]M$/, "") } : { x: Math.max(4, Math.min(width - 10, x(e.from))), w: 6, label: null }) });
   }
-  const say = (e: Entry) => `${e.title} ${e.from < day.from ? "until" : "at"} ${clock(new Date(e.from < day.from ? e.to : e.from).toISOString())}`;
+  // How his day is laid out, not what is on it: an event's name may be a doctor's, and is one tap away.
+  const say = (e: Entry) => `${e.work ? "work" : "something"} ${e.from < day.from ? "until" : "at"} ${clock(new Date(e.from < day.from ? e.to : e.from).toISOString())}`;
   return { works, marks: put.sort((p, q) => p.x - q.x), now: t >= a && t <= z ? x(t) : null, spoken: `Your day. ${timed.map(say).join(", ")}` };
 }

@@ -253,6 +253,7 @@ export interface Need {
   title: string;
   line: string | null;
   due: string | null; // its last safe day
+  late?: true; // private only: something in it has its last day today or behind it
   aloud: string; // what "read out" may say of it
 }
 type Ranked = Need & { rank: number };
@@ -281,7 +282,9 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
     if (isPrivate(t.a)) {
       const had = shut.get(t.a);
       const first = !had || r < had.rank || (r === had.rank && (due ?? LAST) < (had.due ?? LAST));
-      if (first) shut.set(t.a, { id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line: null, due, aloud: "", rank: r });
+      const late = had?.late || (!!due && due <= today);
+      if (had && late) had.late = true;
+      if (first) shut.set(t.a, { ...(late ? { late: true } : null), id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line: null, due, aloud: "", rank: r });
       continue;
     }
     const line = [due && due === safe ? `Decide by ${onDay(safe, today)}` : dueLine(t, today), t.choice ? null : t.mine].filter(Boolean).join(". ").replace(/\.\. /g, ". ");
@@ -302,10 +305,10 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
   return order.map(({ n: { rank: _r, ...need } }) => need);
 }
 export const needTitle = (n: number) => (n === 0 ? "Nothing needs you" : n === 1 ? "One thing needs you" : `${Cap(word(n))} things need you`);
-// What is under the first three, never a bare count when one of them has a day.
+// What is under the first three, never a bare count when one of them has a day. Money and health keep theirs.
 export function moreLine(rest: readonly Need[], today: string): string | null {
   if (!rest.length) return null;
-  const due = rest.flatMap((n) => (n.due && n.due >= today && n.id !== "private-health" ? [n.due] : [])).sort()[0];
+  const due = rest.flatMap((n) => (n.due && n.due >= today && n.from !== "private" ? [n.due] : [])).sort()[0];
   return `${Cap(words(rest.length)[0])} more${due ? `, earliest by ${onDay(due, today)}` : ""}`;
 }
 
@@ -316,4 +319,4 @@ export function goodFor(things: readonly One[], asked: readonly Need[], today: s
   return things.filter((t) => isHis(t, today) && !t.said && !t.choice && !isPrivate(t.a) && !taken.has(t.k)).sort(byPress(today)).slice(0, FIRST);
 }
 // Said only when it is so: nothing of his has its last day today or behind it.
-export const restful = (asked: readonly Need[], today: string) => !asked.some((n) => n.due && n.due <= today);
+export const restful = (asked: readonly Need[], today: string) => !asked.some((n) => n.late || (n.due && n.due <= today));

@@ -160,6 +160,15 @@ test("an empty day offers up to three of his that nothing else asks for, and cal
   const asked = needs({ things: all, today: TODAY });
   expect(names(goodFor(all, asked, TODAY))).toEqual(["a", "c", "b"]);
   expect(restful(asked, TODAY)).toBe(true);
+  // A private one behind its last day counts, though a nearer one of the same part speaks for both.
+  for (const a of ["money", "health"] as const)
+    for (const flip of [false, true]) {
+      const two = [thing("x", { a, by: "2027-03-12" }), thing("y", { a, by: "2027-03-01" })];
+      const got = needs({ things: flip ? two.reverse() : two, today: TODAY });
+      expect(got).toHaveLength(1);
+      expect(restful(got, TODAY)).toBe(false);
+      expect(moreLine(got, TODAY)).toBe("One more");
+    }
   expect(restful(needs({ things: [thing("a", { by: TODAY })], today: TODAY }), TODAY)).toBe(false);
   expect(restful(needs({ things: [thing("a", { by: "2027-03-01" })], today: TODAY }), TODAY)).toBe(false);
 });
