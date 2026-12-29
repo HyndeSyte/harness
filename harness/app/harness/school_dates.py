@@ -36,7 +36,7 @@ _WHY = {"private": "Not read, as it has something private in it", "failed": "I c
                    "its own words give no day to come",
         "below": "Only a part of this email that isn't sent to be read gives a day, such as a quoted email, a "
                  "signature or a video call's details",
-        "rest": "I read this email, but a part that isn't sent to be read gives a day too, such as a quoted email, what's under "
+        "rest": "In this email, a part that isn't sent to be read gives a day too, such as a quoted email, what's under "
                 "a closing or a video call's details",
         "off": "This school email says something is called off or moved, and I couldn't tell which of its days that's about, so "
                "none goes on Family without your tap",
