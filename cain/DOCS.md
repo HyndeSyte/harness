@@ -1810,7 +1810,7 @@ and `remove`:
 | `row-add` | `item`, `cells` | Adds a row at the end of the open table, `Since` today. Needs `Item`. Refuses an ID in use, or one used before in Done. Anyone may add a row. |
 | `row-close` | `item`, `evidence` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. |
 | `line` | `item`, `set`, `base?` | Writes the item's line in `state/surface.md`, what he reads on his site, and stamps its Written with the keeper's time. `set` covers `Area`, `Theme`, `Title`, `Status`, `Waits`, `Done`, `Move`, `Asked`; the columns it leaves out stay, and an item with no line gets one. An empty `set` says the line was read again and is still true. `base` is the row's hash as read, needed when the row was open before the request. Every other line stays as it is, so two requests on different lines both land. Refused, with the reason: a line the site's own check won't take, one naming an item id, a file, a pull request or a commit, or one for an item that isn't open. It needs no hold. |
-| `thing` | `item`, `set`, `was?`, or `new` | Changes one of his open things in `state/life.json`, the list his site shows. `set` names only the fields that change (the fields of `Thing` in `surface/shared/life.ts`, and `proof`, which stays home); null takes one out. An item with no thing gets one. `was` is the id the thing had before, when an item goes on under a new one; `new` makes a thing with no item, under the next N id, named in the outcome. A change of who, when, by, back, next or end stamps `moved`; `end` stamps `ended`. Ending the thing of an item in `state/later.md` takes that row out. No hold needed. |
+| `thing` | `item`, `set`, `was?`, `base?`, or `new` | Changes one of his open things in `state/life.json`, the list his site shows. `set` names only the fields that change (the fields of `Thing` in `surface/shared/life.ts`, and `proof`, which stays home); null takes one out. An item with no thing gets one. `was` is the id the thing had before, when an item goes on under a new one; `new` makes a thing with no item, under the next N id, named in the outcome (an N id is never given twice: `last` in the file keeps the highest once no thing shows it). With `base` (`thingHash` of the thing as read, in `record/things.ts`) it is a conflict when the thing has changed since, and refused when the file can't take it, never set aside. A change of who, when, by, back, next or end stamps `moved`; `end` stamps `ended`. Ending the thing of an item in `state/later.md` takes that row out. No hold needed. |
 | `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`; upper-case hex is read in lower case), `state` is `open` (an open row) or `done` (a row in Done, and not open). IDs are matched in any case here: two open rows that differ only in case are a conflict for `hash` and `open`, and one still open in another case is not `done`. Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. A note in a request whose `expect` fails is dropped with the request, so a writer sends his words in a request of their own. |
 
@@ -1877,7 +1877,8 @@ and `remove`:
   shown as work of now while it is put off, open while its row is gone), stops nothing: the outcome names it under `things`, and
   the check-in lists every one. A request that would leave `state/life.json` as something his site would not take whole is refused
   with the field and its place. With no file nothing changes; with one that can't be read, `thing` ops are set aside and the rest lands.
-  At 200 KB the things that ended over 90 days ago go first.
+  An op on an id the list has twice is refused. At 200 KB the things that ended over 90 days ago go first, and the outcome names
+  them. The check-in also names, by its line, a put-off row whose Id is no id.
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is
   changed only with a `put` of the whole file.
 - Every change to `state/PENDING.md`, `put` included, is checked row by row: a row
@@ -1927,9 +1928,18 @@ Words about P33 for whoever holds it, oldest first, filed by the record keeper f
 
 ### Who a request is from
 
-`from` is `cain` (only through Cain's local queue), `laptop:<session id>` (stamped
-by `record-send.ts`), or `page` (your page). Older writers that send plain `laptop`
-or `claude-code` may still write, recorded as such, but can't hold anything.
+`from` is `cain` or `site` (both only through this machine's local queue),
+`laptop:<session id>` (stamped by `record-send.ts`), or `page` (your page). Older
+writers that send plain `laptop` or `claude-code` may still write, recorded as such,
+but can't hold anything.
+
+`site` is a tap you made on your own list, once the link has checked your device's
+signature (`record/site.ts`). It may change one thing, read at a base, and nothing else
+but that item's own row: Done and Let go close it, with "his tap on his site" and the
+time as the evidence, and taking that tap back puts the row where it was. If a session
+holds the row, a commitment on it is still out, or the row has moved since, your tap
+still counts on your list, the row stays as it is, and Cain (and the session, by a
+note) is told. Take and Pick are told to Cain in one line, so he starts.
 
 Who a request says it is from is taken as said. Anything that can push to the
 record's inbox could claim to be any laptop session, though never Cain. Holds stop

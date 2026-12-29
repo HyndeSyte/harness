@@ -19,6 +19,7 @@ import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene
 import { linkRead } from "../feed/core.ts";
 import { LATER_FILE, SURFACE_FILE } from "../surface/export/lib.ts";
 import { LIFE_PATH } from "./things.ts";
+import { SITE, SITE_ID } from "./site.ts";
 
 export type Config = {
   remote: string; dir: string; queue: string; outcomes: string; relay: string;
@@ -215,8 +216,9 @@ function pending(cfg: Config): Pending[] {
   for (const name of jsonNames(cfg.queue)) {
     const local = join(cfg.queue, name);
     const r = readRequest(local);
-    // The local queue is Cain's alone: what's in it is from Cain, never a note from Dane.
-    if (r.req && r.req.from !== "cain") r.error = "the local queue only takes requests from cain";
+    // The local queue is this machine's alone: what's in it is from Cain, or a tap on his site the link checked (./site.ts);
+    // never a note from Dane.
+    if (r.req && r.req.from !== "cain" && r.req.from !== SITE) r.error = "the local queue only takes requests from cain, or a tap on his site";
     else if (r.req?.kind === "note") r.error = "notes come only from Dane's page";
     out.push({ ...(r.error ? { error: r.error, req: r.req } : r), local, name });
   }
@@ -226,6 +228,7 @@ function pending(cfg: Config): Pending[] {
     const { body, utf8, ...r } = readRequest(join(inbox, name));
     let keyed = false, logId: string | undefined, markBad = false;
     if (r.req && (r.req.from === "cain" || r.req.id.startsWith("cain-"))) r.error = "requests in inbox/ can't speak for Cain";
+    else if (r.req && (r.req.from === SITE || SITE_ID.test(r.req.id))) r.error = "requests in inbox/ can't speak for his site";
     else if (r.req?.kind === "note" && r.req.from !== "page") r.error = "notes come only from Dane's page";
     if (r.req && (r.req.from === STALL || STALL_ID.test(r.req.id))) {
       // The stall check's name and its ids are its alone: without its good mark, rejected whole, and
@@ -492,6 +495,14 @@ const message = (o: Outcome) => o.state === "done"
 
 // Once GitHub has it: the status file for Cain's own requests, and what Cain must hear.
 function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefined, unreadable: boolean, more: string[] = []) {
+  // A tap on his site leaves its name here and how it ended, never which thing; its link tells him. Cain hears his line
+  // before the status file is there, so a stop between the two says it twice and never not at all.
+  if (local && o.from === SITE) {
+    log(`${o.summary}: ${o.state}`);
+    if (o.state === "done" && o.tell) relay(cfg, o.tell);
+    writeAtomic(outcomeFile(cfg, o.id), JSON.stringify(o));
+    return;
+  }
   // Status files are for Cain's own requests, so an inbox file can't overwrite one.
   if (local) writeFileSync(outcomeFile(cfg, o.id), JSON.stringify(o));
   log(`${o.id} from ${o.from}: ${o.state}${o.reason ? ` (${o.reason})` : ""}`);
@@ -576,7 +587,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         // or the .next record a later start honours only when its commit landed), so a round undone after
         // planning never makes the real store look shrunken.
         const said = [p.note, p.made && `new: ${p.made.join(", ")}`].filter(Boolean).join("; ");
-        return { ...base, state: "done", ...(said ? { reason: said } : {}), ...(p.owed ? { owed: p.owed } : {}), ...(p.things ? { things: p.things } : {}) };
+        return { ...base, state: "done", ...(said ? { reason: said } : {}), ...(p.owed ? { owed: p.owed } : {}), ...(p.things ? { things: p.things } : {}), ...(p.tapped ? { tapped: p.tapped } : {}), ...(p.tell ? { tell: p.tell } : {}) };
       };
       // keyed: an inbox request with the stall check's good mark. A take that waits is planned again unkeyed.
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">, keyed = false): Outcome => {
@@ -712,7 +723,10 @@ function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | n
     if (!it.local) return;
     rmSync(it.local, { force: true });
     const before = !outcomes[i] && it.req ? book.get(it.req.id) : undefined;
-    if (before && !existsSync(outcomeFile(cfg, before.id))) writeFileSync(outcomeFile(cfg, before.id), JSON.stringify(before));
+    if (before && !existsSync(outcomeFile(cfg, before.id))) {
+      if (before.from === SITE && before.state === "done" && before.tell) relay(cfg, before.tell);
+      writeFileSync(outcomeFile(cfg, before.id), JSON.stringify(before));
+    }
   });
 }
 
