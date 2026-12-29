@@ -1,8 +1,9 @@
 // What Today says, worked out from his calendar and what needs him. Pure: the page only draws it. A thing the calendar
 // doesn't hold (a drive, a place, a read of work) is said to be missing or left out, never guessed.
 import type { DaysAhead } from "../../shared/calendar";
-import { awayLine, clash, cut, dayHeading, dayHere, dayOf, entries, isStreet, missing, nextOf, opens, over, plusDays, stale, stamp, todayAt, whole, type Day, type Entry } from "./calendar";
+import { AGAIN, awayLine, calendarNotice, clash, cut, dayHeading, dayHere, dayOf, entries, isStreet, missing, nextOf, opens, over, plusDays, stale, stamp, todayAt, whole, type Day, type Entry } from "./calendar";
 import { needTitle, type Need } from "./life";
+import { notice, type NoticeAction } from "./model";
 import { clock, longDate, madeWhen } from "./time";
 
 export interface Sky {
@@ -19,10 +20,30 @@ export interface Sky {
 
 const line = (...s: (string | false | null | undefined)[]) => s.filter(Boolean).join(" ");
 
-// `known`: whether what needs him is here at all. `why`: why there is no calendar, in one line.
-export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boolean, now: Date, why: string | null = null): Sky {
+// How many things need him. That nothing does is said only when everything that could hold one was checked.
+export const needsHead = (count: number, known: boolean, checked: boolean) => (!known ? "What needs you isn't here yet" : count || checked ? needTitle(count) : "What needs you couldn't all be checked");
+// What couldn't be, by name. `null`: all of it was.
+export const uncheckedLine = (names: readonly string[]): string | null => (names.length ? `Couldn't be checked just now: ${[names.slice(0, -1).join(", "), names.at(-1)].filter(Boolean).join(" and ")}.` : null);
+
+type Notice = { text: string; action: NoticeAction };
+// The one line of trouble, from both of what the page stands on: a failure of either is never hidden by the other, and
+// when both have one the age is the older copy's. A sign-in is first, since only he can do it.
+export function troubleOf(board: { condition: Parameters<typeof notice>[0]; reason: Parameters<typeof notice>[1]; made: string | null }, cal: { days: DaysAhead; reason: Parameters<typeof calendarNotice>[1]; offline: boolean } | null, now: Date): Notice | null {
+  const ofBoard = notice(board.condition, board.reason, board.made, now);
+  const ofDays = cal && calendarNotice(cal.days, cal.reason, cal.offline, now);
+  if (!ofBoard || !ofDays || !cal) return ofBoard ?? ofDays;
+  const made = [board.made, cal.days.made].filter((m): m is string => !!m).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+  const of = `The oldest of what is here is from ${madeWhen(made, now).replace(/^(at|on) /, "")}.`;
+  if (ofBoard.action === "signin" || ofDays.action === "signin") return { text: `Your sign-in ran out. ${of}`, action: "signin" };
+  if (board.condition === "offline" || board.reason === "offline") return { text: `No signal. ${of} ${AGAIN}`, action: "retry" };
+  return { text: `${notice(board.condition, board.reason, null, now)!.text} Your calendar has no update either. ${of}`, action: "retry" };
+}
+
+// `known`: whether what needs him is here at all. `why`: why there is no calendar, in one line. `checked`: whether
+// everything that could need him was looked at.
+export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boolean, now: Date, why: string | null = null, checked = true): Sky {
   const date = `${longDate(now)}.`;
-  const bare: Sky = { finding: known ? needTitle(needs.length) : "Nothing to show yet", asks: known, sub: line(date, why), aloud: why, place: null, next: null, day: null, empty: false, gaps: [] };
+  const bare: Sky = { finding: known ? needsHead(needs.length, known, checked) : "Nothing to show yet", asks: known, sub: line(date, why), aloud: why, place: null, next: null, day: null, empty: false, gaps: [] };
   if (!days) return bare;
   // More than a day old it may be wrong about today, so it says nothing about today, and that it doesn't is said here, so
   // no page can leave it out.
@@ -63,10 +84,10 @@ export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boo
 }
 
 // The screen's words for the ear. What may be missing comes before what was found. Money and health are never in it, and what is left out is said to be on the screen.
-export function spoken(sky: Sky, needs: readonly Need[], shown: number, known: boolean, note: string | null): string {
+export function spoken(sky: Sky, needs: readonly Need[], shown: number, known: boolean, note: string | null, unchecked: string | null = null): string {
   const said = needs.slice(0, shown).flatMap((n) => (n.aloud ? [/[.?!]$/.test(n.aloud) ? n.aloud : `${n.aloud}.`] : []));
   const same = said.filter((s, i) => said.indexOf(s) === i);
-  return line(note, ...sky.gaps, sky.aloud, known ? `${needTitle(needs.length)}.` : "What needs you isn't here yet.", ...same, same.length < needs.length && "The rest is on the screen.");
+  return line(note, ...sky.gaps, sky.aloud, unchecked, (!unchecked || !!needs.length) && `${needsHead(needs.length, known, !unchecked)}.`, ...same, same.length < needs.length && "The rest is on the screen.");
 }
 
 // --- the day strip -----------------------------------------------------------------------------------------------

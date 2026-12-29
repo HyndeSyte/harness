@@ -4,7 +4,7 @@ import { Linking, StyleSheet, View } from "react-native";
 import type { Act } from "../acts";
 import { useAloud } from "../aloud";
 import { useAnswering } from "../answering";
-import { calendarNotice, directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
+import { directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { AlertNotes, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
@@ -15,14 +15,14 @@ import { reloadPage } from "../components/Screen";
 import { DayStrip } from "../components/Strip";
 import { useBoard } from "../data";
 import { useGoThing } from "../go";
-import { FIRST, goodFor, moreLine, needs, needTitle, restful, dueLine, type Need, type Waiting } from "../life";
+import { FIRST, goodFor, moreLine, needs, oneEach, restful, dueLine, type Need, type Waiting } from "../life";
 import { useThings } from "../life-now";
 import { useLook, type AreaId } from "../look";
-import { askId, liveAsks, moreAsks, moreLine as moreInDiscord, needsYou, notice, toDoLine } from "../model";
+import { askId, liveAsks, moreAsks, moreLine as moreInDiscord, needsYou, toDoLine } from "../model";
 import { useOwed } from "../owed-live";
 import { useSheet } from "../sheet";
 import type { Item } from "../snapshot";
-import { skyOf, spoken } from "../today";
+import { needsHead, skyOf, spoken, troubleOf, uncheckedLine } from "../today";
 
 // The board's areas that are one of the nine parts of his life. Any other is not known here.
 const PART: Partial<Record<Item["area"], AreaId>> = { farm: "farm", family: "family", home: "home", vehicles: "home", money: "money", health: "health" };
@@ -36,7 +36,7 @@ export default function Today() {
   const calendar = useCalendar();
   const answering = useAnswering();
   const owed = useOwed();
-  const { things } = useThings();
+  const { live, things } = useThings();
   const { openItem, openTalk, openEvent } = useSheet();
   const goThing = useGoThing();
   const { two } = useContent();
@@ -49,24 +49,29 @@ export default function Today() {
   // What waits on him, from everywhere it can. His own list, when this device has it, is what the older list was.
   const rows = board ? liveAsks(board) : [];
   const older = board && !things ? needsYou(board) : [];
-  const taken = new Set((things ?? []).map((t) => t.t));
-  const asks: Waiting[] = rows.filter((r) => !taken.has(r.text)).map((r) => ({ id: askId(r), title: r.text, area: PART[board!.items.find((i) => i.id === r.item)?.area ?? "else"] }));
+  const areaOf = (words: string) => (things ?? []).find((t) => t.t === words || t.choice?.q === words)?.a;
+  const asks: Waiting[] = rows.map((r) => ({ id: askId(r), title: r.text, area: areaOf(r.text) ?? PART[board!.items.find((i) => i.id === r.item)?.area ?? "else"] }));
   asks.push(...older.map((i) => ({ id: i.id, title: board!.asks?.[i.id]?.question ?? i.title, area: PART[i.area] })));
   // Mail he may have answered since is not said to need him.
   const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
-  const list = needs({ things: things ?? [], asks, mail, today });
+  const list = oneEach(needs({ things: things ?? [], asks, mail, today }), things ?? [], asks);
+  // What could hold something for him and wasn't looked at, or is more than a day old. A part this site doesn't have is none.
+  const missed = [
+    (!board || (state.condition !== "ready" && state.condition !== "stale")) && "Cain's questions",
+    live && live.state !== "off" && (!live.body || stale(live.body, now)) && "your list",
+    owed.state !== "off" && !mail && "your mail",
+  ].filter((m): m is string => !!m);
+  const unchecked = uncheckedLine(missed);
   const known = !!board || !!things;
   const shown = all ? list : list.slice(0, FIRST);
   const seen = new Set(shown.map((n) => n.ref));
-  useSaw(rows.map(askId).filter((id) => seen.has(id)));
+  const shut = new Set(asks.filter((a) => a.area === "health").map((a) => a.id));
+  useSaw(rows.map(askId).filter((id) => seen.has(id) && !shut.has(id)));
 
   const none = days ? null : homeRow(calendar, now, answering.phase, settable(answering));
   const why = none && [none.title === "Your calendar" ? null : `${none.title}.`, none.line].filter(Boolean).join(" ");
-  const sky = skyOf(days, list, known, now, why);
-  // One line of trouble at most: a sign-in first, since only he can do it, then the calendar's own with its age.
-  const ofBoard = notice(state.condition, state.reason, board?.madeAt ?? null, now);
-  const ofDays = days ? calendarNotice(days, calendar.reason, calendar.offline, now) : null;
-  const note = ofBoard?.action === "signin" ? ofBoard : (ofDays ?? ofBoard);
+  const sky = skyOf(days, list, known, now, why, !unchecked);
+  const note = troubleOf({ condition: state.condition, reason: state.reason, made: board?.madeAt ?? null }, days && { days, reason: calendar.reason, offline: calendar.offline }, now);
   const again = () => void Promise.all([state.refresh(), calendar.refresh()]).catch(() => undefined);
   const waiting = state.condition === "loading" && !board;
   const more = board ? moreAsks(board) : 0;
@@ -74,12 +79,16 @@ export default function Today() {
   const open = (n: Need): (() => void) | undefined => {
     if (n.from === "mail") return () => router.push("/owed");
     if (n.from === "private") return () => router.push(`/part/${n.ref}`);
+    if (n.from === "ask" && shut.has(n.ref)) {
+      const item = older.find((i) => i.id === n.ref);
+      return item && board ? () => openItem(item, board) : () => router.push("/needs-you");
+    }
     const t = n.from === "thing" ? things?.find((x) => x.k === n.ref) : undefined;
     return t && (() => goThing(t));
   };
   // A thing on the older list: his answer goes to Cain in words, ready to send, and the thing itself is one tap away.
   const actsOf = (n: Need): Act[] => {
-    const item = n.from === "ask" && board ? older.find((i) => i.id === n.ref) : undefined;
+    const item = n.from === "ask" && board && !shut.has(n.ref) ? older.find((i) => i.id === n.ref) : undefined;
     if (!item || !board) return [];
     const ask = board.asks?.[item.id];
     return [
@@ -97,10 +106,15 @@ export default function Today() {
 
   const asking = (
     <View testID="needs">
-      {sky.asks || waiting ? null : <Head testID="needs-head">{known ? needTitle(list.length) : "What needs you isn't here yet"}</Head>}
+      {sky.asks || waiting ? null : <Head testID="needs-head">{needsHead(list.length, known, !unchecked)}</Head>}
+      {known && unchecked && !waiting ? (
+        <Say as="quiet" color={look.mute} testID="unchecked">
+          {unchecked}
+        </Say>
+      ) : null}
       {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow /> : null}
       {shown.map((n, i) => (
-        <NeedRow key={n.id} need={withLine(n)} row={n.from === "ask" ? rows.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} acts={actsOf(n)} last={i === shown.length - 1 && !rest.length} />
+        <NeedRow key={n.id} need={withLine(n)} row={n.from === "ask" && !shut.has(n.ref) ? rows.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} acts={actsOf(n)} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
       {more && board?.dmLink ? <OpenRow name={moreInDiscord(more)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
@@ -121,7 +135,7 @@ export default function Today() {
           ))}
         </>
       ) : null}
-      {things && known && restful(list, today) ? (
+      {things && !unchecked && restful(list, today) ? (
         <Say color={look.mute} style={styles.gap} testID="rest">
           {good.length ? "Or nothing. Nothing is late if you rest." : "Nothing is late if you rest."}
         </Say>
@@ -143,7 +157,7 @@ export default function Today() {
       {sky.gaps.join(" ")}
     </Say>
   ) : null;
-  const words = () => spoken(sky, list, FIRST, known, note?.text ?? null);
+  const words = () => spoken(sky, list, FIRST, known, note?.text ?? null, known ? unchecked : null);
   const side = day || free;
 
   return (

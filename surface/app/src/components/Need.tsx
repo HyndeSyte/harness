@@ -51,7 +51,7 @@ function AskRow({ need, row, results, now, last }: { need: Need; row: Row; resul
   const st = row.offer && a.phase !== "off" ? rowStatus(row, a.pending, results, now) : null;
   const choices = row.offer && a.phase === "ready" && (!st || st.status.open) ? row.offer.choices : [];
   return (
-    <Plain need={need} line={waitLine(row.posted, now)} last={last}>
+    <Plain need={need} line={[need.line, waitLine(row.posted, now)].filter(Boolean).join(". ")} last={last}>
       {st ? (
         <Say as="strong" color={st.status.done ? look.ink : look.mute} role="status" aria-live="polite" accessibilityLiveRegion="polite" style={{ marginTop: 6 }} testID={`need-${need.id}-status`}>
           {`${st.pending.label} · ${st.status.text}`}
