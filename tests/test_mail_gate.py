@@ -412,11 +412,11 @@ def test_a_school_date_with_a_conditional_subject_asks(s):
     assert family(s) == [] and buttons == ["Apply", "Leave it"]
 
 
-@pytest.mark.parametrize("after, on_", [("Hats are on sale.", True), ("Hat day was Oct 5.", True), ("Hat day was May 5.", False), ("", True)])
-def test_a_mail_with_nothing_conditional_in_it_still_goes_on_family(s, after, on_):      # May 5 may be the next one: nothing found is on it
+@pytest.mark.parametrize("after", ["Hats are on sale.", "Hat day was Oct 5.", "Hat day was May 5.", ""])
+def test_a_mail_with_nothing_conditional_in_it_still_goes_on_family(s, after):
     arrives(s, "Maple School news", f"Oct 1: Acorn hunt\nDec 10: Winter concert\nOct 2: Cider stand\n\n{after}", item("Winter concert", "2026-12-10"))
     [(_, buttons)] = told(s)
-    assert len(family(s)) == on_ and buttons == (["Undo"] if on_ else ["Apply", "Leave it"])
+    assert len(family(s)) == 1 and buttons == ["Undo"]
 
 
 def test_a_date_in_a_mail_longer_than_what_is_sent_asks(s):
