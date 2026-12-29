@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.17
+
+- **Return deadlines from your mail now go on the Family calendar, not your Gmail calendar.** A last day to return something, drop off a return or get a refund lands on Family by itself: no card and no tap, a free all-day entry with no reminder, with the same title as before.
+- **You hear about it in the same message as your other mail dates,** under "On the Family calendar", with *Undo these*. Undo takes it off Family, unless you've changed it there.
+- **Nothing moves.** Return dates already on your Gmail calendar stay there. A return date that's already on Gmail or Family gets nothing new.
+- **It needs the `calendar_changes` option on.** While that's off, a return date waits, and it never goes on your Gmail.
+- **Everything else is as before:** deadlines, renewals, deliveries and appointments still go on your Gmail calendar, and the kids' school mail keeps its own Family card.
+
 ## 0.29.16
 
 - **Nothing looks different yet, and no reminder is sent.** This is the calendar half of reminders on your phone. Harness can now tell your site how many minutes before each event your own calendar alerts you, or that you chose no alert.

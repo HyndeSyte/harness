@@ -45,6 +45,13 @@ card never guesses whose a date is. His reply that it's his own ("it's for me") 
 anywhere. Any other reply to a live card changes nothing. Every decision is one conditional change of the row's
 state, so only one of a tap, a reply and the stale check acts.
 
+A return deadline (0.29.17, his words: new return deadlines from his mail go on the Family calendar from now on): a
+window_closes date about a return, a return drop-off or a refund, from mail that isn't the kids', goes on Family by
+itself instead of his Gmail calendar, the same way: no card, a free all-day entry with no reminder, at "hm-" and the
+row's key (as school_dates.py writes its own), told in the same one message with one Undo once a read finds it as
+written. Only while Family can be written (the calendar_changes option); until then it waits. Both calendars are read
+first and one already there gets nothing; Undo takes it off only while it reads as sent.
+
 Google's own email about a failed run of the work holds script becomes a digest line.
 
 Kinds of mail he has said no to are skipped by name before anything reaches the engine (0.24.0,

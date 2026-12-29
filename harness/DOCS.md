@@ -1525,6 +1525,14 @@ school's address on a note about something else), the card offers *Family* and *
 a school-type sender never goes on your Gmail. Everything else is yours and goes on your Gmail
 calendar as before, and its message says so: "From your mail, on your Gmail calendar".
 
+**Return deadlines go on Family by themselves** (0.29.17). A last day to return something, drop off a
+return or get a refund (by the email's subject or what was found) goes on the Family calendar, not
+your Gmail, the same way your other mail dates land: no card and no tap, a free all-day entry with no
+reminder, told in the same message with *Undo these*, under "On the Family calendar". It needs the
+`calendar_changes` option on; while that's off, it waits and never goes on your Gmail. One already
+on your Gmail or Family (the same day, a name in common) gets nothing new, and one you've changed on
+Family is yours: *Undo these* leaves it. Return dates already on a calendar before this stay where they are.
+
 **The school's and teachers' dates go on Family with no tap** (the `school_dates` option, on unless you
 turn it off; `mail_dates` and `calendar_changes` have to be on too). You get one message for each email,
 with one *Undo*, once a read of Family finds the events. From 10 PM to 7 AM the event still goes on and only the
