@@ -90,7 +90,7 @@ class Second:
         quote = max(parts, key=lambda p: len(set(re.findall(r"\w+", what.lower())) & set(re.findall(r"\w+", p.lower()))),
                     default="")
         rows = numbered(user)
-        starts = school_dates._start(school_dates._blank(school_dates._undotted(quote))[2])
+        starts = school_dates._start(school_dates._blank(school_dates._undotted(quote))[2], what)
         return EngineResult("ok", {"happening": True, "starts": starts, "for_them": True, "kind": "date", "open": False, "quote": quote,
                                    "doubt": "", "sentences": [{"number": n, "open": any(w in x for w in self.opens)} for n, x in rows],
                                    **says}, "claude", "opus", 100, 20, 0.02)
