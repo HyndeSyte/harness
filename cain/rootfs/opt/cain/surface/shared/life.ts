@@ -109,6 +109,7 @@ const THING = {
   choice: [isPlainObject, "not a choice"],
   moved: DAY, from: line(90), on: DAY, end: among(ENDS), ended: DAY,
 } satisfies Record<keyof Thing, Rule>;
+export const THING_FIELDS: readonly string[] = Object.keys(THING);
 const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE } satisfies Record<keyof Duty, Rule>;
 const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more"] as const;
 
