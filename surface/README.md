@@ -1031,6 +1031,14 @@ it holds to: a last day never moves, a guess is said to be one, a part of his li
 on Today money is only "needs a look" and health isn't named at all, and nothing of either is read aloud. Pages read it by
 `app/src/life-now.ts`: the sealed copy on the device, or made-up things in the developer build.
 
+### Today
+
+The page the site opens on (`app/src/app/index.tsx`), worked out in `app/src/today.ts`: when to leave, or plainly that there
+is no drive, his day as a strip, then three things that need him and the rest behind one line. Each part stands without
+the others, and one line at most says what is wrong. A copy of the calendar over a day old says nothing about today. An
+empty day is said only when every calendar was read. Read out uses the device's own voice and leaves out money, health
+and every event's name, since a name may be a doctor's. The page that was here is now what Cain is doing, at `/cain`.
+
 ### Load
 
 A row for each part of his life (`app/src/app/load.tsx`, `app/src/components/Lane.tsx`): how many jobs stand every week as a

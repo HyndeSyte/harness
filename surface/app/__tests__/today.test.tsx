@@ -1,9 +1,28 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 import { momentOf, type DayEvent, type DaysAhead } from "../../shared/calendar";
+import type { Life } from "../../shared/life";
 import { dayOf, entries } from "../src/calendar";
+import { CALENDAR_OFF, CalendarContext, type Calendar } from "../src/calendar-live";
+import type { BoardState } from "../src/data";
+import { makeFixture, makeLife } from "../src/dev/fixture";
 import type { Need } from "../src/life";
+import { toBoard } from "../src/snapshot";
 import { skyOf, spoken, stripOf } from "../src/today";
 
 // Today on the days it is easy to get wrong: nothing on, a thing with no place, an old copy, no signal, no calendar.
+const mockPush = jest.fn();
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
+let mockWidth = 390;
+Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => mockWidth });
+let mockState: BoardState;
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
+let mockLife: Life | null = null;
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: null, things: mockLife && jest.requireActual("../src/life").laid(mockLife, [], "2027-01-05") }) }));
+
+import Today from "../src/app/index";
+import { SheetProvider } from "../src/sheet";
+import { ToastProvider } from "../src/toast";
 
 const now = new Date(2027, 0, 5, 9, 0);
 const at = (h: number, m = 0, day = 5) => momentOf(new Date(2027, 0, day, h, m).getTime());
@@ -92,5 +111,77 @@ describe("the strip", () => {
   test("a day with no times has none, and all day is no time", () => {
     expect(strip(daysOf([]))).toBeNull();
     expect(strip(daysOf([ev("l", "2027-01-05", "2027-01-06")]))).toBeNull();
+  });
+});
+
+const metrics = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 0, left: 0, right: 0, bottom: 0 } };
+const text = (id: string) => screen.getByTestId(id).textContent;
+const has = (id: string) => screen.queryByTestId(id) !== null;
+const show = (days: DaysAhead | null, { cal = {}, board = {}, life = null }: { cal?: Partial<Calendar>; board?: Partial<BoardState>; life?: Life | null } = {}) => {
+  cleanup();
+  mockLife = life;
+  mockState = { board: toBoard(makeFixture(now)), condition: "ready", reason: null, refreshing: false, now, refresh: async () => {}, ...board };
+  return render(
+    <CalendarContext.Provider value={{ ...CALENDAR_OFF, state: days ? "open" : "none", days, ...cal }}>
+      <SafeAreaProvider initialMetrics={metrics}>
+        <ToastProvider>
+          <SheetProvider>
+            <Today />
+          </SheetProvider>
+        </ToastProvider>
+      </SafeAreaProvider>
+    </CalendarContext.Provider>,
+  );
+};
+
+describe("the page", () => {
+  test("a drive: directions, the strip that opens the day, and what needs him under it", () => {
+    show(daysOf(withDrive));
+    expect(text("finding")).toBe("Leave by 10:00 AM for Thing a");
+    expect(has("directions")).toBe(true);
+    expect(has("note")).toBe(false);
+    expect(text("needs-head")).toMatch(/needs? you/);
+    act(() => void fireEvent.click(screen.getByTestId("strip")));
+    expect(mockPush).toHaveBeenCalledWith("/days");
+  });
+  test("three, then the rest behind one line with its nearest day, and all of them on one tap", () => {
+    show(daysOf([]), { life: makeLife(now) });
+    expect(screen.getAllByTestId(/^need-(thing|ask|private)-[^-]+$/)).toHaveLength(3);
+    expect(text("more")).toMatch(/^Two more, /);
+    act(() => void fireEvent.click(screen.getByTestId("more")));
+    expect(screen.getAllByTestId(/^need-(thing|ask|private)-[^-]+$/).length).toBeGreaterThan(3);
+    expect(text("more")).toBe("Show fewer");
+  });
+  test("an empty day offers up to three of his things and never says rest is fine when something is due", () => {
+    const life = makeLife(now);
+    show(daysOf([]), { life });
+    expect(text("finding")).toBe("Nothing on your calendar today");
+    expect(has("strip")).toBe(false);
+    expect(has("free")).toBe(true);
+    show(daysOf([]), { life: { ...life, things: [{ k: "due", t: "Post the form", a: "farm", who: "me", when: "now", by: "2027-01-05" }] } });
+    expect(has("rest")).toBe(false);
+    show(daysOf([]), { life: { ...life, things: [] } });
+    expect(text("rest")).toBe("Nothing is late if you rest.");
+    // With no list of his here, it can't know that nothing is late.
+    show(daysOf([]));
+    expect(has("rest")).toBe(false);
+  });
+  test("no signal: still today, with its age; one line of trouble, not two", () => {
+    show(daysOf(withDrive), { cal: { offline: true }, board: { condition: "offline" } });
+    expect(text("finding")).toBe("Leave by 10:00 AM for Thing a");
+    expect(text("note-text")).toMatch(/^No signal\. This is from /);
+    expect(screen.getAllByRole("status").filter((n) => /signal|offline/.test(n.textContent ?? ""))).toHaveLength(1);
+  });
+  test("nothing loaded: says so, and never that nothing needs him", () => {
+    show(null, { board: { board: null, condition: "failed", reason: "offline" } });
+    expect(document.body.textContent).not.toContain("Nothing needs you");
+    expect(text("finding")).toBe("Nothing to show yet");
+    expect(has("retry")).toBe(true);
+    show(null, { board: { board: null, condition: "loading" } });
+    expect(has("waiting")).toBe(true);
+    expect(document.body.textContent).not.toContain("Nothing needs you");
+    show(daysOf(withDrive), { board: { board: null, condition: "failed", reason: "slow" } });
+    expect(text("finding")).toBe("Leave by 10:00 AM for Thing a");
+    expect(text("needs-head")).toBe("What needs you isn't here yet");
   });
 });
