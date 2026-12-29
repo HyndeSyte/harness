@@ -170,8 +170,18 @@ def test_a_date_is_never_explained_by_its_own_name():
     assert not on("Concert", "11-09", f"{first} The book fair and the concert tickets are Nov 16.", first, fair, ("Concert tickets", "11-12"))
     two = "The concert rehearsal is Nov 9. The concert performance is Nov 10."
     assert not on("Concert", "11-09", two, two[:31], ("Performance", "11-10"))
-    assert on("Spring concert", "11-09", "The spring concert is Nov 9. The spring picnic is Nov 10.",
-    "The spring concert is Nov 9.", ("Spring picnic", "11-10"))
+
+
+@pytest.mark.parametrize("what, first, more, other", [
+    ("Concert", "The concert is Nov 9.", "The concert performance is Nov 10.", "Concert performance"),
+    ("Concert", "The concert is Nov 9.", "The performance is Nov 10.", "Concert performance"),
+    ("Concert", "The concert is Nov 9.", "The spring concert is Nov 10.", "Spring Concert"),
+    ("Spring Concert", "The spring concert is Nov 9.", "The concert is Nov 10.", "Concert"),
+    ("Spring concert", "The spring concert is Nov 9.", "The spring picnic is Nov 10.", "Spring picnic"),
+    ("Concert", "The concert is Nov 9.", "The performance is the next day.", "Concert performance")])
+def test_a_name_that_shares_a_word_with_this_dates_own_never_explains_its_day(what, first, more, other):
+    for text in (f"{first} {more}", f"{more} {first}"):
+        assert not on(what, "11-09", text, first, (other, "11-10"))
 
 
 @pytest.mark.parametrize("of", ["starting", "beginning", "commencing"])
@@ -185,17 +195,23 @@ def test_a_week_is_no_day(of):
     "is in the week (starting Nov 9)", "is some weekend near Nov 9", "is in the month from Nov 9", "is in the wk of Nov 9",
     "is the week's start, Nov 9",
     "is the Nov 9 weekend", "is in the Nov 9 school week", "is next week on Nov 9", "is in the week\nof Nov 9")] + [
-    ("The fair is Nov 9. It ends the week.", True), ("This week. The fair is Nov 9.", True), ("This week's fair is Nov 9.", True),
+    ("The fair is Nov 9. It ends the week.", True), ("This week. The fair is Nov 9.", True), ("This week's fair is Nov 9.", False),
     ("Weekly news: the fair is Nov 9.", True)])
 def test_any_week_that_leads_to_the_day_asks(text, on_):
     assert fair(text, text.split(". The ")[-1] if on_ else text) is on_
 
 
-def test_a_week_the_thing_is_named_for_is_no_word_for_when():
-    for what, text, on_ in (("Spirit Week", "Spirit Week starts Nov 9.", True), ("Camp week 3", "Camp: week 3 starts Nov 9.", True),
-                            ("Week 3 of camp", "Week 3 of camp starts Nov 9.", True), ("Spirit Week", "Spirit Week starts Nov 9. Hats on.\nSpirit Week begins Nov 9!", True),
-                            ("Spirit Week", "Spirit Week is the week of Nov 9.", False), ("Week of service", "Service is the week of Nov 9.", False)):
-        assert on(what, "11-09", text, text.split(". ")[0]) is on_
+@pytest.mark.parametrize("what, text", [
+    ("Spirit Week", "Spirit Week of Nov 9."), ("Spirit Week", "Spirit Week starts Nov 9."), ("Spirit Week", "Spirit Week is the week of Nov 9."),
+    ("Spirit Week", "Spirit Week starts Nov 9. Hats on.\nSpirit Week begins Nov 9!"),
+    ("Week 3", "Week 3 of Nov 9."), ("Camp week 3", "Camp week 3 of Nov 9."), ("Camp week 3", "Camp: week 3 starts Nov 9."), ("Week 3 of camp", "Week 3 of camp starts Nov 9."),
+    ("Harvest Weekend", "Harvest Weekend of Nov 9."), ("Reading Month", "Reading Month from Nov 9."), ("Spirit Week", "The week's spirit day is Nov 9."),
+    ("Week of service", "Service is the week of Nov 9.")])
+def test_a_week_the_thing_is_named_for_asks_like_any_other(what, text):
+    assert not on(what, "11-09", text, text.split(". ")[0])
+
+
+def test_a_week_in_another_sentence_is_no_word_for_when():
     assert fair("The fair ends the week. It is Nov 9.", "The fair ends the week. It is Nov 9.")          # another sentence's week
 
 
