@@ -15,9 +15,9 @@ from test_school_dates import family, get, item, options, raw, s, tap, tick, tol
 
 SHOP = "orders@walmart.example"
 AMAZON = "returns@amazon.example"
-RETURN = item("Walmart return: Lamp", "2026-11-20", kind="window_closes", school=False, sure=False)
+RETURN = item("Walmart return window: Lamp", "2026-11-20", kind="window_closes", school=False, sure=False)
 DROP_OFF = item("Amazon return drop-off: Desk lamp", "2026-11-25", kind="window_closes", school=False, sure=False)
-ON_FAMILY = ["20261120 Last day: Walmart return: Lamp"]
+ON_FAMILY = ["20261120 Last day: Walmart return window: Lamp"]
 
 
 def order(s, subject, *items, frm=SHOP, text="Thanks for your order."):
@@ -32,20 +32,20 @@ def test_a_return_window_from_an_order_lands_on_family_with_its_receipt_and_undo
     order(s, "Your Walmart order", RETURN)
     assert family(s) == ON_FAMILY and s.google.live() == {}      # nothing on Gmail
     [(text, buttons)] = told(s)
-    assert text.startswith("<b>From your mail, on the Family calendar:</b>\nFri Nov 20: Last day: Walmart return: Lamp")
+    assert text.startswith("<b>From your mail, on the Family calendar:</b>\nFri Nov 20: Last day: Walmart return window: Lamp")
     assert "Gmail" not in text and buttons == ["Undo these"]
     [(_, ics)] = s.icloud.events.values()
     assert "TRANSP:TRANSPARENT" in ics and "VALARM" not in ics and "DTSTART;VALUE=DATE:20261120" in ics
     assert "UID:hm-" in ics                                        # ours, as school_dates writes its own
-    assert rows(s) == {"Walmart return: Lamp": (mail_dates.FAMILY_AUTO, "live")}
+    assert rows(s) == {"Walmart return window: Lamp": (mail_dates.FAMILY_AUTO, "live")}
 
 
-def test_a_drop_off_window_by_its_subject_goes_on_family_too(s):
+def test_a_drop_off_window_goes_on_family_by_its_own_title_never_by_its_subject(s):
     order(s, "Your return drop-off code", item("Drop-off window", "2026-11-24", kind="window_closes", school=False,
                                                sure=False), frm=AMAZON)
-    assert family(s) == ["20261124 Last day: Drop-off window"] and s.google.live() == {}
+    assert family(s) == [] and s.google.titles() == ["Last day: Drop-off window"]       # the cut: no subject fallback
     order(s, "Your Amazon order", DROP_OFF, frm=AMAZON)
-    assert "20261125 Last day: Amazon return drop-off: Desk lamp" in family(s)
+    assert family(s) == ["20261125 Last day: Amazon return drop-off: Desk lamp"]
 
 
 def test_an_ordinary_delivery_date_and_a_renewal_still_land_on_gmail(s):
@@ -62,7 +62,7 @@ def test_undo_takes_the_family_entry_off(s):
     order(s, "Your Walmart order", RETURN)
     told(s)
     assert tap(s, "Undo these").startswith("Taking those off")
-    assert family(s) == [] and rows(s)["Walmart return: Lamp"][1] == "undone"
+    assert family(s) == [] and rows(s)["Walmart return window: Lamp"][1] == "undone"
 
 
 def test_undo_leaves_one_he_changed(s):
@@ -71,7 +71,7 @@ def test_undo_leaves_one_he_changed(s):
     path = next(iter(s.icloud.events))
     s.icloud.human_edit(path, "END:VEVENT", "DESCRIPTION:Receipt in the drawer\r\nEND:VEVENT")
     tap(s, "Undo these")
-    assert family(s) == ON_FAMILY and rows(s)["Walmart return: Lamp"][1] == "hands_off"
+    assert family(s) == ON_FAMILY and rows(s)["Walmart return window: Lamp"][1] == "hands_off"
 
 
 def test_a_return_date_already_on_family_is_not_added_twice(s):
@@ -107,11 +107,11 @@ def test_with_mail_dates_off_nothing_is_written(s):
 def test_without_family_writes_it_takes_the_old_route_to_gmail(s):
     s.md.family_on = lambda: False                                 # calendar_changes off
     order(s, "Your Walmart order", RETURN)
-    assert family(s) == [] and s.google.titles() == ["Last day: Walmart return: Lamp"]
+    assert family(s) == [] and s.google.titles() == ["Last day: Walmart return window: Lamp"]
     [(text, buttons)] = told(s)
     assert text.startswith("<b>From your mail, on your Gmail calendar:</b>\nFri Nov 20: Last day: Walmart return")
     assert buttons == ["Undo these"]
-    assert rows(s)["Walmart return: Lamp"] == (mail_dates.GMAIL_CAL, "live")
+    assert rows(s)["Walmart return window: Lamp"] == (mail_dates.GMAIL_CAL, "live")
     s.md.family_on = lambda: True
     tick(s, minutes=2)
     assert family(s) == [] and len(s.google.live()) == 1           # nothing moves, nothing is added
@@ -127,9 +127,12 @@ def test_kids_mail_about_a_return_keeps_its_family_card():
 
 
 def test_only_a_return_window_is_a_return():
-    assert mail_dates.is_return("window_closes", "Your order", "Walmart return: Lamp")
-    assert mail_dates.is_return("window_closes", "Refund request received", "Last day")
+    assert mail_dates.is_return("window_closes", "Your order", "Walmart return window: Lamp")
+    assert not mail_dates.is_return("window_closes", "Refund request received", "Last day")    # the cut: no subject
     assert not mail_dates.is_return("window_closes", "Refund request received", "Last day", alone=False)
+    assert mail_dates.is_return("window_closes", "Your order", "Last day to return")
+    assert not mail_dates.is_return("window_closes", "Your order", "Last day to return", alone=False)
+    assert not mail_dates.is_return("window_closes", "Your order", "Walmart return: Lamp")    # no plain shape
     assert not mail_dates.is_return("window_closes", "Refund request received", "Lamp")    # not generic
     assert not mail_dates.is_return("deadline", "Your return", "Ship it back")
     assert not mail_dates.is_return("window_closes", "Your order", "Amazon price match: PC parts")
@@ -141,7 +144,7 @@ def test_one_mail_with_both_is_told_in_one_message_with_one_undo(s):
     assert family(s) == ON_FAMILY and s.google.titles() == ["On: Walmart delivery: Rug"]
     [(text, buttons)] = told(s)
     assert text.startswith("<b>From your mail, on your Gmail calendar:</b>\nThu Nov 12: On: Walmart delivery: Rug\n"
-                           "<b>On the Family calendar:</b>\nFri Nov 20: Last day: Walmart return: Lamp")
+                           "<b>On the Family calendar:</b>\nFri Nov 20: Last day: Walmart return window: Lamp")
     assert buttons == ["Undo these"]
     tap(s, "Undo these")
     assert family(s) == [] and s.google.live() == {}
@@ -182,7 +185,7 @@ def test_an_email_with_a_return_and_another_window_sends_only_the_return(s):
 
 
 def moved(day):
-    return item("Walmart return: Lamp", day, kind="window_closes", school=False, sure=False, moved=True)
+    return item("Walmart return window: Lamp", day, kind="window_closes", school=False, sure=False, moved=True)
 
 
 def test_a_moved_return_on_gmail_asks_and_moves_it_there(s):
@@ -198,51 +201,58 @@ def test_a_moved_return_on_gmail_asks_and_moves_it_there(s):
     assert family(s) == [] and [e["start"]["date"] for e in s.google.live().values()] == ["2026-11-27"]
 
 
-def family_old_told(s):
-    said = told(s)
-    assert [buttons for _, buttons in said] == [[]]
-    [(text, _)] = said
-    assert text.startswith("<b>From your mail, a new return date:</b>\nLast day: Walmart return: Lamp, Fri Nov 20, "
-                           "to Fri Nov 27\n")
-    assert "The Family calendar still shows Fri Nov 20; you can change it there." in text
-    return text
+def reschedule_off_family(s, before):
+    """The cut: a reschedule is never written to Family by itself, nor matched against an entry there. Family is
+    left as it was, no message says Family still shows the old date, and the new date takes the Gmail route."""
+    assert s.icloud.events == before
+    assert all("still shows" not in text for text, _ in told(s))
+    assert s.google.titles() == ["Last day: Walmart return window: Lamp"]
+    assert sorted(r[:] for r in s.ledger.db.execute("SELECT cal, state FROM mail_dates")) == \
+        [("", "live"), (mail_dates.FAMILY_AUTO, "live")]
 
 
-def test_a_moved_return_on_family_is_told_once_and_nothing_is_written(s):
+def test_a_moved_return_on_family_is_never_written_to_family_by_itself(s):
     order(s, "Your Walmart order", RETURN)
     told(s)
     before = dict(s.icloud.events)
     order(s, "Your Walmart return window changed", moved("2026-11-27"))
-    family_old_told(s)
-    assert s.icloud.events == before and s.google.live() == {}      # nothing moved, nothing new
-    assert sorted(r[:] for r in s.ledger.db.execute("SELECT cal, state FROM mail_dates")) == \
-        [(mail_dates.FAMILY_AUTO, "live"), (mail_dates.FAMILY_AUTO, "skipped")]
+    reschedule_off_family(s, before)
     tick(s, minutes=2)
-    tick(s, hours=1)                                                # two more passes: said once
-    assert told(s) == [] and s.icloud.events == before
-    assert s.ledger.db.execute("SELECT COUNT(*) FROM mail_dates WHERE state='skipped'").fetchone()[0] == 1
+    tick(s, hours=1)
+    assert s.icloud.events == before and len(s.google.live()) == 1
 
 
-def test_a_moved_return_on_family_with_family_down_is_told_and_nothing_is_written(s):
+def test_a_moved_return_on_family_with_family_down_is_never_written_to_family(s):
     order(s, "Your Walmart order", RETURN)
     told(s)
     before = dict(s.icloud.events)
     s.icloud.down = True
     order(s, "Your Walmart return window changed", moved("2026-11-27"))
-    family_old_told(s)
     s.icloud.down = False
     tick(s, minutes=2)
-    assert told(s) == [] and s.icloud.events == before and s.google.live() == {}
+    reschedule_off_family(s, before)
 
 
-def test_a_moved_return_whose_family_entry_he_edited_is_told_and_nothing_is_written(s):
+def test_a_moved_return_whose_family_entry_he_edited_is_never_written_to_family(s):
     order(s, "Your Walmart order", RETURN)
     told(s)
     s.icloud.human_edit(next(iter(s.icloud.events)), "END:VEVENT", "DESCRIPTION:Receipt in the drawer\r\nEND:VEVENT")
     before = dict(s.icloud.events)
     order(s, "Your Walmart return window changed", moved("2026-11-27"))
-    family_old_told(s)
-    assert s.icloud.events == before and s.google.live() == {}
+    reschedule_off_family(s, before)
+
+
+def test_a_reschedule_of_another_item_from_the_same_shop_never_names_the_family_one(s):
+    order(s, "Your Walmart order", RETURN)
+    told(s)
+    before = dict(s.icloud.events)
+    rug = item("Walmart return window: Rug", "2026-11-27", kind="window_closes", school=False, sure=False, moved=True)
+    order(s, "Your Walmart return window changed", rug)
+    said = told(s)
+    assert all("Lamp" not in text for text, _ in said)
+    assert rows(s)["Walmart return window: Rug"][1] != "skipped"
+    assert rows(s)["Walmart return window: Rug"][0] != mail_dates.FAMILY_AUTO
+    assert s.icloud.events == before and family(s) == ON_FAMILY       # Lamp's Family entry unchanged
 
 
 @pytest.mark.parametrize("subject, what", [
@@ -260,8 +270,29 @@ def test_without_positive_evidence_of_a_purchase_return_it_goes_to_gmail(s, subj
 
 
 @pytest.mark.parametrize("what", ["Return to Amazon: headphones", "Return to Target: lamp"])
-def test_a_return_to_a_shop_goes_to_family(s, what):
+def test_a_return_to_somewhere_is_no_longer_a_return(s, what):
     order(s, "Your order", item(what, "2026-11-20", kind="window_closes", school=False, sure=False))
+    assert family(s) == [] and s.google.titles() == [f"Last day: {what}"]         # the cut: goes to Gmail as before
+
+
+@pytest.mark.parametrize("subject, what", [
+    ("Your appointment", "Return to clinic: follow-up paperwork"),
+    ("Important: back to work", "Return to your office"),
+    ("Return to the office", "Return deadline"),
+    ("Return trip", "Return window"),
+    ("Your settlement: action needed", "Return signed settlement papers"),
+    ("Your records request: action needed", "Return medical release form"),
+    ("Your Walmart order", "Walmart return: Lamp"),                 # no plain purchase-return shape: accepted narrowing
+])
+def test_the_cut_keeps_these_off_family(s, subject, what):
+    order(s, subject, item(what, "2026-11-20", kind="window_closes", school=False, sure=False))
+    assert family(s) == [] and s.google.titles() == [f"Last day: {what}"]
+    assert rows(s)[what] == ("", "live")
+
+
+@pytest.mark.parametrize("what", ["Walmart return window: Lamp", "Last day to return: Lamp", "Return by: Lamp"])
+def test_the_cut_still_sends_these_to_family(s, what):
+    order(s, "Your Walmart order", item(what, "2026-11-20", kind="window_closes", school=False, sure=False))
     assert family(s) == [f"20261120 Last day: {what}"] and s.google.live() == {}
 
 
@@ -274,7 +305,7 @@ def test_a_put_with_no_answer_is_read_again_and_found(s):
 
 
 def test_a_put_with_no_answer_and_no_read_says_it_may_be_there(s, monkeypatch):
-    soon = item("Walmart return: Lamp", "2026-10-23", kind="window_closes", school=False, sure=False)
+    soon = item("Walmart return window: Lamp", "2026-10-23", kind="window_closes", school=False, sure=False)
 
     def lost(href, ics):
         s.icloud.down = True                                        # and then nothing answers
@@ -282,9 +313,9 @@ def test_a_put_with_no_answer_and_no_read_says_it_may_be_there(s, monkeypatch):
     monkeypatch.setattr(s.md.family, "put_new", lost)
     order(s, "Your Walmart order", soon)
     [(text, _)] = told(s)
-    assert "Fri Oct 23: Last day: Walmart return: Lamp" in text and "didn't answer" in text
+    assert "Fri Oct 23: Last day: Walmart return window: Lamp" in text and "didn't answer" in text
     assert "can't tell yet whether it's on the Family calendar or not" in text and "isn't on any calendar" not in text
-    assert waiting(s, "Walmart return: Lamp")["maybe"] is True
+    assert waiting(s, "Walmart return window: Lamp")["maybe"] is True
 
 
 def test_two_emails_with_the_same_return_in_one_pass_write_it_once(s):
@@ -310,7 +341,7 @@ def test_a_write_whose_answer_was_lost_is_told_on_the_next_pass(s):
     assert family(s) == ON_FAMILY
     [(text, buttons)] = told(s)
     assert text.startswith("<b>From your mail, on the Family calendar:</b>\nFri Nov 20: Last day: Walmart return")
-    assert buttons == ["Undo these"] and rows(s)["Walmart return: Lamp"] == (mail_dates.FAMILY_AUTO, "live")
+    assert buttons == ["Undo these"] and rows(s)["Walmart return window: Lamp"] == (mail_dates.FAMILY_AUTO, "live")
     tap(s, "Undo these")
     assert family(s) == []
 
@@ -319,10 +350,10 @@ def test_family_reads_failing_wait_then_tell_him_once(s):
     s.icloud.down = True
     order(s, "Your Walmart order", RETURN)
     assert family(s) == [] and s.google.live() == {} and told(s) == []
-    assert waiting(s, "Walmart return: Lamp")["why"] == "The Family calendar can't be read right now"
+    assert waiting(s, "Walmart return window: Lamp")["why"] == "The Family calendar can't be read right now"
     tick(s, hours=24)
     [(text, _)] = told(s)
-    assert "waiting for the Family calendar" in text and "Fri Nov 20: Last day: Walmart return: Lamp" in text
+    assert "waiting for the Family calendar" in text and "Fri Nov 20: Last day: Walmart return window: Lamp" in text
     tick(s, hours=2)
     assert told(s) == []                                            # once
     s.icloud.down = False
@@ -331,27 +362,27 @@ def test_family_reads_failing_wait_then_tell_him_once(s):
     assert family(s) == ON_FAMILY
     [(text, _)] = told(s)
     assert text.startswith("<b>From your mail, on the Family calendar:</b>")
-    assert waiting(s, "Walmart return: Lamp") == {}
+    assert waiting(s, "Walmart return window: Lamp") == {}
 
 
 def test_a_refused_put_close_to_its_day_tells_him_at_once(s, monkeypatch):
-    soon = item("Walmart return: Lamp", "2026-10-23", kind="window_closes", school=False, sure=False)
+    soon = item("Walmart return window: Lamp", "2026-10-23", kind="window_closes", school=False, sure=False)
     monkeypatch.setattr(s.md.family, "put_new", lambda href, ics: caldav.Outcome("failed", 403))
     order(s, "Your Walmart order", soon)
     [(text, _)] = told(s)
-    assert "Fri Oct 23: Last day: Walmart return: Lamp" in text and "turned the entry down" in text
+    assert "Fri Oct 23: Last day: Walmart return window: Lamp" in text and "turned the entry down" in text
     assert family(s) == [] and s.google.live() == {}
     monkeypatch.undo()
     tick(s, minutes=2)
     tick(s, minutes=2)
-    assert family(s) == ["20261023 Last day: Walmart return: Lamp"]
+    assert family(s) == ["20261023 Last day: Walmart return window: Lamp"]
     [(text, _)] = told(s)
     assert text.startswith("<b>From your mail, on the Family calendar:</b>")
 
 
 def test_undo_waits_while_family_writes_are_off(s):
     order(s, "Your Walmart order", RETURN,
-          item("Walmart return: Rug", "2026-11-21", kind="window_closes", school=False, sure=False))
+          item("Walmart return window: Rug", "2026-11-21", kind="window_closes", school=False, sure=False))
     told(s)
     s.md.family_on = lambda: False
     assert "the Family calendar entries come off once they're back on" in tap(s, "Undo these")
@@ -359,8 +390,8 @@ def test_undo_waits_while_family_writes_are_off(s):
     s.icloud.human_edit(path_of(s, "Rug"), "END:VEVENT", "DESCRIPTION:Box in the garage\r\nEND:VEVENT")
     s.md.family_on = lambda: True
     tick(s, minutes=2)
-    assert family(s) == ["20261121 Last day: Walmart return: Rug"]
-    assert rows(s)["Walmart return: Lamp"][1] == "undone" and rows(s)["Walmart return: Rug"][1] == "hands_off"
+    assert family(s) == ["20261121 Last day: Walmart return window: Rug"]
+    assert rows(s)["Walmart return window: Lamp"][1] == "undone" and rows(s)["Walmart return window: Rug"][1] == "hands_off"
 
 
 def test_undo_of_a_mixed_batch_with_google_down_still_takes_the_family_row_off(s):

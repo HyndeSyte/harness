@@ -50,14 +50,15 @@ window_closes date about a return, a return drop-off or a refund, from mail that
 itself instead of his Gmail calendar, the same way: no card, a free all-day entry with no reminder, at "hm-" and the
 row's key (as school_dates.py writes its own), told in the same one message with one Undo once a read finds it as
 written. Both calendars are read first and one already there gets nothing; Undo takes it off only while it reads as
-sent. Review fixes: only an item whose own title names a return (or a generic one, its email's only closing window, under
-a subject that does), never a tax return, a return trip or a price match; while Family can't be written at all
-(calendar_changes off) it takes the old route to his Gmail; a Family that can't be read or turns it down is retried,
-and he's told once after a day of waiting or 3 days before it. Last round: a moved return whose earlier entry is on
-his Gmail calendar asks Apply or Leave it there, as before; one whose earlier entry is on Family is never moved or
-written again, and he's told once that Family still shows the old date. A return needs positive evidence (no tax
-wording, fare, flight, upgrade, offer, trial or membership in the title or subject); a write with no answer is read
-back at its own address before he's told anything about it.
+sent. Only an item whose own title plainly names a purchase return ("Walmart return window: Lamp", "Last day to return:
+Lamp", "Return by: Lamp"), or a generic title that says return ("Return window") and is its email's only closing
+window; the subject never makes one count. Never a tax return, a return to the office, a return trip or a price match,
+in the title or the subject, nor tax wording, a fare, a flight, an upgrade, an offer, a trial or a membership. A
+rescheduled date is never written to Family by itself: it takes the usual route (a moved one whose earlier entry is on
+his Gmail calendar asks Apply or Leave it there, as before), and an entry on Family is never matched, moved or written
+by a reschedule. While Family can't be written at all (calendar_changes off) a return takes the old route to his
+Gmail; a Family that can't be read or turns it down is retried, and he's told once after a day of waiting or 3 days
+before it. A write with no answer is read back at its own address before he's told anything about it.
 
 Google's own email about a failed run of the work holds script becomes a digest line.
 
@@ -252,8 +253,8 @@ FAMILY_CAL, UNCLEAR, GMAIL_CAL = "family", "unclear", "gmail"
 FAMILY_AUTO = "family_auto"
 _RETURN = re.compile(r"\b(returns?|refunds?)\b", re.I)
 # Review fix: what says return but isn't a purchase going back (a return to the office or school, a return flight, a
-# non-refundable offer, a price match, a warranty). Any of these in a title, and it isn't a return. Last round: a
-# return "to" anywhere but a named non-purchase place is a shop ("Return to Target: lamp").
+# non-refundable offer, a price match, a warranty). Any of these in a title or its email's subject, and it isn't a
+# return.
 _NOT_RETURN = re.compile(
     r"\b(returns?\s+to\s+(the\s+)?(office|work|school|campus|class|duty)\b|"
     r"returns?\s+(flights?|trips?|journey|tickets?|travel|legs?|fares?)|non-?\s?refundable|"
@@ -263,18 +264,19 @@ _NOT_RETURN = re.compile(
 _VETO = re.compile(
     r"\b(tax(es)?|irs|(federal|state|amended)\s+returns?|filings?|e-?file[ds]?|fares?|flights?|upgrades?|offers?|"
     r"trials?|memberships?)\b", re.I)
-# A title that names some other closing window (an enrollment, an offer, a trial): not generic, so a subject that
-# says return never makes it one, and a return word beside it needs a plain purchase return (_PLAIN_RETURN).
+# A title that names some other closing window (an enrollment, an offer, a trial). Since the cut, is_return no longer
+# reads it: a title that isn't generic counts only when it plainly names a purchase return (_PLAIN_RETURN).
 _OTHER_WINDOW = re.compile(
     r"\b(enrol\w*|registration|register|application|apply|offers?|sale|deals?|discounts?|trials?|coupons?|promo\w*|"
     r"bookings?|reservations?|vote|voting|election|rsvp|membership|subscriptions?|tax\w*|flights?|price|"
     r"warrant(y|ies)|claims?|rebates?)\b", re.I)
-# Last round: what plainly names a purchase going back.
+# Last round: what plainly names a purchase going back ("Last day to return", "Return window", "Return by"). The cut:
+# the only shape a title that isn't generic can count by.
 _PLAIN_RETURN = re.compile(
     r"\b(last\s+day\s+(to|for)\s+returns?|returns?\s+(window|deadline|period|by|label|drop[\s-]?off)|"
-    r"returns?\s+to\s+[\w&'.-]+(\s+[\w&'.-]+)?\s*:|drop[\s-]?off\s+(your\s+|the\s+|a\s+)?returns?)\b", re.I)
-# Last round: a plainly generic title ("Return window", "Last day to return"), nothing but these words: only then can
-# the subject say what it is.
+    r"drop[\s-]?off\s+(your\s+|the\s+|a\s+)?returns?)\b", re.I)
+# Last round: a plainly generic title ("Return window", "Last day to return"), nothing but these words. The cut: it
+# counts only when it says return itself, never by its subject.
 _GENERIC_RETURN = frozenset({"return", "returns", "refund", "refunds", "window", "windows", "last", "final", "day", "date",
                       "to", "for", "by", "the", "a", "your", "deadline", "period", "closes", "closing", "ends",
                       "cutoff", "cut-off", "off", "drop", "drop-off", "dropoff", "request", "item", "items"})
@@ -286,7 +288,6 @@ CARD_KINDS = ("mail_dates_family", "mail_dates_skip", "mail_dates_gmail")
 CHECK_WAIT = timedelta(hours=1)       # an Apply whose calendars can't be read this long goes back to its card
 WAITING = "mail_family_wait:"         # review fix: + a return row's key: {"since", "why", "told"} while Family can't take it
 FAMILY_WAIT_TELL = timedelta(hours=24)  # a return date waiting this long for Family, or due in 3 days or less: he's told
-FAMILY_OLD = "family_old"              # last round: a moved return whose earlier entry is on Family: he's told, once
 ADDING = "mail_adding_at:"            # + a row's key: when his Apply moved it to to_family
 # His whole reply, trimmed, saying the date is his own: his Leave it, never a write anywhere.
 _MINE_REPLIES = frozenset({"it's for me", "that's for me", "this is for me", "it's mine", "that's mine", "mine",
@@ -452,26 +453,27 @@ def _generic(what: str) -> bool:
 
 def is_return(kind: str, subject: str, what: str, alone: bool = True) -> bool:
     """A return window from his mail (0.29.17): the last day to return, drop off a return or get a refund. Only on
-    positive evidence (last round): never with tax wording, a fare, a flight, an upgrade, an offer, a trial or a
-    membership in the title or the subject, nor a return to the office, a return flight, a price match or a warranty.
-    A plainly generic title ("Return window", "Last day") counts only when it's its email's only closing window
-    (`alone`) and it or the subject says return. Any other title must have a return word of its own, and beside another kind of window word
-    it must plainly name a purchase return."""
+    positive evidence: never with tax wording, a fare, a flight, an upgrade, an offer, a trial or a membership, a
+    return to the office, a return flight, a price match or a warranty in the title or the subject. A plainly generic
+    title ("Return window") counts only when it's its email's only closing window (`alone`) and says return itself;
+    the subject never makes one count. Any other title must have a return word of its own and plainly name a purchase
+    return (_PLAIN_RETURN: "Walmart return window: Lamp", "Last day to return: Lamp", "Return by: Lamp")."""
     if kind != "window_closes" or _NOT_RETURN.search(what or "") or _VETO.search(what or "") \
-            or _VETO.search(subject or ""):
+            or _NOT_RETURN.search(subject or "") or _VETO.search(subject or ""):
         return False
     if _generic(what):
-        return alone and (bool(_RETURN.search(what or "")) or _says_return(subject))
+        return alone and bool(_RETURN.search(what or ""))
     if not _RETURN.search(what or ""):
         return False
-    return not _OTHER_WINDOW.search(what or "") or bool(_PLAIN_RETURN.search(what or ""))
+    return bool(_PLAIN_RETURN.search(what or ""))
 
 
 def calendar_for(f: "Found", m: "Message", alone: bool = True) -> str:
     """The row's cal: the kids' (whose(), school_dates.py) first; then a return window, which goes on Family by
-    itself; else his Gmail (""). `alone`: the email has no other closing window."""
+    itself, unless the email says it was rescheduled (f.moved: a reschedule is never written to Family by itself);
+    else his Gmail (""). `alone`: the email has no other closing window."""
     cal = FAMILY_CAL if f.direct and f.proven else whose(m.sender, m.subject, f.what)
-    return FAMILY_AUTO if not cal and is_return(f.kind, m.subject, f.what, alone) else cal
+    return FAMILY_AUTO if not cal and not f.moved and is_return(f.kind, m.subject, f.what, alone) else cal
 
 
 def family_uid(key: str) -> str:
@@ -1629,15 +1631,10 @@ class MailDates:
                 break
             if row["batch"] == MOVED:
                 # 0.28.0: prose mail never moves his calendar by itself: one card, Apply or Leave it. A moved return
-                # whose earlier entry is on his Gmail calendar too. Last round: one whose earlier entry is on Family is
-                # never moved or written again; he's told once that Family still shows the old date (_tell_family_old).
+                # whose earlier entry is on his Gmail calendar too. An entry on Family is never matched (_movable).
                 got = self._movable(address, row, day)
                 if got is None:
                     break                          # Google is having trouble: next tick
-                if got and got[1] == FAMILY_OLD:
-                    if self.chat_id is not None:
-                        self._tell_family_old(row, got[0], day)
-                    continue                       # else no one to tell yet
                 if got and self.chat_id is not None:
                     self._ask_move(row, got[0], day)
                     continue
@@ -1834,9 +1831,8 @@ class MailDates:
 
     def _movable(self, address: str, row, day: date):
         """What a rescheduled email would move: (our earlier entry's row, its event), False when there's nothing of
-        ours to move (or he changed it, which makes it his), None when Google can't say. Last round: for a return
-        window, an earlier return entry of ours on Family gives (its row, FAMILY_OLD), never read or written; a date
-        that isn't a return never matches one there."""
+        ours to move (or he changed it, which makes it his), None when Google can't say. An entry of ours on Family
+        never matches: it's never read, moved or written from here."""
         today = self.ledger.now().astimezone(ZoneInfo(self.tz)).date()
         mine = _names(row["what"])
         for old in self.ledger.db.execute(
@@ -1845,8 +1841,6 @@ class MailDates:
             if not mine & _names(old["what"]):
                 continue
             if old["cal"] == FAMILY_AUTO:
-                if row["cal"] == FAMILY_AUTO:
-                    return old, FAMILY_OLD
                 continue
             state, e = self.google.look(address, old["event_id"])
             if state == "unknown":
@@ -1858,22 +1852,6 @@ class MailDates:
             self._versions[old["key"]] = e.get("etag") or ""
             return old, e
         return False
-
-    def _tell_family_old(self, row, old, day: date) -> None:
-        """Last round: a moved return whose earlier entry is on Family. Nothing is written or moved anywhere; one
-        message names it, the old date and the new, and says Family still shows the old one. The row is settled in the
-        same change as the message, so it's said once, a restart included."""
-        was = Found(old["what"], date.fromisoformat(old["day"]), old["kind"])
-        with self.ledger.tx() as db:
-            if db.execute("UPDATE mail_dates SET state='skipped' WHERE key=? AND state='found'",
-                          (row["key"],)).rowcount != 1:
-                return
-            self.ledger.event("mail_date_family_old", {"from": old["day"], "to": row["day"]}, db=db)
-            self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
-                f"<b>From your mail, a new return date:</b>\n{render.escape(title(was))}, {was.day:%a %b} {was.day.day}"
-                f", to {day:%a %b} {day.day}\nAn email says it changed. The Family calendar still shows "
-                f"{was.day:%a %b} {was.day.day}; you can change it there. I haven't written anything."))
-        log.info("mail date %s: rescheduled return, its entry is on Family: told", row["day"])
 
     def _ask_move(self, row, old, day: date, etag: str | None = None) -> None:
         """0.28.0: an email that says something was rescheduled is prose, so it never moves anything on his calendar
@@ -1922,8 +1900,6 @@ class MailDates:
         got = self._movable(address, row, day)
         if not got:
             return got
-        if got[1] == FAMILY_OLD:
-            return True                            # last round: never moved from here; _write_found tells him
         old, e = got
         kind = self._write_move(address, row, day, old, e.get("etag"))
         if kind != "ok":
