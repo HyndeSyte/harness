@@ -20,8 +20,8 @@ note() { echo "[image] $*" >&2; }
 
 # The made-up secrets (values only these tests know).
 BOT="MTEST0000000000000000000.GtEsT0.TeStbOtToKeNnOtReAl0000000000000"
-GH="ghp_TESTONLY0123456789abcdefABCDEF0123456"
-GEM="AIzaTESTONLY0123456789abcdefghijklmnopq"
+GH="ghp_TESTONLY0123456789abcdefABCDEF0123456"  # TESTONLY: made up, gitleaks:allow
+GEM="AIzaTESTONLY0123456789abcdefghijklmnopq"  # TESTONLY: made up, gitleaks:allow
 CODEX="eyJTESTONLY.codex.access.token.0123456789abcdefghij"
 PEMLINE="TESTONLYPEMLINE0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKL"
 # The bot token inside a header, base64-encoded as a tool result would show it.
