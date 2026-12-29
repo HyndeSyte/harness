@@ -996,9 +996,9 @@ describe("gemini seat", () => {
   test("consequential briefs use the flagship; a different answering model is named", async () => {
     reply = () => Response.json({ candidates: [{ content: { parts: [{ text: ok }] }, finishReason: "STOP" }], usageMetadata: {}, modelVersion: "gemini-3.6-flash" });
     const a = await geminiSeat({ key: KEY, base, schemaField: "responseJsonSchema" })(input({ brief: brief({ consequential: true }) }));
-    expect(seen[0].path).toContain("gemini-4-argon");
+    expect(seen[0].path).toContain("gemini-4-carbon");
     expect(seen[0].body.generationConfig.responseJsonSchema).toBeTruthy();
-    expect(a.model).toBe("gemini-4-argon (answered as gemini-3.6-flash)");
+    expect(a.model).toBe("gemini-4-carbon (answered as gemini-3.6-flash)");
   });
 
   test("the connection may stay silent past Bun's own 5 minutes: the seat's deadline is the limit", async () => {
@@ -1057,7 +1057,7 @@ describe("claude seat", () => {
       : { model: "claude-opus-5-5", stop_reason: "end_turn", content: [{ type: "text", text: `Checked. ${ok}` }], usage: { input_tokens: 100, output_tokens: 10 } });
     const a = await claudeSeat({ key: KEY, base })(input({ role: "facts-stand-in" }));
     expect(seen).toHaveLength(2);
-    expect(seen[0].body.output_config).toBeUndefined();
+    expect(seen[0].body.output_config).toEqual({ effort: "high" });   // the effort alone, no format
     expect(seen[0].body.tools[0]).toMatchObject({ type: "web_search_20250305", name: "web_search" });
     expect(seen[1].body.messages).toHaveLength(2);
     expect(a.cost_usd).toBeCloseTo((200 * 4 + 20 * 20) / 1e6 + 0.02);

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.16
+## 0.29.17
 
 - **Dates in plain sentences from your kids' school or a teacher can go on Family with no tap,** homework, tests and due dates too. Before, only dates in a list could. One model finds the dates. A second, stronger one reads the email afresh and says whether anything leaves the date open. If it does, or it isn't sure, you get a card as before.
 - **The second model answers for every sentence it's sent:** does this one leave the date open? One yes, or one sentence it didn't answer for, and you get a card. So does an email with more than 40 sentences. A word like "if" or "tentative" no longer decides by itself, so "If you have questions, email me" holds nothing.
@@ -23,6 +23,15 @@
 - **A school date from a sender Gmail can't prove gets a card,** and no longer goes on your own calendar without one.
 - **With `mail_dates` off, no email is read for dates and none is sent.** Before, off only stopped the writing.
 - **One email that can't be read no longer holds up the mail after it.** After three tries it's passed over, and you're told once.
+
+## 0.29.16
+
+- **Nothing looks different yet, and no reminder is sent.** This is the calendar half of reminders on your phone. Harness can now tell your site how many minutes before each event your own calendar alerts you, or that you chose no alert.
+- **It needs a small script in your Google account,** because Google shows your alert settings to you only. Until that script is there, Harness sends no minutes and says nothing about it.
+- **Harness never guesses.** If the script's answer is missing, damaged or over 2 hours old, no event has minutes. An event you just changed has none until the script looks again.
+- **A changed alert takes up to 15 minutes to count.** If you change only an event's alert, or your usual one, Google doesn't mark the event as changed, so it keeps its old minutes until the script looks again. That is 15 minutes at most while the script runs, and 2 hours at most if it is down.
+- **If the script worked once and stops, Harness's health says so**, and that clears by itself when it answers again. It answers every 30 minutes, so an hour's pause at Google is no fault: its last answer is good for 2 hours. Health also says so if Harness itself fails to work out an event's minutes; the other events keep theirs.
+- **The script keeps its answer in one private entry on January 1, 2001 on your Gmail calendar.** Harness never shows, copies or counts that entry.
 
 ## 0.29.15
 
