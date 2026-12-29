@@ -383,18 +383,19 @@ _WHICH_WEEK = re.compile(r"(?i)\b(?:(?:next|following) week|week (?:of|after|beg
 _BROKEN = re.compile(r" ?\n ?(?=[a-z])|(?<=,) ?\n ?(?=\S)|(?i:\b(next|this|last|the|of|on|or|and|to|through|until|till?|after|before|"
                      r"since|from|following|first|second|third|fourth|fifth|other|every|each|weeks?)) ?\n ?(?=\S)")
 # Words that don't tell one thing from another at a school. The school's and a teacher's own name don't either.
-_FILLER = frozenset("""a an and are as at be by for from has have in is it its my no not of off on or our out the their this to up us
-    we will with you your new next all day days class classes school schools event events meeting meetings date dates time am pm
-    grade grades student students child children kid kids family families parent parents week month morning afternoon evening
-    night tonight today tomorrow weekend special annual ms mrs mr dr miss coach""".split())
+_NOTHING = frozenset("""a an and are as at be by for from has have in is it its my no not of off on or our out the their this to up us
+    we will with you your new next all day days date dates time am pm week month morning afternoon evening night tonight today
+    tomorrow weekend special annual ms mrs mr dr miss coach""".split())             # nor do these name anything by themselves
+_FILLER = _NOTHING | frozenset("""class classes school schools event events meeting meetings grade grades student students
+    child children kid kids family families parent parents""".split())
 _OWN_NAME = re.compile(r"((?:\b[A-Z][\w'\u2019]+ ){1,3})School\b|\b(?:Ms|Mrs|Mr|Dr|Miss|Coach)\b\.? ([A-Z]\w+)")
 
 
-def _telling(text: str) -> set[str]:
+def _telling(text: str, but=_FILLER) -> set[str]:
     """The words of a text that tell what it's about, as stems: "plays" and "play" are one."""
     words = re.sub(rf"(?i)\b(?:{_MONTH}|{_WEEKDAY})", " ", text).casefold()
     return {re.sub(r"(?<=\w{3})[iye]$", "", re.sub(r"(?<=\w{3})(?:ing|ed|e?s)$", "", w))
-            for w in re.findall(r"\b[^\W\d_]{2,}", words) if w not in _FILLER}
+            for w in re.findall(r"\b[^\W\d_]{2,}", words) if w not in but}
 
 
 def _named(what: str, text: str) -> set[str]:
@@ -403,10 +404,10 @@ def _named(what: str, text: str) -> set[str]:
 
 
 def _sentences(text: str) -> list[tuple[int, int]]:
-    """From where to where each sentence goes, or each line where there is no full stop. One that a shortened word cuts in two
-    ("with Ms. Lee, Nov 10") is safe: a day in the second half still has to be a known one (_known)."""
+    """From where to where each sentence goes, or each line where there is no full stop. A capital and up to two letters before
+    the dot is a shortened word ("with Ms. Lee, Nov 10"): one cut in two would give its second day a sentence of its own."""
     out, start = [], 0
-    for e in re.finditer(r"[.!?]\s+(?![a-z])|\n|$", text):
+    for e in re.finditer(r"(?:[!?]|(?<!\b[A-Z])(?<!\b[A-Z][a-z])(?<!\b[A-Z][a-z][a-z])\.)\s+(?![a-z])|\n|$", text):
         if text[start:e.start()].strip():
             out.append((start, e.start()))
         start = e.end()
@@ -434,8 +435,8 @@ def _gives(quote: str, m, f, found=(), again: bool = False) -> str | None:
 
 def _settled(text: str, parts: list, at: tuple[int, int], sent: datetime, f, found, again: bool) -> list | None:
     """Where the quoted sentence (or more than one, from `at` to `at`) writes the date's day. None when it's not settled that
-    the day is this date's: it gives another, or its weekday may be another week's. And in an email with a second day: a day
-    is nobody's (_known), or the sentence has no word of the name. The words of the sentence right before count as well, if that
+    the day is this date's: it gives another, or its weekday may be another week's. And in an email with a second day: a bare
+    one is nobody's (_known), or the sentence has no word of the name. The words of the sentence right before count as well, if that
     gives no day."""
     first, last = at
     start, end = parts[first][0], parts[last][1]
@@ -458,15 +459,20 @@ def _settled(text: str, parts: list, at: tuple[int, int], sent: datetime, f, fou
 
 
 def _known(text: str, sent: datetime, f, found, again: bool) -> bool:
-    """Whether each day a sentence gives, but those gone by, is one of what the first reader found, by a word of its name in
-    that sentence that this date's own name hasn't; for a day code can't tell, the word alone. Never by the day alone: "Nov 16:
-    new date" may be about this one."""
+    """Whether a sentence with another day leaves this date alone, as far as code can tell. Each day it gives, but those gone by,
+    is one of what the first reader found, by a word of its name in that sentence that this date's own name hasn't; for a day
+    code can't tell, the word alone. Never by the day alone: "Nov 16: new date" may be about this one. Or it names something of
+    its own: any word but days, times, _NOTHING and the names found for other days ("No school Nov 26"). Whether that moves
+    this date is the second reader's to say, and nobody else's."""
     days, bare = {*mail_gate.coming(text, sent.date()), *(d for d, sure in mail_gate.spoken(text, sent) if sure)}, _DATE.sub("", text)
     if not days and bare != text and not _ANOTHER.search(bare) and not mail_gate._SPOKEN.search(bare):     # the newsletter's own
         return True
     mine, words = _telling(f.what), _telling(text)
     its = {x.day for x in found if (_telling(x.what) - (set() if again or x.day == f.day else mine)) & words}
-    return bool(its) and days <= its
+    names = " ".join(x.what for x in (f, *found) if x.day == f.day or x.day not in days)
+    for x in (mail_gate._SPOKEN, _ANOTHER, _CLOCK):
+        bare = x.sub(" ", bare)
+    return bool(its) and days <= its or bool(_telling(bare, _NOTHING) - _telling(names, _NOTHING))
 
 
 def _blank(text: str) -> tuple[list, list, str]:
