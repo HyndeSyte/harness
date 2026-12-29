@@ -3,6 +3,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useSyncExternalStore } from "react";
 import { browserOf, systemOf, WRITE_HEADER } from "./answers";
+import { eventAt } from "./calendar";
 
 const PATH = "/alerts";
 // Set while he has alerts on here, so ones the browser or a push service ended are put back or said to have stopped. It
@@ -223,14 +224,17 @@ export function setNotes(v: Partial<Notes> | null) {
 }
 export const useNotes = () => useSyncExternalStore((h) => (hearers.add(h), () => void hearers.delete(h)), () => notes, () => NONE);
 
-// A tapped alert, with the site already open.
-export function onAlertTap(go: () => void): () => void {
+// A tapped alert, with the site already open: a question's, or a reminder's with its event, or null when it named none.
+const PLACE = /^\/days(#.*)?$/;
+export function onAlertTap(go: () => void, day: (event: string | null) => void): () => void {
   const sw = typeof navigator === "undefined" ? undefined : navigator.serviceWorker;
   if (!sw) return () => {};
   const hear = (e: MessageEvent) => {
-    if ((e.data as { question?: unknown } | null)?.question !== true) return;
-    e.ports?.[0]?.postMessage(true); // taken: the worker needn't open the question itself
-    go();
+    const d = e.data as { question?: unknown; go?: unknown } | null, to = typeof d?.go === "string" ? PLACE.exec(d.go) : null;
+    if (d?.question !== true && !to) return;
+    e.ports?.[0]?.postMessage(true); // taken: the worker needn't open it itself
+    if (to) day(eventAt(to[1]));
+    else go();
   };
   sw.addEventListener("message", hear);
   return () => sw.removeEventListener?.("message", hear);

@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // @ts-ignore: a plain .mjs script, checked here by its behaviour.
-import { makeSw, OFF, shellOf, swProblems } from "./make-sw.mjs";
+import { bundle, makeSw, OFF, shellOf, swProblems } from "./make-sw.mjs";
 
 const ORIGIN = "https://app.example";
 const hash = (c: string) => c.repeat(32);
@@ -25,7 +25,7 @@ function distOf(mark: string) {
 }
 
 // The site, behind a sign-in: what a path answers, and every path asked.
-type Site = { dist: string; signedIn: boolean; up: boolean; slow?: Promise<void>; asked: string[] };
+type Site = { dist: string; signedIn: boolean; up: boolean; slow?: Promise<void>; gone?: string; asked: string[] };
 let site: Site;
 const store = new Map<string, Map<string, Response>>();
 
@@ -38,6 +38,7 @@ async function net(req: string | { url: string }, init: { redirect?: string } = 
     if (init.redirect === "error") throw new TypeError("redirected");
     return { ok: false, status: 0, type: "opaqueredirect" } as Response;
   }
+  if (site.gone === url.pathname) return new Response(null, { status: 410 });
   const path = decodeURI(url.pathname).slice(1);
   try {
     if (path) return new Response(readFileSync(join(site.dist, path)));
@@ -81,7 +82,7 @@ function workerOf(dist: string) {
     registration: {
       unregister: async () => void told.push("gone"),
       showNotification: async (...n: unknown[]) => void told.push(n),
-      pushManager: { getSubscription: async () => ({ unsubscribe: async () => void told.push("alerts off") }) },
+      pushManager: { getSubscription: async () => ({ endpoint: "https://push.example/1", unsubscribe: async () => void told.push("alerts off") }) },
     },
   };
   const text = readFileSync(join(dist, "sw.js"), "utf8").replace("SLOW_MS = 4000", "SLOW_MS = 5").replace("LONG_MS = 60_000", "LONG_MS = 100").replace("STUCK_MS = 2000", "STUCK_MS = 30").replace("FILL_MS = 120_000", "FILL_MS = 1000").replace("5000", "50");
@@ -95,7 +96,7 @@ function workerOf(dist: string) {
     return res;
   };
   const get = (path: string, mode = "navigate", method = "GET") => fire("fetch", { request: { url: ORIGIN + path, mode, method } });
-  return { fire, get, told, start: async () => (await fire("install"), await fire("activate")) };
+  return { fire, get, told, self: self as typeof self & { remind: { noted: (n: unknown[]) => Promise<void> } }, start: async () => (await fire("install"), await fire("activate")) };
 }
 
 const built = (mark: string) => {
@@ -293,11 +294,116 @@ describe("the service worker", () => {
     expect(await words(await w.get("/"))).toContain(`entry-${hash("a")}`);
   });
 
-  test("a push shows the fixed words and nothing else, whatever it carries; a tap opens the question", async () => {
+  // The worker with other reminder code in place of the built one (its own tests: __tests__/remind.test.ts).
+  const withRemind = (code: string) => {
+    const d = distOf("r");
+    writeFileSync(join(d, "sw.js"), readFileSync(join(d, "sw.js"), "utf8").replace("// REMIND-BEGIN\n", `// REMIND-BEGIN\n${code}\n`).replace("DECIDE_MS = 6000", "DECIDE_MS = 40"));
+    return workerOf(d);
+  };
+  const ICON = { icon: "/icons/icon-192.png" };
+  const PLAIN = ["Something on your calendar is coming up. Open to see.", { tag: "reminder", renotify: true, ...ICON, data: { url: "/days" } }];
+  const REMINDER = { title: "Zebra dentist, 2:30 PM", body: "Leave at 2:05 PM.", tag: "r:a1:2:3", url: "/days#event=a1" };
+  const SHOWN = [REMINDER.title, { tag: REMINDER.tag, renotify: true, ...ICON, data: { url: REMINDER.url }, body: REMINDER.body }];
+
+  test("a push shows what the phone worked out, then notes what was shown and says it; what the push carries is never read", async () => {
+    const w = withRemind(`self.remind = { decide: async () => ${JSON.stringify([REMINDER, { ...REMINDER, quiet: true }])}, noted: async (n) => self.clients.openWindow("noted " + n.length), say: async () => self.clients.openWindow("said") };`);
+    await w.fire("push", { data: { text: () => "private words" } });
+    expect(w.told.splice(0)).toEqual([SHOWN, [REMINDER.title, { ...(SHOWN[1] as object), renotify: false, silent: true }], "noted 2", "said"]);
+    // Each visit says what is still owed.
+    await w.fire("message", { data: "alerts?", ports: [] });
+    await w.fire("message", { data: "else", ports: [] });
+    expect(w.told).toEqual(["said"]);
+  });
+
+  test("never nothing: that code missing, throwing, slow or with nothing to show, or its words refused, the plain ones show, once", async () => {
+    for (const decide of ["", "() => { throw new Error('no'); }", "() => new Promise(() => {})", "async () => []", "async () => null", `async () => [${JSON.stringify({ ...REMINDER, title: "refused" })}]`]) {
+      const w = withRemind(decide && `self.registration.showNotification = ((f) => async (t, o) => { if (t === "refused") throw new Error(t); return f(t, o); })(self.registration.showNotification); self.remind = { decide: ${decide}, noted: async (n) => self.clients.openWindow("noted " + n.length), say: () => { throw new Error("no"); } };`);
+      await w.fire("push");
+      expect([decide, w.told]).toEqual([decide, decide ? [PLAIN, "noted 0"] : [PLAIN]]);
+    }
+  });
+
+  test("two pushes at once are taken one after the other, also when the first fails", async () => {
+    const w = withRemind(`let n = 0; const told = (t) => self.clients.openWindow(t); self.remind = { decide: async () => { const i = ++n; await told("in " + i); await new Promise((r) => setTimeout(r, 5)); return []; }, noted: () => told("noted"), say: async () => {} };`);
+    await Promise.all([w.fire("push"), w.fire("push")]);
+    expect(w.told).toEqual(["in 1", PLAIN, "noted", "in 2", PLAIN, "noted"]);
+  });
+
+  test("a reminder's tap opens its event: in the open page, or in a new one", async () => {
+    page = { answers: false, focus: async () => {}, navigate: async () => {} };
+    const w = withRemind(""), was = pages;
+    const tap = () => w.fire("notificationclick", { notification: { close: () => {}, data: { url: REMINDER.url } } });
+    await tap();
+    expect(w.told.splice(0)).toEqual([{ go: REMINDER.url }, "focus", `navigate ${REMINDER.url}`]);
+    delete page.navigate;
+    await tap();
+    expect(w.told.splice(0)).toEqual([{ go: REMINDER.url }, "focus", REMINDER.url]);
+    pages = "";
+    await tap();
+    expect(w.told).toEqual([REMINDER.url]);
+    pages = was;
+  });
+
+  test("the build puts the real reminder code in, which runs in a worker; the check knows when it isn't there", async () => {
+    const d = distOf("d"), read = () => readFileSync(join(d, "sw.js"), "utf8"), empty = read();
+    makeSw(d);
+    const text = read();
+    expect(swProblems(d)).toEqual([]);
+    makeSw(d);
+    expect(read()).toBe(text);
+    writeFileSync(join(d, "sw.js"), text.replace(/(REMIND-BEGIN\n).*(\n\/\/ REMIND-END)/s, "$1$2"));
+    expect(swProblems(d).join()).toMatch(/reminder code/);
+    writeFileSync(join(d, "sw.js"), empty.replace("// REMIND-BEGIN", ""));
+    expect(() => makeSw(d)).toThrow(/no place/);
+    // One function, so its names never meet the worker's own; and code that doesn't build is no build.
+    expect(text).toMatch(/REMIND-BEGIN\n\(\(\)\s*=>\s*\{/);
+    expect(() => bundle(join(d, "none.ts"))).toThrow(/could not be built/);
+    // No storage here, so nothing says which push it is: the vague words. It asks the site only for its count.
+    writeFileSync(join(d, "sw.js"), text);
+    site.asked = [];
+    const w = workerOf(d);
+    await w.fire("push");
+    expect([w.told, site.asked]).toEqual([[PLAIN], ["/alerts"]]);
+    // With storage (a stand-in: what one transaction reads and writes): the first push that finds the count is taken for a
+    // question's, and the count is kept, so the next, at the same count, is a reminder's.
+    const rows = new Map<string, unknown>(), ends: string[] = [];
+    const later = <T extends object>(r: T, on = "onsuccess") => (setTimeout(() => (r as Record<string, (() => void) | undefined>)[on]?.(), on === "onsuccess" ? 0 : 5), r);
+    const open = (db: string) => {
+      expect(db).toBe("cain-answers");
+      const transaction = (name: string, mode: string) => {
+        const objectStore = (at: string) => ({ get: (k: string) => later({ result: rows.get(k) }), put: (v: unknown, k: string) => mode === "readwrite" && rows.set(k, v), delete: (k: string) => mode === "readwrite" && rows.delete(k), ...(at === "device" && name === "device" ? null : { get: undefined }) });
+        return later({ objectStore }, "oncomplete");
+      };
+      return later({ result: { transaction, close: () => void ends.push("closed"), objectStoreNames: { contains: () => true } } });
+    };
+    Object.assign(globalThis, { indexedDB: { open } });
+    writeFileSync(join(site.dist, "alerts"), JSON.stringify({ asked: 3 }));
+    w.told.length = 0;
+    await w.fire("push");
+    expect(rows.get("reminded")).toEqual({ device: null, shown: [], owed: [], asked: 3 });
+    await w.fire("push");
+    const told = w.told.splice(0);
+    // What was shown is kept as owed, and said to the site at the next visit.
+    const at = Math.floor(Date.now() / 60_000);
+    await w.self.remind.noted([{ marks: [["r:a", [at, at + 10]]] }]);
+    expect(rows.get("reminded")).toEqual({ device: null, shown: [["r:a", expect.any(Number)]], owed: [[at, at + 10, 0]], asked: 3 });
+    site.asked = [];
+    await w.fire("message", { data: "alerts?", ports: [] });
+    expect(site.asked).toEqual(["/alerts/shown"]);
+    expect(rows.get("reminded")).toEqual({ device: null, shown: [["r:a", expect.any(Number)]], owed: [], asked: 3 });
+    // The site no longer knows this device: its kept copy goes.
+    rows.set("this", { id: "one", box: { privateKey: {} } }).set("calendar", { device: "one", inbox: "x", parcel: null });
+    site.gone = "/calendar";
+    await w.fire("push");
+    expect([...rows.keys()].sort()).toEqual(["reminded", "this"]);
+    delete (globalThis as { indexedDB?: unknown }).indexedDB;
+    expect(told).toEqual([["Cain has a question for you", { tag: "question", renotify: true, ...ICON, data: { url: "/question" } }], PLAIN]);
+    expect(ends.length).toBeGreaterThan(5);
+  });
+
+  test("a tap on a question's alert opens the question", async () => {
     page = { answers: true, focus: async () => {}, navigate: async () => {} };
     const w = workerOf(a);
-    await w.fire("push", { data: { text: () => "private words" } });
-    expect(w.told.splice(0)).toEqual([["Cain has a question for you", { tag: "question", renotify: true, icon: "/icons/icon-192.png" }]]);
     const tap = () => w.fire("notificationclick", { notification: { close: () => w.told.push("closed") } });
     await tap();
     expect(w.told.splice(0)).toEqual(["closed", { question: true }, "focus"]);

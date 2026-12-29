@@ -4,6 +4,8 @@ import { usePathname, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, View } from "react-native";
 import { look, news, onAlertTap, sawQuestions, setNotes, sinceNow, turnOff, turnOn, useNotes, type Alerts as State, type Look } from "../alerts";
+import { useCalendar } from "../calendar-live";
+import { useSheet } from "../sheet";
 import { RADII, SPACE, elevate, useTheme } from "../theme";
 import { Section } from "./Parts";
 import { Press } from "./Press";
@@ -126,11 +128,20 @@ export function AlertNotes() {
   );
 }
 
-// In the root: a tapped alert opens its question over whatever screen is open.
+// In the root: a tapped alert opens its question over whatever screen is open. A reminder's opens its event's sheet there;
+// with no days here to show it from, or another sheet up, which may hold words he hasn't sent, his days open behind it.
 export function AlertTaps() {
   const router = useRouter();
   const path = usePathname();
-  useEffect(() => onAlertTap(() => (path === "/question" ? router.setParams({ at: String(Date.now()) }) : router.push("/question"))), [path, router]);
+  const { open, openEvent } = useSheet(), here = !!useCalendar().days;
+  useEffect(
+    () =>
+      onAlertTap(
+        () => (path === "/question" ? router.setParams({ at: String(Date.now()) }) : router.push("/question")),
+        (k) => (k && here && !open ? openEvent({ k }) : path === "/days" ? undefined : router.push("/days")),
+      ),
+    [path, router, here, open, openEvent],
+  );
   return null;
 }
 

@@ -12,6 +12,10 @@ const mockRouter = { push: jest.fn(), replace: jest.fn(), dismissTo: jest.fn(), 
 jest.mock("expo-router", () => ({ useRouter: () => mockRouter, usePathname: () => mockPath, useLocalSearchParams: () => ({}) }));
 let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState }));
+const mockSheet = { open: false, openEvent: jest.fn() };
+jest.mock("../src/sheet", () => ({ ...jest.requireActual("../src/sheet"), useSheet: () => mockSheet }));
+let mockDays: object | null = null;
+jest.mock("../src/calendar-live", () => ({ ...jest.requireActual("../src/calendar-live"), useCalendar: () => ({ days: mockDays }) }));
 import Question from "../src/app/question";
 
 // A browser and the Worker, stood in for: what each allows, and every ask of the Worker.
@@ -488,6 +492,27 @@ test("a tapped alert with the site open goes to the question, once per tap", () 
   hear!({ data: { question: true } });
   expect([mockRouter.push.mock.calls.length, mockRouter.setParams.mock.calls.length]).toEqual([1, 1]);
   mockPath = "/";
+});
+
+test("a tapped reminder with the site open: its event's sheet over any screen; his days, with none here, no event named or a sheet up", () => {
+  const taken = jest.fn(), tap = (go: string) => (rerender(<AlertTaps />), hear!({ data: { go }, ports: [{ postMessage: taken }] }));
+  const { rerender } = render(<AlertTaps />);
+  mockDays = {};
+  tap("/days#event=a1");
+  expect([mockSheet.openEvent.mock.calls, mockRouter.push.mock.calls, taken.mock.calls.length]).toEqual([[[{ k: "a1" }]], [], 1]);
+  mockSheet.open = true;
+  tap("/days#event=a1");
+  mockSheet.open = false;
+  tap("/days");
+  mockDays = null;
+  tap("/days#event=a1");
+  expect(mockRouter.push.mock.calls).toEqual([["/days"], ["/days"], ["/days"]]);
+  mockPath = "/days";
+  tap("/days");
+  mockPath = "/";
+  // Nowhere else, whoever says so.
+  for (const to of ["https://example.com/days", "/daysx", "/", "/question"]) tap(to);
+  expect([mockSheet.openEvent.mock.calls.length, mockRouter.push.mock.calls.length, taken.mock.calls.length]).toEqual([1, 3, 5]);
 });
 
 const rows = [1, 2].map((n) => ({ text: `Question ${n}?`, link: `https://discord.com/channels/@me/${q(0)}/${q(n)}`, posted: new Date().toISOString(), item: null }));

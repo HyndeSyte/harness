@@ -1192,7 +1192,7 @@ in Edge), so every wait in both has a limit and a change must keep it (`app/scri
 ### Alerts
 
 A new question from Cain sends one alert to each device he turned on: "Cain has a question for you", and nothing
-else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its sending key is set. The switch is the
+else. (A reminder comes by the same push: Reminders, below.) The Worker's part (`worker/src/alerts.ts`) does nothing at all until its sending key is set. The switch is the
 last thing on Home (`app/src/components/Alerts.tsx`, `app/src/alerts.ts`).
 
 - **On and off are one tap, per device**, and the line says which this device is. Where alerts can't be on it says
@@ -1222,8 +1222,8 @@ last thing on Home (`app/src/components/Alerts.tsx`, `app/src/alerts.ts`).
   from its alert or otherwise. A push service says only that it took a push, not that the phone showed it, so one he saw only as an
   alert comes again too. On screen means on Home, Needs you or the alert's own page, within a minute of his opening it,
   coming back to it, an alert's tap, a touch or a key; a page left open says nothing.
-- **A push carries no payload**: the words are in `app/public/sw.js`, so neither the push service nor a lock screen
-  is told what he was asked. What a push service (Apple, Google, Mozilla or Microsoft) learns is that something was
+- **A push carries no payload**: the words are made on the device (`app/src/remind.ts`), so the push service is told
+  nothing of what it is for, and a lock screen not what he was asked. What a push service (Apple, Google, Mozilla or Microsoft) learns is that something was
   sent to that device, when, and the site's address, which the standard asks for as the sender's contact.
 - **A tap** opens `/question`: the question alone. Already answered, it is Home, saying so, but only when a
   whole view that came since the tap no longer holds it. With none (no signal, a weak one, an old view), it is
@@ -1252,6 +1252,34 @@ loses the key.
 **Going back on the site:** delete the key first, then deploy the off switch (`make-sw.mjs --off`, above). **Never put back
 a build from before alerts while the key is set.** Its service worker shows nothing for a push that still comes, and a
 browser ends the alerts of a site that does that a few times.
+
+### Reminders: the phone's part
+
+A push carries nothing, so the phone works out what it is for and words it, with no page open: `app/src/remind.ts`, which
+`scripts/make-sw.mjs` builds into `dist/sw.js` (`check-dist.mjs` fails one without it).
+
+- **Every push shows something**, or the iPhone ends the site's alerts. The worker takes one push at a time, gives the work
+  6 seconds, and when that fails, is late, finds nothing or its words can't be shown, says "Something on your calendar is
+  coming up. Open to see."
+- **Where the words come from.** This device's own sealed calendar, fetched at the push (2 seconds). When that fails, the
+  copy the calendar page keeps, if home made it in the last 20 minutes: in an older one the event may have moved, so the
+  words are the vague ones. An event is named only when those days have it due at this minute, by the rule home counts by
+  (`shared/due.ts`): "Dentist, 2:30 PM", "Leave at 2:05 PM." and the place; then "Leave now."; then that it started.
+  They show on a locked phone unless its own settings hide them.
+- **A question's or a reminder's?** GET `/alerts` gives `asked`, how many question alerts were sent (tries again apart).
+  Higher than at the last push: a question's, whose words show beside any reminder that is due. When nothing tells, the
+  vague words show while reminders are on: a look for nothing costs less than a missed appointment.
+- **Once with sound.** A push for one this phone showed already puts it in its place with no sound, in the words of now,
+  never the old ones. An event moved, in its start or its alert, is told again.
+- **The kept copy keeps the page's rules**: over three days old it is emptied, unopened; a device the site no longer counts
+  loses it; one wiped while the worker fetched stays wiped; an older parcel never replaces a newer.
+- **The word back.** What really showed is said to POST `/alerts/shown` as its pairs. Taken or refused as wrong (400): said
+  no more. 409: six times at most. No answer or no sign-in: again at each push and each visit, until 8 minutes past the
+  event's start.
+- **What the worker remembers** (`reminded`, beside the device's keys, for that device alone): which reminders it showed, by
+  the event's id and minutes, the words it still owes, `asked`, and whether reminders are on. No title and no place.
+- **A tap** opens the event's sheet over whatever page is open. With a sheet up already, which may hold typed words, the
+  calendar opens behind it.
 
 ### Reminders: the Worker's part
 
