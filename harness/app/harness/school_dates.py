@@ -457,7 +457,7 @@ def _settled(text: str, parts: list, at: tuple[int, int], sent: datetime, f, fou
     gives no day."""
     first, last = at
     start, end = parts[first][0], parts[last][1]
-    on = _one_day(text[start:end], sent, f.day, f.what)
+    on = _one_day(text[start:end], sent, f.day)
     if on is None:
         return None
     if not on and any(w["weekday"] for w in mail_gate._SPOKEN.finditer(text[start:end])):       # which week's, one above may say
@@ -469,7 +469,7 @@ def _settled(text: str, parts: list, at: tuple[int, int], sent: datetime, f, fou
         said = [re.sub(r"(?i)\b(?:mon|tues|wednes|thurs|fri|satur|sun)days\b", "", text[a:b]) for a, b in parts]     # a habit, no day
         dated = [any(x.search(t) for x in (_DATE, mail_gate._SPOKEN, _ANOTHER)) or bool(mail_gate.coming(t, sent.date())) for t in said]
         near = said[first - 1:last + 1] if first and not dated[first - 1] else said[first:last + 1]
-        rest = [i for i, t in enumerate(said) if dated[i] and not first <= i <= last and _one_day(t, sent, f.day, f.what) is None]
+        rest = [i for i, t in enumerate(said) if dated[i] and not first <= i <= last and _one_day(t, sent, f.day) is None]
         by = [y if not later and "\n" not in text[b:c] and len(y.split()) < 7 else ""                          # "So is the fair."
               for y, later, (_, b), (c, _) in zip(said[1:], dated[1:], parts, parts[1:])] + [""]
         if not name & _telling(" ".join(near)) or not all(_known(said[i], sent, f, found, again, by[i]) for i in rest):
@@ -479,20 +479,20 @@ def _settled(text: str, parts: list, at: tuple[int, int], sent: datetime, f, fou
 
 def _known(text: str, sent: datetime, f, found, again: bool, by: str = "") -> bool:
     """Whether a sentence with another day leaves this date alone, as far as code can tell. The names and the days in it have to fit
-    both ways. Each day it gives, but those gone by, is one of what the first reader found, by a word of its name there that this
-    date's own hasn't; for a day code can't tell, the word alone. And no word of this date's own name stands there, or in `by`, the
-    short sentence after it, but one those have too: "The fair is Nov 16, and so is the concert". Never by the day alone: "Nov 16:
-    new date" may be about this one. With no name found, it needs a word of its own: any but days, times, _NOTHING and the names
-    found for other days ("No school Nov 26"). Whether that moves this date is the second reader's alone to say."""
+    both ways. Each day it gives, but those gone by, is one of what the first reader found, by a word of its name there; for a
+    day code can't tell, the word alone. And no word of this date's own name stands in that one's, there, or in `by`, the short
+    sentence after it: "The fair is Nov 16, and so is the concert". Never by the day alone: "Nov 16: new date" may be about this
+    one. With no name found, it needs a word of its own: any but days, times, _NOTHING and the names found for other days ("No
+    school Nov 26"). Whether that moves this date is the second reader's alone to say."""
     days, bare = {*mail_gate.coming(text, sent.date()), *(d for d, sure in mail_gate.spoken(text, sent) if sure)}, _DATE.sub("", text)
     if not days and bare != text and not _ANOTHER.search(bare) and not mail_gate._SPOKEN.search(bare):     # the newsletter's own
         return True
     mine, words = set() if again else _telling(f.what), _telling(text)
-    its = [x for x in found if (x.day in days or not days) and (_telling(x.what) - mine) & words]
+    its = [x for x in found if (x.day in days or not days) and _telling(x.what) & words]
     names = " ".join(x.what for x in (f, *found) if x.day == f.day or x.day not in days)
     for x in (mail_gate._SPOKEN, _ANOTHER, _CLOCK):
         bare = x.sub(" ", bare)
-    if mine & (words | _telling(by)) - _telling(" ".join(x.what for x in its)):          # its own name, by a day not its own
+    if mine & (words | _telling(by) | _telling(" ".join(x.what for x in its))):          # its own name, by a day not its own
         return False
     return days <= {x.day for x in its} if its else not any(_telling(x.what) & words for x in (f, *found)) and bool(
         _telling(bare, _NOTHING) - _telling(names, _NOTHING))
@@ -508,15 +508,10 @@ def _blank(text: str) -> tuple[list, list, str]:
     return dates, said, "".join(bare)
 
 
-def _one_day(text: str, sent: datetime, day: date, what: str = "") -> list | None:
+def _one_day(text: str, sent: datetime, day: date) -> list | None:
     """Where this sentence writes this day as a date, on its own weekday if it names one, and near or with its year. None when
-    it gives another day, or this one in no way that code can tell. A week that `what` is named for ("Spirit Week", "Week 3") is
-    the thing, and no word for when."""
-    (dates, said, rest), own, w = _blank(text), {f"{day:%b}".lower(), "may"}, re.findall(r"\w+", what)
-    for a, b in zip(w, w[1:]):
-        if any(re.fullmatch("(?i)weeks?|weekend|month", x) and (y.isdigit() or _telling(y, _NOTHING)) for x, y in ((a, b), (b, a))):
-            rest = re.sub(rf"(?i)\b{a}\W+{b}\b", "\x01", rest)
-    rest = re.sub(r"(?i)\b(?:week|weekend|month)['\u2019]s (\w+)", lambda x: x[0] if not _telling(x[1]) & _telling(what) else "\x01", rest)
+    it gives another day, or this one in no way that code can tell."""
+    (dates, said, rest), own = _blank(text), {f"{day:%b}".lower(), "may"}
     if (_BESIDE.search(rest) or _ANOTHER.search(rest) or {x[:3].lower() for x in re.findall(rf"(?i)\b{_MONTH}", rest)} - own
             or set(re.findall(r"(?<!\d)20\d\d-\d\d-\d\d(?!\d)", rest)) - {str(day)}):
         return None
