@@ -62,11 +62,27 @@ def test_no_event_gets_a_guess():
     assert reminders.of(a, ev(), "", NOW + timedelta(days=14)) == UNKNOWN                     # past the days it looked at
     assert reminders.of(a, None, "", START) == UNKNOWN
     assert reminders.of(a, json.dumps({"id": "visit"}), "", START) == UNKNOWN
+    assert reminders.of(a, json.dumps({"id": "visit", "updated": "0001-01-01T00:00:00+14:00"}), "", START) == UNKNOWN
+    # Under way when it looked: its reminder is past. One that starts in that second still has it.
+    assert reminders.of(a, ev(), "", a.made - timedelta(seconds=1)) == UNKNOWN
+    assert reminders.of(a, ev(), "", a.made) == 30
+
+
+def test_only_an_alert_changed_keeps_the_old_minutes_until_the_script_looks_again():
+    """Google moves `updated` for the event, never for its reminders, so nothing in the event says they changed."""
+    before = ev(reminders={"useDefault": True})
+    after = ev(reminders={"useDefault": False, "overrides": [{"method": "popup", "minutes": 60}]})
+    old = answer(now=NOW + timedelta(minutes=15))
+    assert reminders.of(old, before, "", START) == reminders.of(old, after, "", START) == 30
+    assert reminders.of(answer(own=("visit=60",)), after, "", START) == 60
+    assert reminders.TRUST == timedelta(hours=2)                        # the longest it can last, with the script down
 
 
 @pytest.mark.parametrize("bad", [
     {"v": None}, {"v": "0"}, {"v": "2"}, {"usual": None}, {"usual": "?"}, {"usual": "x"}, {"usual": "-5"}, {"usual": "99999"},
     {"made": None}, {"made": "soon"}, {"made": "2027-01-05T14:00:00"}, {"until": None}, {"until": "2027-01-19T14:00:00"}, {"parts": None}, {"parts": "2"},
+    {"parts": "-1"}, {"parts": "+1"}, {"parts": " 1"}, {"parts": "0001"}, {"parts": ""},
+    {"made": "0001-01-01T00:00:00+14:00"}, {"until": "9999-12-31T23:59:59-14:00"},
     {"own": ("a=1  b=2",)}, {"own": ("a=1 a=2",)}, {"own": ("a",)}, {"own": ("a=40321",)}, {"own": ("",)},
 ])
 def test_an_answer_of_another_version_or_not_whole_is_no_answer(bad):
@@ -83,8 +99,8 @@ def test_no_entry_an_empty_one_or_an_old_one_is_no_answer():
     for e in (gone, empty):
         assert reminders.read(json.dumps(e), NOW) is None and not reminders.asked_for(json.dumps(e))
     assert not reminders.asked_for(None) and reminders.asked_for("not json") and reminders.asked_for(json.dumps(entry(v="0")))
-    assert answer(now=NOW + timedelta(hours=11, minutes=59)) and answer(now=NOW - timedelta(minutes=4))
-    assert answer(now=NOW + timedelta(hours=12, minutes=1)) is None and answer(now=NOW - timedelta(minutes=6)) is None
+    assert answer(now=NOW + timedelta(hours=1, minutes=59)) and answer(now=NOW - timedelta(minutes=4))
+    assert answer(now=NOW + timedelta(hours=2, minutes=1)) is None and answer(now=NOW - timedelta(minutes=6)) is None
 
 
 # -- in the message -----------------------------------------------------------------------------------------
@@ -121,6 +137,11 @@ def test_a_school_run_goes_by_its_own_block_and_a_block_at_another_time_isnt_the
 
 
 # -- in the real sync ---------------------------------------------------------------------------------------
+
+def ill(w, key=site_days.NO_MINUTES):
+    h = store(w).health(key)
+    return h is not None and not h.cleared_at
+
 
 OUT = "left out"                         # never the script's own "?", which must not reach his site
 
@@ -202,7 +223,7 @@ def test_an_answer_that_stops_coming_ends_every_minute_and_is_said_once(site):
     assert store(w).health(site_days.NO_MINUTES) is None                # never set up: nothing is missing
     answers(w)
     assert said(w) == {("Dentist", "me"): 30}
-    w.clock.advance(hours=12)
+    w.clock.advance(hours=3)
     settle(w, 20)
     assert said(w) == {("Dentist", "me"): OUT} and w.sent[-1]["read"]["alerts"] is None
     item = store(w).health(site_days.NO_MINUTES)
@@ -213,21 +234,47 @@ def test_an_answer_that_stops_coming_ends_every_minute_and_is_said_once(site):
     assert said(w) == {("Dentist", "me"): 30} and (item is None or item.cleared_at)
 
 
+@pytest.mark.parametrize("damaged", [False, True])
+def test_an_hour_google_paused_the_script_is_no_fault(site, damaged):
+    """It answers each hour and looks each quarter, so an hour's pause leaves an answer up to 2 hours 15 minutes old."""
+    w = site
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16), updated=z(w.clock() - timedelta(days=1))))
+    activate(w)
+    answers(w)
+    made = w.clock()
+    if damaged:
+        w.g.put(entry(made=made, own=("x",)))
+    w.clock.advance(hours=1, minutes=55)
+    tick(w, 20, 1)
+    assert said(w) == {("Dentist", "me"): OUT if damaged else 30} and not ill(w)
+    w.clock.advance(minutes=35)
+    tick(w, 20, 3)
+    assert said(w) == {("Dentist", "me"): OUT} and w.sent[-1]["read"]["alerts"] is None and not ill(w)
+    answers(w)
+    assert said(w) == {("Dentist", "me"): 30} and not ill(w)
+
+
+def test_an_answer_that_was_never_good_is_said_at_once(site):
+    w = site
+    activate(w)
+    answers(w, v="2")
+    assert ill(w)
+
+
 def test_an_entry_he_deleted_is_said_only_once_the_script_is_down_too(site):
     w = site
     w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16), updated=z(w.clock() - timedelta(days=1))))
     activate(w)
     answers(w)
-    said_so = lambda: (h := store(w).health(site_days.NO_MINUTES)) is not None and not h.cleared_at      # noqa: E731
     w.g.edit(ENTRY, status="cancelled")
     settle(w, 20)
-    assert said(w) == {("Dentist", "me"): OUT} and not said_so()    # the script puts it back within 15 minutes
-    w.clock.advance(hours=12)
+    assert said(w) == {("Dentist", "me"): OUT} and not ill(w)    # the script puts it back within 15 minutes
+    w.clock.advance(hours=3)
     settle(w, 20)
-    assert said_so() and w.sent[-1]["read"]["alerts"] is None
+    assert ill(w) and w.sent[-1]["read"]["alerts"] is None
     w.g.edit(ENTRY, status="confirmed")
     answers(w)
-    assert said(w) == {("Dentist", "me"): 30} and not said_so()
+    assert said(w) == {("Dentist", "me"): 30} and not ill(w)
 
 
 def test_a_script_he_stopped_himself_is_no_fault_and_stays_none(site):
@@ -262,14 +309,40 @@ def test_an_invitation_he_said_no_to_alerts_him_no_more(site):
     assert said(w) == {("Party", "me"): None, ("Lunch", "me"): 30}
 
 
-def test_minutes_that_cant_be_worked_out_never_hold_back_his_days(site, monkeypatch):
+def test_one_event_that_fails_has_none_and_is_told_and_the_rest_keep_theirs(site, monkeypatch, caplog):
+    w, of = site, reminders.of
+    for eid, title in (("dentist1", "Dentist"), ("lunch1", "Lunch")):
+        w.g.put(timed(eid, title, at(TOMORROW, 15), at(TOMORROW, 16), updated=z(w.clock() - timedelta(days=1))))
+    activate(w)
+    monkeypatch.setattr(reminders, "of", lambda a, raw, *more: 1 / 0 if "Lunch" in raw else of(a, raw, *more))
+    answers(w)
+    assert said(w) == {("Dentist", "me"): 30, ("Lunch", "me"): OUT} and w.sent[-1]["read"]["alerts"]
+    assert ill(w, site_days.LOST_MINUTES) and not ill(w)
+    answers(w)
+    assert sum("couldn't be worked out" in r.getMessage() for r in caplog.records) == 1       # logged once, not each turn
+    monkeypatch.setattr(reminders, "of", of)
+    answers(w)
+    assert said(w) == {("Dentist", "me"): 30, ("Lunch", "me"): 30} and not ill(w, site_days.LOST_MINUTES)
+    monkeypatch.setattr(reminders, "of", lambda *a: 1 / 0)
+    answers(w)
+    assert ill(w, site_days.LOST_MINUTES)
+    w.g.put({k: v for k, v in entry(made=w.clock()).items() if k != "extendedProperties"})     # and he stops the script
+    settle(w, 20)
+    assert not ill(w, site_days.LOST_MINUTES) and not ill(w)
+
+
+@pytest.mark.parametrize("told", [True, False])
+def test_minutes_that_cant_be_worked_out_never_hold_back_his_days(site, monkeypatch, told):
     w = site
     w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
     activate(w)
-    monkeypatch.setattr(reminders, "of", lambda *a: 1 / 0)
+    monkeypatch.setattr(reminders, "read", lambda *a: 1 / 0)
+    if not told:                                                        # nor when health can't be written either
+        monkeypatch.setattr(w.e.site, "_say_mute", lambda *a: 1 / 0)
     w.g.edit("dentist1", summary="Dentist, moved")
     answers(w)
     assert said(w) == {("Dentist, moved", "me"): OUT} and w.sent[-1]["read"]["alerts"] is None
+    assert ill(w, site_days.LOST_MINUTES) == told
 
 
 def test_a_date_the_app_wrote_from_his_mail_goes_by_the_same_rule(site):

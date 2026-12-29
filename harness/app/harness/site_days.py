@@ -42,6 +42,9 @@ WORK_HEALTH = "site|work"                # work's busy times failing or refused 
 WORK_SAID = {"failed": "Work's busy times haven't been read for over two hours, so his site shows none.",
              "refused": "Google has shown the App nothing of the work calendar for over a day: it isn't shared with the App."}
 NO_MINUTES = "site|reminders"            # the script in his Google account answered once and doesn't any more
+NO_MINUTES_SAID = "Your reminder times can't be read from Google, so Cain sends no reminders until they can."
+LOST_MINUTES = "site|reminders-lost"     # a fault of the App's own in working them out
+LOST_MINUTES_SAID = "The App couldn't work out the reminder times of some events, so Cain sends no reminders for those."
 MINUTES_LAST = "site_days:minutes"       # when it last answered; empty once it was stopped on purpose
 BYTES_MAX = 64 * 1024                    # calendar.ts: DAYS_BYTES_MAX, EVENTS_MAX, EVENT_TITLE_MAX, PLACE_MAX
 EVENTS_MAX, TITLE_MAX, PLACE_MAX = 800, 200, 300
@@ -280,7 +283,7 @@ class SiteDays:
         self._since: datetime | None = None      # the first of the failures still going on
         self._ill: bool | None = None            # whether its health item is open; None until looked at once
         self.me: Callable[[], set] = lambda: set()       # his own addresses, set by the caller
-        self._mute: bool | None = None           # whether NO_MINUTES is open; None until looked at once
+        self._mute: dict[str, bool] = {}         # whether NO_MINUTES and LOST_MINUTES are open, once looked at
         self._off = 0                            # drives and school runs planned and not listed, logged when it changes
         self.work = None                         # work_busy.WorkBusy, set by the caller: when work is busy
         self._work = None                        # work's answer as last put together
@@ -416,54 +419,70 @@ class SiteDays:
     def _alerts(self, wants: dict, sources: dict, blocks: dict, now: datetime) -> tuple[dict, datetime | None]:
         """The minutes of every event, school run and hour with the kids that are known, by key, and when they were read.
         A line that is a block of his has that block's. Any other Family event goes by its own block on Gmail, one that
-        starts when it does; with none there he isn't alerted. Never raises."""
+        starts when it does; with none there he isn't alerted. One that fails has none, and the rest keep theirs. Never raises."""
+        lost = []
+
+        def of(raw: str | None, inst: str, start: datetime) -> int | None | str:
+            try:
+                return reminders.of(told, raw, inst, start)
+            except Exception as e:           # noqa: BLE001
+                lost.append(type(e).__name__)
+                return reminders.UNKNOWN
+
+        out: tuple[dict, datetime | None] = {}, None
         try:
             raws = self.sync.store.source(PERSONAL)
             raw = {rid: r.raw for rid, r in raws.items()}
             told = reminders.read(raw.get(reminders.ENTRY), now)
-            self._say_mute(self._stopped(told, raw.get(reminders.ENTRY), now), now)
+            self._say_mute(NO_MINUTES, NO_MINUTES_SAID, self._stopped(told, raw.get(reminders.ENTRY), now), now)
             if told is None:
-                return {}, None
+                self._say_mute(LOST_MINUTES, LOST_MINUTES_SAID, False, now)
+                return out
             found: dict[str, list] = {k: [] for k, s in sources.items() if s.cal == FAMILY}
             for key, s in sources.items():
                 if s.cal == PERSONAL and isinstance(s.start, datetime):
                     # One he said No to is still listed for a while (invites.py): it alerts him no more.
                     found[key] = [None if s.partstat.upper() == "DECLINED" else
-                                  reminders.of(told, raw.get(s.ext_id), s.inst, s.start)]
+                                  of(raw.get(s.ext_id), s.inst, s.start)]
             for key, want in wants.items():
                 if want.cal != PERSONAL or not isinstance(want.start, datetime):
                     continue
-                n = reminders.of(told, raw.get(blocks[key].ext_id) if key in blocks else None, "", want.start)
+                n = of(raw.get(blocks[key].ext_id) if key in blocks else None, "", want.start)
                 s = sources.get(want.source)
                 if want.role in (SCHOOL_DROP, SCHOOL_PICK, KIDS):
                     found[key] = [n]
                 elif want.role not in BLOCKS and s is not None and s.cal == FAMILY and s.start == want.start:
                     found[want.source].append(n)
-            return {k: min((n for n in ns if n is not None), default=None) for k, ns in found.items()
+            out = {k: min((n for n in ns if n is not None), default=None) for k, ns in found.items()
                     if reminders.UNKNOWN not in ns}, told.made
         except Exception as e:               # noqa: BLE001: his days go all the same, with no minutes
-            log.warning("his days ahead: the reminder minutes couldn't be worked out (%s)", type(e).__name__)
-            return {}, None
+            lost.append(type(e).__name__)
+        try:
+            if lost and not self._mute.get(LOST_MINUTES):
+                log.warning("his days ahead: reminder minutes couldn't be worked out (%d, %s)", len(lost), lost[0])
+            self._say_mute(LOST_MINUTES, LOST_MINUTES_SAID, bool(lost), now)
+        except Exception as e:               # noqa: BLE001
+            log.warning("his days ahead: a fault in the reminder minutes couldn't be put in health (%s)", type(e).__name__)
+        return out
 
     def _stopped(self, told: reminders.Answer | None, entry: str | None, now: datetime) -> bool:
-        """Whether the script answered once and doesn't any more. Its stopMinutes leaves the entry there and empty: that is
-        no fault. An entry he deleted is back within 15 minutes, unless the script is down too: then its last answer's age says it."""
+        """Whether the script answered once and doesn't any more: its last good answer is over QUIET old, whether the entry is
+        old, damaged or deleted. Before that it may only be paused, and the next answer clears it. Its stopMinutes leaves the
+        entry there and empty: that is no fault. An entry that never held a good answer is one at once."""
         ledger = self.sync.store.ledger
         last = ledger.get_meta(MINUTES_LAST) or ""
-        if told is None and entry is None:
-            return bool(last) and now - datetime.fromisoformat(last) > reminders.TRUST
-        stopped = told is None and reminders.asked_for(entry)
-        if not stopped and last != (made := told.made.isoformat() if told else ""):
+        if told is None and (entry is None or reminders.asked_for(entry)):
+            return now - datetime.fromisoformat(last) > reminders.QUIET if last else entry is not None
+        if last != (made := told.made.isoformat() if told else ""):
             ledger.set_meta(MINUTES_LAST, made)
-        return stopped
+        return False
 
-    def _say_mute(self, mute: bool, now: datetime) -> None:
-        if mute and not self._mute:
-            self.sync._raise_once(Issue(NO_MINUTES, "site", "Your reminder times can't be read from Google, so Cain sends no "
-                                                            "reminders until they can.", now))
-        elif not mute and self._mute is not False:
-            self.sync.store.clear_health(NO_MINUTES)
-        self._mute = mute
+    def _say_mute(self, key: str, text: str, mute: bool, now: datetime) -> None:
+        if mute and not self._mute.get(key):
+            self.sync._raise_once(Issue(key, "site", text, now))
+        elif not mute and self._mute.get(key) is not False:
+            self.sync.store.clear_health(key)
+        self._mute[key] = mute
 
     def _me(self) -> set:
         """His own addresses, lower-cased, without "mailto:". One that can't be read is none: the days go all the same."""

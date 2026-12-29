@@ -1943,10 +1943,13 @@ account reads them and leaves them in one private entry on Jan 1, 2001 on your G
 with the rest. It counts as no event: nothing shows it, copies it to Family or work, or counts it. Your own calendar app
 shows it if you go to that date. A Family event goes by the block Harness keeps for it on your Gmail; with none there, it has no reminder.
 Only pop-ups count, the one nearest the start; email reminders and all-day events never do. Nothing is guessed: with no
-answer, one from another version of the script, or one over 12 hours old, no event has minutes, and the message says the
+answer, one from another version of the script, or one over 2 hours old, no event has minutes, and the message says the
 reminders aren't there. An event changed since the script last looked has none until it looks again, a minute or two as a
-rule and 15 at most. If the script answered before and stops, that is an item in Harness's health, which clears when it
-answers again, or when you stop the script with its own `stopMinutes`. Until you set the script up, nothing here changes.
+rule. If you change only an event's alert, or your usual one, Google doesn't mark the event as changed: it keeps its old
+minutes until the script looks again, 15 minutes at most while the script runs and 2 hours at most if it is down. If the
+script answered before and its last good answer is over 3 hours old, that is an item in Harness's health, which clears when it
+answers again, or when you stop the script with its own `stopMinutes`. A shorter gap is most likely Google pausing it. If
+Harness itself fails to work out an event's minutes, that event has none, the rest keep theirs, and health says so. Until you set the script up, nothing here changes.
 
 If the link doesn't take it (Cain is off, or older than this), that is one line in the log and a new try every minute.
 After half an hour of that, it is an item in Harness's health, which clears when the days go again.

@@ -7,6 +7,9 @@ The App reads that entry with the rest of the calendar; nothing here asks Google
 
 Nothing is guessed. No answer, one of another version, one that can't be read whole, or one over TRUST old: no event has
 minutes. An event changed after the script last looked, or past the days it looked at, has none until it looks again.
+Only its alert changed, or his usual one, is no change of the event to Google (`updated` stays): it keeps its old minutes
+until the script looks again, 15 minutes at most while the script runs, TRUST if it is down. None for an event that began
+before the script looked: it may not have been in the answer, and its reminder is past.
 
 The entry is no event of his. Whatever reads his calendar leaves it out by its id (`its_own`): the sync, the reads between
 two days, the feed. So nothing shows, copies or counts it, wherever he moves it.
@@ -20,11 +23,13 @@ from datetime import datetime, timedelta, timezone
 
 ENTRY = "cainreminderminutes"
 VERSION = "1"
-TRUST = timedelta(hours=12)              # the script says it again every 3 hours with nothing new
+TRUST = timedelta(hours=2)               # the script says it again every hour with nothing new
+QUIET = timedelta(hours=3)               # silent this long is a fault: an hour, a quarter, and an hour Google paused it
 AHEAD = timedelta(minutes=5)             # a clock may be this far ahead
 MOST = 28 * 24 * 60                      # Google's most: four weeks
 UNKNOWN = "?"
 _OWN = re.compile(r"([A-Za-z0-9_-]+(?:@\d{8}(?:T\d{6}Z)?)?)=(none|\?|\d{1,5})")
+_PARTS = re.compile(r"[0-9]{1,3}")
 
 
 @dataclass(frozen=True)
@@ -81,6 +86,8 @@ def read(raw: str | None, now: datetime) -> Answer | None:
         if usual == UNKNOWN or not -AHEAD <= now - made <= TRUST:
             return None
         own: dict[str, int | None | str] = {}
+        if not _PARTS.fullmatch(said["parts"]):
+            return None
         for i in range(int(said["parts"])):
             for item in said[f"own{i}"].split(" "):
                 name, minutes = _OWN.fullmatch(item).groups()
@@ -88,7 +95,7 @@ def read(raw: str | None, now: datetime) -> Answer | None:
                     return None
                 own[name] = _minutes(minutes)
         return Answer(made, until, usual, own)
-    except (KeyError, ValueError, TypeError, AttributeError):
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
         return None
 
 
@@ -97,9 +104,9 @@ def of(answer: Answer, raw: str | None, inst: str, start: datetime) -> int | Non
     Google gave it, or its series; `inst`: for a day of a series, the time that day was first set for (Src.inst)."""
     try:
         e = json.loads(raw)
-        if _time(e["updated"]) > answer.made or start >= answer.until:
+        if _time(e["updated"]) > answer.made or not answer.made <= start < answer.until:
             return UNKNOWN
         name = str(e.get("recurringEventId") or e["id"]) + (f"@{inst}" if inst else "")
-    except (KeyError, ValueError, TypeError, AttributeError):
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
         return UNKNOWN
     return answer.own.get(name, answer.usual)
