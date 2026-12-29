@@ -1089,7 +1089,8 @@ plain cover hides the page, so the phone's app switcher has only that to picture
 a small picture of when it is for, the next thing, the rest of his, who he waits on, then what Cain has, the standing jobs and what
 is done, each folded. With nothing of his those folds start open. Health is named only on its own page, behind the lock below.
 
-`/aside/all` and `/aside/<id>` hold what is set aside: a thing whose last day comes before it does is first, then what comes
+The Set aside row says when one of them needs a look before its last day. `/aside/all` counts what is "here": a private one
+is only on its own page. `/aside/all` and `/aside/<id>` hold what is set aside: a thing whose last day comes before it does is first, then what comes
 back on a day, then the rest by part. Health's are left out of the list of all and found from its own page. The site's
 older `/area/<id>` pages stay, reached from what Cain is doing.
 

@@ -104,7 +104,7 @@ test("what is set aside: a last day that comes first, then what comes back, then
   const inTime = lanes([{ ...of("Seed order"), back: "2027-01-20" }], [], today);
   expect(asideOf(inTime, null, today)).toMatchObject({ early: [], sub: "They ask for nothing. One comes back on a day, starting January 20." });
   show("aside", "all");
-  expect(text("finding")).toBe("Three set aside");
+  expect(text("finding")).toBe("Three set aside here");
   expect(document.body.innerHTML).not.toMatch(/Health|New glasses/);
   tap("still-self");
   expect(screen.getByText("Learn to sharpen a saw")).toBeTruthy();
@@ -147,4 +147,17 @@ test("a way back: the page he came from by name, and opened cold the page above,
   seedBack();
   expect([window.location.pathname, window.history.length]).toEqual(["/aside/farm", had + 2]);
   push.mockRestore();
+});
+test("one set aside with its last day near says so on its part, and every part's page never claims there is none anywhere", () => {
+  show("part", of("Seed order").a);
+  expect(text("aside")).toContain("One needs a look by January 31.");
+  cleanup();
+  show("aside", "all", { body: { ...life, things: [of("New glasses")] } });
+  expect(text("finding")).toBe("Nothing set aside here");
+  expect(document.body.innerHTML).not.toMatch(/Health|New glasses/);
+});
+test("a thing put off is in one place on every day: aside until the day it comes back, and his from then on", () => {
+  const t = { ...of("Kayak rack"), who: "me" as const, back: "2027-02-04", by: undefined };
+  const where = (day: string) => lanes([t], [], day).flatMap((l) => [...l.his.map(() => "his"), ...l.aside.map(() => "aside"), ...l.cain.map(() => "cain"), ...l.waits.map(() => "waits")]);
+  expect(["2027-02-03", "2027-02-04", "2027-02-05"].map(where)).toEqual([["aside"], ["his"], ["his"]]);
 });

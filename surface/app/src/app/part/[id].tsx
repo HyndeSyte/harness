@@ -13,7 +13,7 @@ import { dutiesLine, lanes, type Lane, type One } from "../../life";
 import { useThings } from "../../life-now";
 import { isLocked, useLock } from "../../lock";
 import { useLook } from "../../look";
-import { PART_NOTE, columns, columnsSpoken, isPart, partHead } from "../../part";
+import { asideOf, PART_NOTE, columns, columnsSpoken, isPart, partHead } from "../../part";
 
 // One part of his life: how much is his, when it is for, the next thing, and the rest a tap down. All eight have this one
 // shape. Health is named here and nowhere before it, and only once the lock is open (src/lock.ts).
@@ -60,7 +60,7 @@ function Whole({ lane, today }: { lane: Lane; today: string }) {
   const note = PART_NOTE[lane.a];
   const open = lane.his.length + lane.cain.length + lane.waits.length > 0;
   const kept: ReactNode[] = [
-    lane.aside.length ? <OpenRow key="aside" name={`Set aside: ${lane.aside.length}`} last onPress={() => router.push(`/aside/${lane.a}`)} testID="aside" /> : null,
+    lane.aside.length ? <OpenRow key="aside" name={`Set aside: ${lane.aside.length}`} under={asideOf([lane], lane.a, today).look} last onPress={() => router.push(`/aside/${lane.a}`)} testID="aside" /> : null,
     lane.ended.length ? fold("ended", `Done or let go: ${lane.ended.length}`, rows(lane.ended)) : null,
   ].filter(Boolean);
   const picture = open ? <When lane={lane} today={today} /> : null;

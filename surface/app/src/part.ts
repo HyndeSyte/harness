@@ -53,6 +53,7 @@ export function columnsSpoken(cols: readonly Column[]): string {
 export interface Aside {
   finding: string;
   sub: string;
+  look: string | null; // when the first of those early ones needs a look
   early: One[]; // its real last day comes before it does, or it has no day to come back
   back: One[]; // with a day to come back, the soonest first
   still: One[];
@@ -62,15 +63,16 @@ export function asideOf(rows: readonly Lane[], a: AreaId | null, today: string):
   const all = rows.filter((l) => (a ? l.a === a : l.a !== "health")).flatMap((l) => l.aside.filter((t) => isOpen(t) && isAside(t, today)));
   const early = all.filter((t) => t.by && !t.guess && !(hasBack(t, today) && t.back! <= t.by)).sort((x, y) => x.by!.localeCompare(y.by!));
   const back = all.filter((t) => hasBack(t, today) && !early.includes(t)).sort((x, y) => x.back!.localeCompare(y.back!));
-  const late = early.filter((t) => t.by! < today);
-  const soon = early.filter((t) => t.by! >= today);
+  // One whose last day has come is no longer aside, so every one here is still ahead.
+  const look = early.length ? `${Cap(word(early.length))} ${early.length === 1 ? "needs a look" : "need a look, the first"} by ${onDay(early[0].by!, today)}.` : null;
   const name = a ? `${rows.find((l) => l.a === a)!.name}: ` : "";
   const said = all.length ? `${word(all.length)} set aside` : "nothing set aside";
   return {
-    finding: name ? name + said : Cap(said),
+    // "Here": what is set aside for his health is on its own page only, and is never hinted at from this one.
+    finding: name ? name + said : `${Cap(said)} here`,
+    look,
     sub: [
-      late.length ? `${Cap(word(late.length))} ${late.length === 1 ? "is past its last day" : "are past their last day"}.` : null,
-      soon.length ? `${Cap(word(soon.length))} ${soon.length === 1 ? "needs a look" : "need a look, the first"} by ${onDay(soon[0].by!, today)}.` : null,
+      look,
       all.length && !early.length ? "They ask for nothing." : null,
       back.length ? `${Cap(word(back.length))} ${back.length === 1 ? "comes" : "come"} back on a day, starting ${onDay(back[0].back!, today)}.` : null,
     ]
