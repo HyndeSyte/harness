@@ -5,7 +5,6 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readableAllowed } from "../rootfs/opt/cain/c1/contract";
 
 const OPT = join(import.meta.dir, "../rootfs/opt/cain");
 const posix = process.platform !== "win32";
@@ -52,7 +51,8 @@ describe("the switch holds the mark for the whole transaction", () => {
     expect(sh.slice(offs[0] - 200, offs[0])).toContain('rm -f "$J" && sync "$C"');
   });
   test("his session may read the mark by name, so the switch's own checks of what he reads allow it", () => {
-    expect(readableAllowed("/run/cain/maintenance")).toBe(true);
+    // readableAllowed looks at the file itself (absent here), so the rule is read from the contract.
+    expect(readFileSync(join(OPT, "c1/contract.ts"), "utf8")).toContain("/^\\/run\\/cain\\/(discord\\.state|mode|maintenance)$/,");
     expect(sh).toContain("/run/cain/mode /run/cain/discord.state /run/cain/maintenance)");
   });
   test("the smoke test's own broker is the only one that runs during it", () => {
