@@ -74,8 +74,26 @@ branch is up to date with `main` and these checks passed on it:
     head's whole history must find exactly its entries (a stale entry or an unlisted finding fails),
     each entry's commit is behind the head and holds its file, and each reason is at least 20
     characters ending with `[line:<12 hex>]`, the flagged line's hash at that commit
-    (`baseline_check.py --line-hash <commit> <file> <line>` prints it). No path is exempt from the
-    scan, docs/ included. `tests.yml` has no push trigger (each pull request push runs it
+    (`baseline_check.py --line-hash <commit> <file> <line> [<end line>]` prints it; a finding over
+    several lines is hashed over all of them). A fingerprint seen more than once in one scan fails
+    unless its reason states `[count:<N>]` before the tag. Since Dec 29 the step also scans the
+    history with gitleaks' allow markers ignored: every value only a marker hides must match an entry
+    of `.gitleaks-markers` (`<file>:<rule>:<line hash>` under a reason line), so a marked line whose
+    value changes or gains a second value fails until its entry is updated, and at its own commit it
+    must sit in a tests folder, never under `rootfs/`, with `TESTONLY` on the line. The scan's JSON
+    report must agree with its exit status. The check proves the baseline and the inventory match the
+    history; it does not prove a value is fake. A person reviews every new or changed baseline or
+    inventory entry (the line at its commit, the reason) before it lands. No path is exempt from the
+    scan, docs/ included.
+
+    A stale entry after a rebase (the rebase rewrote the commit a baseline entry names, or a
+    conflict changed a marked line): run `python3 .github/scripts/baseline_check.py --gitleaks
+    <gitleaks 8.28.0>`, which names each stale entry and each finding not listed; look at each such
+    line at its new commit (`git show <commit>:<file>`) and confirm it is the same made-up value;
+    rewrite the entry (the fingerprint as the check prints it, or the inventory's hash) with a fresh
+    tag from `--line-hash`, keeping its reason; drop an entry only when the check calls it stale and
+    nothing it excused is left; run the check again until it is clean; and say in the pull request
+    which entries changed, so they are reviewed like new ones. `tests.yml` has no push trigger (each pull request push runs it
     once); `.github/workflows/secrets-main.yml` (job `main-history`, not required) runs the same
     pinned, hash-checked scan over `main`'s whole history on each push to `main`, or by hand.
 
@@ -392,7 +410,8 @@ above, which is off.
      pushed it is fixed in that commit (rewrite it locally, take the value from the fakes
      above); a made-up value a test must spell out (a public RFC sample, a file hash) is marked
      on its own line with a comment `TESTONLY: <why>,` then gitleaks' inline allow marker (its name,
-     a colon, `allow`; `tests/test_secret_baseline.py` keeps it to test folders), never by file or folder.
+     a colon, `allow`; `tests/test_secret_baseline.py` keeps it to test folders), never by file or folder,
+     and gets an entry in `.gitleaks-markers` (`baseline_check.py --line-hash` gives its hash).
      Never list a new made-up value in `.gitleaksignore` to get past it: that file is for history
      only, a value already pushed, under the owner's Nov 19 rule, with its line hash.
    - A change to Cain's managed settings (`cain/rootfs/opt/cain/settings.json`) also needs

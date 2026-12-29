@@ -391,3 +391,15 @@ def test_with_gitleaks_a_marked_value_outside_a_tests_folder_removed_next_commit
     head = g("rev-parse", "HEAD")
     assert bc.check(_gitleaks(), tmp_path, head) == [
         f"a value hidden by the allow marker isn't in a tests folder, at its own commit: {a}:docs/notes.md:generic-api-key:1"]
+
+
+def test_the_docs_say_a_person_reviews_each_entry_and_how_to_repair_a_stale_one():
+    comment = (ROOT / ".github/workflows/tests.yml").read_text()
+    releasing = (ROOT / "RELEASING.md").read_text()
+    for text in (comment, releasing):
+        flat = " ".join(text.replace("#", " ").split()).lower()
+        assert "it does not prove a value is fake" in flat
+        assert "a person reviews every new or changed baseline or inventory entry" in flat
+        assert ".gitleaks-markers" in flat
+    flat = " ".join(releasing.split())
+    assert "A stale entry after a rebase" in flat and "--line-hash" in flat and "run the check again until it is clean" in flat

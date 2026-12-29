@@ -271,7 +271,11 @@ jobs:
   # it always reports (the pr check refuses one with an `if`). The baseline, .gitleaksignore at the
   # repository's root, lists findings triaged as not secrets (one fingerprint a line, each under a
   # "#" line giving its reason, ending with the flagged line's hash); it was triaged from the first
-  # full-history run, and is for history only (RELEASING.md). The Baseline step holds it to that.
+  # full-history run, and is for history only (RELEASING.md). The Baseline step holds it to that,
+  # and holds every value a gitleaks allow marker hides, found by a second scan with the markers
+  # ignored, to .gitleaks-markers (file, rule, line hash, reason) and the marker's rules at its own
+  # commit. It proves the baseline and the inventory match the history; it does not prove a value is
+  # fake: a person reviews every new or changed baseline or inventory entry before it lands.
   secrets:
     runs-on: ubuntu-latest
     permissions:
@@ -311,7 +315,8 @@ jobs:
             "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 --gitleaks-ignore-path .gitleaksignore --log-opts="--full-history origin/main" .
           fi
       # The baseline lists exactly what a scan with none finds in this head's whole history, each entry's
-      # commit behind the head and its reason bound to the flagged line (baseline_check.py, Dec 28).
+      # commit behind the head and its reason bound to the flagged line (baseline_check.py, Dec 28), and
+      # .gitleaks-markers every value a marker hides (a second scan, markers ignored; Dec 29).
       - name: Baseline
         run: python3 .github/scripts/baseline_check.py --gitleaks "$RUNNER_TEMP/gitleaks/gitleaks"
 
