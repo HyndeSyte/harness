@@ -1,0 +1,71 @@
+// A tap on his list (act.ts), against the examples in tests/fixtures/site-acts.json.
+import { expect, test } from "bun:test";
+import EXAMPLES from "../../tests/fixtures/site-acts.json";
+import { ACT_BYTES, ACT_SAID, ACT_TEXT, ACT_WHY, type Act, ACTS, actProblem, actSet, actShown, signAct } from "./act";
+import { deviceIdOf, verifyDeviceSig } from "./answer";
+import { canonical, fromBase64 } from "./canonical";
+import type { Thing } from "./life";
+import { openMessage, rawOf, type Said, saidProblem, sealMessage } from "./talk";
+import { tapProblem } from "./tap";
+
+const bytes = (t: unknown) => new TextEncoder().encode(canonical(t));
+const KEY = fromBase64(EXAMPLES.key), SIG = EXAMPLES.acts[0].sig, ON = EXAMPLES.acts[0].act;
+const ecdh = () => crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+
+test("the shared examples: every act once at least, its digest of the thing, and a signature over the canonical bytes", async () => {
+  expect(new Set<string>(EXAMPLES.acts.map((x) => x.act.act))).toEqual(new Set<string>(ACTS));
+  for (const x of EXAMPLES.acts) {
+    expect(actProblem({ t: x.act, sig: x.sig })).toBeNull();
+    expect(await actShown(x.thing as Thing)).toBe(x.act.shown);
+    expect(x.act.k).toBe(x.thing.k);
+    expect(await deviceIdOf(KEY)).toBe(x.act.device);
+    expect(await verifyDeviceSig(KEY, bytes(x.act), x.sig)).toBe(true);
+    expect(await verifyDeviceSig(KEY, bytes({ ...x.act, act: "none" }), x.sig)).toBe(false);
+  }
+});
+
+test("any field of the thing that changed changes the digest, a choice's options too", async () => {
+  const x = EXAMPLES.acts.find((a) => a.act.act === "pick")!.thing as Thing, was = await actShown(x), c = x.choice!;
+  for (const now of [{ ...x, by: "2026-12-21" }, { ...x, next: undefined }, { ...x, about: "A word" }, { ...x, choice: { ...c, q: "Which one?" } }, { ...x, choice: { ...c, opts: [c.opts[1], c.opts[0]] } }])
+    expect(await actShown(now)).not.toBe(was);
+});
+
+test("what an act does to a thing, or why it can't", () => {
+  for (const r of EXAMPLES.rules) expect(actSet(r.thing as Thing, r.act as Act, EXAMPLES.today), JSON.stringify(r)).toEqual(r.gives as ReturnType<typeof actSet>);
+  expect(new Set<string>(EXAMPLES.rules.flatMap((r) => ("no" in r.gives ? [String(r.gives.no)] : [])))).toEqual(new Set(Object.keys(ACT_WHY)));
+});
+
+test("a field changed, missing, added or gone with the wrong act is refused, and neither tap passes for the other", () => {
+  const p = (t: object, sig = SIG) => actProblem({ t, sig });
+  for (const f of Object.keys(ON)) expect(p(Object.fromEntries(Object.entries(ON).filter(([k]) => k !== f))), f).not.toBeNull();
+  for (const bad of [{ v: 2 }, { purpose: "heycain-tap" }, { act: "buy" }, { k: "short" }, { nonce: "0" }, { day: "2026-12-01" }, { extra: 1 }]) expect(p({ ...ON, ...bad })).not.toBeNull();
+  for (const [act, good, bad] of [["later", { day: "2026-12-01" }, { day: "2026-02-30" }], ["pick", { pick: "none" }, { pick: "4" }], ["undo", { undoes: ON.nonce }, { undoes: "x" }]] as const) {
+    expect(p({ ...ON, act, ...good })).toBeNull();
+    expect(p({ ...ON, act, ...bad })).not.toBeNull();
+    expect(p({ ...ON, act })).not.toBeNull();
+    expect(p({ ...ON, act: "done", ...good })).not.toBeNull();
+  }
+  expect(p(ON, "x")).not.toBeNull();
+  expect(tapProblem({ t: ON, sig: SIG })).not.toBeNull();
+});
+
+test("sealed with fixed words and at one length, whatever he tapped", async () => {
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const device = await deviceIdOf(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
+  const inbox = await ecdh(), box = await ecdh(), thing = EXAMPLES.acts[2].thing as Thing, lengths = new Set<number>();
+  for (const on of [{ act: "done" }, { act: "later", day: "2026-12-01" }, { act: "undo", undoes: ON.nonce }] as const) {
+    const act = await signAct(pair.privateKey, device, on, thing), said: Said = { about: null, text: ACT_TEXT, act };
+    const m = await sealMessage(box, device, await rawOf(inbox.publicKey), said, new Date().toISOString(), act.t.nonce);
+    expect(await openMessage(inbox.privateKey, m)).toEqual(said);
+    lengths.add(fromBase64(m.ct).length);
+  }
+  expect([...lengths]).toEqual([ACT_BYTES + 16]);
+  const act = { t: ON as Act, sig: SIG };
+  expect(saidProblem({ about: null, text: ACT_TEXT, act })).toBeNull();
+  for (const bad of [{ about: "Fix the gate" }, { text: "Done: fix the gate" }, { act: { t: ON } }, { tap: act }]) expect(saidProblem({ about: null, text: ACT_TEXT, act, ...bad })).not.toBeNull();
+});
+
+test("his words are plain, and the host's say nothing of the thing or the tap", () => {
+  for (const w of [...Object.values(ACT_WHY), ...Object.values(ACT_SAID)]) expect(w).toMatch(/^[A-Z][A-Za-z' ,.]+$/);
+  for (const w of Object.values(ACT_SAID)) expect(w).not.toMatch(/\b(day|choice|Cain|list|ended|undo)\b/i);
+});

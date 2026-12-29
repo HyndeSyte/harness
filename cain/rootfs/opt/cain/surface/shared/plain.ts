@@ -16,5 +16,7 @@ export const read = (v: string) => v.normalize("NFKC").replaceAll("\u3002", ".")
 export const isLine = (v: unknown, max: number): v is string => oneLine(v, max) && !HIDDEN.test(v);
 // The same line with nothing in it that leads anywhere.
 export const isText = (v: unknown, max: number): v is string => isLine(v, max) && !LEADS.test(read(v));
-// Breaks, tabs and runs of spaces become one space, and hidden characters go.
-export const tidy = (v: string) => v.replace(/[\t-\r\x85\p{Z}]/gu, " ").replace(new RegExp(HIDDEN.source, "gu"), "").replace(/ +/g, " ").trim();
+// Breaks, tabs and runs of spaces become one space.
+export const spaced = (v: string) => v.replace(/[\t-\r\x85\p{Z}]+/gu, " ").trim();
+// The same, and hidden characters go.
+export const tidy = (v: string) => spaced(spaced(v).replace(new RegExp(HIDDEN.source, "gu"), ""));

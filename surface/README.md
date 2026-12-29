@@ -1765,7 +1765,10 @@ its own. What always holds:
   fact was read (`proof`) stay home. Its key `k` is made at home and says nothing.
 - One bad thing never costs the list: `cleanLife` leaves it out and counts it in `more`, and tells the sender the field and
   the place, never the words. Nothing is cut short, since half a sum would be a wrong one. A field that is empty or null is
-  one left out. A bad duty is left out too, and isn't counted.
+  one left out. A hidden character is never taken out to mend a line: the thing is left out. A bad duty is left out too, and
+  isn't counted.
+- A list from a newer home still opens on an older page: a thing in an area, or with a word, the page doesn't know yet is
+  left out there and counted in `more`.
 - A list too long leaves the least pressing home, counted (`fitLife`): what has ended, then put away, then the farthest off.
 - Text may hold money and days. A link, an email address or a hidden character is refused. A street address isn't
   something a check can tell from other words, so whoever writes a thing leaves it out.
@@ -1778,7 +1781,7 @@ this list without `made` (and `v` may be left out), each thing with its private 
 house. `duties` and `more` may be left out. `k` is made from the `id` with a key that never leaves the Pi, so it stays the same
 for an id and tells nothing of it. The list goes up when the file changes, and again after 55 minutes when it hasn't. `made` is when
 the App read the file, not when the record was last brought up to date. A file that is missing or broken at two looks in a row
-sends nothing: the site keeps the last list with its time, and the log says why once. How it is sent, tried again and closed to
+sends nothing: the site keeps the last list with its time, Cain is told why, and after 20 minutes an alarm says so. How it is sent, tried again and closed to
 a removed device is the calendar's own code (`SealedSender` in `link/calendar.ts`).
 
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many

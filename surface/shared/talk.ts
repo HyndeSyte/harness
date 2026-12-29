@@ -10,6 +10,7 @@
 // Sealing: ECDH gives 32 bytes, HKDF-SHA-256 (a per-use salt, a fixed info) gives an AES-256-GCM key, and the
 // associated data binds the sealed bytes to the envelope or entry they sit in. Cloudflare holds only sealed bytes.
 import { canonical, fromBase64, isIsoTime, isPlainObject, toBase64 } from "./canonical";
+import { ACT_BYTES, ACT_TEXT, actProblem, type SignedAct } from "./act";
 import { type SignedTap, tapProblem } from "./tap";
 import { isDeviceId, isNonce } from "./v6";
 
@@ -53,6 +54,7 @@ export interface Said {
   about: string | null;
   text: string;
   tap?: SignedTap; // his tap on a thing the site shows (tap.ts): the text only says it in words
+  act?: SignedAct; // his tap on his own list (act.ts), with no item title and ACT_TEXT for text
 }
 
 // One thread entry as the Pi keeps it (/data/link/talk.json), never sent anywhere as is.
@@ -186,7 +188,9 @@ export function talkProblem(t: unknown): string | null {
 
 // What he typed, checked before sealing (the app) and after opening (the Pi).
 export function saidProblem(s: unknown, max = TEXT_MAX): string | null {
-  if (!isPlainObject(s) || !exactly(s, "tap" in s ? ["about", "text", "tap"] : ["about", "text"])) return "not exactly about and text";
+  const more = !isPlainObject(s) ? "" : "act" in s ? "act" : "tap" in s ? "tap" : "";
+  if (!isPlainObject(s) || !exactly(s, more ? ["about", "text", more] : ["about", "text"])) return "not exactly about and text";
+  if ("act" in s) return actProblem(s.act) ? "act: " + actProblem(s.act) : s.about !== null || s.text !== ACT_TEXT ? "act: with words of its own" : null;
   if ("tap" in s && tapProblem(s.tap)) return "tap: " + tapProblem(s.tap);
   if (s.about !== null && (typeof s.about !== "string" || !s.about.trim() || Array.from(s.about).length > ABOUT_MAX || /[\r\n]/.test(s.about)))
     return "about: not an item title";
@@ -272,7 +276,9 @@ export async function sealMessage(
 ): Promise<Message> {
   const head = { v: TALK_V, purpose: PURPOSE_MESSAGE, device, box: await rawOf(box.publicKey), at, nonce } as const;
   const key = await agreed(box.privateKey, inbox, hexBytes(nonce), INFO_MESSAGE);
-  const { iv, ct } = await sealWith(key, enc.encode(canonical({ about: said.about, text: said.text, tap: said.tap })), messageAad(head));
+  // An act is padded with spaces, which JSON lets be, so its length never says what he tapped.
+  const plain = canonical({ about: said.about, text: said.text, tap: said.tap, act: said.act }), long = said.act ? plain.padEnd(ACT_BYTES) : plain;
+  const { iv, ct } = await sealWith(key, enc.encode(long), messageAad(head));
   return { ...head, iv, ct };
 }
 

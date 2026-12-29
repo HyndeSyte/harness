@@ -1,0 +1,124 @@
+// One tap of his on his own list (/life): what his device signs, what it does to the thing, and the words for how it ended.
+// The page and Cain's App use these same rules, so a button that can't work is never shown and a tap that gets by is refused
+// at home. tests/fixtures/site-acts.json holds the examples both are tested against.
+//
+// What always holds:
+// - It goes inside the sealed words of an ordinary message (talk.ts) and nowhere else, padded to one length, with fixed
+//   words beside it: the host can't tell which thing it was, nor what he did.
+// - `shown` is a digest of the whole thing as the page had it. A thing that has changed since is left as it is.
+// - It changes the one thing it names. It never spends, books, writes to anyone or deletes.
+// - An ended thing takes only `back` and `undo`.
+// - Its shape is its own, never a calendar tap's (tap.ts): neither can be read as the other.
+// - What the host may read of how it ended is one of ACT_SAID, which says nothing of the thing or the act. The fuller
+//   words (ACT_WHY) are the page's own, before he taps.
+import { signWithDevice } from "./answer";
+import { canonical, hex, isPlainObject } from "./canonical";
+import { dayNumber, isDay } from "./sealed";
+import type { Thing } from "./life";
+import { shownOf } from "./tap";
+
+export const PURPOSE_ACT = "heycain-life-act";
+export const ACTS = ["done", "gone", "later", "take", "pick", "back", "undo"] as const;
+export const ACT_DAYS_MAX = 731; // `later` reaches two years out, no farther
+export const UNDO_DAYS = 30; // how long a tap can be undone
+
+export interface Act {
+  v: 1;
+  purpose: typeof PURPOSE_ACT;
+  device: string; // the device id (answer.ts deviceIdOf)
+  at: string; // the device clock, ISO with milliseconds
+  nonce: string; // 16 random bytes, hex: the tap's own name, for undo
+  k: string; // the thing (life.ts)
+  act: (typeof ACTS)[number];
+  shown: string; // actShown(the thing as the page had it)
+  day?: string; // with later: the day it comes back
+  pick?: string; // with pick: the option's place in the list, from "0", or "none"
+  undoes?: string; // with undo: the nonce of the tap it takes back
+}
+export interface SignedAct {
+  t: Act;
+  sig: string; // base64, the device key over canonical(t)
+}
+
+const HEX32 = /^[0-9a-f]{32}$/;
+const SHAPES: Record<Exclude<keyof Act, "v" | "purpose" | "act" | "day" | "pick" | "undoes">, RegExp> = {
+  device: /^[0-9a-f]{16}$/,
+  at: /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/,
+  nonce: HEX32,
+  k: /^[A-Za-z0-9_-]{22}$/,
+  shown: /^[0-9a-f]{64}$/,
+};
+const WITH: Partial<Record<Act["act"], readonly [field: "day" | "pick" | "undoes", ok: (v: unknown) => boolean]>> = {
+  later: ["day", isDay],
+  pick: ["pick", (v) => typeof v === "string" && /^([0-3]|none)$/.test(v)],
+  undo: ["undoes", (v) => typeof v === "string" && HEX32.test(v)],
+};
+
+export function actProblem(s: unknown): string | null {
+  if (!isPlainObject(s) || Object.keys(s).length !== 2 || typeof s.sig !== "string" || !/^[A-Za-z0-9+/]{86}==$/.test(s.sig)) return "not a signed act";
+  const t = s.t;
+  if (!isPlainObject(t) || t.v !== 1 || t.purpose !== PURPOSE_ACT) return "not a version 1 act";
+  for (const [k, shape] of Object.entries(SHAPES)) if (typeof t[k] !== "string" || !shape.test(t[k] as string)) return `${k}: not one`;
+  const act = ACTS.find((a) => a === t.act), more = act && WITH[act];
+  if (!act) return "act: not one";
+  if (more && !more[1](t[more[0]])) return `${more[0]}: not one`;
+  return Object.keys(t).length === (more ? 9 : 8) ? null : "a field that doesn't belong";
+}
+
+/** What an act says of what was shown: a digest of every field of the thing, as the page had it. */
+export const actShown = (thing: Thing): Promise<string> => shownOf([canonical(thing)]);
+
+export type ActOn = { act: "done" | "gone" | "take" | "back" } | { act: "later"; day: string } | { act: "pick"; pick: string } | { act: "undo"; undoes: string };
+export async function signAct(key: CryptoKey, device: string, on: ActOn, thing: Thing, now = new Date()): Promise<SignedAct> {
+  const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
+  const t: Act = { v: 1, purpose: PURPOSE_ACT, device, at: now.toISOString(), nonce, k: thing.k, ...on, shown: await actShown(thing) };
+  return { t, sig: await signWithDevice(key, new TextEncoder().encode(canonical(t))) };
+}
+
+// Why an act can't be done to a thing, in his words.
+export const ACT_WHY = {
+  ended: "This has ended. Bring it back first.",
+  open: "This is on your list already.",
+  past: "That day has passed.",
+  far: "Pick a day in the next two years.",
+  late: "That is after its last day.",
+  cant: "There is no part of this Cain can do.",
+  his: "Cain has this already.",
+  option: "That choice isn't there any more.",
+} as const;
+export type ActNo = keyof typeof ACT_WHY;
+
+// What the act changes: the fields to set, null for one that goes. `today` is the day in the list's time zone. An undo is
+// not judged here: only home knows what the thing was before. No fields: nothing to write, Cain only hears of it.
+export type ActSet = { [F in "who" | "when" | "back" | "next" | "choice" | "end" | "ended"]?: string | null };
+export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: string): { no: ActNo } | { set: ActSet } {
+  if (a.act === "back") return t.end === undefined && t.back === undefined && t.when !== "later" && t.when !== "parked" ? { no: "open" } : { set: { end: null, ended: null, back: null, when: "now" } };
+  if (t.end !== undefined) return { no: "ended" };
+  if (a.act === "done" || a.act === "gone") return { set: { end: a.act } };
+  if (a.act === "take") return t.who === "cain" ? { no: "his" } : t.can === undefined ? { no: "cant" } : { set: { who: "cain" } };
+  if (a.act === "later") {
+    const day = a.day ?? "";
+    if (!isDay(day) || day < today) return { no: "past" };
+    if (dayNumber(day) - dayNumber(today) > ACT_DAYS_MAX) return { no: "far" };
+    return t.by !== undefined && day > t.by ? { no: "late" } : { set: { when: "later", back: day } };
+  }
+  if (a.act !== "pick" || !t.choice) return { no: "option" };
+  if (a.pick === "none") return { set: {} };
+  const o = t.choice.opts[Number(a.pick)];
+  return o ? { set: { next: o.t, choice: null } } : { no: "option" };
+}
+
+// How it ended, as the host may read it. A tap with no word yet is still on its way (ACT_SENDING, then ACT_TRYING).
+export const ACT_SAID = {
+  changed: "It changed since you saw it",
+  gone: "It is no longer there",
+  not: "That can't be done now",
+  home: "Not saved at home",
+} as const;
+export type ActSaid = keyof typeof ACT_SAID;
+export const ACT_SENDING = "Sending";
+export const ACT_TRYING = "Not taken yet, still trying";
+
+// What goes with an act in its message, in place of words of his, and the length every act is padded to.
+export const ACT_TEXT = "A tap on his list";
+export const ACT_BYTES = 1024;
