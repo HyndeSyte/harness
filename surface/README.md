@@ -1282,8 +1282,11 @@ clock, whether it keeps lists, and the pairs that fired and are still of use. Th
 POST `/alerts/shown` on the app hostname, the owner, with the reset's checks (exact `Origin`, `X-Surface-Reset:
 alerts/shown`): `{"url","pairs":[[at,start],...]}`, a device's word that it showed these pairs, at most 40, as its own
 copy of his calendar has them. `url` is its own push address, as for POST `/alerts`. 400: wrong, or alerts aren't on
-there. 409: one of them hasn't gone yet; the others are noted, and the device says it all again later. Only a phone's word
-counts, by the name the site has for the address (one ending in "on iPhone").
+there, or a pair more than a day ahead. Only a phone's word counts, by the name the site has for the address (one ending in
+"on iPhone"). One said before its pair has gone, or of a pair no list here has, is kept as said, by that exact pair, until the
+time a row for it would end: a phone goes by its own copy, and the list may be on the way, reminders off or dry here, or the
+alarm late. When the pair does go, or its event begins with no alarm, it is confirmed at once. At most 80 are kept. 409: one
+that hasn't gone found no room; the others are noted, and the device says it all again later, a bounded number of times.
 GET `/alerts/shown` on the ingest hostname, for the link: `{"v":1,"now","open":[{"at","end","from"}],"ended"}`, `now` in
 milliseconds, as in the answer to a list, the rest in minutes. `open` is each pair that no phone has confirmed: its
 minute, its last, and when its push went (its own minute, while the alarm is late for a kept one).
