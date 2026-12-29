@@ -141,17 +141,33 @@ def _times(text: str) -> list[str]:
 
 
 _TO = r"(?:[-\u2013\u2014]|to|until|till?|through|thru)"
-_STARTS = re.compile(r"(?i)(?:\b(?:at|from|starts?|begins?)|[@,\0])\s?$")
+# A sentence with its day as \0, its thing's name as \x01 and its one time (or range) as \x02. Only these say the time is that thing's
+# start: a name that opens the sentence, or a clause of its own, and nothing but days and these words up to the time; or the day and
+# time first and then the name. Any other word may make it the time of something else: "pick-up at", "doors open at", "ends at".
+_LEAD = (r"(?:(?:the|our|a|an|this|your) (?:(?!(?:of|for|to|from|after|before|at|in|on|with|and|or)\b)[\w'\u2019]+ ){0,3}|"
+         r"(?:please )?(?:join us (?:for|at)|don['\u2019]t miss|we(?:['\u2019]ll| will)? (?:have|hold)) (?:the |our |a |an )?)?")
+_GLUE = r"(?:[^\w\x01\x02]|\b(?:is|are|will|be|held|on|at|from|and|it|starts?|starting|begins?|beginning|takes? place)\b)*"
+_WHEN = r"(?:on |at )?(?:\0[^\w\x01\x02]*(?:(?:at|from) )?\x02|\x02[^\w\x01\x02]*(?:on )?\0)"
+_END = r"[\s.,!?)]*(?:$|(?:in|at) (?:(?:the|our) (?!latest|end|close)|(?-i:[A-Z])))"
+_AT = r"(?-i: (?:in|at) (?:the )?(?:[A-Z][\w.'\u2019]* ){0,4}[A-Z][\w'\u2019]*(?<!s)(?= ))?"
+_STARTS = re.compile(rf"(?i)(?:^|[.!?]\s+)(?:(?:on )?\0\W+)?{_LEAD}\x01{_AT}{_GLUE}\x02(?: ?,? ?(?:on )?\0)?{_END}|"
+                     rf"[,;:\u2013\u2014-] ?{_LEAD}\x01 (?:on \0 )?(?:is|are|will be|starts?|begins?)\b{_GLUE}\x02(?: ?,? ?(?:on )?\0)?{_END}|"
+                     rf"^{_WHEN}[ ,:\u2013\u2014-]+{_LEAD}\x01(?: (?:starts|begins))?{_END}|"
+                     rf"\bjoin us,? {_WHEN},? for {_LEAD}\x01(?: (?:of|at|in)\b|\W*$)")
 
 
-def _start(text: str) -> str:
-    """The one time a text gives for a start, its days as \\0: after "at", "from", "starts", a comma or the day, or the first of
-    a range. "" when it stands any other way ("until 8 PM", "by 3 PM"), or there's one more that isn't its range's end."""
-    out = []
+def _start(text: str, what: str) -> str:
+    """The one time a sentence, its days as \\0, gives for this thing's start (_STARTS), or the first of its range. "" when it
+    stands any other way, or there's one more that isn't its range's end."""
+    out, own, plain = [], _telling(what, _NOTHING), "|".join(map(re.escape, _plain(what).split()))
+    name = re.compile(rf"(?i)(?:\b(?:{plain})\b\W{{1,3}})*\x01(?:\W{{1,3}}(?:\x01|\b(?:{plain})\b))*") if plain else None
     for c, at in zip(_CLOCK.finditer(text), _times(text)):
-        before = text[:c.start()]
-        if not re.search(rf"(?i)(?:\d\s?(?:[ap]m)?|noon|midnight)\s?{_TO}\s?$", before):
-            out.append(at if _STARTS.search(before) or re.match(rf"(?i)\s?{_TO}\s?(?:\d|noon|midnight)", text[c.end():]) else "")
+        if re.search(rf"(?i)(?:\d\s?(?:[ap]m)?|noon|midnight)\s?{_TO}\s?$", text[:c.start()]):
+            continue
+        to = re.match(rf"(?i)\s?{_TO}\s?(?:{_CLOCK.pattern.removeprefix('(?i)')})", text[c.end():])
+        parts = [name.sub("\1", re.sub(r"[^\W\d_]{2,}", lambda w: "\1" if _telling(w[0], _NOTHING) & own else w[0], x)) if own else x
+                 for x in (text[:c.start()], text[c.end() + (to.end() if to else 0):])]
+        out.append(at if _STARTS.search("\2".join(parts)) else "")
     return out[0] if len(out) == 1 else ""
 
 
@@ -365,7 +381,8 @@ _NUM = (r"\d{1,2}(?:st|nd|rd|th)?\b(?!:\d|\s?(?:(?:-|\u2013|to|or|and)\s?\d{1,2}
 # Beside a day, which stands as \0 here: a number that is one more day, or words that make it a different one.
 _BESIDE = re.compile(rf"(?i)\0,? ?\(?(?:(?:or|and|to|through|thru|until|till?)\b|[&+/,\u2013\u2014-]) ?(?:the )?{_NUM}|"
                      rf"(?<![\w:]){_NUM},? ?(?:(?:or|and|to|through)\b|[&\u2013\u2014-]) ?(?:the )?\0|"
-                     r"\b(?:after|since|(?:weeks?|weekend|month) (?:of|starting|beginning|commencing)|(?:days?|weeks?) from|first|second|third|fourth|fifth|other)(?: the| this)? \0|"
+                     r"\b(?:w(?:ee)?ks?|weekend|month)\b(?:[^\w.!?\0]+\w+){0,4}[^\w.!?\0]*\0|\0 (?:\w+ )?(?:week|weekend|month)\b|"
+                     r"\b(?:after|since|days? from|first|second|third|fourth|fifth|other)(?: the| this)? \0|"
                      r"\0 (?:after|before|of) (?!school|class|lunch|dinner|noon|dismissal|care|\d)")
 _UNIT = "(?:day|night|morning|afternoon|evening|week|weekend|month)"
 # A day that no date above has: "the 10th", "November tenth", "-Nov 13", "may 5", "10.11.", "the next day", "a week later".
@@ -427,7 +444,7 @@ def _gives(quote: str, m, f, found=(), again: bool = False) -> str | None:
         at = max(i for i, x in enumerate(parts) if x[0] <= a), min(i for i, x in enumerate(parts) if x[1] >= b)
         if at not in read:
             read[at] = _settled(text, parts, at, m.sent, f, found, again)
-            starts.add(_start(_blank(text[parts[at[0]][0]:parts[at[1]][1]])[2]))
+            starts.add(_start(_blank(text[parts[at[0]][0]:parts[at[1]][1]])[2], f.what))
         if read[at] is None or not (any(x >= a and y <= b for x, y in read[at]) if read[at] else mail_gate.said(text[a:b], m.sent, f.day)):
             return None
     return (starts.pop() if len(starts) == 1 else "") if spots else None
@@ -440,7 +457,7 @@ def _settled(text: str, parts: list, at: tuple[int, int], sent: datetime, f, fou
     gives no day."""
     first, last = at
     start, end = parts[first][0], parts[last][1]
-    on = _one_day(text[start:end], sent, f.day)
+    on = _one_day(text[start:end], sent, f.day, f.what)
     if on is None:
         return None
     if not on and any(w["weekday"] for w in mail_gate._SPOKEN.finditer(text[start:end])):       # which week's, one above may say
@@ -452,29 +469,33 @@ def _settled(text: str, parts: list, at: tuple[int, int], sent: datetime, f, fou
         said = [re.sub(r"(?i)\b(?:mon|tues|wednes|thurs|fri|satur|sun)days\b", "", text[a:b]) for a, b in parts]     # a habit, no day
         dated = [any(x.search(t) for x in (_DATE, mail_gate._SPOKEN, _ANOTHER)) or bool(mail_gate.coming(t, sent.date())) for t in said]
         near = said[first - 1:last + 1] if first and not dated[first - 1] else said[first:last + 1]
-        rest = [i for i, t in enumerate(said) if dated[i] and not first <= i <= last and _one_day(t, sent, f.day) is None]
-        if not name & _telling(" ".join(near)) or not all(_known(said[i], sent, f, found, again) for i in rest):
+        rest = [i for i, t in enumerate(said) if dated[i] and not first <= i <= last and _one_day(t, sent, f.day, f.what) is None]
+        by = [y if not later and "\n" not in text[b:c] and len(y.split()) < 7 else ""                          # "So is the fair."
+              for y, later, (_, b), (c, _) in zip(said[1:], dated[1:], parts, parts[1:])] + [""]
+        if not name & _telling(" ".join(near)) or not all(_known(said[i], sent, f, found, again, by[i]) for i in rest):
             return None
     return [(start + x, start + y) for x, y in on]
 
 
-def _known(text: str, sent: datetime, f, found, again: bool) -> bool:
-    """Whether a sentence with another day leaves this date alone, as far as code can tell. Each day it gives, but those gone by,
-    is one of what the first reader found, by a word of its name in that sentence that this date's own name hasn't; for a day
-    code can't tell, the word alone. Never by the day alone: "Nov 16: new date" may be about this one. Nor
-    beside a word of any name found: "The concert is now Nov 10". Else it needs a word of its own: any but days, times, _NOTHING
-    and the names found for other days ("No school Nov 26"). Whether that moves this date is the second reader's alone to say."""
+def _known(text: str, sent: datetime, f, found, again: bool, by: str = "") -> bool:
+    """Whether a sentence with another day leaves this date alone, as far as code can tell. The names and the days in it have to fit
+    both ways. Each day it gives, but those gone by, is one of what the first reader found, by a word of its name there that this
+    date's own hasn't; for a day code can't tell, the word alone. And no word of this date's own name stands there, or in `by`, the
+    short sentence after it, but one those have too: "The fair is Nov 16, and so is the concert". Never by the day alone: "Nov 16:
+    new date" may be about this one. With no name found, it needs a word of its own: any but days, times, _NOTHING and the names
+    found for other days ("No school Nov 26"). Whether that moves this date is the second reader's alone to say."""
     days, bare = {*mail_gate.coming(text, sent.date()), *(d for d, sure in mail_gate.spoken(text, sent) if sure)}, _DATE.sub("", text)
     if not days and bare != text and not _ANOTHER.search(bare) and not mail_gate._SPOKEN.search(bare):     # the newsletter's own
         return True
-    mine, words = _telling(f.what), _telling(text)
-    its = {x.day for x in found if (_telling(x.what) - (set() if again or x.day == f.day else mine)) & words}
+    mine, words = set() if again else _telling(f.what), _telling(text)
+    its = [x for x in found if (x.day in days or not days) and (_telling(x.what) - mine) & words]
     names = " ".join(x.what for x in (f, *found) if x.day == f.day or x.day not in days)
     for x in (mail_gate._SPOKEN, _ANOTHER, _CLOCK):
         bare = x.sub(" ", bare)
-    if its and days <= its:
-        return True
-    return not any(_telling(x.what) & words for x in (f, *found)) and bool(_telling(bare, _NOTHING) - _telling(names, _NOTHING))
+    if mine & (words | _telling(by)) - _telling(" ".join(x.what for x in its)):          # its own name, by a day not its own
+        return False
+    return days <= {x.day for x in its} if its else not any(_telling(x.what) & words for x in (f, *found)) and bool(
+        _telling(bare, _NOTHING) - _telling(names, _NOTHING))
 
 
 def _blank(text: str) -> tuple[list, list, str]:
@@ -487,10 +508,15 @@ def _blank(text: str) -> tuple[list, list, str]:
     return dates, said, "".join(bare)
 
 
-def _one_day(text: str, sent: datetime, day: date) -> list | None:
+def _one_day(text: str, sent: datetime, day: date, what: str = "") -> list | None:
     """Where this sentence writes this day as a date, on its own weekday if it names one, and near or with its year. None when
-    it gives another day, or this one in no way that code can tell."""
-    (dates, said, rest), own = _blank(text), {f"{day:%b}".lower(), "may"}
+    it gives another day, or this one in no way that code can tell. A week that `what` is named for ("Spirit Week", "Week 3") is
+    the thing, and no word for when."""
+    (dates, said, rest), own, w = _blank(text), {f"{day:%b}".lower(), "may"}, re.findall(r"\w+", what)
+    for a, b in zip(w, w[1:]):
+        if any(re.fullmatch("(?i)weeks?|weekend|month", x) and (y.isdigit() or _telling(y, _NOTHING)) for x, y in ((a, b), (b, a))):
+            rest = re.sub(rf"(?i)\b{a}\W+{b}\b", "\x01", rest)
+    rest = re.sub(r"(?i)\b(?:week|weekend|month)['\u2019]s (\w+)", lambda x: x[0] if not _telling(x[1]) & _telling(what) else "\x01", rest)
     if (_BESIDE.search(rest) or _ANOTHER.search(rest) or {x[:3].lower() for x in re.findall(rf"(?i)\b{_MONTH}", rest)} - own
             or set(re.findall(r"(?<!\d)20\d\d-\d\d-\d\d(?!\d)", rest)) - {str(day)}):
         return None
@@ -530,7 +556,8 @@ def _against(m, f, a: dict, found) -> tuple[str, str]:
 def judged(m, f, a: dict | None, found=()):
     """This date after the second reader's answer `a`: to go on; or a card, also when there is no answer, or not a plain no to
     each sentence of the email, each once. It goes on for the whole day unless both readers and the email's own sentence give
-    it the same one start. None for a class that meets as usual, which gets neither: school days are on Family. Only an answer that is as clean as for a date that goes on leaves a class off."""
+    it the same one start. None for a class that meets as usual, which gets neither, as school days are on Family: its caller
+    says so in a line. Only an answer as clean as for a date that goes on leaves a class off."""
     if f.change:                               # never asked about: he is told, or asked, by _changed
         return f
     a = a if isinstance(a, dict) else {}

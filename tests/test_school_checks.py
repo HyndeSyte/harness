@@ -114,7 +114,11 @@ def test_a_second_day_is_one_found_by_its_name_or_every_date_asks(text, others, 
     ("Nov 16: new date", [HATS]), ("Nov 23: Hats", [HATS]), ("No school Nov 27", [NO_SCHOOL]),
     # A name that was found, beside a day that isn't its own, whatever else is said.
     ("The fair is now Nov 16.", ()), ("Fair: please note November 18", ()), ("The fairs rehearse on Nov 18.", ()), ("The fair is now Nov 16.", [HATS]),
-    ("Hats are now due Nov 23.", [HATS])])
+    ("Hats are now due Nov 23.", [HATS]),
+    ("Hats are due Nov 16 and Nov 23.", [HATS]),
+    # Its own name, though the day is another's: the one in the sentence, or in a short one right after.
+    ("The fair is a week later now.", ()), ("Hats for the fair are due Nov 16.", [HATS]), ("Hats are due Nov 16, and so is the fair.", [HATS]),
+    ("Hats are due Nov 16. So is the fair.", [HATS])])
 def test_a_bare_new_day_or_one_beside_a_name_is_a_card_though_the_second_reader_says_no_to_every_sentence(more, others):
     for text in (f"The fair is Nov 9.\n{more}", f"The fair is Nov 9. Bring a friend.\n{more}", f"{more}\nThe fair is Nov 9."):
         assert not fair(text, "The fair is Nov 9.", *others)
@@ -130,11 +134,18 @@ def test_a_school_word_of_the_name_is_no_other_thing_beside_its_own_day():
     "Teachers train on Nov 13.", "No school on Nov 26.", "School is closed on Nov 26.", "The Grade 5 choir sings on Nov 18.", "Parent meeting: Nov 17",
     "The first term ends on Nov 20.",
     # A change in words of its own is no other to code.
-    "We'll hold it on Nov 16 instead.", "It's a week later now.", "It's now Nov 16.", "The fair is a week later now.")] + [
-    ("Nov 16: Caps on", [HATS]), ("No school Nov 26", [NO_SCHOOL]), ("Hats for the fair are due Nov 16.", [HATS])])
+    "We'll hold it on Nov 16 instead.", "It's a week later now.", "It's now Nov 16.")] + [
+    ("Nov 16: Caps on", [HATS]), ("No school Nov 26", [NO_SCHOOL])])
 def test_a_second_day_with_words_of_its_own_rests_on_the_second_readers_answer_for_it(more, others):
     said = "Fair", "11-09", f"The fair is Nov 9.\n{more}", "The fair is Nov 9.", *others
     assert on(*said) and not on(*said, sentences=[{"number": n, "open": n == 3} for n in (1, 2, 3)])
+
+
+def test_a_class_on_two_days_is_named_by_each_and_on_a_third_asks():
+    for more, others, left in (("Art is Nov 16.", [("Art", "11-16")], True), ("Art is Nov 16.", (), False), ("Art is Nov 23.", [("Art", "11-16")], False),
+                               ("Art has a guest on Nov 23.", [("Art", "11-16")], False)):
+        got = judge("Art", "11-09", f"Art is Nov 9. {more}", "Art is Nov 9.", *others, kind="class")
+        assert got is None if left else got and not got.direct
 
 
 def test_a_date_with_no_yes_of_its_own_never_leaves_as_a_class():
@@ -149,9 +160,43 @@ def test_the_parts_of_one_event_on_two_days_ask():
         assert not on(*parts, *others, sentences=[{"number": n, "open": n == 2} for n in (1, 2, 3)])
 
 
+def test_a_date_is_never_explained_by_its_own_name():
+    fair, first = ("Book fair", "11-16"), "The concert is Nov 9."
+    for more, on_ in (("The book fair is Nov 16, and so is the concert.", False), ("The book fair is Nov 16.", True),
+                      ("The book fair is Nov 16. The concert too.", False), ("The book fair is Nov 16.\nThe concert has songs.", True),
+                      ("The book fair is Nov 16. The concert has many songs and a long break.", True)):
+        assert on("Concert", "11-09", f"{first} {more}", first, fair) is on_
+    # Nor by one it shares with another's name, whose day this isn't.
+    assert not on("Concert", "11-09", f"{first} The book fair and the concert tickets are Nov 16.", first, fair, ("Concert tickets", "11-12"))
+    two = "The concert rehearsal is Nov 9. The concert performance is Nov 10."
+    assert not on("Concert", "11-09", two, two[:31], ("Performance", "11-10"))
+    assert on("Spring concert", "11-09", "The spring concert is Nov 9. The spring picnic is Nov 10.",
+    "The spring concert is Nov 9.", ("Spring picnic", "11-10"))
+
+
 @pytest.mark.parametrize("of", ["starting", "beginning", "commencing"])
 def test_a_week_is_no_day(of):
     assert not fair(f"The fair is the week {of} Nov 9.", f"The fair is the week {of} Nov 9.")
+
+
+@pytest.mark.parametrize("text, on_", [(f"The fair {x}.", False) for x in (
+    "runs during the week starting on Nov 9", "runs in the week that starts Nov 9", "is in the week beginning on Nov 9",
+    "is the week which kicks off on Nov 9",
+    "is in the week (starting Nov 9)", "is some weekend near Nov 9", "is in the month from Nov 9", "is in the wk of Nov 9",
+    "is the week's start, Nov 9",
+    "is the Nov 9 weekend", "is in the Nov 9 school week", "is next week on Nov 9", "is in the week\nof Nov 9")] + [
+    ("The fair is Nov 9. It ends the week.", True), ("This week. The fair is Nov 9.", True), ("This week's fair is Nov 9.", True),
+    ("Weekly news: the fair is Nov 9.", True)])
+def test_any_week_that_leads_to_the_day_asks(text, on_):
+    assert fair(text, text.split(". The ")[-1] if on_ else text) is on_
+
+
+def test_a_week_the_thing_is_named_for_is_no_word_for_when():
+    for what, text, on_ in (("Spirit Week", "Spirit Week starts Nov 9.", True), ("Camp week 3", "Camp: week 3 starts Nov 9.", True),
+                            ("Week 3 of camp", "Week 3 of camp starts Nov 9.", True), ("Spirit Week", "Spirit Week starts Nov 9. Hats on.\nSpirit Week begins Nov 9!", True),
+                            ("Spirit Week", "Spirit Week is the week of Nov 9.", False), ("Week of service", "Service is the week of Nov 9.", False)):
+        assert on(what, "11-09", text, text.split(". ")[0]) is on_
+    assert fair("The fair ends the week. It is Nov 9.", "The fair ends the week. It is Nov 9.")          # another sentence's week
 
 
 @pytest.mark.parametrize("text, first, second, at", [(NOV_9 + rest, at, at, at) for rest, at in (
@@ -161,10 +206,34 @@ def test_a_week_is_no_day(of):
     (" at 6 PM.", "", "18:00"), (" and ends at 6 PM.", "18:00", ""),
     # They agree, and it's in no shape of a start.
     (" and runs until 8 PM.", "20:00", "20:00"), (", pick up by 3 PM.", "15:00", "15:00"), (" at 6 PM and at 7 PM.", "18:00", "18:00"),
-    (" at 6:30.", "18:30", "18:30"))])
+    (" at 6 PM in the gym and 7 PM in the hall.", "18:00", "18:00"), (" at 6:30.", "18:30", "18:30"))])
 def test_a_time_goes_on_only_when_both_readers_and_the_email_say_the_same_one_start(text, first, second, at):
     got = judge("Fair", "11-09", text, text.split(". ")[0], time=first, starts=second)
     assert got.direct and (got.at, got.whole_day) == (at, not at)
+
+
+@pytest.mark.parametrize("text", (
+    "The fair on Nov 9 ends at 6 PM.", "The fair is Nov 9. Doors open at 6 PM.", "The fair is Nov 9 and closes at 6 PM.",
+    "The fair is Nov 9, with pick-up at 6 PM.",
+    "The fair ends Nov 9 at 6 PM.", "Pick-up for the fair is Nov 9 at 6 PM.", "The fair is Nov 9, 6 PM pick-up.",
+    "The fair is Nov 9 and at 6 PM it ends.",
+    "6 PM on Nov 9 is when the fair ends.", "Nov 9 at 6 PM: the fair ends.", "Nov 9: fair ends 6 PM", "The fair is Nov 9 at 6 PM at the latest.",
+    "The fair is Nov 9 at 6 PM in case of rain.", "The fair at Lincoln Closes on Nov 9 at 6 PM.", "Join us on Nov 9 at 6 PM for the fair clean-up.",
+    "Doors for the fair open Nov 9 at 6 PM.", "The fair bus is Nov 9 at 6 PM.", "The doors of the fair: Nov 9 at 6 PM.",
+    "Pick-up: fair Nov 9 at 6 PM"))
+def test_a_time_in_no_shape_of_its_own_start_is_the_whole_day_though_both_readers_say_it(text):
+    got = judge("Fair", "11-09", text, text, time="18:00")
+    assert got.direct and got.whole_day and not got.at
+
+
+@pytest.mark.parametrize("text", (
+    "Fair - Nov 9, 6 PM", "Nov 9: Fair, 6 PM", "Nov 9, 6 PM: Fair", "6 PM on Nov 9: the fair",
+    "On Nov 9 at 6 PM, the fair begins.", "The fair starts at 6 PM on Nov 9.",
+    "The spring fair takes place Nov 9 at 6 PM in the gym.", "The fair at Lincoln School is Nov 9 at 6 PM.", "Join us for the fair on Nov 9 at 6 PM.",
+    "Join us on Nov 9 at 6 PM for our fair of books.", "Join us Nov 9 at 6 PM for the fair!", "We will hold our fair on Nov 9 at 6 PM.",
+    "Mark the day: the fair is Nov 9 at 6 PM.", "Hats are fun. The fair is Nov 9 at 6 PM."))
+def test_a_time_beside_its_day_or_after_its_own_start_goes_on(text):
+    assert judge("Fair", "11-09", text, text, time="18:00").at == "18:00"
 
 
 def test_the_time_is_read_from_the_email_not_the_quote():
