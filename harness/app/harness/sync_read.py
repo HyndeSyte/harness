@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import caldav, google_cal, ical
+from . import caldav, google_cal, ical, reminders
 from .scrub import scrub
 from .sync_model import FAMILY, PERSONAL, Src
 
@@ -287,6 +287,8 @@ def expand_personal(view: dict[str, str], address: str, start: datetime, end: da
     singles: list[dict] = []
     for rid in sorted(view):
         e = _json(view[rid])
+        if reminders.its_own(rid) or reminders.its_own(e.get("recurringEventId")):
+            continue                        # the reminder script's entry: read by reminders.py, no event of his
         if not e.get("id"):
             mark(rid, "no event id")
             continue
