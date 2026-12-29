@@ -1075,6 +1075,16 @@ plain cover hides the page, so the phone's app switcher has only that to picture
 - **Outside it:** a health matter that shows on the older pages (the board's lists and cards, the calendar, his mail), which have
   their own rules; a screenshot; and the word "health" in the address of the page itself.
 
+### A part's page, and what is set aside
+
+`/part/<id>` (`app/src/app/part/[id].tsx`, worked out in `app/src/part.ts`) is one shape for all eight parts: how much is his,
+a small picture of when it is for, the next thing, the rest of his, who he waits on, then what Cain has, the standing jobs and what
+is done, each folded. With nothing of his those folds start open. Health is named only on its own page, behind the lock below.
+
+`/aside/all` and `/aside/<id>` hold what is set aside: a thing whose last day comes before it does is first, then what comes
+back on a day, then the rest by part. Health's are left out of the list of all and found from its own page. The site's
+older `/area/<id>` pages stay, reached from what Cain is doing.
+
 ### The look
 
 One set of tokens in `app/src/theme.ts`, and every screen is built from the pieces in

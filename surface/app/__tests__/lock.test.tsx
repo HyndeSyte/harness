@@ -20,7 +20,9 @@ let mockDoor: Pick<Answering, "phase" | "prove"> = { phase: "ready", prove: null
 jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering"), useAnswering: () => ({ ...jest.requireActual("../src/answering").ANSWERING_OFF, ...mockDoor }) }));
 
 import Area from "../src/app/area/[id]";
+import AsidePage from "../src/app/aside/[id]";
 import Decide from "../src/app/decide/[k]";
+import Part from "../src/app/part/[id]";
 import { LockWatch } from "../src/components/Lock";
 import { ThingSheet } from "../src/components/Thing";
 import { SheetProvider } from "../src/sheet";
@@ -28,7 +30,7 @@ import { ToastProvider } from "../src/toast";
 
 const mine = lanes(mockLife.things, mockLife.duties, "2027-01-05").find((l) => l.a === "health")!;
 const one = mockLife.things.find((x) => x.t === "Book a check-up")!;
-const PAGES: Record<string, () => React.JSX.Element> = { decide: () => <Decide />, area: () => <Area />, sheet: () => <ThingSheet k={one.k} /> };
+const PAGES: Record<string, () => React.JSX.Element> = { part: () => <Part />, aside: () => <AsidePage />, decide: () => <Decide />, area: () => <Area />, sheet: () => <ThingSheet k={one.k} /> };
 const show = (page: string) => {
   [mockK, mockPath] = [one.k, `/${page}/${page === "decide" ? one.k : "health"}`];
   render(

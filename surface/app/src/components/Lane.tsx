@@ -7,6 +7,7 @@ import { StyleSheet, View } from "react-native";
 import { useActs } from "../acts";
 import { byTime, dutiesHead, dutiesLine, hasBack, laneFolds, laneSpoken, nearLine, thingLine, type Lane, type One } from "../life";
 import { thin, useLook, type AreaId } from "../look";
+import type { Mark } from "../part";
 import type { Duty } from "../../../shared/life";
 import { Button, OpenRow } from "./Page";
 import { Press } from "./Press";
@@ -15,7 +16,6 @@ import { Say } from "./Say";
 export function Dot({ a }: { a: AreaId }) {
   return <View style={[styles.dot, { backgroundColor: useLook().area[a] }]} />;
 }
-type Mark = "his" | "cain" | "waits";
 export function Block({ mark, color }: { mark: Mark; color: string }) {
   return <View style={[styles.block, { borderColor: color }, mark === "his" ? { backgroundColor: color } : mark === "waits" ? { borderStyle: "dotted" } : null]} testID={`block-${mark}`} />;
 }
