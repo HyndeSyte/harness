@@ -13,9 +13,15 @@ the pinned gitleaks they install. It holds .gitleaksignore (as the scanned head 
    bound to every line from its start to its end. A fingerprint the scan sees more than once (two
    values of one rule on one line) fails unless the reason states "[count:<N>]" before its line tag. The reason itself is at least
    MIN_REASON characters. gitleaks reads every "#" line as a comment, so it still reads the file.
-4. Before any of that, a self-check on a throwaway repository proves the gitleaks given still flags a
+4. Every finding a second scan with the allow markers ignored (--ignore-gitleaks-allow) sees beyond
+   the first matches an entry of .gitleaks-markers by file, rule and line hash at its own commit (a
+   reason above each, "[count:N]" when one commit flags it N times), and every entry matches one. A
+   marker excuses whatever its line holds, so a marked line whose value changes or gains a second value
+   fails until a person reviews it and updates its entry.
+5. Before any of that, a self-check on a throwaway repository proves the gitleaks given still flags a
    made-up key under docs/ and in a test file, skips a line marked inline as TESTONLY with gitleaks'
-   own allow marker, and reads a baseline whose reason lines carry the hash.
+   own allow marker (and flags it when markers are ignored), and reads a baseline whose reason lines
+   carry the hash.
 
 Never prints a value or a line of text: files, lines, rules and commits only.
     baseline_check.py --gitleaks BIN [--head REV]       exit 0 clean, 1 problems, 2 couldn't check
@@ -37,6 +43,9 @@ from pathlib import Path
 MIN_REASON = 20
 ALLOW = "gitleaks" + ":allow"      # joined, so this file holds no marker of its own
 ENTRY = re.compile(r"^([0-9a-f]{40}):(.+):([a-z0-9]+(?:-[a-z0-9]+)*):([1-9][0-9]*)$")
+INVENTORY = ".gitleaks-markers"
+INV_ENTRY = re.compile(r"^(.+):([a-z0-9]+(?:-[a-z0-9]+)*):([0-9a-f]{12})$")
+COUNT = re.compile(r"\s*\[count:([1-9][0-9]*)\]$")
 TAG = re.compile(r"\s*(?:\[count:([1-9][0-9]*)\]\s*)?\[line:([0-9a-f]{12})\]$")
 
 
@@ -151,13 +160,88 @@ def judge(repo, head: str, entries: dict, found) -> list:
     return problems
 
 
-def scan(gitleaks: str, repo, log_opts: str, ignore: str | None = None, config: bytes | None = None) -> set:
+def parse_inventory(text: str):
+    """Returns ({(file, rule, line hash): (reason, count)}, problems) for the marker inventory."""
+    entries, problems = {}, []
+    lines = text.split("\n")
+    for i, raw in enumerate(lines):
+        line = raw.rstrip()
+        if not line or line.startswith("#"):
+            continue
+        at = f"{INVENTORY} line {i + 1}"
+        m = INV_ENTRY.match(line)
+        if not m:
+            problems.append(f"{at}: not an entry (file:rule:<12 hex line hash>)")
+            continue
+        key = (m.group(1), m.group(2), m.group(3))
+        if key in entries:
+            problems.append(f"{at}: listed twice: {line}")
+            continue
+        above = lines[i - 1].strip() if i else ""
+        if not above.startswith("#"):
+            problems.append(f"{at}: no reason on the line above: {line}")
+            continue
+        c = COUNT.search(above)
+        reason = COUNT.sub("", above)[1:].strip()
+        if len(reason) < MIN_REASON:
+            problems.append(f"{at}: its reason is shorter than {MIN_REASON} characters: {line}")
+        entries[key] = (reason, int(c.group(1)) if c else None)
+    return entries, problems
+
+
+def marker_only(everything: list, found: list) -> list:
+    """The findings the scan with the allow markers ignored saw beyond those the plain scan saw: the
+    values only a marker hides."""
+    def key(f):
+        return (f["Fingerprint"], f.get("StartLine"), f.get("EndLine"), f.get("StartColumn"), f.get("EndColumn"))
+    left = collections.Counter(key(f) for f in found)
+    out = []
+    for f in everything:
+        if left[key(f)]:
+            left[key(f)] -= 1
+        else:
+            out.append(f)
+    return out
+
+
+def judge_markers(repo, inventory: dict, marked: list) -> list:
+    """Each marker-only finding matches an inventory entry by file, rule and the hash of its line(s) at
+    its own commit, so a marked line whose value changes, or that gains a value, fails until its entry
+    is updated; an entry no finding matches is stale."""
+    problems, used = [], set()
+    by_fp = collections.defaultdict(list)
+    for f in marked:
+        by_fp[f["Fingerprint"]].append(f)
+    for fp, fs in sorted(by_fp.items()):
+        f = fs[0]
+        commit, path, rule = f.get("Commit", fp.split(":")[0]), f.get("File", fp.split(":")[1]), f.get("RuleID", fp.split(":")[-2])
+        blob = git(repo, "show", f"{commit}:{path}", data=True)
+        hashes = {line_hash(blob, s, e) for s, e in spans(fs)[fp]} if blob is not None else {None}
+        if None in hashes or len(hashes) != 1:
+            problems.append(f"a marked value's line can't be read at its commit: {fp}")
+            continue
+        key = (path, rule, hashes.pop())
+        if key not in inventory:
+            problems.append(f"a value hidden by the allow marker isn't in {INVENTORY} (new, changed, or a second "
+                            f"value on a marked line?): {fp} (line hash {key[2]})")
+            continue
+        used.add(key)
+        problems += count_problems(fp, len(fs), inventory[key][1])
+    for key in sorted(set(inventory) - used):
+        problems.append(f"in {INVENTORY} but no marked value matches it (stale): {':'.join(key)}")
+    return problems
+
+
+def scan(gitleaks: str, repo, log_opts: str, ignore: str | None = None, config: bytes | None = None,
+         ignore_allow: bool = False) -> set:
     """Fingerprints gitleaks finds; with no `ignore` text, no baseline at all."""
-    return {f["Fingerprint"] for f in scan_findings(gitleaks, repo, log_opts, ignore, config)}
+    return {f["Fingerprint"] for f in scan_findings(gitleaks, repo, log_opts, ignore, config, ignore_allow)}
 
 
-def scan_findings(gitleaks: str, repo, log_opts: str, ignore: str | None = None, config: bytes | None = None) -> list:
-    """The findings of the JSON report, each time a fingerprint was seen."""
+def scan_findings(gitleaks: str, repo, log_opts: str, ignore: str | None = None, config: bytes | None = None,
+                  ignore_allow: bool = False) -> list:
+    """The findings of the JSON report, each time a fingerprint was seen. With `ignore_allow`, lines
+    carrying gitleaks' inline allow marker are scanned too (--ignore-gitleaks-allow)."""
     gitdir = git(repo, "rev-parse", "--absolute-git-dir")
     if gitdir is None:
         raise CantCheck(f"{repo} isn't a git repository")
@@ -165,6 +249,8 @@ def scan_findings(gitleaks: str, repo, log_opts: str, ignore: str | None = None,
         at = Path(tmp)
         args = [gitleaks, "git", "--no-banner", "--redact", "--no-color", "--exit-code", "10",
                 "--report-format", "json", "--report-path", str(at / "found.json"), f"--log-opts={log_opts}"]
+        if ignore_allow:
+            args.append("--ignore-gitleaks-allow")
         if ignore is not None:
             (at / "baseline").write_text(ignore)
             args += ["--gitleaks-ignore-path", str(at / "baseline")]
@@ -251,6 +337,10 @@ def selfcheck_once(gitleaks: str):
         left = {f.split(":")[1] for f in scan(gitleaks, tmp, f"--full-history {head}", ignore=ignore)}
         if left != {"docs/notes.md"}:
             problems.append(f"self-check: with a baseline in this form gitleaks still flagged {sorted(left)}")
+        every = {fp.split(":")[1] for fp in scan(gitleaks, tmp, f"--full-history {head}", ignore_allow=True)}
+        if every != set(files):
+            problems.append(f"self-check: with the allow markers ignored gitleaks flagged {sorted(every)}, expected all three")
+            return problems, every < set(files) and len(problems) == 1
         return problems, False
 
 
@@ -258,12 +348,22 @@ def check(gitleaks: str, repo, head: str) -> list:
     problems = selfcheck(gitleaks)
     if problems:
         return problems
-    text = git(repo, "show", f"{head}:.gitleaksignore", data=True)
-    text = text.decode("utf-8") if text is not None else ""
     config = git(repo, "show", f"{head}:.gitleaks.toml", data=True)
-    entries, problems = parse(text)
     found = scan_findings(gitleaks, repo, f"--full-history {head}", config=config)
-    return problems + judge(repo, head, entries, found)
+    everything = scan_findings(gitleaks, repo, f"--full-history {head}", config=config, ignore_allow=True)
+    return judge_head(repo, head, found, everything)
+
+
+def judge_head(repo, head: str, found: list, everything: list) -> list:
+    """Rules 1 to 4 for the baseline and inventory the head holds, given the plain scan's findings and
+    those of the scan with the allow markers ignored."""
+    def read(path):
+        text = git(repo, "show", f"{head}:{path}", data=True)
+        return text.decode("utf-8") if text is not None else ""
+    entries, problems = parse(read(".gitleaksignore"))
+    problems += judge(repo, head, entries, found)
+    inventory, bad = parse_inventory(read(INVENTORY))
+    return problems + bad + judge_markers(repo, inventory, marker_only(everything, found))
 
 
 def main(argv=None) -> int:
@@ -301,7 +401,7 @@ def main(argv=None) -> int:
     for p in problems:
         print(p)
     if not problems:
-        print(f"baseline-check: .gitleaksignore matches the findings in {head[:12]}'s whole history")
+        print(f"baseline-check: .gitleaksignore and {INVENTORY} match the findings in {head[:12]}'s whole history")
     return 1 if problems else 0
 
 

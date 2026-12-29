@@ -284,3 +284,71 @@ def test_a_repeated_fingerprint_needs_its_count_and_a_multi_line_finding_hashes_
     assert bc.judge(tmp_path, b, e, [{"Fingerprint": fb, "StartLine": 2, "EndLine": 3}]) != []
     assert bc.main(["--repo", str(tmp_path), "--line-hash", a, "tests/a.test.ts", "2", "3"]) == 0
     assert capsys.readouterr().out == f"[line:{both}]\n"
+
+
+def marked(value: str, extra: str = "") -> str:
+    return f'const api_key = "{value}";{extra}  // TESTONLY: made up, {ALLOW}\n'
+
+
+def inventory(*entries) -> str:
+    return "# header\n\n" + "".join(f"# A made-up value for a test, checked by hand\n{e}\n" for e in entries)
+
+
+def finding(commit, path, line, rule="generic-api-key", end=None):
+    return {"Fingerprint": f"{commit}:{path}:{rule}:{line}", "Commit": commit, "File": path, "RuleID": rule,
+            "StartLine": line, "EndLine": end or line, "StartColumn": 1, "EndColumn": 9}
+
+
+def test_a_marked_lines_value_is_bound_to_its_inventory_entry(tmp_path):
+    g, commit = repo(tmp_path)
+    p = "tests/a.test.ts"
+    first = marked("value-one")
+    a = commit({p: first})
+    entry = f"{p}:generic-api-key:{tag(first, 1)}"
+    b = commit({bc.INVENTORY: inventory(entry)})
+    fa = finding(a, p, 1)
+    # The marked value's line, as reviewed: listed, so it passes. Nothing marked: the entry is stale.
+    assert bc.judge_head(tmp_path, b, [], [fa]) == []
+    assert bc.judge_head(tmp_path, b, [], []) == [f"in {bc.INVENTORY} but no marked value matches it (stale): {entry}"]
+    # The plain scan's findings are the baseline's business, not the inventory's.
+    assert bc.marker_only([fa, finding(a, p, 1, end=1) | {"StartColumn": 20}], [fa]) == [finding(a, p, 1) | {"StartColumn": 20}]
+    # A marked line whose value changes fails until its entry is updated.
+    c = commit({p: marked("value-two")})
+    fc = finding(c, p, 1)
+    got = bc.judge_head(tmp_path, c, [], [fa, fc])
+    assert len(got) == 1 and got[0].startswith(f"a value hidden by the allow marker isn't in {bc.INVENTORY}") and fc["Fingerprint"] in got[0]
+    assert "value-two" not in got[0]
+    d = commit({bc.INVENTORY: inventory(entry, f"{p}:generic-api-key:{tag(marked('value-two'), 1)}")})
+    assert bc.judge_head(tmp_path, d, [], [fa, fc]) == []
+    # A second value on a marked line fails: the line's hash changes, whatever the second value's rule.
+    e = commit({p: marked("value-two", ' const api_token = "value-three";')})
+    for rule in ("generic-api-key", "github-pat"):
+        got = bc.judge_head(tmp_path, e, [], [fa, fc, finding(e, p, 1, rule)])
+        assert len(got) == 1 and "isn't in" in got[0], got
+    # The same rule twice under one fingerprint needs the entry's stated count.
+    twice = [finding(e, p, 1), finding(e, p, 1) | {"StartColumn": 40}]
+    f = commit({bc.INVENTORY: inventory(entry, f"{p}:generic-api-key:{tag(marked('value-two'), 1)}",
+                                        f"{p}:generic-api-key:{tag(marked('value-two', ' const api_token = \"value-three\";'), 1)}")})
+    got = bc.judge_head(tmp_path, f, [], [fa, fc] + twice)
+    assert len(got) == 1 and "seen 2 times in one scan" in got[0]
+    for bad, says in [("not an entry", "not an entry"), (f"\n{entry}", "no reason on the line above"),
+                      (f"# short\n{entry}", "shorter than 20"), (f"# {'x' * 25}\n{entry}\n# {'x' * 25}\n{entry}", "listed twice")]:
+        assert any(says in q for q in bc.parse_inventory(bad)[1]), bad
+    assert bc.parse_inventory(f"# A made-up value for a test, checked [count:2]\n{entry}\n")[0] == {
+        (p, "generic-api-key", tag(first, 1)): ("A made-up value for a test, checked", 2)}
+
+
+@pytest.mark.skipif(not _gitleaks(), reason="no gitleaks 8.28.0 here; the secrets job runs the real baseline check")
+def test_with_gitleaks_a_marked_line_whose_value_changes_or_gains_a_value_fails(tmp_path):
+    for second in ("change", "add"):
+        r = tmp_path / second
+        r.mkdir()
+        g, commit = repo(r)
+        p, v = "tests/a.test.ts", bc.made_up()
+        a = commit({p: marked(v)})
+        head = commit({bc.INVENTORY: inventory(f"{p}:generic-api-key:{tag(marked(v), 1)}")})
+        assert bc.check(_gitleaks(), r, head) == []
+        line = marked(bc.made_up()) if second == "change" else marked(v, f' const api_token = "{bc.made_up()}";')
+        head = commit({p: line})
+        got = bc.check(_gitleaks(), r, head)
+        assert got and all("isn't in" in q and f"{head}:{p}:" in q for q in got), got
