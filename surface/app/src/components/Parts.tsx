@@ -2,7 +2,8 @@
 // state, the state mark, item rows, the Needs you card and the area tiles. One rule orders every one of
 // them: what it is first, where it stands next, its state and proof on the last line.
 import { useContext, type ReactNode } from "react";
-import { Linking, StyleSheet, View, useWindowDimensions } from "react-native";
+import { Linking, StyleSheet, View } from "react-native";
+import { usePageWidth } from "../frame";
 import type { Area } from "../../../shared/v4";
 import { useNow } from "../data";
 import { MOVE_LABEL, NOT_MOVING, UNKNOWN, areaName, askedLine, isMoving, isUnchecked, lateNote, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
@@ -217,7 +218,7 @@ export function NeedCard({
   // On a phone the answers stack, the answer first, each the card's width; from the reading width up they
   // share a row, unless his text is large: then the two no longer fit beside each other on every width.
   const big = useContext(FontScale) >= BIG_TEXT;
-  const stack = useWindowDimensions().width < READ_AT || big;
+  const stack = usePageWidth() < READ_AT || big;
   return (
     <View
       role="group"

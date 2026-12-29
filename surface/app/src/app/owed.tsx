@@ -7,26 +7,9 @@ import { Empty, Section } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
 import { FOOT, doubtful, heading, mark, readLines, sorted, sub } from "../owed";
+import { MISSED, WHY } from "../no-list";
 import { useOwed, type Owed } from "../owed-live";
 
-// Why there is no list on this device, in one line each. Its own title says the rest.
-const WHY: Record<Owed["state"], string | null> = {
-  off: "This browser can't open it. It shows on devices you've added.",
-  open: null,
-  add: "It shows on devices you've added.",
-  removed: "This device was removed, so the list was cleared from it.",
-  nokey: "This device couldn't finish setting up for it. It tries again each time the site opens.",
-  nohome: "Home hasn't sent what this device needs to open the list. It's checked again by itself.",
-  noboard: "It shows here once the site has loaded.",
-  opening: "Opening the list…",
-  none: "It shows here as soon as it comes.",
-  waiting: "Nothing has been sent for this device yet. It shows here by itself once it is.",
-  joining: "This device was just added. The list shows here by itself once home sends it.",
-  clock: "This device's date or time is wrong, so the list can't show here. Set both to automatic in its settings (on an iPhone: General, Date & Time, Set Automatically), and it shows here by itself.",
-  old: "The copy on this device was over 3 days old, so it was removed. The list comes back with the next update.",
-  stopped: "This device can't get the list right now. It's being checked whether it's still one of your devices.",
-};
-const MISSED = { ...FAILED, fault: "Something went wrong getting the list." };
 const TITLE: Partial<Record<Owed["state"], string>> = { opening: "Mail", waiting: "No list of your mail yet", joining: "No list of your mail yet", old: "The list of your mail here is too old to show", clock: CLOCK_WRONG };
 const HERE: Owed["state"][] = ["none", "stopped", "nohome", "noboard"]; // on this device, and not to be shown now
 

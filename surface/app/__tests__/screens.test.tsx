@@ -35,7 +35,7 @@ const mockSend = jest.fn(async () => ({ copied: true, told: "Copied. Paste it to
 jest.mock("../src/talk", () => ({ send: (...a: unknown[]) => mockSend(...(a as [])) }));
 
 import AreaScreen from "../src/app/area/[id]";
-import Home from "../src/app/index";
+import Home from "../src/app/cain";
 import InMotion from "../src/app/in-motion";
 import NeedsYou from "../src/app/needs-you";
 import Overdue from "../src/app/overdue";

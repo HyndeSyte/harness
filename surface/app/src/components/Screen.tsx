@@ -4,7 +4,7 @@
 import { BlurView } from "expo-blur";
 import { useRouter } from "expo-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Platform, RefreshControl, StyleSheet, View, useWindowDimensions, type ViewStyle } from "react-native";
+import { ActivityIndicator, Platform, RefreshControl, StyleSheet, View, type ViewStyle } from "react-native";
 import Animated, {
   interpolate,
   useAnimatedScrollHandler,
@@ -15,12 +15,14 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { usePageWidth } from "../frame";
 import type { BoardState } from "../data";
 import { notice } from "../model";
 import { signInAddress } from "../offline";
 import type { Board } from "../snapshot";
 import { bordered, columnFor, gutterFor, useTheme } from "../theme";
 import { updatedLabel } from "../time";
+import { BackLink } from "./Back";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { T } from "./Text";
@@ -63,7 +65,7 @@ export function Screen({
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const width = usePageWidth();
   const scrollY = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler((e) => {
     scrollY.value = e.contentOffset.y;
@@ -137,7 +139,7 @@ function Bar({
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const width = usePageWidth();
   const router = useRouter();
   const edge = useAnimatedStyle(() => ({ opacity: interpolate(scrollY.value, [20, 44], [0, 1], "clamp") }));
   const mid = useAnimatedStyle(() => ({ opacity: interpolate(scrollY.value, [24, 52], [0, 1], "clamp") }));
@@ -161,6 +163,7 @@ function Bar({
       <View style={[styles.barRow, { marginTop: insets.top, paddingLeft: Math.max(gutterFor(width), insets.left), paddingRight: Math.max(gutterFor(width), insets.right) }]}>
         {home ? (
           <>
+            <BackLink old />
             <T variant="wordmark" accessibilityLabel="Cain">
               Cain
             </T>

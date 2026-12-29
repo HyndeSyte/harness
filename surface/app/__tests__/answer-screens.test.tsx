@@ -20,7 +20,7 @@ let mockState: BoardState;
 // The board and the app's one clock (a row reads only the clock: useNow).
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 
-import Home from "../src/app/index";
+import Home from "../src/app/cain";
 import NeedsYou from "../src/app/needs-you";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";

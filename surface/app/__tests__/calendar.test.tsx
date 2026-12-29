@@ -28,7 +28,7 @@ const mockNow = jest.fn(() => mockState.now);
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockNow() }));
 
 import Days from "../src/app/days";
-import Home from "../src/app/index";
+import Home from "../src/app/cain";
 import { FontScale } from "../src/components/Text";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";

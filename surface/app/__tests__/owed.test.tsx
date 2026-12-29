@@ -23,7 +23,7 @@ jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), usePath
 let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 
-import Home from "../src/app/index";
+import Home from "../src/app/cain";
 import OwedMail from "../src/app/owed";
 import { Matters } from "../src/components/Owed";
 import { SheetProvider } from "../src/sheet";
