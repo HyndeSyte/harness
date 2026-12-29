@@ -105,6 +105,20 @@ test("an off that only makes sure, and the signing key can't be read: Cain hears
   }
 });
 
+test("the last good time counts only from a run cut off just now", async () => {
+  const a = ev("a", "14:42", "15:00"), at = (s: ReturnType<typeof setup>, good: number, alive: number) => `${s.t.now + good * MIN} ${s.t.now + alive * MIN}`;
+  for (const [what, text, his] of [["cut off in an outage", (s) => at(s, -30, -1), ["stuck"]], ["an hour off", (s) => at(s, -90, -60), []], ["a backup's", (s) => at(s, -5000, -4990), []], ["ahead", (s) => at(s, -30, 1), []], ["good when cut off", (s) => at(s, -8, -8), []],
+    ["weeks of outage", (s) => at(s, -500 * 60, -1), []],
+    ["one time, as from before", (s) => `${s.t.now - 30 * MIN}`, []], ["1970", () => "1 2", []], ["no number", () => "Infinity Infinity", []], ["none", () => "", []]] as [string, (s: ReturnType<typeof setup>) => string, string[]][]) {
+    const s = setup("on"); await s.give([a]); await s.run("14:10"); writeFileSync(join(s.dir, "reminders-well"), text(s)); s.w.silent = true; s.restart(); await s.give([a]); await s.run("14:14"); expect([what, s.x.him]).toEqual([what, his]);
+  }
+});
+
+test("a line about an alert that can't be written ends nothing else of it", async () => {
+  const s = setup("on"); await s.give([]); s.x.broken = true; const r = s.r as any, { is } = r; let threw = 0; r.is = (what: string, ...a: unknown[]) => { if (what === "his alerts" && a[0]) { threw++; throw new Error("x"); } return is.call(r, what, ...a); };
+  s.w.silent = true; await s.run("14:14"); await r.idle(); expect(threw).toBeGreaterThan(0);
+});
+
 test("a 404, in a dry run or for the off after one, is a failure like any other", async () => {
   for (const state of ["off", "dry"]) {
     const s = setup(state); writeFileSync(s.told, "dry"); s.w.gate = [404, { error: "not found" }]; await s.give([]); await s.run("14:11"); expect([state, s.health]).toEqual([state, [lateLine("status 404")]]);
@@ -466,12 +480,12 @@ test("on: restarts inside an outage don't start his ten minutes again; a plain o
   // Its own error in each run.
   const e = setup("on"); await e.give([]); await e.tick(); for (const [to, his] of [["14:09", []], ["14:18", ["stuck"]]] as const) { e.restart(); (e.r as any).list = () => new Promise(() => {}); while (e.t.now < T(to)) { e.t.now += TICK_MS; void e.r.tick(); await new Promise((ok) => setTimeout(ok, 0)); } expect(e.x.him).toEqual(his as unknown as string[]); }
   // A plain restart, with his days after 14 minutes; one after an hour off; a clock that went back; a file that is no time.
-  for (const [off, set, his] of [[2, 0, []], [60, 0, ["stuck", "end"]], [60, -90, []], [2, "zebra", []]] as const) {
+  for (const [off, set, his] of [[2, 0, []], [60, 0, []], [60, -90, []], [2, "zebra", []]] as const) {
     const p = setup("on"); await p.give([a]); await p.run("14:10"); p.t.now += off * MIN; if (typeof set === "number") p.t.ahead = set * MIN; else writeFileSync(join(p.dir, "reminders-well"), set);
     p.restart(); const at = p.t.now; await p.run(iso(at + 14 * MIN).slice(11, 19)); await p.give([]); await p.run(iso(at + 16 * MIN).slice(11, 19)); expect([off, set, p.x.him]).toEqual([off, set, his as unknown as string[]]);
   }
   // Written each 5 minutes, not each turn. Turned off, it goes: on again days later starts anew. As it ships nothing is written.
-  const o = setup("on"), file = join(o.dir, "reminders-well"); const kept = () => (Number(readFileSync(file, "utf8")) - T("14:00")) / MIN; await o.give([]); await o.tick(); await o.run("14:04"); expect(kept()).toBeLessThan(1); await o.run("14:06"); expect(kept()).toBeGreaterThanOrEqual(5); o.restart("off"); await o.tick(); expect(existsSync(file)).toBe(false);
+  const o = setup("on"), file = join(o.dir, "reminders-well"); const kept = () => (parseInt(readFileSync(file, "utf8")) - T("14:00")) / MIN; await o.give([]); await o.tick(); await o.run("14:04"); expect(kept()).toBeLessThan(1); await o.run("14:06"); expect(kept()).toBeGreaterThanOrEqual(5); o.restart("off"); await o.tick(); await o.tick(); expect(existsSync(file)).toBe(false);
   for (const state of ["off", "dry"]) { const q = setup(state); await q.give([]); await q.run("14:20"); expect(readdirSync(q.dir)).toEqual(["reminders-told"]); }
 });
 

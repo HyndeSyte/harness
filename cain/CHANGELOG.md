@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.42
+
+- **You are told more surely when reminders on your phone can't be relied on**: when the App or Home Assistant stops at the wrong moment, and when an event is gone by the time your site's silence is noticed. An App that was off for an hour, or put back from a backup, raises no such alert by itself.
+
 ## 0.35.41
 
 - A finished change that was checked before it had its version number can now go straight to your Ship card, instead of waiting for another review.

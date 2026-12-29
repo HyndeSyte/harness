@@ -42,6 +42,7 @@ export const READ_MS = 45 * MIN; // how old a whole read may be, as on his calen
 export const NONE_MS = 2 * DAYS_MS; // in a dry run, with no reminder settings
 export const LATE_MS = 10 * MIN;
 const SAVE_MS = 5 * MIN;
+const BACK_MS = 2 * SAVE_MS; // a run whose last sign of life is older was not cut off just now
 export const LINES_MAX = 50; // that wait for Cain; past it the oldest goes
 
 export interface RemindersDeps {
@@ -113,8 +114,11 @@ export class Reminders {
   private slips = 0;                               // how often in a row notice.sh failed
   private well: number | null = null;              // before the first good turn: when the run before had its last, by this one's steady clock
   private saves = 0;                               // when that is next written down
+  private good: number;                            // the last good time; this run's start if there was none
+  private fine = false;                            // the last turn was good
   private shown: Shown;
-  private dim = false;                             // the site hasn't said for SILENT_MS what his phone showed, and one of his came due
+  private dim = false;                             // one of his came due since the site last said what his phone showed
+  private from: number | null = null;              // when it did
   private done: number;                            // when a turn last came back without an error
   private went = 0;                                // when the last one began
   private telling: Promise<void> | null = null;
@@ -131,7 +135,8 @@ export class Reminders {
   private file: string;
   constructor(private d: RemindersDeps) {
     this.began = this.done = d.steady(); this.file = join(d.dir, "reminders-told");
-    try { const at = Number(readFileSync(join(d.dir, "reminders-well"), "utf8")); if (at > 0) this.well = this.began - (d.now() - at); } catch { /* none, or none known */ }
+    try { this.well = this.before(readFileSync(join(d.dir, "reminders-well"), "utf8")); } catch { /* none, or none known */ }
+    this.good = this.well ?? this.began;
     const ended = join(d.dir, "reminders-ended");
     this.shown = new Shown({ host: d.host, steady: d.steady, fetch: d.fetch, tokens: d.tokens, say: (at, end) => this.words(at, end), tell: d.missed,
       line: (l) => { this.log(l); this.push("shown", l); }, wrong: (part, now) => this.is(part, now, OWN_LINE(part)),
@@ -167,10 +172,11 @@ export class Reminders {
   idle = async () => { await this.busy; await this.shown.idle(); await this.telling; };
   // Every few seconds; asks the site nothing unless something is due. Never two at once, never throws.
   tick(): Promise<void> {
+    this.part("its last good time", () => this.save());
     if (this.stopped()) this.hand("stuck");
     // A turn that hangs holds up neither Cain's lines nor the one that says so.
     if (!this.busy) this.went = this.d.steady(); else { if (this.d.steady() - this.went >= LATE_MS) this.is("turn", true, OWN_LINE("a turn that hangs")); this.tell(); }
-    this.busy ??= this.turn().then(() => { this.is("turn", false); this.done = this.d.steady(); }, () => this.is("turn", true, OWN_LINE("turn"))).finally(() => { this.tell(); this.busy = null; });
+    this.busy ??= this.turn().then(() => { this.is("turn", false); this.done = this.d.steady(); }, () => { this.fine = false; this.is("turn", true, OWN_LINE("turn")); }).finally(() => { this.tell(); this.busy = null; });
     // Not once the site has said off or dry, by the word on disk too: then none of his goes.
     this.shown.tick(["on", "?"].includes(this.run?.known.word ?? ""));
     return this.busy;
@@ -207,34 +213,48 @@ export class Reminders {
       this.is("unsaid", this.unsaid !== null && t - this.unsaid >= AGAIN_MIN * MIN, OFF_LINE);
     }
     this.is("skew", this.skew, CLOCK_LINE);
-    if (choice) this.part("its last good time", () => this.save(choice === "on", settled && !why && this.shown.hears(), t));
+    const good = settled && !why && this.shown.hears();
+    if (good) { this.good = t; this.well = null; }
+    if (good !== this.fine) { this.fine = good; this.saves = Math.min(this.saves, t); }
   }
   private part(name: string, f: () => void): boolean {
     try { f(); this.is(name, false); return true; } catch { this.is(name, true, OWN_LINE(name)); return false; }
   }
-  // A restart doesn't start his ten minutes again: with on, the last good time is on disk, no older than SAVE_MS. The wait
-  // since then is this run's too, until it is good itself; then two minutes of anything wrong are enough.
-  private save(on: boolean, good: boolean, t: number): void {
-    if (on && !good) return;
-    this.well = null;
-    if (t < this.saves) return;
-    const file = join(this.d.dir, "reminders-well");
-    if (on) writeSynced(file, `${this.d.now()}`); else rmSync(file, { force: true });
-    this.saves = on ? t + SAVE_MS : Infinity;      // a choice counts from a start, so once is enough
+  // A restart doesn't start his ten minutes again: with on, two times are on disk, the last good one and the last sign of
+  // life, each SAVE_MS and when good turns bad or back. The wait since the first is this run's too, until it is good itself;
+  // then two minutes of anything wrong are enough. Written at each tick, so by a run whose turn hangs too.
+  private save(): void {
+    const t = this.d.steady(), file = join(this.d.dir, "reminders-well"), gone = this.saves === Infinity;
+    if (!this.on()) { if (this.choice && !gone) { rmSync(file, { force: true }); this.saves = Infinity; } return; }
+    if (t < this.saves && !gone) return;
+    const now = Math.round(this.d.now());
+    writeSynced(file, `${this.fine && !this.busy ? now : Math.round(now - (t - this.good))} ${now}`);
+    this.saves = t + SAVE_MS;
+  }
+  // The last good time of the run before, by this one's steady clock. Only of one that was cut off just now: an App that was
+  // off, or a file from a backup, is no outage. One that was good to its last sign of life was so for up to SAVE_MS more.
+  private before(text: string): number | null {
+    const [, good, alive] = (/^(\d{13}) (\d{13})$/.exec(text) ?? []).map(Number), now = this.d.now();
+    if (!(alive <= now && now - alive <= BACK_MS && alive - good <= WEEK_MS)) return null;
+    return this.began - (now - (good === alive ? Math.min(good + SAVE_MS, now) : good));
   }
   private blind = () => (this.well === null ? 0 : this.d.steady() - this.well);
-  private ripe = (ms: number, most = LATE_MS) => ms >= (this.blind() >= LATE_MS ? UNHEARD_MIN * MIN : most);
-  // What his phone showed isn't known, and a reminder of his came due meanwhile. It stands until the site says it again.
+  private ripe = (ms: number, most = LATE_MS) => ms >= (this.blind() >= most ? UNHEARD_MIN * MIN : most);
+  // What his phone showed isn't known, and a reminder of his came due meanwhile, which counts from the first minute on: its
+  // event may be gone from his days since. It stands until the site says it again.
   private dark(): boolean {
     const ms = this.shown.silent(), past = Math.max(ms, this.blind());
-    if (!this.ripe(ms, SILENT_MS)) return (this.dim = false);
-    const now = this.time(this.run?.heard ?? null);
-    return (this.dim ||= this.due.some(({ at }) => at * MIN > now - past && at * MIN <= now));
+    if (this.from !== this.shown.since) { this.from = this.shown.since; this.dim = false; }
+    try {
+      const now = this.time(this.run?.heard ?? null);
+      this.dim ||= this.due.some(({ at }) => at * MIN > now - past && at * MIN <= now);
+    } catch { /* an error of its own, which the turn finds and says */ }
+    return this.dim && this.ripe(ms, SILENT_MS);
   }
   // Where he looks for one that his phone hasn't confirmed: by its event's start, as these days have it. The site's own end
   // isn't that for one at the start itself, or over a day ahead. Not in these days: by the reminder's minute.
-  private words(at: number, end: number): string {
-    if (!this.minutes) return "";                  // no days, so no time zone
+  private words(at: number, end: number): string | null {
+    if (!this.minutes) return this.d.steady() - this.began < UNHEARD_MIN * MIN ? null : ""; // no days, so no time zone; just started, they may come
     const say = (m: number, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { timeZone: this.tz, ...o }).format(m * MIN).replace(/\s/g, " ");
     const day = (m: number) => say(m, { weekday: "long", month: "long", day: "numeric" }), today = day(minuteOf(this.time(this.run?.heard ?? null)));
     const when = (m: number) => `${say(m, { hour: "numeric", minute: "2-digit" })}${day(m) === today ? "" : ` on ${day(m)}`}`;
@@ -287,7 +307,7 @@ export class Reminders {
     this.telling = (async () => this.d.alert(want, by))().catch(() => { this.is("his alerts", true, OWN_LINE("his alerts")); return false; }).then((ok) => {
       if (ok && by === this.by) this.took = want;
       this.slips = ok ? 0 : this.slips + 1; this.is("slips", this.slips > 2, MUTE_LINE); if (ok) this.is("his alerts", false);
-    }).finally(() => { this.telling = null; });
+    }).catch(() => {}).finally(() => { this.telling = null; });
   }
   // The site's time; the Pi's own while the site hasn't been heard.
   private time = (heard: LinkStep["heard"]) => (heard ? siteNow(heard, this.d.steady()) : this.d.now());
