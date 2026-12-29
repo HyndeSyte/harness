@@ -1,16 +1,14 @@
-// One tap of his on his own list (/life): what his device signs, what it does to the thing, and the words for how it ended.
-// The page and Cain's App use these same rules, so a button that can't work is never shown and a tap that gets by is refused
-// at home. tests/fixtures/site-acts.json holds the examples both are tested against.
+// One tap of his on his own list (/life): what his device signs, what it does to the thing, and how it ended, in words.
+// The page and Cain's App share these rules. tests/fixtures/site-acts.json holds the examples both are tested against.
 //
 // What always holds:
-// - It goes inside the sealed words of an ordinary message (talk.ts) and nowhere else, padded to one length, with fixed
-//   words beside it: the host can't tell which thing it was, nor what he did.
+// - It goes only inside the sealed words of an ordinary message (talk.ts), padded to one length, with fixed words beside
+//   it: the host can't tell which thing it was, nor what he did.
 // - `shown` is a digest of the whole thing as the page had it. A thing that has changed since is left as it is.
 // - It changes the one thing it names. It never spends, books, writes to anyone or deletes.
 // - An ended thing takes only `back` and `undo`.
 // - Its shape is its own, never a calendar tap's (tap.ts): neither can be read as the other.
-// - What the host may read of how it ended is one of ACT_SAID, which says nothing of the thing or the act. The fuller
-//   words (ACT_WHY) are the page's own, before he taps.
+// - The host may read only ACT_SAID of how it ended, which names neither. The fuller words (ACT_WHY) are the page's own.
 import { signWithDevice } from "./answer";
 import { canonical, hex, isPlainObject } from "./canonical";
 import { dayNumber, isDay } from "./sealed";
