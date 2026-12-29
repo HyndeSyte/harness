@@ -1,9 +1,10 @@
 import { StyleSheet, View } from "react-native";
+import { useSaw } from "../components/Alerts";
 import { AnswerBlock } from "../components/Answer";
 import { Empty, MoreCard, NeedCard, Section, WaitCard } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
-import { liveAsks, moreAsks, needCount, needsYou, things } from "../model";
+import { askId, liveAsks, moreAsks, needCount, needsYou, things } from "../model";
 import { useSheet } from "../sheet";
 
 const waitingLine = (n: number) => (n ? `${things(n).charAt(0).toUpperCase()}${things(n).slice(1)} waiting on you.` : "Nothing is waiting on you.");
@@ -12,6 +13,7 @@ const waitingLine = (n: number) => (n ? `${things(n).charAt(0).toUpperCase()}${t
 export default function NeedsYou() {
   const state = useBoard();
   const { openItem, openTalk } = useSheet();
+  useSaw(state.board ? liveAsks(state.board).map(askId) : []);
   return (
     <Screen state={state} barTitle="Needs you" heading={() => "Needs you"} sub={(b) => waitingLine(needCount(b))} testID="needs-you">
       {(board) => {

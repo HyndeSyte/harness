@@ -253,8 +253,8 @@ jest.setTimeout(60_000);
 
 describe("the real provider", () => {
   const fetchMock = jest.fn();
-  // What the site posted (a refresh of /snapshot after a post is not one).
-  const posts = () => (fetchMock.mock.calls as [string, RequestInit][]).filter(([u]) => u !== "/snapshot");
+  // What the site posted as answers or set-up (a refresh of /snapshot after a post is not one, nor is what /alerts is asked).
+  const posts = () => (fetchMock.mock.calls as [string, RequestInit][]).filter(([u]) => u !== "/snapshot" && u !== "/alerts");
   beforeEach(() => {
     fetchMock.mockReset();
     fetchMock.mockResolvedValue({ ok: true, status: 202, type: "basic", redirected: false });
@@ -266,6 +266,9 @@ describe("the real provider", () => {
     const ls = memoryStorage();
     live({ store: { load: async () => d, save: async () => {}, clear: async () => {} }, ls }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
     await flush();
+    // What Home shows is said to be seen, so it isn't told again in the morning (Alerts): the cards on it, no others.
+    const cards = screen.getAllByTestId(/^wait-\d+$/).map((n) => n.getAttribute("data-testid")!.slice(5));
+    expect(fetchMock.mock.calls.filter(([u, i]) => u === "/alerts" && i?.body).map(([, i]) => JSON.parse(i.body))).toEqual([{ opened: cards }]);
     fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-0`));
     expect(text(`wait-${card(1)}-status`)).toBe("Yes · Sent");
     await flush();
@@ -467,6 +470,7 @@ describe("the real provider", () => {
     fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} } }, boardOf());
     await flush();
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false });
     fireEvent.click(screen.getByTestId("answer-setup-go"));
     await flush();
     expect(text("answer-setup-error")).toBe("An earlier set-up is still waiting for home, or for your OK in Discord. Try again in a few minutes.");

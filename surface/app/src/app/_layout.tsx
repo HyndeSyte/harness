@@ -73,6 +73,7 @@ export default function Layout() {
                             }}
                           />
                           <TalkBar />
+                          <AlertTaps />
                         </>
                       ) : null /* the page's own first line stays (public/index.html) */}
                     </SheetProvider>

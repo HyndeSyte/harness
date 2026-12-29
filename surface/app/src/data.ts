@@ -186,6 +186,8 @@ export interface BoardState {
   condition: Condition;
   reason: Reason | null;
   refreshing: boolean;
+  // When this device last got a view from the site; a refresh that fails leaves it. Not known: none counts as fresh.
+  loadedAt?: number;
   now: Date;
   refresh: () => Promise<void>;
 }
