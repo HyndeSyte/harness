@@ -7,8 +7,9 @@ import { CALENDAR_OFF, CalendarContext, type Calendar } from "../src/calendar-li
 import type { BoardState } from "../src/data";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import type { Need } from "../src/life";
+import { OwedContext, OWED_OFF } from "../src/owed-live";
 import { toBoard } from "../src/snapshot";
-import { skyOf, spoken, stripOf } from "../src/today";
+import { skyOf, spoken, stripOf, troubleOf } from "../src/today";
 
 // Today on the days it is easy to get wrong: nothing on, a thing with no place, an old copy, no signal, no calendar.
 const mockPush = jest.fn();
@@ -18,7 +19,8 @@ Object.defineProperty(document.documentElement, "clientWidth", { configurable: t
 let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 let mockLife: Life | null = null;
-jest.mock("../src/life-now", () => ({ useThings: () => ({ live: null, things: mockLife && jest.requireActual("../src/life").laid(mockLife, [], "2027-01-05") }) }));
+let mockLive: unknown = null;
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLife && jest.requireActual("../src/life").laid(mockLife, [], "2027-01-05") }) }));
 
 import Today from "../src/app/index";
 import { SheetProvider } from "../src/sheet";
@@ -68,12 +70,29 @@ describe("the finding", () => {
     const half = skyOf(daysOf([], { read: { me: made, family: null, work: made } }), [], true, now);
     expect(half.empty).toBe(false);
     expect(half.gaps).toContain("Some of Family may be missing.");
+    // Work times not read, or read and there: either way it isn't an empty day.
+    const noWork = skyOf(daysOf([], { read: { me: made, family: made, work: null } }), [], true, now);
+    expect([noWork.empty, noWork.gaps]).toEqual([false, ["Work times aren't here yet."]]);
+    const work = (s: string, e: string) => daysOf([], { work: [[s, e]] });
+    expect(skyOf(work(at(9), at(17)), [], true, later(18)).empty).toBe(false);
+    expect(skyOf(work(at(0), at(0, 0, 6)), [], true, now).empty).toBe(false);
     // His day being over isn't a day with nothing on it.
     expect(skyOf(daysOf(withDrive), [], true, later(20)).empty).toBe(false);
+  });
+  test("leaving tonight for something after midnight is tonight's", () => {
+    const s = skyOf(daysOf([ev("a", at(0, 15, 6), at(1, 0, 6), { p: PLACE }), ev("d", at(23, 30), at(0, 15, 6), { c: "drive", o: "a" })]), [], true, later(22));
+    expect(s.finding).toBe("Leave by 11:30 PM for Thing a");
+    expect(s).toMatchObject({ empty: false, place: PLACE });
+    expect(s.sub).toMatch(/It starts at 12:15 AM, Jan 6\./);
   });
   test("a copy over a day old says nothing about today; an hour old still does", () => {
     const old = (h: number) => daysOf(withDrive, { made: momentOf(now.getTime() - h * 3_600_000) });
     expect(skyOf(old(25), [need("1")], true, now)).toMatchObject({ finding: "One thing needs you", asks: true, day: null, empty: false });
+    // Why is said by itself, on the page and aloud, whoever asks.
+    for (const s of [skyOf(old(25), [], true, now), skyOf(daysOf([], { from: "2027-01-06" }), [], true, now)]) {
+      expect(s.sub).toMatch(/^Tuesday, January 5\. Your calendar here is from .*, too old to go by for today\.$/);
+      expect(spoken(s, [], 3, true, null)).toMatch(/^Your calendar here is from .*, too old to go by for today\. /);
+    }
     expect(skyOf(old(3), [], true, now).finding).toBe("Leave by 10:00 AM for Thing a");
   });
   test("no calendar: what needs him, and why; nothing at all never reads as nothing to do", () => {
@@ -88,6 +107,11 @@ describe("read out", () => {
     const said = spoken(sky, [need("1"), need("2", { title: "Money needs a look", aloud: "" }), need("3", { aloud: "Send the form?" }), need("4")], 3, true, null);
     expect(said).toBe("Leave by 10:00 AM. It starts at 10:30 AM. Four things need you. Ask 1. Send the form? The rest is on the screen.");
     expect(said).not.toContain("Thing a");
+    // What wasn't read comes first, and an all-clear is only of what was.
+    const half = (events: DayEvent[], when = now) => spoken(skyOf(daysOf(events, { read: { me: made, family: null, work: made } }), [], true, when), [need("1")], 3, true, null);
+    expect(half([])).toBe("Some of Family may be missing. Nothing more to be at today on the calendars that were read. One thing needs you. Ask 1.");
+    expect(half(withDrive, later(20))).toContain("Nothing more to be at today on the calendars that were read.");
+    expect(half(withDrive)).toMatch(/^Some of Family may be missing\. Leave by 10:00 AM\./);
     expect(spoken(sky, [], 3, false, "No signal.")).toMatch(/^No signal\. Leave by .* What needs you isn't here yet\.$/);
   });
 });
@@ -106,7 +130,9 @@ describe("the strip", () => {
     }
     expect(s.works).toHaveLength(1);
     expect(s.now).toBeGreaterThan(0);
-    expect(s.spoken).toContain("Thing b at 10:45 AM");
+    expect(s.spoken).toContain("work at 9:00 AM");
+    expect(s.spoken).toContain("something at 10:45 AM");
+    expect(s.spoken).not.toContain("Thing");
   });
   test("a day with no times has none, and all day is no time", () => {
     expect(strip(daysOf([]))).toBeNull();
@@ -117,16 +143,19 @@ describe("the strip", () => {
 const metrics = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 0, left: 0, right: 0, bottom: 0 } };
 const text = (id: string) => screen.getByTestId(id).textContent;
 const has = (id: string) => screen.queryByTestId(id) !== null;
-const show = (days: DaysAhead | null, { cal = {}, board = {}, life = null }: { cal?: Partial<Calendar>; board?: Partial<BoardState>; life?: Life | null } = {}) => {
+const show = (days: DaysAhead | null, { cal = {}, board = {}, life = null, live = null, owed = {} }: { cal?: Partial<Calendar>; board?: Partial<BoardState>; life?: Life | null; live?: unknown; owed?: Partial<typeof OWED_OFF> } = {}) => {
   cleanup();
   mockLife = life;
+  mockLive = live;
   mockState = { board: toBoard(makeFixture(now)), condition: "ready", reason: null, refreshing: false, now, refresh: async () => {}, ...board };
   return render(
     <CalendarContext.Provider value={{ ...CALENDAR_OFF, state: days ? "open" : "none", days, ...cal }}>
       <SafeAreaProvider initialMetrics={metrics}>
         <ToastProvider>
           <SheetProvider>
-            <Today />
+            <OwedContext.Provider value={{ ...OWED_OFF, ...owed }}>
+              <Today />
+            </OwedContext.Provider>
           </SheetProvider>
         </ToastProvider>
       </SafeAreaProvider>
@@ -144,10 +173,10 @@ describe("the page", () => {
     act(() => void fireEvent.click(screen.getByTestId("strip")));
     expect(mockPush).toHaveBeenCalledWith("/days");
   });
-  test("three, then the rest behind one line with its nearest day, and all of them on one tap", () => {
+  test("three, then the rest behind one line, no day of money's in it, and all of them on one tap", () => {
     show(daysOf([]), { life: makeLife(now) });
     expect(screen.getAllByTestId(/^need-(thing|ask|private)-[^-]+$/)).toHaveLength(3);
-    expect(text("more")).toMatch(/^Two more, /);
+    expect(text("more")).toBe("Two more");
     act(() => void fireEvent.click(screen.getByTestId("more")));
     expect(screen.getAllByTestId(/^need-(thing|ask|private)-[^-]+$/).length).toBeGreaterThan(3);
     expect(text("more")).toBe("Show fewer");
@@ -169,7 +198,7 @@ describe("the page", () => {
   test("no signal: still today, with its age; one line of trouble, not two", () => {
     show(daysOf(withDrive), { cal: { offline: true }, board: { condition: "offline" } });
     expect(text("finding")).toBe("Leave by 10:00 AM for Thing a");
-    expect(text("note-text")).toMatch(/^No signal\. This is from /);
+    expect(text("note-text")).toMatch(/^No signal\. The oldest of what is here is from /);
     expect(screen.getAllByRole("status").filter((n) => /signal|offline/.test(n.textContent ?? ""))).toHaveLength(1);
   });
   test("nothing loaded: says so, and never that nothing needs him", () => {
@@ -183,5 +212,59 @@ describe("the page", () => {
     show(daysOf(withDrive), { board: { board: null, condition: "failed", reason: "slow" } });
     expect(text("finding")).toBe("Leave by 10:00 AM for Thing a");
     expect(text("needs-head")).toBe("What needs you isn't here yet");
+  });
+  const link = "https://discord.com/channels/@me/111111111111111111/222222222222222222";
+  const ask = (words: string) => ({ ...toBoard(makeFixture(now)), items: [], waiting: [{ text: words, link, posted: now.toISOString(), item: null }] });
+  const thing = (over: object) => ({ ...makeLife(now), things: [{ k: "form", t: "Post the form", a: "farm" as const, who: "me" as const, when: "later" as const, ...over }] });
+  const NEED = /^need-(thing|ask|private)-[^-]+$/;
+  test("a question of Cain's is never lost to a thing of the same name, and keeps its own way to answer", () => {
+    // Not near, so the list alone wouldn't show it.
+    show(daysOf([]), { board: { board: ask("Post the form") }, life: thing({}) });
+    expect(has("need-ask-222222222222222222-open")).toBe(true);
+    // Near, so both would show: one row, the question's, with the day.
+    show(daysOf([]), { board: { board: ask("Post the form") }, life: thing({ when: "now", by: "2027-01-06" }) });
+    expect(screen.getAllByTestId(NEED)).toHaveLength(1);
+    expect(has("need-ask-222222222222222222-open")).toBe(true);
+    expect(text("need-ask-222222222222222222")).toContain("Due tomorrow");
+    // About his health: that there is one, and nothing of it.
+    show(daysOf([]), { board: { board: ask("Post the form") }, life: thing({ a: "health" }) });
+    expect(document.body.textContent).not.toContain("Post the form");
+    expect(document.body.textContent).toContain("Something private needs your answer");
+  });
+  test("a failure of the board is never hidden by one of the calendar, and the age is the older one's", () => {
+    const old = { condition: "failed" as const, reason: "slow" as const, made: momentOf(now.getTime() - 5 * 86_400_000) };
+    const said = troubleOf(old, { days: daysOf([], { made: momentOf(now.getTime() - 7_200_000) }), reason: null, offline: false }, now)!.text;
+    expect(said).toMatch(/^The site is taking too long to answer\. Your calendar has no update either\. .*(Dec 31|Thursday)/);
+    expect(troubleOf(old, { days: daysOf([]), reason: null, offline: false }, now)!.text).toContain("The site is taking too long");
+    expect(troubleOf(old, { days: daysOf([]), reason: "signin", offline: false }, now)!.action).toBe("signin");
+  });
+  test("nothing needs you is said only when all of it was checked", () => {
+    const none = { ...makeLife(now), things: [] };
+    const empty = { ...toBoard(makeFixture(now)), items: [], waiting: [] };
+    show(daysOf([]), { life: none, board: { board: empty } });
+    expect(text("needs-head")).toBe("Nothing needs you");
+    expect(has("rest")).toBe(true);
+    const mail = (day: number) => ({ state: "open" as const, body: { v: 1 as const, made: momentOf(now.getTime() - day * 86_400_000), more: 0, first: [], wait: [] } as never });
+    for (const over of [
+      { life: none, board: { board: null, condition: "failed" as const, reason: "slow" as const } },
+      { life: none, board: { board: empty, condition: "failed" as const, reason: "slow" as const } },
+      { life: none, board: { board: empty }, owed: mail(3) },
+      { life: none, live: { state: "open", body: { ...none, made: momentOf(now.getTime() - 3 * 86_400_000) } }, board: { board: empty } },
+      { life: null, live: { state: "none", body: null }, board: { board: empty } },
+    ]) {
+      show(daysOf([]), over);
+      expect(text("needs-head")).toBe("What needs you couldn't all be checked");
+      expect(text("unchecked")).toMatch(/^Couldn't be checked just now: (Cain's questions|your mail|your list)\.$/);
+      expect(document.body.textContent).not.toMatch(/Nothing needs you|Nothing is late/);
+      show(null, over);
+      expect(document.body.textContent).not.toContain("Nothing needs you");
+    }
+    const sky = skyOf(daysOf([]), [], true, now);
+    expect(spoken(sky, [], 3, true, null, "Couldn't be checked just now: your list.")).toMatch(/Couldn't be checked just now: your list\.$/);
+  });
+  test("a calendar over a day old says so itself, with no strip and no empty day", () => {
+    show(daysOf([], { made: momentOf(now.getTime() - 3 * 86_400_000) }), { life: { ...makeLife(now), things: [] } });
+    expect(document.body.textContent).toContain("too old to go by for today");
+    expect(has("strip") || has("free")).toBe(false);
   });
 });

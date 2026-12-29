@@ -1,14 +1,15 @@
 // A part of his life as one row: its name and nearest last day, what stands every week as a thin strip, and a block for each
 // open thing. Solid is his, outlined is Cain's, dotted waits on someone. Tapped, it lists them: his by time, then who he
-// waits on, then Cain's folded into one line. Health is counted here and never named: its row
-// leads to its own page.
+// waits on, then Cain's folded into one line. While health is locked its row is its name and a lock, with nothing counted.
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { useActs } from "../acts";
 import { byTime, dutiesHead, dutiesLine, hasBack, laneFolds, laneSpoken, nearLine, thingLine, type Lane, type One } from "../life";
 import { thin, useLook, type AreaId } from "../look";
+import { isLocked, useLock } from "../lock";
 import type { Mark } from "../part";
 import type { Duty } from "../../../shared/life";
+import { Icon } from "./Icon";
 import { Button, OpenRow } from "./Page";
 import { Press } from "./Press";
 import { Say } from "./Say";
@@ -36,7 +37,29 @@ export function Key() {
 }
 
 export const PEEK = 2; // how many a crowded row shows by itself
-export function LaneRow({ lane, today, onThing, onPart }: { lane: Lane; today: string; onThing: (t: One) => void; onPart: () => void }) {
+type RowOf = { lane: Lane; today: string; onThing: (t: One) => void; onPart: () => void };
+export function LaneRow(row: RowOf) {
+  const lock = useLock();
+  return isLocked(row.lane.a) && lock !== "open" ? <ShutRow a={row.lane.a} name={row.lane.name} onPart={row.onPart} /> : <FullRow {...row} />;
+}
+// Given only the name, so nothing of what it stands for can be drawn or said. Its page has the button that opens it.
+function ShutRow({ a, name, onPart }: { a: AreaId; name: string; onPart: () => void }) {
+  const look = useLook();
+  return (
+    <View style={[styles.lane, { borderColor: look.line }]} testID={`lane-${a}`}>
+      <Press onPress={onPart} role="link" label={`${name}, locked`} testID={`lane-${a}-open`} style={styles.head}>
+        <View style={[styles.top, { alignItems: "center" }]}>
+          <Dot a={a} />
+          <Say as="strong">{name}</Say>
+          <View style={styles.shut}>
+            <Icon name="lock" size={20} color={look.mute} />
+          </View>
+        </View>
+      </Press>
+    </View>
+  );
+}
+function FullRow({ lane, today, onThing, onPart }: RowOf) {
   const look = useLook();
   const [open, setOpen] = useState<boolean | null>(null); // null: he hasn't touched it
   const color = look.area[lane.a];
@@ -44,7 +67,6 @@ export function LaneRow({ lane, today, onThing, onPart }: { lane: Lane; today: s
   const note = lane.a === "work" ? "Busy hours only" : null;
   const blocks: Mark[] = [...lane.his.map(() => "his" as const), ...lane.cain.map(() => "cain" as const), ...lane.waits.map(() => "waits" as const)];
   const strip = dutiesLine(lane);
-  const counted = lane.a === "health";
   const head = (
     <>
       <View style={styles.top}>
@@ -73,14 +95,6 @@ export function LaneRow({ lane, today, onThing, onPart }: { lane: Lane; today: s
       ) : null}
     </>
   );
-  if (counted)
-    return (
-      <View style={[styles.lane, { borderColor: look.line }]} testID={`lane-${lane.a}`}>
-        <Press onPress={onPart} role="link" label={`${laneSpoken(lane, today)}. Opens its own page`} testID={`lane-${lane.a}-open`} style={styles.head}>
-          {head}
-        </Press>
-      </View>
-    );
   return (
     <View style={[styles.lane, { borderColor: look.line }]} testID={`lane-${lane.a}`}>
       <Press onPress={() => setOpen(!open)} label={laneSpoken(lane, today)} expanded={!!open} testID={`lane-${lane.a}-open`} style={styles.head}>
@@ -175,6 +189,7 @@ const styles = StyleSheet.create({
   head: { paddingTop: 14, paddingBottom: 8, gap: 9 },
   top: { flexDirection: "row", alignItems: "baseline", gap: 10 },
   near: { flexGrow: 1, flexShrink: 1, textAlign: "right" },
+  shut: { flexGrow: 1, alignItems: "flex-end" },
   dot: { width: 12, height: 12, borderRadius: 6 },
   strip: { borderRadius: 6, paddingHorizontal: 10, paddingVertical: 3 },
   blocks: { flexDirection: "row", flexWrap: "wrap", gap: 5 },

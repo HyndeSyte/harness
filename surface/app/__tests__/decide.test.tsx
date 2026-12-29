@@ -100,3 +100,16 @@ test("a bar needs one plain number in every option, all of one kind", () => {
   expect(bars("$50", "$100")).toEqual([{ low: 0.5, high: 0.5 }, { low: 1, high: 1 }]);
   expect([bars("$50", "$100 a month"), bars("$50", undefined), bars("$0", "$0")]).toEqual([null, null, null]);
 });
+test("a number whose words change what it means gets no bar, nor does any option beside it", () => {
+  const cost = (...costs: string[]) => grid({ q: "Which?", opts: costs.map((c, i) => ({ t: `${i}`, cost: c })) })[0];
+  for (const said of ["$400 or more", "$400 plus tax", "3 pm", "5 January", "10", "$5 pm", "2 trips"]) {
+    expect(amount(said)).toBeNull();
+    expect(cost("$100", said).bars).toBeNull();
+  }
+  expect(["2 hours a week", "$20 per month", "45 minutes"].map((t) => amount(t)?.unit)).toEqual(["|hour a week", "$|per month", "|minute"]);
+});
+test("a cost or a time nobody knows is said, and a blank is nothing", () => {
+  const rows = grid({ q: "Which?", opts: [{ t: "One", cost: "  ", good: "." }, { t: "Two" }] });
+  expect(rows.map((r) => r.id)).toEqual(["cost", "time"]);
+  expect(rows.every((r) => r.cells.every((c) => c === null))).toBe(true);
+});

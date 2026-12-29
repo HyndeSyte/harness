@@ -153,12 +153,13 @@ export function ItemSheet({ item, board, now, onTalk }: { item: Item; board: Boa
 // loading, has no box key (nobox), or home hasn't confirmed its box key (registering), his words stay in the box,
 // the sheet says why, and Open Discord instead is its own tap. Only with no talk at all (copy: a snapshot with no
 // talk yet, or a browser that can't hold the keys) does Send copy and open Discord as before (onSend).
-export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefill?: string; onSend: (title: string | null, message: string) => void }) {
+export function TalkSheet({ item, prefill, onText, onSend }: { item: Item | null; prefill?: string; onText?: (text: string) => void; onSend: (title: string | null, message: string) => void }) {
   const theme = useTheme();
   const scale = useContext(FontScale);
   const talking = useTalking();
   const { id } = useAnswering();
   const [text, setText] = useState(prefill ?? "");
+  useEffect(() => onText?.(text), [onText, text]);
   const [offer, setOffer] = useState(false);
   const [told, setTold] = useState<string | null>(null);
   const Input = Platform.OS === "web" ? TextInput : BottomSheetTextInput;
