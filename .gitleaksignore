@@ -8,7 +8,7 @@
 # only: a made-up value in a new commit is marked on its own line instead (RELEASING.md, Build 4).
 # The owner chose to list the test values below (Nov 19, 2026); each was checked as made up.
 
-# A truncated test PEM: the header and the standard PKCS#8 RSA prefix, no key body, for the scrub test. [line:70f679737660]
+# A truncated test PEM: the header and the standard PKCS#8 RSA prefix, no key body, for the scrub test; the finding spans two lines, both hashed. [line:8f596e513381]
 d47fd115f4cd6bd2e552ab7a7f5c68379dd804ab:cain/tests/c1.test.ts:private-key:164
 # A made-up GitHub token marked TESTONLY, planted for the image's scrub test. [line:f02107395e04]
 e81adf07fcdb82eedf1d1c3254f9bce9d8bb9c2c:cain/tests/image/in.sh:github-pat:21

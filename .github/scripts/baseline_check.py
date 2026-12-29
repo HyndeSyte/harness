@@ -9,7 +9,9 @@ the pinned gitleaks they install. It holds .gitleaksignore (as the scanned head 
 2. Each entry's commit exists, is an ancestor of the head, and holds the entry's file.
 3. Each entry's reason, the "#" line right above it, ends with "[line:<12 hex>]": the first 12 hex of
    the SHA-256 of the flagged line (the file at that commit, that line, no line end). The check
-   recomputes it, so a reason can't be moved onto another value. The reason itself is at least
+   recomputes it, so a reason can't be moved onto another value. A finding over several lines is
+   bound to every line from its start to its end. A fingerprint the scan sees more than once (two
+   values of one rule on one line) fails unless the reason states "[count:<N>]" before its line tag. The reason itself is at least
    MIN_REASON characters. gitleaks reads every "#" line as a comment, so it still reads the file.
 4. Before any of that, a self-check on a throwaway repository proves the gitleaks given still flags a
    made-up key under docs/ and in a test file, skips a line marked inline as TESTONLY with gitleaks'
@@ -17,9 +19,10 @@ the pinned gitleaks they install. It holds .gitleaksignore (as the scanned head 
 
 Never prints a value or a line of text: files, lines, rules and commits only.
     baseline_check.py --gitleaks BIN [--head REV]       exit 0 clean, 1 problems, 2 couldn't check
-    baseline_check.py --line-hash COMMIT FILE LINE      the tag to put on a new entry's reason line
+    baseline_check.py --line-hash COMMIT FILE LINE [END]  the tag to put on a new entry's reason line
 """
 import argparse
+import collections
 import hashlib
 import json
 import os
@@ -34,7 +37,7 @@ from pathlib import Path
 MIN_REASON = 20
 ALLOW = "gitleaks" + ":allow"      # joined, so this file holds no marker of its own
 ENTRY = re.compile(r"^([0-9a-f]{40}):(.+):([a-z0-9]+(?:-[a-z0-9]+)*):([1-9][0-9]*)$")
-TAG = re.compile(r"\s*\[line:([0-9a-f]{12})\]$")
+TAG = re.compile(r"\s*(?:\[count:([1-9][0-9]*)\]\s*)?\[line:([0-9a-f]{12})\]$")
 
 
 class CantCheck(Exception):
@@ -48,15 +51,19 @@ def git(repo, *args, data=False):
     return p.stdout if data else p.stdout.decode("utf-8", "replace").strip()
 
 
-def line_hash(text: bytes, line: int) -> str | None:
+def line_hash(text: bytes, line: int, end: int | None = None) -> str | None:
+    """The first 12 hex of the SHA-256 of lines `line` to `end` (default: that line alone), each without
+    its line end, joined by "\n": a finding over several lines is bound to all of them."""
     lines = text.split(b"\n")
-    if line < 1 or line > len(lines):
+    end = line if end is None else end
+    if line < 1 or end < line or end > len(lines):
         return None
-    return hashlib.sha256(lines[line - 1].rstrip(b"\r")).hexdigest()[:12]
+    return hashlib.sha256(b"\n".join(l.rstrip(b"\r") for l in lines[line - 1:end])).hexdigest()[:12]
 
 
 def parse(text: str):
-    """Returns ({fingerprint: (commit, file, rule, line, reason, tag)}, problems)."""
+    """Returns ({fingerprint: (commit, file, rule, line, reason, tag, count)}, problems). `count` is the
+    `[count:N]` the reason states before its line tag, or None (the finding is seen once)."""
     entries, problems = {}, []
     lines = text.split("\n")
     for i, raw in enumerate(lines):
@@ -81,18 +88,52 @@ def parse(text: str):
             problems.append(f"{at}: its reason doesn't end with the flagged line's hash, [line:<12 hex>]: {line}")
         if len(reason) < MIN_REASON:
             problems.append(f"{at}: its reason is shorter than {MIN_REASON} characters: {line}")
-        entries[line] = (m.group(1), m.group(2), m.group(3), int(m.group(4)), reason, t.group(1) if t else None)
+        entries[line] = (m.group(1), m.group(2), m.group(3), int(m.group(4)), reason,
+                         t.group(2) if t else None, int(t.group(1)) if t and t.group(1) else None)
     return entries, problems
 
 
-def judge(repo, head: str, entries: dict, found: set) -> list:
-    """Rules 1 to 3, for entries from parse() and the fingerprints a scan with no baseline found."""
+def as_findings(found) -> list:
+    """Findings as the JSON report gives them; a bare fingerprint stands for one single-line finding."""
+    out = []
+    for f in found:
+        if isinstance(f, str):
+            n = int(f.rsplit(":", 1)[1])
+            f = {"Fingerprint": f, "StartLine": n, "EndLine": n}
+        out.append(f)
+    return out
+
+
+def spans(findings: list) -> dict:
+    """{fingerprint: [(start line, end line) of each time it was seen]}."""
+    out = collections.defaultdict(list)
+    for f in findings:
+        start = int(f.get("StartLine") or f["Fingerprint"].rsplit(":", 1)[1])
+        out[f["Fingerprint"]].append((start, max(start, int(f.get("EndLine") or start))))
+    return out
+
+
+def count_problems(fp: str, seen: int, stated: int | None) -> list:
+    """A fingerprint seen more than once in one scan must have its count stated, and a stated count must
+    be what was seen: two findings under one fingerprint (a second value on its line) can't hide."""
+    if stated is None and seen > 1:
+        return [f"seen {seen} times in one scan but its reason states no [count:{seen}] (a second value on its line?): {fp}"]
+    if stated is not None and seen and stated != seen:
+        return [f"its reason states [count:{stated}] but the scan saw it {seen} times: {fp}"]
+    return []
+
+
+def judge(repo, head: str, entries: dict, found) -> list:
+    """Rules 1 to 3, for entries from parse() and what a scan with no baseline found (findings or bare
+    fingerprints)."""
     problems = []
-    for fp in sorted(found - set(entries)):
+    seen = spans(as_findings(found))
+    for fp in sorted(set(seen) - set(entries)):
         problems.append(f"found but not in the baseline: {fp}")
-    for fp in sorted(set(entries) - found):
+    for fp in sorted(set(entries) - set(seen)):
         problems.append(f"in the baseline but no such finding in the history scanned (stale): {fp}")
-    for fp, (commit, path, _rule, line, _reason, tag) in sorted(entries.items()):
+    for fp, (commit, path, _rule, line, _reason, tag, count) in sorted(entries.items()):
+        problems += count_problems(fp, len(seen.get(fp, [])), count)
         if git(repo, "cat-file", "-e", f"{commit}^{{commit}}") is None:
             problems.append(f"no such commit here: {fp}")
             continue
@@ -102,16 +143,21 @@ def judge(repo, head: str, entries: dict, found: set) -> list:
         if blob is None:
             problems.append(f"its file isn't in its commit: {fp}")
             continue
-        h = line_hash(blob, line)
-        if h is None:
+        hashes = {line_hash(blob, start, end) for start, end in (seen.get(fp) or [(line, line)])}
+        if None in hashes:
             problems.append(f"its file has no line {line} at its commit: {fp}")
-        elif tag is not None and tag != h:
+        elif tag is not None and hashes != {tag}:
             problems.append(f"its reason's line hash isn't the flagged line's at that commit (moved onto another value?): {fp}")
     return problems
 
 
 def scan(gitleaks: str, repo, log_opts: str, ignore: str | None = None, config: bytes | None = None) -> set:
     """Fingerprints gitleaks finds; with no `ignore` text, no baseline at all."""
+    return {f["Fingerprint"] for f in scan_findings(gitleaks, repo, log_opts, ignore, config)}
+
+
+def scan_findings(gitleaks: str, repo, log_opts: str, ignore: str | None = None, config: bytes | None = None) -> list:
+    """The findings of the JSON report, each time a fingerprint was seen."""
     gitdir = git(repo, "rev-parse", "--absolute-git-dir")
     if gitdir is None:
         raise CantCheck(f"{repo} isn't a git repository")
@@ -130,7 +176,7 @@ def scan(gitleaks: str, repo, log_opts: str, ignore: str | None = None, config: 
         errors = [l for l in (p.stdout + p.stderr).splitlines() if re.search(r" (ERR|FTL) ", l)]
         if p.returncode not in (0, 10) or errors:
             raise CantCheck(f"gitleaks failed (exit {p.returncode}): " + " | ".join(errors[:3]))
-        return {f["Fingerprint"] for f in read_report(at / "found.json", p.returncode)}
+        return read_report(at / "found.json", p.returncode)
 
 
 def read_report(path: Path, code: int) -> list:
@@ -216,7 +262,7 @@ def check(gitleaks: str, repo, head: str) -> list:
     text = text.decode("utf-8") if text is not None else ""
     config = git(repo, "show", f"{head}:.gitleaks.toml", data=True)
     entries, problems = parse(text)
-    found = scan(gitleaks, repo, f"--full-history {head}", config=config)
+    found = scan_findings(gitleaks, repo, f"--full-history {head}", config=config)
     return problems + judge(repo, head, entries, found)
 
 
@@ -225,12 +271,14 @@ def main(argv=None) -> int:
     ap.add_argument("--gitleaks")
     ap.add_argument("--head", default="HEAD")
     ap.add_argument("--repo", default=".")
-    ap.add_argument("--line-hash", nargs=3, metavar=("COMMIT", "FILE", "LINE"))
+    ap.add_argument("--line-hash", nargs="+", metavar="COMMIT FILE LINE [END]")
     a = ap.parse_args(argv)
     if a.line_hash:
-        commit, path, line = a.line_hash
+        if len(a.line_hash) not in (3, 4) or not all(n.isdigit() for n in a.line_hash[2:]):
+            ap.error("--line-hash takes COMMIT FILE LINE [END LINE]")
+        commit, path, line, *end = a.line_hash
         blob = git(a.repo, "show", f"{commit}:{path}", data=True)
-        h = line_hash(blob, int(line)) if blob is not None else None
+        h = line_hash(blob, int(line), int(end[0]) if end else None) if blob is not None else None
         if h is None:
             print(f"baseline-check: no line {line} of {path} at {commit}", file=sys.stderr)
             return 2

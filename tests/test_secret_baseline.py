@@ -252,3 +252,35 @@ def test_the_self_checks_made_up_value_holds_spread_digits_and_is_retried(monkey
     calls.clear()
     monkeypatch.setattr(bc, "selfcheck_once", once([(["self-check: flagged the marked one"], False)]))
     assert bc.selfcheck("gl") == ["self-check: flagged the marked one"] and len(calls) == 1
+
+
+def test_a_repeated_fingerprint_needs_its_count_and_a_multi_line_finding_hashes_every_line(tmp_path, capsys):
+    g, commit = repo(tmp_path)
+    text = "one\nkey = value-a\ncontinued\nfour\n"
+    a = commit({"tests/a.test.ts": text})
+    fp = f"{a}:tests/a.test.ts:generic-api-key:2"
+    why = "A made-up value for a test, checked by hand"
+    twice = [{"Fingerprint": fp, "StartLine": 2, "EndLine": 2}] * 2     # two values of one rule on line 2
+    e, problems = bc.parse(f"# {why} [line:{tag(text, 2)}]\n{fp}\n")
+    assert problems == [] and bc.judge(tmp_path, a, e, twice[:1]) == []
+    assert bc.judge(tmp_path, a, e, twice) == [
+        f"seen 2 times in one scan but its reason states no [count:2] (a second value on its line?): {fp}"]
+    e, problems = bc.parse(f"# {why} [count:2] [line:{tag(text, 2)}]\n{fp}\n")
+    assert problems == [] and e[fp][6] == 2 and e[fp][4] == why
+    assert bc.judge(tmp_path, a, e, twice) == []
+    assert bc.judge(tmp_path, a, e, twice + twice[:1]) == [f"its reason states [count:2] but the scan saw it 3 times: {fp}"]
+    # A finding over lines 2 to 3: the tag covers both, so the first line's hash alone fails.
+    span = [{"Fingerprint": fp, "StartLine": 2, "EndLine": 3}]
+    both = hashlib.sha256(b"key = value-a\ncontinued").hexdigest()[:12]
+    e, _ = bc.parse(f"# {why} [line:{tag(text, 2)}]\n{fp}\n")
+    assert bc.judge(tmp_path, a, e, span) == [
+        f"its reason's line hash isn't the flagged line's at that commit (moved onto another value?): {fp}"]
+    e, _ = bc.parse(f"# {why} [line:{both}]\n{fp}\n")
+    assert bc.judge(tmp_path, a, e, span) == []
+    # A change to the second line of the span breaks the tag.
+    b = commit({"tests/a.test.ts": "one\nkey = value-a\nchanged\nfour\n"})
+    fb = f"{b}:tests/a.test.ts:generic-api-key:2"
+    e, _ = bc.parse(f"# {why} [line:{both}]\n{fb}\n")
+    assert bc.judge(tmp_path, b, e, [{"Fingerprint": fb, "StartLine": 2, "EndLine": 3}]) != []
+    assert bc.main(["--repo", str(tmp_path), "--line-hash", a, "tests/a.test.ts", "2", "3"]) == 0
+    assert capsys.readouterr().out == f"[line:{both}]\n"
