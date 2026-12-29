@@ -2,6 +2,8 @@
 // builds this file into dist/sw.js; public/sw.js calls what it leaves on `self.remind`.
 import { decide, noted, say, type Deps } from "./remind";
 
+declare const self: { registration: ServiceWorkerRegistration }; // what a service worker has there, which a page's own type lacks
+
 // The keys' own database and store (src/device.ts), made here only as they are made there. `run` starts its requests in one
 // transaction, so nothing comes between a read and the write that goes by it.
 const store = <T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>) =>
@@ -26,7 +28,7 @@ const store = <T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBReque
 const deps: Deps = {
   now: () => Date.now(),
   fetch: (url, init) => fetch(url, init),
-  address: async () => (await (self as unknown as { registration: ServiceWorkerRegistration }).registration.pushManager.getSubscription())?.endpoint ?? null,
+  address: async () => (await self.registration.pushManager.getSubscription())?.endpoint ?? null,
   get: (key) => store("readonly", (s) => s.get(key)),
   change: (key, next) =>
     store("readwrite", (s) => {
