@@ -324,20 +324,31 @@ however many. With a site that answers nothing else for good, the message stands
 takes; nothing in the App ends it sooner. By hand, `/opt/cain/notice.sh clear sitecalendar` in the App's container
 takes the message down and leaves the note. The log says each reason once. (surface/README.md, His calendar.)
 
-**Reminders on your phone.** The option `site_reminders` is `off`, as it ships, or `dry`: the App works out when your site
-would remind you, sends it those minutes marked as a dry run, and counts them. No reminder is sent; turning them on isn't
-offered yet. Saving keeps your choice, and it counts once you restart this App; until then a dry run goes on, and its minutes
-keep going to your site. While your choice can't be read, or isn't one of the two, nothing goes.
+**Your open things on your site.** The App reads `state/life.json` in its copy of your record every minute, seals the list for
+the devices you added, and sends it to the site when it changes and about once an hour. The record's own numbers and proofs
+stay home. A file that is gone, broken or can't be read sends nothing: the site keeps the last list with its time showing,
+the log says why once, Cain, who writes the file, is told, and after 20 minutes so are you. Only a file that was never there is quiet. A thing the site wouldn't take is left out
+and counted, and Cain is told its place and field, never its words. All that is said above of the calendar's sending, its
+alarm and a removed device holds here too, with three differences: the note is `/data/link/life-for.json`, the alarm is
+`sitelist` (`/opt/cain/notice.sh clear sitelist`), and a late update is told after 20 minutes, not 10, and only while the
+calendar's alarm isn't already up, so a site that is down is one message. (surface/README.md, His open things.)
+
+**Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
+your site is to remind you and sends it those minutes, and your site reminds you on your iPhone. That works only once your site
+accepts reminders: until then none come, and you are told. With `dry` it sends them marked
+as a dry run and counts them, and no reminder is sent. Saving keeps your choice, and it counts once you restart this App; until
+then the last one goes on. While your choice can't be read, or isn't one of the three, nothing goes.
 Each event has the minutes your own calendar has for it, of several, the one nearest its start. With a drive to it, they
 count back from when you leave, the event's start less the length of the drive, so 0 minutes means "leave now". A drive
 that begins at another time, as for a flight you are early for, brings one more, your minutes before that drive. An event
-you set to no reminder, an all-day one, and the drives themselves get none. Two with the same reminder minute and the same start are
+you set to no reminder, an all-day one, and the drives themselves get none. One you changed just now keeps the minutes it had until they
+are read again. Two with the same reminder minute and the same start are
 one reminder. A calendar that Harness couldn't read whole changes nothing: the last whole one stands, and Cain hears after 10 minutes.
 The same goes once one was last read whole over 45 minutes ago, whether or not days still come. If your reminder times can't be read, each
 event keeps the ones it had, and one that is gone has none. One the App doesn't know, as when the calendar App gave each a new key, gets
 those of the ones gone from the same start; that is a guess, so with reminders on you hear of it.
 
-In a dry run, beside each calendar and once an hour, the link sends the site a signed list for the next 7 days: for each alert the minute it is due
+With `dry` or `on`, beside each calendar and once an hour, the link sends the site a signed list for the next 7 days: for each alert the minute it is due
 and the minute its event starts (or its drive, or a day after the alert, if that is sooner), and nothing else, no title, place or
 calendar. Each list has a later number than the last and names the site's store it is for. The site takes no other, so no earlier list
 can undo a later one. The minutes go by the site's clock, so a wrong clock on the Pi moves none.
@@ -356,13 +367,17 @@ calendar of yours wasn't read whole, your reminder times can't be read and an ev
 the start), your choice in the options can't be read, or the site keeps no list. Another says when your site has them again. If the script that sends them fails, it is run again, within minutes and then each hour.
 An error in this part of the App, or a try that hangs, for 10 minutes gets you the same alert, and Cain a line, that one with any choice.
 You get it too after 7 minutes in which your site hasn't said what your phone showed, if a reminder came due in them. A restart of the App
-doesn't start these minutes again: with reminders on it keeps the time all was last well, to 5 minutes, in `/data/link/reminders-well`. If the script fails 3 times in a row, Cain gets a line.
+doesn't start these minutes again: with reminders on it keeps the time all was last well, to 5 minutes, and whether one came due that nobody confirmed, in `/data/link/reminders-well`.
+That counts only if the App was running until 10 minutes before the start. If the script fails 3 times in a row, Cain gets a line.
 The word can be lost with the App's folder, or be an old one from a backup. So with no word there, or the word off, the site is still sent
 an off after each start, once, and then each hour until it has said so. You hear nothing of that unless the site says they are on; Cain
-gets one line after an hour without it saying off, whatever came instead. With no tokens for a site set up, nothing is asked. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
+gets one line after an hour without it saying off, whatever came instead. One answer is no fault: a site that has no part for
+reminders yet, while `/data/link/reminders-ever` says that no list ever went as on. It is asked each hour too. If that file is lost
+with the folder, reminders may have been on, and Cain gets his line. A backup from before they were first on brings the file back
+as it was then: after one is put back, such a site is no fault either, though reminders were on since. With no tokens for a site set up, nothing is asked. After a start no list with minutes goes until your calendar has come with your reminder times, so the site keeps the list it has.
 
 With reminders on, the App asks your site each minute which of them no iPhone of yours has confirmed. One still open 4 minutes after it
-went is told you by Home Assistant and your bot: "Your phone hasn't confirmed a reminder", with the time to look at in your calendar. It is
+went is told you by Home Assistant and your bot: "Your phone hasn't confirmed a reminder", with the time to look at in your calendar, or without it if the App doesn't know it. It is
 tried each minute until one of the two takes it or the site closes the reminder, and comes once, but after a restart of the App
 it can come again. It can also come for one you did see, when your phone's word didn't reach the site. The log has no times of these, and Cain hears only how many ended unconfirmed.
 
@@ -1795,6 +1810,7 @@ and `remove`:
 | `row-add` | `item`, `cells` | Adds a row at the end of the open table, `Since` today. Needs `Item`. Refuses an ID in use, or one used before in Done. Anyone may add a row. |
 | `row-close` | `item`, `evidence` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. |
 | `line` | `item`, `set`, `base?` | Writes the item's line in `state/surface.md`, what he reads on his site, and stamps its Written with the keeper's time. `set` covers `Area`, `Theme`, `Title`, `Status`, `Waits`, `Done`, `Move`, `Asked`; the columns it leaves out stay, and an item with no line gets one. An empty `set` says the line was read again and is still true. `base` is the row's hash as read, needed when the row was open before the request. Every other line stays as it is, so two requests on different lines both land. Refused, with the reason: a line the site's own check won't take, one naming an item id, a file, a pull request or a commit, or one for an item that isn't open. It needs no hold. |
+| `thing` | `item`, `set`, `was?`, or `new` | Changes one of his open things in `state/life.json`, the list his site shows. `set` names only the fields that change (the fields of `Thing` in `surface/shared/life.ts`, and `proof`, which stays home); null takes one out. An item with no thing gets one. `was` is the id the thing had before, when an item goes on under a new one; `new` makes a thing with no item, under the next N id, named in the outcome. A change of who, when, by, back, next or end stamps `moved`; `end` stamps `ended`. Ending the thing of an item in `state/later.md` takes that row out. No hold needed. |
 | `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`; upper-case hex is read in lower case), `state` is `open` (an open row) or `done` (a row in Done, and not open). IDs are matched in any case here: two open rows that differ only in case are a conflict for `hash` and `open`, and one still open in another case is not `done`. Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. A note in a request whose `expect` fails is dropped with the request, so a writer sends his words in a request of their own. |
 
@@ -1856,6 +1872,12 @@ and `remove`:
   `reason` and a line to Cain name an item whose brought-back line was taken off. When `state/surface.md` can't be read as one table, or a line would take it over 200 KB, nothing
   else stops: the `line` op is set aside, the rest lands, and the outcome says why (the check-in too, for a file that
   can't be read).
+- **His open things.** An item a request closes, or takes out of `state/later.md`, ends its thing (done, that day) in the same
+  request. An open item or a put-off one outside Dry dock with no thing, or with one that says otherwise (ended while its row is open,
+  shown as work of now while it is put off, open while its row is gone), stops nothing: the outcome names it under `things`, and
+  the check-in lists every one. A request that would leave `state/life.json` as something his site would not take whole is refused
+  with the field and its place. With no file nothing changes; with one that can't be read, `thing` ops are set aside and the rest lands.
+  At 200 KB the things that ended over 90 days ago go first.
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is
   changed only with a `put` of the whole file.
 - Every change to `state/PENDING.md`, `put` included, is checked row by row: a row
