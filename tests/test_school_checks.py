@@ -89,21 +89,42 @@ def test_a_word_for_off_or_moved_anywhere_asks_for_every_date(text, subject):
 
 
 @pytest.mark.parametrize("what, text, others, on_", [
-    ("Fair", "The fair is Nov 9. We'll hold it on Nov 16 instead.", (), False), ("Fair", "The fair is Nov 9. The new date is the 16th.", (), False),
-    ("Fair", "The fair is Nov 9. It's a week later now.", (), False),
-    ("Winter concert", "The winter concert is Nov 9. The concert is now Nov 10.", [("Concert", "11-10")], False),    # no word of its own
     ("Winter concert", "The winter concert is Nov 9. The play is Nov 10.", [("Play", "11-10")], True),
     # Not by the day alone.
     ("Fair", "The fair is Nov 9\nNov 16: new date\nNov 16: Hats", [("Hats", "11-16")], False),
-    ("Fair", "The fair is Nov 9\nNov 16: Caps on", [("Hats", "11-16")], False), ("Fair", "The fair is Nov 9\nNov 16: Hats on", [("Hats", "11-16")], True),
+    ("Fair", "The fair is Nov 9\nNov 16: Hats on", [("Hats", "11-16")], True),
     ("Fair", "The fair is Nov 9\nNov 17: Hats on", [("Hats", "11-16")], False), ("Fair", "The fair is Nov 9\nHats on the 16th", [("Hats", "11-16")], True),
     # A day gone by, or the newsletter's own.
     ("Fair", "October 21, 2026\nThe fair is Nov 9. The picnic was Oct 3.", (), True), ("Fair", "Oct 21, and the 16th\nThe fair is Nov 9.", (), False),
     ("Fair", "The fair is Nov 9 for staff and the twenty-first for families.", (), False), ("Fair", "The fair is Nov 9 for staff and the first for families.", (), False),
     ("Fair", "The fair is Nov 9 for 4th grade and the third for 5th grade.", (), False), ("Fair", "The fair is Nov 9 for the first time.", (), True),
     ("Fair", "The fair is Nov 9 with a prize for the first place.", (), True)])
-def test_a_second_day_is_one_that_was_found_by_its_name_or_every_date_asks(what, text, others, on_):
+def test_a_second_day_is_one_found_by_its_name_or_every_date_asks(what, text, others, on_):
     assert on(what, "11-09", text, re.match(r".*?Nov 9", text.split("2026\n")[-1].split("16th\n")[-1])[0], *others) is on_
+
+
+HATS, NO_SCHOOL = ("Hats", "11-16"), ("No school", "11-26")
+
+
+@pytest.mark.parametrize("more, others", [(x, ()) for x in (
+    "Nov 16: new date", "The new date is the 16th.", "The new date is the tenth.", "Nov 16", "Nov 16, 6 PM: new date", "At noon on Nov 16",
+    "The following Monday", "The new date is this coming Monday.", "Fair: Nov 16", "Fair: Nov 9 / Nov 16")] + [
+    # What was found names it only on its own day.
+    ("Nov 16: new date", [HATS]), ("Nov 23: Hats", [HATS]), ("No school Nov 27", [NO_SCHOOL])])
+def test_a_bare_new_day_is_a_card_though_the_second_reader_says_no_to_every_sentence(more, others):
+    for text in (f"The fair is Nov 9.\n{more}", f"The fair is Nov 9. Bring a friend.\n{more}", f"{more}\nThe fair is Nov 9."):
+        assert not on("Fair", "11-09", text, "The fair is Nov 9.", *others)
+
+
+@pytest.mark.parametrize("more, others", [(x, ()) for x in (
+    "Teachers train on Nov 13.", "No school on Nov 26.", "School is closed on Nov 26.", "The Grade 5 choir sings on Nov 18.", "Parent meeting: Nov 17",
+    "The first term ends on Nov 20.",
+    # A change in words of its own is no other to code.
+    "We'll hold it on Nov 16 instead.", "It's a week later now.", "The fair is now Nov 16.")] + [
+    ("Nov 16: Caps on", [HATS]), ("No school Nov 26", [NO_SCHOOL])])
+def test_a_second_day_with_words_of_its_own_rests_on_the_second_readers_answer_for_it(more, others):
+    said = "Fair", "11-09", f"The fair is Nov 9.\n{more}", "The fair is Nov 9.", *others
+    assert on(*said) and not on(*said, sentences=[{"number": n, "open": n == 3} for n in (1, 2, 3)])
 
 
 def test_a_date_with_no_yes_of_its_own_never_leaves_as_a_class():
@@ -114,8 +135,8 @@ def test_a_date_with_no_yes_of_its_own_never_leaves_as_a_class():
 
 def test_the_parts_of_one_event_on_two_days_ask():
     parts = "Concert", "11-09", "The concert rehearsal is Nov 9. The performance is Nov 10.", "The concert rehearsal is Nov 9."
-    assert not on(*parts)
-    assert not on(*parts, ("Performance", "11-10"), sentences=[{"number": n, "open": n == 2} for n in (1, 2, 3)])
+    for others in ((), [("Performance", "11-10")]):                                     # the second reader's to see
+        assert not on(*parts, *others, sentences=[{"number": n, "open": n == 2} for n in (1, 2, 3)])
 
 
 @pytest.mark.parametrize("of", ["starting", "beginning", "commencing"])
