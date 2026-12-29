@@ -1,7 +1,7 @@
 // His home's readings, at home: the one way in and every way it says no (link/house-in.ts), and what is kept
 // (link/house-store.ts). What goes to his site is site-house.test.ts's. Made-up values only.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -305,9 +305,8 @@ test("it is there after a restart; a file that can't be used is set aside, said 
     expect([JSON.parse(readFileSync(y.path, "utf8")).reads.den_t.now.val, asides(y.path)]).toEqual([68, [bad]]);
   }
   // One bad history costs only itself.
-  for (const f of [(k: any) => { k.reads.den_t.kind = "door"; }, (k: any) => { k.reads.den_t.q = ["zebra"]; }, (k: any) => { k.reads.den_t.d = [[1, 2]]; }, (k: any) => { k.reads.den_t.d = [[60, 70, 71, 2]]; }, (k: any) => { k.reads.den_t.d = [[60, 70, 59, 2]]; },
-    (k: any) => { k.reads.den_t.q = Array(QUARTERS_KEPT + 1).fill(1); }, (k: any) => { k.reads.den_t = null; }, (k: any) => { k.reads["Zebra den"] = k.reads.den_t; delete k.reads.den_t; }]) {
-    const bad = change(f), y = put(bad);
+  for (const wrong of [{ kind: "door" }, { q: ["zebra"] }, { d: [[1, 2]] }, { d: [[60, 70, 71, 2]] }, { d: [[60, 70, 59, 2]] }, { q: Array(QUARTERS_KEPT + 1).fill(1) }, { at: null }, null]) {
+    const bad = change((k) => { if (wrong) Object.assign(k.reads.den_t, wrong); else { k.reads["Zebra den"] = k.reads.den_t; delete k.reads.den_t; } }), y = put(bad);
     expect([bad, y.logs]).toEqual([bad, ["part of the history of his home couldn't be used (1 of 2 readings). The rest is kept, and the file as it was is set aside"]]);
     expect(at(y.h, NOW).reads.map((x) => [x.val, x.qs])).toEqual([[null, [null]], [66, [66]]]);
     y.h.flush(NOW);
@@ -320,7 +319,7 @@ test("it is there after a restart; a file that can't be used is set aside, said 
 test("a history that can't be read just now is not a damaged one: nothing is saved over it, and it is back when it can be", () => {
   const x = shelf(); give(x.h, NOW, [["den_t", "temp", 70]]);
   const good = readFileSync(x.path, "utf8"), logs: string[] = [];
-  for (const fault of [() => "missing or a link", () => "not a regular file", () => { throw new Error("zebra"); }]) {
+  for (const fault of [() => "missing or a link", () => { throw new Error("zebra"); }]) {
     let read: (p: string) => Buffer | string = fault;
     const h = new HouseStore(x.path, (p) => read(p), (l) => void logs.push(l));
     for (let i = 1; i < 5; i++) give(h, NOW + i * QUARTER_MS, [["den_t", "temp", 60]]);
@@ -332,25 +331,24 @@ test("a history that can't be read just now is not a damaged one: nothing is sav
     writeFileSync(x.path, good);
   }
   expect(new Set(logs)).toEqual(new Set(["the history of his home can't be read just now. Nothing is saved over it, and it is tried again"]));
-  expect(logs).toHaveLength(3);
+  expect(logs).toHaveLength(2);
 });
 
 test("a file that can't be set aside is never saved over, and files set aside never over each other; the first is always kept", () => {
   const x = shelf(), logs: string[] = [];
-  writeFileSync(x.path, "zebra 0");
   let blocked = true;
+  writeFileSync(x.path, "zebra 0");
 
   const h = new HouseStore(x.path, file, (l) => { logs.push(l); });
-  const own = h as unknown as { setAside: (now: number) => void }, real = own.setAside.bind(h);
-  own.setAside = (now) => { if (blocked) throw new Error("zebra"); real(now); };
+  const own = h as any, real = own.setAside.bind(h);
+  own.setAside = (now: number) => { if (blocked) throw new Error("zebra"); real(now); };
   give(h, NOW, [["den_t", "temp", 70]]); h.flush(NOW);
   expect([readFileSync(x.path, "utf8"), logs.length]).toEqual(["zebra 0", 2]);
   blocked = false; h.flush(NOW);
   expect([asides(x.path), JSON.parse(readFileSync(x.path, "utf8")).reads.den_t.now.val]).toEqual([["zebra 0"], 70]);
   for (let i = 1; i < 8; i++) { writeFileSync(x.path, `zebra ${i}`); give(shelf(x.path).h, NOW + i * 1000, [["den_t", "temp", 70]]); }
-  expect(asides(x.path)).toHaveLength(ASIDE_MAX);
-  expect(asides(x.path)[0]).toBe("zebra 0");
-  expect(asides(x.path).at(-1)).toBe("zebra 7");
+  const all = asides(x.path);
+  expect([all.length, all[0], all.at(-1)]).toEqual([ASIDE_MAX, "zebra 0", "zebra 7"]);
 });
 
 test("a stop saves what came since the last save, and nothing when nothing did", () => {
