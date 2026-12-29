@@ -550,8 +550,9 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
 deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or when its hook changed
   alarm "$kind" "$cause" || return 1
   if waits "$kind" "$cause"; then save; return; fi   # kept for the morning's tick
-  local now h said="" missed="" held="" dm q=""
+  local now h said="" missed="" held="" dm q="" cut=""
   dm="$(dm_text "$kind" "$T" "$M" "$cause")"; quiet "$kind" && q=quiet
+  [ "$G:$discord:$told" != remindersoff:1:0 ] || cut=1
   if [ "$discord" != 1 ]; then
     # (0.27.2) In a moment (tells), his bot's message waits for the moment's others: sent once, all together.
     # Each alarm's own text is held, two of one group included; only the very same text isn't held twice.
@@ -566,6 +567,12 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
   # A held quiet alarm his bot still hasn't taken once the moment's sends are done goes there too (send_held).
   if [ -n "$q" ] && { [ "$discord" = 1 ] || [ -n "$held" ]; }; then :
   else ha_deliver "$now"; fi
+  # Kept as said, but with no time (told): a kill came before his bot was known to have it. He has it if Home Assistant
+  # shows it. If not, his bot is told, maybe a second time.
+  if [ -n "$cut" ]; then
+    if [ "$shown" = 1 ]; then told="$now"
+    elif discord_send "$dm" "$q"; then told="$now"; said="his bot"; else discord=0; missed="his bot and Home Assistant"; fi
+  fi
   save || return 1
   # (0.27.2, round 1, 3) The sign-in alarm delivered (his bot or Home Assistant took it): he is told, and the mark
   # the run script and watch.sh read says so, so watch.sh raises no second sign-in alarm of its own.
@@ -698,7 +705,7 @@ finish_clear() {   # a group's cleared alarm: its notification comes down, then 
   if [ "$G:$discord" = remindersoff:1 ] && [ "$over" != sending ]; then
     [ "$cause" != changed ] || CM="$(printf '**%s**\n%s' "$CT" "$CM")"   # this one says little without its title
     over=sending; cause=changed; save || return 1
-    if ! discord_send "$CM" quiet; then
+    if ! discord_send "$CM" quiet; then   # one that ran out of time (28) too: said twice rather than never
       over=owed; save; echo "[cain] alarm '$kind' is over, but his bot couldn't say so: tried again in 10 minutes" >&2; return 1
     fi
   fi
@@ -721,6 +728,7 @@ reminders() {   # tell reminders off|stuck|none|keep on|off|dry|unknown
 missed() {   # tell reminder-missed [where to look]: 0 once his bot or Home Assistant took it, 5 when neither did
   local took=5
   G="$(group_of reminder-missed)"; kind=reminder-missed; alarm "$kind" "$1"
+  # One that ran out of time (28) may never have been sent: twice rather than never.
   if discord_send "$(dm_text "$kind" "$T" "$M" "")"; then took=0; fi
   if ha_send on "$T" "$M"; then took=0; fi
   echo "[cain] alarm '$kind': $([ "$took" = 0 ] && echo sent || echo "neither his bot nor Home Assistant took it")"
