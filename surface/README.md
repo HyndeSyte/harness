@@ -1788,11 +1788,14 @@ because the app has a page there. What always holds:
 - Whoever runs the host sees no name and no number. Every parcel holds the same 192 KB (an upload is at most 288 KB). When
   uploads come still shows: one about each 15 minutes while the house is heard from, and none while it is silent.
 - Five kinds: `temp`, `humid`, `power`, `energy`, `unit`. A door, a lock, motion, who is home, a camera and a light have no
-  kind, so no device takes one, whatever the private list says.
+  kind. This file checks the kind's label and that the number fits it. It can't tell which device a number came from.
 - A gap is null, in the quarter hours (`qs`, two days) and in the days (`days`, five weeks of low, high and mean). `q0` and
   `d0` say where each starts. Longer histories stay at home.
 - `silent` is set when a reading says nothing now, and `at` is its last real word. `silentAt` is the one a page asks: it also
   counts a house nobody has heard from for 30 minutes, on a page left open too. A unit's `val` is the temperature it is set to.
+- One dead sensor in a live house goes silent by its own `at`: after 12 hours for temperature and humidity, 24 for a plug or
+  a unit (`STALE_MS`). `at` moves with each report, the number changed or not, so that outlasts a sensor that only speaks
+  when something changes. A parcel that shows an older one as now is refused, and so is a time later than its `made`.
 
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
 times the home system was down in the last 30 days. The Worker counts it from what an outside watching
