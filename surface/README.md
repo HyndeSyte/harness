@@ -1037,7 +1037,10 @@ A row for each part of his life (`app/src/app/load.tsx`, `app/src/components/Lan
 thin strip, a solid block for each thing that is his, an outlined one for Cain's, a dotted one for what waits on someone. Tapped,
 it lists his by time, then who he waits on, then those standing jobs by name,
 with Cain's and what is set aside each folded into one line. A row with four or more of his shows its first
-two by itself. The day at a row's right is his own nearest one, never Cain's. Health is counted there and nothing of it is named: its row opens its own page. An opened row ends in "All of" that part. A thing opens its own sheet (`app/src/components/Thing.tsx`), from here and from Today, which leaves out what
+two by itself. The day at a row's right is his own nearest one, never Cain's.
+While health is locked its row is its name and a lock: no count, no blocks, not even "nothing open", and it is said as "Health,
+locked". Unlocked it is a row like the others on the screen. Locked or not, health is left out of the headline, the line under it
+and Read out, whose words are about the parts counted "here". An opened row ends in "All of" that part. A thing opens its own sheet (`app/src/components/Thing.tsx`), from here and from Today, which leaves out what
 the record doesn't say and keeps the background behind "More about it". `app/src/acts.ts` is the one place a thing's buttons come from; it gives none until they can be
 sent, so none are drawn. With no list on the device the page says why. The roadmap keeps its page, one tap down.
 
@@ -1048,7 +1051,8 @@ health thing's decision and sheet, and the older `/area/health` and an item's sh
 same lock when they come; its things and dates stay open. It asks for the passkey the device already answers with, by its id and
 with verification required, and checks the site, the question, the passkey and the "present" and "verified" marks in what
 comes back. No new key, nothing stored, and nothing is sent anywhere. Open is held in memory: closing the site shuts it, and so do
-two minutes away. Cancelled or failed, it stays shut with one button. With no passkey on the device it says so and stays shut;
+two minutes away, and this device's passkey going or changing. The message to Cain about a health item is behind it too, and what
+he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button. With no passkey on the device it says so and stays shut;
 there is no other way in. A locked page is given nothing of what it hides. While the site is out of sight and the lock is open, a
 plain cover hides the page, so the phone's app switcher has only that to picture, if the browser draws it in time.
 
