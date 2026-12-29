@@ -3,6 +3,7 @@
 // The production web build never contains this file: Metro resolves it to an empty module there
 // (metro.config.js), and the dist check fails if FIXTURE_MARK reaches dist (scripts/check-dist.mjs).
 import { momentOf, type CalendarName, type DayEvent, type DaysAhead } from "../../../shared/calendar";
+import type { Life, Thing } from "../../../shared/life";
 import type { Item, SignedV4 } from "../../../shared/v4";
 import type { Ask } from "../snapshot";
 
@@ -110,4 +111,54 @@ export function makeDays(now: Date): DaysAhead {
   add(6, 9, 10, "Bike tune-up", "me");
   const at = momentOf(now.getTime() - 4 * 60_000);
   return { v: 1, made: at, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, from: name(on(0)), to: name(on(41)), read: { me: at, family: at, work: null }, events: events.sort((a, b) => (`${a.s}\n${a.k}` < `${b.s}\n${b.k}` ? -1 : 1)), work: [] };
+}
+
+// Made-up things: farm is the crowded one, money and health have one each, one is late, one is put away, two have ended.
+// A list put on the page by whoever drives it (`surfaceLife` on the window) is shown instead, so a real one can be looked at
+// here without being served or written anywhere.
+export const sampleLife = (now: Date): Life => (globalThis as { surfaceLife?: Life }).surfaceLife ?? makeLife(now);
+export function makeLife(now: Date): Life {
+  const on = (n: number) => new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + n)).toISOString().slice(0, 10);
+  const things: Thing[] = [];
+  const add = (a: Thing["a"], who: Thing["who"], when: Thing["when"], t: string, over: Partial<Thing> = {}) => things.push({ k: `thing${String(things.length).padStart(17, "0")}`, t, a, who, when, ...over });
+  add("farm", "me", "now", "Fence by the gate", { by: on(2), mine: "Pick the day", about: "Two posts have gone over. The ponies are in the other field until it is mended.", next: "Fix the two posts", time: "about two hours", from: "your message", on: on(-6), ends: "Both posts stand and the wire is tight" });
+  add("farm", "me", "week", "Winter hay", {
+    by: on(6),
+    choice: { q: "Which hay for the winter?", opts: [{ t: "Same as last year", cost: "about $400", good: "The ponies know it" }, { t: "Bigger bales", cost: "about $340", time: "a morning to stack", bad: "Hard to move alone" }], pick: 0, why: "It needs no new kit.", safe: on(4), none: "The barn runs short about the end of the month.", lacks: ["Whether the lane is dry enough for a truck"] },
+    can: "I will ask both sellers for a day. I will not pay.",
+  });
+  add("home", "cain", "month", "Where the shed goes", {
+    next: "Measure the slope", moved: on(-1),
+    choice: { q: "Where should the new shed stand?", opts: [{ t: "By the lane", cost: "about $1,200", good: "Easy to unload" }, { t: "Behind the house", cost: "$1,500 to $2,100", crowds: "The vegetable bed", bad: "The mower can't get past" }, { t: "No shed this year", cost: "$0", bad: "The tools stay in the hall" }], none: "The tools stay in the hall.", lacks: ["How steep the ground is", "Whether the county wants a permit"] },
+  });
+  add("farm", "me", "month", "Barn door rollers", { time: "an hour" });
+  add("farm", "me", "none", "Old trailer", { mine: "Say if it stays", about: "It hasn't been out since spring." });
+  add("farm", "wait", "week", "Farrier's new day", { whom: "Sam the farrier" });
+  add("farm", "cain", "month", "Compare feed prices", { moved: on(-1), next: "Ask the second store" });
+  add("family", "me", "week", "Recital tickets", { by: on(3), mine: "Choose the seats" });
+  add("family", "wait", "month", "Summer camp form", { whom: "the camp office", by: on(20) });
+  add("family", "cain", "week", "Library card renewal", { moved: on(-2) });
+  add("work", "me", "later", "Course sign-up", { by: on(40), guess: true });
+  add("money", "me", "now", "Sample bill", { by: on(5) });
+  add("money", "cain", "month", "Sort last year's receipts", { moved: on(-3) });
+  add("home", "me", "week", "Hall paint", { by: on(-4), mine: "Pick a colour" });
+  add("home", "wait", "month", "Gutter quote", { whom: "the gutter company" });
+  add("home", "cain", "later", "Filter sizes for the year", { moved: on(-1) });
+  add("health", "me", "month", "Book a check-up", {});
+  add("self", "me", "parked", "Learn to sharpen a saw", { about: "You saved this for a quiet month." });
+  add("farm", "me", "parked", "Seed order", { by: on(26) });
+  add("health", "me", "parked", "New glasses");
+  add("self", "me", "later", "Kayak rack", { back: on(30) });
+  add("cain", "cain", "week", "Quicker calendar reading", { moved: on(0) });
+  add("cain", "cain", "month", "Fewer repeated questions", { moved: on(-2) });
+  add("home", "me", "none", "Porch light", { end: "done", ended: on(-1) });
+  add("farm", "me", "none", "Second water trough", { end: "gone", ended: on(-3) });
+  return {
+    v: 1,
+    made: momentOf(now.getTime() - 4 * 60_000),
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    things,
+    duties: [{ a: "farm", t: "Morning and evening chores", how: "twice a day", sure: true }, { a: "family", t: "School runs", how: "school days", sure: true }, { a: "family", t: "Swimming", how: "Tuesdays" }, { a: "work", t: "Work", how: "weekdays", sure: true }],
+    more: 0,
+  };
 }

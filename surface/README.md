@@ -1009,6 +1009,14 @@ is "No snapshot could be read". A snapshot dated ahead of the device's
 clock says so, never a negative age. A who or state the app doesn't know is a plain "other"
 label, never dropped.
 
+### One store of things
+
+`app/src/life.ts` turns his open things (`shared/life.ts`), what waits on his tap and the mail he owes into the sentences and
+lists the new pages draw, so no two pages can disagree. What he answered on the device is laid over the record first. What
+it holds to: a last day never moves, a guess is said to be one, a part of his life is crowded only by things that are his,
+on Today money is only "needs a look" and health isn't named at all, and nothing of either is read aloud. Pages read it by
+`app/src/life-now.ts`: the sealed copy on the device, or made-up things in the developer build.
+
 ### The look
 
 One set of tokens in `app/src/theme.ts`, and every screen is built from the pieces in
