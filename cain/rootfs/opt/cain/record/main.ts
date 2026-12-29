@@ -14,10 +14,11 @@ import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, 
   openSync, fstatSync, closeSync, constants as fsc } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
-  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy, owedLines, owedOf, KEEPER_KNOWS, NO_LINES,
+  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy, owedLines, owedThings, owedOf, KEEPER_KNOWS, NO_LINES,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Owed, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
-import { SURFACE_FILE } from "../surface/export/lib.ts";
+import { LATER_FILE, SURFACE_FILE } from "../surface/export/lib.ts";
+import { LIFE_PATH } from "./things.ts";
 
 export type Config = {
   remote: string; dir: string; queue: string; outcomes: string; relay: string;
@@ -327,6 +328,8 @@ function owedNow(dir: string): Owed {
   const ids = owedLines(surfaceText(dir, PENDING_PATH), surfaceText(dir));
   return ids ? owedOf(ids) : { ...owedOf([]), why: NO_LINES };
 }
+// Every item whose thing (state/life.json) is missing or says otherwise, the same way. No file: nothing.
+const thingsNow = (dir: string, at: Date) => owedThings(surfaceText(dir, LIFE_PATH), surfaceText(dir, PENDING_PATH), surfaceText(dir), surfaceText(dir, LATER_FILE), at) ?? undefined;
 // What the keeper saw of the store, never less than before.
 function seenOf(text: string | null, was?: StoreSeen): StoreSeen | undefined {
   const s = parseCommitments(text, was);
@@ -348,7 +351,7 @@ type Waiting = { req: Request; since: string; local: boolean };
 // stallIds: the stall check's request ids the keeper applied under their own id, with when, kept for
 // STALL_KEEP_MS whatever happens to the request log in the record (anyone who can push may trim it), so a
 // marked file sent again with its own id inside its mark's window is still an id already used.
-type State = { holds: Holds; waiting: Waiting[]; alive?: string; downtime: Downtime; pushed?: string; overdue?: OverdueStatus; owed?: Owed;
+type State = { holds: Holds; waiting: Waiting[]; alive?: string; downtime: Downtime; pushed?: string; overdue?: OverdueStatus; owed?: Owed; things?: Owed;
   commitments?: StoreSeen; stallIds?: Record<string, string> };
 // A mark is good up to 10 minutes before its id's time and MARK_WINDOW_MS after it: an hour more is plenty.
 export const STALL_KEEP_MS = MARK_WINDOW_MS + 60 * 60_000;
@@ -572,7 +575,8 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         // The store's seen marker is not raised here: only once this round's commit is on GitHub (finish,
         // or the .next record a later start honours only when its commit landed), so a round undone after
         // planning never makes the real store look shrunken.
-        return { ...base, state: "done", ...(p.note ? { reason: p.note } : {}), ...(p.owed ? { owed: p.owed } : {}) };
+        const said = [p.note, p.made && `new: ${p.made.join(", ")}`].filter(Boolean).join("; ");
+        return { ...base, state: "done", ...(said ? { reason: said } : {}), ...(p.owed ? { owed: p.owed } : {}), ...(p.things ? { things: p.things } : {}) };
       };
       // keyed: an inbox request with the stall check's good mark. A take that waits is planned again unkeyed.
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">, keyed = false): Outcome => {
@@ -700,6 +704,7 @@ function markStale(cfg: Config, why: string) {
 function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | null)[], book: Map<string, Outcome>) {
   st.overdue = overdueNow(cfg.dir, cfg.now?.() ?? new Date(), cfg.tz, st.commitments);
   st.owed = owedNow(cfg.dir);
+  st.things = thingsNow(cfg.dir, cfg.now?.() ?? new Date());
   st.commitments = seenOf(storeText(cfg.dir), st.commitments);
   writeAtomic(stateFile(cfg), JSON.stringify(st));
   mkdirSync(cfg.outcomes, { recursive: true });
