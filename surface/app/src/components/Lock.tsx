@@ -4,7 +4,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { useAnswering, type Answering } from "../answering";
 import { config } from "../config";
-import { isLocked, unlock, useLock, watchAway, type State } from "../lock";
+import { isLocked, shut, unlock, useLock, watchAway, type State } from "../lock";
 import { useLook } from "../look";
 import { Button, Page } from "./Page";
 import { Say } from "./Say";
@@ -61,9 +61,12 @@ export function Behind({ area, children }: { area: string | null | undefined; ch
   return isLocked(area) && lock !== "open" ? <LockedBlock sheet /> : <>{children()}</>;
 }
 
-// Held once by the app: shuts the lock after two minutes away, and covers the page while it is out of sight.
+// Held once by the app: shuts the lock after two minutes away or when this device's passkey goes or changes, and covers the page while it is out of sight.
 export function LockWatch() {
   const { bg } = useLook();
+  const { id, prove } = useAnswering();
+  const has = !!prove;
+  useEffect(() => shut, [id, has]);
   // Watched once for as long as the app is up: a phone turns light and dark while it takes its pictures, and starting the
   // watch again then would drop the cover and forget when he left.
   const color = useRef(bg);

@@ -68,12 +68,29 @@ describe("the finding", () => {
     const half = skyOf(daysOf([], { read: { me: made, family: null, work: made } }), [], true, now);
     expect(half.empty).toBe(false);
     expect(half.gaps).toContain("Some of Family may be missing.");
+    // Work times not read, or read and there: either way it isn't an empty day.
+    const noWork = skyOf(daysOf([], { read: { me: made, family: made, work: null } }), [], true, now);
+    expect([noWork.empty, noWork.gaps]).toEqual([false, ["Work times aren't here yet."]]);
+    const work = (s: string, e: string) => daysOf([], { work: [[s, e]] });
+    expect(skyOf(work(at(9), at(17)), [], true, later(18)).empty).toBe(false);
+    expect(skyOf(work(at(0), at(0, 0, 6)), [], true, now).empty).toBe(false);
     // His day being over isn't a day with nothing on it.
     expect(skyOf(daysOf(withDrive), [], true, later(20)).empty).toBe(false);
+  });
+  test("leaving tonight for something after midnight is tonight's", () => {
+    const s = skyOf(daysOf([ev("a", at(0, 15, 6), at(1, 0, 6), { p: PLACE }), ev("d", at(23, 30), at(0, 15, 6), { c: "drive", o: "a" })]), [], true, later(22));
+    expect(s.finding).toBe("Leave by 11:30 PM for Thing a");
+    expect(s).toMatchObject({ empty: false, place: PLACE });
+    expect(s.sub).toMatch(/It starts at 12:15 AM, Jan 6\./);
   });
   test("a copy over a day old says nothing about today; an hour old still does", () => {
     const old = (h: number) => daysOf(withDrive, { made: momentOf(now.getTime() - h * 3_600_000) });
     expect(skyOf(old(25), [need("1")], true, now)).toMatchObject({ finding: "One thing needs you", asks: true, day: null, empty: false });
+    // Why is said by itself, on the page and aloud, whoever asks.
+    for (const s of [skyOf(old(25), [], true, now), skyOf(daysOf([], { from: "2027-01-06" }), [], true, now)]) {
+      expect(s.sub).toMatch(/^Tuesday, January 5\. Your calendar here is from .*, too old to go by for today\.$/);
+      expect(spoken(s, [], 3, true, null)).toMatch(/^Your calendar here is from .*, too old to go by for today\. /);
+    }
     expect(skyOf(old(3), [], true, now).finding).toBe("Leave by 10:00 AM for Thing a");
   });
   test("no calendar: what needs him, and why; nothing at all never reads as nothing to do", () => {
@@ -88,6 +105,11 @@ describe("read out", () => {
     const said = spoken(sky, [need("1"), need("2", { title: "Money needs a look", aloud: "" }), need("3", { aloud: "Send the form?" }), need("4")], 3, true, null);
     expect(said).toBe("Leave by 10:00 AM. It starts at 10:30 AM. Four things need you. Ask 1. Send the form? The rest is on the screen.");
     expect(said).not.toContain("Thing a");
+    // What wasn't read comes first, and an all-clear is only of what was.
+    const half = (events: DayEvent[], when = now) => spoken(skyOf(daysOf(events, { read: { me: made, family: null, work: made } }), [], true, when), [need("1")], 3, true, null);
+    expect(half([])).toBe("Some of Family may be missing. Nothing more to be at today on the calendars that were read. One thing needs you. Ask 1.");
+    expect(half(withDrive, later(20))).toContain("Nothing more to be at today on the calendars that were read.");
+    expect(half(withDrive)).toMatch(/^Some of Family may be missing\. Leave by 10:00 AM\./);
     expect(spoken(sky, [], 3, false, "No signal.")).toMatch(/^No signal\. Leave by .* What needs you isn't here yet\.$/);
   });
 });
@@ -106,7 +128,9 @@ describe("the strip", () => {
     }
     expect(s.works).toHaveLength(1);
     expect(s.now).toBeGreaterThan(0);
-    expect(s.spoken).toContain("Thing b at 10:45 AM");
+    expect(s.spoken).toContain("work at 9:00 AM");
+    expect(s.spoken).toContain("something at 10:45 AM");
+    expect(s.spoken).not.toContain("Thing");
   });
   test("a day with no times has none, and all day is no time", () => {
     expect(strip(daysOf([]))).toBeNull();

@@ -36,6 +36,7 @@ jest.mock("../src/talk", () => ({ send: (...a: unknown[]) => mockSend(...(a as [
 
 import AreaScreen from "../src/app/area/[id]";
 import Home from "../src/app/cain";
+import Opening from "../src/app/index";
 import InMotion from "../src/app/in-motion";
 import NeedsYou from "../src/app/needs-you";
 import Overdue from "../src/app/overdue";
@@ -62,6 +63,13 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockParams = {};
   set(fixture());
+});
+
+// The opening address and Cain's own: both must draw a page, whichever page stands at "/".
+test.each([["/", Opening], ["/cain", Home]] as const)("%s opens a page with its heading", (_path, Page) => {
+  set(fixture());
+  show(<Page />);
+  expect(screen.getAllByRole("heading").length).toBeGreaterThan(1);
 });
 
 describe("Home", () => {
