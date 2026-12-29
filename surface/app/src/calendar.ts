@@ -130,12 +130,12 @@ export const over = (e: Entry, now: Date) => e.to <= now.getTime();
 const full = (ms: number) => clock(new Date(ms).toISOString());
 const dated = (ms: number) => `${full(ms)}, ${new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
 // The date it is then on this device.
-function dayHere(ms: number): string {
+export function dayHere(ms: number): string {
   const t = new Date(ms);
   return new Date(Date.UTC(t.getFullYear(), t.getMonth(), t.getDate())).toISOString().slice(0, 10);
 }
 // A time under a day's name, with its own date when that is another one on this device's clock.
-const stamp = (ms: number, d: Pick<Day, "day">) => (dayHere(ms) === d.day ? full(ms) : dated(ms));
+export const stamp = (ms: number, d: Pick<Day, "day">) => (dayHere(ms) === d.day ? full(ms) : dated(ms));
 const from = (e: Entry, d: Day) => (e.title === UNSHOWN ? "Time not known" : whole(e, d) ? "All day" : e.from < d.from ? `Until ${stamp(e.to, d)}` : stamp(e.from, d));
 // A time and an end, "10:30 AM" and "to 11:15": the half of the day is said again only when it changes.
 export function times(e: Entry, d: Day): [string, string | null] {
@@ -220,7 +220,7 @@ export function nextOf(day: Day, now: Date): Entry | null {
   return left.find((e) => e.from > t && e.leave !== null && e.leave <= t) ?? left.find((e) => e.from <= t && !e.work) ?? left.find((e) => e.from > t) ?? left[0] ?? null;
 }
 
-const cut = (s: string) => (Array.from(s).length > 44 ? `${Array.from(s).slice(0, 43).join("").trimEnd()}…` : s);
+export const cut = (s: string) => (Array.from(s).length > 44 ? `${Array.from(s).slice(0, 43).join("").trimEnd()}…` : s);
 export const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 export const things = (n: number) => (n === 1 ? "one thing" : `${word(n)} things`);
 

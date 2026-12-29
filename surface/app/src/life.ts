@@ -6,9 +6,10 @@
 // calmly and never moved. On Today money is only "needs a look" and health isn't
 // named at all; neither is ever read aloud. On Load health is counted, and none of it is named.
 import { AREAS, type Duty, type Life, type Thing } from "../../shared/life";
+import type { MailOwed } from "../../shared/mail";
 import { plusDays } from "./calendar";
 import type { AreaId } from "./look";
-import { dayWord } from "./owed";
+import { byLine, dayWord, sorted } from "./owed";
 import { word, words } from "./time";
 
 export const AREA_NAMES: Record<AreaId, string> = { family: "Family", work: "Work", farm: "Farm", money: "Money", home: "Home", health: "Health", self: "Yourself", cain: "Cain" };
@@ -225,3 +226,84 @@ export function facts(t: One, today: string): [string, string][] {
 // What he would act on stays in sight; the background is one tap down.
 const UP = new Set(["Your part", "Next step", "Cost", "Time"]);
 export const isUp = (label: string) => UP.has(label);
+
+// --- Today: what needs him ----------------------------------------------------------------------------------
+
+export const FIRST = 3;
+// What waits on his tap, as the board hands it over: a question of Cain's, or a thing on the older list.
+export interface Waiting {
+  id: string;
+  title: string;
+  area?: AreaId; // when it is known. Not known is said aloud as a bare question
+}
+export interface Need {
+  id: string; // unique across what it can come from
+  from: "ask" | "thing" | "mail" | "private";
+  ref: string; // the ask's id, the thing's or the matter's k, or the area
+  title: string;
+  line: string | null;
+  due: string | null; // its last safe day
+  aloud: string; // what "read out" may say of it
+}
+type Ranked = Need & { rank: number };
+export interface NeedsOf {
+  things: readonly One[];
+  asks?: readonly Waiting[];
+  mail?: MailOwed | null;
+  today: string;
+}
+// By what is lost and by when: a last day inside a week, the nearest first; then what is just past, the newest first; then
+// Cain's questions, since his work stops on them; then mail that costs or lapses; then the rest.
+export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[] {
+  const week = plusDays(today, 7);
+  const rank = (due: string | null, other: number) => (due && due >= today && due <= week ? 0 : due && due < today ? 1 : other);
+  const out: Ranked[] = asks.map((a) => ({ id: `ask-${a.id}`, from: "ask", ref: a.id, title: a.title, line: null, due: null, aloud: a.area && !isPrivate(a.area) ? a.title : "A question from Cain", rank: 2 }));
+  const shut = new Map<AreaId, Ranked>();
+  for (const t of things) {
+    // Answered here already, or not his move, or nothing about it is near.
+    if (!isHis(t, today) || (t.said && t.said.act !== "back")) continue;
+    const safe = t.choice?.safe ?? null;
+    const real = t.guess ? null : (t.by ?? null);
+    const due = safe && (!real || safe < real) ? safe : real;
+    const time = timeOf(t, today);
+    if (time !== "now" && time !== "week" && !(due && due <= week)) continue;
+    const r = rank(due, time === "now" ? 4 : 6);
+    if (isPrivate(t.a)) {
+      const had = shut.get(t.a);
+      const first = !had || r < had.rank || (r === had.rank && (due ?? LAST) < (had.due ?? LAST));
+      if (first) shut.set(t.a, { id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line: null, due, aloud: "", rank: r });
+      continue;
+    }
+    const line = [due && due === safe ? `Decide by ${onDay(safe, today)}` : dueLine(t, today), t.choice ? null : t.mine].filter(Boolean).join(". ").replace(/\.\. /g, ". ");
+    out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: line || null, due, aloud: t.choice?.q ?? [t.t, dueLine(t, today)].filter(Boolean).join(", "), rank: r });
+  }
+  out.push(...shut.values());
+  if (mail) {
+    const { first, wait } = sorted(mail);
+    for (const m of [...first, ...wait]) {
+      const due = m.by ?? null;
+      const other = m.f ? 7 : m.n === "costs" || m.n === "lapses" ? 3 : 5;
+      out.push({ id: `mail-${m.k}`, from: "mail", ref: m.k, title: m.what, line: [m.who, byLine(m, today)].filter(Boolean).join(". "), due, aloud: "An email that is waiting on you", rank: m.f ? 7 : rank(due, other) });
+    }
+  }
+  const order = out.map((n, i) => ({ n, i }));
+  // Inside one rank the order given stands, but by the day where there is one.
+  order.sort((x, y) => x.n.rank - y.n.rank || (x.n.rank === 0 ? x.n.due!.localeCompare(y.n.due!) : x.n.rank === 1 ? y.n.due!.localeCompare(x.n.due!) : 0) || x.i - y.i);
+  return order.map(({ n: { rank: _r, ...need } }) => need);
+}
+export const needTitle = (n: number) => (n === 0 ? "Nothing needs you" : n === 1 ? "One thing needs you" : `${Cap(word(n))} things need you`);
+// What is under the first three, never a bare count when one of them has a day.
+export function moreLine(rest: readonly Need[], today: string): string | null {
+  if (!rest.length) return null;
+  const due = rest.flatMap((n) => (n.due && n.due >= today && n.id !== "private-health" ? [n.due] : [])).sort()[0];
+  return `${Cap(words(rest.length)[0])} more${due ? `, earliest by ${onDay(due, today)}` : ""}`;
+}
+
+// For a day with nothing on it: up to three of his that could be done, none of them already asking for him. A guess at
+// what fits is never made: only what is his, has no question open, and isn't money or health.
+export function goodFor(things: readonly One[], asked: readonly Need[], today: string): One[] {
+  const taken = new Set(asked.filter((n) => n.from === "thing").map((n) => n.ref));
+  return things.filter((t) => isHis(t, today) && !t.said && !t.choice && !isPrivate(t.a) && !taken.has(t.k)).sort(byPress(today)).slice(0, FIRST);
+}
+// Said only when it is so: nothing of his has its last day today or behind it.
+export const restful = (asked: readonly Need[], today: string) => !asked.some((n) => n.due && n.due <= today);

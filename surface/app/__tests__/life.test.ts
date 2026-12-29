@@ -1,6 +1,7 @@
 import type { Life, Thing } from "../../shared/life";
+import type { MailOwed, Matter } from "../../shared/mail";
 import { makeLife } from "../src/dev/fixture";
-import { backLine, byTime, dueLine, isAside, laid, lanes, laneSpoken, loadHead, moveLine, nearLine, onDay, saidLine, timeOf, type Said } from "../src/life";
+import { backLine, byTime, dueLine, goodFor, isAside, laid, lanes, laneSpoken, loadHead, moreLine, moveLine, nearLine, needs, needTitle, onDay, restful, saidLine, timeOf, type One, type Said } from "../src/life";
 
 const TODAY = "2027-03-10"; // a Wednesday
 const thing = (k: string, over: Partial<Thing> = {}): Thing => ({ k, t: `Thing ${k}`, a: "farm", who: "me", when: "none", ...over });
@@ -91,6 +92,54 @@ describe("Load", () => {
     expect(laneSpoken(farm, TODAY)).toBe("Farm. One yours, Cain is moving one. Fence, due Friday. One regular job");
     expect(laneSpoken(work, TODAY)).toBe("Work. Nothing open. Busy hours only");
   });
+});
+
+describe("what needs him today", () => {
+  const matter = (k: string, o: Partial<Matter> = {}): Matter => ({ k, what: `Answer ${k}`, who: "Robin", w: "person", n: "keeps_waiting", since: "2027-03-08", ...o });
+  const mail = (...items: Matter[]): MailOwed => ({ v: 1, made: "2027-03-10T14:00:00Z", tz: "UTC", read: "2027-03-10T14:00:00Z", stop: null, items, more: 0 });
+  const ids = (o: Omit<Parameters<typeof needs>[0], "today">) => needs({ ...o, today: TODAY }).map((n) => n.id);
+
+  test("the order: the nearest last day, what is just past, Cain's questions, mail that lapses, then the rest", () => {
+    expect(
+      ids({
+        things: [thing("now", { when: "now" }), thing("past", { by: "2027-03-01" }), thing("fri", { by: "2027-03-12" }), thing("wk", { when: "week" }), thing("far", { by: "2027-05-01", when: "month" })],
+        asks: [{ id: "q", title: "Book it?" }],
+        mail: mail(matter("slow"), matter("lapse", { n: "lapses" }), matter("thu", { by: "2027-03-11" }), matter("back", { f: true }), matter("maybe", { u: true })),
+      }),
+    ).toEqual(["mail-thu", "thing-fri", "thing-past", "ask-q", "mail-lapse", "thing-now", "mail-slow", "thing-wk", "mail-back"]);
+  });
+  test("only his, only what is open, and nothing he has answered here", () => {
+    const n = { when: "now" } as const;
+    expect(ids({ things: laid({ things: [thing("a", { ...n, who: "cain" }), thing("b", { ...n, who: "wait" }), thing("c", { ...n, end: "done", ended: TODAY }), thing("d", { ...n, back: "2027-03-20" }), thing("e", n), thing("f", n)] }, [said("e", "pick", { opt: 0 })], TODAY) })).toEqual(["thing-f"]);
+  });
+  test("a question asks itself, and its last safe day is the day it goes by", () => {
+    const choice = { q: "Which hay?", opts: [{ t: "One" }, { t: "Two" }], safe: "2027-03-12" };
+    const [n] = needs({ things: [thing("a", { when: "month", by: "2027-03-30", choice })], today: TODAY });
+    expect([n.title, n.line, n.due]).toEqual(["Which hay?", "Decide by Friday", "2027-03-12"]);
+  });
+  test("money and health give one line each, with no word, sum or day of theirs, and nothing to read aloud", () => {
+    const got = needs({ things: [thing("a", { a: "money", when: "now", t: "Secret bill", mine: "Pay $90" }), thing("b", { a: "money", by: "2027-03-11", t: "Other bill" }), thing("c", { a: "health", when: "now", t: "Blood test" })], today: TODAY });
+    expect(got.map((n) => [n.id, n.title, n.line, n.aloud])).toEqual([["private-money", "Money needs a look", null, ""], ["private-health", "Something private needs a look", null, ""]]);
+    expect(JSON.stringify(got)).not.toMatch(/bill|90|Blood|Health/);
+  });
+  test("an email or a question nobody has placed is read aloud without its words", () => {
+    const got = needs({ things: [], asks: [{ id: "q", title: "Refill the tablets?" }, { id: "r", title: "Pay it?", area: "money" }, { id: "s", title: "Mend the gate?", area: "farm" }], mail: mail(matter("a", { what: "Pay the clinic" })), today: TODAY });
+    expect(got.map((n) => n.aloud)).toEqual(["A question from Cain", "A question from Cain", "Mend the gate?", "An email that is waiting on you"]);
+  });
+  test("the words over them, and what is under the first three", () => {
+    const got = needs({ things: ["11", "12", "13", "15"].map((d) => thing(d, { by: `2027-03-${d}` })), today: TODAY });
+    expect([needTitle(0), needTitle(1), needTitle(4)]).toEqual(["Nothing needs you", "One thing needs you", "Four things need you"]);
+    expect([moreLine(got.slice(0, 0), TODAY), moreLine(got.slice(3), TODAY), moreLine([{ ...got[0], due: null }], TODAY)]).toEqual([null, "One more, earliest by Monday", "One more"]);
+  });
+});
+
+test("an empty day offers up to three of his that nothing else asks for, and calls it restful only when it is", () => {
+  const all: One[] = [thing("a", { when: "month" }), thing("b"), thing("c", { when: "later" }), thing("d", { when: "week" }), thing("e", { a: "money" }), thing("f", { a: "health" }), thing("g", { who: "cain" }), thing("h", { when: "parked" }), thing("i")];
+  const asked = needs({ things: all, today: TODAY });
+  expect(names(goodFor(all, asked, TODAY))).toEqual(["a", "c", "b"]);
+  expect(restful(asked, TODAY)).toBe(true);
+  expect(restful(needs({ things: [thing("a", { by: TODAY })], today: TODAY }), TODAY)).toBe(false);
+  expect(restful(needs({ things: [thing("a", { by: "2027-03-01" })], today: TODAY }), TODAY)).toBe(false);
 });
 
 test("the made-up list has the shape the parcel has", () => {

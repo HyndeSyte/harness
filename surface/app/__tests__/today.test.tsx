@@ -1,0 +1,96 @@
+import { momentOf, type DayEvent, type DaysAhead } from "../../shared/calendar";
+import { dayOf, entries } from "../src/calendar";
+import type { Need } from "../src/life";
+import { skyOf, spoken, stripOf } from "../src/today";
+
+// Today on the days it is easy to get wrong: nothing on, a thing with no place, an old copy, no signal, no calendar.
+
+const now = new Date(2027, 0, 5, 9, 0);
+const at = (h: number, m = 0, day = 5) => momentOf(new Date(2027, 0, day, h, m).getTime());
+const made = momentOf(now.getTime() - 60_000);
+const ev = (k: string, s: string, e: string, over: Partial<DayEvent> = {}): DayEvent => ({ k, t: `Thing ${k}`, s, e, c: "me", ...over });
+const daysOf = (events: DayEvent[], over: Partial<DaysAhead> = {}): DaysAhead => ({ v: 1, made, tz: "UTC", from: "2027-01-05", to: "2027-02-15", read: { me: made, family: made, work: made }, events, work: [], ...over });
+const PLACE = "Mill House, 12 Mill Lane, Appleford";
+const withDrive = [ev("a", at(10, 30), at(11), { p: PLACE }), ev("d", at(10), at(10, 30), { c: "drive", o: "a" })];
+const need = (id: string, over: Partial<Need> = {}): Need => ({ id, from: "ask", ref: id, title: `Ask ${id}`, line: null, due: null, aloud: `Ask ${id}`, ...over });
+const later = (h: number, m = 0) => new Date(2027, 0, 5, h, m);
+
+describe("the finding", () => {
+  test("when to leave, then leave now, then what is on", () => {
+    const days = daysOf(withDrive);
+    const a = skyOf(days, [], true, now);
+    expect(a).toMatchObject({ finding: "Leave by 10:00 AM for Thing a", place: PLACE, aloud: "Leave by 10:00 AM. It starts at 10:30 AM.", empty: false });
+    const b = skyOf(days, [], true, later(10, 5));
+    expect(b.finding).toBe("Leave now for Thing a");
+    expect(b.sub).toContain("The time to leave was 10:00 AM. It starts at 10:30 AM.");
+    const c = skyOf(days, [], true, later(10, 40));
+    expect(c).toMatchObject({ finding: "Thing a until 11:00 AM", place: null });
+  });
+  test("a thing with no place gives no leave time and says why; one with a place and no drive says that", () => {
+    const a = skyOf(daysOf([ev("a", at(12), at(13))]), [], true, now);
+    expect(a.finding).toBe("Thing a at 12:00 PM");
+    expect(a.sub).toContain("It has no place, so there's no leave time.");
+    expect(a.place).toBeNull();
+    const b = skyOf(daysOf([ev("a", at(12), at(13), { p: PLACE })]), [], true, now);
+    expect(b.sub).toContain("No drive on your calendar for it.");
+    expect(b.place).toBe(PLACE);
+    // A place that is only a name isn't sent to a map: it could be the wrong one.
+    expect(skyOf(daysOf([ev("a", at(12), at(13), { p: "The barn" })]), [], true, now).place).toBeNull();
+  });
+  test("the drive after what is on now is said too", () => {
+    const s = skyOf(daysOf([ev("x", at(8), at(9, 30)), ...withDrive]), [], true, now);
+    expect(s.finding).toBe("Thing x until 9:30 AM");
+    expect(s.sub).toContain("Then leave by 10:00 AM for Thing a.");
+  });
+  test("a day with nothing on it is only called empty when every calendar was read", () => {
+    const none = daysOf([ev("t", at(8, 0, 6), at(9, 0, 6))]);
+    expect(skyOf(none, [], true, now)).toMatchObject({ finding: "Nothing on your calendar today", empty: true, gaps: [] });
+    expect(skyOf(none, [], true, now).sub).toContain("Tomorrow: Thing t at 8:00 AM.");
+    const half = skyOf(daysOf([], { read: { me: made, family: null, work: made } }), [], true, now);
+    expect(half.empty).toBe(false);
+    expect(half.gaps).toContain("Some of Family may be missing.");
+    // His day being over isn't a day with nothing on it.
+    expect(skyOf(daysOf(withDrive), [], true, later(20)).empty).toBe(false);
+  });
+  test("a copy over a day old says nothing about today; an hour old still does", () => {
+    const old = (h: number) => daysOf(withDrive, { made: momentOf(now.getTime() - h * 3_600_000) });
+    expect(skyOf(old(25), [need("1")], true, now)).toMatchObject({ finding: "One thing needs you", asks: true, day: null, empty: false });
+    expect(skyOf(old(3), [], true, now).finding).toBe("Leave by 10:00 AM for Thing a");
+  });
+  test("no calendar: what needs him, and why; nothing at all never reads as nothing to do", () => {
+    expect(skyOf(null, [need("1"), need("2")], true, now, "Add this device to see it here.")).toMatchObject({ finding: "Two things need you", asks: true });
+    expect(skyOf(null, [], false, now).finding).toBe("Nothing to show yet");
+  });
+});
+
+describe("read out", () => {
+  test("no event's name, no money or health; what is left out is said to be on the screen", () => {
+    const sky = skyOf(daysOf(withDrive), [], true, now);
+    const said = spoken(sky, [need("1"), need("2", { title: "Money needs a look", aloud: "" }), need("3", { aloud: "Send the form?" }), need("4")], 3, true, null);
+    expect(said).toBe("Leave by 10:00 AM. It starts at 10:30 AM. Four things need you. Ask 1. Send the form? The rest is on the screen.");
+    expect(said).not.toContain("Thing a");
+    expect(spoken(sky, [], 3, false, "No signal.")).toMatch(/^No signal\. Leave by .* What needs you isn't here yet\.$/);
+  });
+});
+
+describe("the strip", () => {
+  const strip = (days: DaysAhead, t = now, width = 375) => stripOf(dayOf(days, entries(days), "2027-01-05", t)!, t, width);
+  test("each thing at its time, inside the band, none over another", () => {
+    const s = strip(daysOf([...withDrive, ev("b", at(10, 45), at(12)), ev("c", at(21, 30), at(23)), ev("z", at(5), at(5, 30))], { work: [[at(9), at(17)]] }))!;
+    const labels = s.marks.filter((m) => m.label);
+    expect(labels.map((m) => m.label)).toEqual(["5:00", "10:30", "9:30"]);
+    expect(s.marks.find((m) => m.k === "b")!.label).toBeNull();
+    for (const [i, m] of labels.entries()) {
+      expect(m.x).toBeGreaterThanOrEqual(0);
+      expect(m.x + m.w).toBeLessThanOrEqual(375);
+      if (i) expect(m.x).toBeGreaterThan(labels[i - 1].x + labels[i - 1].w);
+    }
+    expect(s.works).toHaveLength(1);
+    expect(s.now).toBeGreaterThan(0);
+    expect(s.spoken).toContain("Thing b at 10:45 AM");
+  });
+  test("a day with no times has none, and all day is no time", () => {
+    expect(strip(daysOf([]))).toBeNull();
+    expect(strip(daysOf([ev("l", "2027-01-05", "2027-01-06")]))).toBeNull();
+  });
+});
