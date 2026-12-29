@@ -5,7 +5,7 @@ import { readdirSync } from "node:fs";
 import { fromBase64 } from "./canonical";
 import {
   DAYS_SENT, fitsKind, type House, HOUSE, HOUSE_BYTES_MAX, HOUSE_KINDS, HOUSE_PARCEL_MAX, houseList, houseProblem, type HouseRead, onlyKnownHouse, openHouse,
-  QUARTER_MS, QUARTERS_SENT, QUIET_MS, READS_MAX, sealHouse, silentAt, tenth,
+  QUARTER_MS, QUARTERS_SENT, QUIET_MS, READS_MAX, sealHouse, silentAt, STALE_MS, tenth,
 } from "./house";
 import { bodyBytes } from "./sealed";
 import { KEYS_MAX, makeBoxPair, rawOf } from "./talk";
@@ -25,6 +25,8 @@ describe("the shape", () => {
   });
   const WRONG: [string, Loose, Loose?][] = [
     ["v:", { v: 2 }], ["made:", { made: "today" }], ["tz:", { tz: "Zebra/Barn" }], ["deg:", { deg: "K" }], ["heard:", { heard: "now" }], ["heard:", { heard: undefined }],
+    ["heard: later", { heard: "2027-01-07T14:05:01Z" }], ["reads[0]: at: later", {}, { at: "2027-01-07T14:05:01Z" }], ["reads[0]: at: too old", {}, { at: "2027-01-07T02:05:00Z" }],
+    ["qs:", { q0: "2027-01-07T14:15:00Z", reads: [{ ...read(), qs: [] }] }], ["days:", { d0: "2027-01-08", reads: [{ ...read(), days: [] }] }], ["qs:", { q0: "2027-01-07T14:15:00Z", reads: [] }],
     ["q0:", { q0: "2027-01-07T13:31:00Z" }], ["q0:", { q0: "2027-01-07" }], ["d0:", { d0: "2027-02-30" }], ["reads:", { reads: {} }], ["reads:", { reads: Array(READS_MAX + 1).fill(read()) }],
     ["qs:", { q0: "2027-01-07T13:45:00Z" }], ["days:", { d0: "2027-01-07" }], ["reads[1]: k:", { reads: [read(), read()] }], ["reads[0]: not", { reads: ["zebra"] }],
     ["reads[0]: k:", {}, { k: "Zebra room" }], ["reads[0]: name:", {}, { name: "" }], ["reads[0]: name:", {}, { name: "z".repeat(41) }], ["reads[0]: name:", {}, { name: "zebra.example/x" }],
@@ -55,6 +57,15 @@ describe("the shape", () => {
     expect([silentAt(h, r, T), silentAt(h, r, T + QUIET_MS - 1), silentAt(h, r, T + QUIET_MS)]).toEqual([null, null, { since: MADE }]);
     expect(silentAt(h, read({ val: null, silent: true, at: null }), T)).toEqual({ since: null });
     expect(silentAt(house({ heard: null }), r, T)).toEqual({ since: MADE });
+  });
+  test("one dead sensor in a live house is silent by its own age, each kind by its own; a device's slow clock hides nothing", () => {
+    for (const kind of HOUSE_KINDS) {
+      const r = read({ kind, val: 50, at: at(T - STALE_MS[kind] + 60_000) }), h = house({ reads: [r] });
+      expect(houseProblem(house({ reads: [{ ...r, low: undefined, high: undefined, qs: [], days: [] }] }))).toBeNull();
+      expect([silentAt(h, r, T), silentAt(h, r, T + 59_999), silentAt(h, r, T + 60_000)]).toEqual([null, null, { since: r.at }]);
+      expect(silentAt(h, read({ kind, at: at(T - STALE_MS[kind]) }), T - 9e9)).toEqual({ since: at(T - STALE_MS[kind]) });
+      expect(STALE_MS[kind]).toBeGreaterThan(8 * 3_600_000); // a night with no change isn't a dead sensor
+    }
   });
 });
 
@@ -99,6 +110,7 @@ describe("the private list", () => {
   test("more than fit are left out; a list that isn't one is null", () => {
     const got = houseList({ v: 1, tz: "UTC", read: Array.from({ length: READS_MAX + 2 }, (_, i) => ({ ...item, k: `z${i}` })) });
     expect([got?.list.read.length, got?.left.length, got?.list.deg]).toEqual([READS_MAX, 2, undefined]);
+    expect(["K", 7, null, "C"].map((deg) => houseList({ v: 1, tz: "UTC", deg, read: [] })?.left)).toEqual([["deg: not F or C"], ["deg: not F or C"], [], []]);
     for (const d of [null, [], "zebra", { v: 2, tz: "UTC", read: [] }, { v: 1, read: [] }, { v: 1, tz: "Zebra", read: [] }, { v: 1, tz: "UTC", read: {} }]) expect(houseList(d)).toBeNull();
   });
 });

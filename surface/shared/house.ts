@@ -3,9 +3,10 @@
 //
 // What always holds:
 // - The site's host sees no word and no number: every parcel is one size (HOUSE_BYTES_MAX). It sees when one comes.
-// - Five kinds and no more. A door, a lock, motion, who is home, a camera and a light have no kind here, so no device
-//   takes one, whatever a list says.
+// - Five kinds and no more: a door, a lock, motion, who is home, a camera and a light have no kind here. What is checked
+//   here is the kind's label and that the number fits it, not which device the number came from.
 // - A gap is null. Nothing here fills one, and a reading that is silent shows no number as if it were now.
+// - Each reading ages by its own `at`: one dead sensor in a live house is silent (STALE_MS), whatever else still speaks.
 // - A problem names a field and its place, never a name or a number of his, so it can be logged.
 import { isPlainObject } from "./canonical";
 import { isText, read, tidy } from "./plain";
@@ -20,9 +21,18 @@ export const QUARTER_MS = 15 * 60_000;
 export const QUARTERS_SENT = 192; // two days; the App keeps eight
 export const DAYS_SENT = 35; // five weeks; the App keeps 400 days
 export const QUIET_MS = 30 * 60_000; // with nothing at all from the house for this long, no reading stands as now
+const HOUR_MS = 60 * 60_000;
 
 export const HOUSE_KINDS = ["temp", "humid", "power", "energy", "unit"] as const;
 export type HouseKind = (typeof HOUSE_KINDS)[number];
+// How long after its own last word a reading still stands as now. `at` is when the device last reported, which moves when
+// the number stays the same, so this only has to outlast the slowest report: a battery sensor in a still room speaks about
+// once an hour, some only when the number changes, and a night can pass between two changes. A plug with nothing running
+// and a unit that is off can say nothing for most of a day.
+export const STALE_MS: Readonly<Record<HouseKind, number>> = {
+  temp: 12 * HOUR_MS, humid: 12 * HOUR_MS, power: 24 * HOUR_MS, energy: 24 * HOUR_MS, unit: 24 * HOUR_MS,
+};
+export const isStale = (kind: HouseKind, at: string, now: number): boolean => now - Date.parse(at) >= STALE_MS[kind];
 // The numbers each kind can hold. temp: degrees as Home Assistant shows them. humid: percent. power: watts, below zero when
 // it gives. energy: kilowatt hours on the meter so far, never what was used today. unit: the temperature it is set to.
 export const HOUSE_RANGE: Readonly<Record<HouseKind, readonly [number, number]>> = {
@@ -66,15 +76,17 @@ export const fitsKind = (kind: HouseKind, v: unknown): v is number =>
 export const tenth = (v: number) => Math.round(v * 10) / 10 + 0; // the + 0 turns -0 into 0
 
 // Whether a reading is silent at `now`, and since when (null: it never spoke). A page left open, or a parcel nobody
-// replaced, goes silent by itself: it never shows old numbers as if they were now.
+// replaced, goes silent by itself: it never shows old numbers as if they were now. A device whose clock is behind counts
+// from when the parcel was made.
 export function silentAt(h: House, r: HouseRead, now: number): { since: string | null } | null {
-  return r.silent || h.heard === null || now - Date.parse(h.heard) >= QUIET_MS ? { since: r.at } : null;
+  const n = Math.max(now, Date.parse(h.made));
+  return r.silent || r.at === null || isStale(r.kind, r.at, n) || h.heard === null || n - Date.parse(h.heard) >= QUIET_MS ? { since: r.at } : null;
 }
 
 const READ_FIELDS = ["k", "name", "room", "kind", "low", "high", "val", "state", "at", "silent", "qs", "days"] as const;
 const FIELDS = ["v", "made", "tz", "deg", "heard", "q0", "d0", "reads"] as const;
 
-function readProblem(r: unknown, kinds: { quarters: number; days: number }): string | null {
+function readProblem(r: unknown, kinds: { quarters: number; days: number }, made: number): string | null {
   if (!isPlainObject(r)) return "not a reading";
   if (!isHouseKey(r.k)) return "k: not a key";
   if (!isHouseName(r.name)) return "name: not one plain line of at most 40 characters with no link or address";
@@ -88,6 +100,8 @@ function readProblem(r: unknown, kinds: { quarters: number; days: number }): str
   if (r.at !== null && !isMoment(r.at)) return "at: not a moment";
   if (r.silent !== undefined && r.silent !== true) return "silent: not true or left out";
   if (r.silent ? r.val !== null || r.state !== undefined : r.at === null) return "silent: doesn't go with the rest";
+  if (typeof r.at === "string" && Date.parse(r.at) > made) return "at: later than made";
+  if (typeof r.at === "string" && !r.silent && isStale(kind, r.at, made)) return "at: too old to stand as now";
   if (r.val === null && !r.silent && kind !== "unit") return "val: nothing, and not silent";
   if (!Array.isArray(r.qs) || r.qs.length !== kinds.quarters) return "qs: not as many as the rest";
   if (r.qs.some((q) => q !== null && !fitsKind(kind, q))) return "qs: not a number of its kind";
@@ -103,18 +117,20 @@ export function houseProblem(d: unknown): string | null {
   const day = dayAt(d.tz);
   if (!day) return "tz: not a time zone";
   if (d.deg !== undefined && d.deg !== "F" && d.deg !== "C") return "deg: not F or C";
+  const made = Date.parse(d.made);
   if (d.heard !== null && !isMoment(d.heard)) return "heard: not a moment";
+  if (d.heard !== null && Date.parse(d.heard) > made) return "heard: later than made";
   if (!isMoment(d.q0) || Date.parse(d.q0) % QUARTER_MS) return "q0: not the start of a quarter hour";
   if (!isDay(d.d0)) return "d0: not a day";
   if (!Array.isArray(d.reads) || d.reads.length > READS_MAX) return `reads: not at most ${READS_MAX}`;
   const first: unknown = d.reads[0];
   const long = (f: "qs" | "days") => { const v = isPlainObject(first) ? first[f] : null; return Array.isArray(v) ? v.length : 0; };
   const [quarters, days] = [long("qs"), long("days")];
-  if (quarters > QUARTERS_SENT || Date.parse(d.q0) + (quarters - 1) * QUARTER_MS > Date.parse(d.made)) return "qs: more than there can be";
-  if (days > DAYS_SENT || dayNumber(d.d0) + days - 1 > dayNumber(day(d.made))) return "days: more than there can be";
+  if (quarters > QUARTERS_SENT || Date.parse(d.q0) + Math.max(quarters - 1, 0) * QUARTER_MS > made) return "qs: more than there can be";
+  if (days > DAYS_SENT || dayNumber(d.d0) + Math.max(days - 1, 0) > dayNumber(day(d.made))) return "days: more than there can be";
   const keys = new Set<unknown>();
   for (const [i, r] of d.reads.entries()) {
-    const p = readProblem(r, { quarters, days }) ?? (keys.has(r.k) ? "k: a key twice" : null);
+    const p = readProblem(r, { quarters, days }, made) ?? (keys.has(r.k) ? "k: a key twice" : null);
     if (p) return `reads[${i}]: ${p}`;
     keys.add(r.k);
   }
@@ -134,7 +150,7 @@ export interface HouseItem { k: string; name: string; room?: string; kind: House
 export interface HouseList { tz: string; deg?: "F" | "C"; read: HouseItem[] }
 export const HOUSE_LIST_V = 1;
 // One bad line never costs the rest: it is left out, and `left` says which and why by place and field, for the log. A kind
-// that isn't one of the five is left out here, so a door written on the list by mistake still never gets to the site.
+// that isn't one of the five is left out here, so a line that says door never gets to the site.
 export function houseList(d: unknown): { list: HouseList; left: string[] } | null {
   if (!isPlainObject(d) || d.v !== HOUSE_LIST_V || typeof d.tz !== "string" || !dayAt(d.tz) || !Array.isArray(d.read)) return null;
   const left: string[] = [];
@@ -153,6 +169,7 @@ export function houseList(d: unknown): { list: HouseList; left: string[] } | nul
     else if (items.size >= READS_MAX) no("more than fit");
     else items.set(k, { k, name, ...(room === "" ? {} : { room }), kind, ...(typeof low === "number" ? { low: tenth(low) } : {}), ...(typeof high === "number" ? { high: tenth(high) } : {}) });
   }
+  if (d.deg !== undefined && d.deg !== null && d.deg !== "F" && d.deg !== "C") left.push("deg: not F or C");
   const deg = d.deg === "F" || d.deg === "C" ? { deg: d.deg } as const : {};
   return { list: { tz: d.tz, ...deg, read: [...items.values()] }, left };
 }
