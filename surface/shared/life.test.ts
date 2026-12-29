@@ -49,7 +49,7 @@ describe("his things", () => {
     const whole: [string, (d: Loose) => void][] = [
       ["v:", (d) => (d.v = 2)], ["made:", (d) => (d.made = "zebra")], ["tz:", (d) => (d.tz = "Not/AZebra")], ["things:", (d) => (d.things = {})], ["duties:", (d) => delete d.duties], ["more:", (d) => (d.more = -1)], ["more:", (d) => (d.more = LIFE_MORE_MAX + 1)],
       ["things[1]: k: a key twice", (d) => (d.things[1].k = d.things[0].k)], ["things[1]: not", (d) => (d.things[1] = "zebra")], ["things: not at most", (d) => (d.things = Array(THINGS_MAX + 1).fill(d.things[0]))],
-      ["duties[0]: t:", (d) => delete d.duties[0].t], ["duties[0]: how:", (d) => (d.duties[0].how = "z".repeat(61))], ["duties[0]: sure:", (d) => (d.duties[0].sure = false)], ["duties[0]: a:", (d) => (d.duties[0].a = "zebra")],
+      ["duties[0]: t:", (d) => delete d.duties[0].t], ["duties[0]: how:", (d) => (d.duties[0].how = "z".repeat(121))], ["duties[0]: sure:", (d) => (d.duties[0].sure = false)], ["duties[0]: a:", (d) => (d.duties[0].a = "zebra")],
     ];
     for (const [says, f] of [...whole, ...WRONG.map(([s, f]): [string, (d: Loose) => void] => [`things[0]: ${s}`, (d) => f(d.things[0])])]) {
       const d = loose(); f(d);

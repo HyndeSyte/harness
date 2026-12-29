@@ -117,6 +117,7 @@ test("a missing or broken file sends nothing, keeps the time of the last one, an
   const wrong = (o: object | string) => listOf(typeof o === "string" ? o : JSON.stringify({ v: 1, tz: "America/New_York", things: [], ...o }), key, "2027-01-05T14:00:00Z");
   expect(["{", "[]", "null", { v: 2 }, { tz: "Zebra/Town" }, { tz: 5 }, { things: {} }, { duties: "x" }, { more: -1 }].map(wrong))
     .toEqual(["not JSON", "not an object", "not an object", "v: not 1", "tz: not a time zone", "tz: not a time zone", "things: not a list", "duties: not a list", "more: not a count"]);
+  expect(wrong({ v: undefined })).toEqual(wrong({}));
   expect(wrong({})).toEqual({ v: 1, made: "2027-01-05T14:00:00Z", tz: "America/New_York", things: [], duties: [], more: 0 });
 
   const x = await setup(null), d = await x.add(A);

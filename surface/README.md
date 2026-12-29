@@ -1774,7 +1774,7 @@ In the app `src/life-live.ts` (`useLife`) holds it, sealed at rest and dropped a
 be at `/life`: the Worker answers there.
 
 At home (`cain/rootfs/opt/cain/link/life.ts`) Cain's App reads `state/life.json` in the record's copy every minute. The file is
-this list without `made`, each thing with its private `id` (a number or a word) and, if it likes, a `proof`; neither leaves the
+this list without `made` (and `v` may be left out), each thing with its private `id` (a number or a word) and, if it likes, a `proof`; neither leaves the
 house. `duties` and `more` may be left out. `k` is made from the `id` with a key that never leaves the Pi, so it stays the same
 for an id and tells nothing of it. The list goes up when the file changes, and again after 55 minutes when it hasn't. `made` is when
 the App read the file, not when the record was last brought up to date. A file that is missing or broken at two looks in a row

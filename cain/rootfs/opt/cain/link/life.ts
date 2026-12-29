@@ -45,7 +45,7 @@ export function listOf(text: string, key: Uint8Array, made: string): Life | stri
   let f: unknown;
   try { f = JSON.parse(text); } catch { return "not JSON"; }
   if (!isObject(f)) return "not an object";
-  if (f.v !== LIFE_V) return `v: not ${LIFE_V}`;
+  if (f.v !== undefined && f.v !== LIFE_V) return `v: not ${LIFE_V}`;
   if (typeof f.tz !== "string" || !dayAt(f.tz)) return "tz: not a time zone";
   if (!Array.isArray(f.things)) return "things: not a list";
   if (f.duties !== undefined && !Array.isArray(f.duties)) return "duties: not a list";

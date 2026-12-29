@@ -90,7 +90,7 @@ const line = (max: number): Rule => [(v) => isText(v, max) && !/[^\s@]@[^\s@]/.t
 const among = (list: readonly string[]): Rule => [(v) => typeof v === "string" && list.includes(v), "not one it knows"];
 const DAY: Rule = [isDay, "not a day"];
 const TRUE: Rule = [(v) => v === true, "not true or left out"];
-const SUMS: Rule = line(60);
+const SUMS: Rule = line(120); // a sum or a while, with what it hangs on
 const OPTION = { t: line(40), cost: SUMS, time: SUMS, crowds: line(120), good: line(120), bad: line(120) } satisfies Record<keyof Option, Rule>;
 const CHOICE = {
   q: line(120),
@@ -109,7 +109,7 @@ const THING = {
   choice: [isPlainObject, "not a choice"],
   moved: DAY, from: line(90), on: DAY, end: among(ENDS), ended: DAY,
 } satisfies Record<keyof Thing, Rule>;
-const DUTY = { a: among(AREAS), t: line(60), how: line(60), sure: TRUE } satisfies Record<keyof Duty, Rule>;
+const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE } satisfies Record<keyof Duty, Rule>;
 const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more"] as const;
 
 function fieldsProblem(o: unknown, rules: Rules, needs: readonly string[]): string | null {
