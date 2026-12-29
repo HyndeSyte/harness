@@ -130,13 +130,25 @@ def scan(gitleaks: str, repo, log_opts: str, ignore: str | None = None, config: 
         errors = [l for l in (p.stdout + p.stderr).splitlines() if re.search(r" (ERR|FTL) ", l)]
         if p.returncode not in (0, 10) or errors:
             raise CantCheck(f"gitleaks failed (exit {p.returncode}): " + " | ".join(errors[:3]))
-        if p.returncode == 0:
-            return set()
-        try:
-            report = json.loads((at / "found.json").read_text())
-        except (OSError, ValueError):
-            raise CantCheck("gitleaks found something but wrote no report")
-        return {f["Fingerprint"] for f in report}
+        return {f["Fingerprint"] for f in read_report(at / "found.json", p.returncode)}
+
+
+def read_report(path: Path, code: int) -> list:
+    """The JSON report, required on both accepted exits and agreeing with the exit status: exit 0 with
+    an empty list, exit 10 with a nonempty one. Anything else means the scan can't be trusted."""
+    try:
+        report = json.loads(path.read_text())
+    except OSError:
+        raise CantCheck(f"gitleaks exited {code} but wrote no report")
+    except ValueError:
+        raise CantCheck(f"gitleaks exited {code} but its report isn't JSON")
+    if not isinstance(report, list) or not all(isinstance(f, dict) and isinstance(f.get("Fingerprint"), str) for f in report):
+        raise CantCheck(f"gitleaks exited {code} but its report isn't a list of findings")
+    if code == 0 and report:
+        raise CantCheck(f"gitleaks exited 0 (clean) but its report holds {len(report)} findings")
+    if code == 10 and not report:
+        raise CantCheck("gitleaks exited 10 (findings) but its report is empty")
+    return report
 
 
 def made_up() -> str:

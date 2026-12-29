@@ -191,3 +191,34 @@ def test_made_up_values_in_new_commits_are_marked_on_their_own_line():
                 assert "rootfs" not in parts, f"{path}:{n} ships"
     # The lines the baseline excuses in history that are still in today's tree, marked (Dec 28).
     assert len(marked) >= 10
+
+
+def _fake_gitleaks(tmp_path, code: int, report: str | None):
+    """A stand-in gitleaks that exits `code` and writes `report` (None: writes none) to --report-path."""
+    script = tmp_path / "fake-gitleaks"
+    write = "" if report is None else f"printf '%s' '{report}' > \"$out\"\n"
+    script.write_text("#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do\n"
+                      "  case \"$1\" in --report-path) out=\"$2\"; shift ;; esac\n  shift\ndone\n"
+                      f"{write}exit {code}\n")
+    script.chmod(0o755)
+    return str(script)
+
+
+def test_the_scan_report_is_required_and_agrees_with_the_exit_status(tmp_path):
+    (tmp_path / "r").mkdir()
+    g, commit = repo(tmp_path / "r")
+    commit({"a.txt": "nothing\n"})
+    one = '[{"Fingerprint": "abc:a.txt:generic-api-key:1"}]'
+    # The two good cases: clean with an empty report, findings with a nonempty one.
+    assert bc.scan(_fake_gitleaks(tmp_path, 0, "[]"), tmp_path / "r", "HEAD") == set()
+    assert bc.scan(_fake_gitleaks(tmp_path, 10, one), tmp_path / "r", "HEAD") == {"abc:a.txt:generic-api-key:1"}
+    for code, report, says in [
+        (0, None, "wrote no report"),                 # no report, on either accepted exit
+        (10, None, "wrote no report"),
+        (10, "[]", "its report is empty"),            # the findings exit with an empty report
+        (0, one, "exited 0 (clean) but its report holds 1"),   # the clean exit with findings in the report
+        (10, "not json", "isn't JSON"),
+        (10, '{"a": 1}', "isn't a list of findings"),
+    ]:
+        with pytest.raises(bc.CantCheck, match=re.escape(says)):
+            bc.scan(_fake_gitleaks(tmp_path, code, report), tmp_path / "r", "HEAD")
