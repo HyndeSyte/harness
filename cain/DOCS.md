@@ -325,7 +325,8 @@ takes; nothing in the App ends it sooner. By hand, `/opt/cain/notice.sh clear si
 takes the message down and leaves the note. The log says each reason once. (surface/README.md, His calendar.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
-your site is to remind you and sends it those minutes, and your site reminds you on your iPhone. With `dry` it sends them marked
+your site is to remind you and sends it those minutes, and your site reminds you on your iPhone. That works only once your site
+accepts reminders: until then none come, and you are told. With `dry` it sends them marked
 as a dry run and counts them, and no reminder is sent. Saving keeps your choice, and it counts once you restart this App; until
 then the last one goes on. While your choice can't be read, or isn't one of the three, nothing goes.
 Each event has the minutes your own calendar has for it, of several, the one nearest its start. With a drive to it, they
@@ -362,8 +363,9 @@ That counts only if the App was running until 10 minutes before the start. If th
 The word can be lost with the App's folder, or be an old one from a backup. So with no word there, or the word off, the site is still sent
 an off after each start, once, and then each hour until it has said so. You hear nothing of that unless the site says they are on; Cain
 gets one line after an hour without it saying off, whatever came instead. One answer is no fault: a site that has no part for
-reminders yet, while `/data/link/reminders-ever` says that no list ever went as on. Then it is asked once a day. If that file is lost
-with the folder, reminders may have been on, and Cain gets his line. With no tokens for a site set up, nothing is asked. After a start no list with minutes goes until your calendar has come with your reminder times, so the site keeps the list it has.
+reminders yet, while `/data/link/reminders-ever` says that no list ever went as on. It is asked each hour too. If that file is lost
+with the folder, reminders may have been on, and Cain gets his line. A backup from before they were first on brings the file back
+as it was then: after one is put back, such a site is no fault either, though reminders were on since. With no tokens for a site set up, nothing is asked. After a start no list with minutes goes until your calendar has come with your reminder times, so the site keeps the list it has.
 
 With reminders on, the App asks your site each minute which of them no iPhone of yours has confirmed. One still open 4 minutes after it
 went is told you by Home Assistant and your bot: "Your phone hasn't confirmed a reminder", with the time to look at in your calendar, or without it if the App doesn't know it. It is

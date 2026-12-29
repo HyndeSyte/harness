@@ -110,9 +110,9 @@ test("an off that only makes sure, and the signing key can't be read: Cain hears
 test("a site with no part for reminders: quiet while the folder proves that none was ever on; without that proof, or at any other answer, Cain hears", async () => {
   const none = [404, { error: "not found" }] as [number, unknown], ever = (s: ReturnType<typeof setup>) => readFileSync(join(s.dir, "reminders-ever"), "utf8");
   const start = (old: boolean, gate: [number, unknown] | null = none, state = "off") => { const s = setup(state); s.w.old = old; s.w.gate = gate; rmSync(join(s.dir, "reminders-ever")); s.restart(); return s; };
-  // As his App and site are now: asked once, again a day later and at each start, and quiet. Once the site has the part, it says off.
-  const s = start(true); await s.give([]); await s.run("18:00", MIN); expect([s.w.asked, s.health, s.logs.length, ever(s)]).toEqual([1, [], 1, "never"]);
-  s.w.old = false; s.restart(); await s.tick(); expect(s.w.asked).toBe(2); s.t.now += 23 * 60 * MIN; await s.tick(); expect(s.w.asked).toBe(2); s.t.now += 60 * MIN; s.w.gate = null; await s.tick(); expect([s.w.asked, s.word(), s.health]).toEqual([4, "off", []]);
+  // As his App and site are now: asked each hour and at each start, and quiet. Once the site has the part, it says off.
+  const s = start(true); await s.give([]); await s.run("17:59", MIN); expect([s.w.asked, s.health, s.logs.length, ever(s)]).toEqual([4, [], 1, "never"]);
+  s.w.old = false; s.restart(); await s.tick(); expect(s.w.asked).toBe(5); s.t.now += 59 * MIN; await s.tick(); expect(s.w.asked).toBe(5); s.t.now += MIN; s.w.gate = null; await s.tick(); expect([s.w.asked, s.word(), s.health]).toEqual([7, "off", []]);
   // Anything else that comes instead of its off is no such site.
   for (const gate of [[404, null], [404, { error: "x" }], [503, { error: "not found" }]] as [number, unknown][]) { const o = start(true, gate); await o.run("15:30", MIN); expect([gate, o.health]).toEqual([gate, [OFF_LINE]]); }
   // A folder that is new or was lost has no such proof: the same site is asked each hour, and Cain hears.
@@ -124,7 +124,21 @@ test("a site with no part for reminders: quiet while the folder proves that none
     const o = start(true, null, "on"); await o.give([ev("a", "15:30", "16:00")]); expect([o.w.last.state, ever(o)]).toEqual(["on", "maybe"]); rmSync(o.told); if (gate) { rmSync(join(o.dir, "reminders-ever")); o.w.old = false; }
     o.w.gate = gate; o.restart("off"); await o.run("15:30", MIN); expect([o.w.last.state, o.health]).toEqual(gate ? ["on", [OFF_LINE]] : ["off", []]);
   }
-  const f = start(true, null, "on"); mkdirSync(join(f.dir, "reminders-ever.tmp")); await f.give([]); await f.run("14:05"); expect([f.lists().filter(([state]) => state === "on"), ever(f)]).toEqual([[], "never"]);
+});
+
+// Its proof can't be read or written at the start, and `never` stays on disk or comes back at the next: whatever the start found, "maybe" is there first.
+test("no list goes as on before the file says that one may have; while it can't be written none does, and he hears", async () => {
+  for (const [how, old, name] of [["not read", true, ""], ["not written", false, ".tmp"], ["read, not written", true, ".tmp"]] as const) {
+    const s = setup("on"), file = join(s.dir, "reminders-ever"), at: string[] = []; s.w.old = old; rmSync(file); if (how === "read, not written") writeFileSync(file, "never");
+    const watch = () => { s.w.during = () => { watch(); if (s.w.tries.at(-1)?.state === "on") at.push(readFileSync(file, "utf8")); } }; watch();
+    mkdirSync(file + name); s.restart(); await s.give([ev("a", "15:30", "16:00")]); await s.run("14:12"); expect([how, at, s.x.him]).toEqual([how, [], ["stuck"]]);
+    // It works again. All that go as on from here find it there.
+    rmSync(file + name, { recursive: true }); await s.run("15:20"); expect([how, s.w.last.state, at.length > 0, new Set(at), s.x.him]).toEqual([how, "on", true, new Set(["maybe"]), ["stuck", "end"]]);
+    // Written once in a run: a folder that fails later holds nothing back.
+    mkdirSync(file + ".tmp"); const n = s.w.tries.length; await s.run("16:25"); expect([how, s.w.tries.length > n, s.w.last.state, s.x.him]).toEqual([how, true, "on", ["stuck", "end"]]); rmSync(file + ".tmp", { recursive: true });
+    // Then what the site last said is lost and the site has no such part: that is told, and asked each hour.
+    rmSync(s.told); Object.assign(s.w, { old: true, gate: [404, { error: "not found" }] }); s.restart("off"); const asked = s.w.asked; await s.run("18:35", MIN); expect([how, s.w.asked - asked, s.health.slice(-1)]).toEqual([how, 3, [OFF_LINE]]);
+  }
 });
 
 test("the last good time counts only from a run cut off just now", async () => {
@@ -630,7 +644,7 @@ test("while his choice isn't known, what was wrong with his settings stands: sai
 test("the App hands it the days as they are taken and ticks it; the option offers off, dry and on", () => {
   const read = (f: string) => readFileSync(join(import.meta.dir, "..", f), "utf8"), main = read("rootfs/opt/cain/link/main.ts");
   for (const x of ["const OLD_DIR = existsSync(STATE);", "dir: DIR, old: OLD_DIR, now: Date.now, steady: () => performance.now()", "took: (days) => reminders.take(days)", "health: (line) => link.relayLine(line) });", "setInterval(() => { void reminders.tick(); }, TICK_MS)", "state: () => reminderState(options()),"]) expect([x, main.split(x).length]).toEqual([x, 2]);
-  expect(main.split("alert: handTo(notice),")).toHaveLength(2); expect(main).toContain('"90", NOTICE');
+  expect(main.indexOf("const OLD_DIR = ")).toBeLessThan(main.indexOf("stateFile(STATE")); expect(main.split("alert: handTo(notice),")).toHaveLength(2); expect(main).toContain('"90", NOTICE');
   // A line that can't be written down throws at once, so it is tried again.
   expect(main).toContain("relay: (text) => appendSynced(QUEUE,"); expect(read("rootfs/opt/cain/link/core.ts")).toContain("relayLine(text: string): void { this.d.relay(text); }"); expect(() => appendSynced(join(tmpdir(), "no-such-folder", "q"), "x")).toThrow();
   expect(read("config.yaml").match(/^  site_reminders: .*$/gm)).toEqual(['  site_reminders: "off"', "  site_reminders: list(off|dry|on)?"]);

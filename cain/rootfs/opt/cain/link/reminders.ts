@@ -43,7 +43,6 @@ export const NONE_MS = 2 * DAYS_MS; // in a dry run, with no reminder settings
 export const LATE_MS = 10 * MIN;
 const SAVE_MS = 5 * MIN;
 const BACK_MS = 2 * SAVE_MS; // a run whose last sign of life is older was not cut off just now
-const DAY_MS = 24 * 60 * MIN;
 export const LINES_MAX = 50; // that wait for Cain; past it the oldest goes
 
 export interface RemindersDeps {
@@ -120,6 +119,7 @@ export class Reminders {
   private good: number;                            // the last good time; this run's start if there was none
   private fine = false;                            // the last turn was good
   private never = false;                           // no list has gone as on, and the folder can prove it
+  private noted = false;                           // this run wrote down that one may have
   private bare = false;                            // the site has no part for reminders, and none was ever on
   private shown: Shown;
   private unseen = false;                          // one of his came due since the site last said what his phone showed
@@ -206,7 +206,7 @@ export class Reminders {
       this.part("the day's count", () => this.daily(state, run));
       try { await this.list(state, run); } catch { this.failed("an error of its own"); }
       const now = this.time(run.heard);
-      his = !run.kept ? NO_WORD : state === "off" ? null : this.partial || (this.came !== null && this.d.steady() - this.came > READ_MS) ? NO_CALENDAR : !on ? null : refused ? NO_KEEP : this.unset.some((s) => s > now && s < now + WEEK_MS) ? NO_MINUTES
+      his = !run.kept || this.why === NO_WORD ? NO_WORD : state === "off" ? null : this.partial || (this.came !== null && this.d.steady() - this.came > READ_MS) ? NO_CALENDAR : !on ? null : refused ? NO_KEEP : this.unset.some((s) => s > now && s < now + WEEK_MS) ? NO_MINUTES
         : !this.minutes && (this.d.steady() - this.began >= DAYS_MS || this.blind() >= DAYS_MS + LATE_MS) ? NO_DAYS : null;
       why = this.why ?? his;
     }
@@ -340,11 +340,11 @@ export class Reminders {
   private perhaps(): boolean { try { return ["on", "?"].includes(this.disk.read()!); } catch { return false; } }
   private none(): boolean { try { return this.disk.read() === null; } catch { return false; } }
   // Before the first list from here: LinkStep takes no word for "-", so an off wouldn't know there is one to end.
-  // And before the first as on that the site can take, that there was one.
+  // And before the first as on that the site can take, that there was one, whatever the start read or wrote of it.
   private marked(on: boolean): boolean {
     try {
       if (this.none()) this.disk.write("-");
-      if (on && this.never) { writeSynced(join(this.d.dir, "reminders-ever"), "maybe"); this.never = false; }
+      if (on && !this.noted) { writeSynced(join(this.d.dir, "reminders-ever"), "maybe"); this.noted = true; this.never = false; }
       return true;
     } catch { return false; }
   }
@@ -361,7 +361,7 @@ export class Reminders {
     const { heard } = step, now = this.time(heard);
     const waits = state === "on" && (heard ? waiting(this.due, heard, this.holding, now) : dueNow(momentsOf(this.due, now), now, []).length > 0);
     const soon = waits || (state === "off" && hears(state, step.known) === "him" && this.d.steady() - this.bad < AGAIN_MIN * MIN);
-    const again = this.bare && state === "off" ? DAY_MS : !this.fails ? AGAIN_MIN * MIN : this.fails === 1 ? 0 : Math.min(RETRY_MS * 2 ** Math.min(this.fails - 2, 9), soon ? RETRY_MS : RETRY_MAX_MS);
+    const again = !this.fails ? AGAIN_MIN * MIN : this.fails === 1 ? 0 : Math.min(RETRY_MS * 2 ** Math.min(this.fails - 2, 9), soon ? RETRY_MS : RETRY_MAX_MS);
     // New days don't hurry a site that didn't take the last.
     if (!(this.fresh && !this.fails) && this.d.steady() - this.tried < again && !(waits && minuteOf(now) !== this.sent)) return;
     for (let i = 1; ; i++) {
@@ -390,9 +390,9 @@ export class Reminders {
       const full = status === 409 && !!a && stuck(a) && state !== "off", anew = !!a && status === 409 && !full;
       if (anew && i < ANEW_MAX) continue;
       if (!tokens && this.rests(step)) { this.unsaid = null; return; }    // no site to ask
-      // The Worker's own word for a path it doesn't have, so it runs nothing that could remind him. Asked again each day.
+      // The Worker's own word for a path it doesn't have, so it runs nothing that could remind him. No fault, so asked again in an hour.
       const bare = this.never && this.rests(step) && status === 404 && body?.error === "not found";
-      if (bare && !this.bare) this.log("the site has no part for reminders yet, and none was ever on; it is asked again each day");
+      if (bare && !this.bare) this.log("the site has no part for reminders yet, and none was ever on; it is asked again each hour");
       this.bare = bare;
       if (bare) { this.unsaid = null; return; }
       this.failed(full ? STUCK : typeof r === "string" ? r : anew ? `it said ${ANEW_MAX} times that one isn't newer, or is for another store`
