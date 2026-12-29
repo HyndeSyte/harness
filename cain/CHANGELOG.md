@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.43
+
+- **Your site can have the list of what is open in your life**: the App reads `state/life.json` from your record and sends it to your site sealed, so only your own devices can open it. Your site's host sees neither a word of it nor how many things there are.
+- **It goes when the list changes, and at least once an hour.** Until that file is in your record, nothing is sent and nothing else changes. It also needs your site's next update.
+- **One bad entry never costs you the rest**: it is left out and counted, and Cain is told. If your site hasn't had the list for 20 minutes, you get one alert, unless your calendar's is up already.
+
 ## 0.35.42
 
 - **Reminders on your phone can be turned on**: `site_reminders` now offers `on`, beside `off` and `dry`. It ships `off`, and nothing goes to your phone until you choose it. It also needs your site's next update: a site that can't keep your reminders refuses `on`, and you are told.
