@@ -212,6 +212,17 @@ test("his site's calendar waits for 9 AM, but not when a device he removed is st
   expect(w.lines("bot")).toEqual([expect.stringContaining(LATE), expect.stringContaining(REMOVED)]);
 }, 60_000);
 
+// His open things (link/life.ts) are told by the same rules, as an alarm of their own.
+const life = await import("../rootfs/opt/cain/link/life");
+test("his site's open things: by day but for a removal, once each, beside the calendar's, and their end said once", () => {
+  const w = world({ ha: false });
+  const at = (h: string, ...a: string[]) => { w.env.NOTICE_HOUR = h; expect(w.run(...a).exitCode).toBe(0); return w.lines("bot").length; };
+  expect([at("22", "tell", "site-list", life.LIFE_LATE), at("9", "tick"), at("9", "tell", "site-list", UNREAD)]).toEqual([0, 1, 1]);
+  expect([at("23", "tell", "site-list", life.LIFE_REMOVED), at("23", "tell", "site-list", life.LIFE_UNSURE), at("23", "tell", "site-calendar", REMOVED)]).toEqual([2, 2, 3]);
+  expect([at("10", "clear", "sitelist"), at("10", "clear", "sitelist")]).toEqual([4, 4]);
+  expect(w.lines("bot").at(-1)).toBe("quiet|Cain's App can update the open things on your site again.");
+}, 60_000);
+
 // Cain 0.35.22, from the second review of the link's half.
 test("his site's calendar: held at night and over before morning, neither its start nor its end is said anywhere", () => {
   const w = world();

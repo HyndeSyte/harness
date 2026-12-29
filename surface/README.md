@@ -1771,7 +1771,15 @@ its own. What always holds:
   something a check can tell from other words, so whoever writes a thing leaves it out.
 
 In the app `src/life-live.ts` (`useLife`) holds it, sealed at rest and dropped as the other two are. No page of the app may
-be at `/life`: the Worker answers there. Nothing sends a list yet.
+be at `/life`: the Worker answers there.
+
+At home (`cain/rootfs/opt/cain/link/life.ts`) Cain's App reads `state/life.json` in the record's copy every minute. The file is
+this list without `made`, each thing with its private `id` (a number or a word) and, if it likes, a `proof`; neither leaves the
+house. `duties` and `more` may be left out. `k` is made from the `id` with a key that never leaves the Pi, so it stays the same
+for an id and tells nothing of it. The list goes up when the file changes, and again after 55 minutes when it hasn't. `made` is when
+the App read the file, not when the record was last brought up to date. A file that is missing or broken at two looks in a row
+sends nothing: the site keeps the last list with its time, and the log says why once. How it is sent, tried again and closed to
+a removed device is the calendar's own code (`SealedSender` in `link/calendar.ts`).
 
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
 times the home system was down in the last 30 days. The Worker counts it from what an outside watching

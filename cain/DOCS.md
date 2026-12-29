@@ -324,6 +324,15 @@ however many. With a site that answers nothing else for good, the message stands
 takes; nothing in the App ends it sooner. By hand, `/opt/cain/notice.sh clear sitecalendar` in the App's container
 takes the message down and leaves the note. The log says each reason once. (surface/README.md, His calendar.)
 
+**Your open things on your site.** The App reads `state/life.json` in its copy of your record every minute, seals the list for
+the devices you added, and sends it to the site when it changes and about once an hour. The record's own numbers and proofs
+stay home. A missing file sends nothing, and neither does a broken one: the site keeps the last list with its time showing,
+the log says why once, and Cain, who writes the file, is told of a broken one. A thing the site wouldn't take is left out
+and counted, and Cain is told its place and field, never its words. All that is said above of the calendar's sending, its
+alarm and a removed device holds here too, with three differences: the note is `/data/link/life-for.json`, the alarm is
+`sitelist` (`/opt/cain/notice.sh clear sitelist`), and a late update is told after 20 minutes, not 10, and only while the
+calendar's alarm isn't already up, so a site that is down is one message. (surface/README.md, His open things.)
+
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
 your site is to remind you and sends it those minutes, and your site reminds you on your iPhone. That works only once your site
 accepts reminders: until then none come, and you are told. With `dry` it sends them marked
