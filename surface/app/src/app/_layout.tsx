@@ -8,6 +8,7 @@ import { View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AnsweringProvider } from "../answering";
+import { AlertTaps } from "../components/Alerts";
 import { Press } from "../components/Press";
 import { TalkBar } from "../components/TalkBar";
 import { FontScale, T } from "../components/Text";

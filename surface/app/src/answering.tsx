@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform } from "react-native";
 import { CALENDAR } from "../../shared/calendar";
+import { clearAlert } from "./alerts";
 import {
   ANSWERS_PATH,
   answerEnvelope,
@@ -254,6 +255,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     setPending((list) =>
       list.map((p) => (nonces.includes(p.nonce) ? (posted.ok || posted.failure === "unconfirmed" ? { ...p, state: "sent", failure: undefined, unconfirmed: !posted.ok } : { ...p, state: "failed", failure: posted.failure }) : p)),
     );
+    if (posted.ok) void clearAlert(cards);
     if (posted.ok || posted.failure === "unconfirmed") void q.refetch();
   }, [q.refetch]);
 

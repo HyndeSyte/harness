@@ -1249,6 +1249,10 @@ site shows a view newer than that, and only then roll anything back. The older W
 would leave them stored. Never go back past the version that brought the key with the key still set: assume that
 loses the key.
 
+**Going back on the site:** delete the key first, then deploy the off switch (`make-sw.mjs --off`, above). **Never put back
+a build from before alerts while the key is set.** Its service worker shows nothing for a push that still comes, and a
+browser ends the alerts of a site that does that a few times.
+
 ### Reminders: the Worker's part
 
 A reminder he set on an event in his own calendar reaches his phone as the same empty push a question brings; the
@@ -2124,7 +2128,7 @@ repository or GitHub.
 - `OUTAGES_READ_KEY` (optional): the outside watching service's **read-only** API key, for GET `/outages`
   (Outages, above). Without it the answer is `off`.
 - `PUSH_KEY` (optional): the key alerts are signed with, made and piped in by `worker/push-key.ts` (Alerts,
-  above). Without it nothing is noted or sent, and `/alerts` says alerts aren't set up.
+  above). Without it nothing is noted or sent, and the site says alerts aren't set up.
 - `REMIND_HOLD` (variable, in `wrangler.toml`, blank): `on` keeps the whole list of reminder minutes at Cloudflare
   (Reminders: the Worker's part, above). Anything else keeps no list.
 - `APP_ORIGIN` (variable, in the deploy file): `https://<app hostname>`: the hostname the owner's routes
