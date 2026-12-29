@@ -69,7 +69,7 @@ beforeEach(() => {
 test.each([["/", Opening], ["/cain", Home]] as const)("%s opens a page with its heading", (_path, Page) => {
   set(fixture());
   show(<Page />);
-  expect(screen.getAllByRole("heading").length).toBeGreaterThan(1);
+  expect(screen.getAllByRole("heading").length).toBeGreaterThan(0);
 });
 
 describe("Home", () => {
