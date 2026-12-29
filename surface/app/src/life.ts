@@ -56,7 +56,7 @@ export function saidLine(t: One, today: string): string | null {
     case "take":
       return t.who === "cain" ? null : "You asked Cain to take it. He hasn't started yet.";
     case "off":
-      return `You put it off. It comes back ${onDay(t.back!, today)}.`;
+      return isAside(t, today) ? `You put it off. It comes back ${onDay(t.back!, today)}.` : t.back! > today ? "You put it off, but its last day has come." : `You put it off. It came back ${onDay(t.back!, today)}.`;
     case "back":
       return "You brought it back.";
     case "pick":
@@ -64,14 +64,19 @@ export function saidLine(t: One, today: string): string | null {
   }
 }
 
+const LAST = "9999-12-31";
+
 // --- one thing ----------------------------------------------------------------------------------------------
 
 // A day from today: "today", "Friday" inside a week, else "January 31", with the year once it is nearly a year away.
 export const onDay = (day: string, today: string) =>
   `${dayWord(day, today)}${Math.abs(Date.parse(day) - Date.parse(today)) > 300 * 86_400_000 ? `, ${day.slice(0, 4)}` : ""}`;
 export const isOpen = (t: Thing) => !t.end;
-// Put away, or put off to a day still to come. On its day it is back by itself.
-export const isAside = (t: Thing, today: string) => (t.back ? t.back > today : t.when === "parked");
+// Its last day, when the record is sure of it. A guess never acts as one.
+export const lastDay = (t: Thing): string | null => (t.by && !t.guess ? t.by : null);
+// Put away, or put off to a day still to come. On that day it is back by itself, and so it is on its real last day, whichever
+// is first: nothing is out of sight while its last day passes. Every page and line asks here.
+export const isAside = (t: Thing, today: string) => (t.back ? t.back > today : t.when === "parked") && (lastDay(t) ?? LAST) > today;
 export const isHis = (t: Thing, today: string) => isOpen(t) && t.who === "me" && !isAside(t, today);
 
 export function dueLine(t: Thing, today: string): string | null {
@@ -80,11 +85,13 @@ export function dueLine(t: Thing, today: string): string | null {
   if (t.by < today) return `${t.guess ? "Was guessed for" : "Was due"} ${day}. Still open.`;
   return t.guess ? `Around ${day}, a guess` : `Due ${day}`;
 }
-export const backLine = (t: Thing, today: string) => (t.back && t.back > today ? `Back ${onDay(t.back, today)}` : "No day to come back");
+// Only for a thing that is aside. Any other has no such line.
+export const backLine = (t: Thing, today: string) => (!isAside(t, today) ? null : t.back ? `Back ${onDay(t.back, today)}` : "No day to come back");
 // Whose move it is, with what the move is when the record has it.
 export function moveLine(t: One, today: string): string {
   if (t.end) return `${t.end === "done" ? "Done" : "Let go"}${t.ended ? ` ${onDay(t.ended, today)}` : ""}`;
-  if (isAside(t, today)) return backLine(t, today);
+  const back = backLine(t, today);
+  if (back) return back;
   if (t.who === "wait") return `Waiting on ${t.whom ?? "someone else"}`;
   return t.who === "cain" ? "Cain is on it" : (t.mine ?? t.next ?? "Yours");
 }
@@ -97,16 +104,16 @@ export const TIMES = [
   { id: "none", name: "No day yet" },
 ] as const;
 export type TimeId = (typeof TIMES)[number]["id"];
-// When it is for. A last day that has come near says it better than the word written beside it days ago.
+// When it is for. A real last day that has come near says it better than the word written beside it days ago; a guess doesn't.
 export function timeOf(t: Thing, today: string): TimeId {
   if (t.back && t.back <= today) return "now";
-  if (t.by && t.by <= today) return "now";
-  const soon = !!t.by && t.by <= plusDays(today, 7);
+  const by = lastDay(t);
+  if (by && by <= today) return "now";
+  const soon = !!by && by <= plusDays(today, 7);
   if (t.when === "now" || (soon && t.when === "week")) return t.when;
   return soon ? "week" : t.when === "parked" ? "none" : t.when;
 }
 const at = (t: Thing, today: string) => TIMES.findIndex((x) => x.id === timeOf(t, today));
-const LAST = "9999-12-31";
 const byPress = (today: string) => (a: Thing, b: Thing) =>
   at(a, today) - at(b, today) || (a.by ?? LAST).localeCompare(b.by ?? LAST) || a.t.localeCompare(b.t) || a.k.localeCompare(b.k);
 export const byTime = (things: readonly One[], today: string) =>
@@ -133,7 +140,7 @@ export function lanes(things: readonly One[], duties: readonly Duty[], today: st
     const live = all.filter((t) => isOpen(t) && !isAside(t, today));
     const [his, waits, cain] = (["me", "wait", "cain"] as const).map((w) => live.filter((t) => t.who === w));
     const mine = duties.filter((d) => d.a === a);
-    const dated = (a === "health" ? [] : his).filter((t) => t.by && !t.guess).sort((x, y) => x.by!.localeCompare(y.by!));
+    const dated = (a === "health" ? [] : his).filter(lastDay).sort((x, y) => x.by!.localeCompare(y.by!));
     return {
       a,
       name: AREA_NAMES[a],
@@ -157,19 +164,20 @@ export function loadHead(rows: readonly Lane[], more = 0): { finding: string; su
   const full = rows.filter((l) => l.crowded).sort((a, b) => b.his.length - a.his.length);
   const names = full.map((l) => l.name);
   const [nHis, nCain, nMore] = words(full.length ? full[0].his.length : his, cain, more);
-  const moving = cain ? `Cain is moving ${nCain}.` : "Cain has nothing under way.";
+  // With some of the list still at home, nothing here is proof that there is none.
+  const moving = cain ? `Cain is moving ${nCain}.` : more ? "" : "Cain has nothing under way.";
   const kept = more ? ` ${Cap(nMore)} more stayed home.` : "";
   if (full.length)
     return {
       finding: full.length === 1 ? `${names[0]} is the crowded one` : full.length === 2 ? `${names[0]} and ${names[1]} are crowded` : `${Cap(word(full.length))} parts are crowded`,
       sub: `${thingsAre(full[0].his.length, nHis)} yours ${full.length === 1 ? "there" : `in ${names[0]}`}. ${moving}${kept}`,
     };
-  return { finding: his ? `${thingsAre(his, nHis)} yours` : "Nothing is yours right now", sub: `${moving}${his ? " No part is piling up." : ""}${kept}` };
+  return { finding: his ? `${thingsAre(his, nHis)} yours` : more ? "The list here isn't whole" : "Nothing is yours right now", sub: `${moving}${his && !more ? " No part is piling up." : ""}${kept}`.trim() };
 }
 export const nearLine = (l: Lane, today: string) => (l.near ? `${l.near.by! < today ? "Was due" : "Due"} ${onDay(l.near.by!, today)}` : null);
-// A row as a screen reader says it, in one go.
+// A row as a screen reader says it, in one go. Of money it says how many, never which or when.
 export function laneSpoken(l: Lane, today: string): string {
-  const near = nearLine(l, today);
+  const near = isPrivate(l.a) ? null : nearLine(l, today);
   const parts = [
     l.his.length ? `${word(l.his.length)} yours` : null,
     l.waits.length ? `${word(l.waits.length)} waiting on someone` : null,
@@ -187,7 +195,7 @@ export const thingLine = (t: One, today: string, moveSaid = false): string | nul
   return [move, t.end ? null : dueLine(t, today)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
 };
 // Set aside, with a day to come back first and the ones without under one heading that says so.
-export const hasBack = (t: One, today: string) => !!t.back && t.back > today;
+export const hasBack = (t: One, today: string) => !!t.back && isAside(t, today);
 // How many jobs stand every week, however many there are. Their names, and which aren't confirmed, are in the opened row.
 export function dutiesLine(l: Lane): string | null {
   const n = l.duties.length;

@@ -13,12 +13,12 @@ export const PLACES: { id: PlaceId; name: string; to: string }[] = [
 ];
 export const CORNER = "/cain";
 
-const HOUSE = ["/house", "/area/money", "/area/home", "/area/vehicles", "/part/money", "/part/home"];
+const HOUSE = /^\/(house$|(area|part|aside)\/(money|home|vehicles)$)/;
 const LOAD = ["/load", "/roadmap", "/everything-else"];
 // The place a page belongs to, marked in the bar. Cain's own pages mark his corner.
 export function placeOf(path: string): PlaceId | "cain" {
   if (path === "/days") return "plan";
-  if (HOUSE.includes(path)) return "house";
+  if (HOUSE.test(path)) return "house";
   if (LOAD.includes(path) || /^\/(area|decide|part|aside)\//.test(path)) return "load";
   if ([CORNER, "/in-motion", "/overdue"].includes(path)) return "cain";
   return "today";

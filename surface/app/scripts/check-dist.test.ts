@@ -79,7 +79,7 @@ describe("areas: a reload or a direct link to /area/<name> gets the app", () => 
   });
   test("the sample addresses are the app's own, dotted and index names included", () => {
     for (const id of AREAS) expect(SAMPLE_PATHS).toContain(`/area/${id}`);
-    for (const p of ["/in-motion", "/needs-you", "/roadmap", "/everything-else"]) expect(SAMPLE_PATHS).toContain(p);
+    for (const p of ["/cain", "/house", "/in-motion", "/needs-you", "/roadmap", "/everything-else"]) expect(SAMPLE_PATHS).toContain(p);
     expect(SAMPLE_PATHS.filter((p: string) => p.includes("."))).toEqual(["/area/a.b", "/area/v1.2.json", "/area/index.html"]);
   });
   test("dotted paths get the app unless a file answers them", () => {
