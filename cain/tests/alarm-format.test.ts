@@ -669,7 +669,7 @@ test("reminders: a kill at Home Assistant's half, or while the tick tries his bo
   }
 }, 180_000);
 
-test("reminders: his bot cut off before it had the alert, and Home Assistant down: told again until one has it; a send that ran out of time isn't said twice", () => {
+test("reminders: his bot cut off before it had the alert, and Home Assistant down: told again until one has it", () => {
   const w = world(), curl = join(w.d, "bin", "curl"), was = readFileSync(curl, "utf8"), ha = (on: boolean) => writeFileSync(curl, on ? was : "#!/bin/bash\nexit 22\n", { mode: 0o755 }); w.env.NOTICE_HOUR = "14";
   ha(false); bot(w, "kill -9 $PPID; exit 0"); code(w, "stuck", "on"); expect([w.lines("bot"), w.lines("ha")]).toEqual([[], []]);
   bot(w, "exit 1"); w.run("tick"); expect(w.lines("bot")).toEqual([]); bot(w, ""); w.run("tick"); w.run("tick"); expect([w.lines("bot"), w.lines("ha")]).toEqual([[STUCK], []]);
@@ -680,9 +680,15 @@ test("reminders: his bot cut off before it had the alert, and Home Assistant dow
   // Refused, and then killed at Home Assistant's half.
   const n = world(), at = join(n.d, "bin", "curl"); n.env.NOTICE_HOUR = "14"; bot(n, "exit 1"); writeFileSync(at, "#!/bin/bash\nkill -9 $PPID\nexit 1\n", { mode: 0o755 }); code(n, "stuck", "on");
   writeFileSync(at, "#!/bin/bash\nexit 22\n", { mode: 0o755 }); bot(n, ""); n.run("tick"); n.run("tick"); expect(n.lines("bot")).toEqual([STUCK]);
-  // 28 is curl's own code for a send that ran out of time: it may have gone.
-  const s = world(); s.env.NOTICE_HOUR = "14"; bot(s, ""); code(s, "stuck", "on"); bot(s, `echo end >> "${s.d}/bot"; exit 28`); expect(code(s, "none", "on")).toBe(0); s.run("tick"); expect(s.lines("bot")).toEqual([STUCK, "end"]);
-  for (const [exit, rc] of [[28, 0], [1, 5]]) { const m = world({ bot: "ok", ha: false }); bot(m, `exit ${exit}`); expect([exit, m.run("tell", "reminder-missed", "for 4:20 PM").exitCode]).toEqual([exit, rc]); }
+}, 120_000);
+
+test("reminders: a send that ran out of time (28) was taken by nobody: one unconfirmed is told again unless Home Assistant took it, and an end stays owed", () => {
+  const m = world({ bot: "ok", ha: false }), told = () => m.run("tell", "reminder-missed", "for 4:20 PM").exitCode, good = readFileSync(join(m.d, "opt", "alert.sh"), "utf8"); bot(m, "exit 28"); expect(told()).toBe(5);
+  writeFileSync(join(m.d, "opt", "alert.sh"), good, { mode: 0o755 }); expect([told(), m.lines("bot").length]).toEqual([0, 1]); const h = world(); bot(h, "exit 28"); expect([h.run("tell", "reminder-missed", "").exitCode, h.lines("ha")]).toEqual([0, ["on reminder-missed"]]);
+  for (const ha of [true, false]) {
+    const s = world({ ha }); s.env.NOTICE_HOUR = "14"; bot(s, ""); code(s, "stuck", "on"); bot(s, "exit 28"); expect([ha, code(s, "none", "on")]).toEqual([ha, 1]);
+    bot(s, `echo end >> "${s.d}/bot"; exit 0`); s.run("tick"); s.run("tick"); expect([ha, s.lines("bot")]).toEqual([ha, [STUCK, "end"]]);
+  }
 }, 120_000);
 
 test("reminders: one his phone hasn't confirmed goes to both, at night too, each time it is asked; taken if either took it, and nothing of it is kept or logged", () => {

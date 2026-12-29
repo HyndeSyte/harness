@@ -128,17 +128,26 @@ test("a site with no part for reminders: quiet while the folder proves that none
 });
 
 test("the last good time counts only from a run cut off just now", async () => {
-  const a = ev("a", "14:42", "15:00"), at = (s: ReturnType<typeof setup>, good: number, alive: number) => `${s.t.now + good * MIN} ${s.t.now + alive * MIN}`;
-  for (const [what, text, his] of [["cut off in an outage", (s) => at(s, -30, -1), ["stuck"]], ["an hour off", (s) => at(s, -90, -60), []], ["a backup's", (s) => at(s, -5000, -4990), []], ["ahead", (s) => at(s, -30, 1), []], ["good when cut off", (s) => at(s, -8, -8), []],
+  const a = ev("a", "14:42", "15:00"), at = (s: ReturnType<typeof setup>, good: number, alive: number, fine = 0) => `${s.t.now + good * MIN} ${s.t.now + alive * MIN} ${fine} 0`;
+  for (const [what, text, his] of [["cut off in an outage", (s) => at(s, -30, -1), ["stuck"]], ["an hour off", (s) => at(s, -90, -60), []], ["a backup's", (s) => at(s, -5000, -4990), []], ["ahead", (s) => at(s, -30, 1), []], ["good when cut off", (s) => at(s, -8, -8, 1), []], ["bad all of its time", (s) => at(s, -8, -8), ["stuck"]], ["good after its end", (s) => at(s, -9, -9.5), []],
     ["weeks of outage", (s) => at(s, -500 * 60, -1), []],
     ["one time, as from before", (s) => `${s.t.now - 30 * MIN}`, []], ["1970", () => "1 2", []], ["no number", () => "Infinity Infinity", []], ["none", () => "", []]] as [string, (s: ReturnType<typeof setup>) => string, string[]][]) {
     const s = setup("on"); await s.give([a]); await s.run("14:10"); writeFileSync(join(s.dir, "reminders-well"), text(s)); s.w.silent = true; s.restart(); await s.give([a]); await s.run("14:14"); expect([what, s.x.him]).toEqual([what, his]);
   }
 });
 
+test("one that came due while the App was cut off counts; a run cut off in a turn that hung was not good to its end", async () => {
+  const s = setup("on"), a = ev("a", "14:53", "15:00"); await s.give([a]); await s.run("14:22"); s.t.now += 2 * MIN; s.w.silent = true; s.restart(); await s.give([a]); await s.run("14:32"); expect(s.x.him).toEqual([]); await s.run("14:40"); expect(s.x.him).toEqual(["stuck"]);
+  const h = setup("on"), b = ev("b", "14:38", "15:00"); await h.give([b]); await h.run("14:05"); (h.r as any).list = () => new Promise(() => {}); while (h.t.now < T("14:12")) { h.t.now += TICK_MS; void h.r.tick(); await new Promise((ok) => setTimeout(ok, 0)); }
+  h.w.silent = true; h.restart(); await h.give([b]); await h.run("14:18"); expect(h.x.him).toEqual(["stuck"]);
+  // Good again after a restart, one came due then, and no list is taken later with none due: nothing to tell.
+  const g = setup("on"), c = ev("c", "14:50", "15:00"); await g.give([c]); await g.run("14:10"); g.restart(); await g.give([c]); await g.run("14:30"); g.w.silent = true; await g.give([c, ev("d", "18:00", "19:00")]); await g.run("14:49"); expect([g.w.fires, g.x.him]).toEqual([["14:20 at 14:20"], []]);
+});
+
 test("a line about an alert that can't be written ends nothing else of it", async () => {
   const s = setup("on"); await s.give([]); s.x.broken = true; const r = s.r as any, { is } = r; let threw = 0; r.is = (what: string, ...a: unknown[]) => { if (what === "his alerts" && a[0]) { threw++; throw new Error("x"); } return is.call(r, what, ...a); };
-  s.w.silent = true; await s.run("14:14"); await r.idle(); expect(threw).toBeGreaterThan(0);
+  s.w.silent = true; await s.give([ev("a", "14:38", "15:00")]); await s.run("14:14"); await r.idle(); expect([threw > 0, s.x.him]).toEqual([true, []]);
+  s.x.broken = false; await s.run("15:20"); await r.idle(); expect(s.x.him).toEqual(["stuck"]); s.w.silent = false; await s.run("16:30"); await r.idle(); expect(s.x.him).toEqual(["stuck", "end"]);
 });
 
 test("a 404, in a dry run or for the off after one, is a failure like any other", async () => {
@@ -247,6 +256,15 @@ test("days with no reminder settings: each event keeps the minutes last read in 
   await s.give([ev("a", "14:45", "17:00"), ev("b", "14:50", "17:00"), ev("none", "14:55", "17:00", { a: null })]); expect(s.lists().at(-1)![1]).toHaveLength(2);
   for (const n of [1, 2]) { await s.give([un("a", "15:00"), un("none", "14:55"), un("new", "15:10")], null); expect([n, s.lists().at(-1)![1], s.health]).toEqual([n, [[min("14:30"), min("15:00")]], [MINUTES_LINE]]); }
   s.restart("off"); await s.give([ev("a", "15:00", "17:00")]); await s.give([un("a", "15:00")], null); expect(s.health).toHaveLength(1);
+});
+
+test("one he moved comes without its minutes until they are read again: it keeps the last known, and comes in time; null is none", async () => {
+  const at = (from: string, a?: number | null, k = "a") => ev(k, from, "17:00", { a }), list = (s: ReturnType<typeof setup>) => s.lists().at(-1)![1];
+  const s = setup("on"); await s.give([at("15:30", 20)]); await s.give([at("14:35"), at("14:40", undefined, "new")]); expect(list(s)).toEqual([[min("14:15"), min("14:35")]]);
+  await s.run("14:20"); expect(s.w.fires).toEqual(["14:15 at 14:15"]);
+  // Then without his settings too, by its key and as one that has a new one.
+  for (const k of ["a", "x"]) { const o = setup(); await o.give([at("15:30", 20)]); await o.give([at("14:35")]); await o.give([at("14:35", undefined, k)], null); expect([k, list(o)]).toEqual([k, [[min("14:15"), min("14:35")]]]); }
+  const n = setup(); await n.give([at("15:30", 20)]); await n.give([at("14:35")]); expect(list(n)).toHaveLength(1); for (const a of [null, undefined]) { await n.give([at("14:35", a)]); expect([a, list(n)]).toEqual([a, []]); }
 });
 
 test("days it can't work out: Cain hears once, and the list before stands", async () => {
