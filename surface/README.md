@@ -1060,7 +1060,8 @@ sent, so none are drawn. With no list on the device the page says why. The roadm
 A thing with a question open leads to `/decide/<k>` (`app/src/app/decide/[k].tsx`, worked out in `app/src/decide.ts`), from Today
 and Load (`app/src/go.ts`). Cain's pick is the title, or that there is none and how many things aren't known. The
 options stand side by side, two by two where a column would be too narrow for a word, so none is out of sight. A bar is
-drawn over a cost or a time only when every option gives one plain number of the same kind; the words always stay. A
+drawn over a cost or a time only when every option gives one plain sum or length of time of the same kind ("$400 or more"
+and a clock time get none); the words always stay, and a cost or a time nobody knows is said. A
 question Cain is still preparing says the choice is his, and what Cain is finding out. Its buttons come from `acts.ts` too.
 
 ### The lock
