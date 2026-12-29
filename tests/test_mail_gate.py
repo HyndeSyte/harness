@@ -128,8 +128,8 @@ def test_a_private_word_counts_in_mail_from_a_sender_he_lists_that_never_says_sc
     assert said.endswith("\nIt writes Thu Oct 22.\n\nNone of this went on a calendar.")
 
 
-UNDATED = ("<b>This email from school or about a child says something on today or a week, or that something is off or moved, but gives "
-           "no day to come:</b> ")
+UNDATED = ("<b>This email from school or about a child says something on today or a week, or that something is off or moved, but "
+           "its own words give no day to come:</b> ")
 
 
 @pytest.mark.parametrize("text", [
