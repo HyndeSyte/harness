@@ -159,6 +159,16 @@ describe("a version step added after the review", () => {
     expect(await g.judge(g.R, g.commit([g.commit([g.M], { "cain/CHANGELOG.md": log })], files), g.N)).toEqual(YES("0.5.2"));
   });
 
+  test("a number on the way that isn't the reviewed head's, main's, one step above main's or the step's own is refused, even taken back", async () => {
+    const g = start(), files = g.step("0.5.2", [THEIRS, OLD]), log = files["cain/CHANGELOG.md"] as string;
+    const later = (more: Files) => g.commit([g.commit([g.M], more)], files);
+    const way = (path: string) => ({ result: "no", why: `${NOT_MAIN.why} (it changes ${path} on the way)` });
+    expect(await g.judge(g.R, later(g.step("9.9.9", [THEIRS, OLD])), g.N)).toEqual(way("cain/config.yaml"));
+    expect(await g.judge(g.R, later({ ...files, "cain/CHANGELOG.md": log.replace("## 0.5.2\n", "## 9.9.9\n") }), g.N)).toEqual(way("cain/CHANGELOG.md"));
+    expect(await g.judge(g.R, g.merge(g.commit([g.R], g.step("9.9.9", [OLD], g.R)), g.N, files), g.N)).toEqual(way("cain/config.yaml"));   // before the merge too
+    expect(await g.judge(g.R, later({ ...files, ...g.step("0.5.1", [THEIRS, OLD]), "cain/CHANGELOG.md": log }), g.N)).toEqual(YES("0.5.2"));  // main's own number on the way
+  });
+
   test("only an App whose shipped files the review saw change, each by itself, and never Keeper", async () => {
     const g = start(), files = g.step("0.5.2", [THEIRS, OLD]), harness = g.step("0.5.1", [OLD], g.M, "harness");
     expect(await g.judge(g.R, g.commit([g.M], { ...files, ...harness }), g.N)).toEqual(also("harness/CHANGELOG.md"));

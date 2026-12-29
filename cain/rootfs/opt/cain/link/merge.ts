@@ -598,26 +598,29 @@ async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: stri
 const UNSTAMPED = "it carries change notes, which only the lane stamps and lands";
 // A step added after the review, on the way (round 2): H's bytes alone aren't enough, since every commit of the chain reaches
 // main's history. In each, the step's own files are R merged with the main merged by then (R itself before any), but for the
-// version line, and its CHANGELOG is that main's, or that with the one new section on top, H's words exactly.
+// version line, and its CHANGELOG is that main's, or that with the one new section on top, H's words exactly. The number on
+// that line and that heading (round 3) is only R's, that main's, one patch step above it, or the step H adds.
 async function stepOnTheWay(d: G, r: string, chain: string[][], added: AddedStep): Promise<void> {
-  const app = APP_CONFIGS.find(([n]) => n === added.app)![1].split("/")[0], log = `${app}/CHANGELOG.md`;
+  const app = APP_CONFIGS.find(([n]) => n === added.app)![1].split("/")[0], log = `${app}/CHANGELOG.md`, cfg = `${app}/config.yaml`;
   const text = async (e: Map<string, string>, p: string) => {
     if (!e.get(p)?.startsWith("100644 blob ")) refuse(`${p} isn't a plain file in it`);
     return blobText(d, e.get(p)!.slice(-40), p);
   };
   const off = (p: string) => refuse(`${NOT_MAIN} (it changes ${p} on the way)`);
+  const number = async (e: Map<string, string>) => versionLine(await text(e, cfg), "config.yaml")?.version ?? refuse(`${cfg} has no version line`);
   let n = r;
   for (const [c, , p2] of [...chain].reverse()) {
     if (p2) n = p2;
     const base = n === r ? r : await oneBase(d, r, n);
     const [eb, er, en, ec] = await Promise.all([base, r, n, c].map((x) => entries(d, x)));
+    const vn = await number(en), allowed = new Set([await number(er), vn, stepUp(vn, "patch"), added.version]);
     for (const [p, kind] of versionFiles(app)) {
       if (![eb, er, en].some((e) => e.has(p))) continue;                      // not exempt: sameOutside holds it
       const got = await text(ec, p), v = versionLine(got, kind)?.version;
-      if (!v || got !== await bumped(d, [await text(eb, p), await text(er, p), await text(en, p)], kind, v, p)) off(p);
+      if (!v || !allowed.has(v) || got !== await bumped(d, [await text(eb, p), await text(er, p), await text(en, p)], kind, v, p)) off(p);
     }
     const lm = await text(en, log), got = await text(ec, log), v = /^## (\d+\.\d+\.\d+)\n/.exec(sections(got).rest)?.[1];
-    if (got !== lm && (!v || ownSection(lm, got, v)?.body !== `\n${added.notes}\n\n`)) off(log);
+    if (got !== lm && (!v || !allowed.has(v) || ownSection(lm, got, v)?.body !== `\n${added.notes}\n\n`)) off(log);
   }
 }
 async function judgeStamped(d: G, r: string, c: string, n: string): Promise<void> {
