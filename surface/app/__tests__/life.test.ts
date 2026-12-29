@@ -23,6 +23,25 @@ test("putting a thing off never moves its last day, and it is back by itself on 
   expect(over([thing("a")], said("a", "off"))[0].back).toBeUndefined();
 });
 
+test("nothing stays set aside past its real last day, and every line says the same", () => {
+  const see = (o: Partial<Thing>, day = TODAY) => {
+    const t = thing("a", o);
+    const lane = lanes([t], [], day).find((l) => l.a === "farm")!;
+    return [isAside(t, day), lane.his.length, lane.aside.length, backLine(t, day), moveLine(t, day), timeOf(t, day)];
+  };
+  const here = [false, 1, 0, null, "Yours", "now"];
+  expect(see({ when: "parked", by: TODAY })).toEqual(here);
+  expect(see({ when: "parked", by: "2027-03-01" })).toEqual(here);
+  expect(see({ back: "2027-04-01", by: TODAY })).toEqual(here);
+  // A guess brings nothing back, nor does a last day still to come.
+  expect(see({ when: "parked", by: TODAY, guess: true })).toEqual([true, 0, 1, "No day to come back", "No day to come back", "none"]);
+  expect(see({ back: "2027-04-01", by: "2027-03-11" }).slice(0, 5)).toEqual([true, 0, 1, "Back April 1", "Back April 1"]);
+  // The day before it comes back, on it and after, it is in one place.
+  for (const [day, his] of [["2027-03-14", 0], ["2027-03-15", 1], ["2027-03-16", 1]] as const) expect(see({ back: "2027-03-15" }, day).slice(1, 3)).toEqual([his, 1 - his]);
+  const off = (day: string, by?: string) => saidLine(over([thing("a", { by })], said("a", "off", { day }))[0], TODAY);
+  expect([off("2027-04-01", TODAY), off("2027-03-09")]).toEqual(["You put it off, but its last day has come.", "You put it off. It came back yesterday."]);
+});
+
 test("brought back: from ended, from put off and from put away", () => {
   const got = over([thing("a", { end: "gone", ended: "2027-03-01" }), thing("b", { back: "2027-04-01" }), thing("c", { when: "parked" })], said("a", "back"), said("b", "back"), said("c", "back"));
   expect(got.map((t) => [t.end, t.back, t.when, isAside(t, TODAY)])).toEqual([[undefined, undefined, "none", false], [undefined, undefined, "none", false], [undefined, undefined, "none", false]]);
@@ -71,7 +90,8 @@ describe("Load", () => {
     expect(head([...four, thing("e", { who: "cain" })])).toEqual({ finding: "Farm is the crowded one", sub: "Four things are yours there. Cain is moving one." });
     expect(head([...four, ...["f", "g", "h", "i", "j"].map((k) => thing(k, { a: "home" }))]).finding).toBe("Home and Farm are crowded");
     expect(head([thing("a"), thing("e", { who: "cain" })])).toEqual({ finding: "One thing is yours", sub: "Cain is moving one. No part is piling up." });
-    expect(head([], 3)).toEqual({ finding: "Nothing is yours right now", sub: "Cain has nothing under way. Three more stayed home." });
+    expect(head([], 3)).toEqual({ finding: "The list here isn't whole", sub: "Three more stayed home." });
+    expect(head([thing("a")], 1).sub).toBe("One more stayed home.");
   });
   test("the day beside a row is a real one, never a guess, and one still ahead before one gone by", () => {
     const near = (...t: Thing[]) => nearLine(lanes(t, [], TODAY).find((l) => l.a === "farm")!, TODAY);
@@ -89,6 +109,8 @@ describe("Load", () => {
   test("a row said in one go", () => {
     const [, work, farm] = lanes([thing("a", { by: "2027-03-12", t: "Fence" }), thing("b", { who: "cain" })], [{ a: "farm", t: "Chores", how: "twice a day" }], TODAY);
     expect(laneSpoken(farm, TODAY)).toBe("Farm. One yours, Cain is moving one. Fence, due Friday. One regular job");
+    const money = lanes([thing("m", { a: "money", t: "Sample bill", by: "2027-03-12" })], [], TODAY).find((l) => l.a === "money")!;
+    expect([nearLine(money, TODAY), laneSpoken(money, TODAY)]).toEqual(["Due Friday", "Money. One yours"]);
     expect(laneSpoken(work, TODAY)).toBe("Work. Nothing open. Busy hours only");
   });
 });

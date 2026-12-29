@@ -67,7 +67,7 @@ test("on a wide screen the bar goes left with Cain's mark in it, the page is tol
 });
 
 test("every page belongs to one place", () => {
-  const at = { "/": "today", "/needs-you": "today", "/owed": "today", "/days": "plan", "/load": "load", "/roadmap": "load", "/area/farm": "load", "/area/money": "house", "/area/home": "house", "/part/home": "house", "/part/farm": "load", "/aside/all": "load", "/decide/x": "load", "/house": "house", "/cain": "cain", "/in-motion": "cain" };
+  const at = { "/": "today", "/needs-you": "today", "/owed": "today", "/days": "plan", "/load": "load", "/roadmap": "load", "/area/farm": "load", "/area/money": "house", "/area/home": "house", "/part/home": "house", "/part/farm": "load", "/aside/all": "load", "/aside/money": "house", "/aside/home": "house", "/aside/vehicles": "house", "/part/vehicles": "house", "/aside/farm": "load", "/decide/x": "load", "/house": "house", "/cain": "cain", "/in-motion": "cain" };
   expect(Object.fromEntries(Object.keys(at).map((p) => [p, placeOf(p)]))).toEqual(at);
 });
 
