@@ -3,6 +3,7 @@
 // The production web build never contains this file: Metro resolves it to an empty module there
 // (metro.config.js), and the dist check fails if FIXTURE_MARK reaches dist (scripts/check-dist.mjs).
 import { momentOf, type CalendarName, type DayEvent, type DaysAhead } from "../../../shared/calendar";
+import { DAYS_SENT, QUARTERS_SENT, QUARTER_MS, type DaySpan, type House, type HouseRead } from "../../../shared/house";
 import type { Life, Thing } from "../../../shared/life";
 import type { Item, SignedV4 } from "../../../shared/v4";
 import type { Ask } from "../snapshot";
@@ -165,5 +166,54 @@ export function makeLife(now: Date): Life {
     things,
     duties: [{ a: "farm", t: "Morning and evening chores", how: "twice a day", sure: true }, { a: "family", t: "School runs", how: "school days", sure: true }, { a: "family", t: "Swimming", how: "Tuesdays" }, { a: "work", t: "Work", how: "weekdays", sure: true }],
     more: 0,
+  };
+}
+
+// A made-up house, or one put on the page as `surfaceHouse` on the window. One reading is silent, one is out of its range,
+// one has a gap.
+export const sampleHouse = (now: Date): House => (globalThis as { surfaceHouse?: House }).surfaceHouse ?? makeHouse(now);
+export function makeHouse(now: Date): House {
+  const made = now.getTime() - 4 * 60_000;
+  const q0 = (Math.floor(made / QUARTER_MS) - QUARTERS_SENT + 1) * QUARTER_MS;
+  const day = (n: number) => new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + n)).toISOString().slice(0, 10);
+  const tenth = (v: number) => Math.round(v * 10) / 10;
+  // A day's swing round `mid`, warmest in the afternoon, a little different each day.
+  const wave = (ms: number, mid: number, swing: number) => tenth(mid + swing * Math.sin(((new Date(ms).getHours() - 9) / 12) * Math.PI) + (swing / 4) * Math.sin(ms / 7e6));
+  const air = (k: string, kind: Exclude<HouseRead["kind"], "unit">, name: string, mid: number, swing: number, over: Partial<HouseRead> = {}): HouseRead => {
+    const qs = Array.from({ length: QUARTERS_SENT }, (_, i) => wave(q0 + i * QUARTER_MS, mid, swing));
+    const days = Array.from({ length: DAYS_SENT }, (_, i): DaySpan => {
+      const m = mid + Math.sin(i * 1.7) * swing;
+      return [tenth(m - swing), tenth(m + swing), tenth(m)];
+    });
+    return { k, name, kind, val: qs[qs.length - 1], at: momentOf(made), qs, days, ...over };
+  };
+  const unit = (k: string, name: string, room: string, state: HouseRead["state"], val: number | null): HouseRead => ({ ...air(k, "temp", name, 68, 0), kind: "unit", room, state, val });
+  const silent = (r: HouseRead, quarters: number): HouseRead => {
+    const from = QUARTERS_SENT - quarters;
+    return { ...r, val: null, silent: true, at: momentOf(q0 + from * QUARTER_MS), qs: r.qs.map((q, i) => (i < from ? q : null)) };
+  };
+  const gap = (r: HouseRead, from: number, to: number): HouseRead => ({ ...r, qs: r.qs.map((q, i) => (i >= from && i < to ? null : q)), days: r.days.map((d, i) => (i === DAYS_SENT - 4 ? null : d)) });
+  const pump = air("r14", "power", "Water pump", 40, 0);
+  const watts = pump.qs.map((_, i) => (i % 13 < 3 ? 610 : 2.4));
+  const meter = Array.from({ length: DAYS_SENT }, (_, i): DaySpan => [tenth(200 + i * 1.8), tenth(201.6 + i * 1.8), tenth(200.8 + i * 1.8)]);
+  return {
+    v: 1, made: momentOf(made), tz: Intl.DateTimeFormat().resolvedOptions().timeZone, deg: "F", heard: momentOf(made), q0: momentOf(q0), d0: day(1 - DAYS_SENT),
+    reads: [
+      { ...air("r1", "temp", "Front room", 68, 2), room: "Front room" },
+      { ...air("r2", "humid", "Front room", 44, 4), room: "Front room" },
+      unit("r3", "Front room unit", "Front room", "heating", 70),
+      gap({ ...air("r4", "temp", "Study", 66, 3), room: "Study" }, QUARTERS_SENT - 50, QUARTERS_SENT - 32),
+      { ...air("r5", "humid", "Study", 41, 3), room: "Study" },
+      unit("r6", "Study unit", "Study", "idle", 66),
+      silent({ ...air("r7", "temp", "Attic", 58, 4), room: "Attic" }, 30),
+      silent({ ...air("r8", "humid", "Attic", 52, 3), room: "Attic" }, 30),
+      { ...air("r9", "temp", "Seed shelf", 74, 1), room: "Cellar" },
+      { ...air("r10", "humid", "Seed shelf", 66, 2, { low: 45, high: 60 }), room: "Cellar" },
+      { ...air("r11", "humid", "Cellar floor", 49, 2), room: "Cellar" },
+      { ...air("r12", "temp", "Outside", 38, 8), room: "Outside" },
+      unit("r13", "Guest unit", "Guest room", "off", 60),
+      { ...pump, room: "Pump house", qs: watts, val: 2.4, days: pump.days.map((): DaySpan => [2.4, 612, 76]) },
+      { ...air("r15", "energy", "Water pump", 260, 0), room: "Pump house", val: meter[DAYS_SENT - 1][1], days: meter },
+    ],
   };
 }

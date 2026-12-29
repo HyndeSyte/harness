@@ -20,3 +20,31 @@ export const WHY: Record<Live<unknown>["state"], string | null> = {
   stopped: "This device can't get the list right now. It's being checked whether it's still one of your devices.",
 };
 export const MISSED = { ...FAILED, fault: "Something went wrong getting the list." };
+
+// The same two for a page: what it says while it has nothing. The readings of the house have their own words.
+export interface Words {
+  none: string; // the title
+  late: string; // it hasn't come yet
+  why: typeof WHY;
+  missed: typeof MISSED;
+}
+export const LIST: Words = { none: "Your list isn't here yet", late: "The list hasn't come yet.", why: WHY, missed: MISSED };
+export const READINGS: Words = {
+  none: "The house readings aren't here yet",
+  late: "The readings haven't come yet.",
+  why: {
+    ...WHY,
+    off: "This browser can't open them. They show on devices you've added.",
+    add: "They show on devices you've added.",
+    removed: "This device was removed, so the readings were cleared from it.",
+    nohome: "Home hasn't sent what this device needs to open the readings. It's checked again by itself.",
+    noboard: "They show here once the site has loaded.",
+    opening: "Opening the readings…",
+    none: "They show here as soon as they come.",
+    joining: "This device was just added. The readings show here by themselves once home sends them.",
+    clock: WHY.clock!.replace("the list can't", "the readings can't"),
+    old: "The copy on this device was over 3 days old, so it was removed. The readings come back with the next update.",
+    stopped: "This device can't get the readings right now. It's being checked whether it's still one of your devices.",
+  },
+  missed: { ...FAILED, fault: "Something went wrong getting the readings." },
+};

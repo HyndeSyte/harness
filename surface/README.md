@@ -1094,6 +1094,18 @@ is only on its own page. `/aside/all` and `/aside/<id>` hold what is set aside: 
 back on a day, then the rest by part. Health's are left out of the list of all and found from its own page. The site's
 older `/area/<id>` pages stay, reached from what Cain is doing.
 
+### The house readings
+
+The words and the lines are worked out in `app/src/house.ts` from the sealed readings (`shared/house.ts`, opened by
+`app/src/house-live.ts` the way the life list is), and `app/src/components/Chart.tsx` draws a line. No page shows them yet.
+
+- A silent reading shows since when and no number. When the whole copy is old, the page's title says when it is from.
+- A gap in the history is left open in the line, and the sentence under it says when nothing came.
+- "Every room is in its usual range" is said only when every temperature and humidity has a range. Else it is only that they come in.
+- "Too warm", "too damp" and the like come only from a reading's own `low` and `high`. With none set anywhere, the page says
+  nothing is judged.
+- Each line has its sentence for a screen reader and a fold with every hour or day, so no value needs a touch on the line.
+
 ### The look
 
 One set of tokens in `app/src/theme.ts`, and every screen is built from the pieces in
