@@ -1,0 +1,241 @@
+// His open things for his site, the link's side (link/life.ts and its seams in link/site.ts, link/main.ts and notice.sh):
+// read from the record's copy, sealed for the devices he has added, its private ids and proofs kept home, a file that is
+// missing or broken sending nothing. How a parcel goes and is tried again is the calendar's code and its tests'
+// (site-calendar.test.ts). The site's end is the Worker's own code; made-up values only.
+import { expect, test } from "bun:test";
+import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LIFE, type LifeParcel, openLife } from "../rootfs/opt/cain/surface/shared/life";
+import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
+import { UNREAD } from "../rootfs/opt/cain/link/calendar";
+import { AGAIN_MS, keyOf, LIFE_BROKEN, LIFE_FILE_MAX, LIFE_LATE, LIFE_REMOVED, LIFE_UNSURE, listOf, NONE, readLife, SiteLife } from "../rootfs/opt/cain/link/life";
+import { ALARM_AFTER_MS, SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
+import { keyIdOf } from "../rootfs/opt/cain/feed/side";
+import { LIFE as WORKER_LIFE } from "../../surface/shared/life";
+import { parcelFetch, readUpload } from "../../surface/worker/src/calendar";
+import { rig } from "./link-rig";
+
+const NOW = Date.parse("2027-01-05T14:00:00Z");
+const MIN = 60_000;
+const thing = (id: string | number, t = "Zebra stripes, a paint", more: object = {}) => ({ id, proof: `quagga note ${id}`, t, a: "home", who: "me", when: "week", ...more });
+const file = (things: unknown[] = [thing(7), thing(8, "Zebra rope for $90")], more: object = {}) => JSON.stringify({ v: 1, tz: "America/New_York", things, duties: [{ a: "farm", t: "Feeds the zebra", how: "Daily" }], more: 0, ...more });
+const PRIVATE = /zebra|stripes|quagga|rope|\$90|New_York/i;
+const A = "a".repeat(16), B = "b".repeat(16);
+
+async function setup(text: string | null = file()) {
+  const r = rig(), dir = mkdtempSync(join(tmpdir(), "cain-life-")), store = new SiteStore(dir);
+  const logs: string[] = [], told: string[] = [], alarms = { raised: [] as string[], cleared: 0 };
+  const pair = generateKeyPairSync("ed25519"), pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+  const list = [{ id: keyIdOf(pem), raw: new Uint8Array(pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32)), retired: false }];
+  const kept = new Map<string, unknown>();
+  const state = { storage: { get: async (k: string) => kept.get(k), put: async (k: string, v: unknown) => void kept.set(k, v), delete: async (k: string) => kept.delete(k) }, blockConcurrencyWhile: <T,>(f: () => Promise<T>) => f() };
+  const s = { now: NOW, text, no: NONE, key: true, down: 0, hush: false, held: null as LifeParcel | null, sizes: [] as number[], puts: 0 };
+  let timers: (() => void)[] = [];
+  const fetch = async (url: any, init: any) => {
+    const path = new URL(String(url)).pathname;
+    if (path !== "/life") return Response.json([], { headers: { "x-surface-reads": "3,4,5,6,7" } });
+    s.puts++;
+    if (s.down) return Response.json({ error: "x" }, { status: s.down });
+    const parcel = await readUpload(WORKER_LIFE, JSON.parse(init.body), list, s.now, "signature");
+    if ("error" in parcel) return Response.json(parcel, { status: parcel.status });
+    const a = (await (await parcelFetch(WORKER_LIFE, state, new Request("https://store/life", { method: "POST", body: JSON.stringify(parcel) }))).json()) as { result: string; n: number; at: string };
+    if (a.result !== "stored") return Response.json({ error: "not newer than the one held", n: a.n, at: a.at }, { status: 409 });
+    s.held = parcel; s.sizes.push(parcel.ct.length);
+    return Response.json({ stored: parcel.n });
+  };
+  const base = { now: () => s.now, fetch: fetch as any, tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: (l: string) => void logs.push(l) };
+  const make = () => new SiteLife({ ...base, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
+    store: { calendarFor: () => store.lifeFor(), saveCalendarFor: (k) => store.saveLifeFor(k) },
+    signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }),
+    read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), tell: (l) => void told.push(l), hush: () => s.hush,
+    alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
+  const life = make();
+  const answers = (page: SiteLife, calendar?: any) => new SiteAnswers({ ...base, link: r.link as any, load: () => r.state(), store, life: page, calendar });
+  const site = answers(life, { devices: () => { throw new Error("the other page's own fault"); } });
+  store.markLive(s.now); store.markTalkLive(s.now);
+  const add = async (id: string) => {
+    const box = await makeBoxPair();
+    store.saveDevices([...store.devices(), { id, label: `Safari ${id[0]}`, device_key: "k", passkey: { id: "c", key: "k" }, count: 0, added: s.now, last_used: s.now, box: await rawOf(box.publicKey) }]);
+    site.refresh();
+    return { id, box };
+  };
+  const idle = async (l = life) => { for (let i = 0; i < 3; i++) await l.send(); };
+  const look = async (l = life, ms = 0) => { s.now += ms; l.look(); await idle(l); };
+  const fire = async (l = life) => { const due = timers; timers = []; for (const run of due) run(); await idle(l); };
+  const open = async (d: { id: string; box: CryptoKeyPair }) => { const o = await openLife(d.box.privateKey, (await store.talk.key(false))!.inbox, d.id, s.held!); if (typeof o === "string") throw new Error(o); return o; };
+  const files = (d = dir): string => readdirSync(d).map((n) => { const p = join(d, n); return statSync(p).isDirectory() ? files(p) : readFileSync(p, "latin1"); }).join("\n");
+  return { s, r, logs, told, alarms, store, life, site, make, answers, add, idle, look, fire, open, files };
+}
+
+test("the record's list goes up sealed for each added device, without its ids and proofs, and no word of it is on disk or in the log", async () => {
+  const x = await setup();
+  const one = await x.add(A), two = await x.add(B);
+  await x.look();
+  const got = await x.open(one);
+  expect(await x.open(two)).toEqual(got);
+  expect(got).toEqual({ v: 1, made: "2027-01-05T14:00:00Z", tz: "America/New_York", duties: [{ a: "farm", t: "Feeds the zebra", how: "Daily" }], more: 0,
+    things: [{ k: keyOf(x.store.key()!, "7"), t: "Zebra stripes, a paint", a: "home", who: "me", when: "week" }, { k: keyOf(x.store.key()!, "8"), t: "Zebra rope for $90", a: "home", who: "me", when: "week" }] } as any);
+  // One size whatever it holds.
+  x.s.text = file(Array.from({ length: 90 }, (_, i) => thing(`n${i}`)));
+  await x.look(x.life, MIN);
+  expect((await x.open(one)).things).toHaveLength(90);
+  expect(new Set(x.s.sizes).size).toBe(1);
+  expect([x.logs.join("\n"), x.told.join("\n"), x.files()].filter((t) => PRIVATE.test(t))).toEqual([]);
+});
+
+test("k is the same for the same id, after a restart too, another for another id, and nothing without the key at home", async () => {
+  const x = await setup(), key = x.store.key()!;
+  expect(keyOf(key, "7")).toMatch(/^[\w-]{22}$/);
+  expect(keyOf(new SiteStore(x.store.dir).key()!, "7")).toBe(keyOf(key, "7"));
+  expect(new Set(["7", "8", "07", "7 "].map((id) => keyOf(key, id))).size).toBe(4);
+  expect(keyOf(new Uint8Array(32), "7")).not.toBe(keyOf(key, "7"));
+  // One written in the file is never used, and a number is the word for it.
+  const l = listOf(file([thing(7, "a", { k: "mine" }), thing("7")]), key, "2027-01-05T14:00:00Z") as any;
+  expect(l.things.map((t: any) => t.k)).toEqual([keyOf(key, "7"), keyOf(key, "7")]);
+});
+
+test("a change goes at the next look, the same list again before it is an hour old, and nothing in between", async () => {
+  const x = await setup(), d = await x.add(A);
+  await x.look(); expect(x.s.puts).toBe(1);
+  for (let i = 0; i < 54; i++) await x.look(x.life, MIN);
+  expect(x.s.puts).toBe(1);
+  await x.look(x.life, MIN);
+  expect([x.s.puts, (await x.open(d)).made]).toEqual([2, "2027-01-05T14:55:00Z"]);
+  expect(AGAIN_MS).toBeLessThan(60 * MIN);
+  x.s.text = file([thing(9)]); await x.look(x.life, MIN);
+  expect([x.s.puts, (await x.open(d)).things.length]).toEqual([3, 1]);
+  // After a restart it goes once, and with a clock set back it still does, never behind the time the site holds.
+  const again = x.make(); x.answers(again).refresh();
+  x.s.now -= 3 * MIN; again.look(); await x.idle(again);
+  expect([x.s.puts, (await x.open(d)).made]).toEqual([4, "2027-01-05T14:56:00Z"]);
+});
+
+test("a missing or broken file sends nothing, keeps the time of the last one, and is said once", async () => {
+  const key = new Uint8Array(32);
+  const wrong = (o: object | string) => listOf(typeof o === "string" ? o : JSON.stringify({ v: 1, tz: "America/New_York", things: [], ...o }), key, "2027-01-05T14:00:00Z");
+  expect(["{", "[]", "null", { v: 2 }, { tz: "Zebra/Town" }, { tz: 5 }, { things: {} }, { duties: "x" }, { more: -1 }].map(wrong))
+    .toEqual(["not JSON", "not an object", "not an object", "v: not 1", "tz: not a time zone", "tz: not a time zone", "things: not a list", "duties: not a list", "more: not a count"]);
+  expect(wrong({ v: undefined })).toEqual(wrong({}));
+  expect(wrong({})).toEqual({ v: 1, made: "2027-01-05T14:00:00Z", tz: "America/New_York", things: [], duties: [], more: 0 });
+
+  const x = await setup(null), d = await x.add(A);
+  for (let i = 0; i < 5; i++) await x.look(x.life, MIN);
+  expect([x.s.puts, x.logs.filter((l) => l.includes("isn't sent")).length, x.told.length]).toEqual([0, 1, 0]);   // none yet is no fault of Cain's
+  x.s.text = file(); await x.look(x.life, MIN);
+  const made = (await x.open(d)).made;
+  // Seen broken once, as while the record's copy is being changed: nothing is said, and nothing sent.
+  x.s.text = "{ zebra"; await x.look(x.life, MIN); x.s.text = file(); await x.look(x.life, MIN);
+  expect([x.told.length, x.s.puts]).toEqual([0, 1]);
+  x.s.text = "{ zebra"; for (let i = 0; i < 90; i++) await x.look(x.life, MIN);
+  expect([x.told.length, x.s.puts, (await x.open(d)).made]).toEqual([1, 1, made]);
+  expect(x.told[0]).toContain("not JSON");
+  // The last whole one is still what a device added meanwhile gets, with its own time.
+  const e = await x.add(B); await x.idle();
+  expect((await x.open(e)).made).toBe(made);
+  x.s.text = file(); await x.look(x.life, MIN);
+  expect([x.s.puts, x.logs.filter((l) => l.includes("can be read again")).length]).toEqual([3, 2]);
+  x.s.text = "{"; await x.look(x.life, MIN); await x.look(x.life, MIN);
+  expect(x.told).toHaveLength(2);
+  expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l))).toEqual([]);
+  // With no key at home there is no k, so nothing goes.
+  x.s.key = false; x.s.text = file([thing(1)]); await x.look(x.life, MIN); await x.look(x.life, MIN);
+  expect([x.s.puts, x.logs.at(-1)]).toEqual([3, expect.stringContaining("the key at home can't be read")]);
+});
+
+test("a file it can't read is no missing one: it is told, and in the end he is; a missing one is quiet only before the first list", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cain-life-file-")), f = join(dir, "life.json"), size = (n: number) => { writeFileSync(f, "x".repeat(n)); return readLife(f); };
+  expect([readLife(f), size(LIFE_FILE_MAX + 1), size(3).length]).toEqual([NONE, "too large", 3]);
+  mkdirSync(join(dir, "d")); expect(readLife(join(dir, "d"))).toMatch(/^(not a regular file|it can't be opened, or is a link)$/);
+
+  const x = await setup(null); await x.add(A);
+  const looks = async (text: string | null, n: number) => { x.s.text = text; for (let i = 0; i < n; i++) await x.look(x.life, MIN); return [x.told.length, x.alarms.raised.length]; };
+  expect(await looks(null, 60)).toEqual([0, 0]);
+  // Gone after a list went: Cain at the second look, he after 20 minutes, whatever the calendar's alarm says.
+  await looks(file(), 1); x.alarms.cleared = 0; x.s.hush = true;
+  expect([await looks(null, 1), await looks(null, 1), await looks(null, 18), await looks(null, 15)]).toEqual([[0, 0], [1, 0], [1, 0], [1, 1]]);
+  expect([x.told[0], x.alarms.raised[0], x.alarms.cleared]).toEqual([expect.stringContaining(NONE), LIFE_BROKEN, 0]);
+  // The same list back, with nothing new to send, ends it; the same fault after that is a new one.
+  const puts = x.s.puts;
+  expect([await looks(file(), 1), x.alarms.cleared, x.s.puts - puts]).toEqual([[1, 1], 1, 0]);
+  x.s.no = "too large";
+  expect([await looks(null, 2), await looks(file(), 1), await looks(null, 2), x.s.puts - puts]).toEqual([[2, 1], [2, 1], [3, 1], 0]);
+  // Every thing in it wrong is no empty list.
+  expect([await looks(file([thing(1, "")]), 2), x.s.puts - puts, x.told[3]]).toEqual([[4, 1], 0, expect.stringContaining("nothing in it can be used: things[0]: t: ")]);
+});
+
+test("a removal over while the file can't be used: the alarm goes back to the file, and ends only when it is mended", async () => {
+  const x = await setup(); await x.add(A); await x.add(B); await x.look();
+  const looks = async (text: string | null, n: number) => { x.s.text = text; for (let i = 0; i < n; i++) await x.look(x.life, MIN); return [x.alarms.raised.length, x.alarms.cleared]; };
+  x.alarms.cleared = 0;
+  expect(await looks("{", 25)).toEqual([1, 0]);
+  x.s.down = 500; x.site.remove(B); await x.idle();
+  x.s.down = 0; await x.fire();
+  expect([x.alarms.raised, x.alarms.cleared, Object.keys(x.s.held!.keys)]).toEqual([[LIFE_BROKEN, LIFE_REMOVED, LIFE_BROKEN], 0, [A]]);
+  expect([await looks("{", 25), await looks(file(), 1), await looks(file(), 30)]).toEqual([[3, 0], [3, 1], [3, 1]]);
+  // A removal told before the file's 20 minutes are up, and over within them, ends with the file.
+  x.s.down = 500; x.s.text = "{"; await x.look(x.life, MIN); x.site.remove(A); await x.idle(); x.s.down = 0; await x.fire();
+  expect([x.alarms.raised.at(-1), x.alarms.cleared, await looks(file(), 1)]).toEqual([LIFE_REMOVED, 1, [4, 2]]);
+  // Broken with no list on the site yet is told all the same; taken away again, nothing is wrong.
+  const y = await setup("{"); await y.add(A);
+  for (let i = 0; i < 25; i++) await y.look(y.life, MIN);
+  expect([y.told.length, y.alarms.raised, y.alarms.cleared]).toEqual([1, [LIFE_BROKEN], 0]);
+  y.s.text = null; await y.look(y.life, MIN); await y.look(y.life, 60 * MIN);
+  expect([y.told.length, y.alarms.raised.length, y.alarms.cleared]).toEqual([1, 1, 1]);
+});
+
+test("a bad thing stays home, counted, and its place and field are said once to the log and to Cain", async () => {
+  const x = await setup(file([thing(1), { ...thing(2), id: undefined }, thing(3, "see https://zebra.example.com"), thing(1), thing(4, "ok", { a: "zebra" }), "zebra"])), d = await x.add(A);
+  for (let i = 0; i < 3; i++) await x.look(x.life, 60 * MIN);
+  const got = await x.open(d);
+  expect([got.things.length, got.more, x.s.puts]).toEqual([1, 5, 3]);
+  expect(x.told).toHaveLength(1);
+  expect(x.told[0]).toMatch(/5 left out: things\[1\]: k: .*things\[2\]: t: .*things\[3\]: k: .*things\[4\]: a: .*things\[5\]: /);
+  expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l))).toEqual([]);
+});
+
+test("a removed device is out at once, with a broken file and after a restart too, whatever the calendar's page does", async () => {
+  const x = await setup(), a = await x.add(A), b = await x.add(B);
+  await x.look();
+  x.site.remove(B); await x.idle();
+  expect([Object.keys(x.s.held!.keys), (await x.open(a)).things.length]).toEqual([[A], 2]);
+  await expect(x.open(b)).rejects.toThrow("not-for-this-device");
+  // No list held after a restart: one with nothing in it, for no device.
+  x.s.text = null;
+  const c = x.make(), site = x.answers(c); site.refresh(); await x.look(c);
+  expect(x.s.puts).toBe(2);
+  site.remove(A); await x.idle(c);
+  expect([Object.keys(x.s.held!.keys), x.store.lifeFor()!.for]).toEqual([[], []]);
+  expect(x.store.calendarFor()).toEqual({ for: [], n: 0, at: "" });   // the calendar's own note is another file
+});
+
+test("its alarm: after 20 minutes, not while the calendar's already says it, a removal at once all the same, over when it goes", async () => {
+  const x = await setup(); await x.add(A); await x.add(B);
+  await x.look();
+  x.alarms.cleared = 0;   // the first one it takes ends what may stand from before a restart
+  x.s.down = 500; x.s.hush = true; x.s.text = file([thing(3)]); await x.look();
+  x.s.now += 2 * ALARM_AFTER_MS - 1; await x.fire(); expect(x.alarms.raised).toEqual([]);
+  x.s.now += 1; await x.fire(); expect(x.alarms.raised).toEqual([]);
+  x.s.hush = false; await x.fire(); await x.fire();
+  expect([x.alarms.raised, x.life.stands()]).toEqual([[LIFE_LATE], true]);
+  x.s.hush = true; x.site.remove(B); await x.idle();
+  expect(x.alarms.raised).toEqual([LIFE_LATE, LIFE_REMOVED]);
+  x.s.down = 0; await x.fire();
+  expect([x.alarms.cleared, x.life.stands()]).toEqual([1, false]);
+  // A site without the page yet: said once in the log, no alarm.
+  const y = await setup(); await y.add(A); y.s.down = 404; await y.look();
+  y.s.now += 60 * MIN; await y.fire(); await y.fire();
+  expect([y.alarms.raised, y.logs.filter((l) => l.includes("doesn't take his open things yet")).length]).toEqual([[], 1]);
+});
+
+test("the App: the record's own file, its own alarm, and words that ask nothing of him", () => {
+  const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
+  for (const line of ["readLife(`${RECORD}/${LIFE_FILE}`)", "life: siteLife", "setInterval(() => siteLife.look(), LOOK_MS)", 'raiseAlarm(cause, capLog, "site-list")', 'clearAlarm(capLog, "sitelist")', "hush: () => siteCalendar.stands()"])
+    expect(main.split(line)).toHaveLength(2);
+  const notice = join(import.meta.dir, "../rootfs/opt/cain/notice.sh");
+  for (const cause of [LIFE_LATE, LIFE_BROKEN, LIFE_REMOVED, LIFE_UNSURE, UNREAD])
+    expect(Bun.spawnSync(["bash", notice, "text", "site-list", cause]).stdout.toString())
+      .toBe(`Your site's list of open things isn't updating\nIt still shows them as of its last update (${cause}). The App keeps trying, and you hear once it works again.\n`);
+  expect(LIFE.path).toBe("/life");
+});
