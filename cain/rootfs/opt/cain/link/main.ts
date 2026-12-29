@@ -281,10 +281,10 @@ const link = new Link({
     return attestFlow({ get: (path) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path), post: (path, body) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body, 20_000),
       sign: (data) => edSign(null, data, shipPriv), now: Date.now }, id);
   } : undefined,
-  land: deployKey ? async ({ pr, head, reviewed, stopped }) => {
+  land: deployKey ? async ({ pr, head, reviewed, stopped, clean }) => {
     const p = pullOf(pr);
     if (!p) return { ok: false, why: "that isn't a pull request's address", again: false };
-    return land({ ...github, stopped }, { repo: p.repo, pr: p.pr, head, ...(reviewed ? { reviewed } : {}) });
+    return land({ ...github, stopped }, { repo: p.repo, pr: p.pr, head, ...(reviewed ? { reviewed } : {}), ...(clean ? { clean } : {}) });
   } : undefined,
   // 0.19.6: a review of an earlier head stands for a head that only adds main to it, read with git over the deploy key
   // (merge.ts onlyMainAt); without the key nothing could land, so no such card either.
