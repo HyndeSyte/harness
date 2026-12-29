@@ -4,13 +4,13 @@
 // (site-calendar.test.ts). The site's end is the Worker's own code; made-up values only.
 import { expect, test } from "bun:test";
 import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LIFE, type LifeParcel, openLife } from "../rootfs/opt/cain/surface/shared/life";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
 import { UNREAD } from "../rootfs/opt/cain/link/calendar";
-import { AGAIN_MS, keyOf, LIFE_LATE, LIFE_REMOVED, LIFE_UNSURE, listOf, SiteLife } from "../rootfs/opt/cain/link/life";
+import { AGAIN_MS, keyOf, LIFE_BROKEN, LIFE_FILE_MAX, LIFE_LATE, LIFE_REMOVED, LIFE_UNSURE, listOf, NONE, readLife, SiteLife } from "../rootfs/opt/cain/link/life";
 import { ALARM_AFTER_MS, SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
 import { LIFE as WORKER_LIFE } from "../../surface/shared/life";
@@ -31,7 +31,7 @@ async function setup(text: string | null = file()) {
   const list = [{ id: keyIdOf(pem), raw: new Uint8Array(pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32)), retired: false }];
   const kept = new Map<string, unknown>();
   const state = { storage: { get: async (k: string) => kept.get(k), put: async (k: string, v: unknown) => void kept.set(k, v), delete: async (k: string) => kept.delete(k) }, blockConcurrencyWhile: <T,>(f: () => Promise<T>) => f() };
-  const s = { now: NOW, text, key: true, down: 0, hush: false, held: null as LifeParcel | null, sizes: [] as number[], puts: 0 };
+  const s = { now: NOW, text, no: NONE, key: true, down: 0, hush: false, held: null as LifeParcel | null, sizes: [] as number[], puts: 0 };
   let timers: (() => void)[] = [];
   const fetch = async (url: any, init: any) => {
     const path = new URL(String(url)).pathname;
@@ -49,7 +49,7 @@ async function setup(text: string | null = file()) {
   const make = () => new SiteLife({ ...base, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
     store: { calendarFor: () => store.lifeFor(), saveCalendarFor: (k) => store.saveLifeFor(k) },
     signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }),
-    read: () => s.text, keep: () => (s.key ? store.key() : null), tell: (l) => void told.push(l), hush: () => s.hush,
+    read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), tell: (l) => void told.push(l), hush: () => s.hush,
     alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
   const life = make();
   const answers = (page: SiteLife, calendar?: any) => new SiteAnswers({ ...base, link: r.link as any, load: () => r.state(), store, life: page, calendar });
@@ -144,6 +144,47 @@ test("a missing or broken file sends nothing, keeps the time of the last one, an
   expect([x.s.puts, x.logs.at(-1)]).toEqual([3, expect.stringContaining("the key at home can't be read")]);
 });
 
+test("a file it can't read is no missing one: it is told, and in the end he is; a missing one is quiet only before the first list", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cain-life-file-")), f = join(dir, "life.json"), size = (n: number) => { writeFileSync(f, "x".repeat(n)); return readLife(f); };
+  expect([readLife(f), size(LIFE_FILE_MAX + 1), size(3).length]).toEqual([NONE, "too large", 3]);
+  mkdirSync(join(dir, "d")); expect(readLife(join(dir, "d"))).toMatch(/^(not a regular file|it can't be opened, or is a link)$/);
+
+  const x = await setup(null); await x.add(A);
+  const looks = async (text: string | null, n: number) => { x.s.text = text; for (let i = 0; i < n; i++) await x.look(x.life, MIN); return [x.told.length, x.alarms.raised.length]; };
+  expect(await looks(null, 60)).toEqual([0, 0]);
+  // Gone after a list went: Cain at the second look, he after 20 minutes, whatever the calendar's alarm says.
+  await looks(file(), 1); x.alarms.cleared = 0; x.s.hush = true;
+  expect([await looks(null, 1), await looks(null, 1), await looks(null, 18), await looks(null, 15)]).toEqual([[0, 0], [1, 0], [1, 0], [1, 1]]);
+  expect([x.told[0], x.alarms.raised[0], x.alarms.cleared]).toEqual([expect.stringContaining(NONE), LIFE_BROKEN, 0]);
+  // The same list back, with nothing new to send, ends it; the same fault after that is a new one.
+  const puts = x.s.puts;
+  expect([await looks(file(), 1), x.alarms.cleared, x.s.puts - puts]).toEqual([[1, 1], 1, 0]);
+  x.s.no = "too large";
+  expect([await looks(null, 2), await looks(file(), 1), await looks(null, 2), x.s.puts - puts]).toEqual([[2, 1], [2, 1], [3, 1], 0]);
+  // Every thing in it wrong is no empty list.
+  expect([await looks(file([thing(1, "")]), 2), x.s.puts - puts, x.told[3]]).toEqual([[4, 1], 0, expect.stringContaining("nothing in it can be used: things[0]: t: ")]);
+});
+
+test("a removal over while the file can't be used: the alarm goes back to the file, and ends only when it is mended", async () => {
+  const x = await setup(); await x.add(A); await x.add(B); await x.look();
+  const looks = async (text: string | null, n: number) => { x.s.text = text; for (let i = 0; i < n; i++) await x.look(x.life, MIN); return [x.alarms.raised.length, x.alarms.cleared]; };
+  x.alarms.cleared = 0;
+  expect(await looks("{", 25)).toEqual([1, 0]);
+  x.s.down = 500; x.site.remove(B); await x.idle();
+  x.s.down = 0; await x.fire();
+  expect([x.alarms.raised, x.alarms.cleared, Object.keys(x.s.held!.keys)]).toEqual([[LIFE_BROKEN, LIFE_REMOVED, LIFE_BROKEN], 0, [A]]);
+  expect([await looks("{", 25), await looks(file(), 1), await looks(file(), 30)]).toEqual([[3, 0], [3, 1], [3, 1]]);
+  // A removal told before the file's 20 minutes are up, and over within them, ends with the file.
+  x.s.down = 500; x.s.text = "{"; await x.look(x.life, MIN); x.site.remove(A); await x.idle(); x.s.down = 0; await x.fire();
+  expect([x.alarms.raised.at(-1), x.alarms.cleared, await looks(file(), 1)]).toEqual([LIFE_REMOVED, 1, [4, 2]]);
+  // Broken with no list on the site yet is told all the same; taken away again, nothing is wrong.
+  const y = await setup("{"); await y.add(A);
+  for (let i = 0; i < 25; i++) await y.look(y.life, MIN);
+  expect([y.told.length, y.alarms.raised, y.alarms.cleared]).toEqual([1, [LIFE_BROKEN], 0]);
+  y.s.text = null; await y.look(y.life, MIN); await y.look(y.life, 60 * MIN);
+  expect([y.told.length, y.alarms.raised.length, y.alarms.cleared]).toEqual([1, 1, 1]);
+});
+
 test("a bad thing stays home, counted, and its place and field are said once to the log and to Cain", async () => {
   const x = await setup(file([thing(1), { ...thing(2), id: undefined }, thing(3, "see https://zebra.example.com"), thing(1), thing(4, "ok", { a: "zebra" }), "zebra"])), d = await x.add(A);
   for (let i = 0; i < 3; i++) await x.look(x.life, 60 * MIN);
@@ -190,10 +231,10 @@ test("its alarm: after 20 minutes, not while the calendar's already says it, a r
 
 test("the App: the record's own file, its own alarm, and words that ask nothing of him", () => {
   const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
-  for (const line of ["readNoFollow(`${RECORD}/${LIFE_FILE}`, LIFE_FILE_MAX)", "life: siteLife", "setInterval(() => siteLife.look(), LOOK_MS)", 'raiseAlarm(cause, capLog, "site-list")', 'clearAlarm(capLog, "sitelist")', "hush: () => siteCalendar.stands()"])
+  for (const line of ["readLife(`${RECORD}/${LIFE_FILE}`)", "life: siteLife", "setInterval(() => siteLife.look(), LOOK_MS)", 'raiseAlarm(cause, capLog, "site-list")', 'clearAlarm(capLog, "sitelist")', "hush: () => siteCalendar.stands()"])
     expect(main.split(line)).toHaveLength(2);
   const notice = join(import.meta.dir, "../rootfs/opt/cain/notice.sh");
-  for (const cause of [LIFE_LATE, LIFE_REMOVED, LIFE_UNSURE, UNREAD])
+  for (const cause of [LIFE_LATE, LIFE_BROKEN, LIFE_REMOVED, LIFE_UNSURE, UNREAD])
     expect(Bun.spawnSync(["bash", notice, "text", "site-list", cause]).stdout.toString())
       .toBe(`Your site's list of open things isn't updating\nIt still shows them as of its last update (${cause}). The App keeps trying, and you hear once it works again.\n`);
   expect(LIFE.path).toBe("/life");
