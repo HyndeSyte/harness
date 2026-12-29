@@ -39,6 +39,7 @@ const OUTAGES = "https://surface.example.com/outages";
 const CALENDAR = "https://surface.example.com/calendar";
 const MAIL = "https://surface.example.com/mail";
 const LIFE = "https://surface.example.com/life";
+const READINGS = "https://surface.example.com/readings";
 const outages = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "private, no-store" } });
 const BINDINGS = [
   { type: "plain_text", name: "STORE_NAME", text: "latest" },
@@ -65,7 +66,7 @@ function cloudflare(over: Record<string, () => Response> = {}, apps: App[] = APP
       return over[`owner ${url}`] ? over[`owner ${url}`]() : workerDigest();
     if (url === OUTAGES && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
       return over[`owner ${url}`] ? over[`owner ${url}`]() : outages({ v: 1, state: "off" });
-    if ((url === CALENDAR || url === MAIL || url === LIFE) && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
+    if ((url === CALENDAR || url === MAIL || url === LIFE || url === READINGS) && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
       return over[`owner ${url}`] ? over[`owner ${url}`]() : Response.json({ error: "the x-surface-device header must name this device" }, { status: 400 });
     if (over[url]) return over[url]();
     if (url.startsWith(`${API}/access/apps?`)) return Response.json({ success: true, result: apps, result_info: { total_pages: 1 } });
@@ -111,12 +112,12 @@ describe("the after-deploy check", () => {
     }
     for (const r of seen) {
       expect([r.url, "authorization" in r.headers]).toEqual([r.url, r.url.startsWith("https://api.cloudflare.com/")]);
-      if ("cf-access-token" in r.headers) expect(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES, CALENDAR, MAIL, LIFE]).toContain(r.url);
+      if ("cf-access-token" in r.headers) expect(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES, CALENDAR, MAIL, LIFE, READINGS]).toContain(r.url);
       // Nothing of the exporter's credentials is ever sent.
       for (const h of ["cf-access-client-id", "cf-access-client-secret", "x-surface-publisher"]) expect(h in r.headers).toBe(false);
     }
     // Exactly these asks carry the owner's token: the build id, the owner's digest, the outage count and each sealed page's route.
-    expect(seen.filter((r) => "cf-access-token" in r.headers).map((r) => r.url)).toEqual(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES, CALENDAR, MAIL, LIFE]);
+    expect(seen.filter((r) => "cf-access-token" in r.headers).map((r) => r.url)).toEqual(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES, CALENDAR, MAIL, LIFE, READINGS]);
     const src = await Bun.file(new URL("./check-live.ts", import.meta.url)).text();
     for (const name of ["SURFACE_ACCESS_CLIENT_ID", "SURFACE_ACCESS_CLIENT_SECRET", "SURFACE_PUBLISHER_TOKEN", "CLOUDFLARE_API_TOKEN"]) expect(src).not.toContain(name);
     expect(src).not.toMatch(/method:\s*"(PUT|DELETE|PATCH)"/);

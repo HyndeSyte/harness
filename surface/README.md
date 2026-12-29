@@ -1618,17 +1618,17 @@ application on his own hostname.
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
   served by Pages, and the Worker's routes, exactly `<app hostname>/snapshot`, `<app
   hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices`, `<app
-  hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/alerts/shown`, `<app hostname>/calendar`, `<app hostname>/mail` and `<app hostname>/life`, so the app reads
+  hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/alerts/shown`, `<app hostname>/calendar`, `<app hostname>/mail`, `<app hostname>/life` and `<app hostname>/readings`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
   application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
   (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, the site's POST `/answers`
-  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET and POST `/alerts` and POST `/alerts/shown`: Alerts and Reminders, above, GET `/calendar`: His calendar, below, GET `/mail`: The mail he owes, below, and GET `/life`: His open things, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET and POST `/alerts` and POST `/alerts/shown`: Alerts and Reminders, above, GET `/calendar`: His calendar, below, GET `/mail`: The mail he owes, below, GET `/life`: His open things, below, and GET `/readings`: The house, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
   here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
   the exporter's service token only. The Worker takes the exporter's routes here (PUT `/snapshot`, its
   digest-only read-back, GET `/snapshot/digest`: the stored snapshot's hash, revision and key id, no text,
-  the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`, PUT `/calendar`, PUT `/mail` and PUT `/life`) and **refuses reads**: GET
+  the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`, PUT `/calendar`, PUT `/mail`, PUT `/life` and PUT `/readings`) and **refuses reads**: GET
   `/snapshot` is 405 here, and so is the owner's reset.
 - **Any other hostname** is refused, default deny (round 1 of pull request 109, item 1): the Worker serves
   only the two hostnames on its allowlist, read from its settings `APP_ORIGIN` (`https://<app hostname>`)
@@ -1639,15 +1639,15 @@ application on his own hostname.
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
 `surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
-`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/alerts/shown`, `<app hostname>/calendar`, `<app hostname>/mail`, `<app hostname>/life` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/alerts/shown`, `<app hostname>/calendar`, `<app hostname>/mail`, `<app hostname>/life`, `<app hostname>/readings` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
-`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, GET and POST `/alerts`, POST `/alerts/shown`, GET `/calendar`, GET `/mail` and GET `/life`; the ingest hostname takes PUT `/snapshot`, GET
-`/snapshot/digest`, GET `/answers`, POST `/answers/ack`, PUT `/calendar`, PUT `/calendar/moments`, GET `/alerts/shown`, PUT `/mail` and PUT `/life`. Any other path is 404 and any other method 405
+`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, GET and POST `/alerts`, POST `/alerts/shown`, GET `/calendar`, GET `/mail`, GET `/life` and GET `/readings`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, GET `/answers`, POST `/answers/ack`, PUT `/calendar`, PUT `/calendar/moments`, GET `/alerts/shown`, PUT `/mail`, PUT `/life` and PUT `/readings`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
 **The answer queue** (site answers, `org/projects/surface/answer-on-site-spec.md`). The site posts the
@@ -1780,6 +1780,19 @@ for an id and tells nothing of it. The list goes up when the file changes, and a
 the App read the file, not when the record was last brought up to date. A file that is missing or broken at two looks in a row
 sends nothing: the site keeps the last list with its time, and the log says why once. How it is sent, tried again and closed to
 a removed device is the calendar's own code (`SealedSender` in `link/calendar.ts`).
+
+**The house** (`shared/house.ts`). Each room's temperature and humidity, each heating and cooling unit and each plug that
+measures go up as a fourth sealed parcel, at `/readings`, on the same road and under the same rules. The path isn't `/house`,
+because the app has a page there. What always holds:
+
+- Whoever runs the host sees no name and no number. Every parcel holds the same 192 KB (an upload is at most 288 KB). When
+  uploads come still shows: one about each 15 minutes while the house is heard from, and none while it is silent.
+- Five kinds: `temp`, `humid`, `power`, `energy`, `unit`. A door, a lock, motion, who is home, a camera and a light have no
+  kind, so no device takes one, whatever the private list says.
+- A gap is null, in the quarter hours (`qs`, two days) and in the days (`days`, five weeks of low, high and mean). `q0` and
+  `d0` say where each starts. Longer histories stay at home.
+- `silent` is set when a reading says nothing now, and `at` is its last real word. `silentAt` is the one a page asks: it also
+  counts a house nobody has heard from for 30 minutes, on a page left open too. A unit's `val` is the temperature it is set to.
 
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
 times the home system was down in the last 30 days. The Worker counts it from what an outside watching
@@ -1950,7 +1963,7 @@ It prints one plain line per check:
    Worker's answer (its JSON, `private, no-store`: the digest, or "no snapshot yet"), not Pages' and not
    the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4); and
    GET `/outages` there is one of the Worker's three answers (the line prints which); the Worker, not Pages, answers
-   GET `/calendar`, GET `/mail` and GET `/life` there;
+   GET `/calendar`, GET `/mail`, GET `/life` and GET `/readings` there;
 2. each data route on both hostnames (`/snapshot`, `/snapshot?x` and `/snapshot/digest` on the app
    hostname, `/snapshot` and `/snapshot/digest` on the ingest hostname), asked anonymously, is refused by
    Access and carries `Cache-Control` `no-store`; on the ingest hostname the refusal must be Access's own
