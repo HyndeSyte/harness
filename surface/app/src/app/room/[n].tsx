@@ -1,0 +1,116 @@
+import { useLocalSearchParams } from "expo-router";
+import { useState } from "react";
+import { StyleSheet, View } from "react-native";
+import { silentAt, type House, type HouseRead } from "../../../../shared/house";
+import { Chart } from "../../components/Chart";
+import { NoList, OldList } from "../../components/NoList";
+import { Head, Page, useContent } from "../../components/Page";
+import { Press } from "../../components/Press";
+import { Say } from "../../components/Say";
+import { useNow } from "../../data";
+import { isAir, isPlug, outOf, quiet, roomAt, roomHead, say, series, silentLine, unitLine, usedLine, usual, type Range, type Room, type Shown, type Spot } from "../../house";
+import { useHouse } from "../../house-live";
+import { useLook } from "../../look";
+import { READINGS } from "../../no-list";
+
+// One room: what each thing in it says now, and its last day or week as a line. No controls.
+export default function RoomPage() {
+  const { n } = useLocalSearchParams<{ n: string }>();
+  const live = useHouse();
+  const now = useNow();
+  if (!live.body) return <NoList live={live} name="Opening" words={READINGS} testID="room" />;
+  const room = roomAt(live.body, n);
+  if (!room) return <Page finding="That room isn't on the list" testID="room">{null}</Page>;
+  const head = roomHead(live.body, room, now);
+  return (
+    <Page finding={head.finding} sub={head.sub} testID="room">
+      <OldList live={live} body={live.body} now={now} words={READINGS} />
+      <Whole key={room.name} h={live.body} room={room} now={now} />
+    </Page>
+  );
+}
+
+const RANGES: { id: Range; name: string }[] = [
+  { id: "day", name: "Last day" },
+  { id: "week", name: "Last week" },
+];
+const NAMES: Record<Shown, string> = { temp: "Temperature", humid: "Humidity", power: "Power", energy: "Used each day" };
+
+function Whole({ h, room, now }: { h: House; room: Room; now: Date }) {
+  const look = useLook();
+  const { width, two } = useContent();
+  const [range, setRange] = useState<Range>("day");
+  const each = two ? Math.floor((width - 56) / 2) : width;
+  const lined = room.spots.some((s) => isAir(s) || isPlug(s));
+  const several = room.spots.filter((s) => isAir(s) || isPlug(s)).length > 1;
+  // The line at the top says what the units do, unless nothing here is from now.
+  const units = room.spots.filter((s) => s.unit);
+  return (
+    <View>
+      {quiet(h, now)
+        ? units.map((s, i) => (
+            <Say key={i} style={styles.unit} testID="unit">
+              {`${s.name}: ${unitLine(h, s.unit!, now)}`}
+            </Say>
+          ))
+        : null}
+      {lined ? null : (
+        <Say as="quiet" color={look.mute} style={styles.unit}>
+          No temperature comes from this room.
+        </Say>
+      )}
+      {lined ? (
+        <View role="tablist" style={[styles.tabs, { backgroundColor: look.soft }]}>
+          {RANGES.map((r) => (
+            <Press key={r.id} role="tab" selected={range === r.id} onPress={() => setRange(r.id)} label={r.name} testID={`range-${r.id}`} containerStyle={styles.tab} style={[styles.tabIn, range === r.id && { backgroundColor: look.act }]}>
+              <Say as="strong" color={range === r.id ? look.onAct : look.ink}>
+                {r.name}
+              </Say>
+            </Press>
+          ))}
+        </View>
+      ) : null}
+      {room.spots.map((s, i) => (isAir(s) || isPlug(s) ? <Lines key={i} h={h} s={s} range={range} now={now} width={each} named={several || s.name !== room.name} /> : null))}
+    </View>
+  );
+}
+
+function Lines({ h, s, range, now, width, named }: { h: House; s: Spot; range: Range; now: Date; width: number; named: boolean }) {
+  const look = useLook();
+  const shown: [Shown, HouseRead | undefined][] = [["temp", s.temp], ["humid", s.humid], ["power", s.power], ["energy", range === "week" ? s.energy : undefined]];
+  return (
+    <View testID={`spot-${s.name}`}>
+      {named ? <Head>{s.name}</Head> : null}
+      {s.energy ? (
+        <Say style={{ marginTop: named ? 0 : 18 }} testID="used">
+          {[silentAt(h, s.energy, now.getTime()) ? `Meter: ${silentLine(h, s.energy, now)!.toLowerCase()}.` : null, usedLine(h, s.energy, now)].filter(Boolean).join(" ")}
+        </Say>
+      ) : null}
+      <View style={styles.lines}>
+        {shown.map(([kind, r]) => {
+          if (!r) return null;
+          const out = outOf(r);
+          const said = silentLine(h, r, now) ?? (kind === "energy" || r.val === null ? null : `Now ${say(kind, r.val)}${out ? `, ${out}` : ""}`);
+          return (
+            <View key={kind} style={{ width }}>
+              <Chart s={series(h, r, range, now)} name={NAMES[kind]} now={said} width={width} testID={`chart-${r.k}`} />
+              {usual(r) ? (
+                <Say as="quiet" color={look.mute}>
+                  {usual(r)}
+                </Say>
+              ) : null}
+            </View>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  tabs: { flexDirection: "row", alignSelf: "flex-start", borderRadius: 14, padding: 4, marginTop: 22 },
+  tab: { borderRadius: 11 },
+  tabIn: { paddingHorizontal: 18, alignItems: "center", justifyContent: "center", borderRadius: 11 },
+  unit: { marginTop: 18 },
+  lines: { flexDirection: "row", flexWrap: "wrap", columnGap: 56 },
+});

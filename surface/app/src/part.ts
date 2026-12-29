@@ -19,7 +19,7 @@ export function partHead(l: Lane): { finding: string; sub: string } {
 // What this page can't show yet, in one line, only where he would look for it.
 export const PART_NOTE: Partial<Record<AreaId, string>> = {
   money: "No balances or bills here yet, only what is open.",
-  home: "No house readings here yet, only what is open.",
+  home: "Its rooms and readings are in Money and home.",
   work: "From work, only your busy hours come here.",
 };
 

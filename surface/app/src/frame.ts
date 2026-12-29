@@ -18,7 +18,7 @@ const LOAD = ["/load", "/roadmap", "/everything-else"];
 // The place a page belongs to, marked in the bar. Cain's own pages mark his corner.
 export function placeOf(path: string): PlaceId | "cain" {
   if (path === "/days") return "plan";
-  if (HOUSE.test(path)) return "house";
+  if (HOUSE.test(path) || path.startsWith("/room/")) return "house";
   if (LOAD.includes(path) || /^\/(area|decide|part|aside)\//.test(path)) return "load";
   if ([CORNER, "/in-motion", "/overdue"].includes(path)) return "cain";
   return "today";
@@ -27,6 +27,7 @@ export function placeOf(path: string): PlaceId | "cain" {
 export function parentOf(path: string): string | null {
   if (path === CORNER) return "/";
   const [, kind, id] = path.split("/");
+  if (kind === "room") return "/house";
   if (kind === "aside" && id && id !== "all") return `/part/${id}`;
   if (kind === "decide" || kind === "aside" || kind === "part") return placeOf(path) === "house" ? "/house" : "/load";
   return null;
@@ -38,11 +39,12 @@ export function nameOf(path: string): string {
   const [, kind, id] = path.split("/");
   if (path === CORNER) return "Cain";
   if (kind === "decide") return "The choice";
+  if (kind === "room") return "The room";
   if (kind === "aside" && id !== "health") return "Set aside";
   return (kind === "part" && id !== "health" && Object.entries(AREA_NAMES).find(([a]) => a === id)?.[1]) || "Back";
 }
 // The pages in the new look: the talk bar takes its colours there.
-export const isNew = (path: string) => ["/", "/load", "/house"].includes(path) || /^\/(decide|part|aside)\//.test(path);
+export const isNew = (path: string) => ["/", "/load", "/house"].includes(path) || /^\/(decide|part|aside|room)\//.test(path);
 
 export const PAGE = 1120; // the widest a new page draws
 // From this width the bar stands on the left, and every page has that much less room.
