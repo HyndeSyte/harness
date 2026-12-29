@@ -1545,14 +1545,16 @@ IEP or 504 plan, or an evaluation together with a word for a child. Therapy alon
 
 Any email from a sender in `school_senders` is looked at whatever its subject.
 
-**What you're told.** An email with a day in it that stays here gets a line with its subject, its sender and the days it gives,
-and nothing from it goes on a calendar. So does one from school or about a child that gives no day to come but says something is off or moved, or
-is about today, a week or a holiday, and any email, about school or not, whose only day is in a part that's taken out below. One
-whose day is today or tomorrow, or may be, is said at once. The rest come in one message a day. While `children` is empty, you're
-asked for the names once a week, and that stands for all mail from school or about a child with a day in it.
+**What you're told.** An email with a day in it that stays here gets a line with its subject, its sender and the days it
+gives, and nothing from it goes on a calendar. The days include those of a part that's taken out below. One from school or
+about a child gets a line too when it gives no day to come but says something is off or moved, or is about today, a week or
+a holiday. So does any email, about school or not, whose only day is in a part that's taken out below. One whose day is
+today or tomorrow, or may be, is said at once. The rest come in one message a day. While `children` is empty, you're asked
+for the names once a week, and that stands for all mail from school or about a child with a day in it.
 
-What is sent is the subject, the day it was sent and the email's own words, up to 5,000 characters. Who sent it, email
-addresses, links, attachments, a disclaimer and an older email quoted below are taken out first, and so is any sentence with
+What is sent is the subject, the day it was sent and the email's own words, up to 5,000 characters.
+A longer one is cut after a line, a sentence or a word, never inside a day or a time. Who sent it, email addresses, links,
+attachments, a disclaimer and an older email quoted below are taken out first, and so is any sentence with
 a video call's link, number or passcode. Nothing under "--" is sent, and nothing under a short closing line, like "Thanks," or
 "Thanks, Ana". Any other name inside the email's own sentences is sent, and so are a name and a phone number at the end of
 an email with no such line. An email that opens "Thank you for your order" ends there, so you get a line with its day, not a card.
@@ -1594,17 +1596,22 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   around it: "Friday" out of "next Friday", or "Nov 9" out of "Nov 9 or 10", isn't enough, and a quote with two days in it
   keeps the card.
 - The time goes on only when both readers give the same start and the email's own words by the quote give that one and no other,
-  as a start: "at 6 PM" or "6 to 8 PM", never "until 3 PM" or "due by 5 PM". The second reader isn't told what the first
-  one read. Otherwise the event is for the whole day, and the message says its time wasn't clear.
+  as this thing's start. That takes a sentence that opens with the thing and has the time right beside its day ("The fair is
+  Nov 9 at 6 PM", "Fair: Nov 9, 6:00 to 8:00 PM") or after its own "is" or "starts" ("The fair starts at 6 PM on Nov 9"), or an
+  invitation like "Join us Nov 9 at 6 PM for the fair". Any other time, like "ends at", "doors open at" or "pick-up at", gives
+  none. The second reader isn't told what the first one read. Otherwise the event is for the whole day, and the message says its time wasn't clear.
 - The month's budget has room for the most an answer can cost.
 - The quote's sentence has no second day, as far as Harness has words for days: "Rehearsal Nov 9, concert Nov 10" keeps both
   cards. A weekday with no date has no "next week" or "week of" above it, and no date just above it.
+- No word for a week, a weekend or a month leads to the day within a few words: "the week of Nov 9", "the week that starts
+  Nov 9" and "next week on Nov 9" keep the card. A week that is the thing's own name, like "Spirit Week", doesn't.
 - When the email has more than one day, the sentence has a word of the thing's name, or the one right before it does, if that
   has no day. Words like "day", "class" or the school's name don't count. A sentence with
   another day that names nothing, like "Nov 16: new date" or "The new date is the 16th", keeps the card for all of the email's
   dates, whatever the second reader says. Its words don't count when they're days, times, small words like "the" or "new", or
   the name of the date itself or of something found for another day. So does the name of anything found beside a day that
-  isn't its own, like "The fair is now Nov 16", even when that day is only a rehearsal.
+  isn't its own, like "The fair is now Nov 16", even when that day is only a rehearsal. A thing's own name never explains another day, so
+  "The book fair is Nov 16, and so is the concert" keeps the card for a concert on Nov 9.
 - A changed day that doesn't repeat a name, like "We'll hold it on Nov 16 instead", rests on the second reader alone.
   To code it looks like any other thing on another day, such as "Teachers train on Nov 13", which holds nothing.
 - No word like "cancelled", "moved" or "delayed" stands anywhere in the email's own words or its subject. One keeps the card

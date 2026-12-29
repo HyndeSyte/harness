@@ -14,6 +14,7 @@ import pytest
 from harness import mail_dates, mail_gate, net, school_dates
 from harness.chat import ChatError
 from harness.engines import EngineError, EngineResult
+import test_school_dates as t
 from test_family_add import on, rig  # noqa: F401
 from test_family_gmail import g  # noqa: F401
 from test_mail_gate import arrives, spy
@@ -258,7 +259,89 @@ def test_his_other_mails_cut_part_is_said_only_for_a_day_the_rest_does_not_give(
         arrives(s, f"Your order {n}", f"Return it by Nov 9.\n\nThanks,\n{below}", item(f"Return {n}", "2026-11-09", kind="deadline", school=False),
                 frm="shop@store.example", name="Shop", hello="")
         tick(s, hours=24)
-        assert len(rest(s)) == (n == 1)
+        assert len(rest(s)) == (n > 0)
+
+
+@pytest.mark.parametrize("own, why", [
+    ("Dear Maple School families,\nWren has the picnic on May 5.", "names one of your children"),
+    ("Dear Maple School families,\nYour medical form is due May 5.", "something private in it"),
+    ("The picnic is May 5.", "isn't plainly to all families")])
+def test_an_email_that_stays_here_is_said_with_the_days_of_its_cut_part_too(s, own, why):
+    arrives(s, "Maple School news", f"{own}\n\nThanks,\nThe conference is May 12", hello="")
+    (said, buttons), = told(s)
+    assert s.engine.asked == [] and not buttons and why in said and "It writes Wed May 5, Wed May 12." in said
+
+
+def test_an_email_that_could_not_be_read_is_said_with_the_days_of_its_cut_part_too(s, monkeypatch):
+    monkeypatch.setattr(mail_dates, "MAX_TRIES", 1)
+    monkeypatch.setattr(s.md, "_checked", lambda *a: 1 / 0)
+    arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\nThanks,\nThe book fair is Dec 17", CONCERT)
+    assert [x for x, _ in told(s) if "I couldn't read this email" in x and "It writes Thu Dec 10, Thu Dec 17." in x]
+
+
+def test_an_email_on_today_is_said_at_once_with_the_days_of_its_cut_part(s):
+    s.ledger.set_meta(school_dates._FOLDED, "2026-10-21")                 # the day's one message is out
+    arrives(s, "Maple School news", "Dear families,\nThe game is called off.\n\nThanks,\nThe book fair is Dec 17", hello="")
+    assert [x for x, _ in told(s) if "its own words give no day to come" in x and "It writes Thu Dec 17." in x]
+
+
+@pytest.mark.parametrize("below, said", [
+    ("The party is next Friday", True), ("Drop it off in three days", True), ("See you tomorrow", True), ("Pat Jones", False)])
+@pytest.mark.parametrize("mail", [
+    dict(frm="shop@store.example", name="Shop", hello=""), dict(frm="news@club.example", name="Club", hello="")])
+def test_a_day_in_words_in_the_cut_part_is_said_whoever_wrote(s, mail, below, said):
+    arrives(s, "Your order", f"Return it by Nov 9.\n\nThanks,\n{below}", item("Return", "2026-11-09", kind="deadline", school=False), **mail)
+    tick(s, hours=24)
+    assert len(rest(s)) == said
+
+
+def test_the_same_day_in_words_again_is_not_said_whoever_wrote(s):
+    arrives(s, "Your order", "Return it by tomorrow.\n\nThanks,\nReturn it by tomorrow", item("Return", "2026-10-22", kind="deadline", school=False),
+            frm="shop@store.example", name="Shop", hello="")
+    tick(s, hours=1)
+    assert not rest(s)
+
+
+PAD = "Hats are fun. "
+
+
+@pytest.mark.parametrize("whole", [
+    "Nov 9", "November 9", "Nov. 9", "Nov 9, 2" + "027", "9 November", "9th of November", "11 / 9", "Monday, Nov 9", "Nov 9 - 11", "Nov 9 to 11",
+    "Nov 9 and 10", "Nov 9 to Nov 11", "6 PM", "6:00 p.m.", "6 to 8 PM", "6 PM to 8 PM", "6 PM till 8 PM", "Nov 9 (or 10)", "this Friday", "last Friday", "in three days", "on the 9th", "Oct. 30"])
+def test_the_cut_for_length_never_goes_through_a_day_or_a_time(whole):
+    for pad in (PAD, "hats and "):                   # a sentence to end at, and none
+        for n in range(len(whole) + 3):
+            head = (pad * 600)[:mail_dates.MAX_TEXT - n - 1] + " "
+            text = f"{head}{whole} hats are fun"
+            end = mail_dates._end(text)
+            assert mail_dates.MAX_TEXT / 2 < end <= mail_dates.MAX_TEXT and text[end - 1].isspace()
+            assert (whole in text[:end]) != (whole in text[end:])
+
+
+def test_the_cut_for_length_is_after_a_line_or_else_a_sentence_or_else_a_word():
+    end, line, words = mail_dates._end, "Hats are fun\n", "hats and "
+    assert end("x" * 5000) == 5000 and end(line * 600) == 5000 // len(line) * len(line)
+    assert end(f"Hats\n{PAD * 500}") == 5 + 4995 // len(PAD) * len(PAD)                         # a line end too early is none
+    assert end(words * 700) == max(n for n in range(5001) if (words * 700)[n - 1].isspace())
+    assert end("x" * 6000) == 0
+
+
+@pytest.mark.parametrize("text, days", [
+    ("Book fair Dec 17.", "Thu Dec 17"), ("Book fair\nDec 17 at the school", "Thu Dec 17")])
+def test_a_day_the_cut_for_length_falls_on_is_neither_sent_in_part_nor_lost(s, monkeypatch, text, days):
+    first = spy(s, monkeypatch)
+    pad = f"Hello Maple School families!\n\n{CONCERT_TEXT} "
+    room = mail_dates.MAX_TEXT - len(pad) - text.index("17") - 1                   # "Dec 1" was the last that fit
+    arrives(s, "Maple School news", f"{pad.split(chr(10) * 2)[1]}{(PAD * 400)[:room - 1]}\n{text}", CONCERT)
+    assert len(first) == 1 and "Dec 1" not in first[0].replace("Dec 10", "") and [days in x for x in rest(s)] == [True]
+
+
+def test_the_last_word_of_an_email_fetched_in_part_is_left_out(s, monkeypatch):
+    first = spy(s, monkeypatch)
+    raw = t.raw(1, "Maple School news", f"{CONCERT_TEXT} The fair is Dec 17").rstrip()
+    monkeypatch.setattr(mail_dates, "MAX_BYTES", len(raw) - 1)                     # "Dec 1" is what comes
+    arrives(s, "Maple School news", f"{CONCERT_TEXT} The fair is Dec 17", CONCERT)
+    assert first and "The fair is Dec" in first[0] and "Dec 1" not in first[0].replace("Dec 10", "")
 
 
 def test_two_header_lines_are_a_pasted_email_and_one_is_not(s, monkeypatch):

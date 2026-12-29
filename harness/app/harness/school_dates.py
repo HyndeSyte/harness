@@ -33,7 +33,7 @@ _WHY = {"private": "Not read, as it has something private in it", "failed": "I c
         "one": "This email from school or about a child isn't plainly to all families, so it wasn't sent to be read",
         "named": "This email names one of your children, so it wasn't sent to be read",
         "undated": "This email from school or about a child says something on today or a week, or that something is off or moved, but "
-                   "gives no day to come",
+                   "its own words give no day to come",
         "below": "Only a part of this email that isn't sent to be read gives a day, such as a quoted email, a "
                  "signature or a video call's details",
         "rest": "I read this email, but a part that isn't sent to be read gives a day too, such as a quoted email, what's under "
@@ -674,7 +674,7 @@ class SchoolDates:
             return
         rest, due = [u for u in kept if u["why"] != "unset"], self.ledger.get_meta(_FOLDED) != self.today
         near = {self.today, (self.local + timedelta(days=1)).date().isoformat()}
-        now, asked = [u for u in rest if due or not u["days"] or near & set(u["days"])], self.ledger.meta_time(_ASKED)
+        now, asked = [u for u in rest if due or not u["days"] or u["why"] == "undated" or near & set(u["days"])], self.ledger.meta_time(_ASKED)
         with self.ledger.tx() as db:
             if not self.children() and (asked is None or self.ledger.now() - asked >= timedelta(days=7)):
                 self.ledger.set_meta(_ASKED, iso(self.ledger.now()), db)

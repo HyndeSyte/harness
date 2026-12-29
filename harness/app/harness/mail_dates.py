@@ -358,6 +358,26 @@ def _numbered(sentences: list[str] | None) -> str:
     return f"\n\nSentences of that email again, numbered, quoted data too:\n<email>\n{rows}\n</email>" if rows else ""
 
 
+# Two days or two times that belong together: "9 - 11", "6 PM to 8", "Nov 9 (or 10)".
+_SPAN = re.compile(r"(?i)\d ?(?:[ap]m|st|nd|rd|th)? *(?:(?:[^\w\s.!?]|\b(?:to|and|or|(?:un)?till?|thr\w+)\b) *){1,3}"
+                   rf"(?:{school_dates._MONTH} ?)?(?=\d)")
+
+
+def _end(text: str) -> int:
+    """Where what is sent of a text ends: at MAX_TEXT at most, after a line, or a sentence, or else a word. Never inside a day or a
+    time, so what is sent and what is cut off each give their own whole."""
+    if len(text) <= MAX_TEXT:
+        return len(text)
+    says = lambda t: [x[0].strip() for y in (school_dates._DATE, mail_gate._SPOKEN, school_dates._CLOCK, _SPAN)  # noqa: E731
+                      for x in y.finditer(mail_gate._undotted(t))]
+    for ends in (r"\n", r"(?<=[.!?])\s", r"\s"):
+        for at in reversed([x.end() for x in re.finditer(ends, text[:MAX_TEXT]) if 2 * x.end() > MAX_TEXT]):
+            left, right = text[max(0, at - 80):at], text[at:at + 80]
+            if sorted(says(left + right)) == sorted(says(left) + says(right)):
+                return at
+    return 0
+
+
 def _unread(why: str, m: "Message", days) -> dict:
     """An email, or some days of one, for school_dates.hold to keep and _unread to say."""
     return {"why": why, "id": m.message_id or f"uid:{m.uid}", "sender": m.sender[:80], "subject": m.subject[:100],
@@ -725,9 +745,12 @@ class Mailbox:
             raise OSError("fetch")
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
         m.lines = text_of(raw, own=True)
+        if len(raw) >= MAX_BYTES:              # its last word may be cut in two: "Nov 1", of "Nov 16"
+            m.lines = "".join(m.lines.rsplit(None, 1)[:-1])
         m.own, says, m.rest = mail_gate.own(m.lines, m.subject)
         m.cut = len(raw) >= MAX_BYTES or says or len(m.own) > MAX_TEXT or mail_gate.apart(email.message_from_bytes(raw))
-        m.proven, m.own, m.rest = school_dates.proof(raw), m.own[:MAX_TEXT], f"{m.rest}\n{m.own[MAX_TEXT:]}"
+        end = _end(m.own)
+        m.proven, m.own, m.rest = school_dates.proof(raw), m.own[:end], f"{m.rest}\n{m.own[end:]}"
         return text_of(raw)
 
     def calendar_raw(self, m: Message) -> bytes | None:
@@ -1191,7 +1214,7 @@ class MailDates:
                             break                      # this one again next read
                         r.passed.append(m.subject[:60])
                     if why:
-                        r.unread += (_unread(why, m, days),)
+                        r.unread += (_unread(why, m, {*days, *(m.unread or ())}),)
                     elif m.unread is not None:
                         r.unread += (_unread("rest", m, m.unread),)
                     r.found += [(m.message_id, m, f) for f in found]
@@ -1238,12 +1261,11 @@ class MailDates:
         if given:                              # and stays all the same: mail_gate.py
             words, children = f"{m.subject}\n{m.own}", self.school.children()
             why = "private" if (school or not children) and mail_gate.private(words) else "named" if mail_gate.names(words, children) else ""
-            more, gives = mail_gate.ahead(m.rest, m.sent, today)
-            more = [d for d in more if school or d not in days]
-            m.unread = more if more or gives and school else None
+            more = [d for d in mail_gate.ahead(m.rest, m.sent, today)[0] if school or d not in days]
+            m.unread = more if more or mail_gate.maybe(m.rest, m.sent, today) else None
             return True, why or school and ("unset" if not children else "" if mail_gate.many(m.own) else "one") or "", days
         if school and mail_gate.undated(title, m.own, m.sent):
-            return False, "undated", []
+            return False, "undated", mail_gate.ahead(m.lines, m.sent, today)[0]
         days, given = mail_gate.ahead(m.lines, m.sent, today)
         return False, "below" * given, days
 
