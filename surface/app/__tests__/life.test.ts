@@ -89,7 +89,7 @@ describe("Load", () => {
     const head = (t: Thing[], more = 0) => loadHead(lanes(t, [], TODAY), more);
     expect(head([...four, thing("e", { who: "cain" })])).toEqual({ finding: "Farm is the crowded one", sub: "Four things are yours there. Cain is moving one." });
     expect(head([...four, ...["f", "g", "h", "i", "j"].map((k) => thing(k, { a: "home" }))]).finding).toBe("Home and Farm are crowded");
-    expect(head([thing("a"), thing("e", { who: "cain" })])).toEqual({ finding: "One thing is yours", sub: "Cain is moving one. No part is piling up." });
+    expect(head([thing("a"), thing("e", { who: "cain" })])).toEqual({ finding: "One thing is yours", sub: "Cain is moving one. No part counted here is piling up." });
     expect(head([], 3)).toEqual({ finding: "The list here isn't whole", sub: "Three more stayed home." });
     expect(head([thing("a")], 1).sub).toBe("One more stayed home.");
   });
@@ -97,14 +97,14 @@ describe("Load", () => {
     const near = (...t: Thing[]) => nearLine(lanes(t, [], TODAY).find((l) => l.a === "farm")!, TODAY);
     expect([near(thing("a", { by: "2027-03-12", guess: true })), near(thing("a", { by: "2027-03-01" }), thing("b", { by: "2027-03-12" })), near(thing("a", { by: "2027-03-01" }))]).toEqual([null, "Due Friday", "Was due March 1"]);
   });
-  test("the day beside a row is his, never Cain's, and health has none and no name of its own", () => {
+  test("the day beside a row is his, never Cain's, and health's is never in what its row says", () => {
     const [, , farm, , , health] = lanes([thing("a", { who: "cain", by: "2027-03-12" }), thing("b", { a: "health", t: "Blood test", by: "2027-03-12" })], [{ a: "health", t: "Refill", how: "monthly" }], TODAY);
-    expect([farm.near, health.near]).toEqual([null, null]);
+    expect(farm.near).toBeNull();
     expect(laneSpoken(health, TODAY)).toBe("Health. One yours. One regular job");
   });
   test("counts beside each other are all words, or all figures once one is past twelve", () => {
     const many = Array.from({ length: 13 }, (_, i) => thing(`c${i}`, { who: "cain" }));
-    expect(loadHead(lanes([thing("a"), ...many], [], TODAY))).toEqual({ finding: "1 thing is yours", sub: "Cain is moving 13. No part is piling up." });
+    expect(loadHead(lanes([thing("a"), ...many], [], TODAY))).toEqual({ finding: "1 thing is yours", sub: "Cain is moving 13. No part counted here is piling up." });
   });
   test("a row said in one go", () => {
     const [, work, farm] = lanes([thing("a", { by: "2027-03-12", t: "Fence" }), thing("b", { who: "cain" })], [{ a: "farm", t: "Chores", how: "twice a day" }], TODAY);

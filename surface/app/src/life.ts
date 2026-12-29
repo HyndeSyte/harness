@@ -131,7 +131,7 @@ export interface Lane {
   aside: One[];
   ended: One[];
   duties: Duty[];
-  near: One | null; // the nearest real last day among his. Never a guess, never Cain's, and never named for health
+  near: One | null; // the nearest real last day among his. Never a guess, never Cain's
   crowded: boolean;
 }
 export function lanes(things: readonly One[], duties: readonly Duty[], today: string): Lane[] {
@@ -140,7 +140,7 @@ export function lanes(things: readonly One[], duties: readonly Duty[], today: st
     const live = all.filter((t) => isOpen(t) && !isAside(t, today));
     const [his, waits, cain] = (["me", "wait", "cain"] as const).map((w) => live.filter((t) => t.who === w));
     const mine = duties.filter((d) => d.a === a);
-    const dated = (a === "health" ? [] : his).filter(lastDay).sort((x, y) => x.by!.localeCompare(y.by!));
+    const dated = his.filter(lastDay).sort((x, y) => x.by!.localeCompare(y.by!));
     return {
       a,
       name: AREA_NAMES[a],
@@ -158,21 +158,23 @@ export function lanes(things: readonly One[], duties: readonly Duty[], today: st
 }
 const Cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const thingsAre = (n: number, said = word(n)) => `${Cap(said)} ${n === 1 ? "thing is" : "things are"}`;
-export function loadHead(rows: readonly Lane[], more = 0): { finding: string; sub: string } {
+// Health is never in it, locked or open, so what it says is of the parts it counted ("here"), true whatever health holds.
+export function loadHead(all: readonly Lane[], more = 0): { finding: string; sub: string } {
+  const rows = all.filter((l) => l.a !== "health");
   const his = rows.reduce((n, l) => n + l.his.length, 0);
   const cain = rows.reduce((n, l) => n + l.cain.length, 0);
   const full = rows.filter((l) => l.crowded).sort((a, b) => b.his.length - a.his.length);
   const names = full.map((l) => l.name);
   const [nHis, nCain, nMore] = words(full.length ? full[0].his.length : his, cain, more);
   // With some of the list still at home, nothing here is proof that there is none.
-  const moving = cain ? `Cain is moving ${nCain}.` : more ? "" : "Cain has nothing under way.";
+  const moving = cain ? `Cain is moving ${nCain}.` : more ? "" : "Cain has nothing under way here.";
   const kept = more ? ` ${Cap(nMore)} more stayed home.` : "";
   if (full.length)
     return {
       finding: full.length === 1 ? `${names[0]} is the crowded one` : full.length === 2 ? `${names[0]} and ${names[1]} are crowded` : `${Cap(word(full.length))} parts are crowded`,
       sub: `${thingsAre(full[0].his.length, nHis)} yours ${full.length === 1 ? "there" : `in ${names[0]}`}. ${moving}${kept}`,
     };
-  return { finding: his ? `${thingsAre(his, nHis)} yours` : more ? "The list here isn't whole" : "Nothing is yours right now", sub: `${moving}${his && !more ? " No part is piling up." : ""}${kept}`.trim() };
+  return { finding: his ? `${thingsAre(his, nHis)} yours` : more ? "The list here isn't whole" : "Nothing counted here is yours", sub: `${moving}${his && !more ? " No part counted here is piling up." : ""}${kept}`.trim() };
 }
 export const nearLine = (l: Lane, today: string) => (l.near ? `${l.near.by! < today ? "Was due" : "Due"} ${onDay(l.near.by!, today)}` : null);
 // A row as a screen reader says it, in one go. Of money it says how many, never which or when.
