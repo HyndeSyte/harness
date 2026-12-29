@@ -1049,6 +1049,14 @@ two by itself. The day at a row's right is his own nearest one, never Cain's. He
 the record doesn't say and keeps the background behind "More about it". `app/src/acts.ts` is the one place a thing's buttons come from; it gives none until they can be
 sent, so none are drawn. With no list on the device the page says why. The roadmap keeps its page, one tap down.
 
+### The decision page
+
+A thing with a question open leads to `/decide/<k>` (`app/src/app/decide/[k].tsx`, worked out in `app/src/decide.ts`), from Today
+and Load (`app/src/go.ts`). Cain's pick is the title, or that there is none and how many things aren't known. The
+options stand side by side, two by two where a column would be too narrow for a word, so none is out of sight. A bar is
+drawn over a cost or a time only when every option gives one plain number of the same kind; the words always stay. A
+question Cain is still preparing says the choice is his, and what Cain is finding out. Its buttons come from `acts.ts` too.
+
 ### The lock
 
 Health opens with Face ID or Windows Hello (`app/src/lock.ts`, `app/src/components/Lock.tsx`): its page, its set-aside list, a

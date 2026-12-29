@@ -1,0 +1,102 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import type { Life } from "../../shared/life";
+import type { Act } from "../src/acts";
+import { amount, around, decideHead, grid, safeLine, whoseLine } from "../src/decide";
+import { makeFixture, makeLife } from "../src/dev/fixture";
+import type { One } from "../src/life";
+import { toBoard } from "../src/snapshot";
+
+// The decision page: Cain's pick or plainly none, options side by side, and no number or button nobody has.
+let mockK = "";
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({ k: mockK }), usePathname: () => `/decide/${mockK}`, Redirect: () => null }));
+const mockNow = new Date(2027, 0, 5, 9, 0);
+const mockBoard = toBoard(makeFixture(mockNow));
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));
+let mockLife: Life;
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: "open", body: mockLife, reason: null, offline: false, busy: false, refresh: async () => {} }, things: mockLife.things }) }));
+let mockActs: readonly Act[] = [];
+jest.mock("../src/acts", () => ({ useActs: () => () => mockActs }));
+
+import Decide from "../src/app/decide/[k]";
+import { SheetProvider } from "../src/sheet";
+import { ToastProvider } from "../src/toast";
+
+const today = "2027-01-05";
+const life = makeLife(mockNow);
+const of = (t: string): One => life.things.find((x) => x.t === t)!;
+const show = (t: One) => {
+  mockK = t.k;
+  mockLife = { ...life, things: life.things.map((x) => (x.k === t.k ? t : x)) };
+  render(
+    <SafeAreaProvider>
+      <ToastProvider>
+        <SheetProvider>
+          <Decide />
+        </SheetProvider>
+      </ToastProvider>
+    </SafeAreaProvider>,
+  );
+};
+beforeEach(() => void (mockActs = []));
+afterEach(cleanup);
+
+test("Cain's pick is in the title, marked in the options, with why; no button when none can be sent", () => {
+  show(of("Winter hay"));
+  expect(screen.getByTestId("finding").textContent).toBe("Cain's pick: Same as last year");
+  expect(screen.getByTestId("finding-sub").textContent).toBe("Which hay for the winter?");
+  expect(screen.getByTestId("opt-0").textContent).toContain("Cain's pick");
+  expect(screen.getByTestId("opt-1").textContent).toBe("Bigger bales");
+  expect(screen.getByTestId("why").textContent).toContain("It needs no new kit.");
+  expect(screen.getByTestId("whose").textContent).toBe("Last safe day: Saturday");
+  expect(screen.getAllByRole("button").map((b) => b.getAttribute("data-testid"))).toEqual(expect.arrayContaining(["about"]));
+  expect(screen.queryByTestId("thing-acts")).toBeNull();
+  act(() => void fireEvent.click(screen.getByTestId("about")));
+  expect(within(screen.getByTestId("thing-sheet")).getByText("Winter hay")).toBeTruthy();
+});
+test("what is Cain's to prepare is still his to choose, with what Cain is finding out", () => {
+  show(of("Where the shed goes"));
+  expect(screen.getByTestId("finding").textContent).toBe("No pick yet. Two things aren't known");
+  expect(screen.getByTestId("whose").textContent).toBe("The choice is yours. Cain is getting it ready.");
+  expect(screen.getByTestId("lacks").textContent).toBe("Cain is still finding outHow steep the ground isWhether the county wants a permit");
+  expect(screen.queryByTestId("why")).toBeNull();
+  expect(screen.getByTestId("options").textContent).not.toContain("Cain's pick");
+  // Every option has one plain sum, so they are drawn against each other; the words stay.
+  expect(screen.getAllByTestId(/^bar-cost-/)).toHaveLength(3);
+  expect(screen.getByTestId("cost-1").textContent).toBe("$1,500 to $2,100");
+  expect(screen.getByTestId("good-1").textContent).toBe("Nothing noted");
+});
+test("the buttons are what acts.ts gives", () => {
+  const did = jest.fn();
+  mockActs = [{ name: "Same as last year", onPress: did }];
+  show(of("Winter hay"));
+  act(() => void fireEvent.click(screen.getByTestId("thing-act-0")));
+  expect(did).toHaveBeenCalledTimes(1);
+});
+test("one that ended, or has no question, asks nothing", () => {
+  const over: One = { ...of("Winter hay"), end: "done", ended: today };
+  expect(decideHead(over, today)).toEqual({ finding: "Winter hay", sub: "Done today" });
+  show(over);
+  expect(screen.queryByTestId("options")).toBeNull();
+  expect(decideHead(of("Old trailer"), today).sub).toBe("There is no question open here.");
+});
+test("who it waits on is said, and a last safe day gone by says so", () => {
+  const t = of("Winter hay");
+  expect([whoseLine({ ...t, who: "wait", whom: "Sam" }), whoseLine({ ...t, who: "wait" })]).toEqual(["The choice is yours. It waits on Sam first.", "The choice is yours. It waits on someone else first."]);
+  expect(safeLine({ ...t, choice: { ...t.choice!, safe: "2026-12-20" } }, today)).toBe("The last safe day was December 20");
+  expect(around({ ...t, next: "Ask", choice: { ...t.choice!, lacks: undefined, none: undefined } })).toEqual([{ name: "Next step", lines: ["Ask"], testID: "next" }]);
+});
+test("a bar needs one plain number in every option, all of one kind", () => {
+  expect(["$400", "about $1,900.", "about $20 to $35 a month", "3 hours", "$1.50", "$90 asking"].map((t) => amount(t))).toEqual([
+    { low: 400, high: 400, unit: "$|" },
+    { low: 1900, high: 1900, unit: "$|" },
+    { low: 20, high: 35, unit: "$|a month" },
+    { low: 3, high: 3, unit: "|hour" },
+    { low: 1.5, high: 1.5, unit: "$|" },
+    { low: 90, high: 90, unit: "$|" },
+  ]);
+  expect(["$2k", "$400, plus $30 a month", "free", "under $50", "$90 to $20", "an hour", "$1,9", undefined].map((t) => amount(t))).toEqual(Array(8).fill(null));
+  const bars = (...costs: (string | undefined)[]) => grid({ q: "Which?", opts: costs.map((cost, i) => ({ t: `${i}`, cost })) })[0]?.bars ?? null;
+  expect(bars("$50", "$100")).toEqual([{ low: 0.5, high: 0.5 }, { low: 1, high: 1 }]);
+  expect([bars("$50", "$100 a month"), bars("$50", undefined), bars("$0", "$0")]).toEqual([null, null, null]);
+});
