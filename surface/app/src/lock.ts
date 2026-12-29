@@ -70,12 +70,14 @@ const hear = (f: () => void) => {
 };
 export const useLock = (): State => useSyncExternalStore(hear, now, () => "shut");
 export const shut = () => set("shut");
+let asked = 0;
 export async function unlock(ask: () => Promise<boolean>): Promise<void> {
   if (state === "open" || state === "asking") return;
+  const mine = ++asked;
   set("asking");
   const yes = await ask().catch(() => false);
-  // Shut again while it was asking: a late yes opens nothing.
-  if (now() === "asking") set(yes ? "open" : "failed");
+  // Shut again while it was asking: a late yes opens nothing, not even while a newer question stands.
+  if (mine === asked && now() === "asking") set(yes ? "open" : "failed");
 }
 
 const COVER = "cover";
@@ -97,7 +99,8 @@ export function watchAway(color: () => string): () => void {
     document.body.appendChild(over);
   };
   const back = () => {
-    if (!left) return;
+    // A page can be shown again while still out of sight: that isn't him coming back.
+    if (!left || document.visibilityState === "hidden") return;
     const [wall, steady] = [Date.now() - left.wall, performance.now() - left.steady];
     left = null;
     clearTimeout(timer);

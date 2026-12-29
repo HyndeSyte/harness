@@ -45,6 +45,9 @@ export function SheetProvider({ children }: { children: ReactNode }) {
   const [up, setUp] = useState<{ id: number; sheet: SheetState; leaving?: boolean } | null>(null);
   const opened = useRef(0);
   const upId = useRef<number | null>(null);
+  // What he has typed in the sheet that is up, so the lock shutting over it loses none of it.
+  const typed = useRef<string | undefined>(undefined);
+  const onText = useCallback((text: string) => void (typed.current = text), []);
   const opener = useRef<Element | null>(null);
   const toast = useToast();
   const { board: live, now } = useBoard();
@@ -58,6 +61,7 @@ export function SheetProvider({ children }: { children: ReactNode }) {
   const open = useCallback((sheet: SheetState) => {
     if (Platform.OS === "web" && typeof document !== "undefined" && !document.activeElement?.closest('[role="dialog"]')) opener.current = document.activeElement;
     upId.current = ++opened.current;
+    typed.current = undefined;
     setUp({ id: upId.current, sheet });
   }, []);
   // It is off the screen: swiped away, slid out, or what it shows is gone.
@@ -106,7 +110,7 @@ export function SheetProvider({ children }: { children: ReactNode }) {
       {up && state && !gone ? (
         <Host key={up.id} id={up.id} leaving={!!up.leaving} onGone={closed} onClose={close} dialogKey={state.kind}>
           {state.kind === "talk" ? (
-            <TalkSheet item={state.item} prefill={state.prefill} onSend={onSend} />
+            <Behind area={state.item?.area}>{() => <TalkSheet item={state.item} prefill={typed.current ?? state.prefill} onText={onText} onSend={onSend} />}</Behind>
           ) : state.kind === "event" ? (
             <EventSheet k={state.k} />
           ) : item ? (
