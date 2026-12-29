@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.41
+
+- A finished change that was checked before it had its version number can now go straight to your Ship card, instead of waiting for another review.
+- When that happens, the card says the version number and its notes were added after the review, and shows you those notes word for word.
+
 ## 0.35.40
 
 - **A trial reviewer can read a change beside the others**: Kimi, GLM, Grok, Nemotron or DeepSeek, one per review, through OpenRouter with one key. It is off until `openrouter_api_key` is set.
