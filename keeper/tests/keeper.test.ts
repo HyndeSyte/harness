@@ -2254,11 +2254,11 @@ describe("0.1.9 A2: the key file's temporary file inside the backup exclusion", 
     writeFileSync(join(dir, "hc-key-old"), "keeper-sentinel-abc\n");
     writeFileSync(join(dir, "state.json"), "{}");
     const files = keyFiles(dir);
-    expect(files.sweep().sort()).toEqual(["hc-key-old", "hc-key.4242.abcdefabcdef.tmp", "hc-key.tmp-0a1b2c3d4e5f"]);
+    expect(files.sweep().sort()).toEqual(["hc-key-old", "hc-key.4242.abcdefabcdef.tmp", "hc-key.tmp-0a1b2c3d4e5f"]);  // TESTONLY: file names, not keys, gitleaks:allow
     expect(readdirSync(dir).sort()).toEqual(["hc-key", "state.json"]);
     // at start, through the keeper
     const r = rig({ saved: null });
-    (r.k as any).d.keyFiles = { place: () => [], clear: () => {}, sweep: () => ["hc-key.tmp-0a1b2c3d4e5f", "hc-key.4242.abcdefabcdef.tmp"] };
+    (r.k as any).d.keyFiles = { place: () => [], clear: () => {}, sweep: () => ["hc-key.tmp-0a1b2c3d4e5f", "hc-key.4242.abcdefabcdef.tmp"] };  // TESTONLY: file names, not keys, gitleaks:allow
     r.k.start();
     expect(r.logs).toContain("removed a leftover key file hc-key.tmp-0a1b2c3d4e5f (a temporary file from an interrupted write)");
     expect(r.logs).toContain("removed a leftover key file hc-key.4242.abcdefabcdef.tmp (a temporary file from an interrupted write)");
