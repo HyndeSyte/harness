@@ -143,9 +143,13 @@ def ahead(text: str, sent: datetime, today: date) -> tuple[list[date], bool]:
     it gives any day that may be to come. A day that is today counts when it was sent before, or with a time to come."""
     first = sent.date()
     days = {d for d in coming(text, first - timedelta(days=1)) if d > first or later(text, sent)}
-    said = spoken(text, sent)
-    days = sorted(d for d in days | {day for day, sure in said if sure} if d >= today)
-    return days, bool(days) or any(day + _MAYBE >= today for day, sure in said if not sure)
+    days = sorted(d for d in days | {day for day, sure in spoken(text, sent) if sure} if d >= today)
+    return days, bool(days) or maybe(text, sent, today)
+
+
+def maybe(text: str, sent: datetime, today: date) -> bool:
+    """Whether the text gives a day that may be to come, and code can't tell which: "next Friday"."""
+    return any(day + _MAYBE >= today for day, sure in spoken(text, sent) if not sure)
 
 
 def said(text: str, sent: datetime, day: date) -> bool:
