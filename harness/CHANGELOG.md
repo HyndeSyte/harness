@@ -6,7 +6,7 @@
 - **It needs a small script in your Google account,** because Google shows your alert settings to you only. Until that script is there, Harness sends no minutes and says nothing about it.
 - **Harness never guesses.** If the script's answer is missing, damaged or over 2 hours old, no event has minutes. An event you just changed has none until the script looks again.
 - **A changed alert takes up to 15 minutes to count.** If you change only an event's alert, or your usual one, Google doesn't mark the event as changed, so it keeps its old minutes until the script looks again. That is 15 minutes at most while the script runs, and 2 hours at most if it is down.
-- **If the script worked once and stops, Harness's health says so** when its last good answer is over 3 hours old, and that clears by itself when it answers again. A shorter gap is most likely Google pausing the script. Health also says so if Harness itself fails to work out an event's minutes; the other events keep theirs.
+- **If the script worked once and stops, Harness's health says so**, and that clears by itself when it answers again. It answers every 30 minutes, so an hour's pause at Google is no fault: its last answer is good for 2 hours. Health also says so if Harness itself fails to work out an event's minutes; the other events keep theirs.
 - **The script keeps its answer in one private entry on January 1, 2001 on your Gmail calendar.** Harness never shows, copies or counts that entry.
 
 ## 0.29.15

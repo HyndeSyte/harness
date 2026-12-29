@@ -23,8 +23,7 @@ from datetime import datetime, timedelta, timezone
 
 ENTRY = "cainreminderminutes"
 VERSION = "1"
-TRUST = timedelta(hours=2)               # the script says it again every hour with nothing new
-QUIET = timedelta(hours=3)               # silent this long is a fault: an hour, a quarter, and an hour Google paused it
+TRUST = timedelta(hours=2)               # the script says it again every 30 minutes with nothing new, so an hour's pause fits
 AHEAD = timedelta(minutes=5)             # a clock may be this far ahead
 MOST = 28 * 24 * 60                      # Google's most: four weeks
 UNKNOWN = "?"

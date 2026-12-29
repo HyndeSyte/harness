@@ -234,30 +234,34 @@ def test_an_answer_that_stops_coming_ends_every_minute_and_is_said_once(site):
     assert said(w) == {("Dentist", "me"): 30} and (item is None or item.cleared_at)
 
 
-@pytest.mark.parametrize("damaged", [False, True])
-def test_an_hour_google_paused_the_script_is_no_fault(site, damaged):
-    """It answers each hour and looks each quarter, so an hour's pause leaves an answer up to 2 hours 15 minutes old."""
+def test_an_hour_google_paused_the_script_is_no_fault(site):
+    """It answers each half hour and looks each quarter, so an hour's pause leaves an answer up to 1 hour 45 minutes old."""
     w = site
     w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16), updated=z(w.clock() - timedelta(days=1))))
     activate(w)
     answers(w)
-    made = w.clock()
-    if damaged:
-        w.g.put(entry(made=made, own=("x",)))
-    w.clock.advance(hours=1, minutes=55)
-    tick(w, 20, 1)
-    assert said(w) == {("Dentist", "me"): OUT if damaged else 30} and not ill(w)
-    w.clock.advance(minutes=35)
+    w.clock.advance(hours=1, minutes=45)
     tick(w, 20, 3)
-    assert said(w) == {("Dentist", "me"): OUT} and w.sent[-1]["read"]["alerts"] is None and not ill(w)
-    answers(w)
     assert said(w) == {("Dentist", "me"): 30} and not ill(w)
+    w.clock.advance(minutes=15)                                         # and past 2 hours both end together
+    tick(w, 20, 3)
+    assert said(w) == {("Dentist", "me"): OUT} and w.sent[-1]["read"]["alerts"] is None and ill(w)
 
 
-def test_an_answer_that_was_never_good_is_said_at_once(site):
+@pytest.mark.parametrize("bad", [{"v": "2"}, {"parts": "x"}])
+def test_an_answer_that_cant_be_read_is_said_at_once(site, bad):
     w = site
     activate(w)
-    answers(w, v="2")
+    answers(w)
+    assert not ill(w)
+    answers(w, **bad)
+    assert ill(w)
+    answers(w)
+    assert not ill(w)
+    answers(w, **bad)
+    w.g.edit(ENTRY, status="cancelled")                                 # deleted while damaged: its last good answer still counts
+    w.clock.advance(hours=2)
+    settle(w, 20)
     assert ill(w)
 
 

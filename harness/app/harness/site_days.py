@@ -466,16 +466,16 @@ class SiteDays:
         return out
 
     def _stopped(self, told: reminders.Answer | None, entry: str | None, now: datetime) -> bool:
-        """Whether the script answered once and doesn't any more: its last good answer is over QUIET old, whether the entry is
-        old, damaged or deleted. Before that it may only be paused, and the next answer clears it. Its stopMinutes leaves the
-        entry there and empty: that is no fault. An entry that never held a good answer is one at once."""
+        """Whether the script answered once and doesn't any more. Its stopMinutes leaves the entry there and empty: that is
+        no fault. An entry he deleted is back within 15 minutes, unless the script is down too: then its last answer's age says it."""
         ledger = self.sync.store.ledger
         last = ledger.get_meta(MINUTES_LAST) or ""
-        if told is None and (entry is None or reminders.asked_for(entry)):
-            return now - datetime.fromisoformat(last) > reminders.QUIET if last else entry is not None
-        if last != (made := told.made.isoformat() if told else ""):
+        if told is None and entry is None:
+            return bool(last) and now - datetime.fromisoformat(last) > reminders.TRUST
+        stopped = told is None and reminders.asked_for(entry)
+        if not stopped and last != (made := told.made.isoformat() if told else ""):
             ledger.set_meta(MINUTES_LAST, made)
-        return False
+        return stopped
 
     def _say_mute(self, key: str, text: str, mute: bool, now: datetime) -> None:
         if mute and not self._mute.get(key):
