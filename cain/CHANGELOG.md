@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.44
+
+- **The list of what is open in your life keeps up by itself**: when something is closed in your record, or a put-off thing is taken out, its entry on the list ends in the same step.
+- **Nothing goes missing quietly**: an open thing that isn't on the list, or that the list has wrong, is named to Cain at once and again at the check-in, until it is put right.
+- **Cain can change one entry** without sending the whole list, and a change that would break the list is refused. Until the list is in your record, nothing changes.
+
 ## 0.35.43
 
 - **Your site can have the list of what is open in your life**: the App reads `state/life.json` from your record and sends it to your site sealed, so only your own devices can open it. Your site's host sees neither a word of it nor how many things there are.
