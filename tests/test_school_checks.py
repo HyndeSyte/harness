@@ -111,18 +111,27 @@ def test_a_second_day_is_one_found_by_its_name_or_every_date_asks(text, others, 
     "Nov 16: new date", "The new date is the 16th.", "The new date is the tenth.", "Nov 16", "Nov 16, 6 PM: new date", "At noon on Nov 16",
     "The following Monday", "The new date is this coming Monday.", "Fair: Nov 16", "Fair: Nov 9 / Nov 16")] + [
     # What was found names it only on its own day.
-    ("Nov 16: new date", [HATS]), ("Nov 23: Hats", [HATS]), ("No school Nov 27", [NO_SCHOOL])])
-def test_a_bare_new_day_is_a_card_though_the_second_reader_says_no_to_every_sentence(more, others):
+    ("Nov 16: new date", [HATS]), ("Nov 23: Hats", [HATS]), ("No school Nov 27", [NO_SCHOOL]),
+    # A name that was found, beside a day that isn't its own, whatever else is said.
+    ("The fair is now Nov 16.", ()), ("Fair: please note November 18", ()), ("The fairs rehearse on Nov 18.", ()), ("The fair is now Nov 16.", [HATS]),
+    ("Hats are now due Nov 23.", [HATS])])
+def test_a_bare_new_day_or_one_beside_a_name_is_a_card_though_the_second_reader_says_no_to_every_sentence(more, others):
     for text in (f"The fair is Nov 9.\n{more}", f"The fair is Nov 9. Bring a friend.\n{more}", f"{more}\nThe fair is Nov 9."):
         assert not fair(text, "The fair is Nov 9.", *others)
+
+
+def test_a_school_word_of_the_name_is_no_other_thing_beside_its_own_day():
+    first = "The Grade 5 concert is Nov 9."
+    for more, on_ in (("Grade 5: Nov 9 or Nov 16", False), ("Grade 5: Nov 16", False), ("Grade 5 pupils sing Nov 16", True)):
+        assert on("Grade 5 concert", "11-09", f"{first}\n{more}", first) is on_
 
 
 @pytest.mark.parametrize("more, others", [(x, ()) for x in (
     "Teachers train on Nov 13.", "No school on Nov 26.", "School is closed on Nov 26.", "The Grade 5 choir sings on Nov 18.", "Parent meeting: Nov 17",
     "The first term ends on Nov 20.",
     # A change in words of its own is no other to code.
-    "We'll hold it on Nov 16 instead.", "It's a week later now.", "The fair is now Nov 16.")] + [
-    ("Nov 16: Caps on", [HATS]), ("No school Nov 26", [NO_SCHOOL])])
+    "We'll hold it on Nov 16 instead.", "It's a week later now.", "It's now Nov 16.", "The fair is a week later now.")] + [
+    ("Nov 16: Caps on", [HATS]), ("No school Nov 26", [NO_SCHOOL]), ("Hats for the fair are due Nov 16.", [HATS])])
 def test_a_second_day_with_words_of_its_own_rests_on_the_second_readers_answer_for_it(more, others):
     said = "Fair", "11-09", f"The fair is Nov 9.\n{more}", "The fair is Nov 9.", *others
     assert on(*said) and not on(*said, sentences=[{"number": n, "open": n == 3} for n in (1, 2, 3)])

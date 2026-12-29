@@ -461,9 +461,9 @@ def _settled(text: str, parts: list, at: tuple[int, int], sent: datetime, f, fou
 def _known(text: str, sent: datetime, f, found, again: bool) -> bool:
     """Whether a sentence with another day leaves this date alone, as far as code can tell. Each day it gives, but those gone by,
     is one of what the first reader found, by a word of its name in that sentence that this date's own name hasn't; for a day
-    code can't tell, the word alone. Never by the day alone: "Nov 16: new date" may be about this one. Or it names something of
-    its own: any word but days, times, _NOTHING and the names found for other days ("No school Nov 26"). Whether that moves
-    this date is the second reader's to say, and nobody else's."""
+    code can't tell, the word alone. Never by the day alone: "Nov 16: new date" may be about this one. Nor
+    beside a word of any name found: "The concert is now Nov 10". Else it needs a word of its own: any but days, times, _NOTHING
+    and the names found for other days ("No school Nov 26"). Whether that moves this date is the second reader's alone to say."""
     days, bare = {*mail_gate.coming(text, sent.date()), *(d for d, sure in mail_gate.spoken(text, sent) if sure)}, _DATE.sub("", text)
     if not days and bare != text and not _ANOTHER.search(bare) and not mail_gate._SPOKEN.search(bare):     # the newsletter's own
         return True
@@ -472,7 +472,9 @@ def _known(text: str, sent: datetime, f, found, again: bool) -> bool:
     names = " ".join(x.what for x in (f, *found) if x.day == f.day or x.day not in days)
     for x in (mail_gate._SPOKEN, _ANOTHER, _CLOCK):
         bare = x.sub(" ", bare)
-    return bool(its) and days <= its or bool(_telling(bare, _NOTHING) - _telling(names, _NOTHING))
+    if its and days <= its:
+        return True
+    return not any(_telling(x.what) & words for x in (f, *found)) and bool(_telling(bare, _NOTHING) - _telling(names, _NOTHING))
 
 
 def _blank(text: str) -> tuple[list, list, str]:
