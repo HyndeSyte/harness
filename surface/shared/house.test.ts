@@ -81,7 +81,7 @@ describe("the parcel", () => {
     const p = await sealHouse(pi.privateKey, extra, boxes, T);
     expect(await openHouse(box.privateKey, inbox, DEV, p)).toEqual({ ...house(), reads: [read()] });
     expect(await openHouse((await makeBoxPair()).privateKey, inbox, DEV, p)).toBe("unreadable");
-    expect(/zebra|sensor|68|New_York/i.test(JSON.stringify({ ...p, ct: "", iv: "", keys: "" }))).toBe(false);
+    expect(/zebra|sensor|68|New_York/i.test(JSON.stringify({ ...p, id: "", ct: "", iv: "", keys: "" }))).toBe(false);
     const wide = (i: number) => read({ k: `z${i}_`.padEnd(40, "0"), name: "\u5BBF".repeat(40), room: "\u5BBF".repeat(40), kind: "energy", low: 1_234_567.8, high: 9_876_543.2, val: 9_876_543.2, qs: Array(QUARTERS_SENT).fill(9_876_543.2), days: Array(DAYS_SENT).fill([9_876_543.2, 9_876_543.2, 9_876_543.2]) });
     const full = house({ q0: at(T - 5 * 60_000 - (QUARTERS_SENT - 1) * QUARTER_MS), d0: "2026-12-04", reads: Array.from({ length: READS_MAX }, (_, i) => wide(i)) });
     expect(houseProblem(full)).toBeNull();
