@@ -3,7 +3,7 @@
 ## 0.35.43
 
 - **A finished change that was joined with main in an unusual order no longer needs another review**: what counts is that it holds exactly the reviewed change and main, not which was joined to which.
-- Every join on the way is checked as well. If one holds anything that neither the reviewed change nor main has, the change is refused, even when a later join takes it out again.
+- Every join on the way is checked as well. Its files must be what git makes of the two sides by itself, or what the release step makes of the version files. If not, the change is refused, even when a later join puts it right again. The messages on the joins are not checked.
 
 ## 0.35.42
 

@@ -809,10 +809,16 @@ function joins<T extends { dir: string; put: (f: string, s: string) => void; R: 
     return ok(g.dir, ["write-tree"]);
   };
   const on = (p: string, files: Record<string, string>) => join([p], tree(p, files));
+  const mode = (from: string, f: string, to: string | null) => {          // from with f given that mode, or gone (made in the index: Windows has no modes)
+    ok(g.dir, ["read-tree", "--reset", "-u", from]);
+    const oid = ok(g.dir, ["rev-parse", `${from}:${f}`]);
+    ok(g.dir, ["update-index", ...(to ? ["--cacheinfo", `${to},${oid},${f}`] : ["--force-remove", f])]);
+    return ok(g.dir, ["write-tree"]);
+  };
   const main = (c: string) => { ok(g.dir, ["update-ref", "refs/heads/main", c]); return c; };
   ok(g.dir, ["checkout", "--quiet", "--detach"]);
   const X = g.R, R = on(X, { [file]: "f2\n" });
-  return { ...g, X, R, redo, join, tree, on, main };
+  return { ...g, X, R, redo, join, tree, mode, on, main };
 }
 const NOT = "it has a commit since the reviewed head that isn't a merge of main or its version step";
 const NOT_GITS = "a merge of main in it isn't the merge git makes by itself";
@@ -822,7 +828,7 @@ describe("onlyMain: the reviewed head joined in from the side", () => {
     const g = joins(repo()), J = g.join([g.X, g.M2]), H = g.join([J, g.R]);
     expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });
     expect(await onlyMain(g.d, g.R, g.join([g.R, J]), "main")).toEqual({ result: "no", why: "it merges in a commit that isn't on main" });
-    expect((await onlyMain(g.d, g.R, H, "main", undefined, true)).result).toBe("no");               // the stamped road takes no such head
+    expect(await onlyMain(g.d, g.R, H, "main", undefined, true)).toEqual({ result: "no", why: "its newest commit isn't a stamp commit" });   // the stamped road
     const M3 = g.main(g.on(g.M2, { "third.txt": "3\n" }));
     expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });                         // main moved on: the landing asks for it
     expect(await onlyMain(g.d, g.R, g.join([g.join([J, M3]), g.R]), "main")).toEqual({ result: "yes" });
@@ -872,20 +878,72 @@ describe("onlyMain: the reviewed head joined in from the side", () => {
     expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why: "the reviewed head is already in main, and isn't on this head's first-parent line" });
   });
 
-  test("the version step made in the joins: held byte for byte in H, and no line of its own on the way", async () => {
-    const g = joins(appRepo(), "cain/code.ts"), log = "cain/CHANGELOG.md", cfg = "cain/config.yaml", dock = "cain/Dockerfile";
-    const files = (v: string, mine?: string) => ({ [cfg]: CFG(v), [dock]: DOCK(v), [log]: g.caughtUp(v, mine) });
-    const judge = (j: Record<string, string>, h = files("0.19.7")) =>
-      onlyMain(g.d, g.R, g.join([g.join([g.X, g.M2], g.tree(g.redo(g.X, g.M2), j)), g.R], g.tree(g.redo(g.R, g.M2), h)), "main");
-    expect(await judge(files("0.19.7"))).toEqual({ result: "yes" });
-    expect(await judge(files("0.19.6"))).toEqual({ result: "yes" });       // stepped only in the last join
-    const why = (p: string) => ({ result: "no", why: `a merge in it gives ${p} a line that is in neither side of it` }) as const;
-    expect(await judge(files("0.19.7", MINE + "- slipped in\n"))).toEqual(why(log));
-    expect(await judge({ ...files("0.19.7"), [cfg]: CFG("0.19.7", "slipped: in\n") })).toEqual(why(cfg));
-    expect(await judge({ ...files("0.19.7"), [dock]: DOCK("0.19.9") })).toEqual(why(dock));
-    expect(await judge({})).toEqual(why(log));                              // git's conflict marks left in
-    expect((await judge(files("0.19.7"), files("0.19.8"))).result).toBe("no");
-    expect((await judge(files("0.19.7", MINE + "- slipped in\n"), files("0.19.7", MINE + "- slipped in\n"))).result).toBe("no");
+  const [log, cfg, dock] = ["cain/CHANGELOG.md", "cain/config.yaml", "cain/Dockerfile"];
+  const notMade = (p: string) => ({ result: "no", why: `a merge in it gives ${p} what neither git's own merge nor the release step gives` }) as const;
+  // A second release caught up in the joins: J (X and main) holding j, then H (J and R) as it must be, or holding h.
+  const stepped = () => {
+    const g = joins(appRepo(), "cain/code.ts");
+    const files = (v = "0.19.7", mine?: string) => ({ [cfg]: CFG(v), [dock]: DOCK(v), [log]: g.caughtUp(v, mine) });
+    const clean = g.tree(g.redo(g.R, g.M2), files()), good = g.tree(g.redo(g.X, g.M2), files());
+    const J = (j: Record<string, string>) => g.join([g.X, g.M2], g.tree(good, j));
+    const judge = (j: string, h = clean) => onlyMain(g.d, g.R, g.join([j, g.R], h), "main");
+    return { ...g, files, clean, good, J, judge };
+  };
+
+  test("the version step made in the joins stands, a later main on the way too", async () => {
+    const g = stepped(), J = g.J({});
+    expect(await g.judge(J)).toEqual({ result: "yes" });
+    expect(await g.judge(g.join([J, g.M2]))).toEqual({ result: "yes" });                             // the same main again: git's own merge
+    const M3 = g.main(g.on(g.M2, { [cfg]: CFG("0.19.7"), [dock]: DOCK("0.19.7"), [log]: LOG("## 0.19.7\n\n- third\n", `## 0.19.6\n\n${THEIRS}`, OLD) }));
+    const third = (v: string) => ({ [cfg]: CFG(v), [dock]: DOCK(v), [log]: LOG(`## ${v}\n\n${MINE}`, "## 0.19.7\n\n- third\n", `## 0.19.6\n\n${THEIRS}`, OLD) });
+    const K = (v: string) => g.join([J, M3], g.tree(g.good, third(v))), h = g.tree(g.clean, third("0.19.8"));
+    expect(await g.judge(K("0.19.8"), h)).toEqual({ result: "yes" });
+    expect(await g.judge(K("0.19.9"), h)).toEqual(notMade(cfg));
+  });
+
+  const D = DOCK("0.19.7"), C = CFG("0.19.7"), lines = (s: string) => s.split("\n").slice(0, -1);
+  const odd: [string, (L: string) => string[]][] = [
+    [dock, () => [lines(D).reverse().join("\n") + "\n", D + lines(D).at(-1) + "\n", DOCK("0.19.9"), DOCK("0.19.6")]],
+    [cfg, () => [lines(C).slice(0, -1).join("\n") + "\n", CFG("0.19.7", "slipped: in\n"), CFG("0.19.6")]],
+    [log, (L) => [L.replace(THEIRS, ""), L.replace(MINE, THEIRS).replace(THEIRS, MINE + THEIRS), L + "## 0.19.8\n", L.replace(MINE, MINE + "- slipped in\n")]],
+  ];
+  for (const [p, texts] of odd) test(`${p} arranged by hand in a join is refused, though the last join puts it right again`, async () => {
+    const g = stepped();
+    for (const s of texts(g.caughtUp())) {
+      expect([D, C, g.caughtUp()]).not.toContain(s);
+      expect(await g.judge(g.J({ [p]: s }))).toEqual(notMade(p));
+    }
+  });
+
+  test("a step left to the last join, git's conflict marks, or a last join that isn't what is asked is refused", async () => {
+    const g = stepped();
+    expect(await g.judge(g.J(g.files("0.19.6")))).toEqual(notMade(cfg));
+    expect(await g.judge(g.join([g.X, g.M2]))).toEqual(notMade(cfg));
+    const slipped = g.files("0.19.7", MINE + "- slipped in\n");
+    expect((await g.judge(g.J(slipped), g.tree(g.clean, slipped))).result).toBe("no");
+    expect((await g.judge(g.J({}), g.tree(g.clean, g.files("0.19.8")))).result).toBe("no");
+  });
+
+  test("a version an earlier join made allows no other one after it", async () => {
+    const g = stepped(), J = g.J({});
+    for (const [p, s] of [[log, g.caughtUp() + "## 0.19.8\n"], [log, g.caughtUp("0.19.8")], [cfg, CFG("0.19.8")]])
+      expect(await g.judge(g.join([J, g.M2], g.tree(g.good, { [p]: s })))).toEqual(notMade(p));
+    expect(await g.judge(g.join([J, g.M2], g.tree(g.good, g.files("0.19.8"))))).toEqual(notMade(cfg));
+  });
+
+  test("an exempt file deleted, made executable or turned into a link in a join is refused, put right again later or not", async () => {
+    const g = stepped();
+    for (const p of [log, cfg, dock]) for (const to of [null, "100755", "120000"])
+      expect(await g.judge(g.join([g.X, g.M2], g.mode(g.good, p, to)))).toEqual({ result: "no", why: `${p} isn't a plain file in it` });
+  });
+
+  test("a step reviewed only after the part joined first: that join is git's own merge, and can't make a step", async () => {
+    const g = joins(appRepo("0.19.5", { rLog: LOG(OLD) }), "cain/code.ts");
+    const R = g.on(g.X, { "cain/code.ts": "f2\n", [cfg]: CFG("0.19.6"), [dock]: DOCK("0.19.6"), [log]: LOG(`## 0.19.6\n\n${MINE}`, OLD) });
+    const step = { [cfg]: CFG("0.19.7"), [dock]: DOCK("0.19.7"), [log]: g.caughtUp() }, clean = g.redo(g.X, g.M2);
+    const judge = (j: string) => onlyMain(g.d, R, g.join([g.join([g.X, g.M2], j), R], g.tree(g.redo(R, g.M2), step)), "main");
+    expect(await judge(clean)).toEqual({ result: "yes" });
+    expect(await judge(g.tree(clean, step))).toEqual(notMade(cfg));
   });
 
   test("a version step added after the review is refused", async () => {
@@ -910,6 +968,16 @@ describe("onlyMain: the reviewed head joined in from the side", () => {
       const d = { git: (async (args, o) => args.includes("rev-list") && args.includes(`^${g.R}`) ? said : g.d.git(args, o)) as MergeDeps["git"] };
       expect((await onlyMain(d, g.R, H, "main")).result).toBe("error");
     }
+  });
+
+  test("a listing that leaves a branch out is an error, never a yes", async () => {
+    const g = joins(repo()), J = g.join([g.X, g.M2]);
+    const side = g.on(g.X, { "slip.txt": "s\n" }), back = g.join([side], `${g.X}^{tree}`);      // a line put in and taken out again
+    const K = g.join([J, back]), H = g.join([K, g.R]);
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why: NOT });
+    const out = `${H} ${K} ${g.R}\n${K} ${J} ${back}\n${J} ${g.X} ${g.M2}\n`;
+    const d = { git: (async (args, o) => args.includes("rev-list") && args.includes(`^${g.R}`) ? { code: 0, out, err: "" } : g.d.git(args, o)) as MergeDeps["git"] };
+    expect(await onlyMain(d, g.R, H, "main")).toEqual({ result: "error", why: "git listed the commits since the reviewed head in a shape it never should" });
   });
 
   test("it lands as a fast-forward, and its card shown again stands on the main it landed on; a slipped one doesn't land", async () => {

@@ -281,9 +281,10 @@ error, timeout, missing commit, shallow copy or answer in an unexpected shape re
   with exactly two parents, its second on `main`, or a one-parent commit. Or R was joined in from the side
   (Cain 0.35.43): then every commit that neither R nor `main` has, at most 50, is a merge of two parents, each on
   `main`, in R's history, or another such merge, and R isn't in `main` yet. One newest `main` holds every other one
-  merged and the one R came from. Each such merge is held to the rules below, and its exempt files hold no line that
-  neither parent has there, but for a version one step up. H is still held to a fresh merge of R with that
-  newest `main`. A step added after the review isn't taken in this shape.
+  merged and the one R came from. Each such merge is held to the rules below, and its exempt files are all git's own
+  merge, or byte for byte what is asked of H below, for the part of R and the `main` that merge holds. H is still
+  held to a fresh merge of R with that newest `main`. A step added after the review isn't taken in this shape.
+- The messages and authors of the merges and commits made after the review are not checked, in either shape.
 - Every three-way merge uses the one base `git merge-base --all` gives; a criss-cross refuses.
 - The exempt paths come from the base, R and that `main` only (never from H): for each App above,
   exactly `<app>/config.yaml`, `<app>/Dockerfile` and `<app>/CHANGELOG.md`, and for Harness its

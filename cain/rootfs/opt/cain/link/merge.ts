@@ -447,12 +447,13 @@ export async function inMain(d: MergeDeps, repo: string, head: string): Promise<
 //     must bring in main R's line doesn't have yet: one of an older main would count main's own changes as R's;
 //   - an App R changed with no step that H leaves without one refuses: two Apps that both lack one need a review.
 // R off H's first-parent line (Cain 0.35.43): R was joined in as a merge's second parent, or behind another join. H is then
-// judged by what it holds, not by the order of its joins (joined, noNewLine):
+// judged by what it holds, not by the order of its joins (joined, madeByRule):
 //   - every commit that neither R nor main has, WALK_MAX at most, is a merge of two parents, each on main, in R's history, or
 //     another such merge; R itself isn't in main;
 //   - one newest main holds every other main merged and the main R came from;
-//   - each merge is held as one on the chain is, and in the exempt paths it has no line that neither parent has there, but
-//     for a version one step up, since all of them reach main's history;
+//   - each merge is held as one on the chain is, and since all of them reach main's history, its exempt files are all git's own
+//     merge, or byte for byte what is asked of H, for the part of R and the main it holds itself. So no file or version in it
+//     comes from what another join made;
 //   - H is held to a fresh merge of R with that newest main, as above, whatever the merges between held. A step added after
 //     the review isn't taken.
 // A later main asks for a new number the same way: the step is always counted from the newest main merged.
@@ -576,7 +577,7 @@ async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: stri
 }
 
 // The commits since R when R isn't on H's first-parent line, and the newest main they merge. git lists what neither R
-// nor main has, so a parent that isn't in the list is in R's history or on main.
+// nor main has; a parent it doesn't list must be proven to be on main or in R's history.
 type Since = { chain: string[][]; newest: string };
 async function joined(d: G, r: string, h: string, m: string): Promise<Since> {
   if (await isAncestor(d, r, m)) refuse("the reviewed head is already in main, and isn't on this head's first-parent line");
@@ -587,25 +588,28 @@ async function joined(d: G, r: string, h: string, m: string): Promise<Since> {
   if (chain.length > WALK_MAX) refuse(`the reviewed head isn't on this head's first-parent line within ${WALK_MAX} commits`);
   if (chain.some((x) => x.length !== 3)) refuse(NOT_MAIN);             // a commit of its own, a root, or a merge of more than two
   const mine = new Set(chain.map((x) => x[0])), mains: string[] = [];
-  for (const p of new Set(chain.flatMap((x) => x.slice(1)))) if (!mine.has(p) && (await isAncestor(d, p, m))) mains.push(p);
+  for (const p of new Set(chain.flatMap((x) => x.slice(1)))) {
+    if (mine.has(p)) continue;
+    if (await isAncestor(d, p, m)) mains.push(p);
+    else if (!(await isAncestor(d, p, r))) broke("git listed the commits since the reviewed head in a shape it never should");
+  }
   let newest = await oneBase(d, r, m);                                 // the main R has: the newest merged must hold it too
   for (const p of mains) if (await isAncestor(d, newest, p)) newest = p;
   for (const p of mains) if (!(await isAncestor(d, p, newest))) refuse("it merges in two mains, and neither holds the other");
   return { chain, newest };
 }
-// In such a join, an exempt file may be neither parent's, and nothing else holds it to R and main: each of its lines must be
-// in that file in a parent, but for a version one step above one there.
-const NUMBERED = /^(## |version: ?"?|[ \t]*io\.hass\.version="|__version__ = ")(\d+\.\d+\.\d+)("?[ \t]*\\?\r?)$/;
-async function noNewLine(d: G, path: string, got: string, from: (string | undefined)[]): Promise<void> {
-  if (from.includes(got)) return;
-  const lines = async (e: string) => (await blobText(d, e.slice(-40), path)).split("\n");
-  const known = new Set<string>();
-  for (const e of from) if (e?.startsWith("100644 blob ")) for (const line of await lines(e)) {
-    known.add(line);
-    const v = NUMBERED.exec(line);
-    if (v) for (const k of ["patch", "minor", "major"] as const) known.add(v[1] + stepUp(v[2], k) + v[3]);
+// The exempt files of such a join c (got), redo being git's own merge of its parents: all of them redo's, or each exactly what
+// the part of R in c, merged with the newest main in c, asks for. Neither of those two commits is a join of the chain.
+async function madeByRule(d: G, c: string, r: string, newest: string, exempt: Set<string>, got: Map<string, string>, redo: Map<string, string>, conflicted: Set<string>): Promise<void> {
+  const plain = (p: string) => !!got.get(p)?.startsWith("100644 blob ");
+  const asGit = (p: string) => plain(p) && !conflicted.has(p) && got.get(p) === redo.get(p);
+  if ([...exempt].every(asGit)) return;
+  const part = await oneBase(d, c, r), n = await oneBase(d, c, newest);
+  const { want } = await releaseBook(d, await oneBase(d, part, n), part, n, await entries(d, n));   // n's entries: no step but R's own
+  for (const p of exempt) {
+    const w = want.get(p);
+    if (w ? got.get(p) !== `100644 blob ${w.oid}` : !asGit(p)) refuse(`a merge in it gives ${p} what neither git's own merge nor the release step gives`);
   }
-  if ((await lines(got)).some((line) => !known.has(line))) refuse(`a merge in it gives ${path} a line that is in neither side of it`);
 }
 
 // The commits since R and H itself, held to R and the newest main merged. joins: they came from joined.
@@ -626,11 +630,9 @@ async function held(d: G, r: string, h: string, { chain, newest }: Since, joins 
     if (p2) {
       const mt = await mergeTree(d, await oneBase(d, p1, p2), p1, p2);
       if ([...mt.conflicted].some((p) => !book.exempt.has(p))) refuse("a merge of main in it had conflicts, resolved by hand");
-      sameOutside(await entries(d, mt.tree), got, book.exempt, "a merge of main in it isn't the merge git makes by itself", !!book.added);
-      if (joins && book.exempt.size) {
-        const [e1, e2] = [await entries(d, p1), await entries(d, p2)];
-        for (const p of book.exempt) await noNewLine(d, p, got.get(p)!, [e1.get(p), e2.get(p)]);
-      }
+      const redo = await entries(d, mt.tree);
+      sameOutside(redo, got, book.exempt, "a merge of main in it isn't the merge git makes by itself", !!book.added);
+      if (joins && c !== h) await madeByRule(d, c, r, newest, book.exempt, got, redo, mt.conflicted);     // H's are held below
     } else {
       const before = await entries(d, p1);
       sameOutside(before, got, book.exempt, NOT_MAIN, !!book.added);
