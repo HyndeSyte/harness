@@ -63,9 +63,8 @@ def test_an_order_return_window_from_the_same_sender_still_goes_through(g, tmp_p
     read(g)
     assert g.engine.asked == [RETURN_SUBJECT]
     assert [r["what"] for r in rows(g)] == ["Amazon return: PC parts"]
-    # 0.29.17: a return window goes on Family, not his Gmail calendar (test_mail_returns_family.py).
-    assert g.ledger.db.execute("SELECT cal FROM mail_dates").fetchone()[0] == "family_auto"
-    assert g.google.live() == {}
+    # 0.29.17: a return window goes on Family; with Family not writable here (no calendar_changes), the old route.
+    assert len(g.google.live()) == 1
 
 
 def test_a_kind_named_in_the_file_is_skipped_without_a_build(g, tmp_path):

@@ -3,9 +3,10 @@
 ## 0.29.17
 
 - **Return deadlines from your mail now go on the Family calendar, not your Gmail calendar.** A last day to return something, drop off a return or get a refund lands on Family by itself: no card and no tap, a free all-day entry with no reminder, with the same title as before.
-- **You hear about it in the same message as your other mail dates,** under "On the Family calendar", with *Undo these*. Undo takes it off Family, unless you've changed it there.
-- **Nothing moves.** Return dates already on your Gmail calendar stay there. A return date that's already on Gmail or Family gets nothing new.
-- **It needs the `calendar_changes` option on.** While that's off, a return date waits, and it never goes on your Gmail.
+- **Only a real return.** A tax return, a return flight, a return to the office, a non-refundable offer, a price match or a warranty stays on your Gmail calendar. In an email with a return and some other deadline, only the return goes to Family.
+- **You hear about it in the same message as your other mail dates,** under "On the Family calendar", with *Undo these*. Undo takes it off Family, unless you've changed it there. If the `calendar_changes` option is off when you tap Undo, it waits until it's back on.
+- **Nothing moves by itself.** Return dates already on your Gmail calendar stay there. A return date that's already on Gmail or Family gets nothing new, even when two emails name it at once. When an email changes a return date, you get the usual Apply or Leave it card, on whichever calendar it's on.
+- **It needs the `calendar_changes` option on.** While that's off, a return date goes on your Gmail calendar as before. If Family can't be reached or turns it down, it keeps trying, and you get one message naming it after a day, or at once if it's 3 days away or closer.
 - **Everything else is as before:** deadlines, renewals, deliveries and appointments still go on your Gmail calendar, and the kids' school mail keeps its own Family card.
 
 ## 0.29.16
