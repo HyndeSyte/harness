@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ACTIONS_APP, addedNotes, land, onlyMain, type MergeDeps } from "../rootfs/opt/cain/link/merge";
+import { uncleanOf } from "../rootfs/opt/cain/link/core";
 import { MIN, NOV11_8AM, PR, rig, SHA1, SHA2 } from "./link-rig";
 
 setDefaultTimeout(120_000);
@@ -337,6 +338,21 @@ describe("the Ship card for it", () => {
       cut: { pass: true, reviewed: SHA2, last: "Reviewed: OpenAI, approve; Gemini, approve." } } as any);
     await expect(card()).rejects.toThrow("review 2026-11-11-cut is a cut check of the reviewed head, and a version step added after the review never follows a cut check");
     expect(r.posts()).toBe(0);
+  });
+  test("a clean review of the reviewed head must still be on record: none, or only other heads', refuses", async () => {
+    const clean = { id: "c", line: "Reviewed: OpenAI, approve; Gemini, approve.", finished_at: "", pr: PR, head: SHA2 } as any;
+    const NONE = "no review of the reviewed head is on record any more, and this head adds a version step no review saw: get a review of this head as it is now";
+    expect(uncleanOf([], SHA2)).toBe(NONE);
+    expect(uncleanOf([{ ...clean, head: SHA1 }, { ...clean, head: "e".repeat(40) }], SHA2)).toBe(NONE);
+    expect(uncleanOf([clean], SHA2)).toBeNull();
+    for (const list of [[], [{ id: "2026-11-11-round-1", line: "Reviewed: OpenAI, approve; Gemini, approve.", finished_at: new Date(NOV11_8AM - 1 * MIN).toISOString(), pr: PR, head: "e".repeat(40) }]]) {
+      const { r, card } = cardRig(), id = (await card()).message;
+      r.reviews.list = list as any;
+      await r.tap(JSON.parse(JSON.stringify(r.msg(id))), r.ids(id)[0]);
+      await r.link.whenLanded();
+      expect(r.github.main).not.toContain(SHA1);
+      expect(String(r.msg(id).content)).toContain(NONE.slice(0, 60));
+    }
   });
   test("a review turned to reject between the card and the tap stops the landing", async () => {
     const { r, card } = cardRig(), id = (await card()).message;

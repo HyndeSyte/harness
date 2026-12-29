@@ -1179,9 +1179,11 @@ export function cleanFor(line: string): boolean {
   return seats.every(Boolean) && ["OpenAI", "Gemini"].every((n) => seats.some((m) => m![1] === n && !m![2]));
 }
 // Every review on record of the reviewed head must be clean for a step to follow, not the named one alone (an older clean one
-// can't stand for a newer reject), and none may be a cut check: a step after review never follows one. The refusal, or null.
+// can't stand for a newer reject), none may be a cut check: a step after review never follows one, and at least one must be
+// on record (round 3): a list with none of that head stands for nothing. The refusal, or null.
 export function uncleanOf(list: Reviewed[], head: string): string | null {
-  const x = list.find((x) => x.head === head && (x.cut || !cleanFor(x.line)));
+  const mine = list.filter((x) => x.head === head), x = mine.find((x) => x.cut || !cleanFor(x.line));
+  if (!mine.length) return "no review of the reviewed head is on record any more, and this head adds a version step no review saw: get a review of this head as it is now";
   return !x ? null : x.cut ? `review ${x.id} is a cut check of the reviewed head, and a version step added after the review never follows a cut check: get a review of this head as it is now`
     : `review ${x.id} wasn't clean (every reviewer must approve, OpenAI and Gemini both among them, neither stood in for), and this head adds a version step no review saw: get a review of this head as it is now`;
 }
