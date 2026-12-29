@@ -254,7 +254,9 @@ describe("a version step added after the review", () => {
 
   test("the landing judges it again: a good step lands, one with anything more doesn't", async () => {
     const g = start(), files = g.step("0.5.2", [THEIRS, OLD]);
-    for (const [more, lands, clean] of [[{}, true, null], [{ "cain/code.ts": "more\n" }, false, null], [{}, false, "review x wasn't clean"]] as [Files, boolean, string | null][]) {
+    const reread = { why: "its reviews can't be read right now", again: true };
+    for (const [more, lands, clean] of [[{}, true, null], [{ "cain/code.ts": "more\n" }, false, null], [{}, false, { why: "review x wasn't clean", again: false }], [{}, false, reread]] as
+      [Files, boolean, { why: string; again: boolean } | null][]) {
       const H = g.commit([g.M], { ...files, ...more }), repoName = "HyndeSyte/harness";
       const origin = repo(), link = repo();
       origin.git(["config", "uploadpack.allowAnySHA1InWant", "true"]);
@@ -266,7 +268,7 @@ describe("a version step added after the review", () => {
         if (path.includes("/check-runs")) return { status: 200, body: { total_count: mine.length, check_runs: mine } };
         return path.includes("/actions/runs?") ? { status: 200, body: { total_count: 0, workflow_runs: [] } } : { status: 404, body: null };
       } }, { repo: repoName, pr: 13, head: H, reviewed: g.R, clean: () => clean });
-      expect(r).toMatchObject(lands ? { ok: true, already: false } : { ok: false, again: false, ...(clean ? { why: clean } : {}) });
+      expect(r).toMatchObject(lands ? { ok: true, already: false } : { ok: false, again: false, ...clean });      // a read failure is tried again
       expect(origin.git(["rev-parse", "main"])).toBe(lands ? H : g.N);
     }
   });
@@ -362,6 +364,15 @@ describe("the Ship card for it", () => {
     expect(r.github.landings).toEqual([{ pr: PR, head: SHA1, reviewed: SHA2 }]);
     expect(r.github.main).not.toContain(SHA1);
     expect(String(r.msg(id).content)).toContain("review 2026-11-11-round-4 wasn't clean");
+  });
+  test("reviews that can't be read at the tap leave it waiting to try again, not refused", async () => {
+    const { r, card } = cardRig(), id = (await card()).message;
+    r.reviews.list = null;
+    await r.tap(JSON.parse(JSON.stringify(r.msg(id))), r.ids(id)[0]);
+    await r.link.whenLanded();
+    expect(r.github.main).not.toContain(SHA1);
+    expect(String(r.msg(id).content)).toContain("Waiting: its reviews can't be read right now, and it adds a version step no review saw. It lands by itself as soon as it can.");
+    expect(String(r.msg(id).content)).not.toContain("Not shipped");
   });
   test("a card that can't be built with them is refused, never sent without them", async () => {
     const { r, card } = cardRig();

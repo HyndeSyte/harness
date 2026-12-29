@@ -184,11 +184,11 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
       write: (stopped: boolean, at: number) => { stop.stopped = stopped; stop.at = at; },
     },
     signShip: opts.noKey ? undefined : (claim: any) => makeToken(claim, (d) => edSign(null, d, SHIP_KEYS.privateKey)),
-    land: opts.noDeployKey ? undefined : async (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean; clean?: () => string | null }): Promise<Landed> => {
+    land: opts.noDeployKey ? undefined : async (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean; clean?: () => { why: string; again: boolean } | null }): Promise<Landed> => {
       github.landings.push({ pr: l.pr, head: l.head, ...(l.reviewed ? { reviewed: l.reviewed } : {}) });
       // As merge.ts land: a version step added after the review asks whether its reviews are still clean.
-      const unclean = github.onlyMain?.result === "yes" && github.onlyMain.added ? (l.clean ? l.clean() : "no clean") : null;
-      if (unclean) return { ok: false, why: unclean, again: false };
+      const unclean = github.onlyMain?.result === "yes" && github.onlyMain.added ? (l.clean ? l.clean() : { why: "no clean", again: false }) : null;
+      if (unclean) return { ok: false, ...unclean };
       if (github.hold) await new Promise<void>((ok) => landWaiting.push(ok));
       const next = github.answers.shift();
       if (next) { if (next.ok) github.main.push(l.head); return next; }
