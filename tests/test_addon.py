@@ -715,7 +715,8 @@ def test_no_stop_is_silent(tmp_path):
     for line in sets:
         assert re.search(r"\bstop_kind=[a-z-]+", line), line
     kinds = set(re.findall(r"\bstop_kind=([a-z-]+)", run))
-    assert kinds == {"setup", "breach", "switch-stopped", "switch-blocked", "switch-restart", "restart", "damaged"}
+    # Cain 0.35.41: settings, the managed settings not as the image was built (lock.sh settings-hash).
+    assert kinds == {"setup", "settings", "breach", "switch-stopped", "switch-blocked", "switch-restart", "restart", "damaged"}
     told = set(re.findall(r'notice\.sh" tell ([a-z-]+)', run)) | set(re.findall(r"\bkind=(switch-[a-z]+)", run))
     # Cain 0.15.0: the channel watchdog names the plugin's server apart from his channel going down.
     assert told == {"exited", "switch-failed", "switch-waits", "held", "session", "breach", "channel", "server-gone"}
@@ -1103,7 +1104,9 @@ def test_each_failed_switch_reaches_dane_once_as_he_really_runs(tmp_path):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / "bun").write_text('#!/bin/bash\ncase "$2" in container-id) echo "boot:1";;\n'
-                                'may-retry) [ "$(wc -l < "$3" 2>/dev/null || echo 0)" -lt 3 ];; write-state) printf %s "$4" > "$3";; *) exit 0;; esac\n')
+                                'may-retry) [ "$(wc -l < "$3" 2>/dev/null || echo 0)" -lt 3 ];; write-state) printf %s "$4" > "$3";;\n'
+                                # Cain 0.35.41: a failure's line carries its run-time stamp (c1/tools.ts failLine)
+                                'fail-add) printf "2026-12-29T00:00:00Z run=boot:1@0 %s\\n" "$4" >> "$3";; *) exit 0;; esac\n')
     (bindir / "bun").chmod(0o755)
     (data / "link/specialist-signs").write_text("1")
     env = {"STUB_DATA": data.as_posix(), "STUB_VERSION": "0.12.0", "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"}
