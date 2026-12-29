@@ -35,6 +35,7 @@ import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
 import { clearDevice, dropCalendar, getOptions, keepCalendar, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
 import { LifeContext, useLifeLive } from "./life-live";
+import { prove } from "./lock";
 import { forgetSeen, OwedContext, useOwedLive } from "./owed-live";
 import { floorOf, forgetFloors } from "./sealed-live";
 import type { Board, Row } from "./snapshot";
@@ -63,6 +64,7 @@ export interface Answering {
   startOver: () => void;
   choose: (row: Row, index: number) => void;
   clear: (group: Group) => void;
+  prove: (() => Promise<boolean>) | null; // asks for this device's passkey, to open the lock (lock.ts). null: it has none
 }
 
 const noop = () => {};
@@ -79,6 +81,7 @@ export const ANSWERING_OFF: Answering = {
   startOver: noop,
   choose: noop,
   clear: noop,
+  prove: null,
 };
 export const AnsweringContext = createContext<Answering>(ANSWERING_OFF);
 export const useAnswering = () => useContext(AnsweringContext);
@@ -355,7 +358,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
 
   const homeTip = phase !== "ready" && isAppleTouch(env.ua, env.touchPoints) && !env.standalone && flags.tip !== "shown";
   const code = device && enrollment === "yours" ? device.code : null;
-  const value: Answering = { phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp, startOver, choose, clear };
+  const value: Answering = { phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp, startOver, choose, clear, prove: device && !removed ? () => prove(env.credentials, device.credential) : null };
   const talking = useTalkingLive({ ls: env.ls, device, phase, talk: board?.talk, results: board?.answers, refetch: q.refetch, now });
   const sealed = { device, phase, removed, ls: env.ls, board: !!board, inbox: board?.talk?.inbox, now };
   const calendar = useCalendarLive({ ...sealed, copy: env.store });

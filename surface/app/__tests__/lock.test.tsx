@@ -1,0 +1,187 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
+import type { Answering } from "../src/answering";
+import { makeFixture, makeLife } from "../src/dev/fixture";
+import { lanes } from "../src/life";
+import { AWAY_MS, isLocked, prove, saysYes, shut, unlock } from "../src/lock";
+import { toBoard } from "../src/snapshot";
+
+// The lock: what opens it, what never does, when it shuts, and that nothing behind it is on the page before then.
+let mockK = "";
+let mockPath = "";
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({ k: mockK, id: "health" }), usePathname: () => mockPath, Redirect: () => null }));
+const mockNow = new Date(2027, 0, 5, 9, 0);
+const mockBoard = toBoard(makeFixture(mockNow));
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));
+const mockLife = makeLife(mockNow);
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: "open", body: mockLife, reason: null, offline: false, busy: false, refresh: async () => {} }, things: mockLife.things }) }));
+let mockDoor: Pick<Answering, "phase" | "prove"> = { phase: "ready", prove: null };
+jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering"), useAnswering: () => ({ ...jest.requireActual("../src/answering").ANSWERING_OFF, ...mockDoor }) }));
+
+import Area from "../src/app/area/[id]";
+import { LockWatch } from "../src/components/Lock";
+import { SheetProvider } from "../src/sheet";
+import { ToastProvider } from "../src/toast";
+
+const mine = lanes(mockLife.things, mockLife.duties, "2027-01-05").find((l) => l.a === "health")!;
+const one = mockLife.things.find((x) => x.t === "Book a check-up")!;
+const PAGES: Record<string, () => React.JSX.Element> = { area: () => <Area /> };
+const show = (page: string) => {
+  [mockK, mockPath] = [one.k, `/${page}/${page === "decide" ? one.k : "health"}`];
+  render(
+    <SafeAreaProvider>
+      <ToastProvider>
+        <SheetProvider>
+          <LockWatch />
+          {PAGES[page]()}
+        </SheetProvider>
+      </ToastProvider>
+    </SafeAreaProvider>,
+  );
+};
+const press = () => act(async () => void fireEvent.click(screen.getByTestId("unlock")));
+const locked = () => screen.queryByText("This is locked") !== null;
+// Nothing of any health thing, in words, labels or anything else on the page.
+const nothing = () => {
+  const html = document.documentElement.outerHTML;
+  for (const t of mockLife.things.filter((x) => x.a === "health")) for (const s of [t.t, t.k]) expect(html).not.toContain(s);
+  expect(html).not.toContain(mine.name);
+};
+let seen: DocumentState = "visible";
+type DocumentState = "visible" | "hidden";
+const turn = (to: DocumentState) => act(() => ((seen = to), void document.dispatchEvent(new Event("visibilitychange"))));
+beforeAll(() => Object.defineProperty(document, "visibilityState", { configurable: true, get: () => seen }));
+beforeEach(() => void (mockDoor = { phase: "ready", prove: async () => true }));
+afterEach(() => (cleanup(), act(shut), (seen = "visible"), jest.useRealTimers()));
+
+// What a passkey sends back, with any part of it wrong.
+const enc = new TextEncoder();
+const ID = toBase64url(new Uint8Array([1, 2, 3]));
+const asked = new Uint8Array(32).fill(7);
+const like = <T,>(v: unknown): T => v as T;
+async function reply(over: { id?: string; type?: string; origin?: string; challenge?: string; site?: string; flags?: number; short?: boolean } = {}, challenge = asked) {
+  const said = { type: over.type ?? "webauthn.get", challenge: over.challenge ?? toBase64url(challenge), origin: over.origin ?? SITE_ORIGIN };
+  const site = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(over.site ?? RP_ID)));
+  const auth = new Uint8Array([...site, over.flags ?? 0x05, 0, 0, 0, 0]);
+  const rawId = over.id ? enc.encode(over.id) : new Uint8Array([1, 2, 3]);
+  return like<Credential>({ rawId, response: { clientDataJSON: enc.encode(JSON.stringify(said)), authenticatorData: over.short ? auth.slice(0, 36) : auth } });
+}
+
+test("only this passkey's answer to this question, here, with him verified, is a yes", async () => {
+  expect(await saysYes(await reply(), ID, asked)).toBe(true);
+  // Present without being verified (no Face ID) is a no.
+  for (const wrong of [{ flags: 0x01 }, { flags: 0x04 }, { id: "other" }, { type: "webauthn.create" }, { origin: "https://elsewhere.example" }, { challenge: "AAAA" }, { site: "elsewhere.example" }, { short: true }])
+    expect([wrong, await saysYes(await reply(wrong), ID, asked)]).toEqual([wrong, false]);
+  expect(await saysYes(null, ID, asked)).toBe(false);
+  expect(await saysYes(like<Credential>({ rawId: new Uint8Array([1, 2, 3]) }), ID, asked)).toBe(false);
+});
+test("it asks inside the tap, for the one passkey, verification required, a new question each time", async () => {
+  const get = jest.fn(async (o?: CredentialRequestOptions) => reply({}, new Uint8Array(like<ArrayBuffer>(o!.publicKey!.challenge))));
+  const first = prove({ get }, ID);
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(await first).toBe(true);
+  await prove({ get }, ID);
+  const [a, b] = get.mock.calls.map(([o]) => o!.publicKey!);
+  expect(a).toMatchObject({ userVerification: "required", rpId: RP_ID });
+  expect(a.allowCredentials!.map((c) => toBase64url(new Uint8Array(like<ArrayBuffer>(c.id))))).toEqual([ID]);
+  expect(toBase64url(new Uint8Array(like<ArrayBuffer>(a.challenge)))).not.toBe(toBase64url(new Uint8Array(like<ArrayBuffer>(b.challenge))));
+  expect(await prove({ get: async () => Promise.reject(new Error("cancelled")) }, ID)).toBe(false);
+  expect(
+    await prove(
+      {
+        get: () => {
+          throw new Error("no such thing");
+        },
+      },
+      ID,
+    ),
+  ).toBe(false);
+});
+test.each(Object.keys(PAGES))("%s: nothing of it is on the page until the lock opens", async (page) => {
+  show(page);
+  expect(locked()).toBe(true);
+  nothing();
+  await press();
+  expect(locked()).toBe(false);
+  expect(screen.queryByTestId("unlock")).toBeNull();
+});
+test("money's things stay open; only health is behind it", () => {
+  expect(["health", "money", "farm", null, undefined].map(isLocked)).toEqual([true, false, false, false, false]);
+});
+test("cancelled, it says it is still locked, and the one button tries again", async () => {
+  let yes = false;
+  mockDoor.prove = async () => yes;
+  show("area");
+  await press();
+  expect(screen.getByText("It didn't open, so it is still locked.")).toBeTruthy();
+  expect(screen.getByTestId("unlock").textContent).toBe("Try again");
+  nothing();
+  yes = true;
+  await press();
+  expect(locked()).toBe(false);
+});
+test("with no passkey here it says so and has no button", () => {
+  for (const [phase, says] of [["none", /no passkey for the site/], ["off", /can't use a passkey/]] as const) {
+    mockDoor = { phase, prove: null };
+    show("area");
+    expect(document.body.textContent).toMatch(says);
+    expect(screen.queryByTestId("unlock")).toBeNull();
+    nothing();
+    cleanup();
+  }
+});
+test("a yes that comes after it was shut opens nothing", async () => {
+  let say = (_: boolean) => {};
+  const asking = unlock(() => new Promise<boolean>((r) => (say = r)));
+  act(shut);
+  say(true);
+  await asking;
+  show("area");
+  expect(locked()).toBe(true);
+});
+describe("away", () => {
+  const cover = () => document.getElementById("cover");
+  const open = async () => {
+    show("area");
+    await press();
+    jest.useFakeTimers({ now: mockNow });
+  };
+  test("out of sight it is covered at once; back within two minutes it is still open and uncovered", async () => {
+    await open();
+    turn("hidden");
+    expect(cover()).not.toBeNull();
+    act(() => void jest.advanceTimersByTime(AWAY_MS - 1000));
+    turn("visible");
+    act(() => void jest.advanceTimersByTime(100));
+    expect([locked(), cover()]).toEqual([false, null]);
+  });
+  test("two minutes away shuts it while still away", async () => {
+    await open();
+    turn("hidden");
+    act(() => void jest.advanceTimersByTime(AWAY_MS));
+    expect(locked()).toBe(true);
+    nothing();
+  });
+  test("a phone that stopped its timers shuts it on the way back, before the cover comes off; so does a clock set back", async () => {
+    for (const by of [AWAY_MS, -60_000]) {
+      await open();
+      turn("hidden");
+      jest.setSystemTime(mockNow.getTime() + by);
+      expect(locked()).toBe(false);
+      turn("visible");
+      expect(locked()).toBe(true);
+      expect(cover()).not.toBeNull();
+      nothing();
+      act(() => void jest.advanceTimersByTime(100));
+      expect(cover()).toBeNull();
+      cleanup();
+      jest.useRealTimers();
+    }
+  });
+  test("a locked page needs no cover", () => {
+    show("area");
+    turn("hidden");
+    expect(cover()).toBeNull();
+  });
+});

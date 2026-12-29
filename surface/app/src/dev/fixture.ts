@@ -117,6 +117,11 @@ export function makeDays(now: Date): DaysAhead {
 // A list put on the page by whoever drives it (`surfaceLife` on the window) is shown instead, so a real one can be looked at
 // here without being served or written anywhere.
 export const sampleLife = (now: Date): Life => (globalThis as { surfaceLife?: Life }).surfaceLife ?? makeLife(now);
+// The lock's stand-in: it says yes, or no, or ("none") that this device has no passkey, by `surfaceLock` on the window.
+export function sampleProve(): (() => Promise<boolean>) | null {
+  const how = () => (globalThis as { surfaceLock?: "no" | "none" }).surfaceLock;
+  return how() === "none" ? null : async () => how() !== "no";
+}
 export function makeLife(now: Date): Life {
   const on = (n: number) => new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + n)).toISOString().slice(0, 10);
   const things: Thing[] = [];

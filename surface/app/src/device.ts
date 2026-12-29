@@ -12,7 +12,6 @@ import {
   deviceIdOf,
   enrollCode,
   envelopeProblem,
-  fromBase64url,
   PURPOSE_ENROLL,
   RP_ID,
   signWithDevice,
@@ -25,6 +24,7 @@ import {
 import { type Parcel, parcelProblem, replaces } from "../../shared/calendar";
 import { toBase64 } from "../../shared/canonical";
 import { makeBoxPair } from "../../shared/talk";
+import { askFor } from "./lock";
 import { browserOf, challengeNow, DEVICES_PATH, newNonce, postEnvelope, systemOf, type Failure, type Posted } from "./answers";
 import { spent } from "./sealed-keep";
 
@@ -263,14 +263,4 @@ export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
 
 // The passkey request for a strong answer: its challenge the answer's own hash (worked out with no await),
 // only this device's passkey, Face ID or Windows Hello required.
-export function getOptions(a: Answer, credential: string): CredentialRequestOptions {
-  return {
-    publicKey: {
-      challenge: new Uint8Array(challengeNow(a)),
-      allowCredentials: [{ type: "public-key", id: new Uint8Array(fromBase64url(credential)) }],
-      userVerification: "required",
-      rpId: RP_ID,
-      timeout: 120_000,
-    },
-  };
-}
+export const getOptions = (a: Answer, credential: string): CredentialRequestOptions => askFor(new Uint8Array(challengeNow(a)), credential);

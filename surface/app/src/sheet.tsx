@@ -8,6 +8,7 @@ import { Platform, StyleSheet, View, useWindowDimensions, type HostInstance } fr
 import { usePathname } from "expo-router";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Behind } from "./components/Lock";
 import { CloseButton, EventSheet, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/Sheets";
 import { useCalendar } from "./calendar-live";
 import { useBoard } from "./data";
@@ -109,7 +110,7 @@ export function SheetProvider({ children }: { children: ReactNode }) {
           ) : state.kind === "event" ? (
             <EventSheet k={state.k} />
           ) : item ? (
-            <ItemSheet item={item} board={live ?? state.board} now={now} onTalk={talkAbout} />
+            <Behind area={item.area}>{() => <ItemSheet item={item} board={live ?? state.board} now={now} onTalk={talkAbout} />}</Behind>
           ) : null}
         </Host>
       ) : null}

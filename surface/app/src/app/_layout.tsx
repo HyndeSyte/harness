@@ -11,6 +11,7 @@ import { AnsweringProvider } from "../answering";
 import { AlertTaps } from "../components/Alerts";
 import { seedBack } from "../components/Back";
 import { Frame } from "../components/Frame";
+import { LockWatch } from "../components/Lock";
 import { Press } from "../components/Press";
 import { TalkBar } from "../components/TalkBar";
 import { FontScale, T } from "../components/Text";
@@ -65,6 +66,7 @@ export default function Layout() {
                 <ToastProvider>
                   <BottomSheetModalProvider>
                     <SheetProvider>
+                      <LockWatch />
                       <StatusBar style={theme.dark ? "light" : "dark"} />
                       {fontsLoaded || fontError ? (
                         <Frame>

@@ -1031,6 +1031,24 @@ it holds to: a last day never moves, a guess is said to be one, a part of his li
 on Today money is only "needs a look" and health isn't named at all, and nothing of either is read aloud. Pages read it by
 `app/src/life-now.ts`: the sealed copy on the device, or made-up things in the developer build.
 
+### The lock
+
+Health opens with Face ID or Windows Hello (`app/src/lock.ts`, `app/src/components/Lock.tsx`): its page, its set-aside list, a
+health thing's decision and sheet, and the older `/area/health` and an item's sheet. Money's balances and spending go behind the
+same lock when they come; its things and dates stay open. It asks for the passkey the device already answers with, by its id and
+with verification required, and checks the site, the question, the passkey and the "present" and "verified" marks in what
+comes back. No new key, nothing stored, and nothing is sent anywhere. Open is held in memory: closing the site shuts it, and so do
+two minutes away. Cancelled or failed, it stays shut with one button. With no passkey on the device it says so and stays shut;
+there is no other way in. A locked page is given nothing of what it hides. While the site is out of sight and the lock is open, a
+plain cover hides the page, so the phone's app switcher has only that to picture, if the browser draws it in time.
+
+- **It protects** against someone holding his phone while it is unlocked.
+- **It doesn't protect** the list itself. The device opens the sealed list with its own key before the lock is asked, so
+  someone who can run code in his browser or take its unlocked key store gets past it. The passkey's signature isn't checked
+  (its public key is kept at home, and only this page asked), so it is a door on the page, not a second key on the data.
+- **Outside it:** a health matter that shows on the older pages (the board's lists and cards, the calendar, his mail), which have
+  their own rules; a screenshot; and the word "health" in the address of the page itself.
+
 ### The look
 
 One set of tokens in `app/src/theme.ts`, and every screen is built from the pieces in

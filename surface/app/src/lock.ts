@@ -1,0 +1,119 @@
+// The lock on what is private: health now, Money's sums when they come. It opens with the passkey this device already
+// answers with, and Face ID or Windows Hello must have said yes. Open is held in memory only: closing the site or two
+// minutes away from it shuts it again.
+//
+// What it is for: someone holding his phone while it is unlocked. What it is not: a guard on the list itself. The list is
+// opened on the device with the device's own key, before this lock is asked, so someone who can run code in this browser,
+// or take its unlocked key store, gets past it. The passkey's own signature isn't checked either: its public key is kept
+// at home, not here, and nobody but this page asked. The older pages (the board, the calendar, his mail) are outside it.
+import { useSyncExternalStore } from "react";
+import { fromBase64url, RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
+
+export const AWAY_MS = 2 * 60_000;
+export const isLocked = (area: string | null | undefined) => area === "health";
+
+// One passkey, asked for by its id, with Face ID or Windows Hello required.
+export function askFor(challenge: Uint8Array<ArrayBuffer>, credential: string): CredentialRequestOptions {
+  return {
+    publicKey: {
+      challenge,
+      allowCredentials: [{ type: "public-key", id: new Uint8Array(fromBase64url(credential)) }],
+      userVerification: "required",
+      rpId: RP_ID,
+      timeout: 120_000,
+    },
+  };
+}
+
+const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
+type Got = { rawId?: ArrayBuffer; response?: { clientDataJSON?: ArrayBuffer; authenticatorData?: ArrayBuffer } };
+// Whether what came back is this passkey's answer to this question, on this site, with him present and verified.
+export async function saysYes(got: Credential | null, credential: string, challenge: Uint8Array): Promise<boolean> {
+  try {
+    const { rawId, response } = (got ?? {}) as Got;
+    if (!rawId || !response?.clientDataJSON || !response.authenticatorData) return false;
+    if (toBase64url(new Uint8Array(rawId)) !== credential) return false;
+    const said: { type?: unknown; origin?: unknown; challenge?: unknown } = JSON.parse(new TextDecoder().decode(response.clientDataJSON));
+    if (said.type !== "webauthn.get" || said.origin !== SITE_ORIGIN || said.challenge !== toBase64url(challenge)) return false;
+    const auth = new Uint8Array(response.authenticatorData);
+    const site = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(RP_ID)));
+    return auth.length >= 37 && same(auth.slice(0, 32), site) && (auth[32] & 0x05) === 0x05;
+  } catch {
+    return false;
+  }
+}
+// Called inside the tap itself, with nothing awaited before the browser is asked: Safari wants that.
+export function prove(credentials: Pick<CredentialsContainer, "get">, credential: string): Promise<boolean> {
+  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  try {
+    return credentials.get(askFor(challenge, credential)).then(
+      (got) => saysYes(got, credential, challenge),
+      () => false,
+    );
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+
+export type State = "shut" | "asking" | "failed" | "open";
+let state: State = "shut";
+const now = (): State => state;
+const hearing = new Set<() => void>();
+const set = (to: State) => {
+  if (state === to) return;
+  state = to;
+  hearing.forEach((f) => f());
+};
+const hear = (f: () => void) => {
+  hearing.add(f);
+  return () => void hearing.delete(f);
+};
+export const useLock = (): State => useSyncExternalStore(hear, now, () => "shut");
+export const shut = () => set("shut");
+export async function unlock(ask: () => Promise<boolean>): Promise<void> {
+  if (state === "open" || state === "asking") return;
+  set("asking");
+  const yes = await ask().catch(() => false);
+  // Shut again while it was asking: a late yes opens nothing.
+  if (now() === "asking") set(yes ? "open" : "failed");
+}
+
+const COVER = "cover";
+// Watches the site going out of sight. While it is, and the lock is open, a plain sheet covers the page, so the picture the
+// phone keeps for its app switcher shows none of it, as far as the browser draws it in time. Coming back, the lock is
+// settled first and the cover taken off after. The clock is read then, since a phone stops timers in the background.
+export function watchAway(color: () => string): () => void {
+  let left: { wall: number; steady: number } | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const out = () => {
+    if (left) return;
+    left = { wall: Date.now(), steady: performance.now() };
+    if (state === "shut") return;
+    timer = setTimeout(shut, AWAY_MS);
+    if (document.getElementById(COVER)) return;
+    const over = document.createElement("div");
+    over.id = COVER;
+    over.style.cssText = `position:fixed;inset:0;z-index:2147483647;background:${color()}`;
+    document.body.appendChild(over);
+  };
+  const back = () => {
+    if (!left) return;
+    const [wall, steady] = [Date.now() - left.wall, performance.now() - left.steady];
+    left = null;
+    clearTimeout(timer);
+    // A clock set back while he was away proves nothing, so it shuts.
+    if (wall < 0 || Math.max(wall, steady) >= AWAY_MS) shut();
+    requestAnimationFrame(() => requestAnimationFrame(() => (left ? undefined : document.getElementById(COVER)?.remove())));
+  };
+  const turn = () => (document.visibilityState === "hidden" ? out() : back());
+  document.addEventListener("visibilitychange", turn);
+  window.addEventListener("pagehide", out);
+  window.addEventListener("pageshow", back);
+  return () => {
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", turn);
+    window.removeEventListener("pagehide", out);
+    window.removeEventListener("pageshow", back);
+    document.getElementById(COVER)?.remove();
+  };
+}
