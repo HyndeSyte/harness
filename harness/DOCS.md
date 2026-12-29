@@ -1603,8 +1603,9 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   has no day. Words like "day", "class" or the school's name don't count. A sentence with
   another day that names nothing, like "Nov 16: new date" or "The new date is the 16th", keeps the card for all of the email's
   dates, whatever the second reader says. Its words don't count when they're days, times, small words like "the" or "new", or
-  the name of the date itself or of something found for another day.
-- A changed day in a sentence with other words of its own, like "The fair is now Nov 16", rests on the second reader alone.
+  the name of the date itself or of something found for another day. So does the name of anything found beside a day that
+  isn't its own, like "The fair is now Nov 16", even when that day is only a rehearsal.
+- A changed day that doesn't repeat a name, like "We'll hold it on Nov 16 instead", rests on the second reader alone.
   To code it looks like any other thing on another day, such as "Teachers train on Nov 13", which holds nothing.
 - No word like "cancelled", "moved" or "delayed" stands anywhere in the email's own words or its subject. One keeps the card
   for all of its dates. Harness knows a fixed list of these. Any other way to say it is for the two readers to catch.
