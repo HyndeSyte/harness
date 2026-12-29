@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.16
+
+- **Nothing looks different yet, and no reminder is sent.** This is the calendar half of reminders on your phone. Harness can now tell your site how many minutes before each event your own calendar alerts you, or that you chose no alert.
+- **It needs a small script in your Google account,** because Google shows your alert settings to you only. Until that script is there, Harness sends no minutes and says nothing about it.
+- **Harness never guesses.** If the script's answer is missing, damaged or over 12 hours old, no event has minutes. An event you just changed has none until the script looks again, 15 minutes at most.
+- **If the script worked once and stops, Harness's health says so,** and that clears by itself when it answers again.
+- **The script keeps its answer in one private entry on January 1, 2001 on your Gmail calendar.** Harness never shows, copies or counts that entry.
+
 ## 0.29.15
 
 - **One live test can turn on Yes, Maybe and No on your site.** It runs only on your tap. Cain asks for a card that says what is mailed between which two of your own addresses. When you tap Go ahead, Harness makes one meeting, answers it, reads the answer on both sides, deletes the meeting and tells you: it works, or it doesn't. If it works, your site gets its buttons at once; if not, it stays as it is. A second run needs a second card. A new Google key or another calendar needs a new test; an ordinary update doesn't.
