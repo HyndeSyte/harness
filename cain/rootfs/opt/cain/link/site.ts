@@ -32,7 +32,7 @@
 // A reply with no reply_to still never joins.
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   type Answer, bytesOf, CLOCK_SKEW_MS, DEVICE_LAPSE_MS, deviceIdOf, deviceLabel, type Enroll, enrollCode, envelopeProblem,
   NONCE_KEEP_MS, type QueueEntry, verifyAssertion, verifyDeviceSig,
@@ -41,8 +41,10 @@ import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
 import { isMoment } from "../surface/shared/calendar";
 import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, offerOf, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
+import { type Act, ACT_SAID, type SignedAct } from "../surface/shared/act";
 import { type SignedTap, tapSettled, TAP_WORDS } from "../surface/shared/tap";
 import type { CalendarKept } from "./calendar";
+import type { ActEnd } from "./act";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
 import { atAfter, type Kept, KEPT_MAX, type Owed, pruneTalk, receiptGone, receiptsIn, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
 
@@ -92,10 +94,11 @@ interface SiteState { cursor: number; acked?: number; nonces: Record<string, num
 // `tap`: it is his tap on a thing his site shows, as his device signed it, with the key and label it checked out under; here
 // only until the calendar App has settled it. `replied`: why it wasn't taken is in his talk.
 export interface Posted { id: string; chat_id: string; user: string; user_id: string }
-interface Posting { at: number; env: string; posted?: Posted; kept?: boolean; dropped?: boolean; tap?: SignedTap & { key: string; label: string }; replied?: boolean }
+interface Posting { at: number; env: string; act?: true; posted?: Posted; kept?: boolean; dropped?: boolean; tap?: SignedTap & { key: string; label: string }; replied?: boolean }
 const isPosted = (p: any): p is Posted =>
   !!p && typeof p === "object" && ["id", "chat_id", "user", "user_id"].every((k) => typeof p[k] === "string" && p[k].length > 0);
 // A tap whose copy his DM has: it waits for the calendar App's word however long that takes (retryStuck, stuckAlarm).
+// A tap on his own list ends only by its own rules (act.ts), so it is never given up on here.
 const tapWaits = (p: Posting | undefined): boolean => !!p?.tap && isPosted(p.posted);
 // The digest of a signed talk envelope, as the posting marker keeps it.
 export const envelopeDigest = (b: TalkEnvelope) => createHash("sha256").update(canonical(b)).digest("hex");
@@ -122,7 +125,18 @@ function writeSecret(path: string, text: string | Uint8Array): void {
   chmodSync(tmp, 0o600);
   renameSync(tmp, path);
 }
-const readJson = <T>(path: string, d: T): T => { try { return JSON.parse(readFileSync(path, "utf8")) as T; } catch { return d; } };
+// A file of the link's that is there and can't be read now. Nothing is saved over it: what needs it stops, and is tried again.
+export class Unread extends Error {}
+// Its bytes; null only when there is none.
+function bytesAt(path: string): Buffer | null {
+  try { return readFileSync(path); }
+  catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return null;
+    throw new Unread(`${basename(path)} can't be read (${code})`);
+  }
+}
+const parsed = (b: Buffer | null): unknown => { try { return b && JSON.parse(b.toString("utf8")); } catch { return null; } };
 
 // The Worker's x-surface-reads header (surface/worker/src/worker.ts READS_HEADER): the snapshot versions it reads.
 export const READS_HEADER = "x-surface-reads";
@@ -130,7 +144,16 @@ export const readsVersion = (h: string | null, n: number): boolean => typeof h =
 export const readsSeven = (h: string | null): boolean => readsVersion(h, 7);
 
 export class SiteStore {
-  constructor(readonly dir: string) {}
+  constructor(readonly dir: string, private log: (line: string) => void = (line) => console.log(line)) {}
+  // What a file holds, or null when there is none. One that reads but isn't what it should be is set aside as .bad, so
+  // the next save loses nothing; one that can't be read, or set aside, throws.
+  private kept<T>(path: string, ok: (v: any) => boolean): T | null {
+    const b = bytesAt(path), v = parsed(b);
+    if (!b || ok(v)) return v as T | null;
+    try { renameSync(path, `${path}.bad`); } catch { throw new Unread(`${basename(path)} is damaged and can't be set aside`); }
+    this.log(`[cain] link: ${basename(path)} is damaged: set aside as ${basename(path)}.bad, and begun again`);
+    return null;
+  }
   get keyPath() { return join(this.dir, "site-key"); }
   get devicesPath() { return join(this.dir, "devices.json"); }
   get sitePath() { return join(this.dir, "site.json"); }
@@ -159,17 +182,21 @@ export class SiteStore {
   key(): Uint8Array | null {
     if (this.keyCache) return this.keyCache;
     try {
-      if (!existsSync(this.keyPath)) writeSecret(this.keyPath, randomBytes(32));
+      if (!bytesAt(this.keyPath)) writeSecret(this.keyPath, randomBytes(32));
       const k = new Uint8Array(readFileSync(this.keyPath));
       if (k.length !== 32) return null;
       return (this.keyCache = k);
     } catch { return null; }
   }
-  devices(): Device[] { return this.devicesRead().list; }
+  // Throws while any of the three can't be read.
+  readable(): void { this.state(); this.site(); this.kept(this.devicesPath, Array.isArray); }
+  devices(): Device[] { return (this.kept<Device[]>(this.devicesPath, Array.isArray) ?? []).filter((x) => isDeviceId(x?.id)); }
   // `known` is false when that list can't be trusted: no file yet, a damaged one, or one with a device in it, or all of
   // it, that isn't whole. What names no device costs only itself.
   devicesRead(): { list: Device[]; known: boolean } {
-    const d = readJson<unknown>(this.devicesPath, null), list = Array.isArray(d) ? (d as Device[]).filter((x) => isDeviceId(x?.id)) : [];
+    let d: Device[] | null = null;
+    try { d = this.kept<Device[]>(this.devicesPath, Array.isArray); } catch { /* not known */ }
+    const list = (d ?? []).filter((x) => isDeviceId(x?.id));
     return { list, known: Array.isArray(d) && (!d.length || list.length > 0) && list.every((x) => Number.isFinite(x.last_used)) };
   }
   // What the site's calendar parcel is (calendar.ts CalendarKept); null when that can't be read.
@@ -180,8 +207,10 @@ export class SiteStore {
   lifeFor(): CalendarKept | null { return this.parcelFor(this.lifeForPath); }
   saveLifeFor(k: CalendarKept): void { writeSecret(this.lifeForPath, JSON.stringify(k)); }
   private parcelFor(path: string): CalendarKept | null {
-    if (!existsSync(path)) return { for: [], n: 0, at: "" };
-    const f = readJson<any>(path, null);
+    let b: Buffer | null;
+    try { b = bytesAt(path); } catch { return null; }
+    if (!b) return { for: [], n: 0, at: "" };
+    const f = parsed(b) as any;
     return Array.isArray(f?.for) && f.for.every(isDeviceId) && Number.isSafeInteger(f.n) && f.n >= 0 && (f.at === "" || isMoment(f.at)) ? { for: f.for, n: f.n, at: f.at, ...(f.maybe === true ? { maybe: true } : {}) } : null;
   }
   saveCalendarFor(k: CalendarKept): void { writeSecret(this.calendarForPath, JSON.stringify(k)); }
@@ -189,9 +218,9 @@ export class SiteStore {
   // A file missing a part (an older link's, or a damaged one) gives the parts it has and empty ones for the rest,
   // so nothing reading it can throw.
   site(): SiteFile {
-    const f = readJson<any>(this.sitePath, null);
     const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
-    if (!obj(f) || f.v !== 1 || !Number.isSafeInteger(f.seq)) return { v: 1, seq: 0, offers: {}, answers: [], devices: [], pending: null, talk: null };
+    const f = this.kept<Record<string, any>>(this.sitePath, (v) => obj(v) && v.v === 1 && Number.isSafeInteger(v.seq));
+    if (!f) return { v: 1, seq: 0, offers: {}, answers: [], devices: [], pending: null, talk: null };
     const p = f.pending, t = f.talk;
     return { v: 1, seq: f.seq, offers: obj(f.offers) ? f.offers : {}, answers: Array.isArray(f.answers) ? f.answers : [],
       devices: Array.isArray(f.devices) ? f.devices : [], pending: obj(p) && isDeviceId(p.id) && isEnrollCode(p.code) ? { id: p.id, code: p.code } : null,
@@ -199,8 +228,7 @@ export class SiteStore {
   }
   saveSite(f: SiteFile): void { writeSecret(this.sitePath, JSON.stringify(f)); }
   state(): SiteState {
-    const s = readJson<SiteState | null>(this.statePath, null);
-    return s && typeof s.cursor === "number" && s.nonces && typeof s.nonces === "object" ? s : { cursor: 0, nonces: {} };
+    return this.kept<SiteState>(this.statePath, (s) => typeof s?.cursor === "number" && !!s.nonces && typeof s.nonces === "object") ?? { cursor: 0, nonces: {} };
   }
   saveState(s: SiteState): void { writeSecret(this.statePath, JSON.stringify(s)); }
 }
@@ -228,6 +256,7 @@ export function siteWhy(state: AnswerResult["state"], detail: string | null): st
   if (detail === UNREAD) return SITE_WHYS.unread;
   if (detail === UNDELIVERED) return SITE_WHYS.undelivered;
   if (detail === SITE_WHYS.full) return SITE_WHYS.full;
+  if (Object.values<string | null>(ACT_SAID).includes(detail)) return detail;   // the only words of a tap on his list the host sees
   if (detail === "it was already answered") return SITE_WHYS.discord;
   if (detail === "the card changed after your site showed it" || detail === "that button isn't on the card") return SITE_WHYS.changed;
   return (state === "expired" ? SITE_WHYS.late : SITE_WHYS.no).slice(0, WHY_MAX);
@@ -276,6 +305,7 @@ export interface SiteDeps {
   // Null when that list can't be read: nothing new is sealed then, so nobody is shut out but one gone from the ids in it.
   calendar?: { devices: (boxes: Record<string, string> | null, ids?: string[]) => void };
   life?: SiteDeps["calendar"];                     // his open things (life.ts), told the same
+  act?: (t: Act, first: number, still: () => boolean) => Promise<ActEnd>;   // his tap on one of them (act.ts)
   // His tap, by its copy's id, to the calendar App; its answer, or null when none came (main.ts).
   handTap?: (id: string, user: string) => Promise<{ status: string; him: string } | null>;
 }
@@ -298,6 +328,10 @@ export class SiteAnswers {
   private write(change: Partial<Pick<SiteFile, "answers" | "devices">> = {}): void {
     // First, so nothing below keeps a removed device's parcel up; and whatever it hits, site.json is written.
     this.tellCalendar();
+    try { this.put(change); }
+    catch (e) { if (!(e instanceof Unread)) throw e; this.log(`site.json stays as it is: ${e.message}`); }
+  }
+  private put(change: Partial<Pick<SiteFile, "answers" | "devices">>): void {
     const old = this.d.store.site();
     const next: SiteFile = { v: 1, seq: old.seq, offers: offersOf(this.d.load(), this.d.store.key(), this.d.now()),
       answers: change.answers ?? old.answers, devices: change.devices ?? this.rows(), pending: this.pendingRow(),
@@ -345,10 +379,14 @@ export class SiteAnswers {
   private record(r: AnswerResult): void {
     // The fuller reason stays here, in the log; his site gets the fixed phrase.
     this.log(`an answer was ${r.state}${r.why ? ` (${r.why})` : ""}`);
-    const old = this.d.store.site().answers.filter((a) => a.nonce !== r.nonce);
+    let old: AnswerResult[];
+    try { old = this.d.store.site().answers.filter((a) => a.nonce !== r.nonce); }
+    catch (e) { this.log(`couldn't put it on his site: ${String(e).slice(0, 80)}`); return; }   // what it did stands, as when site.json can't be written
     this.write({ answers: [{ nonce: r.nonce, state: r.state, why: siteWhy(r.state, r.why) }, ...old].slice(0, ANSWERS_MAX) });
   }
-  private listed(nonce: string): boolean { return this.d.store.site().answers.some((a) => a.nonce === nonce); }
+  private listed(nonce: string): boolean {
+    try { return this.d.store.site().answers.some((a) => a.nonce === nonce); } catch { return false; }
+  }
 
   // An answer pressed on a specialist's card whose outcome came later than the press's reply (core.ts siteSettle):
   // the specialist's own word on it, carried by its site:<id> note. Recorded as it went; a definite refusal on a card
@@ -716,7 +754,41 @@ export class SiteAnswers {
     const k = await this.d.store.talk.key(false);
     const said = k ? await openMessage(k.priv, m) : null;
     if (!said) { this.log(`entry ${seq}: a message didn't open with the inbox key`); return refuse("refused", UNREAD); }
-    if (said.act) { this.log(`entry ${seq}: a tap on his list, which this App can't act on yet; refused`); return refuse("refused", "home can't act on his list yet"); }
+    if (said.act) {
+      const { t, sig }: SignedAct = said.act, act = this.d.act;
+      if (!act) return refuse("refused", ACT_SAID.home);
+      // The act is signed by the device itself, apart from the message it came in, and has its own time.
+      if (t.device !== dev.id || !(await verifyDeviceSig(fromBase64(signer), new TextEncoder().encode(canonical(t)), sig))) {
+        this.log(`entry ${seq}: a tap on his list that its sender didn't sign; refused`);
+        return refuse("refused", TAP_NOT_SENDER);
+      }
+      if (!resumed && !(Math.abs(now - Date.parse(t.at)) <= CLOCK_SKEW_MS)) return refuse("expired", "it took more than 10 minutes to reach home");
+      const r = this.recheck(dev.id, signer);
+      if (r !== "ok") return r === "lapsed" ? lapse() : gone();
+      const first = mark?.at ?? this.d.now(), s = this.d.store.state();
+      s.posting = { ...(s.posting ?? {}), [key]: { at: first, env: digest, act: true } };
+      this.d.store.saveState(s);
+      this.keepBox(dev.id, m.box, at);
+      let e: ActEnd;
+      try { e = await act(t, first, () => this.recheck(dev.id, signer) === "ok"); }
+      catch (x) { e = { retry: `an error (${String(x).slice(0, 80)})` }; }
+      if ("retry" in e) { this.failWhy = e.retry; return "retry"; }
+      if ("gone" in e) {
+        const s2 = this.d.store.state();
+        if (s2.posting) delete s2.posting[key];
+        this.d.store.saveState(s2);
+        return this.recheck(dev.id, signer) === "lapsed" ? lapse() : gone();
+      }
+      if (e.end !== "applied") return refuse("refused", ACT_SAID[e.end]);
+      const s3 = this.d.store.state();
+      s3.nonces[key] = this.d.now();
+      if (s3.posting) delete s3.posting[key];
+      this.d.store.saveState(s3);
+      this.touch(dev.id, null, null);
+      this.record({ nonce: body.nonce, state: "applied", why: null });
+      await this.talkRefresh();
+      return "done";
+    }
     // A tap is the sender's own: one that names another device is no tap of this message, whoever signed it.
     if (!done && said.tap && said.tap.t.device !== dev.id) { this.log(`entry ${seq}: a tap that names another device than its sender; refused`); return refuse("refused", TAP_NOT_SENDER); }
     if (!done && !this.d.link.siteTalk) return refuse("refused", "home can't take messages right now");
@@ -873,7 +945,7 @@ export class SiteAnswers {
       };
       // A tap whose copy is in his DM is exempt in its own right, kept in his talk yet or not: it is never said as not
       // delivered, since the calendar App may act on it or have acted. Only the App's word, or TAP_KEEP_MS, ends it (handTap).
-      if (tapWaits(st.posting?.[key])) { wait(); continue; }
+      if (tapWaits(st.posting?.[key]) || st.posting?.[key]?.act) { wait(); continue; }
       if (tries < TALK_TRIES_MAX || st.posting?.[key]?.kept) { wait(); continue; }
       // Past its last try: settled for good. Its nonce is spent and the result shows on his site.
       st.stuck = stuck;
@@ -951,8 +1023,12 @@ export class SiteAnswers {
   // be read, any reply of Cain's may be one, so only the first KEPT_MAX wait: nothing new of his is posted meanwhile, so
   // the answers to his messages come first, and one left out is asked for again once the file reads (answerWatch).
   private held: Handoff[] | null = null;
-  private handoffs(): Handoff[] { return (this.held ??= this.d.store.state().handoffs ?? []); }
+  private early: Handoff[] = [];                  // those that came before site-state.json could be read: after the ones in it
+  private handoffs(): Handoff[] {
+    try { return (this.held ??= [...(this.d.store.state().handoffs ?? []), ...this.early]); } catch { return this.early; }
+  }
   private keepHandoffs(list: Handoff[]): void {
+    if (!this.held) { this.early = list; return; }
     this.held = list;
     try { this.d.store.saveState({ ...this.d.store.state(), handoffs: list }); }
     catch (e) { this.log(`couldn't save the replies still to be noted: ${String(e).slice(0, 80)}`); }
@@ -1181,8 +1257,9 @@ export class SiteAnswers {
   async tick(): Promise<number> {
     const t = this.d.tokens();
     if (!t) { this.failed("the site's tokens aren't set up in the App's options"); return 0; }
-    let entries: QueueEntry[];
-    const st0 = this.d.store.state();
+    let entries: QueueEntry[], st0: SiteState;
+    // Any of its three files unreadable: nothing is asked for, the queue keeps it all, and the alarm follows.
+    try { this.d.store.readable(); st0 = this.d.store.state(); } catch (e) { this.failed(String(e)); return 0; }
     try {
       const r = await this.d.fetch(`https://${SITE_HOST}/answers?after=${st0.cursor}`, { method: "GET", redirect: "manual",
         signal: AbortSignal.timeout(15_000), headers: this.headers(t) });
@@ -1222,7 +1299,11 @@ export class SiteAnswers {
       if (entry.seq > far) { this.log(`entry ${entry.seq} is numbered far past the clock; skipped`); continue; }
       let r: "done" | "retry";
       try { r = await this.settle(entry); }
-      catch (e) { this.log(`entry ${entry.seq} hit an error (${String(e).slice(0, 80)}); dropped`); r = "done"; }
+      catch (e) {
+        // Not the entry's fault: it stays, the rest wait behind it, and the poll counts as failed, so the alarm follows.
+        if (e instanceof Unread) { this.failed(e.message); return n; }
+        this.log(`entry ${entry.seq} hit an error (${String(e).slice(0, 80)}); dropped`); r = "done";
+      }
       if (r === "retry") break;
       const st = this.d.store.state();
       st.cursor = entry.seq;

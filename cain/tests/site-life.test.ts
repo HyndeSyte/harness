@@ -185,6 +185,53 @@ test("a removal over while the file can't be used: the alarm goes back to the fi
   expect([y.told.length, y.alarms.raised.length, y.alarms.cleared]).toEqual([1, 1, 1]);
 });
 
+test("a list suddenly empty, or less than half of what it was, goes only when two looks running find the same", async () => {
+  const x = await setup(file([1, 2, 3, 4, 5].map((n) => thing(n)))), d = await x.add(A), shown = async () => (await x.open(d)).things.length;
+  await x.look();
+  const read = async (things: unknown[]) => { x.s.text = file(things); await x.look(x.life, MIN); return shown(); };
+  expect([await read([]), await read([1, 2, 3, 4, 5].map((n) => thing(n))), await read([]), await read([thing(1)]), await read([])]).toEqual([5, 5, 5, 5, 5]);
+  // A file that can't be used between the two starts the count again.
+  x.s.text = "{"; await x.look(x.life, MIN);
+  expect([await read([]), await read([])]).toEqual([5, 0]);
+  expect([await read([1, 2, 3, 4, 5].map((n) => thing(n))), await read([1, 2, 3].map((n) => thing(n))), await read([thing(1)]), await read([thing(1)])]).toEqual([5, 3, 3, 1]);
+  // After a start what the site holds isn't known, only that it holds a list: an empty one waits all the same.
+  const c = x.make(); x.answers(c).refresh(); await x.idle(c);
+  x.s.text = file([]); await x.look(c, MIN); expect(await shown()).toBe(1);
+  await x.look(c, MIN); expect(await shown()).toBe(0);
+  expect([x.told, x.alarms.raised]).toEqual([[], []]);
+  // With none there yet, an empty one is the first.
+  const y = await setup(file([])), e = await y.add(A); await y.look();
+  expect((await y.open(e)).things).toEqual([]);
+});
+
+test("the file's alarm from before a restart ends at the first look that finds things in order, but a removal's waits for the site", async () => {
+  const x = await setup("{"); await x.add(A);
+  for (let i = 0; i < 25; i++) await x.look(x.life, MIN);
+  expect(x.alarms).toEqual({ raised: [LIFE_BROKEN], cleared: 0 });
+  // Taken away while the App was down, with nothing on the site: no list ever goes to end it.
+  const c = x.make(); x.answers(c).refresh(); x.s.text = null;
+  await x.look(c, MIN); await x.look(c, MIN);
+  expect(x.alarms.cleared).toBe(1);
+  // With a list on the site, one that may be a removal's stands until the site has taken the next.
+  const y = await setup(); await y.add(A); await y.add(B); await y.look();
+  y.s.down = 500; y.site.remove(B); await y.idle(); y.alarms.cleared = 0;
+  const e = y.make(); y.answers(e).refresh(); await y.look(e, MIN); await y.look(e, MIN);
+  expect(y.alarms.cleared).toBe(0);
+  y.s.down = 0; await y.fire(e);
+  expect([y.alarms.cleared > 0, Object.keys(y.s.held!.keys)]).toEqual([true, [A]]);   // the first run's own timer ends its own
+});
+
+test("the file's alarm never takes the place of a removed device's, and follows it", async () => {
+  const x = await setup(); await x.add(A); await x.add(B); await x.look();
+  x.s.down = 500; x.site.remove(B); await x.idle(); x.alarms.cleared = 0;
+  x.s.text = "{"; for (let i = 0; i < 25; i++) await x.look(x.life, MIN);
+  expect(x.alarms).toEqual({ raised: [LIFE_REMOVED], cleared: 0 });
+  x.s.down = 0; await x.fire();
+  expect(x.alarms).toEqual({ raised: [LIFE_REMOVED, LIFE_BROKEN], cleared: 0 });
+  x.s.text = file(); await x.look(x.life, MIN);
+  expect(x.alarms.cleared).toBe(1);
+});
+
 test("a bad thing stays home, counted, and its place and field are said once to the log and to Cain", async () => {
   const x = await setup(file([thing(1), { ...thing(2), id: undefined }, thing(3, "see https://zebra.example.com"), thing(1), thing(4, "ok", { a: "zebra" }), "zebra"])), d = await x.add(A);
   for (let i = 0; i < 3; i++) await x.look(x.life, 60 * MIN);

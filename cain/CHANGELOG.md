@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.35.45
+
+- **Your taps on what is open in your life are taken at home**: done, let go, later, hand it to Cain, pick a choice, bring it back, or undo. Each one is signed by your device and written to your record, and the list on your site follows.
+- **A tap changes only the thing you saw**: if it changed meanwhile, your site says so and nothing is written. The row in your record that goes with a thing changes in the same step.
+- **The list keeps itself in shape**: things that ended long ago are let go when room is needed, and named to Cain; a number is never used twice; a put-off row without a proper number is named at the check-in by its line.
+- **A damaged file never costs you what was in it**: if one of the files behind answering from your site is damaged, it is set aside first. If one can't be read, nothing is written over it, your answers wait, and one alarm comes after 10 minutes.
+- **A list that is suddenly empty, or less than half as long, is read twice before your site shows it.** Its alarm also ends properly after a restart, and never hides the one about a device you removed.
+
+The buttons come with your site's next update. Until then you see no change.
+
 ## 0.35.44
 
 - **The list of what is open in your life keeps up by itself**: when something is closed in your record, or a put-off thing is taken out, its entry on the list ends in the same step.

@@ -327,11 +327,20 @@ takes the message down and leaves the note. The log says each reason once. (surf
 **Your open things on your site.** The App reads `state/life.json` in its copy of your record every minute, seals the list for
 the devices you added, and sends it to the site when it changes and about once an hour. The record's own numbers and proofs
 stay home. A file that is gone, broken or can't be read sends nothing: the site keeps the last list with its time showing,
-the log says why once, Cain, who writes the file, is told, and after 20 minutes so are you. Only a file that was never there is quiet. A thing the site wouldn't take is left out
+the log says why once, Cain, who writes the file, is told, and after 20 minutes so are you. Only a file that was never there is quiet. A list that is suddenly empty, or less than half as long, goes only when the next look, a minute
+later, finds the same. A thing the site wouldn't take is left out
 and counted, and Cain is told its place and field, never its words. All that is said above of the calendar's sending, its
 alarm and a removed device holds here too, with three differences: the note is `/data/link/life-for.json`, the alarm is
 `sitelist` (`/opt/cain/notice.sh clear sitelist`), and a late update is told after 20 minutes, not 10, and only while the
 calendar's alarm isn't already up, so a site that is down is one message. (surface/README.md, His open things.)
+
+**Your taps on your open things.** This half is at home; the buttons come with a later version of the site. A tap (Done, Let go, Later, Cain take it, a choice, Bring it back, Undo) comes sealed, as
+a message of yours does, and signed once more by the device itself. The App reads `state/life.json` again, checks that the
+thing is still as you saw it, and files the change with the record keeper; your site says it is done only once the record
+has it, and its list goes there at once. A thing that changed meanwhile is left alone and you are told so. What each tap
+changed is kept in `/data/link/acts.json` for 30 days, so you can take it back as long as the thing is as that tap left it.
+A tap the keeper hasn't taken in a day is withdrawn and shown as not saved. Nothing about a tap is posted in Discord, and
+the log names the act and how it ended, never the thing. ("Who a request is from" below; `link/act.ts`.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
 your site is to remind you and sends it those minutes, and your site reminds you on your iPhone. That works only once your site
@@ -440,7 +449,9 @@ tries less often, up to every 5 minutes. The link keeps its files in `/data/link
 only: `site-key` (made once, so a card's tag on your site can't be guessed from its words), `devices.json` (the
 devices you added, with their public keys), `site.json` (what goes to your site: open choices, the last 50
 outcomes, each device's name, never a key, and the device waiting to be added with its code) and
-`site-state.json` (where the reading is, and how far your site has been told it was read). The link's `/health`
+`site-state.json` (where the reading is, and how far your site has been told it was read). One of the last three
+that is damaged is set aside as `.bad` and begun again; while one can't be read, nothing is written over it, your
+answers wait in your site's queue, and the same alarm comes after 10 minutes. The link's `/health`
 shows whether the reading works (`site`).
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the

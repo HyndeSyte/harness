@@ -80,6 +80,8 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   private since: number | null = null;   // since when it can't be used
   private out = false;    // he was told
   private ends = false;   // an alarm ends once it can
+  private first = true;   // nothing has been in order since the start: one may stand from before it
+  private short = "";     // a list much shorter than the last, read once
   constructor(d: LifeDeps) {
     super(d, PAGE);
     // While the file can't be used, nothing that goes up ends the alarm.
@@ -89,7 +91,8 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   // Every minute: the file read, and sent when it changed or its last list is near an hour old. Never throws.
   look(): void {
     try {
-      const now = this.d.now(), file = this.d.read(), key = this.d.keep(), held = this.days;
+      const now = this.d.now(), file = this.d.read(), key = this.d.keep(), held = this.days, short = this.short;
+      this.short = "";
       // Never behind the time the site holds: after a clock set back it would take nothing.
       const at = this.kept().at, soon = momentOf(now), made = isMoment(at) && at > soon ? at : soon;
       if (typeof file === "string") return this.wrong(file);
@@ -101,6 +104,9 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       const c = cleanLife(list);
       // The site is never told his list is empty when all of it is wrong.
       if (list.things.length && !c.list.things.length) return this.wrong(`nothing in it can be used: ${c.left[0]}`);
+      // Suddenly empty, or less than half of what it was: the same twice running before it goes. After a start only empty shows.
+      const had = held ? held.things.length : this.kept().none ? 0 : 1;
+      if (c.list.things.length * 2 < had && text !== short) { this.short = text; this.log("the record's list is much shorter: it goes if the next look finds the same"); return; }
       this.well();
       this.leftOut(c.left);
       this.text = text; this.days = c.list;
@@ -114,8 +120,9 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
     this.over();
   }
   private over(): void {
-    const ends = this.ends && !this.stands();      // the sender's own ends when it sends
-    this.since = null; this.out = this.ends = false;
+    // The sender's own ends when it sends, and so does one from before a start, but where the site holds nothing to replace.
+    const ends = (this.ends || (this.first && this.kept().none)) && !this.stands();
+    this.since = null; this.out = this.ends = this.first = false;
     if (ends) this.d.clearAlarm();
   }
   private wrong(what: string): void {
@@ -123,7 +130,8 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
     if (what === NONE && this.kept().none) { what += " yet"; this.over(); }
     else {
       this.since = Math.min(this.since ?? now, now);
-      if (!this.out && now - this.since >= LATE_MS) { this.out = this.ends = true; this.d.alarm(LIFE_BROKEN); }
+      // The sender's own alarm (a removed device may still look) keeps its place, and this one follows it.
+      if (!this.out && now - this.since >= LATE_MS) { this.out = this.ends = true; if (!this.stands()) this.d.alarm(LIFE_BROKEN); }
     }
     if (this.fault !== what) { this.fault = what; return; }
     if (this.told === `!${what}`) return;
