@@ -3,7 +3,7 @@
 // stand-ins. Made-up values only.
 import { afterAll, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OWN_LINE, Reminders, TICK_MS } from "../rootfs/opt/cain/link/reminders";
@@ -75,9 +75,9 @@ test("where he looks is his calendar's own time: at the start itself, days ahead
   // One for a drive that was left where it is, long before: his event is what he looks for.
   const v = await setup(); await v.give([ev("w", "18:00", 30), { ...ev("x", "16:30", 0), a: null, c: "drive", o: "w" } as DayEvent]); await v.run("16:06"); expect(v.x.told).toEqual(["16:04 for 6:00 PM"]);
   // Restarted, and no days have come: no time zone, so no time. Then days without that event: from the reminder's own minute.
-  const n = await setup(); await n.give([ev("a", "16:20", 30)]); await n.run("15:51"); n.restart(); expect((n.r as any).words(min("15:50"), min("16:20"))).toBe(null); n.t.now += 2 * MIN; expect((n.r as any).words(min("15:50"), min("16:20"))).toBe("");
+  const n = await setup(); await n.give([ev("a", "16:20", 30)]); await n.run("15:51"); n.restart(); expect((n.r as any).words(min("15:50"), min("16:20"))).toBe(null); n.t.now += 2 * MIN; expect((n.r as any).words(min("15:50"), min("16:20"))).toEqual([0, ""]);
   await n.give([ev("z", "18:00", 30)]);
-  expect((n.r as any).words(min("15:50"), min("16:20"))).toBe("from 3:50 PM on");
+  expect((n.r as any).words(min("15:50"), min("16:20"))).toEqual([min("15:50"), "from 3:50 PM on"]);
 });
 
 test("one called off or moved is not told; nor any with off or in a dry run, where the site isn't even asked", async () => {
@@ -110,7 +110,7 @@ test("neither took it: tried each minute while it is open; one that throws is an
 
 test("one whose time can't be said is told with no time, beside the others; just after a start it waits 2 minutes for his days; many fit in one line", async () => {
   const s = await setup(), r = s.r as any, { words } = r; r.words = (at: number, end: number) => { if (end === min("16:20")) throw new Error("x"); return words.call(r, at, end); };
-  await s.give([ev("a", "16:20", 30), ev("b", "16:25", 35)]); await s.run("16:00"); expect([s.x.told, s.health]).toEqual([["15:54 for 4:25 PM"], [OWN_LINE("a reminder's time")]]);
+  await s.give([ev("a", "16:20", 30), ev("b", "16:25", 35)]); await s.run("16:00"); expect([s.x.told, s.health]).toEqual([["15:54 for 4:25 PM, and for another whose time isn't known"], [OWN_LINE("a reminder's time")]]);
   const q = await setup(), k = q.r as any; k.words = () => { throw new Error("x"); }; await q.give([ev("a", "16:20", 30)]); await q.run("16:00"); expect(q.x.told).toEqual(["15:54 "]);
   // Restarted while one is open: with his days a minute later it has its time; with none it is told without, or at once if it closes first.
   for (const [days, told] of [[true, "15:55 for 4:20 PM"], [false, "15:55 "]] as const) {
@@ -118,6 +118,22 @@ test("one whose time can't be said is told with no time, beside the others; just
   }
   const c = await setup(); await c.give([ev("a", "15:41", 10)]); await c.run("15:39:30"); c.restart(); c.x.told = []; await c.run("15:42"); expect(c.x.told).toEqual(["15:39 "]);
   const m = await setup(); await m.give(["16:20", "16:21", "16:22", "16:23", "16:24", "16:25", "16:26", "16:27", "16:28", "16:29"].map((at, i) => ev(`e${i}`, at, 30 + i))); await m.run("15:55"); expect(m.x.told).toEqual(["15:54 for 4:20 PM, and what comes after it"]);
+});
+
+test("what is told covers each one that counts as told: the first by its event's start, and those with no time are named", async () => {
+  // The first to remind of begins last. Neither took it, so the next are told with it.
+  const s = await setup(); s.x.took = false; await s.give([ev("long", "17:10", 80), ...["16:21", "16:22", "16:23", "16:24", "16:25", "16:26", "16:27", "16:28", "16:29"].map((at, i) => ev(at, at, 30 + i))]);
+  await s.run("15:55"); expect(s.x.told).toEqual(["15:54 for 5:10 PM", "15:55 for 4:21 PM, and what comes after it"]);
+  // Two of them, beside the shortened text: all of it fits in what notice.sh keeps.
+  const m = await setup(), r = m.r as any, { words } = r; r.words = (at: number, end: number) => { if (end >= min("16:28")) throw new Error("x"); return words.call(r, at, end); };
+  await m.give(["16:20", "16:21", "16:22", "16:23", "16:24", "16:25", "16:26", "16:27", "16:28", "16:29"].map((at, i) => ev(`e${i}`, at, 30 + i))); await m.run("15:55"); expect(m.x.told).toEqual(["15:54 for 4:20 PM, and what comes after it, and for others whose time isn't known"]);
+});
+
+test("one the site called overdue is told though it then says nothing more: held back after a restart, or taken by neither", async () => {
+  const s = await setup(); await s.give([ev("a", "16:20", 30)]); await s.run("15:53"); s.restart(); await s.run("15:54:20"); expect(s.x.told).toEqual([]); s.w.mute = true; await s.run("15:59"); expect([s.x.told, s.x.him]).toEqual([["15:56 "], []]);
+  const n = await setup(); n.x.took = false; await n.give([ev("a", "16:20", 30)]); await n.run("15:54:30"); expect(n.x.told).toEqual(["15:54 for 4:20 PM"]); n.w.mute = true; await n.run("15:58:30"); expect(n.x.told.length).toBe(3); n.x.took = true; await n.run("16:10"); expect([n.x.told.length, n.x.him]).toEqual([4, []]);
+  // Not late yet by the last answer: that alone doesn't say it is unconfirmed. His one alert, once, though his days come just then.
+  const y = await setup(); await y.give([ev("a", "16:20", 30)]); await y.run("15:53"); y.restart(); await y.run("15:53:40"); y.w.mute = true; await y.run("16:10"); expect([y.x.told, y.x.him]).toEqual([[], ["stuck 16:00"]]);
 });
 
 test("how many ended unconfirmed: each said once to Cain, over a restart, with a disk that fails, and at a store begun again", async () => {
@@ -141,8 +157,20 @@ test("7 minutes with no answer that counts, and one of his came due: his one ale
   const o = await setup(); await o.give([ev("a", "16:20", 26)]); await o.run("15:40"); o.w.mute = true; await o.run("15:53"); expect(o.x.him).toEqual([]); o.restart(); await o.give(); await o.run("15:58"); expect(o.x.him).toEqual(["stuck 15:55"]);
   // It turned bad just before the App was cut off: the 7 minutes count from then, not from the start after it.
   const b = await setup(); await b.give([ev("a", "16:20", 30)]); await b.run("15:40"); b.w.mute = true; await b.run("15:49:30"); b.restart(); await b.give(); await b.run("15:55"); expect(b.x.him).toEqual(["stuck 15:53"]);
+  // One came due just before the App was cut off, at a time when all was last known to be well; or while the site was silent, its event there since or not.
+  const d = await setup(); await d.give([ev("a", "16:17", 30)]); await d.run("15:46"); d.w.mute = true; await d.run("15:49"); d.restart(); await d.give(); await d.run("16:15"); expect(d.x.him).toEqual([expect.stringMatching(/^stuck 15:5[1-7]$/)]);
+  for (const cut of ["15:47", "15:50:30"]) for (const gone of [false, true]) { const c = await setup(); await c.give([ev("a", "16:20", 34)]); await c.run("15:44"); c.w.mute = true; await c.run(cut); c.restart(); await c.give(gone ? [] : c.w.events); await c.run("16:15"); expect([cut, gone, c.x.him]).toEqual([cut, gone, [expect.stringMatching(/^stuck 15:5\d$/)]]); }
+  // Or in the two minutes that the restart took.
+  const w = await setup(); await w.give([ev("a", "16:20", 33)]); await w.run("15:46"); w.w.mute = true; w.t.now += 2 * MIN; w.restart(); await w.give(); await w.run("16:15"); expect(w.x.him).toEqual([expect.stringMatching(/^stuck 15:5\d$/)]);
+  // The site said once after it that his phone showed that one: it isn't counted again.
+  const v = await setup(), well = join(v.dir, "reminders-well"); await v.give([ev("a", "16:20", 33)]); await v.run("15:46"); const then = readFileSync(well, "utf8"); await v.run("15:47:20"); await v.word("15:47", "16:20"); writeFileSync(well, then);
+  v.restart(); await v.give(); await v.run("15:47:30"); v.w.mute = true; await v.run("16:15"); expect([v.x.told, v.x.him]).toEqual([[], []]);
+  // Restarted each 4 minutes, which is less than the time between two saves.
+  const f = await setup(); await f.give([ev("a", "16:20", 35)]); await f.run("15:44"); f.w.mute = true; for (const to of ["15:46", "15:50", "15:54", "15:58", "16:02"]) { f.restart(); await f.give(); await f.run(to); } expect(f.x.him.length).toBe(1);
+  // It was open and not late yet when the site last spoke: nobody can say that his phone showed it. Confirmed by then, it is over.
+  for (const cut of [false, true]) for (const shown of [false, true]) { const o = await setup(); await o.give([ev("a", "16:20", 35)]); await o.run("15:45:30"); if (shown) await o.word("15:45", "16:20"); await o.run("15:47"); o.w.mute = true; if (cut) { await o.run("15:51"); o.restart(); await o.give([]); } await o.run("16:15"); expect([cut, shown, o.x.him.length, o.x.told]).toEqual([cut, shown, shown ? 0 : 1, []]); }
   // Heard again, and then silent with none due: that one isn't counted a second time.
-  const u = await setup(); await u.give([ev("a", "15:50", 5)]); await u.run("15:44"); u.w.mute = true; await u.run("15:47"); u.w.mute = false; await u.run("15:49"); u.w.mute = true; await u.run("15:57:30"); expect(u.x.him).toEqual([]);
+  const u = await setup(); await u.give([ev("a", "15:50", 5)]); await u.run("15:44"); u.w.mute = true; await u.run("15:47"); u.w.mute = false; await u.word("15:45", "15:50"); await u.run("15:49"); u.w.mute = true; await u.run("15:57:30"); expect(u.x.him).toEqual([]);
   // Nobody took that alert at first, and the event is gone since: it is still said.
   const l = await setup(); await l.give([ev("a", "16:20", 35)]); await l.run("15:40"); l.w.mute = l.x.lose = true; await l.run("15:48"); await l.give([]); l.x.lose = false; await l.run("15:52"); expect(l.x.him).toEqual([expect.stringContaining("stuck 15:5")]);
   // None came due: nothing to tell. It comes due later: at once.

@@ -3,6 +3,7 @@
 ## 0.35.42
 
 - **You are told more surely when reminders on your phone can't be relied on**: when the App or Home Assistant stops at the wrong moment, and when an event is gone by the time your site's silence is noticed. An App that was off for an hour, or put back from a backup, raises no such alert by itself.
+- **An event you just moved keeps its reminder**: until its minutes are read again, up to 15 minutes later, it goes by the ones it had.
 
 ## 0.35.41
 

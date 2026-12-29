@@ -705,8 +705,7 @@ finish_clear() {   # a group's cleared alarm: its notification comes down, then 
   if [ "$G:$discord" = remindersoff:1 ] && [ "$over" != sending ]; then
     [ "$cause" != changed ] || CM="$(printf '**%s**\n%s' "$CT" "$CM")"   # this one says little without its title
     over=sending; cause=changed; save || return 1
-    local rc=0; discord_send "$CM" quiet || rc=$?
-    if [ "$rc" != 0 ] && [ "$rc" != 28 ]; then   # 28: it ran out of time and may have gone, so it isn't said twice
+    if ! discord_send "$CM" quiet; then   # one that ran out of time (28) too: said twice rather than never
       over=owed; save; echo "[cain] alarm '$kind' is over, but his bot couldn't say so: tried again in 10 minutes" >&2; return 1
     fi
   fi
@@ -727,10 +726,10 @@ reminders() {   # tell reminders off|stuck|none|keep on|off|dry|unknown
   kind="reminders-$1"; deliver
 }
 missed() {   # tell reminder-missed [where to look]: 0 once his bot or Home Assistant took it, 5 when neither did
-  local took=5 rc=0
+  local took=5
   G="$(group_of reminder-missed)"; kind=reminder-missed; alarm "$kind" "$1"
-  discord_send "$(dm_text "$kind" "$T" "$M" "")" || rc=$?
-  case "$rc" in 0|28) took=0 ;; esac   # 28: it ran out of time and may have gone
+  # One that ran out of time (28) may never have been sent: twice rather than never.
+  if discord_send "$(dm_text "$kind" "$T" "$M" "")"; then took=0; fi
   if ha_send on "$T" "$M"; then took=0; fi
   echo "[cain] alarm '$kind': $([ "$took" = 0 ] && echo sent || echo "neither his bot nor Home Assistant took it")"
   return "$took"

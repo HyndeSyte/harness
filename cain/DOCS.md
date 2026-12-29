@@ -331,7 +331,8 @@ keep going to your site. While your choice can't be read, or isn't one of the tw
 Each event has the minutes your own calendar has for it, of several, the one nearest its start. With a drive to it, they
 count back from when you leave, the event's start less the length of the drive, so 0 minutes means "leave now". A drive
 that begins at another time, as for a flight you are early for, brings one more, your minutes before that drive. An event
-you set to no reminder, an all-day one, and the drives themselves get none. Two with the same reminder minute and the same start are
+you set to no reminder, an all-day one, and the drives themselves get none. One you changed just now keeps the minutes it had until they
+are read again. Two with the same reminder minute and the same start are
 one reminder. A calendar that Harness couldn't read whole changes nothing: the last whole one stands, and Cain hears after 10 minutes.
 The same goes once one was last read whole over 45 minutes ago, whether or not days still come. If your reminder times can't be read, each
 event keeps the ones it had, and one that is gone has none. One the App doesn't know, as when the calendar App gave each a new key, gets
@@ -356,7 +357,7 @@ calendar of yours wasn't read whole, your reminder times can't be read and an ev
 the start), your choice in the options can't be read, or the site keeps no list. Another says when your site has them again. If the script that sends them fails, it is run again, within minutes and then each hour.
 An error in this part of the App, or a try that hangs, for 10 minutes gets you the same alert, and Cain a line, that one with any choice.
 You get it too after 7 minutes in which your site hasn't said what your phone showed, if a reminder came due in them. A restart of the App
-doesn't start these minutes again: with reminders on it keeps the time all was last well, to 5 minutes, in `/data/link/reminders-well`. If the script fails 3 times in a row, Cain gets a line.
+doesn't start these minutes again: with reminders on it keeps the time all was last well, to 5 minutes, and whether one came due that nobody confirmed, in `/data/link/reminders-well`. If the script fails 3 times in a row, Cain gets a line.
 The word can be lost with the App's folder, or be an old one from a backup. So with no word there, or the word off, the site is still sent
 an off after each start, once, and then each hour until it has said so. You hear nothing of that unless the site says they are on; Cain
 gets one line after an hour without it saying off, whatever came instead. With no tokens for a site set up, nothing is asked. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
