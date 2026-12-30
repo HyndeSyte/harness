@@ -1,0 +1,95 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import type { Life, Thing } from "../../shared/life";
+import { CALENDAR_OFF, type Calendar } from "../src/calendar-live";
+import { makeLife, sampleDays } from "../src/dev/fixture";
+import type { Live } from "../src/sealed-live";
+
+// The Plan page over a made-up week and list: the places first, no button that does nothing, and nothing of Health's.
+const mockPush = jest.fn();
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: mockPush, back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "k" }), usePathname: () => "/plan" }));
+const mockAt = new Date(2027, 0, 5, 14, 7); // a Tuesday
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useNow: () => mockAt }));
+let mockCalendar: Calendar;
+jest.mock("../src/calendar-live", () => ({ ...jest.requireActual("../src/calendar-live"), useCalendar: () => mockCalendar }));
+let mockLife: Live<Life>;
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLife, things: mockLife.body?.things ?? null }) }));
+const mockEvent = jest.fn();
+const mockThing = jest.fn();
+jest.mock("../src/sheet", () => ({ useSheet: () => ({ openEvent: mockEvent, openThing: mockThing }) }));
+
+import PlanPage from "../src/app/plan";
+
+const rest = { reason: null, offline: false, busy: false, refresh: async () => {} };
+const show = (calendar: Partial<Calendar> = {}, life: Partial<Live<Life>> = {}) => {
+  mockCalendar = { ...CALENDAR_OFF, state: "open", days: sampleDays(mockAt), ...calendar };
+  mockLife = { ...rest, state: "open", body: makeLife(mockAt), ...life };
+  render(<SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 375, height: 812 }, insets: { top: 0, bottom: 0, left: 0, right: 0 } }}><PlanPage /></SafeAreaProvider>);
+};
+const text = (id: string) => screen.getByTestId(id).textContent!.replace(/\s/g, " ");
+const tap = (id: string) => act(() => void fireEvent.click(screen.getByTestId(id)));
+beforeEach(() => [mockPush, mockEvent, mockThing].forEach((f) => f.mockReset()));
+afterEach(cleanup);
+
+test("the first picture is where three hours could go, and only the sure ones are counted", () => {
+  show();
+  expect(text("finding")).toBe("Two good places for three hours this week");
+  expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["Two good places for three hours this week", "Where could three hours go?", "The weeks ahead", "What doesn't fit", "Last days that don't move", "What comes back"]);
+  expect(text("sure")).toBe("SureSaturday, 8 AM to 6 PMSunday, 8 AM to 6 PM");
+  expect(text("may")).toMatch(/it is a workday/);
+  expect(text("duties")).toMatch(/^Three regular jobs aren't checked.*Any that is on your calendar is counted\.$/);
+  tap("need-1");
+  expect(screen.getByText("Where could an hour go?")).toBeTruthy();
+});
+test("a day opens under the picture with what is on it and why a place isn't sure", () => {
+  show();
+  tap("day-2027-01-06");
+  expect(text("day")).toMatch(/Wednesday, January 6.*PT.*might work\. Nothing is booked then/);
+  act(() => void fireEvent.click(screen.getByTestId("day").querySelector('[data-testid^="on-"]')!));
+  expect(mockEvent).toHaveBeenCalled();
+  tap("day-2027-01-06");
+  expect(screen.queryByTestId("day")).toBeNull();
+});
+test("the days that matter lead to their things; none of Health's is here", () => {
+  const life = makeLife(mockAt);
+  life.things.find((t) => t.t === "Book a check-up")!.by = "2027-01-06";
+  show({}, { body: life });
+  expect(text("plan")).not.toMatch(/check-up|glasses|\$/);
+  expect(text("last-0")).not.toMatch(/tomorrow/);
+  tap("health");
+  expect(mockPush).toHaveBeenCalledWith("/part/health");
+  tap("last-0");
+  expect(mockThing).toHaveBeenCalledWith(expect.objectContaining({ t: "Fence by the gate" }));
+});
+test("a long list is cut: the nearest rows, then one row for the rest, and nothing far off that comes back", () => {
+  const life = makeLife(mockAt);
+  const day = (n: number) => `2027-01-${String(n).padStart(2, "0")}`;
+  const made = (i: number, over: Partial<Thing>): Thing => ({ k: `row-${i}`, t: `Row ${i}`, a: "farm", who: "me", when: "week", ...over });
+  const back = (i: number, n: number) => made(i, { when: "parked", back: day(n) });
+  show({}, { body: { ...life, things: [...[6, 7, 8, 9, 10, 11, 12].map((n, i) => made(i, { by: day(n) })), back(10, 9), back(11, 19), back(12, 20), back(13, 30), made(14, { when: "parked" }), made(15, { by: day(20), guess: true }), made(16, { by: day(15), guess: true })] } });
+  expect([screen.queryByTestId("last-4"), screen.queryByTestId("last-5")].map((r) => !!r)).toEqual([true, false]);
+  expect(text("more")).toBe("Two more last days");
+  tap("more");
+  expect(screen.getByTestId("last-6")).toBeTruthy();
+  expect(text("around")).toBe("Two more are only guesses. The nearest is Row 16, around January 15.");
+  expect([text("back-0"), text("back-1")].map((s) => s.slice(0, 6))).toEqual(["Row 10", "Row 11"]);
+  expect(screen.queryByTestId("back-2")).toBeNull();
+  expect(text("aside")).toBe("Two more come back laterOne with no day to come back");
+  tap("aside");
+  expect(mockPush).toHaveBeenCalledWith("/aside/all");
+});
+test("no work times and an old copy count no place, and say so", () => {
+  const days = sampleDays(mockAt);
+  show({ days: { ...days, work: [], read: { ...days.read, work: null } } });
+  expect(text("finding")).toBe("No sure place for three hours this week");
+  expect(text("missing")).toBe("Work times aren't here yet.");
+});
+test("without the calendar the list's days still show, and without the list the weeks do", () => {
+  show({ days: null, state: "none", reason: "offline" });
+  expect(text("finding")).toBe("Your calendar isn't here");
+  expect(screen.getByTestId("last-0")).toBeTruthy();
+  cleanup();
+  show({}, { state: "none", body: null });
+  expect(screen.getByTestId("weeks")).toBeTruthy();
+  expect(text("no-list")).toMatch(/aren't here/);
+});

@@ -1100,8 +1100,8 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
 
 ### Plan
 
-What a page to plan with will say is worked out in `app/src/plan.ts` from the two sealed parcels, the calendar and the life list, and from
-nothing else. No page shows it yet.
+`/plan` (`app/src/app/plan.tsx`) is the bar's third place; `/days`, the page of days, opens from it. Its words are worked out in
+`app/src/plan.ts` from the two sealed parcels, the calendar and the life list, and from nothing else.
 
 - **Where could three hours go?** Seven days from 6 AM to 10 PM, and only the sure places are counted in the title. Sure is a
   weekend day between 8 AM and 6 PM, with the calendar, Family and work all read lately, nothing on all day, and nothing beside it
@@ -1115,6 +1115,9 @@ nothing else. No page shows it yet.
 - **Last days** are real ones only; five rows and then one for the rest. Guessed ones are a count and the nearest. A thing put off past its real last day isn't put off.
 - **What comes back** is the next 14 days, five rows at most, then one row to `/aside/all` for the rest and what has no day.
 - With a calendar unread, or an old copy, no week is said to be all there is: "but some may be missing".
+- **Health** is one row that leads to its own page, always there, whatever it holds. Nothing here says it has a day, a count or a
+  regular job, locked or open. A money thing is named with its amounts taken out, as on Load.
+- It holds no place and books nothing yet, so it has no button for that.
 
 ### Money and home, and one room
 
@@ -1139,7 +1142,7 @@ The words and the lines are worked out in `app/src/house.ts` from the sealed rea
 A title, a row's line or an option never has a bracket: `bare` drops the amount and the words that only led to it ("Sample plan:
 $7 or $9" is "Sample plan"), and `titled` falls back to the next step, then to "A money choice". Only a page that asks (`useThings(true)`)
 gets them, and only while the lock is open: `/part/money`, a thing's own sheet and its decision. Each has a "The amounts are locked" card with
-the button. Today, Load and `/house` never ask, so nothing they show or read out has one, open or not. On Today that
+the button. Today, Load, Plan and `/house` never ask, so nothing they show or read out has one, open or not. On Today that
 covers Cain's questions too, and one with an amount in it opens on `/needs-you`, where it is whole, instead of being answered.
 
 - `/part/money` is what is to decide, then bills and other days, then the rest of his, what Cain has, and what else on

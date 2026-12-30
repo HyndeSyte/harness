@@ -1,0 +1,241 @@
+import { useRouter } from "expo-router";
+import { useState } from "react";
+import { StyleSheet, View } from "react-native";
+import type { DaysAhead } from "../../../shared/calendar";
+import { CLOCK_WRONG, TOO_OLD, WHY, awayLine, calendarNotice, dayHere, entries, failed, late, longDay, missing, plusDays, times, todayAt, workLine } from "../calendar";
+import { useCalendar } from "../calendar-live";
+import { Note, OldList } from "../components/NoList";
+import { Head, OpenRow, Page, useContent } from "../components/Page";
+import { Strip, WeekPlaces } from "../components/Plan";
+import { Press } from "../components/Press";
+import { Say } from "../components/Say";
+import { reloadPage } from "../components/Screen";
+import { useNow } from "../data";
+import { useGoThing } from "../go";
+import { onDay, type One } from "../life";
+import { useThings, type Things } from "../life-now";
+import { useLook } from "../look";
+import { LENGTHS, busyOf, comesBack, guesses, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksSaid } from "../plan";
+import { useSheet } from "../sheet";
+import { word } from "../time";
+
+const cap = (n: number) => word(n).replace(/^./, (c) => c.toUpperCase());
+
+// Plan: where a stretch of hours could go this week, how full each week ahead is and why, the last days that don't move, what
+// comes back when, and what doesn't fit. It shows and never holds a place or moves a thing.
+export default function Plan() {
+  const calendar = useCalendar();
+  const mine = useThings();
+  const now = useNow();
+  const { days, state, reason, offline, busy } = calendar;
+  const router = useRouter();
+  if (days) return <Whole days={days} now={now} mine={mine} note={calendarNotice(days, reason, offline, now)} busy={busy} refresh={calendar.refresh} />;
+  const note = reason === "signin" ? { text: "Your sign-in ran out.", name: "Sign in again", go: reloadPage } : state === "none" ? { text: failed(calendar), name: "Try again", go: () => void calendar.refresh() } : null;
+  return (
+    <Page finding={state === "opening" ? "Plan" : state === "old" ? TOO_OLD : state === "clock" ? CLOCK_WRONG : "Your calendar isn't here"} sub={WHY[state] ?? null} testID="plan">
+      {note ? <Note text={note.text} name={note.name} busy={busy} onPress={note.go} /> : null}
+      <Dates mine={mine} now={now} />
+      {state === "opening" ? null : <OpenRow name="Calendar" under="Why it isn't here, and how to add this device" last onPress={() => router.push("/days")} testID="days" />}
+    </Page>
+  );
+}
+
+function Whole({ days, now, mine, note, busy, refresh }: { days: DaysAhead; now: Date; mine: Things; note: ReturnType<typeof calendarNotice>; busy: boolean; refresh: () => Promise<void> }) {
+  const look = useLook();
+  const router = useRouter();
+  const { openEvent } = useSheet();
+  const { width, two } = useContent();
+  const [need, setNeed] = useState<number>(3);
+  const [shown, setShown] = useState<string | null>(null);
+  const [every, setEvery] = useState(false);
+  const live = late(days, now) ? null : now;
+  const all = entries(days);
+  const held = busyOf(days, all);
+  const week = weekPlaces(days, all, held, need, live, now);
+  const head = placesHead(week, need);
+  const { sure, may } = placeLines(week);
+  const near = every ? may : may.slice(0, NEAR);
+  const day = week.find((d) => d.day.day === shown);
+  const weeks = weeksAhead(days, all, held, planned(mine.things ?? []), now);
+  // Work's hours come from its own calendar; what else stands every week has none.
+  const duties = (mine.live.body?.duties ?? []).filter((d) => d.a !== "work" && d.a !== "health");
+  const wide = two ? (width - GAP) / 2 : width;
+  const quiet = (text: string, id?: string) => (
+    <Say key={text} as="quiet" color={look.mute} style={styles.gap} testID={id}>
+      {text}
+    </Say>
+  );
+  const places = (
+    <View>
+      <Head>{`Where could ${need === 1 ? "an hour" : need === 3 ? "three hours" : "five hours"} go?`}</Head>
+      <View role="radiogroup" aria-label="How long" style={styles.lengths}>
+        {LENGTHS.map((n) => (
+          <Press key={n} onPress={() => setNeed(n)} role="radio" selected={need === n} label={n === 1 ? "1 hour" : `${n} hours`} testID={`need-${n}`} containerStyle={{ borderRadius: 12 }} style={[styles.length, { backgroundColor: need === n ? look.act : look.soft }]}>
+            <Say as="strong" color={need === n ? look.onAct : look.ink}>
+              {n === 1 ? "1 hour" : `${n} hours`}
+            </Say>
+          </Press>
+        ))}
+      </View>
+      <WeekPlaces week={week} width={wide} shown={shown} onDay={(d) => setShown(shown === d ? null : d)} />
+      {day ? (
+        <View testID="day" style={[styles.card, { backgroundColor: look.soft }]}>
+          <Say as="strong" role="heading" aria-level={3}>
+            {longDay(day.day.day)}
+          </Say>
+          {day.day.list.filter((e) => !e.work).map((e) => (
+            <OpenRow key={e.k} name={e.title} line={times(e, day.day).filter(Boolean).join(" ")} onPress={() => openEvent(e)} testID={`on-${e.k}`} />
+          ))}
+          {[day.day.blocked, workLine(day.day)].map((l) => (l ? quiet(l) : null))}
+          {day.slots.map((s) => quiet(`${span(s)}: ${s.why ? `might work. ${s.why}` : "sure"}`))}
+          {day.slots.length ? null : quiet("No place that long is left.")}
+        </View>
+      ) : null}
+      {sure.length ? (
+        <View testID="sure">
+          <Say as="strong" style={styles.gap}>
+            Sure
+          </Say>
+          {sure.map((l) => (
+            <Say key={l}>{l}</Say>
+          ))}
+        </View>
+      ) : null}
+      {may.length ? (
+        <View testID="may">
+          <Say as="strong" style={styles.gap}>
+            Might work
+          </Say>
+          {near.map((m, i) => (
+            <View key={mayLine(m) + m.why} style={near[i + 1]?.why === m.why ? null : styles.why}>
+              <Say>{mayLine(m)}</Say>
+              {near[i + 1]?.why === m.why ? null : (
+                <Say as="quiet" color={look.mute}>
+                  {m.why}
+                </Say>
+              )}
+            </View>
+          ))}
+          {near.length < may.length ? <OpenRow name={`${cap(may.length - near.length)} more might work`} last onPress={() => setEvery(true)} testID="more-may" /> : null}
+        </View>
+      ) : null}
+      {duties.length ? quiet(duties.length === 1 ? "One regular job isn't checked, because your list gives it no hours. If it is on your calendar, it is counted." : `${cap(duties.length)} regular jobs aren't checked, because your list gives them no hours. Any that is on your calendar is counted.`, "duties") : null}
+      <OpenRow name="Day by day" under="Your calendar as a list" last onPress={() => router.push("/days")} testID="days" />
+    </View>
+  );
+  const ahead = (
+    <View>
+      {weeks.length ? (
+        <View testID="weeks">
+          <Head>The weeks ahead</Head>
+          <Strip weeks={weeks} width={wide} />
+          {weeksSaid(weeks).map((w, i) => (
+            <View key={w.name} testID={`week-${i}`} style={[styles.week, { borderColor: look.line }]}>
+              <Say as="strong">{w.name}</Say>
+              <Say>{w.line}</Say>
+              {w.why.map((l) => (
+                <Say key={l} as="quiet" color={look.mute}>
+                  {l}
+                </Say>
+              ))}
+            </View>
+          ))}
+        </View>
+      ) : null}
+      <Dates mine={mine} now={now} held={held} />
+    </View>
+  );
+  return (
+    <Page finding={head.finding} sub={head.sub} testID="plan">
+      {note ? <Note text={note.text} name={note.action === "signin" ? "Sign in again" : note.action ? "Try again" : null} busy={busy} onPress={note.action === "signin" ? reloadPage : () => void refresh()} /> : null}
+      {[...missing(days, live), awayLine(days, now)].map((l) => (l ? quiet(l, "missing") : null))}
+      {two ? (
+        <View style={styles.split}>
+          <View style={{ width: wide }}>{places}</View>
+          <View style={{ width: wide }}>{ahead}</View>
+        </View>
+      ) : (
+        <>
+          {places}
+          {ahead}
+        </>
+      )}
+    </Page>
+  );
+}
+
+const [NEAR, FEW, SOON] = [3, 5, 14]; // places that might work, rows of days, and how many days ahead a thing that comes back is named
+// The days his list gives. None of Health's is here, nor whether it has any: its one row leads to its own page, behind the lock.
+function Dates({ mine, now, held = [] }: { mine: Things; now: Date; held?: ReturnType<typeof busyOf> }) {
+  const look = useLook();
+  const router = useRouter();
+  const goThing = useGoThing();
+  const { openEvent } = useSheet();
+  const [open, setOpen] = useState(false);
+  const { live, things } = mine;
+  const today = todayAt(live.body ?? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, now);
+  const list = planned(things ?? []);
+  const lasts = lastDays(list, today);
+  const some = open || lasts.length <= FEW ? lasts : lasts.slice(0, FEW);
+  const all = comesBack(list, today);
+  const backs = all.filter((t) => t.back! <= plusDays(today, SOON)).slice(0, FEW);
+  const later = all.length - backs.length;
+  const rest = noDayBack(list, today);
+  const noDay = `${cap(rest)} with no day to come back`;
+  const around = guesses(list, today);
+  const odd = misfits(list, held, today, now, dayHere);
+  const row = (key: string, t: One, line: string, last: boolean, under?: string) =>
+    <OpenRow key={key} name={t.t} line={line} under={under} last={last} onPress={() => goThing(t)} testID={key} />;
+  const who = (t: One) => (t.who === "me" ? "Yours" : t.who === "cain" ? "Cain has it" : `With ${t.whom ?? "someone else"}`);
+  return (
+    <View testID="dates">
+      {odd.list.length || odd.unknown ? (
+        <View testID="odd">
+          <Head>What doesn't fit</Head>
+          {odd.list.map((m, i) =>
+            m.t ? row(`odd-${i}`, m.t, "", i === odd.list.length - 1, m.line) : <OpenRow key={i} name={m.name} under={m.line} last={i === odd.list.length - 1} onPress={() => openEvent(m.e!)} testID={`odd-${i}`} />,
+          )}
+          {odd.unknown ? (
+            <Say as="quiet" color={look.mute} testID="unknown">
+              {odd.unknown === 1 ? "One more thing of yours is due in the next seven days with no hours given, so whether it fits isn't known." : `${cap(odd.unknown)} more things of yours are due in the next seven days with no hours given, so whether they fit isn't known.`}
+            </Say>
+          ) : null}
+        </View>
+      ) : null}
+      {live.body && things ? (
+        <>
+          <Head>Last days that don't move</Head>
+          <OldList live={live} body={live.body} now={now} />
+          {some.map((l, i) => row(`last-${i}`, l.t, onDay(l.day, today), i === some.length - 1 && some.length === lasts.length, l.choose ? "To choose, with every option still open" : who(l.t)))}
+          {some.length < lasts.length ? <OpenRow name={`${cap(lasts.length - some.length)} more last ${lasts.length - some.length === 1 ? "day" : "days"}`} last onPress={() => setOpen(true)} testID="more" /> : null}
+          {lasts.length ? null : <Say color={look.mute}>None here.</Say>}
+          {around.length ? (
+            <Say as="quiet" color={look.mute} style={styles.gap} testID="around">
+              {around.length === 1 ? `One more is only a guess: ${around[0].t}, around ${onDay(around[0].by!, today)}.` : `${cap(around.length)} more are only guesses. The nearest is ${around[0].t}, around ${onDay(around[0].by!, today)}.`}
+            </Say>
+          ) : null}
+          <Head>What comes back</Head>
+          {backs.map((t, i) => row(`back-${i}`, t, onDay(t.back!, today), i === backs.length - 1 && !later && !rest))}
+          {backs.length ? null : <Say color={look.mute}>{later || rest ? "Nothing in the next two weeks." : "Nothing here is put off."}</Say>}
+          {later || rest ? <OpenRow name={later ? `${cap(later)} ${backs.length ? "more " : ""}${later === 1 ? "comes" : "come"} back later` : noDay} under={later && rest ? noDay : undefined} last onPress={() => router.push("/aside/all")} testID="aside" /> : null}
+          <OpenRow name="Health" under="Its days are on its own page, behind the lock" last onPress={() => router.push("/part/health")} testID="health" />
+        </>
+      ) : live.state === "opening" ? null : (
+        <Say as="quiet" color={look.mute} style={styles.gap} testID="no-list">
+          Your open things aren't here, so no last day or thing to come back is shown.
+        </Say>
+      )}
+    </View>
+  );
+}
+
+const GAP = 56;
+const styles = StyleSheet.create({
+  split: { flexDirection: "row", alignItems: "flex-start", gap: GAP },
+  gap: { marginTop: 14 },
+  lengths: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  length: { minHeight: 46, paddingHorizontal: 16, borderRadius: 12, alignItems: "center", justifyContent: "center" },
+  card: { borderRadius: 14, padding: 14, marginTop: 14 },
+  why: { marginBottom: 10 },
+  week: { borderTopWidth: 1, paddingVertical: 11 },
+});

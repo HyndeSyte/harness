@@ -50,7 +50,7 @@ test("the four places, in one order, the one he is on said as that; a tap on ano
   fireEvent.click(links[0]);
   expect(mockGo).not.toHaveBeenCalled();
   fireEvent.click(links[2]);
-  expect(mockGo).toHaveBeenCalledWith("/days");
+  expect(mockGo).toHaveBeenCalledWith("/plan");
 });
 
 test("on a wide screen the bar goes left with Cain's mark in it, the page is told its room, and nothing starts over", () => {
@@ -67,12 +67,12 @@ test("on a wide screen the bar goes left with Cain's mark in it, the page is tol
 });
 
 test("every page belongs to one place", () => {
-  const at = { "/": "today", "/needs-you": "today", "/owed": "today", "/days": "plan", "/load": "load", "/roadmap": "load", "/area/farm": "load", "/area/money": "house", "/area/home": "house", "/part/home": "house", "/part/farm": "load", "/aside/all": "load", "/aside/money": "house", "/aside/home": "house", "/aside/vehicles": "house", "/part/vehicles": "house", "/aside/farm": "load", "/decide/x": "load", "/house": "house", "/room/3": "house", "/cain": "cain", "/in-motion": "cain" };
+  const at = { "/": "today", "/needs-you": "today", "/owed": "today", "/plan": "plan", "/days": "plan", "/load": "load", "/roadmap": "load", "/area/farm": "load", "/area/money": "house", "/area/home": "house", "/part/home": "house", "/part/farm": "load", "/aside/all": "load", "/aside/money": "house", "/aside/home": "house", "/aside/vehicles": "house", "/part/vehicles": "house", "/aside/farm": "load", "/decide/x": "load", "/house": "house", "/room/3": "house", "/cain": "cain", "/in-motion": "cain" };
   expect(Object.fromEntries(Object.keys(at).map((p) => [p, placeOf(p)]))).toEqual(at);
 });
 
 test("every page below a place has one above it, and a name that never says a private part", () => {
-  const up = { "/": null, "/load": null, "/days": null, "/area/farm": null, "/decide/x": "/load", "/part/farm": "/load", "/part/money": "/house", "/room/3": "/house", "/aside/all": "/load", "/aside/farm": "/part/farm", "/cain": "/" };
+  const up = { "/": null, "/load": null, "/plan": null, "/days": "/plan", "/area/farm": null, "/decide/x": "/load", "/part/farm": "/load", "/part/money": "/house", "/room/3": "/house", "/aside/all": "/load", "/aside/farm": "/part/farm", "/cain": "/" };
   expect(Object.fromEntries(Object.keys(up).map((p) => [p, parentOf(p)]))).toEqual(up);
   expect(["/", "/load", "/cain", "/decide/x", "/aside/all", "/part/farm", "/part/health", "/aside/health", "/room/3", "/owed"].map(nameOf)).toEqual(["Today", "Load", "Cain", "The choice", "Set aside", "Farm", "Back", "Back", "The room", "Back"]);
 });

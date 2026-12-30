@@ -114,6 +114,19 @@ export function makeDays(now: Date): DaysAhead {
   return { v: 1, made: at, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, from: name(on(0)), to: name(on(41)), read: { me: at, family: at, work: null }, events: events.sort((a, b) => (`${a.s}\n${a.k}` < `${b.s}\n${b.k}` ? -1 : 1)), work: [] };
 }
 
+// What the pages show here: the same days with work's busy times read, Monday to Friday. A calendar put on the page by whoever
+// drives it (`surfaceDays` on the window) is shown instead.
+export function sampleDays(now: Date): DaysAhead {
+  const put = (globalThis as { surfaceDays?: DaysAhead }).surfaceDays;
+  if (put) return put;
+  const days = makeDays(now);
+  const at = (day: number, h: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, h);
+  const work = Array.from({ length: 42 }, (_, n) => n)
+    .filter((n) => ![0, 6].includes(at(n, 12).getDay()))
+    .flatMap((n) => [[9, 11.5], [13, 15]].map(([a, z]): [string, string] => [momentOf(at(n, a).getTime()), momentOf(at(n, 0).getTime() + z * 3_600_000)]));
+  return { ...days, read: { ...days.read, work: days.made }, work };
+}
+
 // Made-up things: farm is the crowded one, money and health have one each, one is late, one is put away, two have ended.
 // A list put on the page by whoever drives it (`surfaceLife` on the window) is shown instead, so a real one can be looked at
 // here without being served or written anywhere.

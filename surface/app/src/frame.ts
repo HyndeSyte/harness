@@ -8,7 +8,7 @@ export type PlaceId = "today" | "load" | "plan" | "house";
 export const PLACES: { id: PlaceId; name: string; to: string }[] = [
   { id: "today", name: "Today", to: "/" },
   { id: "load", name: "Load", to: "/load" },
-  { id: "plan", name: "Plan", to: "/days" },
+  { id: "plan", name: "Plan", to: "/plan" },
   { id: "house", name: "Money, home", to: "/house" },
 ];
 export const CORNER = "/cain";
@@ -17,7 +17,7 @@ const HOUSE = /^\/(house$|(area|part|aside)\/(money|home|vehicles)$)/;
 const LOAD = ["/load", "/roadmap", "/everything-else"];
 // The place a page belongs to, marked in the bar. Cain's own pages mark his corner.
 export function placeOf(path: string): PlaceId | "cain" {
-  if (path === "/days") return "plan";
+  if (path === "/plan" || path === "/days") return "plan";
   if (HOUSE.test(path) || path.startsWith("/room/")) return "house";
   if (LOAD.includes(path) || /^\/(area|decide|part|aside)\//.test(path)) return "load";
   if ([CORNER, "/in-motion", "/overdue"].includes(path)) return "cain";
@@ -26,6 +26,7 @@ export function placeOf(path: string): PlaceId | "cain" {
 // The page above one that isn't a place, for a page opened cold. A place has none; the old pages carry their own link.
 export function parentOf(path: string): string | null {
   if (path === CORNER) return "/";
+  if (path === "/days") return "/plan";
   const [, kind, id] = path.split("/");
   if (kind === "room") return "/house";
   if (kind === "aside" && id && id !== "all") return `/part/${id}`;
@@ -44,7 +45,7 @@ export function nameOf(path: string): string {
   return (kind === "part" && id !== "health" && Object.entries(AREA_NAMES).find(([a]) => a === id)?.[1]) || "Back";
 }
 // The pages in the new look: the talk bar takes its colours there.
-export const isNew = (path: string) => ["/", "/load", "/house"].includes(path) || /^\/(decide|part|aside|room)\//.test(path);
+export const isNew = (path: string) => ["/", "/load", "/plan", "/house"].includes(path) || /^\/(decide|part|aside|room)\//.test(path);
 
 export const PAGE = 1120; // the widest a new page draws
 // From this width the bar stands on the left, and every page has that much less room.

@@ -73,6 +73,7 @@ export function snapshotFiles(dir) {
 export const SAMPLE_PATHS = [
   "/cain",
   "/house",
+  "/plan",
   "/load",
   "/part/farm",
   "/aside/all",

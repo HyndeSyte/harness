@@ -29,6 +29,7 @@ import House from "../src/app/house";
 import Today from "../src/app/index";
 import Load from "../src/app/load";
 import Part from "../src/app/part/[id]";
+import Plan from "../src/app/plan";
 import { ThingSheet } from "../src/components/Thing";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -84,7 +85,7 @@ test("a decision and a thing's sheet show their amounts only while the lock is o
 });
 
 test("no other page has an amount, open or shut, and each still names the thing", async () => {
-  const pages: [string, React.JSX.Element, string][] = [["/", <Today key="t" />, "money"], ["/load", <Load key="l" />, "money"], ["/house", <House key="h" />, "money"], ["/part/home", <Part key="r" />, "home"]];
+  const pages: [string, React.JSX.Element, string][] = [["/", <Today key="t" />, "money"], ["/load", <Load key="l" />, "money"], ["/plan", <Plan key="p" />, "money"], ["/house", <House key="h" />, "money"], ["/part/home", <Part key="r" />, "home"]];
   for (const lock of ["shut", "open"]) {
     if (lock === "open") await open();
     for (const [path, page, id] of pages) {

@@ -24,8 +24,8 @@ export const CalendarContext = createContext<Calendar>(CALENDAR_OFF);
 function useSample(): Calendar {
   const now = useNow();
   return useMemo(() => {
-    const { makeDays } = require("./dev/fixture") as typeof import("./dev/fixture");
-    return { ...CALENDAR_OFF, state: "open", days: makeDays(now) };
+    const { sampleDays } = require("./dev/fixture") as typeof import("./dev/fixture");
+    return { ...CALENDAR_OFF, state: "open", days: sampleDays(now) };
   }, [now]);
 }
 export const useCalendar: () => Calendar = config.fixture ? useSample : () => useContext(CalendarContext);

@@ -20,7 +20,7 @@ import { countCrypto, settle } from "./fixtures/settle";
 const mockPush = jest.fn();
 let mockParams: Record<string, string | undefined> = {};
 const mockRouter = { push: mockPush, setParams: (p: object) => void Object.assign(mockParams, p) };
-jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => mockParams, usePathname: () => "/days", Redirect: () => null }));
+jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => mockParams, usePathname: () => "/days", Redirect: () => null }));
 let mockWidth = 390;
 Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => mockWidth });
 let mockState: BoardState;
