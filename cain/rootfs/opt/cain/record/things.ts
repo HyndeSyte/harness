@@ -6,6 +6,8 @@
 // - No request makes the file one the site would not take whole: it is refused with the field and its place.
 // - An item a request closes, or takes out of state/later.md, leaves no thing open.
 // - Only the thing named changes: every other thing, and every field not named, stays as it was (`proof` too).
+// - A mark (`shows`: what may be seen while his page is locked) stands only for the words it was set over: change any word
+//   without setting it again and it goes (marks.ts). No mark is ever made here; the outcome names the ids that have none.
 // - A reason, a note or an owed line holds ids and this file's own field names: never a word of a list, nor a name sent.
 // - Ids match in any case and stay as written, since the site knows a thing by a key made from its id.
 //   An N id is given once: `last` keeps the highest given, when no thing shows it any more.
@@ -17,6 +19,7 @@ import { canonical } from "../surface/shared/canonical.ts";
 import { cleanLife, LIFE_MORE_MAX, LIFE_V, THING_FIELDS, type Life } from "../surface/shared/life.ts";
 import { momentOf } from "../surface/shared/calendar.ts";
 import { dayAt } from "../surface/shared/sealed.ts";
+import { stamped, unstale } from "./marks.ts";
 
 export const LIFE_PATH = "state/life.json";
 export const NO_LIFE = `${LIFE_PATH} isn't in the record yet`;
@@ -34,8 +37,9 @@ export type Rows = { open: Set<string>; sure: boolean; private: Set<string>; lat
 const isObject = (v: unknown): v is Fields => !!v && typeof v === "object" && !Array.isArray(v);
 const idOf = (t: unknown) => (isObject(t) && (typeof t.id === "string" || Number.isSafeInteger(t.id)) ? String(t.id).trim().toUpperCase() : "");
 const ID = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
-// A thing as it stands, every field: the `base` an op was read at.
-export const thingHash = (t: Fields): string => createHash("sha1").update(canonical(t)).digest("hex");
+// A thing as it stands, every field but a mark that is off (marks.ts), which goes from the file with any change: the
+// `base` an op was read at.
+export const thingHash = (t: Fields): string => createHash("sha1").update(canonical(unstale(t))).digest("hex");
 const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 0;
 const topN = (things: Thing[]) => Math.max(0, ...things.map((t) => Number(/^N(\d{1,9})$/.exec(idOf(t))?.[1] ?? 0)));
 export const highestN = (list?: List) => (list ? Math.max(topN(list.things), isCount(list.last) ? list.last : 0) : 0);
@@ -122,22 +126,26 @@ function setFields(t: Thing, set: Fields, today: string): Thing {
   if (set.who !== undefined && set.who !== "wait" && set.whom === undefined) out.whom = null;
   for (const [k, v] of Object.entries(out)) if (v === null) delete out[k];
   if (set.moved === undefined && MOVES.some((k) => JSON.stringify(out[k]) !== JSON.stringify(t[k]))) out.moved = today;
-  return out;
+  return set.shows === undefined ? unstale(out) : stamped(out);
 }
 
 // The file as text again, in the layout it had.
-function layOut(list: List, was: string): string {
+export function layOut(list: List, was: string): string {
   const text = JSON.stringify(list, null, /^\s*\{\r?\n([ \t]+)"/.exec(was)?.[1] ?? "") + (/\n$/.test(was) ? "\n" : "");
   return /\r\n/.test(was) ? text.replace(/\n/g, "\r\n") : text;
 }
 
-export type Changed = { text?: string; made: string[]; ended: string[]; none: string[]; dropped: string[] } | { rejected: string } | { conflict: string } | { full: true };
+export type Changed = { text?: string; made: string[]; ended: string[]; none: string[]; dropped: string[]; unmarked: string[] } | { rejected: string } | { conflict: string } | { full: true };
 // The thing ops of a request, then an end for every thing whose item it closed. ended: the ids a thing op
 // ended, that still stand so. dropped: those let go for room. highest: the highest N id before the request.
+// unmarked: the ids they named whose thing has no mark now, and any thing or duty whose mark was stale and is off.
 // none: those it would have ended with their row, but that never had a thing: nothing to do, and the rest lands.
 export function changeThings(was: string, list: List, ops: ThingOp[], closed: (id: string) => boolean, rows: Rows, at: Date, max: number, highest = 0): Changed {
-  const today = dayAt(list.tz)!(at.toISOString()), made: string[] = [], none: string[] = [], dropped: string[] = [];
-  let things = [...list.things], changed = false, ended: string[] = [], last = Math.max(highest, highestN(list));
+  const today = dayAt(list.tz)!(at.toISOString()), made: string[] = [], none: string[] = [], dropped: string[] = [], named = new Set<string>();
+  let changed = false, ended: string[] = [], last = Math.max(highest, highestN(list));
+  const live = <T>(o: T, name: string): T => { const u = unstale(o); if (u !== o) { changed = true; named.add(name); } return u; };
+  let things = list.things.map((t) => live(t, idOf(t)));
+  const duties = Array.isArray(list.duties) ? list.duties.map((d, i) => live(d, `duties[${i}]`)) : undefined;
   const find = (id: string) => things.findIndex((t) => idOf(t) === id);
   for (const o of ops) {
     let id: string, i: number, before: Thing;
@@ -161,6 +169,7 @@ export function changeThings(was: string, list: List, ops: ThingOp[], closed: (i
     }
     const next = setFields(before, "new" in o ? o.new : o.set, today), why = siteFault(list.tz, [next], [], at);
     if (why) return { rejected: `thing ${id}: ${why.replace(/^things\[0\]: /, "")}` };
+    named.add(id);
     if (next.end !== undefined && before.end === undefined) ended.push(id);
     if (i >= 0 && JSON.stringify(next) === JSON.stringify(things[i])) continue;
     things.splice(i < 0 ? things.length : i, i < 0 ? 0 : 1, next);
@@ -169,13 +178,14 @@ export function changeThings(was: string, list: List, ops: ThingOp[], closed: (i
   things = things.map((t) => (t && idOf(t) && t.end === undefined && closed(idOf(t)) ? (changed = true, setFields(t, { end: "done" }, today)) : t));
   ended = ended.filter((id) => things[find(id)]?.end !== undefined);
   const kept = isCount(list.last) ? list.last : 0, count = () => (last > Math.max(kept, topN(things)) ? { last } : {});
-  if (!changed && !("last" in count())) return { made, ended, none, dropped };
+  const unmarked = [...named].filter((id) => things[find(id)]?.shows === undefined && (id.startsWith("duties[") || find(id) >= 0));
+  if (!changed && !("last" in count())) return { made, ended, none, dropped, unmarked };
   // A full file lets its oldest ended things go; the record's history has them.
   const oldest = things.filter((t) => typeof t?.end === "string" && typeof t.ended === "string" && Date.parse(today) - Date.parse(t.ended) > KEEP_ENDED_DAYS * 86_400_000)
     .sort((a, b) => (String(a.ended) < String(b.ended) ? -1 : 1));
   for (;;) {
-    const text = layOut({ ...list, things, ...count() }, was);
-    if (Buffer.byteLength(text) <= max) return { text, made, ended, none, dropped };
+    const text = layOut({ ...list, things, ...(duties ? { duties } : {}), ...count() }, was);
+    if (Buffer.byteLength(text) <= max) return { text, made, ended, none, dropped, unmarked };
     const drop = oldest.shift();
     if (!drop) return { full: true };
     dropped.push(ID.test(idOf(drop)) ? idOf(drop) : "one with no id");

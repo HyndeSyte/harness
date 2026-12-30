@@ -13,7 +13,7 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useNow: 
 let mockCalendar: Calendar;
 jest.mock("../src/calendar-live", () => ({ ...jest.requireActual("../src/calendar-live"), useCalendar: () => mockCalendar }));
 let mockLife: Live<Life>;
-jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLife, things: mockLife.body?.things ?? null }) }));
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLife, things: mockLife.body?.things ?? null }), useHealthNames: () => mockLife.body?.things.filter((t) => t.a === "health") ?? null }));
 const mockEvent = jest.fn();
 const mockThing = jest.fn();
 jest.mock("../src/sheet", () => ({ useSheet: () => ({ openEvent: mockEvent, openThing: mockThing }) }));
@@ -93,7 +93,7 @@ test("without the calendar the list's days still show, and without the list the 
   expect(screen.getByTestId("weeks")).toBeTruthy();
   expect(text("no-list")).toMatch(/aren't here/);
 });
-test("an event is named with no amount, and one of Health's not at all", () => {
+test("an event is named as his calendar names it, and one of Health's not at all", () => {
   const days = sampleDays(mockAt);
   const [a, b] = days.events.filter((e) => e.c !== "drive" && e.s.startsWith("2027-01-06"));
   const life = makeLife(mockAt);
@@ -101,9 +101,9 @@ test("an event is named with no amount, and one of Health's not at all", () => {
   const events = days.events.map((e) => (e === a ? { ...e, t: "Pay the made-up shop $850" } : e === b ? { ...e, t: knee.t } : e));
   show({ days: { ...days, events } }, { body: { ...life, things: [...life.things, knee] } });
   tap("day-2027-01-06");
-  expect(text("day")).toContain("Pay the made-up shop");
+  expect(text("day")).toContain("Pay the made-up shop $850");
   expect(text("day")).toContain("Something private");
-  expect(document.body.textContent).not.toMatch(/850|knee/);
+  expect(document.body.textContent).not.toMatch(/knee/);
 });
 test("a Health name is found wherever it stands in a title, however it is written, and never inside a longer word", () => {
   const life = makeLife(mockAt);

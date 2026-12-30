@@ -2,11 +2,11 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { alerted, clearAlert, setNotes } from "../alerts";
+import { useAsks } from "../asks";
 import { useSaw } from "../components/Alerts";
 import { AnswerBlock } from "../components/Answer";
+import { LockedAsks } from "../components/Lock";
 import { Empty, LinkRow, WaitCard } from "../components/Parts";
-import { PrivateAsk } from "../components/Lock";
-import { useShut } from "../asks";
 import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
 import { askId, liveAsks, needCount } from "../model";
@@ -17,7 +17,6 @@ import { askId, liveAsks, needCount } from "../model";
 // is wrong. It counts as opened only once it is on screen.
 export default function Question() {
   const state = useBoard();
-  const shut = useShut(state.board);
   const router = useRouter();
   // Each tap has its own mark, so a second alert looks again.
   const { at } = useLocalSearchParams<{ at?: string }>();
@@ -35,7 +34,9 @@ export default function Question() {
     };
   }, [at]);
   const open = board && ids ? liveAsks(board).filter((w) => ids.includes(askId(w))) : [];
-  useSaw(open.filter((w) => !shut(w)).map(askId), at);
+  const { shut } = useAsks();
+  const plain = open.filter((w) => !shut(w));
+  useSaw(plain.map(askId), at);
   // A view that came since the tap, whole and not old. Any other may be from before the question.
   const known = !!ids && loadedAt >= tapped && condition === "ready" && !board?.waitingMore;
   const [found, setFound] = useState(false);
@@ -58,9 +59,10 @@ export default function Question() {
       {(b) =>
         open.length || found ? (
           <View style={styles.cards}>
-            <AnswerBlock rows={liveAsks(b)} results={b.answers} now={state.now} shut={shut} />
-            {open.map((w) => (
-              shut(w) ? <PrivateAsk key={w.link} name={shut(w)!} /> : <WaitCard key={w.link} wait={w} now={state.now} results={b.answers} />
+            <AnswerBlock rows={liveAsks(b)} results={b.answers} now={state.now} />
+            <LockedAsks n={open.length - plain.length} />
+            {plain.map((w) => (
+              <WaitCard key={w.link} wait={w} now={state.now} results={b.answers} />
             ))}
             {open.length ? null : <Empty testID="question-over">Nothing more is needed here.</Empty>}
             {needCount(b) > open.length ? <LinkRow title="Everything that needs you" label="Everything that needs you" onPress={() => router.push("/needs-you")} testID="question-all" /> : null}

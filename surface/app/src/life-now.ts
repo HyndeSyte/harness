@@ -1,6 +1,6 @@
 // Where the screens read his open things.
 import { useMemo } from "react";
-import type { Life } from "../../shared/life";
+import type { Life, Thing } from "../../shared/life";
 import { config } from "./config";
 import { useNow } from "./data";
 import type { One } from "./life";
@@ -23,10 +23,19 @@ export interface Things {
   live: Live<Life>;
   things: One[] | null; // null: this device has no list, whatever the reason
 }
-// sums: this page may show amounts, and does while the lock is open. Everywhere else they are taken out first (src/sums.ts).
-export function useThings(sums = false): Things {
+// all: this page may show the whole of every thing, and does while the lock is open. Anywhere else a thing not marked "all"
+// is short (src/sums.ts), before anything is said or laid over it.
+export function useThings(all = false): Things {
   const list = useList();
-  const clear = useLock() === "open" && sums;
-  const live = useMemo(() => (list.body && !clear ? { ...list, body: { ...list.body, things: list.body.things.map(hidden), duties: list.body.duties.map(hiddenDuty) } } : list), [list, clear]);
+  const lock = useLock();
+  const clear = lock === "open" && all;
+  const cut = lock === "open" ? "open" : "shut";
+  const live = useMemo(() => (list.body && !clear ? { ...list, body: { ...list.body, things: list.body.things.map((t) => hidden(t, cut)), duties: list.body.duties.map((d) => hiddenDuty(d, cut)) } } : list), [list, clear, cut]);
   return { live, things: live.body && live.body.things };
+}
+// What his list has under Health, as it was written, only to find it in his calendar's titles and leave those out
+// (src/app/plan.tsx). Never to show or say. null: no list here, so nothing says which titles are Health's.
+export function useHealthNames(): readonly Pick<Thing, "a" | "t" | "choice">[] | null {
+  const { body } = useList();
+  return useMemo(() => body?.things.filter((t) => t.a === "health") ?? null, [body]);
 }

@@ -1,11 +1,12 @@
-// The lock on what is private: health, and every amount of money on his list (src/sums.ts). It opens with the passkey this device already
-// answers with, and Face ID or Windows Hello must have said yes. Open is held in memory only: closing the site or two
-// minutes away from it shuts it again.
+// The lock on what is private: health, and whatever on his list or in a question of Cain's isn't marked free of amounts of
+// money (src/sums.ts, src/asks.ts). It opens with the passkey this device already answers with, and Face ID or Windows Hello
+// must have said yes. Open is held in memory only: closing the site or two minutes away from it shuts it again.
 //
 // What it is for: someone holding his phone while it is unlocked. What it is not: a guard on the list itself. The list is
 // opened on the device with the device's own key, before this lock is asked, so someone who can run code in this browser,
 // or take its unlocked key store, gets past it. The passkey's own signature isn't checked either: its public key is kept
-// at home, not here, and nobody but this page asked. The older pages (the board, the calendar, his mail) are outside it.
+// at home, not here, and nobody but this page asked. The older pages (the board, the calendar, his mail) are outside it, but
+// for the questions on them (src/asks.ts).
 import { useSyncExternalStore } from "react";
 import { fromBase64url, RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
 

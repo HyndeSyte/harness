@@ -23,8 +23,13 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 import Home from "../src/app/cain";
 import { TalkBar } from "../src/components/TalkBar";
 import { FontScale } from "../src/components/Text";
+import { shut, unlock } from "../src/lock";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
+
+// These are about the layout of the cards, so the lock is open. What they are while it is shut is in marks.test.tsx.
+beforeEach(async () => void (await unlock(async () => true)));
+afterEach(shut);
 
 const metrics = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 0, left: 0, right: 0, bottom: 0 } };
 const show = (width: number, path = "/", scale = 1) => {
