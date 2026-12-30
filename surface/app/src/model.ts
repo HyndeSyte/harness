@@ -60,7 +60,11 @@ export const needsYou = (b: Board) => {
 };
 // Rows past the ones sent (round 1 of review: waiting_more), shown as one line with a link to his DM.
 export const moreAsks = (b: Board) => (b.dmLink ? (b.waitingMore ?? 0) : 0);
-export const moreLine = (n: number) => `${cap(things(n))} more ${n === 1 ? "waits" : "wait"} on your tap in Discord.`;
+// Those as a share of all that need him, said after how many that is, so they are never heard as more on top.
+export const shareLine = (n: number, all: number) =>
+  n < all ? `${cap(word(n))} of them ${n === 1 ? "waits" : "wait"} in Discord.` : n === 1 ? "It is in Discord." : `${n === 2 ? "Both" : `All ${word(n)}`} are in Discord.`;
+// On the screen they stand under the others, and are more only when there are others.
+export const moreLine = (n: number, all: number) => (n < all ? `${cap(things(n))} more ${n === 1 ? "waits" : "wait"} on your tap in Discord.` : shareLine(n, all));
 // How many things need him: the live asks (those past the rows sent too) and the things to do.
 export const needCount = (b: Board) => liveAsks(b).length + moreAsks(b) + needsYou(b).length;
 // Dec 18 ("I cannot prove the status"): an item is moving only with proof, a recorded step (a note, a

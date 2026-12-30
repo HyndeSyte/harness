@@ -8,7 +8,7 @@ import { byTime, dutiesHead, dutiesLine, hasBack, laneFolds, laneSpoken, nearLin
 import { thin, useLook, type AreaId } from "../look";
 import { isLocked, useLock } from "../lock";
 import type { Mark } from "../part";
-import type { Duty } from "../../../shared/life";
+import type { Job } from "../sums";
 import { Icon } from "./Icon";
 import { Button, OpenRow } from "./Page";
 import { Press } from "./Press";
@@ -144,19 +144,23 @@ function Group({ name, children }: { name: string; children: ReactNode }) {
   );
 }
 // What stands every week. That none is confirmed is said once, by what holds this.
-export function Jobs({ duties }: { duties: readonly Duty[] }) {
+// A locked one says no more than its name.
+export function Jobs({ duties }: { duties: readonly Job[] }) {
   const look = useLook();
   const noneSure = !duties.some((d) => d.sure);
-  return duties.map((d, i) => (
-    <View key={i} style={styles.duty}>
-      <Say>{d.t}</Say>
-      {d.how || !(d.sure || noneSure) ? (
-        <Say as="quiet" color={look.mute}>
-          {[d.how, d.sure || noneSure ? null : "Not confirmed yet"].filter(Boolean).join(". ")}
-        </Say>
-      ) : null}
-    </View>
-  ));
+  return duties.map((d, i) => {
+    const under = [d.how, d.sure || noneSure || d.cut === "shut" ? null : "Not confirmed yet"].filter(Boolean).join(". ");
+    return (
+      <View key={i} style={styles.duty}>
+        <Say>{d.t}</Say>
+        {under ? (
+          <Say as="quiet" color={look.mute}>
+            {under}
+          </Say>
+        ) : null}
+      </View>
+    );
+  });
 }
 function Whole({ lane, today, onThing }: { lane: Lane; today: string; onThing: (t: One) => void }) {
   const [shown, setShown] = useState<string | null>(null);

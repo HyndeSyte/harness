@@ -151,15 +151,16 @@ export function watchAway(color: () => string): () => void {
 }
 
 const SIGNS = ["pointerdown", "pointermove", "touchstart", "touchmove", "wheel", "scroll", "keydown", "input", "focusin"];
-const ROLL_MS = 10_000; // how long after a touch or a key a scroll is still his: later, the page moved itself
+const ITSELF = ["scroll", "focusin"]; // what a page also does with nobody there
+const ROLL_MS = 10_000; // how long after a touch or a key one of those is still his: later, the page did it itself
 const TICK_MS = 15_000; // how often the open lock is looked at, so a wake that says nothing leaves it open no longer than this
 const JUMP_MS = 5_000; // a clock put right by a moment is no reason to shut
-// Watches the open lock while the page is in view: five minutes with no touch, key, scroll of his, or move of the pointer or
-// the focus shuts it, and anything typed stays. Both clocks are read, since a laptop that slept with the page in view stopped its timers and maybe
+// Watches the open lock while the page is in view: five minutes with no touch, key, move of the pointer, or scroll or
+// move of the focus of his shuts it, and anything typed stays. Both clocks are read, since a laptop that slept with the page in view stopped its timers and maybe
 // one clock. Whatever comes after that (a touch, the page hidden, shown or focused, the next look) shuts it first.
 export function watchQuiet(): () => void {
   let last = { wall: 0, steady: 0 };
-  let touched = -Infinity; // his last sign that wasn't a scroll
+  let touched = -Infinity; // his last sign that a page can't give by itself
   let hid = document.visibilityState === "hidden"; // out of sight, which is watchAway's to count
   let at = ""; // where the pointer was: a browser can say it moved when only the page under it did
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -190,8 +191,9 @@ export function watchQuiet(): () => void {
       if (now === at) return;
       at = now;
     }
-    const his = e.type !== "scroll" || performance.now() - touched < ROLL_MS;
-    if (e.type !== "scroll") touched = performance.now();
+    const itself = ITSELF.includes(e.type);
+    const his = !itself || performance.now() - touched < ROLL_MS;
+    if (!itself) touched = performance.now();
     if (state !== "open" || document.visibilityState === "hidden" || over() || !his) return;
     last = { wall: Date.now(), steady: performance.now() };
   };

@@ -277,12 +277,13 @@ const useNeedRow = () => ({ paddingVertical: 16, gap: 8, borderBottomWidth: 1, b
 
 // More waiting than the site was sent (round 1 of review): how many, and one button that opens his DM in
 // Discord, where they are.
-export function MoreCard({ count, link, open = (u) => Linking.openURL(u) }: { count: number; link: string; open?: (url: string) => Promise<unknown> }) {
+export function MoreCard({ count, all, link, open = (u) => Linking.openURL(u) }: { count: number; all: number; link: string; open?: (url: string) => Promise<unknown> }) {
+  const line = moreLine(count, all);
   return (
-    <View role="group" aria-label={moreLine(count)} testID="wait-more" style={useNeedRow()}>
-      <Say as="ask">{moreLine(count)}</Say>
+    <View role="group" aria-label={line} testID="wait-more" style={useNeedRow()}>
+      <Say as="ask">{line}</Say>
       <View style={styles.acts}>
-        <Button name="Open in Discord" label={`Open in Discord: ${moreLine(count)}`} onPress={() => void open(link).catch(() => undefined)} testID="wait-more-open" />
+        <Button name="Open in Discord" label={`Open in Discord: ${line}`} onPress={() => void open(link).catch(() => undefined)} testID="wait-more-open" />
       </View>
     </View>
   );

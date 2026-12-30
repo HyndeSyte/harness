@@ -91,6 +91,16 @@ test("every part has its row, and one that isn't fully known says so", () => {
   expect(screen.getByTestId("lane-home").textContent).toContain("was\u00a0due");
 });
 
+test("a locked regular job is its name alone, though another is confirmed", () => {
+  const duties = [{ a: "family" as const, t: "Pack the lunches", how: "Daily", sure: true as const }, { a: "family" as const, t: "Something locked", how: "" }];
+  for (const cut of ["shut", undefined] as const) {
+    cleanup();
+    show({ body: { ...life, duties: [duties[0], { ...duties[1], ...(cut ? { cut } : {}) }] } });
+    tap("lane-family-open");
+    expect(screen.getByTestId("lane-family").textContent!.includes("Not confirmed yet")).toBe(!cut);
+  }
+});
+
 describe("health on Load", () => {
   const sick = (n: number, over: Partial<Thing> = {}): Thing[] => Array.from({ length: n }, (_, i) => ({ k: `sick${i}`.padEnd(22, "0"), t: `Blood test ${i}`, a: "health", who: "me", when: "now", by: "2027-01-07", ...over }));
   const jobs = [{ a: "health" as const, t: "Refill", how: "monthly" }];

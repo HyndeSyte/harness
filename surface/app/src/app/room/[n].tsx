@@ -80,14 +80,15 @@ function Lines({ h, s, range, now, width, named, told }: { h: House; s: Spot; ra
   const look = useLook();
   const blank = isUnmeasured(s); // its plug has no watts, meter or line to draw; what else is by its name does
   if (blank && told && !named) return null;
+  const meter = s.energy && silentAt(h, s.energy, now.getTime()) ? `Meter: ${silentLine(h, s.energy, now)!.toLowerCase()}.` : null;
   const shown: [Shown, HouseRead | undefined][] = [["temp", s.temp], ["humid", s.humid], ["power", blank ? undefined : s.power], ["energy", !blank && range === "week" ? s.energy : undefined]];
   return (
     <View testID={`spot-${s.name}`}>
       {named ? <Head>{s.name}</Head> : null}
-      {blank ? <Say style={{ marginTop: named ? 0 : 18 }} testID="blank">{`${silentLine(h, s.power!, now) ?? unmeasuredLine(s)}. ${UNMEASURED}`}</Say> : null}
+      {blank ? <Say style={{ marginTop: named ? 0 : 18 }} testID="blank">{[`${silentLine(h, s.power!, now) ?? unmeasuredLine(s)}.`, meter, UNMEASURED].filter(Boolean).join(" ")}</Say> : null}
       {s.energy && !blank ? (
         <Say style={{ marginTop: named ? 0 : 18 }} testID="used">
-          {[silentAt(h, s.energy, now.getTime()) ? `Meter: ${silentLine(h, s.energy, now)!.toLowerCase()}.` : null, usedLine(h, s.energy, now)].filter(Boolean).join(" ")}
+          {[meter, usedLine(h, s.energy, now)].filter(Boolean).join(" ")}
         </Say>
       ) : null}
       <View style={styles.lines}>

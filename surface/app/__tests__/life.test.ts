@@ -159,6 +159,13 @@ describe("what needs him today", () => {
       }),
     ).toEqual(["mail-thu", "thing-fri", "thing-past", "ask-q", "mail-lapse", "thing-now", "mail-slow", "thing-wk", "mail-back"]);
   });
+  test("what is past both its days goes by the latest of them", () => {
+    const choice = { q: "Which hay?", opts: [{ t: "One" }, { t: "Two" }], safe: "2027-03-01" };
+    const both = thing("both", { by: "2027-03-09", choice });
+    expect(ids({ things: [thing("week", { by: "2027-03-05" }), both] })).toEqual(["thing-both", "thing-week"]);
+    // With its last day still to come, only the safe day is past.
+    expect(ids({ things: [thing("week", { by: "2027-03-05" }), { ...both, by: "2027-05-01" }] })).toEqual(["thing-week", "thing-both"]);
+  });
   test("only his, only what is open, and nothing he has answered here", () => {
     const n = { when: "now" } as const;
     expect(ids({ things: laid({ things: [thing("a", { ...n, who: "cain" }), thing("b", { ...n, who: "wait" }), thing("c", { ...n, end: "done", ended: TODAY }), thing("d", { ...n, back: "2027-03-20" }), thing("e", n), thing("f", n)] }, [said("e", "pick", { opt: 0 })], TODAY) })).toEqual(["thing-f"]);

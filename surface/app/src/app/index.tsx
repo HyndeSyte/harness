@@ -58,7 +58,7 @@ export default function Today() {
   const locked = (unlocked ? 0 : rows.length + more) + older;
   const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text }));
   // Those that can't be read here are one line, which leads to where they can.
-  const afar = more === locked; // all of them are only in Discord, so opening the lock shows none
+  const afar = !unlocked && more > 0 && more === locked; // all of them are only in Discord, so opening the lock shows none. Open, those have their own row
   if (locked) asks.push({ id: LOCKED, title: needLine(locked - todo, todo), line: afar ? inDiscord(more, locked) : null, bare: true, many: locked });
   // Mail he may have answered since is not said to need him.
   const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
@@ -114,7 +114,7 @@ export default function Today() {
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
       {/* What is only in Discord or on the older list can't be read here, open or not: a row of nothing else is none that opens. */}
       {unlocked ? null : <LockedRows n={shown.filter((n) => isShut(n) && (n.ref !== LOCKED || rows.length)).length} />}
-      {unlocked && more && board?.dmLink ? <OpenRow name={moreInDiscord(more)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
+      {unlocked && more && board?.dmLink ? <OpenRow name={moreInDiscord(more, count)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
       {waiting ? (
         <Say color={look.mute} style={styles.gap} testID="waiting">
           Getting what needs you…

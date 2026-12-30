@@ -188,6 +188,18 @@ test("a plug that measured nothing says that, with no watts, meter or line", () 
   expect([screen.getAllByTestId(/^chart-[a-z]+\d+$/).map((c) => c.getAttribute("data-testid")), screen.queryByTestId("used")]).toEqual([["chart-t9"], null]);
 });
 
+test("a plug that measured nothing with a silent meter says both, beside what else is off in the room too", () => {
+  const at0 = (r: HouseRead): HouseRead => ({ ...r, val: 0, qs: r.qs.map(() => 0), days: r.days.map(() => [0, 0, 0]) });
+  const reads = house.reads.map((r) => (r.kind === "power" ? at0(r) : r.kind === "energy" ? { ...at0(r), silent: true as const } : r));
+  const temp = house.reads.find((r) => r.kind === "temp")!;
+  const plug = reads.find((r) => r.kind === "power")!;
+  for (const more of [[], [{ ...temp, k: "t9", name: "Shelf", room: plug.room, silent: true as const }]]) {
+    cleanup();
+    show(7, { body: { ...house, reads: [...reads, ...more] } });
+    expect(text("blank")).toMatch(/^No power measured in the last week\. Meter: silent since .+\. Whether it is on or off doesn't come here yet\.$/);
+  }
+});
+
 test("a room with a unit alone says so and draws nothing; one that isn't there says that", () => {
   show(6);
   expect(text("finding")).toBe("Guest unit: off");

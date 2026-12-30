@@ -54,7 +54,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
       {rows.map((w) => (
         <WaitCard key={w.link} wait={w} now={now} results={board.answers} />
       ))}
-      {open && !first && more && board.dmLink ? <MoreCard count={more} link={board.dmLink} /> : null}
+      {open && !first && more && board.dmLink ? <MoreCard count={more} all={total} link={board.dmLink} /> : null}
       {todo.map((i) => (
         <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
       ))}

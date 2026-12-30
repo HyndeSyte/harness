@@ -1077,7 +1077,7 @@ is locked." What may hold an amount of money is behind
 the same lock (Amounts of money, below). It asks for the passkey the device already answers with, by its id and
 with verification required, and checks the site, the question, the passkey and the "present" and "verified" marks in what
 comes back. No new key, nothing stored, and nothing is sent anywhere. Open is held in memory: closing the site shuts it, and so do
-two minutes away, five minutes in view with no touch, key, pointer or focus move (a scroll counts only just after one: a page
+two minutes away, five minutes in view with no touch, key or pointer move (a scroll or a move of the focus counts only just after one: a page
 moves itself too), and this device's passkey going or changing. What he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button. With no passkey on the device it says so and stays shut;
 there is no other way in: such a device can't open the sheets, the messages or the lines above. A locked page is given nothing of what it hides. While the site is out of sight and the lock is open, a
 plain cover hides the page, so the phone's app switcher has only that to picture, if the browser draws it in time.
@@ -1157,7 +1157,7 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
   busy there, never his week at work. In words only a week with something in it stands alone; quiet ones next to each other share a line.
 - **What doesn't fit** is two of his own things at one time, one due before it comes back, and what is past its day. A clash with
   work isn't one: work shares only its busy times, and his own things are often held there too.
-- **Last days** are real ones only: three rows, then one that says how many more, names the nearest day among them and opens them, guesses last and called that. What is due in seven days with no hours is said outside it. A thing put off past its real last day isn't put off.
+- **Last days** are real ones only: three rows, then one that says how many more, names the nearest day among them, a guess said as one, and opens them, guesses last and called that. What is due in seven days with no hours is said outside it. A thing put off past its real last day isn't put off.
 - **What is set aside** is two rows: how many have a day, which opens the next five and then leads to `/aside/all`, and how many
   have none, which leads there. A fold's number is always what is under it, and what it holds back about the
   page's own numbers is on its row. A second press within 300 ms is the same one. A locked row is its name and its day.

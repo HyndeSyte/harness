@@ -276,7 +276,7 @@ describe("in view with nothing touched", () => {
     expect(locked()).toBe(true);
     nothing();
   });
-  test.each(["pointerdown", "pointermove", "touchstart", "touchmove", "wheel", "keydown", "input", "focusin"])("a %s starts the five minutes again", async (type) => {
+  test.each(["pointerdown", "pointermove", "touchstart", "touchmove", "wheel", "keydown", "input"])("a %s starts the five minutes again", async (type) => {
     await open();
     wait(QUIET_MS - 1000);
     at(type, 7);
@@ -285,11 +285,21 @@ describe("in view with nothing touched", () => {
     wait(1);
     expect(locked()).toBe(true);
   });
-  test("a scroll with no touch or key just before it is the page's own, and holds nothing open", async () => {
+  test.each([["scroll"], ["focusin"], ["focusin", "scroll"]])("a %s with no touch or key just before it is the page's own, and holds nothing open", async (...types) => {
     await open();
     at("pointerdown");
-    for (let i = 0; i < 4; i++) (wait(60_000), at("scroll"));
+    for (let i = 0; i < 4; i++) (wait(60_000), types.forEach((t) => at(t)));
     wait(60_000 - 1);
+    expect(locked()).toBe(false);
+    wait(1);
+    expect(locked()).toBe(true);
+  });
+  test("a move of the focus just after a key counts", async () => {
+    await open();
+    at("keydown");
+    wait(5000);
+    at("focusin");
+    wait(QUIET_MS - 1);
     expect(locked()).toBe(false);
     wait(1);
     expect(locked()).toBe(true);

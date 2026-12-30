@@ -126,9 +126,10 @@ describe("read out", () => {
   test("questions that are only in Discord are counted, and said to be there", () => {
     const sky = skyOf(daysOf(withDrive), [], true, now);
     const said = (needs: Need[], unchecked: string | null, more = 2) => spoken(sky, needs, 3, true, null, unchecked, needs.length + more, more).split("10:30 AM. ")[1];
-    expect(said([], "Couldn't be checked just now: your list.")).toBe("Couldn't be checked just now: your list. Two things need you. Two things more wait on your tap in Discord.");
-    expect(said([need("1")], null)).toBe("Three things need you. Ask 1. Two things more wait on your tap in Discord.");
-    expect(said([need("1"), need("2", { aloud: "" })], null, 1)).toBe("Three things need you. Ask 1. The rest is on the screen. One thing more waits on your tap in Discord.");
+    expect(said([], "Couldn't be checked just now: your list.")).toBe("Couldn't be checked just now: your list. Two things need you. Both are in Discord.");
+    expect(said([need("1")], null)).toBe("Three things need you. Two of them wait in Discord. Ask 1.");
+    expect(said([need("1"), need("2", { aloud: "" })], null, 1)).toBe("Three things need you. One of them waits in Discord. Ask 1. The rest is on the screen.");
+    expect([said([], null, 1), said([], null, 3)]).toEqual(["One thing needs you. It is in Discord.", "Three things need you. All three are in Discord."]);
   });
 });
 

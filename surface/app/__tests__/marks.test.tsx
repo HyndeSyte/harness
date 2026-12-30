@@ -346,9 +346,9 @@ test("the last safe day of a choice is the day said, sorted and counted by on ev
           await show(<Load />, "/load");
           expect([at, text(`lane-${a}`).replace(/\u00a0/g, " ")]).toEqual([at, expect.stringMatching(/decide by tomorrow/i)]);
           await show(<Plan />, "/plan");
-          // What is short has only its day there, in the words for one to decide by.
+          // What is short has only its day there.
           const whole = go !== shut || mark === "all";
-          expect([at, text("last-0")]).toEqual([at, whole ? expect.stringMatching(/tomorrow.*To choose|To choose.*tomorrow/i) : expect.stringMatching(/Decide by tomorrow$/)]);
+          expect([at, text("last-0")]).toEqual([at, whole ? expect.stringMatching(/tomorrow.*To choose|To choose.*tomorrow/i) : expect.stringMatching(/^(?!.*(Decide|choose)).*tomorrow$/i)]);
           await show(<Part />, `/part/${a}`, a);
           // The bill of the 8th is after it, wherever its own day is.
           const rows = screen.getAllByTestId(/^(thing|choose|dated)-/).map((e) => e.textContent!).filter((s) => /Decide by|Due/.test(s));
@@ -643,7 +643,8 @@ describe("Cain's questions while it is shut", () => {
     await open();
     expect([has("need-ask-locked"), has("more-discord")]).toEqual([false, true]);
     fireEvent.click(screen.getByTestId("read-out"));
-    expect(mockSaid.mock.calls.at(-1)![0]).toMatch(/Three things more wait on your tap in Discord\.$/);
+    expect(mockSaid.mock.calls.at(-1)![0]).toMatch(/Five things need you\. Three of them wait in Discord\. /);
+    expect(text("more-discord")).toMatch(/^Three things more wait on your tap in Discord\./);
     await show(<Cain />, "/cain");
     expect(text("show-all")).toBe("3 moreOnly in Discord.");
     act(shut);
@@ -679,7 +680,7 @@ describe("Cain's questions while it is shut", () => {
       }
       await open();
       await show(<NeedsYou />, "/needs-you");
-      expect([has("private-ask"), has("wait-more")]).toEqual([false, true]);
+      expect([has("private-ask"), text("wait-more")]).toEqual([false, `${waiting.length ? "One thing more waits on your tap in Discord." : more > 1 ? "Both are in Discord." : "It is in Discord."}Open in Discord`]);
       await show(<Cain />, "/cain");
       expect(text("show-all")).toBe(held);
       act(shut);
@@ -705,6 +706,25 @@ describe("Cain's questions while it is shut", () => {
       act(shut);
       [mockPush, mockProve!].forEach((f) => f.mockClear());
     }
+    // With the older list alone, the count is the same shut and open, and what is on Needs you is never said to be only in Discord.
+    const mine = { ...toBoard(makeFixture(mockNow)).items.find((i) => i.move === "you")!, id: "T1", title: WORD };
+    for (const [items, waiting, more, head, row, afar] of [
+      [[mine], [good], 1, "Three things need you", "One thing needs you", "One thing more waits on your tap in Discord."],
+      [[mine], [], 1, "Two things need you", "One thing needs you", "One thing more waits on your tap in Discord."],
+      [[], [], 1, "One thing needs you", null, "It is in Discord."],
+      [[], [], 2, "Two things need you", null, "Both are in Discord."],
+    ] as const) {
+      [mockState, mockBoard, mockIds] = ["off", { ...boardOf([...waiting], [...items]), asks: undefined, waitingMore: more, dmLink: dm }, waiting.map(askId)];
+      act(shut);
+      await show(<Today />, "/");
+      expect(given()).toContain(head);
+      await open();
+      expect(given()).toContain(head);
+      expect([screen.queryByTestId("need-ask-locked")?.textContent ?? null, text("more-discord")]).toEqual([row, expect.stringContaining(afar)]);
+      expect(given()).not.toContain("only in Discord");
+    }
+    act(shut);
+    mockState = "open";
     // Beside a thing that is locked the offer is that thing's alone.
     [mockLife, mockBoard] = [{ ...LIFE, things: [of("none-home-now")] }, { ...boardOf([]), waitingMore: 2, dmLink: dm }];
     await show(<Today />, "/");

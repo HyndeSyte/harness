@@ -106,6 +106,17 @@ test("a long list is three rows and one that says how many more, and each fold o
   expect(text("aside")).toBe("One set aside with no date");
   tap("aside");
   expect(mockPush).toHaveBeenCalledTimes(2);
+  // A guess nearer than the first firm day under it is the one named, as a guess; with no firm one there, so is the first guess.
+  const near = made(23, { by: day(8), guess: true });
+  for (const [list, said] of [
+    [[...things.slice(0, 7), near, things[14]], "Six moreNext is around Friday, a guess. Two are only guessesShow"],
+    [[...things.slice(0, 7), near], "Five moreNext is around Friday, a guessShow"],
+    [[near, things[14]], "Two moreNext is around Friday, a guess. Two are only guessesShow"],
+  ] as const) {
+    cleanup();
+    show({}, { body: { ...life, things: [...list] } });
+    expect(text("fold-later")).toBe(said);
+  }
   // Three or fewer have no row for more, and nothing set aside says so.
   cleanup();
   show({}, { body: { ...life, things: things.slice(0, 3) } });
@@ -136,7 +147,7 @@ test("a locked row is its name and its day, and one block under them counts the 
   tap("fold-later");
   tap("fold-backs");
   const farm = "Something for the farm";
-  expect(["last-0", "last-1", "last-2", "around-0", "back-0"].map(text)).toEqual([`${farm}Decide by January 18`, `${farm}January 25`, `${farm}January 26`, `${farm}Around January 27`, `${farm}January 28`]);
+  expect(["last-0", "last-1", "last-2", "around-0", "back-0"].map(text)).toEqual([`${farm}January 18`, `${farm}January 25`, `${farm}January 26`, `${farm}Around January 27`, `${farm}January 28`]);
   // The first stands on two rows and is one thing.
   expect(text("locked-rows")).toMatch(/^Four of these/);
 });

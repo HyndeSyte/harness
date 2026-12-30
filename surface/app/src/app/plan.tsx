@@ -246,12 +246,14 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   const who = (t: One) => (t.cut === "shut" ? null : [t.who === "me" ? "Yours" : t.who === "cain" ? "Cain has it" : `With ${t.whom ?? "someone else"}`, restLine(t)].filter(Boolean).join(". "));
   const lastRow = (l: LastDay, i: number) => {
     const [day, shut] = [onDay(l.day, today), l.t.cut === "shut"];
-    return row(`last-${i}`, l.t, shut && l.choose ? `Decide by ${day}` : day, l.choose && !shut ? "To choose by then" : who(l.t));
+    return row(`last-${i}`, l.t, day, l.choose && !shut ? "To choose by then" : who(l.t));
   };
   // What is under the row for more: the nearest day in it, so none that is near is out of sight, and how many are guesses.
+  const [firm, guess] = [lasts[FEW]?.day, around[0]?.by];
+  const guessed = !!guess && (!firm || guess < firm);
   const under = [
-    lasts.length > FEW ? `Next is ${onDay(lasts[FEW].day, today)}` : null,
-    around.length ? `${cap(around.length)} ${around.length === 1 ? "is only a guess" : "are only guesses"}` : null,
+    guessed ? `Next is around ${onDay(guess, today)}, a guess` : firm ? `Next is ${onDay(firm, today)}` : null,
+    around.length > (guessed ? 1 : 0) ? `${cap(around.length)} ${around.length === 1 ? "is only a guess" : "are only guesses"}` : null,
   ].filter(Boolean).join(". ");
   const seen: One[] = [...odd.list.flatMap((m) => m.t ?? []), ...some.map((l) => l.t), ...(open.includes("later") ? [...lasts.slice(FEW).map((l) => l.t), ...around] : []), ...(open.includes("backs") ? backs : [])];
   const unknown = odd.unknown ? (

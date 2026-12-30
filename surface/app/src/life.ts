@@ -314,7 +314,7 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
     const [bind, due] = [bindDay(t), nextDay(t, today)];
     const time = timeOf(t, today);
     if (time !== "now" && time !== "week" && !(due && due <= week)) continue;
-    const gone = bind && bind < today ? bind : null;
+    const gone = bind && bind < today && due! >= today ? bind : null; // with both its days past, the latest is the one it goes by
     // A next day inside the week says more than one just past; one further off says less.
     const r = rank(gone && due! > week ? gone : due, time === "now" ? 4 : 6);
     const past = bind && bind <= today ? { late: true as const } : null;

@@ -3,7 +3,7 @@
 import type { DaysAhead } from "../../shared/calendar";
 import { AGAIN, awayLine, calendarNotice, clash, cut, dayHeading, dayHere, dayOf, entries, isStreet, missing, nextOf, opens, over, plusDays, stale, stamp, todayAt, whole, type Day, type Entry } from "./calendar";
 import { counted, needTitle, type Need } from "./life";
-import { moreLine as moreInDiscord, notice, type NoticeAction } from "./model";
+import { notice, shareLine, type NoticeAction } from "./model";
 import { clock, longDate, madeWhen } from "./time";
 
 export interface Sky {
@@ -88,7 +88,7 @@ export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boo
 export function spoken(sky: Sky, needs: readonly Need[], shown: number, known: boolean, note: string | null, unchecked: string | null = null, count = counted(needs), more = 0): string {
   const said = needs.slice(0, shown).flatMap((n) => (n.aloud ? [/[.?!]$/.test(n.aloud) ? n.aloud : `${n.aloud}.`] : []));
   const same = said.filter((s, i) => said.indexOf(s) === i);
-  return line(note, ...sky.gaps, sky.aloud, unchecked, (!unchecked || !!count) && `${needsHead(count, known, !unchecked)}.`, ...same, same.length < needs.length && "The rest is on the screen.", !!more && moreInDiscord(more));
+  return line(note, ...sky.gaps, sky.aloud, unchecked, (!unchecked || !!count) && `${needsHead(count, known, !unchecked)}.`, !!more && shareLine(more, count), ...same, same.length < needs.length && "The rest is on the screen.");
 }
 
 // --- the day strip -----------------------------------------------------------------------------------------------
