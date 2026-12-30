@@ -4,7 +4,7 @@
 // It counts only what those two say. An hour nobody gave is named as not known and never guessed. A place is sure only when
 // everything that has hours was read and stays clear of it; any other is drawn hatched, says why, and is never counted.
 import type { DaysAhead } from "../../shared/calendar";
-import { UNSHOWN, daySpan, dayOf, late, midnight, plusDays, todayAt, weekday, type Day, type Entry } from "./calendar";
+import { UNSHOWN, boundsOf, daySpan, dayOf, late, plusDays, todayAt, weekday, whole, type Day, type Entry } from "./calendar";
 import { bindDay, bindLine, isAside, isOpen, onDay, type One } from "./life";
 import { clock, word } from "./time";
 
@@ -28,14 +28,15 @@ export function busyOf(days: DaysAhead, all: readonly Entry[]): Busy[] {
 }
 // Work comes as times alone, so an entry on all day there comes as midnight to midnight. That is no hours of work, and may
 // be a day off: such a day is left out, whatever it is joined to, and said in words (dayWhy).
-function hoursOf(days: DaysAhead, { from, to }: Entry): [number, number][] {
+function hoursOf(days: DaysAhead, e: Entry): [number, number][] {
+  const { from, to } = e;
   const out: [number, number][] = [];
   let [at, day] = [from, todayAt(days, new Date(from))];
   for (; at < to; day = plusDays(day, 1)) {
-    const [a, z] = [midnight(day, days.tz), midnight(plusDays(day, 1), days.tz)];
+    const d = boundsOf(day, days.tz);
     const last = out[out.length - 1];
-    if (from > a || to < z) last?.[1] === at ? (last[1] = Math.min(to, z)) : out.push([at, Math.min(to, z)]);
-    at = z;
+    if (!whole(e, d)) last?.[1] === at ? (last[1] = Math.min(to, d.to)) : out.push([at, Math.min(to, d.to)]);
+    at = d.to;
   }
   return out;
 }
@@ -186,6 +187,7 @@ export interface WeekAhead {
   name: string;
   own: number; // hours he has to be at something, work's left out
   work: number; // hours work alone takes
+  blocked: number; // days that are all day on the work calendar: a day off or a long shift, so they are in no sum
   each: { day: string; own: number; work: number; last: boolean; back: boolean }[]; // its seven days
   why: string[];
   read: boolean; // false: a calendar wasn't read lately, so there may be more than this
@@ -215,6 +217,7 @@ export function weeksAhead(days: DaysAhead, all: Entry[], busy: readonly Busy[],
       name: daySpan(from, to),
       read: !!live && each.every(isRead),
       work: by.reduce((n, x) => n + x.all - x.h, 0),
+      blocked: each.filter((d) => d.blocked).length,
       each: by.map(({ d, h, all }) => ({ day: d.day, own: h, work: all - h, last: fixed.some((l) => l.day === d.day), back: backs.has(d.day) })),
       why: [
         most.h ? `${weekday(most.d.day)} is the fullest, ${hours(most.h)}${long ? `: ${long.title}` : ""}.` : null,
@@ -226,7 +229,10 @@ export function weeksAhead(days: DaysAhead, all: Entry[], busy: readonly Busy[],
   }
   return out;
 }
-const hoursLine = (w: WeekAhead) => (w.own || w.work ? `${w.own ? `${Cap(hours(w.own))} yours` : "No hours of yours"}${w.work ? `, ${hours(w.work)} work` : ""}` : "Nothing with hours");
+// The days no sum holds, beside the hours of work, which would otherwise pass for all there is.
+const blockedLine = (n: number, work: boolean) => (n ? `${work ? "not counting " : ""}${count(n, "day")} blocked all day` : null);
+const hoursLine = (w: WeekAhead) =>
+  [w.own || w.work ? `${w.own ? `${Cap(hours(w.own))} yours` : "No hours of yours"}${w.work ? `, ${hours(w.work)} work` : ""}` : "Nothing with hours", blockedLine(w.blocked, !!w.work)].filter(Boolean).join(", ");
 export const weekLine = (w: WeekAhead) => `${hoursLine(w)}${w.read ? "" : ", but some may be missing"}`;
 
 // The weeks in words: one that stands out has its own, and those next to each other with nothing in them share a line.
@@ -249,8 +255,9 @@ export function weeksSaid(weeks: readonly WeekAhead[]): WeekSaid[] {
     const [low, high] = [Math.min(...same.map((x) => x.work)), Math.max(...same.map((x) => x.work))].map((h) => Math.round(h * 2) / 2);
     const each = same.length > 1 ? " each" : "";
     const work = !high ? null : `${low === high ? "About" : low ? `About ${low} to` : "Up to"} ${hours(high)} of work${each}`;
-    const none = `${work ? "nothing" : "Nothing"} of yours ${w.read ? "yet" : "seen, but some may be missing"}`;
-    out.push({ name: daySpan(w.from, same[same.length - 1].to), line: [work, none].filter(Boolean).join(", "), why: [] });
+    const blocked = blockedLine(same.reduce((n, x) => n + x.blocked, 0), !!work);
+    const none = `nothing of yours ${w.read ? "yet" : "seen, but some may be missing"}`;
+    out.push({ name: daySpan(w.from, same[same.length - 1].to), line: Cap([work, blocked, none].filter(Boolean).join(", ")), why: [] });
   }
   return out;
 }

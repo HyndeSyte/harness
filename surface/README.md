@@ -1134,7 +1134,7 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
   that is somewhere to be with no drive on the calendar. Every other place is hatched and says why: a workday, an evening, a Family
   thing not marked his, an old copy. Three such lines show, the nearest first, then a row for the rest. How many regular jobs
   the list gives no hours is said, and that one on the calendar is counted.
-- **The weeks ahead** counts hours the calendar has, his and work, each hour once. What is due with no hours given is said as that.
+- **The weeks ahead** counts hours the calendar has, his and work, each hour once. A day that is all day on the work calendar is in no sum, and is said beside it. What is due with no hours given is said as that.
   The picture has every week. In words only a week with something in it stands alone; quiet ones next to each other share a line.
 - **What doesn't fit** is two of his own things at one time, one due before it comes back, and what is past its day. A clash with
   work isn't one: work shares only its busy times, and his own things are often held there too.
@@ -1152,8 +1152,8 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
 
 `/house` (`app/src/app/house.tsx`) leads with one finding about the home, then what is off, a tile for each room, unit and tent, the
 measured plugs, and what is open at home. `/room/<n>` is one room: each reading's last day or week as a line, and what a plug used.
-A plug whose watts were nothing all week or longer, its meter standing still, is on something it can't measure: it says only that it is reachable, and that
-whether it is on isn't known, since a switch's own state doesn't come here yet.
+A plug that has measured nothing, no watts in all its readings and nothing on its meter, says that no power was measured, in the last week or
+yet, and that whether it is on isn't known, since a switch's own state doesn't come here yet.
 The words and the lines are worked out in `app/src/house.ts` from the sealed readings (`shared/house.ts`, opened by
 `app/src/house-live.ts` the way the life list is). They show and never control.
 

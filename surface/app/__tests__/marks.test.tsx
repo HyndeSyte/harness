@@ -552,10 +552,24 @@ describe("Cain's questions while it is shut", () => {
     expect([text("need-ask-locked"), has("more-discord")]).toEqual(["Cain has five questions", false]);
     await open();
     expect([has("need-ask-locked"), has("more-discord")]).toEqual([false, true]);
+    fireEvent.click(screen.getByTestId("read-out"));
+    expect(mockSaid.mock.calls.at(-1)![0]).toMatch(/Three things more wait on your tap in Discord\.$/);
     act(shut);
     mockBoard = boardOf([good, bad[0]]);
     await show(<Cain />, "/cain");
     expect(has("show-all")).toBe(false);
+  });
+  test("Today counts as locked only what opening it shows: not the older list, which it can't read here", async () => {
+    mockState = "off";
+    const items = toBoard(makeFixture(mockNow)).items.filter((i) => i.move === "you").slice(0, 1).flatMap((i) => ["a1", "a2"].map((id) => ({ ...i, id, title: WORD })));
+    for (const [waiting, said] of [[[good, bad[0]], "Two of these are locked"], [[], null]] as const) {
+      mockBoard = boardOf([...waiting], items);
+      await show(<Today />, "/");
+      expect([text("need-ask-locked"), screen.queryByTestId("locked-rows")?.textContent ?? null]).toEqual([`Cain has ${waiting.length ? "four" : "two"} questions`, said && expect.stringContaining(said)]);
+      await open();
+      expect(text("need-ask-locked")).toBe("Cain has two questions"); // still there, and still not readable here
+      act(shut);
+    }
   });
   test("what waits on the older list has no mark, so it is only counted", async () => {
     mockBoard = { ...boardOf([]), items: toBoard(makeFixture(mockNow)).items.filter((i) => i.move === "you").slice(0, 1).map((i) => ({ ...i, title: WORD, status: NUM, waits: WORD })) };
