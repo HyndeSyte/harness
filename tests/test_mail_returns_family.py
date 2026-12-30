@@ -531,7 +531,7 @@ def test_fix1_is_return_reads_the_refusal_words_in_the_text_too():
 ])  # tax and fare were refused already (_VETO): they join the list too
 def test_fix2_the_wider_refusal_list(what):
     assert not mail_dates.is_return("window_closes", "Your order", what)
-    assert not mail_dates.is_return("window_closes", "Your order", "Return by: Lamp", text=f"About your {what[11:]}.")
+    assert not mail_dates.is_return("window_closes", f"About your {what[11:]}.", "Return by: Lamp")    # round 2: subject
 
 
 @pytest.mark.parametrize("text", [
@@ -784,7 +784,7 @@ def test_fix9_a_skipped_date_he_was_never_told_about_says_nothing(s):
                                   "Return window: appointment"])
 def test_fix10_a_clinic_a_doctor_a_dentist_or_an_appointment_is_no_return(what):
     assert not mail_dates.is_return("window_closes", "Your order", what)
-    assert not mail_dates.is_return("window_closes", "Your order", "Return by: Lamp", text=f"Re your {what[10:]}")
+    assert not mail_dates.is_return("window_closes", f"Re your {what[10:]}", "Return by: Lamp")       # round 2: subject
 
 
 # -- round 2: the second outside review of pull request 552 ----------------------------------------------------------
@@ -901,3 +901,35 @@ def test_round2_fix3_a_lagging_day_listing_never_lets_one_return_be_written_twic
     assert len(family(s)) + len(s.google.titles()) == 1
     [(text, _)] = told(s)
     assert text.count("Lamp") == 1
+
+
+REAL_ORDER = ("Hello,\nThanks for shopping with us. Your order is confirmed.\nOrder #112-7654321-7654321\n\n"
+              "Desk lamp   Qty 1   $34.99\nItem subtotal: $34.99\nShipping: FREE\nEstimated tax: $2.89\n"
+              "Order total: $37.88\n\nReturn or replace items: eligible through the date above.\n\n"
+              "Members get free two-day delivery. See our membership offer for new members.\n\n"
+              "Unsubscribe | Privacy Notice | Conditions of Use\n\u00a9 2026 Amazon.com, Inc. or its affiliates.")
+
+
+def test_round2_fix4_a_full_order_mail_with_tax_a_membership_offer_and_a_footer_lands_on_family(s):
+    order(s, "Your Amazon.com order of Desk lamp", window("Return by: Desk lamp"), frm=AMAZON, text=REAL_ORDER)
+    assert family(s) == ["20261120 Last day: Return by: Desk lamp"] and s.google.live() == {}
+    assert rows(s)["Return by: Desk lamp"] == (mail_dates.FAMILY_AUTO, "live")
+
+
+@pytest.mark.parametrize("subject, what, text", [
+    ("Your order", "Last day to return", REAL_ORDER + "\nPlease return the signed settlement papers."),
+    ("Your order", "Return by: Calculus", REAL_ORDER + "\nYour textbook rental is due back by the date above."),
+    ("Your textbook rental is due back", "Last day to return: Calculus", REAL_ORDER),
+])
+def test_round2_fix4_the_round1_examples_still_stay_on_gmail(s, subject, what, text):
+    order(s, subject, window(what), frm=AMAZON, text=text)
+    assert family(s) == [] and s.google.titles() == [f"Last day: {what}"]
+
+
+@pytest.mark.parametrize("word", ["papers", "paperwork", "documents", "signed", "signature", "settlement", "agreement",
+                                  "contract", "application", "library", "rental", "rented", "loaner", "borrowed",
+                                  "court", "jury", "tuition", "permit", "questionnaire", "ballot"])
+def test_round2_fix4_the_text_refuses_by_document_rental_and_legal_words_only(word):
+    assert not mail_dates.is_return("window_closes", "Your order", "Return by: Lamp", text=f"About the {word}.")
+    for ordinary in ("Estimated tax: $2.89", "See our membership offer.", "Start your free trial.", "Flights and fares"):
+        assert mail_dates.is_return("window_closes", "Your order", "Return by: Lamp", text=ordinary)

@@ -18,6 +18,7 @@
 - **Two different returns on one day both land.** Two return dates are one only when the store is the same and so is the item: two items in one color, two stores' "Return window", or one item from two stores each land, and an entry of yours that isn't a return never stops one.
 - **Only store returns are matched that strictly.** Any other date from your mail is matched with your calendar as before, so "File tax return" still finds your own "Tax return".
 - **One return is never written twice in one go,** even when a calendar is slow to list what was just added.
+- **An ordinary order email isn't kept off Family by its own small print.** In the email's text, only papers, documents, signatures, rentals, borrowed things, a court, jury duty, tuition, a permit or a ballot keep a return date on your Gmail calendar; a tax line, a membership offer or a footer no longer does. The date's name and the subject still refuse by the full list.
 - **Everything else is as before:** deadlines, renewals, deliveries and appointments still go on your Gmail calendar, and the kids' school mail keeps its own Family card.
 
 ## 0.29.17

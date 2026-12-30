@@ -301,6 +301,11 @@ _NOT_PURCHASE = re.compile(
     r"questionnaires?|ballots?|slips?|packets?|textbooks?|modems?|routers?|cable\s?box(es)?|laptops?|devices?|"
     r"uniforms?|tickets?|events?|courses?|class(es)?|camps?|tuition|bookings?|reservations?|hotels?|jury|jurors?|"
     r"courts?|permits?|licen[cs]es?|tax(es)?|fares?)\b", re.I)
+# Round 2: the refusal words read in the email's own text, narrower than the lists for the title and the subject, since
+# ordinary order mail says "Estimated tax", a membership or an offer: document, rental and legal words only.
+_NOT_PURCHASE_TEXT = re.compile(
+    r"\b(papers?|paperwork|documents?|signed|signatures?|settlements?|agreements?|contracts?|applications?|library|"
+    r"rentals?|rented|loaners?|borrowed|courts?|jury|tuition|permits?|questionnaires?|ballots?)\b", re.I)
 # v2: a return window goes on Family by itself only when the email itself shows a purchase: an order number, or a line
 # naming the items in the order, in its own text before any quoted or forwarded part. Tighter than _ORDER_ITEMS: an
 # order number needs a number after it. Never the subject or the title.
@@ -561,9 +566,10 @@ def is_return(kind: str, subject: str, what: str, alone: bool = True, text: str 
     the subject never makes one count. Any other title must have a return word of its own and plainly name a purchase
     return (_PLAIN_RETURN: "Walmart return window: Lamp", "Last day to return: Lamp", "Return by: Lamp"). Fix round:
     the refusal words (_NOT_RETURN, _VETO, _NOT_PURCHASE) are read in the title, the subject and `text`, the email's own
-    text before any quoted part (own_text), so a settlement's papers or a rental named only there still refuse."""
-    if kind != "window_closes" or any(rx.search(t or "") for rx in (_NOT_RETURN, _VETO, _NOT_PURCHASE)
-                                      for t in (what, subject, text)):
+    text before any quoted part (own_text), so a settlement's papers or a rental named only there still refuse. Round
+    2: in `text` only the narrower _NOT_PURCHASE_TEXT, so an order mail's tax line, membership offer or footer doesn't."""
+    if kind != "window_closes" or _NOT_PURCHASE_TEXT.search(text or "") or any(
+            rx.search(t or "") for rx in (_NOT_RETURN, _VETO, _NOT_PURCHASE) for t in (what, subject)):
         return False
     if _generic(what):                         # fix round: a refund alone ("Refund deadline") is no return
         return alone and bool(re.search(r"(?i)\breturns?\b", what or ""))
