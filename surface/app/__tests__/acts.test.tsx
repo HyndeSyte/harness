@@ -134,6 +134,14 @@ describe("on the pages", () => {
     expect(screen.getByTestId("tap-line").textContent).toBe("This device couldn't save a copy, so nothing was sent.");
     expect(screen.getByTestId("act-done")).toBeTruthy();
   });
+  test("a take-back that failed never says nothing was sent, on its sheet or under any page", () => {
+    for (const path of ["/load", "/taps"]) {
+      cleanup();
+      mockPath = path;
+      render(wrap(<ThingSheet k={farm.k} />, { ...acts(), full: farm.k, stays: true }));
+      for (const id of ["tap-line", "tap-bar-line"]) expect(screen.getByTestId(id).textContent).toBe("This device couldn't take it back, so it may still go.");
+    }
+  });
   const open = () => act(() => unlock(async () => true));
   // Everything on the screen or given to a reader: text, labels, and what is spoken as it changes.
   const given = () => [document.body.textContent!, ...[...document.body.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label")!)].join("\n");
