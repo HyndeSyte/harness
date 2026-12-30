@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.35.47
+
+- **A clock that jumps no longer ends a wait early.** The Pi has no clock chip, so its time can be wrong until it syncs. What the App keeps for a while (its record of the calendar App's requests, a damaged-records pause, the 6 hours after three failed moves to Cain's own user) now counts the time the App has actually run.
+- **If Cain's managed settings in an update aren't the ones it was built with, Cain isn't started as his own user and you're told**, through Home Assistant and your bot. On the first move to his own user, the move fails instead and is undone, and he runs the old way meanwhile.
+- **Cain's cards and messages through his App are never sent unchecked.** If the message check itself fails, nothing goes out and Cain sends again.
+- **If the message check keeps failing, the notice that says so is tried again until it reaches you**, not just once.
+- **During the move to Cain's own user, his session and his Discord channel wait until the move is done or undone.**
+
 ## 0.35.46
 
 - **A change whose tests write a date as eight digits, year, month and day, can now be checked in full by an outside review**: such a date in the code is shown as a date mark, as a dashed date already is, instead of the whole line being hidden. Until now a check of a cut could end with "can't check" over those lines alone.
