@@ -50,13 +50,15 @@ export default function Today() {
   // What waits on him, from everywhere it can. His own list, when this device has it, is what the older list was.
   const rows = board ? liveAsks(board) : [];
   const plain = rows.filter((r) => !askOf.shut(r));
-  const locked = rows.length - plain.length + (board && !things ? needsYou(board).length : 0);
-  const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text, area: askOf.thing(r)?.a }));
+  const held = rows.filter(askOf.shut);
+  const locked = held.length + (board && !things ? needsYou(board).length : 0);
+  const keys = (list: typeof rows) => list.flatMap((r) => askOf.key(r) ?? []);
+  const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text, area: askOf.thing(r)?.a, ks: keys([r]) }));
   // Those that can't be read here are one line, which leads to where they can.
-  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), bare: true });
+  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), bare: true, ks: keys(held) });
   // Mail he may have answered since is not said to need him.
   const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
-  const list = oneEach(needs({ things: things ?? [], asks, mail, today }), things ?? [], asks);
+  const list = oneEach(needs({ things: things ?? [], asks, mail, today }), asks);
   // What could hold something for him and wasn't looked at, or is more than a day old. A part this site doesn't have is none.
   const missed = [
     (!board || (state.condition !== "ready" && state.condition !== "stale") || stale({ made: board.madeAt }, now)) && "Cain's questions",
@@ -100,7 +102,7 @@ export default function Today() {
           {unchecked}
         </Say>
       ) : null}
-      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow all={false} /> : null}
+      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow all={false} locked={!!locked} /> : null}
       {shown.map((n, i) => (
         <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} last={i === shown.length - 1 && !rest.length} />
       ))}
