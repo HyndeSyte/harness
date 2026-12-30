@@ -517,3 +517,17 @@ def test_fix1_is_return_reads_the_refusal_words_in_the_text_too():
     assert mail_dates.is_return("window_closes", "Your order", "Return by: Lamp", text="Order # 4471-2290")
     assert not mail_dates.is_return("window_closes", "Your order", "Return by: Lamp", text="Sign the agreement.")
     assert not mail_dates.is_return("window_closes", "Your flight", "Return by: Lamp")
+
+
+@pytest.mark.parametrize("what", [
+    "Return by: census questionnaire", "Return by: absentee ballot", "Return by: permission slip",
+    "Return by: enrollment packet", "Last day to return: Calculus textbook", "Return by: modem", "Return by: router",
+    "Return by: cable box", "Return by: school laptop", "Return by: tablet device", "Return by: team uniform",
+    "Last day to return: concert tickets", "Return by: event pass", "Return window: online course",
+    "Return by: class kit", "Return by: camp gear", "Return window: tuition deposit", "Return window: booking",
+    "Return window: reservation", "Last day to return: hotel robe", "Return by: jury summons",
+    "Return by: court exhibit", "Return by: parking permit", "Return by: license plates",
+])  # tax and fare were refused already (_VETO): they join the list too
+def test_fix2_the_wider_refusal_list(what):
+    assert not mail_dates.is_return("window_closes", "Your order", what)
+    assert not mail_dates.is_return("window_closes", "Your order", "Return by: Lamp", text=f"About your {what[11:]}.")

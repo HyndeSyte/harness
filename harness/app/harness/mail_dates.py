@@ -287,11 +287,16 @@ _GENERIC_RETURN = frozenset({"return", "returns", "refund", "refunds", "window",
                       "to", "for", "by", "the", "a", "your", "deadline", "period", "closes", "closing", "ends",
                       "cutoff", "cut-off", "off", "drop", "drop-off", "dropoff", "request", "item", "items"})
 # v2: a returned thing that is a document, a borrowed or rented thing or a key (signed settlement papers, a form,
-# library books, equipment, a badge, a rental) isn't a purchase going back. A refusal list beside _NOT_RETURN, read on
-# the title only: it only narrows.
+# library books, equipment, a badge, a rental) isn't a purchase going back. A refusal list beside _NOT_RETURN: it only
+# narrows. Fix round: read in the title, the subject and the email's own text, and wider: a school or survey paper, a
+# provider's or a school's loaned device, a uniform, a ticket, an event, a class or a camp, a booking or a hotel, a
+# court or a permit, tax or a fare.
 _NOT_PURCHASE = re.compile(
     r"\b(papers?|paperwork|forms?|documents?|docs|signed|signatures?|settlements?|agreements?|contracts?|"
-    r"applications?|library|equipment|keys?|key\s?cards?|badges?|rentals?|rented|loaners?|borrowed)\b", re.I)
+    r"applications?|library|equipment|keys?|key\s?cards?|badges?|rentals?|rented|loaners?|borrowed|"
+    r"questionnaires?|ballots?|slips?|packets?|textbooks?|modems?|routers?|cable\s?box(es)?|laptops?|devices?|"
+    r"uniforms?|tickets?|events?|courses?|class(es)?|camps?|tuition|bookings?|reservations?|hotels?|jury|jurors?|"
+    r"courts?|permits?|licen[cs]es?|tax(es)?|fares?)\b", re.I)
 # v2: a return window goes on Family by itself only when the email itself shows a purchase: an order number, or a line
 # naming the items in the order, in its own text before any quoted or forwarded part. Tighter than _ORDER_ITEMS: an
 # order number needs a number after it. Never the subject or the title.
