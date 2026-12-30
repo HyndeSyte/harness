@@ -5,7 +5,9 @@ import { StyleSheet, View } from "react-native";
 import { useAnswering, type Answering } from "../answering";
 import { config } from "../config";
 import { isLocked, shut, unlock, useLock, watchAway, type State } from "../lock";
+import type { One } from "../life";
 import { useLook } from "../look";
+import { isHidden } from "../sums";
 import { Button, Page } from "./Page";
 import { Say } from "./Say";
 import { SHEET_TITLE_ID } from "./Sheets";
@@ -55,6 +57,24 @@ export function LockedBlock({ sheet }: { sheet?: boolean }) {
   );
 }
 
+// Under a list or a thing whose amounts are taken out: that they are locked, and the button. Nothing when none is.
+export function LockedSums({ of }: { of: readonly One[] }) {
+  const look = useLook();
+  const { words, button } = useDoor();
+  if (!of.some(isHidden)) return null;
+  return (
+    <View testID="locked-sums" style={[styles.sums, { backgroundColor: look.soft }]}>
+      <Say as="strong">The amounts are locked</Say>
+      {words ? (
+        <Say as="quiet" color={look.mute} role="status">
+          {words}
+        </Say>
+      ) : null}
+      <View style={styles.act}>{button}</View>
+    </View>
+  );
+}
+
 // A sheet's content, or the lock in its place. What it hides is not even built until the lock is open.
 export function Behind({ area, children }: { area: string | null | undefined; children: () => ReactNode }) {
   const lock = useLock();
@@ -77,5 +97,6 @@ export function LockWatch() {
 
 const styles = StyleSheet.create({
   act: { alignSelf: "flex-start", marginTop: 18 },
+  sums: { borderRadius: 14, padding: 16, marginTop: 18 },
   title: { paddingRight: 48, marginTop: 10 },
 });

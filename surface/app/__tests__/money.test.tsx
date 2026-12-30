@@ -1,0 +1,96 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import type { Life } from "../../shared/life";
+import { makeFixture, makeLife } from "../src/dev/fixture";
+import { shut, unlock } from "../src/lock";
+import { toBoard } from "../src/snapshot";
+
+// Amounts, with the list read the way the site reads it: on no page while the lock is shut, and after it opens only on the
+// money page, a thing's own sheet and its decision.
+let mockPath = "";
+let mockId = "money";
+let mockK = "";
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({ id: mockId, k: mockK }), usePathname: () => mockPath, Redirect: () => null }));
+const mockNow = new Date(2027, 0, 5, 9, 0);
+const mockBoard = toBoard(makeFixture(mockNow));
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));
+const made = makeLife(mockNow);
+const more: Life["things"] = [
+  { k: "made-up-choice-00000001", t: "Which sample plan", a: "money", who: "me", when: "week", choice: { q: "Which plan?", opts: [{ t: "Small", cost: "$11 a month" }, { t: "Big", cost: "$19 a month" }], pick: 0 } },
+  { k: "made-up-titled-00000001", t: "Send the $75 deposit", a: "home", who: "me", when: "now", by: "2027-01-06", about: "It was $80 last year." },
+  { k: "made-up-health-00000001", t: "Sample lenses", a: "health", who: "me", when: "week", cost: "$222" },
+];
+const mockLife: Life = { ...made, things: [...made.things, ...more] };
+jest.mock("../src/life-live", () => ({ ...jest.requireActual("../src/life-live"), useLife: () => ({ ...jest.requireActual("../src/life-live").LIFE_OFF, state: "open", body: mockLife }) }));
+jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering"), useAnswering: () => ({ ...jest.requireActual("../src/answering").ANSWERING_OFF, phase: "ready", prove: async () => true }) }));
+
+import Decide from "../src/app/decide/[k]";
+import House from "../src/app/house";
+import Today from "../src/app/index";
+import Load from "../src/app/load";
+import Part from "../src/app/part/[id]";
+import { ThingSheet } from "../src/components/Thing";
+import { SheetProvider } from "../src/sheet";
+import { ToastProvider } from "../src/toast";
+
+const show = (page: React.JSX.Element, path: string, id = "money") => {
+  cleanup();
+  [mockPath, mockId] = [path, id];
+  render(
+    <SafeAreaProvider>
+      <ToastProvider>
+        <SheetProvider>{page}</SheetProvider>
+      </ToastProvider>
+    </SafeAreaProvider>,
+  );
+};
+const html = () => document.documentElement.outerHTML;
+const text = (id: string) => screen.getByTestId(id).textContent!;
+const open = () => act(async () => void (await unlock(async () => true)));
+afterEach(() => (cleanup(), act(shut)));
+const hay = made.things.find((t) => t.t === "Winter hay")!;
+
+test("the money page says what is to decide, what has a day and what else costs, with no amount until the lock opens", async () => {
+  show(<Part />, "/part/money");
+  expect(text("choose")).toContain("Which sample plan");
+  expect(text("dated")).toMatch(/Sample bill.*Cost: Locked/);
+  expect(text("costs")).toMatch(/Winter hay.*Farm.*The cost depends on what you choose/);
+  expect(text("part-note")).toMatch(/until a bank link is chosen/);
+  expect(html()).not.toContain("$");
+  expect(html()).not.toContain("Sample lenses");
+  // Said once: not again among the rest of his.
+  expect(html().split(">Sample bill<")).toHaveLength(2);
+  await act(async () => void fireEvent.click(screen.getByTestId("unlock")));
+  expect(text("dated")).toMatch(/Sample bill.*Cost: \$64/);
+  expect(screen.queryByTestId("locked-sums")).toBeNull();
+  expect(html()).not.toContain("$222");
+  act(shut);
+  expect(html()).not.toContain("$");
+  expect(screen.getByTestId("locked-sums")).toBeTruthy();
+});
+
+test("a decision and a thing's sheet show their amounts only while the lock is open", async () => {
+  for (const [page, path, sum] of [[<Decide key="d" />, `/decide/${hay.k}`, "$400"], [<ThingSheet key="s" k={more[1].k} />, "/", "$80"]] as const) {
+    mockK = hay.k;
+    show(page, path);
+    expect(html()).not.toContain("$");
+    expect(text("locked-sums")).toContain("The amounts are locked");
+    await open();
+    expect(html()).toContain(sum);
+    expect(screen.queryByTestId("locked-sums")).toBeNull();
+    act(shut);
+    expect(html()).not.toContain("$");
+  }
+});
+
+test("no other page has an amount, open or shut, and each still names the thing", async () => {
+  const pages: [string, React.JSX.Element, string][] = [["/", <Today key="t" />, "money"], ["/load", <Load key="l" />, "money"], ["/house", <House key="h" />, "money"], ["/part/home", <Part key="r" />, "home"]];
+  for (const lock of ["shut", "open"]) {
+    if (lock === "open") await open();
+    for (const [path, page, id] of pages) {
+      show(page, path, id);
+      expect([lock, path, html().match(/.{0,40}(?:\$|Locked).{0,20}/)?.[0]]).toEqual([lock, path, undefined]);
+      if (path !== "/load") expect(html()).toContain("Send the deposit");
+    }
+  }
+});

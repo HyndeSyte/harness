@@ -145,7 +145,7 @@ export function makeLife(now: Date): Life {
   add("family", "wait", "month", "Summer camp form", { whom: "the camp office", by: on(20) });
   add("family", "cain", "week", "Library card renewal", { moved: on(-2) });
   add("work", "me", "later", "Course sign-up", { by: on(40), guess: true });
-  add("money", "me", "now", "Sample bill", { by: on(5) });
+  add("money", "me", "now", "Sample bill", { by: on(5), cost: "$64" });
   add("money", "cain", "month", "Sort last year's receipts", { moved: on(-3) });
   add("home", "me", "week", "Hall paint", { by: on(-4), mine: "Pick a colour" });
   add("home", "wait", "month", "Gutter quote", { whom: "the gutter company" });

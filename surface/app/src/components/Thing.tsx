@@ -12,7 +12,7 @@ import { isLocked, useLock } from "../lock";
 import { useLook } from "../look";
 import { useSheet } from "../sheet";
 import { Dot } from "./Lane";
-import { LockedBlock } from "./Lock";
+import { LockedBlock, LockedSums } from "./Lock";
 import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
 import { SHEET_TITLE_ID } from "./Sheets";
@@ -20,7 +20,7 @@ import { SHEET_TITLE_ID } from "./Sheets";
 export function ThingSheet({ k }: { k: string }) {
   const look = useLook();
   const now = useNow();
-  const { live, things } = useThings();
+  const { live, things } = useThings(true);
   const acts = useActs();
   const router = useRouter();
   const path = usePathname();
@@ -77,6 +77,7 @@ export function ThingSheet({ k }: { k: string }) {
         </View>
       ) : null}
       {known.filter(([label]) => isUp(label)).map(fact)}
+      <LockedSums of={[t]} />
       {behind.length ? (
         <View style={styles.gap}>
           <OpenRow name="More about it" line={more ? "Hide" : "Show"} label="More about it" expanded={more} last onPress={() => setMore(!more)} testID="thing-more" />

@@ -28,6 +28,7 @@ export interface Said {
 }
 export interface One extends Thing {
   said?: Said;
+  cut?: true; // an amount of its was taken out before a screen got it (src/sums.ts)
 }
 export function laid(life: Pick<Life, "things">, said: readonly Said[], today: string): One[] {
   const last = new Map<string, Said>();

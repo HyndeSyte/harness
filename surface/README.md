@@ -1067,8 +1067,8 @@ question Cain is still preparing says the choice is his, and what Cain is findin
 ### The lock
 
 Health opens with Face ID or Windows Hello (`app/src/lock.ts`, `app/src/components/Lock.tsx`): its page, its set-aside list, a
-health thing's decision and sheet, and the older `/area/health` and an item's sheet. Money's balances and spending go behind the
-same lock when they come; its things and dates stay open. It asks for the passkey the device already answers with, by its id and
+health thing's decision and sheet, and the older `/area/health` and an item's sheet. So is every amount of money on his list ("Amounts of money"
+below); what a money thing is and its day stay open. It asks for the passkey the device already answers with, by its id and
 with verification required, and checks the site, the question, the passkey and the "present" and "verified" marks in what
 comes back. No new key, nothing stored, and nothing is sent anywhere. Open is held in memory: closing the site shuts it, and so do
 two minutes away, and this device's passkey going or changing. The message to Cain about a health item is behind it too, and what
@@ -1109,6 +1109,20 @@ The words and the lines are worked out in `app/src/house.ts` from the sealed rea
   nothing is judged.
 - Each line has its sentence for a screen reader and a fold with every hour or day, so no value needs a touch on the line.
 - With no readings the page says why and still shows what is open at home.
+
+### Amounts of money
+
+`app/src/sums.ts` takes every amount out of the life list before a screen is given it: a `cost` goes whole and reads "Locked", and
+"$400", "$20-35" or "300 dollars" anywhere else in a thing's words reads "[amount]".
+A title, a row's line or an option never has a bracket: `bare` drops the amount and the words that only led to it ("Sample plan:
+$7 or $9" is "Sample plan"), and `titled` falls back to the next step, then to "A money choice". Only a page that asks (`useThings(true)`)
+gets them, and only while the lock is open: `/part/money`, a thing's own sheet and its decision. Each has a "The amounts are locked" card with
+the button. Today, Load and `/house` never ask, so nothing they show or read out has one, open or not.
+
+- `/part/money` is what is to decide, then bills and other days, then the rest of his, what Cain has, and what else on
+  the list has a cost (never a Health thing). It adds nothing up, and says that balances and spending aren't there.
+- **Outside it:** a question of Cain's (on Today too), the calendar, his mail, Cain's answers and the older pages show what was written, amounts and all. An amount in words
+  ("four hundred") is only caught in a `cost`.
 
 ### The look
 

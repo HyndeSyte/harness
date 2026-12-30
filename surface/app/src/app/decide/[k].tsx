@@ -4,7 +4,7 @@ import { StyleSheet, View } from "react-native";
 import { useActs } from "../../acts";
 import { todayAt } from "../../calendar";
 import { Dot } from "../../components/Lane";
-import { LockedPage } from "../../components/Lock";
+import { LockedPage, LockedSums } from "../../components/Lock";
 import { NoList, OldList } from "../../components/NoList";
 import { Button, Head, OpenRow, Page, useContent } from "../../components/Page";
 import { Say } from "../../components/Say";
@@ -22,7 +22,7 @@ export default function Decide() {
   const { k } = useLocalSearchParams<{ k: string }>();
   const look = useLook();
   const now = useNow();
-  const { live, things } = useThings();
+  const { live, things } = useThings(true);
   const { openThing } = useSheet();
   const acts = useActs();
   const { two } = useContent();
@@ -61,6 +61,7 @@ export default function Decide() {
         {c ? (
           <View style={two ? styles.wide : null}>
             <Options t={t} />
+            <LockedSums of={[t]} />
             {can.length ? (
               <View style={styles.acts} testID="thing-acts">
                 {can.map((a, i) => (

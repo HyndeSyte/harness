@@ -1,4 +1,4 @@
-// The lock on what is private: health now, Money's sums when they come. It opens with the passkey this device already
+// The lock on what is private: health, and every amount of money on his list (src/sums.ts). It opens with the passkey this device already
 // answers with, and Face ID or Windows Hello must have said yes. Open is held in memory only: closing the site or two
 // minutes away from it shuts it again.
 //
