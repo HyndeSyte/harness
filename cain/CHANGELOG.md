@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.48
+
+- What shows on your site while it is locked is now marked by whoever writes it, not guessed from the words. A thing with no mark shows no words of its own until you unlock.
+- When the words of a thing change, its mark comes off, so new words stay hidden until someone marks them again.
+- A mark lands only when its writer read the words as they are now. If they changed in between, the rest of the change is kept and the thing stays hidden.
+- Nothing you see changes yet. This starts with your new site.
+
 ## 0.35.47
 
 - **A clock that jumps no longer ends a wait early.** The Pi has no clock chip, so its time can be wrong until it syncs. What the App keeps for a while (its record of the calendar App's requests, a damaged-records pause, the 6 hours after three failed moves to Cain's own user) now counts the time the App has actually run.
