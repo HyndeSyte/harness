@@ -1,6 +1,10 @@
-// Where the screens read his open things.
+// Where the screens read his open things, with what home has just done at his tap laid over a list that is still older.
+// A tap home has said nothing of changes nothing here.
 import { useMemo } from "react";
 import type { Life } from "../../shared/life";
+import { toldNone, overlaid } from "./act-keep";
+import { useActs } from "./acts";
+import { todayAt } from "./calendar";
 import { config } from "./config";
 import { useNow } from "./data";
 import type { One } from "./life";
@@ -19,6 +23,7 @@ function useSample(): Live<Life> {
 }
 const useList: () => Live<Life> = config.fixture ? useSample : useLife;
 
+type Shown = Omit<Life, "things"> & { things: One[] };
 export interface Things {
   live: Live<Life>;
   things: One[] | null; // null: this device has no list, whatever the reason
@@ -27,6 +32,14 @@ export interface Things {
 export function useThings(sums = false): Things {
   const list = useList();
   const clear = useLock() === "open" && sums;
-  const live = useMemo(() => (list.body && !clear ? { ...list, body: { ...list.body, things: list.body.things.map(hidden), duties: list.body.duties.map(hiddenDuty) } } : list), [list, clear]);
-  return { live, things: live.body && live.body.things };
+  const { all } = useActs();
+  const now = useNow();
+  const today = list.body && todayAt(list.body, now);
+  // Laid over and compared on the things as they came: with an amount taken out one is no longer what home knows.
+  const body = useMemo((): Shown | null => {
+    if (!list.body || !today) return null;
+    const things: readonly One[] = overlaid(list.body.things, all, list.body.made, today).map((t) => (toldNone(t, all) ? { ...t, told: true as const } : t));
+    return clear ? { ...list.body, things: [...things] } : { ...list.body, things: things.map(hidden), duties: list.body.duties.map(hiddenDuty) };
+  }, [list.body, clear, all, today]);
+  return useMemo(() => ({ live: { ...list, body }, things: body && body.things }), [list, body]);
 }
