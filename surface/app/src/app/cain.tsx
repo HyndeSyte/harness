@@ -18,7 +18,7 @@ import { useLock } from "../lock";
 import { AWAY, homeRow as mailRow } from "../owed";
 import { useOwed } from "../owed-live";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, askId, homeLayout, liveAsks, motionSummary, needCount, needsYou, nextFromCain, overdueKnown, overdueLine, overdueOldest, roadmapLine, stateLine } from "../model";
+import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, askId, homeLayout, liveAsks, moreAsks, motionSummary, needCount, needsYou, nextFromCain, overdueKnown, overdueLine, overdueOldest, roadmapLine, stateLine } from "../model";
 import { useSheet } from "../sheet";
 import { contentWidth } from "../theme";
 import { longDate } from "../time";
@@ -53,9 +53,11 @@ export default function Cain() {
         const live = every.filter((r) => !shut(r));
         const older = needsYou(board);
         const asks = open ? older : [];
-        const locked = every.length - live.length + older.length - asks.length;
+        const locked = every.filter(shut);
+        const more = moreAsks(board);
         const total = needCount(board);
-        const over = live.length + asks.length - cardsShown;
+        // Those that are only in Discord are said on the page this leads to.
+        const over = Math.max(0, live.length + asks.length - cardsShown) + more;
         const liveShown = live.slice(0, cardsShown);
         const next = nextFromCain(board);
         const motion = motionSummary(board, state.now);
@@ -69,10 +71,10 @@ export default function Cain() {
         const needs = (
           <>
             <Section title="Needs you" need={total > 0} testID="sec-needs" />
-            <AnswerBlock rows={every} results={board.answers} now={state.now} gapBelow />
+            <AnswerBlock rows={every} results={board.answers} now={state.now} gapBelow locked={locked.length + older.length > asks.length} />
             {total ? (
               <View style={styles.cards}>
-                <LockedAsks n={locked} />
+                <LockedAsks rows={locked} older={older.length - asks.length} dm={board.dmLink} />
                 {liveShown.map((w) => (
                   <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
                 ))}

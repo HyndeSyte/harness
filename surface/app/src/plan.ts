@@ -258,10 +258,13 @@ export const planned = (things: readonly One[]) => things.filter((t) => t.a !== 
 export function lastDays(things: readonly One[], today: string): LastDay[] {
   return things
     .filter(isOpen)
-    .flatMap((t) => [
-      ...((lastDay(t) ?? "") >= today ? [{ t, day: lastDay(t)!, choose: false }] : []),
-      ...(t.choice?.safe && t.choice.safe >= today && t.choice.safe !== lastDay(t) && t.said?.act !== "pick" ? [{ t, day: t.choice.safe, choose: true }] : []),
-    ])
+    .flatMap((t) => {
+      const safe = t.choice?.safe ?? t.decideBy; // a short one has only the day
+      return [
+        ...((lastDay(t) ?? "") >= today ? [{ t, day: lastDay(t)!, choose: false }] : []),
+        ...(safe && safe >= today && safe !== lastDay(t) && t.said?.act !== "pick" ? [{ t, day: safe, choose: true }] : []),
+      ];
+    })
     .sort((a, b) => a.day.localeCompare(b.day) || a.t.t.localeCompare(b.t.t));
 }
 export const guesses = (things: readonly One[], today: string) => things.filter((t) => isOpen(t) && t.by && t.guess && t.by >= today).sort((a, b) => a.by!.localeCompare(b.by!));

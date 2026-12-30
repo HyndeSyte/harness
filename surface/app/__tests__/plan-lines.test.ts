@@ -2,6 +2,7 @@ import type { DayEvent, DaysAhead } from "../../shared/calendar";
 import { entries } from "../src/calendar";
 import type { One } from "../src/life";
 import { few, busyOf, comesBack, guesses, lastDays, misfits, noDayBack, placeLines, placesHead, planned, span, taken, weekLine, weekPlaces, weeksAhead, weeksSaid } from "../src/plan";
+import { hidden } from "../src/sums";
 
 // Plan's words over a made-up calendar and list. Home is in New York, the device in UTC, and it is Friday January 8, 7 AM there.
 const now = new Date("2027-01-08T12:00:00Z");
@@ -132,6 +133,8 @@ describe("the days that matter", () => {
     const choice = { q: "Which?", opts: [{ t: "A" }, { t: "B" }], safe: "2027-01-09" };
     const list = [thing("Late", { by: "2027-01-02" }), thing("Hay", { by: "2027-01-12", choice }), thing("Guess", { by: "2027-01-10", guess: true }), thing("Over", { by: "2027-01-10", end: "done" })];
     expect(lastDays(list, today).map((l) => [l.t.t, l.day, l.choose])).toEqual([["Hay", "2027-01-09", true], ["Hay", "2027-01-12", false]]);
+    // One that came here short has the same days, under what may be said of it.
+    expect(lastDays(list.map((t) => hidden(t)), today).map((l) => [l.t.t, l.day, l.choose])).toEqual([["Something for the farm", "2027-01-09", true], ["Something for the farm", "2027-01-12", false]]);
     expect(guesses(list, today).map((t) => t.t)).toEqual(["Guess"]);
   });
   test("what doesn't fit is only what the two sources prove", () => {

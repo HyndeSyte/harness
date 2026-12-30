@@ -30,6 +30,7 @@ export interface Said {
 export interface One extends Thing {
   said?: Said;
   cut?: Cut; // most of it was left out before a screen got it (src/sums.ts)
+  decideBy?: string; // with cut only: the last day its choice is safe, a day and never words
 }
 // Said on every short row, so it never passes for the whole. open: the lock is, but this page never shows the rest.
 export const REST = { shut: "The rest is locked", open: "Open it for the rest" } as const;
@@ -252,6 +253,7 @@ export interface Waiting {
   id: string;
   title: string;
   area?: AreaId; // when it is known. Not known is said aloud as a bare question
+  ks?: readonly string[]; // the things of his list it is the question of (src/asks.ts)
   bare?: true; // it says only that there are some, so all of it can be read aloud
 }
 export interface Need {
@@ -281,7 +283,7 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
   for (const t of things) {
     // Answered here already, or not his move, or nothing about it is near.
     if (!isHis(t, today) || (t.said && t.said.act !== "back")) continue;
-    const safe = t.choice?.safe ?? null;
+    const safe = t.choice?.safe ?? t.decideBy ?? null;
     const real = t.guess ? null : (t.by ?? null);
     const due = safe && (!real || safe < real) ? safe : real;
     const time = timeOf(t, today);
@@ -295,8 +297,9 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
       if (first) shut.set(t.a, { ...(late ? { late: true } : null), id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line: null, due, aloud: "", rank: r });
       continue;
     }
-    const line = [due && due === safe ? `Decide by ${onDay(safe, today)}` : dueLine(t, today), t.choice ? null : t.mine, restLine(t)].filter(Boolean).join(". ").replace(/\.\. /g, ". ");
-    out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: line || null, due, aloud: t.choice?.q ?? [t.t, dueLine(t, today)].filter(Boolean).join(", "), rank: r });
+    const day = due && due === safe ? `Decide by ${onDay(safe, today)}` : dueLine(t, today);
+    const line = [day, t.choice ? null : t.mine, restLine(t)].filter(Boolean).join(". ").replace(/\.\. /g, ". ");
+    out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: line || null, due, aloud: t.choice?.q ?? [t.t, day].filter(Boolean).join(", "), rank: r });
   }
   out.push(...shut.values());
   if (mail) {
@@ -314,19 +317,18 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
   return order.map(({ n: { rank: _r, ...need } }) => need);
 }
 const WAITS: Record<Matter["w"], string> = { person: "Someone is waiting", office: "An office is waiting", account: "It is about one of your accounts" };
-// A question of Cain's that is also on his list is one row, and always the question's, since only it has the answers. The
-// question carries the board's id and the list's thing its own, and neither names the other, so they are matched by their
-// words, and only once both are chosen: nothing is left out for a thing that isn't shown. It takes the better place.
-export function oneEach(list: readonly Need[], things: readonly One[], asks: readonly Waiting[]): Need[] {
-  const out = [...list];
+// A question of Cain's that is also on his list is one row, and always the question's, since only it has the answers. They
+// are joined only once both are chosen: nothing is left out for a thing that isn't shown. It takes the better place, and the
+// line and the day of the thing there. The one row for those that are locked takes in every thing they are of.
+export function oneEach(list: readonly Need[], asks: readonly Waiting[]): Need[] {
+  let out = [...list];
   for (const a of asks) {
-    const same = things.find((t) => t.choice?.q === a.title);
-    if (!same || isPrivate(same.a)) continue;
-    const [i, j] = [out.findIndex((n) => n.from === "ask" && n.ref === a.id), out.findIndex((n) => n.from === "thing" && n.ref === same.k)];
-    if (i < 0 || j < 0) continue;
-    const one = { ...out[i], line: out[j].line, due: out[j].due };
-    out[Math.min(i, j)] = one;
-    out.splice(Math.max(i, j), 1);
+    const i = out.findIndex((n) => n.from === "ask" && n.ref === a.id);
+    const own = out.filter((n) => n.from === "thing" && a.ks?.includes(n.ref));
+    if (i < 0 || !own.length) continue;
+    const [ask, at] = [out[i], Math.min(i, out.indexOf(own[0]))];
+    out[at] = { ...ask, line: own[0].line, due: own[0].due };
+    out = out.filter((n, x) => x === at || (x !== i && !own.includes(n)));
   }
   return out;
 }
