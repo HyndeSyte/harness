@@ -1078,6 +1078,35 @@ def test_an_end_of_the_start_is_told_but_not_a_stop_by_signal(tmp_path):
         assert (calls.read_text().splitlines() if calls.exists() else []) == want, case
 
 
+def test_a_switch_killed_before_begin_leaves_no_mark_for_the_old_way(tmp_path):
+    """PR 508's second outside review, point 3: the switch killed after it set the maintenance mark and
+    before its begin, while the run script stays up: the run script settles the mark (cutover.sh
+    reconcile) after the switch returns, before it chooses the old way, not only at start."""
+    import shutil
+    if not shutil.which("bash"):
+        pytest.skip("no bash")
+    mark = tmp_path / "maintenance"
+    data, _ = _start_block(tmp_path, {
+        "c1/state.sh": "echo fresh",
+        "c1/lock.sh": "exit 0",
+        "notice.sh": 'case "$1" in proven|hooked) exit 0 ;; esac; exit 0',
+        # The real reconcile clears the mark once the state reads fresh or cut (tested in maintenance.test.ts).
+        "c1/cutover.sh": ('if [ "${1:-}" = reconcile ]; then echo reconcile >> "$STUB_DATA/calls"\n'
+                          '  [ "$("$(dirname "$0")/state.sh")" = fresh ] && rm -f "$STUB_MARK"; exit 0; fi\n'
+                          'echo switch >> "$STUB_DATA/calls"; echo "switch now" > "$STUB_MARK"; kill -9 $$'),
+    }, 'echo "mode=$mode mark=$([ -e "$STUB_MARK" ] && echo yes || echo no)"')
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "bun").write_text('#!/bin/bash\ncase "$2" in fail-add) printf "2026-12-29T00:00:00Z run=b@0 %s\\n" "$4" >> "$3";;\n'
+                                'container-id) echo "boot:1";; write-state) printf %s "$4" > "$3";; *) exit 0;; esac\n')
+    (bindir / "bun").chmod(0o755)
+    (data / "link/specialist-signs").write_text("1")
+    env = {"STUB_DATA": data.as_posix(), "STUB_MARK": mark.as_posix(), "STUB_VERSION": "0.12.0",
+           "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    assert _run_start(tmp_path, **env) == "mode=old mark=no"
+    assert (data / "calls").read_text().splitlines() == ["reconcile", "switch", "reconcile"]
+
+
 def test_each_failed_switch_reaches_dane_once_as_he_really_runs(tmp_path):
     """C1 second review: a try of the switch that fails reaches Dane from root, the first included,
     and Cain for the laptop session, once, as he really runs after it. Waiting for a new container

@@ -204,6 +204,8 @@ else
         bashio::log.info "Switching Cain to his own user (state $state)"
         for try in 1 2 3; do
           rc=0; "$OPT/c1/cutover.sh" || rc=$?
+          # However it returned (a kill included), a mark it left is settled before a mode is chosen.
+          "$OPT/c1/cutover.sh" reconcile || true
           case "$rc" in
             0) mode=own; break ;;
             2) mode=none; switch_stopped=1; stop_kind=switch-stopped; stopped_why="the switch to his own user stopped part way"; break ;;
