@@ -98,7 +98,9 @@ async function world() {
   const home = async () => { w.now += 1000; await site.tick(); await site.tick(); };
   // Home takes what came, and the page reads its word and then the list again.
   const round = async (page: ActKeep) => { await home(); w.now += 1000; const again = await page.heard(store.site().answers); if (again) await read(); return again; };
-  const sent = async (page: ActKeep) => { for (let i = 0; i < 200 && page.list().some((x) => x.state === "waiting" && !x.sends.length); i++) await Bun.sleep(5); await page.look(); };
+  // A tap is written as sent before it goes, and left alone for 45 seconds from then: only a new time says that the post is over.
+  const going = (x: Kept) => x.state === "waiting" && (!x.sends.length || x.next === x.sends[x.sends.length - 1].at + 45_000);
+  const sent = async (page: ActKeep) => { for (let i = 0; i < 400 && page.list().some(going); i++) await Bun.sleep(5); await page.look(); };
   const tap = async (page: ActKeep, on: ActOn, id: string): Promise<Kept> => {
     expect(await page.tap(on, thing(id))).toBe("kept");
     await sent(page);
