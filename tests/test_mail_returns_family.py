@@ -785,3 +785,88 @@ def test_fix9_a_skipped_date_he_was_never_told_about_says_nothing(s):
 def test_fix10_a_clinic_a_doctor_a_dentist_or_an_appointment_is_no_return(what):
     assert not mail_dates.is_return("window_closes", "Your order", what)
     assert not mail_dates.is_return("window_closes", "Your order", "Return by: Lamp", text=f"Re your {what[10:]}")
+
+
+# -- round 2: the second outside review of pull request 552 ----------------------------------------------------------
+
+TARGET = "orders@target.com"
+
+
+def in_one_pass(s, *mails):
+    """Emails read in one pass, each (subject, items, sender)."""
+    for subject, items, frm in mails:
+        n = len(s.inbox.mail) + 1
+        s.inbox.mail[n] = raw(n, subject, "Return by Nov 20, 2026.\n\n" + ORDER_TEXT, frm, name="Shop", hello="")
+        s.engine.answers[subject] = items
+    s.clock.advance(minutes=6)
+    for _ in range(4):
+        tick(s, minutes=2)
+
+
+def lands_twice(s, a, b):
+    assert family(s) == sorted([f"20261120 Last day: {a}", f"20261120 Last day: {b}"])
+    said = "\n".join(text for text, _ in told(s))
+    assert render_escape(a) in said and render_escape(b) in said
+    assert {v[1] for v in rows(s).values()} == {"live"}
+
+
+def render_escape(text):
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+@pytest.mark.parametrize("a, fa, b, fb", [
+    ("Amazon return window: Lamp: Black", AMAZON, "Amazon return window: Shoes: Black", AMAZON),
+    ("Return window", AMAZON, "Return window", TARGET),
+    ("Amazon return window: Lamp", AMAZON, "Target return window: Lamp", TARGET),
+])
+def test_round2_fix1_two_different_returns_on_one_day_both_land(s, a, fa, b, fb):
+    in_one_pass(s, ("Your Amazon order", [window(a)], fa), ("Your Target order", [window(b)], fb))
+    if a == b:
+        assert family(s) == ["20261120 Last day: Return window"] * 2
+        assert {v[1] for v in rows(s).values()} == {"live"} and len(told(s)) >= 1
+        assert s.ledger.db.execute("SELECT COUNT(*) FROM mail_dates WHERE state='live'").fetchone()[0] == 2
+    else:
+        lands_twice(s, a, b)
+
+
+@pytest.mark.parametrize("a, fa, b, fb", [
+    ("Amazon return window: Lamp: Black", AMAZON, "Amazon return window: Shoes: Black", AMAZON),
+    ("Return window", AMAZON, "Return window", TARGET),
+    ("Amazon return window: Lamp", AMAZON, "Target return window: Lamp", TARGET),
+])
+def test_round2_fix1_the_same_on_separate_passes_both_land(s, a, fa, b, fb):
+    order(s, "Your Amazon order", window(a), frm=fa)
+    order(s, "Your Target order", window(b), frm=fb)
+    assert len(family(s)) == 2
+    assert s.ledger.db.execute("SELECT COUNT(*) FROM mail_dates WHERE state='live'").fetchone()[0] == 2
+
+
+def test_round2_fix1_an_entry_that_is_no_return_never_matches_by_item(s):
+    s.google.events["his"] = {"id": "his", "status": "confirmed", "summary": "Paint: Black", "etag": '"1"',
+                              "start": {"date": "2026-11-20"}, "end": {"date": "2026-11-21"}}
+    order(s, "Your Amazon order", window("Amazon return window: Paint: Black"), frm=AMAZON)
+    assert family(s) == ["20261120 Last day: Amazon return window: Paint: Black"]
+    [(text, _)] = told(s)
+    assert "Amazon return window: Paint: Black" in text
+
+
+def test_round2_fix1_an_entry_naming_another_store_never_matches(s):
+    s.google.events["his"] = {"id": "his", "status": "confirmed", "summary": "Target return: Lamp", "etag": '"1"',
+                              "start": {"date": "2026-11-20"}, "end": {"date": "2026-11-21"}}
+    order(s, "Your Amazon order", window("Amazon return window: Lamp"), frm=AMAZON)
+    assert family(s) == ["20261120 Last day: Amazon return window: Lamp"]
+
+
+def test_round2_fix1_the_same_amazon_lamp_from_its_order_and_shipping_mail_lands_once(s):
+    in_one_pass(s, ("Your Amazon order", [LAMP], AMAZON), ("Your Amazon order has shipped", [LAMP], AMAZON))
+    assert family(s) == ["20261120 Last day: Amazon return window: Lamp"]
+    [(text, _)] = told(s)
+    assert text.count("Lamp") == 1
+
+
+def test_round2_fix1_the_item_keeps_its_later_colons():
+    assert mail_dates._return_item("Amazon return window: Lamp: Black")[0] == "lamp: black"
+    assert mail_dates._return_item("Last day: Amazon  return window: Lamp:  Black")[0] == "lamp: black"
+    assert not mail_dates._same_item("Amazon return window: Lamp: Black", "Amazon return window: Shoes: Black")
+    assert mail_dates._same_item("Last day: Walmart return window: Lamp", "Return the lamp")
+    assert mail_dates._same_item("Amazon return window: Lamp", "Amazon return window: Desk lamp")   # a subset

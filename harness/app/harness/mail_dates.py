@@ -572,11 +572,16 @@ def is_return(kind: str, subject: str, what: str, alone: bool = True, text: str 
     return bool(_PLAIN_RETURN.search(what or ""))
 
 
-def store_sender(sender: str) -> bool:
-    """Fix round: whether an email's From address is at a known store (STORE_SENDERS) or one of its mail subdomains."""
+def store_of(sender: str) -> str:
+    """Round 2: the known store (STORE_SENDERS) an email's From address is at, or one of its mail subdomains, else ""."""
     domain = parseaddr(sender or "")[1].strip().casefold().rpartition("@")[2].rstrip(".")
     parts = domain.split(".")
-    return bool(domain) and any(".".join(parts[i:]) in STORE_SENDERS for i in range(len(parts) - 1))
+    return next((d for i in range(len(parts) - 1) if (d := ".".join(parts[i:])) in STORE_SENDERS), "") if domain else ""
+
+
+def store_sender(sender: str) -> bool:
+    """Fix round: whether an email's From address is at a known store (STORE_SENDERS) or one of its mail subdomains."""
+    return bool(store_of(sender))
 
 
 def own_text(m: "Message") -> str:
@@ -1065,6 +1070,58 @@ def _item_names(text: str) -> frozenset[str]:
     of all of it, without a store's name or a return word ("Lamp return", "Return the lamp")."""
     part = (text or "").rpartition(":")[2] if ":" in (text or "") else text or ""
     return frozenset(n for n in _names(part) if n not in _NOT_ITEM)
+
+
+# Round 2: the known stores by name, as a title names them ("Amazon", "Best Buy", "Sam's Club"): each domain's name.
+_STORE_NAMES = frozenset(d.split(".")[0].replace("-", "") for d in STORE_SENDERS)
+
+
+def _store_names(text: str) -> frozenset[str]:
+    """Round 2: the known stores a title names, read over one, two or three of its words run together."""
+    w = re.findall(r"[a-z0-9]+", (text or "").casefold())
+    return frozenset(_STORE_NAMES & (set(w) | {a + b for a, b in zip(w, w[1:])}
+                                     | {a + b + c for a, b, c in zip(w, w[1:], w[2:])}))
+
+
+def _return_item(text: str) -> tuple[str, frozenset[str]]:
+    """Round 2: which item a store return names, as (its description, its words). Only a return prefix comes off: up
+    to and including the first colon after a return word ("Amazon return window: Lamp: Black" is "lamp: black"); the
+    rest is kept whole, case and spacing folded. With no such prefix, the whole title, its words without a store's
+    name or a return word ("Lamp return" is lamp; "Return window" names none)."""
+    t = " ".join((text or "").casefold().split())
+    hit = _RETURN.search(t)
+    colon = t.find(":", hit.end()) if hit else -1
+    if colon >= 0:
+        t = t[colon + 1:].strip()
+        return t, frozenset(_stem(w) for w in _WORD_RE.findall(t) if w not in _STOP)
+    return t, frozenset(st for w in _WORD_RE.findall(t) if w not in _STOP and (st := _stem(w)) not in _NOT_ITEM)
+
+
+def _same_item(a: str, b: str) -> bool:
+    """Round 2: two returns name the same item: equal descriptions, or one's words a subset of the other's."""
+    (da, wa), (db, wb) = _return_item(a), _return_item(b)
+    return da == db or wa == wb or bool(wa and wb and (wa <= wb or wb <= wa))
+
+
+def return_title(text: str) -> bool:
+    """Round 2: a title that is itself a return: a return or refund word, and none of is_return's refusal words."""
+    return _says_return(text) and not _NOT_PURCHASE.search(text or "")
+
+
+def same_return(what: str, stores: frozenset[str], other: str, other_stores: frozenset[str] | None) -> bool:
+    """Round 2: whether a store return (`what`, from `stores`: its sender's store and the stores its title names) is
+    `other`, an entry already there. One of ours (a row, or written this pass), with its own `other_stores`: the same
+    only when a store agrees and the items match. Any other entry (other_stores None): only when it's a return itself,
+    names no other store and its item matches; a generic one ("Return window") only when it names the same store.
+    Generic titles from two stores, or with no store to compare, are never the same."""
+    if not _same_item(what, other):
+        return False
+    named, own = _store_names(other), _store_names(what)
+    if other_stores is not None:
+        return bool(stores & other_stores) and not (named and own and not named & own)
+    if not return_title(other) or not named <= stores:
+        return False
+    return bool(named) or bool(_return_item(what)[1] and _return_item(other)[1])
 
 
 def _slot_names(text: str, owner: str = "") -> frozenset[str]:
@@ -1939,7 +1996,7 @@ class MailDates:
                                 GMAIL_CAL if row["cal"] == FAMILY_AUTO else row["cal"], row["key"]))
                     db.execute("DELETE FROM meta WHERE key=?", (WAITING + row["key"],))
                     self.ledger.event("mail_date_added", {"day": row["day"]}, db=db)
-                self._seen_on(days, day, title(f), start)
+                self._seen_on(days, day, title(f), start, self._stores(row))
                 landed.append(f)
                 room -= 1
             elif out.kind in ("exists", "changed"):
@@ -2036,16 +2093,16 @@ class MailDates:
                        " reads=0, wrote_at=? WHERE key=?", (batch, iso(self.ledger.now()), row["key"]))
             db.execute("DELETE FROM meta WHERE key=?", (WAITING + row["key"],))
             self.ledger.event("mail_date_added", {"day": row["day"], "on": "family"}, db=db)
-        self._seen_on(days, f.day, title(f), None)
+        self._seen_on(days, f.day, title(f), None, self._stores(row))
         return f
 
     @staticmethod
-    def _seen_on(days: dict, day: date, summary: str, start: datetime | None) -> None:
+    def _seen_on(days: dict, day: date, summary: str, start: datetime | None, stores: frozenset[str]) -> None:
         """Review fix: what was just written joins every cached view of its day, so a second email's copy in the same
         pass finds it."""
         for k, seen in days.items():
             if seen is not None and (k == day or (isinstance(k, tuple) and k[0] == day)):
-                seen.append((summary, start, True))    # fix round: marked as this pass's own (_there)
+                seen.append((summary, start, stores))  # this pass's own, with its row's stores (_there)
 
     def _family_wait(self, row, f: Found, why: str, maybe: bool | None = None) -> None:
         """Review fix: a return date Family can't take now waits, with why. Once it has waited FAMILY_WAIT_TELL, or its
@@ -2115,20 +2172,38 @@ class MailDates:
         # this pass (_seen_on), is the same only when its item matches after the store's name, or the whole title
         # does: one store's second return that day ("Amazon return window: Shoes" after "...: Lamp") still lands, and
         # two dates of one pass that both landed before still do.
-        strict = row["cal"] == FAMILY_AUTO or bool(_RETURN.search(row["what"] or ""))
+        # Round 2: a store return is the same only by same_return: the store agrees and the item matches, after only
+        # its return prefix comes off.
+        strict = self._strict(row)
+        stores = self._stores(row)
         whole = {(row["what"] or "").strip().casefold(), title(Found(row["what"], date.min, row["kind"])).casefold()}
         items = _item_names(row["what"])
         for summary, when, *fresh in on_day:
-            if strict or fresh:
-                if (summary or "").strip().casefold() in whole or (items and items == _item_names(summary)):
+            if strict:
+                if same_return(row["what"], stores, summary, fresh[0] if fresh else None):
                     return True
                 if fresh:
                     continue
+            elif fresh:
+                if (summary or "").strip().casefold() in whole or (items and items == _item_names(summary)):
+                    return True
+                continue
             elif mine & _names(summary):
                 return True
             if at and when is not None and when.astimezone(ZoneInfo(self.tz)).strftime("%H:%M") == at:
                 return True
         return False
+
+    @staticmethod
+    def _strict(row) -> bool:
+        """A store return's row, compared by same_return."""
+        return row["cal"] == FAMILY_AUTO or bool(_RETURN.search(row["what"] or ""))
+
+    @staticmethod
+    def _stores(row) -> frozenset[str]:
+        """Round 2: the stores a row is from: its sender's store, and the stores its title names."""
+        sender = store_of(row["sender"] if "sender" in row.keys() else "")
+        return _store_names(row["what"]) | ({sender.split(".")[0].replace("-", "")} if sender else set())
 
     def _movable(self, address: str, row, day: date):
         """What a rescheduled email would move: (our earlier entry's row, its event), False when there's nothing of
@@ -2263,15 +2338,13 @@ class MailDates:
         on one renewal): once. Same day and kind, and a name in common: "Pay water bill" and
         "Pay electric bill" are two. Compared with what's live or found before it."""
         mine = _names(row["what"])
-        strict = row["cal"] == FAMILY_AUTO or bool(_RETURN.search(row["what"] or ""))
-        items = _item_names(row["what"])
+        strict, stores = self._strict(row), self._stores(row)
         for other in self.ledger.db.execute(
                 "SELECT * FROM mail_dates WHERE day=? AND kind=? AND key<>? AND (state='live'"
                 " OR (state='found' AND rowid<(SELECT rowid FROM mail_dates WHERE key=?)))",
                 (row["day"], row["kind"], row["key"], row["key"])):
-            if strict:                         # fix round: a return is the same only by its item (_there)
-                if (row["what"] or "").strip().casefold() == (other["what"] or "").strip().casefold() or (
-                        items and items == _item_names(other["what"])):
+            if strict:                         # round 2: another store return, the same by same_return
+                if self._strict(other) and same_return(row["what"], stores, other["what"], self._stores(other)):
                     return True
                 continue
             if mine & _names(other["what"]) and not (row["cal"] == FAMILY_CAL and (    # two children's conferences
