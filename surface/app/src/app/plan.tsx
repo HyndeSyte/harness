@@ -17,9 +17,16 @@ import { useThings, type Things } from "../life-now";
 import { useLook } from "../look";
 import { LENGTHS, busyOf, comesBack, guesses, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksSaid } from "../plan";
 import { useSheet } from "../sheet";
+import { bare } from "../sums";
 import { word } from "../time";
 
 const cap = (n: number) => word(n).replace(/^./, (c) => c.toUpperCase());
+
+// The calendar as this page names it: no amount, and nothing his list has under Health. A tap opens the event, whole.
+const told = (days: DaysAhead, things: readonly One[] | null): DaysAhead => {
+  const health = new Set(things?.filter((t) => t.a === "health").map((t) => bare(t.t)));
+  return { ...days, events: days.events.map((e) => { const t = bare(e.t); return { ...e, t: t === null ? "Something with an amount" : health.has(t) ? "Something private" : t }; }) };
+};
 
 // Plan: where a stretch of hours could go this week, how full each week ahead is and why, the last days that don't move, what
 // comes back when, and what doesn't fit. It shows and never holds a place or moves a thing.
@@ -29,7 +36,7 @@ export default function Plan() {
   const now = useNow();
   const { days, state, reason, offline, busy } = calendar;
   const router = useRouter();
-  if (days) return <Whole days={days} now={now} mine={mine} note={calendarNotice(days, reason, offline, now)} busy={busy} refresh={calendar.refresh} />;
+  if (days) return <Whole days={told(days, mine.things)} now={now} mine={mine} note={calendarNotice(days, reason, offline, now)} busy={busy} refresh={calendar.refresh} />;
   const note = reason === "signin" ? { text: "Your sign-in ran out.", name: "Sign in again", go: reloadPage } : state === "none" ? { text: failed(calendar), name: "Try again", go: () => void calendar.refresh() } : null;
   return (
     <Page finding={state === "opening" ? "Plan" : state === "old" ? TOO_OLD : state === "clock" ? CLOCK_WRONG : "Your calendar isn't here"} sub={WHY[state] ?? null} testID="plan">

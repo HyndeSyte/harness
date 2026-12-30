@@ -93,3 +93,22 @@ test("without the calendar the list's days still show, and without the list the 
   expect(screen.getByTestId("weeks")).toBeTruthy();
   expect(text("no-list")).toMatch(/aren't here/);
 });
+test("an event is named with no amount, and one of Health's not at all", () => {
+  const days = sampleDays(mockAt);
+  const [a, b] = days.events.filter((e) => e.c !== "work" && e.c !== "drive" && e.s.startsWith("2027-01-06"));
+  const life = makeLife(mockAt);
+  const knee = { ...life.things[0], k: "knee", t: "Ring about the knee", a: "health" as const };
+  const events = days.events.map((e) => (e === a ? { ...e, t: "Pay the made-up shop $850" } : e === b ? { ...e, t: knee.t } : e));
+  show({ days: { ...days, events } }, { body: { ...life, things: [...life.things, knee] } });
+  tap("day-2027-01-06");
+  expect(text("day")).toContain("Pay the made-up shop");
+  expect(text("day")).toContain("Something private");
+  expect(document.body.textContent).not.toMatch(/850|knee/);
+});
+test("a place of one hour says so", () => {
+  const days = sampleDays(mockAt);
+  const on = (k: string, s: string, e: string) => ({ ...days.events.find((x) => x.c === "me" && x.s.length > 10)!, k, t: k, s: `2027-01-09T${s}:00Z`, e: `2027-01-09T${e}:00Z` });
+  show({ days: { ...days, tz: "UTC", events: [on("one", "08:00", "12:00"), on("two", "13:00", "22:00")] } });
+  tap("need-1");
+  expect(text("day-2027-01-09")).toMatch(/(^|\D)1 hour(?!s)/);
+});
