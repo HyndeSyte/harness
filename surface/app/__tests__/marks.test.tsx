@@ -209,10 +209,10 @@ test("Today counts the same on one list, shut and open: what is short still coun
   act(shut);
   await show(<Today />, "/");
   expect(said()).toMatch(/^Five/);
-  // One row says there are two questions, so it is one of the rows and not two.
+  // One row says there are two questions, so it is one of the rows and not two, and none that opening shows.
   fireEvent.click(screen.getByTestId("more"));
-  expect([text("need-ask-locked"), screen.getAllByTestId(/^need-/).length]).toEqual(["Cain has two questions", 4]);
-  expect(text("locked-rows")).toMatch(/^Three of these are locked/);
+  expect([text("need-ask-locked"), screen.getAllByTestId(/^need-/).length]).toEqual(["Cain has two questionsThey are only in Discord.", 4]);
+  expect(text("locked-rows")).toMatch(/^Two of these are locked/);
   await open();
   expect(said()).toMatch(/^Five/);
   // Nothing is offered where nothing here can open it, or nothing is locked.
@@ -632,6 +632,30 @@ describe("Cain's questions while it is shut", () => {
       act(shut);
     }
     link.mockRestore();
+  });
+  test("Today offers no Face ID for those that are only in Discord, and says where they are", async () => {
+    const dm = "https://discord.com/channels/@me/100000000000000001";
+    mockLife = { ...LIFE, things: [] };
+    const tapRow = () => act(async () => void fireEvent.click(screen.getByTestId("need-ask-locked")));
+    for (const [waiting, more, line, opens] of [
+      [[], 1, "Cain has a questionIt is only in Discord.", false],
+      [[], 2, "Cain has two questionsThey are only in Discord.", false],
+      [[good], 1, "Cain has two questions", true],
+      [[good], 0, "Cain has a question", true],
+    ] as const) {
+      [mockBoard, mockIds] = [{ ...boardOf([...waiting]), waitingMore: more, dmLink: dm }, waiting.map(askId)];
+      await show(<Today />, "/");
+      expect([line, text("need-ask-locked"), has("locked-rows"), has("unlock"), near(given(), /Face ID|passkey/) !== undefined]).toEqual([line, line, opens, opens, opens]);
+      // The row leads to the page with the way to Discord, and asks for the passkey only when that shows something.
+      await tapRow();
+      expect([line, mockPush.mock.calls, mockProve!.mock.calls.length]).toEqual([line, [["/needs-you"]], opens ? 1 : 0]);
+      act(shut);
+      [mockPush, mockProve!].forEach((f) => f.mockClear());
+    }
+    // Beside a thing that is locked the offer is that thing's alone.
+    [mockLife, mockBoard] = [{ ...LIFE, things: [of("none-home-now")] }, { ...boardOf([]), waitingMore: 2, dmLink: dm }];
+    await show(<Today />, "/");
+    expect([text("locked-rows"), has("unlock")]).toEqual([expect.stringMatching(/^One of these is locked/), true]);
   });
   test("a Face ID that fails or is cancelled leaves the way to Discord, and shows nothing", async () => {
     const link = jest.spyOn(Linking, "openURL").mockResolvedValue(undefined);

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAloud } from "../aloud";
 import { useAnswering } from "../answering";
-import { asksLine } from "../asks";
+import { asksLine, inDiscord } from "../asks";
 import { directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { AlertNotes, useSaw } from "../components/Alerts";
@@ -56,7 +56,8 @@ export default function Today() {
   const locked = (unlocked ? 0 : rows.length + more) + older;
   const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text }));
   // Those that can't be read here are one line, which leads to where they can.
-  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), bare: true, many: locked });
+  const afar = more === locked; // all of them are only in Discord, so opening the lock shows none
+  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), line: afar ? inDiscord(more, locked) : null, bare: true, many: locked });
   // Mail he may have answered since is not said to need him.
   const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
   const list = needs({ things: things ?? [], asks, mail, today });
@@ -87,7 +88,7 @@ export default function Today() {
     if (n.ref === LOCKED)
       return () => {
         router.push("/needs-you");
-        start();
+        if (!afar) start();
       };
     const t = n.from === "thing" ? things?.find((x) => x.k === n.ref) : undefined;
     return t && (() => goThing(t));
@@ -109,8 +110,8 @@ export default function Today() {
         <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
-      {/* The older list's own can't be read here, open or not: a row of nothing else is none that opens. */}
-      {unlocked ? null : <LockedRows n={shown.filter((n) => isShut(n) && (n.ref !== LOCKED || locked > older)).length} />}
+      {/* What is only in Discord or on the older list can't be read here, open or not: a row of nothing else is none that opens. */}
+      {unlocked ? null : <LockedRows n={shown.filter((n) => isShut(n) && (n.ref !== LOCKED || rows.length)).length} />}
       {unlocked && more && board?.dmLink ? <OpenRow name={moreInDiscord(more)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
       {waiting ? (
         <Say color={look.mute} style={styles.gap} testID="waiting">

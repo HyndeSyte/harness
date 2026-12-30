@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAnswering, type Answering } from "../answering";
-import { asksLine } from "../asks";
+import { asksLine, inDiscord } from "../asks";
 import { cap } from "../calendar";
 import { config } from "../config";
 import { lockNow, shut, unlock, useLock, watchAway, watchQuiet, type State } from "../lock";
@@ -79,10 +79,8 @@ export function LockedAsks({ rows, older = 0, more = 0, dm }: { rows: readonly R
   const n = rows.length + older + more;
   if (!n) return null;
   const link = (n === 1 && rows[0]?.link) || dm || DISCORD;
-  const all = more === n;
-  const there = more ? `${all ? (more > 1 ? "They are" : "It is") : `${cap(word(more))} ${more > 1 ? "are" : "is"}`} only in Discord.` : null;
   return (
-    <Shut many={n > 1} name={asksLine(n)} testID="private-ask" there={there} only={all} way={<Button name="Open in Discord" onPress={() => void Linking.openURL(link).then(() => setFailed(false), () => setFailed(true))} testID="locked-discord" />}>
+    <Shut many={n > 1} name={asksLine(n)} testID="private-ask" there={inDiscord(more, n)} only={more === n} way={<Button name="Open in Discord" onPress={() => void Linking.openURL(link).then(() => setFailed(false), () => setFailed(true))} testID="locked-discord" />}>
       {failed ? (
         <Say as="quiet" color={look.mute} role="status" selectable testID="locked-failed">
           {`Discord didn't open from here. You can copy the way there: ${link}`}
