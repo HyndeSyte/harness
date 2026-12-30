@@ -647,3 +647,48 @@ def test_fix6_two_gmail_dates_of_one_pass_with_a_name_in_common_both_land_as_bef
 def test_fix6_the_same_return_named_twice_is_still_one():
     assert mail_dates._item_names("Last day: Walmart return window: Lamp") == mail_dates._item_names("Return the lamp")
     assert mail_dates._item_names("Lamp return") == frozenset({"lamp"})
+
+
+def test_fix7_family_undo_works_without_gmail_or_google(s):
+    order(s, "Your Walmart order", RETURN)
+    told(s)
+    s.md.address = lambda: ""                                       # no Gmail address now
+    tap(s, "Undo these")
+    assert family(s) == [] and rows(s)["Walmart return window: Lamp"][1] == "undone"
+
+
+def test_fix7_family_undo_works_while_google_isnt_configured(s, monkeypatch):
+    order(s, "Your Walmart order", RETURN)
+    told(s)
+    monkeypatch.setattr(s.md.google, "configured", lambda: False)
+    tap(s, "Undo these")
+    assert family(s) == [] and rows(s)["Walmart return window: Lamp"][1] == "undone"
+
+
+def test_fix7_a_family_undo_that_keeps_failing_tells_him_once_it_is_still_there(s):
+    order(s, "Your Walmart order", RETURN)
+    told(s)
+    s.icloud.down = True
+    assert tap(s, "Undo these").startswith("Taking those off")
+    assert tap(s, "Undo these") == "Still taking those off your calendar."      # not "already off"
+    for _ in range(6):
+        tick(s, minutes=2)
+    said = told(s)
+    assert len(said) == 1 and "couldn't take this off the Family calendar" in said[0][0]
+    assert "Fri Nov 20: Last day: Walmart return window: Lamp" in said[0][0] and "still there" in said[0][0]
+    assert rows(s)["Walmart return window: Lamp"][1] == "live"
+    for _ in range(6):
+        tick(s, minutes=2)
+    assert told(s) == []                                            # once
+    s.icloud.down = False
+    assert family(s) == ON_FAMILY
+
+
+def test_fix7_a_refused_family_undo_tells_him_at_once(s, monkeypatch):
+    order(s, "Your Walmart order", RETURN)
+    told(s)
+    monkeypatch.setattr(s.md.family, "remove_at", lambda href, etag: caldav.Outcome("auth", 403))
+    tap(s, "Undo these")
+    [(text, _)] = told(s)
+    assert "turned the change down" in text and "still there" in text
+    assert family(s) == ON_FAMILY and rows(s)["Walmart return window: Lamp"][1] == "live"

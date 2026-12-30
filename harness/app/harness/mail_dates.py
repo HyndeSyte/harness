@@ -344,6 +344,8 @@ STALE_EVERY = timedelta(minutes=10)   # how often a live Family card is checked 
 CARD_KINDS = ("mail_dates_family", "mail_dates_skip", "mail_dates_gmail")
 CHECK_WAIT = timedelta(hours=1)       # an Apply whose calendars can't be read this long goes back to its card
 WAITING = "mail_family_wait:"         # review fix: + a return row's key: {"since", "why", "told"} while Family can't take it
+UNDO_TRIES = "mail_family_undo:"      # fix round: + a return row's key: failed tries to take it off Family
+UNDO_GIVE_UP = 5                      # fix round: after this many, or a refusal, he's told it's still there
 FAMILY_WAIT_TELL = timedelta(hours=24)  # a return date waiting this long for Family, or due in 3 days or less: he's told
 ADDING = "mail_adding_at:"            # + a row's key: when his Apply moved it to to_family
 # His whole reply, trimmed, saying the date is his own: his Leave it, never a write anywhere.
@@ -2349,6 +2351,8 @@ class MailDates:
             db.execute("UPDATE mail_dates SET state=? WHERE key=?", (state, key))
             if state != "found":
                 db.execute("DELETE FROM meta WHERE key=?", (WAITING + key,))
+            if state != "undo":
+                db.execute("DELETE FROM meta WHERE key=?", (UNDO_TRIES + key,))
 
     # -- told only once a read finds it ---------------------------------------------------------
     def _read_back(self, *, now: bool = False) -> None:
@@ -2501,9 +2505,13 @@ class MailDates:
                            (target, target)).rowcount
             fam = db.execute("SELECT COUNT(*) FROM mail_dates WHERE (batch=? OR told_batch=?) AND state='undo'"
                              " AND cal=?", (target, target, FAMILY_AUTO)).fetchone()[0] if n else 0
+            pending = 0 if n else db.execute("SELECT COUNT(*) FROM mail_dates WHERE (batch=? OR told_batch=?)"
+                                             " AND state='undo'", (target, target)).fetchone()[0]
         if fam and not self._family_ready():       # last round: Undo while Family writes are off says when
             return ("Taking those off your calendar. Calendar changes are off, so the Family calendar entries come "
                     "off once they're back on.")
+        if pending:                                # fix round: a second tap while the first is still at work
+            return "Still taking those off your calendar."
         return "Taking those off your calendar." if n else "Those are already off."
 
     # -- the family's dates: on Family, never his Gmail (R-007) -------------------------------
@@ -2876,13 +2884,15 @@ class MailDates:
     def _undo_requested(self) -> None:
         address = self.address()
         rows = self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='undo'").fetchall()
+        for row in rows:                           # fix round: Family's first, whether or not Google can be reached
+            if row["cal"] == FAMILY_AUTO:          # 0.29.18: a return window, off Family
+                self._family_undo(row, Found(row["what"], date.fromisoformat(row["day"]), row["kind"]))
         if not rows or not address or not self.google.configured():
             return
         google_down = False
         for row in rows:
             f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"])
-            if row["cal"] == FAMILY_AUTO:          # 0.29.18: a return window, off Family
-                self._family_undo(row, f)
+            if row["cal"] == FAMILY_AUTO:
                 continue
             if google_down:                        # review fix: Google down never holds up the Family rows
                 continue
@@ -2908,6 +2918,7 @@ class MailDates:
             self._set(row["key"], "undone")
             return
         if out.kind != "ok":
+            self._family_undo_failed(row, f, out)
             return
         if family_uid(row["key"]) not in caldav._uids(body) or not caldav._as_sent(
                 body, family_ics(row["key"], f, self.tz, self.ledger.now())):
@@ -2918,6 +2929,33 @@ class MailDates:
             self._set(row["key"], "undone")
         elif gone.kind == "changed":
             self._set(row["key"], "hands_off")
+        else:
+            self._family_undo_failed(row, f, gone)
+
+    def _family_undo_failed(self, row, f: Found, out) -> None:
+        """Fix round: a Family read or delete for his Undo that failed. Tried again next tick, but never silently
+        forever: after UNDO_GIVE_UP tries, or at once when Family refuses it (no permission), the row is live again
+        (it's still there, and Undo can be tapped again) and he's told once that it couldn't be taken off."""
+        key = row["key"]
+        try:
+            tries = int(self.ledger.get_meta(UNDO_TRIES + key) or 0) + 1
+        except ValueError:
+            tries = UNDO_GIVE_UP
+        refused = out.kind == "auth" or out.status in (401, 403)
+        with self.ledger.tx() as db:
+            if not refused and tries < UNDO_GIVE_UP:
+                self.ledger.set_meta(UNDO_TRIES + key, str(tries), db)
+                return
+            db.execute("UPDATE mail_dates SET state='live' WHERE key=? AND state='undo'", (key,))
+            db.execute("DELETE FROM meta WHERE key=?", (UNDO_TRIES + key,))
+            self.ledger.event("mail_date_undo_failed", {"day": row["day"], "refused": refused}, db=db)
+            if self.chat_id is not None:
+                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                    "<b>I couldn't take this off the Family calendar:</b>\n"
+                    f"{f.day:%a %b} {f.day.day}: {render.escape(title(f))}\n"
+                    + ("The Family calendar turned the change down" if refused else "The Family calendar kept failing")
+                    + ", so it's still there and I've stopped trying."))
+        log.info("mail date %s: Family undo failed (%s)", row["day"], out.kind)
 
     # -- what he sees --------------------------------------------------------------------------
     def skipped_status(self) -> dict:
