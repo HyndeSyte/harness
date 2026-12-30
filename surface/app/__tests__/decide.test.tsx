@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Life } from "../../shared/life";
 import type { Act } from "../src/acts";
+import { shut, unlock } from "../src/lock";
 import { amount, around, decideHead, grid, safeLine, whoseLine } from "../src/decide";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import type { One } from "../src/life";
@@ -16,7 +17,7 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 let mockLife: Life;
 jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: "open", body: mockLife, reason: null, offline: false, busy: false, refresh: async () => {} }, things: mockLife.things }) }));
 let mockActs: readonly Act[] = [];
-jest.mock("../src/acts", () => ({ useActs: () => () => mockActs }));
+jest.mock("../src/taps", () => ({ useTaps: () => () => mockActs }));
 
 import Decide from "../src/app/decide/[k]";
 import { SheetProvider } from "../src/sheet";
@@ -66,12 +67,14 @@ test("what is Cain's to prepare is still his to choose, with what Cain is findin
   expect(screen.getByTestId("cost-1").textContent).toBe("$1,500 to $2,100");
   expect(screen.getByTestId("good-1").textContent).toBe("Nothing noted");
 });
-test("the buttons are what acts.ts gives", () => {
+test("the buttons are what acts.ts gives, once the amounts in it are open", async () => {
+  await act(() => unlock(async () => true));
   const did = jest.fn();
   mockActs = [{ name: "Same as last year", onPress: did }];
   show(of("Winter hay"));
   act(() => void fireEvent.click(screen.getByTestId("thing-act-0")));
   expect(did).toHaveBeenCalledTimes(1);
+  act(shut);
 });
 test("one that ended, or has no question, asks nothing", () => {
   const over: One = { ...of("Winter hay"), end: "done", ended: today };

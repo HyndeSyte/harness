@@ -191,7 +191,7 @@ describe("as drawn", () => {
   test("an applied answer whose row has left shows Done a while under Answered here", () => {
     set(boardOf({ waiting: ROWS.slice(1), answers: [{ nonce: "d".repeat(32), state: "applied", why: null }] }));
     showWith(answering({ phase: "ready", pending: [pending()] }), <Home />);
-    expect(text(`answered-${card(1)}`)).toBe("Is the shed layout right?Yes · Done");
+    expect(text(`answered-${card(1)}`)).toBe("A question from CainDone"); // no list here says what it was about, and the lock is shut
   });
 
   test("every new control is at least 44 points tall", () => {
