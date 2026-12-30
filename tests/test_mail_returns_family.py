@@ -882,3 +882,22 @@ def test_round2_fix2_an_ordinary_gmail_date_keeps_mains_matching(s):
     assert rows(s)["File tax return"] == ("", "skipped")
     assert not mail_dates.MailDates._strict({"cal": "", "what": "File tax return"})
     assert mail_dates.MailDates._strict({"cal": "", "what": "Amazon return window: Lamp"})
+
+
+@pytest.mark.parametrize("first", ["family", "gmail"])
+def test_round2_fix3_a_lagging_day_listing_never_lets_one_return_be_written_twice_in_one_pass(s, monkeypatch, first):
+    """Neither calendar's day listing shows what this pass wrote: the pass's own list still does."""
+    listed, events = s.md.family.items_between, s.md.google.events_between
+
+    def family_lags(*a, **k):
+        read = listed(*a, **k)
+        return read and caldav.Read([i for i in read.items if "UID:hm-" not in i.data], read.unreadable)
+    monkeypatch.setattr(s.md.family, "items_between", family_lags)
+    monkeypatch.setattr(s.md.google, "events_between",
+                        lambda *a, **k: [e for e in events(*a, **k) or [] if e.get("id") == "his"])
+    ret = ("Your Walmart order", [RETURN], SHOP)
+    deadline = ("Return your lamp soon", [item("Lamp return", "2026-11-20", kind="deadline", school=False)], SHOP)
+    in_one_pass(s, *([ret, deadline] if first == "family" else [deadline, ret]))
+    assert len(family(s)) + len(s.google.titles()) == 1
+    [(text, _)] = told(s)
+    assert text.count("Lamp") == 1

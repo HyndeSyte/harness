@@ -17,6 +17,7 @@
 - **No date lands on both calendars.** Before a return date that was waiting for Family goes to your Gmail instead, Family is read first; if it's already there you hear about it there. If you were told a return date was waiting and it ends up not added (it was already on a calendar, or you changed it), you get one line saying so.
 - **Two different returns on one day both land.** Two return dates are one only when the store is the same and so is the item: two items in one color, two stores' "Return window", or one item from two stores each land, and an entry of yours that isn't a return never stops one.
 - **Only store returns are matched that strictly.** Any other date from your mail is matched with your calendar as before, so "File tax return" still finds your own "Tax return".
+- **One return is never written twice in one go,** even when a calendar is slow to list what was just added.
 - **Everything else is as before:** deadlines, renewals, deliveries and appointments still go on your Gmail calendar, and the kids' school mail keeps its own Family card.
 
 ## 0.29.17

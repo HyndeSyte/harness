@@ -1306,6 +1306,7 @@ class MailDates:
         self._versions: dict[str, str] = {}   # review fix: a note _movable found, by its key: the version it read
         self._warned: tuple[str, datetime] | None = None   # the last failure logged: its kind, when
         self._read_at: float | None = None                  # the last read of what waits to be told
+        self._pass: dict[str, list] = {}                     # round 2: this write pass's own entries, by day (_there)
         # Puts one date on Family as a calendar change, at his tap (controller._mail_to_family):
         # True once it's handed over. None: Family can't be written from here.
         self.to_family: Callable | None = None
@@ -1924,6 +1925,7 @@ class MailDates:
         if not rows:
             return
         room = MAX_WRITES_PER_DAY - self._writes_today()
+        self._pass = {}
         batch = hashlib.sha256(f"{iso(self.ledger.now())}".encode()).hexdigest()[:16]
         landed, moved = [], []
         days: dict[date, list[dict] | None] = {}
@@ -1989,7 +1991,7 @@ class MailDates:
                                 GMAIL_CAL if row["cal"] == FAMILY_AUTO else row["cal"], row["key"]))
                     db.execute("DELETE FROM meta WHERE key=?", (WAITING + row["key"],))
                     self.ledger.event("mail_date_added", {"day": row["day"]}, db=db)
-                self._seen_on(days, day, title(f), start, self._stores(row))
+                self._seen_on(day, title(f), start, self._stores(row))
                 landed.append(f)
                 room -= 1
             elif out.kind in ("exists", "changed"):
@@ -2086,16 +2088,14 @@ class MailDates:
                        " reads=0, wrote_at=? WHERE key=?", (batch, iso(self.ledger.now()), row["key"]))
             db.execute("DELETE FROM meta WHERE key=?", (WAITING + row["key"],))
             self.ledger.event("mail_date_added", {"day": row["day"], "on": "family"}, db=db)
-        self._seen_on(days, f.day, title(f), None, self._stores(row))
+        self._seen_on(f.day, title(f), None, self._stores(row))
         return f
 
-    @staticmethod
-    def _seen_on(days: dict, day: date, summary: str, start: datetime | None, stores: frozenset[str]) -> None:
-        """Review fix: what was just written joins every cached view of its day, so a second email's copy in the same
-        pass finds it."""
-        for k, seen in days.items():
-            if seen is not None and (k == day or (isinstance(k, tuple) and k[0] == day)):
-                seen.append((summary, start, stores))  # this pass's own, with its row's stores (_there)
+    def _seen_on(self, day: date, summary: str, start: datetime | None, stores: frozenset[str]) -> None:
+        """Review fix: what was just written joins this pass's list for its day, which _there merges into every view
+        of that day it reads (round 2: the fresh Family read too), so a second email's copy in the same pass finds it
+        even when a listing lags behind the write."""
+        self._pass.setdefault(day.isoformat(), []).append((summary, start, stores))   # with its row's stores
 
     def _family_wait(self, row, f: Found, why: str, maybe: bool | None = None) -> None:
         """Review fix: a return date Family can't take now waits, with why. Once it has waited FAMILY_WAIT_TELL, or its
@@ -2165,7 +2165,7 @@ class MailDates:
         # agrees and the item matches, after only its return prefix comes off. Every other row keeps main's matching,
         # a name in common, and never sees this pass's own writes (_seen_on), as on main.
         strict, stores = self._strict(row), self._stores(row)
-        for summary, when, *fresh in on_day:
+        for summary, when, *fresh in [*on_day, *self._pass.get(row["day"], [])]:
             if strict:
                 if same_return(row["what"], stores, summary, fresh[0] if fresh else None):
                     return True
