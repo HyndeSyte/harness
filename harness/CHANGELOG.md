@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.29.18
+
+- **A store's return deadline from your mail now goes on the Family calendar by itself,** instead of your Gmail calendar. You get one line saying so, with Undo. It's free, all day, with no reminder.
+- **Only a plain store purchase return goes there.** The email must come from a big US store or marketplace (Amazon, Walmart, Target, Best Buy, Costco and the like), be sent by machine, not be a reply or a forward, and show a store order number. The date's own name must be a return window, like "Return by" or "Last day to return".
+- **Anything that sounds like papers, a rental, a loaner, the library, tickets, a class, a booking, a court, a clinic, a doctor, an appointment or school keeps the old route,** whether it's in the date's name, the subject or the email itself. Ordinary receipt lines (tax, totals, shipping cost, a membership offer, the footer) don't count against it.
+- **A return is skipped as a duplicate only when it's surely the same one:** the same email, or the same store's same order with exactly the same item on that day. "Lamp" and "Desk lamp" both go on, and so do two stores' returns with the same name.
+- **If the Family calendar doesn't answer a write, it's read back** before anything else is tried, so nothing lands twice or goes missing.
+- **Undo on Family works even when Gmail or Google is down.** If the Family calendar never answers the last try, you're told it can't tell whether it came off.
+- **If a return has to wait for the Family calendar, you're told once,** and if it ends up not added, you get one line saying why.
+- **With calendar changes off, or no iCloud, the date goes on your Gmail calendar as before.** So does anything Harness isn't sure about.
+
 ## 0.29.17
 
 - **Dates in plain sentences from your kids' school or a teacher can go on Family with no tap,** homework, tests and due dates too. Before, only dates in a list could. One model finds the dates. A second, stronger one reads the email afresh and says whether anything leaves the date open. If it does, or it isn't sure, you get a card as before.

@@ -1574,6 +1574,22 @@ school's address on a note about something else), the card offers *Family* and *
 a school-type sender never goes on your Gmail. Everything else is yours and goes on your Gmail
 calendar as before, and its message says so: "From your mail, on your Gmail calendar".
 
+**Store return deadlines go on Family by themselves** (0.29.18). A return window from a store's own order mail goes
+on the Family calendar instead of your Gmail, free and all day with no reminder, and you get one line saying so, with
+*Undo these*. It counts only when all of this holds: the sender's domain is one of the big US stores and
+marketplaces Harness lists (`STORE_SENDERS` in `mail_dates.py`, with their mail subdomains); the email is sent by
+machine (a List-Unsubscribe or Auto-Submitted header, or a mailbox like orders or no-reply); it isn't a reply or a
+forward; its own text shows a store order number ("Order #" or "Order number" with digits, not a court, work,
+service, job, purchase, protective, restraining or standing order); and the date's own name is a return window.
+A word about papers, rentals, loaners, the library, tickets, classes, bookings, a court, a clinic, a doctor, a
+dentist, an appointment, tuition, school and the like, in the name, the subject or the email's own text, keeps it
+off; routine receipt lines (tax, totals, shipping cost, membership or rewards offers, the footer) are left out of
+that check. One is skipped as already there only when the same email wrote it, or the same store's same order
+already has a return with exactly the same item that day. A write Family doesn't answer is read back before anything
+else; one that has to wait tells you once, and again if it ends up not added. *Undo these* works on Family without
+Gmail or Google. With `calendar_changes` off, or no iCloud, it goes on your Gmail calendar as before, and so does
+anything that doesn't pass.
+
 **The school's and teachers' dates go on Family with no tap** (the `school_dates` option, on unless you
 turn it off; `mail_dates` and `calendar_changes` have to be on too). You get one message for each email,
 with one *Undo*, once a read of Family finds the events. From 10 PM to 7 AM the event still goes on and only the
