@@ -1,9 +1,12 @@
 import { StyleSheet, View } from "react-native";
 import { useSaw } from "../components/Alerts";
+import { useAsks } from "../asks";
 import { AnswerBlock } from "../components/Answer";
+import { LockedAsks } from "../components/Lock";
 import { Empty, MoreCard, NeedCard, Section, WaitCard } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
+import { useLock } from "../lock";
 import { askId, liveAsks, moreAsks, needCount, needsYou, things } from "../model";
 import { useSheet } from "../sheet";
 
@@ -13,7 +16,9 @@ const waitingLine = (n: number) => (n ? `${things(n).charAt(0).toUpperCase()}${t
 export default function NeedsYou() {
   const state = useBoard();
   const { openItem, openTalk } = useSheet();
-  useSaw(state.board ? liveAsks(state.board).map(askId) : []);
+  const { shut } = useAsks();
+  const open = useLock() === "open";
+  useSaw(state.board ? liveAsks(state.board).filter((r) => !shut(r)).map(askId) : []);
   return (
     <Screen state={state} barTitle="Needs you" heading={() => "Needs you"} sub={(b) => waitingLine(needCount(b))} testID="needs-you">
       {(board) => {
@@ -22,6 +27,9 @@ export default function NeedsYou() {
         const live = liveAsks(board);
         const asks = needsYou(board);
         const more = moreAsks(board);
+        // What can't be read yet is one card with the way to open it. A thing on the older list has no mark to go by.
+        const plain = live.filter((r) => !shut(r));
+        const todo = open ? asks : [];
         return (
           <>
             <Section title="Waiting on you" need={live.length + more + asks.length > 0} testID="sec-all-needs" />
@@ -29,11 +37,12 @@ export default function NeedsYou() {
               <AnswerBlock rows={live} results={board.answers} now={state.now} clear />
               {live.length + more + asks.length ? (
                 <>
-                  {live.map((w) => (
+                  <LockedAsks n={live.length - plain.length + asks.length - todo.length} />
+                  {plain.map((w) => (
                     <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
                   ))}
                   {more && board.dmLink ? <MoreCard count={more} link={board.dmLink} /> : null}
-                  {asks.map((i) => (
+                  {todo.map((i) => (
                     <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
                   ))}
                 </>

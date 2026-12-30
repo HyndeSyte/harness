@@ -25,6 +25,11 @@ import NeedsYou from "../src/app/needs-you";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 import { countCrypto, settle } from "./fixtures/settle";
+import { shut, unlock } from "../src/lock";
+
+// These are about the cards themselves, so the lock is open. What they are while it is shut is in marks.test.tsx.
+beforeEach(async () => void (await unlock(async () => true)));
+afterEach(shut);
 
 // A stand-in browser object (a passkey, a credentials container) read as the type the code takes.
 const like = <T,>(v: unknown): T => v as T;

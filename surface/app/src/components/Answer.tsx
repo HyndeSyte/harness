@@ -4,6 +4,7 @@
 import { StyleSheet, View } from "react-native";
 import { batchGroups, gone, rowStatus, statusOf, type Enrollment, type Group } from "../answers";
 import { useAnswering, type Answering } from "../answering";
+import { useAsks } from "../asks";
 import type { AnswerResult, Row } from "../snapshot";
 import { RADIUS, TAP_MAIN, elevate, useTheme } from "../theme";
 import { Press } from "./Press";
@@ -105,13 +106,14 @@ function HomeTip({ id }: { id: string }) {
   );
 }
 
-// A row's buttons and its answer's line. Nothing at all for a row with no offer, or on a device that
-// can't answer here.
+// A row's buttons and its answer's line. Nothing at all for a row with no offer, one that can't be read yet
+// (src/asks.ts, asked again at the tap), or on a device that can't answer here.
 export function RowAnswer({ row, results, now }: { row: Row; results?: readonly AnswerResult[]; now: Date }) {
   const theme = useTheme();
   const a = useAnswering();
+  const asks = useAsks();
   const offer = row.offer;
-  if (!offer || a.phase === "off") return null;
+  if (!offer || asks.shut(row) || a.phase === "off") return null;
   const id = offer.card;
   const st = rowStatus(row, a.pending, results, now);
   const buttons = a.phase === "ready" && (!st || st.status.open);
@@ -122,7 +124,7 @@ export function RowAnswer({ row, results, now }: { row: Row; results?: readonly 
           {offer.choices.map((c, i) => (
             <Press
               key={c.label}
-              onPress={() => a.choose(row, i)}
+              onPress={() => void (asks.now(row) || a.choose(row, i))}
               label={c.label}
               hint={c.strong ? "Asks for Face ID or Windows Hello, then answers" : "Answers this"}
               testID={`wait-${id}-choice-${i}`}
@@ -172,12 +174,13 @@ function clearGroups(rows: readonly Row[], pending: Answering["pending"], result
 }
 
 // "Clear these": a choice two or more rows offer (an ordinary one, never one that needs Face ID), sent for
-// all of them with one tap. Only rows whose buttons show are counted.
+// all of them with one tap. Only rows whose buttons show are counted, so none that can't be read yet.
 export function ClearCard({ rows, results, now }: { rows: readonly Row[]; results?: readonly AnswerResult[]; now: Date }) {
   const theme = useTheme();
   const a = useAnswering();
+  const asks = useAsks();
   if (a.phase !== "ready") return null;
-  const groups = clearGroups(rows, a.pending, results, now);
+  const groups = clearGroups(rows.filter((r) => !asks.shut(r)), a.pending, results, now);
   if (!groups.length) return null;
   return (
     <View role="group" aria-label="Clear these" testID="answer-clear" style={[styles.card, elevate(theme, 2)]}>
@@ -186,7 +189,7 @@ export function ClearCard({ rows, results, now }: { rows: readonly Row[]; result
         {groups.map((g, i) => (
           <Press
             key={g.label}
-            onPress={() => a.clear(g)}
+            onPress={() => void (g.members.some((m) => asks.now(m.row)) || a.clear(g))}
             label={`${g.label} on all ${g.members.length}`}
             hint={`Answers ${g.label} on ${g.members.length} cards at once`}
             testID={`answer-clear-${i}`}
@@ -201,10 +204,12 @@ export function ClearCard({ rows, results, now }: { rows: readonly Row[]; result
   );
 }
 
-// Answers sent from here whose rows have left (answered, or gone), each with its line, for a little while.
-export function AnsweredCard({ rows, results, now }: { rows: readonly Row[]; results?: readonly AnswerResult[]; now: Date }) {
+// Answers sent from here whose rows have left (answered, or gone), each with its line, for a little while. One that can't
+// be read (src/asks.ts; `all` as there) says only how it went.
+export function AnsweredCard({ rows, results, now, all }: { rows: readonly Row[]; results?: readonly AnswerResult[]; now: Date; all?: boolean }) {
   const theme = useTheme();
   const a = useAnswering();
+  const asks = useAsks(all);
   if (a.phase === "off") return null;
   const list = gone(rows, a.pending, now);
   if (!list.length) return null;
@@ -215,12 +220,13 @@ export function AnsweredCard({ rows, results, now }: { rows: readonly Row[]; res
       </T>
       {list.map((p) => {
         const s = statusOf(p, results, now);
+        const shut = asks.shut({ text: p.text, label: p.label });
         return (
           <View key={p.nonce} style={styles.note} testID={`answered-${p.card}`}>
             <T variant="subhead" numberOfLines={2}>
-              {p.text}
+              {shut ? "An answer of yours" : p.text}
             </T>
-            <T variant="subheadStrong" color={s.done ? theme.ok : theme.muted} role="status">{`${p.label} · ${s.text}`}</T>
+            <T variant="subheadStrong" color={s.done ? theme.ok : theme.muted} role="status">{shut ? (s.done ? "Done" : s.waiting ? "Sent" : "It didn't go through") : `${p.label} · ${s.text}`}</T>
           </View>
         );
       })}
@@ -236,24 +242,27 @@ export function AnswerBlock({
   now,
   clear,
   gapBelow,
+  all,
 }: {
   rows: readonly Row[];
   results?: readonly AnswerResult[];
   now: Date;
   clear?: boolean;
   gapBelow?: boolean;
+  all?: boolean; // as in useAsks: false where what is said may be read aloud
 }) {
   const a = useAnswering();
+  const asks = useAsks();
   if (a.phase === "off" || a.phase === "loading") return null;
   const setup = (a.phase === "waiting" && !!a.enrollment) || ((a.phase === "none" || a.phase === "busy") && offered(rows));
   const notes = gone(rows, a.pending, now).length > 0;
-  const clearable = !!clear && a.phase === "ready" && clearGroups(rows, a.pending, results, now).length > 0;
+  const clearable = !!clear && a.phase === "ready" && clearGroups(rows.filter((r) => !asks.shut(r)), a.pending, results, now).length > 0;
   if (!setup && !notes && !clearable) return null;
   return (
     <View style={[styles.block, gapBelow ? { marginBottom: 10 } : null]} testID="answer-block">
       <SetupCard rows={rows} />
       {clear ? <ClearCard rows={rows} results={results} now={now} /> : null}
-      <AnsweredCard rows={rows} results={results} now={now} />
+      <AnsweredCard rows={rows} results={results} now={now} all={all} />
     </View>
   );
 }

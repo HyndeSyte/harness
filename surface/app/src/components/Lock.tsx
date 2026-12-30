@@ -3,8 +3,9 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { useAnswering, type Answering } from "../answering";
+import { asksLine } from "../asks";
 import { config } from "../config";
-import { isLocked, shut, unlock, useLock, watchAway, type State } from "../lock";
+import { isLocked, lockNow, shut, unlock, useLock, watchAway, type State } from "../lock";
 import { useLook } from "../look";
 import { Button, Page } from "./Page";
 import { Say } from "./Say";
@@ -20,12 +21,14 @@ export function lockWords(state: State, phase: Answering["phase"], can: boolean)
   if (phase === "off") return "This browser can't use a passkey here, so it stays locked.";
   return "This device has no passkey for the site, so it stays locked here. Answer from here, on Cain's page, sets one up.";
 }
-function useDoor(): { words: string | null; button: ReactNode } {
+export function useDoor(): { words: string | null; button: ReactNode; start: () => void } {
   const state = useLock();
   const { prove, phase } = useAnswering();
   const ask = config.fixture ? pretend() : prove;
   const words = lockWords(state, config.fixture ? "none" : phase, !!ask);
-  return { words, button: ask ? <Button kind="go" name={state === "failed" ? "Try again" : "Open it"} disabled={state === "asking"} onPress={() => void unlock(ask)} testID="unlock" /> : null };
+  // What a tap on something locked does first: ask for the passkey, when there is one and the lock isn't open or asking.
+  const start = () => void (ask && (lockNow() === "shut" || lockNow() === "failed") && unlock(ask));
+  return { words, start, button: ask ? <Button kind="go" name={state === "failed" ? "Try again" : "Open it"} disabled={state === "asking"} onPress={() => void unlock(ask)} testID="unlock" /> : null };
 }
 
 export function LockedPage({ testID }: { testID: string }) {
@@ -47,6 +50,24 @@ export function LockedBlock({ sheet }: { sheet?: boolean }) {
       </Say>
       {words ? (
         <Say color={look.mute} role="status">
+          {words}
+        </Say>
+      ) : null}
+      <View style={styles.act}>{button}</View>
+    </View>
+  );
+}
+
+// In the place of Cain's questions that can't be read yet (src/asks.ts): how many, and the button.
+export const LockedAsks = ({ n }: { n: number }) => (n ? <Shut name={asksLine(n)} testID="private-ask" /> : null);
+function Shut({ name, testID }: { name: string; testID: string }) {
+  const look = useLook();
+  const { words, button } = useDoor();
+  return (
+    <View testID={testID} style={[styles.sums, { backgroundColor: look.soft }]}>
+      <Say as="strong">{name}</Say>
+      {words ? (
+        <Say as="quiet" color={look.mute} role="status">
           {words}
         </Say>
       ) : null}
@@ -77,5 +98,6 @@ export function LockWatch() {
 
 const styles = StyleSheet.create({
   act: { alignSelf: "flex-start", marginTop: 18 },
+  sums: { borderRadius: 14, padding: 16, marginTop: 18 },
   title: { paddingRight: 48, marginTop: 10 },
 });

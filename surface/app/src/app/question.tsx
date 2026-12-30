@@ -2,8 +2,10 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { alerted, clearAlert, setNotes } from "../alerts";
+import { useAsks } from "../asks";
 import { useSaw } from "../components/Alerts";
 import { AnswerBlock } from "../components/Answer";
+import { LockedAsks } from "../components/Lock";
 import { Empty, LinkRow, WaitCard } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
@@ -32,7 +34,9 @@ export default function Question() {
     };
   }, [at]);
   const open = board && ids ? liveAsks(board).filter((w) => ids.includes(askId(w))) : [];
-  useSaw(open.map(askId), at);
+  const { shut } = useAsks();
+  const plain = open.filter((w) => !shut(w));
+  useSaw(plain.map(askId), at);
   // A view that came since the tap, whole and not old. Any other may be from before the question.
   const known = !!ids && loadedAt >= tapped && condition === "ready" && !board?.waitingMore;
   const [found, setFound] = useState(false);
@@ -56,7 +60,8 @@ export default function Question() {
         open.length || found ? (
           <View style={styles.cards}>
             <AnswerBlock rows={liveAsks(b)} results={b.answers} now={state.now} />
-            {open.map((w) => (
+            <LockedAsks n={open.length - plain.length} />
+            {plain.map((w) => (
               <WaitCard key={w.link} wait={w} now={state.now} results={b.answers} />
             ))}
             {open.length ? null : <Empty testID="question-over">Nothing more is needed here.</Empty>}

@@ -1,11 +1,12 @@
-// The lock on what is private: health now, Money's sums when they come. It opens with the passkey this device already
-// answers with, and Face ID or Windows Hello must have said yes. Open is held in memory only: closing the site or two
-// minutes away from it shuts it again.
+// The lock on what is private: health, and any question of Cain's that isn't marked free of amounts of money
+// (src/asks.ts). It opens with the passkey this device already answers with, and Face ID or Windows Hello
+// must have said yes. Open is held in memory only: closing the site or two minutes away from it shuts it again.
 //
 // What it is for: someone holding his phone while it is unlocked. What it is not: a guard on the list itself. The list is
 // opened on the device with the device's own key, before this lock is asked, so someone who can run code in this browser,
 // or take its unlocked key store, gets past it. The passkey's own signature isn't checked either: its public key is kept
-// at home, not here, and nobody but this page asked. The older pages (the board, the calendar, his mail) are outside it.
+// at home, not here, and nobody but this page asked. The older pages (the board, the calendar, his mail) are outside it, but
+// for the questions on them (src/asks.ts).
 import { useSyncExternalStore } from "react";
 import { fromBase64url, RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
 
@@ -57,7 +58,7 @@ export function prove(credentials: Pick<CredentialsContainer, "get">, credential
 
 export type State = "shut" | "asking" | "failed" | "open";
 let state: State = "shut";
-const now = (): State => state;
+export const lockNow = (): State => state; // asked as he taps, outside any drawing
 const hearing = new Set<() => void>();
 const set = (to: State) => {
   if (state === to) return;
@@ -68,7 +69,7 @@ const hear = (f: () => void) => {
   hearing.add(f);
   return () => void hearing.delete(f);
 };
-export const useLock = (): State => useSyncExternalStore(hear, now, () => "shut");
+export const useLock = (): State => useSyncExternalStore(hear, lockNow, () => "shut");
 export const shut = () => set("shut");
 let asked = 0;
 export async function unlock(ask: () => Promise<boolean>): Promise<void> {
@@ -77,7 +78,7 @@ export async function unlock(ask: () => Promise<boolean>): Promise<void> {
   set("asking");
   const yes = await ask().catch(() => false);
   // Shut again while it was asking: a late yes opens nothing, not even while a newer question stands.
-  if (mine === asked && now() === "asking") set(yes ? "open" : "failed");
+  if (mine === asked && lockNow() === "asking") set(yes ? "open" : "failed");
 }
 
 const COVER = "cover";

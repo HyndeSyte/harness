@@ -3,15 +3,18 @@ import { useContext } from "react";
 import { StyleSheet, View } from "react-native";
 import { usePageWidth } from "../frame";
 import { useAnswering } from "../answering";
+import { useAsks } from "../asks";
 import { homeRow } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { AlertNotes, Alerts, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
+import { LockedAsks } from "../components/Lock";
 import { QuietRow } from "../components/Owed";
 import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile, WaitCard } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { FontScale } from "../components/Text";
 import { useBoard } from "../data";
+import { useLock } from "../lock";
 import { AWAY, homeRow as mailRow } from "../owed";
 import { useOwed } from "../owed-live";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -38,14 +41,21 @@ export default function Cain() {
   // Sized from the width Screen gives its content (less its hairlines and the safe-area insets).
   const { twoUp, main, side: sideW, tileW } = homeLayout(width, contentWidth(width, true, useSafeAreaInsets()), useContext(FontScale));
   const cardsShown = twoUp ? CARDS_ON_DESKTOP : CARDS_ON_HOME;
-  useSaw(state.board ? liveAsks(state.board).slice(0, cardsShown).map(askId) : []);
+  const { shut } = useAsks();
+  const open = useLock() === "open";
+  useSaw(state.board ? liveAsks(state.board).filter((r) => !shut(r)).slice(0, cardsShown).map(askId) : []);
   return (
     <Screen state={state} home heading={(b) => stateLine(b, state.now)} sub={() => longDate(state.now)} testID="home">
       {(board) => {
         // Live asks first (what waits on his tap in Discord), then the things to do; one count for both.
-        const live = liveAsks(board);
-        const asks = needsYou(board);
+        // One that can't be read yet (src/asks.ts) is only counted, in one card with the way to open it.
+        const every = liveAsks(board);
+        const live = every.filter((r) => !shut(r));
+        const older = needsYou(board);
+        const asks = open ? older : [];
+        const locked = every.length - live.length + older.length - asks.length;
         const total = needCount(board);
+        const over = live.length + asks.length - cardsShown;
         const liveShown = live.slice(0, cardsShown);
         const next = nextFromCain(board);
         const motion = motionSummary(board, state.now);
@@ -59,19 +69,20 @@ export default function Cain() {
         const needs = (
           <>
             <Section title="Needs you" need={total > 0} testID="sec-needs" />
-            <AnswerBlock rows={live} results={board.answers} now={state.now} gapBelow />
+            <AnswerBlock rows={every} results={board.answers} now={state.now} gapBelow />
             {total ? (
               <View style={styles.cards}>
+                <LockedAsks n={locked} />
                 {liveShown.map((w) => (
                   <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
                 ))}
                 {asks.slice(0, cardsShown - liveShown.length).map((i) => (
                   <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
                 ))}
-                {total > cardsShown ? (
+                {over > 0 ? (
                   <LinkRow
                     title={`Show all ${total}`}
-                    line={`${total - cardsShown} more need you.`}
+                    line={`${over} more need you.`}
                     label={`Show all ${total} that need you`}
                     onPress={() => router.push("/needs-you")}
                     testID="show-all"

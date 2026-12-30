@@ -1,13 +1,14 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import { Linking, StyleSheet, View } from "react-native";
-import type { Act } from "../acts";
 import { useAloud } from "../aloud";
 import { useAnswering } from "../answering";
+import { asksLine, useAsks } from "../asks";
 import { directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { AlertNotes, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
+import { useDoor } from "../components/Lock";
 import { NeedRow } from "../components/Need";
 import { Button, Head, OpenRow, Page, useContent } from "../components/Page";
 import { Say } from "../components/Say";
@@ -17,18 +18,16 @@ import { useBoard } from "../data";
 import { useGoThing } from "../go";
 import { FIRST, goodFor, moreLine, needs, oneEach, restful, dueLine, type Need, type Waiting } from "../life";
 import { useThings } from "../life-now";
-import { useLook, type AreaId } from "../look";
-import { askId, liveAsks, moreAsks, moreLine as moreInDiscord, needsYou, toDoLine } from "../model";
+import { useLook } from "../look";
+import { askId, liveAsks, moreAsks, moreLine as moreInDiscord, needsYou } from "../model";
 import { useOwed } from "../owed-live";
 import { useSheet } from "../sheet";
-import type { Item } from "../snapshot";
 import { needsHead, skyOf, spoken, troubleOf, uncheckedLine } from "../today";
 
-// The board's areas that are one of the nine parts of his life. Any other is not known here.
-const PART: Partial<Record<Item["area"], AreaId>> = { farm: "farm", family: "family", home: "home", vehicles: "home", money: "money", health: "health" };
-
+const LOCKED = "locked"; // no question's id: those are all digits or an item's own
 // Today: when to leave and for what, his day as a strip, and what needs him. Each part stands without the others: with no
-// calendar it opens on what needs him, and with no list it still says when to leave.
+// calendar it opens on what needs him, and with no list it still says when to leave. What it says can be read aloud, so what
+// is locked stays so here, lock open or not.
 export default function Today() {
   const look = useLook();
   const router = useRouter();
@@ -37,7 +36,9 @@ export default function Today() {
   const answering = useAnswering();
   const owed = useOwed();
   const { live, things } = useThings();
-  const { openItem, openTalk, openEvent } = useSheet();
+  const { openEvent } = useSheet();
+  const askOf = useAsks(false);
+  const { start } = useDoor();
   const goThing = useGoThing();
   const { two } = useContent();
   const aloud = useAloud();
@@ -48,10 +49,11 @@ export default function Today() {
 
   // What waits on him, from everywhere it can. His own list, when this device has it, is what the older list was.
   const rows = board ? liveAsks(board) : [];
-  const older = board && !things ? needsYou(board) : [];
-  const areaOf = (words: string) => (things ?? []).find((t) => t.t === words || t.choice?.q === words)?.a;
-  const asks: Waiting[] = rows.map((r) => ({ id: askId(r), title: r.text, area: areaOf(r.text) ?? PART[board!.items.find((i) => i.id === r.item)?.area ?? "else"] }));
-  asks.push(...older.map((i) => ({ id: i.id, title: board!.asks?.[i.id]?.question ?? i.title, area: PART[i.area] })));
+  const plain = rows.filter((r) => !askOf.shut(r));
+  const locked = rows.length - plain.length + (board && !things ? needsYou(board).length : 0);
+  const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text, area: askOf.thing(r)?.a }));
+  // Those that can't be read here are one line, which leads to where they can.
+  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), bare: true });
   // Mail he may have answered since is not said to need him.
   const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
   const list = oneEach(needs({ things: things ?? [], asks, mail, today }), things ?? [], asks);
@@ -65,8 +67,7 @@ export default function Today() {
   const known = !!board || !!things;
   const shown = all ? list : list.slice(0, FIRST);
   const seen = new Set(shown.map((n) => n.ref));
-  const shut = new Set(asks.filter((a) => a.area === "health").map((a) => a.id));
-  useSaw(rows.map(askId).filter((id) => seen.has(id) && !shut.has(id)));
+  useSaw(plain.map(askId).filter((id) => seen.has(id)));
 
   const none = days ? null : homeRow(calendar, now, answering.phase, settable(answering));
   const why = none && [none.title === "Your calendar" ? null : `${none.title}.`, none.line].filter(Boolean).join(" ");
@@ -79,26 +80,13 @@ export default function Today() {
   const open = (n: Need): (() => void) | undefined => {
     if (n.from === "mail") return () => router.push("/owed");
     if (n.from === "private") return () => router.push(`/part/${n.ref}`);
-    if (n.from === "ask" && shut.has(n.ref)) {
-      const item = older.find((i) => i.id === n.ref);
-      return item && board ? () => openItem(item, board) : () => router.push("/needs-you");
-    }
+    if (n.ref === LOCKED)
+      return () => {
+        router.push("/needs-you");
+        start();
+      };
     const t = n.from === "thing" ? things?.find((x) => x.k === n.ref) : undefined;
     return t && (() => goThing(t));
-  };
-  // A thing on the older list: his answer goes to Cain in words, ready to send, and the thing itself is one tap away.
-  const actsOf = (n: Need): Act[] => {
-    const item = n.from === "ask" && board && !shut.has(n.ref) ? older.find((i) => i.id === n.ref) : undefined;
-    if (!item || !board) return [];
-    const ask = board.asks?.[item.id];
-    return [
-      { name: ask?.reply ?? "Answer Cain", label: ask ? undefined : `Answer Cain about ${item.title}`, onPress: () => openTalk(item, ask?.replyText) },
-      { name: "See more", label: `See more: ${item.title}`, onPress: () => openItem(item, board) },
-    ];
-  };
-  const withLine = (n: Need): Need => {
-    const item = n.from === "ask" ? older.find((i) => i.id === n.ref) : undefined;
-    return item ? { ...n, line: toDoLine(item, now) } : n;
   };
   const rest = list.slice(FIRST);
   const good = sky.empty && things ? goodFor(things, list, today) : [];
@@ -112,9 +100,9 @@ export default function Today() {
           {unchecked}
         </Say>
       ) : null}
-      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow /> : null}
+      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow all={false} /> : null}
       {shown.map((n, i) => (
-        <NeedRow key={n.id} need={withLine(n)} row={n.from === "ask" && !shut.has(n.ref) ? rows.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} acts={actsOf(n)} last={i === shown.length - 1 && !rest.length} />
+        <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
       {more && board?.dmLink ? <OpenRow name={moreInDiscord(more)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}

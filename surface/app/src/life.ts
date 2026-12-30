@@ -245,6 +245,7 @@ export interface Waiting {
   id: string;
   title: string;
   area?: AreaId; // when it is known. Not known is said aloud as a bare question
+  bare?: true; // it says only that there are some, so all of it can be read aloud
 }
 export interface Need {
   id: string; // unique across what it can come from
@@ -268,8 +269,7 @@ export interface NeedsOf {
 export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[] {
   const week = plusDays(today, 7);
   const rank = (due: string | null, other: number) => (due && due >= today && due <= week ? 0 : due && due < today ? 1 : other);
-  // A question about his health keeps its words where they are asked: here it is only that there is one.
-  const out: Ranked[] = asks.map((a) => ({ id: `ask-${a.id}`, from: "ask", ref: a.id, title: a.area === "health" ? "Something private needs your answer" : a.title, line: null, due: null, aloud: a.area && !isPrivate(a.area) ? a.title : "A question from Cain", rank: 2 }));
+  const out: Ranked[] = asks.map((a) => ({ id: `ask-${a.id}`, from: "ask", ref: a.id, title: a.title, line: null, due: null, aloud: a.bare || (a.area && !isPrivate(a.area)) ? a.title : "A question from Cain", rank: 2 }));
   const shut = new Map<AreaId, Ranked>();
   for (const t of things) {
     // Answered here already, or not his move, or nothing about it is near.
@@ -311,7 +311,7 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
 export function oneEach(list: readonly Need[], things: readonly One[], asks: readonly Waiting[]): Need[] {
   const out = [...list];
   for (const a of asks) {
-    const same = things.find((t) => t.t === a.title || t.choice?.q === a.title);
+    const same = things.find((t) => t.choice?.q === a.title);
     if (!same || isPrivate(same.a)) continue;
     const [i, j] = [out.findIndex((n) => n.from === "ask" && n.ref === a.id), out.findIndex((n) => n.from === "thing" && n.ref === same.k)];
     if (i < 0 || j < 0) continue;
