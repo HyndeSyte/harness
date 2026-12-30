@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.35.48 and Harness 0.29.17 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.35.48 and Harness 0.29.18 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -21,11 +21,11 @@ This change leaves `harness/` alone (another change holds that code). Each line,
 | File and line | Log line | What it carries |
 |---|---|---|
 | `calendar_change.py:6521` | `read back of %s (%s): %s` | The first 40 characters of the title of every event on the days read back after a change or undo, twice per change |
-| `mail_dates.py:1583` | `mail date: %s %s (from %s), already found` | The day, the mail date's title (up to 60 characters taken from the mail) and the mail's subject |
-| `mail_dates.py:1586` | `mail date: %s %s (from %s)` | The same |
-| `mail_dates.py:1647` | `mail date waiting: %s %s` | The day and the mail date's title |
-| `mail_dates.py:2181` | `mail date for %s: %s %s, asked` | The calendar, the day and the mail date's title |
-| `mail_dates.py:2155` | `mail date for Family: %s %s, already on %s, no card` (since Harness 0.28.10) | The day, the mail date's title and the calendar it is already on |
+| `mail_dates.py:1597` | `mail date: %s %s (from %s), already found` | The day, the mail date's title (up to 60 characters taken from the mail) and the mail's subject |
+| `mail_dates.py:1600` | `mail date: %s %s (from %s)` | The same |
+| `mail_dates.py:1661` | `mail date waiting: %s %s` | The day and the mail date's title |
+| `mail_dates.py:2195` | `mail date for %s: %s %s, asked` | The calendar, the day and the mail date's title |
+| `mail_dates.py:2169` | `mail date for Family: %s %s, already on %s, no card` (since Harness 0.28.10) | The day, the mail date's title and the calendar it is already on |
 | `meaning.py:1206` | `%s` (built at `meaning.py:945`, `meaning shadow diff: ... for <event>`) | A Family event's title (up to 40 characters), only while `meaning_shadow` is on, at most 20 lines a score |
 | `meaning_live.py:545` | `no block for %s on %s: %s` | A Family event's title, its day and time |
 | `family_gmail.py:2537` | `family to gmail: no drive blocks for %s on %s (%s)` | The title of his own Gmail appointment or of a Family event |
@@ -129,6 +129,7 @@ findings above). Its store is `/data/harness.sqlite` (schema `ledger.py:36-460`)
 | Harness's own line about a tap, for his DM | Ledger meta `site_tap_line:<device>:<id>` (`site_taps.py`) | Deleted once Discord takes it, or when the tap is settled with nothing done | So the line goes out once |
 | A card for a change he typed on his site (since Harness 0.29.12): the card's lines as sent, which can hold an event's title, place and times | Ledger meta `site_change:<card id>` (`site_change.py`) | No expiry found | So his tap is checked against exactly what his page showed |
 | His Yes, Maybe or No to an invitation, tapped on his site (since Harness 0.29.12): the answer, when, how it went, and hashes for the event and its organizer | Ledger meta `invite:<event>` (`invites.py`), and an `invite` ledger event with its state | The meta row is deleted 1 day after the answer settles (`KEEP`); the ledger event is kept as the ledger's other events are | So his page shows how the answer went, and an older tap can't undo a newer one. Once its live test passes (since Harness 0.29.15, off with `invitations: off`), his answer is emailed by Google to whoever invited him. The test keeps only marks of his two addresses made with a secret key (ledger meta `invite_test`, `invite_alone`), never the addresses, and deletes its test meeting |
+| The signature lines a school sender always has (since Harness 0.29.18), so they stop making cards: salted hashes of each line and of the sender, with the earliest email's send time and a hash of its words | Ledger meta `mail_signatures` (`signatures.py`), the salt beside them | 180 days after the line last came (`KEEP`), at most 40 senders and 40 lines each; older ones go at the next read | Only lines in a signature's shape are learned, never the body's words |
 | Card and message text (titles, times, places) | `outbound.text`, `outbox.text` (`ledger.py:69-94`) | No expiry found; an unsent card is marked dead after 7 days, text kept | Delivery and retry |
 | The outward record (since Harness 0.29.0): for each message to him and each calendar write or delete, a random id, a time and an outcome, never text or an address | `/data/outward.jsonl` (`outward.py`) | A line with an outcome: 400 days, dropped at a start; a line with no outcome yet: never dropped | Never sending a message twice after the store is set back |
 | The last digest (today's titles) | meta `last_digest_text` | Overwritten daily | Status page |
