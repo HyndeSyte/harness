@@ -1,6 +1,6 @@
 import { StyleSheet, View } from "react-native";
 import { canUndo } from "../act-keep";
-import { tapLine } from "../act-say";
+import { named, tapLine } from "../act-say";
 import { useActs } from "../acts";
 import { todayAt } from "../calendar";
 import { inSight } from "../components/Acts";
@@ -12,10 +12,9 @@ import { onDay } from "../life";
 import { useThings } from "../life-now";
 import { useLock } from "../lock";
 import { useLook } from "../look";
-import { titled } from "../sums";
 
 // What he tapped here in the last month, newest first, each with its way back for as long as there is one. One on health
-// is here only while the lock is open; that there may be some is said the same way whether there are any or not.
+// is here only while the lock is open, and no amount is, open or not; that there may be some is said the same way whether there are any or not.
 export default function Taps() {
   const acts = useActs();
   const look = useLook();
@@ -36,7 +35,7 @@ export default function Taps() {
     <Page finding={list.length ? "Your last taps" : "No taps to show"} sub="On this device, in the last 30 days. Each can be undone until something else is done to it." testID="taps-page">
       <View style={styles.list}>
         {list.map((r, i) => {
-          const name = titled(r.thing.t);
+          const name = named(r);
           return (
             <View key={r.id} style={[styles.row, { borderColor: look.line, borderBottomWidth: i === list.length - 1 ? 0 : 1 }]} role="group" aria-label={name} testID={`tap-${i}`}>
               <View style={styles.words}>

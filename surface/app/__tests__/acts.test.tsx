@@ -165,6 +165,7 @@ describe("on the pages", () => {
     mockPath = `/decide/${t.k}`;
     render(wrap(<Decide />));
     await ready();
+    await act(() => unlock(async () => true));
     click("pick-none");
     await said("tap-line", "You said none of these. Cain has been told.");
     expect(screen.queryByTestId("pick-none")).toBeNull();
@@ -186,6 +187,9 @@ describe("on the pages", () => {
   const health = life.things.find((t) => t.a === "health")!, farm = of("Fence by the gate");
   const rec = (t: Thing, o: Partial<Kept> = {}): Kept => kept({ id: t.k, thing: t, at: Date.now(), state: "waiting", ...o });
   const acts = (...all: Kept[]): Acts => ({ ...ACTS_OFF, on: true, all, now: Date.now(), today: new Date().toISOString().slice(0, 10), held: () => false });
+  const open = () => act(() => unlock(async () => true));
+  // Everything on the screen or given to a reader: text, labels, and what is spoken as it changes.
+  const given = () => [document.body.textContent!, ...[...document.body.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label")!)].join("\n");
   test("a health tap is nowhere while the lock is shut, and here once it is open", async () => {
     mockPath = "/";
     render(wrap(<Taps />, acts(rec(health))));
@@ -207,11 +211,10 @@ describe("on the pages", () => {
   });
   test("no amount in the line, the list or a button's name", async () => {
     await act(() => unlock(async () => true));
-    const bill = rec({ ...farm, k: "bill", a: "money", t: "Pay $90 for feed" }, { state: "applied", heard: Date.now(), done: "x" });
+    const bill = rec({ ...farm, k: "bill", a: "money", t: "Pay $90 for feed, not 85", about: "It was $85." }, { state: "applied", heard: Date.now(), done: "x" });
     render(wrap(<Taps />, acts(bill)));
-    const words = [document.body.textContent, ...[...document.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label"))].join(" ");
-    expect(words).toContain("for feed");
-    expect(words).not.toContain("90");
+    expect(given()).toContain("for feed");
+    expect(given()).not.toMatch(/90|85/);
   });
   test("an App that takes no taps: no button, no line, no list", () => {
     render(wrap(<><Load /><ThingSheet k={farm.k} /></>, { ...acts(), on: false }));
@@ -223,9 +226,6 @@ describe("on the pages", () => {
     expect(screen.getByTestId("tap-line").textContent).toBe("This device couldn't save a copy, so nothing was sent.");
     expect(screen.getByTestId("act-done")).toBeTruthy();
   });
-  const open = () => act(() => unlock(async () => true));
-  // Everything on the screen or given to a reader: text, labels, and what is spoken as it changes.
-  const given = () => [document.body.textContent!, ...[...document.body.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label")!)].join("\n");
   test("a choice whose amounts are locked: the way to open them stands where its buttons would, with taps on or off", async () => {
     const hay = of("Winter hay");
     for (const on of [true, false]) {
@@ -241,6 +241,31 @@ describe("on the pages", () => {
     act(shut);
     expect(screen.queryByTestId("act-done")).toBeNull();
     expect(screen.getAllByTestId("unlock")).toHaveLength(1);
+  });
+  test("a question whose amounts are locked: its picks are there only while they are open, and one way to open them", async () => {
+    mockK = of("Winter hay").k;
+    render(wrap(<Decide />, acts()));
+    const there = () => [screen.queryAllByTestId(/^(pick|act)-/).length > 0, screen.queryAllByTestId("unlock").length];
+    expect(there()).toEqual([false, 1]);
+    await open();
+    expect(there()).toEqual([true, 0]);
+    act(shut);
+    expect(there()).toEqual([false, 1]);
+  });
+  test("one he put off, with its amounts locked: no button in its row, and one way to open them for the list", async () => {
+    const hay = of("Winter hay"), day = new Date(Date.now() + 5 * 864e5).toISOString().slice(0, 10);
+    const off = acts(rec(hay, { on: { act: "later", day }, state: "applied", made: "9999", heard: Date.now(), done: "x" }));
+    mockK = hay.a;
+    for (const page of [<AsidePage key="a" />, <Load key="l" />]) {
+      render(wrap(page, off));
+      if (page.key === "l") (click(`lane-${hay.a}-open`), click(`fold-${hay.a}-aside`));
+      expect(screen.getByTestId(`thing-${hay.k}`)).toBeTruthy();
+      expect([screen.queryByTestId(`act-${hay.k}`), screen.queryByTestId(`gone-${hay.k}`), screen.getAllByTestId("unlock").length]).toEqual([null, null, 1]);
+      await open();
+      expect([screen.getByTestId(`act-${hay.k}`).textContent, screen.queryByTestId("unlock")]).toEqual(["Bring back", null]);
+      act(shut);
+      cleanup();
+    }
   });
   test("the line under a page has no amount in it, open or shut, and says nothing of health while it is shut", async () => {
     const tap = (over: Partial<Thing>): Kept => kept({ id: "x", at: Date.now(), state: "applied", heard: Date.now(), thing: thing({ k: "x".repeat(22), ...over }), sends: [{ m: "m", at: 1, t: "t" }] });

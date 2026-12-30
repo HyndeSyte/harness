@@ -2,6 +2,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { todayAt } from "../../calendar";
+import { LockedRows } from "../../components/Acts";
 import { Dot, Row } from "../../components/Lane";
 import { LockedPage } from "../../components/Lock";
 import { NoList, OldList } from "../../components/NoList";
@@ -90,6 +91,7 @@ export default function AsidePage() {
           </View>
         ) : null}
       </View>
+      <LockedRows of={[...early, ...back, ...still.filter((t) => lane || t.a === shown)]} today={today} />
       {lane ? <OpenRow name={`All of ${lane.name}`} last onPress={() => router.push(`/part/${lane.a}`)} testID="whole" /> : null}
     </Page>
   );

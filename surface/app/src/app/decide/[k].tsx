@@ -16,6 +16,7 @@ import { useThings } from "../../life-now";
 import { isLocked, useLock } from "../../lock";
 import { thin, useLook } from "../../look";
 import { useSheet } from "../../sheet";
+import { isBlind } from "../../sums";
 
 // One question of his: Cain's pick or plainly that there is none, the options side by side, and what isn't known.
 export default function Decide() {
@@ -58,7 +59,7 @@ export default function Decide() {
         {c ? (
           <View style={two ? styles.wide : null}>
             <Options t={t} />
-            <LockedSums of={[t]} />
+            {isBlind(t) ? null : <LockedSums of={[t]} />}
             <ThingActs t={t} today={today} choose />
           </View>
         ) : null}
