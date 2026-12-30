@@ -17,17 +17,19 @@ export const LOCKED = "This is locked";
 // Dev only: a stand-in for the passkey, which only works on the real site.
 const pretend = (): Answering["prove"] => (require("../dev/fixture") as typeof import("../dev/fixture")).sampleProve();
 
-export function lockWords(state: State, phase: Answering["phase"], can: boolean): string | null {
+// many: they stand under a name that says more than one ("Cain has two questions").
+export function lockWords(state: State, phase: Answering["phase"], can: boolean, many = false): string | null {
+  if (can && many) return state === "failed" ? "They didn't open, so they are still locked." : "They open with Face ID or Windows Hello, and lock again after two minutes away or five without a touch.";
   if (can) return state === "failed" ? "It didn't open, so it is still locked." : "It opens with Face ID or Windows Hello, and shuts after two minutes away or five without a touch.";
   if (phase === "loading" || phase === "busy") return null;
-  if (phase === "off") return "This browser can't use a passkey here, so it stays locked.";
-  return "This device has no passkey for the site, so it stays locked here. Answer from here, on Cain's page, sets one up.";
+  if (phase === "off") return `This browser can't use a passkey here, so ${many ? "they stay" : "it stays"} locked.`;
+  return `This device has no passkey for the site, so ${many ? "they stay" : "it stays"} locked here. Answer from here, on Cain's page, sets one up.`;
 }
-export function useDoor(): { words: string | null; button: ReactNode; start: () => void } {
+export function useDoor(many = false): { words: string | null; button: ReactNode; start: () => void } {
   const state = useLock();
   const { prove, phase } = useAnswering();
   const ask = config.fixture ? pretend() : prove;
-  const words = lockWords(state, config.fixture ? "none" : phase, !!ask);
+  const words = lockWords(state, config.fixture ? "none" : phase, !!ask, many);
   // What a tap on something short does first: ask for the passkey, when there is one and the lock isn't open or asking.
   const start = () => void (ask && (lockNow() === "shut" || lockNow() === "failed") && unlock(ask));
   return { words, start, button: ask ? <Button kind="go" name={state === "failed" ? "Try again" : "Open it"} disabled={state === "asking"} onPress={() => void unlock(ask)} testID="unlock" /> : null };
@@ -73,7 +75,7 @@ export function LockedAsks({ rows, older = 0, dm }: { rows: readonly Row[]; olde
   if (!n) return null;
   const link = (n === 1 && rows[0]?.link) || dm || DISCORD;
   return (
-    <Shut name={asksLine(n)} testID="private-ask" way={<Button name="Open in Discord" onPress={() => void Linking.openURL(link).then(() => setFailed(false), () => setFailed(true))} testID="locked-discord" />}>
+    <Shut many={n > 1} name={asksLine(n)} testID="private-ask" way={<Button name="Open in Discord" onPress={() => void Linking.openURL(link).then(() => setFailed(false), () => setFailed(true))} testID="locked-discord" />}>
       {failed ? (
         <Say as="quiet" color={look.mute} role="status" selectable testID="locked-failed">
           {`Discord didn't open from here. You can copy the way there: ${link}`}
@@ -83,9 +85,9 @@ export function LockedAsks({ rows, older = 0, dm }: { rows: readonly Row[]; olde
   );
 }
 // way: what stands where the button would, on a device that can't open the lock.
-function Shut({ name, testID, way = null, children }: { name: string; testID: string; way?: ReactNode; children?: ReactNode }) {
+function Shut({ name, many, testID, way = null, children }: { name: string; many?: boolean; testID: string; way?: ReactNode; children?: ReactNode }) {
   const look = useLook();
-  const { words, button } = useDoor();
+  const { words, button } = useDoor(many);
   return (
     <View testID={testID} style={[styles.sums, { backgroundColor: look.soft }]}>
       <Say as="strong">{name}</Say>

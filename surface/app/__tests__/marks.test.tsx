@@ -58,6 +58,7 @@ import Part from "../src/app/part/[id]";
 import Plan from "../src/app/plan";
 import Question from "../src/app/question";
 import { AnswerBlock, RowAnswer } from "../src/components/Answer";
+import { LockedAsks, LockedRest, lockWords } from "../src/components/Lock";
 import { ThingSheet } from "../src/components/Thing";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -402,6 +403,17 @@ describe("Cain's questions while it is shut", () => {
       expect([has("need-thing-all-home-pick"), screen.getAllByTestId(/^need-ask-[a-z0-9]+$/).length]).toEqual([true, 1]);
       expect(text("need-thing-all-home-pick")).toContain("tomorrow");
     }
+  });
+  test("several are said to open, and one thing or one question does", async () => {
+    for (const n of [1, 2]) {
+      await show(<LockedAsks rows={bad.slice(0, n)} />, "/cain");
+      expect([n, /They open with.*and lock again after/.test(text("private-ask")!), /It opens with/.test(text("private-ask")!)]).toEqual([n, n > 1, n === 1]);
+    }
+    await show(<LockedRest />, "/");
+    expect(text("locked-sums")).toContain("It opens with");
+    // The other two ways it can stand.
+    for (const [many, it] of [[true, /^They didn't|they stay locked/], [false, /^It didn't|it stays locked/]] as const)
+      for (const w of [lockWords("failed", "ready", true, many), lockWords("shut", "off", false, many), lockWords("shut", "none", false, many)]) expect(w).toMatch(it);
   });
   test("a row's own buttons hold to that by themselves, whatever page draws them", async () => {
     for (const r of [good, ...bad, priv]) {
