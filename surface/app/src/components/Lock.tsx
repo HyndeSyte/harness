@@ -64,25 +64,34 @@ export function LockedBlock({ sheet }: { sheet?: boolean }) {
 const DISCORD = "https://discord.com/channels/@me";
 export function LockedAsks({ rows, older = 0, dm }: { rows: readonly Row[]; older?: number; dm?: string | null }) {
   const look = useLook();
-  const { words, button } = useDoor();
   const [failed, setFailed] = useState(false);
   const n = rows.length + older;
   if (!n) return null;
   const link = (n === 1 && rows[0]?.link) || dm || DISCORD;
   return (
-    <View testID="private-ask" style={[styles.sums, { backgroundColor: look.soft }]}>
-      <Say as="strong">{asksLine(n)}</Say>
-      {words ? (
-        <Say as="quiet" color={look.mute} role="status">
-          {words}
-        </Say>
-      ) : null}
-      <View style={styles.act}>{button ?? (words ? <Button name="Open in Discord" onPress={() => void Linking.openURL(link).then(() => setFailed(false), () => setFailed(true))} testID="locked-discord" /> : null)}</View>
+    <Shut name={asksLine(n)} testID="private-ask" way={<Button name="Open in Discord" onPress={() => void Linking.openURL(link).then(() => setFailed(false), () => setFailed(true))} testID="locked-discord" />}>
       {failed ? (
         <Say as="quiet" color={look.mute} role="status" selectable testID="locked-failed">
           {`Discord didn't open from here. You can copy the way there: ${link}`}
         </Say>
       ) : null}
+    </Shut>
+  );
+}
+// way: what stands where the button would, on a device that can't open the lock.
+function Shut({ name, testID, way = null, children }: { name: string; testID: string; way?: ReactNode; children?: ReactNode }) {
+  const look = useLook();
+  const { words, button } = useDoor();
+  return (
+    <View testID={testID} style={[styles.sums, { backgroundColor: look.soft }]}>
+      <Say as="strong">{name}</Say>
+      {words ? (
+        <Say as="quiet" color={look.mute} role="status">
+          {words}
+        </Say>
+      ) : null}
+      <View style={styles.act}>{button ?? (words ? way : null)}</View>
+      {children}
     </View>
   );
 }
