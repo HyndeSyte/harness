@@ -1036,7 +1036,9 @@ on Today money is only "needs a look" and health isn't named at all, and nothing
 The page the site opens on (`app/src/app/index.tsx`), worked out in `app/src/today.ts`: when to leave, or plainly that there
 is no drive, his day as a strip, then three things that need him and the rest behind one line. Each part stands without
 the others, and one line says what is wrong, built from the calendar and Cain's updates both, with the older one's age.
-While the lock is shut Cain's questions are one line that says how many there are and opens it (Cain's questions, below). "Nothing needs you" is said only when Cain's questions, his list and his mail were all checked
+While the lock is shut Cain's questions are one line that says how many there are and opens it (Cain's questions, below). That line
+counts for as many as it stands for, so the count at the top is the same shut and open. Under the rows one block says how many of them are locked, with
+the one button that opens them. "Nothing needs you" is said only when Cain's questions, his list and his mail were all checked
 and none is over a day old; otherwise the page names the ones that weren't. A copy of the calendar over a day old says nothing about today. An
 empty day is said only when every calendar was read. Read out uses only a voice kept on the device, has no button where there is none, and leaves out money, health
 and every event's name, since a name may be a doctor's. The page that was here is now what Cain is doing, at `/cain`.
@@ -1150,6 +1152,8 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
 
 `/house` (`app/src/app/house.tsx`) leads with one finding about the home, then what is off, a tile for each room, unit and tent, the
 measured plugs, and what is open at home. `/room/<n>` is one room: each reading's last day or week as a line, and what a plug used.
+A plug whose watts were nothing all week or longer, its meter standing still, is on something it can't measure: it says only that it is reachable, and that
+whether it is on isn't known, since a switch's own state doesn't come here yet.
 The words and the lines are worked out in `app/src/house.ts` from the sealed readings (`shared/house.ts`, opened by
 `app/src/house-live.ts` the way the life list is). They show and never control.
 
@@ -1280,6 +1284,7 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
   A whole day at home that it covers says "Work calendar blocked" and no more, since a holiday reads the same: it isn't in the
   day's list or any count, and a day with nothing else says so over that line. The hours either side of such days stay work.
+  Plan does the same: such a day adds no hours of work, and no place in it is called sure.
 - "Next" is what is his to be at: his own, a school run, work, or a Family event he goes to (`h`, or a drive of his). Two such things that
   overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
   One of his own marked free (`f`, read on no other calendar) is listed and nothing more: never the title, next, Home's line or a clash, unless he drives to it.
