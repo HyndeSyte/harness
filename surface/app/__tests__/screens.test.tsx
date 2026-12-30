@@ -44,6 +44,11 @@ import { ItemRow, QUESTION_LONG } from "../src/components/Parts";
 import { TalkBar } from "../src/components/TalkBar";
 import { OUT_MS, SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
+import { shut, unlock } from "../src/lock";
+
+// These are about the cards themselves, so the lock is open. What they are while it is shut is in marks.test.tsx.
+beforeEach(async () => void (await unlock(async () => true)));
+afterEach(shut);
 
 const metrics = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 47, left: 0, right: 0, bottom: 34 } };
 const show = (el: ReactElement) =>

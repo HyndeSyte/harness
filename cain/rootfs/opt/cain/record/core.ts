@@ -1216,7 +1216,7 @@ function lendProblem(o: { item: string; base: string; set: Record<string, string
 
 // lent: held rows the stall check changed under the rule above, each with its holder (main.ts tells Cain of his).
 export type Plan =
-  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; things?: Owed; made?: string[]; note?: string }
+  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; things?: Owed; made?: string[]; unmarked?: string[]; note?: string }
   | { state: "conflict" | "rejected" | "refused" | "waiting"; reason: string };
 
 // Checks a change against the record and returns the files to write, or why not.
@@ -1588,7 +1588,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   // state/later.md. A thing op that ends one put off takes its row out too. No file, or none that can be read or has room,
   // stops nothing: the thing ops are set aside. What the request itself writes must be a file his site takes whole.
   const thingOps = (req.ops ?? []).filter((o): o is ThingOp => o.op === "thing"), asked = thingOps.map((o) => ("item" in o ? o.item : "a new one"));
-  let things: Owed | undefined, thingsLeft: string[] = [], lifeAside = "", made: string[] = [];
+  let things: Owed | undefined, thingsLeft: string[] = [], lifeAside = "", made: string[] = [], none: string[] = [], unmarked: string[] = [];
   if (thingOps.length || [PENDING_PATH, SURFACE_FILE, LATER_FILE, LIFE_PATH].some((p) => writes.has(p))) {
     const was = safe(tree.read, LIFE_PATH), text = safe(current, LIFE_PATH), f = text === null ? { fault: NO_LIFE } : readLife(text, at);
     if (text !== null && writes.has(LIFE_PATH) && f.fault) return rejected(`${LIFE_PATH}: ${f.fault}`);
@@ -1608,7 +1608,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         if (out.size) writes.set(LATER_FILE, laterText!.split("\n").filter((_, i) => !out.has(i)).join("\n"));
         for (const id of c.ended) rows.later?.delete(id);
         if (c.text !== undefined) { writes.set(LIFE_PATH, c.text); list = readLife(c.text, at).list!; }
-        made = c.made;
+        ({ made, none, unmarked } = c);
       }
       const before = was === null ? undefined : readLife(was, at).list, off = new Set(before ? thingsOff(before, rowsWere) : []);
       const row = new Set(changedBetween(origOpen, openRows(current(PENDING_PATH))).map((id) => id.toUpperCase()));
@@ -1677,7 +1677,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     const left = new Set([...setAside, ...(owedLines(after, safe(current, SURFACE_FILE)) ?? []).filter((id) => row.has(id) || !was?.includes(id))]);
     if (left.size) owed = { ...owedOf([...left]), ...(setAside.length ? { why: aside } : {}) };
   }
-  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(things ? { things } : {}), ...(made.length ? { made } : {}), ...(off.note ? { note: off.note } : {}) };
+  const note = [off.note, none.length ? `${none.join(", ")}: no thing to end` : ""].filter(Boolean).join("; ");
+  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(things ? { things } : {}), ...(made.length ? { made } : {}), ...(unmarked.length ? { unmarked } : {}), ...(note ? { note } : {}) };
 }
 
 export function frontMatter(text: string): { id?: string; title?: string; sources: string[]; replaces: string[]; aliases: string[] } {

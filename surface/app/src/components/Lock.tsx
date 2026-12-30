@@ -2,13 +2,13 @@
 // about what it hides, so nothing of it can be on the page.
 import { useEffect, useRef, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import type { Duty } from "../../../shared/life";
 import { useAnswering, type Answering } from "../answering";
+import { asksLine } from "../asks";
 import { config } from "../config";
-import { isLocked, shut, unlock, useLock, watchAway, type State } from "../lock";
+import { isLocked, lockNow, shut, unlock, useLock, watchAway, type State } from "../lock";
 import type { One } from "../life";
 import { useLook } from "../look";
-import { isHidden } from "../sums";
+import { isBlind, type Job } from "../sums";
 import { Button, Page } from "./Page";
 import { Say } from "./Say";
 import { SHEET_TITLE_ID } from "./Sheets";
@@ -23,12 +23,14 @@ export function lockWords(state: State, phase: Answering["phase"], can: boolean)
   if (phase === "off") return "This browser can't use a passkey here, so it stays locked.";
   return "This device has no passkey for the site, so it stays locked here. Answer from here, on Cain's page, sets one up.";
 }
-function useDoor(): { words: string | null; button: ReactNode } {
+export function useDoor(): { words: string | null; button: ReactNode; start: () => void } {
   const state = useLock();
   const { prove, phase } = useAnswering();
   const ask = config.fixture ? pretend() : prove;
   const words = lockWords(state, config.fixture ? "none" : phase, !!ask);
-  return { words, button: ask ? <Button kind="go" name={state === "failed" ? "Try again" : "Open it"} disabled={state === "asking"} onPress={() => void unlock(ask)} testID="unlock" /> : null };
+  // What a tap on something short does first: ask for the passkey, when there is one and the lock isn't open or asking.
+  const start = () => void (ask && (lockNow() === "shut" || lockNow() === "failed") && unlock(ask));
+  return { words, start, button: ask ? <Button kind="go" name={state === "failed" ? "Try again" : "Open it"} disabled={state === "asking"} onPress={() => void unlock(ask)} testID="unlock" /> : null };
 }
 
 export function LockedPage({ testID }: { testID: string }) {
@@ -58,30 +60,15 @@ export function LockedBlock({ sheet }: { sheet?: boolean }) {
   );
 }
 
-// Under a list or a thing whose amounts are taken out: that they are locked, and the button. Nothing when none is.
-export function LockedSums({ of }: { of: readonly (One | Duty)[] }) {
-  const look = useLook();
-  const { words, button } = useDoor();
-  if (!of.some(isHidden)) return null;
-  return (
-    <View testID="locked-sums" style={[styles.sums, { backgroundColor: look.soft }]}>
-      <Say as="strong">The amounts are locked</Say>
-      {words ? (
-        <Say as="quiet" color={look.mute} role="status">
-          {words}
-        </Say>
-      ) : null}
-      <View style={styles.act}>{button}</View>
-    </View>
-  );
-}
-
-// In place of a question that is shut (useShut in src/asks.ts): that there is one, and the button.
-export function PrivateAsk({ name }: { name: string }) {
+// Under a list or a thing that is short of something (src/sums.ts): that it is locked, and the button. Nothing when all is there.
+export const LockedSums = ({ of }: { of: readonly (One | Job)[] }) => (of.some(isBlind) ? <Shut name="The rest is locked" testID="locked-sums" /> : null);
+// In the place of Cain's questions that can't be read yet (src/asks.ts): how many, and the button.
+export const LockedAsks = ({ n }: { n: number }) => (n ? <Shut name={asksLine(n)} testID="private-ask" /> : null);
+function Shut({ name, testID }: { name: string; testID: string }) {
   const look = useLook();
   const { words, button } = useDoor();
   return (
-    <View testID="private-ask" style={[styles.sums, { backgroundColor: look.soft, marginTop: 0 }]}>
+    <View testID={testID} style={[styles.sums, { backgroundColor: look.soft }]}>
       <Say as="strong">{name}</Say>
       {words ? (
         <Say as="quiet" color={look.mute} role="status">

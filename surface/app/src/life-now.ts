@@ -26,11 +26,14 @@ export interface Things {
   live: Live<Life>;
   things: One[] | null; // null: this device has no list, whatever the reason
 }
-// sums: this page may show amounts, and does while the lock is open. Everywhere else they are taken out first (src/sums.ts).
-export function useThings(sums = false): Things {
+// all: this page may show the whole of every thing, and does while the lock is open. Anywhere else a thing not marked "all"
+// is short (src/sums.ts), before anything is said or laid over it.
+export function useThings(all = false): Things {
   const list = useList();
-  const clear = useLock() === "open" && sums;
-  const live = useMemo(() => (list.body && !clear ? { ...list, body: { ...list.body, things: list.body.things.map(hidden), duties: list.body.duties.map(hiddenDuty) } } : list), [list, clear]);
+  const lock = useLock();
+  const clear = lock === "open" && all;
+  const cut = lock === "open" ? "open" : "shut";
+  const live = useMemo(() => (list.body && !clear ? { ...list, body: { ...list.body, things: list.body.things.map((t) => hidden(t, cut)), duties: list.body.duties.map((d) => hiddenDuty(d, cut)) } } : list), [list, clear, cut]);
   const now = useNow();
   const today = live.body && todayAt(live.body, now);
   const things = useMemo(() => (live.body && today ? laid(live.body, NONE, today) : null), [live.body, today]);

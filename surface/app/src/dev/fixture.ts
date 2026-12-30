@@ -126,7 +126,7 @@ export function sampleProve(): (() => Promise<boolean>) | null {
 export function makeLife(now: Date): Life {
   const on = (n: number) => new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + n)).toISOString().slice(0, 10);
   const things: Thing[] = [];
-  const add = (a: Thing["a"], who: Thing["who"], when: Thing["when"], t: string, over: Partial<Thing> = {}) => things.push({ k: `thing${String(things.length).padStart(17, "0")}`, t, a, who, when, ...over });
+  const add = (a: Thing["a"], who: Thing["who"], when: Thing["when"], t: string, over: Partial<Thing> = {}) => things.push({ k: `thing${String(things.length).padStart(17, "0")}`, t, a, who, when, shows: over.cost || over.choice ? "name" : "all", ...over });
   add("farm", "me", "now", "Fence by the gate", { by: on(2), mine: "Pick the day", about: "Two posts have gone over. The ponies are in the other field until it is mended.", next: "Fix the two posts", time: "about two hours", from: "your message", on: on(-6), ends: "Both posts stand and the wire is tight" });
   add("farm", "me", "week", "Winter hay", {
     by: on(6),
@@ -145,7 +145,7 @@ export function makeLife(now: Date): Life {
   add("family", "wait", "month", "Summer camp form", { whom: "the camp office", by: on(20) });
   add("family", "cain", "week", "Library card renewal", { moved: on(-2) });
   add("work", "me", "later", "Course sign-up", { by: on(40), guess: true });
-  add("money", "me", "now", "Sample bill", { by: on(5), cost: "$64" });
+  add("money", "me", "now", "Sample bill", { by: on(5), cost: "$64", shows: undefined });
   add("money", "cain", "month", "Sort last year's receipts", { moved: on(-3) });
   add("home", "me", "week", "Hall paint", { by: on(-4), mine: "Pick a colour" });
   add("home", "wait", "month", "Gutter quote", { whom: "the gutter company" });
@@ -164,7 +164,7 @@ export function makeLife(now: Date): Life {
     made: momentOf(now.getTime() - 4 * 60_000),
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
     things,
-    duties: [{ a: "farm", t: "Morning and evening chores", how: "twice a day", sure: true }, { a: "family", t: "School runs", how: "school days", sure: true }, { a: "family", t: "Swimming", how: "Tuesdays" }, { a: "work", t: "Work", how: "weekdays", sure: true }],
+    duties: [{ a: "farm", t: "Morning and evening chores", how: "twice a day", sure: true, shows: "all" }, { a: "family", t: "School runs", how: "school days", sure: true, shows: "all" }, { a: "family", t: "Swimming", how: "Tuesdays", shows: "all" }, { a: "work", t: "Work", how: "weekdays", sure: true, shows: "all" }],
     more: 0,
   };
 }
