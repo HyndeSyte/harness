@@ -692,3 +692,46 @@ def test_fix7_a_refused_family_undo_tells_him_at_once(s, monkeypatch):
     [(text, _)] = told(s)
     assert "turned the change down" in text and "still there" in text
     assert family(s) == ON_FAMILY and rows(s)["Walmart return window: Lamp"][1] == "live"
+
+
+def lost_then_down(s, monkeypatch):
+    """The write lands on Family, its answer is lost, and then Family can't be read."""
+    put = s.md.family.put_new
+
+    def lost(href, ics):
+        put(href, ics)
+        s.icloud.down = True
+        return caldav.Outcome("unknown")
+    monkeypatch.setattr(s.md.family, "put_new", lost)
+    order(s, "Your Walmart order", RETURN)
+    assert waiting(s, "Walmart return window: Lamp")["maybe"] is True and s.google.live() == {}
+    monkeypatch.undo()
+
+
+def test_fix8_a_write_that_may_have_landed_is_read_before_the_gmail_route(s, monkeypatch):
+    lost_then_down(s, monkeypatch)
+    s.md.family_on = lambda: False                                  # the old route would be his Gmail now
+    s.icloud.down = False
+    tick(s, minutes=2)
+    tick(s, minutes=2)
+    assert family(s) == ON_FAMILY and s.google.live() == {}          # never on both
+    assert rows(s)["Walmart return window: Lamp"] == (mail_dates.FAMILY_AUTO, "live")
+    said = [text for text, _ in told(s)]
+    assert any(t.startswith("<b>From your mail, on the Family calendar:</b>") for t in said)
+
+
+def test_fix8_while_family_cant_be_read_nothing_goes_on_gmail(s, monkeypatch):
+    lost_then_down(s, monkeypatch)
+    s.md.family_on = lambda: False
+    for _ in range(3):
+        tick(s, minutes=2)
+    assert s.google.live() == {} and rows(s)["Walmart return window: Lamp"] == (mail_dates.FAMILY_AUTO, "found")
+
+
+def test_fix8_only_once_it_reads_as_empty_does_it_go_on_gmail(s, monkeypatch):
+    lost_then_down(s, monkeypatch)
+    s.icloud.events.clear()                                         # it never landed after all
+    s.md.family_on = lambda: False
+    s.icloud.down = False
+    tick(s, minutes=2)
+    assert family(s) == [] and s.google.titles() == ["Last day: Walmart return window: Lamp"]

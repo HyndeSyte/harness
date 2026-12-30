@@ -1909,7 +1909,15 @@ class MailDates:
                     room -= 1
                 continue
             # Review fix: a return window while Family can't be written at all (calendar_changes off, or no iCloud)
-            # takes the old route, his Gmail calendar, so the date still lands.
+            # takes the old route, his Gmail calendar, so the date still lands. Fix round: only once its own Family
+            # address reads as empty (_family_first).
+            if row["cal"] == FAMILY_AUTO:
+                first = self._family_first(row, day, batch, days)
+                if isinstance(first, Found):
+                    landed.append(first)
+                    room -= 1
+                if first is not None:
+                    continue
             if day not in days:
                 days[day] = self._on_day(address, day)
             if days[day] is None:
@@ -1993,6 +2001,32 @@ class MailDates:
             self._family_wait(row, f, "The Family calendar turned the entry down", maybe=False)
             return None
         return self._family_landed(row, f, batch, days)
+
+    def _family_first(self, row, day: date, batch: str, days: dict) -> Found | bool | None:
+        """Fix round: before a return window takes the old route to his Gmail, its own Family address is read, since
+        a write whose answer was lost may have landed. There as sent: live, told and undoable (its Found). Changed
+        there: his, skipped (True). Family can't be read: it waits and nothing goes on Gmail (True). None only once
+        it's read as empty, or when there's no Family and no write to it may have landed: then the Gmail route."""
+        f = Found(row["what"], day, row["kind"])
+        if self.family is None:
+            try:
+                was = json.loads(self.ledger.get_meta(WAITING + row["key"]) or "{}")
+            except ValueError:
+                was = {"maybe": True}
+            if isinstance(was, dict) and not was.get("maybe"):
+                return None
+            self._family_wait(row, f, "The Family calendar can't be read right now")
+            return True
+        got, body = self.family.fetch(self.family.href_for(family_uid(row["key"])))
+        if got.kind == "gone":
+            return None
+        if got.kind != "ok":
+            self._family_wait(row, f, "The Family calendar can't be read right now")
+            return True
+        if caldav._as_sent(body, family_ics(row["key"], f, self.tz, self.ledger.now())):
+            return self._family_landed(row, f, batch, days)
+        self._set(row["key"], "skipped")       # changed at its address: his
+        return True
 
     def _family_landed(self, row, f: Found, batch: str, days: dict) -> Found:
         """Written on Family: live, told once a read finds it (_read_back), and in this pass's views of that day."""
