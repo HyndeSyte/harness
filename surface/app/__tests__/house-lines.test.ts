@@ -81,6 +81,26 @@ test("out of its range: since when goes back only as far as the line does", () =
   expect(damp(Array.from({ length: n }, () => null))).toBe("66%, too damp. Usually 45% to 60%");
 });
 
+test("a plug that never measured anything is reachable and no more; one zero, one use, or a short history is still watts", () => {
+  const zero = (over: Partial<HouseRead> = {}, meter: Partial<HouseRead> = {}): House => ({
+    ...house,
+    reads: house.reads.map((r) => (r.kind === "power" ? { ...r, val: 0, qs: r.qs.map(() => 0), days: r.days.map(() => [0, 0, 0]), ...over } : r.kind === "energy" ? { ...r, val: 41, qs: r.qs.map(() => 41), days: r.days.map(() => null), ...meter } : r)),
+  });
+  const said = (h: House) => plain(roomHead(h, rooms(h)[6], now).finding);
+  expect(said(zero())).toBe("Water pump is reachable");
+  const [p, e] = ["power", "energy"].map((k) => house.reads.find((r) => r.kind === k)!);
+  for (const h of [
+    zero({ qs: p.qs.map((_, i) => (i === 3 ? 5 : 0)) }),
+    zero({ days: p.days.map((_, i) => [0, i === 2 ? 900 : 0, 0]) }),
+    zero({ days: p.days.map((_, i) => (i > p.days.length - 7 ? [0, 0, 0] : null)) }),
+    zero({}, { qs: e.qs.map((_, i) => (i > 9 ? 41.2 : 41)) }),
+    zero({}, { days: e.days.map((_, i) => [40 + i / 100, 40 + i / 100, 40]) }),
+  ])
+    expect(said(h)).toBe("Water pump is using 0 watts");
+  expect(said(zero({ val: 3 }))).toBe("Water pump is using 3 watts");
+  expect(said(zero({ val: null, silent: true }))).toMatch(/^Water pump: power silent since/);
+});
+
 test("a room's own finding", () => {
   const head = (n: number, h = house) => { const x = roomHead(h, rooms(h)[n - 1], now); return [plain(x.finding), plain(x.sub)]; };
   expect(head(1)).toEqual([expect.stringMatching(/^Front room is \d\d\u00b0$/), expect.stringMatching(/^Humidity \d\d%\. Front room unit: heating to 70\u00b0\.$/)]);

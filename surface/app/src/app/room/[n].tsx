@@ -8,7 +8,7 @@ import { Head, Page, useContent } from "../../components/Page";
 import { Press } from "../../components/Press";
 import { Say } from "../../components/Say";
 import { useNow } from "../../data";
-import { isAir, isPlug, outOf, quiet, roomAt, roomHead, say, series, silentLine, unitLine, usedLine, usual, type Range, type Room, type Shown, type Spot } from "../../house";
+import { UNMEASURED, isAir, isPlug, isUnmeasured, outOf, quiet, roomAt, roomHead, say, series, silentLine, unitLine, usedLine, usual, type Range, type Room, type Shown, type Spot } from "../../house";
 import { useHouse } from "../../house-live";
 import { useLook } from "../../look";
 import { READINGS } from "../../no-list";
@@ -41,7 +41,7 @@ function Whole({ h, room, now }: { h: House; room: Room; now: Date }) {
   const { width, two } = useContent();
   const [range, setRange] = useState<Range>("day");
   const each = two ? Math.floor((width - 56) / 2) : width;
-  const lined = room.spots.some((s) => isAir(s) || isPlug(s));
+  const lined = room.spots.some((s) => isAir(s) || (isPlug(s) && !isUnmeasured(s)));
   const several = room.spots.filter((s) => isAir(s) || isPlug(s)).length > 1;
   // The line at the top says what the units do, unless nothing here is from now.
   const units = room.spots.filter((s) => s.unit);
@@ -54,7 +54,7 @@ function Whole({ h, room, now }: { h: House; room: Room; now: Date }) {
             </Say>
           ))
         : null}
-      {lined ? null : (
+      {lined || room.spots.some(isPlug) ? null : (
         <Say as="quiet" color={look.mute} style={styles.unit}>
           No temperature comes from this room.
         </Say>
@@ -77,6 +77,13 @@ function Whole({ h, room, now }: { h: House; room: Room; now: Date }) {
 
 function Lines({ h, s, range, now, width, named }: { h: House; s: Spot; range: Range; now: Date; width: number; named: boolean }) {
   const look = useLook();
+  if (isUnmeasured(s))
+    return named ? (
+      <View testID={`spot-${s.name}`}>
+        <Head>{s.name}</Head>
+        <Say>{`${silentLine(h, s.power!, now) ?? "Reachable"}. ${UNMEASURED}`}</Say>
+      </View>
+    ) : null;
   const shown: [Shown, HouseRead | undefined][] = [["temp", s.temp], ["humid", s.humid], ["power", s.power], ["energy", range === "week" ? s.energy : undefined]];
   return (
     <View testID={`spot-${s.name}`}>

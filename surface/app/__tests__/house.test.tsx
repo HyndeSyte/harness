@@ -159,6 +159,16 @@ test("a plug has its power, what it used, and each day of the week", () => {
   expect(text("chart-r15-said")).toMatch(/kWh in the last week\.$/);
 });
 
+test("a plug that can't measure what is on it says it is reachable, with no watts, meter or line", () => {
+  const body: House = { ...house, reads: house.reads.map((r) => (r.kind === "power" ? { ...r, val: 0, qs: r.qs.map(() => 0), days: r.days.map(() => [0, 0, 0]) } : r.kind === "energy" ? { ...r, val: 41, qs: r.qs.map(() => 41), days: r.days.map(() => null) } : r)) };
+  show("house", { body });
+  expect(text("plug-0")).toBe("Water pumpPump houseReachable, on or off not known");
+  cleanup();
+  show(7, { body });
+  expect([text("finding"), text("room")]).toEqual(["Water pump is reachable", expect.stringContaining("Whether it is on or off doesn't come here yet.")]);
+  expect(text("room")).not.toMatch(/watt|kWh|Last week|No temperature/);
+});
+
 test("a room with a unit alone says so and draws nothing; one that isn't there says that", () => {
   show(6);
   expect(text("finding")).toBe("Guest unit: off");
