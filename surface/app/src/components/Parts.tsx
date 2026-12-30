@@ -14,7 +14,7 @@ import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { FontScale, T } from "./Text";
 
-// A section's name, in the serif, with a hairline running on from it to the edge: the page reads as a
+// A section's name, with a hairline running on from it to the edge: the page reads as a
 // few named bands, not a stack of boxes. Needs you's is in the accent, behind its mark.
 export function Section({ title, right, need, testID }: { title: string; right?: string; need?: boolean; testID?: string }) {
   const theme = useTheme();
@@ -190,7 +190,7 @@ const sentences = (...lines: (string | null)[]) =>
     .map((l) => (/[.?!]$/.test(l.trim()) ? l.trim() : `${l.trim()}.`))
     .join(" ");
 
-// A card's question is large in the serif; one longer than QUESTION_LONG characters steps down to the
+// A card's question is large; one longer than QUESTION_LONG characters steps down to the
 // lede size, so a long question doesn't push its answer off the first screen.
 export const QUESTION_LONG = 60;
 export const questionSize = (q: string) => (q.length > QUESTION_LONG ? "lede" : "title");
@@ -311,7 +311,7 @@ export function WaitCard({
 }
 
 // A card that needs him: the one tinted surface on any screen (the accent's soft fill and its thinned
-// hairline), the question large in the serif, and its answer a full-width button under it.
+// hairline), the question large, and its answer a full-width button under it.
 export const needCard = (theme: Theme) => [styles.card, styles.need, { backgroundColor: theme.accentSoft, borderColor: theme.accentLine }];
 
 // More waiting than the site was sent (round 1 of review): how many, and one button that opens his DM in

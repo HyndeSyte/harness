@@ -1,5 +1,5 @@
-// The new look: clear white or deep blue, one sky band at the top with the finding in it, one yellow for what is live. The
-// screens made new use this; the ones not made new yet keep theme.ts until their turn. Every text pair is measured at 4.5:1
+// The new look: clear white or deep blue, one sky band at the top with the finding in it, one yellow for what is live. Every
+// page uses it: the older ones through theme.ts, whose values are these. Every text pair is measured at 4.5:1
 // or better and every mark at 3:1 (__tests__/look.test.ts).
 import { useColorScheme } from "react-native";
 import type { AREAS } from "../../shared/life";

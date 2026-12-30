@@ -1,7 +1,6 @@
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 import { Stack } from "expo-router";
-import { useFonts } from "expo-font";
 import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
 import { View } from "react-native";
@@ -19,7 +18,7 @@ import { Clock, makeQueryClient, persistOptions, useNow, wireDevice } from "../d
 import { useFontScale } from "../fontScale";
 import { keepOffline } from "../offline";
 import { SheetProvider } from "../sheet";
-import { SERIF, SERIF_ITALIC, useTheme } from "../theme";
+import { useTheme } from "../theme";
 import { ToastProvider } from "../toast";
 
 wireDevice();
@@ -50,15 +49,9 @@ export default function Layout() {
   const scale = useFontScale();
   const now = useNow();
   const [client] = useState(makeQueryClient);
-  // The serif ships in the app's own assets (assets/fonts, OFL), never from node_modules: Pages deploys
-  // skip node_modules paths, so a font exported from there would 404.
-  const [fontsLoaded, fontError] = useFonts({
-    [SERIF]: require("../../assets/fonts/InstrumentSerif_400Regular.ttf"),
-    [SERIF_ITALIC]: require("../../assets/fonts/InstrumentSerif_400Regular_Italic.ttf"),
-  });
   return (
     <Clock.Provider value={now}>
-      <GestureHandlerRootView id={fontsLoaded || fontError ? "app" : undefined} style={{ flex: 1, backgroundColor: theme.bg }}>
+      <GestureHandlerRootView id="app" style={{ flex: 1, backgroundColor: theme.bg }}>
         <SafeAreaProvider>
           <PersistQueryClientProvider client={client} persistOptions={persistOptions}>
             <AnsweringProvider>
@@ -68,20 +61,18 @@ export default function Layout() {
                     <SheetProvider>
                       <LockWatch />
                       <StatusBar style={theme.dark ? "light" : "dark"} />
-                      {fontsLoaded || fontError ? (
-                        <Frame>
-                          <Stack
-                            screenOptions={{
-                              headerShown: false,
-                              gestureEnabled: true,
-                              fullScreenGestureEnabled: true,
-                              contentStyle: { backgroundColor: theme.bg },
-                            }}
-                          />
-                          <TalkBar />
-                          <AlertTaps />
-                        </Frame>
-                      ) : null /* the page's own first line stays (public/index.html) */}
+                      <Frame>
+                        <Stack
+                          screenOptions={{
+                            headerShown: false,
+                            gestureEnabled: true,
+                            fullScreenGestureEnabled: true,
+                            contentStyle: { backgroundColor: theme.bg },
+                          }}
+                        />
+                        <TalkBar />
+                        <AlertTaps />
+                      </Frame>
                     </SheetProvider>
                   </BottomSheetModalProvider>
                 </ToastProvider>

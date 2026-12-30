@@ -1181,17 +1181,17 @@ The words and the lines are worked out in `app/src/house.ts` from the sealed rea
 One set of tokens in `app/src/theme.ts`, and every screen is built from the pieces in
 `app/src/components/Parts.tsx`:
 
-- **Colour**: warm paper in light, the same paper at night in dark (the system setting picks). One
-  accent, Needs you's alone. Every text pair is measured at 4.5:1 or better (`__tests__/theme.test.ts`).
+- **Colour**: the look's own (`app/src/look.ts`), light and dark by the system setting. `theme.ts` holds the names the
+  older pages use, each with the look's value or one thinned from it. One accent, Needs you's alone. Every text pair is
+  measured at 4.5:1 or better (`__tests__/theme.test.ts`).
 - **Surfaces** (`elevate`): three steps. Flat lies on the page with a hairline and no fill; a resting
   card; raised, for what is live. In light the shadow carries the step; in dark each step is a lighter
   fill with a lighter hairline, since a shadow can't show there. A sheet sits at card height.
-- **Needs you** is the one tinted surface on any screen: the accent's soft fill, the question large in
-  the serif, and its answer a full-width button 54 points tall (side by side with Ask Cain only where
+- **Needs you** is the one tinted surface on any screen: the accent's soft fill, the question large,
+  and its answer a full-width button 54 points tall (side by side with Ask Cain only where
   the card is wide enough).
-- **Type** (`RAMP`): the serif is the site's voice: the wordmark, the state line, every section's name
-  (with a hairline running on from it), the question on a Needs you card, a link row's title and sheet
-  titles. What he reads at length stays the system font. Nothing he reads is under 14 points.
+- **Type** (`RAMP`): the look's sizes (`SAY`), in the system's own letters; the site ships no font. Nothing he reads is
+  under 14 points.
 - **Space and corners**: `SPACE` (4, 8, 12, 16, 24, 32) and `RADII` (control, row, card, need, pill).
 - **Taps**: every control is at least 44 points tall (`TAP`); a card's or a sheet's own answer is 54
   (`TAP_MAIN`).

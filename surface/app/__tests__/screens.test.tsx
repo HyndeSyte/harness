@@ -842,14 +842,14 @@ describe("raised, flat and tinted", () => {
   test("an outlined answer is edged in the accent itself, and a long question steps down a size", () => {
     const { unmount } = show(<Home />);
     expect(rgb(look("need-F1-ask").borderTopColor)).toEqual(rgb(light.accent));
-    expect(screen.getByTestId("need-F1-heading").style.fontSize).toBe("28px");
+    expect(screen.getByTestId("need-F1-heading").style.fontSize).toBe("24px");
     unmount();
     const long = "Should Cain book a tune-up slot this week, or wait until the new tyres are fitted?";
     expect(long.length).toBeGreaterThan(QUESTION_LONG);
     set({ ...fixture(), asks: { F1: { ...FIXTURE_ASKS.F1, question: long } } });
     show(<Home />);
     expect(text("need-F1-heading")).toBe(long);
-    expect(screen.getByTestId("need-F1-heading").style.fontSize).toBe("22px");
+    expect(screen.getByTestId("need-F1-heading").style.fontSize).toBe("18px");
   });
 
   // In dark each step is its own fill and hairline (in light raised and resting share a fill), so a row that slid
