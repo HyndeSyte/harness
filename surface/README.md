@@ -1769,6 +1769,11 @@ its own. What always holds:
 - A list too long leaves the least pressing home, counted (`fitLife`): what has ended, then put away, then the farthest off.
 - Text may hold money and days. A link, an email address or a hidden character is refused. A street address isn't
   something a check can tell from other words, so whoever writes a thing leaves it out.
+- `shows` is the writer's mark for what may be seen while the page is locked: `all` says no amount of money is anywhere in
+  the thing, `name` says none is in its name, and with no mark no word of it is to be seen. A duty has `all` or none. No
+  code sets a mark or reads words to decide one. The record keeps a short hash of the words it was set over (`shows_of`, which
+  stays home), and a mark over any other words is taken off before the list is sealed. One that plainly can't be true (over a cost or a currency sign) is dropped, never the thing,
+  and named as a bad field is; that catches slips only, and a wrong mark shows an amount.
 
 In the app `src/life-live.ts` (`useLife`) holds it, sealed at rest and dropped as the other two are. No page of the app may
 be at `/life`: the Worker answers there.

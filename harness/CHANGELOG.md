@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.18
+
+- **A signed school email stops asking you once Harness knows its signature.** Until now any word under "--" or "Thanks," made each of its dates a card. Now those lines count as known once the same ones came in an earlier, different email from that sender. The first email from a sender still makes a card.
+- **This is looser than before:** a school date with lines under a signature can go on Family with no tap, with *Undo*. It's only for senders in `school_senders`, only when Gmail proves who sent it, and both readers still have to be sure.
+- **Anything new there still asks:** one new or changed line is a card. Only names, titles, classes, rooms, phone numbers, and addresses of mail or websites are learned. Any other line is a card however often it came, like a sentence, a school's name, a day, a symbol, a private word, or one that says something is off or moved. So is a quoted email or a legal notice.
+- **Nothing under a signature is sent anywhere, as before.** Harness keeps a scrambled mark of each line on the Pi, never its words, and forgets it 180 days after it last came.
+
 ## 0.29.17
 
 - **Dates in plain sentences from your kids' school or a teacher can go on Family with no tap,** homework, tests and due dates too. Before, only dates in a list could. One model finds the dates. A second, stronger one reads the email afresh and says whether anything leaves the date open. If it does, or it isn't sure, you get a card as before.
