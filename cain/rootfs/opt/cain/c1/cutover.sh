@@ -14,7 +14,8 @@
 #   exit 4  not switched and the old layout whole, but a process of uid 1000 ran in this
 #           container: nothing of Cain's may run here; the App must restart first
 # C1_KILL_AT=<point> kills the switch at that point (the CI image test, to prove every
-# interruption recovers); `cutover.sh points` lists them.
+# interruption recovers); `cutover.sh points` lists them. `cutover.sh reconcile` only settles the
+# maintenance mark (below).
 set -uo pipefail
 umask 027
 OPT="${C1_OPT:-/opt/cain}"
@@ -36,6 +37,23 @@ kp() { [ "${C1_KILL_AT:-}" = "$1" ] && kill -9 $$; return 0; }
 stop() { log "STOPPED: $*"; exit 2; }
 jadd() { kp "j-$1-0"; "${T[@]}" journal-add "$J" "$* $(now)" || stop "couldn't write the journal"; kp "j-$1-1"; }
 last() { "${T[@]}" journal-check "$J" 2>/dev/null; }
+# Maintenance mode (own-user review, point 5): from before begin (or a resume or undo) until the state
+# reads cut or the switch is undone, this mark stands, and session.sh and the broker (but the smoke
+# test's) refuse to start. A stop (exit 2) leaves it; a new container's /run starts without it.
+MAINT="${CAIN_MAINTENANCE:-/run/cain/maintenance}"
+maint_on() { printf 'switch %s\n' "$(now)" > "$MAINT.tmp" && chmod 0644 "$MAINT.tmp" && mv -f "$MAINT.tmp" "$MAINT" || stop "couldn't mark the switch under way"; }
+maint_off() { rm -f "$MAINT" || stop "couldn't clear the mark of the switch under way"; }
+# The switch's own startup lock: one switch, or one reconcile of its mark, at a time (held until exit).
+exec 9>>"$TMPD/switch.lock" && flock -w 60 9 || stop "couldn't take the switch's lock"
+# A run killed with the mark standing (before begin, or after the state or the undo and before maint_off):
+# the run script asks at each start. Committed or fully undone, it goes; incomplete or unclear, it stays.
+if [ "${1:-}" = reconcile ]; then
+  there "$MAINT" || exit 0
+  st="$("$OPT/c1/state.sh")"
+  case "$st" in cut|fresh) maint_off; log "cleared the mark of a switch that ended ($st)" ;;
+    *) log "the mark of the switch stays: the state is ${st:-unknown}" ;; esac
+  exit 0
+fi
 needles="$TMPD/c1-needles"
 cleanup() { rm -f "$needles" "$TMPD"/c1-readable* "$TMPD"/c1-hits* 2>/dev/null; }
 trap cleanup EXIT
@@ -76,9 +94,10 @@ abort() {
   kp abort-1
   if [ -d "$D/.claude" ] && [ "$(stat -c %u "$D/.claude")" = 0 ] && [ -d "$D/work" ] && [ "$(stat -c %u "$D/work")" = 0 ] \
      && ! there "$D/gate" && ! there "$C/state" && ! there "$D/cain"; then
-    "${T[@]}" journal-add "$FAILED" "$(now) $*" 2>/dev/null
+    "${T[@]}" fail-add "$FAILED" "$*" 2>/dev/null
     rm -f "$J" && sync "$C"
     kp abort-2
+    maint_off
     # After a process of uid 1000 ran here, nothing of Cain's runs in this container: the
     # old way waits for a new one, which has nothing that process left behind.
     if [ -f "$C/uid1000-ran" ] && [ "$(head -c 200 "$C/uid1000-ran")" = "$(cid)" ]; then exit 4; fi
@@ -91,6 +110,7 @@ state="$("$OPT/c1/state.sh")"
 case "$state" in
   fresh) ;;
   switching)
+    maint_on
     at="$(last)"
     case "$at" in commit|committed) log "a switch committed before a restart: finishing it" ;;
       *) abort "a switch was interrupted after its step '$at'" ;; esac ;;
@@ -124,6 +144,7 @@ if [ "$state" = fresh ]; then
   install -d -m 0700 -o root -g root "$C" && chmod 0700 "$C" || stop "no /data/c1"
 
   # 1. Begin.
+  maint_on
   jadd begin "$cid"
 
   # 2. Lock: /data root's, every entry in it closed to others (root reads them regardless, so the
@@ -191,7 +212,7 @@ if [ "$state" = fresh ]; then
   chown -R cain:cain "$D/cain" && chmod 0700 "$D/cain" || abort "couldn't give /data/cain to him"
   kp chown-cain-1
   "${T[@]}" readable "$TMPD/c1-readable" "$D" /run/cain || abort "couldn't list what uid 1000 can read"
-  bad="$("${T[@]}" only "$TMPD/c1-readable" "$D/cain" /run/cain/keys/cain.key /run/cain/keys/handover.key /run/cain/mode /run/cain/discord.state)" \
+  bad="$("${T[@]}" only "$TMPD/c1-readable" "$D/cain" /run/cain/keys/cain.key /run/cain/keys/handover.key /run/cain/mode /run/cain/discord.state /run/cain/maintenance)" \
     || abort "uid 1000 could read more than his home: ${bad:-?}"
   "${T[@]}" readable "$TMPD/c1-readable" "$D" /run /tmp /var/tmp /etc /root /home \
     && "${T[@]}" scan "$needles" "$TMPD/c1-readable" "$TMPD/c1-hits" || abort "couldn't search what uid 1000 can read"
@@ -302,5 +323,6 @@ kp state-0
 "${T[@]}" write-state "$C/state" "cut over $(now) c1"$'\n' || stop "couldn't write the state"
 kp state-1
 [ "$("$OPT/c1/state.sh")" = cut ] || stop "the state doesn't read back as cut over"
+maint_off
 log "switched: Cain runs as his own user from now on"
 exit 0

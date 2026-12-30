@@ -3,7 +3,7 @@ import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { todayAt } from "../../calendar";
 import { Dot, Row } from "../../components/Lane";
-import { LockedPage } from "../../components/Lock";
+import { LockedPage, LockedSums } from "../../components/Lock";
 import { NoList, OldList } from "../../components/NoList";
 import { Head, OpenRow, Page, useContent } from "../../components/Page";
 import { Press } from "../../components/Press";
@@ -22,7 +22,7 @@ export default function AsidePage() {
   const look = useLook();
   const router = useRouter();
   const now = useNow();
-  const { live, things } = useThings();
+  const { live, things } = useThings(true);
   const goThing = useGoThing();
   const { two } = useContent();
   const [shown, setShown] = useState<string | null>(null);
@@ -90,6 +90,7 @@ export default function AsidePage() {
           </View>
         ) : null}
       </View>
+      <LockedSums of={[...early, ...back, ...still]} />
       {lane ? <OpenRow name={`All of ${lane.name}`} last onPress={() => router.push(`/part/${lane.a}`)} testID="whole" /> : null}
     </Page>
   );

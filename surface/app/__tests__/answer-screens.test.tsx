@@ -18,8 +18,6 @@ const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGo
 jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
 let mockState: BoardState;
 // The board and the app's one clock (a row reads only the clock: useNow).
-// A site with no life list: what a question shows while one is unread is lock.test.tsx's.
-jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: "off", body: null }, things: null }) }));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 
 import Home from "../src/app/cain";
@@ -27,6 +25,11 @@ import NeedsYou from "../src/app/needs-you";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 import { countCrypto, settle } from "./fixtures/settle";
+import { shut, unlock } from "../src/lock";
+
+// These are about the cards themselves, so the lock is open. What they are while it is shut is in marks.test.tsx.
+beforeEach(async () => void (await unlock(async () => true)));
+afterEach(shut);
 
 // A stand-in browser object (a passkey, a credentials container) read as the type the code takes.
 const like = <T,>(v: unknown): T => v as T;
@@ -191,7 +194,7 @@ describe("as drawn", () => {
   test("an applied answer whose row has left shows Done a while under Answered here", () => {
     set(boardOf({ waiting: ROWS.slice(1), answers: [{ nonce: "d".repeat(32), state: "applied", why: null }] }));
     showWith(answering({ phase: "ready", pending: [pending()] }), <Home />);
-    expect(text(`answered-${card(1)}`)).toBe("A question from CainDone"); // no list here says what it was about, and the lock is shut
+    expect(text(`answered-${card(1)}`)).toBe("Is the shed layout right?Yes · Done");
   });
 
   test("every new control is at least 44 points tall", () => {
