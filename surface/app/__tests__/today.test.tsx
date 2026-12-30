@@ -15,6 +15,12 @@ import { skyOf, spoken, stripOf, troubleOf } from "../src/today";
 // Today on the days it is easy to get wrong: nothing on, a thing with no place, an old copy, no signal, no calendar.
 const mockPush = jest.fn();
 jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
+// The drawing's own elements, so the strip's colours can be followed (setup.ts draws none).
+jest.mock("react-native-svg", () => {
+  const { createElement } = jest.requireActual("react");
+  const as = (tag: string) => ({ children, id, fill }: { children?: unknown; id?: string; fill?: string }) => createElement(tag, { id, fill }, children);
+  return { __esModule: true, default: as("svg"), Svg: as("svg"), Path: () => null, Circle: () => null, Line: () => null, Defs: as("defs"), LinearGradient: as("linearGradient"), Rect: as("rect"), Stop: as("stop") };
+});
 let mockWidth = 390;
 Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => mockWidth });
 let mockState: BoardState;
@@ -135,6 +141,17 @@ describe("the strip", () => {
     expect(s.spoken).toContain("something at 10:45 AM");
     expect(s.spoken).not.toContain("Thing");
   });
+  test("where two starts have room for one time, it is the one the heading names, work too", () => {
+    const early = new Date(2027, 0, 5, 7, 0);
+    const label = (days: DaysAhead, t: Date) => [skyOf(days, [], true, t).finding, strip(days, t)!.marks.filter((m) => m.label).map((m) => m.label)];
+    const school = { ...ev("s", at(8), at(8, 30)), c: "family" as const };
+    expect(label(daysOf([school], { work: [[at(9), at(17)]] }), early)).toEqual(["Work at 9:00 AM", ["9:00"]]);
+    // Under way, its start is no longer what the heading says.
+    expect(label(daysOf([school], { work: [[at(6), at(17)]] }), early)).toEqual(["Work until 5:00 PM", ["8:00"]]);
+    // Two of his own: the drive it is time to leave for, before the earlier one with no drive.
+    const near = [ev("a", at(9, 30), at(9, 40)), ev("b", at(10), at(11), { p: PLACE }), ev("d", at(8, 50), at(10), { c: "drive", o: "b" })];
+    expect(label(daysOf(near), now)).toEqual(["Leave now for Thing b", ["10:00"]]);
+  });
   test("a day with no times has none, and all day is no time", () => {
     expect(strip(daysOf([]))).toBeNull();
     expect(strip(daysOf([ev("l", "2027-01-05", "2027-01-06")]))).toBeNull();
@@ -144,7 +161,7 @@ describe("the strip", () => {
 const metrics = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 0, left: 0, right: 0, bottom: 0 } };
 const text = (id: string) => screen.getByTestId(id).textContent;
 const has = (id: string) => screen.queryByTestId(id) !== null;
-const show = (days: DaysAhead | null, { cal = {}, board = {}, life = null, live = null, owed = {} }: { cal?: Partial<Calendar>; board?: Partial<BoardState>; life?: Life | null; live?: unknown; owed?: Partial<typeof OWED_OFF> } = {}) => {
+const show = (days: DaysAhead | null, { cal = {}, board = {}, life = null, live = null, owed = {}, twice = false }: { cal?: Partial<Calendar>; board?: Partial<BoardState>; life?: Life | null; live?: unknown; twice?: boolean; owed?: Partial<typeof OWED_OFF> } = {}) => {
   cleanup();
   mockLife = life;
   mockLive = live;
@@ -156,6 +173,7 @@ const show = (days: DaysAhead | null, { cal = {}, board = {}, life = null, live 
           <SheetProvider>
             <OwedContext.Provider value={{ ...OWED_OFF, ...owed }}>
               <Today />
+              {twice ? <Today /> : null}
             </OwedContext.Provider>
           </SheetProvider>
         </ToastProvider>
@@ -165,6 +183,15 @@ const show = (days: DaysAhead | null, { cal = {}, board = {}, life = null, live 
 };
 
 describe("the page", () => {
+  test("two mounted at once, as the menu does, each keep their own colours", () => {
+    show(daysOf(withDrive), { twice: true });
+    const strips = screen.getAllByTestId("strip");
+    expect(strips).toHaveLength(2);
+    const ids = strips.map((s) => s.querySelector('[id^="day"]')!.id);
+    expect(new Set(ids).size).toBe(2);
+    expect(strips.map((s) => s.querySelector("rect")!.getAttribute("fill"))).toEqual(ids.map((id) => `url(#${id})`));
+    for (const id of ids) expect(id).toMatch(/^[a-zA-Z][a-zA-Z0-9-]*$/);
+  });
   test("a drive: directions, the strip that opens the day, and what needs him under it", () => {
     show(daysOf(withDrive));
     expect(text("finding")).toBe("Leave by 10:00 AM for Thing a");

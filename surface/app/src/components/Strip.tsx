@@ -1,5 +1,5 @@
 // His day as one slim band: morning to night, work as haze, each thing at its time, and now. A tap opens the day.
-import { useContext } from "react";
+import { useContext, useId } from "react";
 import { StyleSheet, View } from "react-native";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import type { Day } from "../calendar";
@@ -22,6 +22,8 @@ const SKY = [
 export function DayStrip({ day, now, onPress }: { day: Day; now: Date; onPress: () => void }) {
   const width = usePageWidth();
   const scale = Math.min(useContext(FontScale), 1.4);
+  // Its own name for its colours: the menu opens a second Today over the first, and a name both had would mean the hidden one's.
+  const sky = `day-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const s = stripOf(day, now, width, scale);
   if (!s) return null;
   const top = (STRIP - PILL) / 2;
@@ -30,13 +32,13 @@ export function DayStrip({ day, now, onPress }: { day: Day; now: Date; onPress: 
       <View style={StyleSheet.absoluteFill}>
         <Svg width={width} height={STRIP}>
           <Defs>
-            <LinearGradient id="day" x1="0" y1="0" x2="1" y2="0">
+            <LinearGradient id={sky} x1="0" y1="0" x2="1" y2="0">
               {SKY.map(([at, c]) => (
                 <Stop key={at} offset={at} stopColor={c} />
               ))}
             </LinearGradient>
           </Defs>
-          <Rect x="0" y="0" width={width} height={STRIP} fill="url(#day)" />
+          <Rect x="0" y="0" width={width} height={STRIP} fill={`url(#${sky})`} />
         </Svg>
       </View>
       {s.works.map((w) => (

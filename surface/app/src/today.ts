@@ -118,9 +118,11 @@ export function stripOf(day: Day, now: Date, width: number, scale = 1): Strip | 
   const x = (ms: number) => (Math.min(Math.max(ms, a), z) - a) / (z - a) * width;
   const works = timed.filter((e) => e.work).map((e) => ({ x: x(e.from), w: Math.max(6, x(e.to) - x(e.from)) }));
   const pill = Math.round(50 * scale);
-  const events = timed.filter((e) => !e.work);
-  // What is still to come gets its time first, his before the family's, then what is over.
-  const order = [...events].sort((p, q) => Number(over(p, now)) - Number(over(q, now)) || Number(q.his) - Number(p.his) || p.from - q.from);
+  // The one the heading names has its time first, work too while it is still to start; then what is still to come, his before
+  // the family's, then what is over.
+  const named = nextOf(day, now);
+  const events = timed.filter((e) => !e.work || (e === named && e.from > t));
+  const order = [...events].sort((p, q) => Number(q === named) - Number(p === named) || Number(over(p, now)) - Number(over(q, now)) || Number(q.his) - Number(p.his) || p.from - q.from);
   const put: Mark[] = [];
   for (const e of order) {
     const at = Math.max(4, Math.min(width - pill - 4, x(e.from) - 4));
