@@ -38,8 +38,8 @@ test("nothing is left of any spelling a review named", () => {
   for (const s of FORMS) clean(s);
 });
 
-// Made-up amounts, each spelled many ways, joined by many words, in every field.
-test("no digit and no number word is left of any amount, however it is spelled or joined", () => {
+// Made-up amounts, each spelled many ways, joined by many words.
+const { sums, JOINS } = (() => {
   const spell = (n: number, words: string): string[] => {
     const s = String(n);
     const by = (sep: string) => s.replace(/\B(?=(\d{3})+$)/g, sep);
@@ -48,6 +48,9 @@ test("no digit and no number word is left of any amount, however it is spelled o
   const plain = (n: number, words: string) => [`${n}`, words, `${n / 1000}k`, `${n}.75`];
   const sums = ([[1, "one"], [18, "eighteen"], [99, "ninety-nine"], [365, "three hundred sixty-five"], [1250, "twelve hundred and fifty"], [40000, "forty thousand"], [2600000, "two million six hundred thousand"]] as const).map(([n, w]) => ({ spelled: spell(n, w), plain: plain(n, w) }));
   const JOINS = [" to ", "-", " – ", " or ", " and ", ", ", "/", " vs ", "; ", " instead of ", ", down from ", ". Last year it was ", " now, then ", " (was ", " by Jan 12, or ", " for the first and ", " plus ", " → ", "\n", " with 3 people at "];
+  return { sums, JOINS };
+})();
+test("no digit and no number word is left of any amount, however it is spelled or joined", () => {
   let tried = 0;
   sums.forEach((a, i) =>
     a.spelled.forEach((x, j) =>
@@ -61,6 +64,51 @@ test("no digit and no number word is left of any amount, however it is spelled o
     ),
   );
   expect(tried).toBeGreaterThan(2000);
+});
+
+// A date stays, so an amount right after a month must not pass for one. The one that does is a bare 1 to 31 (or 2000 to 2099)
+// with nothing beside it to say otherwise: "hay in May 18".
+test("an amount right after a month is still gone, unless it is a bare 1 to 31 that nothing beside it gives away", () => {
+  const APART = [". Last year it was ", " by Jan 12, or ", " for the first and ", " with 3 people at "]; // the second amount isn't said of the first
+  const left = (s: string) => [hide(s, true), bare(s, true) ?? ""].filter((v) => LEFT.test(v));
+  let tried = 0;
+  const passed = new Set<string>();
+  sums.forEach((a, i) =>
+    [...a.plain, ...a.spelled].forEach((x, j) => {
+      for (const month of ["May", "Jan", "Jan.", "December"])
+        for (const end of ["", ".", " each", " a month", "/mo", " or so", " cash", " in cash", " dollars", " US dollars", " (USD)", "k", " k", ".50", ",000", " 000", "%", "+", ".-", " to 35 dollars", "-35 dollars", " to Feb 19 dollars"]) {
+          if (end === "k" && /\p{L}$/u.test(x)) continue; // "dollarsk" is nothing
+          const s = `Hay in ${month} ${x}${end}`;
+          if (/^(?:1|18)$/.test(x) && /^\.?$/.test(end)) passed.add(s);
+          else expect([s, left(s)]).toEqual([s, []]);
+          tried++;
+        }
+      JOINS.forEach((join, n) => {
+        const { spelled } = sums[(i + n + 1) % sums.length];
+        const y = spelled[(j + n) % spelled.length];
+        const close = join === " (was " ? ")" : "";
+        for (const s of [`Hay in May ${x}${join}${y}${close}`, `Hay in ${y}${join}May ${x}${close}`, `Hay in May ${x}${join}May ${y}${close}`]) {
+          if (/^(?:1|18)$/.test(x) && APART.includes(join)) passed.add(s);
+          else expect([s, left(s)]).toEqual([s, []]);
+          tried++;
+        }
+      });
+    }),
+  );
+  expect(tried).toBeGreaterThan(15000);
+  expect([passed.size, left("Hay in May 18")]).toEqual([40, ["Hay in May 18", "Hay in May 18"]]);
+});
+
+test("only a plain date stays", () => {
+  const DATES = [
+    "Florida trip, Feb 12", "Denied claim from Nov 3", "Cain asks you on Jan 12 about the bill", "Pay the vet by Jan. 12.", "Feb 12 to Feb 19", "Feb 12-Feb 19", "Jan 8 to 12", "Rent for Jan 1–5", "Due January 5th, 2027", "Bill due May 2027", "Paid Nov 3 (Tuesday)", "Feb 3, Feb 10 or Mar 1", "Jan 8-12, 2027: rent",
+  ];
+  for (const s of DATES) expect([hide(s, true), bare(s, true)]).toEqual([s, s]);
+  const NOT = [
+    "May 20 or $25", "$25 or May 20", "May 20 to 35 dollars", "Jan 5 k", "Jan 5k", "Jan 5.50", "Jan 5,000", "may 20", "MAY 20", "Sept 5", "Jan 05", "Jan 32", "Jan-5", "Jan  5", "June. 5 left", "Jan 5\u200b00", "Jan 5'000", "May ２０", "May 20²", "May 5½", "~May 20", "$ May 20", "USD: May 20", "dollars for May 20",
+    "May 20\n$25", "May 20, 35", "Jan 8, 12", "Jan 12 to 8", "May 20 -25", "May 20-ish", "May 20-a-month", "May 20 New Zealand dollars", "May 20 instead of only $25", "$5 each or May 20", "$5/mo or May 20", "Feb 12 to Feb 19 dollars", "Feb 12, Feb 13 or Feb 14 dollars", "Jan 5, 2027 dollars", "Jan 2027.50", "Jan 5 2027", "Give April 20", "Pay Jan 20", "May 20 and change", "May 20 out of $400", "$400, of which May 20", "May 20 for each", "May 20 and May $25",
+  ];
+  for (const s of NOT) expect([s, /\p{N}/u.test(hide(s, true) + bare(s, true))]).toEqual([s, false]);
 });
 
 test("one line that speaks of money takes the numbers out of all of its thing", () => {
@@ -104,7 +152,7 @@ test.each([
   ["-$40.50 back", "[amount] back", "Back"],
   ["300 dollars, or USD 40", "[amount]", null],
   ["$400 to 2 vendors", "[amount] vendors", "Vendors"],
-  ["Pay $400 to the vendor by Jan 12 at 5 PM", "Pay [amount] to the vendor by Jan [amount] at [amount]", "Pay to the vendor by Jan"],
+  ["Pay $400 to the vendor by Jan 12 at 5 PM", "Pay [amount] to the vendor by Jan 12 at [amount]", "Pay to the vendor by Jan 12"],
   ["It was $80. 3 people came.", "It was [amount]. [amount] people came.", "It. people came."],
   ["$400 or 20% off", "[amount] off", "Off"],
   ["The one for $400, not the one from last year", "The one for [amount], not the one from last year", "The one, not the one from last year"],

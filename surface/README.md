@@ -1148,8 +1148,11 @@ from its shape, so nothing tries to: the lock fails closed.
 
 - **The whole thing is asked once** (`ofMoney`): it speaks of money when it is Money's, has a `cost`, or any words in it, its options'
   too, have a currency's sign or code or a word of money (dollars, cash, pay, price, bill, fee and the like: `app/src/amounts.ts`).
-- **Then every number in all its words goes**, digits or words, dates and counts too: "Pay $400 by 7/14" reads "Pay [amount] by
+- **Then every number in all its words goes**, digits or words, counts and clocks too: "Pay $400 by 7/14" reads "Pay [amount] by
   [amount]". A `cost` goes whole and reads "Locked". Days, clocks and keys in their own fields stay.
+- **The one exception is a plain date** (`dates` in `amounts.ts`): a month with a capital, then a day from 1 to 31 or a year 20xx
+  ("Jan 12", "Jan 8 to 12", "Feb 3, 2027", "May 2027"). It goes too when anything beside it could make it an amount ("May 20 or
+  $25", "Jan 5 k", "may 20"). So an amount that small, written bare right after a month ("hay in May 20"), shows as a date would.
 - **A thing that doesn't is never changed.** So a number in one that nowhere says money, isn't Money's and has no cost still shows
   ("Give the neighbor 350"), and so does one spelled in another language.
 
