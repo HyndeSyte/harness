@@ -62,7 +62,7 @@ MAIL_JUDGE_MAX_OUTPUT = 2000
 
 # The second reader of a school date (school_dates.judged), which says whether anything in the email leaves it open: a
 # stronger model than the one that found it, on the "mail_dates" spend line. Price checked 2026-12-24. Its answer is at most
-# some 400 tokens, and the rest of the limit is room to think. One cut off there is no answer, so that date gets a card.
+# some 800 tokens (MAX_ASKED sentences), and the rest of the limit is room to think. One cut off there is no answer, so that date gets a card.
 SCHOOL_CHECK = ModelSpec("claude", "anthropic", "claude-opus-5-6", 4.0, 20.0, 6000)
 
 # Time limits (seconds).

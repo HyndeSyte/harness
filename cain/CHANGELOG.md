@@ -1,5 +1,88 @@
 # Changelog
 
+## 0.35.47
+
+- **A clock that jumps no longer ends a wait early.** The Pi has no clock chip, so its time can be wrong until it syncs. What the App keeps for a while (its record of the calendar App's requests, a damaged-records pause, the 6 hours after three failed moves to Cain's own user) now counts the time the App has actually run.
+- **If Cain's managed settings in an update aren't the ones it was built with, Cain isn't started as his own user and you're told**, through Home Assistant and your bot. On the first move to his own user, the move fails instead and is undone, and he runs the old way meanwhile.
+- **Cain's cards and messages through his App are never sent unchecked.** If the message check itself fails, nothing goes out and Cain sends again.
+- **If the message check keeps failing, the notice that says so is tried again until it reaches you**, not just once.
+- **During the move to Cain's own user, his session and his Discord channel wait until the move is done or undone.**
+
+## 0.35.46
+
+- **A change whose tests write a date as eight digits, year, month and day, can now be checked in full by an outside review**: such a date in the code is shown as a date mark, as a dashed date already is, instead of the whole line being hidden. Until now a check of a cut could end with "can't check" over those lines alone.
+- Account and card numbers are still hidden as before: spaced digits, nine or more digits, numbers that look like a card, eight digits that aren't a real date, and a date's digits that sit next to other numbers or a plus sign, or are part of a phone number.
+
+## 0.35.45
+
+- **A finished change that was joined with main in an unusual order no longer needs another review**: what counts is that it holds exactly the reviewed change and main, not which was joined to which.
+- Every join on the way is checked as well. Its files must be what git makes of the two sides by itself, or what the release step makes of the version files. If not, the change is refused, even when a later join puts it right again. The messages on the joins are not checked.
+
+## 0.35.44
+
+- **The list of what is open in your life keeps up by itself**: when something is closed in your record, or a put-off thing is taken out, its entry on the list ends in the same step.
+- **Nothing goes missing quietly**: an open thing that isn't on the list, or that the list has wrong, is named to Cain at once and again at the check-in, until it is put right.
+- **Cain can change one entry** without sending the whole list, and a change that would break the list is refused. Until the list is in your record, nothing changes.
+
+## 0.35.43
+
+- **Your site can have the list of what is open in your life**: the App reads `state/life.json` from your record and sends it to your site sealed, so only your own devices can open it. Your site's host sees neither a word of it nor how many things there are.
+- **It goes when the list changes, and at least once an hour.** Until that file is in your record, nothing is sent and nothing else changes. It also needs your site's next update.
+- **One bad entry never costs you the rest**: it is left out and counted, and Cain is told. If your site hasn't had the list for 20 minutes, you get one alert, unless your calendar's is up already.
+
+## 0.35.42
+
+- **Reminders on your phone can be turned on**: `site_reminders` now offers `on`, beside `off` and `dry`. It ships `off`, and nothing goes to your phone until you choose it. It also needs your site's next update: a site that can't keep your reminders refuses `on`, and you are told.
+- **You are told more surely when reminders on your phone can't be relied on**: when the App or Home Assistant stops at the wrong moment, and when an event is gone by the time your site's silence is noticed. An App that was off for an hour, or put back from a backup, raises no such alert by itself.
+- **No false alarm to Cain while your site has no part for reminders yet.** If the App's folder is lost, your site is still told off, or Cain hears that it couldn't be.
+- **An event you just moved keeps its reminder**: until its minutes are read again, up to 15 minutes later, it goes by the ones it had.
+
+## 0.35.41
+
+- A finished change that was checked before it had its version number can now go straight to your Ship card, instead of waiting for another review.
+- When that happens, the card says the version number and its notes were added after the review, and shows you those notes word for word.
+
+## 0.35.40
+
+- **A trial reviewer can read a change beside the others**: Kimi, GLM, Grok, Nemotron or DeepSeek, one per review, through OpenRouter with one key. It is off until `openrouter_api_key` is set.
+- **It gets public code only**: the change as GitHub shows it to anyone, read without a login and checked first, never what Cain wrote about it. A host that keeps or trains on what it reads is never used, and no other model steps in.
+- **Its findings are kept to be scored and hold nothing.** It has its own limit, $5 a month (`openrouter_monthly_usd`), and is skipped when a review is short of money. A review waits for it 20 seconds at most; a later answer gets a file of its own.
+
+## 0.35.39
+
+- **Reminders on your phone: a restart no longer starts the wait for your alert again, before `on` is offered.** You will see no difference now. With them on, the App would keep the time all was last well. So a restart while they can't be relied on wouldn't begin its 10 minutes anew.
+
+## 0.35.38
+
+- **Reminders on your phone: a word when one may not have shown, before `on` is offered.** You will see no difference now. With them on, Home Assistant and your bot would tell you of a reminder that your iPhone hasn't confirmed 4 minutes after it went, and where to look in your calendar. You would also hear when your site stops saying which were shown.
+
+## 0.35.37
+
+- **Each outside review now uses the approved model that leads for its kind of work**, from a list in the record. Until that list names models, today's choices stay. Spending limits and who must answer don't change.
+- **Once a day the App asks each service which models it offers.** One a service no longer lists isn't used, and Cain gets a note when something changes. You get no message.
+- **A model that is refused or gone is replaced by the next approved one**, and each review's record says which model answered and why. A costly-to-undo review still needs two outside companies; if they can't be had, it stops and tells Cain.
+- **The most a call could cost is set aside before it is sent**, so two calls at once can't pass a limit together.
+
+## 0.35.36
+
+- **The App can now read a list that says, for each kind of outside review, which approved models answer and in what order.** This is a first part: nothing uses it yet, so you will see no difference.
+
+## 0.35.35
+
+- **Reminders on your phone, more checks before `on` is offered.** You will see no difference now. After each start with reminders off, the App makes sure at your site that they are. And an old or half-read calendar no longer changes what your site would remind you of. With them on, you would also hear when the App's own part for them fails.
+
+## 0.35.34
+
+- **Reminders on your phone, what you will hear when something is wrong with them.** `on` isn't offered yet, so you will hear none of it now.
+- If you turn reminders off and your site hasn't said so in 2 minutes: "Reminders may still be on". If they are on and something is wrong with them for 10 minutes: "Your reminders can't be relied on right now". Each comes once, at night too, and a second message says when it's over.
+
+## 0.35.33
+
+- **Each kind of review round now has its own reviewers, models and effort**: more thought on a first look or a decision that is costly to undo, less on a check of fixes. OpenAI still uses the model your ChatGPT plan picks; only its effort is set.
+- **Gemini sits out later rounds unless OpenAI is down.** Then it answers as an independent reviewer; Claude stands in only if Gemini fails too. A decision that is costly to undo still needs both.
+- **Each review's record says which model and effort every reviewer it called was set to**, failed ones too.
+- **Cain himself is set to high effort, and shortens his history at about 400,000 tokens**, a guard against very long ones, not a big saving by itself. His own model still follows your account's default. His helpers use Sonnet unless he names another model.
+
 ## 0.35.32
 
 - **Reminders on your phone, fixes to the switch before it is offered.** `on` isn't offered yet, so you will see no difference. The App asks your site first whether it can keep reminders at all, and what Cain hears of a fault comes and ends when it should.

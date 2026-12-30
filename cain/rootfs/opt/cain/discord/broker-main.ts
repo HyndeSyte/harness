@@ -288,6 +288,14 @@ function siteLook(): void {
   catch (e) { log(`couldn't look for messages from his site: ${String(e).slice(0, 80)}`); }
 }
 
+// Maintenance mode (own-user review, point 5): no broker but the smoke test's starts while the switch's
+// mark stands (c1/cutover.sh). The run script tries again in 2 seconds.
+export const MAINTENANCE = env.CAIN_MAINTENANCE ?? "/run/cain/maintenance";
+if (import.meta.main && env.CAIN_BROKER_SMOKE !== "1" && existsSync(MAINTENANCE)) {
+  log("refused to start: the switch to his own user is under way");
+  process.exit(75);
+}
+
 if (import.meta.main) {
   if (env.CAIN_BROKER_SMOKE !== "1") { setInterval(probeAsk, 5_000); setInterval(siteLook, SITE_IN_MS); }
   // Notes a crash left unsent go now, and any the link didn't take every 30 seconds after.

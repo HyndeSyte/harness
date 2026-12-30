@@ -358,6 +358,32 @@ def _numbered(sentences: list[str] | None) -> str:
     return f"\n\nSentences of that email again, numbered, quoted data too:\n<email>\n{rows}\n</email>" if rows else ""
 
 
+# Two days or two times that belong together: "9 - 11", "6 PM to 8", "Nov 9 (or 10)".
+_SPAN = re.compile(r"(?i)\d ?(?:[ap]m|st|nd|rd|th)? *(?:(?:[^\w\s.!?]|\b(?:to|and|or|(?:un)?till?|thr\w+)\b) *){1,3}"
+                   rf"(?:{school_dates._MONTH} ?)?(?=\d)")
+
+
+def _end(text: str) -> int:
+    """Where what is sent of a text ends: at MAX_TEXT at most, after a line, or a sentence, or else a word. Never inside a day or a
+    time, so what is sent and what is cut off each give their own whole."""
+    if len(text) <= MAX_TEXT:
+        return len(text)
+    says = lambda t: [x[0].strip() for y in (school_dates._DATE, mail_gate._SPOKEN, school_dates._CLOCK, _SPAN)  # noqa: E731
+                      for x in y.finditer(mail_gate._undotted(t))]
+    for ends in (r"\n", r"(?<=[.!?])\s", r"\s"):
+        for at in reversed([x.end() for x in re.finditer(ends, text[:MAX_TEXT]) if 2 * x.end() > MAX_TEXT]):
+            left, right = text[max(0, at - 80):at], text[at:at + 80]
+            if sorted(says(left + right)) == sorted(says(left) + says(right)):
+                return at
+    return 0
+
+
+def _unread(why: str, m: "Message", days) -> dict:
+    """An email, or some days of one, for school_dates.hold to keep and _unread to say."""
+    return {"why": why, "id": m.message_id or f"uid:{m.uid}", "sender": m.sender[:80], "subject": m.subject[:100],
+            "days": sorted(d.isoformat() for d in days)}
+
+
 @dataclass
 class Message:
     uid: int
@@ -369,8 +395,11 @@ class Message:
     proven: str = ""                      # school_dates.proof
     lines: str = ""                       # all its text, on its lines
     own: str = ""                         # what may be sent of its text (mail_gate.own)
+    whole: str = ""                       # `own` before the cut for length: what _days checks for private words and names
     cut: bool = False                     # more to it than `own` shows, so its dates ask
     under: list | tuple = ()              # the lines under its signature, when only they make it `cut` (signatures.py)
+    rest: str = ""                        # what was cut off, those lines too
+    unread: list[date] | None = None      # the days to come it gives, if the rest was read (_days)
 
 
 @dataclass(frozen=True)
@@ -387,8 +416,8 @@ class Found:
     change: bool = False                  # to a school date: he's told, or asked
     was: str = ""                         # the old day the email gives
     proven: bool = False                  # Gmail proves its sender (school_dates.proof)
-    listed: bool = True                   # its sender is in school_senders: else it asks, and no second reader is asked
-    whole_day: bool = False               # its time isn't in the words quoted, so it goes on for the whole day
+    listed: bool = False                  # its sender is in school_senders: else it asks, and no second reader is asked
+    whole_day: bool = False               # its time isn't sure, so it goes on for the whole day
 
 
 def whose(sender: str, subject: str, what: str) -> str:
@@ -718,10 +747,12 @@ class Mailbox:
             raise OSError("fetch")
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
         m.lines = text_of(raw, own=True)
-        m.own, says, under = mail_gate.own(m.lines, m.subject)
+        m.own, says, m.rest, under = mail_gate.own(m.lines, m.subject)
+        m.whole = m.own
         more = len(raw) >= MAX_BYTES or len(m.own) > MAX_TEXT or mail_gate.apart(email.message_from_bytes(raw))
         m.cut, m.under = more or says, () if more else under
-        m.proven, m.own = school_dates.proof(raw), m.own[:MAX_TEXT]
+        end = _end(m.own)
+        m.proven, m.own, m.rest = school_dates.proof(raw), m.own[:end], f"{m.rest}\n{m.own[end:]}"
         return text_of(raw)
 
     def calendar_raw(self, m: Message) -> bytes | None:
@@ -1192,8 +1223,9 @@ class MailDates:
                     elif proven:
                         r.signed.learn(m)              # used first, learned after: signatures.py
                     if why:
-                        r.unread += ({"why": why, "sender": m.sender[:80], "subject": m.subject[:100],
-                                      "days": [d.isoformat() for d in days]},)
+                        r.unread += (_unread(why, m, days),)
+                    if m.unread or m.unread is not None and not why:       # one that stays is named above: only days to add
+                        r.unread += (_unread("rest", m, m.unread),)
                     r.found += [(m.message_id, m, f) for f in found]
                 r.last_uid = m.uid
             else:
@@ -1233,14 +1265,17 @@ class MailDates:
         """Whether this email gives a day to come; why it stays here all the same, or with none, when he should know
         (school_dates._WHY); and the days code can tell. Days in words count from the day it was sent, by his clock."""
         m.sent, title = m.sent.astimezone(ZoneInfo(self.tz)), mail_gate.title(m.subject)
-        school = self.school.lists(m) or mail_gate.about_school(m.sender, m.subject, m.own)
+        whole = m.whole or m.own               # what is sent ends sooner (_end), and nothing past that goes unchecked
+        school = self.school.lists(m) or mail_gate.about_school(m.sender, m.subject, whole)
         days, given = mail_gate.ahead(f"{title}\n{m.own}", m.sent, today)
         if given:                              # and stays all the same: mail_gate.py
-            words, children = f"{m.subject}\n{m.own}", self.school.children()
+            words, children = f"{m.subject}\n{whole}", self.school.children()
             why = "private" if (school or not children) and mail_gate.private(words) else "named" if mail_gate.names(words, children) else ""
+            more = mail_gate.ahead(m.rest, m.sent, today)[0]
+            m.unread = more if more or mail_gate.maybe(m.rest, m.sent, today) else None
             return True, why or school and ("unset" if not children else "" if mail_gate.many(m.own) else "one") or "", days
         if school and mail_gate.undated(title, m.own, m.sent):
-            return False, "undated", []
+            return False, "undated", mail_gate.ahead(m.lines, m.sent, today)[0]
         days, given = mail_gate.ahead(m.lines, m.sent, today)
         return False, "below" * given, days
 
@@ -1251,12 +1286,12 @@ class MailDates:
         out, left, until = [], [], self.monotonic() + CHECK_FOR_S
         listed, on = self.school.lists(m), self.school.option_on() and self.family_on()
         for f in found:
-            day = f.day.isoformat()
+            day, f = f.day, replace(f, listed=listed)
             if f.direct and not (listed and on):       # it can only be a card: no question
-                f = replace(f, direct=on, listed=listed)
+                f = replace(f, direct=on)
             elif f.direct:
                 try:
-                    f = school_dates.judged(m, f, self._second(m, f, found, today, r, until), found)
+                    f = school_dates.judged(m, f, self._second(m, f, today, r, until), found)
                 except Exception as e:                 # this date's trouble, not the email's
                     log.warning("a school date couldn't be checked: %s", type(e).__name__)
                     f = replace(f, direct=False)
@@ -1265,22 +1300,19 @@ class MailDates:
             else:
                 out.append(f)
         if left:
-            r.unread += ({"why": "class", "id": m.message_id or f"uid:{m.uid}", "sender": m.sender[:80],
-                          "subject": m.subject[:100], "days": sorted(left)},)
+            r.unread += (_unread("class", m, left),)
         if (listed or any(f.school for f in found)) and not any(f.change for f in found) and mail_gate.off(m.subject, m.own):
-            r.unread += ({"why": "off", "sender": m.sender[:80], "subject": m.subject[:100],
-                          "days": sorted({f.day.isoformat() for f in found})},)
+            r.unread += (_unread("off", m, {f.day for f in found}),)
         return out
 
-    def _second(self, m: Message, f: Found, found: list[Found], today: date, r: Read, until: float) -> dict | None:
-        """The second reader's answer on this date. None without one by `until`, or unasked: when its sentences alone make it a
+    def _second(self, m: Message, f: Found, today: date, r: Read, until: float) -> dict | None:
+        """The second reader's answer on this date. It isn't told the time the first one read. None without one by `until`, or unasked: when its sentences alone make it a
         card, or what this call can cost at most is more than the month has left."""
-        engine, asks = self.check_fn(), school_dates.hedges(m)
-        if engine is None or asks is None:
+        engine, (asks, why) = self.check_fn(), school_dates.asked(m)
+        if engine is None or why:
             return None
-        twice = f.at and sum((o.what, o.day) == (f.what, f.day) for o in found) > 1    # two children's times
         what = _HEAD.sub(chr(0x203a) + " ", _quoted(" ".join(f.what.split())))
-        user = (f"What: {what}{_clock(f.at) if twice else ''}\nDay: {f.day:%A, %B} {f.day.day}, {f.day.year}\n\n"
+        user = (f"What: {what}\nDay: {f.day:%A, %B} {f.day.day}, {f.day.year}\n\n"
                 f"{user_content(m, today)}{_numbered(asks)}")
         most = school_dates.worst_usd(user)
         if self.monotonic() >= until or sum(x.usd for x in r.spend) + most > self._left:

@@ -28,7 +28,7 @@ describe("a new item without its line", () => {
     r.inbox(["1.json", { id: "lap-add-1", from: A, ops: [add("P50"), { op: "take", item: "P50", for: "chat: porch" },
       { op: "note", item: "P50", text: "the switch is fine" }, { op: "pass", item: "P50", to: B }] }]);
     cycle(r.cfg);
-    expect(r.log().at(-1)).toMatchObject({ id: "lap-add-1", state: "done", owed: { count: 1, items: ["P50"] }, knows: ["line"] });
+    expect(r.log().at(-1)).toMatchObject({ id: "lap-add-1", state: "done", owed: { count: 1, items: ["P50"] }, knows: ["line", "thing"] });
     expect(r.holds().P50.holder).toBe(B);
     expect(r.upstream("state/notes/P50.md")).toContain("the switch is fine");
     expect(r.upstream(S)).toBe(LINES);

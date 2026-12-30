@@ -148,22 +148,26 @@ def ahead(text: str, sent: datetime, today: date) -> tuple[list[date], bool]:
     it gives any day that may be to come. A day that is today counts when it was sent before, or with a time to come."""
     first = sent.date()
     days = {d for d in coming(text, first - timedelta(days=1)) if d > first or later(text, sent)}
-    said = spoken(text, sent)
-    days = sorted(d for d in days | {day for day, sure in said if sure} if d >= today)
-    return days, bool(days) or any(day + _MAYBE >= today for day, sure in said if not sure)
+    days = sorted(d for d in days | {day for day, sure in spoken(text, sent) if sure} if d >= today)
+    return days, bool(days) or maybe(text, sent, today)
+
+
+def maybe(text: str, sent: datetime, today: date) -> bool:
+    """Whether the text gives a day that may be to come, and code can't tell which: "next Friday"."""
+    return any(day + _MAYBE >= today for day, sure in spoken(text, sent) if not sure)
 
 
 def said(text: str, sent: datetime, day: date) -> bool:
     """Whether the only day the text says in words is this one. A weekday alone is the next one, unless it was sent on that
-    weekday; which day "next Monday", "Mondays", "every Monday" or "in two days" is, code can't tell. Nor which day anything
+    weekday; which day "next Monday", "Mondays", "Monday week" or "in two days" is, code can't tell. Nor which day anything
     counts from in an email sent in the small hours: "tomorrow" at half past midnight is often the day it already is."""
     return sent.hour >= 4 and {d for d, _ in spoken(text, sent)} == {day} and (day - sent.date()).days < 7 and not re.search(
-        r"(?i)\b(?:next|every|each|in \w+ days?|the \d+(?:st|nd|rd|th)?|(?:\w+day|Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun)s)\b", text)
+        r"(?i)\b(?:next|every|each|in \w+ days?|the \d+(?:st|nd|rd|th)?|(?:\w+day|Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun)(?:s| week))\b", text)
 
 
 def off(subject: str, text: str) -> bool:
     """Whether an email says something is off or moved."""
-    return bool(_OFF.search(f"{subject}\n{text}"))
+    return bool(_OFF.search(" ".join(f"{subject}\n{text}".split())))
 
 
 def undated(subject: str, text: str, sent: datetime) -> bool:
@@ -243,7 +247,7 @@ def _ends(lines: list[str], i: int) -> bool:
     """Whether an older email starts on this line."""
     line = lines[i]
     return bool(_END.match(line) or _END.match(f"{line} {lines[i + 1] if i + 1 < len(lines) else ''}".strip()) or (
-        _HEADER.match(line) and sum(bool(_HEADER.match(x)) for x in lines[i:i + 6]) > 2))
+        _HEADER.match(line) and sum(bool(_HEADER.match(x)) for x in lines[i:i + 6]) > 1))
 
 
 def _plain(lines: list[str]) -> bool:
@@ -255,10 +259,10 @@ def _plain(lines: list[str]) -> bool:
                        for p in (_DAY, _SPOKEN, _VAGUE, _OFF, dates._DATE)))
 
 
-def own(text: str, subject: str = "") -> tuple[str, bool, list[str]]:
-    """The email's own words, on their lines, up to "--" or a closing word; and whether its dates have to ask, since words
-    were taken out that no reader is sent, or it passes on someone else's. Then, when nothing but the lines under its
-    signature makes them ask, those lines (signatures.py)."""
+def own(text: str, subject: str = "") -> tuple[str, bool, str, list[str]]:
+    """The email's own words, on their lines, up to "--" or a closing word; whether its dates have to ask, since words were
+    taken out that no reader is sent, or it passes on someone else's; and what was taken out. Then, when nothing but the
+    lines under its signature makes them ask, those lines (signatures.py)."""
     out, cut, under, quoted = [], [], [], False
     lines = [line.strip(" \t*\u00a0") for line in text.splitlines()]
     passed_on, skip = bool(_FORWARD.match(subject)), False
@@ -271,17 +275,15 @@ def own(text: str, subject: str = "") -> tuple[str, bool, list[str]]:
             cut.append(_THANKS.sub("", line) if closes else line)
             under, quoted = lines[i + 1:], not closes
             break
-        if line.startswith(">") and not passed_on or skip:
-            cut.append(line)
-        elif not (passed_on and (ends or _HEADER.match(line))):
-            out.append(line)
+        gone = line.startswith(">") and not passed_on or skip or passed_on and (ends or _HEADER.match(line))
+        (cut if gone else out).append(line)
     out = [x for n, x in enumerate(out) if x or n and out[n - 1]]
     out, call = _uncalled(out)
     call += "\n" + _uncalled([subject])[1]
     asks = (passed_on or any(re.search(r"\w", x) for x in cut if x != _QUOTED) or _says(call.splitlines())
             or any(len(re.findall(r"[^\W\d]{2,}", _unlinked(x))) > 3 for x in call.splitlines()))
     said = [x for x in under if x != _QUOTED and re.search(r"\w", x)]
-    return (re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), asks or bool(said),
+    return (re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), asks or bool(said), bare("\n".join([*cut, *under, call])),
             said if not (asks or quoted) and _plain(under) else [])
 
 

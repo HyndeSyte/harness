@@ -68,9 +68,32 @@ branch is up to date with `main` and these checks passed on it:
     since it rests on network lookups: it becomes required (in the pr check's list and the
     ruleset) once a week of its runs shows no network failures. The `secrets` scan honours a
     baseline, `.gitleaksignore` at the repository's root (one finding's fingerprint a line, each
-    under a `#` line with its reason), empty to start: the first full-history run after this lands
-    on `main` may surface old findings, and they are triaged into it (a real secret is revoked and
-    replaced, never listed). `tests.yml` has no push trigger (each pull request push runs it
+    under a `#` line with its reason), triaged from the first full-history run (a real secret is
+    revoked and replaced, never listed). Since Dec 28 both scans' `Baseline` step
+    (`.github/scripts/baseline_check.py`) holds it to the history: a scan with no baseline over the
+    head's whole history must find exactly its entries (a stale entry or an unlisted finding fails),
+    each entry's commit is behind the head and holds its file, and each reason is at least 20
+    characters ending with `[line:<12 hex>]`, the flagged line's hash at that commit
+    (`baseline_check.py --line-hash <commit> <file> <line> [<end line>]` prints it; a finding over
+    several lines is hashed over all of them). A fingerprint seen more than once in one scan fails
+    unless its reason states `[count:<N>]` before the tag. Since Dec 29 the step also scans the
+    history with gitleaks' allow markers ignored: every value only a marker hides must match an entry
+    of `.gitleaks-markers` (`<file>:<rule>:<line hash>` under a reason line), so a marked line whose
+    value changes or gains a second value fails until its entry is updated, and at its own commit it
+    must sit in a tests folder, never under `rootfs/`, with `TESTONLY` on the line. The scan's JSON
+    report must agree with its exit status. The check proves the baseline and the inventory match the
+    history; it does not prove a value is fake. A person reviews every new or changed baseline or
+    inventory entry (the line at its commit, the reason) before it lands. No path is exempt from the
+    scan, docs/ included.
+
+    A stale entry after a rebase (the rebase rewrote the commit a baseline entry names, or a
+    conflict changed a marked line): run `python3 .github/scripts/baseline_check.py --gitleaks
+    <gitleaks 8.28.0>`, which names each stale entry and each finding not listed; look at each such
+    line at its new commit (`git show <commit>:<file>`) and confirm it is the same made-up value;
+    rewrite the entry (the fingerprint as the check prints it, or the inventory's hash) with a fresh
+    tag from `--line-hash`, keeping its reason; drop an entry only when the check calls it stale and
+    nothing it excused is left; run the check again until it is clean; and say in the pull request
+    which entries changed, so they are reviewed like new ones. `tests.yml` has no push trigger (each pull request push runs it
     once); `.github/workflows/secrets-main.yml` (job `main-history`, not required) runs the same
     pinned, hash-checked scan over `main`'s whole history on each push to `main`, or by hand.
 
@@ -255,10 +278,17 @@ from the `main` it judged. It fails closed: only an explicit yes lets the review
 error, timeout, missing commit, shallow copy or answer in an unexpected shape refuses. What it checks
 (round 1 of its own review made each exact):
 - R is an ancestor of H and on H's first-parent line within 50 commits; each commit between is a merge
-  with exactly two parents, its second on `main`, or a one-parent commit, and at least one is a merge.
+  with exactly two parents, its second on `main`, or a one-parent commit. Or R was joined in from the side
+  (Cain 0.35.43): then every commit that neither R nor `main` has, at most 50, is a merge of two parents, each on
+  `main`, in R's history, or another such merge, and R isn't in `main` yet. One newest `main` holds every other one
+  merged and the one R came from. Each such merge is held to the rules below, and its exempt files are all git's own
+  merge, or byte for byte what is asked of H below, for the part of R and the `main` that merge holds. H is still
+  held to a fresh merge of R with that newest `main`. A step added after the review isn't taken in this shape.
+- The messages and authors of the merges and commits made after the review are not checked, in either shape.
 - Every three-way merge uses the one base `git merge-base --all` gives; a criss-cross refuses.
 - The exempt paths come from the base, R and that `main` only (never from H): for each App above,
-  exactly `<app>/config.yaml`, `<app>/Dockerfile` and `<app>/CHANGELOG.md`. Any conflict
+  exactly `<app>/config.yaml`, `<app>/Dockerfile` and `<app>/CHANGELOG.md`, and for Harness its
+  `__init__.py` (its `__version__` line alone may differ). Any conflict
   `git merge-tree` reports elsewhere (contents, rename/delete, modify/delete, mode, binary) refuses, on
   every merge of the chain and on R merged with `main`.
 - Whole tree entries (mode, type, object) are compared: every other path in each merge equals git's own
@@ -267,6 +297,27 @@ error, timeout, missing commit, shallow copy or answer in an unexpected shape re
   gitlink, rename or git's conflict markers there refuses.
 - Every git call runs with attributes from the empty tree and config pinned, so no `.gitattributes`
   (a `merge=union` driver, say) or config can steer the result.
+A step added after the review. The step normally goes in before the last review (Build step 3). When R has
+none for an App (Cain or Harness, no other) whose shipped files it changes, H may still carry one, for one
+App only, and only this: that App's version exactly one patch step above the newest `main` H merged (R's
+own `main` when it merged none), the same on its Dockerfile's label, and one new section headed with it on
+top of that `main`'s `CHANGELOG.md`, every byte below unchanged. It may sit in its own commit or in the merge, and a later `main`
+asks for a new number the same way. Each commit on the way holds the step's files to the same rules, its number
+(and its section's heading) only R's, the `main` merged by then, one patch step above it, or H's. Harness says its number once more, on the one line `__version__ = "X"` of
+`harness/app/harness/__init__.py`: that line is held to the same number, here and when a reviewed step is
+renumbered, and any other change to that file refuses. Every other file is held to the rules above; the
+refusal names the file. A merge of a `main` the reviewed head already has refuses beside a step. No review read the section, so it must be one to 8 lines, each `- ` and plain words:
+unaccented letters, digits, spaces and `.,;:!?'"()/%+$-`, no link, web address, file name, path (a slash at a word's start, after one, or between two, but for and/or,
+yes/no, on/off, n/a, w/o and digits/digits like 24/7) or `:emoji:`, at most
+1000 characters. Those are rules of form: ordinary words pass, other words about a review among them, and only a sentence that
+reads as a review's verdict ("Reviewed:", "Gemini approved this") is refused for what it says. The Ship card shows the section whole, word
+for word, as a quotation with the mark on every line, between a heading of the card's own (the App's own words
+about itself, added after the review, checked by no reviewer) and a line that ends it; if it can't, there is no card. Only a clean review may be followed by a step: every reviewer approved, OpenAI and
+Gemini both among them, neither stood in for by Claude (so one that failed and left no line refuses it too), and
+the same for every review on record of that head, at least one of them still there at the tap; never a cut check.
+Reviews that can't be read at the tap leave it waiting to try again; an unclean one or a cut check refuses it. The record keeps no trace of a review that
+ended incomplete, or of one over 30 days old, so the link can't refuse for those. Two Apps that both lack one
+need a review, also when the head steps only one of them.
 A head H already in `main` (it landed but never installed, so its card is shown again, Cain 0.20.2)
 is judged the same way against the `main` it landed on, never against `main` now or its history (a
 fast-forward can put a side branch on `main`'s first-parent line and hide a real merge of `main`): the
@@ -376,6 +427,7 @@ above, which is off.
 3. Bump the App's `version` in its `config.yaml` (patch for fixes, minor for new
    behavior) and add a section at the top of its `CHANGELOG.md`: what Dane will notice,
    in plain words, a few bullets, no em dashes. The CHANGELOG is shown in Home Assistant.
+   Do this before the last review: what the link takes after it is narrow ("A step added after the review").
 4. Run the tests:
    - Python: `python -m pytest -q -p no:cacheprovider` from the repo root.
    - Cain: `bun test cain/tests` (install Bun if missing).
@@ -385,8 +437,12 @@ above, which is off.
      (with the gitleaks already there; with none it says the scan did not run); a Build runs
      it by hand. A finding names the file and line, never the value. In a commit not yet
      pushed it is fixed in that commit (rewrite it locally, take the value from the fakes
-     above); never list a new made-up value in `.gitleaksignore` to get past it. That file is
-     only for a value already pushed, under the owner's Nov 19 rule.
+     above); a made-up value a test must spell out (a public RFC sample, a file hash) is marked
+     on its own line with a comment `TESTONLY: <why>,` then gitleaks' inline allow marker (its name,
+     a colon, `allow`; `tests/test_secret_baseline.py` keeps it to test folders), never by file or folder,
+     and gets an entry in `.gitleaks-markers` (`baseline_check.py --line-hash` gives its hash).
+     Never list a new made-up value in `.gitleaksignore` to get past it: that file is for history
+     only, a value already pushed, under the owner's Nov 19 rule, with its line hash.
    - A change to Cain's managed settings (`cain/rootfs/opt/cain/settings.json`) also needs
      the connector check, `cain/tools/connector-check.sh`, which CI can't run (no signed-in
      account; `cain/docs/connector-check.md`). Cain runs it himself on the live server (the
@@ -418,7 +474,8 @@ above, which is off.
    `main`'s, the same kind of step, on the `version:` line of its `config.yaml` and the
    `io.hass.version` label of its `Dockerfile`, and resolve its `CHANGELOG.md` by putting the
    change's own section, word for word, on top of `main`'s new ones with its heading renamed to
-   that version. No other edit, not even a typo. Then refresh the description's round line
+   that version. A change reviewed with no step gets one here, by the rules of "A step added after the
+   review" above. No other edit, not even a typo. Then refresh the description's round line
    (step 6: the heading is part of its hash) and wait for the checks.
 11. When several reviewed changes wait to land, a laptop session prepares them ahead:
    `bun cain/tools/ship-queue.ts <list>`, the list holding `<pull request> <reviewed head>` a line in the

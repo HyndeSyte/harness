@@ -324,17 +324,31 @@ however many. With a site that answers nothing else for good, the message stands
 takes; nothing in the App ends it sooner. By hand, `/opt/cain/notice.sh clear sitecalendar` in the App's container
 takes the message down and leaves the note. The log says each reason once. (surface/README.md, His calendar.)
 
-**Reminders on your phone.** The option `site_reminders` is `off`, as it ships, or `dry`: the App works out when your site
-would remind you, sends it those minutes marked as a dry run, and counts them. No reminder is sent; turning them on isn't
-offered yet. Saving keeps your choice, and it counts once you restart this App; until then a dry run goes on, and its minutes
-keep going to your site. While your choice can't be read, or isn't one of the two, nothing goes.
+**Your open things on your site.** The App reads `state/life.json` in its copy of your record every minute, seals the list for
+the devices you added, and sends it to the site when it changes and about once an hour. The record's own numbers and proofs
+stay home. A file that is gone, broken or can't be read sends nothing: the site keeps the last list with its time showing,
+the log says why once, Cain, who writes the file, is told, and after 20 minutes so are you. Only a file that was never there is quiet. A thing the site wouldn't take is left out
+and counted, and Cain is told its place and field, never its words. All that is said above of the calendar's sending, its
+alarm and a removed device holds here too, with three differences: the note is `/data/link/life-for.json`, the alarm is
+`sitelist` (`/opt/cain/notice.sh clear sitelist`), and a late update is told after 20 minutes, not 10, and only while the
+calendar's alarm isn't already up, so a site that is down is one message. (surface/README.md, His open things.)
+
+**Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
+your site is to remind you and sends it those minutes, and your site reminds you on your iPhone. That works only once your site
+accepts reminders: until then none come, and you are told. With `dry` it sends them marked
+as a dry run and counts them, and no reminder is sent. Saving keeps your choice, and it counts once you restart this App; until
+then the last one goes on. While your choice can't be read, or isn't one of the three, nothing goes.
 Each event has the minutes your own calendar has for it, of several, the one nearest its start. With a drive to it, they
 count back from when you leave, the event's start less the length of the drive, so 0 minutes means "leave now". A drive
 that begins at another time, as for a flight you are early for, brings one more, your minutes before that drive. An event
-you set to no reminder, an all-day one, and the drives themselves get none. Two with the same reminder minute and the same start are
+you set to no reminder, an all-day one, and the drives themselves get none. One you changed just now keeps the minutes it had until they
+are read again. Two with the same reminder minute and the same start are
 one reminder. A calendar that Harness couldn't read whole changes nothing: the last whole one stands, and Cain hears after 10 minutes.
+The same goes once one was last read whole over 45 minutes ago, whether or not days still come. If your reminder times can't be read, each
+event keeps the ones it had, and one that is gone has none. One the App doesn't know, as when the calendar App gave each a new key, gets
+those of the ones gone from the same start; that is a guess, so with reminders on you hear of it.
 
-In a dry run, beside each calendar and once an hour, the link sends the site a signed list for the next 7 days: for each alert the minute it is due
+With `dry` or `on`, beside each calendar and once an hour, the link sends the site a signed list for the next 7 days: for each alert the minute it is due
 and the minute its event starts (or its drive, or a day after the alert, if that is sooner), and nothing else, no title, place or
 calendar. Each list has a later number than the last and names the site's store it is for. The site takes no other, so no earlier list
 can undo a later one. The minutes go by the site's clock, so a wrong clock on the Pi moves none.
@@ -346,17 +360,34 @@ At a site that keeps no list nothing would remind you while the App starts, so o
 with no minute in the question. No list goes as on until the site has said that it keeps one; after a no it goes as a dry run. A site
 that says yes and then no isn't tried with on again for an hour. With reminders on, a list also goes each minute while one that is due
 hasn't been said sent, from half a minute after its time.
-Off is sent only when there is something to end: with no word there, or the word off, nothing goes and nothing
-is asked. If the App's folder is lost in a dry run, a later off isn't sent: the list runs out by itself within 7 days
-and alerts nobody. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
+Two alerts come to your phone. "Reminders may still be on": you turned them off, the word above says they were on at your site, and it hasn't
+said otherwise in 2 minutes; another says when it's done. "Your reminders can't be relied on right now": they are on, and the word above
+can't be read or written, so no list goes (after 2 minutes); or for 10 minutes no list was taken and a reminder came due meanwhile, a
+calendar of yours wasn't read whole, your reminder times can't be read and an event is new, or is gone while another is new (or, after 15 minutes, none were read since
+the start), your choice in the options can't be read, or the site keeps no list. Another says when your site has them again. If the script that sends them fails, it is run again, within minutes and then each hour.
+An error in this part of the App, or a try that hangs, for 10 minutes gets you the same alert, and Cain a line, that one with any choice.
+You get it too after 7 minutes in which your site hasn't said what your phone showed, if a reminder came due in them. A restart of the App
+doesn't start these minutes again: with reminders on it keeps the time all was last well, to 5 minutes, and whether one came due that nobody confirmed, in `/data/link/reminders-well`.
+That counts only if the App was running until 10 minutes before the start. If the script fails 3 times in a row, Cain gets a line.
+The word can be lost with the App's folder, or be an old one from a backup. So with no word there, or the word off, the site is still sent
+an off after each start, once, and then each hour until it has said so. You hear nothing of that unless the site says they are on; Cain
+gets one line after an hour without it saying off, whatever came instead. One answer is no fault: a site that has no part for
+reminders yet, while `/data/link/reminders-ever` says that no list ever went as on. It is asked each hour too. If that file is lost
+with the folder, reminders may have been on, and Cain gets his line. A backup from before they were first on brings the file back
+as it was then: after one is put back, such a site is no fault either, though reminders were on since. With no tokens for a site set up, nothing is asked. After a start no list with minutes goes until your calendar has come with your reminder times, so the site keeps the list it has.
+
+With reminders on, the App asks your site each minute which of them no iPhone of yours has confirmed. One still open 4 minutes after it
+went is told you by Home Assistant and your bot: "Your phone hasn't confirmed a reminder", with the time to look at in your calendar, or without it if the App doesn't know it. It is
+tried each minute until one of the two takes it or the site closes the reminder, and comes once, but after a restart of the App
+it can come again. It can also come for one you did see, when your phone's word didn't reach the site. The log has no times of these, and Cain hears only how many ended unconfirmed.
 
 Cain gets a line when what should be at your site hasn't been taken for 10 minutes, whatever the reason, with the latest one, and another
 when the site has it as you chose it (not if the App restarted in between). With reminders on he gets it for two more: a new event while your
-reminder times can't be read, so that it has no reminder, and, 15 minutes after a start, no calendar with them yet. A line that can't reach him waits and
+reminder times can't be read, or one gone then, so that a reminder may be missing or wrong, and, 15 minutes after a start, no calendar with them yet. A line that can't reach him waits and
 goes again, after a minute and then slower, so one may reach him twice. Past 50 the oldest goes, an outage's beginning only with its
 end, and neither if he may have the beginning already; the log has each. He gets one too, once each time it begins, when the Pi's clock is over
 2 minutes off the site's, when an error of the App's own stops a part of this, and when your own reminder times (your calendar App's page, Your reminder times) come no more: each
-event then keeps the minutes last read, and a new one has none. If none have come in a dry run's first half hour, he hears that
+event then keeps the minutes last read, and a new one may have none. If none have come in a dry run's first half hour, he hears that
 as well. The log has one line of counts for each day of a dry run that had any, and no times. A restart loses the day's count so far.
 
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
@@ -575,11 +606,73 @@ updates are shorter than 5 minutes and say nothing.
    `gemini_api_key` (Google AI Studio, prepaid, auto-reload off),
    `perplexity_api_key` (Perplexity API, prepaid, auto-reload off),
    `anthropic_api_key` (Claude Console, in the organization linked to your Claude plan,
-   so it uses the plan's monthly API credit). Save and restart the add-on.
+   so it uses the plan's monthly API credit),
+   `openrouter_api_key` (OpenRouter, prepaid, auto top-up off; the trial reviewer below). Save and restart the add-on.
 3. Caps: `review_limit_usd` per review; `gemini_monthly_usd`, `perplexity_monthly_usd`,
-   `anthropic_monthly_usd` and `codex_monthly_runs` per month.
+   `anthropic_monthly_usd`, `openrouter_monthly_usd` and `codex_monthly_runs` per month.
 
-A seat with no key or sign-in is simply off; Cain is told once, with the fix.
+A seat with no key or sign-in is simply off; Cain is told once, with the fix. The trial reviewer is off without a word.
+
+### The trial reviewer (since 0.35.35)
+
+With `openrouter_api_key` set, the first full review of a pull request that Gemini reads too gets one more reader: Kimi,
+GLM, Grok, Nemotron or DeepSeek, in turn by the review's id.
+
+- **Public text only.** The review service reads the change from GitHub with no login and sends that, with a fixed
+  question. Nothing of the brief goes. A line with a private term is left out, and a change
+  that holds one of the App's own secret values isn't sent.
+- **Hosts that keep nothing.** Each call asks for zero data retention and no training, and names the hosts that promise
+  both. With no such host, nothing is sent. It never moves to another model.
+- **Scored, never gating.** Its findings are at the end of the review's file under its model's name. They count for no
+  verdict, no independent family and no fix round. `review.sh useful <id> router <n>` scores them.
+- **It holds nothing up.** It reads beside the others, and a finished review waits for it 20 seconds at most. What comes
+  later goes into `trial.md` beside the review's file. A restart ends it.
+- **Its own money.** `openrouter_monthly_usd` (5), never above `gemini_monthly_usd`. A call's worst case is set aside
+  first. It is asked once, and given up after 4 minutes. It is skipped unless `review_limit_usd` still
+  holds the others' worst cases and one more call. It isn't in the cost a review shows and never counts against the
+  other reviewers, so a review can pass that limit by this one call at most.
+
+### Which model reads what (since 0.35.33)
+
+One table, `review/models.ts`, says which model each reviewer uses in each kind of round, how hard it thinks and
+whether it runs. Nothing else in the review service names a model.
+
+| Reviewer | First round | Later, fix-only rounds | Cut check | Costly to undo |
+| --- | --- | --- | --- | --- |
+| OpenAI (the model your ChatGPT plan picks) | high effort | medium | medium | high |
+| Claude (Opus) | high | medium | never | high |
+| Gemini | low, the Flash model | only when OpenAI is down | only when OpenAI is down | the big model |
+| Perplexity | only when facts are needed | the same | never | the same |
+
+When OpenAI is down in a later round, Gemini answers instead and counts as an independent reviewer; Claude
+stands in only if Gemini is down too. A decision that is costly to undo still needs OpenAI and Gemini both, in every
+round. A brief that names its reviewers keeps them. OpenAI's model isn't set here, only its
+effort. Each review's record says which model and effort every
+reviewer it called was set to, a failed one too.
+
+**The picker (since 0.35.36).** `review/picker.ts` can read a list, meant for `state/models.json` in the record: the models
+we know, and for each review job the approved ones in order, the leader first. In 0.35.36 nothing calls it yet, and the
+table above answers every review. Each reviewer takes its own vendor's models in that order. A model we aren't connected to can be in the list, but never in an order. What text a connection may take, the
+spending limits, the connections and who must answer are set in the code, and an entry that tries to change them is dropped
+and named. One check stands before every model, the table's own too: its text is allowed there, its vendor still lists
+it, the text fits, and the most it is estimated to cost fits what is left. There are two exceptions to "still lists it": the
+table's model may answer while its vendor's list has never been read, and OpenAI's own default has no name to look for. A
+model that only a limit stops is named as stopped, never sent. A model whose price isn't in the code counts at $10 and $50
+per million tokens, whatever the list says below that. Without a usable list, the table above answers.
+
+Since 0.35.37 the runner picks for the whole round in one step. A costly-to-undo review that can't have two outside
+families ends incomplete before anything is sent, and Cain is told. The most each call could cost is set aside while it is
+out. A refused or gone model is followed by the next in order, which counts as a try. Each switch after a failed try, or away from a
+reviewer that is down, is counted by reason in the review's result and the month's spend file. A model passed over before
+any try isn't counted there; the result says why it was passed over. The result also names the models we aren't connected to.
+
+Once a day the App asks each service for its own list of models (`review/vendors.ts`). A failed check keeps the last good
+answer and is tried again an hour later; a model missing from a good answer isn't used. What changed, a price step within
+14 days and a list older than 8 days are kept in `/data/review-models.json` and told to Cain, 30 at a time; one that
+couldn't be sent goes with the next check.
+
+Cain himself is set to high effort, and shortens his history at about 400,000 tokens, a guard against very long ones. His helpers use
+Sonnet unless he, or the helper's own file, names another model.
 
 ### The privacy backstop (since 0.18.1)
 
@@ -1032,8 +1125,11 @@ the update. `/data/trust/c1check.json` holds the check that runs as `cain` at ev
 
 Nothing of Cain's runs unchecked, and no stop is silent. The App stops him when a check of
 his own user finds a breach, when the move stops part way, when his start state is damaged,
-or when its safety setup doesn't check out at start; it pauses him (not a breach) when that
-check can't finish, and tries it again every 10 minutes until it does. If his session keeps
+when its safety setup doesn't check out at start, or, at a start as his own user, when his managed settings in the
+update aren't the ones it was built with (their hash is made when the image is built). The old way's starts don't check
+that hash. On the first switch to his own user, a mismatch fails the switch before it installs his rules: the switch is
+undone, he runs the old way, and you are told of the failed switch. It pauses him (not a breach) when the check of
+his own user can't finish, and tries it again every 10 minutes until it does. If his session keeps
 ending soon after it starts, the App keeps starting it again, and says so at the third time.
 If a question waits on his screen, where no one answers it (one of Claude Code's own, or his
 own asked there by mistake), he can't take a message until it's answered: the App presses Esc
@@ -1717,6 +1813,7 @@ and `remove`:
 | `row-add` | `item`, `cells` | Adds a row at the end of the open table, `Since` today. Needs `Item`. Refuses an ID in use, or one used before in Done. Anyone may add a row. |
 | `row-close` | `item`, `evidence` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. |
 | `line` | `item`, `set`, `base?` | Writes the item's line in `state/surface.md`, what he reads on his site, and stamps its Written with the keeper's time. `set` covers `Area`, `Theme`, `Title`, `Status`, `Waits`, `Done`, `Move`, `Asked`; the columns it leaves out stay, and an item with no line gets one. An empty `set` says the line was read again and is still true. `base` is the row's hash as read, needed when the row was open before the request. Every other line stays as it is, so two requests on different lines both land. Refused, with the reason: a line the site's own check won't take, one naming an item id, a file, a pull request or a commit, or one for an item that isn't open. It needs no hold. |
+| `thing` | `item`, `set`, `was?`, or `new` | Changes one of his open things in `state/life.json`, the list his site shows. `set` names only the fields that change (the fields of `Thing` in `surface/shared/life.ts`, and `proof`, which stays home); null takes one out. An item with no thing gets one. `was` is the id the thing had before, when an item goes on under a new one; `new` makes a thing with no item, under the next N id, named in the outcome. A change of who, when, by, back, next or end stamps `moved`; `end` stamps `ended`. Ending the thing of an item in `state/later.md` takes that row out. No hold needed. |
 | `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`; upper-case hex is read in lower case), `state` is `open` (an open row) or `done` (a row in Done, and not open). IDs are matched in any case here: two open rows that differ only in case are a conflict for `hash` and `open`, and one still open in another case is not `done`. Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. A note in a request whose `expect` fails is dropped with the request, so a writer sends his words in a request of their own. |
 
@@ -1778,6 +1875,12 @@ and `remove`:
   `reason` and a line to Cain name an item whose brought-back line was taken off. When `state/surface.md` can't be read as one table, or a line would take it over 200 KB, nothing
   else stops: the `line` op is set aside, the rest lands, and the outcome says why (the check-in too, for a file that
   can't be read).
+- **His open things.** An item a request closes, or takes out of `state/later.md`, ends its thing (done, that day) in the same
+  request. An open item or a put-off one outside Dry dock with no thing, or with one that says otherwise (ended while its row is open,
+  shown as work of now while it is put off, open while its row is gone), stops nothing: the outcome names it under `things`, and
+  the check-in lists every one. A request that would leave `state/life.json` as something his site would not take whole is refused
+  with the field and its place. With no file nothing changes; with one that can't be read, `thing` ops are set aside and the rest lands.
+  At 200 KB the things that ended over 90 days ago go first.
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is
   changed only with a `put` of the whole file.
 - Every change to `state/PENDING.md`, `put` included, is checked row by row: a row

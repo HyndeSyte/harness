@@ -2,7 +2,8 @@
 # The start's locks (C1 plan 3.2, 3.11, 3.12), run as root before anything of Cain's:
 #   lock.sh run       /run/cain's folders and those beside it (nginx's, the Discord server's), Cain's
 #                     keys, s6's saved environment root's only, the App's options 0600. Every start, every state.
-#   lock.sh managed   his rules into /etc/claude-code, read back and checked by hash.
+#   lock.sh settings-hash  the managed settings match the hash recorded when the image was built.
+#   lock.sh managed   that, then his rules into /etc/claude-code, read back and checked by hash.
 #   lock.sh data      the owners and modes of section 3.2 for /data (after the switch); any
 #                     other entry of /data is closed to everyone but root.
 #   lock.sh verify    what uid 1000 can read under /data, /run/cain and /run/cain-outbox is exactly
@@ -15,6 +16,14 @@ set -uo pipefail
 umask 027
 die() { echo "[c1] lock: $*" >&2; exit 1; }
 sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+# The managed settings as built (own-user review, point 4): the hash is made from the shipped file at
+# build (Dockerfile). A mismatch stops the start, told through Home Assistant and his bot.
+settings_hash() {
+  local rec
+  rec="$( { tr -cd '0-9a-f' < "$OPT/settings.sha256"; } 2>/dev/null | cut -c1-64)"
+  [ "${#rec}" = 64 ] || die "no hash of the managed settings was recorded when the image was built"
+  [ "$(sha "$OPT/settings.json")" = "$rec" ] || die "the managed settings aren't the ones the image was built with"
+}
 OPT="${C1_OPT:-/opt/cain}"
 D="${C1_DATA:-/data}"
 
@@ -65,7 +74,11 @@ run)
   else rm -f /run/cain/keys/handover.key.tmp; echo "[c1] lock: no bot token yet, so no handover key" >&2; fi
   chown root:cain /run/cain/keys/*.key 2>/dev/null; chmod 0640 /run/cain/keys/*.key 2>/dev/null
   ;;
+settings-hash)
+  settings_hash
+  ;;
 managed)
+  settings_hash
   install -d -m 0755 -o root -g root /etc/claude-code || die "no /etc/claude-code"
   install -m 0644 -o root -g root "$OPT/settings.json" /etc/claude-code/managed-settings.json
   install -m 0644 -o root -g root "$OPT/CLAUDE.md" /etc/claude-code/CLAUDE.md

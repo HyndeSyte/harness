@@ -25,7 +25,7 @@ def comes(s, name, under=SIGN, *, at=None, **kw):
     n = len(s.inbox.mail) + 1
     arrives(s, f"{name} news", f"The {name} is on December {n}.\n\n{under}", item(name, f"2026-12-0{n}"),
             sent=f"Wed, 21 Oct 2026 08:{n if at is None else at:02}:00 -0400", **kw)
-    [buttons] = [b for _, b in told(s)]
+    [buttons] = [b for _, b in told(s) if b]                                              # a line on a day that was cut off has none
     assert buttons in (["Undo"], ["Apply", "Leave it"]) and any(name in x for x in family(s)) == (buttons == ["Undo"])
     return buttons == ["Undo"]
 
@@ -120,7 +120,8 @@ def test_what_was_learned_and_the_mark_that_it_was_read_are_saved_together_or_no
     "> Room 4", "---- Forwarded message ----", "On behalf of Ana, Bo wrote:", "---- Original message ----", NOTICE])
 def test_a_line_with_a_day_a_change_a_quote_or_a_notice_asks_however_often_it_came(s, line):
     under = f"{SIGN}\n{line}"
-    assert mail_gate.own(f"Hats on.\n{under}") == ("Hats on.", True, [])
+    words, asks, rest, lines = mail_gate.own(f"Hats on.\n{under}")
+    assert (words, asks, lines) == ("Hats on.", True, []) and mail_gate.bare(line) in rest
     assert [comes(s, x, under) for x in ("bake sale", "book fair", "art show")] == [False] * 3 and not s.ledger.get_meta(META)
 
 
@@ -136,8 +137,42 @@ def test_only_what_stood_under_a_signature_and_was_all_that_asked_is_learned(s, 
 
 def test_other_reasons_to_ask_stay_with_a_signature_he_has_had_before(s):
     assert [comes(s, "bake sale"), comes(s, "book fair")] == [False, True]
-    for name, before in (("art show", "> When is it?\n\n"), ("spring play", f"{NOTICE}\n\n"), ("hat day", "Bring a coat. " * 500 + "\n")):
+    for name, before in (("art show", "> When is it?\n\n"), ("spring play", f"{NOTICE}\n\n"), ("hat day", "Bring a coat, " * 500 + "a hat.\n")):
         assert not comes(s, name, before + SIGN)
+
+
+def cut_off(s):
+    """The lines on a day in a part that wasn't sent, since the last email came."""
+    return [x[1] for x in s.last if "a part that isn't sent to be read gives a day too" in x[1]]
+
+
+def test_a_known_signature_with_a_day_under_it_asks_teaches_nothing_and_the_day_is_said(s):
+    assert [comes(s, "bake sale"), comes(s, "book fair")] == [False, True] and not cut_off(s)
+    kept = s.ledger.get_meta(META)
+    assert not comes(s, "art show", f"{SIGN}\nThe office is closed December 17")
+    [line] = cut_off(s)
+    assert "Thu Dec 17" in line and s.ledger.get_meta(META) == kept and comes(s, "spring play")
+
+
+def test_a_known_signature_clears_nothing_when_the_words_were_cut_for_length_and_a_day_past_the_cut_is_said(s, monkeypatch):
+    sent = spy(s, monkeypatch)
+    assert [comes(s, "bake sale"), comes(s, "book fair")] == [False, True]
+    kept = s.ledger.get_meta(META)
+    assert not comes(s, "art show", "Bring a coat, " * 400 + f"a hat.\nThe quilt fair is on December 18.\n\n{SIGN}")
+    [line] = cut_off(s)
+    assert "Fri Dec 18" in line and "quilt" not in str(sent) and s.ledger.get_meta(META) == kept
+
+
+def test_an_older_email_with_two_header_lines_under_a_known_signature_asks_and_teaches_nothing(s):
+    assert [comes(s, "bake sale"), comes(s, "book fair")] == [False, True]
+    kept, older = s.ledger.get_meta(META), f"{SIGN}\nFrom: Ana\nTo: Bo\nBring hats"
+    assert [comes(s, x, older) for x in ("art show", "spring play", "hat day")] == [False] * 3 and s.ledger.get_meta(META) == kept
+
+
+def test_the_lines_under_a_signature_are_in_what_was_taken_out_also_when_they_can_be_learned():
+    assert mail_gate.own("Hats on.\n> Hm\n-- \nMs. Lane\nRoom 4") == ("Hats on.", True, "> Hm\n--\nMs. Lane\nRoom 4\n\n", [])
+    words, asks, rest, lines = mail_gate.own(f"Hats on.\n{SIGN}\nTo: all")                 # one header line is no older email
+    assert (words, asks, lines) == ("Hats on.", True, ["Ms. Lane", "Room 4, the red door", "To: all"]) and all(x in rest for x in lines)
 
 
 def test_only_salted_hashes_are_kept(s):

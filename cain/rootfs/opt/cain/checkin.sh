@@ -499,6 +499,11 @@ case "$owed" in
   unread) lead="${lead}The lines for his site can't be read as one table (state/surface.md), so no new item reaches it: repair that file. " ;;
   *) lead="${lead}Open items with no line on his site: ${owed}. Write each with a line op (Your record); a line needs no hold, so those others hold too. " ;;
 esac
+# The same for his open things (state/life.json; record/main.ts thingsNow): none, or one that says otherwise than its row.
+things=$(jq -r '.things | objects | (if ((.count | numbers) // 0) > 0
+          then "Items whose thing in state/life.json is missing or says otherwise than the record: \(.count) (\([.items[]? | tostring | gsub("[^A-Za-z0-9._-]"; "")] | .[:20] | join(", "))). Put each right with a thing op (Your record), no hold needed. " else "" end)
+          + (if .why then "His site can'"'"'t take all of state/life.json (\(.why | tostring | gsub("[^A-Za-z0-9 .,:_()\\[\\]-]"; "") | .[:160])): repair that. " else "" end)' "$holds" 2>/dev/null)
+lead="${lead}${things}"
 # Next to them, the notes others left on Cain's items (every item no one else holds),
 # only those after the newest one a check-in already listed, so none comes twice. The
 # keeper's notes lead each row with its item:  P41 | <when> | <from> | <the note> |

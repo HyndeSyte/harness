@@ -7,6 +7,11 @@
 #   CAIN_MODE=own   the new way (C1): run as his own user by as-cain, his home /data/cain, the
 #                   pinned plugin from the image's seed, whose channel runs through the broker.
 #   CAIN_MODE=old   the old way, as root, as 0.11.0 ran.
+# Maintenance mode (own-user review, point 5): no session while the switch's mark stands (c1/cutover.sh).
+if [ -e "${CAIN_MAINTENANCE:-/run/cain/maintenance}" ]; then
+  echo "$(date -Is) session.sh refused: the switch to his own user is under way" >&2
+  exit 75
+fi
 if [ "${CAIN_MODE:-}" = own ]; then
   export HOME=/data/cain CLAUDE_CODE_PLUGIN_SEED_DIR=/opt/cain/plugin-seed DISABLE_AUTOUPDATER=1
 else
@@ -16,6 +21,11 @@ fi
 # request, and the App types only into an empty box (prompt-state.sh), which one would fill. The
 # variable outranks any setting (Claude Code's docs, "Turn prompt suggestions off").
 export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
+# The model his helpers (subagents) use when neither he nor the helper's own file names one. Claude Code has no settings
+# key for it (read 2026-12-27).
+export CLAUDE_CODE_SUBAGENT_MODEL=sonnet
+# His history is shortened at this many tokens, a guard against very long ones.
+export CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000
 # The outside heartbeat's URL is the security watch's alone (services.d/cain/run): never Claude's.
 # No xtrace around it (third round), put back as it was after.
 case $- in *x*) hb_xtrace=1 ;; *) hb_xtrace= ;; esac
@@ -36,7 +46,8 @@ if [ "${CAIN_MODE:-}" = own ]; then
     sid=(--session-id "$id")
   fi
 fi
-claude "${sid[@]}" --permission-mode auto --channels plugin:discord@claude-plugins-official
+# His own effort is given here, for this session: as a variable it would beat a helper's own too.
+claude "${sid[@]}" --effort high --permission-mode auto --channels plugin:discord@claude-plugins-official
 rc=$?
 echo "$(date -Is) claude exited ($rc): the App starts his session again, and checks it first" >&2
 # Its exit code, for the run script's count of early exits (Cain 0.14.0, probe/core.ts endKind):

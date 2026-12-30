@@ -85,14 +85,15 @@ import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollm
 import { linkRoutes, rootFetch } from "./http";
 import { SITE_HOST, SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
 import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer, SiteCalendar } from "./calendar";
-import { Reminders, reminderState, TICK_MS } from "./reminders";
+import { LIFE_FILE, lifeLine, LOOK_MS, readLife, SiteLife } from "./life";
+import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
 import { KEY_DIR, keyIdOf, readNoFollow } from "../feed/side";
 import { feedEnable } from "./feedtap";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
-import { capPaths, clearAlarm, raiseAlarm, selfCheck } from "../capfiles";
+import { capPaths, clearAlarm, NOTICE, raiseAlarm, selfCheck } from "../capfiles";
 import { countStarts, recordStart } from "../other-cap";
 import { guard, paths as guardPaths } from "../guard";
 import { gatewayHealthy, writeGatewayMark } from "./health-gate";
@@ -106,6 +107,7 @@ const ENV = process.env.LINK_ENV ?? "/data/link/discord.env";
 const ACCESS = process.env.LINK_ACCESS ?? "/data/discord/access.json";
 const DIR = process.env.LINK_DIR ?? "/data/link";
 const STATE = `${DIR}/state.json`;
+const OLD_DIR = existsSync(STATE);                     // before this run writes anything there (reminders.ts, old)
 const WATCH = `${DIR}/watch.json`;
 const QUEUE = process.env.RELAY_QUEUE ?? "/data/relay.queue";
 const PORT = Number(process.env.RELAY_PORT ?? 8097);
@@ -281,10 +283,10 @@ const link = new Link({
     return attestFlow({ get: (path) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path), post: (path, body) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body, 20_000),
       sign: (data) => edSign(null, data, shipPriv), now: Date.now }, id);
   } : undefined,
-  land: deployKey ? async ({ pr, head, reviewed, stopped }) => {
+  land: deployKey ? async ({ pr, head, reviewed, stopped, clean }) => {
     const p = pullOf(pr);
     if (!p) return { ok: false, why: "that isn't a pull request's address", again: false };
-    return land({ ...github, stopped }, { repo: p.repo, pr: p.pr, head, ...(reviewed ? { reviewed } : {}) });
+    return land({ ...github, stopped }, { repo: p.repo, pr: p.pr, head, ...(reviewed ? { reviewed } : {}), ...(clean ? { clean } : {}) });
   } : undefined,
   // 0.19.6: a review of an earlier head stands for a head that only adds main to it, read with git over the deploy key
   // (merge.ts onlyMainAt); without the key nothing could land, so no such card either.
@@ -391,7 +393,10 @@ const siteSigner = (): Signer | null => {
   try { return { key_id: keyIdOf(pem), sign: (bytes) => edSign(null, bytes, createPrivateKey(pem)).toString("base64") }; } catch { return null; }
 };
 // Reminders on his phone (reminders.ts).
-const reminders = new Reminders({ host: SITE_HOST, dir: DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
+const notice = (...a: string[]) => Bun.spawn(["timeout", "-k", "2", "90", NOTICE, ...a], { stdout: "inherit", stderr: "inherit" }).exited.then((code) => code === 0);
+const reminders = new Reminders({ host: SITE_HOST, dir: DIR, old: OLD_DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
+  alert: handTo(notice),
+  missed: (words) => notice("tell", "reminder-missed", words),
   log: (line) => console.log(line), health: (line) => link.relayLine(line) });
 setInterval(() => { void reminders.tick(); }, TICK_MS);
 const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
@@ -411,12 +416,20 @@ async function handTap(id: string, user: string): Promise<{ status: string; him:
     return b && typeof b.status === "string" ? { status: b.status, him: typeof b.him === "string" ? b.him.trim().slice(0, 500) : "" } : null;
   } catch { return null; }
 }
-const site: SiteAnswers = new SiteAnswers({ link, handTap, load, store: siteStore, calendar: siteCalendar, now: Date.now, fetch, tokens: siteTokens,
+// life.ts
+const siteLife = new SiteLife({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
+  key: () => siteStore.talk.key(siteStore.talkLive()), store: { calendarFor: () => siteStore.lifeFor(), saveCalendarFor: (k) => siteStore.saveLifeFor(k) }, signer: siteSigner,
+  read: () => readLife(`${RECORD}/${LIFE_FILE}`),
+  keep: () => siteStore.key(), tell: (line) => link.relayLine(line), hush: () => siteCalendar.stands(),
+  alarm: (cause) => { raiseAlarm(cause, capLog, "site-list"); link.relayLine(lifeLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitelist") });
+const site: SiteAnswers = new SiteAnswers({ link, handTap, load, store: siteStore, calendar: siteCalendar, life: siteLife, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
   clearAlarm: () => clearAlarm(capLog, "siteanswers") });
 siteWrite = () => site.soon();
 site.start();
+siteLife.look();
+setInterval(() => siteLife.look(), LOOK_MS);
 
 // Keeper 0.1.5: the last confirmed enrollment of the keeper's Ship key the link saw (ship-pass.ts enrollmentCheck).
 const KEEPER_ENROLL = process.env.CAIN_KEEPER_ENROLL ?? `${TRUST_DIR}/keeper-enrollment.json`;
@@ -458,6 +471,7 @@ async function askKeeper(): Promise<void> {
 void askKeeper();
 setInterval(() => { void askKeeper(); }, 60_000);
 // Keeper 0.1.15 item 21: keeper cards held by the quiet hours go at 07:00
+setInterval(() => { link.gateRetry(); }, 60_000);
 setInterval(() => { void link.quietFlush().catch((e) => console.log(`[cain] link: couldn't send the cards held by the quiet hours: ${String(e).slice(0, 80)}`)); }, 60_000);
 
 // -- the gateway's health, for the Harness page ------------------------------------
@@ -517,6 +531,11 @@ setTimeout(seed, 10_000);
 // signs each request with its key, never sending it; Cain shows his own key, made at each
 // start, from this machine only; root's services (the broker) use a unix socket only root
 // can open. A caller that proves nothing gets only /health's "ok".
+// Cain's routes (own-user review, point 2): every send his key makes is gated fail-closed (cainWords
+// refuses when a rule throws; /reply's decideSend throws to a 500; /show posts a card the gate passed;
+// /drill-arm and /site-forget are the link's fixed words). His key is root:cain 0640 in a 0750 folder
+// (c1/lock.sh) and the plugin's user is in no group of his, so another user can't read it, and a local
+// call without it gets 403 on every route (linkDecides).
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
 const KEYS = process.env.CAIN_KEYS ?? "/run/cain/keys";
 const LINK_SOCK = process.env.CAIN_LINK_SOCK ?? "/run/cain/link.sock";
@@ -588,6 +607,9 @@ else if (requests.recoveredFrom) console.log(`[cain] link: its record of the spe
 // A card's request runs again only while the cards it made are on record: a store found damaged
 // lost which request made which card, so then it's an explicit unknown too.
 // And a card's answer from before the loss names a card that's gone: the explicit unknown.
+// A pause's age is saved every 5 minutes and at a clean stop (clock.ts), so reboots shorter than it add up.
+const keepWaits = () => { requests.checkpoint(); stateStore.checkpoint(); };
+setInterval(keepWaits, 5 * 60_000);
 const ops = new SignedOps(requests, Date.now, (p) => RERUN_SAFE.has(p) && !stateStore.lost(),
   (p, s) => p === "/card" && s.status === 200 && stateStore.lost() > 0 && s.at <= stateStore.lost());
 // A body larger than any route takes is refused before it's read, signed or not (C1-7).
@@ -775,6 +797,7 @@ let stopping = false;
 process.on("SIGTERM", () => {
   if (stopping) return;
   stopping = true;
+  keepWaits();
   console.log("[cain] link: stopping: greying the open cards' buttons first");
   // A backstop past the bound, should anything in the pause hold the exit; each tap still being answered is logged.
   const exit = () => {

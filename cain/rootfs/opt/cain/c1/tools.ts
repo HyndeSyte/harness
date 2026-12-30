@@ -10,8 +10,13 @@
 //   bun tools.ts journal-check <path>          print the journal's last step, or "bad"
 //   bun tools.ts container-id                  this container's identity: the kernel's boot id
 //                                              and the start time of PID 1
+//   bun tools.ts fail-add <failed file> <why>  append a failure durably: its time, its run-time
+//                                              stamp (boot id and time since boot) and why
+//   bun tools.ts fail-tick <failed file> [s]  save the wait's run time so far in its last line
+//                                              (stamping an unstamped one); s: the run script's seconds
+//                                              since its last tick, added for a made-up clock id
 //   bun tools.ts may-retry <failed file>       exit 0 while the switch may be tried again: fewer
-//                                              than 3 failures, or the last over 6 hours ago
+//                                              than 3 failures, or the last over 6 hours ago (in run time)
 //   bun tools.ts secrets <out file>            the current secret values, one a line, 0600
 //   bun tools.ts readable <out file> <dir>...  every regular file under the dirs that uid 1000
 //                                              could read, by owners, modes and his groups,
@@ -35,6 +40,7 @@ import { createHmac } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, writeSync, type Stats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { readableAllowed } from "./contract";
+import { checkpoint, type Clock, ranSince, systemClock, uncertain } from "../link/clock";
 
 // A file the switch needs: any error reading it, its absence included, is a failure, so no
 // list or search input can ever read as an empty one (C1 re-check R4).
@@ -91,9 +97,37 @@ export function containerId(): string {
   return `${boot}:${start}`;
 }
 
-export function mayRetry(body: string, now = Date.now()): boolean {
-  const times = body.split("\n").map((l) => Date.parse(l.split(" ")[0] ?? "")).filter((t) => !Number.isNaN(t));
-  return times.length < 3 || now - Math.max(...times) >= 6 * 3_600_000;
+// A failure's line: its wall time, run=<boot id>@<ms since boot>, why. The 6 hours are judged by the
+// stamp (link/clock.ts; own-user review, point 1); an older line with none by the wall clock.
+export const RETRY_WAIT_MS = 6 * 3_600_000;
+export const failLine = (why: string, c: Clock = systemClock, now = Date.now()) =>
+  `${new Date(now).toISOString().replace(/\.\d+Z$/, "Z")} run=${c.boot()}@${Math.floor(c.mono())} ${why}`;
+export function mayRetry(body: string, now = Date.now(), c: Clock = systemClock): boolean {
+  const lines = body.split("\n").filter((l) => !Number.isNaN(Date.parse(l.split(" ")[0] ?? "")));
+  if (lines.length < 3) return true;
+  const last = lines[lines.length - 1];
+  const run = RUN.exec(last);
+  if (run) return ranSince({ boot: run[1], mono: Number(run[2]), ran: Number(run[3] ?? 0) }, c) >= RETRY_WAIT_MS;
+  return now - Math.max(...lines.map((l) => Date.parse(l.split(" ")[0]))) >= RETRY_WAIT_MS;
+}
+// run=<boot>@<ms since boot>[+<ms run before>]: the wait's age so far, saved by failTick.
+const RUN = /^\S+ run=([^\s@]+)@(\d+)(?:\+(\d+))?(?: |$)/;
+// The wait's last line with its age so far (every 10 minutes and at a clean stop: the run script), so
+// reboots shorter than 6 hours add up. null: no wait to keep.
+// sinceMs: the run script's time since its last tick, counted only when this process's clock id is made up
+// (each short process would otherwise start afresh, and the wait would never move).
+export function failTick(body: string, c: Clock = systemClock, sinceMs = 0): string | null {
+  const lines = body.split("\n");
+  const dated = lines.map((l, i) => (Number.isNaN(Date.parse(l.split(" ")[0] ?? "")) ? -1 : i)).filter((i) => i >= 0);
+  if (dated.length < 3) return null;
+  const i = dated[dated.length - 1], run = RUN.exec(lines[i]);
+  // Unstamped (the run script's fallback, /proc unreadable): stamped the first time, its wait counted from now.
+  if (!run) { lines[i] = lines[i].replace(/^(\S+)( |$)/, `$1 run=${c.boot()}@${Math.floor(c.mono())}$2`); return lines.join("\n"); }
+  if (Number(run[3] ?? 0) >= RETRY_WAIT_MS) return null;           // the wait is over, as saved: nothing more to keep
+  const cp = checkpoint({ boot: run[1], mono: Number(run[2]), ran: Number(run[3] ?? 0) }, c);
+  if (uncertain(c.boot()) && Number.isFinite(sinceMs) && sinceMs > 0) cp.ran += sinceMs;
+  lines[i] = lines[i].replace(/ run=\S+/, ` run=${cp.boot}@${Math.floor(cp.mono)}+${Math.floor(cp.ran)}`);
+  return lines.join("\n");
 }
 
 // The secret values: the bot token and both keys derived from it that aren't his (the old relay
@@ -119,7 +153,7 @@ export function secretValues(d = process.env.C1_DATA ?? "/data", s6 = "/run/s6/c
   let o: any;
   try { o = JSON.parse(optionsText); } catch { throw new Error("options.json doesn't parse"); }
   if (!o || typeof o !== "object") throw new Error("options.json isn't an object");
-  for (const k of ["github_token", "gemini_api_key", "perplexity_api_key", "anthropic_api_key", "notice_hook", "probe_heartbeat_url"]) add(o[k]);
+  for (const k of ["github_token", "gemini_api_key", "perplexity_api_key", "anthropic_api_key", "openrouter_api_key", "notice_hook", "probe_heartbeat_url"]) add(o[k]);
   for (const f of ["link/ship.key", "link/deploy_key"])
     for (const l of (readIfThere(join(d, f)) ?? "").split("\n")) if (!l.startsWith("-----") && l.trim().length >= 40) add(l);
   const walk = (v: unknown): void => { if (typeof v === "string") { if (v.length >= 32 && !/\s/.test(v)) add(v); } else if (v && typeof v === "object") for (const x of Object.values(v)) walk(x); };
@@ -349,6 +383,11 @@ if (import.meta.main) {
       process.exit(writeDurably(a, b) ? 0 : 1);
     } else if (cmd === "journal-add" && a && b) {
       appendDurably(a, b);
+    } else if (cmd === "fail-tick" && a) {
+      const body = failTick(maybe(a), systemClock, Number(b ?? 0) * 1000);
+      if (body !== null) writeDurably(a, body);
+    } else if (cmd === "fail-add" && a && b) {
+      appendDurably(a, failLine(b));
     } else if (cmd === "journal-check" && a) {
       console.log(journalStep(need(a)));
     } else if (cmd === "container-id") {
@@ -381,7 +420,7 @@ if (import.meta.main) {
       const bad = nulList(a).find((p) => !ok.some((o) => p === o || p.startsWith(o.endsWith("/") ? o : o + "/")));
       if (bad) { console.log(bad); process.exit(1); }
     } else {
-      console.error("usage: tools.ts handover-key|login-check|write-state|journal-add|journal-check|container-id|may-retry|secrets|readable|scan|scan-tree|allowed ...");
+      console.error("usage: tools.ts handover-key|login-check|write-state|journal-add|fail-add|fail-tick|journal-check|container-id|may-retry|secrets|readable|scan|scan-tree|allowed ...");
       process.exit(2);
     }
   } catch (e) {

@@ -1,11 +1,13 @@
 // What every seat shares: the call shape, HTTP with a deadline, and error mapping.
 import { classifyHttp, SeatError, type Answer, type ErrorKind, type Outbound, type Role } from "../core.ts";
+import type { Use } from "../picker.ts";
 
 export type SeatInput = {
   brief: Outbound;        // the allowlisted fields only (core.ts outbound), never the whole brief
   role: Role; signal: AbortSignal; maxOutputTokens: number;
   day: string;            // YYYY-MM-DD, for date-dependent prices
   selftest?: boolean;
+  use?: Use;              // the picker's choice (picker.ts); none: the table's row (models.ts)
 };
 export type SeatAnswer = Answer & {
   auth_version?: string;   // the openai seat: the auth.json version the run started with (never its contents)
@@ -27,10 +29,10 @@ const HTTP_REASON: Partial<Record<ErrorKind, string>> = {
 };
 
 export async function postJson(fetcher: Fetch, url: string, headers: Record<string, string>, body: unknown,
-  signal: AbortSignal, secrets: (string | undefined)[]): Promise<any> {
+  signal: AbortSignal, secrets: (string | undefined)[]): Promise<any> {   // no body: a plain read
   let r: Response;
   try {
-    r = await fetcher(url, { method: "POST", headers: { "content-type": "application/json", ...headers },
+    r = await fetcher(url, { method: body === undefined ? "GET" : "POST", headers: { "content-type": "application/json", ...headers },
       body: JSON.stringify(body), signal, redirect: "error",
       // Bun gives up on a connection silent for 5 minutes; a long answer sends nothing until it's done (Cain 0.35.9).
       // The seat's own deadline (signal) is the limit.

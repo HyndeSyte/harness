@@ -1,4 +1,4 @@
-"""The lines a school's sender always has under a signature, so that they stop making its dates cards (0.29.17).
+"""The lines a school's sender always has under a signature, so that they stop making its dates cards (0.29.18).
 
 What always holds:
 1. Nothing under a signature is ever sent, known or not: mail_gate.own cuts it off first, and this only clears `m.cut`.

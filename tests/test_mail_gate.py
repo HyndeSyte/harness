@@ -128,8 +128,8 @@ def test_a_private_word_counts_in_mail_from_a_sender_he_lists_that_never_says_sc
     assert said.endswith("\nIt writes Thu Oct 22.\n\nNone of this went on a calendar.")
 
 
-UNDATED = ("<b>This email from school or about a child says something on today or a week, or that something is off or moved, but gives "
-           "no day to come:</b> ")
+UNDATED = ("<b>This email from school or about a child says something on today or a week, or that something is off or moved, but "
+           "its own words give no day to come:</b> ")
 
 
 @pytest.mark.parametrize("text", [
@@ -412,7 +412,7 @@ def test_a_school_date_with_a_conditional_subject_asks(s):
     assert family(s) == [] and buttons == ["Apply", "Leave it"]
 
 
-@pytest.mark.parametrize("after", ["Hats are on sale.", "Hat day was May 5.", ""])
+@pytest.mark.parametrize("after", ["Hats are on sale.", "Hat day was Oct 5.", "Hat day was May 5.", ""])
 def test_a_mail_with_nothing_conditional_in_it_still_goes_on_family(s, after):
     arrives(s, "Maple School news", f"Oct 1: Acorn hunt\nDec 10: Winter concert\nOct 2: Cider stand\n\n{after}", item("Winter concert", "2026-12-10"))
     [(_, buttons)] = told(s)
@@ -645,10 +645,10 @@ def test_no_mail_of_the_longest_size_fetched_can_hold_up_the_app(s, kind, unit):
     text = ("Hat day " + unit * mail_dates.MAX_BYTES)[:mail_dates.MAX_BYTES]
     mail = t.raw(1, "Hats", text + ">" * (kind == "closed"), kind="plain" if kind == "plain" else "html")
     start = time.perf_counter()
-    own, *_ = mail_gate.own(mail_dates.text_of(mail, own=True), "Hats")
+    own = mail_gate.own(mail_dates.text_of(mail, own=True), "Hats")[0]
     lines = mail_dates.text_of(mail, own=True)
     for words in (own, lines, mail_dates.text_of(mail)):
         mail_gate.ahead(words, SENT, TODAY), mail_gate.private(words), mail_gate.about_school(OFFICE, words, words)
         mail_gate.many(words), mail_gate.title(words), mail_gate._says([words]), school_dates._IF.search(words)
-    school_dates.hedges(mail_dates.Message(1, "1", OFFICE, "Hats", SENT, lines=lines, own=own[:mail_dates.MAX_TEXT]))
+    school_dates.asked(mail_dates.Message(1, "1", OFFICE, "Hats", SENT, lines=lines, own=own[:mail_dates.MAX_TEXT]))
     assert time.perf_counter() - start < 5
