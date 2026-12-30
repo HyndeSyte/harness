@@ -7,8 +7,8 @@ import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ActKeep, canUndo, type Kept, overlaid, toldNone } from "../../surface/app/src/act-keep";
-import type { ActOn } from "../../surface/shared/act";
+import { ActKeep, canUndo, type Kept, NO_WORD, overlaid, toldNone } from "../../surface/app/src/act-keep";
+import { ACT_SAID, type ActOn } from "../../surface/shared/act";
 import { type Envelope, envelopeProblem } from "../../surface/shared/answer";
 import { type Life, type LifeParcel, openLife, type Thing } from "../../surface/shared/life";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
@@ -44,7 +44,7 @@ async function world() {
   const dir = mkdtempSync(join(tmpdir(), "cain-page-act-"));
   made.push(r.root, dir);
   const log: string[] = [], told: string[] = [];
-  const w = { now: T0.getTime(), seq: 1_700_000_000_000, entries: [] as { seq: number; received: string; body: unknown }[], held: null as LifeParcel | null, net: "ok" as "ok" | "offline" | "cut", posts: 0 };
+  const w = { now: T0.getTime(), seq: 1_700_000_000_000, entries: [] as { seq: number; received: string; body: unknown }[], held: null as LifeParcel | null, net: "ok" as "ok" | "offline" | "cut" | "threw", posts: 0, keeper: true };
   const store = new SiteStore(dir), file = () => readFileSync(join(r.cfg.dir, F), "utf8");
   const tokens = () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" });
   const fetch = (async (url: unknown, init: { body: string }) => {
@@ -56,27 +56,31 @@ async function world() {
     return Response.json({ ok: true });
   }) as any;
   const pem = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+  const make = () => {
   const life = new SiteLife({ host: "ingest.example.com", now: () => w.now, fetch, tokens, log: () => {}, key: async () => store.talk.key(store.talkLive()),
     store: { calendarFor: () => store.lifeFor(), saveCalendarFor: (k) => store.saveLifeFor(k) }, signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }),
     read: () => Buffer.from(file()), acts: true, keep: () => store.key(), alarm: () => {}, clearAlarm: () => {}, later: () => () => {} });
   const acts = new SiteActs({ dir, queue: r.cfg.queue, outcomes: r.cfg.outcomes, read: file, keep: () => store.key(), now: () => w.now,
-    sleep: async () => { r.at(new Date(w.now)); if (readdirSync(r.cfg.queue).some((n) => n.endsWith(".json"))) cycle(r.cfg); }, tell: (l: string) => void told.push(l), sent: () => life.look(), log: () => {} });
+    sleep: async () => { r.at(new Date(w.now)); if (w.keeper && readdirSync(r.cfg.queue).some((n) => n.endsWith(".json"))) cycle(r.cfg); }, tell: (l: string) => void told.push(l), sent: () => life.look(), log: () => {} });
   const site = new SiteAnswers({
     link: { siteTap: async () => { throw new Error("no"); }, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { throw new Error("no post for a tap"); } },
     load: () => ({ cards: {}, messages: {} }) as any, store, life, now: () => w.now, log: (l: string) => void log.push(l), act: (t, f, s) => acts.take(t, f, s), tokens, folder: () => {}, fetch,
   });
+  return { life, site };
+  };
+  let up = make();
   store.markLive(w.now); store.markTalkLive(w.now);
-  await site.talkRefresh();
+  await up.site.talkRefresh();
   const inbox = store.site().talk!.inbox, ls = browser();
   const k = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const raw = new Uint8Array(await crypto.subtle.exportKey("raw", k.publicKey)), box = await makeBoxPair();
   const sender = { id: await deviceIdOf(raw), key: k.privateKey, box };
   store.saveDevices([{ id: sender.id, label: "Safari on iPhone", device_key: toBase64(raw), passkey: { id: "cred", key: "spki" }, count: 0, added: w.now, last_used: w.now, box: await rawOf(box.publicKey) } as any]);
-  site.refresh();
+  up.site.refresh();
   let list: Life | null = null;
   const read = async () => {
-    life.look();
-    for (let i = 0; i < 3; i++) await life.send();
+    up.life.look();
+    for (let i = 0; i < 3; i++) await up.life.send();
     const o = await openLife(box.privateKey, inbox, sender.id, w.held!);
     if (typeof o === "string") { throw new Error(o); }
     return (list = o);
@@ -88,6 +92,7 @@ async function world() {
     if (w.net === "offline") return { ok: false as const, failure: "offline" };
     expect(envelopeProblem(e)).toBeNull();
     w.entries.push({ seq: ++w.seq, received: new Date(w.now).toISOString(), body: e });
+    if (w.net === "threw") throw new Error("cut");
     return w.net === "cut" ? { ok: false as const, failure: "unconfirmed" } : { ok: true as const };
   };
   // One lock for every page of the browser, as navigator.locks gives them.
@@ -95,7 +100,9 @@ async function world() {
   const locks = { request: <T,>(_: string, run: () => Promise<T>): Promise<T> => { const mine = held.then(run, run); held = mine.catch(() => {}); return mine; } };
   const open = () => new ActKeep({ ls, sender, inbox: () => inbox, post, list: () => list, now: () => w.now, locks });
   const thing = (id: string): Thing => list!.things.find((x) => x.k === keyOf(store.key()!, id))!;
-  const home = async () => { w.now += 1000; await site.tick(); await site.tick(); };
+  const home = async () => { w.now += 1000; await up.site.tick(); await up.site.tick(); };
+  // Cain started again: only what is on disk is known.
+  const restart = async () => { up = make(); await up.site.talkRefresh(); up.site.refresh(); };
   // Home takes what came, and the page reads its word and then the list again.
   const round = async (page: ActKeep) => { await home(); w.now += 1000; const again = await page.heard(store.site().answers); if (again) await read(); return again; };
   // A tap is written as sent before it goes, and left alone for 45 seconds from then: only a new time says that the post is over.
@@ -110,7 +117,7 @@ async function world() {
     return page.list()[0];
   };
   const kept = (id: string) => JSON.parse(file()).things.find((x: { id: string }) => x.id === id);
-  return { w, r, ls, told, open, thing, tap, round, sent, home, read, kept, all: () => list!, words: () => store.site().answers };
+  return { w, r, ls, told, open, thing, tap, round, sent, home, restart, read, kept, all: () => list!, words: () => store.site().answers };
 }
 
 describe("from the page's own code to Cain's, and back", () => {
@@ -191,6 +198,96 @@ describe("one tap acts once", () => {
     expect(page.list()).toHaveLength(1);
     expect(page.list()[0].state).toBe("applied");
     expect(t.words().map((a) => a.state)).toEqual(["applied", "applied"]);
+  }, 60_000);
+});
+
+// Every copy of a tap has one nonce at home, whatever becomes of the first. Two copies here, the second signed anew.
+describe("a second copy of a tap, against what became of the first", () => {
+  const two = async (net: "ok" | "cut" | "threw" = "cut", on: ActOn = { act: "done" }, id = "P11") => {
+    const t = await world(), page = t.open();
+    t.w.net = net;
+    expect(await page.tap(on, t.thing(id))).toBe("kept");
+    await t.sent(page);
+    const first = t.w.entries.splice(0);
+    expect(first).toHaveLength(1);
+    // Long enough for a new time, and past every wait after a failed post.
+    const again = async (after = 11 * MIN) => { t.w.net = "ok"; t.w.now += after; await page.work(); await t.sent(page); return t.w.entries.splice(0); };
+    const give = async (e: typeof first) => { t.w.entries.push(...e); await t.home(); };
+    const changes = () => readdirSync(t.r.cfg.outcomes).length;
+    const was = changes();
+    return { t, page, first, again, give, acted: () => changes() - was };
+  };
+
+  test("the first got to home late: it isn't taken, and the second is", async () => {
+    for (const firstLast of [false, true]) {
+      const { t, page, first, again, give, acted } = await two();
+      const second = await again();
+      expect(page.list()[0].sends.map((s) => s.t)).toEqual([new Date(page.list()[0].at).toISOString(), new Date(t.w.now).toISOString()]);
+      if (firstLast) first[0].seq = second[0].seq + 1;
+      await give(firstLast ? second : first);
+      await page.heard(t.words());
+      expect(page.list()[0].state).toBe(firstLast ? "applied" : "waiting");
+      await give(firstLast ? first : second);
+      await page.heard(t.words());
+      expect(page.list()[0].state).toBe("applied");
+      expect(t.words().map((a) => a.state).sort()).toEqual(["applied", "expired"]);
+      expect([t.kept("P11").end, acted()]).toEqual(["done", 1]);
+    }
+  }, 60_000);
+  test("the first was taken and its word lost: home does nothing more, and he isn't told it was refused", async () => {
+    const { t, page, first, again, give, acted } = await two("ok");
+    await give(first);
+    expect(t.kept("P11").end).toBe("done");
+    // Its word went by unread, and the list that shows it too.
+    const old = t.words();
+    await give(await again(61 * MIN));
+    const now = t.words().filter((a) => !old.some((o) => o.nonce === a.nonce));
+    expect(now).toMatchObject([{ state: "refused", why: ACT_SAID.not }]);
+    await page.heard(now);
+    expect(page.list()[0]).toMatchObject({ state: "refused", why: NO_WORD });
+    expect(acted()).toBe(1);
+    // It comes after all: the tap went through, and can be undone.
+    await page.heard(old);
+    expect(page.list()[0].state).toBe("applied");
+    await t.read();
+    expect(await page.undo(page.list()[0].id, t.thing("P11"))).toBe("kept");
+    await t.sent(page);
+    await t.round(page);
+    expect(page.list()[0]).toMatchObject({ state: "applied", on: { act: "undo" } });
+    expect(t.kept("P11").end).toBeUndefined();
+  }, 60_000);
+  test("home started again with the first half done: the second doesn't act, and the first's word is the tap's", async () => {
+    const { t, page, first, again, give, acted } = await two("threw");
+    t.w.keeper = false;
+    await give(first);
+    await t.restart();
+    await give(await again());
+    await page.heard(t.words());
+    expect([page.list()[0].state, acted()]).toEqual(["waiting", 0]);
+    t.w.keeper = true;
+    await t.restart();
+    for (let i = 0; i < 3; i++) { t.w.now += MIN; await t.home(); }
+    await page.heard(t.words());
+    expect(page.list()[0].state).toBe("applied");
+    expect([t.kept("P11").end, acted()]).toEqual(["done", 1]);
+  }, 60_000);
+  test("none of these is told to Cain once, however often it is sent and home started again", async () => {
+    const { t, page, first, again, give } = await two("ok", { act: "pick", pick: "none" }, "N7");
+    await give(first);
+    await t.restart();
+    await give(await again(61 * MIN));
+    await t.restart();
+    await give(first);
+    await page.heard(t.words());
+    expect([page.list()[0].state, t.told.length]).toEqual(["applied", 1]);
+  }, 60_000);
+  test("a post that threw may have gone: it can't be taken back, and is undone once home has it", async () => {
+    const { t, page, first, give } = await two("threw");
+    const { id } = page.list()[0];
+    expect([canUndo(page.list()[0], page.list(), t.w.now), await page.back(id)]).toEqual([null, false]);
+    await give(first);
+    await page.heard(t.words());
+    expect(canUndo(page.list()[0], page.list(), t.w.now)).toBe("undo");
   }, 60_000);
 });
 
