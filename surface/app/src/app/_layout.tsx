@@ -15,6 +15,7 @@ import { Frame } from "../components/Frame";
 import { LockWatch } from "../components/Lock";
 import { Press } from "../components/Press";
 import { TalkBar } from "../components/TalkBar";
+import { TapTrouble } from "../components/TapTrouble";
 import { FontScale, T } from "../components/Text";
 import { Clock, makeQueryClient, persistOptions, useNow, wireDevice } from "../data";
 import { useFontScale } from "../fontScale";
@@ -83,6 +84,7 @@ export default function Layout() {
                               contentStyle: { backgroundColor: theme.bg },
                             }}
                           />
+                          <TapTrouble />
                           <TalkBar />
                           <AlertTaps />
                         </Frame>

@@ -1,13 +1,14 @@
 // Answering from the site, as drawn: the one-time set-up ("Answer from here"), a row's choice buttons and
 // its answer's line, "Clear these" for a choice several rows offer, and the lines of answers whose rows have
 // left. Plain words only; every control is at least 44 points tall (Press).
-import type { Shut } from "../asks";
+import { sameWords, type Shut } from "../asks";
 import { StyleSheet, View } from "react-native";
 import { batchGroups, gone, rowStatus, statusOf, type Enrollment, type Group } from "../answers";
 import { useAnswering, type Answering } from "../answering";
 import type { AnswerResult, Row } from "../snapshot";
 import { RADIUS, TAP_MAIN, elevate, useTheme } from "../theme";
-import { bare, titled } from "../sums";
+import { useThings } from "../life-now";
+import { bare, ofMoney, titled } from "../sums";
 import { PLAIN_ASK, PRIVATE_ASK } from "../life";
 import { Press } from "./Press";
 import { T } from "./Text";
@@ -209,6 +210,7 @@ export function ClearCard({ rows, results, now }: { rows: readonly Row[]; result
 export function AnsweredCard({ rows, results, now, shut }: { rows: readonly Row[]; results?: readonly AnswerResult[]; now: Date; shut?: Shut }) {
   const theme = useTheme();
   const a = useAnswering();
+  const { things } = useThings();
   if (a.phase === "off") return null;
   const list = gone(rows, a.pending, now);
   if (!list.length) return null;
@@ -219,12 +221,14 @@ export function AnsweredCard({ rows, results, now, shut }: { rows: readonly Row[
       </T>
       {list.map((p) => {
         const s = statusOf(p, results, now);
+        const no = shut?.(p);
+        const money = ofMoney(p.text, p.label, sameWords(p.text, things));
         return (
           <View key={p.nonce} style={styles.note} testID={`answered-${p.card}`}>
             <T variant="subhead" numberOfLines={2}>
-              {shut?.(p) === PRIVATE_ASK ? "Something private" : shut?.(p) ? PLAIN_ASK : titled(p.text)}
+              {no === PRIVATE_ASK ? "Something private" : no ? PLAIN_ASK : titled(p.text, money)}
             </T>
-            <T variant="subheadStrong" color={s.done ? theme.ok : theme.muted} role="status">{shut?.(p) ? s.text : `${bare(p.label) ?? "Your answer"} · ${s.text}`}</T>
+            <T variant="subheadStrong" color={s.done ? theme.ok : theme.muted} role="status">{no ? s.text : `${bare(p.label, money) ?? "Your answer"} · ${s.text}`}</T>
           </View>
         );
       })}

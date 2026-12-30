@@ -10,6 +10,7 @@ import { useThings } from "../life-now";
 import { isLocked, useLock } from "../lock";
 import { useLook } from "../look";
 import { useSheet } from "../sheet";
+import { isBlind } from "../sums";
 import { ThingActs } from "./Acts";
 import { Dot } from "./Lane";
 import { LockedBlock, LockedSums } from "./Lock";
@@ -69,7 +70,7 @@ export function ThingSheet({ k }: { k: string }) {
       {t.about ? <Say style={styles.gap}>{t.about}</Say> : null}
       <ThingActs t={t} today={today} />
       {known.filter(([label]) => isUp(label)).map(fact)}
-      <LockedSums of={[t]} />
+      {isBlind(t) ? null : <LockedSums of={[t]} />}
       {behind.length ? (
         <View style={styles.gap}>
           <OpenRow name="More about it" line={more ? "Hide" : "Show"} label="More about it" expanded={more} last onPress={() => setMore(!more)} testID="thing-more" />

@@ -1,9 +1,9 @@
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAloud } from "../aloud";
 import { useAnswering } from "../answering";
-import { PART, askArea, useShut } from "../asks";
+import { PART, askArea, sameWords, useShut } from "../asks";
 import { directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { ActRow, TapsRow } from "../components/Acts";
@@ -20,7 +20,8 @@ import { FIRST, goodFor, moreLine, needs, oneEach, restful, dueLine, type Need, 
 import { useThings } from "../life-now";
 import { useLook } from "../look";
 import { askId, liveAsks, moreAsks, moreLine as moreInDiscord, needsYou, toDoLine } from "../model";
-import { bare, hasSum, hide, titled } from "../sums";
+import type { Row } from "../snapshot";
+import { hiddenEvents, hiddenMail, hide, ofMoney, titled } from "../sums";
 import { useOwed } from "../owed-live";
 import { useSheet } from "../sheet";
 import { needsHead, skyOf, spoken, troubleOf, uncheckedLine } from "../today";
@@ -42,21 +43,28 @@ export default function Today() {
   const behind = useShut(state.board);
   const [all, setAll] = useState(false);
   const { board, now } = state;
-  const days = calendar.days;
+  // No amount of money is on this page or read out from it, whoever wrote the line: each source has its own taken out here,
+  // before anything is made of it (src/sums.ts).
+  const days = useMemo(() => calendar.days && { ...calendar.days, events: hiddenEvents(calendar.days.events) }, [calendar.days]);
   const today = todayAt(days ?? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, now);
 
   // What waits on him, from everywhere it can. His own list, when this device has it, is what the older list was.
   const rows = board ? liveAsks(board) : [];
   const older = board && !things ? needsYou(board) : [];
-  // No amount of money is on this page or read out from it, whoever wrote the line (src/sums.ts).
+  // A question is one with its answers, the item it hangs on and what his list has under the same words.
+  const moneyIn = (text: string, id: string | null, row?: Row) => ofMoney(text, row, board?.items.find((i) => i.id === id), board?.asks?.[id ?? ""], sameWords(text, things));
   const said = [
-    ...rows.map((r) => ({ id: askId(r), text: r.text, area: askArea(r, board, things), shut: behind(r) })),
-    ...older.map((i) => ({ id: i.id, text: board!.asks?.[i.id]?.question ?? i.title, area: PART[i.area], shut: behind({ text: i.title, item: i.id }) })),
+    ...rows.map((r) => ({ id: askId(r), text: r.text, area: askArea(r, board, things), shut: behind(r), money: moneyIn(r.text, r.item, r), all: [r.text, ...(r.offer?.choices ?? []).map((c) => c.label)] })),
+    ...older.map((i) => {
+      const ask = board!.asks?.[i.id];
+      const text = ask?.question ?? i.title;
+      return { id: i.id, text, area: PART[i.area], shut: behind({ text: i.title, item: i.id }), money: moneyIn(text, i.id), all: [text, ask?.reply ?? "", ask?.replyText ?? ""] };
+    }),
   ];
-  const asks: Waiting[] = said.map((a) => ({ id: a.id, title: a.shut ?? titled(a.text), area: a.area }));
+  const asks: Waiting[] = said.map((a) => ({ id: a.id, title: a.shut ?? titled(a.text, a.money), area: a.area }));
   // Mail he may have answered since is not said to need him.
-  const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
-  const list = oneEach(needs({ things: things ?? [], asks, mail, today }), things ?? [], asks).map((n) => ({ ...n, title: titled(n.title), line: n.line && (bare(n.line) ?? hide(n.line)) }));
+  const mail = owed.body && !stale(owed.body, now) ? hiddenMail(owed.body) : null;
+  const list = oneEach(needs({ things: things ?? [], asks, mail, today }), things ?? [], asks);
   // What could hold something for him and wasn't looked at, or is more than a day old. A part this site doesn't have is none.
   const missed = [
     (!board || (state.condition !== "ready" && state.condition !== "stale") || stale({ made: board.madeAt }, now)) && "Cain's questions",
@@ -67,7 +75,7 @@ export default function Today() {
   const known = !!board || !!things;
   const shown = all ? list : list.slice(0, FIRST);
   const shut = new Set(said.filter((a) => a.shut || a.area === "health").map((a) => a.id));
-  const summed = new Set(said.filter((a) => hasSum(a.text)).map((a) => a.id));
+  const summed = new Set(said.filter((a) => a.money && a.all.some((s) => hide(s, true) !== s)).map((a) => a.id));
   // Neither a question of health nor one with its amount out of sight is answered here: it opens where it is whole.
   const cut = (n: Need) => n.from === "ask" && (shut.has(n.ref) || summed.has(n.ref));
   const seen = new Set(shown.filter((n) => !cut(n)).map((n) => n.ref));
@@ -93,16 +101,17 @@ export default function Today() {
     const item = n.from === "ask" && board && !shut.has(n.ref) ? older.find((i) => i.id === n.ref) : undefined;
     if (!item || !board) return [];
     const ask = board.asks?.[item.id];
-    const more = { name: "See more", label: `See more: ${titled(item.title)}`, onPress: () => openItem(item, board) };
-    if (cut(n) || (ask && hasSum(ask.reply))) return [more];
+    const name = titled(item.title, moneyIn(item.title, item.id));
+    const more = { name: "See more", label: `See more: ${name}`, onPress: () => openItem(item, board) };
+    if (cut(n)) return [more];
     return [
-      { name: ask?.reply ?? "Answer Cain", label: ask ? undefined : `Answer Cain about ${titled(item.title)}`, onPress: () => openTalk(item, ask?.replyText) },
+      { name: ask?.reply ?? "Answer Cain", label: ask ? undefined : `Answer Cain about ${name}`, onPress: () => openTalk(item, ask?.replyText) },
       more,
     ];
   };
   const withLine = (n: Need): Need => {
-    const item = n.from === "ask" ? older.find((i) => i.id === n.ref) : undefined;
-    return item ? { ...n, line: hide(toDoLine(item, now)) } : n;
+    const item = n.from === "ask" && !shut.has(n.ref) ? older.find((i) => i.id === n.ref) : undefined;
+    return item ? { ...n, line: toDoLine(item, now) } : n;
   };
   const rest = list.slice(FIRST);
   const good = sky.empty && things ? goodFor(things, list, today) : [];
@@ -174,7 +183,7 @@ export default function Today() {
       act={
         <View style={styles.acts}>
           {sky.place ? <Button name="Directions" kind="sun" label={`Directions to ${sky.place}`} onPress={() => void Linking.openURL(directions(sky.place!)).catch(() => undefined)} testID="directions" /> : null}
-          {aloud && !waiting ? <Button name={aloud.on ? "Stop" : "Read out"} kind="sky" label={aloud.on ? "Stop reading" : "Read this page out"} onPress={() => aloud.toggle(hide(words()))} testID="read-out" /> : null}
+          {aloud && !waiting ? <Button name={aloud.on ? "Stop" : "Read out"} kind="sky" label={aloud.on ? "Stop reading" : "Read this page out"} onPress={() => aloud.toggle(words())} testID="read-out" /> : null}
         </View>
       }
       picture={sky.day ? <DayStrip day={sky.day} now={now} onPress={() => router.push("/days")} /> : null}

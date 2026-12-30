@@ -4,7 +4,7 @@ import { ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn } from "../../shar
 import { type Kept, undone } from "./act-keep";
 import { plusDays } from "./calendar";
 import { isAside, isHis, onDay, type One } from "./life";
-import { bare } from "./sums";
+import { hidden, hide, ofMoney } from "./sums";
 import type { Thing } from "../../shared/life";
 
 const MIN = 60_000;
@@ -42,6 +42,9 @@ export function dayNo(t: Thing, day: string, today: string): string | null {
 }
 
 const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
+// A kept tap holds its thing as it came, amounts and all. What is said of one is said where the lock isn't asked, so its
+// amounts are out of it whether that is open or not.
+export const named = (r: Kept): string => hidden(r.thing).t;
 /** Where a tap stands, in words. Nothing is said to be done until home has said so. `t`: the thing as it is now. */
 export function tapLine(r: Kept, all: readonly Kept[], now: number, today: string, t?: Thing): string {
   if (r.state === "waiting") {
@@ -52,7 +55,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
   if (r.state === "refused") {
     const got = t && r.on.act !== "undo" ? actSet(t, r.on, today) : null;
     if (got && "no" in got) return ACT_WHY[got.no];
-    return r.why ? stop(r.why) : "It didn't reach Cain. Nothing changed.";
+    return r.why ? stop(hide(r.why, ofMoney(r.thing, r.why))) : "It didn't reach Cain. Nothing changed.";
   }
   if (undone(r, all)) return "Undone.";
   const on = r.on;
@@ -71,7 +74,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
       return "Undone. It is as it was.";
     case "pick": {
       if (on.pick === "none") return "You said none of these. Cain has been told.";
-      const o = bare(r.thing.choice?.opts[Number(on.pick)]?.t ?? "");
+      const o = hidden(r.thing).choice?.opts[Number(on.pick)]?.t;
       return o ? `You picked: ${stop(o)}` : "You picked one. Cain has it.";
     }
   }
