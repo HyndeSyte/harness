@@ -4,13 +4,18 @@ import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAnswering } from "../answering";
 import { rowStatus } from "../answers";
-import type { Act } from "../acts";
 import type { Need } from "../life";
 import { useLook } from "../look";
 import { waitLine } from "../model";
 import type { AnswerResult, Row } from "../snapshot";
 import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
+
+export interface Act {
+  name: string;
+  label?: string;
+  onPress: () => void;
+}
 
 export function NeedRow({ need, row, results, now, open, acts, last }: { need: Need; row?: Row; results?: readonly AnswerResult[]; now: Date; open?: () => void; acts?: readonly Act[]; last: boolean }) {
   if (row) return <AskRow need={need} row={row} results={results} now={now} last={last} />;

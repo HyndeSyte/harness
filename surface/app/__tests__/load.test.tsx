@@ -1,7 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Life, Thing } from "../../shared/life";
-import type { Act } from "../src/acts";
 import type { BoardState } from "../src/data";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import { facts, thingLine, type One } from "../src/life";
@@ -14,9 +13,7 @@ jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), useLoca
 let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 let mockLive: Live<Life>;
-jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLive.body && jest.requireActual("../src/life").laid(mockLive.body, [], "2027-01-05") }) }));
-let mockActs: (t: One) => readonly Act[] = () => [];
-jest.mock("../src/acts", () => ({ useActs: () => mockActs }));
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLive.body?.things ?? null }) }));
 
 import Load from "../src/app/load";
 import { shut, unlock } from "../src/lock";
@@ -43,7 +40,6 @@ const show = (over: Partial<Live<Life>> = {}) => {
 const tap = (id: string) => act(() => void fireEvent.click(screen.getByTestId(id)));
 beforeEach(() => {
   mockState = { board: toBoard(makeFixture(now)), now, condition: "ready", reason: null, refreshing: false, refresh: async () => {} };
-  mockActs = () => [];
   mockPush.mockClear();
 });
 afterEach(() => (cleanup(), act(shut)));
@@ -145,17 +141,6 @@ test("a thing opens its own sheet, with what is known and no button; one with a 
   const before = screen.getByTestId("thing-sheet").textContent!;
   tap("thing-more");
   expect([before, screen.getByTestId("thing-sheet").textContent!].map((s) => s.includes("Finished when"))).toEqual([false, true]);
-});
-
-test("what acts.ts gives is drawn in the row and the sheet, from the one place", () => {
-  const did = jest.fn();
-  mockActs = (t) => (t.t === "Fence by the gate" ? [{ name: "Done", onPress: () => did(t.k) }] : []);
-  show();
-  const k = of("Fence by the gate").k;
-  tap(`act-${k}`);
-  tap(`thing-${k}`);
-  tap("thing-act-0");
-  expect(did.mock.calls).toEqual([[k], [k]]);
 });
 
 test("a field the record doesn't have is not there, and a guess says it is one", () => {

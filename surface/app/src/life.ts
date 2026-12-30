@@ -17,55 +17,9 @@ export const PRIVATE_ASK = "Something private needs your answer";
 export const PLAIN_ASK = "A question from Cain"; // one whose part of his life can't be looked up here
 export const isPrivate = (a: AreaId) => a === "money" || a === "health";
 
-// --- his answers, laid over ---------------------------------------------------------------------------------
-
-// What he did to a thing on this device. Whoever keeps these drops one once home has settled it, so here the newest wins.
-// off: put off to `day`. back: brought back, from ended or from put away. pick: option `opt` of its choice, or none (-1).
-export interface Said {
-  k: string;
-  act: "done" | "gone" | "take" | "off" | "back" | "pick";
-  day?: string;
-  opt?: number;
-  at: string; // a moment
-}
 export interface One extends Thing {
-  said?: Said;
+  told?: true; // he said none of its choices would do, and nothing has changed since: it is Cain's move (src/life-now.ts)
   cut?: true; // an amount of its was taken out before a screen got it (src/sums.ts)
-}
-export function laid(life: Pick<Life, "things">, said: readonly Said[], today: string): One[] {
-  const last = new Map<string, Said>();
-  for (const s of said) if (!last.has(s.k) || s.at >= last.get(s.k)!.at) last.set(s.k, s);
-  return life.things.map((t) => {
-    const s = last.get(t.k);
-    if (!s) return t;
-    if (s.act === "done" || s.act === "gone") return { ...t, end: s.act, ended: today, said: s };
-    // A day put off moves only when it comes back. Its last day stays where it is.
-    if (s.act === "off") return s.day ? { ...t, back: s.day, said: s } : t;
-    if (s.act === "back") {
-      const { end: _e, ended: _d, back: _b, ...rest } = t;
-      return { ...rest, when: t.when === "parked" ? "none" : t.when, said: s };
-    }
-    // Asked for, not started: it stays his until home says Cain has it.
-    return { ...t, said: s };
-  });
-}
-export function saidLine(t: One, today: string): string | null {
-  const s = t.said;
-  if (!s) return null;
-  switch (s.act) {
-    case "done":
-      return "You marked it done.";
-    case "gone":
-      return "You let it go.";
-    case "take":
-      return t.who === "cain" ? null : "You asked Cain to take it. He hasn't started yet.";
-    case "off":
-      return isAside(t, today) ? `You put it off. It comes back ${onDay(t.back!, today)}.` : t.back! > today ? "You put it off, but its last day has come." : `You put it off. It came back ${onDay(t.back!, today)}.`;
-    case "back":
-      return "You brought it back.";
-    case "pick":
-      return s.opt === undefined || s.opt < 0 ? "You said none of these." : `You picked: ${t.choice?.opts[s.opt]?.t ?? "one of them"}.`;
-  }
 }
 
 const LAST = "9999-12-31";
@@ -97,6 +51,7 @@ export function moveLine(t: One, today: string): string {
   const back = backLine(t, today);
   if (back) return back;
   if (t.who === "wait") return `Waiting on ${t.whom ?? "someone else"}`;
+  if (t.told) return "You said none of these. Cain has been told.";
   return t.who === "cain" ? "Cain is on it" : (t.mine ?? t.next ?? "Yours");
 }
 
@@ -197,7 +152,7 @@ export function laneSpoken(l: Lane, today: string): string {
 
 // A thing in its row: the move, when it says more than whose it is, then its last day.
 export const thingLine = (t: One, today: string, moveSaid = false): string | null => {
-  const move = moveSaid ? null : t.end || isAside(t, today) || t.who === "wait" ? moveLine(t, today) : (t.mine ?? t.next ?? (t.choice ? "Yours to choose" : null));
+  const move = moveSaid ? null : t.end || isAside(t, today) || t.who === "wait" ? moveLine(t, today) : t.told ? "You said none of these" : (t.mine ?? t.next ?? (t.choice ? "Yours to choose" : null));
   return [move, t.end ? null : dueLine(t, today)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
 };
 // Set aside, with a day to come back first and the ones without under one heading that says so.
@@ -275,8 +230,8 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
   const out: Ranked[] = asks.map((a) => ({ id: `ask-${a.id}`, from: "ask", ref: a.id, title: a.area === "health" ? PRIVATE_ASK : a.title, line: null, due: null, aloud: a.area && !isPrivate(a.area) ? a.title : PLAIN_ASK, rank: 2 }));
   const shut = new Map<AreaId, Ranked>();
   for (const t of things) {
-    // Answered here already, or not his move, or nothing about it is near.
-    if (!isHis(t, today) || (t.said && t.said.act !== "back")) continue;
+    // Not his move, or nothing about it is near.
+    if (!isHis(t, today) || t.told) continue;
     const safe = t.choice?.safe ?? null;
     const real = t.guess ? null : (t.by ?? null);
     const due = safe && (!real || safe < real) ? safe : real;
@@ -336,7 +291,7 @@ export function moreLine(rest: readonly Need[], today: string): string | null {
 // what fits is never made: only what is his, has no question open, and isn't money or health.
 export function goodFor(things: readonly One[], asked: readonly Need[], today: string): One[] {
   const taken = new Set(asked.filter((n) => n.from === "thing").map((n) => n.ref));
-  return things.filter((t) => isHis(t, today) && !t.said && !t.choice && !isPrivate(t.a) && !taken.has(t.k)).sort(byPress(today)).slice(0, FIRST);
+  return things.filter((t) => isHis(t, today) && !t.told && !t.choice && !isPrivate(t.a) && !taken.has(t.k)).sort(byPress(today)).slice(0, FIRST);
 }
 // Said only when it is so: nothing of his has its last day today or behind it.
 export const restful = (asked: readonly Need[], today: string) => !asked.some((n) => n.late || (n.due && n.due <= today));

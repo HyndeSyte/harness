@@ -1,17 +1,16 @@
 import { useLocalSearchParams } from "expo-router";
 import { useContext } from "react";
 import { StyleSheet, View } from "react-native";
-import { useActs } from "../../acts";
 import { todayAt } from "../../calendar";
 import { Dot } from "../../components/Lane";
 import { LockedPage, LockedSums } from "../../components/Lock";
 import { NoList, OldList } from "../../components/NoList";
-import { Button, Head, OpenRow, Page, useContent } from "../../components/Page";
+import { Head, OpenRow, Page, useContent } from "../../components/Page";
 import { Say } from "../../components/Say";
 import { FontScale } from "../../components/Text";
 import { useNow } from "../../data";
 import { around, decideHead, grid, safeLine, whoseLine, type Row } from "../../decide";
-import { AREA_NAMES, saidLine, type One } from "../../life";
+import { AREA_NAMES, type One } from "../../life";
 import { useThings } from "../../life-now";
 import { isLocked, useLock } from "../../lock";
 import { thin, useLook } from "../../look";
@@ -24,7 +23,6 @@ export default function Decide() {
   const now = useNow();
   const { live, things } = useThings(true);
   const { openThing } = useSheet();
-  const acts = useActs();
   const { two } = useContent();
   const lock = useLock();
   if (!live.body || !things) return <NoList live={live} name="Your choice" testID="decide" />;
@@ -35,8 +33,6 @@ export default function Decide() {
   const head = decideHead(t, today);
   const c = t.end ? undefined : t.choice;
   const whose = c ? [whoseLine(t), safeLine(t, today)].filter((l): l is string => !!l) : [];
-  const can = acts(t);
-  const said = saidLine(t, today);
   const facts = c ? around(t) : [];
   return (
     <Page finding={head.finding} sub={head.sub} testID="decide">
@@ -56,19 +52,11 @@ export default function Decide() {
           ))}
         </View>
       ) : null}
-      {said ? <Say style={styles.whose}>{said}</Say> : null}
       <View style={two ? styles.split : null}>
         {c ? (
           <View style={two ? styles.wide : null}>
             <Options t={t} />
             <LockedSums of={[t]} />
-            {can.length ? (
-              <View style={styles.acts} testID="thing-acts">
-                {can.map((a, i) => (
-                  <Button key={a.name} name={a.name} label={a.label} kind={i === 0 ? "go" : "soft"} onPress={a.onPress} testID={`thing-act-${i}`} />
-                ))}
-              </View>
-            ) : null}
           </View>
         ) : null}
         <View style={two ? styles.side : null}>
@@ -175,7 +163,6 @@ const styles = StyleSheet.create({
   cell: { paddingHorizontal: 10, paddingVertical: 8, gap: 7, borderRadius: 8 },
   track: { height: 8, borderRadius: 4, overflow: "hidden" },
   bar: { position: "absolute", left: 0, top: 0, bottom: 0, borderRadius: 4 },
-  acts: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 18 },
   line: { marginBottom: 6 },
   more: { borderTopWidth: 1, marginTop: 22 },
 });

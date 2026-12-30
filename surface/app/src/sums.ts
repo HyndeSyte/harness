@@ -72,7 +72,7 @@ const byDay = (a: One, b: One) => (a.by ?? "9").localeCompare(b.by ?? "9") || a.
 export function moneyOf(things: readonly One[], today: string): Money {
   const open = things.filter((t) => isOpen(t) && !isAside(t, today));
   const mine = open.filter((t) => t.a === "money");
-  const choose = mine.filter((t) => t.choice && t.said?.act !== "pick").sort(byDay);
+  const choose = mine.filter((t) => t.choice && !t.told).sort(byDay);
   return {
     choose,
     dated: mine.filter((t) => t.by && !choose.includes(t)).sort(byDay),

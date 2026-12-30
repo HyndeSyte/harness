@@ -259,7 +259,7 @@ export function lastDays(things: readonly One[], today: string): LastDay[] {
     .filter(isOpen)
     .flatMap((t) => [
       ...((lastDay(t) ?? "") >= today ? [{ t, day: lastDay(t)!, choose: false }] : []),
-      ...(t.choice?.safe && t.choice.safe >= today && t.choice.safe !== lastDay(t) && t.said?.act !== "pick" ? [{ t, day: t.choice.safe, choose: true }] : []),
+      ...(t.choice?.safe && t.choice.safe >= today && t.choice.safe !== lastDay(t) && !t.told ? [{ t, day: t.choice.safe, choose: true }] : []),
     ])
     .sort((a, b) => a.day.localeCompare(b.day) || a.t.t.localeCompare(b.t.t));
 }

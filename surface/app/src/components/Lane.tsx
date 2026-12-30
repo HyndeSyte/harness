@@ -3,14 +3,13 @@
 // waits on, then Cain's folded into one line. While health is locked its row is its name and a lock, with nothing counted.
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import { useActs } from "../acts";
 import { byTime, dutiesHead, dutiesLine, hasBack, laneFolds, laneSpoken, nearLine, thingLine, type Lane, type One } from "../life";
 import { thin, useLook, type AreaId } from "../look";
 import { isLocked, useLock } from "../lock";
 import type { Mark } from "../part";
 import type { Duty } from "../../../shared/life";
 import { Icon } from "./Icon";
-import { Button, OpenRow } from "./Page";
+import { OpenRow } from "./Page";
 import { Press } from "./Press";
 import { Say } from "./Say";
 
@@ -118,17 +117,7 @@ function FullRow({ lane, today, onThing, onPart }: RowOf) {
 }
 
 export function Row({ t, today, onThing, last = false, moveSaid, dot = false }: { t: One; today: string; moveSaid?: boolean; dot?: boolean; onThing: (t: One) => void; last?: boolean }) {
-  const acts = useActs()(t);
-  const row = <OpenRow name={t.t} under={thingLine(t, today, moveSaid)} mark={dot ? <Dot a={t.a} /> : null} last={last || acts.length > 0} onPress={() => onThing(t)} testID={`thing-${t.k}`} />;
-  if (!acts.length) return row;
-  return (
-    <View>
-      {row}
-      <View style={styles.acts}>
-        <Button name={acts[0].name} label={acts[0].label ?? `${acts[0].name}: ${t.t}`} onPress={acts[0].onPress} testID={`act-${t.k}`} />
-      </View>
-    </View>
-  );
+  return <OpenRow name={t.t} under={thingLine(t, today, moveSaid)} mark={dot ? <Dot a={t.a} /> : null} last={last} onPress={() => onThing(t)} testID={`thing-${t.k}`} />;
 }
 function Group({ name, children }: { name: string; children: ReactNode }) {
   return (
@@ -197,6 +186,5 @@ const styles = StyleSheet.create({
   key: { flexDirection: "row", flexWrap: "wrap", gap: 18, marginTop: 20, marginBottom: 16 },
   keyed: { flexDirection: "row", alignItems: "center", gap: 7 },
   duty: { paddingVertical: 7 },
-  acts: { flexDirection: "row", paddingBottom: 10 },
   inner: { paddingLeft: 14 },
 });

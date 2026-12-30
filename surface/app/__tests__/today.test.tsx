@@ -20,7 +20,7 @@ let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 let mockLife: Life | null = null;
 let mockLive: unknown = null;
-jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive ?? { state: "off", body: null }, things: mockLife && jest.requireActual("../src/life").laid(mockLife, [], "2027-01-05") }) }));
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive ?? { state: "off", body: null }, things: mockLife && mockLife.things }) }));
 
 import Today from "../src/app/index";
 import { SheetProvider } from "../src/sheet";

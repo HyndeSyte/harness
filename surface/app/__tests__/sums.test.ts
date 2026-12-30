@@ -1,11 +1,11 @@
 import type { Thing } from "../../shared/life";
-import { laid } from "../src/life";
+import type { One } from "../src/life";
 import { bare, costLine, hidden, hiddenDuty, hide, isHidden, moneyOf, titled } from "../src/sums";
 
 // Taking amounts out of what is said, and what the list holds on money.
 const today = "2027-01-05";
 const thing = (t: string, over: Partial<Thing> = {}): Thing => ({ k: `made-up-${t.replace(/\W/g, "")}-0000000000`, t, a: "money", who: "me", when: "week", ...over });
-const ones = (...things: Thing[]) => laid({ things }, [], today);
+const ones = (...things: Thing[]): One[] => things;
 
 test.each([
   ["Pay $400 by Friday", "Pay [amount] by Friday"],

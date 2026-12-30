@@ -1,7 +1,6 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import { Linking, StyleSheet, View } from "react-native";
-import type { Act } from "../acts";
 import { useAloud } from "../aloud";
 import { useAnswering } from "../answering";
 import { PART, askArea, useShut } from "../asks";
@@ -9,7 +8,7 @@ import { directions, homeRow, longDay, over, stale, times, todayAt, whole } from
 import { useCalendar } from "../calendar-live";
 import { AlertNotes, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
-import { NeedRow } from "../components/Need";
+import { NeedRow, type Act } from "../components/Need";
 import { Button, Head, OpenRow, Page, useContent } from "../components/Page";
 import { Say } from "../components/Say";
 import { reloadPage } from "../components/Screen";

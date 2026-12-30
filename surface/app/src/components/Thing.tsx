@@ -3,17 +3,16 @@
 import { usePathname, useRouter } from "expo-router";
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
-import { useActs } from "../acts";
 import { todayAt } from "../calendar";
 import { useNow } from "../data";
-import { AREA_NAMES, dueLine, facts, isUp, moveLine, saidLine } from "../life";
+import { AREA_NAMES, dueLine, facts, isUp, moveLine } from "../life";
 import { useThings } from "../life-now";
 import { isLocked, useLock } from "../lock";
 import { useLook } from "../look";
 import { useSheet } from "../sheet";
 import { Dot } from "./Lane";
 import { LockedBlock, LockedSums } from "./Lock";
-import { Button, OpenRow } from "./Page";
+import { OpenRow } from "./Page";
 import { Say } from "./Say";
 import { SHEET_TITLE_ID } from "./Sheets";
 
@@ -21,7 +20,6 @@ export function ThingSheet({ k }: { k: string }) {
   const look = useLook();
   const now = useNow();
   const { live, things } = useThings(true);
-  const acts = useActs();
   const router = useRouter();
   const path = usePathname();
   const { close } = useSheet();
@@ -41,7 +39,6 @@ export function ThingSheet({ k }: { k: string }) {
     );
   if (isLocked(t.a) && lock !== "open") return <LockedBlock sheet />;
   const today = todayAt(live.body, now);
-  const can = acts(t);
   const whole = `/part/${t.a}` as const;
   const known = facts(t, today);
   const behind = known.filter(([label]) => !isUp(label));
@@ -67,15 +64,8 @@ export function ThingSheet({ k }: { k: string }) {
       <Say as="strong" style={styles.gap} testID="thing-move">
         {moveLine(t, today)}
       </Say>
-      {[t.end ? null : dueLine(t, today), saidLine(t, today)].map((l) => (l ? <Say key={l}>{l}</Say> : null))}
+      {t.end || !dueLine(t, today) ? null : <Say>{dueLine(t, today)}</Say>}
       {t.about ? <Say style={styles.gap}>{t.about}</Say> : null}
-      {can.length ? (
-        <View style={styles.acts} testID="thing-acts">
-          {can.map((a, i) => (
-            <Button key={a.name} name={a.name} label={a.label} kind={i === 0 ? "go" : "soft"} onPress={a.onPress} testID={`thing-act-${i}`} />
-          ))}
-        </View>
-      ) : null}
       {known.filter(([label]) => isUp(label)).map(fact)}
       <LockedSums of={[t]} />
       {behind.length ? (
@@ -103,6 +93,5 @@ const styles = StyleSheet.create({
   title: { paddingRight: 48, marginTop: 10 },
   part: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 4 },
   gap: { marginTop: 14 },
-  acts: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 16 },
   fact: { borderTopWidth: 1, paddingTop: 10, marginTop: 12 },
 });
