@@ -1139,7 +1139,7 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
   thing not marked his, an old copy. The picture is there at first; "Exact times" opens the hours of each place, why one isn't
   sure, and how many regular jobs the list gives no hours.
 - **The weeks ahead** counts hours the calendar has, his and work, each hour once. A day that is all day on the work calendar is in no sum, and is said beside it. What is due with no hours given is said as that.
-  The picture has every week, and "Week by week" opens the words, with the way to `/days`. Hours on the work calendar are called
+  The picture has every week, and "Week by week" opens the words, with the way to `/days`; its row says how many days are blocked all day and not counted. Hours on the work calendar are called
   busy there, never his week at work. In words only a week with something in it stands alone; quiet ones next to each other share a line.
 - **What doesn't fit** is two of his own things at one time, one due before it comes back, and what is past its day. A clash with
   work isn't one: work shares only its busy times, and his own things are often held there too.

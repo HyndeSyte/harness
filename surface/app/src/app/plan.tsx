@@ -17,7 +17,7 @@ import { useGoThing } from "../go";
 import { onDay, restLine, type One } from "../life";
 import { useHealthNames, useThings, type Things } from "../life-now";
 import { useLook } from "../look";
-import { LENGTHS, busyOf, comesBack, guesses, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksSaid, type LastDay } from "../plan";
+import { LENGTHS, busyOf, comesBack, guesses, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksHold, weeksSaid, type LastDay } from "../plan";
 import { useSheet } from "../sheet";
 import { word, words } from "../time";
 
@@ -153,7 +153,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
         <View testID="weeks">
           <Head>The weeks ahead</Head>
           <Strip weeks={weeks} width={wide} />
-          <Fold id="said" name="Week by week" under={weeks.every((w) => w.read) ? undefined : "Some may be missing"} open={open} flip={flip}>
+          <Fold id="said" name="Week by week" under={weeksHold(weeks) ?? undefined} open={open} flip={flip}>
             {weeksSaid(weeks).map((w, i) => (
               <View key={w.name} testID={`week-${i}`} style={[styles.week, { borderColor: look.line }]}>
                 <Say as="strong">{w.name}</Say>

@@ -238,6 +238,11 @@ const ON_WORK = "busy on your work calendar";
 const blockedLine = (n: number, work: boolean) => (n ? `${work ? "not counting " : ""}${count(n, "day")} blocked all day` : null);
 const hoursLine = (w: WeekAhead) =>
   [w.own || w.work ? `${w.own ? `${Cap(hours(w.own))} yours` : "No hours of yours"}${w.work ? `, ${hours(w.work)} ${ON_WORK}` : ""}` : "Nothing at a set time", blockedLine(w.blocked, !!w.work)].filter(Boolean).join(", ");
+// What the picture can't show and its words, one tap away, would say: a day in no sum looks like a free one.
+export function weeksHold(weeks: readonly WeekAhead[]): string | null {
+  const off = blockedLine(weeks.reduce((n, w) => n + w.blocked, 0), false);
+  return [off && Cap(`${off}, not counted`), weeks.every((w) => w.read) ? null : "Some may be missing"].filter(Boolean).join(". ") || null;
+}
 export const weekLine = (w: WeekAhead) => `${hoursLine(w)}${w.read ? "" : ", but some may be missing"}`;
 
 // The weeks in words: one that stands out has its own, and those next to each other with nothing in them share a line.

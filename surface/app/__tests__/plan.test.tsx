@@ -152,6 +152,16 @@ test("what is due this week with no hours is said with the folds shut, and so is
   tap("fold-later");
   expect(screen.getAllByTestId("unknown")).toHaveLength(1);
 });
+test("a day that is in no sum is said with the fold shut: in the picture it looks free", () => {
+  const days = sampleDays(mockAt);
+  const day = (n: number): [string, string] => [new Date(2027, 0, n).toISOString(), new Date(2027, 0, n + 1).toISOString()];
+  const over = (n: number[], read = days.read) => ({ days: { ...days, events: [], work: n.map(day), read } });
+  show(over([12]));
+  expect(text("fold-said")).toBe("Week by weekOne day blocked all day, not countedShow");
+  cleanup();
+  show(over([12, 20], { ...days.read, family: null }));
+  expect(text("fold-said")).toBe("Week by weekTwo days blocked all day, not counted. Some may be missingShow");
+});
 test("a quick second press on a fold is the same one, and a later one shuts it", () => {
   show();
   tap("fold-said");
