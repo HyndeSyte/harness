@@ -531,3 +531,23 @@ def test_fix1_is_return_reads_the_refusal_words_in_the_text_too():
 def test_fix2_the_wider_refusal_list(what):
     assert not mail_dates.is_return("window_closes", "Your order", what)
     assert not mail_dates.is_return("window_closes", "Your order", "Return by: Lamp", text=f"About your {what[11:]}.")
+
+
+@pytest.mark.parametrize("text", [
+    "Court Order No. 24-1187", "Work Order #55123", "Service Order Number: SO-77812", "Job Order ID 4410-22",
+    "Protective Order No. 2026-118", "Standing Order #8812", "Restraining order no. 26-0042",
+    "Purchase Order No. 4500012345", "PO order # 77120", "Re: your court case\nCourt order number 24-1187",
+    "Thanks for your order.\nItems in your order: Lamp\nService order #55123",
+])
+def test_fix3_an_order_number_must_be_a_stores(text):
+    assert not mail_dates.shows_purchase(msg("Your order", text))
+
+
+def test_fix3_a_stores_order_number_still_counts():
+    assert mail_dates.shows_purchase(msg("Your order", "Your order number: 200-5551234-0001"))
+    assert mail_dates.shows_purchase(msg("Your order", "Thanks!\nOrder # 4471-2290"))
+
+
+def test_fix3_a_work_order_with_a_return_date_stays_on_gmail(s):
+    order(s, "Your order", window("Return deadline"), frm=STORE, text="Work Order #55123\nSee the date below.")
+    assert family(s) == [] and s.google.titles() == ["Last day: Return deadline"]

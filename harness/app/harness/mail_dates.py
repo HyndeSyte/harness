@@ -303,6 +303,13 @@ _NOT_PURCHASE = re.compile(
 _PURCHASE = re.compile(
     r"(?i)\b(order\s*(#|no\.|number|id)\s*:?\s*#?\s*(?=[\w-]*\d)[a-z0-9][\w-]{3,}|"
     r"items?\s+in\s+(this|your)\s+(order|delivery|return))")
+# Fix round: an order number only counts as a store's. One with any of these in the few words before it on its line (a
+# court order, a work or service order, a protective or standing order, a purchase order) isn't, and the email doesn't
+# count at all.
+_NOT_STORE_ORDER = frozenset({"court", "courts", "work", "service", "services", "job", "protective", "standing",
+                              "restraining", "purchase", "po", "p.o", "repair", "maintenance", "change", "money",
+                              "postal", "gag", "stop", "executive", "production", "transfer", "custody", "judge",
+                              "judge's", "emergency", "field", "blanket"})
 # v2: a person writing by hand, not a shop's order mail: a sender at a personal mail service, or a reply or a forward.
 _PERSONAL_DOMAINS = frozenset({"gmail.com", "googlemail.com", "yahoo.com", "ymail.com", "hotmail.com", "outlook.com",
                                "live.com", "msn.com", "icloud.com", "me.com", "mac.com", "aol.com", "proton.me",
@@ -554,7 +561,15 @@ def shows_purchase(m: "Message") -> bool:
     address = parseaddr(m.sender or "")[1].strip().casefold()
     if not address or address.rpartition("@")[2] in _PERSONAL_DOMAINS or _REPLY.match(m.subject or ""):
         return False
-    return bool(_PURCHASE.search(own_text(m)))
+    text, found = own_text(m), False
+    for hit in _PURCHASE.finditer(text):
+        if hit.group(0)[:5].lower() == "order":
+            before = text[text.rfind("\n", 0, hit.start()) + 1:hit.start()]
+            if any(w.strip(".-'").lower() in _NOT_STORE_ORDER or w.lower() in _NOT_STORE_ORDER
+                   for w in re.findall(r"[\w.'-]+", before)[-3:]):
+                return False                   # fix round: a court's, a job's or a purchase order: not a store's
+        found = True
+    return found
 
 
 def calendar_for(f: "Found", m: "Message", alone: bool = True, listed: bool = False) -> str:
