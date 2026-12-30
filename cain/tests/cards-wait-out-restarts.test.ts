@@ -399,7 +399,7 @@ echo after > "${dir}/after"
     expect(main).toContain("exiting while a tap was still being answered: ${what}");
     expect(main).toMatch(/ready: \(\) => \{[\s\S]{0,300}link\.unpauseCards\(\)/);
     const run = src("rootfs/etc/services.d/cain/run");
-    expect(run).toContain("trap 'term_caught=1; link_stop; bg_stop; stop_asked; trap - TERM; kill -TERM $$' TERM");
+    expect(run).toContain("trap 'term_caught=1; link_stop; bg_stop; stop_asked; keep_waits; trap - TERM; kill -TERM $$' TERM");
     expect(run.indexOf("link_loop=$!")).toBeGreaterThan(run.indexOf('bun "$OPT/link/main.ts" 2>&1 &'));
     // The Supervisor's limit (config.yaml timeout) and s6's last grace stay what the bound was measured against.
     expect(src("config.yaml")).toMatch(/^timeout: 30$/m);

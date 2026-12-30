@@ -83,6 +83,8 @@ test("all eight have the page, and one with nothing of his opens on what Cain ha
   cleanup();
   show("part", "money");
   expect(text("part-note")).toBe("Bills, days and choices here come from your list. Until a bank link is chosen, this page can't show balances, what is paid, spending by month, store or category, what is left of your pay, or each debt going down.");
+  // What to decide, what is due, what can't be seen here, then the rest.
+  expect([...document.querySelectorAll("[data-testid]")].map((e) => e.getAttribute("data-testid")!).filter((id) => ["choose", "dated", "part-note", "costs"].includes(id))).toEqual(["dated", "part-note", "costs"]);
   cleanup();
   show("part", "nothing");
   expect(text("finding")).toBe("There is no part by that name");

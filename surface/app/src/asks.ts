@@ -1,46 +1,36 @@
-// Which part of his life a question of Cain's is about, and whether it is behind the lock: a health one shows nothing but
-// that there is one until the lock is open, on every page that lists questions (src/lock.ts).
-import { PLAIN_ASK, PRIVATE_ASK, type One } from "./life";
+// Whether a question of Cain's may be read here. It comes with no mark of its own, so it borrows one: it is a thing of his
+// list only when its words are exactly that thing's question and its answers exactly the options, in their order, and it is
+// seen only when that thing is marked "all" (`shows` in surface/shared/life.ts). Any other is only that there is one,
+// whatever it is about, until the lock opens. Nothing goes by its part of life or by words that are nearly the same, and
+// with no list it stays shut.
 import { useThings } from "./life-now";
-import { isLocked, useLock } from "./lock";
-import type { AreaId } from "./look";
-import type { Board, Item } from "./snapshot";
-import { bare } from "./sums";
+import type { One } from "./life";
+import { isLocked, lockNow, useLock } from "./lock";
+import type { Row } from "./snapshot";
+import { word } from "./time";
 
-// The board's areas that are one of the nine parts of his life. Any other is not known here.
-export const PART: Partial<Record<Item["area"], AreaId>> = { farm: "farm", family: "family", home: "home", vehicles: "home", money: "money", health: "health" };
+export const PLAIN_ASK = "Cain has a question";
+export const asksLine = (n: number) => (n === 1 ? PLAIN_ASK : `Cain has ${word(n)} questions`);
 
-// A question, and what it hangs on.
-//   a key: a row of the board, by that item. The board says which part of his life it is, when it knows.
-//   null: a row of the board that hangs on no item. The board is here and says nothing about it.
-//   undefined, or left out: no row at all. He answered it here and the row has left, so nothing but his own list can say
-//   what it was about. Not known is not "not health": it stays shut until his list names it, or the lock opens.
-export type Asked = { text: string; item?: string | null };
-
-// What his list has under the same words, health first. The words are held side by side without their numbers, a date's too, since
-// the list may come with its amounts out and a day may have moved.
-const words = (s: string) => bare(s, true)?.toLowerCase().replace(/\p{N}+(?:st|nd|rd|th)?/gu, " ").replace(/[^\p{L}\p{M}]+/gu, " ").trim() || null;
-export function sameWords(text: string, things: readonly One[] | null): One[] {
-  const w = words(text);
-  const same = w ? (things ?? []).filter((t) => words(t.t) === w || (t.choice && words(t.choice.q) === w)) : [];
-  return same.sort((a, b) => Number(b.a === "health") - Number(a.a === "health"));
+// The answers a row offers, none when it can only be answered in Discord. label: the one he gave, of a row that has left.
+type Asked = Pick<Row, "text" | "offer"> | { text: string; label: string };
+export function askThing(q: Asked, things: readonly One[] | null): One | null {
+  const t = things?.find((x) => x.choice?.q === q.text && x.shows === "all" && !isLocked(x.a));
+  if (!t) return null;
+  const opts = t.choice!.opts.map((o) => o.t);
+  if ("label" in q) return opts.includes(q.label) ? t : null;
+  const said = q.offer?.choices.map((c) => c.label) ?? opts;
+  return said.length === opts.length && said.every((s, i) => s === opts[i]) ? t : null;
 }
-// His own list says it best; without the thing there, the board's own row does.
-export function askArea({ text, item }: Asked, board: Board | null, things: readonly One[] | null): AreaId | undefined {
-  return sameWords(text, things)[0]?.a ?? PART[board?.items.find((i) => i.id === item)?.area ?? "else"];
+export interface Asks {
+  thing: (q: Asked) => One | null;
+  shut: (q: Asked) => boolean; // nothing of it may be seen or tapped
+  now: (q: Asked) => boolean; // the same, asked as he taps
 }
-
-// What stands in for one of them while it is shut, or null when it is open. One whose part of life neither the board nor
-// his list gives is shut too until the list is read: it may be about his health.
-export type Shut = (a: Asked) => string | null;
-export function useShut(board: Board | null): Shut {
-  const { things, live } = useThings();
-  const open = useLock() === "open";
-  // On a site with no list there is none to wait for, so a row of the board stays. One whose row has left is never let by.
-  const unread = ({ item }: Asked) => item === undefined || (live.state !== "off" && !things);
-  return (a) => {
-    if (open) return null;
-    const area = askArea(a, board, things);
-    return isLocked(area) ? PRIVATE_ASK : !area && unread(a) ? PLAIN_ASK : null;
-  };
+// all: this page shows every question while the lock is open. Today doesn't: what it says can be read aloud.
+export function useAsks(all = true): Asks {
+  const { things } = useThings();
+  const open = useLock() === "open" && all;
+  const thing = (q: Asked) => askThing(q, things);
+  return { thing, shut: (q) => !open && !thing(q), now: (q) => !(all && lockNow() === "open") && !thing(q) };
 }

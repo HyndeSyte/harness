@@ -587,7 +587,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         // The store's seen marker is not raised here: only once this round's commit is on GitHub (finish,
         // or the .next record a later start honours only when its commit landed), so a round undone after
         // planning never makes the real store look shrunken.
-        const said = [p.note, p.made && `new: ${p.made.join(", ")}`].filter(Boolean).join("; ");
+        const said = [p.note, p.made && `new: ${p.made.join(", ")}`, p.unmarked && `no mark (shows): ${p.unmarked.join(", ")}`].filter(Boolean).join("; ");
         return { ...base, state: "done", ...(said ? { reason: said } : {}), ...(p.owed ? { owed: p.owed } : {}), ...(p.things ? { things: p.things } : {}), ...(p.tapped ? { tapped: p.tapped } : {}), ...(p.tell ? { tell: p.tell } : {}) };
       };
       // keyed: an inbox request with the stall check's good mark. A take that waits is planned again unkeyed.
