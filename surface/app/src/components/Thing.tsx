@@ -10,6 +10,7 @@ import { useThings } from "../life-now";
 import { isLocked, useLock } from "../lock";
 import { useLook } from "../look";
 import { useSheet } from "../sheet";
+import { isBlind } from "../sums";
 import { Dot } from "./Lane";
 import { LockedBlock, LockedSums } from "./Lock";
 import { OpenRow } from "./Page";
@@ -39,6 +40,7 @@ export function ThingSheet({ k }: { k: string }) {
     );
   if (isLocked(t.a) && lock !== "open") return <LockedBlock sheet />;
   const today = todayAt(live.body, now);
+  const blind = isBlind(t);
   const whole = `/part/${t.a}` as const;
   const known = facts(t, today);
   const behind = known.filter(([label]) => !isUp(label));
@@ -66,8 +68,9 @@ export function ThingSheet({ k }: { k: string }) {
       </Say>
       {t.end || !dueLine(t, today) ? null : <Say>{dueLine(t, today)}</Say>}
       {t.about ? <Say style={styles.gap}>{t.about}</Say> : null}
+      {blind ? <LockedSums of={[t]} /> : null}
       {known.filter(([label]) => isUp(label)).map(fact)}
-      <LockedSums of={[t]} />
+      {blind ? null : <LockedSums of={[t]} />}
       {behind.length ? (
         <View style={styles.gap}>
           <OpenRow name="More about it" line={more ? "Hide" : "Show"} label="More about it" expanded={more} last onPress={() => setMore(!more)} testID="thing-more" />
