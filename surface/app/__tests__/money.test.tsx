@@ -22,6 +22,8 @@ const more: Life["things"] = [
 ];
 const mockLife: Life = { ...made, things: [...made.things, ...more] };
 jest.mock("../src/life-live", () => ({ ...jest.requireActual("../src/life-live"), useLife: () => ({ ...jest.requireActual("../src/life-live").LIFE_OFF, state: "open", body: mockLife }) }));
+const mockTap = jest.fn();
+jest.mock("../src/acts", () => ({ useActs: () => (t: { t: string }) => [{ name: "Take it", label: `Take it: ${t.t}`, onPress: mockTap }] }));
 jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering"), useAnswering: () => ({ ...jest.requireActual("../src/answering").ANSWERING_OFF, phase: "ready", prove: async () => true }) }));
 
 import Decide from "../src/app/decide/[k]";
@@ -82,6 +84,22 @@ test("a decision and a thing's sheet show their amounts only while the lock is o
     act(shut);
     expect(html()).not.toContain("$");
   }
+});
+
+test("a choice whose amounts are locked can't be tapped: the button to open them stands where its own do", async () => {
+  for (const [page, path] of [[<Decide key="d" />, `/decide/${hay.k}`], [<ThingSheet key="s" k={hay.k} />, "/"]] as const) {
+    mockK = hay.k;
+    show(page, path);
+    expect(screen.queryByTestId("thing-acts")).toBeNull();
+    expect(screen.getAllByTestId("unlock")).toHaveLength(1);
+    await open();
+    expect(screen.getByTestId("thing-act-0")).toBeTruthy();
+    act(shut);
+    expect(screen.queryByTestId("thing-acts")).toBeNull();
+  }
+  // A thing with no choice in it keeps its buttons: nothing on them hangs on the amount.
+  show(<ThingSheet k={more[1].k} />, "/");
+  expect(screen.getByTestId("thing-act-0").getAttribute("aria-label")).toBe("Take it: Send the deposit");
 });
 
 test("no other page has an amount, open or shut, and each still names the thing", async () => {

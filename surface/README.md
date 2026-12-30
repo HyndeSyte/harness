@@ -1104,7 +1104,8 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
 `app/src/plan.ts` from the two sealed parcels, the calendar and the life list, and from nothing else.
 
 - **Where could three hours go?** Seven days from 6 AM to 10 PM, and only the sure places are counted in the title. Sure is a
-  weekend day between 8 AM and 6 PM, with the calendar, Family and work all read lately, nothing on all day, and nothing beside it
+  weekend day between 8 AM and 6 PM, with the calendar, Family and work all read lately, nothing on all day (Family's counts,
+  marked his or not), and nothing beside it
   that is somewhere to be with no drive on the calendar. Every other place is hatched and says why: a workday, an evening, a Family
   thing not marked his, an old copy. Three such lines show, the nearest first, then a row for the rest. How many regular jobs
   the list gives no hours is said, and that one on the calendar is counted.
@@ -1128,6 +1129,8 @@ The words and the lines are worked out in `app/src/house.ts` from the sealed rea
 
 - `<n>` is the room's place in the list, because the address reaches the site's host and a room's name must not.
 - A silent reading shows since when and no number. When the whole copy is old, the page's title says when it is from.
+- A meter's day is what went through it, never its totals. A total with a part missing says "at least". A silent meter has no today.
+- A unit isn't working only when it says so. A mode is told as what it is set to, and a silent unit as unknown.
 - A gap in the history is left open in the line, and the sentence under it says when nothing came.
 - "Every room is in its usual range" is said only when every temperature and humidity has a range. Else it is only that they come in.
 - "Too warm", "too damp" and the like come only from a reading's own `low` and `high`. With none set anywhere, the page says
@@ -1139,6 +1142,9 @@ The words and the lines are worked out in `app/src/house.ts` from the sealed rea
 
 `app/src/sums.ts` takes every amount out of the life list before a screen is given it: a `cost` goes whole and reads "Locked", and
 "$400", "$20-35" or "300 dollars" anywhere else in a thing's words reads "[amount]".
+`app/src/amounts.ts` finds them by shape: a number with a currency's symbol, code or word on either side, and any bare number tied
+to one ("$20 or 35", "between 20 and $35"). Unclear counts as money; "$400 to 2 vendors" keeps its vendors, as it goes down.
+While a choice has amounts behind the lock its options can read the same, so it has no buttons (`isBlind`), and the unlock stands there.
 A title, a row's line or an option never has a bracket: `bare` drops the amount and the words that only led to it ("Sample plan:
 $7 or $9" is "Sample plan"), and `titled` falls back to the next step, then to "A money choice". Only a page that asks (`useThings(true)`)
 gets them, and only while the lock is open: `/part/money`, a thing's own sheet and its decision. Each has a "The amounts are locked" card with

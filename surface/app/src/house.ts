@@ -173,15 +173,20 @@ export function houseHead(h: House, now: Date): { finding: string; sub: string |
   return { finding: `${Cap(word(off.length))} things at home are off`, sub: doing };
 }
 const WORKING = ["heating", "preheating", "cooling", "drying", "fan", "defrosting"] as const;
+const MODES = ["heat", "cool", "heat_cool", "auto", "dry", "fan_only"] as const;
+// A unit counts as not working only when it says so itself. A mode is what it is set to, and told as that.
 function unitsLine(h: House, now: Date): string | null {
-  const units = h.reads.filter((r) => r.kind === "unit" && !silentAt(h, r, now.getTime()));
+  const units = h.reads.filter((r) => r.kind === "unit").map((r) => (silentAt(h, r, now.getTime()) ? undefined : r.state));
   if (!units.length) return null;
-  const parts = WORKING.flatMap((s) => {
-    const n = units.filter((u) => u.state === s).length;
-    return n ? [{ n, doing: s === "preheating" ? "warming up" : s === "fan" ? "running the fan" : s === "drying" ? "drying the air" : s }] : [];
-  });
-  if (units.length === 1) return parts.length ? `The unit is ${parts[0].doing}.` : "The unit isn't heating or cooling.";
-  return parts.length ? `Of ${word(units.length)} units, ${list(parts.map((p) => `${word(p.n)} ${p.n === 1 ? "is" : "are"} ${p.doing}`))}.` : "No unit is heating or cooling.";
+  const one = units.length === 1;
+  const parts = new Map<string, number>();
+  for (const s of [...WORKING, ...MODES, undefined]) {
+    const n = units.filter((u) => u === s).length;
+    if (n) parts.set(!s ? "unknown" : s === "preheating" ? "warming up" : s === "fan" ? "running the fan" : s === "drying" ? "drying the air" : DOING[s].toLowerCase(), n);
+  }
+  if (parts.get("unknown") === units.length) return `What the ${one ? "unit is" : "units are"} doing isn't known.`;
+  if (!parts.size) return one ? "The unit isn't heating or cooling." : "No unit is heating or cooling.";
+  return one ? `The unit is ${[...parts.keys()][0]}.` : `Of ${word(units.length)} units, ${list([...parts].map(([doing, n]) => `${word(n)} ${n === 1 ? "is" : "are"} ${doing}`))}.`;
 }
 
 export function roomHead(h: House, room: Room, now: Date): { finding: string; sub: string | null } {
@@ -230,36 +235,41 @@ export function series(h: House, r: HouseRead, range: Range, now: Date): Series 
     const start = (Math.floor(now.getTime() / QUARTER_MS) - DAY_POINTS + 1) * QUARTER_MS;
     const from = Math.round((start - Date.parse(h.q0)) / QUARTER_MS);
     const points = Array.from({ length: DAY_POINTS }, (_, i): Point => {
-      const v = r.qs[from + i] ?? null;
+      const all = r.qs[from + i] ?? null;
+      const v = kind === "energy" ? through(r.qs[from + i - 1], all) : all;
       return { v, low: v, high: v, name: at(start + i * QUARTER_MS) };
     });
     return { kind, range, points, ...(r.at ? { heard: at(Date.parse(r.at)) } : {}), ends: [...[0, 1, 2].map((i) => at(start + i * 8 * 4 * QUARTER_MS).replace(/:\d\d/, "")), "Now"] };
   }
   const today = todayAt(h, now);
   const days = Array.from({ length: WEEK }, (_, i) => plusDays(today, i - WEEK + 1));
+  const last = kind === "energy" && r.at && isOld(h, r, now) ? todayAt(h, new Date(r.at)) : null; // a day it fell silent on isn't whole
   const points = days.map((day): Point => {
     const i = dayNumber(day) - dayNumber(h.d0);
     const d = r.days[i] ?? null;
     const name = day === today ? "Today so far" : weekday(day, true);
     if (kind === "energy") {
-      const used = usedOn(r, i);
+      const used = last && day >= last ? null : usedOn(r, i);
       return { v: used, low: used, high: used, name };
     }
     return d ? { v: d[2], low: d[0], high: d[1], name } : { v: null, low: null, high: null, name };
   });
   return { kind, range, points, ends: days.map((d) => weekday(d, false)) };
 }
+const isOld = (h: House, r: HouseRead, now: Date) => !!quiet(h, now) || !!silentAt(h, r, now.getTime());
+// What went through a meter between two totals. Not known when one is missing, or it started over.
+const through = (before: number | null | undefined, after: number | null) => (before == null || after === null || after < before ? null : after - before);
 // What went through a meter on one day: from where it stood at the end of the day before, or at the day's start when that
 // isn't known. A meter that started over says nothing for that day.
 function usedOn(r: HouseRead, i: number): number | null {
   const d = r.days[i];
   if (!d) return null;
   const before = r.days[i - 1]?.[1] ?? d[0];
-  return d[0] < before ? null : d[1] - before;
+  return d[0] < before ? null : through(before, d[1]);
 }
 export function usedLine(h: House, r: HouseRead, now: Date): string {
   const i = dayNumber(todayAt(h, now)) - dayNumber(h.d0);
-  const [today, yesterday] = [usedOn(r, i), usedOn(r, i - 1)];
+  const [today, yesterday] = isOld(h, r, now) ? [null, null] : [usedOn(r, i), usedOn(r, i - 1)];
   const parts = [today === null ? null : `${say("energy", today)} today so far`, yesterday === null ? null : `${say("energy", yesterday)} yesterday`].filter((p) => p !== null);
   return parts.length ? `Used ${list(parts)}.` : "What it used today isn't known.";
 }
@@ -277,14 +287,21 @@ export function gaps(s: Series): Gap[] {
   const end = s.points.length - 1;
   return out.filter((g) => !(s.range === "day" && g.to === end && g.from > end - 2) && !(s.range === "week" && g.from === end));
 }
+const sum = (all: readonly Point[]) => all.reduce((n, p) => n + (p.v ?? 0), 0);
+export const noValue = (s: Series) => (s.kind === "energy" ? "Not known" : "Nothing came");
 // The line in one plain sentence: shown under it, and what a screen reader has in its place.
 export function spoken(s: Series): string {
   const had = s.points.filter((p) => p.v !== null);
   const time = s.range === "day" ? "the last day" : "the last week";
+  if (s.kind === "energy") {
+    if (!had.length) return `What it used in ${time} isn't known.`;
+    const all = s.range === "week" ? had.length === s.points.length : !gaps(s).length;
+    return `${all ? "" : "At least "}${say("energy", sum(had))} in ${time}.${all ? "" : " Part of it isn't known."}`;
+  }
   if (!had.length) return `Nothing came in ${time}.`;
   const lows = had.map((p) => p.low!), highs = had.map((p) => p.high!);
   const [low, high] = [Math.min(...lows), Math.max(...highs)];
-  const first = s.kind === "energy" ? `${say("energy", had.reduce((n, p) => n + p.v!, 0))} in ${time}.` : `${Cap(span(s.kind, low, high))} over ${time}.`;
+  const first = `${Cap(span(s.kind, low, high))} over ${time}.`;
   const all = gaps(s);
   if (!all.length) return first;
   const end = s.points.length - 1;
@@ -296,12 +313,14 @@ export function spoken(s: Series): string {
 }
 // Every value as words, for the list under a line: each hour of the day, or each day of the week.
 export function values(s: Series): { name: string; value: string }[] {
-  const said = (low: number | null, high: number | null) => (low === null || high === null ? "Nothing came" : say(s.kind, low) === say(s.kind, high) ? say(s.kind, low) : `${say(s.kind, low)} to ${say(s.kind, high)}`);
+  const said = (low: number | null, high: number | null) => (low === null || high === null ? noValue(s) : say(s.kind, low) === say(s.kind, high) ? say(s.kind, low) : `${say(s.kind, low)} to ${say(s.kind, high)}`);
   if (s.range === "week") return s.points.map((p) => ({ name: p.name, value: said(p.low, p.high) })).reverse();
   return Array.from({ length: s.points.length / 4 }, (_, i) => {
     const four = s.points.slice(i * 4, i * 4 + 4);
     const vs = four.flatMap((p) => (p.v === null ? [] : [p.v]));
-    return { name: `From ${four[0].name}`, value: vs.length ? said(Math.min(...vs), Math.max(...vs)) : said(null, null) };
+    const name = `From ${four[0].name}`;
+    if (s.kind === "energy" && vs.length) return { name, value: `${vs.length < 4 ? "At least " : ""}${say("energy", sum(four))}` };
+    return { name, value: vs.length ? said(Math.min(...vs), Math.max(...vs)) : said(null, null) };
   }).reverse();
 }
 

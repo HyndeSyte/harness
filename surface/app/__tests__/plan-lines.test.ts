@@ -34,6 +34,26 @@ describe("where hours could go", () => {
     expect(on(d, SAT, 5).map((s) => s[2])).toEqual([null]);
     expect(on(cal([event(9, 12, 14, "Game", { c: "family" })]), SAT, 5)).toEqual([[8, 18, "“Game” is on Family then, and isn't marked yours."]]);
   });
+  test("a day with something of Family's on all day is never sure, marked free or not, and nothing says it is clear of Family", () => {
+    for (const f of [undefined, true] as const) {
+      const d = cal([...[8, 9, 10].map((day) => event(day, 0, 0, "Trip", { c: "family", s: `2027-01-${String(day).padStart(2, "0")}`, e: `2027-01-${String(day + 1).padStart(2, "0")}`, ...(f ? { f } : {}) }))]);
+      expect([...new Set(on(d, SAT).map((s) => s[2]))]).toEqual(["“Trip” is on Family all day, and isn't marked yours."]);
+      const head = placesHead(places(d), 3);
+      expect(head.finding).toBe("No sure place for three hours this week");
+      expect(head.sub).not.toContain("clear of");
+    }
+  });
+  test("two things that end or start together are both looked at for a drive", () => {
+    const show = (t: string, over: Partial<DayEvent> = {}) => event(9, 12, 13, t, over);
+    for (const d of [cal([show("Show", { p: "Town hall" }), show("Call")]), cal([show("Call"), show("Show", { p: "Town hall" })])])
+      expect(on(d, SAT).slice(0, 2).map((s) => s[2])).toEqual(["There is no drive time for “Show”.", "There is no drive time for “Show”."]);
+  });
+  test("every day is said to be taken only when all seven were read", () => {
+    const full = Array.from({ length: 7 }, (_, i) => event(8 + i, 6, 23, `Fair ${i}`));
+    const sub = (d: DaysAhead, live: Date | null = now) => placesHead(places(d, 3, live), 3).sub;
+    expect(sub(cal(full))).toBe("Every day is taken.");
+    for (const s of [sub(cal(full, { to: "2027-01-10" })), sub(cal(full), null), sub(cal(full, { read: { me: read, family: null, work: read } })), placesHead([], 3).sub]) expect(s).toMatch(/some may be missing/);
+  });
   test("beside a place with no drive on the calendar it isn't sure", () => {
     expect(on(cal([event(9, 12, 13, "Show", { p: "Town hall" })]), SAT).slice(0, 2).map((s) => s[2])).toEqual(["There is no drive time for “Show”.", "There is no drive time for “Show”."]);
   });

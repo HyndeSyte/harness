@@ -2,17 +2,12 @@
 // (useThings(true) in src/life-now.ts) gets them, and only while the lock is open. Today, Load, Plan and the house page
 // never ask, so none is there or read aloud whether the lock is open or not.
 import type { Duty } from "../../shared/life";
+import { without } from "./amounts";
 import { isAside, isOpen, type One } from "./life";
 
 export const HIDDEN = "[amount]";
 export const LOCKED_SUM = "Locked";
-const NUMBER = String.raw`\d+(?:,\d{3})*(?:\.\d+)?(?:\s?(?:k|m|bn|hundred|thousand|million)\b)?`;
-const SIGN = String.raw`(?:\b(?:US|CA|AU|NZ))?[$€£¥]\s?`;
-const TO = String.raw`(?:\s?(?:to|-|–|—)\s?`;
-const WORD = String.raw`\s?(?:dollars?|bucks|cents|euros?|USD|EUR|GBP)\b`;
-// "$400", "$1,500 to $2,100", "$20-35", "300 dollars", "USD 40".
-const SUM = new RegExp(`${SIGN}${NUMBER}${TO}(?:${SIGN})?${NUMBER})?(?:${WORD})?|\\b(?:USD|EUR|GBP)\\s?${NUMBER}|\\b${NUMBER}${TO}${NUMBER})?${WORD}`, "gi");
-export const hide = (text: string): string => text.replace(SUM, HIDDEN);
+export const hide = (text: string): string => without(text, HIDDEN);
 
 // A title without its amounts, and without the words that only led to one or joined two: "Sample plan: $7 or $9" is
 // "Sample plan". Body text keeps its bracket, a title never has one. Null when no word is left to call it by.
@@ -28,7 +23,7 @@ const TITLE = {
   lead: /^(?:[\s,.;:/+&=–—-]|\b(?:for|of|to|or|and|each)\b)+/iu,
 };
 export function bare(text: string): string | null {
-  const marked = text.replace(SUM, M);
+  const marked = without(text, M);
   if (marked === text) return text;
   let t = marked.replace(TITLE.joined, M).replace(TITLE.each, M).replace(TITLE.led, M);
   t = t.replace(new RegExp(`\\ban?(?=\\s+${M}\\s+(\\p{L}))`, "giu"), (a, next: string) => (/[aeiou]/i.test(next) ? "an" : "a").replace(/^a/, a[0]));
@@ -57,9 +52,15 @@ export function hidden(t: One): One {
   if (t.choice && all.choice) out.choice = { ...all.choice, q: titled(t.choice.q), opts: all.choice.opts.map((o, i) => ({ ...o, t: bare(t.choice!.opts[i].t) ?? `Choice ${i + 1}` })) };
   return JSON.stringify(out) === JSON.stringify(t) ? t : { ...out, cut: true };
 }
-export const hiddenDuty = (d: Duty): Duty => ({ ...d, t: titled(d.t), how: hide(d.how) });
+export function hiddenDuty(d: Duty): Duty & { cut?: true } {
+  const out = { ...d, t: titled(d.t), how: hide(d.how) };
+  return out.t === d.t && out.how === d.how ? d : { ...out, cut: true };
+}
 // Whether something of it is behind the lock right now.
-export const isHidden = (t: One): boolean => !!t.cut;
+export const isHidden = (t: One | Duty): boolean => "cut" in t && !!t.cut;
+// A choice with amounts behind the lock isn't one he can make yet: two options can read the same without them. So nothing
+// on it can be tapped until the lock opens. Whatever draws buttons for a thing asks this first.
+export const isBlind = (t: One): boolean => isHidden(t) && !!t.choice && !t.end;
 
 // --- what the list holds on money -----------------------------------------------------------------------------
 
