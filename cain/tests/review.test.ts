@@ -972,7 +972,7 @@ const base = `http://127.0.0.1:${server.port}`;
 afterAll(() => server.stop(true));
 beforeEach(() => { seen.length = 0; });
 const input = (over: Partial<SeatInput> = {}): SeatInput => ({ brief: brief(), role: "reviewer", signal: AbortSignal.timeout(5_000), maxOutputTokens: 1000, day: "2026-11-08", ...over });
-const KEY = "test-key-0123456789abcdef";
+const KEY = "test-key-0123456789abcdef";  // TESTONLY: the fake server's made-up key, gitleaks:allow
 const ok = '{"verdict":"approve_with_changes","findings":[{"rank":1,"problem":"p","fix":"f"}]}';
 
 describe("gemini seat", () => {

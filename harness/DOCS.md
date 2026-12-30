@@ -1516,9 +1516,58 @@ finds it as written. If three reads don't find one, or half an hour passes witho
 the message says it was written but not confirmed, still with *Undo these*, and the next digest
 names it. An entry that moves is told again, and *Undo these* on either message takes it off.
 
+**What leaves the Pi.** An email that may carry a date goes to the model only when its own words, or
+its subject, give a day that may be still to come. The Pi looks for that itself, first. A day with a month counts. With no
+year it counts up to ten months ahead, since one from the last two months is more likely gone by. So does a day said in words,
+counted from the day the email was sent: today with a later time, tonight, tomorrow, "this Friday". When the words don't settle
+which day ("Monday", "next Thursday", "on Wednesdays", "within 30 days", "the 9th"), they count as a day to come.
+
+An email from school or about a child has to pass three more checks, and stays here if it fails one. An email counts as that
+when its sender is in `school_senders`, or when its sender, subject or own words have "school" anywhere, also inside the sender's
+address, a word like teacher, student, parents, families, "your child" or "grade 2", a pediatric word, speech or occupational therapy, an
+IEP or 504 plan, or an evaluation together with a word for a child. Therapy alone doesn't count, since that can be your own.
+
+- **It was written to many.** The first greeting in its first five lines names a group: "Dear Grade 2 families", "Hi everyone in
+  Room 4", "Hello all families". "Dear parents", "Dear families", "Hi all" or a name stays, since a teacher can greet one
+  child's parents that way. So does an email with no greeting. A school's initials count ("Dear MPLS families"), so a surname of
+  three or four capitals would too. A mailing list's marks in an email don't count, since a note
+  about one child's absence can carry them too.
+- **It names none of your children.** List their first names in the `children` option. A longer form of a listed name counts too, but a short one
+  has to be listed itself. This check covers all other mail too.
+  While the option is empty, no email with one of the words above leaves the Pi. One with none of them, and no private word, still
+  can, also when it names a child: a coach's "Rae's game moved to Saturday" is one. The option is never shown in a message, on the status page or in the log.
+  A line about an email does give its own subject, with a name if one is in it.
+- **It has no private word,** like absent, behind, struggling, an evaluation, upset, ill, nurse or unpaid. Such a list can't be
+  complete, so it's only the second lock. While `children` is empty, this check covers all other mail too, your own doctor's
+  included. Once the names are in, your other mail is sent also with such a word in it, or your own appointments and bills would
+  no longer reach your calendar. A note on a child's health that has none of the words above, and doesn't name one of yours,
+  is other mail too.
+
+Any email from a sender in `school_senders` is looked at whatever its subject.
+
+**What you're told.** An email with a day in it that stays here gets a line with its subject, its sender and the days it
+gives, and nothing from it goes on a calendar. The days include those of a part that's taken out below. One from school or
+about a child gets a line too when it gives no day to come but says something is off or moved, or is about today, a week or
+a holiday. So does any email, about school or not, whose only day is in a part that's taken out below. One whose day is
+today or tomorrow, or may be, is said at once. The rest come in one message a day. While `children` is empty, you're asked
+for the names once a week, and that stands for all mail from school or about a child with a day in it.
+
+What is sent is the subject, the day it was sent and the email's own words, up to 5,000 characters.
+A longer one is cut after a line, a sentence or a word, never inside a day or a time. Who sent it, email addresses, links,
+attachments, a disclaimer and an older email quoted below are taken out first, and so is any sentence with
+a video call's link, number or passcode. Nothing under "--" is sent, and nothing under a short closing line, like "Thanks," or
+"Thanks, Ana". Any other name inside the email's own sentences is sent, and so are a name and a phone number at the end of
+an email with no such line. An email that opens "Thank you for your order" ends there, so you get a line with its day, not a card.
+
+With `mail_dates` off, no email is read for dates and none is sent. Turned on again, it carries on from the last email
+it had read. (Judging what each email asks of you is a different option, `mail_judge`, off unless you turn it on.)
+
+An email Gmail won't give, or that the model doesn't answer on, is tried three times, then passed over, and you get
+one line about it. A dropped connection doesn't count as a try.
+
 **The kids' dates go on Family, never your Gmail.** A date from the kids' school, a teacher, a
-coach or the kids' doctor gets its own card naming the Family calendar, with *Add to Family* and
-*Skip*. Your tap puts it on Family as a calendar change, with its receipt and *Undo* (the
+coach or the kids' doctor, in an email that may leave the Pi (above), gets its own card naming the Family calendar, with
+*Add to Family* and *Skip*. Your tap puts it on Family as a calendar change, with its receipt and *Undo* (the
 `calendar_changes` option has to be on for that write; while it's off, the card has no *Add to
 Family* button, only *Skip*, and one line says why). When only who sent it hints at the family (a
 school's address on a note about something else), the card offers *Family* and *Skip*: a date from
@@ -1530,9 +1579,43 @@ turn it off; `mail_dates` and `calendar_changes` have to be on too). You get one
 with one *Undo*, once a read of Family finds the events. From 10 PM to 7 AM the event still goes on and only the
 message waits until 7:00, unless it's about the next day. All of this has to hold, or the date keeps its card:
 
-- The model, reading the whole email, says the kids' own school or teacher wrote it, about the school's or
-  class's own date, and that the email itself gives the day. A coach, a team, a camp, a doctor, a seller or
-  any doubt isn't that. No word in a title or an address decides it.
+- Two readers agree. The first model lists the dates and says whether each is the kids' own school's or class's. A
+  coach, a team, a camp, a doctor, a seller or any doubt isn't that. No word in a title or an address decides it. A
+  second, stronger model then reads the email afresh for each date, and is sent no more of it than the
+  first one (the numbered sentences below are its own words again). It says whether the thing is on that day, is for these families, and has nothing in the email that leaves
+  it open: moved, called off, corrected, or passed on from someone else. "Details to follow" leaves the day itself
+  settled. If the second one can't be reached, the date keeps its card. So does one that comes up when this month's Claude
+  budget is used up, or after three minutes on the same email, or that something goes wrong with; the email's other dates
+  go on as they would. A date that can only be a card (a sender that isn't proven, a reply, a part that wasn't sent, a number
+  or an address in its name) isn't put to it at all.
+- The second reader quotes the words that put the thing on that day, and Harness checks that those words are in the
+  email and have that day in them. A date has to be on the weekday it's written with, and to have its year when it's
+  more than 180 days off. A day in words has to be the only one they can mean, counted from the day the email was sent:
+  "tomorrow", "this Friday" or a plain "Friday" is, "next Friday", "on Fridays", "in two days" or "Friday the 9th"
+  isn't, and none is in an email sent before 4 AM. When its sentence writes the date, the quote needs all of it. The quote is read where it stands in the email, with all of the date
+  around it: "Friday" out of "next Friday", or "Nov 9" out of "Nov 9 or 10", isn't enough, and a quote with two days in it
+  keeps the card.
+- The time goes on only when both readers give the same start and the email's own words by the quote give that one and no other,
+  as this thing's start. That takes a sentence that opens with the thing and has the time right beside its day ("The fair is
+  Nov 9 at 6 PM", "Fair: Nov 9, 6:00 to 8:00 PM") or after its own "is" or "starts" ("The fair starts at 6 PM on Nov 9"), or an
+  invitation like "Join us Nov 9 at 6 PM for the fair". Any other time, like "ends at", "doors open at" or "pick-up at", gives
+  none. The second reader isn't told what the first one read. Otherwise the event is for the whole day, and the message says its time wasn't clear.
+- The month's budget has room for the most an answer can cost.
+- The quote's sentence has no second day, as far as Harness has words for days: "Rehearsal Nov 9, concert Nov 10" keeps both
+  cards. A weekday with no date has no "next week" or "week of" above it, and no date just above it.
+- No word for a week, a weekend or a month leads to the day within a few words: "the week of Nov 9", "the week that starts
+  Nov 9" and "next week on Nov 9" keep the card. A week that is the thing's own name, like "Spirit Week", doesn't.
+- When the email has more than one day, the sentence has a word of the thing's name, or the one right before it does, if that
+  has no day. Words like "day", "class" or the school's name don't count. A sentence with
+  another day that names nothing, like "Nov 16: new date" or "The new date is the 16th", keeps the card for all of the email's
+  dates, whatever the second reader says. Its words don't count when they're days, times, small words like "the" or "new", or
+  the name of the date itself or of something found for another day. So does the name of anything found beside a day that
+  isn't its own, like "The fair is now Nov 16", even when that day is only a rehearsal. A thing's own name never explains another day, so
+  "The book fair is Nov 16, and so is the concert" keeps the card for a concert on Nov 9.
+- A changed day that doesn't repeat a name, like "We'll hold it on Nov 16 instead", rests on the second reader alone.
+  To code it looks like any other thing on another day, such as "Teachers train on Nov 13", which holds nothing.
+- No word like "cancelled", "moved" or "delayed" stands anywhere in the email's own words or its subject. One keeps the card
+  for all of its dates. Harness knows a fixed list of these. Any other way to say it is for the two readers to catch.
 - Gmail proves who sent it, read as strictly as for an emailed invitation update, and it's a new message of
   theirs: not a reply, a forward, a quote, from a list others can post to, from a group or mailing list (a `List-Id`
   header), or sent by someone else on its sender's behalf (a `Sender` header with another address).
@@ -1545,30 +1628,28 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   that isn't listed covers the whole email and shows the address it was sent from. *Apply* adds only that
   card's dates and never trusts anyone, and neither does a tap on any other card, a name, or a domain nobody
   listed. *Undo* takes the events off and changes no trust.
-- The email writes the day out as a date ("Nov 9", "11/9") on a line of a list: a row, a bullet or a plain line
-  with no sentence end (. ! ?) in it, one of at least three dated lines of the same list, side by side in one list
-  or one table (blank lines between them are fine; any other line between them ends the list, a heading or a
-  line of a paragraph included; the subject line doesn't count). A date in a sentence always asks, even when the
-  list has it too. So does a line that reads on: one ending in a comma, "and", "the" or a word like "in", or with
-  a word that spans days ("open", "close", "run", "end", "begin" and "start", with or without an "s", "kicks off",
-  "on display", "comes down", "last day", "through", "until"); it's read with the line after it as running text,
-  however long it is. A dated line is running text too when the line before it has no date and reads on into it
-  ("The art show opens" above "Nov 9 in the gym"), and so are the lines of a paragraph wrapped by hand: a line
-  with no sentence end that runs on to one with a sentence end, with no blank line between. Exactly one line of the list has the event's own words, its day and its time: when that line
-  gives a time, the event has one of its times; when it gives none, the event has none. The line writes that one day and no other. Every day from the list's line
-  before it to the one after, and wherever the email names it again, is its own or that of another event read from the same email and
-  named there. A day nobody accounts for, a weekday, month or number that isn't that day's, or a range or count of
-  days there ("all week", "three days", "through Friday", "daily") asks. So do a day after "from", "after" or
-  "now", "every Monday", and a date with no year more than 180 days off.
-- Every time on that line says AM or PM itself, is noon or midnight, or is a bare 12:00 to 3:59, which is the
-  afternoon. In "4:00 to 7:00 PM" the end's PM counts for the start too, when that puts the start first. Any
-  other bare time asks, like "8:00", or the 9:00 in "9:00 to 3:00 PM".
 - Nothing like it is on Family or your Gmail that day, by the same name, a name that shares a word, or
   another event on at that time, and your mail didn't give it before. One you undid, left off or took off
   isn't added again. The same name at another time, or with another number (two children's conferences), is
-  never passed over: both go on from one email, and from two emails a card asks.
+  never passed over: with another number both go on from one email. At two times on one day each asks, and so does a
+  second one from another email.
 - The email has at most 10 such dates, and the day at most 15. Past either, one card covers the whole
   email (the first 15 of its dates).
+- Every sentence gets a plain no from the second reader. Code numbers each sentence of what is sent, the subject too, and
+  asks whether that one leaves the thing, its day or whether it happens open. No word decides it, so "if you have questions,
+  email me" holds no date. A yes, or a number that's missing, extra, given twice or not a plain yes or no, keeps the card.
+  So do more than 40 sentences.
+
+**What's left off on purpose:** a class or session that meets as usual, with nothing for the family to do or bring. It
+gets no event and no card, since the school days are already on Family. You're still told: one line for each email, with
+its subject and the days left off, in the same one message a day as email that stays on the Pi, or at once when a day is
+today or tomorrow, never at night. That holds when the email's other dates went on or got a card, and the same email
+isn't said twice. So a day taken for a class by mistake, like a term's first, is never lost.
+A class is left off only when the second reader's answer is as clean as for a date that goes on, its quote included, and the
+email is from a proven sender in `school_senders`. With anything else, like "class may not meet Friday", it's a card. One that's moved,
+cancelled, extra, somewhere else, may not meet, or asks for something is not ordinary: it goes on, or you're asked or
+told. Homework, tests and due dates go on like the rest. A day with no school isn't an event either. Tell Cain if you
+want either of these on.
 
 The title is the one the card would show, never with a link or a phone number, and the event carries nothing
 else from the email. *Undo* leaves an event anyone has changed alone, and says so. A later email that moves
@@ -1576,7 +1657,7 @@ or cancels a school date changes nothing on Family by itself, whoever sent it. Y
 what the email moves or calls off, with a move's new day, its old one when the email writes that out, and
 the address the email gives as its sender. *Apply* on a move puts the new day on Family; an old one that's
 there stays until you take it off. A cancellation has no button: if the event is on Family, it's still
-there. When the email's sender isn't proven, the message says so. A day with no school still isn't an event. If
+there. When the email's sender isn't proven, the message says so. If
 Family doesn't confirm a date within a day of tries, the line says not to count on it.
 
 Right before each date that no tap of yours approved goes on, Harness checks again that `school_dates` is on, that
@@ -1590,7 +1671,23 @@ tells you it's on (with *Undo*) or that it never saw it there, only once Family 
 can't be read it keeps trying, and after a day of that it says Family couldn't be read, with *Undo*. At night
 that waits for the morning message. An
 *Undo* that Family doesn't confirm within a day of tries says "Couldn't take this off Family; it may still be
-there", with an *Undo* to try again. An email too long to read whole always asks.
+there", with an *Undo* to try again. An email with more than the 5,000 characters that are sent always asks. So does one with anything
+struck through, another email attached, a quoted email or a disclaimer with any words in it, or video call details that say
+more, since no reader is sent those. So does one with any word beside a closing like "Thanks," on its line, even a name
+alone, or under that or "--", until its sender's lines there are known. Harness knows a line once the same one stood under a signature in
+an earlier, different email that Gmail proves is from that sender in `school_senders`; spaces and capitals don't count. One
+new line makes a card. It learns only lines in the shape of a signature: a name, a title, a class, a room, a phone number, an email
+address, a website with no page after it. A name counts after "Ms." or the like, or when it's the name the email came
+from. Any other line makes a card however often it came: a sentence, a motto, a school's name, a street, a symbol like ❌, a day, or
+anything that says something is off or moved. So does one with a private word or a child's name, also in a plain title like
+"School Nurse". An email that stays unread or asks for one of these other reasons teaches nothing; whether the readers were
+sure of its dates doesn't count. Harness keeps only a scrambled mark of each line, never its words, on the Pi, for 180 days after the
+line last came: 40 lines for each of 40 senders. If that's lost or damaged, the log says it starts again, and you get cards until it has
+learned.
+
+When a school email has a word like "cancelled" and none of the dates found in it is a change, the day's one message says so,
+once for each email. It also says so when an email was read but a part that wasn't sent gives a day to come, like a second
+date under "Thank you for your support!".
 
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and

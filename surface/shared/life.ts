@@ -7,6 +7,9 @@
 // - One bad thing never costs him the list: it is left out and counted in `more`.
 // - A problem names a field and its place, never a word of his, so it can be logged.
 // - No link and no email address in any line. Money and days are fine.
+// - `shows` is the writer's word that no amount of money is in what it lets be seen while his page is locked. No code makes
+//   or judges a mark; with none, no word is seen. One that can't be true (over a cost or a currency sign) is dropped and
+//   named, never the thing. That catches slips only: "forty a week" passes, and shows.
 //
 // A thing says only what the record says. A day is given only when the record has it: `by` is a real last day unless
 // `guess` says it is not. A field with nothing behind it is left out, and the page says so in words, never a stand-in.
@@ -27,6 +30,9 @@ export const AREAS = ["family", "work", "farm", "money", "home", "health", "self
 export const WHO = ["me", "cain", "wait"] as const; // whose move it is: his, Cain's, or someone else's
 export const WHEN = ["now", "week", "month", "later", "none", "parked"] as const; // none: open, with no day yet. parked: put away
 export const ENDS = ["done", "gone"] as const; // finished, or let go; kept a while so it can come back
+// all: no amount anywhere in it. name: none in `t`, the only words seen then. NO_WORDS always show. A mark over other words
+// than it was set over never leaves the house (record/marks.ts).
+export const SHOWS = ["all", "name"] as const;
 
 export interface Option {
   t: string; // its name, at most 40
@@ -68,12 +74,14 @@ export interface Thing {
   on?: string; // the day of that source
   end?: (typeof ENDS)[number];
   ended?: string; // the day it ended; with end, and only then
+  shows?: (typeof SHOWS)[number]; // the writer's mark
 }
 export interface Duty {
   a: (typeof AREAS)[number];
   t: string; // "Morning and evening chores"
   how: string; // "twice a day", "school days"
   sure?: true; // he confirmed it
+  shows?: "all"; // as a thing's
 }
 export interface Life {
   v: typeof LIFE_V;
@@ -108,9 +116,12 @@ const THING = {
   about: line(160), next: line(90), mine: line(90), can: line(160), cost: SUMS, time: SUMS, ends: line(120),
   choice: [isPlainObject, "not a choice"],
   moved: DAY, from: line(90), on: DAY, end: among(ENDS), ended: DAY,
+  shows: among(SHOWS),
 } satisfies Record<keyof Thing, Rule>;
 export const THING_FIELDS: readonly string[] = Object.keys(THING);
-const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE } satisfies Record<keyof Duty, Rule>;
+// Of those, the ones that hold no words. Any other is words, a new one too until it is named here.
+export const NO_WORDS: readonly string[] = ["k", "a", "who", "when", "by", "guess", "back", "moved", "on", "end", "ended", "shows"] satisfies (keyof Thing)[];
+const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE, shows: among(["all"]) } satisfies Record<keyof Duty, Rule>;
 const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more"] as const;
 
 function fieldsProblem(o: unknown, rules: Rules, needs: readonly string[]): string | null {
@@ -131,6 +142,14 @@ function choiceProblem(c: Record<string, unknown>): string | null {
   }
   return c.pick !== undefined && !((c.pick as number) >= 0 && (c.pick as number) < opts.length) ? "pick: not a place in opts" : null;
 }
+// Why a mark can't be true, or null. `whole`: what is sealed of its thing or duty.
+function markProblem(whole: unknown, rule: Rule): string | null {
+  if (!isPlainObject(whole) || whole.shows === undefined) return null;
+  if (!rule[0](whole.shows)) return `shows: ${rule[1]}`;
+  const c = whole.choice, all = whole.shows === "all";
+  if (all && [whole, ...(has(c, "opts") && Array.isArray(c.opts) ? c.opts : [])].some((o) => isPlainObject(o) && o.cost !== undefined)) return "shows: all, on one with a cost";
+  return /\p{Sc}/u.test(JSON.stringify(all ? whole : whole.t)) ? "shows: over a currency sign" : null;
+}
 function thingProblem(t: unknown, last: string): string | null {
   const p = fieldsProblem(t, THING, ["k", "t", "a", "who", "when"]);
   if (p || !isPlainObject(t)) return p;
@@ -139,9 +158,10 @@ function thingProblem(t: unknown, last: string): string | null {
   if ((t.end === undefined) !== (t.ended === undefined)) return "end, ended: not both or neither";
   for (const f of ["moved", "on", "ended"] as const) if (t[f] !== undefined && (t[f] as string) > last) return `${f}: after the day it was made`;
   const c = t.choice === undefined ? null : choiceProblem(t.choice as Record<string, unknown>);
-  return c && `choice.${c}`;
+  return c ? `choice.${c}` : markProblem(knownThing(t), THING.shows);
 }
-const dutyProblem = (d: unknown) => fieldsProblem(d, DUTY, ["a", "t", "how"]);
+const knownDuty = (d: unknown) => pick(d, Object.keys(DUTY));
+const dutyProblem = (d: unknown) => fieldsProblem(d, DUTY, ["a", "t", "how"]) ?? markProblem(knownDuty(d), DUTY.shows);
 
 // What is wrong with a list, or null: a field and its place, never a word of his. A field it doesn't know is no fault.
 export function lifeProblem(d: unknown): string | null {
@@ -178,7 +198,7 @@ function knownThing(v: unknown): unknown {
 }
 const known = (d: object) => {
   const o = pick(d, LIFE_FIELDS) as Record<string, unknown>;
-  return { ...o, things: each(o.things, knownThing), duties: each(o.duties, (x) => pick(x, Object.keys(DUTY))) };
+  return { ...o, things: each(o.things, knownThing), duties: each(o.duties, knownDuty) };
 };
 // Only the fields named above, at every level: what is sealed. Call it on a list lifeProblem passed.
 export const onlyKnownLife = (d: Life): Life => known(d) as Life;
@@ -198,21 +218,28 @@ export function cleanLife(d: Life): { list: Life; left: string[] } {
   const day = isPlainObject(d) && isMoment(d.made) ? dayAt(d.tz) : null;
   if (!day || !Array.isArray(d.things) || !Array.isArray(d.duties)) return { list: d, left };
   const last = day(d.made);
+  const unmark = <T extends Thing | Duty>(t: T, rule: Rule): [T, string | null] => {
+    const why = markProblem(t, rule);
+    if (!why) return [t, null];
+    const { shows: _, ...rest } = t;
+    return [rest as T, why];
+  };
   const keys = new Set<string>();
   const things: Thing[] = [];
   for (const [i, raw] of d.things.entries()) {
-    const t = neat(knownThing(raw)) as Thing;
+    const [t, mark] = unmark(neat(knownThing(raw)) as Thing, THING.shows);
     const p = thingProblem(t, last) ?? (keys.has(t.k) ? "k: a key twice" : null);
     if (p) { left.push(`things[${i}]: ${p}`); continue; }
+    if (mark) left.push(`things[${i}]: ${mark}`);
     keys.add(t.k);
     things.push(t);
   }
   const duties: Duty[] = [];
   for (const [i, raw] of d.duties.entries()) {
-    const t = neat(pick(raw, Object.keys(DUTY))) as Duty;
+    const [t, mark] = unmark(neat(knownDuty(raw)) as Duty, DUTY.shows);
     const p = dutyProblem(t) ?? (duties.length >= DUTIES_MAX ? "more than fit" : null);
-    if (p) left.push(`duties[${i}]: ${p}`);
-    else duties.push(t);
+    if (p ?? mark) left.push(`duties[${i}]: ${p ?? mark}`);
+    if (!p) duties.push(t);
   }
   return { list: { ...d, things, duties, more: addMore(d.more, d.things.length - things.length) }, left };
 }

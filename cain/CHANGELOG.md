@@ -1,11 +1,29 @@
 # Changelog
 
+## 0.35.48
+
+- What shows on your site while it is locked is now marked by whoever writes it, not guessed from the words. A thing with no mark shows no words of its own until you unlock.
+- When the words of a thing change, its mark comes off, so new words stay hidden until someone marks them again.
+- A mark lands only when its writer read the words as they are now. If they changed in between, the rest of the change is kept and the thing stays hidden.
+- Nothing you see changes yet. This starts with your new site.
+
+## 0.35.47
+
+- **A clock that jumps no longer ends a wait early.** The Pi has no clock chip, so its time can be wrong until it syncs. What the App keeps for a while (its record of the calendar App's requests, a damaged-records pause, the 6 hours after three failed moves to Cain's own user) now counts the time the App has actually run.
+- **If Cain's managed settings in an update aren't the ones it was built with, Cain isn't started as his own user and you're told**, through Home Assistant and your bot. On the first move to his own user, the move fails instead and is undone, and he runs the old way meanwhile.
+- **Cain's cards and messages through his App are never sent unchecked.** If the message check itself fails, nothing goes out and Cain sends again.
+- **If the message check keeps failing, the notice that says so is tried again until it reaches you**, not just once.
+- **During the move to Cain's own user, his session and his Discord channel wait until the move is done or undone.**
+
+## 0.35.46
+
+- **A change whose tests write a date as eight digits, year, month and day, can now be checked in full by an outside review**: such a date in the code is shown as a date mark, as a dashed date already is, instead of the whole line being hidden. Until now a check of a cut could end with "can't check" over those lines alone.
+- Account and card numbers are still hidden as before: spaced digits, nine or more digits, numbers that look like a card, eight digits that aren't a real date, and a date's digits that sit next to other numbers or a plus sign, or are part of a phone number.
+
 ## 0.35.45
 
-- **The App can hear your home's readings**: each room's temperature and humidity, what each heating and cooling unit is doing, and what the few plugs that measure say, once Home Assistant is set to send them. Until then nothing changes.
-- **It only listens.** It can't ask Home Assistant anything or change anything in your home, and it opens no port to your home network. Doors, locks, motion, who is home, cameras and lights are refused.
-- **The history stays home**: a value each quarter hour for 8 days, and each day's low, high and mean for 400 days. Your site gets the last 2 days and 5 weeks, sealed so only your own devices can open it. That needs your site's next update.
-- **If your home goes quiet for 30 minutes, or nothing it sends is on your list, you get one alert**, by day, not one for each room. One sensor that goes quiet alone shows when it was last heard.
+- **A finished change that was joined with main in an unusual order no longer needs another review**: what counts is that it holds exactly the reviewed change and main, not which was joined to which.
+- Every join on the way is checked as well. Its files must be what git makes of the two sides by itself, or what the release step makes of the version files. If not, the change is refused, even when a later join puts it right again. The messages on the joins are not checked.
 
 ## 0.35.44
 
