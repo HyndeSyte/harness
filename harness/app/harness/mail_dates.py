@@ -58,7 +58,12 @@ rescheduled date is never written to Family by itself: it takes the usual route 
 his Gmail calendar asks Apply or Leave it there, as before), and an entry on Family is never matched, moved or written
 by a reschedule. While Family can't be written at all (calendar_changes off) a return takes the old route to his
 Gmail; a Family that can't be read or turns it down is retried, and he's told once after a day of waiting or 3 days
-before it. A write with no answer is read back at its own address before he's told anything about it.
+before it. A write with no answer is read back at its own address before he's told anything about it. Since v2 of
+the change, only when the email itself shows a purchase (shows_purchase): an order number, or a line naming the items
+in the order, in its own text before any quoted or forwarded part, from a sender that isn't a person writing by hand
+(a personal mail service, a reply or a forward); never by the subject or the title alone. And never a returned
+document, a borrowed or rented thing or a key (papers, forms, a settlement, a contract, library books, equipment, a
+badge, a rental: _NOT_PURCHASE). Without that, the date goes on his Gmail calendar as before.
 
 Google's own email about a failed run of the work holds script becomes a digest line.
 
@@ -280,6 +285,24 @@ _PLAIN_RETURN = re.compile(
 _GENERIC_RETURN = frozenset({"return", "returns", "refund", "refunds", "window", "windows", "last", "final", "day", "date",
                       "to", "for", "by", "the", "a", "your", "deadline", "period", "closes", "closing", "ends",
                       "cutoff", "cut-off", "off", "drop", "drop-off", "dropoff", "request", "item", "items"})
+# v2: a returned thing that is a document, a borrowed or rented thing or a key (signed settlement papers, a form,
+# library books, equipment, a badge, a rental) isn't a purchase going back. A refusal list beside _NOT_RETURN, read on
+# the title only: it only narrows.
+_NOT_PURCHASE = re.compile(
+    r"\b(papers?|paperwork|forms?|documents?|docs|signed|signatures?|settlements?|agreements?|contracts?|"
+    r"applications?|library|equipment|keys?|key\s?cards?|badges?|rentals?|rented|loaners?|borrowed)\b", re.I)
+# v2: a return window goes on Family by itself only when the email itself shows a purchase: an order number, or a line
+# naming the items in the order, in its own text before any quoted or forwarded part. Tighter than _ORDER_ITEMS: an
+# order number needs a number after it. Never the subject or the title.
+_PURCHASE = re.compile(
+    r"(?i)\b(order\s*(#|no\.|number|id)\s*:?\s*#?\s*(?=[\w-]*\d)[a-z0-9][\w-]{3,}|"
+    r"items?\s+in\s+(this|your)\s+(order|delivery|return))")
+# v2: a person writing by hand, not a shop's order mail: a sender at a personal mail service, or a reply or a forward.
+_PERSONAL_DOMAINS = frozenset({"gmail.com", "googlemail.com", "yahoo.com", "ymail.com", "hotmail.com", "outlook.com",
+                               "live.com", "msn.com", "icloud.com", "me.com", "mac.com", "aol.com", "proton.me",
+                               "protonmail.com", "pm.me", "gmx.com", "gmx.net", "mail.com", "zoho.com", "fastmail.com",
+                               "comcast.net", "att.net", "verizon.net", "sbcglobal.net"})
+_REPLY = re.compile(r"(?i)^\s*(re|fwd?|fw)\s*:")
 ASK_TTL_S = 7 * 86400
 # 0.28.10: an event already on his calendars at a mail date's time (within this) with a name in common is that date.
 NEAR = timedelta(minutes=15)
@@ -459,6 +482,7 @@ def is_return(kind: str, subject: str, what: str, alone: bool = True) -> bool:
     the subject never makes one count. Any other title must have a return word of its own and plainly name a purchase
     return (_PLAIN_RETURN: "Walmart return window: Lamp", "Last day to return: Lamp", "Return by: Lamp")."""
     if kind != "window_closes" or _NOT_RETURN.search(what or "") or _VETO.search(what or "") \
+            or _NOT_PURCHASE.search(what or "") \
             or _NOT_RETURN.search(subject or "") or _VETO.search(subject or ""):
         return False
     if _generic(what):
@@ -468,12 +492,26 @@ def is_return(kind: str, subject: str, what: str, alone: bool = True) -> bool:
     return bool(_PLAIN_RETURN.search(what or ""))
 
 
+def shows_purchase(m: "Message") -> bool:
+    """v2: whether the email itself shows a purchase from a shop: an order number or a line naming the items in the
+    order (_PURCHASE) in its own text, cut at the first quoted or forwarded part, from a sender that isn't a person
+    writing by hand (a personal mail service, or a reply or a forward). The subject never counts."""
+    address = parseaddr(m.sender or "")[1].strip().casefold()
+    if not address or address.rpartition("@")[2] in _PERSONAL_DOMAINS or _REPLY.match(m.subject or ""):
+        return False
+    text = m.lines or m.text or ""
+    quoted = _QUOTED.search(text)
+    return bool(_PURCHASE.search(text[:quoted.start()] if quoted else text))
+
+
 def calendar_for(f: "Found", m: "Message", alone: bool = True) -> str:
     """The row's cal: the kids' (whose(), school_dates.py) first; then a return window, which goes on Family by
-    itself, unless the email says it was rescheduled (f.moved: a reschedule is never written to Family by itself);
-    else his Gmail (""). `alone`: the email has no other closing window."""
+    itself only when the email itself shows a purchase (shows_purchase) and never when it says it was rescheduled
+    (f.moved: a reschedule is never written to Family by itself); else his Gmail (""). `alone`: the email has no other
+    closing window."""
     cal = FAMILY_CAL if f.direct and f.proven else whose(m.sender, m.subject, f.what)
-    return FAMILY_AUTO if not cal and not f.moved and is_return(f.kind, m.subject, f.what, alone) else cal
+    return FAMILY_AUTO if not cal and not f.moved and is_return(f.kind, m.subject, f.what, alone) \
+        and shows_purchase(m) else cal
 
 
 def family_uid(key: str) -> str:

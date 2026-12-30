@@ -20,7 +20,11 @@ DROP_OFF = item("Amazon return drop-off: Desk lamp", "2026-11-25", kind="window_
 ON_FAMILY = ["20261120 Last day: Walmart return window: Lamp"]
 
 
-def order(s, subject, *items, frm=SHOP, text="Thanks for your order."):
+# v2: a store's order mail shows its order number in its own text: a return window goes on Family only with that.
+ORDER_TEXT = "Thanks for your order.\nOrder number: 200-5551234-0001\nItems in your order: Lamp"
+
+
+def order(s, subject, *items, frm=SHOP, text=ORDER_TEXT):
     get(s, subject, text, *items, frm=frm, name="Shop", running=True)
 
 
@@ -325,7 +329,7 @@ def test_two_emails_with_the_same_return_in_one_pass_write_it_once(s):
                                              sure=False)])]
     for subject, items in mails:
         n = len(s.inbox.mail) + 1
-        s.inbox.mail[n] = raw(n, subject, "Thanks for your order.", SHOP, name="Shop")
+        s.inbox.mail[n] = raw(n, subject, ORDER_TEXT, SHOP, name="Shop")      # v2: order evidence in its text
         s.engine.answers[subject] = items
     s.clock.advance(minutes=6)
     for _ in range(4):
@@ -404,3 +408,79 @@ def test_undo_of_a_mixed_batch_with_google_down_still_takes_the_family_row_off(s
     s.google.fail.clear()
     tick(s, minutes=2)
     assert s.google.live() == {}
+
+
+# -- v2: the purchase-evidence gate and the document refusal list ------------------------------------------------
+
+def window(what, day="2026-11-20"):
+    return item(what, day, kind="window_closes", school=False, sure=False)
+
+
+def test_a_generic_return_deadline_from_a_clinic_stays_on_gmail(s):
+    order(s, "Return to clinic: follow-up paperwork", window("Return deadline"), frm="frontdesk@clinic.example",
+          text="Please bring your follow-up paperwork back to the front desk by the date below.")
+    assert family(s) == [] and s.google.titles() == ["Last day: Return deadline"]
+    assert rows(s)["Return deadline"] == ("", "live")
+
+
+def test_signed_settlement_papers_stay_on_gmail_even_beside_an_order_number(s):
+    what = "Last day to return signed settlement papers"
+    order(s, "Your settlement: action needed", window(what), frm="paralegal@firm.example")   # ORDER_TEXT, still no
+    assert family(s) == [] and s.google.titles() == [f"Last day: {what}"]
+    assert rows(s)[what] == ("", "live")
+
+
+@pytest.mark.parametrize("subject, what, text", [
+    ("Your appointment", "Return to clinic", "See you at your follow-up."),
+    ("Your Denver booking", "Return trip", "Your itinerary is below."),
+    ("Your Denver booking", "Return window", "Your itinerary is below."),
+    ("Your rental reservation", "Last day to return rental car", ORDER_TEXT),
+    ("Your rental order", "Return by: rental skis", ORDER_TEXT),
+])
+def test_a_clinic_a_trip_and_a_rental_stay_on_gmail(s, subject, what, text):
+    order(s, subject, window(what), frm="desk@rentals.example", text=text)
+    assert family(s) == [] and s.google.titles() == [f"Last day: {what}"]
+
+
+@pytest.mark.parametrize("frm, subject, what, text", [
+    (SHOP, "Your Walmart order", "Walmart return window: Lamp", "Order number: 200-5551234-0001"),
+    (SHOP, "Your Walmart order", "Last day to return: Lamp", "Thanks!\nOrder # 4471-2290\nQty 1 Lamp"),
+    (AMAZON, "Your Amazon.com order", "Return by: Desk lamp", "Order #112-7654321-7654321"),
+    (AMAZON, "Your Amazon return", "Amazon return drop-off: Desk lamp", "Items in your order:\nDesk lamp"),
+])
+def test_a_store_return_email_with_an_order_number_goes_on_family(s, frm, subject, what, text):
+    order(s, subject, window(what), frm=frm, text=text)
+    assert family(s) == [f"20261120 Last day: {what}"] and s.google.live() == {}
+    assert rows(s)[what] == (mail_dates.FAMILY_AUTO, "live")
+
+
+@pytest.mark.parametrize("frm, subject, text", [
+    (SHOP, "Your Walmart order", "Thanks for your order."),                         # no order number at all
+    (SHOP, "Your Walmart order #200-5551234-0001", "Thanks for your order."),       # the subject alone never counts
+    (SHOP, "Your Walmart order", "Order #: see your account"),                      # an order word with no number
+    (SHOP, "Your Walmart order", "See below.\n\n---------- Forwarded message ---------\n" + ORDER_TEXT),  # forwarded
+    ("a.friend@gmail.com", "Your Walmart order", ORDER_TEXT),                       # a person at a mail service
+    (SHOP, "Re: Your Walmart order", ORDER_TEXT),                                   # a reply
+])
+def test_the_same_title_with_no_order_evidence_stays_on_gmail(s, frm, subject, text):
+    order(s, subject, window("Walmart return window: Lamp"), frm=frm, text=text)
+    assert family(s) == [] and s.google.titles() == ["Last day: Walmart return window: Lamp"]
+    assert rows(s)["Walmart return window: Lamp"] == ("", "live")
+
+
+@pytest.mark.parametrize("what", ["Return by: signed agreement", "Return window: application form", "Return by: keys",
+                                  "Last day to return library books", "Return by: badge", "Return by: equipment",
+                                  "Last day to return: contract documents", "Return deadline: paperwork"])
+def test_a_returned_document_or_borrowed_thing_is_never_a_return(what):
+    assert not mail_dates.is_return("window_closes", "Your Walmart order", what)
+
+
+def test_shows_purchase_reads_only_the_emails_own_text():
+    def m(text, frm=SHOP, subject="Your order"):
+        return mail_dates.Message(1, "<1@x>", f"Shop <{frm}>", subject, None, text=text)
+    assert mail_dates.shows_purchase(m("Order number: 200-5551234-0001"))
+    assert mail_dates.shows_purchase(m("Items in your order: Lamp"))
+    assert not mail_dates.shows_purchase(m("Thanks for your order.", subject="Order #200-5551234-0001"))
+    assert not mail_dates.shows_purchase(m("Order number: pending"))
+    assert not mail_dates.shows_purchase(m("> Order number: 200-5551234-0001"))
+    assert not mail_dates.shows_purchase(m(ORDER_TEXT, frm="someone@outlook.com"))

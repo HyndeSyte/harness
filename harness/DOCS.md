@@ -1543,7 +1543,11 @@ or Family (the same day, a name in common) gets nothing new, and one you've chan
 says a date was rescheduled never puts it on Family by itself and never moves or matches an entry there:
 it takes the usual Gmail route, and when it changes a return date on your Gmail you get the usual Apply or
 Leave it card. Return dates already on a calendar before
-this stay where they are.
+this stay where they are. Only a store's order mail sends one to Family by itself: the email's own text must show
+the purchase (an order number, or a list of the items in your order), not only its subject, and a reply, a forward or
+an email a person wrote from their own mail address never counts. Returning papers, forms, a settlement, a contract,
+library books, equipment, keys, a badge or a rental is never a store return. Without that, the date goes on your
+Gmail as before.
 
 **The school's and teachers' dates go on Family with no tap** (the `school_dates` option, on unless you
 turn it off; `mail_dates` and `calendar_changes` have to be on too). You get one message for each email,

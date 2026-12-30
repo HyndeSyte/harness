@@ -2,12 +2,14 @@
 
 ## 0.29.17
 
-- **Return deadlines from your mail now go on the Family calendar, not your Gmail calendar.** A last day to return something, drop off a return or get a refund lands on Family by itself: no card and no tap, a free all-day entry with no reminder, with the same title as before.
+- **New return deadlines from a store's order mail now go on the Family calendar, not your Gmail calendar.** A last day to return something, drop off a return or get a refund lands on Family by itself: no card and no tap, a free all-day entry with no reminder, with the same title as before.
 - **Only a plain purchase return.** Anything with tax wording, a fare, a flight, an upgrade, an offer, a trial or a membership in its name or the email's subject stays on your Gmail calendar, and so does a return to the office, a price match or a warranty. In an email with a return and some other deadline, only the return goes to Family.
 - **You hear about it in the same message as your other mail dates,** under "On the Family calendar", with *Undo these*. Undo takes it off Family, unless you've changed it there. If the `calendar_changes` option is off when you tap Undo, the answer says the Family entries come off once it's back on.
 - **Nothing on Family moves by itself.** Return dates already on your Gmail calendar stay there. A return date that's already on Gmail or Family gets nothing new, even when two emails name it at once. When an email changes a return date on your Gmail calendar, you get the usual Apply or Leave it card.
 - **It needs the `calendar_changes` option on.** While that's off, a return date goes on your Gmail calendar as before. If Family can't be reached or turns it down, it keeps trying, and you get one message naming it after a day, or at once if it's 3 days away or closer. If Family didn't answer and still can't be read, that message says it can't tell yet whether the date is there.
 - **Narrowed before release:** only a date whose own name plainly says return ("Return window", "Last day to return", "Return by") goes to Family, never by the email's subject, and a rescheduled date never does by itself.
+- **Only from a store's order mail.** A return date goes to Family by itself only when the email itself shows the purchase: an order number, or a list of the items in your order. A reply, a forwarded email or one a person wrote from their own mail address doesn't count, and neither does an order number only in the subject. Anything else stays on your Gmail calendar, as before.
+- **Never papers or borrowed things.** Returning signed papers, forms, a settlement, a contract, library books, equipment, keys, a badge or a rental is not a store return: it stays on your Gmail calendar. So does a return to a clinic or a return trip.
 - **Everything else is as before:** deadlines, renewals, deliveries and appointments still go on your Gmail calendar, and the kids' school mail keeps its own Family card.
 
 ## 0.29.16
