@@ -1,7 +1,8 @@
 import type { Life, Thing } from "../../shared/life";
 import type { MailOwed, Matter } from "../../shared/mail";
 import { makeLife } from "../src/dev/fixture";
-import { backLine, byTime, dueLine, goodFor, isAside, laid, lanes, laneSpoken, loadHead, moreLine, moveLine, nearLine, needs, needTitle, onDay, restful, saidLine, timeOf, type One, type Said } from "../src/life";
+import { backLine, bindDay, bindLine, byTime, dayLines, dueLine, goodFor, isAside, laid, lanes, laneSpoken, loadHead, moreLine, moveLine, nearLine, needs, needTitle, onDay, restful, saidLine, timeOf, type One, type Said } from "../src/life";
+import { asideOf } from "../src/part";
 
 const TODAY = "2027-03-10"; // a Wednesday
 const thing = (k: string, over: Partial<Thing> = {}): Thing => ({ k, t: `Thing ${k}`, a: "farm", who: "me", when: "none", ...over });
@@ -138,6 +139,27 @@ describe("what needs him today", () => {
     const choice = { q: "Which hay?", opts: [{ t: "One" }, { t: "Two" }], safe: "2027-03-12" };
     const [n] = needs({ things: [thing("a", { when: "month", by: "2027-03-30", choice })], today: TODAY });
     expect([n.title, n.line, n.due]).toEqual(["Which hay?", "Decide by Friday", "2027-03-12"]);
+  });
+  test("the earliest day that binds is the one every page goes by: a safe day counts until it is chosen, a guess never", () => {
+    const choice = { q: "Which hay?", opts: [{ t: "One" }, { t: "Two" }], safe: "2027-03-12" };
+    const at = (o: Partial<One>) => ((t) => [bindDay(t), dayLines(t, TODAY).join(" / "), bindLine(t, TODAY)])({ ...thing("a", {}), choice, ...o });
+    expect(at({})).toEqual(["2027-03-12", "Decide by Friday", "Decide by Friday"]);
+    expect(at({ by: "2027-03-30" })).toEqual(["2027-03-12", "Decide by Friday / Due March 30", "Decide by Friday"]);
+    expect(at({ by: "2027-03-12" })).toEqual(["2027-03-12", "Decide by Friday", "Decide by Friday"]);
+    expect(at({ by: "2027-03-11" })).toEqual(["2027-03-11", "Due tomorrow", "Due tomorrow"]);
+    expect(at({ by: "2027-03-11", guess: true })).toEqual(["2027-03-12", "Decide by Friday / Around tomorrow, a guess", "Decide by Friday"]);
+    // Gone by with its last day still to come: the row says both, so the one ahead isn't lost.
+    expect(at({ by: "2027-03-30", choice: { ...choice, safe: "2027-03-01" } })).toEqual(["2027-03-01", "The last safe day was March 1 / Due March 30", "The last safe day was March 1. Due March 30"]);
+    // Chosen here, or ended: only its own last day is left.
+    expect(at({ by: "2027-03-30", said: { k: "a", act: "pick", opt: 0, at: "" } })).toEqual(["2027-03-30", "Due March 30", "Due March 30"]);
+    expect(at({ end: "done" })[0]).toBeNull();
+    // Put away or put off, it is back on that day. In time, and in order, by the same day.
+    const [off, late] = [{ ...thing("off", { when: "parked", back: "2027-04-01", by: "2027-03-30" }), choice }, thing("late", { when: "later", by: "2027-03-13" })];
+    expect([isAside(off, "2027-03-11"), isAside(off, "2027-03-12")]).toEqual([true, false]);
+    expect(asideOf(lanes([off], [], "2027-03-10"), null, "2027-03-10").look).toBe("One needs a look by Friday.");
+    const far = { ...thing("far", { when: "later", by: "2027-03-30" }), choice };
+    expect(byTime([late, far], TODAY).map((g) => [g.id, g.things.map((t) => t.k)])).toEqual([["week", ["far", "late"]]]);
+    expect(lanes([late, far], [], TODAY).find((l) => l.near)!.near!.k).toBe("far");
   });
   test("money and health give one line each, with no word, sum or day of theirs, and nothing to read aloud", () => {
     const got = needs({ things: [thing("a", { a: "money", when: "now", t: "Secret bill", mine: "Pay $90" }), thing("b", { a: "money", by: "2027-03-11", t: "Other bill" }), thing("c", { a: "health", when: "now", t: "Blood test" })], today: TODAY });

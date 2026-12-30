@@ -73,12 +73,19 @@ const LAST = "9999-12-31";
 export const onDay = (day: string, today: string) =>
   `${dayWord(day, today)}${Math.abs(Date.parse(day) - Date.parse(today)) > 300 * 86_400_000 ? `, ${day.slice(0, 4)}` : ""}`;
 export const isOpen = (t: Thing) => !t.end;
-// Its last day, when the record is sure of it. A guess never acts as one.
-export const lastDay = (t: Thing): string | null => (t.by && !t.guess ? t.by : null);
+// The earliest day that binds it: its last day when the record is sure of it, or the last safe day of a choice still open in
+// it, whichever is first. A guess never binds. Every page, order and line asks here, so no two of them name another day.
+const safeDay = (t: One) => (t.end || t.said?.act === "pick" ? null : (t.choice?.safe ?? null));
+export function bindDay(t: One): string | null {
+  const [by, safe] = [t.guess ? null : (t.by ?? null), safeDay(t)];
+  return safe && (!by || safe <= by) ? safe : by;
+}
+// The soonest first, by the day that binds, else by a guessed one.
+export const byDay = (a: One, b: One) => (bindDay(a) ?? a.by ?? LAST).localeCompare(bindDay(b) ?? b.by ?? LAST);
 // Put away, or put off to a day still to come. On that day it is back by itself, and so it is on its real last day, whichever
 // is first: nothing is out of sight while its last day passes. Every page and line asks here.
-export const isAside = (t: Thing, today: string) => (t.back ? t.back > today : t.when === "parked") && (lastDay(t) ?? LAST) > today;
-export const isHis = (t: Thing, today: string) => isOpen(t) && t.who === "me" && !isAside(t, today);
+export const isAside = (t: One, today: string) => (t.back ? t.back > today : t.when === "parked") && (bindDay(t) ?? LAST) > today;
+export const isHis = (t: One, today: string) => isOpen(t) && t.who === "me" && !isAside(t, today);
 
 export function dueLine(t: Thing, today: string): string | null {
   if (!t.by) return null;
@@ -86,8 +93,16 @@ export function dueLine(t: Thing, today: string): string | null {
   if (t.by < today) return `${t.guess ? "Was guessed for" : "Was due"} ${day}. Still open.`;
   return t.guess ? `Around ${day}, a guess` : `Due ${day}`;
 }
+// The day that binds, in words, then its own last day when that is another. A choice's day says what to do by it.
+export function dayLines(t: One, today: string): string[] {
+  const safe = safeDay(t);
+  const first = safe && bindDay(t) === safe ? `${safe < today ? "The last safe day was" : "Decide by"} ${onDay(safe, today)}` : null;
+  return [first, t.by === safe ? null : dueLine(t, today)].filter((l): l is string => !!l);
+}
+// In a row, where there is room for one. One gone by leaves room for the next, which is still to come.
+export const bindLine = (t: One, today: string): string | null => dayLines(t, today).slice(0, (bindDay(t) ?? today) < today ? 2 : 1).join(". ") || null;
 // Only for a thing that is aside. Any other has no such line.
-export const backLine = (t: Thing, today: string) => (!isAside(t, today) ? null : t.back ? `Back ${onDay(t.back, today)}` : "No day to come back");
+export const backLine = (t: One, today: string) => (!isAside(t, today) ? null : t.back ? `Back ${onDay(t.back, today)}` : "No day to come back");
 // Whose move it is, with what the move is when the record has it.
 export function moveLine(t: One, today: string): string {
   if (t.end) return `${t.end === "done" ? "Done" : "Let go"}${t.ended ? ` ${onDay(t.ended, today)}` : ""}`;
@@ -106,17 +121,17 @@ export const TIMES = [
 ] as const;
 export type TimeId = (typeof TIMES)[number]["id"];
 // When it is for. A real last day that has come near says it better than the word written beside it days ago; a guess doesn't.
-export function timeOf(t: Thing, today: string): TimeId {
+export function timeOf(t: One, today: string): TimeId {
   if (t.back && t.back <= today) return "now";
-  const by = lastDay(t);
+  const by = bindDay(t);
   if (by && by <= today) return "now";
   const soon = !!by && by <= plusDays(today, 7);
   if (t.when === "now" || (soon && t.when === "week")) return t.when;
   return soon ? "week" : t.when === "parked" ? "none" : t.when;
 }
-const at = (t: Thing, today: string) => TIMES.findIndex((x) => x.id === timeOf(t, today));
-const byPress = (today: string) => (a: Thing, b: Thing) =>
-  at(a, today) - at(b, today) || (a.by ?? LAST).localeCompare(b.by ?? LAST) || a.t.localeCompare(b.t) || a.k.localeCompare(b.k);
+const at = (t: One, today: string) => TIMES.findIndex((x) => x.id === timeOf(t, today));
+const byPress = (today: string) => (a: One, b: One) =>
+  at(a, today) - at(b, today) || byDay(a, b) || a.t.localeCompare(b.t) || a.k.localeCompare(b.k);
 export const byTime = (things: readonly One[], today: string) =>
   TIMES.map((x) => ({ ...x, things: things.filter((t) => timeOf(t, today) === x.id).sort(byPress(today)) })).filter((g) => g.things.length);
 
@@ -132,7 +147,7 @@ export interface Lane {
   aside: One[];
   ended: One[];
   duties: Duty[];
-  near: One | null; // the nearest real last day among his. Never a guess, never Cain's
+  near: One | null; // the nearest day that binds among his. Never a guess, never Cain's
   crowded: boolean;
 }
 export function lanes(things: readonly One[], duties: readonly Duty[], today: string): Lane[] {
@@ -141,7 +156,7 @@ export function lanes(things: readonly One[], duties: readonly Duty[], today: st
     const live = all.filter((t) => isOpen(t) && !isAside(t, today));
     const [his, waits, cain] = (["me", "wait", "cain"] as const).map((w) => live.filter((t) => t.who === w));
     const mine = duties.filter((d) => d.a === a);
-    const dated = his.filter(lastDay).sort((x, y) => x.by!.localeCompare(y.by!));
+    const dated = his.filter(bindDay).sort(byDay);
     return {
       a,
       name: AREA_NAMES[a],
@@ -152,7 +167,7 @@ export function lanes(things: readonly One[], duties: readonly Duty[], today: st
       ended: all.filter((t) => t.end).sort((x, y) => (y.ended ?? "").localeCompare(x.ended ?? "")),
       duties: mine,
       // One still ahead comes before one gone by, which stays in the row's own list.
-      near: dated.find((t) => t.by! >= today) ?? dated[dated.length - 1] ?? null,
+      near: dated.find((t) => bindDay(t)! >= today) ?? dated[dated.length - 1] ?? null,
       crowded: his.length >= CROWDED,
     };
   });
@@ -177,7 +192,7 @@ export function loadHead(all: readonly Lane[], more = 0): { finding: string; sub
     };
   return { finding: his ? `${thingsAre(his, nHis)} yours` : more ? "The list here isn't whole" : "Nothing counted here is yours", sub: `${moving}${his && !more ? " No part counted here is piling up." : ""}${kept}`.trim() };
 }
-export const nearLine = (l: Lane, today: string) => (l.near ? `${l.near.by! < today ? "Was due" : "Due"} ${onDay(l.near.by!, today)}` : null);
+export const nearLine = (l: Lane, today: string) => (l.near ? bindLine(l.near, today)!.replace(". Still open.", "") : null);
 // A row as a screen reader says it, in one go. Of money it says how many, never which or when.
 export function laneSpoken(l: Lane, today: string): string {
   const near = isPrivate(l.a) ? null : nearLine(l, today);
@@ -195,7 +210,7 @@ export function laneSpoken(l: Lane, today: string): string {
 // A thing in its row: the move, when it says more than whose it is, then its last day.
 export const thingLine = (t: One, today: string, moveSaid = false): string | null => {
   const move = moveSaid ? null : t.end || isAside(t, today) || t.who === "wait" ? moveLine(t, today) : (t.mine ?? t.next ?? (t.choice ? "Yours to choose" : null));
-  return [move, t.end ? null : dueLine(t, today)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
+  return [move, t.end ? null : bindLine(t, today)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
 };
 // Set aside, with a day to come back first and the ones without under one heading that says so.
 export const hasBack = (t: One, today: string) => !!t.back && isAside(t, today);
@@ -273,9 +288,7 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
   for (const t of things) {
     // Answered here already, or not his move, or nothing about it is near.
     if (!isHis(t, today) || (t.said && t.said.act !== "back")) continue;
-    const safe = t.choice?.safe ?? null;
-    const real = t.guess ? null : (t.by ?? null);
-    const due = safe && (!real || safe < real) ? safe : real;
+    const due = bindDay(t);
     const time = timeOf(t, today);
     if (time !== "now" && time !== "week" && !(due && due <= week)) continue;
     const r = rank(due, time === "now" ? 4 : 6);
@@ -287,8 +300,9 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
       if (first) shut.set(t.a, { ...(late ? { late: true } : null), id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line: null, due, aloud: "", rank: r });
       continue;
     }
-    const line = [due && due === safe ? `Decide by ${onDay(safe, today)}` : dueLine(t, today), t.choice ? null : t.mine].filter(Boolean).join(". ").replace(/\.\. /g, ". ");
-    out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: line || null, due, aloud: t.choice?.q ?? [t.t, dueLine(t, today)].filter(Boolean).join(", "), rank: r });
+    const day = bindLine(t, today);
+    const line = [day, t.choice ? null : t.mine].filter(Boolean).join(". ").replace(/\.\. /g, ". ");
+    out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: line || null, due, aloud: t.choice?.q ?? [t.t, day].filter(Boolean).join(", "), rank: r });
   }
   out.push(...shut.values());
   if (mail) {
