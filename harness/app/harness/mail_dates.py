@@ -515,6 +515,7 @@ class Message:
     rest: str = ""                        # what was cut off
     unread: list[date] | None = None      # the days to come it gives, if the rest was read (_days)
     reply: bool = False                   # fix round: its headers say it's a reply or passed on (In-Reply-To and the like)
+    automated: bool = False               # round 2: its headers say it's sent by machine (List-Unsubscribe, Auto-Submitted)
 
 
 @dataclass(frozen=True)
@@ -585,6 +586,23 @@ def store_of(sender: str) -> str:
     return next((d for i in range(len(parts) - 1) if (d := ".".join(parts[i:])) in STORE_SENDERS), "") if domain else ""
 
 
+# Round 2: a sending address's mailbox names that are a machine's, never a person's (orders@, no-reply@, shipping@).
+_AUTOMATED_BOX = frozenset({"noreply", "donotreply", "order", "orders", "ship", "shipping", "shipment", "shipments",
+                            "tracking", "confirm", "confirmation", "confirmations", "autoconfirm", "return", "returns",
+                            "notification", "notifications", "notify", "alert", "alerts", "receipt", "receipts",
+                            "delivery", "update", "updates", "mailer"})
+
+
+def automated(m: "Message") -> bool:
+    """Round 2: a sign the email was sent by machine, beside its store's domain, so a store's staff writing by hand
+    never counts: its headers (List-Unsubscribe, or Auto-Submitted other than no), or its sending address's mailbox
+    name is a machine's (_AUTOMATED_BOX: one of its parts, or all of it run together, like no-reply or auto-confirm)."""
+    local = parseaddr(m.sender or "")[1].strip().casefold().rpartition("@")[0]
+    parts = [p for p in re.split(r"[._+-]+", local) if p]
+    return m.automated or bool(local) and (any(p in _AUTOMATED_BOX for p in parts) or "".join(parts) in _AUTOMATED_BOX
+                                           or "noreply" in "".join(parts))
+
+
 def store_sender(sender: str) -> bool:
     """Fix round: whether an email's From address is at a known store (STORE_SENDERS) or one of its mail subdomains."""
     return bool(store_of(sender))
@@ -602,13 +620,14 @@ def shows_purchase(m: "Message") -> bool:
     order (_PURCHASE) in its own text, cut at the first quoted or forwarded part, from a sender that isn't a person
     writing by hand (a personal mail service, or a reply or a forward). The subject never counts. Fix round: only from
     a known store's own address (store_sender), never a reply or a forward by its headers (m.reply), its subject or a
-    forward marker anywhere in its text."""
-    if not store_sender(m.sender) or m.reply or _REPLY.match(m.subject or "") or _FORWARD.search(m.lines or m.text or ""):
+    forward marker anywhere in its text. Round 2: and only with a sign it was sent by machine (automated)."""
+    if not store_sender(m.sender) or not automated(m) or m.reply or _REPLY.match(m.subject or "") \
+            or _FORWARD.search(m.lines or m.text or ""):
         return False
     text, found = own_text(m), False
     for hit in _PURCHASE.finditer(text):
         if hit.group(0)[:5].lower() == "order":
-            before = text[text.rfind("\n", 0, hit.start()) + 1:hit.start()]
+            before = text[:hit.start()]        # round 2: the words before it, across a line break too
             if any(w.strip(".-'").lower() in _NOT_STORE_ORDER or w.lower() in _NOT_STORE_ORDER
                    for w in re.findall(r"[\w.'-]+", before)[-3:]):
                 return False                   # fix round: a court's, a job's or a purchase order: not a store's
@@ -959,6 +978,7 @@ class Mailbox:
         msg = email.message_from_bytes(raw)
         m.cut = len(raw) >= MAX_BYTES or says or len(m.own) > MAX_TEXT or mail_gate.apart(msg)
         m.reply = any(msg.get(h) for h in ("In-Reply-To", "References", "Resent-From", "Resent-Message-ID"))
+        m.automated = bool(msg.get("List-Unsubscribe")) or str(msg.get("Auto-Submitted") or "no").strip().lower() != "no"
         end = _end(m.own)
         m.proven, m.own, m.rest = school_dates.proof(raw), m.own[:end], f"{m.rest}\n{m.own[end:]}"
         return text_of(raw)

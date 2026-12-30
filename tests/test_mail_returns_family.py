@@ -933,3 +933,31 @@ def test_round2_fix4_the_text_refuses_by_document_rental_and_legal_words_only(wo
     assert not mail_dates.is_return("window_closes", "Your order", "Return by: Lamp", text=f"About the {word}.")
     for ordinary in ("Estimated tax: $2.89", "See our membership offer.", "Start your free trial.", "Flights and fares"):
         assert mail_dates.is_return("window_closes", "Your order", "Return by: Lamp", text=ordinary)
+
+
+def test_round2_fix5_a_person_at_a_store_domain_never_counts(s):
+    text = "Hi,\nOrder #4471, return the projector by Friday.\nThanks, Jordan"
+    order(s, "Return your projector", window("Return by: projector"), frm="jordan.lee@apple.com", text=text)
+    assert family(s) == [] and s.google.titles() == ["Last day: Return by: projector"]
+    assert not mail_dates.shows_purchase(msg("Return your projector", text, frm="jordan.lee@apple.com"))
+
+
+@pytest.mark.parametrize("frm", ["orders@walmart.com", "no-reply@amazon.com", "do_not_reply@apple.com",
+                                 "shipment-tracking@amazon.com", "auto-confirm@amazon.com"])
+def test_round2_fix5_a_stores_automated_mail_still_lands(s, frm):
+    order(s, "Your order", window("Return by: Lamp"), frm=frm)
+    assert family(s) == ["20261120 Last day: Return by: Lamp"] and s.google.live() == {}
+
+
+def test_round2_fix5_a_machine_header_counts_beside_the_store_domain(s):
+    assert not mail_dates.shows_purchase(msg("Your order", ORDER_TEXT, frm="help@walmart.com"))
+    assert mail_dates.shows_purchase(msg("Your order", ORDER_TEXT, frm="help@walmart.com", automated=True))
+    get(s, "Your order", f"The date to keep: Nov 20, 2026.\n\n{ORDER_TEXT}", window("Return by: Lamp"),
+        frm="help@walmart.com", name="Shop", hello="", extra="List-Unsubscribe: <https://walmart.com/u>\r\n")
+    assert family(s) == ["20261120 Last day: Return by: Lamp"]
+
+
+@pytest.mark.parametrize("text", ["Service\nOrder #55123", "Thanks!\nWork\nOrder number 77812",
+                                  "Court\n\nOrder No. 24-1187"])
+def test_round2_fix5_the_word_before_the_order_number_is_read_across_a_line_break(text):
+    assert not mail_dates.shows_purchase(msg("Your order", text))
