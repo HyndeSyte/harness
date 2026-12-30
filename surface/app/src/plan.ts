@@ -4,7 +4,7 @@
 // It counts only what those two say. An hour nobody gave is named as not known and never guessed. A place is sure only when
 // everything that has hours was read and stays clear of it; any other is drawn hatched, says why, and is never counted.
 import type { DaysAhead } from "../../shared/calendar";
-import { UNSHOWN, daySpan, dayOf, late, plusDays, todayAt, weekday, type Day, type Entry } from "./calendar";
+import { UNSHOWN, daySpan, dayOf, late, midnight, plusDays, todayAt, weekday, type Day, type Entry } from "./calendar";
 import { bindDay, bindLine, isAside, isOpen, onDay, type One } from "./life";
 import { clock, word } from "./time";
 
@@ -22,9 +22,22 @@ export interface Busy {
 }
 // Everything with hours that he has to be at, drives both ways included. What is marked free, or is Family's without him, takes none of his.
 export function busyOf(days: DaysAhead, all: readonly Entry[]): Busy[] {
-  const own = all.filter((e) => e.his && !e.allDay).map((e) => ({ from: e.leave ?? e.from, to: e.to, work: e.work, e }));
+  const own = all.filter((e) => e.his && !e.allDay).flatMap((e) => (e.work ? hoursOf(days, e) : [[e.leave ?? e.from, e.to]]).map(([from, to]) => ({ from, to, work: e.work, e })));
   const drives = days.events.filter((e) => e.c === "drive" && e.s.length > 10).map((e) => ({ from: Date.parse(e.s), to: Date.parse(e.e), work: false, e: null }));
   return [...own, ...drives].filter((b) => b.to > b.from).sort((a, b) => a.from - b.from || a.to - b.to);
+}
+// Work comes as times alone, so an entry on all day there comes as midnight to midnight. That is no hours of work, and may
+// be a day off: such a day is left out, whatever it is joined to, and said in words (dayWhy).
+function hoursOf(days: DaysAhead, { from, to }: Entry): [number, number][] {
+  const out: [number, number][] = [];
+  let [at, day] = [from, todayAt(days, new Date(from))];
+  for (; at < to; day = plusDays(day, 1)) {
+    const [a, z] = [midnight(day, days.tz), midnight(plusDays(day, 1), days.tz)];
+    const last = out[out.length - 1];
+    if (from > a || to < z) last?.[1] === at ? (last[1] = Math.min(to, z)) : out.push([at, Math.min(to, z)]);
+    at = z;
+  }
+  return out;
 }
 // How much of from..to is taken, an hour under two things counted once.
 export function taken(busy: readonly Busy[], from: number, to: number): number {
@@ -53,7 +66,7 @@ export interface PlanDay {
 }
 const isWeekday = (day: string) => ![0, 6].includes(new Date(`${day}T00:00:00Z`).getUTCDay());
 // What keeps a whole day from being sure. The first that holds is the one said.
-function dayWhy({ read, list }: Day, old: boolean): string | null {
+function dayWhy({ read, list, blocked }: Day, old: boolean): string | null {
   if (old) return "This copy of your calendar is old.";
   if (!read.me) return "Your own calendar wasn't fully read lately.";
   if (!read.family) return "Family wasn't fully read lately.";
@@ -61,6 +74,7 @@ function dayWhy({ read, list }: Day, old: boolean): string | null {
   if (list.some((e) => e.title === UNSHOWN)) return "Something that day couldn't be shown.";
   const held = list.find((e) => e.his && e.allDay);
   if (held) return `“${held.title}” is on all day.`;
+  if (blocked) return "Something is on your work calendar all day.";
   // Family's all day without him: it may still be the whole family's day, and it has no hours to stay clear of.
   const theirs = list.find((e) => e.family && e.allDay);
   return theirs ? `“${theirs.title}” is on Family all day, and isn't marked yours.` : null;

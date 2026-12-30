@@ -66,6 +66,22 @@ describe("where hours could go", () => {
     expect(why(cal([event(9, 0, 0, "Fair", { s: SAT, e: "2027-01-10" })]))).toEqual(["“Fair” is on all day."]);
     expect(why(cal([event(9, 0, 0, "Something here couldn't be shown", { c: "family", s: SAT, e: "2027-01-10" })]))).toEqual(["Something that day couldn't be shown."]);
   });
+  test("a day that is all day on the work calendar is no hours of work, joined to some or not, and is never sure", () => {
+    // Sunday's last hour, all of Monday and Tuesday, and Wednesday until 10, sent as one stretch.
+    const joined = cal([], { work: [[at(10, 23), at(13, 10)], [at(14, 9), at(14, 17)]] });
+    for (const [d, sum] of [[cal([], { work: [[at(11, 0), at(12, 0)]] }), 0], [joined, 19]] as const) {
+      const busy = busyOf(d, entries(d));
+      expect(taken(busy, Date.parse(at(11, 0)), Date.parse(at(12, 0)))).toBe(0);
+      expect(weeksAhead(d, entries(d), busy, [], now)[0].work).toBe(sum);
+      expect([...new Set(on(d, MON).map((s) => s[2]))]).toEqual([expect.stringMatching(/^Something is on your work calendar all day/)]);
+    }
+    expect(busyOf(joined, entries(joined)).map((b) => (b.to - b.from) / 3_600_000)).toEqual([1, 10, 8]);
+    // A long night over one midnight stays one, and the day the clocks change is a whole day too.
+    const night = cal([], { work: [[at(11, 14), at(12, 9)]] });
+    expect(busyOf(night, entries(night))).toHaveLength(1);
+    const spring = cal([], { from: "2027-03-12", to: "2027-04-22", work: [["2027-03-14T05:00:00Z", "2027-03-15T04:00:00Z"]] });
+    expect(busyOf(spring, entries(spring))).toEqual([]);
+  });
   test("only the length asked for, and nothing already gone", () => {
     const d = cal([event(9, 10, 16, "Fair")]);
     expect(on(d, SAT, 3).map((s) => s.slice(0, 2))).toEqual([[18, 22]]);

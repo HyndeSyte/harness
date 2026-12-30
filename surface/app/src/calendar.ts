@@ -42,7 +42,7 @@ function wall(ms: number, tz: string): number {
 }
 const nameOf = (utc: number) => new Date(utc).toISOString().slice(0, 10);
 const utcOf = (day: string) => Date.parse(`${day}T00:00:00Z`);
-function midnight(day: string, tz: string): number {
+export function midnight(day: string, tz: string): number {
   const t = utcOf(day);
   const near = 2 * t - wall(t, tz);
   return t - (wall(near, tz) - near);
