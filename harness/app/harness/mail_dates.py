@@ -516,22 +516,30 @@ def _generic(what: str) -> bool:
     return bool(words) and all(w in _GENERIC_RETURN for w in words)
 
 
-def is_return(kind: str, subject: str, what: str, alone: bool = True) -> bool:
+def is_return(kind: str, subject: str, what: str, alone: bool = True, text: str = "") -> bool:
     """A return window from his mail (0.29.18): the last day to return, drop off a return or get a refund. Only on
     positive evidence: never with tax wording, a fare, a flight, an upgrade, an offer, a trial or a membership, a
     return to the office, a return flight, a price match or a warranty in the title or the subject. A plainly generic
     title ("Return window") counts only when it's its email's only closing window (`alone`) and says return itself;
     the subject never makes one count. Any other title must have a return word of its own and plainly name a purchase
-    return (_PLAIN_RETURN: "Walmart return window: Lamp", "Last day to return: Lamp", "Return by: Lamp")."""
-    if kind != "window_closes" or _NOT_RETURN.search(what or "") or _VETO.search(what or "") \
-            or _NOT_PURCHASE.search(what or "") \
-            or _NOT_RETURN.search(subject or "") or _VETO.search(subject or ""):
+    return (_PLAIN_RETURN: "Walmart return window: Lamp", "Last day to return: Lamp", "Return by: Lamp"). Fix round:
+    the refusal words (_NOT_RETURN, _VETO, _NOT_PURCHASE) are read in the title, the subject and `text`, the email's own
+    text before any quoted part (own_text), so a settlement's papers or a rental named only there still refuse."""
+    if kind != "window_closes" or any(rx.search(t or "") for rx in (_NOT_RETURN, _VETO, _NOT_PURCHASE)
+                                      for t in (what, subject, text)):
         return False
     if _generic(what):
         return alone and bool(_RETURN.search(what or ""))
     if not _RETURN.search(what or ""):
         return False
     return bool(_PLAIN_RETURN.search(what or ""))
+
+
+def own_text(m: "Message") -> str:
+    """The email's own text: all of it, cut at the first quoted or forwarded part (_QUOTED)."""
+    text = m.lines or m.text or ""
+    quoted = _QUOTED.search(text)
+    return text[:quoted.start()] if quoted else text
 
 
 def shows_purchase(m: "Message") -> bool:
@@ -541,9 +549,7 @@ def shows_purchase(m: "Message") -> bool:
     address = parseaddr(m.sender or "")[1].strip().casefold()
     if not address or address.rpartition("@")[2] in _PERSONAL_DOMAINS or _REPLY.match(m.subject or ""):
         return False
-    text = m.lines or m.text or ""
-    quoted = _QUOTED.search(text)
-    return bool(_PURCHASE.search(text[:quoted.start()] if quoted else text))
+    return bool(_PURCHASE.search(own_text(m)))
 
 
 def calendar_for(f: "Found", m: "Message", alone: bool = True, listed: bool = False) -> str:
@@ -553,7 +559,7 @@ def calendar_for(f: "Found", m: "Message", alone: bool = True, listed: bool = Fa
     closing window. `listed`: its sender is in school_senders (main's rule: then it's the kids' or unclear)."""
     cal = FAMILY_CAL if f.school and f.proven else \
         whose(m.sender, m.subject, f.what) or UNCLEAR * bool(f.school or listed)
-    return FAMILY_AUTO if not cal and not f.moved and is_return(f.kind, m.subject, f.what, alone) \
+    return FAMILY_AUTO if not cal and not f.moved and is_return(f.kind, m.subject, f.what, alone, own_text(m)) \
         and shows_purchase(m) else cal
 
 

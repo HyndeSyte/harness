@@ -480,3 +480,40 @@ def test_shows_purchase_reads_only_the_emails_own_text():
     assert not mail_dates.shows_purchase(m("Order number: pending"))
     assert not mail_dates.shows_purchase(m("> Order number: 200-5551234-0001"))
     assert not mail_dates.shows_purchase(m(ORDER_TEXT, frm="someone@outlook.com"))
+
+
+# -- fix round: the first outside review of pull request 552 ---------------------------------------------------------
+
+STORE = "orders@walmart.com"
+
+
+@pytest.mark.parametrize("subject, what, text", [
+    ("Your textbook rental is due back", "Last day to return: Calculus", ORDER_TEXT),
+    ("Your order", "Return deadline", "Order No. 24-1187\nPlease return the signed settlement papers."),
+    ("Your order", "Return by: Calculus", ORDER_TEXT + "\nThis rental is due back by the date below."),
+])
+def test_fix1_refusal_words_in_the_subject_or_the_emails_own_text_keep_it_on_gmail(s, subject, what, text):
+    order(s, subject, window(what), frm=STORE, text=text)
+    assert family(s) == [] and s.google.titles() == [f"Last day: {what}"]
+    assert rows(s)[what] == ("", "live")
+
+
+def msg(subject, text, frm=STORE, **kw):
+    return mail_dates.Message(1, "<1@x>", f"Shop <{frm}>", subject, None, lines=text, **kw)
+
+
+@pytest.mark.parametrize("subject, what, text", [
+    ("Your signed settlement papers", "Return deadline", "Order No. 24-1187\nPlease see the date below."),
+    ("Your textbook rental is due back", "Last day to return: Calculus", ORDER_TEXT),
+    ("Your order", "Return deadline", "Order No. 24-1187\nPlease return the signed settlement papers."),
+])
+def test_fix1_calendar_for_reads_the_subject_and_the_emails_own_text(subject, what, text):
+    f = mail_dates.Found(what, mail_dates.date(2026, 11, 20), "window_closes")
+    assert mail_dates.calendar_for(f, msg(subject, text)) == ""
+    assert mail_dates.calendar_for(f, msg("Your order", "Order # 4471-2290")) == mail_dates.FAMILY_AUTO
+
+
+def test_fix1_is_return_reads_the_refusal_words_in_the_text_too():
+    assert mail_dates.is_return("window_closes", "Your order", "Return by: Lamp", text="Order # 4471-2290")
+    assert not mail_dates.is_return("window_closes", "Your order", "Return by: Lamp", text="Sign the agreement.")
+    assert not mail_dates.is_return("window_closes", "Your flight", "Return by: Lamp")
