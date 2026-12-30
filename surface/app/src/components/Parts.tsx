@@ -1,19 +1,21 @@
 // The pieces every screen is built from: section headers (always present), the quiet one-line empty
 // state, the state mark, item rows, the Needs you card and the area tiles. One rule orders every one of
 // them: what it is first, where it stands next, its state and proof on the last line.
-import { useContext, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
-import { usePageWidth } from "../frame";
 import type { Area } from "../../../shared/v4";
 import { useNow } from "../data";
+import { useLock, useTold } from "../lock";
+import { useLook } from "../look";
 import { MOVE_LABEL, NOT_MOVING, UNKNOWN, ageLine, areaName, askedLine, isMoving, isUnchecked, lateNote, moreLine, movedLine, tile, tileLabel, toDoLine, waitKnown, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, LaterRow, Move, Row } from "../snapshot";
-import { useLock, useTold } from "../lock";
-import { BIG_TEXT, RADII, READ_AT, SPACE, TAP_MAIN, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
+import { RADII, SPACE, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
 import { Icon } from "./Icon";
+import { Button } from "./Page";
 import { Press } from "./Press";
-import { FontScale, T } from "./Text";
+import { Say } from "./Say";
+import { T } from "./Text";
 
 // A section's name, with a hairline running on from it to the edge: the page reads as a
 // few named bands, not a stack of boxes. Needs you's is in the accent, behind its mark.
@@ -203,13 +205,7 @@ const sentences = (...lines: (string | null)[]) =>
     .map((l) => (/[.?!]$/.test(l.trim()) ? l.trim() : `${l.trim()}.`))
     .join(" ");
 
-// A card's question is large; one longer than QUESTION_LONG characters steps down to the
-// lede size, so a long question doesn't push its answer off the first screen.
-export const QUESTION_LONG = 60;
-export const questionSize = (q: string) => (q.length > QUESTION_LONG ? "lede" : "title");
-
-// A thing that needs him: where it is from, its title (or Cain's question), what Cain needs from him,
-// where it stands, and two answers. The card opens the item's sheet; the buttons open the message to Cain.
+// A thing that needs him: its title (or Cain's question), what Cain needs from him, and two answers. The row opens the item's sheet, where the rest is said; the buttons open the message to Cain.
 export function NeedCard({
   item,
   ask,
@@ -223,53 +219,24 @@ export function NeedCard({
   onOpen: (item: Item) => void;
   onTalk: (item: Item, prefill?: string) => void;
 }) {
-  const theme = useTheme();
   const heading = ask?.question ?? item.title;
   // What Cain needs from him, in the item's own words (its waits line); nothing is said that the
   // snapshot doesn't carry.
   const question = item.waits?.trim() || null;
-  // On a phone the answers stack, the answer first, each the card's width; from the reading width up they
-  // share a row, unless his text is large: then the two no longer fit beside each other on every width.
-  const big = useContext(FontScale) >= BIG_TEXT;
-  const stack = usePageWidth() < READ_AT || big;
   return (
-    <View
-      role="group"
-      aria-label={`Needs you: ${heading}`}
-      testID={`need-${item.id}`}
-      style={needCard(theme)}
-    >
-      <Press onPress={() => onOpen(item)} label={sentences(heading, question, item.status)} hint="Opens where it stands" testID={`need-${item.id}-open`} style={styles.cardBody}>
-        <T variant={questionSize(heading)} testID={`need-${item.id}-heading`}>
+    <View role="group" aria-label={`Needs you: ${heading}`} testID={`need-${item.id}`} style={useNeedRow()}>
+      <Press onPress={() => onOpen(item)} label={sentences(heading, question)} hint="Opens where it stands" testID={`need-${item.id}-open`} style={{ gap: 4 }}>
+        <Say as="ask" testID={`need-${item.id}-heading`}>
           {heading}
-        </T>
-        {question ? (
-          <T variant="callout" testID={`need-${item.id}-question`}>
-            {question}
-          </T>
-        ) : null}
-        <T variant="callout" color={theme.muted} numberOfLines={4}>
-          {item.status}
-        </T>
-        <T variant="footnote" color={theme.muted} testID={`need-${item.id}-line`}>
+        </Say>
+        {question ? <Say testID={`need-${item.id}-question`}>{question}</Say> : null}
+        <Say as="quiet" color={useLook().mute} testID={`need-${item.id}-line`}>
           {toDoLine(item, now)}
-        </T>
+        </Say>
       </Press>
-      <View style={[styles.acts, stack ? styles.stack : null]} testID={`need-${item.id}-acts`}>
-        <Press
-          onPress={() => onTalk(item, ask?.replyText)}
-          label={ask ? ask.reply : `Answer Cain about ${item.title}`}
-          testID={`need-${item.id}-answer`}
-          containerStyle={stack ? undefined : styles.first}
-          style={[styles.btn, { backgroundColor: theme.accent }]}
-        >
-          <T variant="bodyStrong" color={theme.onAccent}>
-            {ask?.reply ?? "Answer Cain"}
-          </T>
-        </Press>
-        <Press onPress={() => onTalk(item)} label={`Ask Cain about ${item.title}`} testID={`need-${item.id}-ask`} containerStyle={stack ? undefined : styles.other} style={[styles.btn, styles.second, { borderColor: theme.accent }]}>
-          <T variant="subheadStrong">Ask Cain</T>
-        </Press>
+      <View style={styles.acts} testID={`need-${item.id}-acts`}>
+        <Button kind="go" name={ask?.reply ?? "Answer Cain"} label={ask ? ask.reply : `Answer Cain about ${item.title}`} onPress={() => onTalk(item, ask?.replyText)} testID={`need-${item.id}-answer`} />
+        <Button name="Ask Cain" label={`Ask Cain about ${item.title}`} onPress={() => onTalk(item)} testID={`need-${item.id}-ask`} />
       </View>
     </View>
   );
@@ -290,63 +257,33 @@ export function WaitCard({
   results?: readonly AnswerResult[];
   open?: (url: string) => Promise<unknown>;
 }) {
-  const theme = useTheme();
   const id = wait.link.split("/").pop();
   const answerable = useAnswerable(wait, results, now);
   return (
-    <View
-      role="group"
-      aria-label={`Waiting on your tap: ${wait.text}`}
-      testID={`wait-${id}`}
-      style={needCard(theme)}
-    >
-      <T variant={questionSize(wait.text)}>{wait.text}</T>
-      <T variant="footnote" color={theme.muted} testID={`wait-${id}-line`}>
+    <View role="group" aria-label={`Waiting on your tap: ${wait.text}`} testID={`wait-${id}`} style={useNeedRow()}>
+      <Say as="ask">{wait.text}</Say>
+      <Say as="quiet" color={useLook().mute} testID={`wait-${id}-line`}>
         {waitLine(wait.posted, now)}
-      </T>
+      </Say>
       <RowAnswer row={wait} results={results} now={now} />
       <View style={styles.acts}>
-        <Press
-          onPress={() => void open(wait.link).catch(() => undefined)}
-          label={`Open in Discord: ${wait.text}`}
-          hint="Opens the message in Discord, where you tap your answer"
-          testID={`wait-${id}-open`}
-          containerStyle={styles.first}
-          style={answerable ? [styles.btn, styles.second, { borderColor: theme.accent }] : [styles.btn, { backgroundColor: theme.accent }]}
-        >
-          <T variant="subheadStrong" color={answerable ? theme.ink : theme.onAccent}>
-            Open in Discord
-          </T>
-        </Press>
+        <Button kind={answerable ? "soft" : "go"} name="Open in Discord" label={`Open in Discord: ${wait.text}`} onPress={() => void open(wait.link).catch(() => undefined)} testID={`wait-${id}-open`} />
       </View>
     </View>
   );
 }
 
-// A card that needs him: the one tinted surface on any screen (the accent's soft fill and its thinned
-// hairline), the question large, and its answer a full-width button under it.
-export const needCard = (theme: Theme) => [styles.card, styles.need, { backgroundColor: theme.accentSoft, borderColor: theme.accentLine }];
+// What needs him is a plain row, as on Today: no tint, a line under it.
+const useNeedRow = () => ({ paddingVertical: 16, gap: 8, borderBottomWidth: 1, borderColor: useLook().line });
 
 // More waiting than the site was sent (round 1 of review): how many, and one button that opens his DM in
 // Discord, where they are.
 export function MoreCard({ count, link, open = (u) => Linking.openURL(u) }: { count: number; link: string; open?: (url: string) => Promise<unknown> }) {
-  const theme = useTheme();
   return (
-    <View role="group" aria-label={moreLine(count)} testID="wait-more" style={needCard(theme)}>
-      <T variant="lede">{moreLine(count)}</T>
+    <View role="group" aria-label={moreLine(count)} testID="wait-more" style={useNeedRow()}>
+      <Say as="ask">{moreLine(count)}</Say>
       <View style={styles.acts}>
-        <Press
-          onPress={() => void open(link).catch(() => undefined)}
-          label={`Open in Discord: ${moreLine(count)}`}
-          hint="Opens your conversation in Discord"
-          testID="wait-more-open"
-          containerStyle={styles.first}
-          style={[styles.btn, { backgroundColor: theme.accent }]}
-        >
-          <T variant="subheadStrong" color={theme.onAccent}>
-            Open in Discord
-          </T>
-        </Press>
+        <Button name="Open in Discord" label={`Open in Discord: ${moreLine(count)}`} onPress={() => void open(link).catch(() => undefined)} testID="wait-more-open" />
       </View>
     </View>
   );
@@ -388,16 +325,7 @@ export const styles = StyleSheet.create({
   rowText: { flex: 1, minWidth: 0, gap: 3 },
   foot: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: SPACE.md, rowGap: 2, marginTop: SPACE.xs },
   list: { gap: SPACE.sm },
-  cardBody: { gap: SPACE.sm },
-  need: { borderRadius: RADII.need, padding: SPACE.lg + SPACE.xs, gap: SPACE.lg },
-  // A card's answers fill its width: the answer itself (filled) and a quiet outline, whose edge is the
-  // accent at full strength (a control's boundary reads at 3:1 or better against the card's tint).
-  acts: { flexDirection: "row", flexWrap: "wrap", gap: SPACE.sm },
-  stack: { flexDirection: "column", flexWrap: "nowrap" },
-  first: { flexGrow: 1, flexBasis: 240, maxWidth: "100%" },
-  other: { flexGrow: 1, flexBasis: 140 },
-  btn: { borderRadius: RADII.row, paddingVertical: 10, paddingHorizontal: SPACE.lg, alignItems: "center", justifyContent: "center", width: "100%", minHeight: TAP_MAIN },
-  second: { borderWidth: 1.5, backgroundColor: "transparent" },
+  acts: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 4 },
   tile: { borderWidth: 1, borderRadius: RADII.row, paddingVertical: SPACE.md, paddingHorizontal: SPACE.md, minHeight: 76, gap: SPACE.xs, flexGrow: 1 },
   tileTop: { flexDirection: "row", alignItems: "center", gap: SPACE.sm },
 });

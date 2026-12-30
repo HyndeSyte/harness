@@ -1,4 +1,4 @@
-// Answering from the site, as drawn: the one-time set-up ("Answer from here"), a row's choice buttons and
+// Answering from the site, as drawn: the one-time set-up ("Set up this device"), a row's choice buttons and
 // its answer's line, "Clear these" for a choice several rows offer, and the lines of answers whose rows have
 // left. Plain words only; every control is at least 44 points tall (Press).
 import { StyleSheet, View } from "react-native";
@@ -28,7 +28,7 @@ const WAITING_LINES: Record<Exclude<Enrollment, "yours">, string> = {
 // Whether the card has anything to show: it has nothing on a device that is added, or while that is still being read.
 export const settable = (a: Pick<Answering, "phase" | "enrollment">) => a.phase === "none" || a.phase === "busy" || (a.phase === "waiting" && !!a.enrollment);
 
-export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "Answer from here", to }: { rows: readonly Row[]; force?: boolean; id?: string; noneLine?: string; go?: string; to?: string }) {
+export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "Set up this device", to }: { rows: readonly Row[]; force?: boolean; id?: string; noneLine?: string; go?: string; to?: string }) {
   const theme = useTheme();
   const a = useAnswering();
   if (a.phase === "waiting" && a.enrollment) {
@@ -239,6 +239,7 @@ export function AnswerBlock({
   clear,
   gapBelow,
   locked,
+  setup: asks = true,
 }: {
   rows: readonly Row[];
   results?: readonly AnswerResult[];
@@ -246,17 +247,18 @@ export function AnswerBlock({
   clear?: boolean;
   gapBelow?: boolean;
   locked?: boolean; // the page holds some back, and what opens them is this set-up
+  setup?: boolean; // false: the box of what is locked asks for it instead
 }) {
   const a = useAnswering();
   const open = useLock() === "open";
   if (a.phase === "off" || a.phase === "loading") return null;
-  const setup = (a.phase === "waiting" && !!a.enrollment) || ((a.phase === "none" || a.phase === "busy") && (locked || offered(rows)));
+  const setup = asks && ((a.phase === "waiting" && !!a.enrollment) || ((a.phase === "none" || a.phase === "busy") && (locked || offered(rows))));
   const notes = gone(rows, a.pending, now).length > 0;
   const clearable = !!clear && open && a.phase === "ready" && clearGroups(rows, a.pending, results, now).length > 0;
   if (!setup && !notes && !clearable) return null;
   return (
     <View style={[styles.block, gapBelow ? { marginBottom: 10 } : null]} testID="answer-block">
-      <SetupCard rows={rows} force={locked} noneLine={locked ? "Set this device up once to open what is locked here." : undefined} />
+      {setup ? <SetupCard rows={rows} force={locked} noneLine={locked ? "Set this device up once to open what is locked here." : undefined} /> : null}
       {clearable ? <ClearCard rows={rows} results={results} now={now} /> : null}
       <AnsweredCard rows={rows} results={results} now={now} />
     </View>

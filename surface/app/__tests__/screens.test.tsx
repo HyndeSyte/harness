@@ -40,7 +40,7 @@ import Opening from "../src/app/index";
 import InMotion from "../src/app/in-motion";
 import NeedsYou from "../src/app/needs-you";
 import Overdue from "../src/app/overdue";
-import { ItemRow, QUESTION_LONG } from "../src/components/Parts";
+import { ItemRow } from "../src/components/Parts";
 import { TalkBar } from "../src/components/TalkBar";
 import { OUT_MS, SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -106,7 +106,9 @@ describe("Home", () => {
     expect(card).not.toMatch(/if you do nothing/i);
     expect(card).not.toMatch(/booked/i);
     expect(screen.queryByTestId("need-Q1-question")).toBeNull();
-    expect(screen.getByTestId("need-Q1-open").getAttribute("aria-label")).toBe(`Roof quote. ${base.status}`);
+    expect(screen.getByTestId("need-Q1-open").getAttribute("aria-label")).toBe("Roof quote.");
+    // Where it stands is on its sheet, one tap away.
+    expect(card).not.toContain(base.status);
   });
 
   test("every section header stays, each with a quiet line, when nothing is open", () => {
@@ -184,7 +186,7 @@ describe("Home", () => {
     show(<NeedsYou />);
     expect(screen.queryByTestId("need-F1")).toBeNull();
     expect(screen.getAllByTestId(/^wait-\d+$/).length).toBe(1);
-    expect(text("sub")).toBe("One thing waiting on you.");
+    expect(text("finding")).toBe("Cain has a question.");
   });
 
   test("round 1, fix 5: past the 50 rows sent, the count waiting in Discord shows with a link to the conversation", () => {
@@ -195,7 +197,7 @@ describe("Home", () => {
     expect(text("wait-more")).toBe("Seven things more wait on your tap in Discord.Open in Discord");
     fireEvent.click(screen.getByTestId("wait-more-open"));
     expect(open.mock.calls[0][0]).toBe(`https://discord.com/channels/@me/${DM}`);
-    expect(text("sub")).toMatch(/^58 things waiting on you\.$/);
+    expect(text("finding")).toBe("Cain has 58 questions.");
     open.mockRestore();
   });
 
@@ -795,7 +797,7 @@ describe("the other screens", () => {
     const base = makeFixture(now).items[0];
     set(fixture({ items: Array.from({ length: 7 }, (_, i) => ({ ...base, id: `Y${i}` })) }));
     show(<NeedsYou />);
-    expect(text("sub")).toBe("Seven things waiting on you.");
+    expect(text("finding")).toBe("Cain has seven questions.");
     expect(screen.getAllByTestId(/^need-Y\d+$/).length).toBe(7);
   });
 });
@@ -831,31 +833,17 @@ describe("raised, flat and tinted", () => {
     expect(name("tile-outdoors", "Outdoors")).toEqual(rgb(light.ink));
   });
 
-  test("what needs him is the one tinted card, its answer taller than any other control", () => {
-    show(<Home />);
-    expect(rgb(getComputedStyle(screen.getByTestId("need-F1")).backgroundColor)).toEqual(rgb(light.accentSoft));
-    expect(fill("need-F1-answer")).toEqual(rgb(light.accent));
-    expect(look("need-F1-answer").minHeight).toBe("54px");
-    expect(look("need-F1-ask").minHeight).toBe("54px");
-    for (const id of ["motion-row", "row-F2", "tile-outdoors"]) expect(fill(id)).not.toEqual(rgb(light.accentSoft));
-  });
-
-  test("an outlined answer is edged in the accent itself, and a long question steps down a size", () => {
-    const { unmount } = show(<Home />);
-    expect(rgb(look("need-F1-ask").borderTopColor)).toEqual(rgb(light.accent));
-    expect(screen.getByTestId("need-F1-heading").style.fontSize).toBe("24px");
-    unmount();
-    const long = "Should Cain book a tune-up slot this week, or wait until the new tyres are fitted?";
-    expect(long.length).toBeGreaterThan(QUESTION_LONG);
-    set({ ...fixture(), asks: { F1: { ...FIXTURE_ASKS.F1, question: long } } });
-    show(<Home />);
-    expect(text("need-F1-heading")).toBe(long);
-    expect(screen.getByTestId("need-F1-heading").style.fontSize).toBe("18px");
+  test("what needs him is a plain row, and its answer is the one filled button", () => {
+    show(<NeedsYou />);
+    expect(rgb(getComputedStyle(screen.getByTestId("need-F1")).backgroundColor)).toBeNull();
+    const [go, ask] = ["answer", "ask"].map((a) => rgb(look(`need-F1-${a}`).backgroundColor));
+    expect([go, ask].includes(null)).toBe(false);
+    expect(go).not.toEqual(ask);
   });
 
   // In dark each step is its own fill and hairline (in light raised and resting share a fill), so a row that slid
   // down a step shows here.
-  test("in dark: a moving row and a full tile are raised, idle ones flat, and what needs him is tinted", () => {
+  test("in dark: a moving row and a full tile are raised, idle ones flat", () => {
     const { dark } = require("../src/theme") as typeof import("../src/theme");
     const g = globalThis as { mockDark?: boolean };
     g.mockDark = true;
@@ -863,7 +851,6 @@ describe("raised, flat and tinted", () => {
       show(<Home />);
       for (const id of ["row-F2", "tile-outdoors", "motion-row"]) expect([id, fill(id), rgb(look(id).borderTopColor)]).toEqual([id, rgb(dark.raised), rgb(dark.lineRaised)]);
       expect([fill("tile-farm"), rgb(look("tile-farm").borderTopColor)]).toEqual([null, rgb(dark.line)]);
-      expect(rgb(getComputedStyle(screen.getByTestId("need-F1")).backgroundColor)).toEqual(rgb(dark.accentSoft));
     } finally {
       g.mockDark = false;
     }

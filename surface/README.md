@@ -434,6 +434,8 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   with how many more wait past the rows sent and Open in Discord for the conversation, then the hand-kept
   `you` items, each marked "To do". An item that also has a live row shows once, as the row. The count in
   the state line and on Needs you is all of them together.
+  While the lock is shut Needs you says how many there are, over one box with the one next step: open them, set this
+  device up, or go to Discord.
 - **Without `--waiting`** the exporter builds version 4 as before; the Worker and the app read 3, 4 and 5.
 
 ### Answering from the site: the exporter and the feed (snapshot version 6)
@@ -487,7 +489,7 @@ offer (its buttons), and the snapshot lists the answers the Pi has settled and t
 row with no offer, and every row in a version 5 snapshot, stays a link to Discord as before.
 
 - **Set-up, once per device.** When a row offers buttons and this device is not in the snapshot's devices,
-  Needs you shows Answer from here. One tap asks for a passkey (Face ID or Windows Hello, on `RP_ID`, ES256
+  Needs you shows Set up this device. One tap asks for a passkey (Face ID or Windows Hello, on `RP_ID`, ES256
   only, no attestation), makes the device key (WebCrypto P-256, not extractable, kept in IndexedDB), signs the
   enrollment with it and posts it to `POST /devices`. What it shows next comes only from the signed snapshot's
   `pending` (`app/src/answers.ts` `enrollmentOf`): while it is null, "Your code shows here within a minute or
@@ -1193,14 +1195,13 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
 `app/src/components/Parts.tsx`:
 
 - **Colour**: the look's own (`app/src/look.ts`), light and dark by the system setting. `theme.ts` holds the names the
-  older pages use, each with the look's value or one thinned from it. One accent, Needs you's alone. Every text pair is
+  older pages use, each with the look's value or one thinned from it. One accent. Every text pair is
   measured at 4.5:1 or better (`__tests__/theme.test.ts`).
 - **Surfaces** (`elevate`): three steps. Flat lies on the page with a hairline and no fill; a resting
   card; raised, for what is live. In light the shadow carries the step; in dark each step is a lighter
   fill with a lighter hairline, since a shadow can't show there. A sheet sits at card height.
-- **Needs you** is the one tinted surface on any screen: the accent's soft fill, the question large,
-  and its answer a full-width button 54 points tall (side by side with Ask Cain only where
-  the card is wide enough).
+- **Needs you** is a list of plain rows with a line under each: the question, when it was asked, and its answers as
+  buttons that wrap. Its first answer is the one filled button.
 - **Type** (`RAMP`): the look's sizes (`SAY`), in the system's own letters; the site ships no font. Nothing he reads is
   under 14 points.
 - **Space and corners**: `SPACE` (4, 8, 12, 16, 24, 32) and `RADII` (control, row, card, need, pill).
@@ -1223,7 +1224,7 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   answer in 20 seconds it stops, and one line says the site is taking too long to answer, with Retry.
 - **Control edges** (`edge`): the message box, the talk bar and a notice's button are set off by their outline
   alone, so it is 3:1 or better on every surface. Hairlines round rows and cards are decoration and fainter.
-- **Large text** (`BIG_TEXT`, from 1.2 times): a card's two answers stack at every width.
+- **Large text** (`BIG_TEXT`, from 1.2 times): the older pages' side-by-side buttons stack at every width.
 
 ### The Roadmap screen
 

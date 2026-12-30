@@ -85,7 +85,7 @@ export function Button({ name, onPress, kind = "soft", label, testID, disabled }
   const look = useLook();
   const [fill, ink] = kind === "go" ? [look.act, look.onAct] : kind === "sun" ? [look.sun, look.onSun] : kind === "sky" ? ["rgba(255,255,255,0.12)", look.onSky] : [look.soft, look.ink];
   return (
-    <Press onPress={onPress} label={label ?? name} testID={testID} disabled={disabled} containerStyle={{ borderRadius: 12 }} style={[styles.button, { backgroundColor: fill }]}>
+    <Press onPress={onPress} label={label ?? name} testID={testID} disabled={disabled} containerStyle={{ borderRadius: 12, maxWidth: "100%" }} style={[styles.button, { backgroundColor: fill }]}>
       <Say as="strong" color={ink}>
         {name}
       </Say>

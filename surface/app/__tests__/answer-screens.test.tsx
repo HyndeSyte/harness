@@ -78,10 +78,11 @@ describe("as drawn", () => {
     expect(text(`wait-${card(1)}`)).toBe("Is the shed layout right?In Discord · asked todayOpen in Discord");
   });
 
-  test("not set up: one Answer from here above the rows, and the rows stay links until it is done", () => {
+  test("not set up: one Set up this device above the rows, and the rows stay links until it is done", () => {
     const a = answering({ phase: "none" });
     showWith(a, <NeedsYou />);
     expect(text("answer-setup-line")).toBe("Answer these here instead of in Discord. Set this device up once.");
+    expect(text("answer-setup-go")).toBe("Set up this device");
     expect(screen.queryAllByTestId(/choice/).length).toBe(0);
     fireEvent.click(screen.getByTestId("answer-setup-go"));
     expect(a.setUp).toHaveBeenCalledTimes(1);
@@ -102,9 +103,9 @@ describe("as drawn", () => {
   });
 
   test("on iPhone or iPad in Safari, the Home Screen tip; a set-up that failed says why", () => {
-    showWith(answering({ phase: "none", homeTip: true, error: "Set-up was cancelled. Tap Answer from here to try again." }), <NeedsYou />);
+    showWith(answering({ phase: "none", homeTip: true, error: "Set-up was cancelled. Tap Set up this device to try again." }), <NeedsYou />);
     expect(text("answer-home-tip")).toMatch(/^Tip: add this site to your Home Screen/);
-    expect(text("answer-setup-error")).toBe("Set-up was cancelled. Tap Answer from here to try again.");
+    expect(text("answer-setup-error")).toBe("Set-up was cancelled. Tap Set up this device to try again.");
   });
 
   test("waiting on Discord: the six-digit code and what to tap, only when the signed snapshot holds this very device", () => {

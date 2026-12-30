@@ -108,7 +108,7 @@ function moveFloor(ls: Storage | null, id: string) {
 }
 
 const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
-  cancelled: "Set-up was cancelled. Tap Answer from here to try again.",
+  cancelled: "Set-up was cancelled. Tap Set up this device to try again.",
   nopasskey: "This browser can't make a passkey here. Answer in Discord instead.",
   full: "The queue is full right now, so set-up didn't send. Try again in a while.",
   busy: "Too many at once. Wait a minute, then try again.",

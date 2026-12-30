@@ -12,7 +12,9 @@ import { useLook } from "../look";
 import type { Row } from "../snapshot";
 import { isBlind, type Job } from "../sums";
 import { word } from "../time";
+import { SetupCard, settable } from "./Answer";
 import { Button, Page } from "./Page";
+import { Press } from "./Press";
 import { Say, SHEET_TITLE_ID } from "./Say";
 
 export const LOCKED = "This is locked";
@@ -25,7 +27,7 @@ export function lockWords(state: State, phase: Answering["phase"], can: boolean,
   if (can) return state === "failed" ? "It didn't open, so it is still locked." : "Face ID or Windows Hello opens it.";
   if (phase === "loading" || phase === "busy") return null;
   if (phase === "off") return `This browser can't use a passkey here, so ${many ? "they stay" : "it stays"} locked.`;
-  return `This device has no passkey for the site, so ${many ? "they stay" : "it stays"} locked here. Answer from here, on Cain's page, sets one up.`;
+  return `This device has no passkey for the site, so ${many ? "they stay" : "it stays"} locked here. To add one, tap Set up this device on Cain's page.`;
 }
 export function useDoor(many = false): { words: string | null; button: ReactNode; start: () => void } {
   const state = useLock();
@@ -71,21 +73,50 @@ export const LockedRows = ({ n }: { n: number }) => (n ? <Shut many={n > 1} name
 export const LockedRest = ({ name = "The rest is locked" }: { name?: string }) => <Shut name={name} testID="locked-sums" />;
 // In the place of Cain's questions while it is shut (src/asks.ts): how many, and the button. older: how many of them are on
 // the older list, more: how many are held only in Discord, which opening shows nothing of. The way there is Discord: the one
-// message, or his conversation (dm). It stands where the lock can't be opened, and always while any are only there.
+// message, or his conversation (dm). It stands where the lock can't be opened, and always while any are only there. told: the
+// page's finding has counted them, so the box says only which of them are locked and which are only in Discord.
 const DISCORD = "https://discord.com/channels/@me";
-export function LockedAsks({ rows, older = 0, more = 0, dm }: { rows: readonly Row[]; older?: number; more?: number; dm?: string | null }) {
+export function LockedAsks({ rows, older = 0, more = 0, dm, told }: { told?: boolean; rows: readonly Row[]; older?: number; more?: number; dm?: string | null }) {
   const look = useLook();
   const [failed, setFailed] = useState(false);
+  const { button } = useDoor();
+  const a = useAnswering();
   const n = rows.length + older + more;
   if (!n) return null;
-  const link = (n === 1 && rows[0]?.link) || dm || DISCORD;
+  const many = n > 1;
+  const link = (!many && rows[0]?.link) || dm || DISCORD;
+  const go = () => void Linking.openURL(link).then(() => setFailed(false), () => setFailed(true));
+  const oops = failed ? (
+    <Say as="quiet" color={look.mute} role="status" selectable testID="locked-failed">
+      {`Discord didn't open from here. You can copy the way there: ${link}`}
+    </Say>
+  ) : null;
+  const shut = n - more; // what opening the lock shows
+  const there = inDiscord(more, n);
+  const all = more ? `${cap(word(shut))} ${shut > 1 ? "are" : "is"} locked` : n === 1 ? "It is locked" : n === 2 ? "Both are locked" : `All ${word(n)} are locked`;
+  // On a device not set up yet the one button is that set-up, and Discord is a quiet line under it.
+  if (told && shut && !button && settable(a))
+    return (
+      <View testID="private-ask" style={styles.setup}>
+        <SetupCard rows={rows} force noneLine={[`${all}. Set this device up once to open ${shut > 1 ? "them" : "it"}.`, there].filter(Boolean).join(" ")} />
+        <Press onPress={go} label="Open in Discord" testID="locked-discord" style={styles.quiet}>
+          <Say as="quiet" color={look.mute} style={{ textDecorationLine: "underline" }}>
+            Or open in Discord
+          </Say>
+        </Press>
+        {oops}
+      </View>
+    );
   return (
-    <Shut many={n > 1} name={asksLine(n)} testID="private-ask" there={inDiscord(more, n)} only={more === n} way={<Button name="Open in Discord" onPress={() => void Linking.openURL(link).then(() => setFailed(false), () => setFailed(true))} testID="locked-discord" />}>
-      {failed ? (
-        <Say as="quiet" color={look.mute} role="status" selectable testID="locked-failed">
-          {`Discord didn't open from here. You can copy the way there: ${link}`}
-        </Say>
-      ) : null}
+    <Shut
+      many={(told ? shut : n) > 1}
+      name={!told ? asksLine(n) : shut ? all : there!}
+      testID="private-ask"
+      there={told && !shut ? null : there}
+      only={!shut}
+      way={<Button name="Open in Discord" onPress={go} testID="locked-discord" />}
+    >
+      {oops}
     </Shut>
   );
 }
@@ -108,7 +139,7 @@ function Shut({ name, many, testID, way = null, there = null, only, children }: 
           ) : null}
         </View>
         {button}
-        {there || (!button && words) ? way : null}
+        {only || there || (!button && words) ? way : null}
       </View>
       {children}
     </View>
@@ -141,5 +172,7 @@ const styles = StyleSheet.create({
   sums: { borderRadius: 14, padding: 16, marginTop: 18 },
   beside: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 14 },
   told: { flexGrow: 1, flexShrink: 1, flexBasis: 170 },
+  setup: { marginTop: 18 },
+  quiet: { alignSelf: "flex-start", justifyContent: "center", minHeight: 44 },
   title: { paddingRight: 48, marginTop: 10 },
 });
