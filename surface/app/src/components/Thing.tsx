@@ -46,7 +46,8 @@ export function ThingSheet({ k }: { k: string }) {
   const can = acts(t);
   const whole = `/part/${t.a}` as const;
   const known = facts(t, today);
-  const behind = known.filter(([label]) => !isUp(label));
+  const behind = blind ? [] : known.filter(([label]) => !isUp(label));
+  const choose = t.choice && !t.end && path !== `/decide/${k}` ? t.choice.q : null;
   const fact = ([label, text]: [string, string]) => (
     <View key={label} style={[styles.fact, { borderColor: look.line }]}>
       <Say as="small" color={look.mute}>
@@ -71,7 +72,7 @@ export function ThingSheet({ k }: { k: string }) {
       </Say>
       {[t.end ? null : dueLine(t, today), saidLine(t, today)].map((l) => (l ? <Say key={l}>{l}</Say> : null))}
       {t.about ? <Say style={styles.gap}>{t.about}</Say> : null}
-      {blind ? <LockedSums of={[t]} /> : null}
+      <LockedSums of={[t]} />
       {can.length ? (
         <View style={styles.acts} testID="thing-acts">
           {can.map((a, i) => (
@@ -80,12 +81,23 @@ export function ThingSheet({ k }: { k: string }) {
         </View>
       ) : null}
       {known.filter(([label]) => isUp(label)).map(fact)}
-      {blind ? null : <LockedSums of={[t]} />}
       {behind.length ? (
         <View style={styles.gap}>
           <OpenRow name="More about it" line={more ? "Hide" : "Show"} label="More about it" expanded={more} last onPress={() => setMore(!more)} testID="thing-more" />
           {more ? behind.map(fact) : null}
         </View>
+      ) : null}
+      {choose ? (
+        <OpenRow
+          name={choose}
+          under="See the options side by side"
+          last
+          onPress={() => {
+            close();
+            router.push(`/decide/${k}`);
+          }}
+          testID="thing-choose"
+        />
       ) : null}
       {path === whole ? null : (
         <OpenRow

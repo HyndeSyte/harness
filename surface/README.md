@@ -1036,8 +1036,8 @@ on Today money is only "needs a look" and health isn't named at all, and nothing
 The page the site opens on (`app/src/app/index.tsx`), worked out in `app/src/today.ts`: when to leave, or plainly that there
 is no drive, his day as a strip, then three things that need him and the rest behind one line. Each part stands without
 the others, and one line says what is wrong, built from the calendar and Cain's updates both, with the older one's age.
-A question of Cain's always keeps its row and its answers, even when his list has the same thing; one about his health
-is only said to be there. "Nothing needs you" is said only when Cain's questions, his list and his mail were all checked
+A question of Cain's keeps its row and its answers when it may be read there; the others are one line that says how many
+there are and opens the lock (Amounts of money, below). "Nothing needs you" is said only when Cain's questions, his list and his mail were all checked
 and none is over a day old; otherwise the page names the ones that weren't. A copy of the calendar over a day old says nothing about today. An
 empty day is said only when every calendar was read. Read out uses only a voice kept on the device, has no button where there is none, and leaves out money, health
 and every event's name, since a name may be a doctor's. The page that was here is now what Cain is doing, at `/cain`.
@@ -1067,8 +1067,8 @@ question Cain is still preparing says the choice is his, and what Cain is findin
 ### The lock
 
 Health opens with Face ID or Windows Hello (`app/src/lock.ts`, `app/src/components/Lock.tsx`): its page, its set-aside list, a
-health thing's decision and sheet, and the older `/area/health` and an item's sheet. So is every amount of money on his list ("Amounts of money"
-below); what a money thing is and its day stay open. It asks for the passkey the device already answers with, by its id and
+health thing's decision and sheet, and the older `/area/health` and an item's sheet. What may hold an amount of money is behind
+the same lock (Amounts of money, below). It asks for the passkey the device already answers with, by its id and
 with verification required, and checks the site, the question, the passkey and the "present" and "verified" marks in what
 comes back. No new key, nothing stored, and nothing is sent anywhere. Open is held in memory: closing the site shuts it, and so do
 two minutes away, and this device's passkey going or changing. The message to Cain about a health item is behind it too, and what
@@ -1080,18 +1080,34 @@ plain cover hides the page, so the phone's app switcher has only that to picture
 - **It doesn't protect** the list itself. The device opens the sealed list with its own key before the lock is asked, so
   someone who can run code in his browser or take its unlocked key store gets past it. The passkey's signature isn't checked
   (its public key is kept at home, and only this page asked), so it is a door on the page, not a second key on the data.
-- **A question about his health** is only "Something private needs your answer" with the button, on every page that lists questions
-  (`app/src/asks.ts`). It is one when his own list has the same words under Health, or the board's row it hangs on is Health's. A
-  question with neither can't be told apart, so it shows. With no list read here to check against, it is only "A question from
-  Cain" with the button. So is one he answered here whose row has left the board, list or not, unless the list names it: his answer isn't shown either. That can leave one unreadable on a device with neither a list nor a passkey; Discord still has it.
-- **Outside it:** a health matter that shows in the older pages' lists of what is in motion, late or planned, the calendar and his
-  mail, which have their own rules; a screenshot; and the word "health" in the address of the page itself.
+- **Outside it:** a health matter that shows on the older pages (the board's lists and cards, the calendar, his mail), which have
+  their own rules; a screenshot; and the word "health" in the address of the page itself.
+
+#### Amounts of money
+
+Whoever writes a thing on his list marks what may be seen of it while the lock is shut (`shows` in `shared/life.ts`), and the app
+goes by the mark alone. No code reads his words to look for an amount.
+
+- **Marked `all`**: nothing in it is an amount, so it is there whole and can be answered. **Marked `name`**: its name, its days and
+  who has it. **No mark**: only its part of life ("Something for the house"), its days and who has it. The row then says "The rest
+  is locked", and one tap opens the thing and asks for Face ID. A regular job is seen only with the mark `all`.
+- **What is short takes no tap** but the one that opens it. That is asked where the button is drawn and again as he taps.
+- **Today, Load and the house page stay short after it opened**, and so does what is read aloud. A row there opens the thing's own
+  sheet, which has the rest. The money page, a part's page, what is set aside, a decision and a sheet have all of it while it is open.
+- **A question of Cain's** can be read and answered while it is shut only when its words and its answers are exactly those of a thing
+  marked `all`. Any other is "Cain has a question", with the button to open the lock. So is an answer he gave once its question left.
+- **On Today a mail says who it is from and what it waits for**. Its words are on the Mail page.
+
+What this doesn't do: **a wrong mark shows an amount**, and nothing here can tell (home refuses a mark beside a cost or a currency
+sign, and takes it off when the words change). **Calendar titles aren't covered**: an event shows as his calendar has it. Neither is
+what stands on the older pages, apart from the questions, nor the Mail page.
 
 ### A part's page, and what is set aside
 
 `/part/<id>` (`app/src/app/part/[id].tsx`, worked out in `app/src/part.ts`) is one shape for all eight parts: how much is his,
 a small picture of when it is for, the next thing, the rest of his, who he waits on, then what Cain has, the standing jobs and what
-is done, each folded. With nothing of his those folds start open. Health is named only on its own page, behind the lock below.
+is done, each folded. With nothing of his those folds start open. The money page leads with what is to decide, what has a day and,
+while the lock is open, what else has a cost. Health is named only on its own page, behind the lock below.
 
 The Set aside row says when one of them needs a look before its last day. `/aside/all` counts what is "here": a private one
 is only on its own page. `/aside/all` and `/aside/<id>` hold what is set aside: a thing whose last day comes before it does is first, then what comes
@@ -1117,8 +1133,8 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
 - **What comes back** is the next 14 days, five rows at most, then one row to `/aside/all` for the rest and what has no day.
 - With a calendar unread, or an old copy, no week is said to be all there is: "but some may be missing".
 - **Health** is one row that leads to its own page, always there, whatever it holds. Nothing here says it has a day, a count or a
-  regular job, locked or open. A money thing is named with its amounts taken out, as on Load, and so is what is on the calendar;
-  an event with a Health thing's name anywhere in its title is only "Something private" there, and so is a drive to it. While his
+  regular job, locked or open. A thing not marked `all` is short, as on Load. An event shows as his calendar names it, but
+  one with a Health thing's name anywhere in its title is only "Something private" there, and so is a drive to it. While his
   list isn't there (still opening, missing or failed) nothing says which those are, so no title shows: each is "Something of yours",
   "Something on Family", "A drive" or "A school run", with its hours. A tap opens the event whole.
 - It holds no place and books nothing yet, so it has no button for that.
@@ -1140,36 +1156,6 @@ The words and the lines are worked out in `app/src/house.ts` from the sealed rea
   nothing is judged.
 - Each line has its sentence for a screen reader and a fold with every hour or day, so no value needs a touch on the line.
 - With no readings the page says why and still shows what is open at home.
-
-### Amounts of money
-
-`app/src/sums.ts` takes every amount out of the life list before a screen is given it. Which number is the amount can't be told
-from its shape, so nothing tries to: the lock fails closed.
-
-- **The whole thing is asked once** (`ofMoney`): it speaks of money when it is Money's, has a `cost`, or any words in it, its options'
-  too, have a currency's sign or code or a word of money (dollars, cash, pay, price, bill, fee and the like: `app/src/amounts.ts`).
-- **Then every number in all its words goes**, digits or words, counts and clocks too: "Pay $400 by 7/14" reads "Pay [amount] by
-  [amount]". A `cost` goes whole and reads "Locked". Days, clocks and keys in their own fields stay.
-- **The one exception is a plain date** (`dates` in `amounts.ts`): a month with a capital, then a day from 1 to 31 or a year 20xx
-  ("Jan 12", "Jan 8 to 12", "Feb 3, 2027", "May 2027"). It goes too when anything beside it could make it an amount ("May 20 or
-  $25", "Jan 5 k", "may 20"). So an amount that small, written bare right after a month ("hay in May 20"), shows as a date would.
-- **A thing that doesn't is never changed.** So a number in one that nowhere says money, isn't Money's and has no cost still shows
-  ("Give the neighbor 350"), and so does one spelled in another language.
-
-While a choice has amounts behind the lock its options can read the same, so it has no buttons (`isBlind`), and the unlock stands there.
-`useActs` (`app/src/acts.ts`), where every button comes from, holds to that, again as he taps.
-A title, a row's line or an option never has a bracket: `bare` drops the number and the words that only led to it ("Sample plan:
-$7 or $9" is "Sample plan"), and `titled` falls back to the next step, then to "A money choice". Only a page that asks (`useThings(true)`)
-gets them, and only while the lock is open: `/part/money`, a thing's own sheet and its decision. Each has a "The amounts are locked" card with
-the button. Today, Load, Plan and `/house` never ask, so nothing they show or read out has one, open or not. On Today that
-covers Cain's questions too, and one with an amount in it opens on `/needs-you`, where it is whole, instead of being answered.
-
-- `/part/money` is what is to decide, then bills and other days, then the rest of his, what Cain has, and what else on
-  the list has a cost (never a Health thing). It adds nothing up, and says that balances and spending aren't there.
-- **On Today** each source has its amounts taken out before the page makes anything of it: an event with its place (and a drive with the
-  event it is for), an email with its sender and subject, a question of Cain's with its answers, its item and what the list has under the same words.
-- **Outside it:** a question of Cain's on his own page and `/needs-you`, the calendar's own page and an event's sheet, the mail page, Cain's
-  answers and the older pages show what was written, amounts and all.
 
 ### The look
 
@@ -1988,6 +1974,11 @@ its own. What always holds:
 - A list too long leaves the least pressing home, counted (`fitLife`): what has ended, then put away, then the farthest off.
 - Text may hold money and days. A link, an email address or a hidden character is refused. A street address isn't
   something a check can tell from other words, so whoever writes a thing leaves it out.
+- `shows` is the writer's mark for what may be seen while the page is locked: `all` says no amount of money is anywhere in
+  the thing, `name` says none is in its name, and with no mark no word of it is to be seen. A duty has `all` or none. No
+  code sets a mark or reads words to decide one. The record keeps a short hash of the words it was set over (`shows_of`, which
+  stays home), and a mark over any other words is taken off before the list is sealed. One that plainly can't be true (over a cost or a currency sign) is dropped, never the thing,
+  and named as a bad field is; that catches slips only, and a wrong mark shows an amount.
 
 In the app `src/life-live.ts` (`useLife`) holds it, sealed at rest and dropped as the other two are. No page of the app may
 be at `/life`: the Worker answers there.

@@ -88,7 +88,7 @@ import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer, SiteCalen
 import { HOUSE_BROKEN, HOUSE_FILE, houseLine, houseTick, quietLine, readHouse, SiteHouse, startHouse } from "./house";
 import { HouseIn, houseKey, openHouse } from "./house-in";
 import { HouseStore } from "./house-store";
-import { LIFE_FILE, LIFE_FILE_MAX, lifeLine, LOOK_MS, SiteLife } from "./life";
+import { LIFE_FILE, lifeLine, LOOK_MS, readLife, SiteLife } from "./life";
 import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
 import { KEY_DIR, keyIdOf, readNoFollow } from "../feed/side";
@@ -419,16 +419,12 @@ async function handTap(id: string, user: string): Promise<{ status: string; him:
     return b && typeof b.status === "string" ? { status: b.status, him: typeof b.him === "string" ? b.him.trim().slice(0, 500) : "" } : null;
   } catch { return null; }
 }
-// His open things, from the record's copy (life.ts): their own alarm too (kind site-list, group sitelist).
+// life.ts
 const siteLife = new SiteLife({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
   key: () => siteStore.talk.key(siteStore.talkLive()), store: { calendarFor: () => siteStore.lifeFor(), saveCalendarFor: (k) => siteStore.saveLifeFor(k) }, signer: siteSigner,
-  read: () => { const b = readNoFollow(`${RECORD}/${LIFE_FILE}`, LIFE_FILE_MAX); return typeof b === "string" ? null : b.toString("utf8"); },
+  read: () => readLife(`${RECORD}/${LIFE_FILE}`),
   keep: () => siteStore.key(), tell: (line) => link.relayLine(line), hush: () => siteCalendar.stands(),
-  alarm: (cause) => {
-    raiseAlarm(cause, capLog, "site-list");
-    link.relayLine(lifeLine(cause));
-  },
-  clearAlarm: () => clearAlarm(capLog, "sitelist") });
+  alarm: (cause) => { raiseAlarm(cause, capLog, "site-list"); link.relayLine(lifeLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitelist") });
 // His home's readings (house.ts): what Home Assistant posts, for the readings the record lists. Two alarms: his site
 // doesn't take them (kind site-house, group sitehouse), and the house has gone silent (kind house-list, group houselist).
 const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
@@ -502,6 +498,7 @@ async function askKeeper(): Promise<void> {
 void askKeeper();
 setInterval(() => { void askKeeper(); }, 60_000);
 // Keeper 0.1.15 item 21: keeper cards held by the quiet hours go at 07:00
+setInterval(() => { link.gateRetry(); }, 60_000);
 setInterval(() => { void link.quietFlush().catch((e) => console.log(`[cain] link: couldn't send the cards held by the quiet hours: ${String(e).slice(0, 80)}`)); }, 60_000);
 
 // -- the gateway's health, for the Harness page ------------------------------------
@@ -561,6 +558,11 @@ setTimeout(seed, 10_000);
 // signs each request with its key, never sending it; Cain shows his own key, made at each
 // start, from this machine only; root's services (the broker) use a unix socket only root
 // can open. A caller that proves nothing gets only /health's "ok".
+// Cain's routes (own-user review, point 2): every send his key makes is gated fail-closed (cainWords
+// refuses when a rule throws; /reply's decideSend throws to a 500; /show posts a card the gate passed;
+// /drill-arm and /site-forget are the link's fixed words). His key is root:cain 0640 in a 0750 folder
+// (c1/lock.sh) and the plugin's user is in no group of his, so another user can't read it, and a local
+// call without it gets 403 on every route (linkDecides).
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
 const KEYS = process.env.CAIN_KEYS ?? "/run/cain/keys";
 const LINK_SOCK = process.env.CAIN_LINK_SOCK ?? "/run/cain/link.sock";
@@ -632,6 +634,9 @@ else if (requests.recoveredFrom) console.log(`[cain] link: its record of the spe
 // A card's request runs again only while the cards it made are on record: a store found damaged
 // lost which request made which card, so then it's an explicit unknown too.
 // And a card's answer from before the loss names a card that's gone: the explicit unknown.
+// A pause's age is saved every 5 minutes and at a clean stop (clock.ts), so reboots shorter than it add up.
+const keepWaits = () => { requests.checkpoint(); stateStore.checkpoint(); };
+setInterval(keepWaits, 5 * 60_000);
 const ops = new SignedOps(requests, Date.now, (p) => RERUN_SAFE.has(p) && !stateStore.lost(),
   (p, s) => p === "/card" && s.status === 200 && stateStore.lost() > 0 && s.at <= stateStore.lost());
 // A body larger than any route takes is refused before it's read, signed or not (C1-7).
@@ -820,6 +825,7 @@ process.on("SIGTERM", () => {
   if (stopping) return;
   stopping = true;
   try { siteHouse?.flush(); } catch { /* the stop goes on */ }
+  keepWaits();
   console.log("[cain] link: stopping: greying the open cards' buttons first");
   // A backstop past the bound, should anything in the pause hold the exit; each tap still being answered is logged.
   const exit = () => {

@@ -6,12 +6,15 @@
 // - No request makes the file one the site would not take whole: it is refused with the field and its place.
 // - An item a request closes, or takes out of state/later.md, leaves no thing open.
 // - Only the thing named changes: every other thing, and every field not named, stays as it was (`proof` too).
-// - A reason, a note or an owed line holds ids and field names, never a word of the list.
+// - A mark (`shows`: what may be seen while his page is locked) stands only for the words it was set over: change any word
+//   without setting it again and it goes (marks.ts). No mark is ever made here; the outcome names the ids that have none.
+// - A reason, a note or an owed line holds ids and this file's own field names: never a word of a list, nor a name sent.
 // - Ids match in any case and stay as written, since the site knows a thing by a key made from its id.
 import { LATER_COLUMNS, markedPrivate, tables } from "../surface/export/lib.ts";
 import { cleanLife, LIFE_MORE_MAX, LIFE_V, THING_FIELDS, type Life } from "../surface/shared/life.ts";
 import { momentOf } from "../surface/shared/calendar.ts";
 import { dayAt } from "../surface/shared/sealed.ts";
+import { stamped, unstale } from "./marks.ts";
 
 export const LIFE_PATH = "state/life.json";
 export const NO_LIFE = `${LIFE_PATH} isn't in the record yet`;
@@ -82,17 +85,18 @@ export function thingsOff(list: List, rows: Rows): string[] {
   }
   if (rows.sure && rows.later) for (const [id, t] of things)
     if (t.end === undefined && !/^N\d+$/.test(id) && !rows.open.has(id) && !rows.later.has(id)) off.add(id);
-  return [...off];
+  return [...off].filter((id) => ID.test(id));   // a cell that is no id is somebody's words
 }
 
 // What is wrong with a thing op as sent, before the record is read.
 export function thingOpProblem(o: Fields): string | null {
   const name = o.new === undefined ? `thing ${String(o.item)}` : "thing", set = o.new ?? o.set;
   if (o.new !== undefined && (o.item !== undefined || o.set !== undefined || o.was !== undefined)) return "thing: new goes with no item, set or was";
+  if (o.new === undefined && o.item === undefined) return "thing: needs an item id, like P33, or new";
   if (!isObject(set) || !Object.keys(set).length) return `${name}: needs ${o.new === undefined ? "set" : "new"}, the fields of the thing`;
   if (o.was !== undefined && !(typeof o.was === "string" && ID.test(o.was.toUpperCase()) && o.was.toUpperCase() !== o.item)) return `${name}: was must be the id the thing had before`;
-  for (const k of Object.keys(set))
-    if (k === "k" || (k !== "proof" && !THING_FIELDS.includes(k))) return `${name}: ${/^[A-Za-z]{1,20}$/.test(k) ? k : "one"} isn't a field of a thing`;
+  for (const [i, k] of Object.keys(set).entries())
+    if (k === "k" || (k !== "proof" && !THING_FIELDS.includes(k))) return `${name}: field ${i + 1} of it isn't one a thing has`;
   return null;
 }
 
@@ -105,20 +109,25 @@ function setFields(t: Thing, set: Fields, today: string): Thing {
   if (set.who !== undefined && set.who !== "wait" && set.whom === undefined) out.whom = null;
   for (const [k, v] of Object.entries(out)) if (v === null) delete out[k];
   if (set.moved === undefined && MOVES.some((k) => JSON.stringify(out[k]) !== JSON.stringify(t[k]))) out.moved = today;
-  return out;
+  return set.shows === undefined ? unstale(out) : stamped(out);
 }
 
 // The file as text again, in the layout it had.
-function layOut(list: List, was: string): string {
+export function layOut(list: List, was: string): string {
   const text = JSON.stringify(list, null, /^\s*\{\r?\n([ \t]+)"/.exec(was)?.[1] ?? "") + (/\n$/.test(was) ? "\n" : "");
   return /\r\n/.test(was) ? text.replace(/\n/g, "\r\n") : text;
 }
 
-export type Changed = { text?: string; made: string[]; ended: string[] } | { rejected: string } | { full: true };
+export type Changed = { text?: string; made: string[]; ended: string[]; none: string[]; unmarked: string[] } | { rejected: string } | { full: true };
 // The thing ops of a request, then an end for every thing whose item it closed. ended: the ids a thing op ended.
+// unmarked: the ids they named whose thing has no mark now, and any thing or duty whose mark was stale and is off.
+// none: those it would have ended with their row, but that never had a thing: nothing to do, and the rest lands.
 export function changeThings(was: string, list: List, ops: ThingOp[], closed: (id: string) => boolean, rows: Rows, at: Date, max: number): Changed {
-  const today = dayAt(list.tz)!(at.toISOString()), made: string[] = [], ended: string[] = [];
-  let things = [...list.things], changed = false;
+  const today = dayAt(list.tz)!(at.toISOString()), made: string[] = [], ended: string[] = [], none: string[] = [], named = new Set<string>();
+  let changed = false;
+  const live = <T>(o: T, name: string): T => { const u = unstale(o); if (u !== o) { changed = true; named.add(name); } return u; };
+  let things = list.things.map((t) => live(t, idOf(t)));
+  const duties = Array.isArray(list.duties) ? list.duties.map((d, i) => live(d, `duties[${i}]`)) : undefined;
   const find = (id: string) => things.findIndex((t) => idOf(t) === id);
   for (const o of ops) {
     let id: string, i: number, before: Thing;
@@ -128,6 +137,7 @@ export function changeThings(was: string, list: List, ops: ThingOp[], closed: (i
       made.push(id);
     } else {
       id = o.item; i = find(id);
+      if (i < 0 && o.was === undefined && typeof o.set.end === "string" && closed(id)) { none.push(id); continue; }
       if (o.was !== undefined) {
         const from = find(o.was.toUpperCase());
         if (from < 0) return { rejected: `thing ${id}: ${o.was.toUpperCase()} has no thing` };
@@ -139,19 +149,21 @@ export function changeThings(was: string, list: List, ops: ThingOp[], closed: (i
     }
     const next = setFields(before, "new" in o ? o.new : o.set, today), why = siteFault(list.tz, [next], [], at);
     if (why) return { rejected: `thing ${id}: ${why.replace(/^things\[0\]: /, "")}` };
+    named.add(id);
     if (next.end !== undefined && before.end === undefined) ended.push(id);
     if (i >= 0 && JSON.stringify(next) === JSON.stringify(things[i])) continue;
     things.splice(i < 0 ? things.length : i, i < 0 ? 0 : 1, next);
     changed = true;
   }
   things = things.map((t) => (t && idOf(t) && t.end === undefined && closed(idOf(t)) ? (changed = true, setFields(t, { end: "done" }, today)) : t));
-  if (!changed) return { made, ended };
+  const unmarked = [...named].filter((id) => things[find(id)]?.shows === undefined && (id.startsWith("duties[") || find(id) >= 0));
+  if (!changed) return { made, ended, none, unmarked };
   // A full file lets its oldest ended things go; the record's history has them.
   const oldest = things.filter((t) => typeof t?.ended === "string" && Date.parse(today) - Date.parse(t.ended) > KEEP_ENDED_DAYS * 86_400_000)
     .sort((a, b) => (String(a.ended) < String(b.ended) ? -1 : 1));
   for (;;) {
-    const text = layOut({ ...list, things }, was);
-    if (Buffer.byteLength(text) <= max) return { text, made, ended };
+    const text = layOut({ ...list, things, ...(duties ? { duties } : {}) }, was);
+    if (Buffer.byteLength(text) <= max) return { text, made, ended, none, unmarked };
     const drop = oldest.shift();
     if (!drop) return { full: true };
     things = things.filter((t) => t !== drop);

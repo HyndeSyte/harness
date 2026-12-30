@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAnswering } from "../answering";
 import { rowStatus } from "../answers";
-import type { Act } from "../acts";
+import { useAsks } from "../asks";
 import type { Need } from "../life";
 import { useLook } from "../look";
 import { waitLine } from "../model";
@@ -12,18 +12,8 @@ import type { AnswerResult, Row } from "../snapshot";
 import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
 
-export function NeedRow({ need, row, results, now, open, acts, last }: { need: Need; row?: Row; results?: readonly AnswerResult[]; now: Date; open?: () => void; acts?: readonly Act[]; last: boolean }) {
+export function NeedRow({ need, row, results, now, open, last }: { need: Need; row?: Row; results?: readonly AnswerResult[]; now: Date; open?: () => void; last: boolean }) {
   if (row) return <AskRow need={need} row={row} results={results} now={now} last={last} />;
-  if (acts?.length)
-    return (
-      <Plain need={need} last={last}>
-        <View style={styles.acts}>
-          {acts.map((a, i) => (
-            <Button key={a.name} name={a.name} label={a.label} kind={i === 0 ? "go" : "soft"} onPress={a.onPress} testID={`need-${need.id}-act-${i}`} />
-          ))}
-        </View>
-      </Plain>
-    );
   if (open) return <OpenRow name={need.title} under={need.line} onPress={open} last={last} testID={`need-${need.id}`} />;
   return <Plain need={need} last={last} />;
 }
@@ -48,6 +38,8 @@ function Plain({ need, line, last, children }: { need: Need; line?: string; last
 function AskRow({ need, row, results, now, last }: { need: Need; row: Row; results?: readonly AnswerResult[]; now: Date; last: boolean }) {
   const look = useLook();
   const a = useAnswering();
+  const asks = useAsks(false);
+  if (asks.shut(row)) return null; // Today never hands one over: it has one line for all of them
   const st = row.offer && a.phase !== "off" ? rowStatus(row, a.pending, results, now) : null;
   const choices = row.offer && a.phase === "ready" && (!st || st.status.open) ? row.offer.choices : [];
   return (
@@ -59,7 +51,7 @@ function AskRow({ need, row, results, now, last }: { need: Need; row: Row; resul
       ) : null}
       <View style={styles.acts}>
         {choices.map((c, i) => (
-          <Button key={c.label} name={c.label} kind={i === 0 ? "go" : "soft"} onPress={() => a.choose(row, i)} testID={`need-${need.id}-choice-${i}`} />
+          <Button key={c.label} name={c.label} kind={i === 0 ? "go" : "soft"} onPress={() => void (asks.now(row) || a.choose(row, i))} testID={`need-${need.id}-choice-${i}`} />
         ))}
         {choices.length ? null : <Button name="Open in Discord" label={`Open in Discord: ${need.title}`} onPress={() => void Linking.openURL(row.link).catch(() => undefined)} testID={`need-${need.id}-open`} />}
       </View>
