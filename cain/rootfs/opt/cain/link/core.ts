@@ -1418,7 +1418,26 @@ export class Link {
   // Ship card no checks or review claimed (shipWords), and never a record code (always).
   // Fail-closed (own-user review, point 2): a rule that throws refuses his words, nothing goes out.
   private gateFails = 0;          // the gate's rules failing on Cain's words, in a row
-  private gateTold = false;       // told him so, and none of Cain's has passed since
+  private gateTold = false;       // the notice reached him, and none of Cain's has passed since
+  private gateSending = false;    // the notice is on its way: one at a time
+  private gateWait = 0;           // after a failed send, the timer's next try waits this long (doubling, to 30 minutes)
+  private gateNext = 0;           // and not before this time
+  // The notice that the gate is broken: marked told only once delivered; a failed send leaves it for the next try.
+  private tellGate(): void {
+    if (this.gateTold || this.gateSending || this.gateFails < 3) return;
+    this.gateSending = true;
+    this.notice(GATE_BROKEN).then(() => {
+      this.gateSending = false; this.gateWait = 0;
+      this.gateTold = this.gateFails >= 3;
+    }, (e) => {
+      this.gateSending = false;
+      this.gateWait = Math.min(Math.max(this.gateWait * 2, 60_000), 30 * 60_000);
+      this.gateNext = this.d.now() + this.gateWait;
+      this.log(`couldn't tell him the gate is broken: ${String(e).slice(0, 80)}`);
+    });
+  }
+  // The link's minute timer (main.ts): while the gate stays broken and the notice hasn't reached him, try again.
+  gateRetry(): void { if (this.d.now() >= this.gateNext) this.tellGate(); }
   private cainWords(point: string, what: string, text: string, ctx: Context,
                     also: { reviewed?: boolean; shipWords?: boolean; published?: Reviewed[] | null } = {}): { text: string; fixed: Hit[] } {
     const w = this.words(point, "cain", text, { ...ctx, refusable: true });
@@ -1439,10 +1458,8 @@ export class Link {
     }
     if (w.failed) {
       // The third failure in a row tells him once, in the link's own words, until one of Cain's passes again.
-      if (++this.gateFails >= 3 && !this.gateTold) {
-        this.gateTold = true;
-        void this.notice(GATE_BROKEN).catch((e) => this.log(`couldn't tell him the gate is broken: ${String(e).slice(0, 80)}`));
-      }
+      ++this.gateFails;
+      this.tellGate();
       throw new Refusal(`the message gate couldn't check ${what}, so nothing was sent: send it again in a minute`);
     }
     this.gateFails = 0;
@@ -1451,7 +1468,7 @@ export class Link {
       throw new Refusal(heldLine(what, w.refused, ctx.buttons ?? undefined, cain, published));
     }
     this.report(point, "cain", w.hits, "fixed");
-    this.gateTold = false;
+    this.gateTold = false; this.gateWait = 0; this.gateNext = 0;
     return w;
   }
   // The item ids his record has (open or done), for the codes rule; null when it can't be read.

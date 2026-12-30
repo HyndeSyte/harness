@@ -461,6 +461,7 @@ async function askKeeper(): Promise<void> {
 void askKeeper();
 setInterval(() => { void askKeeper(); }, 60_000);
 // Keeper 0.1.15 item 21: keeper cards held by the quiet hours go at 07:00
+setInterval(() => { link.gateRetry(); }, 60_000);
 setInterval(() => { void link.quietFlush().catch((e) => console.log(`[cain] link: couldn't send the cards held by the quiet hours: ${String(e).slice(0, 80)}`)); }, 60_000);
 
 // -- the gateway's health, for the Harness page ------------------------------------
