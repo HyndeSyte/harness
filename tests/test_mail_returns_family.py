@@ -961,3 +961,47 @@ def test_round2_fix5_a_machine_header_counts_beside_the_store_domain(s):
                                   "Court\n\nOrder No. 24-1187"])
 def test_round2_fix5_the_word_before_the_order_number_is_read_across_a_line_break(text):
     assert not mail_dates.shows_purchase(msg("Your order", text))
+
+
+def test_round2_fix6_a_maybe_write_past_its_day_is_read_and_marked_live(s, monkeypatch):
+    lost_then_down(s, monkeypatch)
+    s.clock.advance(days=31)                                        # Nov 20 has passed
+    s.icloud.down = False
+    tick(s, minutes=2)
+    tick(s, minutes=2)
+    assert rows(s)["Walmart return window: Lamp"] == (mail_dates.FAMILY_AUTO, "live")
+    assert all("Its day has passed" not in text for text, _ in told(s))
+
+
+def test_round2_fix6_a_maybe_write_is_read_before_it_is_taken_for_a_copy(s, monkeypatch):
+    lost_then_down(s, monkeypatch)
+    s.ledger.db.execute("INSERT INTO mail_dates(key, message_id, what, day, kind, state, event_id, created_at, sender,"
+                        " cal) SELECT 'f' || substr(key, 2), 'other', what, day, kind, 'live', event_id, created_at,"
+                        " sender, cal FROM mail_dates")               # a copy of it, live from another email
+    s.icloud.down = False
+    tick(s, minutes=2)
+    tick(s, minutes=2)
+    key = s.ledger.db.execute("SELECT key FROM mail_dates WHERE message_id<>'other'").fetchone()[0]
+    assert s.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()[0] == "live"
+
+
+def test_round2_fix6_a_maybe_write_that_reads_as_empty_is_skipped_as_before(s, monkeypatch):
+    lost_then_down(s, monkeypatch)
+    s.icloud.events.clear()
+    s.clock.advance(days=31)
+    s.icloud.down = False
+    tick(s, minutes=2)
+    assert rows(s)["Walmart return window: Lamp"] == (mail_dates.FAMILY_AUTO, "skipped")
+
+
+def test_round2_fix6_a_non_event_has_its_own_reason_and_words(s, monkeypatch):
+    waited_and_told(s)                                              # he was told it's waiting for Family
+    s.ledger.db.execute("UPDATE mail_dates SET what='Walmart return window closed'")    # read under an older rule
+    seen = []
+    put = s.md._set
+    monkeypatch.setattr(s.md, "_set", lambda key, state, why="": (seen.append((state, why)), put(key, state, why))[1])
+    s.icloud.down = False
+    tick(s, minutes=2)
+    assert seen == [("skipped", "non_event")] and family(s) == [] and s.google.live() == {}
+    [(text, _)] = told(s)
+    assert "closed or off" in text and "already on a calendar" not in text

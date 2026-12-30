@@ -1865,7 +1865,8 @@ class MailDates:
         for key_src, m, f in r.found:              # the log stays on the Pi: it's how a batch is checked
             key = _key(key_src or f"uid:{m.uid}", f)
             row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
-            if row is not None and row["state"] == "found" and self._already(row):
+            if row is not None and row["state"] == "found" and self._already(row) and not (
+                    row["cal"] == FAMILY_AUTO and self._maybe(row)):    # round 2: its address is read first
                 self._set(key, "skipped")
                 log.info("mail date: %s %s (from %s), already found", f.day.isoformat(), title(f),
                          clean(m.subject))
@@ -1957,8 +1958,18 @@ class MailDates:
         days: dict[date, list[dict] | None] = {}
         for row in rows:
             day = date.fromisoformat(row["day"])
-            if day < today or self._already(row) or non_event(row["what"]):
-                self._set(row["key"], "skipped", "past" if day < today else "there")
+            why = "past" if day < today else "non_event" if non_event(row["what"]) \
+                else "there" if self._already(row) else ""
+            if why:
+                # Round 2: a return whose Family write may have landed has its own address read before any skip, and
+                # is live if it's there.
+                if row["cal"] == FAMILY_AUTO and self._maybe(row):
+                    first = self._family_first(row, day, batch, days)
+                    if isinstance(first, Found):
+                        landed.append(first)
+                    if first is not None:
+                        continue
+                self._set(row["key"], "skipped", why)
                 continue
             if room <= 0:
                 break
@@ -2106,6 +2117,14 @@ class MailDates:
             return self._family_landed(row, f, batch, days)
         self._set(row["key"], "skipped", "his")  # changed at its address: his
         return True
+
+    def _maybe(self, row) -> bool:
+        """Round 2: whether its WAITING record says its Family write may have landed (an unreadable record: yes)."""
+        try:
+            was = json.loads(self.ledger.get_meta(WAITING + row["key"]) or "{}")
+        except ValueError:
+            return True
+        return not isinstance(was, dict) or bool(was.get("maybe"))
 
     def _family_landed(self, row, f: Found, batch: str, days: dict) -> Found:
         """Written on Family: live, told once a read finds it (_read_back), and in this pass's views of that day."""
@@ -2466,7 +2485,7 @@ class MailDates:
     def _set(self, key: str, state: str, why: str = "") -> None:
         """A row's new state. Fix round: a return date he was told is waiting for Family ("I'll tell you when it's on")
         that ends skipped gets one line saying why (`why`): already on a calendar ("there"), left as he changed it
-        ("his"), or its day passed ("past")."""
+        ("his"), its day passed ("past"), or (round 2) its name says it's closed or off ("non_event")."""
         told = None
         if state == "skipped" and self.chat_id is not None:
             try:
@@ -2483,7 +2502,8 @@ class MailDates:
                     "<b>From your mail, the return date that was waiting for the Family calendar:</b>\n"
                     f"{f.day:%a %b} {f.day.day}: {render.escape(title(f))}\n"
                     + {"his": "You changed it there, so I left it as you changed it.",
-                       "past": "Its day has passed, so I didn't add it."}.get(
+                       "past": "Its day has passed, so I didn't add it.",
+                       "non_event": "Its name says it's closed or off, so I didn't add it."}.get(
                         why, "It's already on a calendar, so I didn't add it again.")))
             if state != "found":
                 db.execute("DELETE FROM meta WHERE key=?", (WAITING + key,))

@@ -20,6 +20,7 @@
 - **One return is never written twice in one go,** even when a calendar is slow to list what was just added.
 - **An ordinary order email isn't kept off Family by its own small print.** In the email's text, only papers, documents, signatures, rentals, borrowed things, a court, jury duty, tuition, a permit or a ballot keep a return date on your Gmail calendar; a tax line, a membership offer or a footer no longer does. The date's name and the subject still refuse by the full list.
 - **Only a store's machine-sent mail counts, never its staff writing by hand.** Beside the store's address, the email must come from an orders, no-reply, shipping or similar mailbox, or carry the headers of mail sent by machine. A work, court or service order number is now caught even when its word is on the line above.
+- **A return date whose Family entry may already be there is read before it is ever let go,** even when its day has passed or another email names it, and it counts as added if it's there. One let go because its name says it's closed or off is told that way, never as already on a calendar.
 - **Everything else is as before:** deadlines, renewals, deliveries and appointments still go on your Gmail calendar, and the kids' school mail keeps its own Family card.
 
 ## 0.29.17
