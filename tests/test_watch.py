@@ -586,7 +586,7 @@ def test_a_new_bot_keeps_the_watch(rig, clock, tmp_path):
 
 # The same key on both sides: Cain's Bun link must compute exactly this (cain/tests/watch.test.ts).
 VECTOR_TOKEN = "not-a-real-token.cross-language-vector"
-VECTOR_KEY = "d8bd045641e8485f5f91e19bbcabc8dd05ae3b3b5d98dd30609c58119229450a"
+VECTOR_KEY = "d8bd045641e8485f5f91e19bbcabc8dd05ae3b3b5d98dd30609c58119229450a"  # TESTONLY: an HMAC test vector of a made-up token, gitleaks:allow
 
 
 def test_the_handover_key_matches_the_bun_side():

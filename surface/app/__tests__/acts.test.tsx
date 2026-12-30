@@ -22,6 +22,7 @@ import { ThingSheet } from "../src/components/Thing";
 import { SampleActs } from "../src/dev/acts";
 import { makeLife } from "../src/dev/fixture";
 import { shut, unlock } from "../src/lock";
+import { hidden, isBlind } from "../src/sums";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
@@ -58,13 +59,16 @@ describe("what is offered, and how it is said", () => {
     expect(line({ state: "applied" })).toBe("Done.");
     expect([isFresh(kept({}), 1e9), isFresh(kept({ state: "applied" }), 1000 + 121_000), isFresh(kept({ state: "refused" }), 1000 + 121_000)]).toEqual([true, false, true]);
   });
-  test("no amount in the line of a picked option", () => {
-    const pick = (t: string) => tapLine(kept({ state: "applied", on: { act: "pick", pick: "0" }, thing: thing({ choice: { q: "Which?", opts: [{ t }, { t: "Two" }] } }) }), [], 2000, TODAY);
-    expect([pick("The big barrel for $400"), pick("$400")]).toEqual(["You picked: The big barrel.", "You picked: Choice 1."]);
-    // Nor in what home said of it, or in a number beside a price that is elsewhere in the thing.
-    const deposit = thing({ t: "Send 350", about: "It was $400." });
-    expect(tapLine(kept({ state: "refused", why: "It is 350 now", thing: deposit }), [], 2000, TODAY)).toBe("It is [amount] now.");
-    expect([named(kept({ thing: deposit })), named(kept({ thing: thing({ t: "Move 40 bales" }) }))]).toEqual(["Send", "Move 40 bales"]);
+  test("a picked option and the thing itself are named only as its mark allows; on its own page, open, the option is", () => {
+    const choice = { q: "Which?", opts: [{ t: "The big barrel" }, { t: "Two" }] };
+    const pick = (over: Partial<Thing>, open?: boolean) => tapLine(kept({ state: "applied", on: { act: "pick", pick: "0" }, thing: thing({ choice, ...over }) }), [], 2000, TODAY, undefined, open);
+    expect([pick({}), pick({ shows: "name" }), pick({ shows: "all" }), pick({}, true)]).toEqual(["You picked one. Cain has it.", "You picked one. Cain has it.", "You picked: The big barrel.", "You picked: The big barrel."]);
+    expect([{}, { shows: "name" }, { shows: "all" }].map((o) => named(kept({ thing: thing(o as Partial<Thing>) })))).toEqual(["Something for the farm", "Fix the gate", "Fix the gate"]);
+  });
+  test("why home said no is worked out from the whole thing, never from a short one", () => {
+    const no = kept({ state: "refused", why: "That can't be done now", on: { act: "take" } });
+    expect(tapLine(no, [], 2000, TODAY, thing())).toBe("There is no part of this Cain can do.");
+    expect(tapLine(no, [], 2000, TODAY, hidden(thing()))).toBe("That can't be done now.");
   });
 });
 
@@ -128,7 +132,7 @@ describe("on the pages", () => {
     await said("tap-line", /^Undone/);
   }, 20_000);
   const farm = of("Fence by the gate");
-  const acts = (...all: Kept[]): Acts => ({ ...ACTS_OFF, on: true, all, now: Date.now(), today: new Date().toISOString().slice(0, 10), held: () => false });
+  const acts = (...all: Kept[]): Acts => ({ ...ACTS_OFF, on: true, all, now: Date.now(), today: new Date().toISOString().slice(0, 10), held: () => false, short: (r) => isBlind(hidden(r.thing)) });
   test("a tap the device couldn't keep says it wasn't sent, with its buttons still there", () => {
     render(wrap(<ThingSheet k={farm.k} />, { ...acts(), full: farm.k }));
     expect(screen.getByTestId("tap-line").textContent).toBe("This device couldn't save a copy, so nothing was sent.");
@@ -145,38 +149,46 @@ describe("on the pages", () => {
   const open = () => act(() => unlock(async () => true));
   // Everything on the screen or given to a reader: text, labels, and what is spoken as it changes.
   const given = () => [document.body.textContent!, ...[...document.body.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label")!)].join("\n");
-  test("a choice whose amounts are locked: the way to open them stands where its buttons would, with taps on or off", async () => {
-    const hay = of("Winter hay");
-    for (const on of [true, false]) {
-      render(wrap(<ThingSheet k={hay.k} />, { ...acts(), on }));
+  test("a thing that isn't whole: the way to open it stands where its buttons would, with taps on or off", async () => {
+    // One named, with a choice, and one with no mark at all.
+    const jobs = [of("Winter hay"), of("Sample bill")];
+    for (const { k } of jobs) {
+      for (const on of [true, false]) {
+        render(wrap(<ThingSheet k={k} />, { ...acts(), on }));
+        expect(screen.getAllByTestId("unlock")).toHaveLength(1);
+        expect(screen.queryAllByTestId(/^(act|pick|day)-/)).toEqual([]);
+        cleanup();
+      }
+      // Its last tap is said there, and taken back only once it is whole.
+      const r = kept({ at: Date.now(), heard: Date.now(), state: "applied", on: { act: "later", day: "2099-01-01" }, thing: life.things.find((t) => t.k === k)!, sends: [{ m: "m", at: 1, t: "t" }] });
+      render(wrap(<ThingSheet k={k} />, acts(r)));
+      expect(screen.getByTestId("tap-line").textContent).toMatch(/^Put off/);
+      expect(screen.queryByTestId("tap-undo")).toBeNull();
+      await open();
+      expect(screen.queryByTestId("locked-sums")).toBeNull();
+      expect([!!screen.getByTestId("tap-undo"), screen.queryAllByTestId(/^act-/).length > 0]).toEqual([true, true]);
+      act(shut);
+      expect([screen.queryByTestId("tap-undo"), screen.queryAllByTestId(/^act-/)]).toEqual([null, []]);
       expect(screen.getAllByTestId("unlock")).toHaveLength(1);
-      expect(screen.queryAllByTestId(/^(act|pick|day)-/)).toEqual([]);
       cleanup();
     }
-    render(wrap(<ThingSheet k={hay.k} />, acts()));
-    await open();
-    expect(screen.queryByTestId("locked-sums")).toBeNull();
-    expect(screen.getByTestId("act-done")).toBeTruthy();
-    act(shut);
-    expect(screen.queryByTestId("act-done")).toBeNull();
-    expect(screen.getAllByTestId("unlock")).toHaveLength(1);
   });
-  test("the line under a page has no amount in it, open or shut, and says nothing of health while it is shut", async () => {
-    const tap = (over: Partial<Thing>): Kept => kept({ id: "x", at: Date.now(), state: "applied", heard: Date.now(), thing: thing({ k: "x".repeat(22), ...over }), sends: [{ m: "m", at: 1, t: "t" }] });
-    const paid = acts(tap({ t: "Send the $75 deposit, not 80", about: "It was $80." }));
-    render(wrap(null, paid));
-    for (const lock of ["shut", "open"]) {
-      if (lock === "open") await open();
-      expect([lock, given().match(/[$]|75|80/)]).toEqual([lock, null]);
-      expect(screen.getByTestId("tap-bar-line").textContent).toMatch(/^Send the deposit.*: Done\.$/);
-      expect(screen.getByTestId("tap-bar-undo").getAttribute("aria-label")).toMatch(/^Undo: Send the deposit/);
+  test("the line under a page names a thing by its mark, open or shut, with Undo only on a whole one, and says nothing of health while shut", async () => {
+    const tap = (over: Partial<Thing>): Kept => kept({ id: "x", at: Date.now(), state: "applied", heard: Date.now(), thing: thing({ k: "x".repeat(22), about: "Zebrawood", ...over }), sends: [{ m: "m", at: 1, t: "t" }] });
+    for (const [shows, name] of [[undefined, "Something for the farm"], ["name", "Fix the gate"], ["all", "Fix the gate"]] as const) {
+      render(wrap(null, acts(tap({ shows, ...(shows ? {} : { t: "Zebrawood" }) }))));
+      for (const lock of ["shut", "open"]) {
+        if (lock === "open") await open();
+        expect([lock, screen.getByTestId("tap-bar-line").textContent, given().match(/zebra/i)]).toEqual([lock, `${name}: Done.`, null]);
+        expect(screen.queryByTestId("tap-bar-undo")?.getAttribute("aria-label")).toBe(shows === "all" ? `Undo: ${name}` : undefined);
+      }
+      act(shut);
+      cleanup();
     }
-    act(shut);
-    cleanup();
     render(wrap(null, acts(tap({ t: "Ring about the knee", a: "health" }))));
     expect([given(), screen.queryByTestId("tap-bar")]).toEqual(["", null]);
     await open();
-    expect(screen.getByTestId("tap-bar-line").textContent).toBe("Ring about the knee: Done.");
+    expect(screen.getByTestId("tap-bar-line").textContent).toBe("Something private: Done.");
     act(shut);
     expect(given()).toBe("");
   });

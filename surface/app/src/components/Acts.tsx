@@ -1,6 +1,6 @@
 // His taps on a screen: the buttons on a thing's sheet and page, a row's one button, and the line under the page that says
 // how the last one stands. What each button does and says comes from src/act-say.ts, and the sending from src/acts.tsx.
-// Nothing here is drawn for a choice whose amounts are locked: that they are, and the button to open them, stands there.
+// No button is drawn for a thing that isn't whole on the page: its sheet has the way to open it, and then they are there.
 import { usePathname, useRouter } from "expo-router";
 import { createElement, useRef, useState, type ReactNode, type Ref } from "react";
 import { Platform, StyleSheet, View, type HostInstance } from "react-native";
@@ -56,6 +56,7 @@ export function ThingActs({ t, today, choose = false }: { t: One; today: string;
   const look = useLook();
   const line = useRef<HostInstance>(null);
   const [days, setDays] = useState(false);
+  const open = useLock() === "open";
   const locked = isBlind(t) ? <LockedSums of={[t]} /> : null;
   if (!acts.on) return locked;
   const last = acts.all.find((r) => r.thing.k === t.k);
@@ -76,8 +77,8 @@ export function ThingActs({ t, today, choose = false }: { t: One; today: string;
   const rest = offered(t, today).filter((o) => !picks.length || o !== "done");
   return (
     <View testID="thing-acts">
-      <Line boxRef={line} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
-        {acts.full === t.k ? failed(acts) : show ? tapLine(show, acts.all, acts.now, today, t) : null}
+      <Line boxRef={line} testID="tap-line" under={show && !locked ? undoOf(acts, show, name, "tap-undo", settle) : null}>
+        {acts.full === t.k ? failed(acts) : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
       </Line>
       {locked ?? (held ? null : (
         <>
@@ -155,24 +156,14 @@ function Days({ t, today, onDay: put }: { t: One; today: string; onDay: (day: st
   );
 }
 
-// Of the rows in a list, those that would have a button but for the lock: said once for the list, not under each. A page
-// that never shows an amount has them out with the lock open too, and then the button is there.
-const isShut = (t: One, lock: State) => isBlind(t) && lock !== "open";
-export function LockedRows({ of, today }: { of: readonly One[]; today: string }) {
-  const lock = useLock();
-  const { on } = useActs();
-  return on ? <LockedSums of={of.filter((t) => isShut(t, lock) && rowOffer(t, today))} /> : null;
-}
-
-// A row with its one button under it: while its tap is on the way, the word for that stands there instead.
+// A row with its one button under it, and none when it is short: the row opens the sheet. While its tap is on the way, the word for that stands there instead.
 // gone: the page of what is set aside, where a row has its other way out as well.
 export function ActRow({ t, today, last, gone = false, children }: { t: One; today: string; last: boolean; gone?: boolean; children: (last: boolean) => ReactNode }) {
   const acts = useActs();
   const look = useLook();
-  const lock = useLock();
   const spot = useRef<HostInstance>(null);
   const waiting = acts.on ? acts.all.find((r) => r.thing.k === t.k && r.state === "waiting") : undefined;
-  const o = acts.on && !waiting && !acts.held(t.k) && !isShut(t, lock) ? rowOffer(t, today) : null;
+  const o = acts.on && !waiting && !acts.held(t.k) && !isBlind(t) ? rowOffer(t, today) : null;
   const go = (act: "done" | "back" | "gone") => {
     void acts.tap({ act }, t.k);
     if (Platform.OS === "web") spot.current?.focus();
@@ -214,7 +205,7 @@ export function TapBar() {
       <Say as="quiet" role="status" aria-live="polite" accessibilityLiveRegion="polite" style={shown ? styles.brief : null} testID="tap-bar-line">
         {!shown ? "" : acts.full ? failed(acts) : `${name}: ${tapLine(last!, acts.all, acts.now, acts.today)}`}
       </Say>
-      {shown && last && (acts.stays ? last.thing.k === acts.full : !acts.full) ? undoOf(acts, last, name, "tap-bar-undo") : null}
+      {shown && last && !acts.short(last) && (acts.stays ? last.thing.k === acts.full : !acts.full) ? undoOf(acts, last, name, "tap-bar-undo") : null}
       {shown && !acts.full ? <Button name="Last taps" label="Your last taps" onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
     </View>
   );

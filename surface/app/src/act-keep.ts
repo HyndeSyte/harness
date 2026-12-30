@@ -23,7 +23,7 @@
 import { ACT_SAID, ACT_TEXT, type ActOn, actProblem, actSet, signAct, type SignedAct, UNDO_DAYS } from "../../shared/act";
 import { type Envelope, signWithDevice } from "../../shared/answer";
 import { canonical, hex, isPlainObject } from "../../shared/canonical";
-import type { Life, Thing } from "../../shared/life";
+import { type Life, NO_WORDS, type Thing } from "../../shared/life";
 import { agreed, enc, jsonOf, messageBytes, openWith, randomBytes, rawOf, sealMessage, sealWith } from "../../shared/talk";
 import type { AnswerResult } from "../../shared/v6";
 
@@ -370,6 +370,8 @@ export function changed(t: Thing, on: ActOn, today: string): Thing {
   if ("no" in got) return t;
   const { set } = got;
   const kept = Object.fromEntries(Object.entries({ ...t, ...set, ...(set.end ? { ended: today } : null) }).filter(([, v]) => v !== null));
+  // As at home: a mark is over the words it was set on, so with other words there is none.
+  if (Object.keys(set).some((f) => !NO_WORDS.includes(f))) delete kept.shows;
   return kept as object as Thing;
 }
 /** The list as it stands once what home has taken is laid over it. A tap home hasn't taken changes nothing here. */

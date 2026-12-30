@@ -2,7 +2,7 @@ import { useRouter } from "expo-router";
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import type { CalendarName, DaysAhead } from "../../../shared/calendar";
-import { without } from "../amounts";
+import type { Thing } from "../../../shared/life";
 import { CLOCK_WRONG, TOO_OLD, UNSHOWN, WHY, awayLine, calendarNotice, dayHere, entries, failed, late, longDay, missing, plusDays, times, todayAt, workLine } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { Note, OldList } from "../components/NoList";
@@ -13,32 +13,30 @@ import { Say } from "../components/Say";
 import { reloadPage } from "../components/Screen";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
-import { onDay, type One } from "../life";
-import { useThings, type Things } from "../life-now";
+import { onDay, restLine, type One } from "../life";
+import { useHealthNames, useThings, type Things } from "../life-now";
 import { useLook } from "../look";
 import { LENGTHS, busyOf, comesBack, guesses, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksSaid } from "../plan";
 import { useSheet } from "../sheet";
-import { bare, hiddenEvents } from "../sums";
 import { word } from "../time";
 
 const cap = (n: number) => word(n).replace(/^./, (c) => c.toUpperCase());
 
-// The calendar as this page names it. Always: no amount (src/sums.ts), and nothing his list has under Health, wherever in a
-// title it stands. Without his list nothing says which titles are Health's, so none is shown: each is only which calendar it
+// The calendar as this page names it: as his calendar does, but never what his list has under Health, wherever in a title it
+// stands. Without his list nothing says which titles are Health's, so none is shown: each is only which calendar it
 // is on. Its hours, and so every count and place on the page, stay; a tap opens the event, whole.
 const NAMELESS: Record<CalendarName, string> = { me: "Something of yours", family: "Something on Family", drive: "A drive", school: "A school run" };
 // Words side by side: no case, accents, marks or spacing, with an edge at both ends.
 const plain = (s: string) => ` ${s.normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
-// The list may come with its numbers out, so each is held as written, without its numbers, a date's too, and as a title
-// without them.
+// A number may be in one and not in the other, so each is held as written and without its numbers, a date's too.
 const bereft = (s: string) => s.replace(/\p{N}+(?:st|nd|rd|th)?/gu, " ");
-const forms = (s: string) => [s, bereft(without(s, " ")), bereft(bare(s, true) ?? "")].map(plain).filter((w) => w.trim());
-export function told(days: DaysAhead, things: readonly One[] | null): DaysAhead {
+const forms = (s: string) => [s, bereft(s)].map(plain).filter((w) => w.trim());
+export function told(days: DaysAhead, things: readonly Pick<Thing, "a" | "t" | "choice">[] | null): DaysAhead {
   if (!things) return { ...days, events: days.events.map((e) => (e.t === UNSHOWN ? e : { ...e, t: NAMELESS[e.c] })) };
   const names = things.filter((t) => t.a === "health").flatMap((t) => [t.t, t.choice?.q ?? ""]).flatMap(forms);
   const found = new Set(days.events.filter((e) => forms(e.t).some((w) => names.some((n) => w.includes(n)))).map((e) => e.k));
   // A drive or a school run to one of them is one too.
-  return { ...days, events: hiddenEvents(days.events).map((e) => (found.has(e.k) || found.has(e.o ?? "") ? { ...e, t: "Something private" } : e)) };
+  return { ...days, events: days.events.map((e) => (found.has(e.k) || found.has(e.o ?? "") ? { ...e, t: "Something private" } : e)) };
 }
 
 // Plan: where a stretch of hours could go this week, how full each week ahead is and why, the last days that don't move, what
@@ -46,10 +44,11 @@ export function told(days: DaysAhead, things: readonly One[] | null): DaysAhead 
 export default function Plan() {
   const calendar = useCalendar();
   const mine = useThings();
+  const names = useHealthNames();
   const now = useNow();
   const { days, state, reason, offline, busy } = calendar;
   const router = useRouter();
-  if (days) return <Whole days={told(days, mine.things)} own={new Map(days.events.map((e) => [e.k, e.t]))} now={now} mine={mine} note={calendarNotice(days, reason, offline, now)} busy={busy} refresh={calendar.refresh} />;
+  if (days) return <Whole days={told(days, names)} own={new Map(days.events.map((e) => [e.k, e.t]))} now={now} mine={mine} note={calendarNotice(days, reason, offline, now)} busy={busy} refresh={calendar.refresh} />;
   const note = reason === "signin" ? { text: "Your sign-in ran out.", name: "Sign in again", go: reloadPage } : state === "none" ? { text: failed(calendar), name: "Try again", go: () => void calendar.refresh() } : null;
   return (
     <Page finding={state === "opening" ? "Plan" : state === "old" ? TOO_OLD : state === "clock" ? CLOCK_WRONG : "Your calendar isn't here"} sub={WHY[state] ?? null} testID="plan">
@@ -207,14 +206,14 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   const odd = misfits(list, held, today, now, dayHere, own);
   const row = (key: string, t: One, line: string, last: boolean, under?: string) =>
     <OpenRow key={key} name={t.t} line={line} under={under} last={last} onPress={() => goThing(t)} testID={key} />;
-  const who = (t: One) => (t.who === "me" ? "Yours" : t.who === "cain" ? "Cain has it" : `With ${t.whom ?? "someone else"}`);
+  const who = (t: One) => [t.who === "me" ? "Yours" : t.who === "cain" ? "Cain has it" : `With ${t.whom ?? "someone else"}`, restLine(t)].filter(Boolean).join(". ");
   return (
     <View testID="dates">
       {odd.list.length || odd.unknown ? (
         <View testID="odd">
           <Head>What doesn't fit</Head>
           {odd.list.map((m, i) =>
-            m.t ? row(`odd-${i}`, m.t, "", i === odd.list.length - 1, m.line) : <OpenRow key={i} name={m.name} under={m.line} last={i === odd.list.length - 1} onPress={() => openEvent(m.e!)} testID={`odd-${i}`} />,
+            m.t ? row(`odd-${i}`, m.t, "", i === odd.list.length - 1, [m.line, restLine(m.t)].filter(Boolean).join(" ")) : <OpenRow key={i} name={m.name} under={m.line} last={i === odd.list.length - 1} onPress={() => openEvent(m.e!)} testID={`odd-${i}`} />,
           )}
           {odd.unknown ? (
             <Say as="quiet" color={look.mute} testID="unknown">
@@ -236,7 +235,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
             </Say>
           ) : null}
           <Head>What comes back</Head>
-          {backs.map((t, i) => row(`back-${i}`, t, onDay(t.back!, today), i === backs.length - 1 && !later && !rest))}
+          {backs.map((t, i) => row(`back-${i}`, t, onDay(t.back!, today), i === backs.length - 1 && !later && !rest, restLine(t) ?? undefined))}
           {backs.length ? null : <Say color={look.mute}>{later || rest ? "Nothing in the next two weeks." : "Nothing here is put off."}</Say>}
           {later || rest ? <OpenRow name={later ? `${cap(later)} ${backs.length ? "more " : ""}${later === 1 ? "comes" : "come"} back later` : noDay} under={later && rest ? noDay : undefined} last onPress={() => router.push("/aside/all")} testID="aside" /> : null}
           <OpenRow name="Health" under="Its days are on its own page, behind the lock" last onPress={() => router.push("/part/health")} testID="health" />

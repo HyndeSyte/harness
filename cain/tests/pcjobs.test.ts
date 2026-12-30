@@ -4398,7 +4398,7 @@ describe("tenth review: the worker folder's second wall, the keep-list sweep, pr
 
     test("seventh pass: every token location, in each view, refuses by hive, view, key and value name; no token text appears", () => {
       const { q } = oneJob();
-      const SECRET = "tok-SECRET-9f8e7d";
+      const SECRET = "tok-SECRET-9f8e7d";  // TESTONLY: made up, gitleaks:allow
       const CS = "HKLM\\SOFTWARE\\Google\\Update\\ClientState\\{430FD4D0-B729-4F61-AA34-91526481799D}";
       const cases: [string, string, string, string, string[]][] = [
         ["HKLM", "HKLM\\SOFTWARE\\Policies\\Google\\Chrome", "CloudManagementEnrollmentToken", "EnrollmentToken", ["64", "32"]],

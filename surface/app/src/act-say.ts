@@ -1,10 +1,10 @@
 // The buttons a thing has and the words for how a tap stands. What can be done is asked of the shared rules
-// (shared/act.ts), so nothing is offered here that home would turn down. No amount of money is in any of these lines.
+// (shared/act.ts), so nothing is offered here that home would turn down.
 import { ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn } from "../../shared/act";
 import { type Kept, undone } from "./act-keep";
 import { plusDays } from "./calendar";
 import { isAside, isHis, onDay, type One } from "./life";
-import { hidden, hide, ofMoney } from "./sums";
+import { hidden, isBlind } from "./sums";
 import type { Thing } from "../../shared/life";
 
 const MIN = 60_000;
@@ -42,20 +42,21 @@ export function dayNo(t: Thing, day: string, today: string): string | null {
 }
 
 const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
-// A kept tap holds its thing as it came, amounts and all. What is said of one is said where the lock isn't asked, so its
-// amounts are out of it whether that is open or not.
+// A kept tap holds its thing as it came. Where its own page isn't, it is named only as far as its mark lets it be, open or
+// shut, as on any page that stays short.
 export const named = (r: Kept): string => hidden(r.thing).t;
-/** Where a tap stands, in words. Nothing is said to be done until home has said so. `t`: the thing as it is now. */
-export function tapLine(r: Kept, all: readonly Kept[], now: number, today: string, t?: Thing): string {
+/** Where a tap stands, in words. Nothing is said to be done until home has said so. `t`: the thing as it is now. `open`: this
+ *  is its own page with the lock open, so what he picked is named whatever its mark. */
+export function tapLine(r: Kept, all: readonly Kept[], now: number, today: string, t?: One, open = false): string {
   if (r.state === "waiting") {
     if (r.failed === "offline") return "You're offline. It is kept here and goes when you're back.";
     if (r.failed === "signin") return "Your sign-in ran out. It is kept here. Reload the page to send it.";
     return now - r.at < 2 * MIN ? ACT_SENDING : ACT_TRYING;
   }
   if (r.state === "refused") {
-    const got = t && r.on.act !== "undo" ? actSet(t, r.on, today) : null;
+    const got = t && !isBlind(t) && r.on.act !== "undo" ? actSet(t, r.on, today) : null;
     if (got && "no" in got) return ACT_WHY[got.no];
-    return r.why ? stop(hide(r.why, ofMoney(r.thing, r.why))) : "It didn't reach Cain. Nothing changed.";
+    return r.why ? stop(r.why) : "It didn't reach Cain. Nothing changed.";
   }
   if (undone(r, all)) return "Undone.";
   const on = r.on;
@@ -74,7 +75,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
       return "Undone. It is as it was.";
     case "pick": {
       if (on.pick === "none") return "You said none of these. Cain has been told.";
-      const o = hidden(r.thing).choice?.opts[Number(on.pick)]?.t;
+      const o = (open ? r.thing : hidden(r.thing)).choice?.opts[Number(on.pick)]?.t;
       return o ? `You picked: ${stop(o)}` : "You picked one. Cain has it.";
     }
   }
