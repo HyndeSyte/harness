@@ -189,9 +189,10 @@ test("Today counts the same on one list, shut and open: what is short still coun
     if (has("more")) fireEvent.click(screen.getByTestId("more"));
     const [head, rows] = [said(), screen.queryAllByTestId(/^need-/)];
     expect(head).toMatch(/need/);
-    // One button there opens what is locked, and it says how many of the rows are.
-    const short = rows.filter((r) => /The rest is locked|Something private|Money needs a look|Cain (has|is|asks)/.test(r.textContent!)).length;
-    expect(text("locked-rows")).toMatch(new RegExp(`^${cap(word(short))} of these (is|are) locked`));
+    // One button there opens what is locked, and it says how many of the things counted are: all but the rows that say it all.
+    const whole = rows.filter((r) => !/The rest is locked|Something private|Money needs a look|Cain (has|is|asks)/.test(r.textContent!)).length;
+    const total = [...Array(99).keys()].find((n) => new RegExp(`^${word(n)} `, "i").test(head!))!;
+    expect(text("locked-rows")).toMatch(new RegExp(`^${cap(word(total - whole))} of these (is|are) locked`));
     expect(screen.getAllByTestId("unlock")).toHaveLength(1);
     await open();
     expect([said(), has("locked-rows")]).toEqual([head, false]);

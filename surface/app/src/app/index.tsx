@@ -108,7 +108,7 @@ export default function Today() {
         <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
-      {unlocked ? null : <LockedRows n={list.filter(isShut).length} />}
+      {unlocked ? null : <LockedRows n={counted(list.filter(isShut))} />}
       {unlocked && more && board?.dmLink ? <OpenRow name={moreInDiscord(more)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
       {waiting ? (
         <Say color={look.mute} style={styles.gap} testID="waiting">
