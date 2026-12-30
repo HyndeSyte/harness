@@ -53,9 +53,7 @@ _WORDS = frozenset(
 _WORD = re.compile(r"\(?([\w.&'\u2019-]+?)\)?[.:]?")
 _CAP = r"[A-Z\u00c0-\u00de][^\W\d_]*(?:['\u2019-][^\W\d_]+)*\.?"
 _TITLED = re.compile(rf"(?:Ms|Mrs|Mr|Mx|Dr)\.? (?:[A-Z]\. ?)?{_CAP}")
-_SCHOOL = re.compile(rf"(?:{_CAP} ){{1,3}}(?i:(?:elementary|primary|middle|junior|senior|high|public|charter|school) ){{0,3}}"
-                     r"(?i:schools?|elementary|academy|preschool|pta|pto|district)")
-# For the two places above where any name fits, and a sender's own name.
+# For the place above where any name fits, and a sender's own name.
 _NEVER = re.compile(r"(?i)\b(?:no|not|never|off|out|over|clos\w*|shut|early|late|half|day|dismiss\w*|skip\w*|instead|change[ds]?|"
                     r"virtual|remote)\b|n['\u2019]t\b")
 
@@ -65,13 +63,13 @@ def _even(text: str) -> str:
 
 
 def shaped(lines: list[str], sender: str) -> bool:
-    """Whether each line is only parts of a signature. A name is one after "Ms." or the like, a school's, or made of the words
+    """Whether each line is only parts of a signature. A name is one after "Ms." or the like, or made of the words
     in the name the email came from: with nothing to go by, "Dana Lane" looks just like "Rehearsal Scrubbed"."""
     own = {x.casefold() for x in re.findall(r"[^\W\d_]+", parseaddr(sender)[0])}
 
     def part(text: str) -> bool:
         words = [_WORD.fullmatch(x) for x in text.split()]
-        return bool(_TITLED.fullmatch(text) or _SCHOOL.fullmatch(text)) or all(
+        return bool(_TITLED.fullmatch(text)) or all(
             w and (w[1].casefold().replace(".", "") in _WORDS | own or re.fullmatch(r"[A-WYZ][.:]", w[0])) for w in words)
     return all(re.search(r"\w", x) and not _NEVER.search(x) and all(map(part, _BETWEEN.split(_PART.sub(" , ", x).strip())))
                for x in lines)

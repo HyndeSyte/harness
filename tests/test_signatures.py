@@ -16,7 +16,7 @@ from test_family_gmail import g  # noqa: F401
 from test_mail_gate import NOTICE, arrives, reads, spy
 from test_school_dates import TEACHER, family, item, no_network, options, s, told  # noqa: F401
 
-SIGN = "-- \nMs. Lane\nRoom 4, Maple School"
+SIGN = "-- \nMs. Lane\nRoom 4"
 FROM = '"Dana Lane" <office@maple.example>'
 TODAY = date(2026, 10, 21)
 
@@ -49,7 +49,7 @@ def test_a_date_goes_on_once_its_senders_lines_came_before_and_a_new_line_asks(s
     assert [comes(s, "bake sale"), comes(s, "book fair")] == [False, True]
     assert not comes(s, "art show", f"{SIGN}\n3rd Grade Teacher")
     assert comes(s, "spring play", "Thanks,\n3rd Grade Teacher\n  ROOM 4,   maple School ")     # another order, spaces and case
-    assert not comes(s, "hat day", "-- \nMs. Lane\nRoom 5, Maple School")
+    assert not comes(s, "hat day", "-- \nMs. Lane\nRoom 5")
     assert len(sent) == 5 and s.second.sent and not [x for x in ("Lane", "Room", "ROOM", "3rd") if x in str(sent + s.second.sent)]
 
 
@@ -127,13 +127,13 @@ def test_a_line_with_a_day_a_change_a_quote_or_a_notice_asks_however_often_it_ca
 
 
 @pytest.mark.parametrize("text, kind", [
-    ("Room 4, Maple School", "plain"),                                                    # the email's own words
-    ("On Mon, Oct 19, Ana wrote:\nRoom 4, Maple School", "plain"), ("From: Ana\nTo: Bo\nSubject: Hats\nRoom 4, Maple School", "plain"),
-    ("<div class='gmail_quote'><p>Room 4, Maple School</p></div>", "html"), ("Thanks, all of you\nRoom 4, Maple School", "plain"),
-    ("> Hm\n-- \nRoom 4, Maple School", "plain"), (f"{NOTICE}\n\n-- \nRoom 4, Maple School", "plain")])
+    ("Room 4", "plain"),                                                    # the email's own words
+    ("On Mon, Oct 19, Ana wrote:\nRoom 4", "plain"), ("From: Ana\nTo: Bo\nSubject: Hats\nRoom 4", "plain"),
+    ("<div class='gmail_quote'><p>Room 4</p></div>", "html"), ("Thanks, all of you\nRoom 4", "plain"),
+    ("> Hm\n-- \nRoom 4", "plain"), (f"{NOTICE}\n\n-- \nRoom 4", "plain")])
 def test_only_what_stood_under_a_signature_and_was_all_that_asked_is_learned(s, text, kind):
     comes(s, "bake sale", text, kind=kind)
-    assert not s.ledger.get_meta(META) and not comes(s, "book fair", "-- \nRoom 4, Maple School")
+    assert not s.ledger.get_meta(META) and not comes(s, "book fair", "-- \nRoom 4")
 
 
 def test_other_reasons_to_ask_stay_with_a_signature_he_has_had_before(s):
@@ -173,7 +173,7 @@ def test_an_older_email_with_two_header_lines_under_a_known_signature_asks_and_t
 def test_the_lines_under_a_signature_are_in_what_was_taken_out_also_when_they_can_be_learned():
     assert mail_gate.own("Hats on.\n> Hm\n-- \nMs. Lane\nRoom 4") == ("Hats on.", True, "> Hm\n--\nMs. Lane\nRoom 4\n\n", [])
     words, asks, rest, lines = mail_gate.own(f"Hats on.\n{SIGN}\nTo: all")                 # one header line is no older email
-    assert (words, asks, lines) == ("Hats on.", True, ["Ms. Lane", "Room 4, Maple School", "To: all"]) and all(x in rest for x in lines)
+    assert (words, asks, lines) == ("Hats on.", True, ["Ms. Lane", "Room 4", "To: all"]) and all(x in rest for x in lines)
 
 
 def test_only_salted_hashes_are_kept(s):
@@ -222,7 +222,7 @@ def test_a_new_symbol_under_a_known_signature_asks_and_is_never_learned(s):
 @pytest.mark.parametrize("line", [
     "Ms. Lane", "Mrs. D. Lane", "Dana Lane", "Dana", "Dana Lane, M.Ed.", "3rd Grade Teacher", "Grade 3 Teacher", "Assistant Principal", "Music Teacher | Band Director",
     "Room 12", "Rm. 4B - Building C", "555-0142", "Phone: (555) 555-0142 x12", "Office: 555.555.0142", "d.lane@maple.example", "Email: d.lane@maple.example",
-    "www.maple.example", "https://maple.example/", "Maple School", "Maple Hill Elementary School", "MAPLE HIGH SCHOOL", "Principal, Maple Elementary", "Teacher at Maple School",
+    "www.maple.example", "https://maple.example/",
     "Kindergarten", "Grades 3-5", "Class 3B", "Coach Lane"])
 def test_a_line_in_the_shape_of_a_signature_can_be_learned(line):
     assert shaped([line], FROM)
@@ -247,7 +247,7 @@ def test_a_change_no_list_knows_asks_each_time_and_teaches_nothing(s, line):
 
 
 def test_a_whole_ordinary_signature_is_learned(s):
-    under = "Thank you,\nDana Lane\n3rd Grade Teacher\nRoom 12\n555-0142\nMaple Hill Elementary School"
+    under = "Thank you,\nDana Lane\n3rd Grade Teacher\nRoom 12\n555-0142"
     assert [comes(s, x, under, name="Dana Lane") for x in ("bake sale", "book fair")] == [False, True]
 
 
@@ -262,7 +262,7 @@ def test_an_email_that_stays_for_another_reason_teaches_nothing(s):
 def test_a_private_word_or_a_childs_name_under_a_signature_asks_each_time(s, line):
     assert shaped([line], FROM) and [comes(s, x, f"{SIGN}\n{line}") for x in ("bake sale", "book fair")] == [False] * 2 and not s.ledger.get_meta(META)
     with s.ledger.tx() as db:                                                             # known all the same, from before the name was given
-        s.ledger.set_meta(META, after(mail(-9, ["Ms. Lane", "Room 4, Maple School", line])), db)
+        s.ledger.set_meta(META, after(mail(-9, ["Ms. Lane", "Room 4", line])), db)
     assert not comes(s, "art show", f"{SIGN}\n{line}") and comes(s, "spring play")
 
 
