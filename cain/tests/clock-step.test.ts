@@ -200,6 +200,31 @@ describe("a wait's run time adds up across reboots, none as long as the wait", (
   });
 });
 
+describe("with a made-up clock id, the run script's seconds move the wait (PR 508's second outside review, point 5)", () => {
+  test("fail-tick calls, each from a new process id, add up past six hours", () => {
+    let body = [0, 1, 2].map((i) => failLine(`try ${i}`, fakeClock(100, "process-0"), T0 + i)).join("\n") + "\n";
+    for (let n = 1; n <= 36; n++) {
+      body = failTick(body, fakeClock(150, `process-${n}`), 600_000)!;   // a short helper, 10 minutes after the last
+      expect(mayRetry(body, T0, fakeClock(150, `process-${n}-r`))).toBe(n * 600_000 >= RETRY_WAIT_MS);
+    }
+    expect(mayRetry(body, T0, fakeClock(150, "process-last"))).toBe(true);
+  });
+  test("without the seconds, or with a kernel clock id, nothing is added", () => {
+    let body = [0, 1, 2].map((i) => failLine(`try ${i}`, fakeClock(100, "process-0"), T0 + i)).join("\n") + "\n";
+    for (let n = 1; n <= 40; n++) body = failTick(body, fakeClock(150, `process-${n}`))!;
+    expect(mayRetry(body, T0, fakeClock(150, "process-last"))).toBe(false);
+    const c = fakeClock(1000, "boot-k");
+    let kb = [0, 1, 2].map((i) => failLine(`try ${i}`, c, T0 + i)).join("\n") + "\n";
+    kb = failTick(kb, c, RETRY_WAIT_MS)!;
+    expect(mayRetry(kb, T0, c)).toBe(false);
+  });
+  test("the run script passes its seconds since the last tick, the loop's and the trap's alike", () => {
+    const run = readFileSync(join(import.meta.dir, "../rootfs/etc/services.d/cain/run"), "utf8");
+    expect(run).toContain('fail-tick /data/c1/failed "$(tick_secs)"');
+    expect(run.indexOf('echo "$SECONDS" > /data/c1/tick')).toBeLessThan(run.indexOf("( sleep 60; while true; do"));
+  });
+});
+
 describe("carry reads the clock once", () => {
   test("with a clock that moves on every read, the carried age is never negative and never restarts", () => {
     let t = 0;

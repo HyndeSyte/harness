@@ -98,7 +98,11 @@ bg_pid=""
 bg_stop() { [ -z "${bg_pid:-}" ] || kill -TERM "$bg_pid" 2>/dev/null || true; }
 # The six hours after three failed switches: their run time so far saved in the failed file's last line (c1/tools.ts
 # fail-tick), every 10 minutes (below) and at a clean stop, so reboots shorter than the wait add up.
-keep_waits() { [ ! -f /data/c1/failed ] || timeout 5 bun "$OPT/c1/tools.ts" fail-tick /data/c1/failed >/dev/null 2>&1 || true; }
+# With it, the seconds since the last tick (bash SECONDS, the loop's and the trap's alike, from /data/c1/tick), added
+# only when the helper's clock id is made up and its own run time is the short helper's alone.
+tick_secs() { local at; at="$(head -c 20 /data/c1/tick 2>/dev/null | tr -cd '0-9' || true)"; echo "$SECONDS" > /data/c1/tick 2>/dev/null || true
+  if [ -n "$at" ] && [ "$at" -le "$SECONDS" ]; then echo $((SECONDS - at)); else echo 0; fi; }
+keep_waits() { [ ! -f /data/c1/failed ] || timeout 5 bun "$OPT/c1/tools.ts" fail-tick /data/c1/failed "$(tick_secs)" >/dev/null 2>&1 || true; }
 trap 'term_caught=1; link_stop; bg_stop; stop_asked; keep_waits; trap - TERM; kill -TERM $$' TERM
 nap() { sleep "$1" & wait $! 2>/dev/null || true; }
 # A long step of the main loop, waited for as nap is, so a TERM runs the trap at once (Cain 0.34.1).
@@ -326,6 +330,7 @@ else
   export CAIN_AS="$OPT/as-cain"   # his files (transcripts, his folder) read and written as him
 fi
 export TMUX_CMD
+echo "$SECONDS" > /data/c1/tick 2>/dev/null || true    # the ticks count from here, after any failure this start added
 # The App's alarms to Dane (notice.sh): their daily repeats and retries, the probe and its readback,
 # whatever the mode: a minute in, then every 10 minutes. Started here, once CAIN_AS says how his
 # files are read (the readback is his).

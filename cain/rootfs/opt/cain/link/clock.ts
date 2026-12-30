@@ -29,7 +29,7 @@ export const validStamp = (s: any): s is Stamp => !!s && typeof s === "object" &
   && Number.isFinite(s.mono) && s.mono >= 0 && Number.isFinite(s.ran) && s.ran >= 0;
 
 // A boot id this process made up (no kernel id or uptime): its time since boot is only this process's.
-const uncertain = (boot: string) => boot.startsWith("process-");
+export const uncertain = (boot: string) => boot.startsWith("process-");
 // What s lived in its own boot up to where its store last saved: all that's proven of a foreign stamp.
 const proven = (s: Stamp, saved?: SavedAt) => s.ran + (saved && saved.boot === s.boot ? Math.max(0, saved.mono - s.mono) : 0);
 

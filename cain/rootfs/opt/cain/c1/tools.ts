@@ -12,8 +12,9 @@
 //                                              and the start time of PID 1
 //   bun tools.ts fail-add <failed file> <why>  append a failure durably: its time, its run-time
 //                                              stamp (boot id and time since boot) and why
-//   bun tools.ts fail-tick <failed file>      save the wait's run time so far in its last line
-//                                              (stamping an unstamped one)
+//   bun tools.ts fail-tick <failed file> [s]  save the wait's run time so far in its last line
+//                                              (stamping an unstamped one); s: the run script's seconds
+//                                              since its last tick, added for a made-up clock id
 //   bun tools.ts may-retry <failed file>       exit 0 while the switch may be tried again: fewer
 //                                              than 3 failures, or the last over 6 hours ago (in run time)
 //   bun tools.ts secrets <out file>            the current secret values, one a line, 0600
@@ -39,7 +40,7 @@ import { createHmac } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, writeSync, type Stats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { readableAllowed } from "./contract";
-import { checkpoint, type Clock, ranSince, systemClock } from "../link/clock";
+import { checkpoint, type Clock, ranSince, systemClock, uncertain } from "../link/clock";
 
 // A file the switch needs: any error reading it, its absence included, is a failure, so no
 // list or search input can ever read as an empty one (C1 re-check R4).
@@ -113,7 +114,9 @@ export function mayRetry(body: string, now = Date.now(), c: Clock = systemClock)
 const RUN = /^\S+ run=([^\s@]+)@(\d+)(?:\+(\d+))?(?: |$)/;
 // The wait's last line with its age so far (every 10 minutes and at a clean stop: the run script), so
 // reboots shorter than 6 hours add up. null: no wait to keep.
-export function failTick(body: string, c: Clock = systemClock): string | null {
+// sinceMs: the run script's time since its last tick, counted only when this process's clock id is made up
+// (each short process would otherwise start afresh, and the wait would never move).
+export function failTick(body: string, c: Clock = systemClock, sinceMs = 0): string | null {
   const lines = body.split("\n");
   const dated = lines.map((l, i) => (Number.isNaN(Date.parse(l.split(" ")[0] ?? "")) ? -1 : i)).filter((i) => i >= 0);
   if (dated.length < 3) return null;
@@ -121,6 +124,7 @@ export function failTick(body: string, c: Clock = systemClock): string | null {
   // Unstamped (the run script's fallback, /proc unreadable): stamped the first time, its wait counted from now.
   if (!run) { lines[i] = lines[i].replace(/^(\S+)( |$)/, `$1 run=${c.boot()}@${Math.floor(c.mono())}$2`); return lines.join("\n"); }
   const cp = checkpoint({ boot: run[1], mono: Number(run[2]), ran: Number(run[3] ?? 0) }, c);
+  if (uncertain(c.boot()) && Number.isFinite(sinceMs) && sinceMs > 0) cp.ran += sinceMs;
   lines[i] = lines[i].replace(/ run=\S+/, ` run=${cp.boot}@${Math.floor(cp.mono)}+${Math.floor(cp.ran)}`);
   return lines.join("\n");
 }
@@ -379,7 +383,7 @@ if (import.meta.main) {
     } else if (cmd === "journal-add" && a && b) {
       appendDurably(a, b);
     } else if (cmd === "fail-tick" && a) {
-      const body = failTick(maybe(a));
+      const body = failTick(maybe(a), systemClock, Number(b ?? 0) * 1000);
       if (body !== null) writeDurably(a, body);
     } else if (cmd === "fail-add" && a && b) {
       appendDurably(a, failLine(b));
