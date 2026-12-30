@@ -22,14 +22,14 @@ import type { SeatFn } from "./seats/common.ts";
 import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFailure } from "./seats/openai.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type CutRec, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, emptyGrants, readGrants, type Grants } from "./grants.ts";
-import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf } from "../guard.ts";
+import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf, seatSpare } from "../guard.ts";
 import { CANT_CHECK, CUT_BASE, CUT_EARLIER_MAX, admitCut, answeredSince, checkCutBrief, cutBody, cutDiffPart, fetchCutDiff, isCutBrief, type Answers, type CutBrief } from "./cut.ts";
 import { PartialDiff } from "./diff.ts";
 import { readDecided } from "../link/cap.ts";
 import { recordStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
 import { holdNext, needNext } from "./rounds.ts";
-import { judgeOut, mayCost, outOfTries, readClass, splitNext, waitLine, type Next } from "./core.ts";
+import { askedOut, judgeOut, mayCost, readClass, seatsToGuard, splitNext, waitLine, type Next } from "./core.ts";
 import type { TrialFn } from "./seats/router.ts";
 import { lateTrial, trialFix, trialRun, wantsTrial, type Spender, type TrialRun } from "./core.ts";
 
@@ -249,14 +249,16 @@ export class Runner {
 
   // Cain 0.35.37: every seat's model and effort for its next call, in one step for the round (picker.ts). No review says
   // yet what its text is, so each counts as private. No list set up: the table, as before.
-  private picks(r: Review, out: Outbound): { by: Map<SeatRun, Choice>; short: boolean } {
+  // own: only this review's cost limit counts, and a vendor's list that can't be read now is taken as full (overReview).
+  private picks(r: Review, out: Outbound, own = false): { by: Map<SeatRun, Choice>; short: boolean } {
     const { modelsFile, modelsState } = this.cfg, job = roundOf(out);
     if (!modelsFile || !modelsState) return { by: new Map(r.seats.map((s) => [s, fromTable(s.seat, job, this.day())])), short: false };
     const { list, live } = modelsNow(modelsFile, modelsState), spent = this.ledger()[this.month()];
     r.not_connected = list?.entries.filter((e) => e.status === "not connected").map((e) => e.name);
     const { picks, short } = chooseRound(list, r.seats.map((s) => ({ seat: s.seat, job, needsFacts: out.needs_facts || s.role === "facts-stand-in",
-      input: inputTokens(out), output: maxOutFor(this.cfg, s.seat), day: this.day(), live: live[s.seat], skip: s.skip,
-      usdLeft: s.seat === "openai" ? Infinity : Math.min(this.cfg.caps[s.seat] - (spent?.[s.seat]?.usd ?? 0), this.cfg.reviewLimit - r.cost_usd),
+      input: inputTokens(out), output: maxOutFor(this.cfg, s.seat), day: this.day(), skip: s.skip,
+      live: live[s.seat] ?? (own ? [pick(s.seat, out).model, ...(list?.entries.flatMap((e) => e.id ?? []) ?? [])] : null),
+      usdLeft: s.seat === "openai" ? Infinity : Math.min(own ? Infinity : this.cfg.caps[s.seat] - (spent?.[s.seat]?.usd ?? 0), this.cfg.reviewLimit - r.cost_usd),
       outside: s.counts && JUDGES.includes(s.seat), done: s.state === "done" })), r.consequential);
     return { by: new Map(r.seats.map((s, i) => [s, picks[i]])), short };
   }
@@ -283,6 +285,20 @@ export class Runner {
     if ((row?.usd ?? 0) + aside.seat + est > cap) return { kind: "cap", detail: `the monthly cap of $${cap} for ${LABEL[seat]} is reached` };
     if (!selftest && spentThisReview + aside.all + est > this.cfg.reviewLimit) return { kind: "cap", detail: `over the per-review limit of $${this.cfg.reviewLimit}` };
     return null;
+  }
+
+  // Whether a seat's hold can never clear by itself: beside what this review has really spent, no model it could use fits
+  // the per-review limit. Neither the calls still out nor the monthly cap count here: both can clear.
+  private overReview(r: Review, s: SeatRun, out: Outbound): boolean {
+    if (s.seat === "openai") return false;
+    const c = this.picks(r, out, true).by.get(s)!;
+    if (c.stop) return c.stop === "cost";
+    return r.cost_usd + estimate(s.seat, c.model, out, maxOutFor(this.cfg, s.seat), this.day(), c) > this.cfg.reviewLimit;
+  }
+  // A seat this review may do without: never for "other" work while it is below the reserve floor (../guard.ts seatSpare).
+  private spare(r: Review, seat: "gemini" | "router"): boolean {
+    const { settingsFile, spendFile, tz } = this.cfg;
+    return labelOf(r.brief?.label) !== "other" || !settingsFile || !spendFile || seatSpare(seat, { settingsFile, spendFile, tz, now: this.now() });
   }
 
   // Dane's Stop: nothing goes out to an outside model while it holds. A state that can't
@@ -401,7 +417,7 @@ export class Runner {
     const label = labelOf(b.label)!;
     if (this.cfg.settingsFile && this.cfg.guardLog && this.cfg.spendFile) {
       const g = guard(label, `review ${b.id} (${a.key}, round ${a.round})`, { settingsFile: this.cfg.settingsFile, spendFile: this.cfg.spendFile,
-        logFile: this.cfg.guardLog, tz: this.cfg.tz, now: this.now(), plan: this.deps.plan });
+        logFile: this.cfg.guardLog, tz: this.cfg.tz, now: this.now(), plan: this.deps.plan, seats: seatsToGuard(b, a.kind) });
       if (!g.ok) return `held by the usage guard: it's labelled ${label}, and ${g.why}. Core, commitment and necessary-fix work still run; this is on the guard's log (review.sh guard). Nothing was queued.`;
       // 0.20.0: every review the guard lets through is recorded in root's start counts (../other-cap.ts), the
       // same file the link records Build starts in, so review.sh guard's line shows ordinary and urgent apart.
@@ -501,7 +517,7 @@ export class Runner {
     const what = `cut check ${id} (${key})`;
     if (this.cfg.settingsFile && this.cfg.guardLog && this.cfg.spendFile) {
       const gv = guard(label, what, { settingsFile: this.cfg.settingsFile, spendFile: this.cfg.spendFile,
-        logFile: this.cfg.guardLog, tz: this.cfg.tz, now: this.now(), plan: this.deps.plan });
+        logFile: this.cfg.guardLog, tz: this.cfg.tz, now: this.now(), plan: this.deps.plan, seats: JUDGES });
       if (!gv.ok) return `held by the usage guard: it's labelled ${label}, and ${gv.why}. Core, commitment and necessary-fix work still run; this is on the guard's log (review.sh guard).`;
       if (this.cfg.otherStartsFile) {
         const u = recordStart(this.cfg.otherStartsFile, "review", label, what, { now: () => this.now().getTime() });
@@ -895,6 +911,10 @@ export class Runner {
     const use = this.picks(r, out).by.get(s)!, stop = use.stop && use.stop !== "cost";
     const down = this.unavailable(s.seat) ?? (stop ? { kind: "no_model" as const, detail: use.reason } : this.capCheck(s.seat, out, r.cost_usd, false, maxOut, use))
       ?? (use.stop ? { kind: "cap" as const, detail: use.reason } : null);     // no stopped pick goes past here
+    if (down?.kind === "cap" && this.overReview(r, s, out)) {
+      s.over_limit = true;
+      down.detail = `over the per-review limit of $${this.cfg.reviewLimit}`;     // also when the month's cap is reached
+    }
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
     // It fits, but not beside the calls that are out: it stays as it is, and the next pass asks again.
     if (this.capCheck(s.seat, out, r.cost_usd, false, maxOut, use, this.aside(s.seat))) return;
@@ -962,7 +982,7 @@ export class Runner {
   // that can be made, and is skipped when the round is short of money (hold). It gives way: no seat's check counts it.
   private async runTrial(r: Review, due: SeatRun[]): Promise<void> {
     const fn = this.deps.trial, cap = this.cfg.caps.router ?? 0;
-    if (!fn || cap <= 0 || r.trial || r.status === BLOCKED || !wantsTrial(r)) return;
+    if (!fn || cap <= 0 || r.trial || r.status === BLOCKED || !wantsTrial(r) || !this.spare(r, "router")) return;
     const out = this.outFor(r), gemini = due.find((d) => d.seat === "gemini"), its = gemini && this.picks(r, out).by.get(gemini);
     if (!its || its.stop || this.unavailable("gemini") || this.capCheck("gemini", out, r.cost_usd, false, undefined, its)) return;
     let timer: ReturnType<typeof setTimeout> | undefined, held = 0, at = { month: this.month(), day: this.day() };
@@ -1033,17 +1053,17 @@ export class Runner {
     if (!hourly) s.state = kind === "cap" ? "blocked" : "failed";
     s.finished_at = now.toISOString();
     delete s.next_at;
-    if (r.consequential && JUDGES.includes(s.seat) && !s.stands_in_for && !outOfTries(s) && r.wait_until && now.toISOString() < r.wait_until)
+    if (r.consequential && JUDGES.includes(s.seat) && !s.stands_in_for && !askedOut(s) && r.wait_until && now.toISOString() < r.wait_until)
       s.next_at = new Date(now.getTime() + this.cfg.hourlyS * 1000).toISOString();
     if (["auth", "credit", "unconfigured"].includes(kind)) this.markHealth(s.seat, s.error, true, version);
   }
 
   // Cain 0.35.33: a fix-only round whose brief names no seats leaves Gemini out (models.ts); when OpenAI is down, for
   // any reason, Gemini answers as itself, so it still counts as independent, instead of a second Claude. If Gemini is
-  // down too, Claude stands in for it as for any seat.
+  // down too, or too low to spare for this work, Claude stands in for it as for any seat.
   private geminiSteps(r: Review): boolean {
     return !r.brief?.seats && pick("gemini", { consequential: r.consequential, round_kind: r.round_kind }).runs === "stand-in"
-      && (r.seats.some((s) => s.seat === "gemini") || !this.unavailable("gemini"));
+      && (r.seats.some((s) => s.seat === "gemini") || (!this.unavailable("gemini") && this.spare(r, "gemini")));
   }
 
   // A stand-in only when a seat is down, once per seat, and only from Claude (but see geminiSteps).
@@ -1086,7 +1106,7 @@ export class Runner {
     }
     if (r.consequential) {
       if (independent(r).length >= 2) return this.finish(r, "done");
-      // A judge with no try left can't answer any more, so two never will: it ends now, with the answers it has.
+      // A judge that won't be asked again can't answer any more, so two never will: it ends now, with the answers it has.
       if (!judgeOut(r) && r.wait_until && now < r.wait_until) {
         r.status = "waiting for seats";
         for (const s of r.seats) if (JUDGES.includes(s.seat) && !s.stands_in_for && s.state !== "done" && !s.next_at)

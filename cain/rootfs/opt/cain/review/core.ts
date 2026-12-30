@@ -630,8 +630,10 @@ export function retryLimit(kind: ErrorKind): number {
 // three retries above. One the service refused isn't counted; a server error after a minute is.
 export const PAID_TRIES = BACKOFF_S.length + 1;
 export const outOfTries = (s: Pick<SeatRun, "paid_tries">) => (s.paid_tries ?? 0) >= PAID_TRIES;
-// An outside judge that didn't answer and has no try left: a consequential review can't get its two any more.
-export const judgeOut = (r: Pick<Review, "seats">) => r.seats.some((s) => JUDGES.includes(s.seat) && !s.stands_in_for && s.state !== "done" && outOfTries(s));
+// Nor is a seat asked again that this review's own cost limit can't let through: what a review has spent never falls.
+export const askedOut = (s: Pick<SeatRun, "paid_tries" | "over_limit">) => outOfTries(s) || s.over_limit === true;
+// An outside judge that didn't answer and won't be asked again: a consequential review can't get its two any more.
+export const judgeOut = (r: Pick<Review, "seats">) => r.seats.some((s) => JUDGES.includes(s.seat) && !s.stands_in_for && s.state !== "done" && askedOut(s));
 export function mayCost(err: { kind: ErrorKind; message: string }, tookS: number): boolean {
   return !/^HTTP [1-4]/.test(err.message) && (err.kind === "timeout" || err.kind === "bad_output" || tookS >= 60);
 }
@@ -694,6 +696,7 @@ export type SeatRun = {
   tokens?: { input: number; output: number }; error?: { kind: ErrorKind; detail: string; fix: string };
   // Cain 0.35.9: each call, how long it took and how it ended; and how many of the failed ones may have cost.
   tries?: { at: string; s?: number; why: string }[]; paid_tries?: number;
+  over_limit?: true;   // what the review has really spent leaves no room for its call (runner.ts overReview): final
 };
 // The trial seat's one call (runner.ts runTrial), kept beside the seats and never among them. name: its model's.
 export type TrialRun = Omit<SeatRun, "seat"> & { seat: "router"; name: string; filed?: boolean };   // filed: it is in the record
@@ -783,6 +786,11 @@ export function seatsFor(b: Brief, kind: RoundKind = "full"): SeatRun[] {
   const order = (s: SeatName) => SEATS.indexOf(s);
   return want.sort((a, c) => order(a) - order(c)).map((s) => seatRun(s, s === "perplexity" ? "facts" : "reviewer"));
 }
+
+// The seats the usage guard looks at for a review: the ones picked above, and Claude, who stands in for any of them. The
+// two it can do without aren't here, and don't go while low (runner.ts spare): Gemini stepping in, and the trial.
+// A cut check's are JUDGES: OpenAI, or Gemini in its place, and never Claude.
+export const seatsToGuard = (b: Brief, kind?: RoundKind): SeatName[] => [...new Set([...seatsFor(b, kind).map((s) => s.seat), "claude" as const])];
 
 export function newReview(b: Brief, now: Date, waitHours = 24, kind: RoundKind = "full"): Review {
   const at = now.toISOString();
@@ -956,7 +964,8 @@ export function clockTime(at: string, tz: string): string {
 export function waitLine(r: Review, tz = "America/New_York", held?: Map<string, string>): string {
   const time = (at: string) => clockTime(at, tz);
   const capped = held ?? new Map(r.seats.filter((s) => s.error?.kind === "cap").map((s) => [s.key, s.error!.fix]));
-  const waits = r.seats.filter((s) => s.state === "queued" || (r.consequential && s.state !== "done" && JUDGES.includes(s.seat) && !s.stands_in_for));
+  const open = r.seats.filter((s) => s.state === "queued" || (r.consequential && s.state !== "done" && JUDGES.includes(s.seat) && !s.stands_in_for));
+  const waits = open.filter((s) => !s.over_limit), over = open.filter((s) => s.over_limit).map(seatName).join(" and ");
   const say = (s: SeatRun) => {
     const fix = capped.get(s.key) ?? s.error?.fix;
     return `${seatName(s)} (${capped.has(s.key) ? "cap" : s.error?.kind ?? "not tried yet"}, ${s.attempts} ${s.attempts === 1 ? "try" : "tries"}${s.next_at ? `, next ${time(s.next_at)}` : ""})${fix ? `: ${fix}` : ""}`;
@@ -964,7 +973,8 @@ export function waitLine(r: Review, tz = "America/New_York", held?: Map<string, 
   const hold = waits.filter((s) => capped.has(s.key)), rest = waits.filter((s) => !capped.has(s.key));
   const until = r.wait_until ? ` until ${time(r.wait_until)} at the latest, then ends with the answers it has` : "";
   const again = "Don't send it again under a new id: that spends a round.";
-  const both = r.consequential ? " It needs OpenAI and Gemini both, and a stand-in doesn't count." : "";
+  const both = (r.consequential ? " It needs OpenAI and Gemini both, and a stand-in doesn't count." : "")
+    + (over ? ` ${over} is over the per-review cost limit and isn't asked again, so it ends incomplete, with the answers it has.` : "");
   // Round 1 of its review: held behind a cost limit on purpose is said as held, not as stuck.
   if (hold.length && !rest.length)
     return `Review ${shownId(r)} is held by a cost limit, as set: ${hold.map(say).join("; ")}. It goes on by itself once the limit allows${until}. ${again}${both} Nothing to tell him unless he wants the limit raised.`;
@@ -992,7 +1002,7 @@ export function relayLine(r: Review): string {
   const where = `Verdicts in reviews/${recordDir(r)}/verdicts.md.`;
   const head = r.status === "incomplete"
     ? (r.consequential
-      ? `Review ${shownId(r)} incomplete: a consequential review needs two non-Claude families and got ${independent(r).length} ${r.short ? "that have a model that may take it" : judgeOut(r) ? "before a seat's tries ran out" : "within a day"}, so the decision waits. ${CHOICES}`
+      ? `Review ${shownId(r)} incomplete: a consequential review needs two non-Claude families and got ${independent(r).length} ${r.short ? "that have a model that may take it" : r.seats.some((s) => s.over_limit && JUDGES.includes(s.seat)) ? "within the per-review cost limit" : judgeOut(r) ? "before a seat's tries ran out" : "within a day"}, so the decision waits. ${CHOICES}`
       : `Review ${shownId(r)} incomplete: no seat answered.`)
     : `Review ${shownId(r)} done: ${tally || "no verdicts"}${who ? ` (${who})` : ""}.`;
   const line = sayLine(r);
