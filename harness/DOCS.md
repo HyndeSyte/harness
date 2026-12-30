@@ -1587,7 +1587,7 @@ name without that plain shape ("Walmart return: Lamp", "Return to Target: lamp")
 your Gmail as before. If Family can't be read or turns it down, it keeps trying, and you get one message
 naming it once it has waited a day, or at once when it's 3 days away or closer (if a write got no answer
 and a read can't tell, it says it can't tell yet whether it's there). One already on your Gmail
-or Family (the same day, a name in common) gets nothing new, and one you've changed on Family is yours:
+or Family (the same day and the same item, whatever the store) gets nothing new, and one you've changed on Family is yours:
 *Undo these* leaves it (and waits while `calendar_changes` is off, and its answer says so). An email that
 says a date was rescheduled never puts it on Family by itself and never moves or matches an entry there:
 it takes the usual Gmail route, and when it changes a return date on your Gmail you get the usual Apply or
@@ -1598,7 +1598,10 @@ an email a person wrote from their own mail address never counts. Returning pape
 library books, equipment, keys, a badge or a rental is never a store return. Without that, the date goes on your
 Gmail as before. The sender must be one of the known stores Harness lists (`STORE_SENDERS` in `mail_dates.py`: the big
 US stores and marketplaces such as Amazon, Walmart, Target, Best Buy, Costco, Home Depot, eBay and Etsy, with their
-mail subdomains); mail from any other store or person goes on your Gmail as before.
+mail subdomains); mail from any other store or person goes on your Gmail as before. Since the fix round, the words
+that refuse a date (papers, a rental, tickets, a class, a booking, a court, a clinic, an appointment and the like) count
+in the subject and the email's own text too, a court, work or purchase order number is no store's, and a date named only
+for a refund must say return too. Undo on Family works without Gmail, and tells you once if the entry can't come off.
 
 **The school's and teachers' dates go on Family with no tap** (the `school_dates` option, on unless you
 turn it off; `mail_dates` and `calendar_changes` have to be on too). You get one message for each email,
