@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { Linking } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { momentOf, type DaysAhead } from "../../shared/calendar";
 import type { Choice, Life, Thing } from "../../shared/life";
@@ -29,9 +30,10 @@ let mockState = "open";
 jest.mock("../src/life-live", () => ({ ...jest.requireActual("../src/life-live"), useLife: () => ({ ...jest.requireActual("../src/life-live").LIFE_OFF, state: mockState, body: mockState === "open" ? mockLife : null }) }));
 let mockPending: Pending[] = [];
 let mockProve: jest.Mock | null = jest.fn();
+let mockPhase = "ready";
 const mockChoose = jest.fn();
 const mockClear = jest.fn();
-jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering"), useAnswering: () => ({ ...jest.requireActual("../src/answering").ANSWERING_OFF, phase: "ready", prove: mockProve, pending: mockPending, choose: mockChoose, clear: mockClear }) }));
+jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering"), useAnswering: () => ({ ...jest.requireActual("../src/answering").ANSWERING_OFF, phase: mockPhase, prove: mockProve, pending: mockPending, choose: mockChoose, clear: mockClear }) }));
 const mockSaid = jest.fn();
 jest.mock("../src/aloud", () => ({ useAloud: () => ({ on: false, toggle: mockSaid }) }));
 let mockDays: DaysAhead | null = null;
@@ -81,7 +83,7 @@ const PARTS = ["money", "home", "health"] as const;
 const all: Thing[] = PARTS.flatMap((a) =>
   Object.entries(PLACES).flatMap(([place, over]) =>
     (["none", "name", "all"] as const).map((mark): Thing => {
-      const s = mark === "all" ? `${SEEN} ${a} ${place}` : `${WORD} ${NUM} ${a} ${place}`;
+      const s = mark === "all" ? `${SEEN} ${a} ${place}` : `${WORD} ${NUM} ${a} ${place}${mark === "name" ? " too" : ""}`;
       const cost = mark === "all" ? undefined : NUM;
       return { k: `${mark}-${a}-${place}`, a, t: mark === "name" ? `Named ${a} ${place}` : `Thing ${s}`, who: "me", when: "week", ...over, ...words(s, cost), ...(over.who === "wait" ? { whom: `Shop ${s}` } : {}), ...(place === "pick" ? { choice: choice(s, cost) } : {}), ...(mark === "none" ? {} : { shows: mark }) };
     }),
@@ -111,6 +113,7 @@ beforeEach(() => {
   mockIds = [good, ...bad, priv].map(askId);
   mockPending = [];
   taps = actsOf(...all);
+  mockPhase = "ready";
   mockProve = jest.fn(async () => true);
   for (const f of [mockChoose, mockClear, mockSaid, mockPush, mockTap]) f.mockClear();
 });
@@ -231,6 +234,10 @@ test("what is seen of each mark, in words he can act on", async () => {
   expect(text("choose")).toMatch(/Named money pick.*Thing zebrawood 73915 money pick/);
   expect(text("dated")).toContain(`Cost: ${NUM}`);
   expect(text("costs")).toContain(`Thing ${WORD} ${NUM} home now`);
+  // One of money's own with no day has its cost there too, and nowhere else on the page.
+  unfold();
+  expect(text("costs")).toMatch(/Thing zebrawood 73915 money later.*Cost: 73915/);
+  expect(document.body.textContent!.split(`Thing ${WORD} ${NUM} money later`)).toHaveLength(2);
   expect(near(given(), HEALTH)).toBeUndefined();
   // All that is short is set aside or a duty: the page still says so.
   mockLife = { ...LIFE, things: [of("none-money-aside")], duties: [] };
@@ -245,6 +252,22 @@ test("what is seen of each mark, in words he can act on", async () => {
   expect(has("locked-sums")).toBe(false);
 });
 
+test("a decision not marked for it still has its last safe day on Today, first, shut and open", async () => {
+  mockBoard = boardOf([]);
+  for (const mark of ["none", "name"])
+    for (const by of [undefined, "2027-03-01", "2027-01-06"]) {
+      const t = of(`${mark}-home-pick`);
+      mockLife = { ...LIFE, things: [of("all-home-pick"), { ...t, when: "later", by, choice: { ...t.choice!, safe: "2027-01-05" } }] };
+      for (const go of [shut, () => unlock(async () => true)]) {
+        await act(async () => void (await go()));
+        await show(<Today />, "/");
+        const rows = screen.getAllByTestId(/^need-thing-[a-z-]+$/).map((e) => e.textContent);
+        expect([mark, by, rows.length, rows[0]]).toEqual([mark, by, 2, expect.stringContaining("Decide by today")]);
+        expect(near(given(), SECRET)).toBeUndefined();
+      }
+      act(shut);
+    }
+});
 test("a thing that isn't whole has one button, that opens it, with a choice in it or not", async () => {
   for (const [path, page, id] of own([of("none-home-now"), of("name-home-now"), of("none-home-pick"), of("name-home-pick")])) {
     if (path === "/decide" && !of(id).choice) continue;
@@ -356,6 +379,26 @@ describe("Cain's questions while it is shut", () => {
       expect(screen.queryAllByRole("button")).toHaveLength(0);
     }
   });
+  test("one that is locked and its own short thing are one row on Today, with the day of the thing", async () => {
+    const more = { ...bad[0], link: bad[0].link.replace(/\d$/, "9") };
+    for (const [waiting, things, title, rows] of [
+      [[bad[0]], ["none-home-pick"], "Cain has a question", 1],
+      [[bad[1]], ["name-home-pick", "none-home-now"], "Cain has a question", 2],
+      [[bad[0], bad[1], bad[2]], ["none-home-pick", "name-home-pick"], "Cain has three questions", 1],
+      [[bad[2]], ["none-home-pick"], "Cain has a question", 2], // not its own
+      [[more], ["none-home-pick", "none-home-pick"], "Cain has a question", 3], // two that fit: nothing says which
+    ] as const) {
+      mockBoard = boardOf([...waiting]);
+      mockLife = { ...LIFE, things: things.map((k, i) => ({ ...of(k), k: `${k}-${i}` })) };
+      await show(<Today />, "/");
+      const got = screen.getAllByTestId(/^need-(ask|thing)-[a-z0-9-]+$/).map((e) => e.textContent!);
+      expect([title, got]).toEqual([title, Array(rows).fill(expect.any(String))]);
+      const its = text("need-ask-locked");
+      expect(its).toContain(title);
+      expect([title, /Due tomorrow/.test(its)]).toEqual([title, waiting[0] !== bad[2] && waiting[0] !== more]);
+      expect(near(given(), SECRET)).toBeUndefined();
+    }
+  });
   test("with no list, or with one alone, it is only that he has one", async () => {
     mockState = "off";
     mockBoard = boardOf([good]);
@@ -382,17 +425,88 @@ describe("Cain's questions while it is shut", () => {
     }
   });
   test("an answer whose question has left says how it went, and what it was only where it may be read", async () => {
-    const sent = (n: number, text: string, label: string): Pending => ({ nonce: String(n).repeat(32), card: card(n), text, label, sent: mockNow.toISOString(), state: "sent" });
+    const sent = (n: number, text: string, label: string, r = bad[0]): Pending => ({ nonce: String(n).repeat(32), card: card(n), text, label, sent: mockNow.toISOString(), state: "sent", offer: r.offer });
     mockBoard = boardOf([]);
-    mockPending = [sent(1, good.text, good.offer!.choices[0].label), sent(2, bad[0].text, `Wide ${NUM}`), sent(3, priv.text, priv.offer!.choices[0].label), sent(4, good.text, `Wide ${NUM}`)];
+    mockPending = [sent(1, good.text, good.offer!.choices[0].label, good), sent(2, bad[0].text, `Wide ${NUM}`), sent(3, priv.text, priv.offer!.choices[0].label, priv), sent(4, good.text, `Wide ${NUM}`)];
     for (const [path, page] of [PAGES_OF[1], PAGES_OF[3]]) {
       await show(page, path);
       expect([path, text(`answered-${card(1)}`).includes(good.text)]).toEqual([path, true]);
-      for (const n of [2, 3, 4]) expect([path, text(`answered-${card(n)}`)]).toEqual([path, "An answer of yoursSent"]);
+      for (const n of [2, 3, 4]) expect([path, text(`answered-${card(n)}`)]).toEqual([path, `An answer of yoursSent, waiting for home since 9:00 AM`]);
       await open();
       expect([path, text(`answered-${card(2)}`).includes(NUM)]).toEqual([path, path !== "/"]);
       act(shut);
     }
+  });
+  test("how such an answer went is said whole, in the app's own words alone", async () => {
+    const p = { nonce: "1".repeat(32), card: card(2), text: bad[0].text, label: `Wide ${NUM}`, sent: mockNow.toISOString(), state: "sent", offer: bad[0].offer } as const;
+    const ago = (min: number) => new Date(mockNow.getTime() - min * 60_000).toISOString();
+    const why = `Not for ${NUM} of ${WORD}`;
+    for (const [over, state, line] of [
+      [{}, "applied", "Done"],
+      [{}, "refused", "It wasn't taken."],
+      [{}, "expired", "It ran out of time."],
+      [{ state: "sending" }, null, "Sent"],
+      [{ sent: ago(4) }, null, "Home hasn't picked this up. Sent at 8:56 AM."],
+      [{ sent: ago(16) }, null, "No word from home on it. Check Discord before you answer again."],
+      [{ unconfirmed: true }, null, "Not confirmed yet. Checking with home."],
+      [{ unconfirmed: true, sent: ago(4) }, null, "No word from home, so it may not have gone. You can answer again, but if it did go, home keeps that first answer."],
+    ] as const) {
+      mockPending = [{ ...p, ...over }];
+      mockBoard = { ...boardOf([]), answers: state ? [{ nonce: p.nonce, state, why }] : [] };
+      await show(<NeedsYou />, "/needs-you");
+      expect(text(`answered-${card(2)}`)).toBe(`An answer of yours${line}`);
+      expect(near(given(), SECRET)).toBeUndefined();
+    }
+    mockBoard = { ...boardOf([]), answers: [{ nonce: p.nonce, state: "refused", why }] };
+    await show(<NeedsYou />, "/needs-you");
+    await open();
+    expect(text(`answered-${card(2)}`)).toContain(why);
+  });
+  test("one the board has under his health is only counted, though a thing marked all asks the same", async () => {
+    const raw = makeFixture(mockNow);
+    const id = raw.items[0].id;
+    for (const [item, area, seen] of [[id, "home", true], [id, "health", false], ["NONE", "home", false]] as const) {
+      const r = { ...good, item };
+      mockBoard = { ...toBoard({ ...raw, items: [{ ...raw.items[0], area, move: "cain" }], waiting: [r] }), answers: [], devices: [] };
+      for (const [path, page] of PAGES_OF) {
+        await show(page, path);
+        unfold();
+        const taps = screen.queryAllByRole("button").some((b) => /-choice-\d$/.test(b.dataset.testid ?? ""));
+        expect([path, item, area, taps, path === "/" || given().includes(good.text)]).toEqual([path, item, area, seen, path === "/" || seen]); // Today has the thing's own row
+      }
+    }
+  });
+  test("where it can't be opened, the way to one is Discord, and what sets the device up is there", async () => {
+    mockProve = null;
+    mockPhase = "none";
+    mockLife = { ...LIFE, things: [] };
+    const link = jest.spyOn(Linking, "openURL").mockResolvedValue();
+    const alone = row(7, `Ship ${WORD}?`, null); // no answers here: it is only in Discord
+    for (const [waiting, to] of [[[alone], alone.link], [bad, "https://discord.com/channels/@me/100000000000000001"]] as const) {
+      mockBoard = boardOf([...waiting]);
+      mockIds = waiting.map(askId);
+      for (const [path, page] of PAGES_OF) {
+        await show(page, path);
+        expect([path, has("answer-setup-go"), near(given(), SECRET)]).toEqual([path, true, undefined]);
+        if (path === "/") continue; // its one row leads to the page that has the way
+        link.mockClear();
+        fireEvent.click(screen.getByTestId("locked-discord"));
+        expect([path, link.mock.calls]).toEqual([path, [[to]]]);
+      }
+    }
+    // With a passkey it is the lock's own button.
+    [mockProve, mockPhase] = [jest.fn(async () => true), "ready"];
+    await show(<NeedsYou />, "/needs-you");
+    expect([has("unlock"), has("locked-discord"), has("answer-setup-go")]).toEqual([true, false, false]);
+    link.mockRestore();
+  });
+  test("those that are only in Discord stay in the count, with the way to all of them", async () => {
+    mockBoard = { ...boardOf([good, bad[0]]), waitingMore: 3 };
+    await show(<Cain />, "/cain");
+    expect(text("show-all")).toBe("Show all 53 more need you.");
+    mockBoard = boardOf([good, bad[0]]);
+    await show(<Cain />, "/cain");
+    expect(has("show-all")).toBe(false);
   });
   test("what waits on the older list has no mark, so it is only counted", async () => {
     mockBoard = { ...boardOf([]), items: toBoard(makeFixture(mockNow)).items.filter((i) => i.move === "you").slice(0, 1).map((i) => ({ ...i, title: WORD, status: NUM, waits: WORD })) };

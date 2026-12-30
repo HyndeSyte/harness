@@ -24,6 +24,8 @@ export function useSample(): Live<Life> {
 const useList: () => Live<Life> = config.fixture ? useSample : useLife;
 
 type Shown = Omit<Life, "things"> & { things: One[] };
+// The list as it came, for src/asks.ts to find a question in. Never drawn.
+export const useWhole = () => useList().body?.things ?? null;
 export interface Things {
   live: Live<Life>;
   things: One[] | null; // null: this device has no list, whatever the reason

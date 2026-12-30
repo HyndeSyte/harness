@@ -173,6 +173,8 @@ const put = (ls: Storage | null, k: string, v: string | null) => {
   } catch {}
 };
 
+const asked = ({ text, offer, about }: Row) => ({ text, offer, about }); // what src/asks.ts knows a question by
+
 // env: only tests hand one in (a stand-in browser); the app reads the real one.
 const postAct = (e: Envelope) => postTimed(postEnvelope, e);
 
@@ -312,7 +314,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       const c = row.offer?.choices[index];
       if (!d || !row.offer || !c) return;
       const a = buildAnswer(row.offer, index, d.id);
-      const entry: Pending = { nonce: a.nonce, card: a.card, label: a.label, text: row.text, sent: a.at, state: "sending" };
+      const entry: Pending = { nonce: a.nonce, card: a.card, label: a.label, ...asked(row), sent: a.at, state: "sending" };
       if (c.strong) {
         // Safari: the passkey is asked for inside the tap itself, so the answer is built and hashed with no
         // await before this call.
@@ -356,7 +358,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       if (!d || group.members.length < 2) return;
       const at = new Date();
       const answers = group.members.map((m) => buildAnswer(m.row.offer, m.choice, d.id, at));
-      add(answers.map((a, i) => ({ nonce: a.nonce, card: a.card, label: a.label, text: group.members[i].row.text, sent: a.at, state: "sending" })));
+      add(answers.map((a, i) => ({ nonce: a.nonce, card: a.card, label: a.label, ...asked(group.members[i].row), sent: a.at, state: "sending" })));
       const nonces = answers.map((a) => a.nonce);
       void batchEnvelope(batchOf(d.id, answers), d.pair.privateKey)
         .then((e) => postEnvelope(ANSWERS_PATH, e))

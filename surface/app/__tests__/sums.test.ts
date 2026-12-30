@@ -1,4 +1,5 @@
 import { CHOICE_FIELDS, DUTY_FIELDS, OPTION_FIELDS, THING_FIELDS, type Duty, type Thing } from "../../shared/life";
+import { needs, type One } from "../src/life";
 import { hidden, hiddenDuty, isBlind, moneyOf, NO_NAME } from "../src/sums";
 
 // The marks alone, with no page: what passes of a thing, field by field. The secrets are a made-up word and a made-up number,
@@ -22,8 +23,8 @@ test("every field there is stands in one of the two lists, so a new one has to b
 });
 test("a thing with no mark is its part of life, its days and who has it; one marked name adds its name; one marked all is whole", () => {
   const none = hidden(thing());
-  expect(none).toEqual({ ...PLAIN, t: NO_NAME.farm, cut: "shut" });
-  expect(hidden(thing({ shows: "name" }), "open")).toEqual({ ...PLAIN, t: `Name ${both}`, cut: "open" });
+  expect(none).toEqual({ ...PLAIN, t: NO_NAME.farm, decideBy: "2027-02-03", cut: "shut" });
+  expect(hidden(thing({ shows: "name" }), "open")).toEqual({ ...PLAIN, t: `Name ${both}`, decideBy: "2027-02-03", cut: "open" });
   // Every field, a new one too, is out unless it is in the list written here.
   const made = Object.fromEntries([...THING_FIELDS, "later"].map((f) => [f, f === "a" ? "home" : both]));
   expect(kept(hidden(like<Thing>({ ...made, shows: undefined })))).toEqual([...Object.keys(PLAIN), "t", "cut"].sort());
@@ -33,11 +34,27 @@ test("a thing with no mark is its part of life, its days and who has it; one mar
   // A mark it doesn't know is none.
   expect(hidden(thing({ shows: "most" })).t).toBe(NO_NAME.farm);
 });
+test("of its choice only the last safe day passes, and only when it is a day", () => {
+  for (const safe of [both, NUM, `2027-02-03 ${NUM}`, "2027-13-99", "", undefined, 73915, ["2027-02-03"]]) expect(hidden(thing({ choice: { ...CHOICE, safe } })).decideBy).toBeUndefined();
+  expect(hidden(thing({ choice: undefined })).decideBy).toBeUndefined();
+});
+test("once he said none of them fits, a short one asks nothing more of him, near as its day is", () => {
+  const near = { who: "me", when: "now", by: "2027-01-05", guess: undefined, back: undefined, end: undefined, choice: { ...CHOICE, safe: "2027-01-05" } };
+  const asked = (over: object) => needs({ things: [hidden(like<One>({ ...thing(near), ...over }))], today: "2027-01-05" }).length;
+  expect([asked({}), asked({ told: true })]).toEqual([1, 0]);
+  expect(hidden(like<One>({ ...thing(near), told: both })).told).toBeUndefined(); // never words
+});
 test("a duty with no mark is its part of life", () => {
   const d = like<Duty>(Object.fromEntries([...DUTY_FIELDS, "later"].map((f) => [f, both])));
   expect(hiddenDuty({ ...d, a: "farm", sure: true, shows: undefined })).toEqual({ a: "farm", t: NO_NAME.farm, how: "The rest is locked", sure: true, cut: "shut" });
   expect(isBlind(hiddenDuty({ ...d, a: "farm", shows: undefined }))).toBe(true);
   expect(hiddenDuty({ ...d, shows: "all" })).toEqual({ ...d, shows: "all" });
+});
+test("everything of money's with a cost is on its page once, under one name", () => {
+  const it = (k: string, over: object) => thing({ k, a: "money", end: undefined, ended: undefined, back: undefined, by: undefined, choice: undefined, ...over });
+  const got = moneyOf([it("bare", {}), it("due", { by: "2027-01-09" }), it("pick", { choice: CHOICE }), it("both", { choice: CHOICE, by: "2027-01-09" }), it("free", { cost: undefined }), it("home", { a: "home" }), it("health", { a: "health" }), it("cain", { who: "cain" })], "2027-01-05");
+  const ks = (l: { k: string }[]) => l.map((t) => t.k).sort();
+  expect([ks(got.choose), ks(got.dated), ks(got.costs)]).toEqual([["both", "pick"], ["due"], ["bare", "cain", "home"]]);
 });
 test("while it is shut no thing counts as one with a cost, and nothing says there is one", () => {
   const open = { end: undefined, ended: undefined, back: undefined };

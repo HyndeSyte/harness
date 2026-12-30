@@ -269,7 +269,7 @@ describe("the real provider", () => {
   test("an ordinary tap: Sent at once, signed by this device's key, posted to /answers with the write header, kept in localStorage", async () => {
     const d = (await storedDevice()) as StoredDevice & { raw: Uint8Array };
     const ls = memoryStorage();
-    live({ store: { load: async () => d, save: async () => {}, clear: async () => {} }, ls }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
+    live({ store: { load: async () => d, save: async () => {}, clear: async () => {} }, ls }, boardOf({ waiting: [{ ...ROWS[0], about: "home" }, ...ROWS.slice(1)], devices: [{ id: d.id, label: "Chrome on Windows" }] }));
     await flush();
     // What Home shows is said to be seen, so it isn't told again in the morning (Alerts): the cards on it, no others.
     const cards = screen.getAllByTestId(/^wait-\d+$/).map((n) => n.getAttribute("data-testid")!.slice(5));
@@ -286,7 +286,7 @@ describe("the real provider", () => {
     expect(env.answer).toMatchObject({ card: card(1), choice: 0, label: "Yes", device: d.id, rev: "0123456789abcdef" });
     expect(await verifyDeviceSig(d.raw, bytesOf(env.answer), env.sig)).toBe(true);
     expect(text(`wait-${card(1)}-status`)).toMatch(/^Yes · Sent, waiting for home since /);
-    expect(JSON.parse(ls.getItem(PENDING_KEY)!)[0]).toMatchObject({ nonce: env.answer.nonce, card: card(1), state: "sent" });
+    expect(JSON.parse(ls.getItem(PENDING_KEY)!)[0]).toMatchObject({ nonce: env.answer.nonce, card: card(1), state: "sent", offer: { card: card(1), choices: [{ label: "Yes" }, {}] }, about: "home" }); // known by them once its row has left
   });
 
   test("a strong tap asks for the passkey inside the tap itself, with the answer's own challenge", async () => {
