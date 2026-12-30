@@ -264,7 +264,7 @@ describe("version 5: the waiting rows", () => {
   const row = (n: number, posted: string, item: string | null = null) => ({ text: `Question ${n}?`, link: `https://discord.com/channels/@me/${DM}/${String(200000000000000000n + BigInt(n))}`, posted, item });
   test("toBoard keeps rows that fit, and drops an item code no item has", () => {
     const b = toBoard({ made_at: "2026-12-03T12:00:00.000Z", items: [], themes: [], waiting: [row(1, "2026-12-03T10:00:00.000Z", "P9"), { text: "x", link: "https://evil.example/x", posted: "2026-12-03T10:00:00.000Z", item: null }] });
-    expect(b.waiting).toEqual([row(1, "2026-12-03T10:00:00.000Z", null)]);
+    expect(b.waiting).toEqual([{ ...row(1, "2026-12-03T10:00:00.000Z", null), about: "else" }]);
   });
   test("a version 4 board has none", () => {
     expect(toBoard({ made_at: "2026-12-03T12:00:00.000Z", items: [], themes: [] }).waiting).toEqual([]);

@@ -58,7 +58,8 @@ export function prove(credentials: Pick<CredentialsContainer, "get">, credential
 
 export type State = "shut" | "asking" | "failed" | "open";
 let state: State = "shut";
-export const lockNow = (): State => state; // asked as he taps, outside any drawing
+const now = (): State => state;
+export const lockNow = now; // asked as he taps, outside any drawing
 const hearing = new Set<() => void>();
 const set = (to: State) => {
   if (state === to) return;
@@ -69,7 +70,7 @@ const hear = (f: () => void) => {
   hearing.add(f);
   return () => void hearing.delete(f);
 };
-export const useLock = (): State => useSyncExternalStore(hear, lockNow, () => "shut");
+export const useLock = (): State => useSyncExternalStore(hear, now, () => "shut");
 export const shut = () => set("shut");
 let asked = 0;
 export async function unlock(ask: () => Promise<boolean>): Promise<void> {
@@ -78,7 +79,7 @@ export async function unlock(ask: () => Promise<boolean>): Promise<void> {
   set("asking");
   const yes = await ask().catch(() => false);
   // Shut again while it was asking: a late yes opens nothing, not even while a newer question stands.
-  if (mine === asked && lockNow() === "asking") set(yes ? "open" : "failed");
+  if (mine === asked && now() === "asking") set(yes ? "open" : "failed");
 }
 
 const COVER = "cover";
