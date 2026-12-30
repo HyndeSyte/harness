@@ -222,10 +222,10 @@ def test_a_new_symbol_under_a_known_signature_asks_and_is_never_learned(s):
 @pytest.mark.parametrize("line", [
     "Ms. Lane", "Mrs. D. Lane", "Dana Lane", "Dana", "Dana Lane, M.Ed.", "3rd Grade Teacher", "Grade 3 Teacher", "Assistant Principal", "Music Teacher | Band Director",
     "Room 12", "Rm. 4B - Building C", "555-0142", "Phone: (555) 555-0142 x12", "Office: 555.555.0142", "d.lane@maple.example", "Email: d.lane@maple.example",
-    "www.maple.example", "https://maple.example/",
+    "www.maple.example", "https://maple.example/", "Maple School", "Maple Hill Elementary School", "MAPLE HIGH SCHOOL", "Principal, Maple Elementary", "Teacher at Maple School",
     "Kindergarten", "Grades 3-5", "Class 3B", "Coach Lane"])
 def test_a_line_in_the_shape_of_a_signature_can_be_learned(line):
-    assert shaped([line], FROM)
+    assert shaped([line], FROM) is not any(x in line.casefold() for x in ("school", "elementary"))     # a school's name is not
 
 
 @pytest.mark.parametrize("line", [
