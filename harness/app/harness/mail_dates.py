@@ -262,12 +262,13 @@ FAMILY_CAL, UNCLEAR, GMAIL_CAL = "family", "unclear", "gmail"
 FAMILY_AUTO = "family_auto"
 _RETURN = re.compile(r"\b(returns?|refunds?)\b", re.I)
 # Review fix: what says return but isn't a purchase going back (a return to the office or school, a return flight, a
-# non-refundable offer, a price match, a warranty). Any of these in a title or its email's subject, and it isn't a
+# non-refundable offer, a price match, a warranty; since the fix round, a clinic, a doctor, a dentist, an appointment). Any of these in a title or its email's subject, and it isn't a
 # return.
 _NOT_RETURN = re.compile(
     r"\b(returns?\s+to\s+(the\s+)?(office|work|school|campus|class|duty)\b|"
     r"returns?\s+(flights?|trips?|journey|tickets?|travel|legs?|fares?)|non-?\s?refundable|"
-    r"price[\s-]*(match\w*|adjust\w*|protect\w*|guarantee\w*)|warrant(y|ies))\b", re.I)
+    r"price[\s-]*(match\w*|adjust\w*|protect\w*|guarantee\w*)|warrant(y|ies)|"
+    r"clinics?|doctors?|doctor's|dentists?|dentist's|dental|appointments?|appts?)\b", re.I)   # fix round: a clinic visit
 # Last round: tax wording, a fare, a flight, an upgrade, an offer, a trial or a membership in the title or the subject,
 # and it isn't a return.
 _VETO = re.compile(

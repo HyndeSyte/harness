@@ -777,3 +777,11 @@ def test_fix9_a_skipped_date_he_was_never_told_about_says_nothing(s):
                               "start": {"date": "2026-11-20"}, "end": {"date": "2026-11-21"}}
     order(s, "Your Walmart order", RETURN)
     assert told(s) == []
+
+
+@pytest.mark.parametrize("what", ["Return to clinic by", "Last day to return: clinic sample kit",
+                                  "Return by: doctor's referral", "Return by: dentist night guard",
+                                  "Return window: appointment"])
+def test_fix10_a_clinic_a_doctor_a_dentist_or_an_appointment_is_no_return(what):
+    assert not mail_dates.is_return("window_closes", "Your order", what)
+    assert not mail_dates.is_return("window_closes", "Your order", "Return by: Lamp", text=f"Re your {what[10:]}")
