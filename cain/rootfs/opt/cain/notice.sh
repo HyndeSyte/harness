@@ -183,12 +183,12 @@ GROUPS_ALL+=" siteanswers sitecalendar sitelist sitehouse houselist remindersoff
 # that one is kept, and the tick says it at 9 (tell); not when a removed device is still let in (let_in): that never waits.
 # site_page <kind>: a page sealed at home for his devices, his calendar, his open things (kind "site-list", group
 # "sitelist", link/life.ts) or his home's readings (kind "site-house", group "sitehouse"): one rule for all.
-site_page() { [ "$1" = site-calendar ] || [ "$1" = site-list ] || [ "$1" = site-house ]; }
+site_page() { [[ "$1" = site-@(calendar|list|house) ]]; }
 # let_in <kind> <cause>: true when the cause is that a device off his list is, or may be, still let in to the calendar the
 # site holds (link/calendar.ts REMOVED and UNSURE). It is about that device, not about an alarm being let through.
 let_in() { site_page "$1" && [[ "$2" = *"still open the last "@(calendar|list|readings)* ]]; }
 # The cause a removal's gives way to once the device is shut out (link/calendar.ts UNREAD).
-list_unread() { site_page "$1" && [[ "$2" = *"list of your devices"* ]]; }
+list_unread() { site_page "$1" && [[ "$2" = *"list "@(of your devices|at home)* ]]; }
 waits() {   # waits <kind> [cause]
   local h="${NOTICE_HOUR:-$(date +%-H)}"
   case "$1" in usage-most|signin-ends|surface-stopped|site-calendar|site-list|site-house|house-list) ! let_in "$1" "${2:-}" && { [ "$h" -lt 9 ] || [ "$h" -ge 21 ]; } ;; *) return 1 ;; esac
@@ -205,7 +205,7 @@ WAYBACK="The App keeps his link and the calendar App's cards running meanwhile, 
 ASKED_WHO="The stops were requested: a Restart or update from Home Assistant, a backup, an automation, the Supervisor's watchdog, or the App restarting itself. The Supervisor's log says who asked."
 group_of() {
   case "$1" in
-    breach|switch-stopped|switch-blocked|damaged|setup|restart|switch-restart|exited|held|self-restart) echo stop ;;
+    breach|switch-stopped|switch-blocked|damaged|setup|settings|restart|switch-restart|exited|held|self-restart) echo stop ;;
     session|channel|server-gone) echo session ;;
     switch-failed|switch-waits) echo switch ;;
     waiting) echo screen ;;
@@ -264,6 +264,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain is stopped: his saved start state is damaged, so he isn't started. $WAYBACK $DETAILS" ;;
     setup) T="Cain is stopped"
       M="Cain is stopped: his App's safety setup didn't check out at start, so he isn't started. The App checks again at each start. $WAYBACK $DETAILS" ;;
+    settings) T="Cain is stopped"
+      M="Cain is stopped: his managed settings in this update aren't the ones it was built with, so he isn't started. A fixed update brings him back by itself. $WAYBACK $DETAILS" ;;
     restart) T="Cain is stopped for a moment"
       M="Cain is stopped for a moment: his App is restarting itself to start him clean. Nothing for you to do." ;;
     switch-restart) T="Cain is stopped for a moment"
@@ -556,7 +558,7 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
   if h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
     # stop), the sign-in alarm and each site feed alarm (0.21.0): again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-ends|usage-*|frozen|frozen-*|surface-*|site-answers|site-calendar|site-list|site-house|house-list|reminders-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-ends|usage-*|frozen|frozen-*|surface-*|site-*|house-list|reminders-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       # One of his reminders' that his bot has is kept as taken before it goes: a kill on the way doesn't ring his phone twice.
       local was="$sent $fp"
       if [ "$G:$discord" = remindersoff:1 ]; then sent="$now"; fp="$(hash16 "$h")"; save || { sent="${was% *}"; fp="${was#* }"; missed="Home Assistant"; return 0; }; fi
@@ -757,7 +759,7 @@ missed() {   # tell reminder-missed [where to look]: 0 once his bot or Home Assi
 # replaced by the App stopping itself after it, say (C1 fourth outside round). Its repeats run
 # instead. The same rank, or a greater, replaces it.
 rank() {
-  case "$1" in breach) echo 6 ;; switch-stopped) echo 5 ;; switch-blocked|damaged) echo 4 ;; setup) echo 3 ;; exited) echo 2 ;;
+  case "$1" in breach) echo 6 ;; switch-stopped) echo 5 ;; switch-blocked|damaged) echo 4 ;; setup|settings) echo 3 ;; exited) echo 2 ;;
     held|switch-restart|session|channel|server-gone|self-restart|self-off|self-refused|self-loops|switch-waits|waiting|stalled|signin|phone|probe|needs-signin|api-down|restarts|self-loop|boots|asked-loop|start-loop|update-exits|update-unseen|update-boots|update-asked|update-starts|unseen-loop|turn-long|tampered|nginx|usage-limit|frozen|frozen-unhealed|frozen-again|frozen-tried|frozen-nostart) echo 1 ;; *) echo 0 ;; esac
 }
 tell() {   # tell <kind> [cause] [ref]

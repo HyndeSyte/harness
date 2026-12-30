@@ -1134,7 +1134,12 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      place of item and set for a thing with no item; `"was": "L012"` when an item goes on under a new id.
      Write it when the item is made or moves, in plain words for someone who forgot it: who has the next move
      (`who`: me is him, cain, or wait with `whom`), what that move is (`next`), and a day (`by`) only if there is one.
-     A field with nothing behind it stays out. Closing the item, or taking it out of state/later.md, ends its thing;
+     A field with nothing behind it stays out.
+     `shows` is your mark for what he may see while his page is locked: `all` when no amount of money is anywhere in
+     the thing, its cost and choice too, `name` when none is in `t` (only that is seen then), left out when even `t`
+     has one. Read the whole thing before you set it: digits, words ("forty a week") and a range are all
+     amounts, and no code checks you. Change any of its words and the mark goes, so send it again; the outcome names
+     each id with no mark, and until it has one he sees only its area and days. Closing the item, or taking it out of state/later.md, ends its thing;
      let go rather than finished, send `"end": "gone"` with it.
 
    Holds and notes (see Who holds what):
