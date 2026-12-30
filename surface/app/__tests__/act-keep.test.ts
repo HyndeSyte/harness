@@ -145,7 +145,7 @@ describe("what can't be read or written", () => {
     const p = await old.tapped(), q = await now.tapped(), all = [...ls.m];
     for (const x of [p, q, old.open(), now.open()]) {
       await x.look();
-      expect([x.list().length, x.trouble().unread]).toEqual([1, 0]);
+      expect([x.list().length, x.trouble().unread]).toEqual([1, []]);
     }
     expect([...ls.m]).toEqual(all);
     forgetActs(ls, old.me.id);
@@ -166,20 +166,20 @@ describe("what can't be read or written", () => {
     await p.look();
     expect([gone, t.w.posts.length, p.list().length]).toEqual([true, 0, 0]);
   });
-  test("one of its own that it can't read stays and is counted; any goes once no device could still want it", async () => {
+  test("one of its own that it can't read stays and is named; any goes once no device could still want it", async () => {
     const ls = store(), t = await world(ls), other = await world(ls, await device("a"));
     t.w.net = other.w.net = async () => OFF;
     await other.tapped();
     const p = await t.tapped(), name = [...ls.m.keys()].find((k) => k.includes(t.me.id))!;
     ls.m.set(name, JSON.stringify({ ...JSON.parse(ls.m.get(name)!), ct: "AAAA" }));
     await p.look();
-    expect([p.list().length, p.trouble().unread, ls.m.size]).toEqual([0, 1, 2]);
+    expect([p.list().length, p.trouble().unread, ls.m.size]).toEqual([0, [name], 2]);
     t.w.now += 59 * DAY;
     await p.look();
     expect(ls.m.size).toBe(2);
     t.w.now += 2 * DAY;
     await p.look();
-    expect([p.trouble().unread, ls.m.size]).toEqual([0, 0]);
+    expect([p.trouble().unread, ls.m.size]).toEqual([[], 0]);
   });
   test("a full store: nothing is sent, he is told, and it is tried again in a minute", async () => {
     const t = await world();

@@ -79,8 +79,9 @@ export interface ActDeps {
 // kept: on its way. waits: one for this thing is already on its way, or its word isn't on the list yet. full: this device
 // couldn't write it down, so nothing was sent.
 export type Tapped = "kept" | "waits" | "full";
-// unread: how many of this device's taps are here and can't be read. unsaved: the last thing to write down wouldn't go.
-export interface Trouble { unread: number; unsaved: boolean }
+// unread: this device's taps that are here and can't be read, by the name each is stored under. unsaved: the last thing to write down wouldn't go.
+export interface Trouble { unread: readonly string[]; unsaved: boolean }
+export const TOLD_KEY = "heycain-taps-unread"; // the ones he was told of and closed (src/components/TapTrouble.tsx)
 
 const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 const undoes = (r: Kept): string | null => (r.on.act === "undo" ? r.on.undoes : null);
@@ -94,7 +95,7 @@ export class ActKeep {
   private turn: Promise<unknown> = Promise.resolve();
   private keyed: Promise<CryptoKey> | null = null;
   private hearing = new Set<() => void>();
-  private bad: Trouble = { unread: 0, unsaved: false };
+  private bad: Trouble = { unread: [], unsaved: false };
   private failedAt = 0; // when a write last failed
   constructor(private d: ActDeps) {}
 
@@ -108,7 +109,7 @@ export class ActKeep {
   trouble = (): Trouble => this.bad;
   private tell(more: Partial<Trouble>) {
     const to = { ...this.bad, ...more };
-    if (to.unread === this.bad.unread && to.unsaved === this.bad.unsaved) return;
+    if (same(to.unread, this.bad.unread) && to.unsaved === this.bad.unsaved) return;
     this.bad = to;
     this.hearing.forEach((f) => f());
   }
@@ -124,13 +125,16 @@ export class ActKeep {
 
   private key(): Promise<CryptoKey> {
     const { box } = this.d.sender;
-    return (this.keyed ??= rawOf(box.publicKey).then((raw) => agreed(box.privateKey, raw, enc.encode("heycain-act-kept"), "heycain-act-kept")));
+    return (this.keyed ??= rawOf(box.publicKey).then((raw) => agreed(box.privateKey, raw, enc.encode("heycain-act-kept"), "heycain-act-kept")).catch((e) => {
+      this.keyed = null; // the next try makes it anew
+      throw e;
+    }));
   }
   private async read(): Promise<Kept[]> {
     const { ls, now } = this.d;
     const out: Kept[] = [];
     if (!ls) return [...this.all];
-    let unread = 0;
+    const unread: string[] = [];
     const mine = this.name("");
     for (const name of namesOf(ls)) {
       const raw = ls.getItem(name), id = name.slice(mine.length), own = name.startsWith(mine);
@@ -142,7 +146,7 @@ export class ActKeep {
         rec = isKept(body) ? { ...body, id } : null;
         if (!rec) {
           if (typeof box?.w === "number" && now() - box.w > DEAD_MS) ls.removeItem(name);
-          else if (own) unread++;
+          else if (own) unread.push(name);
           continue;
         }
       }
