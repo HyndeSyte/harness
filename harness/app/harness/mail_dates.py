@@ -1051,6 +1051,17 @@ def _names(text: str) -> frozenset[str]:
 
 
 _GENERIC_STEMS = frozenset(_stem(w) for w in _GENERIC)
+# Fix round: the words that name a store or a return, never the item: the known stores' names (STORE_SENDERS, and the
+# words of the two-word ones) and the generic return words (_GENERIC_RETURN).
+_NOT_ITEM = frozenset(_stem(w) for w in _GENERIC_RETURN | {d.split(".")[0] for d in STORE_SENDERS}
+                      | {"best", "buy", "home", "depot", "old", "navy", "sam's", "sams", "club", "label"})
+
+
+def _item_names(text: str) -> frozenset[str]:
+    """Fix round: which item a return names: the names after its last colon ("Amazon return window: Lamp" is Lamp), or
+    of all of it, without a store's name or a return word ("Lamp return", "Return the lamp")."""
+    part = (text or "").rpartition(":")[2] if ":" in (text or "") else text or ""
+    return frozenset(n for n in _names(part) if n not in _NOT_ITEM)
 
 
 def _slot_names(text: str, owner: str = "") -> frozenset[str]:
@@ -1997,7 +2008,7 @@ class MailDates:
         pass finds it."""
         for k, seen in days.items():
             if seen is not None and (k == day or (isinstance(k, tuple) and k[0] == day)):
-                seen.append((summary, start))
+                seen.append((summary, start, True))    # fix round: marked as this pass's own (_there)
 
     def _family_wait(self, row, f: Found, why: str, maybe: bool | None = None) -> None:
         """Review fix: a return date Family can't take now waits, with why. Once it has waited FAMILY_WAIT_TELL, or its
@@ -2063,8 +2074,20 @@ class MailDates:
         is the school's "Celebration of Learning")."""
         mine = _names(row["what"])
         at = row["at"] if "at" in row.keys() else None
-        for summary, when in on_day:
-            if mine & _names(summary):
+        # Fix round: a return (on Family, or one with a return in its name on his Gmail), and anything just written in
+        # this pass (_seen_on), is the same only when its item matches after the store's name, or the whole title
+        # does: one store's second return that day ("Amazon return window: Shoes" after "...: Lamp") still lands, and
+        # two dates of one pass that both landed before still do.
+        strict = row["cal"] == FAMILY_AUTO or bool(_RETURN.search(row["what"] or ""))
+        whole = {(row["what"] or "").strip().casefold(), title(Found(row["what"], date.min, row["kind"])).casefold()}
+        items = _item_names(row["what"])
+        for summary, when, *fresh in on_day:
+            if strict or fresh:
+                if (summary or "").strip().casefold() in whole or (items and items == _item_names(summary)):
+                    return True
+                if fresh:
+                    continue
+            elif mine & _names(summary):
                 return True
             if at and when is not None and when.astimezone(ZoneInfo(self.tz)).strftime("%H:%M") == at:
                 return True
@@ -2203,10 +2226,17 @@ class MailDates:
         on one renewal): once. Same day and kind, and a name in common: "Pay water bill" and
         "Pay electric bill" are two. Compared with what's live or found before it."""
         mine = _names(row["what"])
+        strict = row["cal"] == FAMILY_AUTO or bool(_RETURN.search(row["what"] or ""))
+        items = _item_names(row["what"])
         for other in self.ledger.db.execute(
                 "SELECT * FROM mail_dates WHERE day=? AND kind=? AND key<>? AND (state='live'"
                 " OR (state='found' AND rowid<(SELECT rowid FROM mail_dates WHERE key=?)))",
                 (row["day"], row["kind"], row["key"], row["key"])):
+            if strict:                         # fix round: a return is the same only by its item (_there)
+                if (row["what"] or "").strip().casefold() == (other["what"] or "").strip().casefold() or (
+                        items and items == _item_names(other["what"])):
+                    return True
+                continue
             if mine & _names(other["what"]) and not (row["cal"] == FAMILY_CAL and (    # two children's conferences
                     other["message_id"] == row["message_id"] or _at(row) and _at(other) and _at(row) != _at(other))):
                 return True

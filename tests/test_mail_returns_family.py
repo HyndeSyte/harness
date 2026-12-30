@@ -602,3 +602,48 @@ def test_fix5_a_refund_only_generic_title_is_no_return(s, what):
 
 def test_fix5_a_generic_title_that_says_return_still_counts():
     assert mail_dates.is_return("window_closes", "Your order", "Return refund window")
+
+
+def two_mails(s, *mails):
+    """Two emails read in one pass."""
+    for subject, items in mails:
+        n = len(s.inbox.mail) + 1
+        s.inbox.mail[n] = raw(n, subject, "Return by Nov 20, 2026.\n\n" + ORDER_TEXT, AMAZON, name="Shop", hello="")
+        s.engine.answers[subject] = items
+    s.clock.advance(minutes=6)
+    for _ in range(4):
+        tick(s, minutes=2)
+
+
+LAMP, SHOES = window("Amazon return window: Lamp"), window("Amazon return window: Shoes")
+
+
+def test_fix6_two_returns_from_one_store_on_one_day_both_land_on_family(s):
+    two_mails(s, ("Your Amazon order", [LAMP]), ("Your other Amazon order", [SHOES]))
+    assert family(s) == ["20261120 Last day: Amazon return window: Lamp", "20261120 Last day: Amazon return window: Shoes"]
+    said = "\n".join(text for text, _ in told(s))
+    assert "Amazon return window: Lamp" in said and "Amazon return window: Shoes" in said
+    assert {v[1] for v in rows(s).values()} == {"live"}
+
+
+def test_fix6_two_returns_from_one_store_on_one_day_both_land_on_gmail_too(s):
+    s.md.family_on = lambda: False
+    two_mails(s, ("Your Amazon order", [LAMP]), ("Your other Amazon order", [SHOES]))
+    assert s.google.titles() == ["Last day: Amazon return window: Lamp", "Last day: Amazon return window: Shoes"]
+
+
+def test_fix6_one_already_on_family_from_another_day_pass_still_lands(s):
+    order(s, "Your Amazon order", LAMP, frm=AMAZON)
+    order(s, "Your other Amazon order", SHOES, frm=AMAZON)
+    assert len(family(s)) == 2
+
+
+def test_fix6_two_gmail_dates_of_one_pass_with_a_name_in_common_both_land_as_before(s):
+    two_mails(s, ("Your Amazon card statement", [item("Amazon card payment", "2026-11-20", kind="deadline", school=False)]),
+              ("Your Amazon delivery", [item("Amazon delivery: Rug", "2026-11-20", kind="event", school=False)]))
+    assert s.google.titles() == ["Due: Amazon card payment", "On: Amazon delivery: Rug"]
+
+
+def test_fix6_the_same_return_named_twice_is_still_one():
+    assert mail_dates._item_names("Last day: Walmart return window: Lamp") == mail_dates._item_names("Return the lamp")
+    assert mail_dates._item_names("Lamp return") == frozenset({"lamp"})
