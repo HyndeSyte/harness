@@ -1,6 +1,6 @@
 // A question of his with its options, as the decision page says it. Plain functions. It says only what the record holds:
 // no pick is said as no pick, with what isn't known, and a bar is drawn only where every option gives one plain number.
-import { dueLine, onDay, moveLine, type One } from "./life";
+import { dayLines, onDay, moveLine, type One } from "./life";
 import { word } from "./time";
 
 type Choice = NonNullable<One["choice"]>;
@@ -11,7 +11,7 @@ const told = (s: string | null | undefined) => s?.trim().replace(/\.$/, "").trim
 export function decideHead(t: One, today: string): { finding: string; sub: string } {
   const c = t.choice;
   // Here short (src/sums.ts): whether a question is open in it isn't known, so nothing is said of one.
-  if (t.cut) return { finding: t.t, sub: t.end ? moveLine(t, today) : (dueLine(t, today) ?? "") };
+  if (t.cut) return { finding: t.t, sub: t.end ? moveLine(t, today) : dayLines(t, today).join(". ") };
   if (!c || t.end) return { finding: t.t, sub: t.end ? moveLine(t, today) : "There is no question open here." };
   const pick = c.pick === undefined ? undefined : c.opts[c.pick];
   if (pick) return { finding: `${t.who === "cain" ? "Cain's pick so far" : "Cain's pick"}: ${pick.t}`, sub: c.q };

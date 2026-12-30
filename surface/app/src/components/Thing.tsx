@@ -6,7 +6,7 @@ import { StyleSheet, View } from "react-native";
 import { useActs } from "../acts";
 import { todayAt } from "../calendar";
 import { useNow } from "../data";
-import { AREA_NAMES, dueLine, facts, isUp, moveLine, saidLine } from "../life";
+import { AREA_NAMES, dayLines, facts, isUp, moveLine, saidLine } from "../life";
 import { useThings } from "../life-now";
 import { isLocked, useLock } from "../lock";
 import { useLook } from "../look";
@@ -70,7 +70,7 @@ export function ThingSheet({ k }: { k: string }) {
       <Say as="strong" style={styles.gap} testID="thing-move">
         {moveLine(t, today)}
       </Say>
-      {[t.end ? null : dueLine(t, today), saidLine(t, today)].map((l) => (l ? <Say key={l}>{l}</Say> : null))}
+      {[...(t.end ? [] : dayLines(t, today)), saidLine(t, today)].map((l) => (l ? <Say key={l}>{l}</Say> : null))}
       {t.about ? <Say style={styles.gap}>{t.about}</Say> : null}
       <LockedSums of={[t]} />
       {can.length ? (
