@@ -90,8 +90,8 @@ export function bindDay(t: One): string | null {
 // The next day it has: the soonest still ahead of that safe day and its own last day, so one gone by never hides the other.
 // With none ahead, the latest gone one.
 export function nextDay(t: One, today: string): string | null {
-  const [first, by] = [bindDay(t), t.guess ? null : (t.by ?? null)];
-  return first && first < today && by ? by : first;
+  const days = [safeDay(t), t.guess ? null : (t.by ?? null)].filter((d): d is string => !!d).sort();
+  return days.find((d) => d >= today) ?? days[days.length - 1] ?? null;
 }
 // The soonest first, by the day that binds, else by a guessed one.
 export const byDay = (a: One, b: One) => (bindDay(a) ?? a.by ?? LAST).localeCompare(bindDay(b) ?? b.by ?? LAST);
@@ -107,10 +107,11 @@ export function dueLine(t: Thing, today: string): string | null {
   return t.guess ? `Around ${day}, a guess` : `Due ${day}`;
 }
 const safeLine = (safe: string, today: string) => `${safe < today ? "The last safe day was" : "Decide by"} ${onDay(safe, today)}`;
-// The day that binds, in words, then its own last day when that is another. A choice's day says what to do by it.
+// The day that binds, in words, then its own last day when that is another. A choice's day says what to do by it, and is named
+// too where it is the next one with its own last day gone by.
 export function dayLines(t: One, today: string): string[] {
   const safe = safeDay(t);
-  const first = safe && bindDay(t) === safe ? safeLine(safe, today) : null;
+  const first = safe && (bindDay(t) === safe || nextDay(t, today) === safe) ? safeLine(safe, today) : null;
   return [first, t.by === safe ? null : dueLine(t, today)].filter((l): l is string => !!l);
 }
 // In a row, where there is room for one. One gone by leaves room for the next, which is still to come.
@@ -278,6 +279,7 @@ export const FIRST = 3;
 export interface Waiting {
   id: string;
   title: string;
+  line?: string | null; // where they are, when that isn't here
   bare?: true; // it says only that there are some, so all of it can be read aloud
   many?: number; // how many it stands for, when that is more than itself
 }
@@ -304,7 +306,7 @@ export interface NeedsOf {
 export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[] {
   const week = plusDays(today, 7);
   const rank = (due: string | null, other: number) => (due && due >= today && due <= week ? 0 : due && due < today ? 1 : other);
-  const out: Ranked[] = asks.map((a) => ({ id: `ask-${a.id}`, from: "ask", ref: a.id, title: a.title, line: null, due: null, aloud: a.bare ? a.title : "A question from Cain", rank: 2, ...(a.many ? { many: a.many } : null) }));
+  const out: Ranked[] = asks.map((a) => ({ id: `ask-${a.id}`, from: "ask", ref: a.id, title: a.title, line: a.line ?? null, due: null, aloud: a.bare ? a.title : "A question from Cain", rank: 2, ...(a.many ? { many: a.many } : null) }));
   const shut = new Map<AreaId, Ranked>();
   for (const t of things) {
     // Answered here already, or not his move, or nothing about it is near.
@@ -313,7 +315,7 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
     const time = timeOf(t, today);
     if (time !== "now" && time !== "week" && !(due && due <= week)) continue;
     const gone = bind && bind < today ? bind : null;
-    // Its own last day inside the week says more than a safe day just past; one further off says less.
+    // A next day inside the week says more than one just past; one further off says less.
     const r = rank(gone && due! > week ? gone : due, time === "now" ? 4 : 6);
     const past = bind && bind <= today ? { late: true as const } : null;
     if (isPrivate(t.a)) {

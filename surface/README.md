@@ -1068,13 +1068,16 @@ question Cain is still preparing says the choice is his, and what Cain is findin
 ### The lock
 
 Health opens with Face ID or Windows Hello (`app/src/lock.ts`, `app/src/components/Lock.tsx`): its page, its set-aside list, a
-health thing's decision and sheet, and the older `/area/health` and an item's sheet. What may hold an amount of money is behind
+health thing's decision and sheet, and the older `/area/health` and an item's sheet. So does the sheet of any item that waits on
+him (an item has no mark of its own), and the message to Cain about a health item or one of those, which once locked stays so while
+it is up. In the conversation with Cain, a line about anything but an item the board has as neither says only "About something that
+is locked." What may hold an amount of money is behind
 the same lock (Amounts of money, below). It asks for the passkey the device already answers with, by its id and
 with verification required, and checks the site, the question, the passkey and the "present" and "verified" marks in what
 comes back. No new key, nothing stored, and nothing is sent anywhere. Open is held in memory: closing the site shuts it, and so do
-two minutes away, five minutes in view with no touch, key, scroll or pointer move, and this device's passkey going or changing. The message to Cain about a health item is behind it too, and what
-he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button. With no passkey on the device it says so and stays shut;
-there is no other way in. A locked page is given nothing of what it hides. While the site is out of sight and the lock is open, a
+two minutes away, five minutes in view with no touch, key, pointer or focus move (a scroll counts only just after one: a page
+moves itself too), and this device's passkey going or changing. What he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button. With no passkey on the device it says so and stays shut;
+there is no other way in: such a device can't open the sheets, the messages or the lines above. A locked page is given nothing of what it hides. While the site is out of sight and the lock is open, a
 plain cover hides the page, so the phone's app switcher has only that to picture, if the browser draws it in time.
 
 - **It protects** against someone holding his phone while it is unlocked.
@@ -1091,13 +1094,13 @@ goes by the mark alone. No code reads his words to look for an amount.
 
 - **Marked `all`**: nothing in it is an amount, so it is there whole and can be answered. **Marked `name`**: its name, its days and
   who has it. **No mark**: only its part of life ("Something for the house"), its days and who has it. The row says no more
-  than that. Each page with such a row says once, over one button, that some of it is locked, counting only rows in view
-  where it counts, and a tap on the row opens the thing and asks for Face ID. A regular job is seen only with the mark `all`.
+  than that. Each page with such a row says once, over one button, that some of it is locked, counting only the rows in view
+  where it counts (one row for five questions is one), and a tap on the row opens the thing and asks for Face ID. A regular job is seen only with the mark `all`.
 - **A choice's last safe day** is one of those days, so what is short still comes up in time. It passes only as a checked date
   (`decideBy`), never as words. Every page, order and line goes by the earliest day that binds (`bindDay` in `app/src/life.ts`): the
   firm last day, or "Decide by" the safe day of a choice still open. A thing put off is back on that day too. A safe day gone by
-  never hides a last day still ahead: Load's nearest day and Today go by the soonest one still to come (`nextDay`), and the line
-  and what is read out name that same thing and day.
+  never hides a last day still ahead, nor the other way round: Load's nearest day and Today go by the soonest one still to come
+  (`nextDay`), and the line and what is read out name that same thing and day.
 - **What is short takes no tap** but the one that opens it. That is asked where the button is drawn and again as he taps.
 - **Today, Load and the house page stay short after it opened**, and so does what is read aloud. A row there opens the thing's own
   sheet, which has the rest. The money page, a part's page, what is set aside, a decision and a sheet have all of it while it is open.
@@ -1110,7 +1113,8 @@ what stands on the older pages, apart from the questions, nor the Mail page.
 #### Cain's questions
 
 A question comes with no mark. It is never tied to a thing by its words, so while the lock is shut none is read or answered: all of
-them are one row, "Cain has a question" or how many, with the way to open the lock. Those held only in Discord are in that number. An answer he gave whose question has left
+them are one row, "Cain has a question" or how many, with the way to open the lock. Those held only in Discord are in that number:
+the box says how many, and Open in Discord stands there whatever Face ID did. With only those, neither the box nor Today offers Face ID. An answer he gave whose question has left
 says only how it went, in the page's own words. A tap is asked about again as it is made. A thing on his list stands on its own
 mark, and the same matter as a thing and as a question is two rows.
 
@@ -1140,14 +1144,15 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
   that is somewhere to be with no drive on the calendar. Every other place is hatched and says why: a workday, an evening, a Family
   thing not marked his, an old copy. The picture is there at first; "Exact times" opens the hours of each place, why one isn't
   sure, and how many regular jobs the list gives no hours.
-- **The weeks ahead** counts hours the calendar has, his and work, each hour once. What is due with no hours given is said as that.
-  The picture has every week, and "Week by week" opens the words, with the way to `/days`. Hours on the work calendar are called
+- **The weeks ahead** counts hours the calendar has, his and work, each hour once. A day that is all day on the work calendar is in no sum, and is said beside it. What is due with no hours given is said as that.
+  The picture has every week, and "Week by week" opens the words, with the way to `/days`; its row says how many days are blocked all day and not counted. Hours on the work calendar are called
   busy there, never his week at work. In words only a week with something in it stands alone; quiet ones next to each other share a line.
 - **What doesn't fit** is two of his own things at one time, one due before it comes back, and what is past its day. A clash with
   work isn't one: work shares only its busy times, and his own things are often held there too.
-- **Last days** are real ones only: three rows, then one that says how many more and opens them, guesses last and called that. A thing put off past its real last day isn't put off.
+- **Last days** are real ones only: three rows, then one that says how many more, names the nearest day among them and opens them, guesses last and called that. What is due in seven days with no hours is said outside it. A thing put off past its real last day isn't put off.
 - **What is set aside** is two rows: how many have a day, which opens the next five and then leads to `/aside/all`, and how many
-  have none, which leads there. A fold's number is always what is under it.
+  have none, which leads there. A fold's number is always what is under it, and what it holds back about the
+  page's own numbers is on its row. A second press within 300 ms is the same one. A locked row is its name and its day.
 - With a calendar unread, or an old copy, no week is said to be all there is: "but some may be missing".
 - **Health** is one row that leads to its own page, always there, whatever it holds. Nothing here says it has a day, a count or a
   regular job, locked or open. A thing not marked `all` is short, as on Load. An event shows as his calendar names it, but
@@ -1160,8 +1165,8 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
 
 `/house` (`app/src/app/house.tsx`) leads with one finding about the home, then what is off, a tile for each room, unit and tent, the
 measured plugs, and what is open at home. `/room/<n>` is one room: each reading's last day or week as a line, and what a plug used.
-A plug whose watts were nothing all week or longer, its meter standing still, is on something it can't measure: it says only that it is reachable, and that
-whether it is on isn't known, since a switch's own state doesn't come here yet.
+A plug that has measured nothing, no watts in all its readings and nothing on its meter, says that no power was measured, in the last week or
+yet, and that whether it is on isn't known, since a switch's own state doesn't come here yet.
 The words and the lines are worked out in `app/src/house.ts` from the sealed readings (`shared/house.ts`, opened by
 `app/src/house-live.ts` the way the life list is). They show and never control.
 

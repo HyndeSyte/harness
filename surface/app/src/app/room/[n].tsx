@@ -8,7 +8,7 @@ import { Head, Page, useContent } from "../../components/Page";
 import { Press } from "../../components/Press";
 import { Say } from "../../components/Say";
 import { useNow } from "../../data";
-import { UNMEASURED, isAir, isPlug, isUnmeasured, outOf, quiet, roomAt, roomHead, say, series, silentLine, unitLine, usedLine, usual, type Range, type Room, type Shown, type Spot } from "../../house";
+import { UNMEASURED, isAir, isPlug, isUnmeasured, outOf, quiet, roomAt, roomHead, say, series, silentLine, unitLine, unmeasuredLine, usedLine, usual, type Range, type Room, type Shown, type Spot } from "../../house";
 import { useHouse } from "../../house-live";
 import { useLook } from "../../look";
 import { READINGS } from "../../no-list";
@@ -25,7 +25,7 @@ export default function RoomPage() {
   return (
     <Page finding={head.finding} sub={head.sub} testID="room">
       <OldList live={live} body={live.body} now={now} words={READINGS} />
-      <Whole key={room.name} h={live.body} room={room} now={now} />
+      <Whole key={room.name} h={live.body} room={room} now={now} told={head.sub === UNMEASURED} />
     </Page>
   );
 }
@@ -36,7 +36,8 @@ const RANGES: { id: Range; name: string }[] = [
 ];
 const NAMES: Record<Shown, string> = { temp: "Temperature", humid: "Humidity", power: "Power", energy: "Used each day" };
 
-function Whole({ h, room, now }: { h: House; room: Room; now: Date }) {
+// told: the line at the top already says that the plug here measured nothing.
+function Whole({ h, room, now, told }: { h: House; room: Room; now: Date; told: boolean }) {
   const look = useLook();
   const { width, two } = useContent();
   const [range, setRange] = useState<Range>("day");
@@ -70,25 +71,21 @@ function Whole({ h, room, now }: { h: House; room: Room; now: Date }) {
           ))}
         </View>
       ) : null}
-      {room.spots.map((s, i) => (isAir(s) || isPlug(s) ? <Lines key={i} h={h} s={s} range={range} now={now} width={each} named={several || s.name !== room.name} /> : null))}
+      {room.spots.map((s, i) => (isAir(s) || isPlug(s) ? <Lines key={i} h={h} s={s} range={range} now={now} width={each} named={several || s.name !== room.name} told={told} /> : null))}
     </View>
   );
 }
 
-function Lines({ h, s, range, now, width, named }: { h: House; s: Spot; range: Range; now: Date; width: number; named: boolean }) {
+function Lines({ h, s, range, now, width, named, told }: { h: House; s: Spot; range: Range; now: Date; width: number; named: boolean; told: boolean }) {
   const look = useLook();
-  if (isUnmeasured(s))
-    return named ? (
-      <View testID={`spot-${s.name}`}>
-        <Head>{s.name}</Head>
-        <Say>{`${silentLine(h, s.power!, now) ?? "Reachable"}. ${UNMEASURED}`}</Say>
-      </View>
-    ) : null;
-  const shown: [Shown, HouseRead | undefined][] = [["temp", s.temp], ["humid", s.humid], ["power", s.power], ["energy", range === "week" ? s.energy : undefined]];
+  const blank = isUnmeasured(s); // its plug has no watts, meter or line to draw; what else is by its name does
+  if (blank && told && !named) return null;
+  const shown: [Shown, HouseRead | undefined][] = [["temp", s.temp], ["humid", s.humid], ["power", blank ? undefined : s.power], ["energy", !blank && range === "week" ? s.energy : undefined]];
   return (
     <View testID={`spot-${s.name}`}>
       {named ? <Head>{s.name}</Head> : null}
-      {s.energy ? (
+      {blank ? <Say style={{ marginTop: named ? 0 : 18 }} testID="blank">{`${silentLine(h, s.power!, now) ?? unmeasuredLine(s)}. ${UNMEASURED}`}</Say> : null}
+      {s.energy && !blank ? (
         <Say style={{ marginTop: named ? 0 : 18 }} testID="used">
           {[silentAt(h, s.energy, now.getTime()) ? `Meter: ${silentLine(h, s.energy, now)!.toLowerCase()}.` : null, usedLine(h, s.energy, now)].filter(Boolean).join(" ")}
         </Say>

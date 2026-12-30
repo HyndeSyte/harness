@@ -3,7 +3,7 @@
 import type { DaysAhead } from "../../shared/calendar";
 import { AGAIN, awayLine, calendarNotice, clash, cut, dayHeading, dayHere, dayOf, entries, isStreet, missing, nextOf, opens, over, plusDays, stale, stamp, todayAt, whole, type Day, type Entry } from "./calendar";
 import { counted, needTitle, type Need } from "./life";
-import { notice, type NoticeAction } from "./model";
+import { moreLine as moreInDiscord, notice, type NoticeAction } from "./model";
 import { clock, longDate, madeWhen } from "./time";
 
 export interface Sky {
@@ -84,10 +84,11 @@ export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boo
 }
 
 // The screen's words for the ear. What may be missing comes before what was found. Money and health are never in it, and what is left out is said to be on the screen.
-export function spoken(sky: Sky, needs: readonly Need[], shown: number, known: boolean, note: string | null, unchecked: string | null = null, count = counted(needs)): string {
+// more: how many of the count are only in Discord.
+export function spoken(sky: Sky, needs: readonly Need[], shown: number, known: boolean, note: string | null, unchecked: string | null = null, count = counted(needs), more = 0): string {
   const said = needs.slice(0, shown).flatMap((n) => (n.aloud ? [/[.?!]$/.test(n.aloud) ? n.aloud : `${n.aloud}.`] : []));
   const same = said.filter((s, i) => said.indexOf(s) === i);
-  return line(note, ...sky.gaps, sky.aloud, unchecked, (!unchecked || !!needs.length) && `${needsHead(count, known, !unchecked)}.`, ...same, same.length < needs.length && "The rest is on the screen.");
+  return line(note, ...sky.gaps, sky.aloud, unchecked, (!unchecked || !!count) && `${needsHead(count, known, !unchecked)}.`, ...same, same.length < needs.length && "The rest is on the screen.", !!more && moreInDiscord(more));
 }
 
 // --- the day strip -----------------------------------------------------------------------------------------------
@@ -99,7 +100,7 @@ export interface Mark {
   k: string;
   x: number;
   w: number;
-  label: string | null; // "Next 10:00" on the one still to start, and a small dot for each other: a bare time says nothing
+  label: string | null; // "Next 10:00" on the first still to start, and a small dot for each other: a bare time says nothing
   past: boolean;
 }
 export interface Strip {
@@ -117,10 +118,9 @@ export function stripOf(day: Day, now: Date, width: number, scale = 1): Strip | 
   const z = Math.min(day.to, Math.max(day.from + 22 * HOURS, ...timed.map((e) => e.to)));
   const x = (ms: number) => (Math.min(Math.max(ms, a), z) - a) / (z - a) * width;
   const works = timed.filter((e) => e.work).map((e) => ({ x: x(e.from), w: Math.max(6, x(e.to) - x(e.from)) }));
-  const pill = Math.round(86 * scale);
-  // The time is said of one: what the heading names while it is still to start, work too, else the first still to start.
-  const named = nextOf(day, now);
-  const next = named && named.from > t ? named : timed.filter((e) => !e.work && e.from > t).sort((p, q) => p.from - q.from)[0];
+  const pill = Math.min(Math.round(86 * scale), width - 8);
+  // The time is said of one: the first still to start, work too, and his own where both start at once. The heading may name another.
+  const next = timed.filter((e) => e.from > t).sort((p, q) => p.from - q.from || Number(p.work) - Number(q.work))[0];
   const put = timed
     .filter((e) => !e.work || e === next)
     .map((e): Mark => {

@@ -11,7 +11,7 @@ import { Press } from "../components/Press";
 import { Say } from "../components/Say";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
-import { houseHead, isUnmeasured, offOf, outOf, plugs, rooms, say, series, silentLine, tiles, unitLine, usual, type Shown, type Tile } from "../house";
+import { houseHead, isUnmeasured, offOf, outOf, plugs, rooms, say, series, silentLine, tiles, unitLine, unmeasuredLine, usual, type Shown, type Tile } from "../house";
 import { useHouse } from "../house-live";
 import { lanes } from "../life";
 import { useThings } from "../life-now";
@@ -72,7 +72,7 @@ function Glance({ h, now }: { h: Readings; now: Date }) {
           {measured.map(({ room, spot }, i) => {
             const r = spot.power ?? spot.energy!;
             const silent = silentLine(h, r, now);
-            return <OpenRow key={i} name={spot.name} under={room.name === spot.name ? null : room.name} line={silent ?? (isUnmeasured(spot) ? "Reachable, on or off not known" : spot.power ? say("power", r.val!) : "Its meter only")} last={i === measured.length - 1} onPress={() => go(room.n)} testID={`plug-${i}`} />;
+            return <OpenRow key={i} name={spot.name} under={room.name === spot.name ? null : room.name} line={silent ?? (isUnmeasured(spot) ? `${unmeasuredLine(spot)}, on or off not known` : spot.power ? say("power", r.val!) : "Its meter only")} last={i === measured.length - 1} onPress={() => go(room.n)} testID={`plug-${i}`} />;
           })}
         </View>
       ) : null}
