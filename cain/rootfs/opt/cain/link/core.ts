@@ -96,7 +96,7 @@ import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
-import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
+import { judgeChecks, WINDOWS_CHECK, type AddedStep, type Facts, type HeadChecks, type Landed, type OnlyMain, type Unclean } from "./merge";
 import { asksChoice, listedInNeedsYou } from "../feed/core";
 import { isLine } from "../surface/shared/canonical";
 import { type Offer, offerOf } from "../surface/shared/talk";
@@ -1022,7 +1022,9 @@ export interface Deps {
   enableFeed?: (id: string) => { ok: boolean; why: string };
   clearDrill?: () => boolean;                                      // (Keeper 0.1.15) his Clear tap: the refused drill intent removed
   // His Ship tap, landed in main with the deploy key (merge.ts); absent: no key, nothing lands.
-  land?: (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean }) => Promise<Landed>;
+  // clean: asked by the landing only for a version step added after the review: the refusal while every review of the reviewed head isn't
+  // clean, again when only the reviews can't be read right now (merge.ts Unclean).
+  land?: (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean; clean?: () => Unclean | null }) => Promise<Landed>;
   // 0.19.6: whether head only adds main to the earlier head its review was of (merge.ts onlyMain); null: can't be read.
   onlyMain?: (pr: string, reviewed: string, head: string) => Promise<OnlyMain | null>;
   landed?: (ship: { pr: string; head: string }) => Promise<boolean | null>;   // that head in main now; null: can't tell
@@ -1162,6 +1164,31 @@ export function githubLine(f: Facts, checks: string): string {
 export const REVIEW_READ = "The reviewers read Cain's summary of the change, not the code.";
 // Under it, when the review was of an earlier head and this one only adds main to it (0.19.6, merge.ts onlyMain).
 export const REVIEW_EARLIER = "The review was of an earlier head of this change, and this head only adds main to it.";
+// Instead of it, when this head also carries the one version step a clean review may be followed by (merge.ts, a step
+// added after the review): no review saw it, so its release notes follow, whole and word for word, as a quotation: every
+// line of them has the quote mark, so none can stand among the card's own.
+export const addedLines = (a: AddedStep): string[] => ["The review was of an earlier head of this change, and this head only adds main and a version step to it.",
+  `${a.app} ${a.version}'s own words about itself, added after the review. No reviewer checked them:`,
+  ...a.notes.split("\n").map((l) => `> ${l}`), ADDED_END];
+export const ADDED_END = "That's the end of the update's own words.";
+// Whether a Reviewed line (review/core.ts reviewedLine) is clean enough for a step to follow: every reviewer approved,
+// with changes or without (whether what they asked for is serious stays Cain's to sort, as for every card), and OpenAI
+// and Gemini, each answering as itself, are both among them. "Claude standing in for OpenAI" says OpenAI didn't answer,
+// so that isn't clean. The line leaves out a reviewer that failed with no stand-in: asking for both by name refuses that too.
+const SAID = /^(OpenAI|Gemini|Perplexity|Claude), approve(?: with changes)?( \(not independent\))?$/;
+export function cleanFor(line: string): boolean {
+  const seats = /^Reviewed: (.+)\.$/.exec(line)?.[1].split("; ").map((s) => SAID.exec(s)) ?? [];
+  return seats.every(Boolean) && ["OpenAI", "Gemini"].every((n) => seats.some((m) => m![1] === n && !m![2]));
+}
+// Every review on record of the reviewed head must be clean for a step to follow, not the named one alone (an older clean one
+// can't stand for a newer reject), none may be a cut check: a step after review never follows one, and at least one must be
+// on record (round 3): a list with none of that head stands for nothing. The refusal, or null.
+export function uncleanOf(list: Reviewed[], head: string): string | null {
+  const mine = list.filter((x) => x.head === head), x = mine.find((x) => x.cut || !cleanFor(x.line));
+  if (!mine.length) return "no review of the reviewed head is on record any more, and this head adds a version step no review saw: get a review of this head as it is now";
+  return !x ? null : x.cut ? `review ${x.id} is a cut check of the reviewed head, and a version step added after the review never follows a cut check: get a review of this head as it is now`
+    : `review ${x.id} wasn't clean (every reviewer must approve, OpenAI and Gemini both among them, neither stood in for), and this head adds a version step no review saw: get a review of this head as it is now`;
+}
 // Cain 0.26.0: on the Ship card of a held change's cut head whose one cut check passed (review/cut.ts), above the last
 // round's Reviewed line and the cut check's own line: the cut named in one line.
 export const CUT_NAMED = "After the last review round, the parts its serious finding was about were cut from this change, and one outside check of the cut passed.";
@@ -3171,6 +3198,7 @@ export class Link {
     if (!own) throw new Refusal("a Ship card needs a line saying what he'll notice");
     let rev: Reviewed | null = null;
     let earlier: string | undefined;
+    let added: AddedStep | undefined;
     let cutLines: string[] | null = null;
     if (review !== null) {
       const list = this.published();
@@ -3199,6 +3227,8 @@ export class Link {
             throw new Refusal(`cut check ${review} was of the cut head, and this head doesn't only add main to it (${only.why}): a cut check stands only for its own cut head, or a head that only adds main to it`);
           if (only?.result !== "yes")
             throw new Refusal(`cut check ${review} was of the cut head, and whether this head only adds main to it can't be read right now: try again in a minute`);
+          if (only.added)
+            throw new Refusal(`cut check ${review} was of the cut head, and this head adds a version step no review saw: only a clean review may be followed by one`);
           earlier = rev.head;
         }
         cutLines = [CUT_NAMED, `${rev.cut.last} ${REVIEW_READ}`, rev.line, ...(earlier ? [CUT_EARLIER] : [])];
@@ -3217,7 +3247,10 @@ export class Link {
           throw new Refusal(`review ${review} was of an earlier head, and this head doesn't only add main to it (${only.why}): get a review of this head as it is now`);
         if (only?.result !== "yes")
           throw new Refusal(`review ${review} was of an earlier head, and whether this head only adds main to it can't be read right now: try again in a minute`);
+        const unclean = only.added ? uncleanOf(list, rev.head) : null;
+        if (unclean) throw new Refusal(unclean);
         earlier = rev.head;
+        added = only.added;
       }
     }
     // A ship_gate watch of this pull request accepted another head (twentieth round: a watch binds to
@@ -3291,11 +3324,15 @@ export class Link {
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
-      return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])])]), own, ...(earlier ? { reviewed: earlier } : {}) };
+      const text = shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(added ? addedLines(added) : earlier ? [REVIEW_EARLIER] : [])])]);
+      // Discord's limit would cut the end off, and with it words no review saw.
+      if (added && text.length > LIMIT) throw new Refusal("the release notes added after its review don't fit on the Ship card whole: shorten them, or get a review of this head");
+      return { text, own, ...(earlier ? { reviewed: earlier } : {}) };
     } catch (e) {
       if (e instanceof Refusal) throw e;
       // A held change's cut head never goes out on the plain card: without its lines and its checks it would be held.
       if (cutLines) throw new Refusal(`the cut head's Ship card couldn't be built (${reason(e)}): show it again in a minute`);
+      if (added) throw new Refusal(`the Ship card couldn't be built with the release notes added after its review (${reason(e)}): show it again in a minute`);
       this.log(`couldn't build a Ship card's new lines, so it goes as it was: ${reason(e)}`);
       let line: string;
       try { line = factsLine(f); } catch { line = factsLine(null); }
@@ -4472,7 +4509,14 @@ export class Link {
       let r: Landed;
       if (this.voided(tapped)) r = STOPPED_FIRST;
       else {
-        try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, ...(m.ship.reviewed ? { reviewed: m.ship.reviewed } : {}), stopped: () => this.voided(tapped) }); }
+        const reviewed = m.ship.reviewed;
+        // A step added after the review: the reviews are read again at the tap, so a reject recorded since the card stops it.
+        // Reviews that can't be read right now are tried again; an unclean one, or a cut check, is final.
+        const clean = (): Unclean | null => {
+          const list = this.published(), why = list && uncleanOf(list, reviewed!);
+          return !list ? { why: "its reviews can't be read right now, and it adds a version step no review saw", again: true } : why ? { why, again: false } : null;
+        };
+        try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, ...(reviewed ? { reviewed, clean } : {}), stopped: () => this.voided(tapped) }); }
         catch (e) { r = { ok: false, why: `the link hit an error (${String(e).slice(0, 80)})`, again: true }; }
       }
       await this.settleLanding(msgId, r);

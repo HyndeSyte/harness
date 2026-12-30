@@ -56,7 +56,7 @@ def test_an_unclear_question_is_owner_text():
 
 
 def test_a_refusal_built_from_something_not_text_isnt_his_words():
-    e = Refuse(ValueError("token=abc123def456"))
+    e = Refuse(ValueError("token=abc123def456"))  # TESTONLY: made up, gitleaks:allow
     assert e.owner is None and "abc123def456" not in scrub.scrub_owner(e)
 
 

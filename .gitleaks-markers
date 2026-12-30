@@ -1,0 +1,31 @@
+# The secret scan's marker inventory (Dec 29, 2026), beside .gitleaksignore. gitleaks skips a line that
+# carries its inline allow marker, whatever else the line holds, so .github/scripts/baseline_check.py
+# scans the history a second time with the markers ignored. Every finding only that scan sees must be
+# listed here: one entry a line, <file>:<rule>:<12 hex>, the hex the start of the SHA-256 of the flagged
+# line(s) at the finding's commit (baseline_check.py --line-hash <commit> <file> <line> prints it). A
+# changed value, or a second value on a marked line, changes the hash and fails until a person has
+# reviewed the line and updated its entry. Each entry sits under a "#" line saying why the value is made
+# up (at least 20 characters; "[count:N]" at its end when one commit flags the line N times). A stale
+# entry, one no finding matches, fails too. The check proves this file matches the history; only the
+# person who reviews each new entry can say the value is fake.
+
+# A made-up GitHub token marked TESTONLY, planted for the image's scrub test.
+cain/tests/image/in.sh:github-pat:43ce64ed2164
+# A made-up Gemini key marked TESTONLY, planted for the image's scrub test.
+cain/tests/image/in.sh:gcp-api-key:bb014ddc7c04
+# RFC 6455's sample Sec-WebSocket-Key ("the sample nonce" in base64), a public example value.
+cain/tests/owner-gate.test.ts:generic-api-key:b01920a37cd9
+# Cain 0.12.2's PC worker gate test: a made-up sentinel token planted in fake registry answers.
+cain/tests/pcjobs.test.ts:generic-api-key:86f3f6eb77f4
+# A dummy review service key ("test-key-0123456789abcdef") the test's local fake server checks.
+cain/tests/review.test.ts:generic-api-key:1751f14657fa
+# Keeper's key-file sweep test: legacy temporary key file names, file names, not keys.
+keeper/tests/keeper.test.ts:generic-api-key:60925c3ddf31
+# Keeper's start test: the same legacy temporary key file names, in the sweep a fake key store returns.
+keeper/tests/keeper.test.ts:generic-api-key:ae4bd9a9e36c
+# The sha256 of the fixture tests/fixtures/discord_chat_0_23_0.py, a file hash, not a token.
+tests/test_c1_transition.py:discord-api-token:ba9f185e675b
+# A made-up token value in a scrub test: checks a refusal built from an exception is not kept as his words.
+tests/test_outbox_round28.py:generic-api-key:98ce4be3a6e9
+# An HMAC test vector computed from the token "not-a-real-token.cross-language-vector".
+tests/test_watch.py:generic-api-key:a4ffea59791c

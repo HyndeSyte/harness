@@ -30,7 +30,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Callable
 from urllib.parse import quote, urlencode
 
-from . import drive, ical
+from . import drive, ical, reminders
 from .net import REDACT, TransportError
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -566,8 +566,8 @@ class GoogleCalendar:
     # -- what he asks for (calendar_change.py): the one way to touch an event not ours -------
     def events_between(self, address: str, start: datetime, end: datetime, *,
                        fresh: bool = False) -> list[dict] | None:
-        """Everything in this window, each day of a series on its own. None when that can't
-        be said. `fresh`: asked past any cache (calendar_change's read back, read once more)."""
+        """Everything in this window, each day of a series on its own, but the reminder script's entry. None when
+        that can't be said. `fresh`: asked past any cache (calendar_change's read back, read once more)."""
         url = self._events(address)
         token, _ = self._access()
         if url is None or token is None:
@@ -583,7 +583,8 @@ class GoogleCalendar:
                     self._shut_out(r, url)
                     return None
                 page = r.json()
-                out += [e for e in page.get("items", []) if isinstance(e, dict)]
+                out += [e for e in page.get("items", []) if isinstance(e, dict)
+                        and not reminders.its_own(e.get("recurringEventId") or e.get("id"))]
                 following = page.get("nextPageToken")
             except (TransportError, ValueError, TypeError, AttributeError):
                 return None

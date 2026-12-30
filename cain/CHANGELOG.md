@@ -1,12 +1,46 @@
 # Changelog
 
-## 0.35.41
+## 0.35.47
 
 - **A clock that jumps no longer ends a wait early.** The Pi has no clock chip, so its time can be wrong until it syncs. What the App keeps for a while (its record of the calendar App's requests, a damaged-records pause, the 6 hours after three failed moves to Cain's own user) now counts the time the App has actually run.
 - **If Cain's managed settings in an update aren't the ones it was built with, Cain isn't started as his own user and you're told**, through Home Assistant and your bot. On the first move to his own user, the move fails instead and is undone, and he runs the old way meanwhile.
 - **Cain's cards and messages through his App are never sent unchecked.** If the message check itself fails, nothing goes out and Cain sends again.
 - **If the message check keeps failing, the notice that says so is tried again until it reaches you**, not just once.
 - **During the move to Cain's own user, his session and his Discord channel wait until the move is done or undone.**
+
+## 0.35.46
+
+- **A change whose tests write a date as eight digits, year, month and day, can now be checked in full by an outside review**: such a date in the code is shown as a date mark, as a dashed date already is, instead of the whole line being hidden. Until now a check of a cut could end with "can't check" over those lines alone.
+- Account and card numbers are still hidden as before: spaced digits, nine or more digits, numbers that look like a card, eight digits that aren't a real date, and a date's digits that sit next to other numbers or a plus sign, or are part of a phone number.
+
+## 0.35.45
+
+- **A finished change that was joined with main in an unusual order no longer needs another review**: what counts is that it holds exactly the reviewed change and main, not which was joined to which.
+- Every join on the way is checked as well. Its files must be what git makes of the two sides by itself, or what the release step makes of the version files. If not, the change is refused, even when a later join puts it right again. The messages on the joins are not checked.
+
+## 0.35.44
+
+- **The list of what is open in your life keeps up by itself**: when something is closed in your record, or a put-off thing is taken out, its entry on the list ends in the same step.
+- **Nothing goes missing quietly**: an open thing that isn't on the list, or that the list has wrong, is named to Cain at once and again at the check-in, until it is put right.
+- **Cain can change one entry** without sending the whole list, and a change that would break the list is refused. Until the list is in your record, nothing changes.
+
+## 0.35.43
+
+- **Your site can have the list of what is open in your life**: the App reads `state/life.json` from your record and sends it to your site sealed, so only your own devices can open it. Your site's host sees neither a word of it nor how many things there are.
+- **It goes when the list changes, and at least once an hour.** Until that file is in your record, nothing is sent and nothing else changes. It also needs your site's next update.
+- **One bad entry never costs you the rest**: it is left out and counted, and Cain is told. If your site hasn't had the list for 20 minutes, you get one alert, unless your calendar's is up already.
+
+## 0.35.42
+
+- **Reminders on your phone can be turned on**: `site_reminders` now offers `on`, beside `off` and `dry`. It ships `off`, and nothing goes to your phone until you choose it. It also needs your site's next update: a site that can't keep your reminders refuses `on`, and you are told.
+- **You are told more surely when reminders on your phone can't be relied on**: when the App or Home Assistant stops at the wrong moment, and when an event is gone by the time your site's silence is noticed. An App that was off for an hour, or put back from a backup, raises no such alert by itself.
+- **No false alarm to Cain while your site has no part for reminders yet.** If the App's folder is lost, your site is still told off, or Cain hears that it couldn't be.
+- **An event you just moved keeps its reminder**: until its minutes are read again, up to 15 minutes later, it goes by the ones it had.
+
+## 0.35.41
+
+- A finished change that was checked before it had its version number can now go straight to your Ship card, instead of waiting for another review.
+- When that happens, the card says the version number and its notes were added after the review, and shows you those notes word for word.
 
 ## 0.35.40
 

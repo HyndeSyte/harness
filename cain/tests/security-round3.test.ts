@@ -273,7 +273,8 @@ describe("the gate report tells an unknown host from a refused preview flag", ()
 // -- 5. the secret scan's baseline -------------------------------------------------------------------------
 // The baseline's shape: every line is a "#" comment, blank, or one gitleaks fingerprint
 // (commit:path:rule:line) for a file in this repository, right under a "#" line giving its reason.
-// An entry outside the tests, fixtures or docs needs its reason to say "not a test file:" and why.
+// An entry outside the tests and fixtures needs its reason to say "not a test file:" and why. Folders match as whole
+// path segments (tests/, never testsx/), and docs/ is not one of them (Dec 28: the Nov 18 review's point).
 // Returns the problems found, empty when the file is well formed.
 function baselineProblems(text: string, root: string): string[] {
   const problems: string[] = [];
@@ -294,9 +295,9 @@ function baselineProblems(text: string, root: string): string[] {
     const before = i > 0 ? lines[i - 1].trim() : "";
     const reason = before.startsWith("#") ? before.slice(1).trim() : "";
     if (!reason) { problems.push(`${at}: no reason comment on the line above: ${line}`); return; }
-    const inTests = path.split("/").slice(0, -1).some((p) => p === "tests" || p === "fixtures" || p === "__tests__" || p === "docs");
+    const inTests = path.split("/").slice(0, -1).some((p) => p === "tests" || p === "fixtures" || p === "__tests__");
     if (!inTests && !/not a test file:\s*\S/.test(reason)) {
-      problems.push(`${at}: ${path} is outside the tests, fixtures and docs and its reason doesn't say why ("not a test file: ...")`);
+      problems.push(`${at}: ${path} is outside the tests and fixtures and its reason doesn't say why ("not a test file: ...")`);
     }
   });
   return problems;
@@ -329,5 +330,12 @@ describe("the secret scan honours a baseline", () => {
     expect(baselineProblems(`# why\n${sha}:/etc/passwd:rule:1\n`, ROOT)[0]).toContain("not a path in this repository");
     expect(baselineProblems(`# a value\n${sha}:cain/config.yaml:rule:1\n`, ROOT)[0]).toContain("outside the tests");
     expect(baselineProblems(`# not a test file: a public key\n${sha}:cain/config.yaml:rule:1\n`, ROOT)).toEqual([]);
+    // docs/ is no exempt folder, and a folder counts only as a whole path segment.
+    const outside = (path: string) => baselineProblems(`# a value\n${sha}:${path}:rule:1\n`, ROOT).some((p) => p.includes("outside the tests"));
+    expect(outside("docs/design/nothing-stalls.md")).toBe(true);
+    expect(outside("testsx/a.test.ts")).toBe(true);
+    expect(outside("my-tests/a.test.ts")).toBe(true);
+    expect(outside("cain/tests/c1.test.ts")).toBe(false);
+    expect(baselineProblems(`# a value\n${sha}:tests/fixtures/site-taps.json:rule:1\n`, ROOT)).toEqual([]);
   });
 });

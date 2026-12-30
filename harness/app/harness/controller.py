@@ -362,9 +362,12 @@ class Controller:
         with self.ledger.tx() as db:
             self.ledger.enqueue(chat_id=self.config.owner_user_id, kind="notice", db=db, text=render.fit(text))
 
-    def _budget_ok(self, provider: str) -> bool:
+    def _budget_left(self, provider: str) -> float:
         budget = self.base_config.monthly_budget_usd.get(provider)
-        return budget is None or self.ledger.spend_month(provider) < budget
+        return float("inf") if budget is None else budget - self.ledger.spend_month(provider)
+
+    def _budget_ok(self, provider: str) -> bool:
+        return self._budget_left(provider) > 0
 
     def startup(self) -> None:
         """Local checks must succeed; remote ones only report. A network
