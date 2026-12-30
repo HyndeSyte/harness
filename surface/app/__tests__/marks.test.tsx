@@ -51,7 +51,7 @@ import Load from "../src/app/load";
 import NeedsYou from "../src/app/needs-you";
 import Part from "../src/app/part/[id]";
 import Question from "../src/app/question";
-import { RowAnswer } from "../src/components/Answer";
+import { AnswerBlock, RowAnswer } from "../src/components/Answer";
 import { ThingSheet } from "../src/components/Thing";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -364,13 +364,28 @@ describe("Cain's questions while it is shut", () => {
       await show(<RowAnswer row={r} now={mockNow} />, "/");
       expect(screen.queryAllByRole("button")).toHaveLength(0);
     }
+    const all = <AnswerBlock rows={bad} results={[]} now={mockNow} clear />;
+    await show(all, "/");
+    expect(has("answer-clear")).toBe(false);
+    await open();
+    await show(all, "/");
+    expect(has("answer-clear")).toBe(true);
+  });
+  test("Today counts them as the one line they are", async () => {
+    [mockLife, mockBoard] = [{ ...LIFE, things: [] }, boardOf([good, ...bad])];
+    await show(<Today />, "/");
+    expect([screen.getAllByTestId(/^need-/).filter((e) => e.dataset.testid !== "needs-head").map((e) => e.dataset.testid), has("more")]).toEqual([["need-ask-locked"], false]);
+    await open();
+    await show(<Today />, "/");
+    expect(has("more")).toBe(true);
   });
   test("a button left from while it was open does nothing, and no line clears one that can't be read", async () => {
-    mockBoard = boardOf(bad);
+    [mockLife, mockBoard] = [marked, boardOf(bad)];
     mockIds = bad.map(askId);
-    for (const [path, page] of PAGES_OF.slice(0, 3)) {
+    for (const [path, page] of PAGES_OF) {
       await open();
       await show(page, path);
+      unfold();
       const held = screen.getAllByRole("button").filter((b) => /-choice-\d$|^answer-clear-/.test(b.dataset.testid ?? ""));
       expect([path, held.length > 0]).toEqual([path, true]);
       // Shut, and tapped before the page is drawn again.
