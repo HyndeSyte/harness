@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.49
+
+- Some outside reviews can start that the spending guard refused before. A review is now held only when a reviewer it really needs is low, not when any reviewer is.
+- Work of every other kind is held exactly as before, and no spending limit changes.
+- A review that can't be finished within its own cost limit ends at once and says so. Before, it could wait up to a day for nothing.
+- If the record of what was spent is damaged, the guard now treats that as low and holds the work. Before, it read some damage as nothing spent.
+
 ## 0.35.48
 
 - What shows on your site while it is locked is now marked by whoever writes it, not guessed from the words. A thing with no mark shows no words of its own until you unlock.
