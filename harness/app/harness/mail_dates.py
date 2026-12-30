@@ -750,7 +750,7 @@ class Mailbox:
         m.own, says, m.rest, under = mail_gate.own(m.lines, m.subject)
         m.whole = m.own
         more = len(raw) >= MAX_BYTES or len(m.own) > MAX_TEXT or mail_gate.apart(email.message_from_bytes(raw))
-        m.cut, m.under = more or says, () if more else under
+        m.cut, m.under = more or says, under if not more and signatures.shaped(under, m.sender) else ()
         end = _end(m.own)
         m.proven, m.own, m.rest = school_dates.proof(raw), m.own[:end], f"{m.rest}\n{m.own[end:]}"
         return text_of(raw)
@@ -926,7 +926,7 @@ class Read:
     skip_problem: str = ""                 # fifteenth round: why mail_skip.json was ignored, or ""
     asked: tuple = ()                      # a look-up of these emails again, for their addresses
     why: str = ""                          # an unexpected failure's kind of exception, for the log only
-    signed: signatures.Signatures | None = None    # with what this read learned
+    signed: signatures.Signatures | None = None    # with what this read learned or dropped
     invites: list | None = None            # 0.28.0: (seen key, From address, imip.Invite, authenticated) of each
                                            # invitation update (authenticated: imip.sender's third value)
 
@@ -1220,7 +1220,7 @@ class MailDates:
                             r.stuck_uid = m.uid
                             break                      # this one again next read
                         r.passed.append(m.subject[:60])
-                    elif proven:
+                    elif proven and not why:
                         r.signed.learn(m)              # used first, learned after: signatures.py
                     if why:
                         r.unread += (_unread(why, m, days),)
@@ -1266,10 +1266,13 @@ class MailDates:
         (school_dates._WHY); and the days code can tell. Days in words count from the day it was sent, by his clock."""
         m.sent, title = m.sent.astimezone(ZoneInfo(self.tz)), mail_gate.title(m.subject)
         whole = m.whole or m.own               # what is sent ends sooner (_end), and nothing past that goes unchecked
+        below, children = " ".join(m.under), self.school.children()
+        if mail_gate.private(below) or mail_gate.names(below, children):
+            m.under = ()                       # so it stays `cut`, known or not, and teaches nothing
         school = self.school.lists(m) or mail_gate.about_school(m.sender, m.subject, whole)
         days, given = mail_gate.ahead(f"{title}\n{m.own}", m.sent, today)
         if given:                              # and stays all the same: mail_gate.py
-            words, children = f"{m.subject}\n{whole}", self.school.children()
+            words = f"{m.subject}\n{whole}"
             why = "private" if (school or not children) and mail_gate.private(words) else "named" if mail_gate.names(words, children) else ""
             more = mail_gate.ahead(m.rest, m.sent, today)[0]
             m.unread = more if more or mail_gate.maybe(m.rest, m.sent, today) else None
@@ -1556,7 +1559,7 @@ class MailDates:
             for when in r.script_failed:
                 self.ledger.set_meta("work_script_failed_at", iso(when), db)
             self.ledger.set_meta("mail_last_uid", str(r.last_uid), db)
-            if r.signed is not None and r.signed.learned:
+            if r.signed is not None and r.signed.changed:
                 self.ledger.set_meta(signatures.META, r.signed.text(), db)
             self._keep_invites(r.invites or [], db)
             if r.validity:

@@ -22,6 +22,7 @@ _FORWARDED = re.compile(r"(?i)^\W*(?:begin )?forwarded message\b")
 # Where an HTML email marks its signature, or the older one it quotes.
 _HTML_END = re.compile(r"(?i)<\w[^<>]*(?:gmail_(?:quote|signature)|yahoo_quoted|moz-(?:cite|signature)|divRplyFwdMsg|"
                        r"id=[\"']?signature|type=[\"']?cite)")
+_RULE = re.compile(r"[-_=*.\s]*")       # a line that is blank or only a rule
 _QUOTED = "Original message"           # the line `marked` puts above a quoted one
 _STRUCK = re.compile(rb"(?i)<(?:s|strike|del)\b|line-through")
 _HEADER = re.compile(r"(?i)^(?:from|to|cc|sent|date|subject|reply-to):\s")
@@ -282,9 +283,10 @@ def own(text: str, subject: str = "") -> tuple[str, bool, str, list[str]]:
     call += "\n" + _uncalled([subject])[1]
     asks = (passed_on or any(re.search(r"\w", x) for x in cut if x != _QUOTED) or _says(call.splitlines())
             or any(len(re.findall(r"[^\W\d]{2,}", _unlinked(x))) > 3 for x in call.splitlines()))
-    said = [x for x in under if x != _QUOTED and re.search(r"\w", x)]
+    said = [x for x in under if x != _QUOTED and not _RULE.fullmatch(x)]                 # a lone symbol too
+    more = asks or quoted or any(not _RULE.fullmatch(x) for x in cut[:-1])               # the last is the closing itself
     return (re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), asks or bool(said), bare("\n".join([*cut, *under, call])),
-            said if not (asks or quoted) and _plain(under) else [])
+            said if not more and _plain(under) else [])
 
 
 def _unlinked(text: str) -> str:
