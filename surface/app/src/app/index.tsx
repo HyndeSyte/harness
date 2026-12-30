@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAloud } from "../aloud";
 import { useAnswering } from "../answering";
-import { asksLine, inDiscord } from "../asks";
+import { inDiscord, needLine } from "../asks";
 import { directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { AlertNotes, useSaw } from "../components/Alerts";
@@ -52,12 +52,14 @@ export default function Today() {
   const rows = board ? liveAsks(board) : [];
   const plain = unlocked ? rows : [];
   const more = board ? moreAsks(board) : 0; // these are only in Discord
-  const older = board && !things ? needsYou(board).length : 0; // these can't be read here, open or not
+  const old = board && !things ? needsYou(board) : []; // these can't be read here, open or not
+  const older = old.length;
+  const todo = old.filter((i) => !board?.asks?.[i.id]).length; // no question of Cain's
   const locked = (unlocked ? 0 : rows.length + more) + older;
   const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text }));
   // Those that can't be read here are one line, which leads to where they can.
   const afar = more === locked; // all of them are only in Discord, so opening the lock shows none
-  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), line: afar ? inDiscord(more, locked) : null, bare: true, many: locked });
+  if (locked) asks.push({ id: LOCKED, title: needLine(locked - todo, todo), line: afar ? inDiscord(more, locked) : null, bare: true, many: locked });
   // Mail he may have answered since is not said to need him.
   const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
   const list = needs({ things: things ?? [], asks, mail, today });

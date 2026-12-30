@@ -99,8 +99,11 @@ describe("Home", () => {
     expect(card).not.toMatch(/booked/i);
     expect(screen.queryByTestId("need-Q1-question")).toBeNull();
     expect(screen.getByTestId("need-Q1-open").getAttribute("aria-label")).toBe("Roof quote.");
-    // Where it stands is on its sheet, one tap away.
+    // Where it stands is on its sheet, one tap away. It is a thing to do, not a question, so it is called that and has no answers.
     expect(card).not.toContain(base.status);
+    expect([text("finding"), screen.queryByTestId("need-Q1-acts")]).toEqual(["One thing needs you.", null]);
+    fireEvent.click(screen.getByTestId("need-Q1-open"));
+    expect(screen.getByTestId("item-sheet")).toBeTruthy();
   });
 
   test("with nothing open it says so once, and what it led to is still there", () => {
@@ -121,7 +124,7 @@ describe("Home", () => {
     const base = makeFixture(now).items[0];
     set(fixture({ items: Array.from({ length: 17 }, (_, i) => ({ ...base, id: `Y${i}`, title: `Ask ${i}` })) }));
     show(<Home />);
-    expect(text("finding")).toBe("Cain has 17 questions.");
+    expect(text("finding")).toBe("17 things need you.");
     expect(screen.getAllByTestId(/^need-Y\d+-open$/).length).toBe(3);
     expect(text("show-all")).toBe("14 more");
     fireEvent.click(screen.getByTestId("show-all"));
@@ -772,7 +775,7 @@ describe("the other screens", () => {
     const base = makeFixture(now).items[0];
     set(fixture({ items: Array.from({ length: 7 }, (_, i) => ({ ...base, id: `Y${i}` })) }));
     show(<NeedsYou />);
-    expect(text("finding")).toBe("Cain has seven questions.");
+    expect(text("finding")).toBe("Seven things need you.");
     expect(screen.getAllByTestId(/^need-Y\d+$/).length).toBe(7);
   });
 });

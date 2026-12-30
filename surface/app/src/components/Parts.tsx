@@ -202,7 +202,7 @@ const sentences = (...lines: (string | null)[]) =>
     .map((l) => (/[.?!]$/.test(l.trim()) ? l.trim() : `${l.trim()}.`))
     .join(" ");
 
-// A thing that needs him: its title (or Cain's question), what Cain needs from him, and two answers. The row opens the item's sheet, where the rest is said; the buttons open the message to Cain.
+// A thing that needs him: its title (or Cain's question) and what it needs from him. The row opens the item's sheet, where the rest is said and he can talk to Cain about it. Only a question has answers here; they open the message to Cain.
 export function NeedCard({
   item,
   ask,
@@ -231,10 +231,12 @@ export function NeedCard({
           {toDoLine(item, now)}
         </Say>
       </Press>
-      <View style={styles.acts} testID={`need-${item.id}-acts`}>
-        <Button kind="go" name={ask?.reply ?? "Answer Cain"} label={ask ? ask.reply : `Answer Cain about ${item.title}`} onPress={() => onTalk(item, ask?.replyText)} testID={`need-${item.id}-answer`} />
-        <Button name="Ask Cain" label={`Ask Cain about ${item.title}`} onPress={() => onTalk(item)} testID={`need-${item.id}-ask`} />
-      </View>
+      {ask ? (
+        <View style={styles.acts} testID={`need-${item.id}-acts`}>
+          <Button kind="go" name={ask.reply} onPress={() => onTalk(item, ask.replyText)} testID={`need-${item.id}-answer`} />
+          <Button name="Something else" label={`Something else about ${item.title}`} onPress={() => onTalk(item)} testID={`need-${item.id}-ask`} />
+        </View>
+      ) : null}
     </View>
   );
 }

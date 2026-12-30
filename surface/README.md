@@ -1211,7 +1211,10 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   ring), not moving or parked (a short bar): four shapes, so a state never rests on colour alone, and
   the word beside the mark says it too. What is his move or moving sits raised; what is not lies flat
   on the page.
-- **Cain's page** (`/cain`) is short on purpose: his questions, then what Cain is working on (five at most) and what
+- **Only a question of Cain's is called one, and only it has answers.** A thing to do is a plain row that opens its sheet, where he can
+  talk to Cain about it; with any of those in it a count says "things need you" (`needLine`). His own list has the same things on
+  Today and Load, so on a device that has it Cain's page counts them in one row, which leads to them on Needs you.
+- **Cain's page** (`/cain`) is short on purpose: Cain's questions, then what Cain is working on (five at most) and what
   waits (three), a short row each whose words wrap and are never cut, then one row each to the Roadmap, what is overdue, Cain's own fixes and the mail he owes,
   and Alerts. Working on is only what the board gives Cain with a step in the last three days, by its name and that step's
   age. Waiting is the rest that isn't parked: Cain's own that stand still, then the longest unmoved, each with what it
