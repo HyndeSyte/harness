@@ -3,11 +3,12 @@ import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client
 import { Stack } from "expo-router";
 import { useFonts } from "expo-font";
 import { StatusBar } from "expo-status-bar";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AnsweringProvider } from "../answering";
+import { config } from "../config";
 import { AlertTaps } from "../components/Alerts";
 import { seedBack } from "../components/Back";
 import { Frame } from "../components/Frame";
@@ -21,6 +22,9 @@ import { keepOffline } from "../offline";
 import { SheetProvider } from "../sheet";
 import { SERIF, SERIF_ITALIC, useTheme } from "../theme";
 import { ToastProvider } from "../toast";
+
+// Dev only: a made-up App takes his taps on the sample list (src/dev/acts.tsx).
+const Taps: ({ children }: { children: ReactNode }) => ReactNode = config.fixture ? (require("../dev/acts") as typeof import("../dev/acts")).SampleActs : ({ children }) => children;
 
 wireDevice();
 seedBack();
@@ -62,6 +66,7 @@ export default function Layout() {
         <SafeAreaProvider>
           <PersistQueryClientProvider client={client} persistOptions={persistOptions}>
             <AnsweringProvider>
+             <Taps>
               <FontScale.Provider value={scale}>
                 <ToastProvider>
                   <BottomSheetModalProvider>
@@ -86,6 +91,7 @@ export default function Layout() {
                   </BottomSheetModalProvider>
                 </ToastProvider>
               </FontScale.Provider>
+             </Taps>
             </AnsweringProvider>
           </PersistQueryClientProvider>
         </SafeAreaProvider>

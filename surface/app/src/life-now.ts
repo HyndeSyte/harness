@@ -13,13 +13,13 @@ import { useLock } from "./lock";
 import type { Live } from "./sealed-live";
 import { hidden, hiddenDuty } from "./sums";
 
-// Dev only: made-up things, by the minute clock.
-function useSample(): Live<Life> {
+// Dev only: made-up things, by the minute clock, and what the made-up App did to them (src/dev/acts.tsx).
+export function useSample(): Live<Life> {
   const now = useNow();
-  return useMemo(() => {
-    const { sampleLife } = require("./dev/fixture") as typeof import("./dev/fixture");
-    return { ...LIFE_OFF, state: "open", body: sampleLife(now) };
-  }, [now]);
+  const { sampleLife } = require("./dev/fixture") as typeof import("./dev/fixture");
+  const { useSampleDone } = require("./dev/acts") as typeof import("./dev/acts");
+  const done = useSampleDone();
+  return useMemo(() => ({ ...LIFE_OFF, state: "open", body: done(sampleLife(now)) }), [now, done, sampleLife]);
 }
 const useList: () => Live<Life> = config.fixture ? useSample : useLife;
 
