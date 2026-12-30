@@ -2,16 +2,16 @@
 // beside the list, on this device's own keys. The buttons are there only when the list itself says the App that sent it
 // takes taps (`acts`, under the seal): with an older App, a site without them, or a device not added, none are drawn.
 //
-// A choice whose amounts are behind the lock can't be tapped (src/sums.ts, rule 6). Every tap goes through `tap` here and
-// names its thing only by key, so that is asked of the thing as it came, at the moment of the tap: no button left over from
-// before the lock shut, and no page that forgot to ask, gets past it.
+// A tap is taken only on a thing that may be drawn whole (src/sums.ts, rule 4). Every tap, and every taking back, goes
+// through here and names its thing only by key, so that is asked of the thing as it came, at the moment of the tap: no
+// button left over from before the lock shut, and no page that forgot to ask, gets past it.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ActOn } from "../../shared/act";
-import type { Life } from "../../shared/life";
+import type { Life, Thing } from "../../shared/life";
 import { todayAt } from "./calendar";
-import { ActKeep, type ActDeps, canUndo, type Kept, isOlder, type Tapped, type Trouble } from "./act-keep";
+import { ActKeep, type ActDeps, canUndo, type Kept, isOlder, overlaid, type Tapped, type Trouble } from "./act-keep";
 import { useNow } from "./data";
-import { lockNow } from "./lock";
+import { isLocked, lockNow } from "./lock";
 import type { Live } from "./sealed-live";
 import type { AnswerResult } from "./snapshot";
 import { hidden, isBlind } from "./sums";
@@ -32,7 +32,7 @@ export interface Acts {
   held: (k: string) => boolean;
   tap: (on: ActOn, k: string) => Promise<Tapped | "locked">;
   /** Taking back one still here: true, or false when it may have gone, or "stays" when this device couldn't. Else a tap. */
-  undo: (r: Kept) => Promise<Tapped | boolean | "stays">;
+  undo: (r: Kept) => Promise<Tapped | boolean | "stays" | "locked">;
 }
 const NONE: readonly Kept[] = [];
 const FINE: Trouble = { unread: [], unsaved: false };
@@ -49,6 +49,8 @@ export interface ActArgs extends Pick<ActDeps, "ls" | "post"> {
   refetch: () => unknown;
   life: Live<Life>; // as it came, with nothing taken out: home checks a digest of the whole thing
 }
+// Asked of the thing as he sees it: what home has done since the list was made can have taken its mark off.
+const whole = (t: Thing, all: readonly Kept[], body: Life | null | undefined) => lockNow() === "open" || (!isLocked(t.a) && !isBlind(hidden(body ? overlaid([t], all, body.made, todayAt(body, new Date()))[0] : t)));
 const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
 
 export function useActsLive(args: ActArgs): Acts {
@@ -135,17 +137,18 @@ export function useActsLive(args: ActArgs): Acts {
   const tap = useCallback(async (act: ActOn, k: string): Promise<Tapped | "locked"> => {
     const thing = last.current.life.body?.things.find((t) => t.k === k);
     if (!keep || !thing) return "waits";
-    if (lockNow() !== "open" && isBlind(hidden(thing))) return "locked";
+    if (!whole(thing, keep.list(), last.current.life.body)) return "locked";
     const got = await keep.tap(act, thing).catch((): Tapped => "full"); // a store that can't even be read
     setUnkept(got === "full" ? { of: keep, k } : null);
     return got;
   }, [keep]);
-  const undo = useCallback(async (r: Kept): Promise<Tapped | boolean | "stays"> => {
+  const undo = useCallback(async (r: Kept): Promise<Tapped | boolean | "stays" | "locked"> => {
     if (!keep) return false;
     const how = canUndo(r, keep.list(), Date.now());
     if (!how) return false;
-    const { k } = r.thing;
-    const got = how === "back" ? await keep.back(r.id).catch(() => "stays" as const) : await keep.undo(r.id, last.current.life.body?.things.find((t) => t.k === k)).catch((): Tapped => "full");
+    const { k } = r.thing, thing = last.current.life.body?.things.find((t) => t.k === k);
+    if (!whole(thing ?? r.thing, keep.list(), last.current.life.body)) return "locked";
+    const got = how === "back" ? await keep.back(r.id).catch(() => "stays" as const) : await keep.undo(r.id, thing).catch((): Tapped => "full");
     setUnkept(got === "full" ? { of: keep, k } : got === "stays" ? { of: keep, k, back: r.id } : null);
     return got;
   }, [keep]);

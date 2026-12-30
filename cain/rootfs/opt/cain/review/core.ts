@@ -296,6 +296,19 @@ function excusedRun(run: string): boolean {
   if (!/^\d+$/.test(run) || luhnCard(run)) return false;    // spaced digits and card numbers never pass
   return run.length === 8 && validYmd(run);
 }
+// Cain 0.35.43, first review: where the always-on phone and SSN-shaped patterns match in a text, as [at, end) spans,
+// overlapping matches included (each pattern is tried again from one character after each match's start), so the
+// review runner's diff placeholders can refuse to blank a date run that is part of such a number. These are the
+// gate's own patterns, never a copy.
+const SHAPES = BUILT_IN.filter((p) => p.what === "a phone number" || p.what === "an SSN-shaped number");
+export function shapeSpans(text: string): { at: number; end: number }[] {
+  const out: { at: number; end: number }[] = [];
+  for (const p of SHAPES) {
+    const re = new RegExp(p.re.source, p.re.flags.replace(/[gy]/g, "") + "g");
+    for (let m = re.exec(text); m; m = re.exec(text)) { out.push({ at: m.index, end: m.index + m[0].length }); re.lastIndex = m.index + 1; }
+  }
+  return out;
+}
 // Cain 0.30.4, second round: the one matcher for the account-or-card runs of the earlier findings. earlierCheck
 // (which runs it to block) and blankEarlierNumbers (which runs it to blank) both read the runs and the excuse
 // from here, so the two can't drift: whatever earlierCheck would block on, blankEarlierNumbers blanks.

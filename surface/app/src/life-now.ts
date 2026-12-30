@@ -1,7 +1,7 @@
 // Where the screens read his open things, with what home has just done at his tap laid over a list that is still older.
 // A tap home has said nothing of changes nothing here.
 import { useMemo } from "react";
-import type { Life } from "../../shared/life";
+import type { Life, Thing } from "../../shared/life";
 import { toldNone, overlaid } from "./act-keep";
 import { useActs } from "./acts";
 import { todayAt } from "./calendar";
@@ -28,18 +28,27 @@ export interface Things {
   live: Live<Life>;
   things: One[] | null; // null: this device has no list, whatever the reason
 }
-// sums: this page may show amounts, and does while the lock is open. Everywhere else they are taken out first (src/sums.ts).
-export function useThings(sums = false): Things {
+// all: this page may show the whole of every thing, and does while the lock is open. Anywhere else a thing not marked "all"
+// is short (src/sums.ts), whatever was laid over it.
+export function useThings(all = false): Things {
   const list = useList();
-  const clear = useLock() === "open" && sums;
-  const { all } = useActs();
+  const lock = useLock();
+  const clear = lock === "open" && all;
+  const cut = lock === "open" ? "open" : "shut";
+  const { all: taps } = useActs();
   const now = useNow();
   const today = list.body && todayAt(list.body, now);
-  // Laid over and compared on the things as they came: with an amount taken out one is no longer what home knows.
+  // Laid over and compared on the things as they came: a short one is no longer what home knows.
   const body = useMemo((): Shown | null => {
     if (!list.body || !today) return null;
-    const things: readonly One[] = overlaid(list.body.things, all, list.body.made, today).map((t) => (toldNone(t, all) ? { ...t, told: true as const } : t));
-    return clear ? { ...list.body, things: [...things] } : { ...list.body, things: things.map(hidden), duties: list.body.duties.map(hiddenDuty) };
-  }, [list.body, clear, all, today]);
+    const things: readonly One[] = overlaid(list.body.things, taps, list.body.made, today).map((t) => (toldNone(t, taps) ? { ...t, told: true as const } : t));
+    return clear ? { ...list.body, things: [...things] } : { ...list.body, things: things.map((t) => hidden(t, cut)), duties: list.body.duties.map((d) => hiddenDuty(d, cut)) };
+  }, [list.body, clear, cut, taps, today]);
   return useMemo(() => ({ live: { ...list, body }, things: body && body.things }), [list, body]);
+}
+// What his list has under Health, as it was written, only to find it in his calendar's titles and leave those out
+// (src/app/plan.tsx). Never to show or say. null: no list here, so nothing says which titles are Health's.
+export function useHealthNames(): readonly Pick<Thing, "a" | "t" | "choice">[] | null {
+  const { body } = useList();
+  return useMemo(() => body?.things.filter((t) => t.a === "health") ?? null, [body]);
 }

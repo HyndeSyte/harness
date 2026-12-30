@@ -22,7 +22,7 @@ from conftest import OWNER
 FIXTURES = Path(__file__).parent / "fixtures"
 RELEASED = {   # sha256 of each file as released in Harness 0.23.0 (line ends as LF)
     "cain_relay_0_23_0.py": "24e224af9a7ce47d0659e63a54d92835bf68619d0d1dbeefc9c58059b228ec5d",
-    "discord_chat_0_23_0.py": "a26e49c884aef5640796907fae8bfa038c243759e6e58778fad5a73168a7b52e",
+    "discord_chat_0_23_0.py": "a26e49c884aef5640796907fae8bfa038c243759e6e58778fad5a73168a7b52e",  # TESTONLY: a file hash, not a token, gitleaks:allow
     "outbox_0_23_0.py": "d6e5ef14825e0a04a7b9a6d40e245cee3af3b26fefc8998134029dba2a9c685e",
 }
 TOKEN = "test-bot-token-1234567890"

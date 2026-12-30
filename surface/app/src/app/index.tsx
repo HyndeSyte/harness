@@ -1,14 +1,15 @@
 import { useRouter } from "expo-router";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAloud } from "../aloud";
 import { useAnswering } from "../answering";
-import { PART, askArea, sameWords, useShut } from "../asks";
+import { asksLine, useAsks } from "../asks";
 import { directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { AlertNotes, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
-import { NeedRow, type Act } from "../components/Need";
+import { useDoor } from "../components/Lock";
+import { NeedRow } from "../components/Need";
 import { Button, Head, OpenRow, Page, useContent } from "../components/Page";
 import { Say } from "../components/Say";
 import { reloadPage } from "../components/Screen";
@@ -18,15 +19,15 @@ import { useGoThing } from "../go";
 import { FIRST, goodFor, moreLine, needs, oneEach, restful, dueLine, type Need, type Waiting } from "../life";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
-import { askId, liveAsks, moreAsks, moreLine as moreInDiscord, needsYou, toDoLine } from "../model";
-import type { Row } from "../snapshot";
-import { hiddenEvents, hiddenMail, hide, ofMoney, titled } from "../sums";
+import { askId, liveAsks, moreAsks, moreLine as moreInDiscord, needsYou } from "../model";
 import { useOwed } from "../owed-live";
 import { useSheet } from "../sheet";
 import { needsHead, skyOf, spoken, troubleOf, uncheckedLine } from "../today";
 
+const LOCKED = "locked"; // no question's id: those are all digits or an item's own
 // Today: when to leave and for what, his day as a strip, and what needs him. Each part stands without the others: with no
-// calendar it opens on what needs him, and with no list it still says when to leave.
+// calendar it opens on what needs him, and with no list it still says when to leave. What it says can be read aloud, so what
+// is locked stays so here, lock open or not.
 export default function Today() {
   const look = useLook();
   const router = useRouter();
@@ -35,34 +36,26 @@ export default function Today() {
   const answering = useAnswering();
   const owed = useOwed();
   const { live, things } = useThings();
-  const { openItem, openTalk, openEvent } = useSheet();
+  const { openEvent } = useSheet();
+  const askOf = useAsks(false);
+  const { start } = useDoor();
   const goThing = useGoThing();
   const { two } = useContent();
   const aloud = useAloud();
-  const behind = useShut(state.board);
   const [all, setAll] = useState(false);
   const { board, now } = state;
-  // No amount of money is on this page or read out from it, whoever wrote the line: each source has its own taken out here,
-  // before anything is made of it (src/sums.ts).
-  const days = useMemo(() => calendar.days && { ...calendar.days, events: hiddenEvents(calendar.days.events) }, [calendar.days]);
+  const days = calendar.days;
   const today = todayAt(days ?? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, now);
 
   // What waits on him, from everywhere it can. His own list, when this device has it, is what the older list was.
   const rows = board ? liveAsks(board) : [];
-  const older = board && !things ? needsYou(board) : [];
-  // A question is one with its answers, the item it hangs on and what his list has under the same words.
-  const moneyIn = (text: string, id: string | null, row?: Row) => ofMoney(text, row, board?.items.find((i) => i.id === id), board?.asks?.[id ?? ""], sameWords(text, things));
-  const said = [
-    ...rows.map((r) => ({ id: askId(r), text: r.text, area: askArea(r, board, things), shut: behind(r), money: moneyIn(r.text, r.item, r), all: [r.text, ...(r.offer?.choices ?? []).map((c) => c.label)] })),
-    ...older.map((i) => {
-      const ask = board!.asks?.[i.id];
-      const text = ask?.question ?? i.title;
-      return { id: i.id, text, area: PART[i.area], shut: behind({ text: i.title, item: i.id }), money: moneyIn(text, i.id), all: [text, ask?.reply ?? "", ask?.replyText ?? ""] };
-    }),
-  ];
-  const asks: Waiting[] = said.map((a) => ({ id: a.id, title: a.shut ?? titled(a.text, a.money), area: a.area }));
+  const plain = rows.filter((r) => !askOf.shut(r));
+  const locked = rows.length - plain.length + (board && !things ? needsYou(board).length : 0);
+  const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text, area: askOf.thing(r)?.a }));
+  // Those that can't be read here are one line, which leads to where they can.
+  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), bare: true });
   // Mail he may have answered since is not said to need him.
-  const mail = owed.body && !stale(owed.body, now) ? hiddenMail(owed.body) : null;
+  const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
   const list = oneEach(needs({ things: things ?? [], asks, mail, today }), things ?? [], asks);
   // What could hold something for him and wasn't looked at, or is more than a day old. A part this site doesn't have is none.
   const missed = [
@@ -73,12 +66,8 @@ export default function Today() {
   const unchecked = uncheckedLine(missed);
   const known = !!board || !!things;
   const shown = all ? list : list.slice(0, FIRST);
-  const shut = new Set(said.filter((a) => a.shut || a.area === "health").map((a) => a.id));
-  const summed = new Set(said.filter((a) => a.money && a.all.some((s) => hide(s, true) !== s)).map((a) => a.id));
-  // Neither a question of health nor one with its amount out of sight is answered here: it opens where it is whole.
-  const cut = (n: Need) => n.from === "ask" && (shut.has(n.ref) || summed.has(n.ref));
-  const seen = new Set(shown.filter((n) => !cut(n)).map((n) => n.ref));
-  useSaw(rows.map(askId).filter((id) => seen.has(id)));
+  const seen = new Set(shown.map((n) => n.ref));
+  useSaw(plain.map(askId).filter((id) => seen.has(id)));
 
   const none = days ? null : homeRow(calendar, now, answering.phase, settable(answering));
   const why = none && [none.title === "Your calendar" ? null : `${none.title}.`, none.line].filter(Boolean).join(" ");
@@ -89,28 +78,15 @@ export default function Today() {
   const more = board ? moreAsks(board) : 0;
 
   const open = (n: Need): (() => void) | undefined => {
-    if (shut.has(n.ref) || (cut(n) && rows.some((r) => askId(r) === n.ref))) return () => router.push("/needs-you");
     if (n.from === "mail") return () => router.push("/owed");
     if (n.from === "private") return () => router.push(`/part/${n.ref}`);
+    if (n.ref === LOCKED)
+      return () => {
+        router.push("/needs-you");
+        start();
+      };
     const t = n.from === "thing" ? things?.find((x) => x.k === n.ref) : undefined;
     return t && (() => goThing(t));
-  };
-  // A thing on the older list: his answer goes to Cain in words, ready to send, and the thing itself is one tap away.
-  const actsOf = (n: Need): Act[] => {
-    const item = n.from === "ask" && board && !shut.has(n.ref) ? older.find((i) => i.id === n.ref) : undefined;
-    if (!item || !board) return [];
-    const ask = board.asks?.[item.id];
-    const name = titled(item.title, moneyIn(item.title, item.id));
-    const more = { name: "See more", label: `See more: ${name}`, onPress: () => openItem(item, board) };
-    if (cut(n)) return [more];
-    return [
-      { name: ask?.reply ?? "Answer Cain", label: ask ? undefined : `Answer Cain about ${name}`, onPress: () => openTalk(item, ask?.replyText) },
-      more,
-    ];
-  };
-  const withLine = (n: Need): Need => {
-    const item = n.from === "ask" && !shut.has(n.ref) ? older.find((i) => i.id === n.ref) : undefined;
-    return item ? { ...n, line: toDoLine(item, now) } : n;
   };
   const rest = list.slice(FIRST);
   const good = sky.empty && things ? goodFor(things, list, today) : [];
@@ -124,9 +100,9 @@ export default function Today() {
           {unchecked}
         </Say>
       ) : null}
-      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} shut={behind} gapBelow /> : null}
+      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow all={false} /> : null}
       {shown.map((n, i) => (
-        <NeedRow key={n.id} need={withLine(n)} row={n.from === "ask" && !cut(n) ? rows.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} acts={actsOf(n)} last={i === shown.length - 1 && !rest.length} />
+        <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
       {more && board?.dmLink ? <OpenRow name={moreInDiscord(more)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}

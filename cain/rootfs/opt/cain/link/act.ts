@@ -19,6 +19,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { type Outcome } from "../record/core";
 import { SITE, SITE_SETS, siteSummary, takenName, type Tapped } from "../record/site";
+import { unstaleAll } from "../record/marks";
 import { thingHash } from "../record/things";
 import { type Act, ACT_SAID, type ActSaid, actSet, actShown, UNDO_DAYS } from "../surface/shared/act";
 import { momentOf } from "../surface/shared/calendar";
@@ -127,7 +128,8 @@ export class SiteActs {
     const list = text !== null && key ? listOf(text, key, now) : null;
     if (!list || typeof list === "string") return { retry: "his list in the record can't be read" };
     const all = (JSON.parse(text!) as { things: unknown[] }).things;
-    const raw = all.find((x): x is Raw => isRaw(x) && keyOf(key!, String(x.id)) === t.k), thing = cleanLife(list).list.things.find((x) => x.k === t.k);
+    // As life.ts sent it to him: without a mark that is off.
+    const raw = all.find((x): x is Raw => isRaw(x) && keyOf(key!, String(x.id)) === t.k), thing = cleanLife({ ...list, things: unstaleAll(list.things, "things").list }).list.things.find((x) => x.k === t.k);
     if (!raw || !thing) return { end: "gone" };
     const base = thingHash(raw), op = { op: "thing", item: String(raw.id), base, act: t.act, at: t.at };
     if (t.act === "undo") {
