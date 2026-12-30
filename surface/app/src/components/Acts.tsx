@@ -19,6 +19,8 @@ import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
 
 export const NOT_KEPT = "This device couldn't save a copy, so nothing was sent.";
+export const NOT_BACK = "This device couldn't take it back, so it may still go.";
+const failed = (acts: Acts) => (acts.stays ? NOT_BACK : NOT_KEPT);
 const DAY = 86_400_000;
 /** The taps that may be on a screen now: one on health only while the lock is open. */
 export const inSight = (all: readonly Kept[], lock: State): Kept[] => all.filter((r) => !isLocked(r.thing.a) || lock === "open");
@@ -75,7 +77,7 @@ export function ThingActs({ t, today, choose = false }: { t: One; today: string;
   return (
     <View testID="thing-acts">
       <Line boxRef={line} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
-        {acts.full === t.k ? NOT_KEPT : show ? tapLine(show, acts.all, acts.now, today, t) : null}
+        {acts.full === t.k ? failed(acts) : show ? tapLine(show, acts.all, acts.now, today, t) : null}
       </Line>
       {locked ?? (held ? null : (
         <>
@@ -203,16 +205,16 @@ export function TapBar() {
   const router = useRouter();
   const { open } = useSheet();
   const last = inSight(acts.all, lock).find((r) => isFresh(r, acts.now));
-  // A sheet, the question's own page and the list of taps each say it themselves.
-  const own = open || path === "/taps" || (!!last && path === `/decide/${last.thing.k}`);
+  // A sheet, the question's own page and the list of taps each say it themselves; that list not that one failed.
+  const own = open || (path === "/taps" && !acts.full) || (!!last && path === `/decide/${last.thing.k}`);
   const shown = acts.on && !own && (last || acts.full);
   const name = last ? named(last) : "";
   return (
     <View style={shown ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }] : null} testID={shown ? "tap-bar" : undefined}>
       <Say as="quiet" role="status" aria-live="polite" accessibilityLiveRegion="polite" style={shown ? styles.brief : null} testID="tap-bar-line">
-        {!shown ? "" : acts.full ? NOT_KEPT : `${name}: ${tapLine(last!, acts.all, acts.now, acts.today)}`}
+        {!shown ? "" : acts.full ? failed(acts) : `${name}: ${tapLine(last!, acts.all, acts.now, acts.today)}`}
       </Say>
-      {shown && last && !acts.full ? undoOf(acts, last, name, "tap-bar-undo") : null}
+      {shown && last && (acts.stays ? last.thing.k === acts.full : !acts.full) ? undoOf(acts, last, name, "tap-bar-undo") : null}
       {shown && !acts.full ? <Button name="Last taps" label="Your last taps" onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
     </View>
   );

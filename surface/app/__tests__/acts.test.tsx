@@ -226,6 +226,14 @@ describe("on the pages", () => {
     expect(screen.getByTestId("tap-line").textContent).toBe("This device couldn't save a copy, so nothing was sent.");
     expect(screen.getByTestId("act-done")).toBeTruthy();
   });
+  test("a take-back that failed never says nothing was sent, on its sheet or under any page", () => {
+    for (const path of ["/load", "/taps"]) {
+      cleanup();
+      mockPath = path;
+      render(wrap(<ThingSheet k={farm.k} />, { ...acts(), full: farm.k, stays: true }));
+      for (const id of ["tap-line", "tap-bar-line"]) expect(screen.getByTestId(id).textContent).toBe("This device couldn't take it back, so it may still go.");
+    }
+  });
   test("a choice whose amounts are locked: the way to open them stands where its buttons would, with taps on or off", async () => {
     const hay = of("Winter hay");
     for (const on of [true, false]) {

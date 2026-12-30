@@ -1,18 +1,20 @@
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { TOLD_KEY } from "../act-keep";
 import { useActs } from "../acts";
 import { useLook } from "../look";
 import { Button } from "./Page";
 import { Say } from "./Say";
 
-const SEEN = "heycain-taps-unread"; // how many he was told of and closed
 const store = () => (typeof localStorage === "undefined" ? null : localStorage);
-const seenOf = () => {
+// By name, not how many: another that breaks after he closed one is said too. A name has its device in it, and nothing of the tap.
+const toldOf = (): readonly unknown[] => {
   try {
-    return Number(store()?.getItem(SEEN)) || 0;
+    const got: unknown = JSON.parse(store()?.getItem(TOLD_KEY) ?? "[]");
+    return Array.isArray(got) ? got : [];
   } catch {
-    return 0;
+    return [];
   }
 };
 
@@ -21,15 +23,15 @@ export function TapTrouble() {
   const { trouble, all, full } = useActs();
   const look = useLook();
   const insets = useSafeAreaInsets();
-  const [seen, setSeen] = useState(seenOf);
-  const { unread } = trouble;
+  const [told, setTold] = useState(toldOf);
+  const unread = trouble.unread.filter((n) => !told.includes(n)).length;
   // A tap that couldn't be written at all is said beside its thing.
   const unsaved = trouble.unsaved && !full && all.some((r) => r.state === "waiting");
-  if (!unsaved && unread <= seen) return null;
+  if (!unsaved && !unread) return null;
   const close = () => {
-    setSeen(unread);
+    setTold(trouble.unread);
     try {
-      store()?.setItem(SEEN, String(unread));
+      store()?.setItem(TOLD_KEY, JSON.stringify(trouble.unread));
     } catch {
       // Closed until the page is opened again.
     }
