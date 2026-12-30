@@ -34,6 +34,7 @@ jest.mock("../src/data", () => ({
 const mockSend = jest.fn(async () => ({ copied: true, told: "Copied. Paste it to Cain." }));
 jest.mock("../src/talk", () => ({ send: (...a: unknown[]) => mockSend(...(a as [])) }));
 
+import Roadmap from "../src/app/roadmap";
 import AreaScreen from "../src/app/area/[id]";
 import Home from "../src/app/cain";
 import Opening from "../src/app/index";
@@ -80,22 +81,13 @@ test.each([["/", Opening], ["/cain", Home]] as const)("%s opens a page with its 
 describe("Home", () => {
   test("the skeleton in its fixed order, with the prototype's words", () => {
     show(<Home />);
-    expect(text("heading")).toBe("One thing needs you. Three haven't moved in three days.");
-    expect(text("sub")).toBe("Thursday, December 3");
-    expect(text("updated")).toBe("Updated 2:02 PM");
-    // When it was updated is the control that updates it: named, 44 points tall, one tap.
-    const again = screen.getByTestId("refresh");
-    expect(again.getAttribute("aria-label")).toBe("Updated 2:02 PM. Update now");
-    expect(getComputedStyle(again).minHeight).toBe("44px");
-    fireEvent.click(again);
-    expect(mockState.refresh).toHaveBeenCalledTimes(1);
-    const order = ["sec-needs", "sec-working", "sec-waiting", "sec-motion", "sec-areas"].map((id) => screen.getByTestId(id));
+    expect(text("finding")).toBe("Cain has a question.");
+    const order = ["need-F1", "sec-working", "sec-waiting", "roadmap-row", "alerts"].map((id) => screen.getByTestId(id));
     for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(order.map((n) => n.textContent)).toEqual(["Needs you", "Working on now", "Waiting", "In motion", "Your life"]);
+    expect([text("sec-working"), text("sec-waiting")]).toEqual(["Working on", "Waiting"]);
     expect(text("need-F1-open")).toContain("Should Cain book a tune-up slot this week?");
     expect(text("need-F1-question")).toBe("Your yes or no on Cain booking a tune-up slot.");
     expect(text("need-F1-answer")).toBe("Yes, book one");
-    expect(text("motion-row")).toBe("2 moving nowEach moved in the last three days. Three more haven't moved in three days. One is parked.");
   });
 
   test("a Needs you card says only what the snapshot carries: no made-up default, the waits line as its question", () => {
@@ -111,34 +103,27 @@ describe("Home", () => {
     expect(card).not.toContain(base.status);
   });
 
-  test("every section header stays, each with a quiet line, when nothing is open", () => {
+  test("with nothing open it says so once, and what it led to is still there", () => {
     set(fixture({ items: [], themes: [] }));
     show(<Home />);
-    expect(text("heading")).toBe("All clear. Nothing is open.");
-    for (const id of ["sec-needs", "sec-working", "sec-motion", "sec-areas"]) expect(screen.getByTestId(id)).toBeTruthy();
-    expect(text("empty-needs")).toBe("Nothing needs you right now.");
-    expect(text("empty-working")).toBe("Nothing is being worked on.");
-    expect(text("empty-motion")).toBe("Nothing is moving right now.");
-    expect(screen.getAllByRole("link").filter((n) => n.getAttribute("data-testid")?.startsWith("tile-")).length).toBe(9);
+    expect([text("finding"), text("empty-working"), screen.queryByTestId("sec-waiting")]).toEqual(["Nothing for you here.", "Nothing is being worked on.", null]);
+    expect(["roadmap-row", "fixes-row"].map((id) => !!screen.queryByTestId(id))).toEqual([true, false]);
   });
 
-  test("the tiles say their line out loud, and the one that needs him has the dot", () => {
+  test("Cain's own fixes are counted in one row, the only way to their page", () => {
     show(<Home />);
-    expect(screen.getByTestId("tile-outdoors").getAttribute("aria-label")).toBe("Outdoors, needs you");
-    expect(screen.getByTestId("tile-farm").getAttribute("aria-label")).toBe("Farm, nothing open");
-    expect(screen.getByTestId("dot-outdoors")).toBeTruthy();
-    expect(screen.queryByTestId("dot-home")).toBeNull();
-    fireEvent.click(screen.getByTestId("tile-dock"));
+    expect(text("fixes-row")).toMatch(/^Cain's own fixes\d+ open$/);
+    fireEvent.click(screen.getByTestId("fixes-row"));
     expect(mockRouter.push).toHaveBeenCalledWith("/area/dock");
   });
 
-  test("many things that need him: three cards, then Show all", () => {
+  test("many things that need him: three of them, then one row to the rest", () => {
     const base = makeFixture(now).items[0];
     set(fixture({ items: Array.from({ length: 17 }, (_, i) => ({ ...base, id: `Y${i}`, title: `Ask ${i}` })) }));
     show(<Home />);
-    expect(text("heading")).toBe("Several things need you. The first is up top.");
+    expect(text("finding")).toBe("Cain has 17 questions.");
     expect(screen.getAllByTestId(/^need-Y\d+-open$/).length).toBe(3);
-    expect(text("show-all")).toContain("Show all 17");
+    expect(text("show-all")).toBe("14 more");
     fireEvent.click(screen.getByTestId("show-all"));
     expect(mockRouter.push).toHaveBeenCalledWith("/needs-you");
   });
@@ -157,7 +142,7 @@ describe("Home", () => {
     const open = jest.spyOn(window, "open").mockImplementation(() => null);
     set(withWaiting([wait(1, "Is the business-license packet filed?", 2)]));
     show(<Home />);
-    expect(text("heading")).toBe("A few things need you. Three haven't moved in three days.");
+    expect(text("finding")).toBe("Cain has two questions.");
     const id = "200000000000000001";
     expect(text(`wait-${id}-line`)).toBe("In Discord · asked today");
     expect(text(`wait-${id}`)).toContain("Is the business-license packet filed?");
@@ -172,7 +157,7 @@ describe("Home", () => {
     set(withWaiting([]));
     show(<Home />);
     expect(screen.queryAllByTestId(/^wait-/).length).toBe(0);
-    expect(text("heading")).toBe("One thing needs you. Three haven't moved in three days.");
+    expect(text("finding")).toBe("Cain has a question.");
   });
 
   test("a held text shows only the generic line, with its link", () => {
@@ -201,11 +186,14 @@ describe("Home", () => {
     open.mockRestore();
   });
 
-  test("the In motion row says what is still being written up, in neutral words", () => {
-    set(fixture({ unwritten_rows: 3 }));
-    show(<Home />);
-    expect(text("motion-row")).toContain("Three more are being written up.");
-    fireEvent.click(screen.getByTestId("motion-row"));
+  test("one row leads to the Roadmap, which leads on to everything in motion", () => {
+    const home = show(<Home />);
+    expect(screen.queryByTestId("motion-row")).toBeNull();
+    fireEvent.click(screen.getByTestId("roadmap-row"));
+    expect(mockRouter.push).toHaveBeenCalledWith("/roadmap");
+    home.unmount();
+    show(<Roadmap />);
+    fireEvent.click(screen.getByTestId("moving-row"));
     expect(mockRouter.push).toHaveBeenCalledWith("/in-motion");
   });
 });
@@ -279,43 +267,39 @@ describe("the overdue count", () => {
 });
 
 describe("loading, stale, offline and failing, calmly", () => {
-  test("first load: the skeleton only", () => {
+  test("first load: one line and nothing else", () => {
     set(null, "loading");
     show(<Home />);
-    expect(screen.getByTestId("skeleton")).toBeTruthy();
-    expect(screen.queryByTestId("heading")).toBeNull();
-    expect(screen.queryByTestId("notice")).toBeNull();
+    expect([text("finding"), screen.queryByTestId("notice"), screen.queryByTestId("sec-working")]).toEqual(["Getting what Cain has…", null, null]);
   });
 
-  test("stale: the bar says how old, plainly, and nothing else (no notice, no Retry)", () => {
+  test("stale: the headings say how old, plainly, and nothing else (no notice, no Retry)", () => {
     set(toBoard(makeFixture(new Date("2026-12-03T11:00:00.000Z"))), "stale");
     show(<Home />);
-    expect(text("updated")).toBe("Updated 3 hours ago");
+    expect(text("sec-working")).toMatch(/^Working on\s*as of 11:00.AM$/);
     expect(screen.queryByTestId("notice")).toBeNull();
-    expect(screen.queryByTestId("retry")).toBeNull();
-    expect(screen.getByTestId("sec-needs")).toBeTruthy();
   });
 
   test("offline with the last snapshot: it stays on screen, with one line and Retry", () => {
     set(fixture(), "offline", "offline");
     show(<Home />);
-    expect(text("notice-text")).toBe("You're offline. Showing what came in at 2:02 PM.");
-    expect(screen.getAllByTestId("retry").length).toBe(1);
-    expect(text("heading")).toBe("One thing needs you. Three haven't moved in three days.");
+    expect(screen.getByTestId("note").textContent).toContain("You're offline. Showing what came in at 2:02 PM.");
+    expect(screen.getAllByRole("button", { name: "Try again" }).length).toBe(1);
+    expect([text("finding"), !!screen.getByTestId("sec-working")]).toEqual(["Cain has a question.", true]);
   });
 
   test("nothing yet and offline: one line and Retry, no data invented", () => {
     set(null, "failed", "offline");
     show(<Home />);
-    expect(text("heading")).toBe("Nothing to show yet.");
-    expect(text("notice-text")).toBe("You're offline, so there's nothing to show yet.");
-    expect(screen.queryByTestId("sec-needs")).toBeNull();
+    expect(text("finding")).toBe("Nothing to show yet.");
+    expect(screen.getByTestId("note").textContent).toContain("You're offline, so there's nothing to show yet.");
+    expect(screen.queryByTestId("sec-working")).toBeNull();
   });
 
   test("a sign-in that ran out offers Sign in again", () => {
     set(null, "failed", "signin");
     show(<Home />);
-    expect(text("sign-in")).toBe("Sign in again");
+    expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
   });
 
   test("no red or amber anywhere in either theme", () => {
@@ -443,21 +427,14 @@ describe("moving needs proof, on every screen", () => {
     }
   });
 
-  test("Home's In motion row says as of when for an old snapshot", () => {
-    mockState = { board: fixture(), condition: "stale", reason: null, refreshing: false, now: new Date(now.getTime() + 5 * DAY), refresh };
-    show(<Home />);
-    expect(text("motion-row")).toContain("2 moving as of Thursday");
-  });
-
-  test("Cain's page: the moving one first, an idle one under Waiting says Not moving, never Cain's on it", () => {
+  test("Cain's page: the moving one first, an idle one under Waiting says only how long, never that Cain is on it", () => {
     set(idleBoard());
     show(<Home />);
     const rows = screen.getAllByTestId(/^row-/).map((n) => n.getAttribute("data-testid"));
     // Cain's own work is there too; past three waiting, the rest are one tap away.
     expect(rows).toEqual(["row-F6", "row-F8", "row-F2", "row-F4", "row-F5"]);
-    expect(text("chip-F8")).toBe("Cain's on it");
-    expect(text("chip-F2")).toBe("Not moving");
-    expect(text("moved-F2")).toBe("Last moved 10 days ago");
+    expect(text("row-F2")).toMatch(/10 days/);
+    expect(document.body.textContent).not.toMatch(/Not moving|Cain's on it/);
   });
 
   test("an area screen and the item sheet follow the same rule", () => {
@@ -475,15 +452,14 @@ describe("moving needs proof, on every screen", () => {
   test("In motion with nothing moving: no 'more', and the heading doesn't say moving", () => {
     set(fixture({ items: makeFixture(now).items.slice(3) }));
     show(<Home />);
-    expect(text("motion-row")).toBe("Nothing moving nowThree haven't moved in three days. One is parked.");
+    expect([text("empty-working"), screen.getAllByTestId(/^row-/).length]).toEqual(["Nothing is being worked on.", 3]);
   });
 
   test("an old snapshot is said as old on Home, an area row and the sheet", () => {
     mockState = { board: fixture(), condition: "stale", reason: null, refreshing: false, now: new Date(now.getTime() + 5 * DAY), refresh };
     const home = show(<Home />);
-    expect(text("heading")).toBe("One thing needs you. Three haven't moved in three days, as of Thursday.");
-    expect(text("moved-F2")).toBe("Last moved 2 days before this update");
-    expect(text("motion-row")).toContain("Each moved in the three days before this update.");
+    expect([text("sec-working"), text("sec-waiting")]).toEqual(["Working onas of Thursday", "Waitingas of Thursday"]);
+    expect(screen.getByTestId("row-F2").getAttribute("aria-label")).toContain("Last moved 2 days before this update");
     home.unmount();
     mockParams = { id: "vehicles" };
     show(<AreaScreen />);
@@ -506,14 +482,13 @@ describe("moving needs proof, on every screen", () => {
     expect([text("chip-F3"), text("moved-F3")]).toEqual(["Parked", "Last moved an hour ago"]);
   });
 
-  // Third follow-ups, item 3: Home and In motion agree on a parked item whose step can't be read. Home counts
-  // it as unknown; In motion lists it under Can't be checked, its chip still Parked.
-  test("a parked item whose step can't be read is unknown on Home and under Can't be checked on In motion", () => {
+  // Third follow-ups, item 3: Home and In motion agree on a parked item whose step can't be read. Home says
+  // nothing of it; In motion lists it under Can't be checked, its chip still Parked.
+  test("a parked item whose step can't be read is not named on Home, and is under Can't be checked on In motion", () => {
     // Through toBoard, as a received snapshot comes in.
     set(fixture({ items: makeFixture(now).items.map((i) => (i.id === "F3" ? { ...i, last_moved: "garbage" } : i)) }));
     const home = show(<Home />);
-    expect(text("motion-row")).toBe("2 moving nowEach moved in the last three days. Three more haven't moved in three days. One more can't be checked.");
-    expect(text("heading")).toBe("One thing needs you. Three haven't moved in three days. One can't be checked.");
+    expect(screen.queryByTestId("row-F3")).toBeNull();
     home.unmount();
     // The same board on In motion.
     show(<InMotion />);
@@ -824,15 +799,6 @@ describe("raised, flat and tinted", () => {
     expect(look("row-F4").boxShadow).toBe("");
   });
 
-  test("a quiet tile lies flat with its name in the muted colour; one with something in it is raised, in ink", () => {
-    show(<Home />);
-    const name = (id: string, word: string) => rgb(getComputedStyle(Array.from(screen.getByTestId(id).querySelectorAll("div")).find((n) => n.textContent === word && !n.children.length) as Element).color);
-    expect(fill("tile-farm")).toBeNull();
-    expect(name("tile-farm", "Farm")).toEqual(rgb(light.muted));
-    expect(fill("tile-outdoors")).toEqual(rgb(light.raised));
-    expect(name("tile-outdoors", "Outdoors")).toEqual(rgb(light.ink));
-  });
-
   test("what needs him is a plain row, and its answer is the one filled button", () => {
     show(<NeedsYou />);
     expect(rgb(getComputedStyle(screen.getByTestId("need-F1")).backgroundColor)).toBeNull();
@@ -840,42 +806,13 @@ describe("raised, flat and tinted", () => {
     expect([go, ask].includes(null)).toBe(false);
     expect(go).not.toEqual(ask);
   });
-
-  // In dark each step is its own fill and hairline (in light raised and resting share a fill), so a row that slid
-  // down a step shows here.
-  test("in dark: a moving row and a full tile are raised, idle ones flat", () => {
-    const { dark } = require("../src/theme") as typeof import("../src/theme");
-    const g = globalThis as { mockDark?: boolean };
-    g.mockDark = true;
-    try {
-      show(<Home />);
-      for (const id of ["row-F2", "tile-outdoors", "motion-row"]) expect([id, fill(id), rgb(look(id).borderTopColor)]).toEqual([id, rgb(dark.raised), rgb(dark.lineRaised)]);
-      expect([fill("tile-farm"), rgb(look("tile-farm").borderTopColor)]).toEqual([null, rgb(dark.line)]);
-    } finally {
-      g.mockDark = false;
-    }
-  });
-
-  test("the Updated line keeps its full strength and says Updating beside the age while it updates, and its mark has a shape for fresh and one for stale", () => {
-    mockState = { ...mockState, refreshing: true };
-    const { unmount } = show(<Home />);
-    expect(screen.getByTestId("refresh").getAttribute("aria-disabled")).toBe("true");
-    expect(look("refresh").opacity).not.toBe("0.5");
-    expect([text("updated"), screen.getByTestId("refresh").getAttribute("aria-label")]).toEqual(["Updated 2:02 PM · Updating…", "Updated 2:02 PM. Updating…"]);
-    expect(screen.getByTestId("fresh-dot")).toBeTruthy();
-    unmount();
-    set(fixture(), "stale");
-    show(<Home />);
-    expect(screen.queryByTestId("fresh-dot")).toBeNull();
-    expect(getComputedStyle(screen.getByTestId("stale-ring")).borderTopWidth).toBe("2px");
-  });
 });
 
 describe("accessibility", () => {
   test("headers are headers, and every control has a name", () => {
     show(<Home />);
-    expect(screen.getByTestId("heading").getAttribute("role")).toBe("heading");
-    expect(screen.getByTestId("sec-needs").getAttribute("role")).toBe("heading");
+    expect(screen.getByTestId("finding").getAttribute("role")).toBe("heading");
+    expect(screen.getByRole("heading", { name: "Working on" })).toBeTruthy();
     for (const b of [...screen.getAllByRole("button"), ...screen.getAllByRole("link")]) expect(b.getAttribute("aria-label") || b.textContent).toBeTruthy();
   });
 });

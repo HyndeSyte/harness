@@ -196,6 +196,9 @@ describe("as drawn", () => {
     set(boardOf({ waiting: ROWS.slice(1), answers: [{ nonce: "d".repeat(32), state: "applied", why: null }] }));
     showWith(answering({ phase: "ready", pending: [pending()] }), <Home />);
     expect(text(`answered-${card(1)}`)).toBe("Is the shed layout right?Yes · Done");
+    // The question is never cut short: no dots, no number of lines.
+    const drawn = getComputedStyle(screen.getByText("Is the shed layout right?"));
+    expect([drawn.textOverflow === "ellipsis", drawn.getPropertyValue("-webkit-line-clamp") || "none"]).toEqual([false, "none"]);
   });
 
   test("every new control is at least 44 points tall", () => {

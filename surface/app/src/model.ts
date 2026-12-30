@@ -4,7 +4,6 @@
 import type { Area, Move, Theme } from "../../shared/v4";
 import type { Board, Item, Reason } from "./snapshot";
 import { isLocked, told } from "./lock";
-import { BIG_TEXT, WIDE_AT } from "./theme";
 import { asOf, daysAgo, elapsedAgo, instant, madeWhen, word } from "./time";
 
 // The nine areas, in the fixed order of the tiles. Their places never move.
@@ -43,14 +42,6 @@ export const THEME_LABEL: Record<Theme, { title: string; about: string }> = {
   app: { title: "This app", about: "How this app shows where everything stands." },
   other: { title: "Other fixes", about: "Smaller fixes that don't fit the others." },
 };
-
-// Area tiles: three columns; two when text is large or the screen is narrow.
-export function tileColumns(width: number, fontScale: number): number {
-  return fontScale >= BIG_TEXT || Math.min(width, 440) < 360 ? 2 : 3;
-}
-
-// How many rows Cain's page shows of what he works on, and of what waits.
-export const WORK_ON_HOME = 3;
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 // "one thing", "two things", "13 things".
@@ -123,6 +114,12 @@ export function movedLine(b: Board, i: Item, now?: Date): string {
 }
 // Moving: doesn't need him and moved in the last three days, in the order shown.
 export const inMotion = (b: Board) => b.items.filter((i) => isMoving(b, i));
+// The same in few words, for a row of one line: when it last moved, and only for one that has stood still for three days.
+export const agoOf = (b: Board, i: Item) => {
+  const ms = movedAgoMs(b, i);
+  return ms === null ? null : elapsedAgo(ms);
+};
+export const idleFor = (b: Board, i: Item) => (proofOf(b, i) === "idle" ? (agoOf(b, i)?.replace(/ ago$/, "") ?? null) : null);
 // Whether an item's last step can't be told: none, unreadable, or dated past the allowance.
 const unproven = (b: Board, i: Item) => ["future", "unknown"].includes(proofOf(b, i));
 // Can't be checked: doesn't need him and its last step can't be told, parked ones included (a parked one
@@ -169,12 +166,16 @@ export const motionEmpty = (b: Board) => {
   return `Nothing ${parkedMoved ? "that isn't parked " : ""}${unknownCount(b) ? "is known to have" : "has"} moved in the three days before this update.`;
 };
 // What Cain is really working on (his by its Move, with a step in the last three days) and what waits: the rest that
-// isn't parked, in the board's order. His own move, or one with a live ask, is under his questions and in neither.
+// isn't parked, Cain's own that stand still first, then the longest unmoved. One of Cain's whose last step can't be told
+// is in neither, and said to be so. His own move, or one with a live ask, is under his questions and in none.
 export const workingOn = (b: Board) => {
   const live = asked(b);
   const rest = b.items.filter((i) => i.move !== "you" && i.move !== "parked" && !live.has(i.id));
   const on = (i: Item) => i.move === "cain" && isMoving(b, i);
-  return { working: rest.filter(on), waiting: rest.filter((i) => !on(i)) };
+  const unknown = (i: Item) => i.move === "cain" && unproven(b, i);
+  const moved = (i: Item) => (unproven(b, i) ? Infinity : instant(i.last_moved));
+  const waiting = rest.filter((i) => !on(i) && !unknown(i)).sort((x, y) => +(y.move === "cain") - +(x.move === "cain") || (moved(x) === moved(y) ? 0 : moved(x) - moved(y)));
+  return { working: rest.filter(on), waiting, unknown: rest.filter(unknown) };
 };
 // Whether what the board says a waiting one waits for holds: it is known to wait (queued, or idle for three days) and the
 // words were written since it last moved. The words come only from lock.ts (told).
@@ -288,17 +289,6 @@ export function stateLine(b: Board, now?: Date): string {
 
 // How many Needs you cards Home shows in full; past that, one "Show all N" row.
 export const CARDS_ON_HOME = 3;
-
-// Home's layout from the content width Screen gives it (contentWidth): on a desktop (WIDE_AT and up) two
-// columns, what needs him on the left and the rest on the right, SPLIT_GAP apart; the tiles fill their column.
-export const SPLIT_GAP = 40;
-export function homeLayout(window: number, content: number, fontScale: number) {
-  const twoUp = window >= WIDE_AT;
-  const side = twoUp ? Math.floor((content - SPLIT_GAP) * 0.44) : content;
-  const main = twoUp ? content - SPLIT_GAP - side : content;
-  const cols = tileColumns(side, fontScale);
-  return { twoUp, main, side, cols, tileW: Math.floor((side - 8 * (cols - 1)) / cols) };
-}
 
 // The In motion row on Home: how many are moving, how many stand still ("more" only beside some that
 // move), how many can't be checked, how many are parked, and rows still being written up in neutral words.

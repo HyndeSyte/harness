@@ -219,7 +219,7 @@ export function AnsweredCard({ rows, results, now }: { rows: readonly Row[]; res
         const s = statusOf(p, results, now, !open);
         return (
           <View key={p.nonce} style={styles.note} testID={`answered-${p.card}`}>
-            <T variant="subhead" numberOfLines={2}>
+            <T variant="subhead">
               {open ? p.text : "An answer of yours"}
             </T>
             <T variant="subheadStrong" color={s.done ? theme.ok : theme.muted} role="status">{open ? `${p.label} · ${s.text}` : s.text}</T>
@@ -258,7 +258,7 @@ export function AnswerBlock({
   if (!setup && !notes && !clearable) return null;
   return (
     <View style={[styles.block, gapBelow ? { marginBottom: 10 } : null]} testID="answer-block">
-      {setup ? <SetupCard rows={rows} force={locked} noneLine={locked ? "Set this device up once to open what is locked here." : undefined} /> : null}
+      {setup ? <SetupCard rows={rows} force={locked} noneLine={locked ? "Set this device up once to open what is locked." : undefined} /> : null}
       {clearable ? <ClearCard rows={rows} results={results} now={now} /> : null}
       <AnsweredCard rows={rows} results={results} now={now} />
     </View>

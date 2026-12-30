@@ -5,7 +5,7 @@ it, the step it is on, what it waits for, and when it last moved. Nothing on it 
 an agent at display time: agents write typed data in the record, the exporter copies it into a
 signed snapshot, and only code draws it.
 
-The **Roadmap** is one tap from Home (its own row under In motion): how many are in motion, then Next, then Later
+The **Roadmap** is one tap from Cain's page: how many are in motion, then Next, then Later
 grouped by area and folded, so where anything stands is never a question. Home keeps its order. Which
 item goes where is decided by the app's code (The Roadmap screen, below).
 
@@ -932,8 +932,8 @@ rows, never motion.
 - **One clock.** Everything is measured against `made_at`, never the phone's clock: the section an item
   sits in and its proof line ("Last moved 2 days ago") come from the same difference, so an old snapshot
   can't push a moving row's line past three days. When the phone's clock is more than three hours past
-  `made_at` (`AS_OF_AFTER`), the In motion section titles and Home's In motion row say when they were true,
-  in the bar's words: "Moving as of Thursday", "2 moving as of yesterday at 2:02 PM".
+  `made_at` (`AS_OF_AFTER`), the In motion section titles and Cain's page's headings say when they were true:
+  "Moving as of Thursday".
 - **Real proof.** Both times must be ISO instants with an offset (`Z` or `+hh:mm`; one without an offset
   reads differently on each phone), and `0 <= made_at - last_moved <= MOVING_WITHIN_MS` (three days), with
   `CLOCK_SKEW_MS` (5 minutes) allowed for a `last_moved` just after `made_at` (said as "within the hour").
@@ -1211,17 +1211,17 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   ring), not moving or parked (a short bar): four shapes, so a state never rests on colour alone, and
   the word beside the mark says it too. What is his move or moving sits raised; what is not lies flat
   on the page.
-- **Home** reads top to bottom as what needs him, what Cain is doing (Working on now, Waiting, In motion) and his
-  life. Working on now is only what the board gives Cain with a step in the last three days; the rest that isn't parked is
-  Waiting, with what it waits for in the board's own words, or no reason when the board can't tell (`waitKnown`) or the lock
-  holds it (`told`). On a desktop the first two run down the left column and his life down the right; with more cards than
-  Home shows on a phone (3), what Cain is doing goes under his life instead, so the columns stay even.
+- **Cain's page** (`/cain`) is short on purpose: his questions, then what Cain is working on (five at most) and what
+  waits (three), a short row each whose words wrap and are never cut, then one row each to the Roadmap, what is overdue, Cain's own fixes and the mail he owes,
+  and Alerts. Working on is only what the board gives Cain with a step in the last three days, by its name and that step's
+  age. Waiting is the rest that isn't parked: Cain's own that stand still, then the longest unmoved, each with what it
+  waits for in the board's own words (`waitKnown`, `told`) and its time once that is over three days. One of Cain's whose
+  last step can't be told is in neither: one row counts those. No row says where a thing stands; that is on its sheet.
+  The rest of either list opens where it is. Once the board is over three hours old both headings say when it was true
+  ("as of yesterday at 2:02 PM", `motionAsOf`). While the lock is shut, one it holds is only in that count, and in the open
+  list by its part of life. From 860 points the questions are on the left and the rest on the right.
 - **One order in every piece**: what it is, where it stands, then its state and proof on the last line.
   The text always has the full width.
-- When it was updated, at the top of Home, is also the control that updates it (a desktop has no pull).
-  Its mark is a filled green dot when the read is good and a grey ring when it isn't, and the line keeps
-  its full strength. While it updates it adds "Updating…" beside the age of what is on screen; with no whole
-  answer in 20 seconds it stops, and one line says the site is taking too long to answer, with Retry.
 - **Control edges** (`edge`): the message box, the talk bar and a notice's button are set off by their outline
   alone, so it is 3:1 or better on every surface. Hairlines round rows and cards are decoration and fainter.
 - **Large text** (`BIG_TEXT`, from 1.2 times): the older pages' side-by-side buttons stack at every width.
@@ -1255,8 +1255,7 @@ carries any.
 
 ### The calendar page
 
-`/days` shows the owner's calendar: today, then tomorrow, the seven days from today (Week), or five weeks as a grid, each day opening on its own. Home has one row for it, under Needs you, by the
-page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hostname the Worker answers that path with the sealed parcel (`src/calendar-live.ts` fetches it, `src/calendar.ts` turns it into lines).
+`/days` shows the owner's calendar: today, then tomorrow, the seven days from today (Week), or five weeks as a grid, each day opening on its own. Today and Plan lead to it. The page can't be at `/calendar`: on the app's hostname the Worker answers that path with the sealed parcel (`src/calendar-live.ts` fetches it, `src/calendar.ts` turns it into lines).
 
 - The app's cache keeps the parcel **sealed**. It is opened in memory only, with this device's box key.
 - A newer parcel replaces an older one, never the other way (`replaces`), and one that doesn't open replaces nothing.
@@ -1534,7 +1533,7 @@ events with the same minute and the same start are one pair, so one reminder.
 
 ### Areas
 
-Home's tiles are **Your life**, after Needs you, Next and In motion, so their places don't move: one
+Home's tiles (`tile`) are drawn on no page now. Their rule: one
 tile per area named in the snapshot, sorted by name, then **Everything else** last. At most nine area
 tiles: with more, the areas holding a Needs you item come first, then the most items (ties by name),
 and the rest are in Everything else. Everything else also holds the area `other` and a **No area** group for any item

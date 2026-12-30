@@ -27,7 +27,6 @@ import {
   THEME_LABEL,
   themeCount,
   tile,
-  tileColumns,
   tileLabel,
   whenLine,
   askLine,
@@ -267,12 +266,6 @@ describe("tiles", () => {
     ]);
     expect(tile(fx, "outdoors")).toMatchObject({ line: "Needs you", needsYou: true, quiet: false });
     expect(tile(fx, "farm")).toMatchObject({ line: "Nothing open", quiet: true, needsYou: false });
-  });
-  test("two columns at large text or a narrow screen, else three", () => {
-    expect(tileColumns(390, 1)).toBe(3);
-    expect(tileColumns(320, 1)).toBe(2);
-    expect(tileColumns(390, 1.3)).toBe(2);
-    expect(tileColumns(1200, 1)).toBe(3);
   });
 });
 

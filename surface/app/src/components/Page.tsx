@@ -49,11 +49,45 @@ export function Page({ finding, sub, act, picture, children, testID }: { finding
   );
 }
 
-export function Head({ children, testID }: { children: ReactNode; testID?: string }) {
+// small: when it was true, in small type beside it.
+export function Head({ children, small, testID }: { children: ReactNode; small?: string | null; testID?: string }) {
+  const look = useLook();
   return (
-    <Say as="head" role="heading" aria-level={2} style={{ marginTop: 26, marginBottom: 8 }} testID={testID}>
-      {children}
-    </Say>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 8, marginTop: 26, marginBottom: 8 }} testID={testID}>
+      <Say as="head" role="heading" aria-level={2}>
+        {children}
+      </Say>
+      {small ? (
+        <Say as="small" color={look.mute}>
+          {small}
+        </Say>
+      ) : null}
+    </View>
+  );
+}
+
+// A short row: a name, a few words after it, or under it when both don't fit, and a time at the end. Long words wrap and are
+// never cut, and the time stays on one line.
+export function LineRow({ name, words, time, label, onPress, testID }: { name: string; words?: string | null; time?: string | null; label: string; onPress: () => void; testID?: string }) {
+  const look = useLook();
+  return (
+    <Press onPress={onPress} label={label} testID={testID} style={[styles.row, styles.line, { borderColor: look.line }]}>
+      <View style={styles.words}>
+        <Say as="strong" style={styles.wraps}>
+          {name}
+        </Say>
+        {words ? (
+          <Say as="quiet" color={look.mute} style={styles.wraps}>
+            {words}
+          </Say>
+        ) : null}
+      </View>
+      {time ? (
+        <Say as="small" color={look.mute} style={{ flexShrink: 0 }}>
+          {time}
+        </Say>
+      ) : null}
+    </Press>
   );
 }
 
@@ -105,5 +139,8 @@ const styles = StyleSheet.create({
   wrap: { width: "100%", maxWidth: PAGE, alignSelf: "center" },
   head: { flexDirection: "row", alignItems: "flex-start", gap: 14, paddingTop: 26, paddingBottom: 22 },
   row: { flexDirection: "row", alignItems: "center", gap: 14, minHeight: 56, paddingVertical: 10 },
+  line: { minHeight: 46, borderBottomWidth: 1, alignItems: "baseline" },
+  words: { flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 10 },
+  wraps: { flexShrink: 1, minWidth: 0, maxWidth: "100%" },
   button: { minHeight: 46, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 12, alignItems: "center", justifyContent: "center" },
 });

@@ -6,9 +6,10 @@ import { Platform, StyleSheet, View } from "react-native";
 import { look, news, onAlertTap, sawQuestions, setNotes, sinceNow, turnOff, turnOn, useNotes, type Alerts as State, type Look } from "../alerts";
 import { useCalendar } from "../calendar-live";
 import { useSheet } from "../sheet";
-import { RADII, SPACE, elevate, useTheme } from "../theme";
-import { Section } from "./Parts";
-import { Press } from "./Press";
+import { SPACE, useTheme } from "../theme";
+import { useLook } from "../look";
+import { Button } from "./Page";
+import { Say } from "./Say";
 import { T } from "./Text";
 
 export const WORDS: Record<State, string> = {
@@ -34,7 +35,7 @@ export const elsewhereLine = (names: string[]) => `Alerts stopped on another of 
 const isOn = (s?: State) => s === "on" || s === "back" || s === "failing";
 
 export function Alerts() {
-  const theme = useTheme();
+  const ink = useLook();
   const [now, setNow] = useState<Look | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
@@ -79,26 +80,24 @@ export function Alerts() {
     setBusy(false);
   };
   return (
-    <>
-      <Section title="Alerts" testID="sec-alerts" />
-      <View style={[styles.box, elevate(theme, 0)]} testID="alerts">
-        <View role="status" aria-live="polite" accessibilityLiveRegion="polite" style={styles.words}>
-          <T variant="subhead" color={theme.muted} testID="alerts-line">
+    <View style={[styles.box, { borderColor: ink.line }]} testID="alerts">
+      <View style={styles.words}>
+        <Say as="strong" role="heading" aria-level={2} testID="sec-alerts">
+          Alerts
+        </Say>
+        <View role="status" aria-live="polite" accessibilityLiveRegion="polite">
+          <Say as="quiet" color={ink.mute} testID="alerts-line">
             {busy ? (on ? "Turning alerts off…" : "Turning alerts on…") : problem || (state ? WORDS[state] : "Checking…")}
-          </T>
+          </Say>
           {others.length ? (
-            <T variant="subhead" style={styles.else} testID="alerts-elsewhere">
+            <Say as="quiet" style={styles.else} testID="alerts-elsewhere">
               {elsewhereLine(others)}
-            </T>
+            </Say>
           ) : null}
         </View>
-        {ready && state !== "blocked" ? (
-          <Press onPress={() => void change()} label={on ? "Turn off alerts" : "Turn on alerts"} disabled={busy} testID="alerts-change" style={[styles.btn, { backgroundColor: theme.card, borderColor: theme.edge }]}>
-            <T variant="subheadStrong">{on ? "Turn off" : "Turn on"}</T>
-          </Press>
-        ) : null}
       </View>
-    </>
+      {ready && state !== "blocked" ? <Button name={on ? "Turn off" : "Turn on"} label={on ? "Turn off alerts" : "Turn on alerts"} disabled={busy} onPress={() => void change()} testID="alerts-change" /> : null}
+    </View>
   );
 }
 
@@ -183,9 +182,8 @@ export function useSaw(ids: string[], tap?: string) {
 }
 
 const styles = StyleSheet.create({
-  box: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: SPACE.md, borderWidth: 1, borderRadius: RADII.row, paddingVertical: 14, paddingHorizontal: SPACE.lg },
+  box: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: SPACE.md, borderTopWidth: 1, paddingVertical: 14 },
   words: { flexGrow: 1, flexShrink: 1, flexBasis: 200 },
   else: { marginTop: SPACE.sm },
   over: { borderRadius: 12, paddingVertical: 10, paddingHorizontal: 14, marginTop: 14 },
-  btn: { borderWidth: 1, borderRadius: RADII.control, paddingHorizontal: SPACE.lg, alignItems: "center", justifyContent: "center" },
 });

@@ -36,50 +36,105 @@ const show = (items: Item[], over: Partial<Board> = {}, at = now, Page: () => Re
 };
 const text = (id: string) => screen.getByTestId(id).textContent;
 // The rows and headings of the page, in the order drawn.
-const drawn = () => screen.getAllByTestId(/^(sec-(working|waiting|motion)|row-.*|more-.*)$/).map((n) => n.getAttribute("data-testid"));
+const drawn = () => screen.getAllByTestId(/^(sec-(working|waiting)|row-.*|more-.*)$/).map((n) => n.getAttribute("data-testid"));
 
-test("one Cain has with a step in the last three days is worked on now, with its own last move", () => {
+const label = (id: string) => screen.getByTestId(id).getAttribute("aria-label");
+
+test("one Cain has with a step in the last three days is worked on, on one line: its name and when it last moved", () => {
   show([row("A1", {})]);
-  expect(drawn()).toEqual(["sec-working", "row-A1", "sec-motion"]);
-  expect(text("row-A1")).toBe("Thing A1Where it stands.Cain's on itLast moved a day ago");
+  expect(drawn()).toEqual(["sec-working", "row-A1"]);
+  expect([text("row-A1"), label("row-A1")]).toEqual(["Thing A1a day ago", "Thing A1. Last moved a day ago"]);
 });
 
-test("one waiting on a review is under Waiting with that reason, however lately it moved", () => {
+test("one waiting on a review is under Waiting with that reason, however lately it moved, and is in no other row", () => {
   show([row("A1", {}), row("B1", { move: "queued", waits: "An outside review" })]);
-  expect(drawn()).toEqual(["sec-working", "row-A1", "sec-waiting", "row-B1", "sec-motion"]);
-  expect(text("row-B1")).toBe("Thing B1Waiting on: An outside reviewQueuedLast moved a day ago");
-  expect(screen.getByTestId("row-B1").getAttribute("aria-label")).toBe("Thing B1. Queued. Waiting on: An outside review. Last moved a day ago");
+  expect(drawn()).toEqual(["sec-working", "row-A1", "sec-waiting", "row-B1"]);
+  expect([text("row-B1"), label("row-B1")]).toEqual(["Thing B1An outside review", "Thing B1. Waiting on: An outside review. Last moved a day ago"]);
 });
 
-test("one Cain has that hasn't moved in three days is not worked on: it waits, and its row says so", () => {
+test("one Cain has that hasn't moved in three days waits, and says so by its time alone", () => {
   show([row("C1", { last_moved: ago(9), waits: "A test" })]);
   expect(text("empty-working")).toBe("Nothing is being worked on.");
-  expect(drawn()).toEqual(["sec-working", "sec-waiting", "row-C1", "sec-motion"]);
-  expect(text("row-C1")).toBe("Thing C1Waiting on: A testNot movingLast moved 9 days ago");
+  expect(drawn()).toEqual(["sec-working", "sec-waiting", "row-C1"]);
+  expect(text("row-C1")).toBe("Thing C1A test9 days");
 });
 
-test("one the board can't tell about waits with no reason, and none is guessed from its title", () => {
-  show([row("D1", { last_moved: "", title: "Review the test", waits: "A test" }), row("D2", { move: "queued" }), row("D3", { move: "queued", waits: "A date", fresh: false })]);
+test("a board over three hours old is dated beside the heading, with nothing listed too; a newer one is not", () => {
+  for (const items of [[row("A1", {})], []])
+    for (const [hours, said] of [[4, "Working onas of "], [2, "Working on"]] as const) {
+      show(items, {}, new Date(now.getTime() + hours * 3_600_000));
+      expect(text("sec-working")).toMatch(hours > 3 ? new RegExp(`^${said}`) : new RegExp(`^${said}$`));
+      cleanup();
+    }
+});
+
+// Everything on the page held to a number of lines, or cut with dots. Only a time may refuse to wrap.
+const cut = () =>
+  [...document.body.querySelectorAll("*")].filter((n) => {
+    const s = getComputedStyle(n);
+    return s.textOverflow === "ellipsis" || s.whiteSpace === "nowrap" || (s.getPropertyValue("-webkit-line-clamp") || "none") !== "none";
+  }).map((n) => n.textContent);
+test("no name and no reason is ever cut short, in the short lists or the opened one, shut or open", async () => {
+  const long = "A name as long as a name on the board can well be, with every word of it wanted";
+  const why = "A reason just as long, which says what has to happen before this can go on again";
+  const items = [row("A1", { title: long }), ...[1, 2, 3, 4, 5].map((n) => row(`B${n}`, { title: `${long} ${n}`, move: "queued", waits: `${why} ${n}`, last_moved: ago(9) })), row("Q1", { move: "you", title: long, status: why })];
+  show(items, { waiting: [{ item: null, title: long, posted: ago(0), link: "https://discord.com/channels/@me/1/2" } as never] });
+  expect(cut()).toEqual([]);
+  fireEvent.click(screen.getByTestId("more-waiting"));
+  expect(text("row-B5")).toBe(`${long} 5${why} 59 days`);
+  expect(cut()).toEqual([]);
+  await act(() => unlock(async () => true));
+  expect(cut()).toEqual([]);
+  act(() => shut());
+});
+
+test("no row says where a thing stands", () => {
+  show([row("A1", {}), row("B1", { move: "queued", waits: "A test", last_moved: ago(9) })]);
+  expect(document.body.innerHTML).not.toMatch(/Where it stands|Not moving|Queued/);
+});
+
+test("one of Cain's whose last step can't be told is in neither, and one row says how many", () => {
+  show([row("D1", { last_moved: "", waits: "A test" }), row("D4", { last_moved: "garbage" }), row("D2", { move: "queued", last_moved: "" })]);
   expect(text("empty-working")).toBe("Can't tell what is being worked on.");
-  expect(text("row-D1")).toBe("Review the testUnknownNo recorded step");
-  expect(text("row-D2")).toBe("Thing D2QueuedLast moved a day ago");
-  // Its words are older than its last move, so they may no longer be true.
-  expect(text("row-D3")).toBe("Thing D3QueuedLast moved a day ago");
+  expect(drawn()).toEqual(["sec-working", "sec-waiting", "row-D2", "more-unknown"]);
+  expect([text("row-D2"), text("more-unknown")]).toEqual(["Thing D2", "2 can't be checkedNo step the board can date."]);
+  fireEvent.click(screen.getByTestId("more-unknown"));
+  expect(mockPush).toHaveBeenCalledWith("/in-motion");
+});
+
+test("a reason the board doesn't have, or that is older than the last move, isn't said, and none is guessed from a title", () => {
+  show([row("D1", { move: "queued", title: "Review the test" }), row("D3", { move: "queued", waits: "A date", fresh: false })]);
+  expect([text("row-D1"), text("row-D3")]).toEqual(["Review the test", "Thing D3"]);
 });
 
 test("what waits on him, or is parked, is in neither", () => {
   show([row("E1", { move: "you" }), row("E2", {}), row("E3", { move: "parked" })], { waiting: [{ item: "E2", title: "A question", posted: ago(0), link: "https://discord.com/channels/@me/1/2" } as never] });
-  expect(drawn()).toEqual(["sec-working", "sec-motion"]);
+  expect(drawn()).toEqual(["sec-working"]);
 });
 
-test("three of each are shown, the rest one tap away, and an old update says when it was true", () => {
-  show([...[1, 2, 3, 4].map((n) => row(`A${n}`, {})), ...[1, 2, 3, 4, 5].map((n) => row(`B${n}`, { move: "queued" }))]);
+test("Cain's own that stand still lead Waiting, then the longest unmoved, one with no date last", () => {
+  show([row("B1", { move: "queued", last_moved: "" }), row("B2", { move: "queued", last_moved: ago(5) }), row("B3", { move: "queued", last_moved: ago(20) }), row("C1", { last_moved: ago(4) }), row("C2", { last_moved: ago(8) })]);
+  expect(drawn()).toEqual(["sec-working", "sec-waiting", "row-C2", "row-C1", "row-B3", "more-waiting"]);
+  fireEvent.click(screen.getByTestId("more-waiting"));
+  expect(drawn().slice(2)).toEqual(["row-C2", "row-C1", "row-B3", "row-B2", "row-B1", "more-waiting"]);
+});
+
+test("five worked on and three waiting are shown; the rest open where they are, still apart and with their reasons", () => {
+  show([...[1, 2, 3, 4, 5, 6].map((n) => row(`A${n}`, {})), ...[1, 2, 3, 4, 5].map((n) => row(`B${n}`, { move: "queued", waits: `Reason ${n}` }))]);
+  const [a, b] = [[1, 2, 3, 4, 5].map((n) => `row-A${n}`), [1, 2, 3].map((n) => `row-B${n}`)];
+  expect(drawn()).toEqual(["sec-working", ...a, "more-being", "sec-waiting", ...b, "more-waiting"]);
   expect([text("more-being"), text("more-waiting")]).toEqual(["1 more being worked on", "2 more waiting"]);
   fireEvent.click(screen.getByTestId("more-waiting"));
-  expect(mockPush).toHaveBeenCalledWith("/in-motion");
-  cleanup();
+  expect(drawn()).toEqual(["sec-working", ...a, "more-being", "sec-waiting", ...b, "row-B4", "row-B5", "more-waiting"]);
+  expect([text("row-B5"), text("more-waiting"), screen.getByTestId("more-waiting").getAttribute("aria-expanded")]).toEqual(["Thing B5Reason 5", "Show fewer", "true"]);
+  fireEvent.click(screen.getByTestId("more-waiting"));
+  expect(screen.queryByTestId("row-B4")).toBeNull();
+});
+
+test("an old update says when it was true, in small type beside each heading", () => {
   show([row("A1", {}), row("B1", { move: "queued" })], {}, new Date(now.getTime() + 5 * 86_400_000));
-  expect([text("sec-working"), text("sec-waiting")]).toEqual(["Working on as of Thursday", "Waiting as of Thursday"]);
+  expect(screen.getAllByText("as of Thursday").map((n) => n.previousElementSibling?.textContent)).toEqual(["Working on", "Waiting"]);
+  expect(screen.getAllByRole("heading").map((n) => n.textContent)).toEqual(expect.arrayContaining(["Working on", "Waiting"]));
 });
 
 // What the item's sheet keeps behind the lock, no page says in front of it, drawn or read aloud.
@@ -95,13 +150,13 @@ describe("the lock over an item's words", () => {
   const whole = (Page: () => ReactNode) =>
     [kept.slice(0, 3), kept.slice(3), sums, [plain]].map((some) => {
       show(some, { later, overdue: { count: some.length, list: some.map((i) => ({ item: i.id, days: 2 })) } as never }, now, Page);
-      for (const fold of screen.queryAllByTestId(/^fold-/)) fireEvent.click(fold);
+      for (const fold of screen.queryAllByTestId(/^(fold-|more-(being|waiting)$)/)) fireEvent.click(fold);
       const text = document.body.innerHTML;
       cleanup();
       return text;
     }).join("");
   test.each<[string, () => ReactNode, string, string[]]>([
-    ["Cain's page", Cain, "", ["ReasonH1", "StatusH2", "ReasonM1", "StatusM2"]],
+    ["Cain's page", Cain, "", ["ReasonH1", "NameH2", "ReasonM1"]],
     ["In motion", InMotion, "", ["StatusH1", "NameH5", "StatusM2"]],
     ["the Roadmap", Roadmap, "", ["ReasonH1", "NameH6", "NameH5", "ReasonM1"]],
     ["Overdue", Overdue, "", ["StatusH1", "NameH4", "NameH5", "StatusM2"]],
@@ -115,23 +170,32 @@ describe("the lock over an item's words", () => {
     const text = whole(Page);
     for (const word of said) expect(text).toContain(word);
   });
-  test("an ordinary one is whole, one with a sum keeps its name, a kept one is only its part of life", async () => {
+  test("an ordinary one is whole; one held is only counted, then named by its part of life, or with its sum left out", async () => {
     const rows = () => ["row-N1", "row-M1", "row-H1"].map(text);
-    const end = "Not movingLast moved 9 days ago";
     show([kept[0], sums[0], plain]);
-    expect(rows()).toEqual([`NameN1Waiting on: ReasonN1${end}`, `NameM1${end}`, `Something private${end}`]);
+    expect(drawn()).toEqual(["sec-working", "sec-waiting", "row-N1", "more-waiting"]);
+    expect(text("more-waiting")).toBe("2 more waiting");
+    fireEvent.click(screen.getByTestId("more-waiting"));
+    expect(rows()).toEqual(["NameN1ReasonN19 days", "NameM19 days", "Something private9 days"]);
+    expect(label("row-H1")).toBe("Something private. Last moved 9 days ago");
     await open();
-    expect(rows()).toEqual([`NameN1Waiting on: ReasonN1${end}`, `NameM1Waiting on: ReasonM1 of $350${end}`, `NameH1Waiting on: ReasonH1${end}`]);
+    expect(rows()).toEqual(["NameN1ReasonN19 days", "NameM1ReasonM1 of $3509 days", "NameH1ReasonH19 days"]);
+    expect(screen.queryByTestId("more-waiting")).toBeNull();
   });
   test.each([[sums[0], true], [sums[2], true], [kept[0], true], [plain, false]])("a sheet asks for the lock just when its row holds back (%#)", (item, locked) => {
     show([item]);
+    if (locked) fireEvent.click(screen.getByTestId(/^more-/));
     fireEvent.click(screen.getByTestId(`row-${item.id}`));
     expect(screen.queryByTestId("item-sheet") === null).toBe(locked);
   });
   test("one filed under Money says only its name, whatever its words, and a number in the name hides that too", async () => {
     const items = [it("P1", { area: "money", status: "Quoted 60", waits: "60 more" }), it("P2", { area: "money" }), it("P3", { area: "money", title: "NameP3, 60 a month" }), it("P4", { area: "money", title: "NameP4 for 2027" })];
-    show(items.slice(0, 2));
-    expect(["row-P1", "row-P2"].map(text)).toEqual(["NameP1Not movingLast moved 9 days ago", "NameP2Not movingLast moved 9 days ago"]);
+    const opened = (some: Item[]) => {
+      show(some);
+      fireEvent.click(screen.getByTestId("more-waiting"));
+    };
+    opened(items.slice(0, 2));
+    expect(["row-P1", "row-P2"].map(text)).toEqual(["NameP19 days", "NameP29 days"]);
     for (const id of ["P1", "P2"]) {
       fireEvent.click(screen.getByTestId(`row-${id}`));
       expect(screen.queryByTestId("item-sheet")).toBeNull();
@@ -139,8 +203,8 @@ describe("the lock over an item's words", () => {
     const said = [document.body.textContent, ...[...document.querySelectorAll("[aria-label]")].map((n) => n.getAttribute("aria-label"))].join(" ");
     expect(said).not.toMatch(/60|(Status|Reason)P/);
     cleanup();
-    show(items.slice(2));
-    expect(["row-P3", "row-P4"].map(text)).toEqual(["Something about moneyNot movingLast moved 9 days ago", "NameP4 for 2027Not movingLast moved 9 days ago"]);
+    opened(items.slice(2));
+    expect(["row-P3", "row-P4"].map(text)).toEqual(["Something about money9 days", "NameP4 for 20279 days"]);
     cleanup();
     await open();
     show([items[0]]);

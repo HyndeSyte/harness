@@ -141,7 +141,7 @@ const near = (s: string, what: RegExp) => s.match(new RegExp(`.{0,40}(?:${what.s
 const has = (id: string) => screen.queryByTestId(id) !== null;
 const text = (id: string) => screen.getByTestId(id).textContent!;
 // A box with what the page says above it: the count is in one of them, once.
-const ASKED = [["/needs-you", <NeedsYou key="n" />]] as const;
+const ASKED = [["/cain", <Cain key="c" />], ["/needs-you", <NeedsYou key="n" />]] as const;
 const told = (id: string) => `${screen.queryByTestId("finding")?.textContent ?? ""} ${text(id)}`;
 
 const LISTS: [string, React.JSX.Element, string][] = [["/", <Today key="t" />, ""], ["/load", <Load key="l" />, ""], ["/house", <House key="h" />, ""], ["/plan", <Plan key="p" />, ""]];
@@ -546,11 +546,11 @@ describe("Cain's questions while it is shut", () => {
     await open();
     expect(text(`answered-${card(2)}`)).toContain(why);
   });
-  test("a new device can be set up on Needs you with no question there, once and only while it is shut", async () => {
+  test("a new device can be set up on Cain's page with no question there, once and only while it is shut", async () => {
     mockLife = { ...LIFE, things: [] };
     for (const phase of ["none", "ready", "off"] as const) {
       [mockPhase, mockProve, mockBoard, mockIds] = [phase, phase === "ready" ? jest.fn(async () => true) : null, boardOf([]), []];
-      await show(<NeedsYou />, "/needs-you");
+      await show(<Cain />, "/cain");
       expect([phase, screen.queryAllByTestId("answer-setup-go").length, has("private-ask")]).toEqual([phase, phase === "none" ? 1 : 0, false]);
     }
   });
@@ -610,7 +610,7 @@ describe("Cain's questions while it is shut", () => {
   test("those that are only in Discord stay in the count, with the way to all of them", async () => {
     mockLife = { ...LIFE, things: [] };
     mockBoard = { ...boardOf([good, bad[0]]), waitingMore: 3 };
-    await show(<NeedsYou />, "/needs-you");
+    await show(<Cain />, "/cain");
     expect([told("private-ask"), has("show-all")]).toEqual([expect.stringMatching(/Cain has five questions/), false]);
     // One row on Today for all of them, and their own way once it is open.
     await show(<Today />, "/");
@@ -619,21 +619,27 @@ describe("Cain's questions while it is shut", () => {
     expect([has("need-ask-locked"), has("more-discord")]).toEqual([false, true]);
     fireEvent.click(screen.getByTestId("read-out"));
     expect(mockSaid.mock.calls.at(-1)![0]).toMatch(/Three things more wait on your tap in Discord\.$/);
+    await show(<Cain />, "/cain");
+    expect(text("show-all")).toBe("3 moreOnly in Discord.");
+    act(shut);
+    mockBoard = boardOf([good, bad[0]]);
+    await show(<Cain />, "/cain");
+    expect(has("show-all")).toBe(false);
   });
   test("with only those, the page they are on counts them, has the way out and sets the device up", async () => {
     const link = jest.spyOn(Linking, "openURL").mockResolvedValue(undefined);
     const dm = "https://discord.com/channels/@me/100000000000000001";
     mockLife = { ...LIFE, things: [] };
     const alone = { ...row(7, `Ship ${WORD}?`, null) }; // no answers here, so nothing but the lock asks for set-up
-    for (const [waiting, more, line] of [
-      [[], 1, /Cain has a question/],
-      [[], 2, /Cain has two questions/],
-      [[alone], 1, /Cain has two questions/],
+    for (const [waiting, more, line, held] of [
+      [[], 1, /Cain has a question/, "1 in Discord"],
+      [[], 2, /Cain has two questions/, "2 in Discord"],
+      [[alone], 1, /Cain has two questions/, "1 moreOnly in Discord."],
     ] as const) {
       [mockBoard, mockIds] = [{ ...boardOf([...waiting]), waitingMore: more, dmLink: dm }, waiting.map(askId)];
       for (const phase of ["none", "off", "ready"] as const) {
         [mockPhase, mockProve] = [phase, phase === "ready" ? jest.fn(async () => true) : null];
-        for (const [path, page] of ASKED) {
+        for (const [path, page] of [["/cain", <Cain key="c" />], ["/needs-you", <NeedsYou key="n" />]] as const) {
           await show(page, path);
           expect([path, text("finding")]).toEqual([path, expect.stringMatching(line)]);
           // The way there stands whether or not the lock can be opened, and nothing offers to open it for those alone.
@@ -649,6 +655,8 @@ describe("Cain's questions while it is shut", () => {
       await open();
       await show(<NeedsYou />, "/needs-you");
       expect([has("private-ask"), has("wait-more")]).toEqual([false, true]);
+      await show(<Cain />, "/cain");
+      expect(text("show-all")).toBe(held);
       act(shut);
     }
     link.mockRestore();
@@ -685,7 +693,7 @@ describe("Cain's questions while it is shut", () => {
     const one = { ...row(7, `Ship ${WORD}?`, ["Ship it"]) };
     for (const waiting of [[one], []]) {
       [mockBoard, mockIds] = [{ ...boardOf(waiting), waitingMore: 2, dmLink: dm }, waiting.map(askId)];
-      for (const [path, page] of ASKED) {
+      for (const [path, page] of [["/cain", <Cain key="c" />], ["/needs-you", <NeedsYou key="n" />]] as const) {
         act(shut);
         await show(page, path);
         if (waiting.length) await act(async () => void fireEvent.click(screen.getByTestId("unlock")));

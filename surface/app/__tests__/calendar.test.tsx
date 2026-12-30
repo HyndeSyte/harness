@@ -28,7 +28,7 @@ const mockNow = jest.fn(() => mockState.now);
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockNow() }));
 
 import Days from "../src/app/days";
-import Home from "../src/app/cain";
+import Home from "../src/app/index";
 import { FontScale } from "../src/components/Text";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -294,6 +294,9 @@ describe("a parcel as days", () => {
   });
 });
 
+// Why Today has no calendar, as its line under the date says it.
+const why = () => text("finding-sub").replace(/^[^.]*\.\s*/, "") || null;
+
 describe("Home's row", () => {
   const events = [
     ev("dentist", at(5, 10, 30), at(5, 11), { t: "Dentist" }), ev("there", at(5, 10, 5), at(5, 10, 30), { c: "drive", o: "dentist" }), ev("call", at(5, 10, 45), at(5, 11, 30), { t: "Call" }),
@@ -391,7 +394,7 @@ describe("Home's row", () => {
       cleanup();
       setBoard(now);
       render(<AnsweringContext.Provider value={{ ...ANSWERING_OFF, ...over }}><CalendarContext.Provider value={{ ...CALENDAR_OFF, state }}>{page(<Home />)}</CalendarContext.Provider></AnsweringContext.Provider>);
-      return text("calendar-row").replace("Your calendar", "");
+      return why();
     };
     expect([line("add", { phase: "none" }), line("add", { phase: "busy" })]).toEqual(Array(2).fill("Add this device to see it here."));
     expect(line("add", { phase: "ready" })).toBe("This device is added.");
@@ -420,22 +423,20 @@ describe("Home's row", () => {
     expect(row(new Date(2027, 0, 6, 10, 0), { to: "2027-01-06" })!.line).toBe("As of yesterday at 8:59\u00a0AM. It may be wrong about today.");
     expect(row(new Date(2027, 0, 9, 10, 0), { to: "2027-01-06" })!.title).toBe("Your calendar");
   });
-  test("it opens the calendar, and with none here says why", () => {
+  test("with none here Home says why", () => {
     show(daysOf(events), {}, now, <Home />);
-    expect(label("calendar-row")).toBe("Calendar. Next here: Dentist at 10:30 AM. Leave by 10:05 AM. Also Call at 10:45 AM. Starts before Dentist ends. 2 more listed. Work times aren't here yet. As of 8:59\u00a0AM.");
-    tap("calendar-row");
-    expect(mockPush).toHaveBeenCalledWith("/days");
+    expect(text("finding-sub")).toMatch(/It starts at 10:30/);
     for (const [state, reason, says] of [
       ["off", null, null], ["opening", null, null],
-      ["none", "signin", "Your calendarYour sign-in ran out."],
-      ["none", "fault", "Your calendarSomething went wrong getting your calendar. It's tried again every few minutes."],
-      ["none", "slow", "Your calendarThe site is taking too long to answer. It's tried again every few minutes."],
-      ["nokey", null, "Your calendarThis device couldn't make the key that opens your calendar. It tries again each time the site opens."],
-      ["stopped", null, "Your calendarThe site isn't giving this device your calendar right now. If you just added it, that's usual for a few minutes. It's checked again by itself."],
+      ["none", "signin", "Your sign-in ran out."],
+      ["none", "fault", "Something went wrong getting your calendar. It's tried again every few minutes."],
+      ["none", "slow", "The site is taking too long to answer. It's tried again every few minutes."],
+      ["nokey", null, "This device couldn't make the key that opens your calendar. It tries again each time the site opens."],
+      ["stopped", null, "The site isn't giving this device your calendar right now. If you just added it, that's usual for a few minutes. It's checked again by itself."],
     ] as const) {
       cleanup();
       show(null, { state, reason }, now, <Home />);
-      expect(screen.queryByTestId("calendar-row")?.textContent ?? null).toBe(says);
+      expect(why()).toBe(says);
     }
   });
 });
@@ -1436,7 +1437,7 @@ describe("this device's copy", () => {
       expect(await w.open(73, answer)).toEqual({ shown: false, kept: false });
       expect([text("heading"), text("why"), screen.queryByTestId("notice-text")?.textContent ?? null]).toEqual([GONE, WHY_OLD, note]);
       await w.open(74, answer, <Home />);
-      expect(text("calendar-row")).toBe(`${GONE}It comes back with the next update.${note ? ` ${note}` : ""}`);
+      expect(why()).toBe(`${GONE}. It comes back with the next update.${note ? ` ${note}` : ""}`);
       // The lowest number stays, so an older one is never taken; the next real one shows as usual.
       expect(w.ls.getItem(`cain-calendar-floor:${ID}`)).toBe(String(w.parcel.n));
     });
@@ -1471,7 +1472,7 @@ describe("this device's copy", () => {
         expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
       }
       await w.open(off, w.parcel, <Home />, { site: 0 });
-      expect(text("calendar-row")).toBe(`${WRONG}Set its date and time to automatic in its settings, and your calendar shows here.`);
+      expect(why()).toBe(`${WRONG}. Set its date and time to automatic in its settings, and your calendar shows here.`);
     }, 90_000);
 
     test("the browser says there is no signal while the site answers: new days take the place of the too-old line at once, with no word of a signal", async () => {

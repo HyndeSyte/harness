@@ -1,13 +1,12 @@
 // The pieces every screen is built from: section headers (always present), the quiet one-line empty
-// state, the state mark, item rows, the Needs you card and the area tiles. One rule orders every one of
+// state, the state mark, item rows, and the Needs you card. One rule orders every one of
 // them: what it is first, where it stands next, its state and proof on the last line.
 import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
-import type { Area } from "../../../shared/v4";
 import { useNow } from "../data";
-import { useLock, useTold } from "../lock";
+import { useTold } from "../lock";
 import { useLook } from "../look";
-import { MOVE_LABEL, NOT_MOVING, UNKNOWN, ageLine, areaName, askedLine, isMoving, isUnchecked, lateNote, moreLine, movedLine, tile, tileLabel, toDoLine, waitKnown, waitLine } from "../model";
+import { MOVE_LABEL, NOT_MOVING, UNKNOWN, ageLine, askedLine, isMoving, isUnchecked, lateNote, moreLine, movedLine, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, LaterRow, Move, Row } from "../snapshot";
 import { RADII, SPACE, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
@@ -105,15 +104,13 @@ export const surface = (theme: Theme, live: boolean) => elevate(theme, live ? 2 
 // its sheet. The clock a row words an old snapshot against is the app's one clock (useNow, the root's Clock),
 // the same the titles and the sheet read, inside a sheet's provider or not. A row reads only the clock, never
 // useBoard, so a list of rows doesn't open a board query each.
-// `waiting`: a row under Waiting says what it waits for in place of where it stands, or nothing when that
-// isn't known. Its words, name and all, are only what lock.ts lets it say.
-export function ItemRow({ item, board, onOpen, late, waiting }: { item: Item; board: Board; onOpen: (item: Item, board: Board) => void; late?: boolean; waiting?: boolean }) {
+// Its words, name and all, are only what lock.ts lets it say.
+export function ItemRow({ item, board, onOpen, late }: { item: Item; board: Board; onOpen: (item: Item, board: Board) => void; late?: boolean }) {
   const theme = useTheme();
   const now = useNow();
   const moved = (late && lateNote(board, item, now)) || (item.move === "you" ? null : movedLine(board, item, now));
   const live = item.move === "you" || isMoving(board, item);
-  const { title, status, waits } = useTold(item);
-  const line = !waiting ? status : waits && waitKnown(board, item) ? `Waiting on: ${waits}` : null;
+  const { title, status: line } = useTold(item);
   return (
     <Press
       onPress={() => onOpen(item, board)}
@@ -289,29 +286,6 @@ export function MoreCard({ count, link, open = (u) => Linking.openURL(u) }: { co
   );
 }
 
-// An area tile: its icon and name on one line, then one line of what is in it; the "his move" mark when
-// something in it needs him. A quiet one lies flat in the muted grey, in the same place and at the same size, so the tiles
-// never move and the ones with something in them are the ones he sees.
-export function Tile({ board, area, width, onOpen }: { board: Board; area: Area; width: number; onOpen: (area: Area) => void }) {
-  const theme = useTheme();
-  const open = useLock() === "open";
-  const t = tile(board, area, open);
-  return (
-    <Press onPress={() => onOpen(area)} role="link" label={tileLabel(board, area, open)} testID={`tile-${area}`} containerStyle={{ width }} style={[styles.tile, surface(theme, !t.quiet)]}>
-      <View style={styles.tileTop}>
-        <Icon name={area} size={22} color={t.quiet ? theme.muted : theme.ink} />
-        <T variant="subheadStrong" color={t.quiet ? theme.muted : theme.ink} style={{ flex: 1 }}>
-          {areaName(area)}
-        </T>
-        {t.needsYou ? <Mark tone="you" testID={`dot-${area}`} /> : null}
-      </View>
-      <T variant="footnote" color={theme.muted} numberOfLines={3}>
-        {t.line}
-      </T>
-    </Press>
-  );
-}
-
 export const styles = StyleSheet.create({
   section: { marginTop: SPACE.xxl + SPACE.xs, marginBottom: SPACE.md, flexDirection: "row", alignItems: "center", gap: SPACE.md },
   sectionName: { flexShrink: 1 },
@@ -326,6 +300,4 @@ export const styles = StyleSheet.create({
   foot: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: SPACE.md, rowGap: 2, marginTop: SPACE.xs },
   list: { gap: SPACE.sm },
   acts: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 4 },
-  tile: { borderWidth: 1, borderRadius: RADII.row, paddingVertical: SPACE.md, paddingHorizontal: SPACE.md, minHeight: 76, gap: SPACE.xs, flexGrow: 1 },
-  tileTop: { flexDirection: "row", alignItems: "center", gap: SPACE.sm },
 });

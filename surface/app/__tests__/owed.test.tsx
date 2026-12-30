@@ -184,7 +184,7 @@ describe("Home's one row", () => {
     expect(screen.queryByTestId("mail-row")).toBeNull();
     cleanup();
     home(null, null, true);
-    expect([label("mail-row"), screen.getByTestId("mail-row").getAttribute("role")]).toEqual(["The list of your mail isn't here right now.", "link"]);
+    expect([label("mail-row"), screen.getByTestId("mail-row").getAttribute("role")]).toEqual(["The list of your mail isn't here right now.", "button"]);
     cleanup();
     const l = listOf([school, dana]);
     home(l);

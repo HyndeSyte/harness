@@ -45,7 +45,7 @@ export function nameOf(path: string): string {
   return (kind === "part" && id !== "health" && Object.entries(AREA_NAMES).find(([a]) => a === id)?.[1]) || "Back";
 }
 // The pages in the new look: the talk bar takes its colours there.
-export const isNew = (path: string) => ["/", "/load", "/plan", "/house", "/needs-you"].includes(path) || /^\/(decide|part|aside|room)\//.test(path);
+export const isNew = (path: string) => ["/", "/load", "/plan", "/house", "/cain", "/needs-you"].includes(path) || /^\/(decide|part|aside|room)\//.test(path);
 
 export const PAGE = 1120; // the widest a new page draws
 // From this width the bar stands on the left, and every page has that much less room.
