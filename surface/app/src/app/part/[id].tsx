@@ -102,7 +102,7 @@ function Whole({ lane, money, today }: { lane: Lane; money: Money | null; today:
       ) : null}
       {cain.length ? <View style={styles.gap}>{fold("cain", `Cain is moving ${told.size && cain.length < lane.cain.length ? `${cain.length} more` : cain.length}`, rows(cain))}</View> : null}
       {money ? priced("What else has a cost", money.costs, "costs", true) : null}
-      {money ? <LockedSums of={[...lane.his, ...lane.waits, ...lane.cain, ...lane.ended, ...lane.duties, ...money.costs]} /> : null}
+      {money ? <LockedSums of={[...lane.his, ...lane.waits, ...lane.cain, ...lane.aside, ...lane.ended, ...lane.duties, ...money.costs]} /> : null}
     </View>
   );
   const stands = (

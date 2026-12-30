@@ -43,7 +43,7 @@ export function ThingSheet({ k }: { k: string }) {
   if (isLocked(t.a) && lock !== "open") return <LockedBlock sheet />;
   const today = todayAt(live.body, now);
   const blind = isBlind(t);
-  const can = blind ? [] : acts(t);
+  const can = acts(t);
   const whole = `/part/${t.a}` as const;
   const known = facts(t, today);
   const behind = known.filter(([label]) => !isUp(label));
