@@ -291,10 +291,12 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   }, [busy, env, flag]);
 
   const startOver = useCallback(() => {
-    if (deviceRef.current) forgetFloors(env.ls, deviceRef.current.id);
+    if (deviceRef.current) {
+      forgetFloors(env.ls, deviceRef.current.id);
+      forgetActs(env.ls, deviceRef.current.id);
+    }
     put(env.ls, OLD_FLOOR, null);
     forgetSeen(env.ls);
-    forgetActs(env.ls);
     setDevice(null);
     setError(null);
     setOwnSeen(null);
