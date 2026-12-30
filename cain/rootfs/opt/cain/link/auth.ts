@@ -190,6 +190,7 @@ export class RequestLog {
   // The pause's age so far, saved beside it (every few minutes and at a clean stop), so reboots add up.
   checkpoint(): void {
     if (!this.damagedSince || !this.damagedRun || !this.path) return;
+    if (this.damagedRun.ran > KEEP_MS) return;                       // over, as last saved: damaged() clears it, nothing more to save
     this.damagedRun = checkpoint(this.damagedRun, this.clock);
     try { writeSynced(`${this.path}.damaged`, markerText(this.damagedSince, this.damagedRun)); } catch { /* next time */ }
   }

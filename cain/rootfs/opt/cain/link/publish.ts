@@ -95,7 +95,7 @@ export function stateFile(path: string, onSave: () => void = () => {},
     },
     // The loss's age so far, saved in its marker (every few minutes and at a clean stop), so reboots add up.
     checkpoint(): void {
-      if (!lostAt) return;
+      if (!lostAt || lostRun.ran > KEEP_MS) return;                   // over, as last saved: lost() clears it, nothing more to save
       lostRun = checkpoint(lostRun, clock);
       try { write(`${path}.lost`, markerText(lostAt, lostRun)); } catch { /* next time */ }
     },

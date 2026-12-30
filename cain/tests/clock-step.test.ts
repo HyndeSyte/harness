@@ -225,6 +225,47 @@ describe("with a made-up clock id, the run script's seconds move the wait (PR 50
   });
 });
 
+describe("a wait past its time is not saved again (PR 508's second outside review, point 6)", () => {
+  test("fail-tick returns nothing once the saved run time reaches six hours", () => {
+    const c = fakeClock(0, "boot-1");
+    let body = [0, 1, 2].map((i) => failLine(`try ${i}`, c, T0 + i)).join("\n") + "\n";
+    c.pass(RETRY_WAIT_MS - 1000); body = failTick(body, c)!;       // just short: saved
+    c.pass(2000); body = failTick(body, c)!;                        // the tick that crosses it is saved
+    expect(mayRetry(body, T0, c)).toBe(true);
+    c.pass(600_000);
+    expect(failTick(body, c)).toBeNull();
+    c.reboot("boot-2", 0);
+    expect(failTick(body, c)).toBeNull();
+  });
+  test("the damaged log's marker is not rewritten once its 8 days have passed", () => {
+    const f = join(dir(), "requests.json"), c = fakeClock(0, "boot-1");
+    writeFileSync(f, "{bad"); writeFileSync(`${f}.2`, "{bad");
+    const log = new RequestLog(f, T0, undefined, c);
+    c.pass(DAY); log.checkpoint();
+    const young = readFileSync(`${f}.damaged`, "utf8");
+    c.pass(DAY); log.checkpoint();
+    expect(readFileSync(`${f}.damaged`, "utf8")).not.toBe(young);   // still young: saved
+    c.pass(KEEP_MS); log.checkpoint();                              // the save that crosses it, so a reboot keeps it over
+    const before = readFileSync(`${f}.damaged`, "utf8");
+    c.pass(600_000); log.checkpoint(); c.pass(600_000); log.checkpoint();
+    expect(readFileSync(`${f}.damaged`, "utf8")).toBe(before);
+  });
+  test("the lost-store marker is not rewritten once its 8 days have passed", () => {
+    const p = join(dir(), "state.json"), c = fakeClock(0, "boot-1");
+    writeFileSync(p, "{oops"); writeFileSync(`${p}.2`, "{oops");
+    const s = stateFile(p, () => {}, undefined, () => T0, c);
+    s.load();
+    c.pass(DAY); s.checkpoint();
+    const young = readFileSync(`${p}.lost`, "utf8");
+    c.pass(DAY); s.checkpoint();
+    expect(readFileSync(`${p}.lost`, "utf8")).not.toBe(young);
+    c.pass(KEEP_MS); s.checkpoint();                              // the save that crosses it, so a reboot keeps it over
+    const before = readFileSync(`${p}.lost`, "utf8");
+    c.pass(600_000); s.checkpoint(); c.pass(600_000); s.checkpoint();
+    expect(readFileSync(`${p}.lost`, "utf8")).toBe(before);
+  });
+});
+
 describe("carry reads the clock once", () => {
   test("with a clock that moves on every read, the carried age is never negative and never restarts", () => {
     let t = 0;

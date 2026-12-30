@@ -123,6 +123,7 @@ export function failTick(body: string, c: Clock = systemClock, sinceMs = 0): str
   const i = dated[dated.length - 1], run = RUN.exec(lines[i]);
   // Unstamped (the run script's fallback, /proc unreadable): stamped the first time, its wait counted from now.
   if (!run) { lines[i] = lines[i].replace(/^(\S+)( |$)/, `$1 run=${c.boot()}@${Math.floor(c.mono())}$2`); return lines.join("\n"); }
+  if (Number(run[3] ?? 0) >= RETRY_WAIT_MS) return null;           // the wait is over, as saved: nothing more to keep
   const cp = checkpoint({ boot: run[1], mono: Number(run[2]), ran: Number(run[3] ?? 0) }, c);
   if (uncertain(c.boot()) && Number.isFinite(sinceMs) && sinceMs > 0) cp.ran += sinceMs;
   lines[i] = lines[i].replace(/ run=\S+/, ` run=${cp.boot}@${Math.floor(cp.mono)}+${Math.floor(cp.ran)}`);
