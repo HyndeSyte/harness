@@ -1005,3 +1005,42 @@ def test_round2_fix6_a_non_event_has_its_own_reason_and_words(s, monkeypatch):
     assert seen == [("skipped", "non_event")] and family(s) == [] and s.google.live() == {}
     [(text, _)] = told(s)
     assert "closed or off" in text and "already on a calendar" not in text
+
+
+def undo_unanswered(s, monkeypatch, last):
+    """His Undo, each delete unanswered (nothing removed) until the last try, which does `last` first."""
+    order(s, "Your Walmart order", RETURN)
+    told(s)
+    remove, tries = s.md.family.remove_at, []
+
+    def unanswered(href, etag):
+        tries.append(href)
+        if len(tries) == mail_dates.UNDO_GIVE_UP:
+            last(remove, href, etag)
+        return caldav.Outcome("unknown")
+    monkeypatch.setattr(s.md.family, "remove_at", unanswered)
+    tap(s, "Undo these")
+    for _ in range(8):
+        tick(s, minutes=2)
+    assert len(tries) == mail_dates.UNDO_GIVE_UP
+
+
+def test_round2_fix7_a_last_unanswered_delete_that_took_it_off_is_undone(s, monkeypatch):
+    undo_unanswered(s, monkeypatch, lambda remove, href, etag: remove(href, etag))
+    assert family(s) == [] and rows(s)["Walmart return window: Lamp"][1] == "undone"
+    assert all("still there" not in text for text, _ in told(s))
+
+
+def test_round2_fix7_a_last_unanswered_delete_then_no_read_cant_tell(s, monkeypatch):
+    def down(remove, href, etag):
+        s.icloud.down = True
+    undo_unanswered(s, monkeypatch, down)
+    [(text, _)] = told(s)
+    assert "can't tell whether it came off" in text and "still there" not in text
+    assert "Fri Nov 20: Last day: Walmart return window: Lamp" in text
+
+
+def test_round2_fix7_a_last_unanswered_delete_that_left_it_says_still_there(s, monkeypatch):
+    undo_unanswered(s, monkeypatch, lambda remove, href, etag: None)
+    [(text, _)] = told(s)
+    assert "still there" in text and family(s) == ON_FAMILY

@@ -3086,18 +3086,28 @@ class MailDates:
         elif gone.kind == "changed":
             self._set(row["key"], "hands_off")
         else:
-            self._family_undo_failed(row, f, gone)
+            self._family_undo_failed(row, f, gone, href if gone.kind == "unknown" else None)
 
-    def _family_undo_failed(self, row, f: Found, out) -> None:
+    def _family_undo_failed(self, row, f: Found, out, unanswered: str | None = None) -> None:
         """Fix round: a Family read or delete for his Undo that failed. Tried again next tick, but never silently
         forever: after UNDO_GIVE_UP tries, or at once when Family refuses it (no permission), the row is live again
-        (it's still there, and Undo can be tapped again) and he's told once that it couldn't be taken off."""
+        (it's still there, and Undo can be tapped again) and he's told once that it couldn't be taken off. Round 2: when
+        the last try was a delete with no answer (`unanswered`, its address), that address is read once first: gone is
+        undone; unreadable is told as can't tell whether it came off, never as still there."""
         key = row["key"]
         try:
             tries = int(self.ledger.get_meta(UNDO_TRIES + key) or 0) + 1
         except ValueError:
             tries = UNDO_GIVE_UP
         refused = out.kind == "auth" or out.status in (401, 403)
+        unsure = False
+        if not refused and tries >= UNDO_GIVE_UP and unanswered:
+            # Round 2: the last try's delete went unanswered, so its address is read once before he's told anything.
+            got, _ = self.family.fetch(unanswered)
+            if got.kind == "gone":
+                self._set(key, "undone")
+                return
+            unsure = got.kind != "ok"
         with self.ledger.tx() as db:
             if not refused and tries < UNDO_GIVE_UP:
                 self.ledger.set_meta(UNDO_TRIES + key, str(tries), db)
@@ -3109,8 +3119,10 @@ class MailDates:
                 self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
                     "<b>I couldn't take this off the Family calendar:</b>\n"
                     f"{f.day:%a %b} {f.day.day}: {render.escape(title(f))}\n"
-                    + ("The Family calendar turned the change down" if refused else "The Family calendar kept failing")
-                    + ", so it's still there and I've stopped trying."))
+                    + ("The Family calendar didn't answer, so I can't tell whether it came off, and I've stopped "
+                       "trying." if unsure else
+                       ("The Family calendar turned the change down" if refused else "The Family calendar kept failing")
+                       + ", so it's still there and I've stopped trying.")))
         log.info("mail date %s: Family undo failed (%s)", row["day"], out.kind)
 
     # -- what he sees --------------------------------------------------------------------------
