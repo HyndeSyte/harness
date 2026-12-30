@@ -8,7 +8,7 @@ import { directions, homeRow, longDay, over, stale, times, todayAt, whole } from
 import { useCalendar } from "../calendar-live";
 import { AlertNotes, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
-import { useDoor } from "../components/Lock";
+import { LockedRows, useDoor } from "../components/Lock";
 import { NeedRow } from "../components/Need";
 import { Button, Head, OpenRow, Page, useContent } from "../components/Page";
 import { Say } from "../components/Say";
@@ -16,7 +16,7 @@ import { reloadPage } from "../components/Screen";
 import { DayStrip } from "../components/Strip";
 import { useBoard } from "../data";
 import { useGoThing } from "../go";
-import { FIRST, goodFor, moreLine, needs, restful, dueLine, type Need, type Waiting } from "../life";
+import { FIRST, counted, goodFor, moreLine, needs, restful, dueLine, type Need, type Waiting } from "../life";
 import { useThings } from "../life-now";
 import { useLock } from "../lock";
 import { useLook } from "../look";
@@ -55,10 +55,11 @@ export default function Today() {
   const locked = (unlocked ? 0 : rows.length + more) + (board && !things ? needsYou(board).length : 0);
   const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text }));
   // Those that can't be read here are one line, which leads to where they can.
-  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), bare: true });
+  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), bare: true, many: locked });
   // Mail he may have answered since is not said to need him.
   const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
   const list = needs({ things: things ?? [], asks, mail, today });
+  const count = counted(list) + (unlocked ? more : 0);
   // What could hold something for him and wasn't looked at, or is more than a day old. A part this site doesn't have is none.
   const missed = [
     (!board || (state.condition !== "ready" && state.condition !== "stale") || stale({ made: board.madeAt }, now)) && "Cain's questions",
@@ -73,11 +74,12 @@ export default function Today() {
 
   const none = days ? null : homeRow(calendar, now, answering.phase, settable(answering));
   const why = none && [none.title === "Your calendar" ? null : `${none.title}.`, none.line].filter(Boolean).join(" ");
-  const sky = skyOf(days, list, known, now, why, !unchecked);
+  const sky = skyOf(days, list, known, now, why, !unchecked, count);
   const note = troubleOf({ condition: state.condition, reason: state.reason, made: board?.madeAt ?? null }, days && { days, reason: calendar.reason, offline: calendar.offline }, now);
   const again = () => void Promise.all([state.refresh(), calendar.refresh()]).catch(() => undefined);
   const waiting = state.condition === "loading" && !board;
 
+  const isShut = (n: Need) => n.from === "private" || n.ref === LOCKED || (n.from === "thing" && !!things?.find((x) => x.k === n.ref)?.cut);
   const open = (n: Need): (() => void) | undefined => {
     if (n.from === "mail") return () => router.push("/owed");
     if (n.from === "private") return () => router.push(`/part/${n.ref}`);
@@ -95,7 +97,7 @@ export default function Today() {
 
   const asking = (
     <View testID="needs">
-      {sky.asks || waiting ? null : <Head testID="needs-head">{needsHead(list.length, known, !unchecked)}</Head>}
+      {sky.asks || waiting ? null : <Head testID="needs-head">{needsHead(count, known, !unchecked)}</Head>}
       {known && unchecked && !waiting ? (
         <Say as="quiet" color={look.mute} testID="unchecked">
           {unchecked}
@@ -106,6 +108,7 @@ export default function Today() {
         <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
+      {unlocked ? null : <LockedRows n={list.filter(isShut).length} />}
       {unlocked && more && board?.dmLink ? <OpenRow name={moreInDiscord(more)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
       {waiting ? (
         <Say color={look.mute} style={styles.gap} testID="waiting">
@@ -146,7 +149,7 @@ export default function Today() {
       {sky.gaps.join(" ")}
     </Say>
   ) : null;
-  const words = () => spoken(sky, list, FIRST, known, note?.text ?? null, known ? unchecked : null);
+  const words = () => spoken(sky, list, FIRST, known, note?.text ?? null, known ? unchecked : null, count);
   const side = day || free;
 
   return (

@@ -268,6 +268,7 @@ export interface Waiting {
   id: string;
   title: string;
   bare?: true; // it says only that there are some, so all of it can be read aloud
+  many?: number; // how many it stands for, when that is more than itself
 }
 export interface Need {
   id: string; // unique across what it can come from
@@ -278,6 +279,7 @@ export interface Need {
   due: string | null; // its last safe day
   late?: true; // private only: something in it has its last day today or behind it
   aloud: string; // what "read out" may say of it
+  many?: number; // how many it counts for, so the count is the same with the lock shut and open
 }
 type Ranked = Need & { rank: number };
 export interface NeedsOf {
@@ -291,7 +293,7 @@ export interface NeedsOf {
 export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[] {
   const week = plusDays(today, 7);
   const rank = (due: string | null, other: number) => (due && due >= today && due <= week ? 0 : due && due < today ? 1 : other);
-  const out: Ranked[] = asks.map((a) => ({ id: `ask-${a.id}`, from: "ask", ref: a.id, title: a.title, line: null, due: null, aloud: a.bare ? a.title : "A question from Cain", rank: 2 }));
+  const out: Ranked[] = asks.map((a) => ({ id: `ask-${a.id}`, from: "ask", ref: a.id, title: a.title, line: null, due: null, aloud: a.bare ? a.title : "A question from Cain", rank: 2, ...(a.many ? { many: a.many } : null) }));
   const shut = new Map<AreaId, Ranked>();
   for (const t of things) {
     // Answered here already, or not his move, or nothing about it is near.
@@ -328,12 +330,13 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
   return order.map(({ n: { rank: _r, ...need } }) => need);
 }
 const WAITS: Record<Matter["w"], string> = { person: "Someone is waiting", office: "An office is waiting", account: "It is about one of your accounts" };
+export const counted = (list: readonly Need[]) => list.reduce((n, x) => n + (x.many ?? 1), 0);
 export const needTitle = (n: number) => (n === 0 ? "Nothing needs you" : n === 1 ? "One thing needs you" : `${Cap(word(n))} things need you`);
 // What is under the first three, never a bare count when one of them has a day. Money and health keep theirs.
 export function moreLine(rest: readonly Need[], today: string): string | null {
   if (!rest.length) return null;
   const due = rest.flatMap((n) => (n.due && n.due >= today && n.from !== "private" ? [n.due] : [])).sort()[0];
-  return `${Cap(words(rest.length)[0])} more${due ? `, earliest by ${onDay(due, today)}` : ""}`;
+  return `${Cap(words(counted(rest))[0])} more${due ? `, earliest by ${onDay(due, today)}` : ""}`;
 }
 
 // For a day with nothing on it: up to three of his that could be done, none of them already asking for him. A guess at

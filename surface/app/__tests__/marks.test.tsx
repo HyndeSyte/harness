@@ -59,6 +59,8 @@ import Plan from "../src/app/plan";
 import Question from "../src/app/question";
 import { AnswerBlock, RowAnswer } from "../src/components/Answer";
 import { LockedAsks, LockedRest, lockWords } from "../src/components/Lock";
+import { cap } from "../src/calendar";
+import { word } from "../src/time";
 import { ThingSheet } from "../src/components/Thing";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -177,26 +179,39 @@ test("Today, Load, Plan and the house page stay short after it opened, and so do
   expect([near(said, SECRET), near(said, HEALTH)]).toEqual([undefined, undefined]);
 });
 
-test("Today counts the same on one list, shut and open: what is short still counts, and its own tap is what takes it off", async () => {
+test("Today counts the same on one list, shut and open: what is short still counts", async () => {
   const said = () => given().match(/(\w+ (?:things? needs?|things need)) you/i)?.[1];
-  taps = { ...ACTS_OFF, on: true, now: mockNow.getTime(), today: "2027-01-05" };
   const lists: [Life, Board][] = [[LIFE, mockBoard], [makeLife(mockNow), toBoard(makeFixture(mockNow))], [{ ...LIFE, things: [of("none-money-now"), of("name-health-now"), of("all-home-now")] }, boardOf([])]];
   for (const [life, board] of lists) {
+    act(shut);
     [mockLife, mockBoard] = [life, board];
     await show(<Today />, "/");
-    const [head, rows] = [said(), screen.queryAllByTestId(/^need-/).length];
+    if (has("more")) fireEvent.click(screen.getByTestId("more"));
+    const [head, rows] = [said(), screen.queryAllByTestId(/^need-/)];
     expect(head).toMatch(/need/);
+    // One button there opens what is locked, and it says how many of the rows are.
+    const short = rows.filter((r) => /The rest is locked|Something private|Money needs a look|Cain (has|is|asks)/.test(r.textContent!)).length;
+    expect(text("locked-rows")).toMatch(new RegExp(`^${cap(word(short))} of these (is|are) locked`));
+    expect(screen.getAllByTestId("unlock")).toHaveLength(1);
     await open();
-    expect([said(), screen.queryAllByTestId(/^need-/).length]).toEqual([head, rows]);
+    expect([said(), has("locked-rows")]).toEqual([head, false]);
   }
   expect(said()).toMatch(/^Three/);
-  // Done on the first of them: one fewer, whichever way the lock is.
-  const now = mockNow.getTime(), done: Kept = { ...tapOn(of("none-money-now")), on: { act: "done" } };
-  taps = { ...taps, all: [{ ...done, at: now, set: now, heard: now, made: LIFE.made }] };
-  await show(<Today />, "/");
-  const opened = said();
+  // Questions that are only in Discord count the same too.
+  mockBoard = { ...boardOf([]), waitingMore: 2, dmLink: "https://discord.com/channels/@me/1" };
   act(shut);
-  expect([opened, said()]).toEqual([said(), expect.stringMatching(/^Two/)]);
+  await show(<Today />, "/");
+  expect(said()).toMatch(/^Five/);
+  await open();
+  expect(said()).toMatch(/^Five/);
+  // Nothing is offered where nothing here can open it, or nothing is locked.
+  act(shut);
+  mockProve = null;
+  await show(<Today />, "/");
+  expect([has("locked-rows"), has("unlock")]).toEqual([true, false]);
+  [mockLife, mockBoard] = [{ ...LIFE, things: [of("all-home-now")] }, boardOf([])];
+  await show(<Today />, "/");
+  expect(has("locked-rows")).toBe(false);
 });
 test("Plan leaves a health name out of his calendar's titles though the list it draws has none, shut or open", async () => {
   const days = sampleDays(mockNow);

@@ -2,7 +2,7 @@
 // doesn't hold (a drive, a place, a read of work) is said to be missing or left out, never guessed.
 import type { DaysAhead } from "../../shared/calendar";
 import { AGAIN, awayLine, calendarNotice, clash, cut, dayHeading, dayHere, dayOf, entries, isStreet, missing, nextOf, opens, over, plusDays, stale, stamp, todayAt, whole, type Day, type Entry } from "./calendar";
-import { needTitle, type Need } from "./life";
+import { counted, needTitle, type Need } from "./life";
 import { notice, type NoticeAction } from "./model";
 import { clock, longDate, madeWhen } from "./time";
 
@@ -40,10 +40,10 @@ export function troubleOf(board: { condition: Parameters<typeof notice>[0]; reas
 }
 
 // `known`: whether what needs him is here at all. `why`: why there is no calendar, in one line. `checked`: whether
-// everything that could need him was looked at.
-export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boolean, now: Date, why: string | null = null, checked = true): Sky {
+// everything that could need him was looked at. `count`: how many things do, with those that have no row here.
+export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boolean, now: Date, why: string | null = null, checked = true, count = counted(needs)): Sky {
   const date = `${longDate(now)}.`;
-  const bare: Sky = { finding: known ? needsHead(needs.length, known, checked) : "Nothing to show yet", asks: known, sub: line(date, why), aloud: why, place: null, next: null, day: null, empty: false, gaps: [] };
+  const bare: Sky = { finding: known ? needsHead(count, known, checked) : "Nothing to show yet", asks: known, sub: line(date, why), aloud: why, place: null, next: null, day: null, empty: false, gaps: [] };
   if (!days) return bare;
   // More than a day old it may be wrong about today, so it says nothing about today, and that it doesn't is said here, so
   // no page can leave it out.
@@ -84,10 +84,10 @@ export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boo
 }
 
 // The screen's words for the ear. What may be missing comes before what was found. Money and health are never in it, and what is left out is said to be on the screen.
-export function spoken(sky: Sky, needs: readonly Need[], shown: number, known: boolean, note: string | null, unchecked: string | null = null): string {
+export function spoken(sky: Sky, needs: readonly Need[], shown: number, known: boolean, note: string | null, unchecked: string | null = null, count = counted(needs)): string {
   const said = needs.slice(0, shown).flatMap((n) => (n.aloud ? [/[.?!]$/.test(n.aloud) ? n.aloud : `${n.aloud}.`] : []));
   const same = said.filter((s, i) => said.indexOf(s) === i);
-  return line(note, ...sky.gaps, sky.aloud, unchecked, (!unchecked || !!needs.length) && `${needsHead(needs.length, known, !unchecked)}.`, ...same, same.length < needs.length && "The rest is on the screen.");
+  return line(note, ...sky.gaps, sky.aloud, unchecked, (!unchecked || !!needs.length) && `${needsHead(count, known, !unchecked)}.`, ...same, same.length < needs.length && "The rest is on the screen.");
 }
 
 // --- the day strip -----------------------------------------------------------------------------------------------

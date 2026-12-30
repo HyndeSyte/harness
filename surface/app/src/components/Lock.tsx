@@ -4,12 +4,14 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAnswering, type Answering } from "../answering";
 import { asksLine } from "../asks";
+import { cap } from "../calendar";
 import { config } from "../config";
 import { isKept, lockNow, shut, unlock, useLock, watchAway, watchQuiet, type State } from "../lock";
 import type { One } from "../life";
 import { useLook } from "../look";
 import type { Item, Row } from "../snapshot";
 import { isBlind, type Job } from "../sums";
+import { word } from "../time";
 import { Button, Page } from "./Page";
 import { Say, SHEET_TITLE_ID } from "./Say";
 
@@ -64,6 +66,8 @@ export function LockedBlock({ sheet }: { sheet?: boolean }) {
 
 // Under a list or a thing that is short of something (src/sums.ts): that it is locked, and the button. Nothing when all is there.
 export const LockedSums = ({ of }: { of: readonly (One | Job)[] }) => (of.some(isBlind) ? <LockedRest /> : null);
+// On Today, under rows of which n are locked: the one button there that opens them.
+export const LockedRows = ({ n }: { n: number }) => (n ? <Shut many={n > 1} name={`${cap(word(n))} of these ${n > 1 ? "are" : "is"} locked`} testID="locked-rows" /> : null);
 export const LockedRest = () => <Shut name="The rest is locked" testID="locked-sums" />;
 // In the place of Cain's questions while it is shut (src/asks.ts): how many, and the button. older: how many of them are on
 // the older list. Where the lock can't be opened, the way there is Discord: the one message, or his conversation (dm).
