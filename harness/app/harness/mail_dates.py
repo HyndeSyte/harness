@@ -1065,13 +1065,6 @@ _NOT_ITEM = frozenset(_stem(w) for w in _GENERIC_RETURN | {d.split(".")[0] for d
                       | {"best", "buy", "home", "depot", "old", "navy", "sam's", "sams", "club", "label"})
 
 
-def _item_names(text: str) -> frozenset[str]:
-    """Fix round: which item a return names: the names after its last colon ("Amazon return window: Lamp" is Lamp), or
-    of all of it, without a store's name or a return word ("Lamp return", "Return the lamp")."""
-    part = (text or "").rpartition(":")[2] if ":" in (text or "") else text or ""
-    return frozenset(n for n in _names(part) if n not in _NOT_ITEM)
-
-
 # Round 2: the known stores by name, as a title names them ("Amazon", "Best Buy", "Sam's Club"): each domain's name.
 _STORE_NAMES = frozenset(d.split(".")[0].replace("-", "") for d in STORE_SENDERS)
 
@@ -2168,27 +2161,17 @@ class MailDates:
         is the school's "Celebration of Learning")."""
         mine = _names(row["what"])
         at = row["at"] if "at" in row.keys() else None
-        # Fix round: a return (on Family, or one with a return in its name on his Gmail), and anything just written in
-        # this pass (_seen_on), is the same only when its item matches after the store's name, or the whole title
-        # does: one store's second return that day ("Amazon return window: Shoes" after "...: Lamp") still lands, and
-        # two dates of one pass that both landed before still do.
-        # Round 2: a store return is the same only by same_return: the store agrees and the item matches, after only
-        # its return prefix comes off.
-        strict = self._strict(row)
-        stores = self._stores(row)
-        whole = {(row["what"] or "").strip().casefold(), title(Found(row["what"], date.min, row["kind"])).casefold()}
-        items = _item_names(row["what"])
+        # Round 2: a store return (on Family by itself, or a return title) is the same only by same_return: the store
+        # agrees and the item matches, after only its return prefix comes off. Every other row keeps main's matching,
+        # a name in common, and never sees this pass's own writes (_seen_on), as on main.
+        strict, stores = self._strict(row), self._stores(row)
         for summary, when, *fresh in on_day:
             if strict:
                 if same_return(row["what"], stores, summary, fresh[0] if fresh else None):
                     return True
-                if fresh:
-                    continue
-            elif fresh:
-                if (summary or "").strip().casefold() in whole or (items and items == _item_names(summary)):
-                    return True
+            if fresh:
                 continue
-            elif mine & _names(summary):
+            if not strict and mine & _names(summary):
                 return True
             if at and when is not None and when.astimezone(ZoneInfo(self.tz)).strftime("%H:%M") == at:
                 return True
@@ -2196,8 +2179,8 @@ class MailDates:
 
     @staticmethod
     def _strict(row) -> bool:
-        """A store return's row, compared by same_return."""
-        return row["cal"] == FAMILY_AUTO or bool(_RETURN.search(row["what"] or ""))
+        """Round 2: a store return's row, compared by same_return: on Family by itself, or its title is a return."""
+        return row["cal"] == FAMILY_AUTO or return_title(row["what"])
 
     @staticmethod
     def _stores(row) -> frozenset[str]:

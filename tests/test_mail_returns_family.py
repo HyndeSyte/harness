@@ -645,8 +645,8 @@ def test_fix6_two_gmail_dates_of_one_pass_with_a_name_in_common_both_land_as_bef
 
 
 def test_fix6_the_same_return_named_twice_is_still_one():
-    assert mail_dates._item_names("Last day: Walmart return window: Lamp") == mail_dates._item_names("Return the lamp")
-    assert mail_dates._item_names("Lamp return") == frozenset({"lamp"})
+    assert mail_dates._same_item("Last day: Walmart return window: Lamp", "Return the lamp")
+    assert mail_dates._return_item("Lamp return")[1] == frozenset({"lamp"})
 
 
 def test_fix7_family_undo_works_without_gmail_or_google(s):
@@ -870,3 +870,15 @@ def test_round2_fix1_the_item_keeps_its_later_colons():
     assert not mail_dates._same_item("Amazon return window: Lamp: Black", "Amazon return window: Shoes: Black")
     assert mail_dates._same_item("Last day: Walmart return window: Lamp", "Return the lamp")
     assert mail_dates._same_item("Amazon return window: Lamp", "Amazon return window: Desk lamp")   # a subset
+
+
+def test_round2_fix2_an_ordinary_gmail_date_keeps_mains_matching(s):
+    s.google.events["his"] = {"id": "his", "status": "confirmed", "summary": "Tax return", "etag": '"1"',
+                              "start": {"date": "2026-11-20"}, "end": {"date": "2026-11-21"}}
+    get(s, "Reminder from your accountant", "The date to keep: Nov 20, 2026.\n\nPlease file by then.",
+        item("File tax return", "2026-11-20", kind="deadline", school=False), frm="desk@accounting.example",
+        name="Desk", hello="")
+    assert s.google.titles() == ["Tax return"] and family(s) == []          # his own, and nothing new
+    assert rows(s)["File tax return"] == ("", "skipped")
+    assert not mail_dates.MailDates._strict({"cal": "", "what": "File tax return"})
+    assert mail_dates.MailDates._strict({"cal": "", "what": "Amazon return window: Lamp"})
