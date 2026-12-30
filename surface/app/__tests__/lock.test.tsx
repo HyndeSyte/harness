@@ -1,10 +1,11 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
 import type { Answering } from "../src/answering";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import { lanes } from "../src/life";
 import { AWAY_MS, isLocked, prove, saysYes, shut, unlock } from "../src/lock";
+import { useShut } from "../src/asks";
 import { needsYou } from "../src/model";
 import { toBoard } from "../src/snapshot";
 
@@ -132,6 +133,12 @@ test.each([["the page of what needs him", () => <NeedsYou />], ["Cain's page", (
   expect(screen.queryByText("Something private needs your answer")).toBeNull();
   for (const s of [one.t, item.title]) expect(all()).toContain(s);
   mockBoard = was;
+});
+test("an answered question whose row has left is only that there was one, unless his list says it isn't health", () => {
+  const { result } = renderHook(() => useShut(mockBoard));
+  expect(result.current({ text: "Ring about the knee?" })).toBe("A question from Cain");
+  expect(result.current({ text: "Ring about the knee?", item: null })).toBeNull(); // still on the board
+  expect(result.current({ text: mockLife.things.find((t) => t.a === "farm")!.t })).toBeNull();
 });
 test("with no list here, a question whose part of life isn't known is only that there is one, until the lock opens", async () => {
   const was = mockBoard;

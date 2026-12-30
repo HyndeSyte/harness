@@ -23,10 +23,11 @@ export type Shut = (a: Asked) => string | null;
 export function useShut(board: Board | null): Shut {
   const { things, live } = useThings();
   const open = useLock() === "open";
-  const unread = !things && live.state !== "off";
+  // Nor can one he answered whose row has left the board, which has no item: only his list can say that it isn't health.
+  const unread = ({ item }: Asked) => live.state !== "off" && (!things || item === undefined);
   return (a) => {
     if (open) return null;
     const area = askArea(a, board, things);
-    return isLocked(area) ? PRIVATE_ASK : !area && unread ? PLAIN_ASK : null;
+    return isLocked(area) ? PRIVATE_ASK : !area && unread(a) ? PLAIN_ASK : null;
   };
 }
