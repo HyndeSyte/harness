@@ -4,7 +4,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Thing } from "../../shared/life";
 import { ACT_SENDING, ACT_TRYING } from "../../shared/act";
 import type { Kept } from "../src/act-keep";
-import { dayNo, isFresh, offered, rowOffer, soon, tapLine } from "../src/act-say";
+import { dayNo, isFresh, named, offered, rowOffer, soon, tapLine } from "../src/act-say";
 
 // His taps as he sees them. The screens run on the sample list with the sample App (src/dev/acts.tsx), which opens the
 // same sealed message a real one gets, so a tap here goes the whole way. Against Cain's own code: cain/tests/site-page-acts.
@@ -21,7 +21,7 @@ import { TapBar } from "../src/components/Acts";
 import { ThingSheet } from "../src/components/Thing";
 import { SampleActs } from "../src/dev/acts";
 import { makeLife } from "../src/dev/fixture";
-import { shut } from "../src/lock";
+import { shut, unlock } from "../src/lock";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
@@ -60,7 +60,11 @@ describe("what is offered, and how it is said", () => {
   });
   test("no amount in the line of a picked option", () => {
     const pick = (t: string) => tapLine(kept({ state: "applied", on: { act: "pick", pick: "0" }, thing: thing({ choice: { q: "Which?", opts: [{ t }, { t: "Two" }] } }) }), [], 2000, TODAY);
-    expect([pick("The big one for $400"), pick("$400")]).toEqual(["You picked: The big one.", "You picked one. Cain has it."]);
+    expect([pick("The big barrel for $400"), pick("$400")]).toEqual(["You picked: The big barrel.", "You picked: Choice 1."]);
+    // Nor in what home said of it, or in a number beside a price that is elsewhere in the thing.
+    const deposit = thing({ t: "Send 350", about: "It was $400." });
+    expect(tapLine(kept({ state: "refused", why: "It is 350 now", thing: deposit }), [], 2000, TODAY)).toBe("It is [amount] now.");
+    expect([named(kept({ thing: deposit })), named(kept({ thing: thing({ t: "Move 40 bales" }) }))]).toEqual(["Send", "Move 40 bales"]);
   });
 });
 
@@ -129,5 +133,43 @@ describe("on the pages", () => {
     render(wrap(<ThingSheet k={farm.k} />, { ...acts(), full: farm.k }));
     expect(screen.getByTestId("tap-line").textContent).toBe("This device couldn't save a copy, so nothing was sent.");
     expect(screen.getByTestId("act-done")).toBeTruthy();
+  });
+  const open = () => act(() => unlock(async () => true));
+  // Everything on the screen or given to a reader: text, labels, and what is spoken as it changes.
+  const given = () => [document.body.textContent!, ...[...document.body.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label")!)].join("\n");
+  test("a choice whose amounts are locked: the way to open them stands where its buttons would, with taps on or off", async () => {
+    const hay = of("Winter hay");
+    for (const on of [true, false]) {
+      render(wrap(<ThingSheet k={hay.k} />, { ...acts(), on }));
+      expect(screen.getAllByTestId("unlock")).toHaveLength(1);
+      expect(screen.queryAllByTestId(/^(act|pick|day)-/)).toEqual([]);
+      cleanup();
+    }
+    render(wrap(<ThingSheet k={hay.k} />, acts()));
+    await open();
+    expect(screen.queryByTestId("locked-sums")).toBeNull();
+    expect(screen.getByTestId("act-done")).toBeTruthy();
+    act(shut);
+    expect(screen.queryByTestId("act-done")).toBeNull();
+    expect(screen.getAllByTestId("unlock")).toHaveLength(1);
+  });
+  test("the line under a page has no amount in it, open or shut, and says nothing of health while it is shut", async () => {
+    const tap = (over: Partial<Thing>): Kept => kept({ id: "x", at: Date.now(), state: "applied", heard: Date.now(), thing: thing({ k: "x".repeat(22), ...over }), sends: [{ m: "m", at: 1, t: "t" }] });
+    const paid = acts(tap({ t: "Send the $75 deposit, not 80", about: "It was $80." }));
+    render(wrap(null, paid));
+    for (const lock of ["shut", "open"]) {
+      if (lock === "open") await open();
+      expect([lock, given().match(/[$]|75|80/)]).toEqual([lock, null]);
+      expect(screen.getByTestId("tap-bar-line").textContent).toMatch(/^Send the deposit.*: Done\.$/);
+      expect(screen.getByTestId("tap-bar-undo").getAttribute("aria-label")).toMatch(/^Undo: Send the deposit/);
+    }
+    act(shut);
+    cleanup();
+    render(wrap(null, acts(tap({ t: "Ring about the knee", a: "health" }))));
+    expect([given(), screen.queryByTestId("tap-bar")]).toEqual(["", null]);
+    await open();
+    expect(screen.getByTestId("tap-bar-line").textContent).toBe("Ring about the knee: Done.");
+    act(shut);
+    expect(given()).toBe("");
   });
 });

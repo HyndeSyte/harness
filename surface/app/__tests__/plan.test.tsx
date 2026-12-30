@@ -18,7 +18,7 @@ const mockEvent = jest.fn();
 const mockThing = jest.fn();
 jest.mock("../src/sheet", () => ({ useSheet: () => ({ openEvent: mockEvent, openThing: mockThing }) }));
 
-import PlanPage from "../src/app/plan";
+import PlanPage, { told } from "../src/app/plan";
 
 const rest = { reason: null, offline: false, busy: false, refresh: async () => {} };
 const show = (calendar: Partial<Calendar> = {}, life: Partial<Live<Life>> = {}) => {
@@ -92,4 +92,59 @@ test("without the calendar the list's days still show, and without the list the 
   show({}, { state: "none", body: null });
   expect(screen.getByTestId("weeks")).toBeTruthy();
   expect(text("no-list")).toMatch(/aren't here/);
+});
+test("an event is named with no amount, and one of Health's not at all", () => {
+  const days = sampleDays(mockAt);
+  const [a, b] = days.events.filter((e) => e.c !== "drive" && e.s.startsWith("2027-01-06"));
+  const life = makeLife(mockAt);
+  const knee = { ...life.things[0], k: "knee", t: "Ring about the knee", a: "health" as const };
+  const events = days.events.map((e) => (e === a ? { ...e, t: "Pay the made-up shop $850" } : e === b ? { ...e, t: knee.t } : e));
+  show({ days: { ...days, events } }, { body: { ...life, things: [...life.things, knee] } });
+  tap("day-2027-01-06");
+  expect(text("day")).toContain("Pay the made-up shop");
+  expect(text("day")).toContain("Something private");
+  expect(document.body.textContent).not.toMatch(/850|knee/);
+});
+test("a Health name is found wherever it stands in a title, however it is written, and never inside a longer word", () => {
+  const life = makeLife(mockAt);
+  const health = (t: string, over: Partial<Thing> = {}): Thing => ({ ...life.things[0], k: `h-${t}`, choice: undefined, t, a: "health", ...over });
+  const things = [health("Ring about the knee"), health("Dr. Sample"), health("See to it", { choice: { q: "Which made-up brace?", opts: [] } }), health("Pay the clinic for scan 2"), health("Made-up refill on Jan 12")];
+  const base = sampleDays(mockAt);
+  const names = (...t: string[]) => told({ ...base, events: t.map((x, i) => ({ k: `e${i}`, t: x, s: "2027-01-06", e: "2027-01-07", c: "me" })) }, things).events.map((e) => e.t);
+  const shut = ["Ring about the knee, 9 AM", "RING  about\u00a0the Knee", "Re: ring about the knee!", "ring about the kn\u200bee", "dr sample", "Lunch, then Dr. Sample (bring card)", "which made-up brace", "Pay the clinic $95 for scan 2", "Pay the clinic for scan", "Made-up refill on Jan 14th, 9 AM"];
+  expect(names(...shut)).toEqual(shut.map(() => "Something private"));
+  expect(names("Ring about the kneeler", "Hydr. sampler", "Ring about the hay")).toEqual(["Ring about the kneeler", "Hydr. sampler", "Ring about the hay"]);
+  const drive = told({ ...base, events: [{ k: "a", t: "Dr. Sample", s: "2027-01-06T14:00:00Z", e: "2027-01-06T15:00:00Z", c: "me" }, { k: "b", t: "Drive to 5 Sample Road", s: "2027-01-06T13:00:00Z", e: "2027-01-06T14:00:00Z", c: "drive", o: "a" }] }, things);
+  expect(drive.events.map((e) => e.t)).toEqual(["Something private", "Something private"]);
+});
+test.each(["opening", "none", "stopped", "nokey", "off"] as const)("while his list is %s no title is shown or said, and the page still says when", (state) => {
+  const days = sampleDays(mockAt);
+  const events = days.events.map((e, i) => ({ ...e, t: `Zebra ${i} knee` }));
+  show({ days: { ...days, events } }, { state, body: null });
+  tap("day-2027-01-06");
+  expect(document.documentElement.outerHTML).not.toMatch(/zebra|knee/i);
+  expect(text("day")).toMatch(/Something of yours|Something on Family/);
+  expect(text("day")).toMatch(/\d (AM|PM)/);
+  expect(text("finding")).toMatch(/places? for three hours/);
+  expect(screen.getByTestId("weeks")).toBeTruthy();
+});
+test("two things at one time are still said to be when neither can be named, and one held on both calendars is still one", () => {
+  const days = sampleDays(mockAt);
+  const on = (k: string, t: string, c: "me" | "family" = "me") => ({ k, t, c, h: c === "family" || undefined, s: "2027-01-09T08:00:00Z", e: "2027-01-09T10:00:00Z" });
+  const odd = (...events: ReturnType<typeof on>[]) => {
+    show({ days: { ...days, tz: "UTC", events: events.map(({ h, ...e }) => (h ? { ...e, h } : e)) } }, { state: "none", body: null });
+    const said = screen.queryByTestId("odd-0")?.textContent ?? null;
+    cleanup();
+    return said;
+  };
+  expect(odd(on("a", "Zebra"), on("b", "Lion"))).toMatch(/^Two things on your calendar/);
+  expect(odd(on("a", "Zebra"), on("b", "Lion", "family"))).toMatch(/^Something on Family and something of yours/);
+  expect(odd(on("a", "Zebra"), on("b", "Zebra", "family"))).toBeNull();
+});
+test("a place of one hour says so", () => {
+  const days = sampleDays(mockAt);
+  const on = (k: string, s: string, e: string) => ({ ...days.events.find((x) => x.c === "me" && x.s.length > 10)!, k, t: k, s: `2027-01-09T${s}:00Z`, e: `2027-01-09T${e}:00Z` });
+  show({ days: { ...days, tz: "UTC", events: [on("one", "08:00", "12:00"), on("two", "13:00", "22:00")] } });
+  tap("need-1");
+  expect(text("day-2027-01-09")).toMatch(/(^|\D)1 hour(?!s)/);
 });

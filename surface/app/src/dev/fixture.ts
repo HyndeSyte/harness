@@ -226,7 +226,7 @@ export function makeHouse(now: Date): House {
       { ...air("r12", "temp", "Outside", 38, 8), room: "Outside" },
       unit("r13", "Guest unit", "Guest room", "off", 60),
       { ...pump, room: "Pump house", qs: watts, val: 2.4, days: pump.days.map((): DaySpan => [2.4, 612, 76]) },
-      { ...air("r15", "energy", "Water pump", 260, 0), room: "Pump house", val: meter[DAYS_SENT - 1][1], days: meter },
+      { ...air("r15", "energy", "Water pump", 260, 0), room: "Pump house", val: meter[DAYS_SENT - 1][1], qs: pump.qs.map((_, i) => 250 + i / 50), days: meter },
     ],
   };
 }

@@ -1,18 +1,20 @@
 // His taps on a screen: the buttons on a thing's sheet and page, a row's one button, and the line under the page that says
 // how the last one stands. What each button does and says comes from src/act-say.ts, and the sending from src/acts.tsx.
+// Nothing here is drawn for a choice whose amounts are locked: that they are, and the button to open them, stands there.
 import { usePathname, useRouter } from "expo-router";
 import { createElement, useRef, useState, type ReactNode, type Ref } from "react";
 import { Platform, StyleSheet, View, type HostInstance } from "react-native";
 import type { ActOn } from "../../../shared/act";
 import { canUndo, type Kept } from "../act-keep";
-import { dayNo, isFresh, OFFER, offered, rowOffer, soon, tapLine } from "../act-say";
+import { dayNo, isFresh, named, OFFER, offered, rowOffer, soon, tapLine } from "../act-say";
 import { type Acts, useActs } from "../acts";
 import { plusDays } from "../calendar";
 import { onDay, type One } from "../life";
 import { isLocked, useLock, type State } from "../lock";
 import { useLook } from "../look";
 import { useSheet } from "../sheet";
-import { bare, titled } from "../sums";
+import { isBlind } from "../sums";
+import { LockedSums } from "./Lock";
 import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
 
@@ -52,7 +54,8 @@ export function ThingActs({ t, today, choose = false }: { t: One; today: string;
   const look = useLook();
   const line = useRef<HostInstance>(null);
   const [days, setDays] = useState(false);
-  if (!acts.on) return null;
+  const locked = isBlind(t) ? <LockedSums of={[t]} /> : null;
+  if (!acts.on) return locked;
   const last = acts.all.find((r) => r.thing.k === t.k);
   const show = last && (isFresh(last, acts.now) || (last.state === "applied" && acts.now - last.at < DAY && canUndo(last, acts.all, acts.now))) ? last : null;
   const settle = () => {
@@ -64,10 +67,9 @@ export function ThingActs({ t, today, choose = false }: { t: One; today: string;
     void acts.tap(on, t.k);
   };
   const held = acts.held(t.k);
-  const name = titled(t.t);
+  const name = t.t;
   // Two that read the same are told apart by their place in the row of them.
   const called = (i: number) => (picks.some((o, j) => j !== i && o.t === picks[i].t) ? `Choice ${i + 1}: ${picks[i].t}` : picks[i].t);
-  const can = t.can && bare(t.can);
   const picks = choose && !t.end ? (t.choice?.opts ?? []) : [];
   const rest = offered(t, today).filter((o) => !picks.length || o !== "done");
   return (
@@ -75,7 +77,7 @@ export function ThingActs({ t, today, choose = false }: { t: One; today: string;
       <Line boxRef={line} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
         {acts.full === t.k ? NOT_KEPT : show ? tapLine(show, acts.all, acts.now, today, t) : null}
       </Line>
-      {held ? null : (
+      {locked ?? (held ? null : (
         <>
           {picks.length ? (
             <View style={styles.picks} testID="picks">
@@ -94,14 +96,14 @@ export function ThingActs({ t, today, choose = false }: { t: One; today: string;
               ),
             )}
           </View>
-          {rest.includes("take") && can ? (
+          {rest.includes("take") && t.can ? (
             <Say as="quiet" color={look.mute} style={styles.can} testID="cain-can">
-              {`What Cain can do: ${can}`}
+              {`What Cain can do: ${t.can}`}
             </Say>
           ) : null}
           {days ? <Days t={t} today={today} onDay={(day) => go({ act: "later", day })} /> : null}
         </>
-      )}
+      ))}
     </View>
   );
 }
@@ -151,19 +153,29 @@ function Days({ t, today, onDay: put }: { t: One; today: string; onDay: (day: st
   );
 }
 
+// Of the rows in a list, those that would have a button but for the lock: said once for the list, not under each. A page
+// that never shows an amount has them out with the lock open too, and then the button is there.
+const isShut = (t: One, lock: State) => isBlind(t) && lock !== "open";
+export function LockedRows({ of, today }: { of: readonly One[]; today: string }) {
+  const lock = useLock();
+  const { on } = useActs();
+  return on ? <LockedSums of={of.filter((t) => isShut(t, lock) && rowOffer(t, today))} /> : null;
+}
+
 // A row with its one button under it: while its tap is on the way, the word for that stands there instead.
 // gone: the page of what is set aside, where a row has its other way out as well.
 export function ActRow({ t, today, last, gone = false, children }: { t: One; today: string; last: boolean; gone?: boolean; children: (last: boolean) => ReactNode }) {
   const acts = useActs();
   const look = useLook();
+  const lock = useLock();
   const spot = useRef<HostInstance>(null);
   const waiting = acts.on ? acts.all.find((r) => r.thing.k === t.k && r.state === "waiting") : undefined;
-  const o = acts.on && !waiting && !acts.held(t.k) ? rowOffer(t, today) : null;
+  const o = acts.on && !waiting && !acts.held(t.k) && !isShut(t, lock) ? rowOffer(t, today) : null;
   const go = (act: "done" | "back" | "gone") => {
     void acts.tap({ act }, t.k);
     if (Platform.OS === "web") spot.current?.focus();
   };
-  const button = (act: "done" | "back" | "gone", id: string) => <Button name={OFFER[act]} label={`${OFFER[act]}: ${titled(t.t)}`} onPress={() => go(act)} testID={`${id}-${t.k}`} />;
+  const button = (act: "done" | "back" | "gone", id: string) => <Button name={OFFER[act]} label={`${OFFER[act]}: ${t.t}`} onPress={() => go(act)} testID={`${id}-${t.k}`} />;
   const under = !!waiting || !!o;
   return (
     <>
@@ -194,7 +206,7 @@ export function TapBar() {
   // A sheet, the question's own page and the list of taps each say it themselves.
   const own = open || path === "/taps" || (!!last && path === `/decide/${last.thing.k}`);
   const shown = acts.on && !own && (last || acts.full);
-  const name = last ? titled(last.thing.t) : "";
+  const name = last ? named(last) : "";
   return (
     <View style={shown ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }] : null} testID={shown ? "tap-bar" : undefined}>
       <Say as="quiet" role="status" aria-live="polite" accessibilityLiveRegion="polite" style={shown ? styles.brief : null} testID="tap-bar-line">
