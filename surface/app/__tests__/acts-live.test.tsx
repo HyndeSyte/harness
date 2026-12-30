@@ -20,7 +20,7 @@ jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({
 // How a tap joins the pages: useActsLive beside the list, and useThings, which every page reads. Home's word is made up
 // here; against Cain's own code see cain/tests/site-page-acts.
 const K = "a".repeat(22);
-const list = (over: Partial<Life> = {}): Life => ({ made: new Date(Date.now() - 60_000).toISOString().replace(/\.\d+Z$/, "Z"), tz: "UTC", things: [{ k: K, t: "Fix the gate", a: "farm", who: "me", when: "week" }], duties: [], acts: true, ...over }) as Life;
+const list = (over: Partial<Life> = {}): Life => ({ made: new Date(Date.now() - 60_000).toISOString().replace(/\.\d+Z$/, "Z"), tz: "UTC", things: [{ k: K, t: "Fix the gate", a: "farm", who: "me", when: "week", shows: "all" }], duties: [], acts: true, ...over }) as Life;
 let acts: Acts, seen: Things, nonces: string[], answer: (a: AnswerResult) => void, drawn: number[];
 function Spy() {
   acts = useActs();
@@ -220,27 +220,64 @@ test("a take-back that failed isn't said as one that may have gone, and is over 
   expect([acts.full, acts.stays, nonces.length]).toEqual([K, false, 1]);
 }, 20_000);
 
-// The buttons here are of a page that never asks whether a choice is locked, as a new one might forget to.
-const opts = [{ t: "Small", cost: "$11" }, { t: "Big", cost: "$19" }];
-const choice = (k: string, over: object = {}) => ({ k: k.repeat(22), t: "Which plan", a: "home", who: "me", when: "week", choice: { q: "Which?", opts }, ...over });
+// The buttons here are of a page that never asks whether a thing is whole, as a new one might forget to.
 const press = (k: string) => act(async () => (fireEvent.click(screen.getByTestId(`go-${k}`)), await new Promise((f) => setTimeout(f, 150))));
-test("a choice whose amounts are locked isn't sent, whatever page pressed it, and is once they are open", async () => {
-  const things = [choice("b"), choice("c", { choice: { q: "Which?", opts: [{ t: "350 cash" }, { t: "$400 card" }] } }), choice("e", { choice: { q: "Which color?", opts: [{ t: "Red" }, { t: "Blue" }] } }), { k: K, t: "Send the $75 deposit", a: "money", who: "me", when: "week" }];
+const thing = (k: string, over: object = {}) => ({ k: k.repeat(22), t: "Mend the fence", a: "home", who: "me", when: "week", ...over });
+const choice = { q: "Which plan?", opts: [{ t: "Small" }, { t: "Big" }] };
+test("a tap goes only on a thing that may be seen whole, whatever page pressed it, and on each once it is open", async () => {
+  const things = [thing("b"), thing("c", { shows: "name" }), thing("d", { choice }), thing("e", { a: "health", shows: "all" }), thing("f", { shows: "all" }), thing("g", { choice, shows: "all" })];
   await open(list({ things } as Partial<Life>));
   await waitFor(() => expect(acts.on).toBe(true));
-  for (const k of ["b", "c"]) await press(k);
-  expect([acts.all, nonces, await acts.tap({ act: "done" }, "b".repeat(22))]).toEqual([[], [], "locked"]);
-  // Nothing in these hangs on an amount he can't see.
-  for (const k of ["e", "a"]) await press(k);
+  for (const k of ["b", "c", "d", "e"]) await press(k);
+  for (const k of ["b", "c", "d", "e"]) expect([k, await acts.tap({ act: "done" }, k.repeat(22))]).toEqual([k, "locked"]);
+  expect([acts.all, nonces]).toEqual([[], []]);
+  for (const k of ["f", "g"]) await press(k);
   await waitFor(() => expect(nonces).toHaveLength(2), { timeout: 5000 });
   await act(async () => void (await unlock(async () => true)));
-  await press("b");
-  await waitFor(() => expect(nonces).toHaveLength(3), { timeout: 5000 });
+  for (const k of ["b", "e"]) await press(k);
+  await waitFor(() => expect(nonces).toHaveLength(4), { timeout: 5000 });
   // One held from while it was open does nothing once it is shut: the lock is asked as he taps, not as it is drawn.
-  const held = acts.tap;
+  const { tap, undo } = acts;
   act(shut);
-  await act(async () => void expect(await held({ act: "pick", pick: "0" }, "c".repeat(22))).toBe("locked"));
-  expect([acts.all.length, nonces.length]).toEqual([3, 3]);
+  await act(async () => void expect([await tap({ act: "done" }, "c".repeat(22)), await tap({ act: "done" }, "f".repeat(22))]).toEqual(["locked", "waits"]));
+  // Taking one back is a tap too.
+  for (const r of acts.all.filter((r) => "be".includes(r.thing.k[0]))) await act(async () => void expect([false, "locked"]).toContain(await undo(r)));
+  expect([acts.all.length, nonces.length]).toEqual([4, 4]);
+}, 30_000);
+test("one that waits here is taken back only where its thing may be seen whole", async () => {
+  await open(list({ things: [thing("b"), thing("f", { shows: "all" })] } as Partial<Life>));
+  await waitFor(() => expect(acts.on).toBe(true));
+  // Written down, and never sent.
+  const write = Storage.prototype.setItem;
+  const seen: Record<string, number> = {};
+  const held = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+    if (k.startsWith(ACT_KEY) && (seen[k] = (seen[k] ?? 0) + 1) > 1) throw new Error("full");
+    write.call(this, k, v);
+  });
+  await act(async () => void (await unlock(async () => true)));
+  for (const k of ["b", "f"]) await act(async () => void expect(await acts.tap({ act: "done" }, k.repeat(22))).toBe("kept"));
+  const of = (k: string) => acts.all.find((r) => r.thing.k[0] === k)!;
+  act(shut);
+  await act(async () => void expect([await acts.undo(of("b")), await acts.undo(of("f"))]).toEqual(["locked", true]));
+  expect(acts.all.map((r) => r.thing.k[0])).toEqual(["b"]);
+  await act(async () => void (await unlock(async () => true)));
+  await act(async () => void expect(await acts.undo(of("b"))).toBe(true));
+  expect([acts.all, nonces]).toEqual([[], []]);
+  held.mockRestore();
+}, 20_000);
+test("a pick home has taken is other words, so its mark is off here as it is there, and only once open is it taken back", async () => {
+  await open(list({ things: [thing("a", { choice, shows: "all" })] } as Partial<Life>));
+  await waitFor(() => expect(acts.on).toBe(true));
+  expect(seen.things![0].choice).toEqual(choice);
+  await act(async () => void (await acts.tap({ act: "pick", pick: "0" }, K)));
+  await waitFor(() => expect(nonces).toHaveLength(1), { timeout: 5000 });
+  await word("applied");
+  await waitFor(() => expect(acts.all[0].state).toBe("applied"));
+  expect(seen.things![0]).toMatchObject({ cut: "shut", t: expect.not.stringContaining("fence") });
+  await act(async () => void expect(await acts.undo(acts.all[0])).toBe("locked"));
+  await act(async () => void (await unlock(async () => true)));
+  await act(async () => void expect(await acts.undo(acts.all[0])).toBe("kept"));
+  await waitFor(() => expect(nonces).toHaveLength(2), { timeout: 5000 });
 }, 20_000);
 test("nothing but acts.tsx makes or sends a tap, so there is no way round it", () => {
   const src = join(__dirname, "../src");

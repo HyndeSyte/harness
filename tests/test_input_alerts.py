@@ -737,7 +737,7 @@ def test_on_discord_it_goes_out_at_once_with_no_buttons_and_its_links_whole():
     assert "one\\-named\\_thing" in text and "https://calendar.google.com/a-b." in text
 
 
-def test_the_built_app_watches_mail_once_its_password_is_in(tmp_path, monkeypatch):
+def test_the_built_app_watches_mail_once_its_password_is_in_and_the_option_is_on(tmp_path, monkeypatch):
     from harness import __main__ as main
     monkeypatch.setattr(main, "serve", lambda *a, **k: None)
     monkeypatch.setattr(main.family, "serve", lambda *a, **k: None)
@@ -745,6 +745,8 @@ def test_the_built_app_watches_mail_once_its_password_is_in(tmp_path, monkeypatc
     try:
         assert inputs.MAIL not in c.inputs.watched()
         c.vault.set_key("gmail_app_password", "abcd efgh ijkl mnop", by="Owner")
+        assert inputs.MAIL not in c.inputs.watched()           # mail_dates is off: no email is read, so none is missed
+        (tmp_path / "options.json").write_text('{"mail_dates": true}')
         assert inputs.MAIL in c.inputs.watched()               # whatever the feeds say today
         assert inputs.MEANING not in c.inputs.watched()        # sorting: only while it decides blocks
         assert c.family_gmail.google.mine == c.family_gmail._address

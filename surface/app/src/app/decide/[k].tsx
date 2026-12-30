@@ -4,7 +4,7 @@ import { StyleSheet, View } from "react-native";
 import { todayAt } from "../../calendar";
 import { ThingActs } from "../../components/Acts";
 import { Dot } from "../../components/Lane";
-import { LockedPage, LockedSums } from "../../components/Lock";
+import { LockedPage } from "../../components/Lock";
 import { NoList, OldList } from "../../components/NoList";
 import { Head, OpenRow, Page, useContent } from "../../components/Page";
 import { Say } from "../../components/Say";
@@ -59,7 +59,6 @@ export default function Decide() {
         {c ? (
           <View style={two ? styles.wide : null}>
             <Options t={t} />
-            {isBlind(t) ? null : <LockedSums of={[t]} />}
             <ThingActs t={t} today={today} choose />
           </View>
         ) : null}
@@ -80,9 +79,11 @@ export default function Decide() {
               ))}
             </View>
           ))}
-          <View style={[styles.more, { borderColor: look.line }]}>
-            <OpenRow name="More about it" label={`More about ${t.t}`} last onPress={() => openThing(t)} testID="about" />
-          </View>
+          {isBlind(t) ? null : (
+            <View style={[styles.more, { borderColor: look.line }]}>
+              <OpenRow name="More about it" label={`More about ${t.t}`} last onPress={() => openThing(t)} testID="about" />
+            </View>
+          )}
         </View>
       </View>
     </Page>

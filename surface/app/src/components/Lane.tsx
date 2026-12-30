@@ -8,7 +8,7 @@ import { thin, useLook, type AreaId } from "../look";
 import { isLocked, useLock } from "../lock";
 import type { Mark } from "../part";
 import type { Duty } from "../../../shared/life";
-import { ActRow, LockedRows } from "./Acts";
+import { ActRow } from "./Acts";
 import { Icon } from "./Icon";
 import { OpenRow } from "./Page";
 import { Press } from "./Press";
@@ -170,7 +170,6 @@ function Whole({ lane, today, onThing }: { lane: Lane; today: string; onThing: (
                   {rows(f.things.filter((t) => !hasBack(t, today)), true)}
                 </Group>
               ) : null}
-              <LockedRows of={f.things} today={today} />
             </View>
           ) : null}
         </View>

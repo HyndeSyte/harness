@@ -505,6 +505,7 @@ async function askKeeper(): Promise<void> {
 void askKeeper();
 setInterval(() => { void askKeeper(); }, 60_000);
 // Keeper 0.1.15 item 21: keeper cards held by the quiet hours go at 07:00
+setInterval(() => { link.gateRetry(); }, 60_000);
 setInterval(() => { void link.quietFlush().catch((e) => console.log(`[cain] link: couldn't send the cards held by the quiet hours: ${String(e).slice(0, 80)}`)); }, 60_000);
 
 // -- the gateway's health, for the Harness page ------------------------------------
@@ -564,6 +565,11 @@ setTimeout(seed, 10_000);
 // signs each request with its key, never sending it; Cain shows his own key, made at each
 // start, from this machine only; root's services (the broker) use a unix socket only root
 // can open. A caller that proves nothing gets only /health's "ok".
+// Cain's routes (own-user review, point 2): every send his key makes is gated fail-closed (cainWords
+// refuses when a rule throws; /reply's decideSend throws to a 500; /show posts a card the gate passed;
+// /drill-arm and /site-forget are the link's fixed words). His key is root:cain 0640 in a 0750 folder
+// (c1/lock.sh) and the plugin's user is in no group of his, so another user can't read it, and a local
+// call without it gets 403 on every route (linkDecides).
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
 const KEYS = process.env.CAIN_KEYS ?? "/run/cain/keys";
 const LINK_SOCK = process.env.CAIN_LINK_SOCK ?? "/run/cain/link.sock";
@@ -635,6 +641,9 @@ else if (requests.recoveredFrom) console.log(`[cain] link: its record of the spe
 // A card's request runs again only while the cards it made are on record: a store found damaged
 // lost which request made which card, so then it's an explicit unknown too.
 // And a card's answer from before the loss names a card that's gone: the explicit unknown.
+// A pause's age is saved every 5 minutes and at a clean stop (clock.ts), so reboots shorter than it add up.
+const keepWaits = () => { requests.checkpoint(); stateStore.checkpoint(); };
+setInterval(keepWaits, 5 * 60_000);
 const ops = new SignedOps(requests, Date.now, (p) => RERUN_SAFE.has(p) && !stateStore.lost(),
   (p, s) => p === "/card" && s.status === 200 && stateStore.lost() > 0 && s.at <= stateStore.lost());
 // A body larger than any route takes is refused before it's read, signed or not (C1-7).
@@ -823,6 +832,7 @@ process.on("SIGTERM", () => {
   if (stopping) return;
   stopping = true;
   try { siteHouse?.flush(); } catch { /* the stop goes on */ }
+  keepWaits();
   console.log("[cain] link: stopping: greying the open cards' buttons first");
   // A backstop past the bound, should anything in the pause hold the exit; each tap still being answered is logged.
   const exit = () => {

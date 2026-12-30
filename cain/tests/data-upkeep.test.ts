@@ -260,11 +260,12 @@ describe("who hears", () => {
 test("the run script's loop goes on after an upkeep that fails, and doesn't wait for one that hangs", () => {
   const run = readFileSync(join(import.meta.dir, "../rootfs/etc/services.d/cain/run"), "utf8").replaceAll("\r\n", "\n"), r = rig();
   const [, fn, loop] = /\n(data_upkeep\(\) .+)\n\( (sleep 60; while true; do .+ done) \) &\n/.exec(run)!;
+  const [, keep] = /\n(keep_waits\(\) .+)\n/.exec(run)!;                 // 0.35.41: the failed-switch wait saved beside each tick
   for (const [f, body] of [["notice.sh", "echo tick >> log"], ["bun", 'echo "$1" >> ran; [ -e hang ] && sleep 5; exit 1']]) { writeFileSync(`${r.R}/${f}`, `#!/bin/sh\n${body}\n`); chmodSync(`${r.R}/${f}`, 0o755); }
   for (const hang of [false, true]) {
     if (hang) writeFileSync(`${r.R}/hang`, "");
     const t = Date.now();
-    const p = Bun.spawnSync(["bash", "-euo", "pipefail", "-c", `PATH="$PWD:$PATH"; OPT="$PWD"; n=0; sleep() { [ $((n+=1)) -lt 5 ] || exit 0; command sleep 0.3; }\n${fn}\n${loop}`], { cwd: r.R, stdout: "ignore", stderr: "ignore" });
+    const p = Bun.spawnSync(["bash", "-euo", "pipefail", "-c", `PATH="$PWD:$PATH"; OPT="$PWD"; n=0; sleep() { [ $((n+=1)) -lt 5 ] || exit 0; command sleep 0.3; }\n${keep}\n${fn}\n${loop}`], { cwd: r.R, stdout: "ignore", stderr: "ignore" });
     expect(p.exitCode).toBe(0);
     expect(Date.now() - t).toBeLessThan(5_000);
   }
