@@ -1103,6 +1103,8 @@ The words and the lines are worked out in `app/src/house.ts` from the sealed rea
 
 - `<n>` is the room's place in the list, because the address reaches the site's host and a room's name must not.
 - A silent reading shows since when and no number. When the whole copy is old, the page's title says when it is from.
+- A meter's day is what went through it, never its totals. A total with a part missing says "at least". A silent meter has no today.
+- A unit isn't working only when it says so. A mode is told as what it is set to, and a silent unit as unknown.
 - A gap in the history is left open in the line, and the sentence under it says when nothing came.
 - "Every room is in its usual range" is said only when every temperature and humidity has a range. Else it is only that they come in.
 - "Too warm", "too damp" and the like come only from a reading's own `low` and `high`. With none set anywhere, the page says

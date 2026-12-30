@@ -128,9 +128,45 @@ test("a meter is told as use in a day, never as its total, and one that started 
   const over = withRead("r15", { days: [...days.slice(0, -1), [0, 262, 100]] });
   expect(plain(usedLine(over, read("r15", over), now))).toBe("Used 1.8 kWh yesterday.");
   expect(plain(spoken(series(house, read("r15"), "week", now)))).toBe("12.6 kWh in the last week.");
+  // A silent or old meter has no today and no yesterday, and its week leaves out the day it stopped on.
+  const mute = withRead("r15", { silent: true, val: null });
+  for (const [h, t] of [[mute, now], [house, later(180)]] as const) {
+    expect(usedLine(h, read("r15", h), t)).toBe("What it used today isn't known.");
+    expect(plain(spoken(series(h, read("r15", h), "week", t)))).toBe("At least 10.8 kWh in the last week. Part of it isn't known.");
+  }
 });
 
 test("a touch finds the nearest value and never leaves the line", () => {
   const s = series(house, read("r1"), "day", now);
   expect([nearest(s, -50, 300), nearest(s, 5, 300), nearest(s, 150, 300), nearest(s, 900, 300)]).toEqual([0, 0, 48, 95]);
+});
+
+test("a meter's day is what went through it, not its totals", () => {
+  const day = (qs: HouseRead["qs"]) => {
+    const h = withRead("r15", { qs });
+    return series(h, read("r15", h), "day", now);
+  };
+  const { qs } = read("r15");
+  const whole = day(qs);
+  expect([plain(spoken(whole)), plain(values(whole)[5].value)]).toEqual(["1.9 kWh in the last day.", "0.1 kWh"]);
+  const n = qs.length;
+  const gone = day(qs.map((q, i) => (i === n - 9 ? null : q)));
+  expect(gone.points.flatMap((p, i) => (p.v === null ? [i - gone.points.length] : []))).toEqual([-9, -8]);
+  expect(plain(spoken(gone))).toBe("At least 1.9 kWh in the last day. Part of it isn't known.");
+  // Started over: that quarter isn't known, and what came after it is.
+  const over = day(qs.map((q, i) => (i < n - 9 ? q : (i - n + 9) / 50)));
+  expect(over.points.filter((p) => p.v === null).length).toBe(1);
+  expect(plain(spoken(over))).toMatch(/^At least 1\.9 kWh/);
+  expect(spoken(day(qs.map(() => null)))).toBe("What it used in the last day isn't known.");
+});
+
+test("only a unit that says so isn't working: a mode is a setting, and a silent one is unknown", () => {
+  const said = (...units: Partial<HouseRead>[]) => houseHead({ ...house, reads: [read("r1"), ...units.map((u, i) => ({ ...read("r6"), k: `u${i}`, ...u }))] }, now).sub;
+  const mute: Partial<HouseRead> = { silent: true, val: null };
+  expect(said({ state: "heat" })).toBe("The unit is set to heat.");
+  expect(said({ state: undefined })).toBe("What the unit is doing isn't known.");
+  expect(said({}, { state: "off" })).toBe("No unit is heating or cooling.");
+  expect(said({}, { state: "cool" })).toBe("Of two units, one is set to cool.");
+  expect(said({}, mute)).toMatch(/Of two units, one is unknown\.$/);
+  expect(said(mute, mute)).toBe("What the units are doing isn't known.");
 });
