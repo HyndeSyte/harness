@@ -111,6 +111,9 @@ describe("Load", () => {
     for (const list of [[a, b], [b, a]]) expect(said(...list)).toEqual(["a", "Due tomorrow", "Gate, due tomorrow"]);
     // An older safe day puts nothing first: the soonest day still to come does.
     expect(said({ ...a, by: "2027-03-31" }, { ...b, by: "2027-03-11" })).toEqual(["b", "Due tomorrow", "Fence, due tomorrow"]);
+    // Its own last day gone by, and the safe day still ahead: that one orders it, and is the one said.
+    expect(said({ ...a, by: "2027-03-01", choice: { ...choice, safe: "2027-03-12" } }, b)).toEqual(["a", "Decide by Friday", "Gate, decide by Friday"]);
+    expect(needs({ things: [{ ...a, by: "2027-03-01", choice: { ...choice, safe: "2027-03-12" } }], today: TODAY })[0]).toMatchObject({ due: "2027-03-12", line: "Decide by Friday. Was due March 1. Still open.", late: true });
     // A safe day still ahead is the one named, and with none ahead the latest gone one is.
     expect(said({ ...a, choice: { ...choice, safe: TODAY } }, b)).toEqual(["a", "Decide by today", "Gate, decide by today"]);
     expect(said({ ...a, by: "2027-03-09" }, { ...b, by: "2027-03-01" })).toEqual(["a", "Was due yesterday", "Gate, was due yesterday"]);
@@ -174,6 +177,9 @@ describe("what needs him today", () => {
     expect(at({ by: "2027-03-11" })).toEqual(["2027-03-11", "Due tomorrow", "Due tomorrow"]);
     expect(at({ by: "2027-03-11", guess: true })).toEqual(["2027-03-12", "Decide by Friday / Around tomorrow, a guess", "Decide by Friday"]);
     // Gone by with its last day still to come: the row says both, so the one ahead isn't lost.
+    // The other way round: its last day gone by hides no safe day still ahead, which comes first. With none ahead, the latest.
+    expect(at({ by: "2027-03-01" })).toEqual(["2027-03-01", "Decide by Friday / Was due March 1. Still open.", "Decide by Friday. Was due March 1. Still open."]);
+    expect(at({ by: "2027-03-01", choice: { ...choice, safe: "2027-03-08" } })[1]).toBe("The last safe day was Monday / Was due March 1. Still open.");
     expect(at({ by: "2027-03-30", choice: { ...choice, safe: "2027-03-01" } })).toEqual(["2027-03-01", "The last safe day was March 1 / Due March 30", "The last safe day was March 1. Due March 30"]);
     // Chosen here, or ended: only its own last day is left.
     expect(at({ by: "2027-03-30", said: { k: "a", act: "pick", opt: 0, at: "" } })).toEqual(["2027-03-30", "Due March 30", "Due March 30"]);

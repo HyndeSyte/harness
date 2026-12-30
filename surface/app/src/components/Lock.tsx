@@ -70,8 +70,8 @@ export const LockedSums = ({ of }: { of: readonly (One | Job)[] }) => (of.some(i
 export const LockedRows = ({ n }: { n: number }) => (n ? <Shut many={n > 1} name={`${cap(word(n))} of these ${n > 1 ? "are" : "is"} locked`} testID="locked-rows" /> : null);
 export const LockedRest = ({ name = "The rest is locked" }: { name?: string }) => <Shut name={name} testID="locked-sums" />;
 // In the place of Cain's questions while it is shut (src/asks.ts): how many, and the button. older: how many of them are on
-// the older list, more: how many are held only in Discord. Where the lock can't be opened, the way there is Discord: the one
-// message, or his conversation (dm).
+// the older list, more: how many are held only in Discord, which opening shows nothing of. The way there is Discord: the one
+// message, or his conversation (dm). It stands where the lock can't be opened, and always while any are only there.
 const DISCORD = "https://discord.com/channels/@me";
 export function LockedAsks({ rows, older = 0, more = 0, dm }: { rows: readonly Row[]; older?: number; more?: number; dm?: string | null }) {
   const look = useLook();
@@ -79,8 +79,10 @@ export function LockedAsks({ rows, older = 0, more = 0, dm }: { rows: readonly R
   const n = rows.length + older + more;
   if (!n) return null;
   const link = (n === 1 && rows[0]?.link) || dm || DISCORD;
+  const all = more === n;
+  const there = more ? `${all ? (more > 1 ? "They are" : "It is") : `${cap(word(more))} ${more > 1 ? "are" : "is"}`} only in Discord.` : null;
   return (
-    <Shut many={n > 1} name={asksLine(n)} testID="private-ask" way={<Button name="Open in Discord" onPress={() => void Linking.openURL(link).then(() => setFailed(false), () => setFailed(true))} testID="locked-discord" />}>
+    <Shut many={n > 1} name={asksLine(n)} testID="private-ask" there={there} only={all} way={<Button name="Open in Discord" onPress={() => void Linking.openURL(link).then(() => setFailed(false), () => setFailed(true))} testID="locked-discord" />}>
       {failed ? (
         <Say as="quiet" color={look.mute} role="status" selectable testID="locked-failed">
           {`Discord didn't open from here. You can copy the way there: ${link}`}
@@ -89,10 +91,13 @@ export function LockedAsks({ rows, older = 0, more = 0, dm }: { rows: readonly R
     </Shut>
   );
 }
-// way: what stands where the button would, on a device that can't open the lock.
-function Shut({ name, many, testID, way = null, children }: { name: string; many?: boolean; testID: string; way?: ReactNode; children?: ReactNode }) {
+// way: what stands where the button would, on a device that can't open the lock. there: what the lock doesn't hold, in words,
+// so the way stands whatever the lock does. only: it holds none of it, so nothing here offers to open it.
+function Shut({ name, many, testID, way = null, there = null, only, children }: { name: string; many?: boolean; testID: string; way?: ReactNode; there?: string | null; only?: boolean; children?: ReactNode }) {
   const look = useLook();
-  const { words, button } = useDoor(many);
+  const door = useDoor(many);
+  const button = only ? null : door.button;
+  const words = [only ? null : door.words, there].filter(Boolean).join(" ") || null;
   return (
     <View testID={testID} style={[styles.sums, { backgroundColor: look.soft }]}>
       <View style={styles.beside}>
@@ -104,7 +109,8 @@ function Shut({ name, many, testID, way = null, children }: { name: string; many
             </Say>
           ) : null}
         </View>
-        {button ?? (words ? way : null)}
+        {button}
+        {there || (!button && words) ? way : null}
       </View>
       {children}
     </View>

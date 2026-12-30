@@ -101,7 +101,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
           {rows(waits)}
         </View>
       ) : null}
-      {cain.length ? <View style={styles.gap}>{fold("cain", told.size && cain.length < lane.cain.length ? "The rest of what Cain is moving" : `Cain is moving ${cain.length}`, rows(cain))}</View> : null}
+      {cain.length ? <View style={styles.gap}>{fold("cain", !money ? `Cain is moving ${cain.length}` : cain.length < lane.cain.length ? "The rest of what Cain is moving" : "What Cain is moving", rows(cain))}</View> : null}
       {money ? priced("What else has a cost", money.costs, "costs", true) : null}
       <LockedSums of={short} />
     </View>

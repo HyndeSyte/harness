@@ -10,7 +10,9 @@ import type { Need } from "../src/life";
 import { shut, unlock } from "../src/lock";
 import { OwedContext, OWED_OFF } from "../src/owed-live";
 import { toBoard } from "../src/snapshot";
-import { skyOf, spoken, stripOf, troubleOf } from "../src/today";
+import { DayStrip } from "../src/components/Strip";
+import { FontScale } from "../src/components/Text";
+import { PILL, skyOf, spoken, stripOf, troubleOf } from "../src/today";
 
 // Today on the days it is easy to get wrong: nothing on, a thing with no place, an old copy, no signal, no calendar.
 const mockPush = jest.fn();
@@ -124,7 +126,7 @@ describe("read out", () => {
 });
 
 describe("the strip", () => {
-  const strip = (days: DaysAhead, t = now, width = 375) => stripOf(dayOf(days, entries(days), "2027-01-05", t)!, t, width);
+  const strip = (days: DaysAhead, t = now, width = 375, scale = 1) => stripOf(dayOf(days, entries(days), "2027-01-05", t)!, t, width, scale);
   test("each thing at its time, inside the band, and the time is said of the next one only", () => {
     const s = strip(daysOf([...withDrive, ev("b", at(10, 45), at(12)), ev("c", at(21, 30), at(23)), ev("z", at(5), at(5, 30))], { work: [[at(9), at(17)]] }))!;
     const labels = s.marks.filter((m) => m.label);
@@ -141,16 +143,36 @@ describe("the strip", () => {
     expect(s.spoken).toContain("something at 10:45 AM");
     expect(s.spoken).not.toContain("Thing");
   });
-  test("the time is the one the heading names, work too", () => {
+  test("next is the first still to start, work too, whatever the heading names", () => {
     const early = new Date(2027, 0, 5, 7, 0);
     const label = (days: DaysAhead, t: Date) => [skyOf(days, [], true, t).finding, strip(days, t)!.marks.filter((m) => m.label).map((m) => m.label)];
     const school = { ...ev("s", at(8), at(8, 30)), c: "family" as const };
-    expect(label(daysOf([school], { work: [[at(9), at(17)]] }), early)).toEqual(["Work at 9:00 AM", ["Next 9:00"]]);
-    // Under way, its start is no longer what the heading says.
+    expect(label(daysOf([school], { work: [[at(9), at(17)]] }), early)).toEqual(["Work at 9:00 AM", ["Next 8:00"]]);
+    expect(label(daysOf([{ ...school, s: at(9, 30), e: at(10) }], { work: [[at(9), at(17)]] }), early)[1]).toEqual(["Next 9:00"]);
+    // Both at once: his own, and only one is said.
+    const both = strip(daysOf([{ ...school, s: at(9), e: at(10) }], { work: [[at(9), at(17)]] }), early)!;
+    expect([both.marks.length, both.marks.map((m) => m.label)]).toEqual([1, ["Next 9:00"]]);
+    // Under way, its start has gone by.
     expect(label(daysOf([school], { work: [[at(6), at(17)]] }), early)).toEqual(["Work until 5:00 PM", ["Next 8:00"]]);
-    // Two of his own: the drive it is time to leave for, before the earlier one with no drive.
+    // The heading is about the drive it is time to leave for; what starts first is still the next one.
     const near = [ev("a", at(9, 30), at(9, 40)), ev("b", at(10), at(11), { p: PLACE }), ev("d", at(8, 50), at(10), { c: "drive", o: "b" })];
-    expect(label(daysOf(near), now)).toEqual(["Leave now for Thing b", ["Next 10:00"]]);
+    expect(label(daysOf(near), now)).toEqual(["Leave now for Thing b", ["Next 9:30"]]);
+  });
+  test("the label is inside the band at any width and size of text, whole on a phone, and above the dots", () => {
+    const late = daysOf([ev("a", at(21, 30), at(23)), ev("b", at(21, 45), at(22))]);
+    for (const [width, scale, w] of [[375, 1, 86], [375, 1.4, 120], [320, 1.4, 120], [100, 1.4, 92]]) {
+      const [m] = strip(late, now, width, scale)!.marks.filter((x) => x.label);
+      expect([width, scale, m.w, m.x >= 4, m.x + m.w <= width - 4]).toEqual([width, scale, w, true, true]);
+    }
+    const day = dayOf(late, entries(late), "2027-01-05", now)!;
+    for (const scale of [1, 1.4]) {
+      cleanup();
+      render(<FontScale.Provider value={scale}><DayStrip day={day} now={now} onPress={() => undefined} /></FontScale.Provider>);
+      const top = (id: string) => parseFloat(getComputedStyle(screen.getByTestId(id)).top);
+      const [next, dot] = screen.getAllByTestId(/^strip-(?!work|now)/).sort((p, q) => q.textContent!.length - p.textContent!.length);
+      expect([next.textContent, dot.textContent]).toEqual(["Next 9:30", ""]);
+      expect(top(dot.dataset.testid!)).toBeGreaterThanOrEqual(top(next.dataset.testid!) + PILL);
+    }
   });
   test("a day with no times has none, and all day is no time", () => {
     expect(strip(daysOf([]))).toBeNull();

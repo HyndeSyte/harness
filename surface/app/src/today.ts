@@ -99,7 +99,7 @@ export interface Mark {
   k: string;
   x: number;
   w: number;
-  label: string | null; // "Next 10:00" on the one still to start, and a small dot for each other: a bare time says nothing
+  label: string | null; // "Next 10:00" on the first still to start, and a small dot for each other: a bare time says nothing
   past: boolean;
 }
 export interface Strip {
@@ -117,10 +117,9 @@ export function stripOf(day: Day, now: Date, width: number, scale = 1): Strip | 
   const z = Math.min(day.to, Math.max(day.from + 22 * HOURS, ...timed.map((e) => e.to)));
   const x = (ms: number) => (Math.min(Math.max(ms, a), z) - a) / (z - a) * width;
   const works = timed.filter((e) => e.work).map((e) => ({ x: x(e.from), w: Math.max(6, x(e.to) - x(e.from)) }));
-  const pill = Math.round(86 * scale);
-  // The time is said of one: what the heading names while it is still to start, work too, else the first still to start.
-  const named = nextOf(day, now);
-  const next = named && named.from > t ? named : timed.filter((e) => !e.work && e.from > t).sort((p, q) => p.from - q.from)[0];
+  const pill = Math.min(Math.round(86 * scale), width - 8);
+  // The time is said of one: the first still to start, work too, and his own where both start at once. The heading may name another.
+  const next = timed.filter((e) => e.from > t).sort((p, q) => p.from - q.from || Number(p.work) - Number(q.work))[0];
   const put = timed
     .filter((e) => !e.work || e === next)
     .map((e): Mark => {
