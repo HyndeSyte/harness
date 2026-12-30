@@ -965,16 +965,20 @@ export function waitLine(r: Review, tz = "America/New_York", held?: Map<string, 
   const time = (at: string) => clockTime(at, tz);
   const capped = held ?? new Map(r.seats.filter((s) => s.error?.kind === "cap").map((s) => [s.key, s.error!.fix]));
   const open = r.seats.filter((s) => s.state === "queued" || (r.consequential && s.state !== "done" && JUDGES.includes(s.seat) && !s.stands_in_for));
-  const waits = open.filter((s) => !s.over_limit), over = open.filter((s) => s.over_limit).map(seatName).join(" and ");
+  const over = open.filter((s) => s.over_limit).map(seatName).join(" and ");
   const say = (s: SeatRun) => {
     const fix = capped.get(s.key) ?? s.error?.fix;
     return `${seatName(s)} (${capped.has(s.key) ? "cap" : s.error?.kind ?? "not tried yet"}, ${s.attempts} ${s.attempts === 1 ? "try" : "tries"}${s.next_at ? `, next ${time(s.next_at)}` : ""})${fix ? `: ${fix}` : ""}`;
   };
-  const hold = waits.filter((s) => capped.has(s.key)), rest = waits.filter((s) => !capped.has(s.key));
-  const until = r.wait_until ? ` until ${time(r.wait_until)} at the latest, then ends with the answers it has` : "";
   const again = "Don't send it again under a new id: that spends a round.";
-  const both = (r.consequential ? " It needs OpenAI and Gemini both, and a stand-in doesn't count." : "")
-    + (over ? ` ${over} is over the per-review cost limit and isn't asked again, so it ends incomplete, with the answers it has.` : "");
+  // One over the review's own limit: it can't be whole any more, and ends once the calls already in line or out are over.
+  if (over) {
+    const left = r.seats.filter((s) => s.state === "queued" || s.state === "running").map((s) => s.state === "running" ? `${seatName(s)} (its call is out)` : say(s));
+    return `Review ${shownId(r)} can't be complete any more: ${over} is over the per-review cost limit and isn't asked again. ${left.length ? `It waits only on ${left.join("; ")}; then it` : "It"} ends incomplete, with the answers it has. ${again} Nothing to tell him yet.`;
+  }
+  const hold = open.filter((s) => capped.has(s.key)), rest = open.filter((s) => !capped.has(s.key));
+  const until = r.wait_until ? ` until ${time(r.wait_until)} at the latest, then ends with the answers it has` : "";
+  const both = r.consequential ? " It needs OpenAI and Gemini both, and a stand-in doesn't count." : "";
   // Round 1 of its review: held behind a cost limit on purpose is said as held, not as stuck.
   if (hold.length && !rest.length)
     return `Review ${shownId(r)} is held by a cost limit, as set: ${hold.map(say).join("; ")}. It goes on by itself once the limit allows${until}. ${again}${both} Nothing to tell him unless he wants the limit raised.`;

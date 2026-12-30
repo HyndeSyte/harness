@@ -17,7 +17,7 @@ import {
 } from "./core.ts";
 import { pick, roundOf, trialFor } from "./models.ts";
 import { ROUTES, asUse, chooseRound, fromTable, type Choice, type Rated } from "./picker.ts";
-import { modelsNow } from "./vendors.ts";
+import { modelsNow, readModels } from "./vendors.ts";
 import type { SeatFn } from "./seats/common.ts";
 import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFailure } from "./seats/openai.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type CutRec, type DecisionRec, type Rounds } from "./rounds.ts";
@@ -249,7 +249,7 @@ export class Runner {
 
   // Cain 0.35.37: every seat's model and effort for its next call, in one step for the round (picker.ts). No review says
   // yet what its text is, so each counts as private. No list set up: the table, as before.
-  // own: only this review's cost limit counts, and a vendor's list that can't be read now is taken as full (overReview).
+  // own: only this review's cost limit counts, and every listed model as on its vendor's list, which can change (overReview).
   private picks(r: Review, out: Outbound, own = false): { by: Map<SeatRun, Choice>; short: boolean } {
     const { modelsFile, modelsState } = this.cfg, job = roundOf(out);
     if (!modelsFile || !modelsState) return { by: new Map(r.seats.map((s) => [s, fromTable(s.seat, job, this.day())])), short: false };
@@ -257,7 +257,7 @@ export class Runner {
     r.not_connected = list?.entries.filter((e) => e.status === "not connected").map((e) => e.name);
     const { picks, short } = chooseRound(list, r.seats.map((s) => ({ seat: s.seat, job, needsFacts: out.needs_facts || s.role === "facts-stand-in",
       input: inputTokens(out), output: maxOutFor(this.cfg, s.seat), day: this.day(), skip: s.skip,
-      live: live[s.seat] ?? (own ? [pick(s.seat, out).model, ...(list?.entries.flatMap((e) => e.id ?? []) ?? [])] : null),
+      live: own ? [pick(s.seat, out).model, ...(list?.entries.flatMap((e) => e.id ?? []) ?? [])] : live[s.seat],
       usdLeft: s.seat === "openai" ? Infinity : Math.min(own ? Infinity : this.cfg.caps[s.seat] - (spent?.[s.seat]?.usd ?? 0), this.cfg.reviewLimit - r.cost_usd),
       outside: s.counts && JUDGES.includes(s.seat), done: s.state === "done" })), r.consequential);
     return { by: new Map(r.seats.map((s, i) => [s, picks[i]])), short };
@@ -288,9 +288,11 @@ export class Runner {
   }
 
   // Whether a seat's hold can never clear by itself: beside what this review has really spent, no model it could use fits
-  // the per-review limit. Neither the calls still out nor the monthly cap count here: both can clear.
+  // the per-review limit. The calls still out, the monthly cap, a vendor's own list and a list of models that is there but
+  // can't be read don't count here: all can clear. A model that refused this review does: it isn't asked again (skip).
   private overReview(r: Review, s: SeatRun, out: Outbound): boolean {
-    if (s.seat === "openai") return false;
+    const { modelsFile } = this.cfg;
+    if (s.seat === "openai" || (modelsFile && existsSync(modelsFile) && !readModels(modelsFile))) return false;
     const c = this.picks(r, out, true).by.get(s)!;
     if (c.stop) return c.stop === "cost";
     return r.cost_usd + estimate(s.seat, c.model, out, maxOutFor(this.cfg, s.seat), this.day(), c) > this.cfg.reviewLimit;

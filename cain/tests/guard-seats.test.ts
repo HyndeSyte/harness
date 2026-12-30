@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decide, guard, guardLines, monthOf, onlySeats, seatsLeft, type Settings } from "../rootfs/opt/cain/guard.ts";
+import { decide, guard, guardLines, monthOf, onlySeats, seatSpare, seatsLeft, type Settings } from "../rootfs/opt/cain/guard.ts";
 import { SHIP_REPO } from "../rootfs/opt/cain/link/shipgate.ts";
 import type { PlanReading } from "../rootfs/opt/cain/plan-usage.ts";
 import { estimate, newReview, outbound, relayLine, seatsToGuard, waitLine, type Brief, type SeatName } from "../rootfs/opt/cain/review/core.ts";
@@ -94,6 +94,17 @@ describe("the usage guard looks at the seats a review needs", () => {
     const line = guardLines(r, NOW)[1];
     expect(line).toContain("other work is held (seat gemini), except a review that doesn't need a seat named here;");
     expect(guardLines({ ...r, plan: plan(0.9) }, NOW)[1]).toContain("other work is held (plan);");
+  });
+
+  test("a spend file that isn't as the runner writes it is unknown spend; none yet, or no row yet, is no spend", () => {
+    const t = rig(), o = { settingsFile: t.cfg.settingsFile!, spendFile: t.cfg.spendFile, tz: t.cfg.tz, now: NOW, plan: () => plan() };
+    const row = (gemini: unknown) => JSON.stringify({ "2026-11": { gemini } });
+    const look = () => [seatSpare("gemini", o), guard("other", "a", { ...o, seats: ["gemini"] }).ok];
+    expect(look()).toEqual([true, true]);                                                  // no file yet
+    for (const ok of ["{}", '{"2026-10":null}', '{"2026-11":{}}', row({ usd: 1, runs: 1 })]) { writeFileSync(o.spendFile, ok); expect([ok, ...look()]).toEqual([ok, true, true]); }
+    for (const bad of ["null", "[]", "5", '"x"', "", '{"2026-11":null}', '{"2026-11":[]}', '{"2026-11":3}', row(null), row([]), row(0), row({}), row({ usd: null }), row({ usd: "0" }), row({ usd: [] })]) {
+      writeFileSync(o.spendFile, bad); expect([bad, ...look()]).toEqual([bad, false, false]);
+    }
   });
 
   test("Gemini doesn't step in for OpenAI while it is low: Claude does, and it doesn't count", async () => {
@@ -223,6 +234,49 @@ describe("a hold by the per-review limit that can't clear is final at once", () 
     }
   });
 
+  test("a model briefly off its vendor's list, or a list of models that can't be read, keeps the hold from being final", async () => {
+    const model = (id: string) => ({ name: id.toUpperCase(), vendor: "gemini", family: "google", route: "gemini-api", id, status: "use", read_on: "2026-11-20",
+      efforts: ["high"], prices: [{ in: 1, out: 1 }] });
+    for (const brief of ["model", "list"]) {
+      const t = rig({ over: { reviewLimit: 0.5 } }), dir = join(t.cfg.queueDir, ".."), models = [model("gemini-dear"), model("gemini-helium")];
+      t.cfg.modelsFile = join(dir, "models.json"); t.cfg.modelsState = join(dir, "state.json");
+      const set = (all: boolean) => {
+        writeFileSync(t.cfg.modelsFile!, all || brief === "model" ? JSON.stringify({ format: 1, read_on: "2026-11-20", models, sets: { [JOB.consequential]: models.map((m) => ({ model: m.name })) } }) : "{");
+        writeFileSync(t.cfg.modelsState!, JSON.stringify({ format: 1, told: [], notes: [], vendors: { gemini: { ids: [MODELS.gemini.consequential.model, "gemini-dear", ...(all ? ["gemini-helium"] : [])] } } }));
+      };
+      set(false); t.put(full);
+      await t.runner.tick();
+      expect(t.calls).not.toContain("gemini");
+      expect([brief, t.get().status]).toEqual([brief, "waiting for seats"]);
+      set(true); t.later(HOUR + 1000); await t.runner.tick();                      // back: it answers, and the review is whole
+      expect(t.calls).toContain("gemini");
+      expect(t.get().status).toBe("done");
+    }
+  });
+
+  test("a seat asked again hourly reads as running while its call is out: the review ends only once its answer and cost are in", async () => {
+    let answer = () => {};
+    const t = rig({ seats: { openai: () => new Promise((ok) => { answer = () => ok({ verdict: "approve", findings: [], model: "m", cost_usd: 0.02 }); }) } });
+    const r = t.put(full, { cost_usd: LIMIT - 0.0001, status: "waiting for seats" }), next_at = NOW.toISOString();
+    Object.assign(r.seats[0], { state: "failed", attempts: 1, error: { kind: "auth", detail: "d", fix: "f" }, next_at });
+    Object.assign(r.seats[1], { state: "blocked", error: { kind: "cap", detail: "the monthly cap", fix: "f" }, next_at });
+    saveReview(t.cfg.queueDir, r);
+    let over = false;
+    const tick = t.runner.tick().then(() => { over = true; });
+    await new Promise((ok) => setTimeout(ok, 50));
+    expect(t.calls).toEqual(["openai"]);
+    expect(over).toBe(false);
+    expect(t.get().status).toBe("running");
+    expect(t.get().seats[0]).toMatchObject({ seat: "openai", state: "running" });
+    answer(); await tick;
+    const end = t.get();
+    expect(end.status).toBe("incomplete");
+    expect(end.seats[0]).toMatchObject({ state: "done", verdict: "approve", cost_usd: 0.02 });
+    expect(end.seats[1]).toMatchObject({ state: "blocked", over_limit: true });
+    expect(end.cost_usd).toBeCloseTo(LIMIT - 0.0001 + 0.02, 6);
+    expect(t.relay()).toContain("got 1 within the per-review cost limit");
+  });
+
   test("a review an older version left waiting on the limit ends at its next try", async () => {
     const t = rig(), at = new Date(NOW.getTime() + HOUR).toISOString();
     const r = t.put(full, { cost_usd: LIMIT - 0.0001, status: "waiting for seats" });
@@ -236,12 +290,21 @@ describe("a hold by the per-review limit that can't clear is final at once", () 
     expect(t.calls).toEqual([]);
   });
 
-  test("while another seat is still tried, the notice says the held one isn't asked again", () => {
-    const r = newReview(full, NOW);
-    Object.assign(r.seats[1], { state: "blocked", over_limit: true, error: { kind: "cap", detail: "d", fix: "f" } });
-    const line = waitLine(r);
-    expect(line).toContain("It waits on OpenAI (Codex) (not tried yet, 0 tries);");
-    expect(line).toContain("Gemini is over the per-review cost limit and isn't asked again, so it ends incomplete");
-    expect(line).not.toContain("once the limit allows");
+  test("the notice for a review with a seat over the limit has its own words: what is still out, and that it then ends incomplete", () => {
+    const r = newReview(full, NOW), [openai, gemini, claude] = r.seats;
+    Object.assign(gemini, { state: "blocked", over_limit: true, error: { kind: "cap", detail: "d", fix: "f" } });
+    const says = (waits: string) => {
+      const line = waitLine(r);
+      expect(line).toContain(`Gemini is over the per-review cost limit and isn't asked again. ${waits} ends incomplete, with the answers it has.`);
+      for (const no of ["goes on by itself", "once the limit allows", "limit raised", "tried again by itself", "No seat can be named"]) expect(line).not.toContain(no);
+    };
+    claude.state = "done";
+    says("It waits only on OpenAI (Codex) (not tried yet, 0 tries); then it");
+    // OpenAI held by its month's cap isn't waited for: the review ends when the calls in line are over.
+    Object.assign(openai, { state: "blocked", error: { kind: "cap", detail: "d", fix: "f" }, next_at: NOW.toISOString() });
+    Object.assign(claude, { state: "running", attempts: 1 });
+    says("It waits only on Claude (its call is out); then it");
+    claude.state = "done";
+    says("It");
   });
 });

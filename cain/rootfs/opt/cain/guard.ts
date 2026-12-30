@@ -77,17 +77,22 @@ export type Readings = { plan: PlanReading; seats: SeatLeft[] | null; seatsWhy?:
 export type Verdict = { ok: true } | { ok: false; floor: string; why: string; logged?: boolean; linkPasses?: boolean };
 
 // Each seat's share of its monthly cap left, from the spend file and the runner's caps. A seat whose
-// cap is 0 is off and spends nothing, so it isn't counted. Spend that isn't a number is an unknown share.
-const shareLeft = (used: unknown, cap: number) => { const left = 1 - Number(used ?? 0) / cap; return Number.isFinite(left) ? Math.max(0, left) : null; };
+// cap is 0 is off and spends nothing, so it isn't counted. A month or seat not in the file yet has spent nothing; one that
+// is there and isn't as the runner writes it (null, a list, text for a number) is an unknown share, null.
+const isRow = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+function shareLeft(ledger: any, month: string, seat: string, cap: number): number | null {
+  const m = ledger[month] === undefined ? {} : ledger[month], row = isRow(m) && m[seat] === undefined ? { usd: 0, runs: 0 } : m?.[seat];
+  const used = isRow(row) ? row[seat === "openai" ? "runs" : "usd"] : null;
+  return typeof used === "number" && Number.isFinite(used) ? Math.max(0, 1 - used / cap) : null;
+}
 export function seatsLeft(ledger: any, settings: Settings | null, month: string): { seats: SeatLeft[] | null; why?: string } {
   if (!settings) return { seats: null, why: "the review runner's caps can't be read (/data/review-settings.json)" };
-  if (ledger === null) return { seats: null, why: "the review spend file can't be read" };
+  if (!isRow(ledger)) return { seats: null, why: "the review spend file can't be read" };
   const out: SeatLeft[] = [];
   for (const s of SEAT_NAMES) {
     const cap = s === "openai" ? settings.caps.openaiRuns : settings.caps[s];
     if (!(cap > 0)) continue;
-    const row = ledger?.[month]?.[s] ?? {};
-    out.push({ seat: s, left: shareLeft(s === "openai" ? row.runs : row.usd, cap) });
+    out.push({ seat: s, left: shareLeft(ledger, month, s, cap) });
   }
   return { seats: out };
 }
@@ -96,7 +101,7 @@ export function seatSpare(seat: "gemini" | "router", o: { settingsFile: string; 
   const settings = readSettings(o.settingsFile), cap = settings?.caps[seat] ?? 0;
   if (!settings || !(cap > 0)) return false;
   try {
-    const left = shareLeft(readLedger(o.spendFile)?.[monthOf(o.now, o.tz)]?.[seat]?.usd, cap);
+    const ledger = readLedger(o.spendFile), left = isRow(ledger) ? shareLeft(ledger, monthOf(o.now, o.tz), seat, cap) : null;
     return left !== null && left >= settings.reserve_percent / 100;
   } catch { return false; }
 }
