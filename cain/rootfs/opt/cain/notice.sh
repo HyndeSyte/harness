@@ -201,7 +201,7 @@ WAYBACK="The App keeps his link and the calendar App's cards running meanwhile, 
 ASKED_WHO="The stops were requested: a Restart or update from Home Assistant, a backup, an automation, the Supervisor's watchdog, or the App restarting itself. The Supervisor's log says who asked."
 group_of() {
   case "$1" in
-    breach|switch-stopped|switch-blocked|damaged|setup|restart|switch-restart|exited|held|self-restart) echo stop ;;
+    breach|switch-stopped|switch-blocked|damaged|setup|settings|restart|switch-restart|exited|held|self-restart) echo stop ;;
     session|channel|server-gone) echo session ;;
     switch-failed|switch-waits) echo switch ;;
     waiting) echo screen ;;
@@ -258,6 +258,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain is stopped: his saved start state is damaged, so he isn't started. $WAYBACK $DETAILS" ;;
     setup) T="Cain is stopped"
       M="Cain is stopped: his App's safety setup didn't check out at start, so he isn't started. The App checks again at each start. $WAYBACK $DETAILS" ;;
+    settings) T="Cain is stopped"
+      M="Cain is stopped: his managed settings in this update aren't the ones it was built with, so he isn't started. A fixed update brings him back by itself. $WAYBACK $DETAILS" ;;
     restart) T="Cain is stopped for a moment"
       M="Cain is stopped for a moment: his App is restarting itself to start him clean. Nothing for you to do." ;;
     switch-restart) T="Cain is stopped for a moment"
@@ -745,7 +747,7 @@ missed() {   # tell reminder-missed [where to look]: 0 once his bot or Home Assi
 # replaced by the App stopping itself after it, say (C1 fourth outside round). Its repeats run
 # instead. The same rank, or a greater, replaces it.
 rank() {
-  case "$1" in breach) echo 6 ;; switch-stopped) echo 5 ;; switch-blocked|damaged) echo 4 ;; setup) echo 3 ;; exited) echo 2 ;;
+  case "$1" in breach) echo 6 ;; switch-stopped) echo 5 ;; switch-blocked|damaged) echo 4 ;; setup|settings) echo 3 ;; exited) echo 2 ;;
     held|switch-restart|session|channel|server-gone|self-restart|self-off|self-refused|self-loops|switch-waits|waiting|stalled|signin|phone|probe|needs-signin|api-down|restarts|self-loop|boots|asked-loop|start-loop|update-exits|update-unseen|update-boots|update-asked|update-starts|unseen-loop|turn-long|tampered|nginx|usage-limit|frozen|frozen-unhealed|frozen-again|frozen-tried|frozen-nostart) echo 1 ;; *) echo 0 ;; esac
 }
 tell() {   # tell <kind> [cause] [ref]

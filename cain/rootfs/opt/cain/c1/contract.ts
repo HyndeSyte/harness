@@ -65,7 +65,7 @@ const ROOT_FOR_HIM = [
   /^\/data\/pc-jobs-outcomes\/[^/]+$/,
   /^\/data\/pc-jobs-reuse-used\.jsonl\.told\.json$/,   // its notice marks; the taps it spent stay root's
   /^\/run\/cain\/keys\/(cain|handover)\.key$/,
-  /^\/run\/cain\/(discord\.state|mode)$/,
+  /^\/run\/cain\/(discord\.state|mode|maintenance)$/,   // maintenance: the switch under way (cutover.sh), read by session.sh
 ];
 export function readableAllowed(path: string, uid = Number(process.env.C1_CAIN_UID ?? 1000)): boolean {
   try { if (lstatSync(path).uid === uid) return true; } catch { return false; }
