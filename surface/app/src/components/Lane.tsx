@@ -9,6 +9,7 @@ import { thin, useLook, type AreaId } from "../look";
 import { isLocked, useLock } from "../lock";
 import type { Mark } from "../part";
 import type { Duty } from "../../../shared/life";
+import { isBlind } from "../sums";
 import { Icon } from "./Icon";
 import { Button, OpenRow } from "./Page";
 import { Press } from "./Press";
@@ -118,7 +119,8 @@ function FullRow({ lane, today, onThing, onPart }: RowOf) {
 }
 
 export function Row({ t, today, onThing, last = false, moveSaid, dot = false }: { t: One; today: string; moveSaid?: boolean; dot?: boolean; onThing: (t: One) => void; last?: boolean }) {
-  const acts = useActs()(t);
+  const all = useActs();
+  const acts = isBlind(t) ? [] : all(t);
   const row = <OpenRow name={t.t} under={thingLine(t, today, moveSaid)} mark={dot ? <Dot a={t.a} /> : null} last={last || acts.length > 0} onPress={() => onThing(t)} testID={`thing-${t.k}`} />;
   if (!acts.length) return row;
   return (

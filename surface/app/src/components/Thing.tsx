@@ -11,6 +11,7 @@ import { useThings } from "../life-now";
 import { isLocked, useLock } from "../lock";
 import { useLook } from "../look";
 import { useSheet } from "../sheet";
+import { isBlind } from "../sums";
 import { Dot } from "./Lane";
 import { LockedBlock, LockedSums } from "./Lock";
 import { Button, OpenRow } from "./Page";
@@ -41,7 +42,8 @@ export function ThingSheet({ k }: { k: string }) {
     );
   if (isLocked(t.a) && lock !== "open") return <LockedBlock sheet />;
   const today = todayAt(live.body, now);
-  const can = acts(t);
+  const blind = isBlind(t);
+  const can = blind ? [] : acts(t);
   const whole = `/part/${t.a}` as const;
   const known = facts(t, today);
   const behind = known.filter(([label]) => !isUp(label));
@@ -69,6 +71,7 @@ export function ThingSheet({ k }: { k: string }) {
       </Say>
       {[t.end ? null : dueLine(t, today), saidLine(t, today)].map((l) => (l ? <Say key={l}>{l}</Say> : null))}
       {t.about ? <Say style={styles.gap}>{t.about}</Say> : null}
+      {blind ? <LockedSums of={[t]} /> : null}
       {can.length ? (
         <View style={styles.acts} testID="thing-acts">
           {can.map((a, i) => (
@@ -77,7 +80,7 @@ export function ThingSheet({ k }: { k: string }) {
         </View>
       ) : null}
       {known.filter(([label]) => isUp(label)).map(fact)}
-      <LockedSums of={[t]} />
+      {blind ? null : <LockedSums of={[t]} />}
       {behind.length ? (
         <View style={styles.gap}>
           <OpenRow name="More about it" line={more ? "Hide" : "Show"} label="More about it" expanded={more} last onPress={() => setMore(!more)} testID="thing-more" />
