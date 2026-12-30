@@ -2,7 +2,8 @@
 
 His words: new return deadlines from his mail go on the Family calendar from now on. The whole road runs here, as in
 test_school_dates.py: raw emails over a fake IMAP, a fake iCloud and a fake Google, the model's reading a table by
-subject. All shops, items and addresses are invented. Today is Wed Oct 21, 2026, 9 AM."""
+subject. All items and addresses are invented; the stores' domains are real ones, since only a known store's order mail
+counts (STORE_SENDERS). Today is Wed Oct 21, 2026, 9 AM."""
 import json
 
 import pytest
@@ -13,8 +14,8 @@ from test_family_add import on, rig  # noqa: F401
 from test_family_gmail import g  # noqa: F401
 from test_school_dates import family, get, item, options, raw, s, tap, tick, told  # noqa: F401
 
-SHOP = "orders@walmart.example"
-AMAZON = "returns@amazon.example"
+SHOP = "orders@walmart.com"
+AMAZON = "returns@amazon.com"
 RETURN = item("Walmart return window: Lamp", "2026-11-20", kind="window_closes", school=False)
 DROP_OFF = item("Amazon return drop-off: Desk lamp", "2026-11-25", kind="window_closes", school=False)
 ON_FAMILY = ["20261120 Last day: Walmart return window: Lamp"]
@@ -551,3 +552,42 @@ def test_fix3_a_stores_order_number_still_counts():
 def test_fix3_a_work_order_with_a_return_date_stays_on_gmail(s):
     order(s, "Your order", window("Return deadline"), frm=STORE, text="Work Order #55123\nSee the date below.")
     assert family(s) == [] and s.google.titles() == ["Last day: Return deadline"]
+
+
+@pytest.mark.parametrize("frm", [
+    "pat@acme-corp.example", "registrar@state-university.example", "me@my-own-name.example", "a.friend@yahoo.co.uk",
+    "a.friend@hotmail.co.uk", "a.friend@rocketmail.com", "a.friend@cox.net", "orders@walmart.com.evil.example",
+    "orders@notwalmart.com", "orders@small-shop.example",
+])
+def test_fix4_only_a_known_stores_own_address_counts(s, frm):
+    order(s, "Your order", window("Walmart return window: Lamp"), frm=frm)
+    assert family(s) == [] and s.google.titles() == ["Last day: Walmart return window: Lamp"]
+
+
+@pytest.mark.parametrize("frm", ["orders@walmart.com", "auto-confirm@amazon.com", "ship@email.bestbuy.com",
+                                 "noreply@oe.target.com", "orders@em.homedepot.com"])
+def test_fix4_a_known_store_and_its_mail_subdomains_count(frm):
+    assert mail_dates.store_sender(f"Store <{frm}>")
+    assert mail_dates.shows_purchase(msg("Your order", ORDER_TEXT, frm=frm))
+
+
+@pytest.mark.parametrize("subject", ["AW: Your order", "WG: Your order", "SV: Your order", "VS: Your order",
+                                     "Antw: Your order", "RV: Your order", "TR: Your order", "[Fwd: Your order]",
+                                     "Re[2]: Your order", "[EXT] Re: Your order"])
+def test_fix4_a_reply_or_forward_by_its_subject_never_counts(subject):
+    assert not mail_dates.shows_purchase(msg(subject, ORDER_TEXT))
+
+
+@pytest.mark.parametrize("text", [
+    ORDER_TEXT + "\n\nBegin forwarded message:\nFrom: Walmart\nSubject: Your order",
+    ORDER_TEXT + "\n\nFrom: Pat <pat@acme-corp.example>\nSent: Monday\nTo: you",
+])
+def test_fix4_a_forward_marker_anywhere_in_its_text_never_counts(text):
+    assert not mail_dates.shows_purchase(msg("Your order", text))
+
+
+def test_fix4_a_reply_by_its_headers_never_counts(s):
+    assert not mail_dates.shows_purchase(msg("Your order", ORDER_TEXT, reply=True))
+    get(s, "Your order", f"The date to keep: Nov 20, 2026.\n\n{ORDER_TEXT}", window("Walmart return window: Lamp"),
+        frm=SHOP, name="Shop", hello="", extra="In-Reply-To: <9@mail.example>\r\n")
+    assert family(s) == [] and s.google.titles() == ["Last day: Walmart return window: Lamp"]

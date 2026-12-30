@@ -1596,7 +1596,9 @@ this stay where they are. Only a store's order mail sends one to Family by itsel
 the purchase (an order number, or a list of the items in your order), not only its subject, and a reply, a forward or
 an email a person wrote from their own mail address never counts. Returning papers, forms, a settlement, a contract,
 library books, equipment, keys, a badge or a rental is never a store return. Without that, the date goes on your
-Gmail as before.
+Gmail as before. The sender must be one of the known stores Harness lists (`STORE_SENDERS` in `mail_dates.py`: the big
+US stores and marketplaces such as Amazon, Walmart, Target, Best Buy, Costco, Home Depot, eBay and Etsy, with their
+mail subdomains); mail from any other store or person goes on your Gmail as before.
 
 **The school's and teachers' dates go on Family with no tap** (the `school_dates` option, on unless you
 turn it off; `mail_dates` and `calendar_changes` have to be on too). You get one message for each email,

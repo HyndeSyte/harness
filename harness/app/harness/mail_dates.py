@@ -63,7 +63,10 @@ the change, only when the email itself shows a purchase (shows_purchase): an ord
 in the order, in its own text before any quoted or forwarded part, from a sender that isn't a person writing by hand
 (a personal mail service, a reply or a forward); never by the subject or the title alone. And never a returned
 document, a borrowed or rented thing or a key (papers, forms, a settlement, a contract, library books, equipment, a
-badge, a rental: _NOT_PURCHASE). Without that, the date goes on his Gmail calendar as before.
+badge, a rental: _NOT_PURCHASE). Without that, the date goes on his Gmail calendar as before. Fix round (the first
+outside review of v2): the refusal words are read in the subject and the email's own text too, an order number counts
+only as a store's (never a court, work or purchase order), and only a known store's own address (STORE_SENDERS) counts,
+never a reply or a forward by its headers, its subject or its text.
 
 Google's own email about a failed run of the work holds script becomes a digest line.
 
@@ -310,12 +313,30 @@ _NOT_STORE_ORDER = frozenset({"court", "courts", "work", "service", "services", 
                               "restraining", "purchase", "po", "p.o", "repair", "maintenance", "change", "money",
                               "postal", "gag", "stop", "executive", "production", "transfer", "custody", "judge",
                               "judge's", "emergency", "field", "blanket"})
-# v2: a person writing by hand, not a shop's order mail: a sender at a personal mail service, or a reply or a forward.
-_PERSONAL_DOMAINS = frozenset({"gmail.com", "googlemail.com", "yahoo.com", "ymail.com", "hotmail.com", "outlook.com",
-                               "live.com", "msn.com", "icloud.com", "me.com", "mac.com", "aol.com", "proton.me",
-                               "protonmail.com", "pm.me", "gmx.com", "gmx.net", "mail.com", "zoho.com", "fastmail.com",
-                               "comcast.net", "att.net", "verizon.net", "sbcglobal.net"})
-_REPLY = re.compile(r"(?i)^\s*(re|fwd?|fw)\s*:")
+# Fix round: a store's automated order mail, by positive evidence, never by a list of who it isn't: the sender's domain,
+# or a domain it's a mail subdomain of, is one of these known stores and marketplaces. Any other sender (a person at a
+# work, school or custom domain, any mail service, a store not listed) goes to his Gmail as before.
+STORE_SENDERS = frozenset({
+    "amazon.com", "walmart.com", "target.com", "bestbuy.com", "costco.com", "samsclub.com", "bjs.com",
+    "homedepot.com", "lowes.com", "menards.com", "acehardware.com", "kohls.com", "macys.com", "nordstrom.com",
+    "nordstromrack.com", "jcpenney.com", "dillards.com", "ebay.com", "etsy.com", "wayfair.com", "overstock.com",
+    "chewy.com", "petco.com", "petsmart.com", "rei.com", "ikea.com", "apple.com", "zappos.com", "oldnavy.com",
+    "gap.com", "bananarepublic.com", "athleta.com", "jcrew.com", "llbean.com", "landsend.com", "uniqlo.com",
+    "hm.com", "zara.com", "nike.com", "adidas.com", "dsw.com", "footlocker.com", "dickssportinggoods.com",
+    "academy.com", "ulta.com", "sephora.com", "bathandbodyworks.com", "williams-sonoma.com", "potterybarn.com",
+    "westelm.com", "crateandbarrel.com", "bedbathandbeyond.com", "staples.com", "officedepot.com", "newegg.com",
+    "bhphotovideo.com", "dell.com", "lenovo.com", "samsung.com", "microsoft.com", "michaels.com", "joann.com",
+    "hobbylobby.com", "tjmaxx.com", "marshalls.com", "rossstores.com", "burlington.com", "anthropologie.com",
+    "urbanoutfitters.com", "victoriassecret.com", "carters.com", "childrensplace.com", "lululemon.com",
+    "abercrombie.com", "ae.com", "express.com", "shein.com", "temu.com", "aliexpress.com", "qvc.com", "hsn.com"})
+# v2, wider in the fix round: a reply or a forward is a person writing, by its subject's prefix in any of the usual
+# languages, a bracketed "[Fwd: ...]", or a count ("Re[2]:").
+_REPLY = re.compile(r"(?i)^\s*(\[[^\]]*\]\s*)*\[?\s*(re|fwd?|fw|aw|wg|sv|vs|antw|rv|tr|res|enc|odp|vb|ynt|vl|fs)"
+                    r"\s*(\[\d+\]|\(\d+\))?\s*:")
+# Fix round: a forward or a reply anywhere in the email's text, even after its purchase text, and it doesn't count.
+_FORWARD = re.compile(r"(?im)(-{2,}\s*(forwarded|original)\s+message|^\s*begin\s+forwarded\s+message|"
+                      r"^\s*forwarded\s+message|^\s*on\s.{1,80}\swrote:|"
+                      r"^[\s>]*from:\s.*\n[\s>]*(sent|date|to|subject|cc):)")
 ASK_TTL_S = 7 * 86400
 # 0.28.10: an event already on his calendars at a mail date's time (within this) with a name in common is that date.
 NEAR = timedelta(minutes=15)
@@ -485,6 +506,7 @@ class Message:
     cut: bool = False                     # more to it than `own` shows, so its dates ask
     rest: str = ""                        # what was cut off
     unread: list[date] | None = None      # the days to come it gives, if the rest was read (_days)
+    reply: bool = False                   # fix round: its headers say it's a reply or passed on (In-Reply-To and the like)
 
 
 @dataclass(frozen=True)
@@ -547,6 +569,13 @@ def is_return(kind: str, subject: str, what: str, alone: bool = True, text: str 
     return bool(_PLAIN_RETURN.search(what or ""))
 
 
+def store_sender(sender: str) -> bool:
+    """Fix round: whether an email's From address is at a known store (STORE_SENDERS) or one of its mail subdomains."""
+    domain = parseaddr(sender or "")[1].strip().casefold().rpartition("@")[2].rstrip(".")
+    parts = domain.split(".")
+    return bool(domain) and any(".".join(parts[i:]) in STORE_SENDERS for i in range(len(parts) - 1))
+
+
 def own_text(m: "Message") -> str:
     """The email's own text: all of it, cut at the first quoted or forwarded part (_QUOTED)."""
     text = m.lines or m.text or ""
@@ -557,9 +586,10 @@ def own_text(m: "Message") -> str:
 def shows_purchase(m: "Message") -> bool:
     """v2: whether the email itself shows a purchase from a shop: an order number or a line naming the items in the
     order (_PURCHASE) in its own text, cut at the first quoted or forwarded part, from a sender that isn't a person
-    writing by hand (a personal mail service, or a reply or a forward). The subject never counts."""
-    address = parseaddr(m.sender or "")[1].strip().casefold()
-    if not address or address.rpartition("@")[2] in _PERSONAL_DOMAINS or _REPLY.match(m.subject or ""):
+    writing by hand (a personal mail service, or a reply or a forward). The subject never counts. Fix round: only from
+    a known store's own address (store_sender), never a reply or a forward by its headers (m.reply), its subject or a
+    forward marker anywhere in its text."""
+    if not store_sender(m.sender) or m.reply or _REPLY.match(m.subject or "") or _FORWARD.search(m.lines or m.text or ""):
         return False
     text, found = own_text(m), False
     for hit in _PURCHASE.finditer(text):
@@ -912,7 +942,9 @@ class Mailbox:
         m.lines = text_of(raw, own=True)
         m.own, says, m.rest = mail_gate.own(m.lines, m.subject)
         m.whole = m.own
-        m.cut = len(raw) >= MAX_BYTES or says or len(m.own) > MAX_TEXT or mail_gate.apart(email.message_from_bytes(raw))
+        msg = email.message_from_bytes(raw)
+        m.cut = len(raw) >= MAX_BYTES or says or len(m.own) > MAX_TEXT or mail_gate.apart(msg)
+        m.reply = any(msg.get(h) for h in ("In-Reply-To", "References", "Resent-From", "Resent-Message-ID"))
         end = _end(m.own)
         m.proven, m.own, m.rest = school_dates.proof(raw), m.own[:end], f"{m.rest}\n{m.own[end:]}"
         return text_of(raw)
