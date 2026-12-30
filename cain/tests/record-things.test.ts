@@ -1,9 +1,12 @@
 // His open things (state/life.json) in step with the record: the thing op, the ends, and what a request leaves owed.
 // Every item and thing here is invented.
 import { describe, expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { MAX_BYTES, owedThings, parseRequest, plan, type Request, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
+import { stamped, unstale } from "../rootfs/opt/cain/record/marks.ts";
 import { A, PENDING, T0, cleanEnv, rig, sh } from "./rig.ts";
 
 const P = "state/PENDING.md", S = "state/surface.md", L = "state/later.md", F = "state/life.json";
@@ -143,6 +146,104 @@ describe("the thing op", () => {
     expect(out.made).toEqual(["N8", "N9"]);
     expect(kept(out).N9).toEqual({ id: "N9", ...GOOD, proof: "his words", moved: day });
   });
+  const NO_OVER = "P11 (shows came without over, the words as read)", OTHER = "P11 (it has other words now than over says: read it again)";
+  test("a mark never lands on words its writer didn't read: another's change first, then the older mark", () => {
+    const read = { t: "Fix the gate", next: "Call them" }, start = { ...FILES, [F]: life([thing("P11", { next: "Call them" }), ...THINGS.slice(1)]) };
+    const then = (s: object) => ({ ...FILES, [F]: run([set("P11", s)], start).writes.get(F) as string });
+    const mark = (s: object, over: unknown, files: Record<string, string> = start) => { const out = run([set("P11", { when: "now", ...s }, { over })], files), t = kept(out).P11; expect([out.state, t.when]).toEqual(["ok", "now"]); return [t.shows, out.unmarked?.[0]]; };
+    const no = [undefined, OTHER], all = ["all", undefined], name = ["name", undefined];
+    for (const b of [{ about: "Forty a week." }, { next: "Pay forty" }, { next: null }, { cost: "forty" }, { choice: { q: "Forty?", opts: [{ t: "Yes" }, { t: "No" }] } }]) {
+      expect(mark({ shows: "all" }, read, then(b))).toEqual(no);
+      expect(mark({ shows: "name" }, read, then(b))).toEqual(name);
+    }
+    for (const shows of ["all", "name"]) {
+      expect(mark({ shows }, read, then({ t: "Forty a week" }))).toEqual(no);
+      expect(mark({ shows }, undefined)).toEqual([undefined, NO_OVER]);
+      expect(mark({ shows }, {})).toEqual(no);
+    }
+    // In any order; what holds no words isn't compared; the op's own words count as read.
+    expect(mark({ shows: "all" }, { next: "Call them", when: "month", t: "Fix the gate" }, then({ by: "2026-12-01" }))).toEqual(all);
+    expect(mark({ shows: "all", next: "Go", about: "A gate." }, read, then({ next: "Pay forty" }))).toEqual(all);
+    expect(mark({ shows: "all", next: null }, read)).toEqual(all);
+    expect(mark({ shows: "name" }, { t: "Fix the gate" })).toEqual(name);
+    expect(mark({ shows: null }, undefined)).toEqual([undefined, "P11"]);
+    // Nothing else in the op: the outcome still says why.
+    expect(run([set("P11", { shows: "all" }, { over: read })], then({ next: "Pay forty" }))).toMatchObject({ state: "rejected", reason: `changes nothing; no mark (shows): ${OTHER}` });
+    // Two ops in one request: the second is over what the first leaves. One under a new id: over the thing it had.
+    const two = (over: object) => { const out = run([set("P11", { next: "Go" }), set("P11", { shows: "all" }, { over })], start); return [kept(out).P11.shows, out.unmarked?.[0]]; };
+    expect([two({ ...read, next: "Go" }), two(read)]).toEqual([all, no]);
+    const moved = (over?: object) => { const out = run([add("P50"), set("P50", { shows: "all" }, { was: "N7", over })]); return [kept(out).P50.shows, out.unmarked?.[0]]; };
+    expect([moved({ t: "Fix the gate" }), moved({ t: "Fix it" }), moved()]).toEqual([all, [undefined, OTHER.replace("P11", "P50")], [undefined, NO_OVER.replace("P11", "P50")]]);
+    // No thing yet: every word is in the op.
+    expect(kept(run([add("P50"), set("P50", { ...GOOD, shows: "all" })])).P50.shows).toBe("all");
+    const why = (o: object) => { const out = run([{ op: "thing", item: "P11", set: { shows: "all" }, ...o }]); return [out.state, out.reason]; };
+    expect(why({ over: { t: "x", zebra: "x" } })).toEqual(["rejected", "thing P11: field 2 of over isn't one a thing has"]);
+    for (const o of [{ over: "x" }, { over: null }, { over: ["x"] }, { set: { t: "x" }, over: { t: "x" } }]) expect(why(o)).toEqual(["rejected", "thing P11: over is the thing's words as read, and goes with shows in set"]);
+  });
+  test("a mark stands only for the words it was set over, and the outcome names what has none", () => {
+    const choice = { q: "Now?", opts: [{ t: "Yes" }, { t: "No" }] };
+    const at = (more: object) => ({ ...FILES, [F]: life([stamped(thing("P11", more)), ...THINGS.slice(1)]) });
+    const all = at({ shows: "all", about: "A gate.", choice });
+    const over = { t: "Fix the gate", about: "A gate.", choice };
+    const after = (s: object, files: Record<string, string> = all) => { const out = run([set("P11", s, "shows" in s ? { over } : {})], files); expect(out.reason).toBeUndefined(); return [kept(out).P11.shows, out.unmarked]; };
+    for (const s of [{ when: "now" }, { by: "2026-12-01" }, { end: "done" }, { proof: "note 13" }, { a: "farm" }, { about: "A gate.", choice, when: "now" }]) expect(after(s)).toEqual(["all", undefined]);
+    // Any field of words, a cost, one taken out and a word deep in a choice too.
+    for (const s of [{ t: "Fix it" }, { about: "Two gates." }, { about: null }, { next: "Go" }, { mine: "Go" }, { can: "Go" }, { cost: "a lot" }, { time: "a day" }, { ends: "It shuts" }, { from: "your note" }, { who: "wait", whom: "Them" }, { choice: null }, { choice: { ...choice, opts: [{ t: "Yes", bad: "Slow" }, { t: "No" }] } }]) {
+      expect(after(s)).toEqual([undefined, ["P11"]]);
+      if (!("cost" in s)) expect(after({ ...s, shows: "all" })).toEqual(["all", undefined]);
+    }
+    expect(after({ shows: null })).toEqual([undefined, ["P11"]]);
+    expect(kept(run([set("P11", { t: "Fix it", shows: null })], all)).P11).not.toHaveProperty("shows_of");
+    // One that can't be true, or is no mark, refuses the op by the field's name.
+    for (const s of [{ shows: "zebra" }, { shows: "all", cost: "zebra" }, { shows: "all", about: "$4 zebra" }, { shows: "name", t: "$4 zebra" }]) {
+      const out = run([set("P11", s, { over })], all);
+      expect([out.state, String(out.reason).slice(0, 18)]).toEqual(["rejected", "thing P11: shows: "]);
+      expect(out.reason).not.toMatch(/zebra|\$/);
+    }
+    expect(run([set("P11", { shows: "all", shows_of: "zebra" })], all)).toMatchObject({ state: "rejected", reason: "thing P11: field 2 of it isn't one a thing has" });
+    // Named once, as the request leaves them; those it didn't name aren't.
+    expect(run([set("P11", { t: "Fix it" }), set("P44", { when: "now" }), set("P11", { shows: "name" }, { over: { t: "Fix it" } }), { op: "thing", new: GOOD }, { op: "thing", new: { ...GOOD, shows: "all" } }], all)).toMatchObject({ unmarked: ["P44", "N8"], made: ["N8", "N9"] });
+    // An item closed keeps its mark: its end is no word.
+    const done = kept(run([close("P11")], all)).P11;
+    expect([done.end, unstale(done).shows]).toEqual(["done", "all"]);
+  });
+  test("a mark written any other way than the op, over other words or with no hash, goes at the next op, a duty's too", () => {
+    const duty = { a: "farm", t: "Chores", how: "twice a day", shows: "all" };
+    const by = (t: object, d: object) => ({ ...FILES, [F]: life([t, ...THINGS.slice(1)], { duties: [d, { a: "home", t: "Bins", how: "Tuesdays" }] }) });
+    const good = stamped(thing("P11", { shows: "all" }));
+    const left = (t: object, d: object) => { const out = run([set("P44", { when: "now", shows: "name" }, { over: { t: "Fix the gate" } })], by(t, d)), f = JSON.parse(out.writes.get(F)); return [f.things[0].shows, f.duties[0].shows, out.unmarked]; };
+    expect(left(good, stamped(duty))).toEqual(["all", "all", undefined]);
+    expect(left({ ...good, about: "Forty a week." }, { ...stamped(duty), how: "Forty a week" })).toEqual([undefined, undefined, ["P11", "duty:0"]]);
+    expect(left({ ...good, cost: "a lot" }, stamped(duty))).toEqual([undefined, "all", ["P11"]]);
+    expect(left(thing("P11", { shows: "name" }), duty)).toEqual([undefined, undefined, ["P11", "duty:0"]]);
+    // One mark's hash is no other mark's.
+    expect(left({ ...stamped(thing("P11", { shows: "name" })), shows: "all" }, stamped(duty))).toEqual([undefined, "all", ["P11"]]);
+    // A whole file put is held to what can be true at once.
+    expect(run([put(F, life([thing("P11", { shows: "all", cost: "zebra" })]))])).toMatchObject({ state: "rejected", reason: `${F}: things[0]: shows: all, on one with a cost` });
+  });
+  test("the laptop's command sets a mark over the words there are, prints what is seen while locked, and writes nothing on a fault", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "marks-")), "copy.json"), tool = resolve(import.meta.dir, "../tools/life-marks.ts");
+    writeFileSync(file, life());
+    const go = (...a: string[]) => { const p = Bun.spawnSync([process.execPath, tool, file, ...a]); return [p.exitCode, p.stdout.toString() + p.stderr.toString()] as const; };
+    const [code, said] = go("p11=all", "P44=name", "duty:0=all");
+    expect(code).toBe(0);
+    expect(said).toContain('P11  all  {"t":"Fix the gate"}');
+    expect(said).toContain("P44  name  Fix the gate\n");
+    expect(said).toContain("L001  none  (home, no words)");
+    const f = JSON.parse(readFileSync(file, "utf8"));
+    expect([...f.things, ...f.duties].map((o: any) => unstale(o).shows)).toEqual(["all", "name", undefined, undefined, undefined, "all"]);
+    const text = readFileSync(file, "utf8");
+    for (const bad of [["P99=all"], ["P11=most"], ["duty:0=name"], ["P44=none", "duty:4=all"]]) expect(go(...bad)[0]).toBe(1);
+    expect(readFileSync(file, "utf8")).toBe(text);
+    expect(go("P11=none", "duty:0=none", "P44=none")[0]).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe(life());
+    // Only what the site is sent is printed. A bad mark, on another thing too, stops neither the reading nor the clearing.
+    writeFileSync(file, life([thing("P11", { memo: "zebra" }), thing("P44", { shows: "zebra" }), thing("N7", { shows: "all", cost: "a lot" })]));
+    expect(go()[1]).toContain("P44  none (its mark was over other words)");
+    expect(go("P11=all")).toEqual([0, expect.stringContaining('P11  all  {"t":"Fix the gate"}\n')]);
+    expect(JSON.parse(readFileSync(file, "utf8")).things.map((t: any) => [t.shows, t.memo])).toEqual([["all", "zebra"], [undefined, undefined], [undefined, undefined]]);
+    expect(go("N7=all")[0]).toBe(1);
+  });
   test("is refused with the field, never its words", () => {
     const why = (op: unknown) => { const out = run([op]); expect(out.state).toBe("rejected"); expect(out.reason).not.toContain("secret"); return out.reason; };
     expect(why(set("P11", { next: "secret ".repeat(20) }))).toStartWith("thing P11: next: not one plain line");
@@ -213,10 +314,10 @@ test("the keeper logs what is owed, keeps all of it for the check-in, and record
   r.inbox(["1.json", { id: "lap-add-1", from: A, ops: [add("P50"), { op: "line", item: "P50", set: LINE }, { op: "thing", new: GOOD }] }]);
   r.cain({ id: "cain-add-2", ops: [set("L001", { when: "now" })] });
   cycle(r.cfg);
-  expect(r.log().find((o: any) => o.id === "lap-add-1")).toMatchObject({ state: "done", reason: "new: N8", things: { count: 1, items: ["P50"] }, knows: ["line", "thing"] });
+  expect(r.log().find((o: any) => o.id === "lap-add-1")).toMatchObject({ state: "done", reason: "new: N8; no mark (shows): N8", things: { count: 1, items: ["P50"] }, knows: ["line", "thing"] });
   expect(r.upstream(F)).toContain('"id": "N8"');
   expect(r.kept().things).toEqual({ count: 2, items: ["P50", "L001"] });
   if (!Bun.which("jq")) return;   // CI has it
   const status = sh(["bash", resolve(import.meta.dir, "../rootfs/opt/cain/record.sh"), "status", "cain-add-2"], r.root, { env: cleanEnv({ RECORD_OUTCOMES: r.cfg.outcomes }) });
-  expect(status).toBe("done. Still owed: his open things (state/life.json) for L001 (1)");
+  expect(status).toBe("done: no mark (shows): L001. Still owed: his open things (state/life.json) for L001 (1)");
 }, 60_000);

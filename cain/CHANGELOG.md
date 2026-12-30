@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.35.48
+## 0.35.49
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once no new one has been added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.48
+
+- What shows on your site while it is locked is now marked by whoever writes it, not guessed from the words. A thing with no mark shows no words of its own until you unlock.
+- When the words of a thing change, its mark comes off, so new words stay hidden until someone marks them again.
+- A mark lands only when its writer read the words as they are now. If they changed in between, the rest of the change is kept and the thing stays hidden.
+- Nothing you see changes yet. This starts with your new site.
 
 ## 0.35.47
 

@@ -494,7 +494,7 @@ const message = (o: Outcome) => o.state === "done"
 function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefined, unreadable: boolean, more: string[] = []) {
   // Status files are for Cain's own requests, so an inbox file can't overwrite one.
   if (local) writeFileSync(outcomeFile(cfg, o.id), JSON.stringify(o));
-  // Only the request's id, sender and state (Cain 0.35.48): its reason can name a file of the record,
+  // Only the request's id, sender and state (Cain 0.35.49): its reason can name a file of the record,
   // a person or an event, so it stays in the outcome file and the record's log/requests, never here.
   log(`${o.id} from ${o.from}: ${o.state}`);
   if (o.state === "done" && req) {
@@ -577,7 +577,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         // The store's seen marker is not raised here: only once this round's commit is on GitHub (finish,
         // or the .next record a later start honours only when its commit landed), so a round undone after
         // planning never makes the real store look shrunken.
-        const said = [p.note, p.made && `new: ${p.made.join(", ")}`].filter(Boolean).join("; ");
+        const said = [p.note, p.made && `new: ${p.made.join(", ")}`, p.unmarked && `no mark (shows): ${p.unmarked.join(", ")}`].filter(Boolean).join("; ");
         return { ...base, state: "done", ...(said ? { reason: said } : {}), ...(p.owed ? { owed: p.owed } : {}), ...(p.things ? { things: p.things } : {}) };
       };
       // keyed: an inbox request with the stall check's good mark. A take that waits is planned again unkeyed.
@@ -757,7 +757,7 @@ export function nightly(cfg: Config): boolean {
   }
 }
 
-// How long a status file of Cain's own requests stays in /data/record-outcomes (Cain 0.35.48). It holds
+// How long a status file of Cain's own requests stays in /data/record-outcomes (Cain 0.35.49). It holds
 // the request's one-line summary and reason, which can name a person or an event; the record's own
 // log/requests keeps the outcome for good. Removed hourly once older than this.
 export const OUTCOME_KEEP_DAYS = 30;
