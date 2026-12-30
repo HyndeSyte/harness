@@ -71,7 +71,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import caldav, choices, drive, google_cal, imip, mail_gate, net, policy, render, school_dates
+from . import caldav, choices, drive, google_cal, ics_edit, imip, mail_gate, net, policy, render, school_dates
 from .engines import CallOutcome, call_with_retries
 from .ledger import Ledger, iso
 
@@ -399,6 +399,8 @@ class Message:
     cut: bool = False                     # more to it than `own` shows, so its dates ask
     rest: str = ""                        # what was cut off
     unread: list[date] | None = None      # the days to come it gives, if the rest was read (_days)
+    reply: bool = False                   # 0.29.18: its headers say it's a reply or passed on
+    automated: bool = False               # 0.29.18: its headers say it's sent by machine
 
 
 @dataclass(frozen=True)
@@ -429,6 +431,127 @@ def whose(sender: str, subject: str, what: str) -> str:
     if _FAMILY.search(who) or _FAMILY.search(re.sub(r"[._@-]", " ", parseaddr(who)[1])):
         return UNCLEAR
     return ""
+
+
+# 0.29.18, his words: new store return deadlines found in his mail go on the shared Family calendar by themselves. Only
+# on positive evidence (store_return); whenever in doubt the date takes the old route, his Gmail calendar.
+FAMILY_AUTO = "family_auto"
+WAIT = "mail_return_wait:"            # + a row's key: {"since", "maybe", "told"} while Family can't take it
+UNDO_TRIES = "mail_return_undo:"      # + a row's key: failed tries to take it off Family
+UNDO_GIVE_UP = 5
+WAIT_TELL = timedelta(hours=24)       # waiting this long, or 3 days or less before it: he's told once
+# The big US stores and marketplaces, by the domain their mail comes from (or a mail subdomain of it).
+STORE_SENDERS = frozenset({
+    "amazon.com", "walmart.com", "target.com", "bestbuy.com", "costco.com", "samsclub.com", "bjs.com",
+    "homedepot.com", "lowes.com", "menards.com", "acehardware.com", "kohls.com", "macys.com", "nordstrom.com",
+    "nordstromrack.com", "jcpenney.com", "dillards.com", "ebay.com", "etsy.com", "wayfair.com", "overstock.com",
+    "chewy.com", "petco.com", "petsmart.com", "rei.com", "ikea.com", "apple.com", "zappos.com", "oldnavy.com",
+    "gap.com", "bananarepublic.com", "athleta.com", "jcrew.com", "llbean.com", "landsend.com", "uniqlo.com",
+    "hm.com", "zara.com", "nike.com", "adidas.com", "dsw.com", "footlocker.com", "dickssportinggoods.com",
+    "academy.com", "ulta.com", "sephora.com", "bathandbodyworks.com", "williams-sonoma.com", "potterybarn.com",
+    "westelm.com", "crateandbarrel.com", "bedbathandbeyond.com", "staples.com", "officedepot.com", "newegg.com",
+    "bhphotovideo.com", "dell.com", "lenovo.com", "samsung.com", "microsoft.com", "michaels.com", "joann.com",
+    "hobbylobby.com", "tjmaxx.com", "marshalls.com", "rossstores.com", "burlington.com", "anthropologie.com",
+    "urbanoutfitters.com", "victoriassecret.com", "carters.com", "childrensplace.com", "lululemon.com",
+    "abercrombie.com", "ae.com", "express.com", "shein.com", "temu.com", "aliexpress.com", "qvc.com", "hsn.com"})
+_MACHINE_BOX = frozenset({"noreply", "donotreply", "order", "orders", "ship", "shipping", "shipment", "shipments",
+                          "tracking", "confirm", "confirmation", "confirmations", "autoconfirm", "return", "returns",
+                          "notification", "notifications", "notify", "alert", "alerts", "receipt", "receipts",
+                          "delivery", "update", "updates", "mailer"})
+_REPLY = re.compile(r"(?i)^\s*(\[[^\]]*\]\s*)*\[?\s*(re|fwd?|fw|aw|wg|sv|vs|antw|rv|tr|res|enc|odp|vb|ynt|vl|fs)"
+                    r"\s*(\[\d+\]|\(\d+\))?\s*:")
+_FORWARD = re.compile(r"(?im)(-{2,}\s*(forwarded|original)\s+message|^\s*begin\s+forwarded\s+message|"
+                      r"^\s*forwarded\s+message|^\s*on\s.{1,80}\swrote:|^[\s>]*from:\s.*\n[\s>]*(sent|date|to|subject|cc):)")
+_ORDER_NO = re.compile(r"(?i)\border\s*(?:#|number)\s*:?\s*#?\s*((?=[\w-]*\d)[a-z0-9][\w-]*)")
+_NOT_STORE_ORDER = frozenset({"court", "work", "service", "job", "purchase", "protective", "restraining", "standing"})
+# The date's own title is a return window: the last day to return, a return window, period or deadline, return by.
+_RETURN_WINDOW = re.compile(r"(?i)\b(last\s+day\s+(to|for)\s+returns?|returns?\s+(window|deadline|period|by|"
+                            r"drop[\s-]?off)|drop[\s-]?off\s+(your\s+|the\s+|a\s+)?returns?)\b")
+# Never a store purchase going back, in the title, the subject or the email's own text (after _receipt_cut).
+_REFUSE = re.compile(
+    r"\b(returns?\s+to\s+(the\s+)?(office|work|school|campus|class|duty)|returns?\s+(flights?|trips?|journey|tickets?|"
+    r"travel|legs?|fares?)|non-?\s?refundable|price[\s-]*(match\w*|adjust\w*|protect\w*|guarantee\w*)|warrant(y|ies)|"
+    r"clinics?|doctors?|doctor's|dentists?|dentist's|dental|appointments?|appts?|tax(es)?|irs|filings?|e-?file[ds]?|"
+    r"fares?|flights?|upgrades?|offers?|trials?|memberships?|schools?|papers?|paperwork|forms?|documents?|docs|signed|"
+    r"signatures?|settlements?|agreements?|contracts?|applications?|library|equipment|keys?|key\s?cards?|badges?|"
+    r"rentals?|rented|loaners?|loaned|borrowed|questionnaires?|ballots?|slips?|packets?|textbooks?|modems?|routers?|"
+    r"cable\s?box(es)?|uniforms?|tickets?|events?|courses?|class(es)?|camps?|tuition|bookings?|reservations?|"
+    r"hotels?|jury|jurors?|courts?|permits?|licen[cs]es?)\b", re.I)
+# Routine receipt lines, taken out of the text before _REFUSE reads it, so an ordinary receipt isn't refused.
+_RECEIPT_LINE = re.compile(
+    r"(?im)^.*(\b(sales|estimated|est\.?)\s+tax\b|^\W*(order\s+|grand\s+|item\s+)?(sub)?totals?\b|^\W*tax\b|"
+    r"^\W*(shipping|delivery)(\s*(&|and)\s*handling)?(\s+(cost|fee|charges?))?\s*:|"
+    r"\b(memberships?|members?|rewards?|loyalty|points)\b.*\b(offers?|join|trial|free|save|earn|sign up|try|start)\b|"
+    r"\b(offers?|join|trial|free|save|earn|sign up|try|start)\b.*\b(memberships?|rewards?|loyalty)\b).*$")
+_FOOTER = re.compile(r"(?im)^.*\b(unsubscribe|privacy)\b")
+
+
+def store_of(sender: str) -> str:
+    """The known store (STORE_SENDERS) an email's From address is at, or a mail subdomain of, else ""."""
+    parts = sender_of(sender).rpartition("@")[2].rstrip(".").split(".")
+    return next((d for i in range(len(parts) - 1) if (d := ".".join(parts[i:])) in STORE_SENDERS), "")
+
+
+def _machine(m: "Message") -> bool:
+    """Sent by machine: its headers (List-Unsubscribe, Auto-Submitted), or an automated mailbox name."""
+    parts = [p for p in re.split(r"[._+-]+", sender_of(m.sender).rpartition("@")[0]) if p]
+    return m.automated or any(p in _MACHINE_BOX for p in parts) or "".join(parts) in _MACHINE_BOX
+
+
+def _own_text(m: "Message") -> str:
+    """The email's own text, before any quoted part."""
+    text = m.lines or m.text or ""
+    quoted = _QUOTED.search(text)
+    return text[:quoted.start()] if quoted else text
+
+
+def _receipt_cut(text: str) -> str:
+    """The text without its routine receipt lines (tax, totals, shipping cost, membership or rewards offers) and
+    without its footer, from the first unsubscribe or privacy line on."""
+    footer = _FOOTER.search(text)
+    return _RECEIPT_LINE.sub("", text[:footer.start()] if footer else text)
+
+
+def return_item(what: str) -> str:
+    """Which item a return names: case and spacing folded, a return prefix (up to the first colon after a return
+    word) taken off, nothing else."""
+    t = " ".join((what or "").casefold().split())
+    hit = re.search(r"\breturns?\b", t)
+    colon = t.find(":", hit.end()) if hit else -1
+    return t[colon + 1:].strip() if colon >= 0 else t
+
+
+def store_return(f: "Found", m: "Message") -> dict | None:
+    """A plain store purchase return, by positive evidence only: the sender is a known store, machine-sent, not a reply
+    or a forward; the email's own text shows a store order number; the date's own title is a return window; and no
+    refusal word in the title, the subject or the email's own text. Its store, order number and item, else None."""
+    store, text = store_of(m.sender), _own_text(m)
+    if f.kind != "window_closes" or f.moved or not store or not _machine(m) or m.reply \
+            or _REPLY.match(m.subject or "") or _FORWARD.search(m.lines or m.text or "") \
+            or not _RETURN_WINDOW.search(f.what) or any(_REFUSE.search(t) for t in (f.what, m.subject, _receipt_cut(text))):
+        return None
+    orders = [(hit, re.findall(r"[\w'-]+", text[:hit.start()])[-1:]) for hit in _ORDER_NO.finditer(text)]
+    if not orders or any(w and w[0].lower() in _NOT_STORE_ORDER for _, w in orders):
+        return None
+    return {"store": store, "order": orders[0][0].group(1).casefold(), "item": return_item(f.what)}
+
+
+def calendar_for(f: "Found", m: "Message", listed: bool) -> tuple[str, str]:
+    """The row's cal and its return JSON: the kids' first, as on main; then a store return goes on Family by itself
+    (FAMILY_AUTO); else his Gmail ("")."""
+    cal = FAMILY_CAL if f.school and f.proven else whose(m.sender, m.subject, f.what) or UNCLEAR * bool(f.school or listed)
+    ret = None if cal else store_return(f, m)
+    return (FAMILY_AUTO, json.dumps(ret)) if ret else (cal, "")
+
+
+def family_uid(key: str) -> str:
+    return "hm-" + key
+
+
+def family_ics(key: str, f: "Found", tz: str, now: datetime) -> str:
+    """Free, all day, no alarm, nothing but its title: the same every time, so a read can be compared with it."""
+    ics = ics_edit.build(family_uid(key), title(f), f.day, f.day + timedelta(days=1), "", "", tz, now)
+    return ics.replace("\r\nEND:VEVENT", "\r\nTRANSP:TRANSPARENT\r\nEND:VEVENT", 1)
 
 
 def skip_file_check(data_dir: str | None) -> tuple[list[dict], str]:
@@ -748,7 +871,10 @@ class Mailbox:
         m.lines = text_of(raw, own=True)
         m.own, says, m.rest = mail_gate.own(m.lines, m.subject)
         m.whole = m.own
-        m.cut = len(raw) >= MAX_BYTES or says or len(m.own) > MAX_TEXT or mail_gate.apart(email.message_from_bytes(raw))
+        msg = email.message_from_bytes(raw)
+        m.cut = len(raw) >= MAX_BYTES or says or len(m.own) > MAX_TEXT or mail_gate.apart(msg)
+        m.reply = any(msg.get(h) for h in ("In-Reply-To", "References", "Resent-From", "Resent-Message-ID"))
+        m.automated = bool(msg.get("List-Unsubscribe")) or str(msg.get("Auto-Submitted") or "no").strip().lower() != "no"
         end = _end(m.own)
         m.proven, m.own, m.rest = school_dates.proof(raw), m.own[:end], f"{m.rest}\n{m.own[end:]}"
         return text_of(raw)
@@ -1530,11 +1656,10 @@ class MailDates:
                                    " AND place=''", (f.place, mid, f.kind, f.day.isoformat()))
                     continue
                 db.execute("INSERT OR IGNORE INTO mail_dates(key, message_id, what, day, kind, state,"
-                           " event_id, batch, created_at, sender, place, cal) VALUES(?,?,?,?,?,'found',?,?,?,?,?,?)",
+                           " event_id, batch, created_at, sender, place, cal, ret) VALUES(?,?,?,?,?,'found',?,?,?,?,?,?,?)",
                            (key, m.message_id or f"uid:{m.uid}", f.what, f.day.isoformat(), f.kind,
                             note_id(key), MOVED if f.moved else None, now, sender_of(m.sender), f.place,
-                            FAMILY_CAL if f.school and f.proven else
-                            whose(m.sender, m.subject, f.what) or UNCLEAR * bool(f.school or self.school.lists(m))))
+                            *calendar_for(f, m, bool(self.school.lists(m)))))
                 if f.at:
                     db.execute("UPDATE mail_dates SET at=? WHERE key=? AND at IS NULL", (f.at, key))
                 if f.direct or f.change:
@@ -1669,8 +1794,20 @@ class MailDates:
         days: dict[date, list[dict] | None] = {}
         for row in rows:
             day = date.fromisoformat(row["day"])
-            if day < today or self._already(row) or non_event(row["what"]):
-                self._set(row["key"], "skipped")
+            if row["cal"] == FAMILY_AUTO and self._waiting(row["key"]).get("maybe"):
+                # 0.29.18: a Family write that got no answer is read back before any fall-back or skip.
+                got = self._family_read(row)
+                if got == "found":
+                    landed.append(self._family_landed(row, batch))
+                    continue
+                if got != "gone":
+                    if got == "ok":
+                        self._set(row["key"], "skipped", "his")
+                    continue
+                self.ledger.set_meta(WAIT + row["key"], json.dumps({**self._waiting(row["key"]), "maybe": False}))
+            why = "past" if day < today else "non_event" if non_event(row["what"]) else "there" if self._already(row) else ""
+            if why:
+                self._set(row["key"], "skipped", why)
                 continue
             if room <= 0:
                 break
@@ -1692,12 +1829,18 @@ class MailDates:
                     moved.append(Found(row["what"], day, row["kind"]))
                     room -= 1
                     continue                       # else it's new to his calendar: added below
+            if self._to_family(row):               # 0.29.18: a store return, on Family by itself
+                f = self._write_family(row, day, batch)
+                if f is not None:
+                    landed.append(f)
+                    room -= 1
+                continue
             if day not in days:
                 days[day] = self._on_day(address, day)
             if days[day] is None:
                 break                              # his calendar can't be read: next tick
             if self._there(row, days[day]):
-                self._set(row["key"], "skipped")   # already on his calendar, from him or a copy
+                self._set(row["key"], "skipped", "there")   # already on his calendar, from him or a copy
                 continue
             start = self._start_at(row, day)
             busy = self._real(row) and start is not None
@@ -1707,17 +1850,86 @@ class MailDates:
             if out.kind == "ok":
                 with self.ledger.tx() as db:     # told once a read finds it (_read_back)
                     db.execute("UPDATE mail_dates SET state='live', batch=?, busy=?, shown=?, told='added',"
-                               " reads=0, wrote_at=? WHERE key=?",
-                               (batch, BUSY if busy else 0, place, iso(self.ledger.now()), row["key"]))
+                               " reads=0, wrote_at=?, cal=? WHERE key=?",
+                               (batch, BUSY if busy else 0, place, iso(self.ledger.now()),
+                                GMAIL_CAL if row["cal"] == FAMILY_AUTO else row["cal"], row["key"]))
+                    db.execute("DELETE FROM meta WHERE key=?", (WAIT + row["key"],))
                     self.ledger.event("mail_date_added", {"day": row["day"]}, db=db)
                 landed.append(f)
                 room -= 1
             elif out.kind in ("exists", "changed"):
-                self._set(row["key"], "skipped")
+                self._set(row["key"], "skipped", "his" if out.kind == "changed" else "there")
             else:
                 break                              # Google is having trouble: next tick
         if landed or moved:
             self._read_back(now=True)
+
+    # -- 0.29.18: a store return on Family by itself ------------------------------------------
+    def _write_family(self, row, day: date, batch: str) -> Found | None:
+        """Written at its own address, never over anything. Something there already, or no answer: its address is
+        read before anything else, and counted as added if it's there as sent. Else it waits (_family_wait)."""
+        key, f = row["key"], Found(row["what"], day, row["kind"])
+        out = self.family.put_new(self.family.href_for(family_uid(key)), family_ics(key, f, self.tz, self.ledger.now()))
+        got = "found" if out.kind == "ok" else self._family_read(row) if out.kind in ("changed", "unknown") else ""
+        if got == "found":
+            return self._family_landed(row, batch)
+        if got == "ok":
+            self._set(key, "skipped", "his")       # something else at its address: his
+        else:
+            self._family_wait(row, f, "The Family calendar didn't answer" if got == "down" or out.kind == "unknown" else
+                              "The Family calendar turned it down", maybe=got == "down")
+        return None
+
+    def _family_read(self, row) -> str:
+        """Its entry read on Family: "found" (as written), "ok" (something else there), "gone", or "down"."""
+        if self.family is None:
+            return "down"
+        key, f = row["key"], Found(row["what"], date.fromisoformat(row["day"]), row["kind"])
+        out, body = self.family.fetch(self.family.href_for(family_uid(key)))
+        if out.kind != "ok":
+            return "gone" if out.kind == "gone" else "down"
+        return "found" if caldav._as_sent(body, family_ics(key, f, self.tz, self.ledger.now())) else "ok"
+
+    def _family_landed(self, row, batch: str) -> Found:
+        """Live at once, so the next check in this pass finds it in the ledger; told once a read finds it (_read_back)."""
+        f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"])
+        with self.ledger.tx() as db:
+            db.execute("UPDATE mail_dates SET state='live', batch=?, busy=0, shown='', told='added', reads=0, wrote_at=?"
+                       " WHERE key=?", (batch, iso(self.ledger.now()), row["key"]))
+            db.execute("DELETE FROM meta WHERE key=?", (WAIT + row["key"],))
+            self.ledger.event("mail_date_added", {"day": row["day"], "on": "family"}, db=db)
+        return f
+
+    def _waiting(self, key: str) -> dict:
+        try:
+            was = json.loads(self.ledger.get_meta(WAIT + key) or "{}")
+        except ValueError:
+            return {"maybe": True}
+        return was if isinstance(was, dict) else {"maybe": True}
+
+    def _family_wait(self, row, f: Found, why: str, maybe: bool) -> None:
+        """Tried again next tick. Once it has waited WAIT_TELL, or its day is 3 days off or closer, he's told once."""
+        was, now = self._waiting(row["key"]), self.ledger.now()
+        since = was.get("since") or iso(now)
+        try:
+            long = now - datetime.fromisoformat(since) >= WAIT_TELL
+        except (TypeError, ValueError):
+            long = True
+        soon = (f.day - now.astimezone(ZoneInfo(self.tz)).date()).days <= 3
+        tell = not was.get("told") and self.chat_id is not None and (long or soon)
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(WAIT + row["key"], json.dumps(
+                {"since": since, "maybe": maybe or bool(was.get("maybe")), "told": bool(was.get("told") or tell)}), db)
+            if tell:
+                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                    f"<b>From your mail, a return date waiting for the Family calendar:</b>\n{self._line(f)}\n{why}, so "
+                    + ("I can't tell yet whether it's there. I'll read it again and tell you." if maybe else
+                       "it isn't on a calendar yet. I'll keep trying and tell you when it's on.")))
+        log.info("mail date %s waits for Family", row["day"])
+
+    @staticmethod
+    def _line(f: Found) -> str:
+        return f"{f.day:%a %b} {f.day.day}: {render.escape(title(f))}"
 
     def _on_day(self, address: str, day: date, skip=frozenset()) -> list[tuple[str, datetime | None]] | None:
         """(title, start) of everything that day on Gmail and Family: ours too, since a note he
@@ -1879,8 +2091,11 @@ class MailDates:
     def _already(self, row) -> bool:
         """The same thing from two emails (an order and its shipping notice, two insurers' notes
         on one renewal): once. Same day and kind, and a name in common: "Pay water bill" and
-        "Pay electric bill" are two. Compared with what's live or found before it."""
+        "Pay electric bill" are two. Compared with what's live or found before it. 0.29.18: a store
+        return going to Family only by _same_return."""
         mine = _names(row["what"])
+        if self._to_family(row):
+            return self._same_return(row)
         for other in self.ledger.db.execute(
                 "SELECT * FROM mail_dates WHERE day=? AND kind=? AND key<>? AND (state='live'"
                 " OR (state='found' AND rowid<(SELECT rowid FROM mail_dates WHERE key=?)))",
@@ -1889,6 +2104,24 @@ class MailDates:
                     other["message_id"] == row["message_id"] or _at(row) and _at(other) and _at(row) != _at(other))):
                 return True
         return False
+
+    def _same_return(self, row) -> bool:
+        """0.29.18, never by guess: another return written or found before it, that day, with exactly its item, from
+        the same mail or with the same store and order number. Stores come only from the sender's domain."""
+        mine = json.loads(row["ret"])
+        for other in self.ledger.db.execute(
+                "SELECT * FROM mail_dates WHERE day=? AND key<>? AND ret<>'' AND (state='live'"
+                " OR (state='found' AND rowid<(SELECT rowid FROM mail_dates WHERE key=?)))",
+                (row["day"], row["key"], row["key"])):
+            it = json.loads(other["ret"])
+            if it["item"] == mine["item"] and (other["message_id"] == row["message_id"]
+                                               or (it["store"], it["order"]) == (mine["store"], mine["order"])):
+                return True
+        return False
+
+    def _to_family(self, row) -> bool:
+        """A store return that goes on Family now: Family can be written (calendar_changes, and iCloud)."""
+        return row["cal"] == FAMILY_AUTO and self.family is not None and self.family.configured() and self.family_on()
 
     # -- a timed appointment is a real one (Nov 11) ------------------------------------------
     @staticmethod
@@ -1992,9 +2225,23 @@ class MailDates:
         with self.ledger.tx() as db:
             self.ledger.set_meta("mail_retimed", "1", db)
 
-    def _set(self, key: str, state: str) -> None:
+    def _set(self, key: str, state: str, why: str = "") -> None:
+        """0.29.18: a return he was told is waiting for Family that ends up not added gets one line saying why."""
+        row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
+        told = state == "skipped" and row is not None and self.chat_id is not None and self._waiting(key).get("told")
         with self.ledger.tx() as db:
             db.execute("UPDATE mail_dates SET state=? WHERE key=?", (state, key))
+            if told:
+                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                    "<b>From your mail, the return date that was waiting for the Family calendar isn't on it:</b>\n"
+                    f"{self._line(Found(row['what'], date.fromisoformat(row['day']), row['kind']))}\n"
+                    + {"his": "Something you changed is at its place there, so I left it.",
+                       "past": "Its day has passed.", "non_event": "Its name says it's closed or off."}.get(
+                        why, "The same return is already on a calendar.")))
+            if state != "found":
+                db.execute("DELETE FROM meta WHERE key=?", (WAIT + key,))
+            if state != "undo":
+                db.execute("DELETE FROM meta WHERE key=?", (UNDO_TRIES + key,))
 
     # -- told only once a read finds it ---------------------------------------------------------
     def _read_back(self, *, now: bool = False) -> None:
@@ -2018,7 +2265,7 @@ class MailDates:
         self._read_at = clock
         moment = self.ledger.now()
         found, unsure = [], []
-        left, down = MAX_READS_PER_PASS, False
+        left, down = MAX_READS_PER_PASS, {False: False, True: False}
         for row in rows:
             day = date.fromisoformat(row["day"])
             start = self._start_at(row, day)
@@ -2027,14 +2274,17 @@ class MailDates:
                     db.execute("UPDATE mail_dates SET told='' WHERE key=?", (row["key"],))
                 continue
             f = Found(row["what"], day, row["kind"], at=_at(row) if start else "", place=row["shown"])
-            state, e = "down", None
-            if not down:
+            state, e, fam = "down", None, row["cal"] == FAMILY_AUTO
+            if not down[fam]:
                 if left <= 0:
                     break                      # the rest at the next pass
                 left -= 1
-                state, e = self.google.read_back(address, row["event_id"])
-                down = state == "down"         # the calendar can't be read now: nothing more is
-            if state == "ok" and e.get("status") != "cancelled" and google_cal.note_as_written(
+                if fam:                        # 0.29.18: a store return, read on Family
+                    state = self._family_read(row)
+                else:
+                    state, e = self.google.read_back(address, row["event_id"])
+                down[fam] = state == "down"    # the calendar can't be read now: nothing more of it is
+            if state == "found" or state == "ok" and not fam and e.get("status") != "cancelled" and google_cal.note_as_written(
                     e, title(f), day, start, place=row["shown"], busy=row["busy"] == BUSY):
                 found.append((row, f))
                 continue
@@ -2066,7 +2316,8 @@ class MailDates:
             return
         keys = [row["key"] for row, _ in items]
         batch = hashlib.sha256(f"{iso(self.ledger.now())}|{'|'.join(keys)}".encode()).hexdigest()[:16]
-        landed = [f for row, f in items if row["told"] == "added"]
+        fam = [self._line(f) for row, f in items if row["cal"] == FAMILY_AUTO]
+        landed = [f for row, f in items if row["told"] == "added" and row["cal"] != FAMILY_AUTO]
         moved = [f for row, f in items if row["told"] == "moved"]
         busy = [f for f in landed if f.kind == "appointment" and f.at]
         lines = [f"{f.day:%a %b} {f.day.day}{_clock(f.at)}: {render.escape(title(f))}"
@@ -2077,10 +2328,14 @@ class MailDates:
         how = ("An appointment with a time is busy, so work and Family see it. " if busy else "") + \
               ("The rest are free, nothing at work. " if len(busy) < len(landed) + len(moved) else "") + \
               "One with a time has your usual reminder; the rest have none."
+        # 0.29.18: a store return on Family is one plain line of its own.
+        on_fam = [f"On the Family calendar, from your mail: {x}. It's free, with no reminder." for x in fam]
         if confirmed:
-            text = "<b>From your mail, on your Gmail calendar:</b>\n" + "\n".join(lines) + more + "\n" + how
+            text = "\n".join(["<b>From your mail, on your Gmail calendar:</b>\n" + "\n".join(lines) + more + "\n" + how]
+                             * bool(lines) + on_fam)
         else:
-            text = ("<b>From your mail, written to your Gmail calendar but not confirmed:</b>\n" + "\n".join(lines)
+            where = "your Gmail and Family calendars" if fam and lines else "your Gmail calendar" if lines else "the Family calendar"
+            text = (f"<b>From your mail, written to {where} but not confirmed:</b>\n" + "\n".join(lines + fam)
                     + more + "\nReads of your calendar haven't found these as written. Nothing to do if "
                     "that's fine; the button below takes them off if they shouldn't be there.")
         told = "told" if confirmed else "unconfirmed"
@@ -2489,6 +2744,10 @@ class MailDates:
     def _undo_requested(self) -> None:
         address = self.address()
         rows = self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='undo'").fetchall()
+        for row in rows:                           # 0.29.18: Family's first, with or without Gmail and Google
+            if row["cal"] == FAMILY_AUTO and self.family is not None:
+                self._family_undo(row)
+        rows = [row for row in rows if row["cal"] != FAMILY_AUTO]
         if not rows or not address or not self.google.configured():
             return
         for row in rows:
@@ -2502,6 +2761,49 @@ class MailDates:
                 self._set(row["key"], "hands_off")     # he edited it: his now
             else:
                 return
+
+    def _family_undo(self, row) -> None:
+        """His Undo of a store return on Family: taken off only while it's exactly as written, guarded by the version
+        just read. After UNDO_GIVE_UP failed tries, or a refusal, it's live again and he's told once. When the last try
+        was a delete with no answer, the entry is read once: gone is undone, unreadable says it can't tell."""
+        key = row["key"]
+        href = self.family.href_for(family_uid(key))
+        out, body = self.family.fetch(href)
+        if out.kind == "ok":
+            if not caldav._as_sent(body, family_ics(key, Found(row["what"], date.fromisoformat(row["day"]), row["kind"]),
+                                                    self.tz, self.ledger.now())):
+                self._set(key, "hands_off")    # he edited it: his now
+                return
+            out = self.family.remove_at(href, out.etag)
+        if out.kind in ("ok", "gone"):
+            self._set(key, "undone")
+            return
+        if out.kind == "changed":
+            self._set(key, "hands_off")
+            return
+        try:
+            tries = int(self.ledger.get_meta(UNDO_TRIES + key) or 0) + 1
+        except ValueError:
+            tries = UNDO_GIVE_UP
+        refused = out.kind == "auth" or out.status in (401, 403)
+        if not refused and tries < UNDO_GIVE_UP:
+            self.ledger.set_meta(UNDO_TRIES + key, str(tries))
+            return
+        unsure = False
+        if not refused and out.kind == "unknown":  # a delete with no answer: read once before he's told anything
+            got = self._family_read(row)
+            if got == "gone":
+                self._set(key, "undone")
+                return
+            unsure = got == "down"
+        self._set(key, "live")
+        if self.chat_id is not None:
+            with self.ledger.tx() as db:
+                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                    "<b>I couldn't take this off the Family calendar:</b>\n"
+                    f"{self._line(Found(row['what'], date.fromisoformat(row['day']), row['kind']))}\n"
+                    + ("The Family calendar didn't answer, so I can't tell whether it came off." if unsure else
+                       "It's still there, and Undo can be tapped again.")))
 
     # -- what he sees --------------------------------------------------------------------------
     def skipped_status(self) -> dict:

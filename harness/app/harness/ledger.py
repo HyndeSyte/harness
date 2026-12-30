@@ -670,7 +670,9 @@ class Ledger:
                            ("wrote_at", "TEXT NOT NULL DEFAULT ''"), ("told_batch", "TEXT NOT NULL DEFAULT ''"),
                            # 0.24.0: whose it is (mail_dates.whose): "family" and "unclear" ask on a
                            # card and never go on his Gmail calendar by themselves.
-                           ("cal", "TEXT NOT NULL DEFAULT ''")),
+                           ("cal", "TEXT NOT NULL DEFAULT ''"),
+                           # 0.29.18: a store return's store, order number and item, as JSON (mail_dates.store_return).
+                           ("ret", "TEXT NOT NULL DEFAULT ''")),
             # 0.21.1: an input that stops is told (inputs.py). Its outage: the last failure's
             # kind, the first failure, how many failures and refusals were seen, what he was told
             # and by which message, whether a digest named it, when one he knew about came back,
