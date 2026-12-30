@@ -1,4 +1,4 @@
-"""0.29.17: a return deadline found in his mail goes on the Family calendar by itself, not his Gmail calendar.
+"""0.29.18: a return deadline found in his mail goes on the Family calendar by itself, not his Gmail calendar.
 
 His words: new return deadlines from his mail go on the Family calendar from now on. The whole road runs here, as in
 test_school_dates.py: raw emails over a fake IMAP, a fake iCloud and a fake Google, the model's reading a table by
@@ -15,8 +15,8 @@ from test_school_dates import family, get, item, options, raw, s, tap, tick, tol
 
 SHOP = "orders@walmart.example"
 AMAZON = "returns@amazon.example"
-RETURN = item("Walmart return window: Lamp", "2026-11-20", kind="window_closes", school=False, sure=False)
-DROP_OFF = item("Amazon return drop-off: Desk lamp", "2026-11-25", kind="window_closes", school=False, sure=False)
+RETURN = item("Walmart return window: Lamp", "2026-11-20", kind="window_closes", school=False)
+DROP_OFF = item("Amazon return drop-off: Desk lamp", "2026-11-25", kind="window_closes", school=False)
 ON_FAMILY = ["20261120 Last day: Walmart return window: Lamp"]
 
 
@@ -25,7 +25,8 @@ ORDER_TEXT = "Thanks for your order.\nOrder number: 200-5551234-0001\nItems in y
 
 
 def order(s, subject, *items, frm=SHOP, text=ORDER_TEXT):
-    get(s, subject, text, *items, frm=frm, name="Shop", running=True)
+    # A day to come at the top of its text (above a sign-off), or the mail gate keeps it on the Pi (main's 0.29.17).
+    get(s, subject, f"The date to keep: Nov 20, 2026.\n\n{text}", *items, frm=frm, name="Shop", hello="")
 
 
 def rows(s):
@@ -45,8 +46,7 @@ def test_a_return_window_from_an_order_lands_on_family_with_its_receipt_and_undo
 
 
 def test_a_drop_off_window_goes_on_family_by_its_own_title_never_by_its_subject(s):
-    order(s, "Your return drop-off code", item("Drop-off window", "2026-11-24", kind="window_closes", school=False,
-                                               sure=False), frm=AMAZON)
+    order(s, "Your return drop-off code", item("Drop-off window", "2026-11-24", kind="window_closes", school=False), frm=AMAZON)
     assert family(s) == [] and s.google.titles() == ["Last day: Drop-off window"]       # the cut: no subject fallback
     order(s, "Your Amazon order", DROP_OFF, frm=AMAZON)
     assert family(s) == ["20261125 Last day: Amazon return drop-off: Desk lamp"]
@@ -54,9 +54,9 @@ def test_a_drop_off_window_goes_on_family_by_its_own_title_never_by_its_subject(
 
 def test_an_ordinary_delivery_date_and_a_renewal_still_land_on_gmail(s):
     order(s, "Your Walmart order has shipped",
-          item("Walmart delivery: Lamp", "2026-11-12", kind="event", school=False, sure=False))
+          item("Walmart delivery: Lamp", "2026-11-12", kind="event", school=False))
     order(s, "Your streaming plan renews soon",
-          item("Streaming plan", "2026-11-30", kind="renewal", school=False, sure=False), frm="billing@stream.example")
+          item("Streaming plan", "2026-11-30", kind="renewal", school=False), frm="billing@stream.example")
     assert family(s) == []
     assert s.google.titles() == ["On: Walmart delivery: Lamp", "Renews: Streaming plan"]
     assert all("on your Gmail calendar" in text for text, _ in told(s))
@@ -105,7 +105,7 @@ def test_with_mail_dates_off_nothing_is_written(s):
     s.md.writes_on = lambda: False
     order(s, "Your Walmart order", RETURN)
     assert family(s) == [] and s.google.live() == {}
-    assert "found but not on your calendar yet" in s.md.digest_line()
+    assert s.engine.asked == []            # main's change: with the option off, no mail is read at all
 
 
 def test_without_family_writes_it_takes_the_old_route_to_gmail(s):
@@ -144,7 +144,7 @@ def test_only_a_return_window_is_a_return():
 
 def test_one_mail_with_both_is_told_in_one_message_with_one_undo(s):
     order(s, "Your Walmart order", RETURN,
-          item("Walmart delivery: Rug", "2026-11-12", kind="event", school=False, sure=False))
+          item("Walmart delivery: Rug", "2026-11-12", kind="event", school=False))
     assert family(s) == ON_FAMILY and s.google.titles() == ["On: Walmart delivery: Rug"]
     [(text, buttons)] = told(s)
     assert text.startswith("<b>From your mail, on your Gmail calendar:</b>\nThu Nov 12: On: Walmart delivery: Rug\n"
@@ -173,23 +173,22 @@ def path_of(s, word):
     ("Returns and refunds", "Amazon price match: PC parts"),
 ])
 def test_only_a_real_return_deadline_goes_to_family(s, subject, what):
-    order(s, subject, item(what, "2026-11-20", kind="window_closes", school=False, sure=False))
+    order(s, subject, item(what, "2026-11-20", kind="window_closes", school=False))
     assert family(s) == [] and s.google.titles() == [f"Last day: {what}"]
     assert rows(s)[what] == ("", "live")
 
 
 def test_an_email_with_a_return_and_another_window_sends_only_the_return(s):
     order(s, "Your Walmart order", RETURN,
-          item("Walmart rebate claim", "2026-11-22", kind="window_closes", school=False, sure=False))
+          item("Walmart rebate claim", "2026-11-22", kind="window_closes", school=False))
     assert family(s) == ON_FAMILY and s.google.titles() == ["Last day: Walmart rebate claim"]
-    order(s, "Returns and refunds", item("Return window", "2026-11-26", kind="window_closes", school=False,
-                                         sure=False),
-          item("Refund window", "2026-11-27", kind="window_closes", school=False, sure=False))
+    order(s, "Returns and refunds", item("Return window", "2026-11-26", kind="window_closes", school=False),
+          item("Refund window", "2026-11-27", kind="window_closes", school=False))
     assert family(s) == ON_FAMILY                                   # a generic title only when it's the only one
 
 
 def moved(day):
-    return item("Walmart return window: Lamp", day, kind="window_closes", school=False, sure=False, moved=True)
+    return item("Walmart return window: Lamp", day, kind="window_closes", school=False, moved=True)
 
 
 def test_a_moved_return_on_gmail_asks_and_moves_it_there(s):
@@ -250,7 +249,7 @@ def test_a_reschedule_of_another_item_from_the_same_shop_never_names_the_family_
     order(s, "Your Walmart order", RETURN)
     told(s)
     before = dict(s.icloud.events)
-    rug = item("Walmart return window: Rug", "2026-11-27", kind="window_closes", school=False, sure=False, moved=True)
+    rug = item("Walmart return window: Rug", "2026-11-27", kind="window_closes", school=False, moved=True)
     order(s, "Your Walmart return window changed", rug)
     said = told(s)
     assert all("Lamp" not in text for text, _ in said)
@@ -268,14 +267,14 @@ def test_a_reschedule_of_another_item_from_the_same_shop_never_names_the_family_
     ("Your 2025 tax return", "Return filing window"),
 ])
 def test_without_positive_evidence_of_a_purchase_return_it_goes_to_gmail(s, subject, what):
-    order(s, subject, item(what, "2026-11-20", kind="window_closes", school=False, sure=False))
+    order(s, subject, item(what, "2026-11-20", kind="window_closes", school=False))
     assert family(s) == [] and s.google.titles() == [f"Last day: {what}"]
     assert rows(s)[what] == ("", "live")
 
 
 @pytest.mark.parametrize("what", ["Return to Amazon: headphones", "Return to Target: lamp"])
 def test_a_return_to_somewhere_is_no_longer_a_return(s, what):
-    order(s, "Your order", item(what, "2026-11-20", kind="window_closes", school=False, sure=False))
+    order(s, "Your order", item(what, "2026-11-20", kind="window_closes", school=False))
     assert family(s) == [] and s.google.titles() == [f"Last day: {what}"]         # the cut: goes to Gmail as before
 
 
@@ -289,14 +288,14 @@ def test_a_return_to_somewhere_is_no_longer_a_return(s, what):
     ("Your Walmart order", "Walmart return: Lamp"),                 # no plain purchase-return shape: accepted narrowing
 ])
 def test_the_cut_keeps_these_off_family(s, subject, what):
-    order(s, subject, item(what, "2026-11-20", kind="window_closes", school=False, sure=False))
+    order(s, subject, item(what, "2026-11-20", kind="window_closes", school=False))
     assert family(s) == [] and s.google.titles() == [f"Last day: {what}"]
     assert rows(s)[what] == ("", "live")
 
 
 @pytest.mark.parametrize("what", ["Walmart return window: Lamp", "Last day to return: Lamp", "Return by: Lamp"])
 def test_the_cut_still_sends_these_to_family(s, what):
-    order(s, "Your Walmart order", item(what, "2026-11-20", kind="window_closes", school=False, sure=False))
+    order(s, "Your Walmart order", item(what, "2026-11-20", kind="window_closes", school=False))
     assert family(s) == [f"20261120 Last day: {what}"] and s.google.live() == {}
 
 
@@ -309,7 +308,7 @@ def test_a_put_with_no_answer_is_read_again_and_found(s):
 
 
 def test_a_put_with_no_answer_and_no_read_says_it_may_be_there(s, monkeypatch):
-    soon = item("Walmart return window: Lamp", "2026-10-23", kind="window_closes", school=False, sure=False)
+    soon = item("Walmart return window: Lamp", "2026-10-23", kind="window_closes", school=False)
 
     def lost(href, ics):
         s.icloud.down = True                                        # and then nothing answers
@@ -323,13 +322,11 @@ def test_a_put_with_no_answer_and_no_read_says_it_may_be_there(s, monkeypatch):
 
 
 def test_two_emails_with_the_same_return_in_one_pass_write_it_once(s):
-    mails = [("Your Walmart order", [item("Rug delivery", "2026-11-20", kind="event", school=False,
-                                          sure=False), RETURN]),
-             ("Return your lamp soon", [item("Lamp return", "2026-11-20", kind="deadline", school=False,
-                                             sure=False)])]
+    mails = [("Your Walmart order", [item("Rug delivery", "2026-11-20", kind="event", school=False), RETURN]),
+             ("Return your lamp soon", [item("Lamp return", "2026-11-20", kind="deadline", school=False)])]
     for subject, items in mails:
         n = len(s.inbox.mail) + 1
-        s.inbox.mail[n] = raw(n, subject, ORDER_TEXT, SHOP, name="Shop")      # v2: order evidence in its text
+        s.inbox.mail[n] = raw(n, subject, "Return by Nov 20, 2026.\n\n" + ORDER_TEXT, SHOP, name="Shop", hello="")      # v2: order evidence in its text
         s.engine.answers[subject] = items
     s.clock.advance(minutes=6)
     for _ in range(4):
@@ -370,7 +367,7 @@ def test_family_reads_failing_wait_then_tell_him_once(s):
 
 
 def test_a_refused_put_close_to_its_day_tells_him_at_once(s, monkeypatch):
-    soon = item("Walmart return window: Lamp", "2026-10-23", kind="window_closes", school=False, sure=False)
+    soon = item("Walmart return window: Lamp", "2026-10-23", kind="window_closes", school=False)
     monkeypatch.setattr(s.md.family, "put_new", lambda href, ics: caldav.Outcome("failed", 403))
     order(s, "Your Walmart order", soon)
     [(text, _)] = told(s)
@@ -386,7 +383,7 @@ def test_a_refused_put_close_to_its_day_tells_him_at_once(s, monkeypatch):
 
 def test_undo_waits_while_family_writes_are_off(s):
     order(s, "Your Walmart order", RETURN,
-          item("Walmart return window: Rug", "2026-11-21", kind="window_closes", school=False, sure=False))
+          item("Walmart return window: Rug", "2026-11-21", kind="window_closes", school=False))
     told(s)
     s.md.family_on = lambda: False
     assert "the Family calendar entries come off once they're back on" in tap(s, "Undo these")
@@ -399,8 +396,7 @@ def test_undo_waits_while_family_writes_are_off(s):
 
 
 def test_undo_of_a_mixed_batch_with_google_down_still_takes_the_family_row_off(s):
-    order(s, "Your Walmart order", item("Walmart delivery: Rug", "2026-11-12", kind="event", school=False,
-                                        sure=False), RETURN)
+    order(s, "Your Walmart order", item("Walmart delivery: Rug", "2026-11-12", kind="event", school=False), RETURN)
     told(s)
     s.google.fail.update(GET=503, DELETE=503)
     tap(s, "Undo these")
@@ -413,7 +409,7 @@ def test_undo_of_a_mixed_batch_with_google_down_still_takes_the_family_row_off(s
 # -- v2: the purchase-evidence gate and the document refusal list ------------------------------------------------
 
 def window(what, day="2026-11-20"):
-    return item(what, day, kind="window_closes", school=False, sure=False)
+    return item(what, day, kind="window_closes", school=False)
 
 
 def test_a_generic_return_deadline_from_a_clinic_stays_on_gmail(s):
