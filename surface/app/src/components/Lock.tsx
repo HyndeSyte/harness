@@ -115,10 +115,10 @@ function Shut({ name, many, testID, way = null, there = null, only, children }: 
   );
 }
 
-// What a sheet says of an item, or the lock in its place from the moment it shuts when the item is kept (isKept). What it hides isn't built until it is open.
-export function Behind({ kept, children }: { kept: boolean; children: () => ReactNode }) {
+// What a sheet says of an item, or the lock in its place from the moment it shuts when the item is held (isHeld). What it hides isn't built until it is open.
+export function Behind({ held, children }: { held: boolean; children: () => ReactNode }) {
   const lock = useLock();
-  return kept && lock !== "open" ? <LockedBlock sheet /> : <>{children()}</>;
+  return held && lock !== "open" ? <LockedBlock sheet /> : <>{children()}</>;
 }
 
 // Held once by the app: shuts the lock after two minutes away, after five in view with nothing touched, or when this device's passkey goes or changes, and covers the page while it is out of sight.

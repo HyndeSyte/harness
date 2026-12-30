@@ -15,7 +15,7 @@ import { SHEET_TITLE_ID } from "./components/Say";
 import { useCalendar } from "./calendar-live";
 import { useBoard } from "./data";
 import { tap } from "./haptics";
-import { isKept } from "./lock";
+import { isHeld } from "./lock";
 import { useLook } from "./look";
 import type { Board, Item } from "./snapshot";
 import { send as sendToCain } from "./talk";
@@ -62,10 +62,10 @@ export function SheetProvider({ children }: { children: ReactNode }) {
   // A message draws the item it was opened on, so it is locked when that one is, or the same item as the board has it now. Once
   // locked it stays so for as long as that sheet is up: the item leaving the board, or changing again, opens nothing.
   const about = state?.kind === "talk" ? state.item : null;
-  const nowKept = !!about && [about, ...(live?.items.filter((i) => i.id === about.id) ?? [])].some(isKept);
-  const [keptId, setKeptId] = useState<number | null>(null);
-  if (up && nowKept && keptId !== up.id) setKeptId(up.id);
-  const talkKept = nowKept || (!!about && keptId === up?.id);
+  const nowHeld = !!about && [about, ...(live?.items.filter((i) => i.id === about.id) ?? [])].some(isHeld);
+  const [heldId, setHeldId] = useState<number | null>(null);
+  if (up && nowHeld && heldId !== up.id) setHeldId(up.id);
+  const talkHeld = nowHeld || (!!about && heldId === up?.id);
   // An event's sheet goes with the days, whatever hides them.
   const { days } = useCalendar();
   const gone = (state?.kind === "item" && !item) || (state?.kind === "event" && !days);
@@ -122,13 +122,13 @@ export function SheetProvider({ children }: { children: ReactNode }) {
       {up && state && !gone ? (
         <Host key={up.id} id={up.id} leaving={!!up.leaving} onGone={closed} onClose={close} dialogKey={state.kind} fresh={state.kind === "thing"}>
           {state.kind === "talk" ? (
-            <Behind kept={talkKept}>{() => <TalkSheet item={state.item} prefill={typed.current ?? state.prefill} onText={onText} onSend={onSend} />}</Behind>
+            <Behind held={talkHeld}>{() => <TalkSheet item={state.item} prefill={typed.current ?? state.prefill} onText={onText} onSend={onSend} />}</Behind>
           ) : state.kind === "event" ? (
             <EventSheet k={state.k} />
           ) : state.kind === "thing" ? (
             <ThingSheet k={state.k} />
           ) : item ? (
-            <Behind kept={isKept(item)}>{() => <ItemSheet item={item} board={live ?? state.board} now={now} onTalk={talkAbout} />}</Behind>
+            <Behind held={isHeld(item)}>{() => <ItemSheet item={item} board={live ?? state.board} now={now} onTalk={talkAbout} />}</Behind>
           ) : null}
         </Host>
       ) : null}

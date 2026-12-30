@@ -2,12 +2,12 @@ import { useRouter } from "expo-router";
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { Icon } from "../components/Icon";
-import { Empty, IdeaRow, LinkRow, List, PlanRow, Section, styles as parts, surface } from "../components/Parts";
+import { Empty, IdeaRow, LinkRow, List, NextRow, Section, styles as parts, surface } from "../components/Parts";
 import { Press } from "../components/Press";
 import { Screen } from "../components/Screen";
 import { T } from "../components/Text";
 import { useBoard } from "../data";
-import { ageLine, fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, roadmap, roadmapLine, unwrittenLine } from "../model";
+import { fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, roadmap, roadmapLine, unwrittenLine } from "../model";
 import { useSheet } from "../sheet";
 import type { Item } from "../snapshot";
 import { SPACE, useTheme } from "../theme";
@@ -26,9 +26,7 @@ export default function Roadmap() {
       {(board) => {
         const { moving, next } = roadmap(board);
         const at = motionAsOf(board, state.now);
-        const row = (i: Item) => (
-          <PlanRow key={i.id} title={i.title} waits={`Waiting on: ${i.waits ?? "Nothing right now"}`} age={ageLine(i, state.now)} onOpen={() => openItem(i, board)} testID={`row-${i.id}`} />
-        );
+        const row = (i: Item) => <NextRow key={i.id} item={i} onOpen={() => openItem(i, board)} />;
         const needs = needsLine(board);
         const uncounted = [unwrittenLine(board), hiddenLine(board), fixesLine(board)].filter((l): l is string => !!l);
         return (

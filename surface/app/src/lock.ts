@@ -7,19 +7,37 @@
 // opened on the device with the device's own key, before this lock is asked, so someone who can run code in this browser,
 // or take its unlocked key store, gets past it. The passkey's own signature isn't checked either: its public key is kept
 // at home, not here, and nobody but this page asked. The older pages (the board, the calendar, his mail) are outside it, but
-// for the questions on them (src/asks.ts), and what is opened or said about an item (isKept).
+// for the questions on them (src/asks.ts), and what is opened or said of an item (told).
 import { useSyncExternalStore } from "react";
 import { fromBase64url, RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
+import { NO_NAME } from "./sums";
 
 export const AWAY_MS = 2 * 60_000;
 export const QUIET_MS = 5 * 60_000;
 export const isLocked = (area: string | null | undefined) => area === "health";
 // An item of the board has no mark of its own, so one that waits on him is locked as its card is, and so is all of health.
 export const isKept = (i: { area: string; move: string }) => isLocked(i.area) || i.move === "you";
-// What a message is about is only a title: it is told while the lock is shut only when the board has it, on nothing kept.
-export const isTold = (about: string, items: readonly { title: string; area: string; move: string }[]) => {
+// What of an item may be read now: decided here alone, for its rows, its sheet and the talk list. While the lock is shut a
+// kept one is only its part of life. One filed under Money, whatever its words, and one elsewhere that quotes an amount keep
+// their name, unless the amount is in it, and no other words.
+type Words = { title: string; area: string; move: string; status?: string; waits?: string | null; done?: string };
+// A currency, or a number of hundreds or more that isn't a year. A smaller one with no currency is seen as
+// an amount only in a name under Money.
+const AMOUNT = /\p{Sc}|\b(?:usd|eur|gbp|dollars?|bucks?|euros?|cents?|grand)\b|\d[,.]\d{3}(?!\d)|\d\s?k\b|\b(?!(?:19|20)\d\d\b)\d{3,}|\b(?:hundred|thousand)s?\b/iu;
+const quotes = (words?: string | null) => !!words && AMOUNT.test(words);
+const isMoney = (i: Words) => i.area === "money";
+const names = (i: Words) => quotes(i.title) || (isMoney(i) && /\b(?!(?:19|20)\d\d\b)\d/.test(i.title));
+export const isHeld = (i: Words) => isKept(i) || isMoney(i) || [i.title, i.status, i.waits, i.done].some(quotes);
+export function told(i: Words, open: boolean): { title: string; status: string | null; waits: string | null } {
+  if (open || !isHeld(i)) return { title: i.title, status: i.status ?? null, waits: i.waits?.trim() || null };
+  const bare = (NO_NAME as Record<string, string>)[i.area] ?? "Something locked";
+  return { title: isKept(i) || names(i) ? bare : i.title, status: null, waits: null };
+}
+export const useTold = (i: Words) => told(i, useLock() === "open");
+// What a message is about is only a title: it is told while the lock is shut only when the board has it, on nothing held.
+export const isTold = (about: string, items: readonly Words[]) => {
   const same = items.filter((i) => i.title === about);
-  return same.length > 0 && !same.some(isKept);
+  return same.length > 0 && !same.some(isHeld);
 };
 
 // One passkey, asked for by its id, with Face ID or Windows Hello required.

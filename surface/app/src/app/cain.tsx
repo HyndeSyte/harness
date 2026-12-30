@@ -17,7 +17,7 @@ import { useLock } from "../lock";
 import { AWAY, homeRow as mailRow } from "../owed";
 import { useOwed } from "../owed-live";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, askId, homeLayout, liveAsks, moreAsks, motionAsOf, motionSummary, needCount, needsYou, overdueKnown, overdueLine, overdueOldest, roadmapLine, stateLine, unknownCount, waitsFor, workingOn, WORK_ON_HOME } from "../model";
+import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, askId, homeLayout, liveAsks, moreAsks, motionAsOf, motionSummary, needCount, needsYou, overdueKnown, overdueLine, overdueOldest, roadmapLine, stateLine, unknownCount, workingOn, WORK_ON_HOME } from "../model";
 import { useSheet } from "../sheet";
 import { contentWidth } from "../theme";
 import { longDate, word } from "../time";
@@ -133,7 +133,7 @@ export default function Cain() {
                 <Section title={`Waiting${at ? ` ${at}` : ""}`} testID="sec-waiting" />
                 <List>
                   {waiting.slice(0, WORK_ON_HOME).map((i) => (
-                    <ItemRow key={i.id} item={i} board={board} onOpen={openItem} waits={waitsFor(board, i)} />
+                    <ItemRow key={i.id} item={i} board={board} onOpen={openItem} waiting />
                   ))}
                   {rest(waiting.length, "waiting")}
                 </List>

@@ -6,8 +6,9 @@ import { Linking, StyleSheet, View } from "react-native";
 import { usePageWidth } from "../frame";
 import type { Area } from "../../../shared/v4";
 import { useNow } from "../data";
-import { MOVE_LABEL, NOT_MOVING, UNKNOWN, areaName, askedLine, isMoving, isUnchecked, lateNote, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
+import { MOVE_LABEL, NOT_MOVING, UNKNOWN, ageLine, areaName, askedLine, isMoving, isUnchecked, lateNote, moreLine, movedLine, tile, tileLabel, toDoLine, waitKnown, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, LaterRow, Move, Row } from "../snapshot";
+import { useLock, useTold } from "../lock";
 import { BIG_TEXT, RADII, READ_AT, SPACE, TAP_MAIN, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
 import { Icon } from "./Icon";
@@ -102,23 +103,25 @@ export const surface = (theme: Theme, live: boolean) => elevate(theme, live ? 2 
 // its sheet. The clock a row words an old snapshot against is the app's one clock (useNow, the root's Clock),
 // the same the titles and the sheet read, inside a sheet's provider or not. A row reads only the clock, never
 // useBoard, so a list of rows doesn't open a board query each.
-// `waits`: a waiting row says what it waits for in place of where it stands, or nothing when that isn't known (null).
-export function ItemRow({ item, board, onOpen, late, waits }: { item: Item; board: Board; onOpen: (item: Item, board: Board) => void; late?: boolean; waits?: string | null }) {
+// `waiting`: a row under Waiting says what it waits for in place of where it stands, or nothing when that
+// isn't known. Its words, name and all, are only what lock.ts lets it say.
+export function ItemRow({ item, board, onOpen, late, waiting }: { item: Item; board: Board; onOpen: (item: Item, board: Board) => void; late?: boolean; waiting?: boolean }) {
   const theme = useTheme();
   const now = useNow();
   const moved = (late && lateNote(board, item, now)) || (item.move === "you" ? null : movedLine(board, item, now));
   const live = item.move === "you" || isMoving(board, item);
-  const line = waits === undefined ? item.status : waits && `Waiting on: ${waits}`;
+  const { title, status, waits } = useTold(item);
+  const line = !waiting ? status : waits && waitKnown(board, item) ? `Waiting on: ${waits}` : null;
   return (
     <Press
       onPress={() => onOpen(item, board)}
-      label={`${item.title}. ${chipWord(board, item).word}${line ? `. ${line}` : ""}${moved ? `. ${moved}` : ""}`}
+      label={`${title}. ${chipWord(board, item).word}${line ? `. ${line}` : ""}${moved ? `. ${moved}` : ""}`}
       hint="Opens where it stands"
       testID={`row-${item.id}`}
       style={[styles.row, surface(theme, live)]}
     >
       <View style={styles.rowText}>
-        <T variant="bodyStrong">{item.title}</T>
+        <T variant="bodyStrong">{title}</T>
         {line ? (
           <T variant="subhead" color={theme.muted} numberOfLines={3}>
             {line}
@@ -137,6 +140,12 @@ export function ItemRow({ item, board, onOpen, late, waits }: { item: Item; boar
   );
 }
 
+// An item as the Roadmap lists it.
+export function NextRow({ item, onOpen }: { item: Item; onOpen: () => void }) {
+  const now = useNow();
+  const { title, waits } = useTold(item);
+  return <PlanRow title={title} waits={waits ? `Waiting on: ${waits}` : item.waits?.trim() ? null : "Waiting on: Nothing right now"} age={ageLine(item, now)} onOpen={onOpen} testID={`row-${item.id}`} />;
+}
 // One thing not moving yet: what it waits on and its age. A saved idea has no more to open, so it is no button.
 export function PlanRow({ title, waits = null, age, onOpen, testID }: { title: string; waits?: string | null; age: string | null; onOpen?: () => void; testID: string }) {
   const theme = useTheme();
@@ -153,7 +162,7 @@ export function PlanRow({ title, waits = null, age, onOpen, testID }: { title: s
 }
 export function IdeaRow({ row }: { row: LaterRow }) {
   const now = useNow();
-  return <PlanRow title={row.title} age={askedLine(row.asked, now)} testID="idea" />;
+  return <PlanRow title={useTold({ ...row, move: "parked" }).title} age={askedLine(row.asked, now)} testID="idea" />;
 }
 
 // A row that goes somewhere: a title, one line, and a chevron.
@@ -348,9 +357,10 @@ export function MoreCard({ count, link, open = (u) => Linking.openURL(u) }: { co
 // never move and the ones with something in them are the ones he sees.
 export function Tile({ board, area, width, onOpen }: { board: Board; area: Area; width: number; onOpen: (area: Area) => void }) {
   const theme = useTheme();
-  const t = tile(board, area);
+  const open = useLock() === "open";
+  const t = tile(board, area, open);
   return (
-    <Press onPress={() => onOpen(area)} role="link" label={tileLabel(board, area)} testID={`tile-${area}`} containerStyle={{ width }} style={[styles.tile, surface(theme, !t.quiet)]}>
+    <Press onPress={() => onOpen(area)} role="link" label={tileLabel(board, area, open)} testID={`tile-${area}`} containerStyle={{ width }} style={[styles.tile, surface(theme, !t.quiet)]}>
       <View style={styles.tileTop}>
         <Icon name={area} size={22} color={t.quiet ? theme.muted : theme.ink} />
         <T variant="subheadStrong" color={t.quiet ? theme.muted : theme.ink} style={{ flex: 1 }}>

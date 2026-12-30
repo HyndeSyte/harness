@@ -3,6 +3,7 @@
 // words exactly as he will.
 import type { Area, Move, Theme } from "../../shared/v4";
 import type { Board, Item, Reason } from "./snapshot";
+import { isLocked, told } from "./lock";
 import { BIG_TEXT, WIDE_AT } from "./theme";
 import { asOf, daysAgo, elapsedAgo, instant, madeWhen, word } from "./time";
 
@@ -175,9 +176,9 @@ export const workingOn = (b: Board) => {
   const on = (i: Item) => i.move === "cain" && isMoving(b, i);
   return { working: rest.filter(on), waiting: rest.filter((i) => !on(i)) };
 };
-// What a waiting one waits for, in the board's own words: only when it is known to wait (queued, or idle for three days)
-// and the words were written since it last moved. Otherwise no reason is given.
-export const waitsFor = (b: Board, i: Item) => (i.fresh && (i.move === "queued" || proofOf(b, i) === "idle") ? i.waits?.trim() || null : null);
+// Whether what the board says a waiting one waits for holds: it is known to wait (queued, or idle for three days) and the
+// words were written since it last moved. The words come only from lock.ts (told).
+export const waitKnown = (b: Board, i: Item) => i.fresh && (i.move === "queued" || proofOf(b, i) === "idle");
 // The Roadmap: every item that isn't his move, each in exactly one of three. Next and Later run oldest first
 // by the age each row shows (ageLine: the day he asked, else since), a tie by code number, one with neither last.
 export function roadmap(b: Board): { moving: Item[]; next: Item[]; later: Item[] } {
@@ -379,7 +380,8 @@ export const fixesTotal = (b: Board) => b.themes.reduce((n, t) => n + t.count, 0
 
 // One area tile: its one line, how a screen reader says it, whether it needs him (the dot), and whether
 // it is quiet (nothing in it).
-export function tile(b: Board, area: Area): { line: string; spoken: string; needsYou: boolean; quiet: boolean } {
+export function tile(b: Board, area: Area, open = false): { line: string; spoken: string; needsYou: boolean; quiet: boolean } {
+  if (isLocked(area) && !open) return { line: "Locked", spoken: "locked", needsYou: false, quiet: true };
   const its = inArea(b, area);
   const you = its.some((i) => i.move === "you");
   if (area === "dock") {
@@ -393,11 +395,14 @@ export function tile(b: Board, area: Area): { line: string; spoken: string; need
   }
   if (you) return { line: "Needs you", spoken: "needs you", needsYou: true, quiet: false };
   if (!its.length) return { line: "Nothing open", spoken: "nothing open", needsYou: false, quiet: true };
-  if (its.length === 1) return { line: its[0].title, spoken: its[0].title, needsYou: false, quiet: false };
+  if (its.length === 1) {
+    const { title } = told(its[0], open);
+    return { line: title, spoken: title, needsYou: false, quiet: false };
+  }
   return { line: `${its.length} things`, spoken: `${its.length} things`, needsYou: false, quiet: false };
 }
 
-export const tileLabel = (b: Board, area: Area) => `${areaName(area)}, ${tile(b, area).spoken}`;
+export const tileLabel = (b: Board, area: Area, open = false) => `${areaName(area)}, ${tile(b, area, open).spoken}`;
 
 // The line under an area's title.
 export function areaSub(b: Board, area: Area): string {

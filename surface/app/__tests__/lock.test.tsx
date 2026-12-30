@@ -213,7 +213,9 @@ describe("a message sheet that is up when its item changes", () => {
   const health = { ...mockBoard.items[0], id: "check-up", area: "health" as const, move: "cain" as const, title: "Sample check-up" };
   const plain = { ...health, area: "home" as const, title: "Sample shelf" };
   const waits = { ...plain, move: "you" as const };
-  type Filed = typeof health | typeof plain | typeof waits;
+  const money = { ...plain, area: "money" as const, title: "Sample statement" };
+  const priced = { ...plain, waits: "Sample quote of $350" };
+  type Filed = typeof health | typeof plain | typeof waits | typeof money;
   // As it was opened, then as the board has it after (null: it left), one change after the other. The board
   // may already have it otherwise when an old copy of it is opened.
   test.each<[string, Filed, (Filed | null)[], Filed?]>([
@@ -222,6 +224,9 @@ describe("a message sheet that is up when its item changes", () => {
     ["made his move, then gone", plain, [waits, null]],
     ["made his move, then not", plain, [waits, plain]],
     ["filed out of health before it was opened", health, [plain], plain],
+    ["filed out of Money, then gone", money, [plain, null]],
+    ["filed under Money, then not", plain, [money, plain]],
+    ["given an amount, then not", plain, [priced, plain]],
   ])("%s: it stays locked, and open it shows what it was opened on", async (_, opened, after, before = opened) => {
     function Opens() {
       const { openTalk } = useSheet();
@@ -233,7 +238,7 @@ describe("a message sheet that is up when its item changes", () => {
     const { rerender } = render(tree());
     const shown = () => /Sample/.test(document.documentElement.outerHTML);
     fireEvent.click(screen.getByTestId("talks"));
-    expect(locked()).toBe(opened === health);
+    expect(locked()).toBe(opened !== plain);
     for (const a of after) {
       mockBoard.items = a ? [...items, a] : items;
       rerender(tree());

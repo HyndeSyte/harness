@@ -259,7 +259,7 @@ describe("tiles", () => {
       "Family, nothing open",
       "Home, Pick a paint colour for the hall",
       "Money, nothing open",
-      "Health, nothing open",
+      "Health, locked",
       "Vehicles, Roof rack for the car",
       "Outdoors, needs you",
       "Dry dock, 38 fixes, 2 you asked for",

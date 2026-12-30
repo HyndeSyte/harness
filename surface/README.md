@@ -1106,9 +1106,15 @@ goes by the mark alone. No code reads his words to look for an amount.
   sheet, which has the rest. The money page, a part's page, what is set aside, a decision and a sheet have all of it while it is open.
 - **On Today a mail says who it is from and what it waits for**. Its words are on the Mail page.
 
+**An item on the board has no mark**, so `told` in `app/src/lock.ts` decides what of it is drawn or read out while the lock is shut, for its rows
+and its sheet alike. One of health's, or one that waits on him, is only its part of life. One filed under Money keeps its
+name and no other words, whatever they are: where it is filed holds it, not what it says. Its name goes too if it has a number in it
+that isn't a year. In the other parts one that quotes an amount (a currency, or a number of hundreds or more that isn't a year) keeps
+its name, unless the amount is in it, and no other words.
+
 What this doesn't do: **a wrong mark shows an amount**, and nothing here can tell (home refuses a mark beside a cost or a currency
 sign, and takes it off when the words change). **Calendar titles aren't covered**: an event shows as his calendar has it. Neither is
-what stands on the older pages, apart from the questions, nor the Mail page.
+the Mail page. **A small number with no currency** ("60") on an item filed anywhere but Money isn't seen as an amount, so it shows.
 
 #### Cain's questions
 
@@ -1206,7 +1212,8 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   on the page.
 - **Home** reads top to bottom as what needs him, what Cain is doing (Working on now, Waiting, In motion) and his
   life. Working on now is only what the board gives Cain with a step in the last three days; the rest that isn't parked is
-  Waiting, with what it waits for in the board's own words, or no reason when the board can't tell (`waitsFor`). On a desktop the first two run down the left column and his life down the right; with more cards than
+  Waiting, with what it waits for in the board's own words, or no reason when the board can't tell (`waitKnown`) or the lock
+  holds it (`told`). On a desktop the first two run down the left column and his life down the right; with more cards than
   Home shows on a phone (3), what Cain is doing goes under his life instead, so the columns stay even.
 - **One order in every piece**: what it is, where it stands, then its state and proof on the last line.
   The text always has the full width.

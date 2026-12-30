@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { BoardState } from "../src/data";
@@ -13,6 +13,7 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 
 import Home from "../src/app/cain";
 import Roadmap from "../src/app/roadmap";
+import { shut, unlock } from "../src/lock";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
@@ -69,7 +70,9 @@ test("one whose time on the list can't be read goes last, with no age, and leave
   expect([text("row-A1"), text("row-A9")]).toEqual(["UndatedWaiting on: Other Cain work first", "Thing A9Waiting on: Other Cain work firstOn the list 4 days"]);
 });
 
-test("each row says what it waits on and its age, and opens its sheet; Later stays closed until tapped", () => {
+// Open: the one its last lines open quotes a sum (src/told.ts).
+test("each row says what it waits on and its age, and opens its sheet; Later stays closed until tapped", async () => {
+  await act(() => unlock(async () => true));
   show(<Roadmap />, toBoard(makeFixture(now)));
   expect(text("sub")).toBe("2 in motion, 3 next. Can't tell how many are for later.");
   expect(text("needs-line")).toBe("One thing needs you, up top on Home.");
@@ -85,6 +88,7 @@ test("each row says what it waits on and its age, and opens its sheet; Later sta
   expect(text("item-sheet")).toContain("Pick a paint colour for the hall");
   fireEvent.click(fold);
   expect(rows()).not.toContain("F3");
+  act(() => shut());
 });
 
 test("In motion is one row with its count, which opens In motion; with the other parts it still counts every item once", () => {
