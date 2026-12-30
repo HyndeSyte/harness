@@ -334,5 +334,5 @@ test("the keeper logs what is owed, keeps all of it for the check-in, and record
   expect(r.kept().things).toEqual({ count: 2, items: ["P50", "L001"] });
   if (!Bun.which("jq")) return;   // CI has it
   const status = sh(["bash", resolve(import.meta.dir, "../rootfs/opt/cain/record.sh"), "status", "cain-add-2"], r.root, { env: cleanEnv({ RECORD_OUTCOMES: r.cfg.outcomes }) });
-  expect(status).toBe("done. Still owed: his open things (state/life.json) for L001 (1)");
+  expect(status).toBe("done: no mark (shows): L001. Still owed: his open things (state/life.json) for L001 (1)");
 }, 60_000);
