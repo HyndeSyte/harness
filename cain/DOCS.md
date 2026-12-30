@@ -340,9 +340,12 @@ permission for Home Assistant, so it can't ask the house anything or change anyt
 It takes a post only from Home Assistant's own address there, with the App's secret, at most one a minute and 16 KB, in one
 fixed shape. Doors, locks, motion, who is home, cameras and lights are refused in the code, whatever the list says, and a
 reading counts only if Home Assistant has its device down as what its kind says: a temperature sensor in °F or °C, a
-humidity sensor in %, a power sensor in W, an energy sensor in kWh, or a heating and cooling unit. A stranger gets an empty
+humidity sensor in %, a power sensor in W, an energy sensor in kWh, or a heating and cooling unit. If the list says which
+degrees (`deg`), a temperature in the other counts as silent. A stranger gets an empty
 404. Whoever has the secret gets an empty 204, taken or not, since Home Assistant would log a refused post whole. So what was
 refused shows only in the App's own log, by number and reason, never what it held.
+- A post is JSON like this, every time in it included. `val` or `at` is null for what isn't there, and only a unit has a `state`:
+  `{"v": 1, "at": "2027-01-05T14:00:00Z", "read": [{"k": "den_t", "kind": "temp", "dom": "sensor", "cls": "temperature", "unit": "°F", "at": "2027-01-05T13:58:00Z", "val": 70.9}, {"k": "attic_u", "kind": "unit", "dom": "climate", "cls": null, "unit": null, "at": "2027-01-05T13:59:00Z", "val": 68.0, "state": "heating"}]}`
 - The list of readings, with their names and rooms, is `state/house.json` in your record. What isn't on it is dropped. The
   last whole one is kept as `/data/link/house-list.json` and stands while the record's can't be used; Cain is told.
 - Each reading comes with the time its device last reported. One past 12 hours old (temperature, humidity) or a day old
@@ -353,11 +356,12 @@ refused shows only in the App's own log, by number and reason, never what it hel
   can do is send readings.
 - The history stays home, in `/data/link/house.json`: a value each quarter hour for 8 days, and each day's low, high and
   mean for 400 days. A gap stays a gap. What can't be used in the file is left out, and the file as it was
-  is set aside first, as `house.json.bad-` and the time, five at most.
+  is set aside first, as `house.json.bad-` and the next number, five at most.
 - Your site gets the last 2 days and 5 weeks of it, sealed for the devices you added, once each quarter hour. The note
   of what was sent is `/data/link/house-for.json`.
-- If an update hasn't gone through for 30 minutes, or none can be made for 20, the alarm is `sitehouse`. If Home Assistant
-  has sent nothing on the list for 30 minutes, that is one alarm for the whole house, `houselist`, told by day. Each ends by itself; by hand,
+- If an update hasn't gone through for 30 minutes, or for 20 none can be made or nothing your home sends could be taken,
+  the alarm is `sitehouse`. If no reading on the list has said anything for 30 minutes, whether Home Assistant is quiet or
+  sends them empty, that is one alarm for the whole house, `houselist`, told by day. Each ends by itself; by hand,
   `/opt/cain/notice.sh clear sitehouse` or `clear houselist`. (surface/README.md, The house.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when

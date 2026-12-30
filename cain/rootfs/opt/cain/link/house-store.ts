@@ -10,6 +10,7 @@
 // - A clock that moved, back by more than the way in lets pass (POST_SKEW_MS) or far on, is said once, a copy first.
 // - Nothing is saved over a file that couldn't be read, or couldn't be set aside. Both are tried again at each post.
 // - A device whose last word is too old for its kind is silent, and adds nothing: no quarter hour, no day.
+// - The house is heard from only by a listed reading that isn't silent: a post where every one is adds nothing to that.
 // - No reading or key is logged.
 import { linkSync, readdirSync, rmSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -99,8 +100,8 @@ export class HouseStore {
   // The last post's time, whatever was in it: what the way in starts from (HouseInDeps.since).
   taken(): number | null { return this.kept.taken; }
 
-  // One post. Only what is on the list, with the kind the list has, is kept: how many were, and how many were not. A post
-  // with none of them isn't the house heard from.
+  // One post. Only what is on the list, with the kind the list has, is kept. `kept`: how many of those said something now;
+  // a post with none isn't the house heard from. `off`: how many aren't on the list.
   take(post: Post, list: HouseList, clock: number): { kept: number; off: number } {
     if (this.unread) this.load();
     const now = Math.min(post.at, clock), was = this.kept.taken, day = dayAt(list.tz), today = day ? dayNumber(day(momentOf(now))) : null;
@@ -116,17 +117,18 @@ export class HouseStore {
       s.q = s.q.slice(0, Math.max(0, slot - s.q0 + 1));
       if (today !== null) s.d = s.d.slice(0, Math.max(0, today - s.d0 + 1));
     }
-    let kept = 0;
+    let kept = 0, on = 0;
     for (const { k, kind } of list.read) {
       listed.add(k);
       const h = post.read.get(k);
       const old = Object.hasOwn(reads, k) && reads[k].kind === kind ? reads[k] : null;
-      if (h?.kind === kind) kept++;
+      if (h?.kind === kind) on++;
       if (h?.kind !== kind || !h.said) { if (old) old.now = null; continue; }
       const s: Series = old ?? { kind, at: h.at, now: null, q0: 0, q: [], d0: 0, d: [] }, v = h.val, dead = isStale(kind, momentOf(h.at), now);
       s.at = Math.min(h.at, now);
       s.now = dead ? null : { val: v, ...(h.state ? { state: h.state } : {}) };
       reads[k] = s;
+      if (!dead) kept++;
       if (dead || v === null || today === null) continue;
       const q = put(s.q, s.q0, slot, v, QUARTERS_KEPT);
       [s.q0, s.q] = [q.from, q.row];
@@ -140,7 +142,7 @@ export class HouseStore {
     if (kept) this.kept.heard = now;
     this.kept.taken = now; this.fresh = true;
     if (Math.abs(now - this.saved) >= SAVE_MS) this.save(now);
-    return { kept, off: post.read.size - kept };
+    return { kept, off: post.read.size - on };
   }
   // At a stop: what came since the last save.
   flush(now: number): void { if (this.fresh) this.save(now); }

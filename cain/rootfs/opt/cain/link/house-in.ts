@@ -62,7 +62,7 @@ export function houseKey(path: string, read: (path: string) => Buffer | string, 
   } catch { log("the secret for his home's readings can't be read or kept, so none are taken. It is tried again"); return null; }
 }
 
-export interface Heard { kind: HouseKind; val: number | null; state?: HouseRead["state"]; said: boolean; at: number }   // said: it is there and says something; at: when its device last did
+export interface Heard { kind: HouseKind; val: number | null; state?: HouseRead["state"]; said: boolean; at: number; deg?: "F" | "C" }   // said: it is there and says something; at: when its device last did; deg: a temp's unit
 export interface Post { at: number; read: Map<string, Heard>; wild: number; odd: number }   // taken as silent: wild, numbers its kind can't have; odd, those from another sort of device
 export type Refusal = "address" | "path" | "secret" | "often" | "size" | "slow" | "shape" | "kind" | "time" | "again" | "error";
 const WORDS: Record<Refusal, string> = {
@@ -103,7 +103,7 @@ export function postOf(text: string, now: number): Post | Refusal {
     if (r.at !== null && !isMoment(r.at) || r.at === null && (fits || word)) return "shape";
     if ((fits || word) && !fitsSource(kind, r.dom, r.cls, r.unit)) { odd++; read.set(r.k, { kind, val: null, said: false, at: 0 }); continue; }
     // A unit that says a word this doesn't know is heard, and shows no word.
-    read.set(r.k, { kind, val: fits ? tenth(val) : null, ...(word && isUnitState(state) ? { state } : {}), said: fits || word, at: r.at === null ? 0 : Math.min(Date.parse(r.at), sent) });
+    read.set(r.k, { kind, val: fits ? tenth(val) : null, ...(word && isUnitState(state) ? { state } : {}), said: fits || word, at: r.at === null ? 0 : Math.min(Date.parse(r.at), sent), ...(kind === "temp" && fits ? { deg: r.unit === "\u00b0C" ? "C" as const : "F" as const } : {}) });
   }
   return { at: sent, read, wild, odd };
 }
@@ -130,6 +130,9 @@ export class HouseIn {
     this.asked = this.d.steady();
     this.key = this.d.key();
   }
+
+  // Whether it has a secret to know a post by.
+  keyed(): boolean { return this.key !== null; }
 
   // One request. Never throws. Every stranger gets the same answer, and so does everyone with the secret.
   async handle(req: Request, ip: string | undefined): Promise<Response> {

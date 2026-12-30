@@ -440,11 +440,9 @@ const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.no
     raiseAlarm(cause, capLog, "house-list");
     link.relayLine(quietLine(cause));
   },
-  clearQuiet: () => clearAlarm(capLog, "houselist") }), () => {
-  capLog("his home's readings couldn't be set up, so none are taken; the rest of the link goes on");
-  raiseAlarm(HOUSE_BROKEN, capLog, "site-house");
-  link.relayLine(houseLine(HOUSE_BROKEN));
-});
+  clearQuiet: () => clearAlarm(capLog, "houselist") }),
+  () => capLog("his home's readings couldn't be set up, so none are taken; the rest of the link goes on"),
+  () => raiseAlarm(HOUSE_BROKEN, capLog, "site-house"), () => link.relayLine(houseLine(HOUSE_BROKEN)));
 const site: SiteAnswers = new SiteAnswers({ link, handTap, load, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
@@ -454,7 +452,7 @@ site.start();
 siteLife.look();
 setInterval(() => siteLife.look(), LOOK_MS);
 // The one way in for the house (house-in.ts), on a port of its own so nothing else of the link is behind it.
-const tickHouse = houseTick(siteHouse, () => new HouseIn({ key: () => houseKey(`${DIR}/house-key`, (p) => readNoFollow(p, 256), capLog), now: Date.now, steady: () => performance.now(), log: capLog, take: (post) => siteHouse?.take(post) }), openHouse, capLog);
+const tickHouse = houseTick(siteHouse, () => new HouseIn({ key: () => houseKey(`${DIR}/house-key`, (p) => readNoFollow(p, 256), capLog), now: Date.now, steady: () => performance.now(), log: capLog, take: (post) => siteHouse?.take(post), since: siteHouse?.taken() ?? null }), openHouse, capLog);
 tickHouse();
 setInterval(tickHouse, LOOK_MS);
 

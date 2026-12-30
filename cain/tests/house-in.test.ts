@@ -39,7 +39,7 @@ function door(key: string | null = KEY) {
 test("a post from Home Assistant with the secret is taken, and answered with a number alone", async () => {
   const x = door();
   expect((await x.ask()).status).toBe(204);
-  expect([...x.s.posts[0].read]).toEqual([["den_t", { kind: "temp", val: 71.2, said: true, at: NOW - MIN }], ["attic_u", { kind: "unit", val: 68, state: "heating", said: true, at: NOW }]]);
+  expect([...x.s.posts[0].read]).toEqual([["den_t", { kind: "temp", val: 71.2, said: true, at: NOW - MIN, deg: "F" }], ["attic_u", { kind: "unit", val: 68, state: "heating", said: true, at: NOW }]]);
   expect(x.counts()).toBe("");
 });
 
@@ -88,8 +88,8 @@ test("the same post again, or an older one, is not taken; a clock set back doesn
 test("a secret that can't be read just now is asked for again, and nothing is taken until it is there", async () => {
   const x = door(null);
   x.s.key = KEY; x.h.report();
-  expect((await x.ask()).status).toBe(404);
-  x.s.t += KEY_AGAIN_MS; x.h.report();
+  expect([(await x.ask()).status, x.h.keyed()]).toEqual([404, false]);
+  x.s.t += KEY_AGAIN_MS; x.h.report(); expect(x.h.keyed()).toBe(true);
   expect((await x.ask()).status).toBe(204);
 });
 
@@ -201,7 +201,7 @@ test("a reading from another sort of device than its kind says is silent, counte
   const silent = (kind: string) => [{ kind, val: null, said: false, at: 0 }, 1, true];
   for (const r of [{ dom: "binary_sensor" }, { dom: "lock" }, { dom: "person" }, { dom: "device_tracker" }, { dom: undefined }, { dom: null }, { dom: ["sensor"] }, { dom: "climate" }, { cls: "humidity" }, { cls: "distance" }, { cls: null }, { cls: undefined }, { unit: "%" }, { unit: "K" }, { unit: null }, { unit: undefined }, { unit: ["\u00b0F"] }])
     expect([r, one(r)]).toEqual([r, silent("temp")]);
-  expect(one({ unit: "\u00b0C", val: 21 })).toEqual([{ kind: "temp", val: 21, said: true, at: NOW - MIN }, 0, true]);
+  expect(one({ unit: "\u00b0C", val: 21 })).toEqual([{ kind: "temp", val: 21, said: true, at: NOW - MIN, deg: "C" }, 0, true]);
   // A thousand times off is as wrong as another device.
   expect([one({ kind: "power", ...FROM.power, unit: "kW", val: 2 }), one({ kind: "energy", ...FROM.energy, unit: "Wh", val: 2 }), one({ kind: "humid", ...FROM.humid, cls: "battery", val: 50 })]).toEqual([silent("power"), silent("energy"), silent("humid")]);
   expect(one({ kind: "unit", dom: "lock", cls: null, unit: null, val: null, state: "off" })).toEqual(silent("unit"));
@@ -304,6 +304,17 @@ test("a post with nothing on the list isn't the house heard from; a reading off 
   expect([give(h, NOW + MIN, [["zebra", "temp", 70]]), h.heard(NOW + MIN)]).toEqual([{ kept: 0, off: 1 }, NOW]);
   give(h, NOW + 2 * MIN, [["den_t", "temp", 70], ["attic_u", "unit", 68]], short);
   expect(at(h, NOW + 3 * MIN).reads[1]).toMatchObject({ val: null, silent: true, at: iso(NOW) });
+});
+
+test("only a listed reading that says something is the house heard from: not one that is unavailable, from another device, or long dead", () => {
+  const { h, logs, path } = shelf(), old = NOW - STALE_MS.temp - DAY;
+  give(h, NOW, [["den_t", "temp", 70], ["attic_u", "unit", 68]]);
+  for (const r of [[["den_t", "temp", null], ["attic_u", "unit", null]], [["den_t", "temp", null]], [["den_t", "temp", 70, undefined, old]]] as Said[][])
+    expect([give(h, NOW + MIN, r), h.heard(NOW + MIN)]).toEqual([{ kept: 0, off: 0 }, NOW]);
+  expect([give(h, NOW + 2 * MIN, [["den_t", "temp", null], ["attic_u", "unit", null, "idle"]]), h.heard(NOW + 2 * MIN)]).toEqual([{ kept: 1, off: 0 }, NOW + 2 * MIN]);
+  // Weeks of posts with nothing in them aren't the clock jumping: no copy is set aside for each.
+  for (let d = 1; d <= 12; d++) give(h, NOW + d * DAY, [["den_t", "temp", null]]);
+  expect([asides(path), logs]).toEqual([[], []]);
 });
 
 const asides = (path: string) => readdirSync(join(path, "..")).filter((f) => f.startsWith("house.json.bad-")).sort().map((f) => readFileSync(join(path, "..", f), "utf8"));
