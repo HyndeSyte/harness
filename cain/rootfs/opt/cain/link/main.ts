@@ -328,7 +328,7 @@ const link = new Link({
   capOff: () => capOff,
   // Round 3: the guard decides only; the link appends the line itself (deduplicated, capped in size and
   // rotated root-side, keeping one previous file: cap.ts appendCapped).
-  guardHold: (label, what) => { const p = guardPaths(); return guard(label, what, { settingsFile: SETTINGS_FILE, spendFile: p.spend, tz: p.tz, now: new Date() }); },
+  guardHold: (label, what, seats) => { const p = guardPaths(); return guard(label, what, { settingsFile: SETTINGS_FILE, spendFile: p.spend, tz: p.tz, now: new Date(), seats }); },
   // 0.20.0: root's start counts (../other-cap.ts), in this folder, shared with the review runner. Each
   // Build start the link lets through is recorded (0.20.3: never refused), and both counts are read for review.sh guard.
   recordStart: (label, what) => recordStart(capPaths().otherStarts, "build", label, what),
