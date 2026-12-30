@@ -4,7 +4,7 @@ import { RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
 import type { Answering } from "../src/answering";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import { lanes } from "../src/life";
-import { AWAY_MS, isLocked, prove, saysYes, shut, unlock } from "../src/lock";
+import { AWAY_MS, isLocked, prove, QUIET_MS, saysYes, shut, unlock } from "../src/lock";
 import { toBoard } from "../src/snapshot";
 
 // The lock: what opens it, what never does, when it shuts, and that nothing behind it is on the page before then.
@@ -204,6 +204,92 @@ test("a yes that comes after it was shut opens nothing", async () => {
   await asking;
   show("area");
   expect(locked()).toBe(true);
+});
+describe("in view with nothing touched", () => {
+  const FAKE = { now: mockNow, doNotFake: ["queueMicrotask", "nextTick", "setImmediate"] as ("queueMicrotask" | "nextTick" | "setImmediate")[] };
+  const open = async () => {
+    jest.useFakeTimers(FAKE);
+    show("area");
+    await press();
+    expect(locked()).toBe(false);
+  };
+  const wait = (ms: number) => act(() => void jest.advanceTimersByTime(ms));
+  const at = (type: string, x = 0) => act(() => void window.dispatchEvent(type === "pointermove" ? new MouseEvent(type, { screenX: x }) : new Event(type)));
+  test("five minutes shuts it, and not a moment before", async () => {
+    await open();
+    wait(QUIET_MS - 1);
+    expect(locked()).toBe(false);
+    wait(1);
+    expect(locked()).toBe(true);
+    nothing();
+  });
+  test.each(["pointerdown", "pointermove", "touchstart", "touchmove", "wheel", "scroll", "keydown", "input"])("a %s starts the five minutes again", async (type) => {
+    await open();
+    wait(QUIET_MS - 1000);
+    at(type, 7);
+    wait(QUIET_MS - 1);
+    expect(locked()).toBe(false);
+    wait(1);
+    expect(locked()).toBe(true);
+  });
+  test("a scroll inside a list counts, though it doesn't rise to the page", async () => {
+    await open();
+    wait(QUIET_MS - 1000);
+    act(() => void document.body.firstElementChild!.dispatchEvent(new Event("scroll")));
+    wait(2000);
+    expect(locked()).toBe(false);
+  });
+  test("a pointer that is said to move but stays where it was is nobody", async () => {
+    await open();
+    at("pointermove", 7);
+    wait(QUIET_MS - 1000);
+    at("pointermove", 7);
+    wait(1000);
+    expect(locked()).toBe(true);
+  });
+  test("a laptop that slept with the page in view: the touch that wakes it shuts it, by either clock; so does a clock set back", async () => {
+    for (const by of [QUIET_MS, -60_000]) {
+      await open();
+      jest.setSystemTime(mockNow.getTime() + by);
+      expect(locked()).toBe(false);
+      at("pointerdown");
+      expect(locked()).toBe(true);
+      cleanup();
+      jest.useRealTimers();
+    }
+    await open();
+    const steady = jest.spyOn(performance, "now").mockReturnValue(performance.now() + QUIET_MS);
+    at("pointerdown");
+    expect(locked()).toBe(true);
+    steady.mockRestore();
+  });
+  test("a clock put right by a second shuts nothing", async () => {
+    await open();
+    jest.setSystemTime(mockNow.getTime() - 1000);
+    at("pointerdown");
+    wait(1000);
+    expect(locked()).toBe(false);
+  });
+  test("out of sight isn't counted here, and coming back starts it again", async () => {
+    await open();
+    wait(QUIET_MS - 1000);
+    turn("hidden");
+    wait(AWAY_MS - 1000);
+    turn("visible");
+    wait(QUIET_MS - 1);
+    expect(locked()).toBe(false);
+    wait(1);
+    expect(locked()).toBe(true);
+  });
+  test("opened again it counts from then, not from the last time", async () => {
+    await open();
+    wait(QUIET_MS);
+    expect(locked()).toBe(true);
+    wait(QUIET_MS);
+    await press();
+    wait(QUIET_MS - 1);
+    expect(locked()).toBe(false);
+  });
 });
 describe("away", () => {
   const cover = () => document.getElementById("cover");

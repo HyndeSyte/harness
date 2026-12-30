@@ -1071,7 +1071,7 @@ health thing's decision and sheet, and the older `/area/health` and an item's sh
 the same lock (Amounts of money, below). It asks for the passkey the device already answers with, by its id and
 with verification required, and checks the site, the question, the passkey and the "present" and "verified" marks in what
 comes back. No new key, nothing stored, and nothing is sent anywhere. Open is held in memory: closing the site shuts it, and so do
-two minutes away, and this device's passkey going or changing. The message to Cain about a health item is behind it too, and what
+two minutes away, five minutes in view with no touch, key, scroll or pointer move, and this device's passkey going or changing. The message to Cain about a health item is behind it too, and what
 he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button. With no passkey on the device it says so and stays shut;
 there is no other way in. A locked page is given nothing of what it hides. While the site is out of sight and the lock is open, a
 plain cover hides the page, so the phone's app switcher has only that to picture, if the browser draws it in time.

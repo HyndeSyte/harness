@@ -1,6 +1,7 @@
 // The lock on what is private: health, and whatever on his list or in a question of Cain's isn't marked free of amounts of
 // money (src/sums.ts, src/asks.ts). It opens with the passkey this device already answers with, and Face ID or Windows Hello
-// must have said yes. Open is held in memory only: closing the site or two minutes away from it shuts it again.
+// must have said yes. Open is held in memory only: closing the site, two minutes away from it, or five in view with nothing
+// touched shuts it again.
 //
 // What it is for: someone holding his phone while it is unlocked. What it is not: a guard on the list itself. The list is
 // opened on the device with the device's own key, before this lock is asked, so someone who can run code in this browser,
@@ -11,6 +12,7 @@ import { useSyncExternalStore } from "react";
 import { fromBase64url, RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
 
 export const AWAY_MS = 2 * 60_000;
+export const QUIET_MS = 5 * 60_000;
 export const isLocked = (area: string | null | undefined) => area === "health";
 
 // One passkey, asked for by its id, with Face ID or Windows Hello required.
@@ -119,5 +121,52 @@ export function watchAway(color: () => string): () => void {
     window.removeEventListener("pagehide", out);
     window.removeEventListener("pageshow", back);
     document.getElementById(COVER)?.remove();
+  };
+}
+
+const SIGNS = ["pointerdown", "pointermove", "touchstart", "touchmove", "wheel", "scroll", "keydown", "input"];
+const JUMP_MS = 5_000; // a clock put right by a moment is no reason to shut
+// Watches the open lock while the page is in view: five minutes with no touch, key, scroll or pointer move shuts it, and
+// anything typed stays. Both clocks are read, since a laptop that slept with the page in view stopped its timers and maybe
+// one clock. A sign of him that comes after that shuts it first, so the touch that wakes the screen finds it shut.
+export function watchQuiet(): () => void {
+  let last = { wall: 0, steady: 0 };
+  let at = ""; // where the pointer was: a browser can say it moved when only the page under it did
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const start = () => {
+    clearTimeout(timer);
+    if (state !== "open" || document.visibilityState === "hidden") return;
+    last = { wall: Date.now(), steady: performance.now() };
+    timer = setTimeout(look, QUIET_MS);
+  };
+  const quiet = () => {
+    const wall = Date.now() - last.wall;
+    return wall < -JUMP_MS ? QUIET_MS : Math.max(wall, performance.now() - last.steady);
+  };
+  const look = () => {
+    const since = quiet();
+    if (since >= QUIET_MS) return shut();
+    timer = setTimeout(look, QUIET_MS - since);
+  };
+  const sign = (e: Event) => {
+    if (e.type === "pointermove" && e instanceof MouseEvent) {
+      const now = `${e.screenX} ${e.screenY}`;
+      if (now === at) return;
+      at = now;
+    }
+    if (state !== "open" || document.visibilityState === "hidden") return;
+    if (quiet() >= QUIET_MS) return shut();
+    last = { wall: Date.now(), steady: performance.now() };
+  };
+  // Out of sight is watchAway's to count. Coming back in time is him, so it starts again.
+  const heard = hear(start);
+  document.addEventListener("visibilitychange", start);
+  SIGNS.forEach((s) => window.addEventListener(s, sign, { capture: true, passive: true }));
+  start();
+  return () => {
+    clearTimeout(timer);
+    heard();
+    document.removeEventListener("visibilitychange", start);
+    SIGNS.forEach((s) => window.removeEventListener(s, sign, { capture: true }));
   };
 }
