@@ -19,7 +19,7 @@ import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene
 import { linkRead } from "../feed/core.ts";
 import { LATER_FILE, SURFACE_FILE } from "../surface/export/lib.ts";
 import { LIFE_PATH } from "./things.ts";
-import { SITE, SITE_ID } from "./site.ts";
+import { SITE, SITE_ID, takenName } from "./site.ts";
 
 export type Config = {
   remote: string; dir: string; queue: string; outcomes: string; relay: string;
@@ -214,11 +214,12 @@ function pending(cfg: Config): Pending[] {
   mkdirSync(cfg.queue, { recursive: true });
   // Names starting with "." are still being written (record.sh copies, then renames).
   for (const name of jsonNames(cfg.queue)) {
-    const local = join(cfg.queue, name);
+    const taken = SITE_ID.test(name), local = join(cfg.queue, taken ? takenName(name) : name);
+    try { if (taken) renameSync(join(cfg.queue, name), local); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; throw e; }   // the link took it back
     const r = readRequest(local);
-    // The local queue is this machine's alone: what's in it is from Cain, or a tap on his site the link checked (./site.ts);
-    // never a note from Dane.
-    if (r.req && r.req.from !== "cain" && r.req.from !== SITE) r.error = "the local queue only takes requests from cain, or a tap on his site";
+    // The local queue is this machine's alone: from Cain, or a tap the link checked (./site.ts), never a note from Dane.
+    if (r.req && r.req.from !== (SITE_ID.test(r.req.id) ? SITE : "cain")) r.error = "the local queue only takes requests from cain, or his taps under site- ids";
     else if (r.req?.kind === "note") r.error = "notes come only from Dane's page";
     out.push({ ...(r.error ? { error: r.error, req: r.req } : r), local, name });
   }
@@ -495,8 +496,8 @@ const message = (o: Outcome) => o.state === "done"
 
 // Once GitHub has it: the status file for Cain's own requests, and what Cain must hear.
 function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefined, unreadable: boolean, more: string[] = []) {
-  // A tap on his site leaves its name here and how it ended, never which thing; its link tells him. Cain hears his line
-  // before the status file is there, so a stop between the two says it twice and never not at all.
+  // A tap logs its name and how it ended, never which thing; the link tells him. Cain's line goes before the status
+  // file, so a stop between the two says it twice, never not at all.
   if (local && o.from === SITE) {
     log(`${o.summary}: ${o.state}`);
     if (o.state === "done" && o.tell) relay(cfg, o.tell);
@@ -686,6 +687,8 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
     items.forEach((it, i) => {
       const o = outcomes[i];
       if (o) report(cfg, o, !!it.local, it.req, !!it.error, told.get(o.id));
+      // Only now: the link always finds what it filed, waiting, taken, or its outcome.
+      if (o && it.local) rmSync(it.local, { force: true });
       if (o && it.markBad) relay(cfg, MARK_FAILED_LINE);
     });
     for (const s of settled) report(cfg, s.o, s.local, s.req, false, told.get(s.o.id));
@@ -720,13 +723,13 @@ function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | n
   writeAtomic(stateFile(cfg), JSON.stringify(st));
   mkdirSync(cfg.outcomes, { recursive: true });
   items.forEach((it, i) => {
-    if (!it.local) return;
-    rmSync(it.local, { force: true });
-    const before = !outcomes[i] && it.req ? book.get(it.req.id) : undefined;
+    if (!it.local || outcomes[i]) return;
+    const before = it.req ? book.get(it.req.id) : undefined;
     if (before && !existsSync(outcomeFile(cfg, before.id))) {
       if (before.from === SITE && before.state === "done" && before.tell) relay(cfg, before.tell);
       writeFileSync(outcomeFile(cfg, before.id), JSON.stringify(before));
     }
+    rmSync(it.local, { force: true });
   });
 }
 

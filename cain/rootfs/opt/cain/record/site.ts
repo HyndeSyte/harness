@@ -1,45 +1,48 @@
-// A tap on his own list (surface/shared/act.ts), as the link files it with the keeper once it has checked it: the sender
-// `site`, with one thing op read at a base. Pure: the keeper (core.ts plan) reads and writes.
+// A tap on his own list (surface/shared/act.ts), as the link files it once checked: the sender `site`, with one thing op
+// read at a base. Pure: the keeper (core.ts plan) reads and writes.
 //
 // What must always be true:
-//   - Only this machine's own queue speaks for `site`, and it may change one thing, read at a base, and nothing else but
-//     that item's own row: closed when he ends the thing, put back when he takes that tap back.
-//   - His tap always lands on the thing. A row that can't move with it (held, a commitment still out, moved since) stays
-//     as it is, and whoever has it is told. No row is ever lost, copied twice, or put over a newer one.
-//   - Taking a tap back restores only what that tap moved: a Done row goes only when it is the very one the tap wrote.
-//   - What the keeper tells Cain names the item and the tap, never the thing's own words.
+//   - Only this machine's own queue speaks for `site`, and it may change one thing, as read, and that item's own row:
+//     closed when he ends the thing, put back when he takes that tap back.
+//   - A row that can't move with the thing (held, a commitment still out, moved since) stays as it is, and whoever has it
+//     is told. No row is ever lost, copied twice, or put over a newer one.
+//   - Taking a tap back restores only what it moved: a Done row goes only when it is the very one the tap wrote.
+//   - What Cain is told names the item and the tap, never the thing's words.
 import { ACTS, type Act } from "../surface/shared/act.ts";
 import { closeRow, inDone, openAnyCase, putBack, shortDate, type Commitments, type Holds } from "./core.ts";
 import { laterRows, type ThingOp } from "./things.ts";
 
 export const SITE = "site";
-export const SITE_ID = /^site-/i;                       // its request ids: nobody else's
+export const SITE_ID = /^site-/i;                       // its request ids
+// The keeper takes one by this one rename, before it reads it; the link takes one back by removing its first name
+// (link/act.ts). So only one of the two can happen.
+export const takenName = (file: string) => file.replace(/(\.taken)?\.json$/, ".taken.json");
 export const TAP_EVIDENCE = "his tap on his site, ";
 const SETS = ["who", "whom", "when", "back", "next", "choice", "end", "ended", "moved"];
-const ITEM_THING = /^P\d+$/;                            // an item's thing: one put off (L) or with no item (N) has no open row
+const ITEM_THING = /^P\d+$/;                            // one put off (L) or with no item (N) has no open row
 
-// Where a row was before a tap ended its thing, as its line stood, and the Done row that tap wrote.
+// The row a tap moved, as its line stood, and the Done row that tap wrote.
 export type RowWas = { list: "open" | "later"; line: string; done?: string };
-// What a done tap leaves for taking it back: the thing's hash as it now stands, and the row it moved.
+// For taking a tap back: the thing's hash as it now stands, and that row.
 export type Tapped = { now: string; row?: RowWas };
 export type SiteOp = Extract<ThingOp, { item: string }> & { act: Act["act"]; at: string; row?: RowWas };
 
 export const siteSummary = (act: string) => `A tap on his site: ${act}`;
 
-// What is wrong with a request from `site`, before the record is read.
 export function siteProblem(j: any): string | null {
   const o = j.ops?.[0];
   if (j.kind !== "change" || !Array.isArray(j.ops) || j.ops.length !== 1 || o?.op !== "thing") return "site may send one thing op and nothing else";
-  if (typeof o.item !== "string" || o.new !== undefined || o.was !== undefined || typeof o.base !== "string") return "site changes one thing, by its id and at its base";
+  if (typeof o.item !== "string" || o.new !== undefined || o.was !== undefined || typeof o.base !== "string") return "site changes one thing, at its base";
   if (!ACTS.includes(o.act) || j.summary !== siteSummary(o.act)) return "site names the tap, and says no more";
   if (typeof o.at !== "string" || new Date(Date.parse(o.at) || 0).toISOString() !== o.at) return "site gives the tap's time";
   const odd = Object.keys(o.set ?? {}).find((k) => !SETS.includes(k));
   if (odd !== undefined) return `site can't set ${/^[A-Za-z]{1,20}$/.test(odd) ? odd : "that"}`;
+  if (o.act !== "undo" && (o.set?.end ?? "") !== (o.act === "done" || o.act === "gone" ? o.act : "")) return "site ends a thing by done or gone alone";
   const r = o.row;
   if (r === undefined) return null;
   const line = (v: unknown) => typeof v === "string" && /^\|[^\u0000-\u001f\u007f\u2028\u2029]*\|\s*$/.test(v) && v.length <= 40_000;
   if (o.act !== "undo" || !r || typeof r !== "object" || !["open", "later"].includes(r.list) || !line(r.line)
-    || (r.done !== undefined && !line(r.done))) return "site puts a row back only as it was, and only to take a tap back";
+    || (r.done !== undefined && !line(r.done))) return "site puts a row back only as it was, to take a tap back";
   return null;
 }
 
@@ -47,20 +50,18 @@ const when = (iso: string, tz: string) => new Intl.DateTimeFormat("en-US", { mon
   .format(new Date(iso)).replace(/\u202f/g, " ");
 
 export type SiteRows = {
-  pending?: string; later?: string;   // the lists with the row moved
-  row?: RowWas;                       // what it moved, for taking it back
-  note?: string;                      // for the session that holds the item
-  tell?: string;                      // for Cain
+  pending?: string; later?: string; row?: RowWas;   // the lists with the row moved, and that row
+  note?: string; tell?: string;                     // for the session that holds the item; for Cain
 };
 
-// The row that goes with a tap. pending, later, store: the record's own (store null: it can't be read).
+// The row that goes with a tap. store null: it can't be read.
 export function siteRows(o: SiteOp, pending: string | null, later: string | null, holds: Holds, store: Commitments | null, now: Date, tz: string): SiteRows {
   const id = o.item, h = holds[id], held = h ? ` ${id} is held by ${h.holder}.` : "";
   const open = openAnyCase(pending, id), off = laterRows(later)?.get(id);
   if (o.act === "take") return { tell: `Dane gave you ${id} with a tap on his site.${held} Read it in state/life.json and start on it.` };
   if (o.act === "pick") return { tell: `Dane chose an answer for ${id} on his site.${held} Its next step in state/life.json is his choice: start on it.` };
   if (o.act === "done" || o.act === "gone") {
-    // One put off: the keeper takes its line out of state/later.md with the thing's end (core.ts).
+    // One put off: its line leaves state/later.md with the thing's end (core.ts).
     if (!open.length) return off ? { row: { list: "later", line: later!.split("\n")[off.line].replace(/\r$/, "") } } : {};
     const said = `Dane ended ${id} on his site (${o.act})`;
     if (h) return h.holder === "cain" ? { tell: `${said}. You hold it, so its row is still open: stop, and close it.` }
