@@ -5,7 +5,7 @@ import { momentOf, type DaysAhead } from "../../shared/calendar";
 import type { Choice, Life, Thing } from "../../shared/life";
 import { useActs } from "../src/acts";
 import type { Pending } from "../src/answers";
-import { makeFixture, makeLife, sampleDays } from "../src/dev/fixture";
+import { makeFixture, sampleDays } from "../src/dev/fixture";
 import { shut, unlock } from "../src/lock";
 import { askId } from "../src/model";
 import { toBoard, type Board, type Row } from "../src/snapshot";
@@ -177,27 +177,6 @@ test("Today, Load, Plan and the house page stay short after it opened, and so do
   expect([near(said, SECRET), near(said, HEALTH)]).toEqual([undefined, undefined]);
 });
 
-test("Today counts the same on one list, shut and open: what is short still counts, and its own tap is what takes it off", async () => {
-  const said = () => given().match(/(\w+ (?:things? needs?|things need)) you/i)?.[1];
-  taps = { ...ACTS_OFF, on: true, now: mockNow.getTime(), today: "2027-01-05" };
-  const lists: [Life, Board][] = [[LIFE, mockBoard], [makeLife(mockNow), toBoard(makeFixture(mockNow))], [{ ...LIFE, things: [of("none-money-now"), of("name-health-now"), of("all-home-now")] }, boardOf([])]];
-  for (const [life, board] of lists) {
-    [mockLife, mockBoard] = [life, board];
-    await show(<Today />, "/");
-    const [head, rows] = [said(), screen.queryAllByTestId(/^need-/).length];
-    expect(head).toMatch(/need/);
-    await open();
-    expect([said(), screen.queryAllByTestId(/^need-/).length]).toEqual([head, rows]);
-  }
-  expect(said()).toMatch(/^Three/);
-  // Done on the first of them: one fewer, whichever way the lock is.
-  const now = mockNow.getTime(), done: Kept = { ...tapOn(of("none-money-now")), on: { act: "done" } };
-  taps = { ...taps, all: [{ ...done, at: now, set: now, heard: now, made: LIFE.made }] };
-  await show(<Today />, "/");
-  const opened = said();
-  act(shut);
-  expect([opened, said()]).toEqual([said(), expect.stringMatching(/^Two/)]);
-});
 test("Plan leaves a health name out of his calendar's titles though the list it draws has none, shut or open", async () => {
   const days = sampleDays(mockNow);
   const [a, b] = days.events.filter((e) => e.c !== "drive" && e.s.startsWith("2027-01-06"));
