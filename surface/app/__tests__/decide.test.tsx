@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Life } from "../../shared/life";
+import { ACTS_OFF, ActsContext, type Acts } from "../src/acts";
 import { amount, around, decideHead, grid, safeLine, whoseLine } from "../src/decide";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import type { One } from "../src/life";
@@ -14,6 +15,7 @@ const mockBoard = toBoard(makeFixture(mockNow));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));
 let mockLife: Life;
 jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: "open", body: mockLife, reason: null, offline: false, busy: false, refresh: async () => {} }, things: mockLife.things }) }));
+let acts: Acts = ACTS_OFF;
 
 import Decide from "../src/app/decide/[k]";
 import { SheetProvider } from "../src/sheet";
@@ -29,12 +31,15 @@ const show = (t: One) => {
     <SafeAreaProvider>
       <ToastProvider>
         <SheetProvider>
-          <Decide />
+          <ActsContext.Provider value={acts}>
+            <Decide />
+          </ActsContext.Provider>
         </SheetProvider>
       </ToastProvider>
     </SafeAreaProvider>,
   );
 };
+beforeEach(() => void (acts = ACTS_OFF));
 afterEach(cleanup);
 
 test("Cain's pick is in the title, marked in the options, with why; no button when none can be sent", () => {
@@ -61,6 +66,26 @@ test("what is Cain's to prepare is still his to choose, with what Cain is findin
   expect(screen.getAllByTestId(/^bar-cost-/)).toHaveLength(3);
   expect(screen.getByTestId("cost-1").textContent).toBe("$1,500 to $2,100");
   expect(screen.getByTestId("good-1").textContent).toBe("Nothing noted");
+});
+test("each option is a button, then none of these and another day, in the words on the page", () => {
+  const did = jest.fn(async () => "kept" as const);
+  acts = { ...ACTS_OFF, on: true, held: () => false, tap: did };
+  const t = of("Winter hay");
+  show(t);
+  expect(within(screen.getByTestId("picks")).getAllByRole("button").map((b) => b.textContent)).toEqual([...t.choice!.opts.map((o) => o.t), "None of these"]);
+  expect(screen.queryByTestId("act-done")).toBeNull();
+  act(() => void fireEvent.click(screen.getByTestId("pick-1")));
+  act(() => void fireEvent.click(screen.getByTestId("pick-none")));
+  expect(screen.getByTestId("act-later").textContent).toBe("Ask me on a day");
+  act(() => void fireEvent.click(screen.getByTestId("act-later")));
+  act(() => void fireEvent.click(within(screen.getByTestId("days")).getByText("Tomorrow")));
+  expect(did.mock.calls).toEqual([[{ act: "pick", pick: "1" }, t.k], [{ act: "pick", pick: "none" }, t.k], [{ act: "later", day: "2027-01-06" }, t.k]]);
+});
+test("two options that read the same are told apart by their place", () => {
+  acts = { ...ACTS_OFF, on: true, held: () => false };
+  const t = of("Winter hay");
+  show({ ...t, choice: { ...t.choice!, opts: [{ t: "Plan" }, { t: "Plan" }] } });
+  expect([0, 1].map((i) => screen.getByTestId(`pick-${i}`).textContent)).toEqual(["Choice 1: Plan", "Choice 2: Plan"]);
 });
 test("one that ended, or has no question, asks nothing", () => {
   const over: One = { ...of("Winter hay"), end: "done", ended: today };

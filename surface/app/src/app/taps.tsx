@@ -1,0 +1,68 @@
+import { StyleSheet, View } from "react-native";
+import { canUndo } from "../act-keep";
+import { tapLine } from "../act-say";
+import { useActs } from "../acts";
+import { todayAt } from "../calendar";
+import { inSight } from "../components/Acts";
+import { NoList } from "../components/NoList";
+import { Button, Page } from "../components/Page";
+import { Say } from "../components/Say";
+import { useNow } from "../data";
+import { onDay } from "../life";
+import { useThings } from "../life-now";
+import { useLock } from "../lock";
+import { useLook } from "../look";
+import { titled } from "../sums";
+
+// What he tapped here in the last month, newest first, each with its way back for as long as there is one. One on health
+// is here only while the lock is open; that there may be some is said the same way whether there are any or not.
+export default function Taps() {
+  const acts = useActs();
+  const look = useLook();
+  const lock = useLock();
+  const now = useNow();
+  const { live, things } = useThings();
+  if (!live.body || !things) return <NoList live={live} name="Your last taps" testID="taps-page" />;
+  const { tz } = live.body;
+  const today = todayAt(live.body, now);
+  // One that was undone says so in its own place, so the undo itself isn't a second row.
+  const list = inSight(acts.all, lock).filter((r) => r.on.act !== "undo" || r.state !== "applied");
+  const when = (at: number) => {
+    const day = new Date(at).toLocaleDateString("en-CA", { timeZone: tz });
+    const time = new Date(at).toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
+    return `${day === today ? "today" : onDay(day, today)}, ${time}`;
+  };
+  return (
+    <Page finding={list.length ? "Your last taps" : "No taps to show"} sub="On this device, in the last 30 days. Each can be undone until something else is done to it." testID="taps-page">
+      <View style={styles.list}>
+        {list.map((r, i) => {
+          const name = titled(r.thing.t);
+          return (
+            <View key={r.id} style={[styles.row, { borderColor: look.line, borderBottomWidth: i === list.length - 1 ? 0 : 1 }]} role="group" aria-label={name} testID={`tap-${i}`}>
+              <View style={styles.words}>
+                <Say as="ask">{name}</Say>
+                <Say role="status" aria-live="polite">{tapLine(r, acts.all, acts.now, today, things.find((t) => t.k === r.thing.k))}</Say>
+                <Say as="quiet" color={look.mute}>
+                  {`Tapped ${when(r.at)}`}
+                </Say>
+              </View>
+              {canUndo(r, acts.all, acts.now) ? <Button name="Undo" label={`Undo: ${name}`} onPress={() => void acts.undo(r)} testID={`tap-${i}-undo`} /> : null}
+            </View>
+          );
+        })}
+      </View>
+      {lock === "open" ? null : (
+        <Say as="quiet" color={look.mute} style={styles.note} testID="taps-health">
+          Taps on health show once you open Health.
+        </Say>
+      )}
+    </Page>
+  );
+}
+
+const styles = StyleSheet.create({
+  list: { marginTop: 8 },
+  row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 14, paddingVertical: 14 },
+  words: { flexGrow: 1, flexShrink: 1, flexBasis: 200, gap: 2 },
+  note: { marginTop: 16 },
+});

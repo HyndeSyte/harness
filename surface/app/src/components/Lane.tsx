@@ -8,6 +8,7 @@ import { thin, useLook, type AreaId } from "../look";
 import { isLocked, useLock } from "../lock";
 import type { Mark } from "../part";
 import type { Duty } from "../../../shared/life";
+import { ActRow } from "./Acts";
 import { Icon } from "./Icon";
 import { OpenRow } from "./Page";
 import { Press } from "./Press";
@@ -116,8 +117,12 @@ function FullRow({ lane, today, onThing, onPart }: RowOf) {
   );
 }
 
-export function Row({ t, today, onThing, last = false, moveSaid, dot = false }: { t: One; today: string; moveSaid?: boolean; dot?: boolean; onThing: (t: One) => void; last?: boolean }) {
-  return <OpenRow name={t.t} under={thingLine(t, today, moveSaid)} mark={dot ? <Dot a={t.a} /> : null} last={last} onPress={() => onThing(t)} testID={`thing-${t.k}`} />;
+export function Row({ t, today, onThing, last = false, moveSaid, dot = false, gone }: { t: One; today: string; moveSaid?: boolean; dot?: boolean; onThing: (t: One) => void; last?: boolean; gone?: boolean }) {
+  return (
+    <ActRow t={t} today={today} last={last} gone={gone}>
+      {(end) => <OpenRow name={t.t} under={thingLine(t, today, moveSaid)} mark={dot ? <Dot a={t.a} /> : null} last={end} onPress={() => onThing(t)} testID={`thing-${t.k}`} />}
+    </ActRow>
+  );
 }
 function Group({ name, children }: { name: string; children: ReactNode }) {
   return (

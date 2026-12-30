@@ -1,6 +1,7 @@
 import { useRouter } from "expo-router";
 import { StyleSheet, View } from "react-native";
 import { todayAt } from "../calendar";
+import { TapsRow } from "../components/Acts";
 import { Key, LaneRow } from "../components/Lane";
 import { NoList, OldList } from "../components/NoList";
 import { OpenRow, Page, useContent } from "../components/Page";
@@ -25,6 +26,7 @@ export default function Load() {
   if (!body || !things)
     return (
       <NoList live={live} name="Load" testID="load">
+        <TapsRow />
         {older}
       </NoList>
     );
@@ -48,6 +50,7 @@ export default function Load() {
       )}
       <View style={{ borderTopWidth: 1, borderColor: look.line }}>
         {rows.some((l) => l.a !== "health" && l.aside.length) ? <OpenRow name="Everything set aside" under="It asks for nothing until its day comes" onPress={() => router.push("/aside/all")} testID="aside-all" /> : null}
+        <TapsRow />
         {older}
       </View>
     </Page>

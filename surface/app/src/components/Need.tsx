@@ -4,10 +4,11 @@ import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAnswering } from "../answering";
 import { rowStatus } from "../answers";
-import type { Need } from "../life";
+import type { Need, One } from "../life";
 import { useLook } from "../look";
 import { waitLine } from "../model";
 import type { AnswerResult, Row } from "../snapshot";
+import { ActRow } from "./Acts";
 import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
 
@@ -17,7 +18,7 @@ export interface Act {
   onPress: () => void;
 }
 
-export function NeedRow({ need, row, results, now, open, acts, last }: { need: Need; row?: Row; results?: readonly AnswerResult[]; now: Date; open?: () => void; acts?: readonly Act[]; last: boolean }) {
+export function NeedRow({ need, row, results, now, open, acts, thing, today, last }: { need: Need; row?: Row; results?: readonly AnswerResult[]; now: Date; open?: () => void; acts?: readonly Act[]; thing?: One; today: string; last: boolean }) {
   if (row) return <AskRow need={need} row={row} results={results} now={now} last={last} />;
   if (acts?.length)
     return (
@@ -29,6 +30,7 @@ export function NeedRow({ need, row, results, now, open, acts, last }: { need: N
         </View>
       </Plain>
     );
+  if (open && thing) return <ActRow t={thing} today={today} last={last}>{(end) => <OpenRow name={need.title} under={need.line} onPress={open} last={end} testID={`need-${need.id}`} />}</ActRow>;
   if (open) return <OpenRow name={need.title} under={need.line} onPress={open} last={last} testID={`need-${need.id}`} />;
   return <Plain need={need} last={last} />;
 }

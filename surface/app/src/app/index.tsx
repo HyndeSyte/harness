@@ -6,6 +6,7 @@ import { useAnswering } from "../answering";
 import { PART, askArea, useShut } from "../asks";
 import { directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
 import { useCalendar } from "../calendar-live";
+import { ActRow, TapsRow } from "../components/Acts";
 import { AlertNotes, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
 import { NeedRow, type Act } from "../components/Need";
@@ -117,7 +118,7 @@ export default function Today() {
       ) : null}
       {board ? <AnswerBlock rows={rows} results={board.answers} now={now} shut={behind} gapBelow /> : null}
       {shown.map((n, i) => (
-        <NeedRow key={n.id} need={withLine(n)} row={n.from === "ask" && !cut(n) ? rows.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} acts={actsOf(n)} last={i === shown.length - 1 && !rest.length} />
+        <NeedRow key={n.id} need={withLine(n)} row={n.from === "ask" && !cut(n) ? rows.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} acts={actsOf(n)} thing={n.from === "thing" ? things?.find((t) => t.k === n.ref) : undefined} today={today} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
       {more && board?.dmLink ? <OpenRow name={moreInDiscord(more)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
@@ -134,7 +135,9 @@ export default function Today() {
         <>
           <Head>Good for today</Head>
           {good.map((t, i) => (
-            <OpenRow key={t.k} name={t.t} under={dueLine(t, today)} last={i === good.length - 1} onPress={() => goThing(t)} testID={`good-${t.k}`} />
+            <ActRow key={t.k} t={t} today={today} last={i === good.length - 1}>
+              {(end) => <OpenRow name={t.t} under={dueLine(t, today)} last={end} onPress={() => goThing(t)} testID={`good-${t.k}`} />}
+            </ActRow>
           ))}
         </>
       ) : null}
@@ -201,6 +204,7 @@ export default function Today() {
           {gaps}
         </>
       )}
+      <TapsRow />
     </Page>
   );
 }

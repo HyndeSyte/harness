@@ -17,11 +17,15 @@ const mockBoard = { board: null, condition: "ready", reason: null, refreshing: f
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ ...mockBoard, now: new Date() }) }));
 
 import { ACTS_OFF, ActsContext, type Acts, useActs } from "../src/acts";
+import AsidePage from "../src/app/aside/[id]";
+import Decide from "../src/app/decide/[k]";
+import Load from "../src/app/load";
+import Taps from "../src/app/taps";
 import { TapBar } from "../src/components/Acts";
 import { ThingSheet } from "../src/components/Thing";
 import { SampleActs } from "../src/dev/acts";
 import { makeLife } from "../src/dev/fixture";
-import { shut } from "../src/lock";
+import { shut, unlock } from "../src/lock";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
@@ -123,8 +127,93 @@ describe("on the pages", () => {
     click("tap-undo");
     await said("tap-line", /^Undone/);
   }, 20_000);
-  const farm = of("Fence by the gate");
+  test("a row on Load: Sending in the row, then the line under the page with Undo", async () => {
+    const t = of("Fence by the gate");
+    render(wrap(<Load />));
+    await ready();
+    expect(screen.queryByTestId("taps")).toBeNull();
+    click("lane-farm-open");
+    click(`act-${t.k}`);
+    await said(`act-${t.k}-line`, ACT_SENDING);
+    await said("tap-bar-line", `${t.t}: Done.`);
+    expect(screen.queryByTestId(`thing-${t.k}`)).toBeNull();
+    expect(screen.getByTestId("taps")).toBeTruthy();
+    click("tap-bar-undo");
+    await waitFor(() => expect(screen.getByTestId(`act-${t.k}`)).toBeTruthy(), { timeout: 5000 });
+  }, 20_000);
+  test("set aside: bring back and let go in the row", async () => {
+    mockK = "all";
+    mockPath = "/aside/all";
+    render(wrap(<AsidePage />));
+    await ready();
+    const rows = screen.getAllByTestId(/^gone-/);
+    expect(rows.length).toBeGreaterThan(0);
+    const k = rows[0].getAttribute("data-testid")!.slice(5);
+    expect([screen.getByTestId(`act-${k}`).textContent, rows[0].textContent]).toEqual(["Bring back", "Let go"]);
+    click(`act-${k}`);
+    await said("tap-bar-line", /Back on your list\.$/);
+    click("tap-bar-undo");
+    await waitFor(() => expect(screen.getByTestId(`act-${k}`)).toBeTruthy(), { timeout: 5000 });
+  }, 20_000);
+  test("none of these: Cain is told, and the options stay", async () => {
+    const t = of("Winter hay");
+    mockK = t.k;
+    mockPath = `/decide/${t.k}`;
+    render(wrap(<Decide />));
+    await ready();
+    click("pick-none");
+    await said("tap-line", "You said none of these. Cain has been told.");
+    expect(screen.queryByTestId("pick-none")).toBeNull();
+    expect(screen.getByTestId("pick-0")).toBeTruthy();
+    // Said by the page itself, so not a second time under it.
+    expect(screen.queryByTestId("tap-bar")).toBeNull();
+  }, 20_000);
+
+  test("with nothing to say, the lines it will be said on take no room", async () => {
+    mockK = of("Fence by the gate").k;
+    render(wrap(<Decide />));
+    await ready();
+    for (const id of ["tap-line", "tap-bar-line"]) {
+      const line = screen.getByTestId(id);
+      expect([line.textContent, getComputedStyle(line).flexBasis]).toEqual(["", expect.not.stringContaining("px")]);
+    }
+  });
+
+  const health = life.things.find((t) => t.a === "health")!, farm = of("Fence by the gate");
+  const rec = (t: Thing, o: Partial<Kept> = {}): Kept => kept({ id: t.k, thing: t, at: Date.now(), state: "waiting", ...o });
   const acts = (...all: Kept[]): Acts => ({ ...ACTS_OFF, on: true, all, now: Date.now(), today: new Date().toISOString().slice(0, 10), held: () => false });
+  test("a health tap is nowhere while the lock is shut, and here once it is open", async () => {
+    mockPath = "/";
+    render(wrap(<Taps />, acts(rec(health))));
+    expect(document.body.textContent).not.toContain(health.t);
+    expect([screen.queryByTestId("tap-bar"), screen.queryByTestId("tap-0")]).toEqual([null, null]);
+    expect(screen.getByTestId("taps-health").textContent).toBe("Taps on health show once you open Health.");
+    await act(() => unlock(async () => true));
+    expect(screen.getByTestId("tap-0").textContent).toContain(health.t);
+    expect(screen.getByTestId("tap-bar-line").textContent).toContain(ACT_SENDING);
+    act(shut);
+    expect(document.body.textContent).not.toContain(health.t);
+  });
+  test("that health taps may exist is said the same with none, and the way to the list isn't drawn for them alone", () => {
+    render(wrap(<Taps />, acts()));
+    expect(screen.getByTestId("taps-health").textContent).toBe("Taps on health show once you open Health.");
+    cleanup();
+    render(wrap(<Load />, acts(rec(health))));
+    expect(screen.queryByTestId("taps")).toBeNull();
+  });
+  test("no amount in the line, the list or a button's name", async () => {
+    await act(() => unlock(async () => true));
+    const bill = rec({ ...farm, k: "bill", a: "money", t: "Pay $90 for feed" }, { state: "applied", heard: Date.now(), done: "x" });
+    render(wrap(<Taps />, acts(bill)));
+    const words = [document.body.textContent, ...[...document.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label"))].join(" ");
+    expect(words).toContain("for feed");
+    expect(words).not.toContain("90");
+  });
+  test("an App that takes no taps: no button, no line, no list", () => {
+    render(wrap(<><Load /><ThingSheet k={farm.k} /></>, { ...acts(), on: false }));
+    click("lane-farm-open");
+    expect(screen.queryAllByTestId(/^(act|gone|pick)-|^thing-acts$|^taps$|^tap-bar$/)).toEqual([]);
+  });
   test("a tap the device couldn't keep says it wasn't sent, with its buttons still there", () => {
     render(wrap(<ThingSheet k={farm.k} />, { ...acts(), full: farm.k }));
     expect(screen.getByTestId("tap-line").textContent).toBe("This device couldn't save a copy, so nothing was sent.");

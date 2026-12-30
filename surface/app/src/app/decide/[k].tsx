@@ -2,6 +2,7 @@ import { useLocalSearchParams } from "expo-router";
 import { useContext } from "react";
 import { StyleSheet, View } from "react-native";
 import { todayAt } from "../../calendar";
+import { ThingActs } from "../../components/Acts";
 import { Dot } from "../../components/Lane";
 import { LockedPage, LockedSums } from "../../components/Lock";
 import { NoList, OldList } from "../../components/NoList";
@@ -52,11 +53,13 @@ export default function Decide() {
           ))}
         </View>
       ) : null}
+      {c ? null : <ThingActs t={t} today={today} />}
       <View style={two ? styles.split : null}>
         {c ? (
           <View style={two ? styles.wide : null}>
             <Options t={t} />
             <LockedSums of={[t]} />
+            <ThingActs t={t} today={today} choose />
           </View>
         ) : null}
         <View style={two ? styles.side : null}>
