@@ -20,7 +20,7 @@ let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 let mockLife: Life | null = null;
 let mockLive: unknown = null;
-jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive ?? { state: "off", body: null }, things: mockLife && mockLife.things }) }));
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive ?? { state: "off", body: null }, things: mockLife && mockLife.things }), useWhole: () => mockLife?.things ?? null }));
 
 import Today from "../src/app/index";
 import { SheetProvider } from "../src/sheet";
@@ -214,7 +214,7 @@ describe("the page", () => {
     expect(text("needs-head")).toBe("What needs you isn't here yet");
   });
   const link = "https://discord.com/channels/@me/111111111111111111/222222222222222222";
-  const ask = (words: string) => ({ ...toBoard(makeFixture(now)), items: [], waiting: [{ text: words, link, posted: now.toISOString(), item: null }] });
+  const ask = (words: string) => ({ ...toBoard(makeFixture(now)), items: [], waiting: [{ text: words, link, posted: now.toISOString(), item: null, offer: { card: link.split("/").pop()!, rev: "0123456789abcdef", choices: ["Yes", "No"].map((label) => ({ label, strong: false })) } }] });
   const thing = (over: object) => ({ ...makeLife(now), things: [{ k: "form", t: "Post the form", a: "farm" as const, who: "me" as const, when: "later" as const, ...over }] });
   const NEED = /^need-(thing|ask|private)-[^-]+$/;
   test("a question of Cain's that is a thing's own is one row with the day; any other is only that there is one", () => {
@@ -233,6 +233,15 @@ describe("the page", () => {
       expect(document.body.textContent).not.toContain("Post the form?");
       expect(text("need-ask-locked")).toContain("Cain has a question");
     }
+  });
+  test("one that is locked and its own thing are one row too, with the day; another thing keeps its own", () => {
+    const own = { shows: "name" as const, choice: { q: "Post the form?", opts: [{ t: "Yes" }, { t: "No" }] }, when: "now" as const, by: "2027-01-06" };
+    show(daysOf([]), { board: { board: ask("Post the form?") }, life: thing(own) });
+    expect(screen.getAllByTestId(NEED)).toHaveLength(1);
+    expect(text("need-ask-locked")).toMatch(/^Cain has a question.*Due tomorrow/);
+    show(daysOf([]), { board: { board: ask("Post the other form?") }, life: thing(own) });
+    expect(screen.getAllByTestId(NEED)).toHaveLength(2);
+    expect(text("need-ask-locked")).not.toContain("Due");
   });
   test("a failure of the board is never hidden by one of the calendar, and the age is the older one's", () => {
     const old = { condition: "failed" as const, reason: "slow" as const, made: momentOf(now.getTime() - 5 * 86_400_000) };
