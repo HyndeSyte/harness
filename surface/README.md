@@ -1114,20 +1114,26 @@ The words and the lines are worked out in `app/src/house.ts` from the sealed rea
 
 ### Amounts of money
 
-`app/src/sums.ts` takes every amount out of the life list before a screen is given it: a `cost` goes whole and reads "Locked", and
-"$400", "$20-35" or "300 dollars" anywhere else in a thing's words reads "[amount]".
-`app/src/amounts.ts` finds them by shape: a number with a currency's symbol, code or word on either side, and any bare number tied
-to one ("$20 or 35", "between 20 and $35"). Unclear counts as money; "$400 to 2 vendors" keeps its vendors, as it goes down.
+`app/src/sums.ts` takes every amount out of the life list before a screen is given it. Which number is the amount can't be told
+from its shape, so nothing tries to: the lock fails closed.
+
+- **The whole thing is asked once** (`ofMoney`): it speaks of money when it is Money's, has a `cost`, or any words in it, its options'
+  too, have a currency's sign or code or a word of money (dollars, cash, pay, price, bill, fee and the like: `app/src/amounts.ts`).
+- **Then every number in all its words goes**, digits or words, dates and counts too: "Pay $400 by 7/14" reads "Pay [amount] by
+  [amount]". A `cost` goes whole and reads "Locked". Days, clocks and keys in their own fields stay.
+- **A thing that doesn't is never changed.** So a number in one that nowhere says money, isn't Money's and has no cost still shows
+  ("Give the neighbor 350"), and so does one spelled in another language.
+
 While a choice has amounts behind the lock its options can read the same, so it has no buttons (`isBlind`), and the unlock stands there.
-A title, a row's line or an option never has a bracket: `bare` drops the amount and the words that only led to it ("Sample plan:
+`useActs` (`app/src/acts.ts`), where every button comes from, holds to that, again as he taps.
+A title, a row's line or an option never has a bracket: `bare` drops the number and the words that only led to it ("Sample plan:
 $7 or $9" is "Sample plan"), and `titled` falls back to the next step, then to "A money choice". Only a page that asks (`useThings(true)`)
 gets them, and only while the lock is open: `/part/money`, a thing's own sheet and its decision. Each has a "The amounts are locked" card with
 the button. Today, Load and `/house` never ask, so nothing they show or read out has one, open or not.
 
 - `/part/money` is what is to decide, then bills and other days, then the rest of his, what Cain has, and what else on
   the list has a cost (never a Health thing). It adds nothing up, and says that balances and spending aren't there.
-- **Outside it:** a question of Cain's (on Today too), the calendar, his mail, Cain's answers and the older pages show what was written, amounts and all. An amount in words
-  ("four hundred") is only caught in a `cost`.
+- **Outside it:** a question of Cain's (on Today too), the calendar, his mail, Cain's answers and the older pages show what was written, amounts and all.
 
 ### The look
 

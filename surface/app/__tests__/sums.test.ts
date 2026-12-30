@@ -1,57 +1,121 @@
 import type { Thing } from "../../shared/life";
 import { laid } from "../src/life";
-import { bare, costLine, hidden, hiddenDuty, hide, isBlind, isHidden, moneyOf, titled } from "../src/sums";
+import { bare, costLine, hidden, hiddenDuty, hide, isBlind, isHidden, moneyOf, ofMoney, titled } from "../src/sums";
 
-// Taking amounts out of what is said, and what the list holds on money.
+// Taking amounts out of what is said, and what the list holds on money. Everything here is made up.
 const today = "2027-01-05";
 const thing = (t: string, over: Partial<Thing> = {}): Thing => ({ k: `made-up-${t.replace(/\W/g, "")}-0000000000`, t, a: "money", who: "me", when: "week", ...over });
 const ones = (...things: Thing[]) => laid({ things }, [], today);
 
-test.each([
-  ["Pay $400 by Friday", "Pay [amount] by Friday"],
-  ["$1,500 to $2,100 for the shed", "[amount] for the shed"],
-  ["$20-35 each", "[amount] each"],
-  ["about $1.2k", "about [amount]"],
-  ["-$40.50 back", "-[amount] back"],
-  ["300 dollars, or USD 40", "[amount], or [amount]"],
-  ["£12 and 15 euros", "[amount] and [amount]"],
-  ["$3 million", "[amount]"],
-])("%s", (said, left) => expect(hide(said)).toBe(left));
+const WORDS = "zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\\w+teen|(?:twen|thir|for|four|fif|six|seven|eigh|nine)ty|hundred|thousand|million|dozen|half";
+// A digit of any script, a currency's sign, or a number in words.
+const LEFT = new RegExp(`[\\p{N}\\p{Sc}]|\\b(?:${WORDS})(?:s|th|ish)?\\b`, "iu");
+// Every word of a thing, with what is his page's own ("Choice 2") and the fields that are days or keys left out.
+const said = (t: object): string[] =>
+  Object.entries(t).flatMap(([key, v]) => (["k", "a", "who", "when", "by", "back", "moved", "on", "end", "ended", "safe"].includes(key) ? [] : typeof v === "string" ? [v] : v && typeof v === "object" ? said(v) : [])).filter((v) => !/^Choice \d$/.test(v));
+// The same words in every field that holds words.
+const full = (s: string, over: Partial<Thing> = {}): Thing =>
+  thing(s, { whom: s, about: s, next: s, mine: s, can: s, cost: s, time: s, ends: s, from: s, choice: { q: s, opts: [{ t: s, cost: s, time: s, crowds: s, good: s, bad: s }, { t: s }], why: s, none: s, lacks: [s] }, ...over });
+const clean = (s: string, over?: Partial<Thing>) => {
+  const [t] = ones(full(s, over));
+  const h = hidden(t);
+  expect([s, said(h).filter((v) => LEFT.test(v))]).toEqual([s, []]);
+  for (const name of [h.t, h.next!, h.mine!, h.choice!.q, ...h.choice!.opts.map((o) => o.t)]) expect([s, name]).toEqual([s, expect.not.stringMatching(/[[\]()\u0001]|^\W|\s$/)]);
+  const d = hiddenDuty({ a: "home", t: s, how: s });
+  expect([s, LEFT.test(d.t), LEFT.test(d.how)]).toEqual([s, false, false]);
+};
 
-// Every way he or Cain may write one: gone from the text, from a title, from an option and from a row's line.
-const FORMS = [
-  "$20 or 35", "between $20 and 35", "between 20 and $35", "between 20 and 35 dollars", "USD 20-35", "USD 20 to USD 35", "20-35 USD", "400$", "15€", "15,50 €", "40 CAD", "CAD 40", "CAD40", "$-400", "-$400", "$ -400",
-  "($400)", "$(400)", "€20–35", "20 or $35", "20/35 euros", "$20/35", "$7, 8 or 9", "7, 8 or 9 dollars", "$1 500", "1 500 €", "A$40", "CA$40", "$40 CAD", "$20 vs 35", "from $20 up to 35", "$20 or maybe 35",
-  "₹900", "$1.2k to 1.5k", "$900 to 1.1k", "$.50", "12 $ 40", "40 USD 20", "$400,000", "$2½ million", "$20 instead of 35", "$20 or 35 a month", "$20 to 35 each", "USD: 40", "£20 & 35", "$20 (was 35)", "$20 or -35", "$20; 35", "$20 now, 35 later",
-];
-test.each(FORMS)("nothing of %s is left anywhere", (sum) => {
-  const [t] = ones(thing(`Hay for ${sum}`, { next: `Send ${sum} to the shop`, mine: `Pay ${sum}`, about: `It was ${sum}, they said.`, choice: { q: `Hay at ${sum}?`, opts: [{ t: `Hay, ${sum}` }, { t: `${sum}`, good: `${sum} by mail` }], lacks: [`Whether ${sum} is right`], why: `It is ${sum}.` } }));
-  const all = { ...hidden(t), k: "" };
-  expect(JSON.stringify(all).replace(/Choice \d/g, "")).not.toMatch(/[\d$€£₹½]|USD|CAD|euro|dollar/);
-  expect(all.t).toMatch(/^Hay/);
-  expect(bare(sum)).toBeNull();
-  expect(hidden(t).choice!.opts.map((o) => o.t)).toEqual([expect.stringMatching(/^Hay/), "Choice 2"]);
+// Every spelling a review found left something, and the ones found before them.
+test("nothing is left of any spelling a review named", () => {
+  const FORMS = [
+    "Price dropped from $400 to 350 yesterday", "$400 to 350 including tax", "Pay $400 or 350 cash", "$20 a month or 200 a year", "$5/mo or 50/yr", "$20 each or 35 for two", "the 400-dollar deposit", "400 US dollars", "400 (USD)", "400 pounds",
+    "$1 500.75", "1 500,75 €", "Pay $5 to 10 vendors", "Invoice 1042 ($400)", "Room 12 - $400", "$400 by 7/14", "$400 on 12 Jan", "$1 500 to 2 100", "$20 or 35", "between 20 and $35", "USD 20-35", "20-35 USD", "400$", "15,50 €", "CAD40", "$-400",
+    "$(400)", "€20–35", "20/35 euros", "$7, 8 or 9", "A$40", "from $20 up to 35", "₹900", "$1.2k to 1.5k", "$.50", "$2½ million", "$20 (was 35)", "$20; 35", "$20 now, 35 later", "four hundred dollars", "a grand", "twenty-five bucks", "$400 for the twenty-first",
+    "one hundred and five dollars", "a couple hundred dollars", "Fourhundred euros", "$400, or three-fifty cash", "half of $400", "$400 by 5 PM", "$1,500 to $2,100", "400 quid", "50 cents", "pay 400", "it costs 400 or so", "400 dólares", "45 loonies", "$4OO even", "①⓪⓪ dollars", "R$ 1.234,56", "1'250 CHF", "$150x3", "nineteen oh five dollars", "$1e3", "forty-two-fifty cash",
+  ];
+  for (const s of FORMS) clean(s);
 });
-test.each([
-  ["Pay $400 to 2 vendors", "Pay [amount] to 2 vendors", "Pay to 2 vendors"],
-  ["$400 and 12 bales", "[amount] and 12 bales", "12 bales"],
-  ["$40 or 90 minutes", "[amount] or 90 minutes", "90 minutes"],
-  ["Pay $400 by 5 PM", "Pay [amount] by 5 PM", "Pay by 5 PM"],
-  ["Room 12 $400", "Room 12 [amount]", "Room 12"],
-  ["Jan 12 - $400", "Jan 12 - [amount]", "Jan 12"],
-  ["$400 or 20% off", "[amount] or 20% off", "20% off"],
-  ["$20-35 for 4 people", "[amount] for 4 people", "4 people"],
-])("what only stands beside an amount stays: %s", (said, left, title) => expect([hide(said), bare(said)]).toEqual([left, title]));
 
-test("what isn't money is left as it is", () => {
-  for (const s of ["3 hours", "Jan 12", "2027-01-08", "Ship Cain 0.28.0?", "4 to 6 weeks", "500 square feet", "Room 12", "$ sign", "20-35 minutes"]) expect(hide(s)).toBe(s);
+// Made-up amounts, each spelled many ways, joined by many words, in every field.
+test("no digit and no number word is left of any amount, however it is spelled or joined", () => {
+  const spell = (n: number, words: string): string[] => {
+    const s = String(n);
+    const by = (sep: string) => s.replace(/\B(?=(\d{3})+$)/g, sep);
+    return [`$${s}`, `$${by(",")}`, `${by(" ")} €`, `£${by(".")},75`, `${s} dollars`, `USD ${s}`, `${s}CAD`, `$${s}.50`, `$${n / 1000}k`, `-$${s}`, `($${s})`, `${words} dollars`, `${words.replace(/[ -]/g, "")} euros`, `$${s}/mo`, `$${s} each`, `${[...s].map((c) => String.fromCharCode(0xff10 + Number(c))).join("")} yen`];
+  };
+  const plain = (n: number, words: string) => [`${n}`, words, `${n / 1000}k`, `${n}.75`];
+  const sums = ([[1, "one"], [18, "eighteen"], [99, "ninety-nine"], [365, "three hundred sixty-five"], [1250, "twelve hundred and fifty"], [40000, "forty thousand"], [2600000, "two million six hundred thousand"]] as const).map(([n, w]) => ({ spelled: spell(n, w), plain: plain(n, w) }));
+  const JOINS = [" to ", "-", " – ", " or ", " and ", ", ", "/", " vs ", "; ", " instead of ", ", down from ", ". Last year it was ", " now, then ", " (was ", " by Jan 12, or ", " for the first and ", " plus ", " → ", "\n", " with 3 people at "];
+  let tried = 0;
+  sums.forEach((a, i) =>
+    a.spelled.forEach((x, j) =>
+      JOINS.forEach((join, n) => {
+        const b = sums[(i + n + 1) % sums.length];
+        const y = [...b.plain, ...b.spelled][(j + n) % (b.plain.length + b.spelled.length)];
+        const s = n % 2 ? `Hay at ${y}${join}${x}` : `Hay at ${x}${join}${y}`;
+        clean(join === " (was " ? `${s})` : s, { a: n % 3 ? "home" : "money" });
+        tried++;
+      }),
+    ),
+  );
+  expect(tried).toBeGreaterThan(2000);
 });
+
+test("one line that speaks of money takes the numbers out of all of its thing", () => {
+  const cues: Partial<Thing>[] = [{ about: "It was $400." }, { cost: "free, they said" }, { a: "money" }, { choice: { q: "Which?", opts: [{ t: "Card, $400" }, { t: "350 cash" }] } }, { choice: { q: "Which?", opts: [{ t: "A", cost: "a lot" }, { t: "B" }] } }, { from: "an invoice" }, { can: "I would pay it" }];
+  for (const cue of cues) {
+    const [t] = ones(thing("Call about 350", { a: "home", next: "Send 350", time: "2 days", ...cue }));
+    const h = hidden(t);
+    expect([cue, said(h).filter((v) => LEFT.test(v))]).toEqual([cue, []]);
+    expect([h.t, h.next, h.time]).toEqual(["Call", "Send", "[amount] days"]);
+    expect(isHidden(h)).toBe(true);
+  }
+  // The same numbers with no such line are his own words, untouched.
+  const [same] = ones(thing("Call about 350", { a: "home", next: "Send 350", time: "2 days" }));
+  expect(hidden(same)).toBe(same);
+});
+
+test("a day, a clock and a key from a field of their own stay, and a field nobody has thought of is words", () => {
+  const [t] = ones(thing("Bill 400", { by: "2027-01-12", back: "2027-02-01", moved: "2027-01-03", on: "2027-01-02", guess: true }));
+  const h = hidden({ ...t, note: "It is $400" } as typeof t);
+  expect(h).toEqual({ ...t, t: "Bill", note: "It is [amount]", cut: true });
+});
+
+test("words that don't speak of money stay exactly as they are", () => {
+  const PLAIN = [
+    "3 hours", "Jan 12", "2027-01-08", "Ship Cain 0.28.0?", "4 to 6 weeks", "500 square feet", "Room 12", "20-35 minutes", "Twice a day, at 7 and 5", "Order 40 bales", "Two of the three gates", "The one by the barn", "Ring 555-0100 at 9 AM", "First and second cutting",
+    "Half past nine", "Read chapter 12 (pages 40-62)", "Costume party, 5 PM", "Grade 4 recital", "  odd  spacing ", "Rental car, 3 days", "Set it to 68°", "Mix 2:1", "A dozen eggs", "Is it done, or not?", "Scent 5", "Centre 21", "Rough-cut 2x4s",
+  ];
+  for (const s of PLAIN) {
+    expect(ofMoney(s)).toBe(false);
+    const [t] = ones({ ...full(s, { a: "farm" }), cost: undefined, choice: { q: s, opts: [{ t: s, good: s }, { t: s }], lacks: [s] } });
+    expect(hidden(t)).toBe(t);
+    const duty = { a: "farm" as const, t: s, how: s };
+    expect(hiddenDuty(duty)).toBe(duty);
+    expect([hide(s, false), bare(s, false)]).toEqual([s, s]);
+  }
+});
+
+test.each([
+  ["Pay $400 by Friday", "Pay [amount] by Friday", "Pay by Friday"],
+  ["$20-35 each", "[amount] each", null],
+  ["-$40.50 back", "[amount] back", "Back"],
+  ["300 dollars, or USD 40", "[amount]", null],
+  ["$400 to 2 vendors", "[amount] vendors", "Vendors"],
+  ["Pay $400 to the vendor by Jan 12 at 5 PM", "Pay [amount] to the vendor by Jan [amount] at [amount]", "Pay to the vendor by Jan"],
+  ["It was $80. 3 people came.", "It was [amount]. [amount] people came.", "It. people came."],
+  ["$400 or 20% off", "[amount] off", "Off"],
+  ["The one for $400, not the one from last year", "The one for [amount], not the one from last year", "The one, not the one from last year"],
+  ["One of them is $9, a one-time fee", "One of them is [amount], a one-time fee", "One of them, a one-time fee"],
+  ["400 (USD) for hay", "[amount] for hay", "Hay"],
+  ["Hay (about $400)", "Hay (about [amount])", "Hay"],
+])("how it reads: %s", (words, left, title) => expect([hide(words, true), bare(words, true)]).toEqual([left, title]));
 
 test.each([
   ["Sample plan: $7 or $9", "Sample plan"],
   ["Sample plan ($7/mo, $8/mo or $9/mo)?", "Sample plan?"],
-  ["Pay $400 by Friday", "Pay by Friday"],
-  ["Pay the $400 bill", "Pay the bill"],
+  ["Pay the $400 deposit", "Pay the deposit"],
+  ["Pay the $400", "Pay"],
   ["Pay for $400 tires", "Pay for tires"],
   ["An $80 deposit", "A deposit"],
   ["Hay for about $400 from the neighbor", "Hay from the neighbor"],
@@ -59,14 +123,15 @@ test.each([
   ["$40 a month - storage", "Storage"],
   ["Storage - $40 a month", "Storage"],
   ["Pay the made-up shop $1,250 today?", "Pay the made-up shop today?"],
+  ["Pay it on the 12th", "Pay it"],
   ["Is it done, or not?", "Is it done, or not?"],
   ["$400", null],
   ["$7 or $9?", null],
   ["about $1.2k each", null],
-])("a title: %s", (said, left) => expect(bare(said)).toBe(left));
+])("a title: %s", (words, left) => expect(bare(words, true)).toBe(left));
 
-test("a title that is only an amount is called by its next step, then by what kind of thing it is, and no title has a bracket", () => {
-  expect([titled("$400", "Send $400 to the shop"), titled("$400", "$20"), titled("$400")]).toEqual(["Send to the shop", "A money choice", "A money choice"]);
+test("a title that is only an amount is called by its next step, then by what kind of thing it is", () => {
+  expect([titled("$400", true, "Send $400 to the shop"), titled("$400", true, "$20"), titled("$400", true)]).toEqual(["Send to the shop", "A money choice", "A money choice"]);
   const [t] = ones(thing("$400", { next: "Pay the $400 bill", choice: { q: "$7 or $9?", opts: [{ t: "$7" }, { t: "$9" }], lacks: ["Whether $7 is enough"] } }));
   const h = hidden(t);
   expect([h.t, h.next, h.choice!.q, h.choice!.opts.map((o) => o.t), h.choice!.lacks]).toEqual(["Pay the bill", "Pay the bill", "A money choice", ["Choice 1", "Choice 2"], ["Whether [amount] is enough"]]);
@@ -77,14 +142,14 @@ test("a title that is only an amount is called by its next step, then by what ki
 test("a cost goes whole however it is put, a key never changes, and a thing with neither isn't said to be locked", () => {
   const [a, b, c] = ones(
     thing("Bill", { cost: "four hundred or so" }),
-    thing("Pick", { about: "It was $90.", choice: { q: "Which?", opts: [{ t: "One", cost: "free" }, { t: "Two for $8" }] } }),
+    thing("Pick", { about: "It was $90.", choice: { q: "Which?", opts: [{ t: "Card", cost: "free" }, { t: "Cash, $8" }] } }),
     thing("Plain"),
   );
   const [x, y] = [hidden(a), hidden(b)];
   expect(JSON.stringify(x)).not.toContain("hundred");
   expect([x.k, x.cost, costLine(x)]).toEqual([a.k, "Locked", "Cost: Locked"]);
   expect(y.about).toBe("It was [amount].");
-  expect(y.choice!.opts).toEqual([{ t: "One", cost: "Locked" }, { t: "Two" }]);
+  expect(y.choice!.opts).toEqual([{ t: "Card", cost: "Locked" }, { t: "Cash" }]);
   expect([a, x, y, hidden(c)].map(isHidden)).toEqual([false, true, true, false]);
   expect([x, y, b, hidden({ ...b, end: "done" })].map(isBlind)).toEqual([false, true, false, false]);
   expect(hidden(c)).toEqual(c);
