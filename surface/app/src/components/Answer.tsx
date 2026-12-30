@@ -175,13 +175,10 @@ function clearGroups(rows: readonly Row[], pending: Answering["pending"], result
 
 // "Clear these": a choice two or more rows offer (an ordinary one, never one that needs Face ID), sent for
 // all of them with one tap. Only rows whose buttons show are counted, and none while the lock is shut.
-export function ClearCard({ rows, results, now }: { rows: readonly Row[]; results?: readonly AnswerResult[]; now: Date }) {
+function ClearCard({ rows, results, now }: { rows: readonly Row[]; results?: readonly AnswerResult[]; now: Date }) {
   const theme = useTheme();
   const a = useAnswering();
-  const open = useLock() === "open";
-  if (a.phase !== "ready" || !open) return null;
   const groups = clearGroups(rows, a.pending, results, now);
-  if (!groups.length) return null;
   return (
     <View role="group" aria-label="Clear these" testID="answer-clear" style={[styles.card, elevate(theme, 2)]}>
       <T variant="lede">Clear these</T>
@@ -260,7 +257,7 @@ export function AnswerBlock({
   return (
     <View style={[styles.block, gapBelow ? { marginBottom: 10 } : null]} testID="answer-block">
       <SetupCard rows={rows} force={locked} noneLine={locked ? "Set this device up once to open what is locked here." : undefined} />
-      {clear ? <ClearCard rows={rows} results={results} now={now} /> : null}
+      {clearable ? <ClearCard rows={rows} results={results} now={now} /> : null}
       <AnsweredCard rows={rows} results={results} now={now} />
     </View>
   );
