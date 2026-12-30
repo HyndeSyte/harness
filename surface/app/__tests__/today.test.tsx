@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { needsYou } from "../src/model";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { momentOf, type DayEvent, type DaysAhead } from "../../shared/calendar";
 import type { Life } from "../../shared/life";
@@ -171,6 +172,17 @@ describe("the page", () => {
     mockPush.mockClear();
     act(() => void fireEvent.click(screen.getByText("Pay the made-up shop today?")));
     expect(mockPush).toHaveBeenCalledWith("/needs-you");
+  });
+  test("a private question on the older list has no to-do line under it", () => {
+    const fresh = toBoard(makeFixture(now));
+    const item = needsYou(fresh)[0];
+    const seen = (area: "farm" | "health") => {
+      show(daysOf([]), { board: { board: { ...fresh, items: [{ ...item, area }], waiting: [] } }, life: null });
+      const has = document.body.textContent!.includes("To do ·");
+      cleanup();
+      return has;
+    };
+    expect([seen("farm"), seen("health")]).toEqual([true, false]);
   });
   test("with no list here to check it against, a question isn't shown or read out: only that there is one, which opens where the lock is", () => {
     const row = { text: "Is the made-up plan right?", link: "https://discord.com/channels/@me/100/203", posted: now.toISOString(), item: null };

@@ -101,7 +101,7 @@ export default function Today() {
     ];
   };
   const withLine = (n: Need): Need => {
-    const item = n.from === "ask" ? older.find((i) => i.id === n.ref) : undefined;
+    const item = n.from === "ask" && !shut.has(n.ref) ? older.find((i) => i.id === n.ref) : undefined;
     return item ? { ...n, line: hide(toDoLine(item, now)) } : n;
   };
   const rest = list.slice(FIRST);
