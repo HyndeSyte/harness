@@ -17,14 +17,14 @@ import { useLock } from "../lock";
 import { AWAY, homeRow as mailRow } from "../owed";
 import { useOwed } from "../owed-live";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, askId, homeLayout, liveAsks, moreAsks, motionSummary, needCount, needsYou, nextFromCain, overdueKnown, overdueLine, overdueOldest, roadmapLine, stateLine } from "../model";
+import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, askId, homeLayout, liveAsks, moreAsks, motionAsOf, motionSummary, needCount, needsYou, overdueKnown, overdueLine, overdueOldest, roadmapLine, stateLine, unknownCount, waitsFor, workingOn, WORK_ON_HOME } from "../model";
 import { useSheet } from "../sheet";
 import { contentWidth } from "../theme";
 import { longDate, word } from "../time";
 
 // Cain's corner: what he is working on, and the page the site opened on until Today was made. It reads top to bottom as
 // three things: what needs him (the one tinted card), what Cain is doing
-// (Next from Cain, then In motion) and his life (the nine areas). Always in that order, each section
+// (Working on now, then what waits, then In motion) and his life (the nine areas). Always in that order, each section
 // present even when empty. Whether alerts are on for this device comes last.
 export default function Cain() {
   const state = useBoard();
@@ -58,7 +58,8 @@ export default function Cain() {
         // With none of the others shown one by one, what is left is just those.
         const held = over === more && (!open || total === more) ? `${total === more ? (more === 1 ? "It is" : "They are") : `${cap(word(more))} ${more === 1 ? "is" : "are"}`} only in Discord.` : null;
         const liveShown = live.slice(0, cardsShown);
-        const next = nextFromCain(board);
+        const { working, waiting } = workingOn(board);
+        const at = motionAsOf(board, state.now);
         const motion = motionSummary(board, state.now);
         const lateLine = overdueLine(board, state.now);
         const oldest = overdueOldest(board, state.now);
@@ -111,18 +112,33 @@ export default function Cain() {
             ) : null}
           </>
         );
+        // Past the rows shown, the rest are on the In motion page.
+        const rest = (n: number, what: string) =>
+          n > WORK_ON_HOME ? <LinkRow title={`${n - WORK_ON_HOME} more ${what}`} label={`${n - WORK_ON_HOME} more ${what}`} onPress={() => router.push("/in-motion")} testID={`more-${what.split(" ")[0]}`} /> : null;
         const cain = (
           <>
-            <Section title="Next from Cain" testID="sec-next" />
-            {next.length ? (
+            <Section title={`Working on ${at ?? "now"}`} testID="sec-working" />
+            {working.length ? (
               <List>
-                {next.map((i) => (
+                {working.slice(0, WORK_ON_HOME).map((i) => (
                   <ItemRow key={i.id} item={i} board={board} onOpen={openItem} />
                 ))}
+                {rest(working.length, "being worked on")}
               </List>
             ) : (
-              <Empty testID="empty-next">Nothing new from Cain yet.</Empty>
+              <Empty testID="empty-working">{unknownCount(board) ? "Can't tell what is being worked on." : "Nothing is being worked on."}</Empty>
             )}
+            {waiting.length ? (
+              <>
+                <Section title={`Waiting${at ? ` ${at}` : ""}`} testID="sec-waiting" />
+                <List>
+                  {waiting.slice(0, WORK_ON_HOME).map((i) => (
+                    <ItemRow key={i.id} item={i} board={board} onOpen={openItem} waits={waitsFor(board, i)} />
+                  ))}
+                  {rest(waiting.length, "waiting")}
+                </List>
+              </>
+            ) : null}
 
             <Section title="In motion" testID="sec-motion" />
             {motion.line ? (

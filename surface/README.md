@@ -922,7 +922,7 @@ The app counts an item as **moving** only when it has a recorded step (its `last
 a change to its row) no more than three days before the snapshot's `made_at`. Its Move (`cain`, `queued`,
 `parked`) or who has it is not proof: before this, every item that didn't need the owner was drawn as
 moving, and most had sat for weeks. The rule lives in one place, `isMoving(board, item)` in `model.ts`,
-and every count, row, chip and sheet uses it (`inMotion`, `notMoving`, `stalled`, `nextFromCain`,
+and every count, row, chip and sheet uses it (`inMotion`, `notMoving`, `stalled`, `workingOn`,
 `stateLine`, `motionSummary`, `ItemRow`, `Chip`, `ItemSheet`); `inMotion`, `notMoving` and `unchecked` hold
 every item that isn't the owner's move exactly once. Area tiles, badges and `hiddenLine` count items or
 rows, never motion.
@@ -964,8 +964,8 @@ rows, never motion.
   three days but short of four reads "over 3 days ago", so nothing under Moving reads more than three days
   and nothing under Not moving reads three or less.
 - **Chips.** An item with its proof shows its Move's word; one without shows "Not moving" (a parked one
-  keeps "Parked": it is meant to sit). So an idle item never says "Cain's on it", on Home's Next from Cain
-  (which lists moving items first), an area screen, the In motion screen or the item sheet. The sheet of
+  keeps "Parked": it is meant to sit). So an idle item never says "Cain's on it", on Cain's page
+  (which lists it under Waiting), an area screen, the In motion screen or the item sheet. The sheet of
   an item that isn't the owner's move shows the same proof line as its row, in place of "moved N days ago".
 - **Words.** The state line says "Cain has it in hand" or "Cain has the rest" only when every item that
   isn't the owner's move is moving and no rows are still being written up (those carry no proof). Otherwise
@@ -1199,8 +1199,9 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   ring), not moving or parked (a short bar): four shapes, so a state never rests on colour alone, and
   the word beside the mark says it too. What is his move or moving sits raised; what is not lies flat
   on the page.
-- **Home** reads top to bottom as what needs him, what Cain is doing (Next from Cain, In motion) and his
-  life. On a desktop the first two run down the left column and his life down the right; with more cards than
+- **Home** reads top to bottom as what needs him, what Cain is doing (Working on now, Waiting, In motion) and his
+  life. Working on now is only what the board gives Cain with a step in the last three days; the rest that isn't parked is
+  Waiting, with what it waits for in the board's own words, or no reason when the board can't tell (`waitsFor`). On a desktop the first two run down the left column and his life down the right; with more cards than
   Home shows on a phone (3), what Cain is doing goes under his life instead, so the columns stay even.
 - **One order in every piece**: what it is, where it stands, then its state and proof on the last line.
   The text always has the full width.

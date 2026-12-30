@@ -48,8 +48,8 @@ export function tileColumns(width: number, fontScale: number): number {
   return fontScale >= BIG_TEXT || Math.min(width, 440) < 360 ? 2 : 3;
 }
 
-// How many Next from Cain rows Home shows.
-export const NEXT_ON_HOME = 3;
+// How many rows Cain's page shows of what he works on, and of what waits.
+export const WORK_ON_HOME = 3;
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 // "one thing", "two things", "13 things".
@@ -167,12 +167,17 @@ export const motionEmpty = (b: Board) => {
   const parkedMoved = b.items.some((i) => i.move === "parked" && proofOf(b, i) === "moved");
   return `Nothing ${parkedMoved ? "that isn't parked " : ""}${unknownCount(b) ? "is known to have" : "has"} moved in the three days before this update.`;
 };
-// What Cain will bring him next: his own items, outside Dry dock (Cain's own work), the moving ones
-// first; an idle one is drawn as Not moving, never as "Cain's on it".
-export const nextFromCain = (b: Board) => {
-  const his = b.items.filter((i) => i.move === "cain" && i.area !== "dock");
-  return [...his.filter((i) => isMoving(b, i)), ...his.filter((i) => !isMoving(b, i))].slice(0, NEXT_ON_HOME);
+// What Cain is really working on (his by its Move, with a step in the last three days) and what waits: the rest that
+// isn't parked, in the board's order. His own move, or one with a live ask, is under his questions and in neither.
+export const workingOn = (b: Board) => {
+  const live = asked(b);
+  const rest = b.items.filter((i) => i.move !== "you" && i.move !== "parked" && !live.has(i.id));
+  const on = (i: Item) => i.move === "cain" && isMoving(b, i);
+  return { working: rest.filter(on), waiting: rest.filter((i) => !on(i)) };
 };
+// What a waiting one waits for, in the board's own words: only when it is known to wait (queued, or idle for three days)
+// and the words were written since it last moved. Otherwise no reason is given.
+export const waitsFor = (b: Board, i: Item) => (i.fresh && (i.move === "queued" || proofOf(b, i) === "idle") ? i.waits?.trim() || null : null);
 // The Roadmap: every item that isn't his move, each in exactly one of three. Next and Later run oldest first
 // by the age each row shows (ageLine: the day he asked, else since), a tie by code number, one with neither last.
 export function roadmap(b: Board): { moving: Item[]; next: Item[]; later: Item[] } {

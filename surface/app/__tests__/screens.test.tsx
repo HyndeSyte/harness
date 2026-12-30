@@ -89,9 +89,9 @@ describe("Home", () => {
     expect(getComputedStyle(again).minHeight).toBe("44px");
     fireEvent.click(again);
     expect(mockState.refresh).toHaveBeenCalledTimes(1);
-    const order = ["sec-needs", "sec-next", "sec-motion", "sec-areas"].map((id) => screen.getByTestId(id));
+    const order = ["sec-needs", "sec-working", "sec-waiting", "sec-motion", "sec-areas"].map((id) => screen.getByTestId(id));
     for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(order.map((n) => n.textContent)).toEqual(["Needs you", "Next from Cain", "In motion", "Your life"]);
+    expect(order.map((n) => n.textContent)).toEqual(["Needs you", "Working on now", "Waiting", "In motion", "Your life"]);
     expect(text("need-F1-open")).toContain("Should Cain book a tune-up slot this week?");
     expect(text("need-F1-question")).toBe("Your yes or no on Cain booking a tune-up slot.");
     expect(text("need-F1-answer")).toBe("Yes, book one");
@@ -113,9 +113,9 @@ describe("Home", () => {
     set(fixture({ items: [], themes: [] }));
     show(<Home />);
     expect(text("heading")).toBe("All clear. Nothing is open.");
-    for (const id of ["sec-needs", "sec-next", "sec-motion", "sec-areas"]) expect(screen.getByTestId(id)).toBeTruthy();
+    for (const id of ["sec-needs", "sec-working", "sec-motion", "sec-areas"]) expect(screen.getByTestId(id)).toBeTruthy();
     expect(text("empty-needs")).toBe("Nothing needs you right now.");
-    expect(text("empty-next")).toBe("Nothing new from Cain yet.");
+    expect(text("empty-working")).toBe("Nothing is being worked on.");
     expect(text("empty-motion")).toBe("Nothing is moving right now.");
     expect(screen.getAllByRole("link").filter((n) => n.getAttribute("data-testid")?.startsWith("tile-")).length).toBe(9);
   });
@@ -447,11 +447,12 @@ describe("moving needs proof, on every screen", () => {
     expect(text("motion-row")).toContain("2 moving as of Thursday");
   });
 
-  test("Home's Next from Cain: the moving one first, an idle one says Not moving, never Cain's on it", () => {
+  test("Cain's page: the moving one first, an idle one under Waiting says Not moving, never Cain's on it", () => {
     set(idleBoard());
     show(<Home />);
     const rows = screen.getAllByTestId(/^row-/).map((n) => n.getAttribute("data-testid"));
-    expect(rows).toEqual(["row-F8", "row-F2"]);
+    // Cain's own work is there too; past three waiting, the rest are one tap away.
+    expect(rows).toEqual(["row-F6", "row-F8", "row-F2", "row-F4", "row-F5"]);
     expect(text("chip-F8")).toBe("Cain's on it");
     expect(text("chip-F2")).toBe("Not moving");
     expect(text("moved-F2")).toBe("Last moved 10 days ago");
