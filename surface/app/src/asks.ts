@@ -37,7 +37,7 @@ export function useShut(board: Board | null): Shut {
   const { things, live } = useThings();
   const open = useLock() === "open";
   // On a site with no list there is none to wait for, so a row of the board stays. One whose row has left is never let by.
-  const unread = ({ item }: Asked) => live.state !== "off" && (!things || item === undefined);
+  const unread = ({ item }: Asked) => item === undefined || (live.state !== "off" && !things);
   return (a) => {
     if (open) return null;
     const area = askArea(a, board, things);
