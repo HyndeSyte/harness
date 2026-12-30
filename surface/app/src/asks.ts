@@ -13,7 +13,7 @@ import { word } from "./time";
 export const PLAIN_ASK = "Cain has a question";
 export const asksLine = (n: number) => (n === 1 ? PLAIN_ASK : `Cain has ${word(n)} questions`);
 
-// With no offer nothing says it is the same one, so an answer to a row that has left stays shut.
+// A row, or an answer to one that has left, which keeps these three of it. With no offer nothing says it is the same one.
 type Asked = Pick<Row, "text" | "offer" | "about">;
 // The board's parts that go by another name on his list. "else" and "outdoors" have none there, so they fit nothing.
 const PART: Partial<Record<string, Thing["a"]>> = { vehicles: "home", dock: "cain" };

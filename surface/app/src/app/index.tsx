@@ -103,7 +103,7 @@ export default function Today() {
           {unchecked}
         </Say>
       ) : null}
-      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow all={false} /> : null}
+      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow all={false} locked={!!locked} /> : null}
       {shown.map((n, i) => (
         <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} last={i === shown.length - 1 && !rest.length} />
       ))}

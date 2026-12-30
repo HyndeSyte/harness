@@ -1,4 +1,5 @@
 import type { Choice, Thing } from "../../shared/life";
+import type { Pending } from "../src/answers";
 import { askThing } from "../src/asks";
 import { shut, unlock } from "../src/lock";
 
@@ -41,10 +42,14 @@ describe("a question of Cain's", () => {
     ] as const)
       expect(askThing(q, list)).toBeNull();
   });
-  test("about his health is shut whatever its mark", async () => {
+  test("about his health is shut whatever its mark, and one that has left is known by all it offered", async () => {
     expect(askThing(same, of({ a: "health" }))).toBeNull();
     await unlock(async () => true);
     expect(askThing(same, of({ a: "health" }))).toBeNull(); // the open lock opens it on a page that asks, not the mark
     shut();
+    const p: Pending = { nonce: "n", card: "1", label: "Wide", sent: "", state: "sent", ...same };
+    expect(askThing(p, of())?.k).toBe("k");
+    expect(askThing({ ...p, offer: undefined }, of())).toBeNull(); // kept by an older version of the app
+    expect(askThing({ ...p, about: "health" }, of())).toBeNull();
   });
 });

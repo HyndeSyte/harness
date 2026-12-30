@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { Linking } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { momentOf } from "../../shared/calendar";
 import type { Choice, Life, Thing } from "../../shared/life";
@@ -29,9 +30,10 @@ let mockState = "open";
 jest.mock("../src/life-live", () => ({ ...jest.requireActual("../src/life-live"), useLife: () => ({ ...jest.requireActual("../src/life-live").LIFE_OFF, state: mockState, body: mockState === "open" ? mockLife : null }) }));
 let mockPending: Pending[] = [];
 let mockProve: jest.Mock | null = jest.fn();
+let mockPhase = "ready";
 const mockChoose = jest.fn();
 const mockClear = jest.fn();
-jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering"), useAnswering: () => ({ ...jest.requireActual("../src/answering").ANSWERING_OFF, phase: "ready", prove: mockProve, pending: mockPending, choose: mockChoose, clear: mockClear }) }));
+jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering"), useAnswering: () => ({ ...jest.requireActual("../src/answering").ANSWERING_OFF, phase: mockPhase, prove: mockProve, pending: mockPending, choose: mockChoose, clear: mockClear }) }));
 const mockSaid = jest.fn();
 jest.mock("../src/aloud", () => ({ useAloud: () => ({ on: false, toggle: mockSaid }) }));
 let mockIds: string[] = [];
@@ -91,6 +93,7 @@ beforeEach(() => {
   mockBoard = boardOf([good, ...bad, priv]);
   mockIds = [good, ...bad, priv].map(askId);
   mockPending = [];
+  mockPhase = "ready";
   mockProve = jest.fn(async () => true);
   for (const f of [mockChoose, mockClear, mockSaid, mockPush]) f.mockClear();
 });
@@ -167,17 +170,43 @@ describe("Cain's questions while it is shut", () => {
       expect([path, has("answer-clear"), near(given(), SECRET)]).toEqual([path, false, undefined]);
     }
   });
-  test("an answer whose question has left says how it went, and what it was only once open", async () => {
-    const sent = (n: number, text: string, label: string): Pending => ({ nonce: String(n).repeat(32), card: card(n), text, label, sent: mockNow.toISOString(), state: "sent" });
+  test("an answer whose question has left says how it went, and what it was only where it may be read", async () => {
+    const sent = (n: number, text: string, label: string, r = bad[0]): Pending => ({ nonce: String(n).repeat(32), card: card(n), text, label, sent: mockNow.toISOString(), state: "sent", offer: r.offer });
     mockBoard = boardOf([]);
-    mockPending = [sent(1, good.text, good.offer!.choices[0].label), sent(2, bad[0].text, `Wide ${NUM}`), sent(3, priv.text, priv.offer!.choices[0].label), sent(4, good.text, `Wide ${NUM}`)];
+    mockPending = [sent(1, good.text, good.offer!.choices[0].label, good), sent(2, bad[0].text, `Wide ${NUM}`), sent(3, priv.text, priv.offer!.choices[0].label, priv), sent(4, good.text, `Wide ${NUM}`)];
     for (const [path, page] of [PAGES_OF[1], PAGES_OF[3]]) {
       await show(page, path);
-      for (const n of [1, 2, 3, 4]) expect([path, text(`answered-${card(n)}`)]).toEqual([path, "An answer of yoursSent"]);
+      expect([path, text(`answered-${card(1)}`).includes(good.text)]).toEqual([path, true]);
+      for (const n of [2, 3, 4]) expect([path, text(`answered-${card(n)}`)]).toEqual([path, `An answer of yoursSent, waiting for home since 9:00 AM`]);
       await open();
       expect([path, text(`answered-${card(2)}`).includes(NUM)]).toEqual([path, path !== "/"]);
       act(shut);
     }
+  });
+  test("how such an answer went is said whole, in the app's own words alone", async () => {
+    const p = { nonce: "1".repeat(32), card: card(2), text: bad[0].text, label: `Wide ${NUM}`, sent: mockNow.toISOString(), state: "sent", offer: bad[0].offer } as const;
+    const ago = (min: number) => new Date(mockNow.getTime() - min * 60_000).toISOString();
+    const why = `Not for ${NUM} of ${WORD}`;
+    for (const [over, state, line] of [
+      [{}, "applied", "Done"],
+      [{}, "refused", "It wasn't taken."],
+      [{}, "expired", "It ran out of time."],
+      [{ state: "sending" }, null, "Sent"],
+      [{ sent: ago(4) }, null, "Home hasn't picked this up. Sent at 8:56 AM."],
+      [{ sent: ago(16) }, null, "No word from home on it. Check Discord before you answer again."],
+      [{ unconfirmed: true }, null, "Not confirmed yet. Checking with home."],
+      [{ unconfirmed: true, sent: ago(4) }, null, "No word from home, so it may not have gone. You can answer again, but if it did go, home keeps that first answer."],
+    ] as const) {
+      mockPending = [{ ...p, ...over }];
+      mockBoard = { ...boardOf([]), answers: state ? [{ nonce: p.nonce, state, why }] : [] };
+      await show(<NeedsYou />, "/needs-you");
+      expect(text(`answered-${card(2)}`)).toBe(`An answer of yours${line}`);
+      expect(near(given(), SECRET)).toBeUndefined();
+    }
+    mockBoard = { ...boardOf([]), answers: [{ nonce: p.nonce, state: "refused", why }] };
+    await show(<NeedsYou />, "/needs-you");
+    await open();
+    expect(text(`answered-${card(2)}`)).toContain(why);
   });
   test("one the board has under his health is only counted, though a thing marked all asks the same", async () => {
     const raw = makeFixture(mockNow);
@@ -192,6 +221,38 @@ describe("Cain's questions while it is shut", () => {
         expect([path, item, area, taps, path === "/" || given().includes(good.text)]).toEqual([path, item, area, seen, path === "/" || seen]); // Today has the thing's own row
       }
     }
+  });
+  test("where it can't be opened, the way to one is Discord, and what sets the device up is there", async () => {
+    mockProve = null;
+    mockPhase = "none";
+    mockLife = { ...LIFE, things: [] };
+    const link = jest.spyOn(Linking, "openURL").mockResolvedValue();
+    const alone = row(7, `Ship ${WORD}?`, null); // no answers here: it is only in Discord
+    for (const [waiting, to] of [[[alone], alone.link], [bad, "https://discord.com/channels/@me/100000000000000001"]] as const) {
+      mockBoard = boardOf([...waiting]);
+      mockIds = waiting.map(askId);
+      for (const [path, page] of PAGES_OF) {
+        await show(page, path);
+        expect([path, has("answer-setup-go"), near(given(), SECRET)]).toEqual([path, true, undefined]);
+        if (path === "/") continue; // its one row leads to the page that has the way
+        link.mockClear();
+        fireEvent.click(screen.getByTestId("locked-discord"));
+        expect([path, link.mock.calls]).toEqual([path, [[to]]]);
+      }
+    }
+    // With a passkey it is the lock's own button.
+    [mockProve, mockPhase] = [jest.fn(async () => true), "ready"];
+    await show(<NeedsYou />, "/needs-you");
+    expect([has("unlock"), has("locked-discord"), has("answer-setup-go")]).toEqual([true, false, false]);
+    link.mockRestore();
+  });
+  test("those that are only in Discord stay in the count, with the way to all of them", async () => {
+    mockBoard = { ...boardOf([good, bad[0]]), waitingMore: 3 };
+    await show(<Cain />, "/cain");
+    expect(text("show-all")).toBe("Show all 53 more need you.");
+    mockBoard = boardOf([good, bad[0]]);
+    await show(<Cain />, "/cain");
+    expect(has("show-all")).toBe(false);
   });
   test("what waits on the older list has no mark, so it is only counted", async () => {
     mockBoard = { ...boardOf([]), items: toBoard(makeFixture(mockNow)).items.filter((i) => i.move === "you").slice(0, 1).map((i) => ({ ...i, title: WORD, status: NUM, waits: WORD })) };
