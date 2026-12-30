@@ -256,7 +256,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     setup) T="Cain is stopped"
       M="Cain is stopped: his App's safety setup didn't check out at start, so he isn't started. The App checks again at each start. $WAYBACK $DETAILS" ;;
     settings) T="Cain is stopped"
-      M="Cain is stopped: his rules in this update aren't the ones it was built with, so he isn't started. A fixed update brings him back by itself. $WAYBACK $DETAILS" ;;
+      M="Cain is stopped: his managed settings in this update aren't the ones it was built with, so he isn't started. A fixed update brings him back by itself. $WAYBACK $DETAILS" ;;
     restart) T="Cain is stopped for a moment"
       M="Cain is stopped for a moment: his App is restarting itself to start him clean. Nothing for you to do." ;;
     switch-restart) T="Cain is stopped for a moment"

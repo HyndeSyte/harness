@@ -325,7 +325,7 @@ def test_cain_start_decides_every_switch_outcome_under_errexit(tmp_path):
     (opt / "c1").mkdir(parents=True)
     stub = {
         "c1/state.sh": 'cat "$STUB_DIR/state" 2>/dev/null || echo fresh',
-        "c1/cutover.sh": 'echo cutover >> "$STUB_DIR/calls"; [ "$STUB_RC" = 1 ] && echo x >> "$STUB_DATA/c1/failed"; exit "$STUB_RC"',
+        "c1/cutover.sh": '[ "${1:-}" = reconcile ] && exit 0; echo cutover >> "$STUB_DIR/calls"; [ "$STUB_RC" = 1 ] && echo x >> "$STUB_DATA/c1/failed"; exit "$STUB_RC"',
         "c1/lock.sh": 'echo "lock $1" >> "$STUB_DIR/calls"; exit 0',
         # The App's alarms to his phone shown to work, or not (STUB_UNPROVEN): Cain's fourth service
         # review, must-fix 6.
@@ -773,7 +773,7 @@ def test_no_stop_is_silent(tmp_path):
     assert not re.search(r"\(\s*sleep 45;", run)
     # The start's decision, for each stop it can reach.
     _start_block(tmp_path, {"c1/state.sh": 'cat "$STUB_STATE"', "c1/lock.sh": '[ "$1" != "${STUB_LOCK_FAIL:-}" ]',
-                            "c1/cutover.sh": 'exit "$STUB_RC"'}, 'echo "mode=$mode kind=$stop_kind"')
+                            "c1/cutover.sh": '[ "${1:-}" = reconcile ] && exit 0; exit "$STUB_RC"'}, 'echo "mode=$mode kind=$stop_kind"')
     (tmp_path / "state").write_text("broken\n")
     env = {"STUB_STATE": (tmp_path / "state").as_posix(), "STUB_VERSION": "0.12.0", "STUB_RC": "0"}
     assert _run_start(tmp_path, **env) == "mode=none kind=damaged"
@@ -1092,7 +1092,7 @@ def test_each_failed_switch_reaches_dane_once_as_he_really_runs(tmp_path):
         # 0.12.0's switch, each call answering from a script: 4 (its validation failed, so it waits
         # for a new container), 1f (failed and undone here), 1 (waits, begins nothing), 0 (done). A
         # failure adds a line to the failed file; once three stand it waits and begins nothing.
-        "c1/cutover.sh": ('f="$STUB_DATA/c1/failed"; n=$(wc -l < "$f" 2>/dev/null || echo 0); [ "$n" -ge 3 ] && exit 1\n'
+        "c1/cutover.sh": ('[ "${1:-}" = reconcile ] && exit 0; f="$STUB_DATA/c1/failed"; n=$(wc -l < "$f" 2>/dev/null || echo 0); [ "$n" -ge 3 ] && exit 1\n'
                           'k=$(cat "$STUB_DATA/k" 2>/dev/null || echo 0); echo $((k + 1)) > "$STUB_DATA/k"\n'
                           'a=$(sed -n "$((k + 1))p" "$STUB_DATA/answers"); a=${a:-1}\n'
                           'case "$a" in 4|1f) echo "2026-11-15T23:00:0${n}Z the smoke test failed" >> "$f";; esac\n'
@@ -1106,7 +1106,7 @@ def test_each_failed_switch_reaches_dane_once_as_he_really_runs(tmp_path):
     (bindir / "bun").write_text('#!/bin/bash\ncase "$2" in container-id) echo "boot:1";;\n'
                                 'may-retry) [ "$(wc -l < "$3" 2>/dev/null || echo 0)" -lt 3 ];; write-state) printf %s "$4" > "$3";;\n'
                                 # Cain 0.35.41: a failure's line carries its run-time stamp (c1/tools.ts failLine)
-                                'fail-add) printf "2026-12-29T00:00:00Z run=boot:1@0 %s\\n" "$4" >> "$3";; *) exit 0;; esac\n')
+                                'fail-add) [ -f "$STUB_DATA/no-fail-add" ] && exit 1; printf "2026-12-29T00:00:00Z run=boot:1@0 %s\\n" "$4" >> "$3";; *) exit 0;; esac\n')
     (bindir / "bun").chmod(0o755)
     (data / "link/specialist-signs").write_text("1")
     env = {"STUB_DATA": data.as_posix(), "STUB_VERSION": "0.12.0", "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"}
@@ -1157,6 +1157,19 @@ def test_each_failed_switch_reaches_dane_once_as_he_really_runs(tmp_path):
     (data / "c1/failed").mkdir()
     assert _run_start(tmp_path, **env) == "mode=none kind=switch-blocked" and read(calls) == []
     (data / "c1/failed").rmdir()
+    # fail-add itself fails (bun can't run it): the old unstamped line, written by printf, still records the
+    # try (mayRetry judges it by the wall clock), and he runs the old way, told as any failed try.
+    fresh(127)
+    (data / "no-fail-add").write_text("1")
+    assert _run_start(tmp_path, **env) == "mode=old kind="
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ the switch ended with 127 before it began\n", (data / "c1/failed").read_text())
+    assert read(calls) == ["notice tell switch-failed the switch ended with 127 before it began"]
+    # Neither can write (the file isn't one): only then is he stopped.
+    fresh(127)
+    (data / "c1/failed").mkdir()
+    assert _run_start(tmp_path, **env) == "mode=none kind=switch-blocked"
+    (data / "c1/failed").rmdir()
+    (data / "no-fail-add").unlink()
     # A try fails and is undone, but the old way doesn't pass its own checks: he's stopped (its
     # alarm says so), and the failed try isn't told as "he still answers", nor counted as told.
     fresh("1f")
@@ -2977,7 +2990,7 @@ def test_the_switch_waits_until_the_alarm_channel_is_shown_to_work():
     assert gate < loop.index("bashio::addon.restart || bashio::log.warning")
     assert '"$OPT/notice.sh" hooked' in loop and "File it as a note on P33 for the laptop session" in loop
     assert "find /data/c1/hook-told -mmin -1440" in loop
-    assert '( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; data_upkeep; sleep 600; done ) &' in run
+    assert '( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; keep_waits; data_upkeep; sleep 600; done ) &' in run
     assert 'timeout -k 5 60 "$OPT/watch.sh" || true' in loop
     assert loop.index('"$OPT/unstick.sh"') < loop.index('"$OPT/watch.sh"')
     # Cain 0.34.1 (PR 284 review round 1): each long step of the main loop runs as "& wait" (bg_wait, as nap), so a TERM
@@ -2985,7 +2998,7 @@ def test_the_switch_waits_until_the_alarm_channel_is_shown_to_work():
     assert 'bg_wait() { local rc=0; "$@" & bg_pid=$!; wait "$bg_pid" || rc=$?; bg_pid=""; return "$rc"; }' in run
     # PR 284 review round 2: the TERM trap ends bg_wait's child right after the link, and the work files' folder is made
     # before the main loop.
-    assert "trap 'term_caught=1; link_stop; bg_stop; stop_asked; trap - TERM; kill -TERM $$' TERM" in run
+    assert "trap 'term_caught=1; link_stop; bg_stop; stop_asked; keep_waits; trap - TERM; kill -TERM $$' TERM" in run
     assert 'bg_stop() { [ -z "${bg_pid:-}" ] || kill -TERM "$bg_pid" 2>/dev/null || true; }' in run
     assert run.index('mkdir -p "${TMPDIR:-/run/cain/root-tmp}"') < run.index("\nwhile true; do\nif [ -n \"$held\" ]; then hold; fi")
     assert 'out_file "$fresh_out"' in run and 'out_file "$unstick_out"' in run

@@ -21,7 +21,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
-import { carry, type Clock, markerText, readMarker, ranSince, type Stamp, stamp, systemClock } from "./clock";
+import { carry, checkpoint, type Clock, markerText, readMarker, ranSince, type Stamp, stamp, systemClock, validStamp } from "./clock";
 
 export const SIG_HEADER = "x-harness-sig";
 export const SIG_CONTEXT = "harness-link-sign-v2";
@@ -134,7 +134,8 @@ export class RequestLog {
   constructor(private path: string | null, now = Date.now(), private write: (path: string, body: string) => void = writeSynced,
               private clock: Clock = systemClock) {
     if (!path) return;
-    const load = (p: string): Loaded | "absent" | "bad" => {
+    const load = (p: string): (Loaded & { legacy?: boolean }) | "absent" | "bad" => {
+      let legacy = false;
       let text: string;
       try { text = readFileSync(p, "utf8"); } catch (e: any) { return e?.code === "ENOENT" ? "absent" : "bad"; }
       try {
@@ -145,13 +146,14 @@ export class RequestLog {
         const saved = o.clock && typeof o.clock.boot === "string" && Number.isFinite(o.clock.mono) ? o.clock : undefined;
         for (const [id, st] of Object.entries(o.ops)) {
           if (!/^[0-9a-f]{32}$/.test(id) || !validStored(st)) return "bad";
+          if (!validStamp((st as Stored).run)) legacy = true;
           m.set(id, { ...(st as Stored), run: carry((st as Stored).run, this.clock, saved) });
         }
-        return { gen: o.gen, ops: m };
+        return { gen: o.gen, ops: m, legacy };
       } catch { return "bad"; }
     };
     const first = load(path), second = load(`${path}.2`);
-    const good = [first, second].filter((x): x is Loaded => typeof x === "object");
+    const good = [first, second].filter((x): x is Loaded & { legacy?: boolean } => typeof x === "object");
     if (good.length) {
       const best = good.reduce((x, y) => (y.gen > x.gen ? y : x));
       this.map = best.ops; this.gen = best.gen;
@@ -160,6 +162,8 @@ export class RequestLog {
       // A damage marker beside a valid log is from a window that ended (the fresh log was written
       // before the marker could be removed).
       try { rmSync(`${path}.damaged`, { force: true }); } catch { /* none */ }
+      // Entries from before stamps got theirs at this load: written once, so a restart doesn't start them again.
+      if (best.legacy) { try { this.save(); } catch { /* again at the next load */ } }
       return;
     }
     if (first === "absent" && second === "absent") return;
@@ -182,6 +186,12 @@ export class RequestLog {
     this.damagedSince = 0; this.damagedRun = null;
     try { rmSync(`${this.path}.damaged`, { force: true }); } catch { /* gone */ }
     return false;
+  }
+  // The pause's age so far, saved beside it (every few minutes and at a clean stop), so reboots add up.
+  checkpoint(): void {
+    if (!this.damagedSince || !this.damagedRun || !this.path) return;
+    this.damagedRun = checkpoint(this.damagedRun, this.clock);
+    try { writeSynced(`${this.path}.damaged`, markerText(this.damagedSince, this.damagedRun)); } catch { /* next time */ }
   }
   private young = (s: Stored) => !s.run || ranSince(s.run, this.clock) <= KEEP_MS;
   get(id: string): Stored | null {

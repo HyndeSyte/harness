@@ -96,7 +96,10 @@ link_stop() { [ -z "${link_loop:-}" ] || kill -TERM "$link_loop" 2>/dev/null || 
 # or probe call is left running once this script ends.
 bg_pid=""
 bg_stop() { [ -z "${bg_pid:-}" ] || kill -TERM "$bg_pid" 2>/dev/null || true; }
-trap 'term_caught=1; link_stop; bg_stop; stop_asked; trap - TERM; kill -TERM $$' TERM
+# The six hours after three failed switches: their run time so far saved in the failed file's last line (c1/tools.ts
+# fail-tick), every 10 minutes (below) and at a clean stop, so reboots shorter than the wait add up.
+keep_waits() { [ ! -f /data/c1/failed ] || timeout 5 bun "$OPT/c1/tools.ts" fail-tick /data/c1/failed >/dev/null 2>&1 || true; }
+trap 'term_caught=1; link_stop; bg_stop; stop_asked; keep_waits; trap - TERM; kill -TERM $$' TERM
 nap() { sleep "$1" & wait $! 2>/dev/null || true; }
 # A long step of the main loop, waited for as nap is, so a TERM runs the trap at once (Cain 0.34.1).
 bg_wait() { local rc=0; "$@" & bg_pid=$!; wait "$bg_pid" || rc=$?; bg_pid=""; return "$rc"; }
@@ -167,6 +170,8 @@ if ! "$OPT/c1/lock.sh" run; then
 else
   # bashio runs this with errexit: every status is caught where it's read ("|| rc=$?",
   # "|| true"), or one non-zero answer would end the whole start (tests/test_addon.py).
+  # A switch killed with its mark standing (c1/cutover.sh): cleared once the state reads committed or undone.
+  "$OPT/c1/cutover.sh" reconcile || true
   state="$("$OPT/c1/state.sh" || true)"
   case "$state" in
     cut) mode=own
@@ -214,7 +219,9 @@ else
                  # Its record is what tells Dane: a try that can't be put on record stops him
                  # instead, with its own alarm (C1 fifth outside round).
                  if [ -f /data/c1/failed ] || [ ! -e /data/c1/failed ]; then
-                   bun "$OPT/c1/tools.ts" fail-add /data/c1/failed "the switch ended with $rc before it began" 2>/dev/null \
+                   # Without bun, the old unstamped line (judged by the wall clock: c1/tools.ts mayRetry).
+                   { bun "$OPT/c1/tools.ts" fail-add /data/c1/failed "the switch ended with $rc before it began" 2>/dev/null \
+                     || printf '%s the switch ended with %s before it began\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" >> /data/c1/failed 2>/dev/null; } \
                      && { bashio::log.warning "The switch ended with $rc before it began: Cain runs the old way for now"; break; }
                  fi
                  mode=none; switch_stopped=1; stop_kind=switch-blocked; stop_cause="the switch ended with $rc before it began"
@@ -313,7 +320,7 @@ export TMUX_CMD
 # The daily upkeep of /data (data-upkeep.ts) is looked at beside each tick and runs once a day by its own mark: in the
 # background, last in line for the processor and bounded, so it never holds up an alarm, and however it ends is no matter here.
 data_upkeep() { ( timeout -k 10 3600 nice -n 19 bun "$OPT/data-upkeep.ts" 2>&1 || true ) & }
-( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; data_upkeep; sleep 600; done ) &
+( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; keep_waits; data_upkeep; sleep 600; done ) &
 # The Supervisor's health check answered 404 (Cain 0.15.0, third round): nginx notes the address of
 # each /health request it refused (nginx.conf, health-miss.log), and this says so in the App's log at
 # most once a minute, with each address and how often, then empties the file. With the Watchdog switch

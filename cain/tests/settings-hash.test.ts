@@ -60,7 +60,7 @@ describe("the start stops on a mismatch and tells him", () => {
     expect(p.exitCode).toBe(0);
     const [title, msg] = p.stdout.toString().split("\n");
     expect(title).toBe("Cain is stopped");
-    expect(msg).toStartWith("Cain is stopped: his rules in this update aren't the ones it was built with");
+    expect(msg).toStartWith("Cain is stopped: his managed settings in this update aren't the ones it was built with");
     expect(msg).not.toContain("\u2014");
   });
 });

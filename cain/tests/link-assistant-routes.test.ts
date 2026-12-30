@@ -6,8 +6,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { linkDecides } from "../rootfs/opt/cain/c1/contract";
 import { CAIN_ROUTES } from "../rootfs/opt/cain/link/auth";
-import { Refusal } from "../rootfs/opt/cain/link/core";
+import { GATE_BROKEN, Refusal } from "../rootfs/opt/cain/link/core";
 import { rig } from "./link-rig";
+import { check as gateCheck } from "../rootfs/opt/cain/gate/rules";
 
 const broken = () => { throw new Error("a rule broke"); };
 
@@ -32,6 +33,26 @@ describe("a gate that throws refuses Cain's words: nothing goes out", () => {
     const r = rig();
     await r.link.ask({ text: "Book the plumber for Tuesday?", options: ["Yes", "Not now"], item: "none" });
     expect(r.posts()).toBe(1);
+  });
+});
+
+describe("a gate rule that keeps failing is told to him once, in the link's own words", () => {
+  const ask = (r: ReturnType<typeof rig>) => r.link.ask({ text: "Book the plumber for Tuesday?", options: ["Yes", "Not now"], item: "none" }).catch(() => 0);
+  const told = (r: ReturnType<typeof rig>) => r.calls.filter((c: any) => c.method === "POST" && c.body?.content === GATE_BROKEN).length;
+  test("the third refusal in a row posts the fixed line; more refusals post nothing more", async () => {
+    let broken = true;
+    const r = rig({ extra: { gate: (t: string, ctx: any) => { if (broken) throw new Error("a rule broke"); return gateCheck(t, ctx); } } });
+    await ask(r); await ask(r);
+    await Bun.sleep(10);
+    expect(told(r)).toBe(0);
+    await ask(r); await Bun.sleep(10);
+    expect(told(r)).toBe(1);
+    await ask(r); await ask(r); await ask(r); await Bun.sleep(10);
+    expect(told(r)).toBe(1);
+    // Once one of his passes, three more failures in a row tell him again.
+    broken = false; await ask(r);
+    broken = true; await ask(r); await ask(r); await ask(r); await Bun.sleep(10);
+    expect(told(r)).toBe(2);
   });
 });
 

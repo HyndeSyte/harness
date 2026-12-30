@@ -12,6 +12,7 @@
 //                                              and the start time of PID 1
 //   bun tools.ts fail-add <failed file> <why>  append a failure durably: its time, its run-time
 //                                              stamp (boot id and time since boot) and why
+//   bun tools.ts fail-tick <failed file>      save the wait's run time so far in its last line
 //   bun tools.ts may-retry <failed file>       exit 0 while the switch may be tried again: fewer
 //                                              than 3 failures, or the last over 6 hours ago (in run time)
 //   bun tools.ts secrets <out file>            the current secret values, one a line, 0600
@@ -37,7 +38,7 @@ import { createHmac } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, writeSync, type Stats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { readableAllowed } from "./contract";
-import { type Clock, ranSince, systemClock } from "../link/clock";
+import { checkpoint, type Clock, ranSince, systemClock } from "../link/clock";
 
 // A file the switch needs: any error reading it, its absence included, is a failure, so no
 // list or search input can ever read as an empty one (C1 re-check R4).
@@ -103,9 +104,23 @@ export function mayRetry(body: string, now = Date.now(), c: Clock = systemClock)
   const lines = body.split("\n").filter((l) => !Number.isNaN(Date.parse(l.split(" ")[0] ?? "")));
   if (lines.length < 3) return true;
   const last = lines[lines.length - 1];
-  const run = /^\S+ run=(\S+)@(\d+)(?: |$)/.exec(last);
-  if (run) return ranSince({ boot: run[1], mono: Number(run[2]), ran: 0 }, c) >= RETRY_WAIT_MS;
+  const run = RUN.exec(last);
+  if (run) return ranSince({ boot: run[1], mono: Number(run[2]), ran: Number(run[3] ?? 0) }, c) >= RETRY_WAIT_MS;
   return now - Math.max(...lines.map((l) => Date.parse(l.split(" ")[0]))) >= RETRY_WAIT_MS;
+}
+// run=<boot>@<ms since boot>[+<ms run before>]: the wait's age so far, saved by failTick.
+const RUN = /^\S+ run=([^\s@]+)@(\d+)(?:\+(\d+))?(?: |$)/;
+// The wait's last line with its age so far (every 10 minutes and at a clean stop: the run script), so
+// reboots shorter than 6 hours add up. null: no wait to keep.
+export function failTick(body: string, c: Clock = systemClock): string | null {
+  const lines = body.split("\n");
+  const dated = lines.map((l, i) => (Number.isNaN(Date.parse(l.split(" ")[0] ?? "")) ? -1 : i)).filter((i) => i >= 0);
+  if (dated.length < 3) return null;
+  const i = dated[dated.length - 1], run = RUN.exec(lines[i]);
+  if (!run) return null;
+  const cp = checkpoint({ boot: run[1], mono: Number(run[2]), ran: Number(run[3] ?? 0) }, c);
+  lines[i] = lines[i].replace(/ run=\S+/, ` run=${cp.boot}@${Math.floor(cp.mono)}+${Math.floor(cp.ran)}`);
+  return lines.join("\n");
 }
 
 // The secret values: the bot token and both keys derived from it that aren't his (the old relay
@@ -361,6 +376,9 @@ if (import.meta.main) {
       process.exit(writeDurably(a, b) ? 0 : 1);
     } else if (cmd === "journal-add" && a && b) {
       appendDurably(a, b);
+    } else if (cmd === "fail-tick" && a) {
+      const body = failTick(maybe(a));
+      if (body !== null) writeDurably(a, body);
     } else if (cmd === "fail-add" && a && b) {
       appendDurably(a, failLine(b));
     } else if (cmd === "journal-check" && a) {
@@ -395,7 +413,7 @@ if (import.meta.main) {
       const bad = nulList(a).find((p) => !ok.some((o) => p === o || p.startsWith(o.endsWith("/") ? o : o + "/")));
       if (bad) { console.log(bad); process.exit(1); }
     } else {
-      console.error("usage: tools.ts handover-key|login-check|write-state|journal-add|fail-add|journal-check|container-id|may-retry|secrets|readable|scan|scan-tree|allowed ...");
+      console.error("usage: tools.ts handover-key|login-check|write-state|journal-add|fail-add|fail-tick|journal-check|container-id|may-retry|secrets|readable|scan|scan-tree|allowed ...");
       process.exit(2);
     }
   } catch (e) {

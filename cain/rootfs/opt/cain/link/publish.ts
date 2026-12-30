@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { answerText, sentIds } from "../gate/plugin";
 import { CAIN_UID, openOwnedFd } from "../owned";
 import { KEEP_MS, writeSynced } from "./auth";
-import { type Clock, markerText, readMarker, ranSince, stamp, systemClock } from "./clock";
+import { checkpoint, type Clock, markerText, readMarker, ranSince, stamp, systemClock } from "./clock";
 import { cardsView, emptyState, type ReplayReport, type Sent, type State } from "./core";
 import { writePinned } from "../pinned";
 
@@ -92,6 +92,12 @@ export function stateFile(path: string, onSave: () => void = () => {},
       catch (e) { whole = false; throw e; }             // the copies may differ: read both next time
       whole = true;
       onSave();
+    },
+    // The loss's age so far, saved in its marker (every few minutes and at a clean stop), so reboots add up.
+    checkpoint(): void {
+      if (!lostAt) return;
+      lostRun = checkpoint(lostRun, clock);
+      try { write(`${path}.lost`, markerText(lostAt, lostRun)); } catch { /* next time */ }
     },
     // Found damaged by this process (so the link tells Cain once, not at every restart).
     lostNow(): boolean { return foundNow; },

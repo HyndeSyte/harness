@@ -2,7 +2,7 @@
 // smoke-tests, its root file stands (c1/cutover.sh), and neither his session nor the Discord broker
 // that runs the plugin starts until the switch has committed or been undone.
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -59,5 +59,49 @@ describe("the switch holds the mark for the whole transaction", () => {
     expect(readFileSync(join(OPT, "c1/smoke.sh"), "utf8")).toContain("CAIN_BROKER_SMOKE=1");
     expect(readFileSync(join(OPT, "discord/broker-main.ts"), "utf8"))
       .toContain('if (import.meta.main && env.CAIN_BROKER_SMOKE !== "1" && existsSync(MAINTENANCE)) {');
+  });
+});
+
+// PR 508's first outside review, point 6: a switch killed with its mark standing (between maint_on and the
+// journal's begin, or between the state, or the undo, and maint_off) leaves no mark that refuses forever.
+describe.skipIf(!posix)("the run script's reconcile settles a mark a killed switch left", () => {
+  const setup = () => {
+    const d = mkdtempSync(join(tmpdir(), "maint-rec-"));
+    const opt = join(d, "opt"), run = join(d, "run"), tmp = join(d, "root-tmp");
+    for (const p of [join(opt, "c1"), run, tmp]) mkdirSync(p, { recursive: true });
+    copyFileSync(join(OPT, "c1/cutover.sh"), join(opt, "c1/cutover.sh"));
+    writeFileSync(join(opt, "c1/state.sh"), `#!/bin/bash\ncat "${join(d, "state")}"\n`); chmodSync(join(opt, "c1/state.sh"), 0o755);
+    const mark = join(run, "maintenance");
+    const reconcile = (state: string) => {
+      writeFileSync(join(d, "state"), `${state}\n`);
+      return Bun.spawnSync(["bash", join(opt, "c1/cutover.sh"), "reconcile"],
+        { env: { PATH: "/usr/bin:/bin", C1_OPT: opt, C1_DATA: join(d, "data"), CAIN_ROOT_TMP: tmp, CAIN_MAINTENANCE: mark } }).exitCode;
+    };
+    const markIt = () => writeFileSync(mark, "switch 2026-12-29T01:00:00Z\n");   // as maint_on leaves it
+    return { mark, reconcile, markIt };
+  };
+  test("killed before begin, then after the state was written: the same /run is cleared each time", () => {
+    const { mark, reconcile, markIt } = setup();
+    markIt();                                   // killed at j-begin-0: no journal, the state still fresh
+    expect(reconcile("fresh")).toBe(0);
+    expect(existsSync(mark)).toBe(false);
+    markIt();                                   // killed at state-1: the state reads cut over
+    expect(reconcile("cut")).toBe(0);
+    expect(existsSync(mark)).toBe(false);
+  });
+  test("an incomplete or unclear state keeps it", () => {
+    const { mark, reconcile, markIt } = setup();
+    for (const st of ["switching", "broken"]) {
+      markIt();
+      expect(reconcile(st)).toBe(0);
+      expect(existsSync(mark)).toBe(true);
+    }
+  });
+  test("the run script asks before it reads the state, and the switch takes its own lock first", () => {
+    const run = readFileSync(join(OPT, "../../etc/services.d/cain/run"), "utf8");
+    expect(run.indexOf('"$OPT/c1/cutover.sh" reconcile || true')).toBeLessThan(run.indexOf('state="$("$OPT/c1/state.sh" || true)"'));
+    expect(run.indexOf('"$OPT/c1/cutover.sh" reconcile || true')).toBeGreaterThan(0);
+    const sh = readFileSync(join(OPT, "c1/cutover.sh"), "utf8");
+    expect(sh.indexOf('flock -w 60 9')).toBeLessThan(sh.indexOf('if [ "${1:-}" = reconcile ]'));
   });
 });

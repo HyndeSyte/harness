@@ -7,9 +7,9 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KEEP_MS, RequestLog } from "../rootfs/opt/cain/link/auth";
-import { carry, ranSince, systemClock } from "../rootfs/opt/cain/link/clock";
+import { carry, ranSince, systemClock, validStamp } from "../rootfs/opt/cain/link/clock";
 import { stateFile } from "../rootfs/opt/cain/link/publish";
-import { failLine, mayRetry, RETRY_WAIT_MS } from "../rootfs/opt/cain/c1/tools";
+import { failLine, failTick, mayRetry, RETRY_WAIT_MS } from "../rootfs/opt/cain/c1/tools";
 import { fakeClock } from "./fake-clock";
 
 const ID = "e".repeat(32);
@@ -121,5 +121,115 @@ describe("the system clock", () => {
     const saved = { boot: "boot-a", mono: 3 * DAY };
     c.reboot("boot-b", 1000);
     expect(ranSince(carry(s, c, saved), c)).toBe(2 * DAY + 1000);
+  });
+});
+
+// Own-user leftovers (PR 508's first outside review), points 1 to 4.
+const PROC = "process-0b3e1f4c-1111-4222-8333-944455556666";
+const KERNEL = "0b3e1f4c-aaaa-4bbb-8ccc-9ddddeeeeeee";
+
+describe("a clock whose identity is uncertain never adds time it can't prove", () => {
+  test("fallback to kernel: an entry stamped under a process id doesn't get the machine's whole uptime", () => {
+    const f = join(dir(), "requests.json"), c = fakeClock(1000, PROC);
+    const log = new RequestLog(f, T0, undefined, c);
+    log.put(ID, { at: T0, state: "done", status: 200, body: "{}" });
+    c.pass(60_000);
+    log.put("a".repeat(32), { at: T0, state: "received" });          // saved a minute into its life
+    c.reboot(KERNEL, 10 * DAY);                                       // the same machine, read by its kernel id now
+    const after = new RequestLog(f, T0, undefined, c);
+    expect(after.get(ID)?.state).toBe("done");                        // a minute old, not ten days
+    c.pass(KEEP_MS - 120_000);
+    expect(after.get(ID)?.state).toBe("done");
+    c.pass(120_000);
+    expect(after.get(ID)).toBeNull();
+  });
+
+  test("kernel to fallback: only the proven age, then it counts on from the current sample", () => {
+    const f = join(dir(), "requests.json"), c = fakeClock(DAY, KERNEL);
+    const log = new RequestLog(f, T0, undefined, c);
+    log.put(ID, { at: T0, state: "done", status: 200, body: "{}" });
+    c.pass(60_000);
+    log.put("a".repeat(32), { at: T0, state: "received" });
+    c.reboot(PROC, 10 * DAY);                                         // a process clock that has run long
+    const after = new RequestLog(f, T0, undefined, c);
+    expect(after.get(ID)?.state).toBe("done");
+    c.pass(KEEP_MS - 120_000);
+    expect(after.get(ID)?.state).toBe("done");
+    c.pass(120_000);
+    expect(after.get(ID)).toBeNull();
+  });
+});
+
+describe("a wait's run time adds up across reboots, none as long as the wait", () => {
+  test("the damaged log's 8-day pause ends after weekly reboots whose sum passes it", () => {
+    const f = join(dir(), "requests.json"), c = fakeClock(0, "boot-1");
+    writeFileSync(f, "{bad"); writeFileSync(`${f}.2`, "{bad");
+    let log = new RequestLog(f, T0, undefined, c);
+    expect(log.damaged()).toBe(true);
+    for (let week = 2; week <= 3; week++) {
+      for (let h = 0; h < 7 * 24; h += 1) { c.pass(3_600_000); log.checkpoint(); }   // saved as it runs
+      c.reboot(`boot-${week}`, 30_000);
+      log = new RequestLog(f, T0, undefined, c);
+      expect(log.damaged()).toBe(week === 2);                        // 7 days, then 14: past 8
+    }
+  });
+
+  test("the lost-store marker is forgotten after reboots whose sum passes 8 days", () => {
+    const p = join(dir(), "state.json"), c = fakeClock(0, "boot-1");
+    writeFileSync(p, "{oops"); writeFileSync(`${p}.2`, "{oops");
+    let s = stateFile(p, () => {}, undefined, () => T0, c);
+    s.load();
+    for (let n = 2; n <= 4; n++) {
+      c.pass(3 * DAY); s.checkpoint();                               // a clean stop saves it
+      c.reboot(`boot-${n}`, 0);
+      s = stateFile(p, () => {}, undefined, () => T0, c);
+      expect(s.lost()).toBe(n < 4 ? T0 : 0);                         // 3, 6, then 9 days
+    }
+  });
+
+  test("the six hours after three failed switches end after reboots of two hours each", () => {
+    const c = fakeClock(0, "boot-1");
+    let body = [0, 1, 2].map((i) => failLine(`try ${i}`, c, T0 + i)).join("\n") + "\n";
+    for (let n = 2; n <= 4; n++) {
+      c.pass(2 * 3_600_000 + 1); body = failTick(body, c) ?? body;
+      c.reboot(`boot-${n}`, 0);
+      expect(mayRetry(body, T0, c)).toBe(n === 4);
+    }
+    expect(body.split("\n")[0]).toBe("2027-01-15T08:00:00Z run=boot-1@0 try 0");   // only the last line moves
+    expect(body.split("\n")[2]).toMatch(/^2027-01-15T08:00:00Z run=boot-3@\d+\+\d+ try 2$/);
+  });
+});
+
+describe("carry reads the clock once", () => {
+  test("with a clock that moves on every read, the carried age is never negative and never restarts", () => {
+    let t = 0;
+    const c = { boot: () => "boot-b", mono: () => (t += 1000) };
+    const s = { boot: "boot-a", mono: 0, ran: 0 };
+    const k = carry(s, c, { boot: "boot-a", mono: 0 });
+    expect(k.ran).toBeGreaterThanOrEqual(0);
+    expect(validStamp(k)).toBe(true);
+    expect(k).toEqual({ boot: "boot-b", mono: 0, ran: 0 });
+  });
+});
+
+describe("entries from before stamps get theirs on disk once", () => {
+  test("reloads with no operation between don't give them a fresh 8 days", () => {
+    const f = join(dir(), "requests.json"), c = fakeClock();
+    writeFileSync(f, JSON.stringify({ gen: 1, ops: { [ID]: { at: 1, state: "done", status: 200, body: "{}" } } }));
+    expect(new RequestLog(f, T0, undefined, c).get(ID)?.state).toBe("done");
+    for (let i = 0; i < 4; i++) { c.pass(KEEP_MS / 4); new RequestLog(f, T0, undefined, c); }
+    c.pass(1);
+    expect(new RequestLog(f, T0, undefined, c).get(ID)).toBeNull();
+    const second = JSON.parse(readFileSync(`${f}.2`, "utf8"));
+    expect(second.gen).toBeGreaterThan(1);                           // both copies, the second first
+  });
+});
+
+describe("the run script's printf fallback line (point 7)", () => {
+  test("an unstamped line from printf is still read, by the wall clock, and fail-tick leaves it alone", () => {
+    const old = [0, 1, 2].map((i) => `2027-01-15T08:00:0${i}Z the switch ended with 127 before it began`).join("\n") + "\n";
+    expect(mayRetry(old, T0 + 1000, fakeClock())).toBe(false);
+    expect(mayRetry(old, T0 + RETRY_WAIT_MS + 3000, fakeClock())).toBe(true);
+    expect(failTick(old, fakeClock())).toBeNull();
   });
 });

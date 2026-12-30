@@ -1110,7 +1110,7 @@ the update. `/data/trust/c1check.json` holds the check that runs as `cain` at ev
 
 Nothing of Cain's runs unchecked, and no stop is silent. The App stops him when a check of
 his own user finds a breach, when the move stops part way, when his start state is damaged,
-when its safety setup doesn't check out at start, or when his rules in the update aren't the ones
+when its safety setup doesn't check out at start, or when his managed settings in the update aren't the ones
 it was built with (their hash is made when the image is built and checked at each start); it pauses him (not a breach) when that
 check can't finish, and tries it again every 10 minutes until it does. If his session keeps
 ending soon after it starts, the App keeps starting it again, and says so at the third time.

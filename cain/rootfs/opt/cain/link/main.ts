@@ -596,6 +596,9 @@ else if (requests.recoveredFrom) console.log(`[cain] link: its record of the spe
 // A card's request runs again only while the cards it made are on record: a store found damaged
 // lost which request made which card, so then it's an explicit unknown too.
 // And a card's answer from before the loss names a card that's gone: the explicit unknown.
+// A pause's age is saved every 5 minutes and at a clean stop (clock.ts), so reboots shorter than it add up.
+const keepWaits = () => { requests.checkpoint(); stateStore.checkpoint(); };
+setInterval(keepWaits, 5 * 60_000);
 const ops = new SignedOps(requests, Date.now, (p) => RERUN_SAFE.has(p) && !stateStore.lost(),
   (p, s) => p === "/card" && s.status === 200 && stateStore.lost() > 0 && s.at <= stateStore.lost());
 // A body larger than any route takes is refused before it's read, signed or not (C1-7).
@@ -783,6 +786,7 @@ let stopping = false;
 process.on("SIGTERM", () => {
   if (stopping) return;
   stopping = true;
+  keepWaits();
   console.log("[cain] link: stopping: greying the open cards' buttons first");
   // A backstop past the bound, should anything in the pause hold the exit; each tap still being answered is logged.
   const exit = () => {

@@ -14,7 +14,8 @@
 #   exit 4  not switched and the old layout whole, but a process of uid 1000 ran in this
 #           container: nothing of Cain's may run here; the App must restart first
 # C1_KILL_AT=<point> kills the switch at that point (the CI image test, to prove every
-# interruption recovers); `cutover.sh points` lists them.
+# interruption recovers); `cutover.sh points` lists them. `cutover.sh reconcile` only settles the
+# maintenance mark (below).
 set -uo pipefail
 umask 027
 OPT="${C1_OPT:-/opt/cain}"
@@ -42,6 +43,17 @@ last() { "${T[@]}" journal-check "$J" 2>/dev/null; }
 MAINT="${CAIN_MAINTENANCE:-/run/cain/maintenance}"
 maint_on() { printf 'switch %s\n' "$(now)" > "$MAINT.tmp" && chmod 0644 "$MAINT.tmp" && mv -f "$MAINT.tmp" "$MAINT" || stop "couldn't mark the switch under way"; }
 maint_off() { rm -f "$MAINT" || stop "couldn't clear the mark of the switch under way"; }
+# The switch's own startup lock: one switch, or one reconcile of its mark, at a time (held until exit).
+exec 9>>"$TMPD/switch.lock" && flock -w 60 9 || stop "couldn't take the switch's lock"
+# A run killed with the mark standing (before begin, or after the state or the undo and before maint_off):
+# the run script asks at each start. Committed or fully undone, it goes; incomplete or unclear, it stays.
+if [ "${1:-}" = reconcile ]; then
+  there "$MAINT" || exit 0
+  st="$("$OPT/c1/state.sh")"
+  case "$st" in cut|fresh) maint_off; log "cleared the mark of a switch that ended ($st)" ;;
+    *) log "the mark of the switch stays: the state is ${st:-unknown}" ;; esac
+  exit 0
+fi
 needles="$TMPD/c1-needles"
 cleanup() { rm -f "$needles" "$TMPD"/c1-readable* "$TMPD"/c1-hits* 2>/dev/null; }
 trap cleanup EXIT

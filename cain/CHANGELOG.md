@@ -3,7 +3,7 @@
 ## 0.35.41
 
 - **A clock that jumps no longer ends a wait early.** The Pi has no clock chip, so its time can be wrong until it syncs. What the App keeps for a while (its record of the calendar App's requests, a damaged-records pause, the 6 hours after three failed moves to Cain's own user) now counts the time the App has actually run.
-- **If Cain's rules in an update aren't the ones it was built with, Cain isn't started and you're told**, through Home Assistant and your bot.
+- **If Cain's managed settings in an update aren't the ones it was built with, Cain isn't started and you're told**, through Home Assistant and your bot.
 - **Cain's cards and messages through his App are never sent unchecked.** If the message check itself fails, nothing goes out and Cain sends again.
 - **During the move to Cain's own user, his session and his Discord channel wait until the move is done or undone.**
 

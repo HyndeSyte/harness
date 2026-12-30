@@ -1288,6 +1288,9 @@ export function splitLinkLine(text: string): [string, string] {
 type Put = { message: string; first: boolean; fromLink?: boolean };
 
 interface Batch { keep: (id: string, e: PausedCard) => Promise<boolean>; settle: (id: string, token: string, greyed: boolean) => void }
+// Told once when Cain's words keep failing the gate's rules (cainWords): fixed words, the link's own.
+export const GATE_BROKEN = "Cain's messages are being refused because a rule of the message gate is broken, so nothing he writes reaches you. The App needs a fix.";
+
 export class Link {
   private chain: Promise<unknown> = Promise.resolve();
   private keyLocks = new Map<string, Promise<void>>();   // one operation at a time for each grant change key (underKey)
@@ -1414,6 +1417,8 @@ export class Link {
   // (../gate/cain.ts): a Reviewed line only as the review service gave it (reviewed), on a
   // Ship card no checks or review claimed (shipWords), and never a record code (always).
   // Fail-closed (own-user review, point 2): a rule that throws refuses his words, nothing goes out.
+  private gateFails = 0;          // the gate's rules failing on Cain's words, in a row
+  private gateTold = false;       // told him so, and none of Cain's has passed since
   private cainWords(point: string, what: string, text: string, ctx: Context,
                     also: { reviewed?: boolean; shipWords?: boolean; published?: Reviewed[] | null } = {}): { text: string; fixed: Hit[] } {
     const w = this.words(point, "cain", text, { ...ctx, refusable: true });
@@ -1432,12 +1437,21 @@ export class Link {
       this.log(`the gate's own rules for Cain failed on a ${point}: ${String(e).slice(0, 80)}`);
       w.failed = true;
     }
-    if (w.failed) throw new Refusal(`the message gate couldn't check ${what}, so nothing was sent: send it again in a minute`);
+    if (w.failed) {
+      // The third failure in a row tells him once, in the link's own words, until one of Cain's passes again.
+      if (++this.gateFails >= 3 && !this.gateTold) {
+        this.gateTold = true;
+        void this.notice(GATE_BROKEN).catch((e) => this.log(`couldn't tell him the gate is broken: ${String(e).slice(0, 80)}`));
+      }
+      throw new Refusal(`the message gate couldn't check ${what}, so nothing was sent: send it again in a minute`);
+    }
+    this.gateFails = 0;
     if (w.refused.length || cain.length) {
       this.report(point, "cain", [...w.hits, ...cain], "refused");
       throw new Refusal(heldLine(what, w.refused, ctx.buttons ?? undefined, cain, published));
     }
     this.report(point, "cain", w.hits, "fixed");
+    this.gateTold = false;
     return w;
   }
   // The item ids his record has (open or done), for the codes rule; null when it can't be read.
