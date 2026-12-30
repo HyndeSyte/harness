@@ -6,10 +6,10 @@ import { useAnswering, type Answering } from "../answering";
 import { asksLine } from "../asks";
 import { cap } from "../calendar";
 import { config } from "../config";
-import { isKept, lockNow, shut, unlock, useLock, watchAway, watchQuiet, type State } from "../lock";
+import { lockNow, shut, unlock, useLock, watchAway, watchQuiet, type State } from "../lock";
 import type { One } from "../life";
 import { useLook } from "../look";
-import type { Item, Row } from "../snapshot";
+import type { Row } from "../snapshot";
 import { isBlind, type Job } from "../sums";
 import { word } from "../time";
 import { Button, Page } from "./Page";
@@ -117,10 +117,10 @@ function Shut({ name, many, testID, way = null, there = null, only, children }: 
   );
 }
 
-// What a sheet says of an item, or the lock in its place from the moment it shuts. What it hides isn't built until it is open.
-export function Behind({ item, children }: { item: Item | null; children: () => ReactNode }) {
+// What a sheet says of an item, or the lock in its place from the moment it shuts when the item is kept (isKept). What it hides isn't built until it is open.
+export function Behind({ kept, children }: { kept: boolean; children: () => ReactNode }) {
   const lock = useLock();
-  return item && isKept(item) && lock !== "open" ? <LockedBlock sheet /> : <>{children()}</>;
+  return kept && lock !== "open" ? <LockedBlock sheet /> : <>{children()}</>;
 }
 
 // Held once by the app: shuts the lock after two minutes away, after five in view with nothing touched, or when this device's passkey goes or changes, and covers the page while it is out of sight.

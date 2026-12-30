@@ -52,7 +52,8 @@ export default function Today() {
   const rows = board ? liveAsks(board) : [];
   const plain = unlocked ? rows : [];
   const more = board ? moreAsks(board) : 0; // these are only in Discord
-  const locked = (unlocked ? 0 : rows.length + more) + (board && !things ? needsYou(board).length : 0);
+  const older = board && !things ? needsYou(board).length : 0; // these can't be read here, open or not
+  const locked = (unlocked ? 0 : rows.length + more) + older;
   const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text }));
   // Those that can't be read here are one line, which leads to where they can.
   if (locked) asks.push({ id: LOCKED, title: asksLine(locked), bare: true, many: locked });
@@ -108,7 +109,8 @@ export default function Today() {
         <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
-      {unlocked ? null : <LockedRows n={shown.filter(isShut).length} />}
+      {/* The older list's own can't be read here, open or not: a row of nothing else is none that opens. */}
+      {unlocked ? null : <LockedRows n={shown.filter((n) => isShut(n) && (n.ref !== LOCKED || locked > older)).length} />}
       {unlocked && more && board?.dmLink ? <OpenRow name={moreInDiscord(more)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
       {waiting ? (
         <Say color={look.mute} style={styles.gap} testID="waiting">
@@ -149,7 +151,7 @@ export default function Today() {
       {sky.gaps.join(" ")}
     </Say>
   ) : null;
-  const words = () => spoken(sky, list, FIRST, known, note?.text ?? null, known ? unchecked : null, count);
+  const words = () => spoken(sky, list, FIRST, known, note?.text ?? null, known ? unchecked : null, count, unlocked ? more : 0);
   const side = day || free;
 
   return (

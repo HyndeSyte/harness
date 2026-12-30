@@ -123,6 +123,13 @@ describe("read out", () => {
     expect(half(withDrive)).toMatch(/^Some of Family may be missing\. Leave by 10:00 AM\./);
     expect(spoken(sky, [], 3, false, "No signal.")).toMatch(/^No signal\. Leave by .* What needs you isn't here yet\.$/);
   });
+  test("questions that are only in Discord are counted, and said to be there", () => {
+    const sky = skyOf(daysOf(withDrive), [], true, now);
+    const said = (needs: Need[], unchecked: string | null, more = 2) => spoken(sky, needs, 3, true, null, unchecked, needs.length + more, more).split("10:30 AM. ")[1];
+    expect(said([], "Couldn't be checked just now: your list.")).toBe("Couldn't be checked just now: your list. Two things need you. Two things more wait on your tap in Discord.");
+    expect(said([need("1")], null)).toBe("Three things need you. Ask 1. Two things more wait on your tap in Discord.");
+    expect(said([need("1"), need("2", { aloud: "" })], null, 1)).toBe("Three things need you. Ask 1. The rest is on the screen. One thing more waits on your tap in Discord.");
+  });
 });
 
 describe("the strip", () => {
