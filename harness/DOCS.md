@@ -1574,6 +1574,35 @@ school's address on a note about something else), the card offers *Family* and *
 a school-type sender never goes on your Gmail. Everything else is yours and goes on your Gmail
 calendar as before, and its message says so: "From your mail, on your Gmail calendar".
 
+**Return deadlines go on Family by themselves** (0.29.18). A last day to return something, drop off a
+return or get a refund goes on the Family calendar, not your Gmail, the same way your other mail dates
+land: no card and no tap, a free all-day entry with no reminder, told in the same message with *Undo
+these*, under "On the Family calendar". What counts is the date's own name, and it must plainly be a
+purchase return ("Walmart return window: Lamp", "Last day to return: Lamp", "Return by: Lamp"); a plainly
+generic name ("Return window") counts only when it says return itself and it's the email's only closing
+date. The email's subject never makes a date count. Tax wording, a fare, a flight, an upgrade, an offer, a
+trial or a membership, a return to the office or school, a return trip, a non-refundable offer, a price
+match or a warranty, in the name or the subject, is not a return and stays on your Gmail, and so does a
+name without that plain shape ("Walmart return: Lamp", "Return to Target: lamp"). It needs the `calendar_changes` option on; while that's off, it goes on
+your Gmail as before. If Family can't be read or turns it down, it keeps trying, and you get one message
+naming it once it has waited a day, or at once when it's 3 days away or closer (if a write got no answer
+and a read can't tell, it says it can't tell yet whether it's there). One already on your Gmail
+or Family (the same day and the same item, whatever the store) gets nothing new, and one you've changed on Family is yours:
+*Undo these* leaves it (and waits while `calendar_changes` is off, and its answer says so). An email that
+says a date was rescheduled never puts it on Family by itself and never moves or matches an entry there:
+it takes the usual Gmail route, and when it changes a return date on your Gmail you get the usual Apply or
+Leave it card. Return dates already on a calendar before
+this stay where they are. Only a store's order mail sends one to Family by itself: the email's own text must show
+the purchase (an order number, or a list of the items in your order), not only its subject, and a reply, a forward or
+an email a person wrote from their own mail address never counts. Returning papers, forms, a settlement, a contract,
+library books, equipment, keys, a badge or a rental is never a store return. Without that, the date goes on your
+Gmail as before. The sender must be one of the known stores Harness lists (`STORE_SENDERS` in `mail_dates.py`: the big
+US stores and marketplaces such as Amazon, Walmart, Target, Best Buy, Costco, Home Depot, eBay and Etsy, with their
+mail subdomains); mail from any other store or person goes on your Gmail as before. Since the fix round, the words
+that refuse a date (papers, a rental, tickets, a class, a booking, a court, a clinic, an appointment and the like) count
+in the subject and the email's own text too, a court, work or purchase order number is no store's, and a date named only
+for a refund must say return too. Undo on Family works without Gmail, and tells you once if the entry can't come off.
+
 **The school's and teachers' dates go on Family with no tap** (the `school_dates` option, on unless you
 turn it off; `mail_dates` and `calendar_changes` have to be on too). You get one message for each email,
 with one *Undo*, once a read of Family finds the events. From 10 PM to 7 AM the event still goes on and only the

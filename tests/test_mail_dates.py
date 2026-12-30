@@ -117,6 +117,8 @@ def apply_move(g):
     g.md.run(paused=False)
 
 
+# A window that isn't a return: his Gmail calendar. (0.29.18: a return window goes on Family, RETURN below.)
+WINDOW = [{"what": "Amazon price match: PC parts", "date": "2026-11-26", "kind": "window_closes"}]
 RETURN = [{"what": "Amazon return: PC parts", "date": "2026-11-26", "kind": "window_closes"}]
 
 
@@ -154,7 +156,7 @@ def test_html_mail_is_read_as_text():
 
 def test_with_the_option_off_no_mail_is_read_and_none_is_sent(g):
     rig_mail(g, [msg(1, "Your order of PC parts", "Return within 30 days, by Nov 26")],
-             {"Your order of PC parts": RETURN}, writes=False)
+             {"Your order of PC parts": WINDOW}, writes=False)
     opened = []
     g.md.mailbox = lambda *a: opened.append(a) or g.box
     for _ in range(3):
@@ -169,24 +171,24 @@ def test_with_the_option_off_no_mail_is_read_and_none_is_sent(g):
 
 def test_turned_off_during_a_read_it_writes_nothing(g):
     rig_mail(g, [msg(1, "Your order of PC parts", "Return within 30 days, by Nov 26")],
-             {"Your order of PC parts": RETURN})
+             {"Your order of PC parts": WINDOW})
     find_only(g)
     assert g.google.live() == {}
     assert "found but not on your calendar yet" in g.md.digest_line()
-    assert "Last day: Amazon return: PC parts" in g.md.digest_line()
+    assert "Last day: Amazon price match: PC parts" in g.md.digest_line()
 
 
 def test_each_date_found_is_named_in_the_log_and_again_after_a_start(g, caplog):
     import logging
     caplog.set_level(logging.INFO, logger="harness.mail_dates")
-    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": WINDOW})
     find_only(g)
-    assert "mail date: 2026-11-26 Last day: Amazon return: PC parts (from Your order of PC parts)" \
+    assert "mail date: 2026-11-26 Last day: Amazon price match: PC parts (from Your order of PC parts)" \
         in caplog.text
     caplog.clear()
     rig_mail(g, [], writes=False)                 # a restart: a fresh reader over the same ledger
     g.md.run(paused=False)
-    assert "mail date waiting: 2026-11-26 Last day: Amazon return: PC parts" in caplog.text
+    assert "mail date waiting: 2026-11-26 Last day: Amazon price match: PC parts" in caplog.text
 
 
 def test_mail_that_isnt_picked_never_reaches_the_engine(g):
@@ -198,10 +200,10 @@ def test_mail_that_isnt_picked_never_reaches_the_engine(g):
 # -- writing -----------------------------------------------------------------------------------
 
 def test_a_date_lands_free_all_day_with_no_reminder_and_one_undo(g):
-    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": WINDOW})
     read(g)
     [(uid, ev)] = g.google.live().items()
-    assert ev["summary"] == "Last day: Amazon return: PC parts"
+    assert ev["summary"] == "Last day: Amazon price match: PC parts"
     assert ev["start"] == {"date": "2026-11-26"} and ev["end"] == {"date": "2026-11-27"}
     assert ev["transparency"] == "transparent" and ev["reminders"] == {"useDefault": False}
     assert ev["extendedProperties"]["private"] == google_cal.NOTE_MARK and "attendees" not in ev
@@ -218,7 +220,7 @@ def test_a_date_lands_free_all_day_with_no_reminder_and_one_undo(g):
 
 
 def test_what_lands_is_told_only_once_a_read_finds_it(g, monkeypatch):
-    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": WINDOW})
     real = g.client.read_back
     monkeypatch.setattr(g.client, "read_back", lambda address, uid: ("unknown", None))   # can't tell
     read(g)
@@ -238,7 +240,7 @@ def test_what_lands_is_told_only_once_a_read_finds_it(g, monkeypatch):
 
 
 def test_one_three_reads_dont_find_is_told_as_not_confirmed_with_its_undo(g, monkeypatch):
-    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": WINDOW})
     monkeypatch.setattr(g.client, "read_back", lambda address, uid: ("gone", None))
     read(g)
     for _ in range(2):
@@ -249,9 +251,9 @@ def test_one_three_reads_dont_find_is_told_as_not_confirmed_with_its_undo(g, mon
     assert len(said) == 1
     text, buttons = said[0][1], said[0][2]
     assert text.startswith("<b>From your mail, written to your Gmail calendar but not confirmed:</b>")
-    assert "Last day: Amazon return: PC parts" in text and buttons[0][0][0] == "Undo these"
+    assert "Last day: Amazon price match: PC parts" in text and buttons[0][0][0] == "Undo these"
     assert g.ledger.db.execute("SELECT told, reads FROM mail_dates").fetchone()[:] == ("unconfirmed", 3)
-    assert "From your mail, written but not confirmed by a read: Thu Nov 26: Last day: Amazon return: PC parts."         in g.md.digest_line()
+    assert "From your mail, written but not confirmed by a read: Thu Nov 26: Last day: Amazon price match: PC parts."         in g.md.digest_line()
     g.md._read_at -= 61
     g.md.run(paused=False)                                      # never read or told again
     g.c.outbox.flush()
@@ -261,7 +263,7 @@ def test_one_three_reads_dont_find_is_told_as_not_confirmed_with_its_undo(g, mon
     assert g.md.on_choice("mail_dates_undo", batch).startswith("Taking those off")
 
 
-LAMP = [{"what": "Lamp return", "date": "2026-11-27", "kind": "window_closes"}]
+LAMP = [{"what": "Lamp price match", "date": "2026-11-27", "kind": "window_closes"}]
 
 
 def told(g):
@@ -269,7 +271,7 @@ def told(g):
 
 
 def test_with_no_chat_nothing_is_marked_and_it_waits_to_be_told(g):
-    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": WINDOW})
     g.md.chat_id = None
     read(g)
     assert len(g.google.live()) == 1 and told(g) == ["added"]          # written, waiting
@@ -283,7 +285,7 @@ def test_with_no_chat_nothing_is_marked_and_it_waits_to_be_told(g):
 
 
 def test_marked_told_and_queued_together_or_not_at_all(g, monkeypatch):
-    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": WINDOW})
     real = g.ledger.enqueue
 
     def broken(*a, **kw):
@@ -323,7 +325,7 @@ def test_undo_on_either_message_takes_a_moved_entry_off(g, which):
 
 def test_one_entry_that_cant_be_read_doesnt_hold_up_the_rest(g, monkeypatch):
     rig_mail(g, [msg(1, "Your order of PC parts"), msg(2, "Your order of a lamp")],
-             {"Your order of PC parts": RETURN, "Your order of a lamp": LAMP})
+             {"Your order of PC parts": WINDOW, "Your order of a lamp": LAMP})
     real, first = g.client.read_back, []
 
     def one_unreadable(address, uid):
@@ -334,12 +336,12 @@ def test_one_entry_that_cant_be_read_doesnt_hold_up_the_rest(g, monkeypatch):
     g.c.outbox.flush()
     assert told(g) == ["added", "told"]                         # the other one is told
     said = [s[1] for s in g.bot.sent if "From your mail" in s[1]]
-    assert len(said) == 1 and "Lamp return" in said[0] and "PC parts" not in said[0]
+    assert len(said) == 1 and "Lamp price match" in said[0] and "PC parts" not in said[0]
 
 
 def test_a_calendar_that_cant_be_read_ends_the_pass(g, monkeypatch):
     rig_mail(g, [msg(1, "Your order of PC parts"), msg(2, "Your order of a lamp")],
-             {"Your order of PC parts": RETURN, "Your order of a lamp": LAMP})
+             {"Your order of PC parts": WINDOW, "Your order of a lamp": LAMP})
     calls = []
     monkeypatch.setattr(g.client, "read_back", lambda address, uid: calls.append(uid) or ("down", None))
     read(g)
@@ -348,7 +350,7 @@ def test_a_calendar_that_cant_be_read_ends_the_pass(g, monkeypatch):
 
 def test_at_most_ten_reads_a_pass(g, monkeypatch):
     subjects = [f"Your order {n}" for n in range(3)]
-    answers = {s: [{"what": f"Return {s} part {i}",
+    answers = {s: [{"what": f"Claim {s} part {i}",
                     "date": (date(2026, 11, 20) + timedelta(days=5 * n + i)).isoformat(),
                     "kind": "window_closes"} for i in range(5)] for n, s in enumerate(subjects)}
     rig_mail(g, [msg(n + 1, s) for n, s in enumerate(subjects)], answers)
@@ -362,7 +364,7 @@ def test_at_most_ten_reads_a_pass(g, monkeypatch):
 
 
 def test_half_an_hour_without_a_read_that_finds_it_is_not_confirmed(g, monkeypatch):
-    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": WINDOW})
     monkeypatch.setattr(g.client, "read_back", lambda address, uid: ("unknown", None))
     read(g)
     g.advance(minutes=29)
@@ -381,7 +383,7 @@ def test_half_an_hour_without_a_read_that_finds_it_is_not_confirmed(g, monkeypat
 
 
 def test_a_read_back_tells_one_entry_from_the_whole_calendar(g):
-    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": WINDOW})
     read(g)
     [uid] = g.google.live()
     assert g.client.read_back(GMAIL, uid)[0] == "ok"
@@ -395,7 +397,7 @@ def test_a_read_back_tells_one_entry_from_the_whole_calendar(g):
 
 
 def test_a_read_compares_the_note_with_what_was_written(g):
-    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": WINDOW})
     real = g.client.add_note
 
     def then_he_moves_it(address, uid, *a, **kw):
@@ -411,7 +413,7 @@ def test_a_read_compares_the_note_with_what_was_written(g):
 
 def test_the_same_date_from_two_emails_lands_once(g):
     rig_mail(g, [msg(1, "Your order of PC parts"), msg(2, "Your order has shipped")],
-             {"Your order of PC parts": RETURN,
+             {"Your order of PC parts": WINDOW,
               "Your order has shipped": [{"what": "Amazon return for PC parts", "date": "2026-11-26",
                                           "kind": "window_closes"}]})
     read(g)
@@ -419,7 +421,7 @@ def test_the_same_date_from_two_emails_lands_once(g):
 
 
 def test_a_note_he_edited_isnt_taken_back(g):
-    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": WINDOW})
     read(g)
     [uid] = g.google.live()
     g.google.hand_edit(uid, description="keep the receipt")
@@ -431,7 +433,7 @@ def test_a_note_he_edited_isnt_taken_back(g):
 
 
 def test_the_sync_never_treats_a_note_as_its_block(g):
-    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": WINDOW})
     read(g)
     blocks, _ = g.client.list_ours(GMAIL, datetime(2026, 11, 1, tzinfo=timezone.utc),
                                    datetime(2026, 12, 31, tzinfo=timezone.utc))
@@ -472,7 +474,7 @@ def test_a_failed_call_is_tried_again_next_read(g):
 
 
 def test_a_refused_password_is_said_and_nothing_moves(g):
-    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": WINDOW})
     g.box.refuse = True
     read(g)
     assert g.ledger.inputs()["mail"]["last_error"] == "Gmail refused the app password"
@@ -635,7 +637,7 @@ def test_school_and_loan_mail_is_read():
 
 
 def test_new_rules_find_it_all_again_and_leave_his_calendar_alone(g):
-    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": WINDOW})
     read(g)
     live = dict(g.google.live())
     g.ledger.db.execute("INSERT INTO mail_dates(key, message_id, what, day, kind, state, event_id,"
@@ -656,7 +658,7 @@ def test_a_title_cant_carry_a_command_or_too_many_dates():
 
 
 def test_undo_leaves_a_note_he_renamed(g):
-    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": WINDOW})
     read(g)
     [uid] = g.google.live()
     g.google.hand_edit(uid, summary="Return the PC parts!")
@@ -837,7 +839,7 @@ def test_an_appointment_written_all_day_before_moves_to_its_time_once(g):
 
 def test_the_receipt_names_every_date_never_and_n_more(g):
     subjects = [f"Your order {n}" for n in range(3)]
-    answers = {s: [{"what": f"Return {s} part {i}",
+    answers = {s: [{"what": f"Claim {s} part {i}",
                     "date": (date(2026, 11, 20) + timedelta(days=5 * n + i)).isoformat(),
                     "kind": "window_closes"} for i in range(5)] for n, s in enumerate(subjects)}
     rig_mail(g, [msg(n + 1, s) for n, s in enumerate(subjects)], answers)
@@ -846,7 +848,7 @@ def test_the_receipt_names_every_date_never_and_n_more(g):
     g.md.run(paused=False)                                      # at most ten reads a pass: the rest now
     g.c.outbox.flush()
     texts = [s[1] for s in g.bot.sent if "From your mail" in s[1]]
-    assert len(texts) == 2 and sum(x.count("Last day: Return") for x in texts) == 15
+    assert len(texts) == 2 and sum(x.count("Last day: Claim") for x in texts) == 15
     assert not any("more" in x for x in texts)
 
 
@@ -869,7 +871,7 @@ def test_a_timed_appointment_is_busy_at_the_address_its_email_gave(g):
     rig_mail(g, [msg(1, "Your service appointment", sender=DEALER),
                  msg(2, "Your class", sender="Studio <hi@studio.example>"),
                  msg(3, "Your order of PC parts")],
-             {"Your service appointment": VAN, "Your order of PC parts": RETURN,
+             {"Your service appointment": VAN, "Your order of PC parts": WINDOW,
               "Your class": [{"what": "Pottery class", "date": "2026-11-14", "kind": "event", "time": "10:00",
                               "address": "1 Clay Ln, Springfield, VA 24401"}]})
     read(g)
@@ -881,7 +883,7 @@ def test_a_timed_appointment_is_busy_at_the_address_its_email_gave(g):
     assert ev["transparency"] == "opaque" and ev["location"] == PLACE and ev["reminders"] == {"useDefault": True}
     rest = {e["summary"]: e for e in g.google.live().values() if not e["summary"].startswith("Appt:")}
     assert all(e["transparency"] == "transparent" and "location" not in e for e in rest.values())
-    assert rest["Last day: Amazon return: PC parts"]["start"] == {"date": "2026-11-26"}
+    assert rest["Last day: Amazon price match: PC parts"]["start"] == {"date": "2026-11-26"}
     g.c.outbox.flush()
     told = g.bot.sent[-1][1]
     assert f"Fri Nov 13 at 8:00 AM: Appt: Service appointment: 2024 Example Van, at {PLACE}" in told
@@ -995,8 +997,8 @@ def test_only_the_emails_behind_written_appointments_are_looked_up_again(g):
     stays, and only the email behind a timed appointment written before addresses is asked for."""
     rig_mail(g, [msg(1, "Your service appointment", sender=DEALER), msg(2, "Your order of PC parts"),
                  msg(3, "Your order shipped")],
-             {"Your service appointment": [{**VAN[0], "address": ""}], "Your order of PC parts": RETURN,
-              "Your order shipped": RETURN})
+             {"Your service appointment": [{**VAN[0], "address": ""}], "Your order of PC parts": WINDOW,
+              "Your order shipped": WINDOW})
     read(g)
     skipped = g.ledger.db.execute("SELECT COUNT(*) FROM mail_dates WHERE state='skipped'").fetchone()[0]
     assert skipped == 1                                   # the shipping note's return date: once

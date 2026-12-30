@@ -45,6 +45,29 @@ card never guesses whose a date is. His reply that it's his own ("it's for me") 
 anywhere. Any other reply to a live card changes nothing. Every decision is one conditional change of the row's
 state, so only one of a tap, a reply and the stale check acts.
 
+A return deadline (0.29.18, his words: new return deadlines from his mail go on the Family calendar from now on): a
+window_closes date about a return, a return drop-off or a refund, from mail that isn't the kids', goes on Family by
+itself instead of his Gmail calendar, the same way: no card, a free all-day entry with no reminder, at "hm-" and the
+row's key (as school_dates.py writes its own), told in the same one message with one Undo once a read finds it as
+written. Both calendars are read first and one already there gets nothing; Undo takes it off only while it reads as
+sent. Only an item whose own title plainly names a purchase return ("Walmart return window: Lamp", "Last day to return:
+Lamp", "Return by: Lamp"), or a generic title that says return ("Return window") and is its email's only closing
+window; the subject never makes one count. Never a tax return, a return to the office, a return trip or a price match,
+in the title or the subject, nor tax wording, a fare, a flight, an upgrade, an offer, a trial or a membership. A
+rescheduled date is never written to Family by itself: it takes the usual route (a moved one whose earlier entry is on
+his Gmail calendar asks Apply or Leave it there, as before), and an entry on Family is never matched, moved or written
+by a reschedule. While Family can't be written at all (calendar_changes off) a return takes the old route to his
+Gmail; a Family that can't be read or turns it down is retried, and he's told once after a day of waiting or 3 days
+before it. A write with no answer is read back at its own address before he's told anything about it. Since v2 of
+the change, only when the email itself shows a purchase (shows_purchase): an order number, or a line naming the items
+in the order, in its own text before any quoted or forwarded part, from a sender that isn't a person writing by hand
+(a personal mail service, a reply or a forward); never by the subject or the title alone. And never a returned
+document, a borrowed or rented thing or a key (papers, forms, a settlement, a contract, library books, equipment, a
+badge, a rental: _NOT_PURCHASE). Without that, the date goes on his Gmail calendar as before. Fix round (the first
+outside review of v2): the refusal words are read in the subject and the email's own text too, an order number counts
+only as a store's (never a court, work or purchase order), and only a known store's own address (STORE_SENDERS) counts,
+never a reply or a forward by its headers, its subject or its text.
+
 Google's own email about a failed run of the work holds script becomes a digest line.
 
 Kinds of mail he has said no to are skipped by name before anything reaches the engine (0.24.0,
@@ -64,6 +87,7 @@ import logging
 import os
 import re
 import ssl
+from collections import Counter
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
@@ -71,7 +95,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import caldav, choices, drive, google_cal, imip, mail_gate, net, policy, render, school_dates
+from . import caldav, choices, drive, google_cal, ics_edit, imip, mail_gate, net, policy, render, school_dates
 from .engines import CallOutcome, call_with_retries
 from .ledger import Ledger, iso
 
@@ -232,12 +256,103 @@ _FAMILY = re.compile(
     r"rehearsal|scouts?|camp|pediatric\w*|paediatric\w*|kids?|children'?s?|child'?s|your child|"
     r"trimester|semester|grade \d+|\d+(st|nd|rd|th) grade|k12|k-12)\b", re.I)
 FAMILY_CAL, UNCLEAR, GMAIL_CAL = "family", "unclear", "gmail"
+# 0.29.18, his words: new return deadlines from his mail go on the Family calendar from now on. A return window
+# (window_closes, about a return, a return drop-off or a refund, by the subject or the found "what") goes on Family by
+# itself, as his own mail dates go on Gmail: no card, a free all-day entry with no reminder, told with one Undo.
+FAMILY_AUTO = "family_auto"
+_RETURN = re.compile(r"\b(returns?|refunds?)\b", re.I)
+# Review fix: what says return but isn't a purchase going back (a return to the office or school, a return flight, a
+# non-refundable offer, a price match, a warranty; since the fix round, a clinic, a doctor, a dentist, an appointment). Any of these in a title or its email's subject, and it isn't a
+# return.
+_NOT_RETURN = re.compile(
+    r"\b(returns?\s+to\s+(the\s+)?(office|work|school|campus|class|duty)\b|"
+    r"returns?\s+(flights?|trips?|journey|tickets?|travel|legs?|fares?)|non-?\s?refundable|"
+    r"price[\s-]*(match\w*|adjust\w*|protect\w*|guarantee\w*)|warrant(y|ies)|"
+    r"clinics?|doctors?|doctor's|dentists?|dentist's|dental|appointments?|appts?)\b", re.I)   # fix round: a clinic visit
+# Last round: tax wording, a fare, a flight, an upgrade, an offer, a trial or a membership in the title or the subject,
+# and it isn't a return.
+_VETO = re.compile(
+    r"\b(tax(es)?|irs|(federal|state|amended)\s+returns?|filings?|e-?file[ds]?|fares?|flights?|upgrades?|offers?|"
+    r"trials?|memberships?)\b", re.I)
+# A title that names some other closing window (an enrollment, an offer, a trial). Since the cut, is_return no longer
+# reads it: a title that isn't generic counts only when it plainly names a purchase return (_PLAIN_RETURN).
+_OTHER_WINDOW = re.compile(
+    r"\b(enrol\w*|registration|register|application|apply|offers?|sale|deals?|discounts?|trials?|coupons?|promo\w*|"
+    r"bookings?|reservations?|vote|voting|election|rsvp|membership|subscriptions?|tax\w*|flights?|price|"
+    r"warrant(y|ies)|claims?|rebates?)\b", re.I)
+# Last round: what plainly names a purchase going back ("Last day to return", "Return window", "Return by"). The cut:
+# the only shape a title that isn't generic can count by.
+_PLAIN_RETURN = re.compile(
+    r"\b(last\s+day\s+(to|for)\s+returns?|returns?\s+(window|deadline|period|by|label|drop[\s-]?off)|"
+    r"drop[\s-]?off\s+(your\s+|the\s+|a\s+)?returns?)\b", re.I)
+# Last round: a plainly generic title ("Return window", "Last day to return"), nothing but these words. The cut: it
+# counts only when it says return itself, never by its subject.
+_GENERIC_RETURN = frozenset({"return", "returns", "refund", "refunds", "window", "windows", "last", "final", "day", "date",
+                      "to", "for", "by", "the", "a", "your", "deadline", "period", "closes", "closing", "ends",
+                      "cutoff", "cut-off", "off", "drop", "drop-off", "dropoff", "request", "item", "items"})
+# v2: a returned thing that is a document, a borrowed or rented thing or a key (signed settlement papers, a form,
+# library books, equipment, a badge, a rental) isn't a purchase going back. A refusal list beside _NOT_RETURN: it only
+# narrows. Fix round: read in the title, the subject and the email's own text, and wider: a school or survey paper, a
+# provider's or a school's loaned device, a uniform, a ticket, an event, a class or a camp, a booking or a hotel, a
+# court or a permit, tax or a fare.
+_NOT_PURCHASE = re.compile(
+    r"\b(papers?|paperwork|forms?|documents?|docs|signed|signatures?|settlements?|agreements?|contracts?|"
+    r"applications?|library|equipment|keys?|key\s?cards?|badges?|rentals?|rented|loaners?|borrowed|"
+    r"questionnaires?|ballots?|slips?|packets?|textbooks?|modems?|routers?|cable\s?box(es)?|laptops?|devices?|"
+    r"uniforms?|tickets?|events?|courses?|class(es)?|camps?|tuition|bookings?|reservations?|hotels?|jury|jurors?|"
+    r"courts?|permits?|licen[cs]es?|tax(es)?|fares?)\b", re.I)
+# Round 2: the refusal words read in the email's own text, narrower than the lists for the title and the subject, since
+# ordinary order mail says "Estimated tax", a membership or an offer: document, rental and legal words only.
+_NOT_PURCHASE_TEXT = re.compile(
+    r"\b(papers?|paperwork|documents?|signed|signatures?|settlements?|agreements?|contracts?|applications?|library|"
+    r"rentals?|rented|loaners?|borrowed|courts?|jury|tuition|permits?|questionnaires?|ballots?)\b", re.I)
+# v2: a return window goes on Family by itself only when the email itself shows a purchase: an order number, or a line
+# naming the items in the order, in its own text before any quoted or forwarded part. Tighter than _ORDER_ITEMS: an
+# order number needs a number after it. Never the subject or the title.
+_PURCHASE = re.compile(
+    r"(?i)\b(order\s*(#|no\.|number|id)\s*:?\s*#?\s*(?=[\w-]*\d)[a-z0-9][\w-]{3,}|"
+    r"items?\s+in\s+(this|your)\s+(order|delivery|return))")
+# Fix round: an order number only counts as a store's. One with any of these in the few words before it on its line (a
+# court order, a work or service order, a protective or standing order, a purchase order) isn't, and the email doesn't
+# count at all.
+_NOT_STORE_ORDER = frozenset({"court", "courts", "work", "service", "services", "job", "protective", "standing",
+                              "restraining", "purchase", "po", "p.o", "repair", "maintenance", "change", "money",
+                              "postal", "gag", "stop", "executive", "production", "transfer", "custody", "judge",
+                              "judge's", "emergency", "field", "blanket"})
+# Fix round: a store's automated order mail, by positive evidence, never by a list of who it isn't: the sender's domain,
+# or a domain it's a mail subdomain of, is one of these known stores and marketplaces. Any other sender (a person at a
+# work, school or custom domain, any mail service, a store not listed) goes to his Gmail as before.
+STORE_SENDERS = frozenset({
+    "amazon.com", "walmart.com", "target.com", "bestbuy.com", "costco.com", "samsclub.com", "bjs.com",
+    "homedepot.com", "lowes.com", "menards.com", "acehardware.com", "kohls.com", "macys.com", "nordstrom.com",
+    "nordstromrack.com", "jcpenney.com", "dillards.com", "ebay.com", "etsy.com", "wayfair.com", "overstock.com",
+    "chewy.com", "petco.com", "petsmart.com", "rei.com", "ikea.com", "apple.com", "zappos.com", "oldnavy.com",
+    "gap.com", "bananarepublic.com", "athleta.com", "jcrew.com", "llbean.com", "landsend.com", "uniqlo.com",
+    "hm.com", "zara.com", "nike.com", "adidas.com", "dsw.com", "footlocker.com", "dickssportinggoods.com",
+    "academy.com", "ulta.com", "sephora.com", "bathandbodyworks.com", "williams-sonoma.com", "potterybarn.com",
+    "westelm.com", "crateandbarrel.com", "bedbathandbeyond.com", "staples.com", "officedepot.com", "newegg.com",
+    "bhphotovideo.com", "dell.com", "lenovo.com", "samsung.com", "microsoft.com", "michaels.com", "joann.com",
+    "hobbylobby.com", "tjmaxx.com", "marshalls.com", "rossstores.com", "burlington.com", "anthropologie.com",
+    "urbanoutfitters.com", "victoriassecret.com", "carters.com", "childrensplace.com", "lululemon.com",
+    "abercrombie.com", "ae.com", "express.com", "shein.com", "temu.com", "aliexpress.com", "qvc.com", "hsn.com"})
+# v2, wider in the fix round: a reply or a forward is a person writing, by its subject's prefix in any of the usual
+# languages, a bracketed "[Fwd: ...]", or a count ("Re[2]:").
+_REPLY = re.compile(r"(?i)^\s*(\[[^\]]*\]\s*)*\[?\s*(re|fwd?|fw|aw|wg|sv|vs|antw|rv|tr|res|enc|odp|vb|ynt|vl|fs)"
+                    r"\s*(\[\d+\]|\(\d+\))?\s*:")
+# Fix round: a forward or a reply anywhere in the email's text, even after its purchase text, and it doesn't count.
+_FORWARD = re.compile(r"(?im)(-{2,}\s*(forwarded|original)\s+message|^\s*begin\s+forwarded\s+message|"
+                      r"^\s*forwarded\s+message|^\s*on\s.{1,80}\swrote:|"
+                      r"^[\s>]*from:\s.*\n[\s>]*(sent|date|to|subject|cc):)")
 ASK_TTL_S = 7 * 86400
 # 0.28.10: an event already on his calendars at a mail date's time (within this) with a name in common is that date.
 NEAR = timedelta(minutes=15)
 STALE_EVERY = timedelta(minutes=10)   # how often a live Family card is checked against his calendars
 CARD_KINDS = ("mail_dates_family", "mail_dates_skip", "mail_dates_gmail")
 CHECK_WAIT = timedelta(hours=1)       # an Apply whose calendars can't be read this long goes back to its card
+WAITING = "mail_family_wait:"         # review fix: + a return row's key: {"since", "why", "told"} while Family can't take it
+UNDO_TRIES = "mail_family_undo:"      # fix round: + a return row's key: failed tries to take it off Family
+UNDO_GIVE_UP = 5                      # fix round: after this many, or a refusal, he's told it's still there
+FAMILY_WAIT_TELL = timedelta(hours=24)  # a return date waiting this long for Family, or due in 3 days or less: he's told
 ADDING = "mail_adding_at:"            # + a row's key: when his Apply moved it to to_family
 # His whole reply, trimmed, saying the date is his own: his Leave it, never a write anywhere.
 _MINE_REPLIES = frozenset({"it's for me", "that's for me", "this is for me", "it's mine", "that's mine", "mine",
@@ -399,6 +514,8 @@ class Message:
     cut: bool = False                     # more to it than `own` shows, so its dates ask
     rest: str = ""                        # what was cut off
     unread: list[date] | None = None      # the days to come it gives, if the rest was read (_days)
+    reply: bool = False                   # fix round: its headers say it's a reply or passed on (In-Reply-To and the like)
+    automated: bool = False               # round 2: its headers say it's sent by machine (List-Unsubscribe, Auto-Submitted)
 
 
 @dataclass(frozen=True)
@@ -429,6 +546,116 @@ def whose(sender: str, subject: str, what: str) -> str:
     if _FAMILY.search(who) or _FAMILY.search(re.sub(r"[._@-]", " ", parseaddr(who)[1])):
         return UNCLEAR
     return ""
+
+
+def _says_return(text: str) -> bool:
+    """Names a purchase going back: a return, a return drop-off or a refund, and none of _NOT_RETURN or _VETO."""
+    return bool(_RETURN.search(text or "")) and not _NOT_RETURN.search(text or "") and not _VETO.search(text or "")
+
+
+def _generic(what: str) -> bool:
+    """Last round: a title of nothing but generic words ("Return window", "Last day to return")."""
+    words = re.findall(r"[\w'-]+", (what or "").lower())
+    return bool(words) and all(w in _GENERIC_RETURN for w in words)
+
+
+def is_return(kind: str, subject: str, what: str, alone: bool = True, text: str = "") -> bool:
+    """A return window from his mail (0.29.18): the last day to return, drop off a return or get a refund. Only on
+    positive evidence: never with tax wording, a fare, a flight, an upgrade, an offer, a trial or a membership, a
+    return to the office, a return flight, a price match or a warranty in the title or the subject. A plainly generic
+    title ("Return window") counts only when it's its email's only closing window (`alone`) and says return itself;
+    the subject never makes one count. Any other title must have a return word of its own and plainly name a purchase
+    return (_PLAIN_RETURN: "Walmart return window: Lamp", "Last day to return: Lamp", "Return by: Lamp"). Fix round:
+    the refusal words (_NOT_RETURN, _VETO, _NOT_PURCHASE) are read in the title, the subject and `text`, the email's own
+    text before any quoted part (own_text), so a settlement's papers or a rental named only there still refuse. Round
+    2: in `text` only the narrower _NOT_PURCHASE_TEXT, so an order mail's tax line, membership offer or footer doesn't."""
+    if kind != "window_closes" or _NOT_PURCHASE_TEXT.search(text or "") or any(
+            rx.search(t or "") for rx in (_NOT_RETURN, _VETO, _NOT_PURCHASE) for t in (what, subject)):
+        return False
+    if _generic(what):                         # fix round: a refund alone ("Refund deadline") is no return
+        return alone and bool(re.search(r"(?i)\breturns?\b", what or ""))
+    if not _RETURN.search(what or ""):
+        return False
+    return bool(_PLAIN_RETURN.search(what or ""))
+
+
+def store_of(sender: str) -> str:
+    """Round 2: the known store (STORE_SENDERS) an email's From address is at, or one of its mail subdomains, else ""."""
+    domain = parseaddr(sender or "")[1].strip().casefold().rpartition("@")[2].rstrip(".")
+    parts = domain.split(".")
+    return next((d for i in range(len(parts) - 1) if (d := ".".join(parts[i:])) in STORE_SENDERS), "") if domain else ""
+
+
+# Round 2: a sending address's mailbox names that are a machine's, never a person's (orders@, no-reply@, shipping@).
+_AUTOMATED_BOX = frozenset({"noreply", "donotreply", "order", "orders", "ship", "shipping", "shipment", "shipments",
+                            "tracking", "confirm", "confirmation", "confirmations", "autoconfirm", "return", "returns",
+                            "notification", "notifications", "notify", "alert", "alerts", "receipt", "receipts",
+                            "delivery", "update", "updates", "mailer"})
+
+
+def automated(m: "Message") -> bool:
+    """Round 2: a sign the email was sent by machine, beside its store's domain, so a store's staff writing by hand
+    never counts: its headers (List-Unsubscribe, or Auto-Submitted other than no), or its sending address's mailbox
+    name is a machine's (_AUTOMATED_BOX: one of its parts, or all of it run together, like no-reply or auto-confirm)."""
+    local = parseaddr(m.sender or "")[1].strip().casefold().rpartition("@")[0]
+    parts = [p for p in re.split(r"[._+-]+", local) if p]
+    return m.automated or bool(local) and (any(p in _AUTOMATED_BOX for p in parts) or "".join(parts) in _AUTOMATED_BOX
+                                           or "noreply" in "".join(parts))
+
+
+def store_sender(sender: str) -> bool:
+    """Fix round: whether an email's From address is at a known store (STORE_SENDERS) or one of its mail subdomains."""
+    return bool(store_of(sender))
+
+
+def own_text(m: "Message") -> str:
+    """The email's own text: all of it, cut at the first quoted or forwarded part (_QUOTED)."""
+    text = m.lines or m.text or ""
+    quoted = _QUOTED.search(text)
+    return text[:quoted.start()] if quoted else text
+
+
+def shows_purchase(m: "Message") -> bool:
+    """v2: whether the email itself shows a purchase from a shop: an order number or a line naming the items in the
+    order (_PURCHASE) in its own text, cut at the first quoted or forwarded part, from a sender that isn't a person
+    writing by hand (a personal mail service, or a reply or a forward). The subject never counts. Fix round: only from
+    a known store's own address (store_sender), never a reply or a forward by its headers (m.reply), its subject or a
+    forward marker anywhere in its text. Round 2: and only with a sign it was sent by machine (automated)."""
+    if not store_sender(m.sender) or not automated(m) or m.reply or _REPLY.match(m.subject or "") \
+            or _FORWARD.search(m.lines or m.text or ""):
+        return False
+    text, found = own_text(m), False
+    for hit in _PURCHASE.finditer(text):
+        if hit.group(0)[:5].lower() == "order":
+            before = text[:hit.start()]        # round 2: the words before it, across a line break too
+            if any(w.strip(".-'").lower() in _NOT_STORE_ORDER or w.lower() in _NOT_STORE_ORDER
+                   for w in re.findall(r"[\w.'-]+", before)[-3:]):
+                return False                   # fix round: a court's, a job's or a purchase order: not a store's
+        found = True
+    return found
+
+
+def calendar_for(f: "Found", m: "Message", alone: bool = True, listed: bool = False) -> str:
+    """The row's cal: the kids' (whose(), school_dates.py) first; then a return window, which goes on Family by
+    itself only when the email itself shows a purchase (shows_purchase) and never when it says it was rescheduled
+    (f.moved: a reschedule is never written to Family by itself); else his Gmail (""). `alone`: the email has no other
+    closing window. `listed`: its sender is in school_senders (main's rule: then it's the kids' or unclear)."""
+    cal = FAMILY_CAL if f.school and f.proven else \
+        whose(m.sender, m.subject, f.what) or UNCLEAR * bool(f.school or listed)
+    return FAMILY_AUTO if not cal and not f.moved and is_return(f.kind, m.subject, f.what, alone, own_text(m)) \
+        and shows_purchase(m) else cal
+
+
+def family_uid(key: str) -> str:
+    """A return window's entry on Family: "hm-" and the row's 32 hex, as school_dates.py writes its own."""
+    return "hm-" + key
+
+
+def family_ics(key: str, f: "Found", tz: str, now: datetime) -> str:
+    """An all-day entry, free, with no alarm and nothing but its title: the same text every time, so a read can be
+    compared with it (caldav._as_sent ignores the stamp)."""
+    ics = ics_edit.build(family_uid(key), title(f), f.day, f.day + timedelta(days=1), "", "", tz, now)
+    return ics.replace("\r\nEND:VEVENT", "\r\nTRANSP:TRANSPARENT\r\nEND:VEVENT", 1)
 
 
 def skip_file_check(data_dir: str | None) -> tuple[list[dict], str]:
@@ -748,7 +975,10 @@ class Mailbox:
         m.lines = text_of(raw, own=True)
         m.own, says, m.rest = mail_gate.own(m.lines, m.subject)
         m.whole = m.own
-        m.cut = len(raw) >= MAX_BYTES or says or len(m.own) > MAX_TEXT or mail_gate.apart(email.message_from_bytes(raw))
+        msg = email.message_from_bytes(raw)
+        m.cut = len(raw) >= MAX_BYTES or says or len(m.own) > MAX_TEXT or mail_gate.apart(msg)
+        m.reply = any(msg.get(h) for h in ("In-Reply-To", "References", "Resent-From", "Resent-Message-ID"))
+        m.automated = bool(msg.get("List-Unsubscribe")) or str(msg.get("Auto-Submitted") or "no").strip().lower() != "no"
         end = _end(m.own)
         m.proven, m.own, m.rest = school_dates.proof(raw), m.own[:end], f"{m.rest}\n{m.own[end:]}"
         return text_of(raw)
@@ -855,6 +1085,62 @@ def _names(text: str) -> frozenset[str]:
 
 
 _GENERIC_STEMS = frozenset(_stem(w) for w in _GENERIC)
+# Fix round: the words that name a store or a return, never the item: the known stores' names (STORE_SENDERS, and the
+# words of the two-word ones) and the generic return words (_GENERIC_RETURN).
+_NOT_ITEM = frozenset(_stem(w) for w in _GENERIC_RETURN | {d.split(".")[0] for d in STORE_SENDERS}
+                      | {"best", "buy", "home", "depot", "old", "navy", "sam's", "sams", "club", "label"})
+
+
+# Round 2: the known stores by name, as a title names them ("Amazon", "Best Buy", "Sam's Club"): each domain's name.
+_STORE_NAMES = frozenset(d.split(".")[0].replace("-", "") for d in STORE_SENDERS)
+
+
+def _store_names(text: str) -> frozenset[str]:
+    """Round 2: the known stores a title names, read over one, two or three of its words run together."""
+    w = re.findall(r"[a-z0-9]+", (text or "").casefold())
+    return frozenset(_STORE_NAMES & (set(w) | {a + b for a, b in zip(w, w[1:])}
+                                     | {a + b + c for a, b, c in zip(w, w[1:], w[2:])}))
+
+
+def _return_item(text: str) -> tuple[str, frozenset[str]]:
+    """Round 2: which item a store return names, as (its description, its words). Only a return prefix comes off: up
+    to and including the first colon after a return word ("Amazon return window: Lamp: Black" is "lamp: black"); the
+    rest is kept whole, case and spacing folded. With no such prefix, the whole title, its words without a store's
+    name or a return word ("Lamp return" is lamp; "Return window" names none)."""
+    t = " ".join((text or "").casefold().split())
+    hit = _RETURN.search(t)
+    colon = t.find(":", hit.end()) if hit else -1
+    if colon >= 0:
+        t = t[colon + 1:].strip()
+        return t, frozenset(_stem(w) for w in _WORD_RE.findall(t) if w not in _STOP)
+    return t, frozenset(st for w in _WORD_RE.findall(t) if w not in _STOP and (st := _stem(w)) not in _NOT_ITEM)
+
+
+def _same_item(a: str, b: str) -> bool:
+    """Round 2: two returns name the same item: equal descriptions, or one's words a subset of the other's."""
+    (da, wa), (db, wb) = _return_item(a), _return_item(b)
+    return da == db or wa == wb or bool(wa and wb and (wa <= wb or wb <= wa))
+
+
+def return_title(text: str) -> bool:
+    """Round 2: a title that is itself a return: a return or refund word, and none of is_return's refusal words."""
+    return _says_return(text) and not _NOT_PURCHASE.search(text or "")
+
+
+def same_return(what: str, stores: frozenset[str], other: str, other_stores: frozenset[str] | None) -> bool:
+    """Round 2: whether a store return (`what`, from `stores`: its sender's store and the stores its title names) is
+    `other`, an entry already there. One of ours (a row, or written this pass), with its own `other_stores`: the same
+    only when a store agrees and the items match. Any other entry (other_stores None): only when it's a return itself,
+    names no other store and its item matches; a generic one ("Return window") only when it names the same store.
+    Generic titles from two stores, or with no store to compare, are never the same."""
+    if not _same_item(what, other):
+        return False
+    named, own = _store_names(other), _store_names(what)
+    if other_stores is not None:
+        return bool(stores & other_stores) and not (named and own and not named & own)
+    if not return_title(other) or not named <= stores:
+        return False
+    return bool(named) or bool(_return_item(what)[1] and _return_item(other)[1])
 
 
 def _slot_names(text: str, owner: str = "") -> frozenset[str]:
@@ -1046,6 +1332,7 @@ class MailDates:
         self._versions: dict[str, str] = {}   # review fix: a note _movable found, by its key: the version it read
         self._warned: tuple[str, datetime] | None = None   # the last failure logged: its kind, when
         self._read_at: float | None = None                  # the last read of what waits to be told
+        self._pass: dict[str, list] = {}                     # round 2: this write pass's own entries, by day (_there)
         # Puts one date on Family as a calendar change, at his tap (controller._mail_to_family):
         # True once it's handed over. None: Family can't be written from here.
         self.to_family: Callable | None = None
@@ -1510,6 +1797,7 @@ class MailDates:
                 "SELECT DISTINCT message_id FROM mail_dates WHERE state='live'")}
             olds = [_key(k or f"uid:{m.uid}", replace(f, school="")) for k, m, f in r.found if f.school]
             used: list[str] = []
+            windows = Counter(m.message_id or f"uid:{m.uid}" for _, m, f in r.found if f.kind == "window_closes")
             for key_src, m, f in r.found:
                 key = _key(key_src or f"uid:{m.uid}", f)
                 mid = m.message_id or f"uid:{m.uid}"
@@ -1533,8 +1821,7 @@ class MailDates:
                            " event_id, batch, created_at, sender, place, cal) VALUES(?,?,?,?,?,'found',?,?,?,?,?,?)",
                            (key, m.message_id or f"uid:{m.uid}", f.what, f.day.isoformat(), f.kind,
                             note_id(key), MOVED if f.moved else None, now, sender_of(m.sender), f.place,
-                            FAMILY_CAL if f.school and f.proven else
-                            whose(m.sender, m.subject, f.what) or UNCLEAR * bool(f.school or self.school.lists(m))))
+                            calendar_for(f, m, windows[mid] <= 1, bool(self.school.lists(m)))))
                 if f.at:
                     db.execute("UPDATE mail_dates SET at=? WHERE key=? AND at IS NULL", (f.at, key))
                 if f.direct or f.change:
@@ -1578,7 +1865,8 @@ class MailDates:
         for key_src, m, f in r.found:              # the log stays on the Pi: it's how a batch is checked
             key = _key(key_src or f"uid:{m.uid}", f)
             row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
-            if row is not None and row["state"] == "found" and self._already(row):
+            if row is not None and row["state"] == "found" and self._already(row) and not (
+                    row["cal"] == FAMILY_AUTO and self._maybe(row)):    # round 2: its address is read first
                 self._set(key, "skipped")
                 log.info("mail date: %s %s (from %s), already found", f.day.isoformat(), title(f),
                          clean(m.subject))
@@ -1664,18 +1952,30 @@ class MailDates:
         if not rows:
             return
         room = MAX_WRITES_PER_DAY - self._writes_today()
+        self._pass = {}
         batch = hashlib.sha256(f"{iso(self.ledger.now())}".encode()).hexdigest()[:16]
         landed, moved = [], []
         days: dict[date, list[dict] | None] = {}
         for row in rows:
             day = date.fromisoformat(row["day"])
-            if day < today or self._already(row) or non_event(row["what"]):
-                self._set(row["key"], "skipped")
+            why = "past" if day < today else "non_event" if non_event(row["what"]) \
+                else "there" if self._already(row) else ""
+            if why:
+                # Round 2: a return whose Family write may have landed has its own address read before any skip, and
+                # is live if it's there.
+                if row["cal"] == FAMILY_AUTO and self._maybe(row):
+                    first = self._family_first(row, day, batch, days)
+                    if isinstance(first, Found):
+                        landed.append(first)
+                    if first is not None:
+                        continue
+                self._set(row["key"], "skipped", why)
                 continue
             if room <= 0:
                 break
             if row["batch"] == MOVED:
-                # 0.28.0: prose mail never moves his calendar by itself: one card, Apply or Leave it.
+                # 0.28.0: prose mail never moves his calendar by itself: one card, Apply or Leave it. A moved return
+                # whose earlier entry is on his Gmail calendar too. An entry on Family is never matched (_movable).
                 got = self._movable(address, row, day)
                 if got is None:
                     break                          # Google is having trouble: next tick
@@ -1692,12 +1992,28 @@ class MailDates:
                     moved.append(Found(row["what"], day, row["kind"]))
                     room -= 1
                     continue                       # else it's new to his calendar: added below
+            if row["cal"] == FAMILY_AUTO and self._family_ready():    # a return window: on Family by itself (0.29.18)
+                f = self._write_family(address, row, day, batch, days)
+                if f is not None:
+                    landed.append(f)
+                    room -= 1
+                continue
+            # Review fix: a return window while Family can't be written at all (calendar_changes off, or no iCloud)
+            # takes the old route, his Gmail calendar, so the date still lands. Fix round: only once its own Family
+            # address reads as empty (_family_first).
+            if row["cal"] == FAMILY_AUTO:
+                first = self._family_first(row, day, batch, days)
+                if isinstance(first, Found):
+                    landed.append(first)
+                    room -= 1
+                if first is not None:
+                    continue
             if day not in days:
                 days[day] = self._on_day(address, day)
             if days[day] is None:
                 break                              # his calendar can't be read: next tick
             if self._there(row, days[day]):
-                self._set(row["key"], "skipped")   # already on his calendar, from him or a copy
+                self._set(row["key"], "skipped", "there")   # already on his calendar, from him or a copy
                 continue
             start = self._start_at(row, day)
             busy = self._real(row) and start is not None
@@ -1707,22 +2023,162 @@ class MailDates:
             if out.kind == "ok":
                 with self.ledger.tx() as db:     # told once a read finds it (_read_back)
                     db.execute("UPDATE mail_dates SET state='live', batch=?, busy=?, shown=?, told='added',"
-                               " reads=0, wrote_at=? WHERE key=?",
-                               (batch, BUSY if busy else 0, place, iso(self.ledger.now()), row["key"]))
+                               " reads=0, wrote_at=?, cal=? WHERE key=?",
+                               (batch, BUSY if busy else 0, place, iso(self.ledger.now()),
+                                GMAIL_CAL if row["cal"] == FAMILY_AUTO else row["cal"], row["key"]))
+                    db.execute("DELETE FROM meta WHERE key=?", (WAITING + row["key"],))
                     self.ledger.event("mail_date_added", {"day": row["day"]}, db=db)
+                self._seen_on(day, title(f), start, self._stores(row))
                 landed.append(f)
                 room -= 1
             elif out.kind in ("exists", "changed"):
-                self._set(row["key"], "skipped")
+                self._set(row["key"], "skipped", "his" if out.kind == "changed" else "there")
             else:
                 break                              # Google is having trouble: next tick
         if landed or moved:
             self._read_back(now=True)
 
-    def _on_day(self, address: str, day: date, skip=frozenset()) -> list[tuple[str, datetime | None]] | None:
+    def _family_ready(self) -> bool:
+        """Family can be written from here: its client, and the calendar_changes option (family_on)."""
+        return self.family is not None and self.family_on()
+
+    def _write_family(self, address: str, row, day: date, batch: str, days: dict) -> Found | None:
+        """A return window put on Family (0.29.18), only when both calendars were read and neither has it (the same
+        check as Gmail's: _there). Its Found once it's written; it's told once a read finds it (_read_back). Review
+        fixes: its own address is read first, so one written before whose answer was lost (or whose ledger update
+        never happened) is told, not skipped; our own entry is never its duplicate, and that filtered read is never
+        cached. A calendar that can't be read, or a write refused or unanswered, waits with its reason (_family_wait)."""
+        key = row["key"]
+        f = Found(row["what"], day, row["kind"])
+        ics = family_ics(key, f, self.tz, self.ledger.now())
+        href = self.family.href_for(family_uid(key))
+        got, body = self.family.fetch(href)
+        if got.kind == "ok":
+            if caldav._as_sent(body, ics):
+                return self._family_landed(row, f, batch, days)    # written before: told now
+            self._set(key, "skipped", "his")                        # changed at its address: his
+            return None
+        if got.kind != "gone":
+            self._family_wait(row, f, "The Family calendar can't be read right now")
+            return None
+        on_day = self._on_day(address, day, frozenset({family_uid(key)}), strict=True)
+        if on_day is None:
+            self._family_wait(row, f, "Your calendars can't be read right now", maybe=False)
+            return None
+        if self._there(row, on_day):
+            self._set(key, "skipped", "there")  # already on Gmail or Family
+            return None
+        out = self.family.put_new(href, ics)
+        if out.kind == "changed":              # something is at its address already
+            got, body = self.family.fetch(href)
+            if got.kind != "ok":
+                self._family_wait(row, f, "The Family calendar can't be read right now", maybe=got.kind != "gone")
+                return None
+            if not caldav._as_sent(body, ics):
+                self._set(key, "skipped", "his")
+                return None
+        elif out.kind == "unknown":
+            # Last round: no answer to the write, so its own address is read again before he's told anything.
+            got, body = self.family.fetch(href)
+            if got.kind == "ok":
+                if caldav._as_sent(body, ics):
+                    return self._family_landed(row, f, batch, days)
+                self._set(key, "skipped", "his")
+                return None
+            self._family_wait(row, f, "The Family calendar didn't answer", maybe=got.kind != "gone")
+            return None                        # next tick: its own address is read first
+        elif out.kind != "ok":
+            self._family_wait(row, f, "The Family calendar turned the entry down", maybe=False)
+            return None
+        return self._family_landed(row, f, batch, days)
+
+    def _family_first(self, row, day: date, batch: str, days: dict) -> Found | bool | None:
+        """Fix round: before a return window takes the old route to his Gmail, its own Family address is read, since
+        a write whose answer was lost may have landed. There as sent: live, told and undoable (its Found). Changed
+        there: his, skipped (True). Family can't be read: it waits and nothing goes on Gmail (True). None only once
+        it's read as empty, or when there's no Family and no write to it may have landed: then the Gmail route."""
+        f = Found(row["what"], day, row["kind"])
+        if self.family is None:
+            try:
+                was = json.loads(self.ledger.get_meta(WAITING + row["key"]) or "{}")
+            except ValueError:
+                was = {"maybe": True}
+            if isinstance(was, dict) and not was.get("maybe"):
+                return None
+            self._family_wait(row, f, "The Family calendar can't be read right now")
+            return True
+        got, body = self.family.fetch(self.family.href_for(family_uid(row["key"])))
+        if got.kind == "gone":
+            return None
+        if got.kind != "ok":
+            self._family_wait(row, f, "The Family calendar can't be read right now")
+            return True
+        if caldav._as_sent(body, family_ics(row["key"], f, self.tz, self.ledger.now())):
+            return self._family_landed(row, f, batch, days)
+        self._set(row["key"], "skipped", "his")  # changed at its address: his
+        return True
+
+    def _maybe(self, row) -> bool:
+        """Round 2: whether its WAITING record says its Family write may have landed (an unreadable record: yes)."""
+        try:
+            was = json.loads(self.ledger.get_meta(WAITING + row["key"]) or "{}")
+        except ValueError:
+            return True
+        return not isinstance(was, dict) or bool(was.get("maybe"))
+
+    def _family_landed(self, row, f: Found, batch: str, days: dict) -> Found:
+        """Written on Family: live, told once a read finds it (_read_back), and in this pass's views of that day."""
+        with self.ledger.tx() as db:
+            db.execute("UPDATE mail_dates SET state='live', batch=?, busy=0, shown='', told='added',"
+                       " reads=0, wrote_at=? WHERE key=?", (batch, iso(self.ledger.now()), row["key"]))
+            db.execute("DELETE FROM meta WHERE key=?", (WAITING + row["key"],))
+            self.ledger.event("mail_date_added", {"day": row["day"], "on": "family"}, db=db)
+        self._seen_on(f.day, title(f), None, self._stores(row))
+        return f
+
+    def _seen_on(self, day: date, summary: str, start: datetime | None, stores: frozenset[str]) -> None:
+        """Review fix: what was just written joins this pass's list for its day, which _there merges into every view
+        of that day it reads (round 2: the fresh Family read too), so a second email's copy in the same pass finds it
+        even when a listing lags behind the write."""
+        self._pass.setdefault(day.isoformat(), []).append((summary, start, stores))   # with its row's stores
+
+    def _family_wait(self, row, f: Found, why: str, maybe: bool | None = None) -> None:
+        """Review fix: a return date Family can't take now waits, with why. Once it has waited FAMILY_WAIT_TELL, or its
+        day is 3 days off or closer, he's told once, naming it. Last round: `maybe` is whether it may be on Family
+        already (a write and a read of its own address both unanswered); None keeps what the last wait knew, since its
+        address wasn't answered this time. Then he's told it may or may not be there yet, never that it isn't."""
+        key = row["key"]
+        try:
+            was = json.loads(self.ledger.get_meta(WAITING + key) or "{}")
+        except ValueError:
+            was = {}
+        was = was if isinstance(was, dict) else {}
+        now = self.ledger.now()
+        since = was.get("since") or iso(now)
+        maybe = bool(was.get("maybe")) if maybe is None else maybe
+        today = now.astimezone(ZoneInfo(self.tz)).date()
+        try:
+            long = now - datetime.fromisoformat(since) >= FAMILY_WAIT_TELL
+        except (TypeError, ValueError):
+            long = True
+        tell = not was.get("told") and self.chat_id is not None and (long or (f.day - today).days <= 3)
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(WAITING + key, json.dumps({"since": since, "why": why, "maybe": maybe,
+                                                            "told": bool(was.get("told") or tell)}), db)
+            if tell:
+                self.ledger.event("mail_date_family_waits", {"day": row["day"], "why": why}, db=db)
+                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                    f"<b>From your mail, a return date waiting for the Family calendar:</b>\n"
+                    f"{f.day:%a %b} {f.day.day}: {render.escape(title(f))}\n{why}, "
+                    + ("so I can't tell yet whether it's on the Family calendar or not. I'm reading it again and "
+                       "will tell you when it's on." if maybe else "so it isn't on any calendar yet. I'll keep trying and tell you when it's on.")))
+        log.info("mail date %s waits for Family: %s", row["day"], why)
+
+    def _on_day(self, address: str, day: date, skip=frozenset(), *,
+                strict: bool = False) -> list[tuple[str, datetime | None]] | None:
         """(title, start) of everything that day on Gmail and Family: ours too, since a note he
         moved there by hand counts. None when Gmail can't be read; Family is a help, so a Family
-        that can't be read is just left out."""
+        that can't be read is just left out, unless `strict` (a write to Family: then None)."""
         start = datetime.combine(day, datetime.min.time(), ZoneInfo(self.tz))
         end = start + timedelta(days=1)
         events = self.google.events_between(address, start, end)
@@ -1731,6 +2187,8 @@ class MailDates:
         out = [(e.get("summary") or "", _start_of(e)) for e in events if e.get("status") != "cancelled"]
         try:
             read = self.family.items_between(start, end, self.tz) if self.family is not None else None
+            if read is None and strict:
+                return None
             for item in (read.items if read is not None else []):
                 o = item.occ
                 if skip & caldav._uids(item.data):          # school_dates: its email's other writes
@@ -1738,6 +2196,8 @@ class MailDates:
                 out.append((o.summary, o.start if isinstance(o.start, datetime) else None))
         except Exception as e:                     # never a stop
             log.warning("mail dates: Family read failed: %s", type(e).__name__)
+            if strict:
+                return None
         return out
 
     def _there(self, row, on_day: list[tuple[str, datetime | None]]) -> bool:
@@ -1746,22 +2206,45 @@ class MailDates:
         is the school's "Celebration of Learning")."""
         mine = _names(row["what"])
         at = row["at"] if "at" in row.keys() else None
-        for summary, when in on_day:
-            if mine & _names(summary):
+        # Round 2: a store return (on Family by itself, or a return title) is the same only by same_return: the store
+        # agrees and the item matches, after only its return prefix comes off. Every other row keeps main's matching,
+        # a name in common, and never sees this pass's own writes (_seen_on), as on main.
+        strict, stores = self._strict(row), self._stores(row)
+        for summary, when, *fresh in [*on_day, *self._pass.get(row["day"], [])]:
+            if strict:
+                if same_return(row["what"], stores, summary, fresh[0] if fresh else None):
+                    return True
+            if fresh:
+                continue
+            if not strict and mine & _names(summary):
                 return True
             if at and when is not None and when.astimezone(ZoneInfo(self.tz)).strftime("%H:%M") == at:
                 return True
         return False
 
+    @staticmethod
+    def _strict(row) -> bool:
+        """Round 2: a store return's row, compared by same_return: on Family by itself, or its title is a return."""
+        return row["cal"] == FAMILY_AUTO or return_title(row["what"])
+
+    @staticmethod
+    def _stores(row) -> frozenset[str]:
+        """Round 2: the stores a row is from: its sender's store, and the stores its title names."""
+        sender = store_of(row["sender"] if "sender" in row.keys() else "")
+        return _store_names(row["what"]) | ({sender.split(".")[0].replace("-", "")} if sender else set())
+
     def _movable(self, address: str, row, day: date):
         """What a rescheduled email would move: (our earlier entry's row, its event), False when there's nothing of
-        ours to move (or he changed it, which makes it his), None when Google can't say."""
+        ours to move (or he changed it, which makes it his), None when Google can't say. An entry of ours on Family
+        never matches: it's never read, moved or written from here."""
         today = self.ledger.now().astimezone(ZoneInfo(self.tz)).date()
         mine = _names(row["what"])
         for old in self.ledger.db.execute(
                 "SELECT * FROM mail_dates WHERE state='live' AND kind=? AND day<>? AND day>=?"
                 " ORDER BY day", (row["kind"], row["day"], today.isoformat())).fetchall():
             if not mine & _names(old["what"]):
+                continue
+            if old["cal"] == FAMILY_AUTO:
                 continue
             state, e = self.google.look(address, old["event_id"])
             if state == "unknown":
@@ -1855,6 +2338,8 @@ class MailDates:
 
     def _write_move(self, address: str, row, day: date, old, etag: str | None) -> str:
         """The note `old` moved to `day` as this email says, guarded by `etag`. Google's answer's kind."""
+        if old["cal"] == FAMILY_AUTO:
+            return "changed"                   # last round: an entry on Family is never moved from here
         start = self._start_at(row, day)
         busy = self._real(row) and start is not None
         place = (self._place_for(row) or old["shown"]) if busy else ""
@@ -1881,10 +2366,15 @@ class MailDates:
         on one renewal): once. Same day and kind, and a name in common: "Pay water bill" and
         "Pay electric bill" are two. Compared with what's live or found before it."""
         mine = _names(row["what"])
+        strict, stores = self._strict(row), self._stores(row)
         for other in self.ledger.db.execute(
                 "SELECT * FROM mail_dates WHERE day=? AND kind=? AND key<>? AND (state='live'"
                 " OR (state='found' AND rowid<(SELECT rowid FROM mail_dates WHERE key=?)))",
                 (row["day"], row["kind"], row["key"], row["key"])):
+            if strict:                         # round 2: another store return, the same by same_return
+                if self._strict(other) and same_return(row["what"], stores, other["what"], self._stores(other)):
+                    return True
+                continue
             if mine & _names(other["what"]) and not (row["cal"] == FAMILY_CAL and (    # two children's conferences
                     other["message_id"] == row["message_id"] or _at(row) and _at(other) and _at(row) != _at(other))):
                 return True
@@ -1992,9 +2482,33 @@ class MailDates:
         with self.ledger.tx() as db:
             self.ledger.set_meta("mail_retimed", "1", db)
 
-    def _set(self, key: str, state: str) -> None:
+    def _set(self, key: str, state: str, why: str = "") -> None:
+        """A row's new state. Fix round: a return date he was told is waiting for Family ("I'll tell you when it's on")
+        that ends skipped gets one line saying why (`why`): already on a calendar ("there"), left as he changed it
+        ("his"), its day passed ("past"), or (round 2) its name says it's closed or off ("non_event")."""
+        told = None
+        if state == "skipped" and self.chat_id is not None:
+            try:
+                told = json.loads(self.ledger.get_meta(WAITING + key) or "{}")
+            except ValueError:
+                told = None
+            told = self.ledger.db.execute("SELECT what, day, kind FROM mail_dates WHERE key=?", (key,)).fetchone() \
+                if isinstance(told, dict) and told.get("told") else None
         with self.ledger.tx() as db:
             db.execute("UPDATE mail_dates SET state=? WHERE key=?", (state, key))
+            if told is not None:
+                f = Found(told["what"], date.fromisoformat(told["day"]), told["kind"])
+                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                    "<b>From your mail, the return date that was waiting for the Family calendar:</b>\n"
+                    f"{f.day:%a %b} {f.day.day}: {render.escape(title(f))}\n"
+                    + {"his": "You changed it there, so I left it as you changed it.",
+                       "past": "Its day has passed, so I didn't add it.",
+                       "non_event": "Its name says it's closed or off, so I didn't add it."}.get(
+                        why, "It's already on a calendar, so I didn't add it again.")))
+            if state != "found":
+                db.execute("DELETE FROM meta WHERE key=?", (WAITING + key,))
+            if state != "undo":
+                db.execute("DELETE FROM meta WHERE key=?", (UNDO_TRIES + key,))
 
     # -- told only once a read finds it ---------------------------------------------------------
     def _read_back(self, *, now: bool = False) -> None:
@@ -2018,7 +2532,7 @@ class MailDates:
         self._read_at = clock
         moment = self.ledger.now()
         found, unsure = [], []
-        left, down = MAX_READS_PER_PASS, False
+        left, down, family_down = MAX_READS_PER_PASS, False, False
         for row in rows:
             day = date.fromisoformat(row["day"])
             start = self._start_at(row, day)
@@ -2027,15 +2541,21 @@ class MailDates:
                     db.execute("UPDATE mail_dates SET told='' WHERE key=?", (row["key"],))
                 continue
             f = Found(row["what"], day, row["kind"], at=_at(row) if start else "", place=row["shown"])
+            on_family = row["cal"] == FAMILY_AUTO
             state, e = "down", None
-            if not down:
+            if not (family_down if on_family else down):
                 if left <= 0:
                     break                      # the rest at the next pass
                 left -= 1
-                state, e = self.google.read_back(address, row["event_id"])
-                down = state == "down"         # the calendar can't be read now: nothing more is
-            if state == "ok" and e.get("status") != "cancelled" and google_cal.note_as_written(
-                    e, title(f), day, start, place=row["shown"], busy=row["busy"] == BUSY):
+                if on_family:                  # 0.29.18: a return window, read on Family
+                    state = self._family_read(row, f)
+                    family_down = state == "down"
+                else:
+                    state, e = self.google.read_back(address, row["event_id"])
+                    down = state == "down"     # the calendar can't be read now: nothing more is
+            if (state == "found" if on_family else state == "ok" and e.get("status") != "cancelled"
+                    and google_cal.note_as_written(e, title(f), day, start, place=row["shown"],
+                                                   busy=row["busy"] == BUSY)):
                 found.append((row, f))
                 continue
             reads = row["reads"] + (1 if state in ("ok", "gone") else 0)    # only an answer that didn't find it
@@ -2048,6 +2568,18 @@ class MailDates:
             self._tell(found, confirmed=True)
         if unsure:
             self._tell(unsure, confirmed=False)
+
+    def _family_read(self, row, f: Found) -> str:
+        """A return window's entry read on Family by its address: "found" (as written), "ok" (an answer that
+        doesn't find it as written), "gone", or "down" (Family can't be read now)."""
+        if self.family is None:
+            return "down"
+        out, body = self.family.fetch(self.family.href_for(family_uid(row["key"])))
+        if out.kind == "gone":
+            return "gone"
+        if out.kind != "ok":
+            return "down"
+        return "found" if caldav._as_sent(body, family_ics(row["key"], f, self.tz, self.ledger.now())) else "ok"
 
     @staticmethod
     def _overdue(row, moment: datetime) -> bool:
@@ -2068,19 +2600,29 @@ class MailDates:
         batch = hashlib.sha256(f"{iso(self.ledger.now())}|{'|'.join(keys)}".encode()).hexdigest()[:16]
         landed = [f for row, f in items if row["told"] == "added"]
         moved = [f for row, f in items if row["told"] == "moved"]
+        family = [(row["told"], f) for row, f in items if row["cal"] == FAMILY_AUTO]
+        gmail = [f for row, f in items if row["told"] == "added" and row["cal"] != FAMILY_AUTO]
         busy = [f for f in landed if f.kind == "appointment" and f.at]
         lines = [f"{f.day:%a %b} {f.day.day}{_clock(f.at)}: {render.escape(title(f))}"
-                 + (f", at {render.escape(f.place)}" if f.place else "") for f in landed]
+                 + (f", at {render.escape(f.place)}" if f.place else "") for f in gmail]
         lines += [f"{f.day:%a %b} {f.day.day}: {render.escape(title(f))} (moved there, as the email says)"
-                  for f in moved]
+                  for row, f in items if row["told"] == "moved" and row["cal"] != FAMILY_AUTO]
+        # 0.29.18: return windows went on Family (or moved there), and the message says so, in its own part.
+        fam_lines = [f"{f.day:%a %b} {f.day.day}: {render.escape(title(f))}"
+                     + (" (moved there, as the email says)" if told == "moved" else "") for told, f in family]
         more = ""                              # every one, never "and N more"
         how = ("An appointment with a time is busy, so work and Family see it. " if busy else "") + \
               ("The rest are free, nothing at work. " if len(busy) < len(landed) + len(moved) else "") + \
               "One with a time has your usual reminder; the rest have none."
         if confirmed:
-            text = "<b>From your mail, on your Gmail calendar:</b>\n" + "\n".join(lines) + more + "\n" + how
+            parts = (["<b>From your mail, on your Gmail calendar:</b>\n" + "\n".join(lines)] if lines else []) + \
+                    ([f"<b>{'From your mail, on' if not lines else 'On'} the Family calendar:</b>\n"
+                      + "\n".join(fam_lines)] if fam_lines else [])
+            text = "\n".join(parts) + more + "\n" + how
         else:
-            text = ("<b>From your mail, written to your Gmail calendar but not confirmed:</b>\n" + "\n".join(lines)
+            where = "your Gmail and Family calendars" if lines and fam_lines else \
+                "the Family calendar" if fam_lines else "your Gmail calendar"
+            text = (f"<b>From your mail, written to {where} but not confirmed:</b>\n" + "\n".join(lines + fam_lines)
                     + more + "\nReads of your calendar haven't found these as written. Nothing to do if "
                     "that's fine; the button below takes them off if they shouldn't be there.")
         told = "told" if confirmed else "unconfirmed"
@@ -2117,6 +2659,15 @@ class MailDates:
         with self.ledger.tx() as db:
             n = db.execute("UPDATE mail_dates SET state='undo' WHERE (batch=? OR told_batch=?) AND state='live'",
                            (target, target)).rowcount
+            fam = db.execute("SELECT COUNT(*) FROM mail_dates WHERE (batch=? OR told_batch=?) AND state='undo'"
+                             " AND cal=?", (target, target, FAMILY_AUTO)).fetchone()[0] if n else 0
+            pending = 0 if n else db.execute("SELECT COUNT(*) FROM mail_dates WHERE (batch=? OR told_batch=?)"
+                                             " AND state='undo'", (target, target)).fetchone()[0]
+        if fam and not self._family_ready():       # last round: Undo while Family writes are off says when
+            return ("Taking those off your calendar. Calendar changes are off, so the Family calendar entries come "
+                    "off once they're back on.")
+        if pending:                                # fix round: a second tap while the first is still at work
+            return "Still taking those off your calendar."
         return "Taking those off your calendar." if n else "Those are already off."
 
     # -- the family's dates: on Family, never his Gmail (R-007) -------------------------------
@@ -2489,10 +3040,18 @@ class MailDates:
     def _undo_requested(self) -> None:
         address = self.address()
         rows = self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='undo'").fetchall()
+        for row in rows:                           # fix round: Family's first, whether or not Google can be reached
+            if row["cal"] == FAMILY_AUTO:          # 0.29.18: a return window, off Family
+                self._family_undo(row, Found(row["what"], date.fromisoformat(row["day"]), row["kind"]))
         if not rows or not address or not self.google.configured():
             return
+        google_down = False
         for row in rows:
             f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"])
+            if row["cal"] == FAMILY_AUTO:
+                continue
+            if google_down:                        # review fix: Google down never holds up the Family rows
+                continue
             out = self.google.remove_note(address, row["event_id"], title(f), f.day,
                                           self._start_at(row, f.day), place=row["shown"],
                                           busy=row["busy"] == BUSY)
@@ -2501,7 +3060,70 @@ class MailDates:
             elif out.kind == "changed":
                 self._set(row["key"], "hands_off")     # he edited it: his now
             else:
+                google_down = True                 # tried next tick
+
+    def _family_undo(self, row, f: Found) -> None:
+        """His Undo of a return window on Family: taken off only while it's exactly as written, guarded by the
+        version just read. Gone already: undone. Changed in any way: his, left alone. No answer: tried next tick.
+        Review fix: while Family can't be written (calendar_changes off), nothing is touched and the Undo waits."""
+        if not self._family_ready():
+            return
+        href = self.family.href_for(family_uid(row["key"]))
+        out, body = self.family.fetch(href)
+        if out.kind == "gone":
+            self._set(row["key"], "undone")
+            return
+        if out.kind != "ok":
+            self._family_undo_failed(row, f, out)
+            return
+        if family_uid(row["key"]) not in caldav._uids(body) or not caldav._as_sent(
+                body, family_ics(row["key"], f, self.tz, self.ledger.now())):
+            self._set(row["key"], "hands_off")     # he edited it: his now
+            return
+        gone = self.family.remove_at(href, out.etag)
+        if gone.kind in ("ok", "gone"):
+            self._set(row["key"], "undone")
+        elif gone.kind == "changed":
+            self._set(row["key"], "hands_off")
+        else:
+            self._family_undo_failed(row, f, gone, href if gone.kind == "unknown" else None)
+
+    def _family_undo_failed(self, row, f: Found, out, unanswered: str | None = None) -> None:
+        """Fix round: a Family read or delete for his Undo that failed. Tried again next tick, but never silently
+        forever: after UNDO_GIVE_UP tries, or at once when Family refuses it (no permission), the row is live again
+        (it's still there, and Undo can be tapped again) and he's told once that it couldn't be taken off. Round 2: when
+        the last try was a delete with no answer (`unanswered`, its address), that address is read once first: gone is
+        undone; unreadable is told as can't tell whether it came off, never as still there."""
+        key = row["key"]
+        try:
+            tries = int(self.ledger.get_meta(UNDO_TRIES + key) or 0) + 1
+        except ValueError:
+            tries = UNDO_GIVE_UP
+        refused = out.kind == "auth" or out.status in (401, 403)
+        unsure = False
+        if not refused and tries >= UNDO_GIVE_UP and unanswered:
+            # Round 2: the last try's delete went unanswered, so its address is read once before he's told anything.
+            got, _ = self.family.fetch(unanswered)
+            if got.kind == "gone":
+                self._set(key, "undone")
                 return
+            unsure = got.kind != "ok"
+        with self.ledger.tx() as db:
+            if not refused and tries < UNDO_GIVE_UP:
+                self.ledger.set_meta(UNDO_TRIES + key, str(tries), db)
+                return
+            db.execute("UPDATE mail_dates SET state='live' WHERE key=? AND state='undo'", (key,))
+            db.execute("DELETE FROM meta WHERE key=?", (UNDO_TRIES + key,))
+            self.ledger.event("mail_date_undo_failed", {"day": row["day"], "refused": refused}, db=db)
+            if self.chat_id is not None:
+                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                    "<b>I couldn't take this off the Family calendar:</b>\n"
+                    f"{f.day:%a %b} {f.day.day}: {render.escape(title(f))}\n"
+                    + ("The Family calendar didn't answer, so I can't tell whether it came off, and I've stopped "
+                       "trying." if unsure else
+                       ("The Family calendar turned the change down" if refused else "The Family calendar kept failing")
+                       + ", so it's still there and I've stopped trying.")))
+        log.info("mail date %s: Family undo failed (%s)", row["day"], out.kind)
 
     # -- what he sees --------------------------------------------------------------------------
     def skipped_status(self) -> dict:
