@@ -56,7 +56,9 @@ test("the money page says what is to decide, what has a day and what else costs,
   expect(text("choose")).toContain("Which sample plan");
   expect(text("dated")).toMatch(/Sample bill.*Cost: Locked/);
   expect(text("costs")).toMatch(/Winter hay.*Farm.*The cost depends on what you choose/);
-  expect(text("part-note")).toMatch(/until a bank link is chosen/);
+  expect(text("part-note")).toMatch(/Until a bank link is chosen/);
+  // What to decide, what is due, what can't be seen here, then the rest.
+  expect([...document.querySelectorAll("[data-testid]")].map((e) => e.getAttribute("data-testid")).filter((id) => ["choose", "dated", "part-note", "costs"].includes(id!))).toEqual(["choose", "dated", "part-note", "costs"]);
   expect(html()).not.toContain("$");
   expect(html()).not.toContain("Sample lenses");
   // Said once: not again among the rest of his.

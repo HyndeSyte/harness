@@ -71,6 +71,7 @@ export interface LifeDeps extends SenderDeps {
   read: () => Uint8Array | string;    // readLife
   keep: () => Uint8Array | null;      // the Pi-only key `k` is made with
   tell?: (line: string) => void;      // to Cain, who writes the file
+  acts?: boolean;                     // his taps on these are taken here (link/act.ts), so the page may show its buttons
 }
 
 export class SiteLife extends SealedSender<Life, LifeDeps> {
@@ -109,7 +110,7 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       if (c.list.things.length * 2 < had && text !== short) { this.short = text; this.log("the record's list is much shorter: it goes if the next look finds the same"); return; }
       this.well();
       this.leftOut(c.left);
-      this.text = text; this.days = c.list;
+      this.text = text; this.days = this.d.acts ? { ...c.list, acts: true } : c.list;
       void this.send();
     } catch { this.wrong("an error of its own"); }
   }

@@ -61,7 +61,12 @@ function Whole({ lane, money, today }: { lane: Lane; money: Money | null; today:
       </View>
     );
   };
-  const note = PART_NOTE[lane.a];
+  // On Money it follows what to decide and what is due, before everything else; elsewhere it closes the page.
+  const note = PART_NOTE[lane.a] ? (
+    <Say as="quiet" color={look.mute} style={styles.gap} testID="part-note">
+      {PART_NOTE[lane.a]}
+    </Say>
+  ) : null;
   const open = lane.his.length + lane.cain.length + lane.waits.length > 0;
   const kept: ReactNode[] = [
     lane.aside.length ? <OpenRow key="aside" name={`Set aside: ${lane.aside.length}`} under={asideOf([lane], lane.a, today).look} last onPress={() => router.push(`/aside/${lane.a}`)} testID="aside" /> : null,
@@ -81,6 +86,7 @@ function Whole({ lane, money, today }: { lane: Lane; money: Money | null; today:
     <View>
       {money ? priced("To decide", money.choose, "choose") : null}
       {money ? priced("Bills and other days", money.dated, "dated") : null}
+      {money ? note : null}
       {next ? (
         <View testID="next">
           <Head>Next</Head>
@@ -114,11 +120,7 @@ function Whole({ lane, money, today }: { lane: Lane; money: Money | null; today:
           {kept}
         </View>
       ) : null}
-      {note ? (
-        <Say as="quiet" color={look.mute} style={styles.gap} testID="part-note">
-          {note}
-        </Say>
-      ) : null}
+      {money ? null : note}
     </View>
   );
   if (!two)

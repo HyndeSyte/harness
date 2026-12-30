@@ -85,6 +85,7 @@ export interface Life {
   things: Thing[]; // in no order the page may lean on
   duties: Duty[];
   more: number; // things left out: too many to fit, or not fit to show
+  acts?: true; // home takes his taps on these things (act.ts). Left out by one that does not, so the page shows no button
 }
 
 type Rule = readonly [ok: (v: unknown) => boolean, not: string, words?: true];
@@ -114,7 +115,7 @@ const THING = {
 } satisfies Record<keyof Thing, Rule>;
 export const THING_FIELDS: readonly string[] = Object.keys(THING);
 const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE } satisfies Record<keyof Duty, Rule>;
-const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more"] as const;
+const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more", "acts"] as const;
 
 function fieldsProblem(o: unknown, rules: Rules, needs: readonly string[]): string | null {
   if (!isPlainObject(o)) return "not what belongs there";
@@ -156,6 +157,7 @@ export function lifeProblem(d: unknown): string | null {
   if (!Array.isArray(d.things) || d.things.length > THINGS_MAX) return `things: not at most ${THINGS_MAX}`;
   if (!Array.isArray(d.duties) || d.duties.length > DUTIES_MAX) return `duties: not at most ${DUTIES_MAX}`;
   if (!Number.isSafeInteger(d.more) || (d.more as number) < 0 || (d.more as number) > LIFE_MORE_MAX) return "more: not a count";
+  if (d.acts !== undefined && d.acts !== true) return "acts: not true or left out";
   const last = day(d.made);
   const keys = new Set<unknown>();
   for (const [i, t] of d.things.entries()) {

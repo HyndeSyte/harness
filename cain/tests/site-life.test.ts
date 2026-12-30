@@ -7,7 +7,7 @@ import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LIFE, type LifeParcel, openLife } from "../rootfs/opt/cain/surface/shared/life";
+import { LIFE, type LifeParcel, lifeProblem, openLife } from "../rootfs/opt/cain/surface/shared/life";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
 import { UNREAD } from "../rootfs/opt/cain/link/calendar";
 import { AGAIN_MS, keyOf, LIFE_BROKEN, LIFE_FILE_MAX, LIFE_LATE, LIFE_REMOVED, LIFE_UNSURE, listOf, NONE, readLife, SiteLife } from "../rootfs/opt/cain/link/life";
@@ -46,7 +46,7 @@ async function setup(text: string | null = file()) {
     return Response.json({ stored: parcel.n });
   };
   const base = { now: () => s.now, fetch: fetch as any, tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: (l: string) => void logs.push(l) };
-  const make = () => new SiteLife({ ...base, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
+  const make = (more: { acts?: true } = {}) => new SiteLife({ ...base, ...more, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
     store: { calendarFor: () => store.lifeFor(), saveCalendarFor: (k) => store.saveLifeFor(k) },
     signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }),
     read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), tell: (l) => void told.push(l), hush: () => s.hush,
@@ -68,6 +68,19 @@ async function setup(text: string | null = file()) {
   const files = (d = dir): string => readdirSync(d).map((n) => { const p = join(d, n); return statSync(p).isDirectory() ? files(p) : readFileSync(p, "latin1"); }).join("\n");
   return { s, r, logs, told, alarms, store, life, site, make, answers, add, idle, look, fire, open, files };
 }
+
+test("the list says taps are taken only when the App that sends it takes them, and only under the seal", async () => {
+  const x = await setup(), one = await x.add(A);
+  await x.look();
+  expect("acts" in (await x.open(one))).toBe(false);
+  const y = await setup(), two = await y.add(A), life = y.make({ acts: true });
+  y.answers(life).refresh();
+  await y.look(life);
+  expect((await y.open(two)).acts).toBe(true);
+  // Never in what the site itself can read.
+  expect(JSON.stringify(y.s.held)).not.toContain('"acts"');
+  expect(lifeProblem({ ...(await y.open(two)), acts: "yes" })).toContain("acts");
+});
 
 test("the record's list goes up sealed for each added device, without its ids and proofs, and no word of it is on disk or in the log", async () => {
   const x = await setup();
