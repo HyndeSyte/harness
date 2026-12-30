@@ -1,14 +1,20 @@
 // His taps: the one place the app makes them, sends them and follows them (src/act-keep.ts keeps them, sealed). It runs once,
 // beside the list, on this device's own keys. The buttons are there only when the list itself says the App that sent it
 // takes taps (`acts`, under the seal): with an older App, a site without them, or a device not added, none are drawn.
+//
+// A choice whose amounts are behind the lock can't be tapped (src/sums.ts, rule 6). Every tap goes through `tap` here and
+// names its thing only by key, so that is asked of the thing as it came, at the moment of the tap: no button left over from
+// before the lock shut, and no page that forgot to ask, gets past it.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ActOn } from "../../shared/act";
 import type { Life } from "../../shared/life";
 import { todayAt } from "./calendar";
 import { ActKeep, type ActDeps, canUndo, type Kept, isOlder, type Tapped, type Trouble } from "./act-keep";
 import { useNow } from "./data";
+import { lockNow } from "./lock";
 import type { Live } from "./sealed-live";
 import type { AnswerResult } from "./snapshot";
+import { hidden, isBlind } from "./sums";
 
 const POLL_MS = 5_000; // the board while a tap waits on home's word
 const LIST_MS = 15_000; // the list while it is older than what home just did
@@ -23,7 +29,7 @@ export interface Acts {
   trouble: Trouble; // what can't be read or saved here (src/components/TapTrouble.tsx says it)
   /** Whether a new tap on it has to wait: one is on its way, or the list here is older than the last. */
   held: (k: string) => boolean;
-  tap: (on: ActOn, k: string) => Promise<Tapped>;
+  tap: (on: ActOn, k: string) => Promise<Tapped | "locked">;
   undo: (r: Kept) => Promise<Tapped | boolean>;
 }
 const NONE: readonly Kept[] = [];
@@ -118,9 +124,10 @@ export function useActsLive(args: ActArgs): Acts {
     return () => clearInterval(t);
   }, [ticks]);
 
-  const tap = useCallback(async (act: ActOn, k: string): Promise<Tapped> => {
+  const tap = useCallback(async (act: ActOn, k: string): Promise<Tapped | "locked"> => {
     const thing = last.current.life.body?.things.find((t) => t.k === k);
     if (!keep || !thing) return "waits";
+    if (lockNow() !== "open" && isBlind(hidden(thing))) return "locked";
     const got = await keep.tap(act, thing).catch((): Tapped => "full"); // a store that can't even be read
     setUnkept(got === "full" ? { of: keep, k } : null);
     return got;

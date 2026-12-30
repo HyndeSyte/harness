@@ -1,13 +1,17 @@
+import { readdirSync, readFileSync } from "fs";
+import { join } from "path";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useMemo, useState, type ReactNode } from "react";
 import type { Life } from "../../shared/life";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { ACT_KEY, type ActDeps, forgetActs } from "../src/act-keep";
 import { type Acts, ACTS_OFF, ActsContext, useActs, useActsLive } from "../src/acts";
+import { Button } from "../src/components/Page";
 import { TapTrouble } from "../src/components/TapTrouble";
 import { Clock } from "../src/data";
 import { LIFE_OFF, LifeContext } from "../src/life-live";
 import { type Things, useThings } from "../src/life-now";
+import { shut, unlock } from "../src/lock";
 import type { AnswerResult } from "../src/snapshot";
 
 jest.mock("expo-router", () => ({}));
@@ -22,7 +26,7 @@ function Spy() {
   acts = useActs();
   drawn.push(acts.all.length);
   seen = useThings(true);
-  return null;
+  return <>{seen.things?.map((t) => <Button key={t.k} name={t.t} onPress={() => void acts.tap(t.choice ? { act: "pick", pick: "1" } : { act: "done" }, t.k)} testID={`go-${t.k[0]}`} />)}</>;
 }
 function Page({ life: body, sender, inbox, children }: { life: Life; sender: ActDeps["sender"]; inbox: string; children: ReactNode }) {
   const life = useMemo(() => ({ ...LIFE_OFF, state: "open" as const, body }), [body]);
@@ -50,7 +54,7 @@ const tapped = async () => {
 };
 const word = (state: "applied" | "refused", why: string | null = null) => act(async () => answer({ nonce: nonces.at(-1)!, state, why } as AnswerResult));
 beforeEach(() => ((nonces = []), (drawn = []), localStorage.clear()));
-afterEach(cleanup);
+afterEach(() => (cleanup(), act(shut)));
 
 test("the list changes only at home's word, and an undo puts it back", async () => {
   await open();
@@ -151,4 +155,32 @@ test("what can't be read is said, and closes; what can't be saved is said while 
   expect(screen.queryByTestId("tap-trouble")).toBeNull();
   rerender(say({ trouble: { unread: 1, unsaved: true }, all: [{ state: "waiting" } as Acts["all"][number]] }));
   expect(screen.getByTestId("tap-trouble").textContent).toContain("can't save right now");
+});
+
+// The buttons here are of a page that never asks whether a choice is locked, as a new one might forget to.
+const opts = [{ t: "Small", cost: "$11" }, { t: "Big", cost: "$19" }];
+const choice = (k: string, over: object = {}) => ({ k: k.repeat(22), t: "Which plan", a: "home", who: "me", when: "week", choice: { q: "Which?", opts }, ...over });
+const press = (k: string) => act(async () => (fireEvent.click(screen.getByTestId(`go-${k}`)), await new Promise((f) => setTimeout(f, 150))));
+test("a choice whose amounts are locked isn't sent, whatever page pressed it, and is once they are open", async () => {
+  const things = [choice("b"), choice("c", { choice: { q: "Which?", opts: [{ t: "350 cash" }, { t: "$400 card" }] } }), choice("e", { choice: { q: "Which color?", opts: [{ t: "Red" }, { t: "Blue" }] } }), { k: K, t: "Send the $75 deposit", a: "money", who: "me", when: "week" }];
+  await open(list({ things } as Partial<Life>));
+  await waitFor(() => expect(acts.on).toBe(true));
+  for (const k of ["b", "c"]) await press(k);
+  expect([acts.all, nonces, await acts.tap({ act: "done" }, "b".repeat(22))]).toEqual([[], [], "locked"]);
+  // Nothing in these hangs on an amount he can't see.
+  for (const k of ["e", "a"]) await press(k);
+  await waitFor(() => expect(nonces).toHaveLength(2), { timeout: 5000 });
+  await act(async () => void (await unlock(async () => true)));
+  await press("b");
+  await waitFor(() => expect(nonces).toHaveLength(3), { timeout: 5000 });
+  // One held from while it was open does nothing once it is shut: the lock is asked as he taps, not as it is drawn.
+  const held = acts.tap;
+  act(shut);
+  await act(async () => void expect(await held({ act: "pick", pick: "0" }, "c".repeat(22))).toBe("locked"));
+  expect([acts.all.length, nonces.length]).toEqual([3, 3]);
+}, 20_000);
+test("nothing but acts.tsx makes or sends a tap, so there is no way round it", () => {
+  const src = join(__dirname, "../src");
+  const by = (readdirSync(src, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && /new ActKeep\b|\bActKeep\(/.test(readFileSync(join(src, f), "utf8")));
+  expect(by).toEqual(["acts.tsx"]);
 });
