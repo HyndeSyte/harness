@@ -7,11 +7,10 @@
 // - An item a request closes, or takes out of state/later.md, leaves no thing open.
 // - Only the thing named changes: every other thing, and every field not named, stays as it was (`proof` too).
 // - A reason, a note or an owed line holds ids and this file's own field names: never a word of a list, nor a name sent.
-// - Ids match in any case and stay as written, since the site knows a thing by a key made from its id. So an N id is given
-//   once: `last` keeps the highest ever given, when no thing in the file shows it any more.
-// - Only a thing that has ended, and long ago, is let go when the file is full, and it is named.
-// - An op with a `base` changes the thing only as it was read: one that has moved since is left alone, and one that can't be
-//   written fails its request, so its sender is never told it is done.
+// - Ids match in any case and stay as written, since the site knows a thing by a key made from its id.
+//   An N id is given once: `last` keeps the highest given, when no thing shows it any more.
+// - Only a thing that ended long ago is let go when the file is full, and it is named.
+// - An op with a `base` changes the thing as it was read, or fails its request: never done for one not changed.
 import { createHash } from "node:crypto";
 import { LATER_COLUMNS, markedPrivate, tables } from "../surface/export/lib.ts";
 import { canonical } from "../surface/shared/canonical.ts";
@@ -35,11 +34,10 @@ export type Rows = { open: Set<string>; sure: boolean; private: Set<string>; lat
 const isObject = (v: unknown): v is Fields => !!v && typeof v === "object" && !Array.isArray(v);
 const idOf = (t: unknown) => (isObject(t) && (typeof t.id === "string" || Number.isSafeInteger(t.id)) ? String(t.id).trim().toUpperCase() : "");
 const ID = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
-// A thing as it stands in the file, every field of it: the `base` an op was read at.
+// A thing as it stands, every field: the `base` an op was read at.
 export const thingHash = (t: Fields): string => createHash("sha1").update(canonical(t)).digest("hex");
 const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 0;
 const topN = (things: Thing[]) => Math.max(0, ...things.map((t) => Number(/^N(\d{1,9})$/.exec(idOf(t))?.[1] ?? 0)));
-// The highest N id given so far, whether or not its thing is still there.
 export const highestN = (list?: List) => (list ? Math.max(topN(list.things), isCount(list.last) ? list.last : 0) : 0);
 
 // The rows of state/later.md by id, or null when it isn't one table.
@@ -49,7 +47,7 @@ export function laterRows(text: string | null): Rows["later"] {
   return new Map(found[0].rows.map((r) => [r.cells.id.trim().toUpperCase(), { area: r.cells.area.trim().toLowerCase(), line: r.line - 1, private: markedPrivate(r.cells, r.raw) }]));
 }
 
-// The lines of the rows there that would owe a thing but whose Id is no id: by place, since the cell is somebody's words.
+// The rows there that owe a thing but whose Id is no id: by line, since the cell is somebody's words.
 export const noIdRows = (text: string | null): string =>
   [...(laterRows(text) ?? [])].filter(([id, r]) => !ID.test(id) && r.area !== "dock" && !r.private).slice(0, 20).map(([, r]) => r.line + 1).join(", ");
 
@@ -134,8 +132,8 @@ function layOut(list: List, was: string): string {
 }
 
 export type Changed = { text?: string; made: string[]; ended: string[]; none: string[]; dropped: string[] } | { rejected: string } | { conflict: string } | { full: true };
-// The thing ops of a request, then an end for every thing whose item it closed. ended: the ids a thing op ended, and that
-// stand ended once all of them are in. dropped: those let go for room. highest: the highest N id before the request.
+// The thing ops of a request, then an end for every thing whose item it closed. ended: the ids a thing op
+// ended, that still stand so. dropped: those let go for room. highest: the highest N id before the request.
 // none: those it would have ended with their row, but that never had a thing: nothing to do, and the rest lands.
 export function changeThings(was: string, list: List, ops: ThingOp[], closed: (id: string) => boolean, rows: Rows, at: Date, max: number, highest = 0): Changed {
   const today = dayAt(list.tz)!(at.toISOString()), made: string[] = [], none: string[] = [], dropped: string[] = [];
@@ -149,7 +147,7 @@ export function changeThings(was: string, list: List, ops: ThingOp[], closed: (i
       made.push(id);
     } else {
       id = o.item; i = find(id);
-      if (i < 0 && o.was === undefined && typeof o.set.end === "string" && Object.keys(o.set).length === 1 && closed(id)) { none.push(id); continue; }
+      if (i < 0 && o.base === undefined && o.was === undefined && typeof o.set.end === "string" && Object.keys(o.set).length === 1 && closed(id)) { none.push(id); continue; }
       if ([id, o.was?.toUpperCase()].some((x) => x && things.filter((t) => idOf(t) === x).length > 1)) return { rejected: `thing ${id}: the list has it twice` };
       if (o.base !== undefined && (i < 0 || thingHash(things[i]) !== o.base)) return { conflict: `thing ${id}: ${i < 0 ? "it isn't in the list" : "it changed since it was read"}` };
       if (o.was !== undefined) {

@@ -46,7 +46,7 @@ export type Op =
 
 export type Request = {
   id: string;          // unique; the receipt Dane or Cain can look up
-  from: string;        // cain | laptop:<session id> | page (Dane's page) | site (a tap on his list, ./site.ts) | laptop (older requests)
+  from: string;        // cain | laptop:<session id> | page (Dane's page) | laptop (older requests)
   kind: "change" | "note";
   summary: string;     // one line, becomes the commit message
   ops?: Op[];          // kind "change"
@@ -60,8 +60,7 @@ export type Outcome = {
   state: "done" | "conflict" | "rejected" | "refused" | "waiting" | "relayed";
   reason?: string; at: string; commit?: string;
   owed?: Owed;         // open items this request leaves without a line for his site
-  tapped?: Tapped;     // of a tap on his site: what taking it back needs (./site.ts)
-  tell?: string;       // and what Cain hears of it
+  tapped?: Tapped; tell?: string;   // of a tap on his site (./site.ts): what taking it back needs, and what Cain hears
   things?: Owed;       // items it leaves with no thing in state/life.json, or one that says otherwise
   knows?: string[];    // KEEPER_KNOWS of the keeper that logged it
 };
@@ -489,8 +488,8 @@ export function closeRow(text: string, id: string, evidence: string, date: strin
   return { text: lines.join("\n") };
 }
 
-// A row his tap took out of a list, as it stood, at the end of that list again; the Done row that tap wrote goes with it.
-// null: it doesn't fit there any more, or that Done row isn't there once, so nothing is written.
+// A row his tap took out of a list, at the end of it again; the Done row that tap wrote goes.
+// null, and nothing written: it doesn't fit any more, or that Done row isn't there once.
 export function putBack(text: string | null, id: string, row: RowWas): string | null {
   if (text === null || row.line.includes(ESCAPED_PIPE)) return null;
   const d = parsePending(text), lines = d.lines;
@@ -508,7 +507,7 @@ export function putBack(text: string | null, id: string, row: RowWas): string | 
   if (row.list === "open") {
     const from = d.done ? d.done.body + (d.done.body > table.head ? 1 : 0) : lines.length, to = d.done ? from + d.done.end - d.done.body : from;
     const at = lines.flatMap((l, i) => (i >= from && i < to && l.replace(/\r$/, "") === row.done ? [i] : []));
-    if (at.length !== 1 || !row.done!.includes(TAP_EVIDENCE)) return null;
+    if (at.length !== 1 || !row.done!.startsWith(`| ${id} `) || !row.done!.includes(TAP_EVIDENCE)) return null;
     lines.splice(at[0], 1);
   }
   return lines.join("\n");
@@ -1316,7 +1315,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     return linkAnswer(link, msg, c, o);
   };
 
-  // A tap on his site: the row that goes with it first, then its thing op with the others below (./site.ts).
+  // A tap on his site: first its row (./site.ts), then its thing op below.
   const tap = sender === SITE ? (req.ops as SiteOp[])[0] : null;
   let moved: SiteRows = {};
   if (tap) {
@@ -1634,7 +1633,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   // state/later.md. A thing op that ends one put off takes its row out too. No file, or none that can be read or has room,
   // stops nothing: the thing ops are set aside. What the request itself writes must be a file his site takes whole.
   const thingOps = (req.ops ?? []).filter((o): o is ThingOp => o.op === "thing"), asked = thingOps.map((o) => ("item" in o ? o.item : "a new one"));
-  let things: Owed | undefined, tapped: Tapped | undefined, thingsLeft: string[] = [], lifeAside = "", made: string[] = [], none: string[] = [], dropped: string[] = [];
+  let things: Owed | undefined, thingsLeft: string[] = [], lifeAside = "", made: string[] = [], none: string[] = [];
+  let tapped: Tapped | undefined, dropped: string[] = [];
   if (thingOps.length || [PENDING_PATH, SURFACE_FILE, LATER_FILE, LIFE_PATH].some((p) => writes.has(p))) {
     const was = safe(tree.read, LIFE_PATH), text = safe(current, LIFE_PATH), f = text === null ? { fault: NO_LIFE } : readLife(text, at);
     if (text !== null && writes.has(LIFE_PATH) && f.fault) return rejected(`${LIFE_PATH}: ${f.fault}`);
@@ -1665,7 +1665,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       const row = new Set(changedBetween(origOpen, openRows(current(PENDING_PATH))).map((id) => id.toUpperCase()));
       thingsLeft = thingsOff(list, rows).filter((id) => row.has(id) || !off.has(id));
     }
-    // One read at a base was to change that thing or nothing: its sender would take "done" for changed.
+    // With a base it was that change or nothing: its sender would take "done" for changed.
     if (lifeAside && thingOps.some((o) => "base" in o && o.base !== undefined)) return rejected(`${LIFE_PATH}: ${lifeAside}`);
     if (lifeAside) thingsLeft = [...new Set([...asked, ...thingsLeft])];
     if (thingsLeft.length) things = { ...owedOf(thingsLeft), ...(lifeAside ? { why: lifeAside } : {}) };
@@ -1702,7 +1702,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         if (!now.has(id) || outstanding(id).length) continue;
         if (!s.enforced && !s.list.some((c) => c.item === id)) continue;
         if (released.has(id) || tap?.item === id) {
-          s.list.push({ id: `K${s.next}`, item: id, step: { type: "next-named", text: tap ? "name the next commitment, now that he brought it back" : "name the next commitment, after his release" },
+          s.list.push({ id: `K${s.next}`, item: id, step: { type: "next-named", text: tap ? "name the next commitment, now that it is back" : "name the next commitment, after his release" },
             due: addDays(dayOf(at, tz), 1), waits: "assistant", class: "assistant", made: iso, by: "keeper", state: "outstanding" });
           s.next++;
           writes.set(COMMITMENTS_PATH, commitmentsText(s));
@@ -1730,11 +1730,11 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     const left = new Set([...setAside, ...(owedLines(after, safe(current, SURFACE_FILE)) ?? []).filter((id) => row.has(id) || !was?.includes(id))]);
     if (left.size) owed = { ...owedOf([...left]), ...(setAside.length ? { why: aside } : {}) };
   }
-  // What Cain hears of a tap: its own line, and a line on his site or a thing it leaves out of step with an open row.
+  // What Cain hears of a tap: its own line, what went, and what it leaves out of step.
   const lack = tap && [owed && owedText(owed), things && thingsText(things)].filter(Boolean).join("; ");
-  const tell = [moved.tell, lack && `After his tap on ${tap.item} on his site, the record still needs ${lack}.`].filter(Boolean).join(" ");
-  const note = [off.note, none.length ? `${none.join(", ")}: no thing to end` : "",
-    dropped.length ? `let go to make room, ended long ago: ${dropped.slice(0, OWED_MAX).join(", ")}${dropped.length > OWED_MAX ? " and more" : ""}` : ""].filter(Boolean).join("; ");
+  const room = dropped.length && `let go to make room, ended long ago: ${dropped.slice(0, OWED_MAX).join(", ")}${dropped.length > OWED_MAX ? ` and ${dropped.length - OWED_MAX} more` : ""}`;
+  const tell = [moved.tell, tap && room && `His list was full. Tell him what his tap on ${tap.item} ${room}.`, lack && `After his tap on ${tap.item} the record still needs ${lack}.`].filter(Boolean).join(" ");
+  const note = [off.note, none.length ? `${none.join(", ")}: no thing to end` : "", room].filter(Boolean).join("; ");
   return { state: "ok", ...(tapped ? { tapped } : {}), ...(tell ? { tell } : {}), writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(things ? { things } : {}), ...(made.length ? { made } : {}), ...(note ? { note } : {}) };
 }
 
