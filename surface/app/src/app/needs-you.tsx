@@ -34,10 +34,10 @@ export default function NeedsYou() {
           <>
             <Section title="Waiting on you" need={live.length + more + asks.length > 0} testID="sec-all-needs" />
             <View style={styles.cards}>
-              <AnswerBlock rows={live} results={board.answers} now={state.now} clear />
+              <AnswerBlock rows={live} results={board.answers} now={state.now} clear locked={live.length + asks.length > plain.length + todo.length} />
               {live.length + more + asks.length ? (
                 <>
-                  <LockedAsks n={live.length - plain.length + asks.length - todo.length} />
+                  <LockedAsks rows={live.filter(shut)} older={asks.length - todo.length} dm={board.dmLink} />
                   {plain.map((w) => (
                     <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
                   ))}

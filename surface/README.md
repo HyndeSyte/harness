@@ -1091,11 +1091,14 @@ goes by the mark alone. No code reads his words to look for an amount.
 - **Marked `all`**: nothing in it is an amount, so it is there whole and can be answered. **Marked `name`**: its name, its days and
   who has it. **No mark**: only its part of life ("Something for the house"), its days and who has it. The row then says "The rest
   is locked", and one tap opens the thing and asks for Face ID. A regular job is seen only with the mark `all`.
+- **A choice's last safe day** is one of those days, so what is short still comes up in time and says "Decide by" it. It passes only
+  as a checked date (`decideBy`), never as words.
 - **What is short takes no tap** but the one that opens it. That is asked where the button is drawn and again as he taps.
 - **Today, Load and the house page stay short after it opened**, and so does what is read aloud. A row there opens the thing's own
   sheet, which has the rest. The money page, a part's page, what is set aside, a decision and a sheet have all of it while it is open.
 - **A question of Cain's** can be read and answered while it is shut only when its words and its answers are exactly those of a thing
   marked `all`. Any other is "Cain has a question", with the button to open the lock. So is an answer he gave once its question left.
+  A question and the thing it is about are one row on Today, matched on the whole list before anything is shortened.
 - **On Today a mail says who it is from and what it waits for**. Its words are on the Mail page.
 
 What this doesn't do: **a wrong mark shows an amount**, and nothing here can tell (home refuses a mark beside a cost or a currency
@@ -1107,7 +1110,7 @@ what stands on the older pages, apart from the questions, nor the Mail page.
 `/part/<id>` (`app/src/app/part/[id].tsx`, worked out in `app/src/part.ts`) is one shape for all eight parts: how much is his,
 a small picture of when it is for, the next thing, the rest of his, who he waits on, then what Cain has, the standing jobs and what
 is done, each folded. With nothing of his those folds start open. The money page leads with what is to decide, what has a day and,
-while the lock is open, what else has a cost. Health is named only on its own page, behind the lock below.
+while the lock is open, what else has a cost, each once. Health is named only on its own page, behind the lock below.
 
 The Set aside row says when one of them needs a look before its last day. `/aside/all` counts what is "here": a private one
 is only on its own page. `/aside/all` and `/aside/<id>` hold what is set aside: a thing whose last day comes before it does is first, then what comes
