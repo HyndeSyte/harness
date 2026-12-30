@@ -1128,6 +1128,14 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    - `{"op": "row-close", "item": "P08", "evidence": "<what shows it's done>"}`: moves it to Done.
    - `{"op": "line", "item": "P45", "set": {"Area": "home", "Title": "...", "Status": "...", "Done": "...", "Move": "cain"}}`:
      its line on his site, no hold needed. Send a new item's with it (`base` if the row was open).
+   - `{"op": "thing", "item": "P45", "set": {"t": "...", "a": "home", "who": "cain", "when": "week", "next": "..."}}`:
+     its entry in state/life.json, the list he opens; every item outside Dry dock has one, put-off ones too
+     (`when` parked or later). Names only what changes; null takes a field out; no hold needed. `"new": {...}` in
+     place of item and set for a thing with no item; `"was": "L012"` when an item goes on under a new id.
+     Write it when the item is made or moves, in plain words for someone who forgot it: who has the next move
+     (`who`: me is him, cain, or wait with `whom`), what that move is (`next`), and a day (`by`) only if there is one.
+     A field with nothing behind it stays out. Closing the item, or taking it out of state/later.md, ends its thing;
+     let go rather than finished, send `"end": "gone"` with it.
 
    Holds and notes (see Who holds what):
    - `{"op": "take", "item": "P33", "for": "<why>", "branches": ["claude/<slug>"]}`. An
