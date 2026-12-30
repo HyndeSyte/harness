@@ -1879,7 +1879,7 @@ class MailDates:
         for row in rows:
             day = date.fromisoformat(row["day"])
             if day < today or self._already(row) or non_event(row["what"]):
-                self._set(row["key"], "skipped")
+                self._set(row["key"], "skipped", "past" if day < today else "there")
                 continue
             if room <= 0:
                 break
@@ -1923,7 +1923,7 @@ class MailDates:
             if days[day] is None:
                 break                              # his calendar can't be read: next tick
             if self._there(row, days[day]):
-                self._set(row["key"], "skipped")   # already on his calendar, from him or a copy
+                self._set(row["key"], "skipped", "there")   # already on his calendar, from him or a copy
                 continue
             start = self._start_at(row, day)
             busy = self._real(row) and start is not None
@@ -1942,7 +1942,7 @@ class MailDates:
                 landed.append(f)
                 room -= 1
             elif out.kind in ("exists", "changed"):
-                self._set(row["key"], "skipped")
+                self._set(row["key"], "skipped", "his" if out.kind == "changed" else "there")
             else:
                 break                              # Google is having trouble: next tick
         if landed or moved:
@@ -1966,7 +1966,7 @@ class MailDates:
         if got.kind == "ok":
             if caldav._as_sent(body, ics):
                 return self._family_landed(row, f, batch, days)    # written before: told now
-            self._set(key, "skipped")                               # changed at its address: his
+            self._set(key, "skipped", "his")                        # changed at its address: his
             return None
         if got.kind != "gone":
             self._family_wait(row, f, "The Family calendar can't be read right now")
@@ -1976,7 +1976,7 @@ class MailDates:
             self._family_wait(row, f, "Your calendars can't be read right now", maybe=False)
             return None
         if self._there(row, on_day):
-            self._set(key, "skipped")          # already on Gmail or Family
+            self._set(key, "skipped", "there")  # already on Gmail or Family
             return None
         out = self.family.put_new(href, ics)
         if out.kind == "changed":              # something is at its address already
@@ -1985,7 +1985,7 @@ class MailDates:
                 self._family_wait(row, f, "The Family calendar can't be read right now", maybe=got.kind != "gone")
                 return None
             if not caldav._as_sent(body, ics):
-                self._set(key, "skipped")
+                self._set(key, "skipped", "his")
                 return None
         elif out.kind == "unknown":
             # Last round: no answer to the write, so its own address is read again before he's told anything.
@@ -1993,7 +1993,7 @@ class MailDates:
             if got.kind == "ok":
                 if caldav._as_sent(body, ics):
                     return self._family_landed(row, f, batch, days)
-                self._set(key, "skipped")
+                self._set(key, "skipped", "his")
                 return None
             self._family_wait(row, f, "The Family calendar didn't answer", maybe=got.kind != "gone")
             return None                        # next tick: its own address is read first
@@ -2025,7 +2025,7 @@ class MailDates:
             return True
         if caldav._as_sent(body, family_ics(row["key"], f, self.tz, self.ledger.now())):
             return self._family_landed(row, f, batch, days)
-        self._set(row["key"], "skipped")       # changed at its address: his
+        self._set(row["key"], "skipped", "his")  # changed at its address: his
         return True
 
     def _family_landed(self, row, f: Found, batch: str, days: dict) -> Found:
@@ -2380,9 +2380,28 @@ class MailDates:
         with self.ledger.tx() as db:
             self.ledger.set_meta("mail_retimed", "1", db)
 
-    def _set(self, key: str, state: str) -> None:
+    def _set(self, key: str, state: str, why: str = "") -> None:
+        """A row's new state. Fix round: a return date he was told is waiting for Family ("I'll tell you when it's on")
+        that ends skipped gets one line saying why (`why`): already on a calendar ("there"), left as he changed it
+        ("his"), or its day passed ("past")."""
+        told = None
+        if state == "skipped" and self.chat_id is not None:
+            try:
+                told = json.loads(self.ledger.get_meta(WAITING + key) or "{}")
+            except ValueError:
+                told = None
+            told = self.ledger.db.execute("SELECT what, day, kind FROM mail_dates WHERE key=?", (key,)).fetchone() \
+                if isinstance(told, dict) and told.get("told") else None
         with self.ledger.tx() as db:
             db.execute("UPDATE mail_dates SET state=? WHERE key=?", (state, key))
+            if told is not None:
+                f = Found(told["what"], date.fromisoformat(told["day"]), told["kind"])
+                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                    "<b>From your mail, the return date that was waiting for the Family calendar:</b>\n"
+                    f"{f.day:%a %b} {f.day.day}: {render.escape(title(f))}\n"
+                    + {"his": "You changed it there, so I left it as you changed it.",
+                       "past": "Its day has passed, so I didn't add it."}.get(
+                        why, "It's already on a calendar, so I didn't add it again.")))
             if state != "found":
                 db.execute("DELETE FROM meta WHERE key=?", (WAITING + key,))
             if state != "undo":

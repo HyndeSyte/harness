@@ -735,3 +735,45 @@ def test_fix8_only_once_it_reads_as_empty_does_it_go_on_gmail(s, monkeypatch):
     s.icloud.down = False
     tick(s, minutes=2)
     assert family(s) == [] and s.google.titles() == ["Last day: Walmart return window: Lamp"]
+
+
+def waited_and_told(s):
+    s.icloud.down = True
+    order(s, "Your Walmart order", RETURN)
+    tick(s, hours=24)
+    [(text, _)] = told(s)
+    assert "I'll keep trying and tell you when it's on" in text
+
+
+def test_fix9_a_waiting_date_found_already_on_a_calendar_says_so_once(s):
+    waited_and_told(s)
+    s.google.events["his"] = {"id": "his", "status": "confirmed", "summary": "Lamp return", "etag": '"1"',
+                              "start": {"date": "2026-11-20"}, "end": {"date": "2026-11-21"}}
+    s.icloud.down = False
+    tick(s, minutes=2)
+    tick(s, minutes=2)
+    [(text, buttons)] = told(s)
+    assert "Fri Nov 20: Last day: Walmart return window: Lamp" in text and "already on a calendar" in text
+    assert buttons == [] and family(s) == [] and rows(s)["Walmart return window: Lamp"][1] == "skipped"
+    tick(s, minutes=2)
+    assert told(s) == []
+
+
+def test_fix9_a_waiting_date_he_changed_on_family_says_it_was_left(s):
+    waited_and_told(s)
+    s.icloud.down = False
+    key = s.ledger.db.execute("SELECT key FROM mail_dates").fetchone()[0]
+    s.icloud.seed(FAMILY_PATH + mail_dates.family_uid(key) + ".ics", "\r\n".join([
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:x", "BEGIN:VEVENT", f"UID:{mail_dates.family_uid(key)}",
+        "DTSTAMP:20261001T120000Z", "DTSTART;VALUE=DATE:20261121", "DTEND;VALUE=DATE:20261122",
+        "SUMMARY:Lamp back to Walmart", "END:VEVENT", "END:VCALENDAR", ""]))
+    tick(s, minutes=2)
+    [(text, _)] = told(s)
+    assert "left it as you changed it" in text and rows(s)["Walmart return window: Lamp"][1] == "skipped"
+
+
+def test_fix9_a_skipped_date_he_was_never_told_about_says_nothing(s):
+    s.google.events["his"] = {"id": "his", "status": "confirmed", "summary": "Lamp return", "etag": '"1"',
+                              "start": {"date": "2026-11-20"}, "end": {"date": "2026-11-21"}}
+    order(s, "Your Walmart order", RETURN)
+    assert told(s) == []
