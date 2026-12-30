@@ -36,7 +36,7 @@ const MONTH = /^(?:January|February|March|April|May|June|July|August|September|O
 const DAY = /^(?:[1-9]|[12][0-9]|3[01])$/;
 const YEAR = /^20[0-9]{2}$/;
 // Words that lead from one amount to another, those that offer the other one instead, and those that follow a price.
-const LEADS = /^(?:to|or|and|vs|versus|point|through|thru|till|until|instead|of|out|down|up|from|was|were|now|then|not|rather|than|plus|minus|less|more|over|under|but|maybe|even|only|just|about)$/iu;
+const LEADS = /^(?:to|or|and|vs|versus|point|through|thru|till|until|instead|of|out|which|down|up|from|was|were|now|then|not|rather|than|plus|minus|less|more|over|under|but|maybe|even|only|just|about)$/iu;
 const ELSE = /^(?:or|of|vs|versus|instead|than|was|not|down|up|plus|minus)$/iu;
 const PRICED = /^(?:an?|each|ea|per|apiece|every|off|percent|pct|x|times|lakh|crore|mio|mln|fr|lei|even|flat|net|tops|max|extra|total|altogether|monthly|weekly|yearly|ish|odd|some|something)$/iu;
 const SUM = /^(?:cash|total|altogether|each|apiece|most|fees|change|thereabouts)$/iu;
