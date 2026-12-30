@@ -70,12 +70,13 @@ export const LockedSums = ({ of }: { of: readonly (One | Job)[] }) => (of.some(i
 export const LockedRows = ({ n }: { n: number }) => (n ? <Shut many={n > 1} name={`${cap(word(n))} of these ${n > 1 ? "are" : "is"} locked`} testID="locked-rows" /> : null);
 export const LockedRest = ({ name = "The rest is locked" }: { name?: string }) => <Shut name={name} testID="locked-sums" />;
 // In the place of Cain's questions while it is shut (src/asks.ts): how many, and the button. older: how many of them are on
-// the older list. Where the lock can't be opened, the way there is Discord: the one message, or his conversation (dm).
+// the older list, more: how many are held only in Discord. Where the lock can't be opened, the way there is Discord: the one
+// message, or his conversation (dm).
 const DISCORD = "https://discord.com/channels/@me";
-export function LockedAsks({ rows, older = 0, dm }: { rows: readonly Row[]; older?: number; dm?: string | null }) {
+export function LockedAsks({ rows, older = 0, more = 0, dm }: { rows: readonly Row[]; older?: number; more?: number; dm?: string | null }) {
   const look = useLook();
   const [failed, setFailed] = useState(false);
-  const n = rows.length + older;
+  const n = rows.length + older + more;
   if (!n) return null;
   const link = (n === 1 && rows[0]?.link) || dm || DISCORD;
   return (

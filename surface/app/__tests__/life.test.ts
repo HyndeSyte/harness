@@ -100,6 +100,30 @@ describe("Load", () => {
     const near = (...t: Thing[]) => nearLine(lanes(t, [], TODAY).find((l) => l.a === "farm")!, TODAY);
     expect([near(thing("a", { by: "2027-03-12", guess: true })), near(thing("a", { by: "2027-03-01" }), thing("b", { by: "2027-03-12" })), near(thing("a", { by: "2027-03-01" }))]).toEqual([null, "Due Friday", "Was due March 1"]);
   });
+  test("a thing whose safe day has passed counts by its own last day while that is ahead, in its row, read out and on Today", () => {
+    const choice = { q: "Which one?", opts: [{ t: "One" }, { t: "Two" }], safe: "2027-03-08" };
+    const a = thing("a", { t: "Gate", by: "2027-03-11", choice });
+    const b = thing("b", { t: "Fence", by: "2027-03-31" });
+    const said = (...t: Thing[]) => {
+      const l = lanes(t, [], TODAY).find((x) => x.a === "farm")!;
+      return [l.near!.k, nearLine(l, TODAY), laneSpoken(l, TODAY).split(". ")[2]];
+    };
+    for (const list of [[a, b], [b, a]]) expect(said(...list)).toEqual(["a", "Due tomorrow", "Gate, due tomorrow"]);
+    // An older safe day puts nothing first: the soonest day still to come does.
+    expect(said({ ...a, by: "2027-03-31" }, { ...b, by: "2027-03-11" })).toEqual(["b", "Due tomorrow", "Fence, due tomorrow"]);
+    // A safe day still ahead is the one named, and with none ahead the latest gone one is.
+    expect(said({ ...a, choice: { ...choice, safe: TODAY } }, b)).toEqual(["a", "Decide by today", "Gate, decide by today"]);
+    expect(said({ ...a, by: "2027-03-09" }, { ...b, by: "2027-03-01" })).toEqual(["a", "Was due yesterday", "Gate, was due yesterday"]);
+    expect(said({ ...a, by: "2027-03-11", guess: true }, b)).toEqual(["b", "Due March 31", "Fence, due March 31"]);
+    // Today: by the same day, ahead of one due later in the week, and still not a day to rest on.
+    const soon = thing("c", { t: "Hay", by: "2027-03-13" });
+    const list = needs({ things: [soon, a], today: TODAY });
+    expect(list.map((n) => [n.ref, n.due])).toEqual([["a", "2027-03-11"], ["c", "2027-03-13"]]);
+    expect([moreLine(list, TODAY), restful(list, TODAY)]).toEqual(["Two more, earliest by tomorrow", false]);
+    // One with weeks left after its safe day is still among what is just past, before a question.
+    const far = needs({ things: [{ ...a, by: "2027-03-31" }], asks: [{ id: "q", title: "Q" }], today: TODAY });
+    expect([far.map((n) => n.from), restful(far, TODAY)]).toEqual([["thing", "ask"], false]);
+  });
   test("the day beside a row is his, never Cain's, and health's is never in what its row says", () => {
     const [, , farm, , , health] = lanes([thing("a", { who: "cain", by: "2027-03-12" }), thing("b", { a: "health", t: "Blood test", by: "2027-03-12" })], [{ a: "health", t: "Refill", how: "monthly" }], TODAY);
     expect(farm.near).toBeNull();

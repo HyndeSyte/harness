@@ -28,18 +28,19 @@ export default function NeedsYou() {
         // What can't be read yet is one card with the way to open it.
         const plain = open ? live : [];
         const todo = open ? asks : [];
+        const all = needCount(board);
         return (
           <>
-            <Section title="Waiting on you" need={live.length + more + asks.length > 0} testID="sec-all-needs" />
+            <Section title="Waiting on you" need={all > 0} testID="sec-all-needs" />
             <View style={styles.cards}>
-              <AnswerBlock rows={live} results={board.answers} now={state.now} clear locked={!open && live.length + asks.length > 0} />
-              {live.length + more + asks.length ? (
+              <AnswerBlock rows={live} results={board.answers} now={state.now} clear locked={!open && all > 0} />
+              {all ? (
                 <>
-                  {open ? null : <LockedAsks rows={live} older={asks.length} dm={board.dmLink} />}
+                  {open ? null : <LockedAsks rows={live} older={asks.length} more={more} dm={board.dmLink} />}
                   {plain.map((w) => (
                     <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
                   ))}
-                  {more && board.dmLink ? <MoreCard count={more} link={board.dmLink} /> : null}
+                  {open && more && board.dmLink ? <MoreCard count={more} link={board.dmLink} /> : null}
                   {todo.map((i) => (
                     <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
                   ))}

@@ -574,7 +574,8 @@ describe("Cain's questions while it is shut", () => {
     mockLife = { ...LIFE, things: [] };
     mockBoard = { ...boardOf([good, bad[0]]), waitingMore: 3 };
     await show(<Cain />, "/cain");
-    expect(text("show-all")).toBe("Show all 53 more need you.");
+    expect(text("show-all")).toBe("Show all 5Three are only in Discord.");
+    expect(text("private-ask")).toMatch(/^Cain has five questions/);
     // One row on Today for all of them, and their own way once it is open.
     await show(<Today />, "/");
     expect([text("need-ask-locked"), has("more-discord")]).toEqual(["Cain has five questions", false]);
@@ -584,6 +585,60 @@ describe("Cain's questions while it is shut", () => {
     mockBoard = boardOf([good, bad[0]]);
     await show(<Cain />, "/cain");
     expect(has("show-all")).toBe(false);
+  });
+  test("with only those, the page they are on counts them, has the way out and sets the device up", async () => {
+    const link = jest.spyOn(Linking, "openURL").mockResolvedValue(undefined);
+    const dm = "https://discord.com/channels/@me/100000000000000001";
+    mockLife = { ...LIFE, things: [] };
+    const alone = { ...row(7, `Ship ${WORD}?`, null) }; // no answers here, so nothing but the lock asks for set-up
+    for (const [waiting, more, line, held] of [
+      [[], 1, /^Cain has a question/, "Show itIt is only in Discord."],
+      [[], 2, /^Cain has two questions/, "Show all 2They are only in Discord."],
+      [[alone], 1, /^Cain has two questions/, "Show all 2One is only in Discord."],
+    ] as const) {
+      [mockBoard, mockIds] = [{ ...boardOf([...waiting]), waitingMore: more, dmLink: dm }, waiting.map(askId)];
+      for (const phase of ["none", "off", "ready"] as const) {
+        [mockPhase, mockProve] = [phase, phase === "ready" ? jest.fn(async () => true) : null];
+        for (const [path, page] of [["/cain", <Cain key="c" />], ["/needs-you", <NeedsYou key="n" />]] as const) {
+          await show(page, path);
+          expect([path, text("private-ask")]).toEqual([path, expect.stringMatching(line)]);
+          expect([path, phase, has("answer-setup-go"), has("locked-discord"), has("unlock"), has("wait-more")]).toEqual([path, phase, phase === "none", phase !== "ready", phase === "ready", false]);
+          if (path === "/cain") expect(text("show-all")).toBe(held);
+          if (phase === "ready") continue;
+          link.mockClear();
+          fireEvent.click(screen.getByTestId("locked-discord"));
+          expect([path, link.mock.calls]).toEqual([path, [[dm]]]); // never one message's own, which is only one of them
+        }
+      }
+      await open();
+      await show(<NeedsYou />, "/needs-you");
+      expect([has("private-ask"), has("wait-more")]).toEqual([false, true]);
+      if (!waiting.length) {
+        await show(<Cain />, "/cain");
+        expect(text("show-all")).toBe(held);
+      }
+      act(shut);
+    }
+    link.mockRestore();
+  });
+  test("read out never says a question's words, one about his health either, shut or open", async () => {
+    const asks = [row(1, "Should Cain move the blood test?", ["Move it", "Keep it"]), row(2, `Ship ${WORD}?`, null)];
+    mockLife = { ...LIFE, things: [] };
+    for (const waiting of [asks.slice(0, 1), asks]) {
+      [mockBoard, mockIds] = [boardOf(waiting), waiting.map(askId)];
+      for (const go of [null, open]) {
+        await go?.();
+        await show(<Today />, "/");
+        mockSaid.mockClear();
+        fireEvent.click(screen.getByTestId("read-out"));
+        // Open, they are on the screen: opening is the proof. The voice is for anyone in the room.
+        expect(waiting.map((r) => given().includes(r.text))).toEqual(waiting.map(() => !!go));
+        const said = mockSaid.mock.calls[0][0] as string;
+        expect(said).toMatch(go ? /A question from Cain\./ : /Cain has (a question|two questions)\./);
+        expect(waiting.flatMap((r) => [r.text, "blood", "Move it", WORD]).filter((w) => said.includes(w))).toEqual([]);
+      }
+      act(shut);
+    }
   });
   test("what waits on the older list has no mark, so it is only counted", async () => {
     mockBoard = { ...boardOf([]), items: toBoard(makeFixture(mockNow)).items.filter((i) => i.move === "you").slice(0, 1).map((i) => ({ ...i, title: WORD, status: NUM, waits: WORD })) };

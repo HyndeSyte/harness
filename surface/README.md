@@ -1095,7 +1095,9 @@ goes by the mark alone. No code reads his words to look for an amount.
   where it counts, and a tap on the row opens the thing and asks for Face ID. A regular job is seen only with the mark `all`.
 - **A choice's last safe day** is one of those days, so what is short still comes up in time. It passes only as a checked date
   (`decideBy`), never as words. Every page, order and line goes by the earliest day that binds (`bindDay` in `app/src/life.ts`): the
-  firm last day, or "Decide by" the safe day of a choice still open. A thing put off is back on that day too.
+  firm last day, or "Decide by" the safe day of a choice still open. A thing put off is back on that day too. A safe day gone by
+  never hides a last day still ahead: Load's nearest day and Today go by the soonest one still to come (`nextDay`), and the line
+  and what is read out name that same thing and day.
 - **What is short takes no tap** but the one that opens it. That is asked where the button is drawn and again as he taps.
 - **Today, Load and the house page stay short after it opened**, and so does what is read aloud. A row there opens the thing's own
   sheet, which has the rest. The money page, a part's page, what is set aside, a decision and a sheet have all of it while it is open.
@@ -1108,9 +1110,12 @@ what stands on the older pages, apart from the questions, nor the Mail page.
 #### Cain's questions
 
 A question comes with no mark. It is never tied to a thing by its words, so while the lock is shut none is read or answered: all of
-them are one row, "Cain has a question" or how many, with the way to open the lock. An answer he gave whose question has left
+them are one row, "Cain has a question" or how many, with the way to open the lock. Those held only in Discord are in that number. An answer he gave whose question has left
 says only how it went, in the page's own words. A tap is asked about again as it is made. A thing on his list stands on its own
-mark, and the same matter as a thing and as a question is two rows. Read out never says a question's words, lock open or not.
+mark, and the same matter as a thing and as a question is two rows.
+
+**An open lock shows a question's words, on Today too, and so one about his health.** Nothing says which question that is, and
+opening it is the proof that it is him. Read out never says a question's words, lock open or not.
 
 ### A part's page, and what is set aside
 

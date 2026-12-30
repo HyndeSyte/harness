@@ -3,7 +3,7 @@ import { useContext } from "react";
 import { StyleSheet, View } from "react-native";
 import { usePageWidth } from "../frame";
 import { useAnswering } from "../answering";
-import { homeRow } from "../calendar";
+import { cap, homeRow } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { AlertNotes, Alerts, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
@@ -20,7 +20,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, askId, homeLayout, liveAsks, moreAsks, motionSummary, needCount, needsYou, nextFromCain, overdueKnown, overdueLine, overdueOldest, roadmapLine, stateLine } from "../model";
 import { useSheet } from "../sheet";
 import { contentWidth } from "../theme";
-import { longDate } from "../time";
+import { longDate, word } from "../time";
 
 // Cain's corner: what he is working on, and the page the site opened on until Today was made. It reads top to bottom as
 // three things: what needs him (the one tinted card), what Cain is doing
@@ -55,6 +55,8 @@ export default function Cain() {
         const total = needCount(board);
         // Those that are only in Discord are said on the page this leads to.
         const over = Math.max(0, live.length + asks.length - cardsShown) + more;
+        // With none of the others shown one by one, what is left is just those.
+        const held = over === more && (!open || total === more) ? `${total === more ? (more === 1 ? "It is" : "They are") : `${cap(word(more))} ${more === 1 ? "is" : "are"}`} only in Discord.` : null;
         const liveShown = live.slice(0, cardsShown);
         const next = nextFromCain(board);
         const motion = motionSummary(board, state.now);
@@ -71,7 +73,7 @@ export default function Cain() {
             <AnswerBlock rows={every} results={board.answers} now={state.now} gapBelow locked={!open && total > 0} />
             {total ? (
               <View style={styles.cards}>
-                {open ? null : <LockedAsks rows={every} older={older.length} dm={board.dmLink} />}
+                {open ? null : <LockedAsks rows={every} older={older.length} more={more} dm={board.dmLink} />}
                 {liveShown.map((w) => (
                   <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
                 ))}
@@ -80,9 +82,9 @@ export default function Cain() {
                 ))}
                 {over > 0 ? (
                   <LinkRow
-                    title={`Show all ${total}`}
-                    line={`${over} more need you.`}
-                    label={`Show all ${total} that need you`}
+                    title={total === 1 ? "Show it" : `Show all ${total}`}
+                    line={held ?? `${over} more need you.`}
+                    label={total === 1 ? "Show the one that needs you" : `Show all ${total} that need you`}
                     onPress={() => router.push("/needs-you")}
                     testID="show-all"
                   />
