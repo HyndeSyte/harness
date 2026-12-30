@@ -3,10 +3,11 @@
 // device is laid over the record first (`laid`), and the screens only ever see the result.
 //
 // It says what the record says. A thing with no day says so; a guessed day says it is a guess; a day gone by is said
-// calmly and never moved. On Today money is only "needs a look" and health isn't
-// named at all; neither is ever read aloud. On Load health is counted, and none of it is named.
+// calmly and never moved. A thing that came here short (src/sums.ts) says that, and is never guessed about. On Today money
+// is only "needs a look" and health isn't named at all; neither is ever read aloud. On Load health is counted, and none of
+// it is named.
 import { AREAS, type Duty, type Life, type Thing } from "../../shared/life";
-import type { MailOwed } from "../../shared/mail";
+import type { MailOwed, Matter } from "../../shared/mail";
 import { plusDays } from "./calendar";
 import type { AreaId } from "./look";
 import { byLine, dayWord, sorted } from "./owed";
@@ -28,7 +29,13 @@ export interface Said {
 }
 export interface One extends Thing {
   said?: Said;
+  cut?: Cut; // most of it was left out before a screen got it (src/sums.ts)
 }
+// Said on every short row, so it never passes for the whole. open: the lock is, but this page never shows the rest.
+export const REST = { shut: "The rest is locked", open: "Open it for the rest" } as const;
+export type Cut = keyof typeof REST;
+export const restLine = (t: { cut?: Cut }): string | null => (t.cut ? REST[t.cut] : null);
+
 export function laid(life: Pick<Life, "things">, said: readonly Said[], today: string): One[] {
   const last = new Map<string, Said>();
   for (const s of said) if (!last.has(s.k) || s.at >= last.get(s.k)!.at) last.set(s.k, s);
@@ -195,7 +202,7 @@ export function laneSpoken(l: Lane, today: string): string {
 // A thing in its row: the move, when it says more than whose it is, then its last day.
 export const thingLine = (t: One, today: string, moveSaid = false): string | null => {
   const move = moveSaid ? null : t.end || isAside(t, today) || t.who === "wait" ? moveLine(t, today) : (t.mine ?? t.next ?? (t.choice ? "Yours to choose" : null));
-  return [move, t.end ? null : dueLine(t, today)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
+  return [move, t.end ? null : dueLine(t, today), restLine(t)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
 };
 // Set aside, with a day to come back first and the ones without under one heading that says so.
 export const hasBack = (t: One, today: string) => !!t.back && isAside(t, today);
@@ -288,7 +295,7 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
       if (first) shut.set(t.a, { ...(late ? { late: true } : null), id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line: null, due, aloud: "", rank: r });
       continue;
     }
-    const line = [due && due === safe ? `Decide by ${onDay(safe, today)}` : dueLine(t, today), t.choice ? null : t.mine].filter(Boolean).join(". ").replace(/\.\. /g, ". ");
+    const line = [due && due === safe ? `Decide by ${onDay(safe, today)}` : dueLine(t, today), t.choice ? null : t.mine, restLine(t)].filter(Boolean).join(". ").replace(/\.\. /g, ". ");
     out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: line || null, due, aloud: t.choice?.q ?? [t.t, dueLine(t, today)].filter(Boolean).join(", "), rank: r });
   }
   out.push(...shut.values());
@@ -297,7 +304,8 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
     for (const m of [...first, ...wait]) {
       const due = m.by ?? null;
       const other = m.f ? 7 : m.n === "costs" || m.n === "lapses" ? 3 : 5;
-      out.push({ id: `mail-${m.k}`, from: "mail", ref: m.k, title: m.what, line: [m.who, byLine(m, today)].filter(Boolean).join(". "), due, aloud: "An email that is waiting on you", rank: m.f ? 7 : rank(due, other) });
+      // Who it is from and what kind it is. Its own words can hold an amount, and are on the mail page.
+      out.push({ id: `mail-${m.k}`, from: "mail", ref: m.k, title: `An email from ${m.who}`, line: [WAITS[m.w], byLine(m, today)].filter(Boolean).join(". "), due, aloud: "An email that is waiting on you", rank: m.f ? 7 : rank(due, other) });
     }
   }
   const order = out.map((n, i) => ({ n, i }));
@@ -305,6 +313,7 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
   order.sort((x, y) => x.n.rank - y.n.rank || (x.n.rank === 0 ? x.n.due!.localeCompare(y.n.due!) : x.n.rank === 1 ? y.n.due!.localeCompare(x.n.due!) : 0) || x.i - y.i);
   return order.map(({ n: { rank: _r, ...need } }) => need);
 }
+const WAITS: Record<Matter["w"], string> = { person: "Someone is waiting", office: "An office is waiting", account: "It is about one of your accounts" };
 // A question of Cain's that is also on his list is one row, and always the question's, since only it has the answers. The
 // question carries the board's id and the list's thing its own, and neither names the other, so they are matched by their
 // words, and only once both are chosen: nothing is left out for a thing that isn't shown. It takes the better place.
@@ -330,10 +339,10 @@ export function moreLine(rest: readonly Need[], today: string): string | null {
 }
 
 // For a day with nothing on it: up to three of his that could be done, none of them already asking for him. A guess at
-// what fits is never made: only what is his, has no question open, and isn't money or health.
+// what fits is never made: only what is his, is here whole, has no question open, and isn't money or health.
 export function goodFor(things: readonly One[], asked: readonly Need[], today: string): One[] {
   const taken = new Set(asked.filter((n) => n.from === "thing").map((n) => n.ref));
-  return things.filter((t) => isHis(t, today) && !t.said && !t.choice && !isPrivate(t.a) && !taken.has(t.k)).sort(byPress(today)).slice(0, FIRST);
+  return things.filter((t) => isHis(t, today) && !t.said && !t.cut && !t.choice && !isPrivate(t.a) && !taken.has(t.k)).sort(byPress(today)).slice(0, FIRST);
 }
 // Said only when it is so: nothing of his has its last day today or behind it.
 export const restful = (asked: readonly Need[], today: string) => !asked.some((n) => n.late || (n.due && n.due <= today));

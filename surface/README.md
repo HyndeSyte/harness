@@ -1067,8 +1067,8 @@ question Cain is still preparing says the choice is his, and what Cain is findin
 ### The lock
 
 Health opens with Face ID or Windows Hello (`app/src/lock.ts`, `app/src/components/Lock.tsx`): its page, its set-aside list, a
-health thing's decision and sheet, and the older `/area/health` and an item's sheet. Money's balances and spending go behind the
-same lock when they come; its things and dates stay open. It asks for the passkey the device already answers with, by its id and
+health thing's decision and sheet, and the older `/area/health` and an item's sheet. What may hold an amount of money is behind
+the same lock (Amounts of money, below). It asks for the passkey the device already answers with, by its id and
 with verification required, and checks the site, the question, the passkey and the "present" and "verified" marks in what
 comes back. No new key, nothing stored, and nothing is sent anywhere. Open is held in memory: closing the site shuts it, and so do
 two minutes away, and this device's passkey going or changing. The message to Cain about a health item is behind it too, and what
@@ -1088,15 +1088,26 @@ plain cover hides the page, so the phone's app switcher has only that to picture
 Whoever writes a thing on his list marks what may be seen of it while the lock is shut (`shows` in `shared/life.ts`), and the app
 goes by the mark alone. No code reads his words to look for an amount.
 
+- **Marked `all`**: nothing in it is an amount, so it is there whole and can be answered. **Marked `name`**: its name, its days and
+  who has it. **No mark**: only its part of life ("Something for the house"), its days and who has it. The row then says "The rest
+  is locked", and one tap opens the thing and asks for Face ID. A regular job is seen only with the mark `all`.
+- **What is short takes no tap** but the one that opens it. That is asked where the button is drawn and again as he taps.
+- **Today, Load and the house page stay short after it opened**, and so does what is read aloud. A row there opens the thing's own
+  sheet, which has the rest. The money page, a part's page, what is set aside, a decision and a sheet have all of it while it is open.
 - **A question of Cain's** can be read and answered while it is shut only when its words and its answers are exactly those of a thing
   marked `all`. Any other is "Cain has a question", with the button to open the lock. So is an answer he gave once its question left.
-  A tap is asked about again as it is made. Today keeps to this with the lock open too, since what it says can be read aloud.
+- **On Today a mail says who it is from and what it waits for**. Its words are on the Mail page.
+
+What this doesn't do: **a wrong mark shows an amount**, and nothing here can tell (home refuses a mark beside a cost or a currency
+sign, and takes it off when the words change). **Calendar titles aren't covered**: an event shows as his calendar has it. Neither is
+what stands on the older pages, apart from the questions, nor the Mail page.
 
 ### A part's page, and what is set aside
 
 `/part/<id>` (`app/src/app/part/[id].tsx`, worked out in `app/src/part.ts`) is one shape for all eight parts: how much is his,
 a small picture of when it is for, the next thing, the rest of his, who he waits on, then what Cain has, the standing jobs and what
-is done, each folded. With nothing of his those folds start open. Health is named only on its own page, behind the lock below.
+is done, each folded. With nothing of his those folds start open. The money page leads with what is to decide, what has a day and,
+while the lock is open, what else has a cost. Health is named only on its own page, behind the lock below.
 
 The Set aside row says when one of them needs a look before its last day. `/aside/all` counts what is "here": a private one
 is only on its own page. `/aside/all` and `/aside/<id>` hold what is set aside: a thing whose last day comes before it does is first, then what comes

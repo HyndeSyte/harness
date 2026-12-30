@@ -1,0 +1,62 @@
+// What a screen may say of his list while the lock is shut, and what stays short after it opened. The writer of a thing
+// marks it (`shows` in surface/shared/life.ts): "all", nothing in it is an amount of money; "name", its name has none.
+// No code here reads a word to guess. What has no mark is hidden whole, so a new way to write an amount shows nothing.
+//
+// What always holds:
+// 1. Only a page that asks (useThings(true)) gets the whole of a thing not marked "all", and only while the lock is open.
+//    Today, Load, Plan, the house page and what is read aloud never ask, so they have the short form, open or not.
+// 2. The short form is built from the fields named in `hidden`, never by taking some away: a new field is hidden by itself.
+//    None of them holds words but `t`, and that is his own only under "name". Nothing is worked out from what is hidden.
+// 3. A question is words of the whole thing: it is seen only on one marked "all".
+// 4. A tap is taken only on a thing that is drawn whole (isBlind here; asked again at the tap in src/acts.ts).
+// 5. Health is behind its own lock whatever its marks say.
+// A wrong mark shows an amount. Nothing here can tell.
+import type { Duty, Thing } from "../../shared/life";
+import { isAside, isOpen, REST, type Cut, type One } from "./life";
+import type { AreaId } from "./look";
+
+// All that is said of a thing without a mark, from its part of life alone.
+export const NO_NAME: Record<AreaId, string> = {
+  family: "Something for the family",
+  work: "Something for work",
+  farm: "Something for the farm",
+  money: "Something about money",
+  home: "Something for the house",
+  health: "Something private",
+  self: "Something for yourself",
+  cain: "Something about Cain",
+};
+
+export function hidden(t: Thing, cut: Cut = "shut"): One {
+  if (t.shows === "all") return t;
+  const { k, a, who, when, by, guess, back, moved, on, end, ended } = t;
+  return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who, when, by, guess, back, moved, on, end, ended, cut };
+}
+// `sure` is a yes or no, and the page says "none confirmed yet" without it.
+export type Job = Duty & { cut?: Cut };
+export function hiddenDuty(d: Duty, cut: Cut = "shut"): Job {
+  return d.shows === "all" ? d : { a: d.a, t: NO_NAME[d.a], how: REST[cut], sure: d.sure, cut };
+}
+// Whether some of it isn't here. Nothing on it can be tapped then but what opens it.
+export const isBlind = (t: One | Job): boolean => !!t.cut;
+
+// --- what the list holds on money -----------------------------------------------------------------------------
+
+export interface Money {
+  choose: One[]; // a choice of money's that is still open
+  dated: One[]; // a bill or anything else of money's with a day, whoever has it, the soonest first
+  costs: One[]; // what else is open and has a cost noted, in any part but Health. None is known of while it is shut
+}
+const byDay = (a: One, b: One) => (a.by ?? "9").localeCompare(b.by ?? "9") || a.t.localeCompare(b.t);
+export function moneyOf(things: readonly One[], today: string): Money {
+  const open = things.filter((t) => isOpen(t) && !isAside(t, today));
+  const mine = open.filter((t) => t.a === "money");
+  const choose = mine.filter((t) => t.choice && t.said?.act !== "pick").sort(byDay);
+  return {
+    choose,
+    dated: mine.filter((t) => t.by && !choose.includes(t)).sort(byDay),
+    costs: open.filter((t) => t.a !== "health" && t.a !== "money" && costLine(t)).sort(byDay),
+  };
+}
+// What a thing costs as its row says it. With a choice each option has its own, so the row says it hangs on that.
+export const costLine = (t: One): string | null => (t.cost ? `Cost: ${t.cost}` : t.choice?.opts.some((o) => o.cost) ? "The cost depends on what you choose" : null);

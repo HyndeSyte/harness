@@ -2,17 +2,18 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { todayAt } from "../../calendar";
-import { Block, Jobs, Key, Row } from "../../components/Lane";
-import { LockedPage } from "../../components/Lock";
+import { Block, Dot, Jobs, Key, Row } from "../../components/Lane";
+import { LockedPage, LockedSums } from "../../components/Lock";
 import { NoList, OldList } from "../../components/NoList";
 import { Head, OpenRow, Page, useContent } from "../../components/Page";
 import { Say } from "../../components/Say";
 import { useNow } from "../../data";
 import { useGoThing } from "../../go";
-import { dutiesLine, lanes, type Lane, type One } from "../../life";
+import { AREA_NAMES, dutiesLine, lanes, thingLine, type Lane, type One } from "../../life";
 import { useThings } from "../../life-now";
 import { isLocked, useLock } from "../../lock";
 import { useLook } from "../../look";
+import { costLine, moneyOf, type Job, type Money } from "../../sums";
 import { asideOf, PART_NOTE, columns, columnsSpoken, isPart, partHead } from "../../part";
 
 // One part of his life: how much is his, when it is for, the next thing, and the rest a tap down. All eight have this one
@@ -20,7 +21,7 @@ import { asideOf, PART_NOTE, columns, columnsSpoken, isPart, partHead } from "..
 export default function Part() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const now = useNow();
-  const { live, things } = useThings();
+  const { live, things } = useThings(true);
   const lock = useLock();
   if (isLocked(id) && lock !== "open") return <LockedPage testID="part" />;
   if (!live.body || !things) return <NoList live={live} name="Opening" testID="part" />;
@@ -31,20 +32,24 @@ export default function Part() {
   return (
     <Page finding={head.finding} sub={head.sub} testID="part">
       <OldList live={live} body={live.body} now={now} />
-      <Whole key={lane.a} lane={lane} today={today} />
+      <Whole key={lane.a} lane={lane} money={lane.a === "money" ? moneyOf(things, today) : null} short={[...(lane.a === "money" ? things.filter((t) => t.a !== "health") : things.filter((t) => t.a === lane.a)), ...lane.duties]} today={today} />
     </Page>
   );
 }
 
 export const FEW = 5; // how many of his show before the rest is a tap away
-function Whole({ lane, today }: { lane: Lane; today: string }) {
+// short: what may be here without the rest of it. On the money page that is every part but health, since a cost can stand in any.
+function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null; short: readonly (One | Job)[]; today: string }) {
   const look = useLook();
   const router = useRouter();
   const goThing = useGoThing();
   const { two } = useContent();
   const [all, setAll] = useState(false);
   const [shown, setShown] = useState<readonly string[]>(lane.his.length ? [] : ["cain", "jobs"]);
-  const [next, ...rest] = lane.his;
+  // Money's choices and what has a day stand under their own names, so they aren't said again below.
+  const told = new Set(money ? [...money.choose, ...money.dated] : []);
+  const [his, waits, cain] = [lane.his, lane.waits, lane.cain].map((l) => l.filter((t) => !told.has(t)));
+  const [next, rest] = money ? [undefined, his] : [his[0], his.slice(1)];
   const some = all || rest.length <= FEW + 1 ? rest : rest.slice(0, FEW);
   const rows = (list: readonly One[], more = false) => list.map((t, i) => <Row key={t.k} t={t} today={today} onThing={goThing} last={!more && i === list.length - 1} />);
   // With nothing of his to show, what Cain has and what stands every week are the page, so they start open.
@@ -63,9 +68,20 @@ function Whole({ lane, today }: { lane: Lane; today: string }) {
     lane.aside.length ? <OpenRow key="aside" name={`Set aside: ${lane.aside.length}`} under={asideOf([lane], lane.a, today).look} last onPress={() => router.push(`/aside/${lane.a}`)} testID="aside" /> : null,
     lane.ended.length ? fold("ended", `Done or let go: ${lane.ended.length}`, rows(lane.ended)) : null,
   ].filter(Boolean);
+  const priced = (name: string, list: readonly One[], id: string, dot = false) =>
+    list.length ? (
+      <View testID={id}>
+        <Head>{name}</Head>
+        {list.map((t, i) => (
+          <OpenRow key={t.k} name={t.t} under={[id === "costs" ? AREA_NAMES[t.a] : thingLine(t, today), costLine(t)].filter(Boolean).join(". ").replace(/\.\. /g, ". ")} mark={dot ? <Dot a={t.a} /> : null} last={i === list.length - 1} onPress={() => goThing(t)} testID={`${id}-${i}`} />
+        ))}
+      </View>
+    ) : null;
   const picture = open ? <When lane={lane} today={today} /> : null;
   const asks = (
     <View>
+      {money ? priced("To decide", money.choose, "choose") : null}
+      {money ? priced("Bills and other days", money.dated, "dated") : null}
       {next ? (
         <View testID="next">
           <Head>Next</Head>
@@ -79,13 +95,15 @@ function Whole({ lane, today }: { lane: Lane; today: string }) {
           {some.length < rest.length ? <OpenRow name={`${rest.length - some.length} more of yours`} last onPress={() => setAll(true)} testID="more" /> : null}
         </View>
       ) : null}
-      {lane.waits.length ? (
+      {waits.length ? (
         <View testID="waits">
           <Head>Waiting on someone</Head>
-          {rows(lane.waits)}
+          {rows(waits)}
         </View>
       ) : null}
-      {lane.cain.length ? <View style={styles.gap}>{fold("cain", `Cain is moving ${lane.cain.length}`, rows(lane.cain))}</View> : null}
+      {cain.length ? <View style={styles.gap}>{fold("cain", `Cain is moving ${told.size && cain.length < lane.cain.length ? `${cain.length} more` : cain.length}`, rows(cain))}</View> : null}
+      {money ? priced("What else has a cost", money.costs, "costs", true) : null}
+      <LockedSums of={short} />
     </View>
   );
   const stands = (

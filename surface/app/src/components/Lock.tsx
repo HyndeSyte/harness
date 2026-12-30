@@ -6,7 +6,9 @@ import { useAnswering, type Answering } from "../answering";
 import { asksLine } from "../asks";
 import { config } from "../config";
 import { isLocked, lockNow, shut, unlock, useLock, watchAway, type State } from "../lock";
+import type { One } from "../life";
 import { useLook } from "../look";
+import { isBlind, type Job } from "../sums";
 import { Button, Page } from "./Page";
 import { Say } from "./Say";
 import { SHEET_TITLE_ID } from "./Sheets";
@@ -26,7 +28,7 @@ export function useDoor(): { words: string | null; button: ReactNode; start: () 
   const { prove, phase } = useAnswering();
   const ask = config.fixture ? pretend() : prove;
   const words = lockWords(state, config.fixture ? "none" : phase, !!ask);
-  // What a tap on something locked does first: ask for the passkey, when there is one and the lock isn't open or asking.
+  // What a tap on something short does first: ask for the passkey, when there is one and the lock isn't open or asking.
   const start = () => void (ask && (lockNow() === "shut" || lockNow() === "failed") && unlock(ask));
   return { words, start, button: ask ? <Button kind="go" name={state === "failed" ? "Try again" : "Open it"} disabled={state === "asking"} onPress={() => void unlock(ask)} testID="unlock" /> : null };
 }
@@ -58,6 +60,8 @@ export function LockedBlock({ sheet }: { sheet?: boolean }) {
   );
 }
 
+// Under a list or a thing that is short of something (src/sums.ts): that it is locked, and the button. Nothing when all is there.
+export const LockedSums = ({ of }: { of: readonly (One | Job)[] }) => (of.some(isBlind) ? <Shut name="The rest is locked" testID="locked-sums" /> : null);
 // In the place of Cain's questions that can't be read yet (src/asks.ts): how many, and the button.
 export const LockedAsks = ({ n }: { n: number }) => (n ? <Shut name={asksLine(n)} testID="private-ask" /> : null);
 function Shut({ name, testID }: { name: string; testID: string }) {

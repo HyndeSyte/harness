@@ -4,7 +4,7 @@ import { StyleSheet, View } from "react-native";
 import { useActs } from "../../acts";
 import { todayAt } from "../../calendar";
 import { Dot } from "../../components/Lane";
-import { LockedPage } from "../../components/Lock";
+import { LockedPage, LockedSums } from "../../components/Lock";
 import { NoList, OldList } from "../../components/NoList";
 import { Button, Head, OpenRow, Page, useContent } from "../../components/Page";
 import { Say } from "../../components/Say";
@@ -16,13 +16,14 @@ import { useThings } from "../../life-now";
 import { isLocked, useLock } from "../../lock";
 import { thin, useLook } from "../../look";
 import { useSheet } from "../../sheet";
+import { isBlind } from "../../sums";
 
 // One question of his: Cain's pick or plainly that there is none, the options side by side, and what isn't known.
 export default function Decide() {
   const { k } = useLocalSearchParams<{ k: string }>();
   const look = useLook();
   const now = useNow();
-  const { live, things } = useThings();
+  const { live, things } = useThings(true);
   const { openThing } = useSheet();
   const acts = useActs();
   const { two } = useContent();
@@ -58,6 +59,7 @@ export default function Decide() {
       ) : null}
       {said ? <Say style={styles.whose}>{said}</Say> : null}
       <View style={two ? styles.split : null}>
+        <LockedSums of={[t]} />
         {c ? (
           <View style={two ? styles.wide : null}>
             <Options t={t} />
@@ -87,9 +89,11 @@ export default function Decide() {
               ))}
             </View>
           ))}
-          <View style={[styles.more, { borderColor: look.line }]}>
-            <OpenRow name="More about it" label={`More about ${t.t}`} last onPress={() => openThing(t)} testID="about" />
-          </View>
+          {isBlind(t) ? null : (
+            <View style={[styles.more, { borderColor: look.line }]}>
+              <OpenRow name="More about it" label={`More about ${t.t}`} last onPress={() => openThing(t)} testID="about" />
+            </View>
+          )}
         </View>
       </View>
     </Page>

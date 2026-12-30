@@ -11,8 +11,9 @@ import { useThings } from "../life-now";
 import { isLocked, useLock } from "../lock";
 import { useLook } from "../look";
 import { useSheet } from "../sheet";
+import { isBlind } from "../sums";
 import { Dot } from "./Lane";
-import { LockedBlock } from "./Lock";
+import { LockedBlock, LockedSums } from "./Lock";
 import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
 import { SHEET_TITLE_ID } from "./Sheets";
@@ -20,7 +21,7 @@ import { SHEET_TITLE_ID } from "./Sheets";
 export function ThingSheet({ k }: { k: string }) {
   const look = useLook();
   const now = useNow();
-  const { live, things } = useThings();
+  const { live, things } = useThings(true);
   const acts = useActs();
   const router = useRouter();
   const path = usePathname();
@@ -41,10 +42,12 @@ export function ThingSheet({ k }: { k: string }) {
     );
   if (isLocked(t.a) && lock !== "open") return <LockedBlock sheet />;
   const today = todayAt(live.body, now);
+  const blind = isBlind(t);
   const can = acts(t);
   const whole = `/part/${t.a}` as const;
   const known = facts(t, today);
-  const behind = known.filter(([label]) => !isUp(label));
+  const behind = blind ? [] : known.filter(([label]) => !isUp(label));
+  const choose = t.choice && !t.end && path !== `/decide/${k}` ? t.choice.q : null;
   const fact = ([label, text]: [string, string]) => (
     <View key={label} style={[styles.fact, { borderColor: look.line }]}>
       <Say as="small" color={look.mute}>
@@ -69,6 +72,7 @@ export function ThingSheet({ k }: { k: string }) {
       </Say>
       {[t.end ? null : dueLine(t, today), saidLine(t, today)].map((l) => (l ? <Say key={l}>{l}</Say> : null))}
       {t.about ? <Say style={styles.gap}>{t.about}</Say> : null}
+      <LockedSums of={[t]} />
       {can.length ? (
         <View style={styles.acts} testID="thing-acts">
           {can.map((a, i) => (
@@ -82,6 +86,18 @@ export function ThingSheet({ k }: { k: string }) {
           <OpenRow name="More about it" line={more ? "Hide" : "Show"} label="More about it" expanded={more} last onPress={() => setMore(!more)} testID="thing-more" />
           {more ? behind.map(fact) : null}
         </View>
+      ) : null}
+      {choose ? (
+        <OpenRow
+          name={choose}
+          under="See the options side by side"
+          last
+          onPress={() => {
+            close();
+            router.push(`/decide/${k}`);
+          }}
+          testID="thing-choose"
+        />
       ) : null}
       {path === whole ? null : (
         <OpenRow

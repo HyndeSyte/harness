@@ -6,7 +6,9 @@ import { config } from "./config";
 import { useNow } from "./data";
 import { laid, type One, type Said } from "./life";
 import { LIFE_OFF, useLife } from "./life-live";
+import { useLock } from "./lock";
 import type { Live } from "./sealed-live";
+import { hidden, hiddenDuty } from "./sums";
 
 // Dev only: made-up things, by the minute clock.
 function useSample(): Live<Life> {
@@ -24,8 +26,14 @@ export interface Things {
   live: Live<Life>;
   things: One[] | null; // null: this device has no list, whatever the reason
 }
-export function useThings(): Things {
-  const live = useList();
+// all: this page may show the whole of every thing, and does while the lock is open. Anywhere else a thing not marked "all"
+// is short (src/sums.ts), before anything is said or laid over it.
+export function useThings(all = false): Things {
+  const list = useList();
+  const lock = useLock();
+  const clear = lock === "open" && all;
+  const cut = lock === "open" ? "open" : "shut";
+  const live = useMemo(() => (list.body && !clear ? { ...list, body: { ...list.body, things: list.body.things.map((t) => hidden(t, cut)), duties: list.body.duties.map((d) => hiddenDuty(d, cut)) } } : list), [list, clear, cut]);
   const now = useNow();
   const today = live.body && todayAt(live.body, now);
   const things = useMemo(() => (live.body && today ? laid(live.body, NONE, today) : null), [live.body, today]);

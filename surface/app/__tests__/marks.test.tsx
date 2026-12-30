@@ -1,14 +1,15 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { momentOf } from "../../shared/calendar";
 import type { Choice, Life, Thing } from "../../shared/life";
+import { useActs } from "../src/acts";
 import type { Pending } from "../src/answers";
 import { makeFixture } from "../src/dev/fixture";
 import { shut, unlock } from "../src/lock";
 import { askId } from "../src/model";
 import { toBoard, type Board, type Row } from "../src/snapshot";
 
-// Cain's questions against every mark a thing can have, on every page that shows one, with the lock shut and open. What must not be seen is a made-up
+// Every mark a thing can have, on every page that names one, with the lock shut and open. What must not be seen is a made-up
 // word and a made-up number, looked for in the page's text, in every label and value, and in what is read aloud: nothing here
 // can lean on how an amount is written.
 const WORD = "zebrawood";
@@ -27,6 +28,8 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 let mockLife: Life;
 let mockState = "open";
 jest.mock("../src/life-live", () => ({ ...jest.requireActual("../src/life-live"), useLife: () => ({ ...jest.requireActual("../src/life-live").LIFE_OFF, state: mockState, body: mockState === "open" ? mockLife : null }) }));
+const mockTap = jest.fn();
+jest.mock("../src/taps", () => ({ useTaps: () => (t: { t: string }) => [{ name: "Take it", label: `Take it: ${t.t}`, onPress: mockTap }] }));
 let mockPending: Pending[] = [];
 let mockProve: jest.Mock | null = jest.fn();
 const mockChoose = jest.fn();
@@ -37,11 +40,17 @@ jest.mock("../src/aloud", () => ({ useAloud: () => ({ on: false, toggle: mockSai
 let mockIds: string[] = [];
 jest.mock("../src/alerts", () => ({ ...jest.requireActual("../src/alerts"), alerted: async () => mockIds }));
 
+import Aside from "../src/app/aside/[id]";
 import Cain from "../src/app/cain";
+import Decide from "../src/app/decide/[k]";
+import House from "../src/app/house";
 import Today from "../src/app/index";
+import Load from "../src/app/load";
 import NeedsYou from "../src/app/needs-you";
+import Part from "../src/app/part/[id]";
 import Question from "../src/app/question";
 import { RowAnswer } from "../src/components/Answer";
+import { ThingSheet } from "../src/components/Thing";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
@@ -84,6 +93,7 @@ const askOf = (n: number, k: string) => row(n, of(k).choice!.q, of(k).choice!.op
 const good = askOf(1, "all-home-pick");
 const bad = [askOf(2, "none-home-pick"), askOf(3, "name-home-pick"), row(4, `Ship ${WORD}?`, [`Yes ${NUM}`, "Not needed"]), row(5, of("all-money-pick").choice!.q, [`Wide ${NUM}`, "Not needed"])];
 const priv = askOf(6, "all-health-pick"); // its words are its own, so they are looked for by themselves
+const HEALTH = /health (now|week|late|later|aside|cain|wait|ended|pick)/;
 const boardOf = (waiting: Row[], items: Board["items"] = []): Board => ({ ...toBoard({ ...makeFixture(mockNow), waiting }), items, answers: [], devices: [] });
 beforeEach(() => {
   mockLife = LIFE;
@@ -92,7 +102,7 @@ beforeEach(() => {
   mockIds = [good, ...bad, priv].map(askId);
   mockPending = [];
   mockProve = jest.fn(async () => true);
-  for (const f of [mockChoose, mockClear, mockSaid, mockPush]) f.mockClear();
+  for (const f of [mockTap, mockChoose, mockClear, mockSaid, mockPush]) f.mockClear();
 });
 afterEach(() => (cleanup(), act(shut)));
 
@@ -118,6 +128,131 @@ const given = () => [document.body.textContent!, ...[...document.body.querySelec
 const near = (s: string, what: RegExp) => s.match(new RegExp(`.{0,40}(?:${what.source}).{0,20}`, "i"))?.[0];
 const has = (id: string) => screen.queryByTestId(id) !== null;
 const text = (id: string) => screen.getByTestId(id).textContent!;
+
+const LISTS: [string, React.JSX.Element, string][] = [["/", <Today key="t" />, ""], ["/load", <Load key="l" />, ""], ["/house", <House key="h" />, ""]];
+const PAGES: [string, React.JSX.Element, string][] = [
+  ...LISTS,
+  ...["money", "home", "health"].map((id): [string, React.JSX.Element, string] => [`/part/${id}`, <Part key={`p${id}`} />, id]),
+  ...["money", "home", "health", "all"].map((id): [string, React.JSX.Element, string] => [`/aside/${id}`, <Aside key={`a${id}`} />, id]),
+  ["/cain", <Cain key="c" />, ""], ["/needs-you", <NeedsYou key="n" />, ""], ["/question", <Question key="q" />, ""],
+];
+const own = (ts: readonly Thing[]): [string, React.JSX.Element, string][] => ts.flatMap((t): [string, React.JSX.Element, string][] => [["/", <ThingSheet key={`s${t.k}`} k={t.k} />, t.k], ["/decide", <Decide key={`d${t.k}`} />, t.k]]);
+
+test("while it is shut no page, sheet, label or voice has a word of what isn't marked for it", async () => {
+  for (const [path, page, id] of [...PAGES, ...own(all)]) {
+    await show(page, path, id);
+    unfold();
+    if (path === "/" && has("read-out")) fireEvent.click(screen.getByTestId("read-out"));
+    const said = given();
+    expect([path, id, near(said, SECRET), near(said, HEALTH)]).toEqual([path, id, undefined, undefined]);
+  }
+  expect(mockSaid).toHaveBeenCalledTimes(1);
+  const said = mockSaid.mock.calls[0][0];
+  expect([near(said, SECRET), near(said, HEALTH)]).toEqual([undefined, undefined]);
+  expect(said).toContain(SEEN);
+}, 60_000);
+
+test("Today, Load and the house page stay short after it opened, and so does the voice", async () => {
+  await open();
+  for (const [path, page, id] of LISTS) {
+    await show(page, path, id);
+    unfold();
+    if (has("read-out")) fireEvent.click(screen.getByTestId("read-out"));
+    expect([path, near(given(), SECRET)]).toEqual([path, undefined]);
+    expect(given()).toContain("Open it for the rest");
+    if (path === "/") expect(text("need-ask-locked")).toContain("Cain has five questions");
+    expect(has("thing-acts")).toBe(false);
+  }
+  const said = mockSaid.mock.calls[0][0];
+  expect([near(said, SECRET), near(said, HEALTH)]).toEqual([undefined, undefined]);
+});
+
+test("the pages that ask for the whole have it while it is open, and lose it again", async () => {
+  const pages = [...PAGES.filter(([path]) => !LISTS.some((l) => l[0] === path)), ...own([of("none-home-now"), of("name-money-pick"), of("none-home-pick")])];
+  for (const [path, page, id] of pages) {
+    await open();
+    await show(page, path, id);
+    expect([path, id, SECRET.test(given())]).toEqual([path, id, true]);
+    expect([has("locked-sums"), has("private-ask")]).toEqual([false, false]);
+    act(shut);
+    await act(async () => {});
+    expect([path, id, near(given(), SECRET)]).toEqual([path, id, undefined]);
+    if (!has("locked-page") && !/health/.test(id)) expect([path, has("unlock")]).toEqual([path, true]);
+  }
+});
+
+test("what is seen of each mark, in words he can act on", async () => {
+  await show(<Part />, "/part/home", "home");
+  unfold();
+  const said = given();
+  for (const s of ["Something for the house", "Named home now", `Thing ${SEEN} home now`, "The rest is locked", `Job ${SEEN}`]) expect(said).toContain(s);
+  // The money page counts nothing it can't show: no cost, and not that there is one.
+  await show(<Part />, "/part/money", "money");
+  expect(near(given(), /Cost|depends on what/)).toBeUndefined();
+  expect(text("locked-sums")).toMatch(/^The rest is locked/);
+  await act(async () => void fireEvent.click(screen.getByTestId("unlock")));
+  expect(text("choose")).toMatch(/Named money pick.*Thing zebrawood 73915 money pick/);
+  expect(text("dated")).toContain(`Cost: ${NUM}`);
+  expect(text("costs")).toContain(`Thing ${WORD} ${NUM} home now`);
+  expect(near(given(), HEALTH)).toBeUndefined();
+  // All that is short is set aside or a duty: the page still says so.
+  mockLife = { ...LIFE, things: [of("none-money-aside")], duties: [] };
+  act(shut);
+  await show(<Part />, "/part/money", "money");
+  expect(has("locked-sums")).toBe(true);
+  mockLife = { ...LIFE, things: [of("all-money-now")], duties: [LIFE.duties[0]] };
+  await show(<Part />, "/part/money", "money");
+  expect(has("locked-sums")).toBe(true);
+  mockLife = { ...LIFE, things: [of("all-money-now")], duties: [] };
+  await show(<Part />, "/part/money", "money");
+  expect(has("locked-sums")).toBe(false);
+});
+
+test("a thing that isn't whole takes no tap but the one that opens it, with a choice in it or not", async () => {
+  for (const [path, page, id] of own([of("none-home-now"), of("name-home-now"), of("none-home-pick"), of("name-home-pick")])) {
+    if (path === "/decide" && !of(id).choice) continue;
+    await show(page, path, id);
+    expect([id, has("thing-acts"), screen.getAllByTestId("unlock").length]).toEqual([id, false, 1]);
+    await open();
+    expect([id, has("thing-act-0"), has("unlock")]).toEqual([id, true, false]);
+    act(shut);
+    expect([id, has("thing-acts")]).toEqual([id, false]);
+  }
+  await show(<ThingSheet k="all-home-now" />, "/", "all-home-now");
+  fireEvent.click(screen.getByTestId("thing-act-0"));
+  expect(mockTap).toHaveBeenCalledTimes(1);
+  // A button left from while it was open, tapped after it shut.
+  const acts = renderHook(() => useActs()).result.current;
+  await open();
+  const held = ["none-home-now", "name-home-now", "all-health-now", "all-home-now"].map((k) => acts(of(k))[0]);
+  act(shut);
+  held.slice(0, 3).forEach((a) => a.onPress());
+  expect(mockTap).toHaveBeenCalledTimes(1);
+  held[3].onPress();
+  expect(mockTap).toHaveBeenCalledTimes(2);
+});
+
+test("a tap on a short row opens the thing's own sheet and asks for the passkey, and there it is whole", async () => {
+  mockLife = { ...LIFE, things: [of("none-home-now"), of("name-home-pick")] };
+  mockBoard = boardOf([]);
+  for (const k of ["none-home-now", "name-home-pick"]) {
+    await show(<Today />, "/");
+    await act(async () => void fireEvent.click(screen.getByTestId(`need-thing-${k}`)));
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(mockProve).toHaveBeenCalledTimes(1);
+    expect(SECRET.test(text("thing-sheet"))).toBe(true);
+    expect(has("thing-act-0")).toBe(true);
+    act(shut);
+    expect(near(given(), SECRET)).toBeUndefined();
+    mockProve!.mockClear();
+  }
+  // With no passkey here it still says what it is, and stays shut.
+  mockProve = null;
+  await show(<Today />, "/");
+  await act(async () => void fireEvent.click(screen.getByTestId("need-thing-none-home-now")));
+  expect(text("thing-sheet")).toMatch(/Something for the house[\s\S]*locked/);
+  expect(near(given(), SECRET)).toBeUndefined();
+});
 
 describe("Cain's questions while it is shut", () => {
   const PAGES_OF: [string, React.JSX.Element, string][] = [["/cain", <Cain key="c" />, "private-ask"], ["/needs-you", <NeedsYou key="n" />, "private-ask"], ["/question", <Question key="q" />, "private-ask"], ["/", <Today key="t" />, "need-ask-locked"]];

@@ -122,9 +122,12 @@ const THING = {
   shows: among(SHOWS),
 } satisfies Record<keyof Thing, Rule>;
 export const THING_FIELDS: readonly string[] = Object.keys(THING);
+export const CHOICE_FIELDS: readonly string[] = Object.keys(CHOICE);
+export const OPTION_FIELDS: readonly string[] = Object.keys(OPTION);
 // Of those, the ones that hold no words. Any other is words, a new one too until it is named here.
 export const NO_WORDS: readonly string[] = ["k", "a", "who", "when", "by", "guess", "back", "moved", "on", "end", "ended", "shows"] satisfies (keyof Thing)[];
 const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE, shows: among(["all"]) } satisfies Record<keyof Duty, Rule>;
+export const DUTY_FIELDS: readonly string[] = Object.keys(DUTY);
 const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more"] as const;
 
 function fieldsProblem(o: unknown, rules: Rules, needs: readonly string[]): string | null {
