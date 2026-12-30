@@ -8,13 +8,14 @@
 // 2. The short form is built from the fields named in `hidden`, never by taking some away: a new field is hidden by itself.
 //    None of them holds words but `t`, and that is his own only under "name". Of a choice only its last safe day passes,
 //    and only when it is a day, so that none goes by unseen. Nothing else is worked out from what is hidden.
-// 3. A question is words of the whole thing: it is seen only on one marked "all".
+// 3. The question a thing asks is words of the whole thing: it is seen only on one marked "all". A question of Cain's is not
+//    a thing and has no mark: src/asks.ts.
 // 4. A tap is taken only on a thing that is drawn whole (isBlind here; asked again at the tap in src/acts.ts).
 // 5. Health is behind its own lock whatever its marks say.
 // A wrong mark shows an amount. Nothing here can tell.
 import type { Duty, Thing } from "../../shared/life";
 import { isDay } from "../../shared/sealed";
-import { isAside, isOpen, REST, type Cut, type One } from "./life";
+import { bindDay, byDay, isAside, isOpen, REST, type Cut, type One } from "./life";
 import type { AreaId } from "./look";
 
 // All that is said of a thing without a mark, from its part of life alone.
@@ -50,14 +51,14 @@ export interface Money {
   dated: One[]; // a bill or anything else of money's with a day, whoever has it, the soonest first
   costs: One[]; // what else is open and has a cost noted, money's too, in any part but Health. None is known of while it is shut
 }
-const byDay = (a: One, b: One) => (a.by ?? "9").localeCompare(b.by ?? "9") || a.t.localeCompare(b.t);
+const inOrder = (a: One, b: One) => byDay(a, b) || a.t.localeCompare(b.t);
 export function moneyOf(things: readonly One[], today: string): Money {
   const open = things.filter((t) => isOpen(t) && !isAside(t, today));
   const mine = open.filter((t) => t.a === "money");
-  const choose = mine.filter((t) => t.choice && t.said?.act !== "pick").sort(byDay);
-  const dated = mine.filter((t) => t.by && !choose.includes(t)).sort(byDay);
+  const choose = mine.filter((t) => t.choice && t.said?.act !== "pick").sort(inOrder);
+  const dated = mine.filter((t) => (bindDay(t) ?? t.by) && !choose.includes(t)).sort(inOrder);
   const said = new Set([...choose, ...dated]);
-  return { choose, dated, costs: open.filter((t) => t.a !== "health" && costLine(t) && !said.has(t)).sort(byDay) };
+  return { choose, dated, costs: open.filter((t) => t.a !== "health" && costLine(t) && !said.has(t)).sort(inOrder) };
 }
 // What a thing costs as its row says it. With a choice each option has its own, so the row says it hangs on that.
 export const costLine = (t: One): string | null => (t.cost ? `Cost: ${t.cost}` : t.choice?.opts.some((o) => o.cost) ? "The cost depends on what you choose" : null);

@@ -1,6 +1,6 @@
 // What stands in place of anything behind the lock (src/lock.ts): that it is locked, and the one button. It is given nothing
 // about what it hides, so nothing of it can be on the page.
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAnswering, type Answering } from "../answering";
 import { asksLine } from "../asks";
@@ -63,13 +63,27 @@ export function LockedBlock({ sheet }: { sheet?: boolean }) {
 
 // Under a list or a thing that is short of something (src/sums.ts): that it is locked, and the button. Nothing when all is there.
 export const LockedSums = ({ of }: { of: readonly (One | Job)[] }) => (of.some(isBlind) ? <Shut name="The rest is locked" testID="locked-sums" /> : null);
-// In the place of Cain's questions that can't be read yet (src/asks.ts): how many, and the button. older: how many
-// more are on the older list. Where the lock can't be opened, the way there is his conversation in Discord (dm).
+// In the place of Cain's questions while it is shut (src/asks.ts): how many, and the button. older: how many of them are on
+// the older list. Where the lock can't be opened, the way there is Discord: the one message, or his conversation (dm).
+const DISCORD = "https://discord.com/channels/@me";
 export function LockedAsks({ rows, older = 0, dm }: { rows: readonly Row[]; older?: number; dm?: string | null }) {
+  const look = useLook();
+  const [failed, setFailed] = useState(false);
   const n = rows.length + older;
-  return n ? <Shut name={asksLine(n)} testID="private-ask" link={rows.length > 1 && dm ? dm : rows[0]?.link} /> : null;
+  if (!n) return null;
+  const link = (n === 1 && rows[0]?.link) || dm || DISCORD;
+  return (
+    <Shut name={asksLine(n)} testID="private-ask" way={<Button name="Open in Discord" onPress={() => void Linking.openURL(link).then(() => setFailed(false), () => setFailed(true))} testID="locked-discord" />}>
+      {failed ? (
+        <Say as="quiet" color={look.mute} role="status" selectable testID="locked-failed">
+          {`Discord didn't open from here. You can copy the way there: ${link}`}
+        </Say>
+      ) : null}
+    </Shut>
+  );
 }
-function Shut({ name, testID, link }: { name: string; testID: string; link?: string }) {
+// way: what stands where the button would, on a device that can't open the lock.
+function Shut({ name, testID, way = null, children }: { name: string; testID: string; way?: ReactNode; children?: ReactNode }) {
   const look = useLook();
   const { words, button } = useDoor();
   return (
@@ -80,7 +94,8 @@ function Shut({ name, testID, link }: { name: string; testID: string; link?: str
           {words}
         </Say>
       ) : null}
-      <View style={styles.act}>{button ?? (words && link ? <Button name="Open in Discord" onPress={() => void Linking.openURL(link).catch(() => undefined)} testID="locked-discord" /> : null)}</View>
+      <View style={styles.act}>{button ?? (words ? way : null)}</View>
+      {children}
     </View>
   );
 }
