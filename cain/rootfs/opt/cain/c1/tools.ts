@@ -13,6 +13,7 @@
 //   bun tools.ts fail-add <failed file> <why>  append a failure durably: its time, its run-time
 //                                              stamp (boot id and time since boot) and why
 //   bun tools.ts fail-tick <failed file>      save the wait's run time so far in its last line
+//                                              (stamping an unstamped one)
 //   bun tools.ts may-retry <failed file>       exit 0 while the switch may be tried again: fewer
 //                                              than 3 failures, or the last over 6 hours ago (in run time)
 //   bun tools.ts secrets <out file>            the current secret values, one a line, 0600
@@ -117,7 +118,8 @@ export function failTick(body: string, c: Clock = systemClock): string | null {
   const dated = lines.map((l, i) => (Number.isNaN(Date.parse(l.split(" ")[0] ?? "")) ? -1 : i)).filter((i) => i >= 0);
   if (dated.length < 3) return null;
   const i = dated[dated.length - 1], run = RUN.exec(lines[i]);
-  if (!run) return null;
+  // Unstamped (the run script's fallback, /proc unreadable): stamped the first time, its wait counted from now.
+  if (!run) { lines[i] = lines[i].replace(/^(\S+)( |$)/, `$1 run=${c.boot()}@${Math.floor(c.mono())}$2`); return lines.join("\n"); }
   const cp = checkpoint({ boot: run[1], mono: Number(run[2]), ran: Number(run[3] ?? 0) }, c);
   lines[i] = lines[i].replace(/ run=\S+/, ` run=${cp.boot}@${Math.floor(cp.mono)}+${Math.floor(cp.ran)}`);
   return lines.join("\n");

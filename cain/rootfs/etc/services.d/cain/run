@@ -164,6 +164,15 @@ case "$drill_mode" in
   exit-on-start) bashio::log.warning "Keeper drill (exit-on-start, armed by Dane's tap): this start of Cain $version stops at once, on purpose, so Keeper rolls it back"
            exit 1 ;;
 esac
+# run=<boot id>@<ms since boot> and a space, as c1/tools.ts failLine stamps a failure; nothing when they can't be read.
+run_stamp() {
+  local b u f
+  b="$(head -c 64 /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\n' || true)"
+  u="$(head -c 64 /proc/uptime 2>/dev/null | cut -d' ' -f1 || true)"
+  [[ "$b" =~ ^[0-9a-f-]{36}$ && "$u" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 0
+  f="${u#*.}"; [ "$f" != "$u" ] || f=""; f="${f}000"
+  printf 'run=%s@%s ' "$b" "$((10#${u%%.*} * 1000 + 10#${f:0:3}))"
+}
 if ! "$OPT/c1/lock.sh" run; then
   bashio::log.error "Couldn't set up /run/cain; Cain doesn't start until that's fixed"
   mode=none; stop_kind=setup; stopped_why="the App couldn't set up /run/cain"
@@ -221,9 +230,10 @@ else
                  # Its record is what tells Dane: a try that can't be put on record stops him
                  # instead, with its own alarm (C1 fifth outside round).
                  if [ -f /data/c1/failed ] || [ ! -e /data/c1/failed ]; then
-                   # Without bun, the old unstamped line (judged by the wall clock: c1/tools.ts mayRetry).
+                   # Without bun, the shell stamps the line itself; unstamped only when /proc can't be read
+                   # (judged by the wall clock until fail-tick stamps it: c1/tools.ts).
                    { bun "$OPT/c1/tools.ts" fail-add /data/c1/failed "the switch ended with $rc before it began" 2>/dev/null \
-                     || printf '%s the switch ended with %s before it began\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" >> /data/c1/failed 2>/dev/null; } \
+                     || printf '%s %sthe switch ended with %s before it began\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(run_stamp)" "$rc" >> /data/c1/failed 2>/dev/null; } \
                      && { bashio::log.warning "The switch ended with $rc before it began: Cain runs the old way for now"; break; }
                  fi
                  mode=none; switch_stopped=1; stop_kind=switch-blocked; stop_cause="the switch ended with $rc before it began"

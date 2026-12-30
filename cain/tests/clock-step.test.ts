@@ -226,10 +226,31 @@ describe("entries from before stamps get theirs on disk once", () => {
 });
 
 describe("the run script's printf fallback line (point 7)", () => {
-  test("an unstamped line from printf is still read, by the wall clock, and fail-tick leaves it alone", () => {
+  test("an unstamped line from printf is still read, by the wall clock, until fail-tick first sees it", () => {
     const old = [0, 1, 2].map((i) => `2027-01-15T08:00:0${i}Z the switch ended with 127 before it began`).join("\n") + "\n";
     expect(mayRetry(old, T0 + 1000, fakeClock())).toBe(false);
     expect(mayRetry(old, T0 + RETRY_WAIT_MS + 3000, fakeClock())).toBe(true);
-    expect(failTick(old, fakeClock())).toBeNull();
+  });
+  test("fail-tick stamps an unstamped last line the first time, then counts on from that stamp", () => {
+    const c = fakeClock(5_000, "boot-1");
+    const old = [0, 1, 2].map((i) => `2027-01-15T08:00:0${i}Z the switch ended with 127 before it began`).join("\n") + "\n";
+    const once = failTick(old, c)!;
+    expect(once.split("\n")[2]).toBe("2027-01-15T08:00:02Z run=boot-1@5000 the switch ended with 127 before it began");
+    expect(once.split("\n")[1]).toBe("2027-01-15T08:00:01Z the switch ended with 127 before it began");   // only the last line
+    expect(mayRetry(once, T0 + 30 * DAY, c)).toBe(false);            // judged by its run time now, not the wall
+    c.pass(RETRY_WAIT_MS / 2);
+    const twice = failTick(once, c)!;
+    expect(twice.split("\n")[2]).toMatch(/^2027-01-15T08:00:02Z run=boot-1@\d+\+\d+ the switch ended/);
+    c.pass(RETRY_WAIT_MS / 2);
+    expect(mayRetry(twice, T0, c)).toBe(true);
+  });
+  test("a line the shell stamped reads as one fail-add wrote", () => {
+    const c = fakeClock(1000, "0123abcd-0123-4567-89ab-0123456789ab");
+    const sh = [0, 1, 2].map((i) => `2027-01-15T08:00:0${i}Z run=0123abcd-0123-4567-89ab-0123456789ab@${1000 + i} the switch ended with 127 before it began`).join("\n") + "\n";
+    expect(mayRetry(sh, T0 + 30 * DAY, c)).toBe(false);
+    c.pass(RETRY_WAIT_MS - 3);
+    expect(mayRetry(sh, T0, c)).toBe(false);
+    c.pass(5);
+    expect(mayRetry(sh, T0, c)).toBe(true);
   });
 });

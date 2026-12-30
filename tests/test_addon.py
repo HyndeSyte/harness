@@ -1186,13 +1186,27 @@ def test_each_failed_switch_reaches_dane_once_as_he_really_runs(tmp_path):
     (data / "c1/failed").mkdir()
     assert _run_start(tmp_path, **env) == "mode=none kind=switch-blocked" and read(calls) == []
     (data / "c1/failed").rmdir()
-    # fail-add itself fails (bun can't run it): the old unstamped line, written by printf, still records the
-    # try (mayRetry judges it by the wall clock), and he runs the old way, told as any failed try.
+    # fail-add itself fails (bun can't run it): the line written by printf, stamped by the shell from /proc
+    # as fail-add stamps it (PR 508's second outside review, point 4), still records the try, and he runs
+    # the old way, told as any failed try.
     fresh(127)
     (data / "no-fail-add").write_text("1")
     assert _run_start(tmp_path, **env) == "mode=old kind="
-    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ the switch ended with 127 before it began\n", (data / "c1/failed").read_text())
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ run=[0-9a-f-]{36}@\d+ the switch ended with 127 before it began\n",
+                        (data / "c1/failed").read_text())
+    up_ms = float(open("/proc/uptime").read().split()[0]) * 1000
+    stamped_ms = int(re.search(r"@(\d+) ", (data / "c1/failed").read_text()).group(1))
+    assert 0 <= up_ms - stamped_ms < 60_000                           # milliseconds since boot, as failLine writes
     assert read(calls) == ["notice tell switch-failed the switch ended with 127 before it began"]
+    # Neither boot id nor uptime can be read: the line is left unstamped (fail-tick stamps it later).
+    fresh(127)
+    start = tmp_path / "start.sh"
+    kept = start.read_text()
+    start.write_text(kept.replace("/proc/sys/kernel/random/boot_id", (tmp_path / "no-boot-id").as_posix())
+                         .replace("/proc/uptime", (tmp_path / "no-uptime").as_posix()))
+    assert _run_start(tmp_path, **env) == "mode=old kind="
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ the switch ended with 127 before it began\n", (data / "c1/failed").read_text())
+    start.write_text(kept)
     # Neither can write (the file isn't one): only then is he stopped.
     fresh(127)
     (data / "c1/failed").mkdir()
