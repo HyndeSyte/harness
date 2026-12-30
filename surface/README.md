@@ -1114,6 +1114,9 @@ The words and the lines are worked out in `app/src/house.ts` from the sealed rea
 
 `app/src/sums.ts` takes every amount out of the life list before a screen is given it: a `cost` goes whole and reads "Locked", and
 "$400", "$20-35" or "300 dollars" anywhere else in a thing's words reads "[amount]".
+`app/src/amounts.ts` finds them by shape: a number with a currency's symbol, code or word on either side, and any bare number tied
+to one ("$20 or 35", "between 20 and $35"). Unclear counts as money; "$400 to 2 vendors" keeps its vendors, as it goes down.
+While a choice has amounts behind the lock its options can read the same, so it has no buttons (`isBlind`), and the unlock stands there.
 A title, a row's line or an option never has a bracket: `bare` drops the amount and the words that only led to it ("Sample plan:
 $7 or $9" is "Sample plan"), and `titled` falls back to the next step, then to "A money choice". Only a page that asks (`useThings(true)`)
 gets them, and only while the lock is open: `/part/money`, a thing's own sheet and its decision. Each has a "The amounts are locked" card with

@@ -2,6 +2,7 @@
 // about what it hides, so nothing of it can be on the page.
 import { useEffect, useRef, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
+import type { Duty } from "../../../shared/life";
 import { useAnswering, type Answering } from "../answering";
 import { config } from "../config";
 import { isLocked, shut, unlock, useLock, watchAway, type State } from "../lock";
@@ -58,7 +59,7 @@ export function LockedBlock({ sheet }: { sheet?: boolean }) {
 }
 
 // Under a list or a thing whose amounts are taken out: that they are locked, and the button. Nothing when none is.
-export function LockedSums({ of }: { of: readonly One[] }) {
+export function LockedSums({ of }: { of: readonly (One | Duty)[] }) {
   const look = useLook();
   const { words, button } = useDoor();
   if (!of.some(isHidden)) return null;
