@@ -64,3 +64,27 @@ describe("the start stops on a mismatch and tells him", () => {
     expect(msg).not.toContain("\u2014");
   });
 });
+
+// PR 508's second outside review, point 7: the documents say what the code does, no more.
+describe("DOCS and the CHANGELOG describe the settings hash as the code checks it", () => {
+  const docs = readFileSync(join(import.meta.dir, "../DOCS.md"), "utf8").replace(/\s+/g, " ");
+  const log = readFileSync(join(import.meta.dir, "../CHANGELOG.md"), "utf8");
+  test("own-user starts check it; the first switch fails and is undone on a mismatch", () => {
+    expect(docs).not.toContain("checked at each start");
+    expect(docs).toContain("at a start as his own user, when his managed settings in the update aren't the ones it was built with");
+    expect(docs).toContain("The old way's starts don't check that hash.");
+    expect(docs).toContain("On the first switch to his own user, a mismatch fails the switch before it installs his rules");
+    const section = log.slice(log.indexOf("\n## "), log.indexOf("\n## ", log.indexOf("\n## ") + 1));
+    expect(section).toContain("Cain isn't started as his own user and you're told");
+    expect(section).toContain("On the first move to his own user, the move fails instead and is undone");
+  });
+  test("so the code: the run script checks it for an own-user start only, and the switch through lock.sh managed", () => {
+    const run = readFileSync(join(OPT, "../../etc/services.d/cain/run"), "utf8");
+    expect(run.match(/lock\.sh" settings-hash/g)?.length).toBe(1);
+    expect(run).toContain('own) if ! "$OPT/c1/lock.sh" settings-hash; then');
+    const cut = readFileSync(join(OPT, "c1/cutover.sh"), "utf8");
+    expect(cut).toContain('"$OPT/c1/lock.sh" managed || abort "his rules couldn\'t be installed"');
+    const lock = readFileSync(join(OPT, "c1/lock.sh"), "utf8");
+    expect(lock).toMatch(/managed\)\n  settings_hash\n/);
+  });
+});
