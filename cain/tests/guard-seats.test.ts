@@ -254,6 +254,26 @@ describe("a hold by the per-review limit that can't clear is final at once", () 
     }
   });
 
+  test("a cheaper model marked not connected, or one that refused this review, doesn't keep the hold open: neither clears within a review", async () => {
+    const model = (id: string, more = {}) => ({ name: id.toUpperCase(), vendor: "gemini", family: "google", route: "gemini-api", id, status: "use", read_on: "2026-11-20",
+      efforts: ["high"], prices: [{ in: 1, out: 1 }], ...more });
+    for (const mark of ["none", "not connected", "refused"]) {
+      const t = rig({ over: { reviewLimit: 0.5 } }), dir = join(t.cfg.queueDir, "..");
+      const models = [model("gemini-dear"), model("gemini-helium", mark === "not connected" ? { route: "none", status: mark } : {})];
+      t.cfg.modelsFile = join(dir, "models.json"); t.cfg.modelsState = join(dir, "state.json");
+      writeFileSync(t.cfg.modelsFile, JSON.stringify({ format: 1, read_on: "2026-11-20", models, sets: { [JOB.consequential]: models.map((m) => ({ model: m.name })) } }));
+      writeFileSync(t.cfg.modelsState, JSON.stringify({ format: 1, told: [], notes: [], vendors: { gemini: { ids: [MODELS.gemini.consequential.model, "gemini-dear", "gemini-helium"] } } }));
+      const r = t.put(full);
+      if (mark === "refused") { r.seats[1].skip = ["gemini-helium"]; saveReview(t.cfg.queueDir, r); }
+      await t.runner.tick();
+      const fits = mark === "none";                                                // with no mark it fits, so only the mark decides
+      expect([mark, t.get().status, t.calls.includes("gemini")]).toEqual([mark, fits ? "done" : "incomplete", fits]);
+      if (fits) continue;
+      expect(t.get().seats[1]).toMatchObject({ seat: "gemini", state: "blocked", over_limit: true });
+      if (mark === "refused") expect(t.get().seats[1].skip).toEqual(["gemini-helium"]);
+    }
+  });
+
   test("a seat asked again hourly reads as running while its call is out: the review ends only once its answer and cost are in", async () => {
     let answer = () => {};
     const t = rig({ seats: { openai: () => new Promise((ok) => { answer = () => ok({ verdict: "approve", findings: [], model: "m", cost_usd: 0.02 }); }) } });

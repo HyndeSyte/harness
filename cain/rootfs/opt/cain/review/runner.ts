@@ -289,7 +289,9 @@ export class Runner {
 
   // Whether a seat's hold can never clear by itself: beside what this review has really spent, no model it could use fits
   // the per-review limit. The calls still out, the monthly cap, a vendor's own list and a list of models that is there but
-  // can't be read don't count here: all can clear. A model that refused this review does: it isn't asked again (skip).
+  // can't be read don't count here: all can clear. Two things do count, as neither clears within a review: a model that
+  // refused it (skip: runSeat only ever adds to it, and it is saved with the review), and one marked "not connected" (no
+  // live state but our own list's fixed mark for a model with no route: picker.ts wrong() and place(), which leaves it out).
   private overReview(r: Review, s: SeatRun, out: Outbound): boolean {
     const { modelsFile } = this.cfg;
     if (s.seat === "openai" || (modelsFile && existsSync(modelsFile) && !readModels(modelsFile))) return false;
