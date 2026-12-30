@@ -16,7 +16,6 @@ import { useThings } from "../../life-now";
 import { isLocked, useLock } from "../../lock";
 import { thin, useLook } from "../../look";
 import { useSheet } from "../../sheet";
-import { isBlind } from "../../sums";
 
 // One question of his: Cain's pick or plainly that there is none, the options side by side, and what isn't known.
 export default function Decide() {
@@ -36,7 +35,7 @@ export default function Decide() {
   const head = decideHead(t, today);
   const c = t.end ? undefined : t.choice;
   const whose = c ? [whoseLine(t), safeLine(t, today)].filter((l): l is string => !!l) : [];
-  const can = isBlind(t) ? [] : acts(t);
+  const can = acts(t);
   const said = saidLine(t, today);
   const facts = c ? around(t) : [];
   return (
