@@ -1068,13 +1068,16 @@ question Cain is still preparing says the choice is his, and what Cain is findin
 ### The lock
 
 Health opens with Face ID or Windows Hello (`app/src/lock.ts`, `app/src/components/Lock.tsx`): its page, its set-aside list, a
-health thing's decision and sheet, and the older `/area/health` and an item's sheet. What may hold an amount of money is behind
+health thing's decision and sheet, and the older `/area/health` and an item's sheet. So does the sheet of any item that waits on
+him (an item has no mark of its own), and the message to Cain about a health item or one of those, which once locked stays so while
+it is up. In the conversation with Cain, a line about anything but an item the board has as neither says only "About something that
+is locked." What may hold an amount of money is behind
 the same lock (Amounts of money, below). It asks for the passkey the device already answers with, by its id and
 with verification required, and checks the site, the question, the passkey and the "present" and "verified" marks in what
 comes back. No new key, nothing stored, and nothing is sent anywhere. Open is held in memory: closing the site shuts it, and so do
-two minutes away, five minutes in view with no touch, key, scroll or pointer move, and this device's passkey going or changing. The message to Cain about a health item is behind it too, and what
-he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button. With no passkey on the device it says so and stays shut;
-there is no other way in. A locked page is given nothing of what it hides. While the site is out of sight and the lock is open, a
+two minutes away, five minutes in view with no touch, key, pointer or focus move (a scroll counts only just after one: a page
+moves itself too), and this device's passkey going or changing. What he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button. With no passkey on the device it says so and stays shut;
+there is no other way in: such a device can't open the sheets, the messages or the lines above. A locked page is given nothing of what it hides. While the site is out of sight and the lock is open, a
 plain cover hides the page, so the phone's app switcher has only that to picture, if the browser draws it in time.
 
 - **It protects** against someone holding his phone while it is unlocked.
@@ -1135,7 +1138,7 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
   that is somewhere to be with no drive on the calendar. Every other place is hatched and says why: a workday, an evening, a Family
   thing not marked his, an old copy. The picture is there at first; "Exact times" opens the hours of each place, why one isn't
   sure, and how many regular jobs the list gives no hours.
-- **The weeks ahead** counts hours the calendar has, his and work, each hour once. What is due with no hours given is said as that.
+- **The weeks ahead** counts hours the calendar has, his and work, each hour once. A day that is all day on the work calendar is in no sum, and is said beside it. What is due with no hours given is said as that.
   The picture has every week, and "Week by week" opens the words, with the way to `/days`. Hours on the work calendar are called
   busy there, never his week at work. In words only a week with something in it stands alone; quiet ones next to each other share a line.
 - **What doesn't fit** is two of his own things at one time, one due before it comes back, and what is past its day. A clash with
@@ -1156,8 +1159,8 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
 
 `/house` (`app/src/app/house.tsx`) leads with one finding about the home, then what is off, a tile for each room, unit and tent, the
 measured plugs, and what is open at home. `/room/<n>` is one room: each reading's last day or week as a line, and what a plug used.
-A plug whose watts were nothing all week or longer, its meter standing still, is on something it can't measure: it says only that it is reachable, and that
-whether it is on isn't known, since a switch's own state doesn't come here yet.
+A plug that has measured nothing, no watts in all its readings and nothing on its meter, says that no power was measured, in the last week or
+yet, and that whether it is on isn't known, since a switch's own state doesn't come here yet.
 The words and the lines are worked out in `app/src/house.ts` from the sealed readings (`shared/house.ts`, opened by
 `app/src/house-live.ts` the way the life list is). They show and never control.
 

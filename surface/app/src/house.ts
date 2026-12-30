@@ -58,14 +58,15 @@ export const tiles = (all: readonly Room[]): Tile[] =>
     const air = room.spots.filter(isAir);
     return air.length ? air.map((spot, i) => ({ room, spot, units: i ? [] : units })) : units.map((spot) => ({ room, spot, units: [spot] }));
   });
-// A plug whose watts were nothing every time in a week or more, and whose meter stood still: what is on it takes less than
-// it can measure, or nothing is on it. Its "0 watts" would read as off, and that isn't known.
+// A plug that has measured nothing in all that is here, watts or meter: what is on it takes less than it can measure, or
+// nothing is on it. Its "0 watts" would read as off, and that isn't known. A meter above nothing has measured before, so
+// that plug's 0 watts is one.
 export function isUnmeasured({ power, energy }: Spot): boolean {
   if (!power) return false;
-  const held = power.days.filter((d) => d !== null);
-  const total = energy ? [energy.val, ...energy.qs, ...energy.days.flatMap((d) => (d ? [d[0], d[1]] : []))].filter((v) => v !== null) : [];
-  return !power.val && held.length >= WEEK && held.every((d) => !d[0] && !d[1]) && power.qs.every((q) => !q) && total.every((v) => v === total[0]);
+  const all = [power, energy].flatMap((r) => (r ? [r.val, ...r.qs, ...r.days.flatMap((d) => d ?? [])] : []));
+  return power.val === 0 && all.every((v) => !v);
 }
+export const unmeasuredLine = ({ power }: Spot) => `No power measured ${power!.days.filter((d) => d !== null).length < WEEK ? "yet" : "in the last week"}`;
 export const UNMEASURED = "Whether it is on or off doesn't come here yet.";
 export const plugs = (all: readonly Room[]) => all.flatMap((room) => room.spots.filter(isPlug).map((spot) => ({ room, spot })));
 
@@ -213,7 +214,7 @@ export function roomHead(h: House, room: Room, now: Date): { finding: string; su
   }
   if (air.length) return { finding: room.name, sub: [...air.map((s) => `${s.name} ${airOf(s).join(", ")}.`), ...rest].join(" ") };
   const plug = room.spots.find((s) => s.power);
-  if (plug && !rest.length && isUnmeasured(plug)) return { finding: `${plug.name} is reachable`, sub: UNMEASURED };
+  if (plug && !rest.length && isUnmeasured(plug)) return { finding: `${plug.name}: ${unmeasuredLine(plug).replace(/^./, (c) => c.toLowerCase())}`, sub: UNMEASURED };
   if (plug && !rest.length) return { finding: `${plug.name} is using ${say("power", plug.power!.val!)}`, sub: null };
   return rest.length === 1 && !plug ? { finding: rest[0].slice(0, -1), sub: null } : { finding: room.name, sub: rest.join(" ") || null };
 }

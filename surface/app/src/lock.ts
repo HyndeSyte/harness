@@ -132,20 +132,24 @@ export function watchAway(color: () => string): () => void {
   };
 }
 
-const SIGNS = ["pointerdown", "pointermove", "touchstart", "touchmove", "wheel", "scroll", "keydown", "input"];
+const SIGNS = ["pointerdown", "pointermove", "touchstart", "touchmove", "wheel", "scroll", "keydown", "input", "focusin"];
+const ROLL_MS = 10_000; // how long after a touch or a key a scroll is still his: later, the page moved itself
+const TICK_MS = 15_000; // how often the open lock is looked at, so a wake that says nothing leaves it open no longer than this
 const JUMP_MS = 5_000; // a clock put right by a moment is no reason to shut
-// Watches the open lock while the page is in view: five minutes with no touch, key, scroll or pointer move shuts it, and
-// anything typed stays. Both clocks are read, since a laptop that slept with the page in view stopped its timers and maybe
-// one clock. A sign of him that comes after that shuts it first, so the touch that wakes the screen finds it shut.
+// Watches the open lock while the page is in view: five minutes with no touch, key, scroll of his, or move of the pointer or
+// the focus shuts it, and anything typed stays. Both clocks are read, since a laptop that slept with the page in view stopped its timers and maybe
+// one clock. Whatever comes after that (a touch, the page hidden, shown or focused, the next look) shuts it first.
 export function watchQuiet(): () => void {
   let last = { wall: 0, steady: 0 };
+  let touched = -Infinity; // his last sign that wasn't a scroll
+  let hid = document.visibilityState === "hidden"; // out of sight, which is watchAway's to count
   let at = ""; // where the pointer was: a browser can say it moved when only the page under it did
   let timer: ReturnType<typeof setTimeout> | undefined;
   const start = () => {
     clearTimeout(timer);
     if (state !== "open" || document.visibilityState === "hidden") return;
     last = { wall: Date.now(), steady: performance.now() };
-    timer = setTimeout(look, QUIET_MS);
+    timer = setTimeout(look, TICK_MS);
   };
   const quiet = () => {
     const wall = Date.now() - last.wall;
@@ -154,27 +158,43 @@ export function watchQuiet(): () => void {
   const look = () => {
     const since = quiet();
     if (since >= QUIET_MS) return shut();
-    timer = setTimeout(look, QUIET_MS - since);
+    timer = setTimeout(look, Math.min(TICK_MS, QUIET_MS - since));
   };
+  const over = () => {
+    if (state !== "open" || hid || quiet() < QUIET_MS) return false;
+    shut();
+    return true;
+  };
+  const check = () => void over();
   const sign = (e: Event) => {
     if (e.type === "pointermove" && e instanceof MouseEvent) {
       const now = `${e.screenX} ${e.screenY}`;
       if (now === at) return;
       at = now;
     }
-    if (state !== "open" || document.visibilityState === "hidden") return;
-    if (quiet() >= QUIET_MS) return shut();
+    const his = e.type !== "scroll" || performance.now() - touched < ROLL_MS;
+    if (e.type !== "scroll") touched = performance.now();
+    if (state !== "open" || document.visibilityState === "hidden" || over() || !his) return;
     last = { wall: Date.now(), steady: performance.now() };
   };
-  // Out of sight is watchAway's to count. Coming back in time is him, so it starts again.
+  // Hidden, or shown with nothing hidden before it, the five minutes are settled first. Coming back in time is him, so it starts again.
+  const turn = () => {
+    over();
+    hid = document.visibilityState === "hidden";
+    start();
+  };
   const heard = hear(start);
-  document.addEventListener("visibilitychange", start);
+  document.addEventListener("visibilitychange", turn);
+  document.addEventListener("resume", check);
+  window.addEventListener("focus", check);
   SIGNS.forEach((s) => window.addEventListener(s, sign, { capture: true, passive: true }));
   start();
   return () => {
     clearTimeout(timer);
     heard();
-    document.removeEventListener("visibilitychange", start);
+    document.removeEventListener("visibilitychange", turn);
+    document.removeEventListener("resume", check);
+    window.removeEventListener("focus", check);
     SIGNS.forEach((s) => window.removeEventListener(s, sign, { capture: true }));
   };
 }

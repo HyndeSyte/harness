@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import type { House } from "../../shared/house";
+import type { House, HouseRead } from "../../shared/house";
 import type { Life } from "../../shared/life";
 import { makeFixture, makeHouse, makeLife } from "../src/dev/fixture";
 import type { Live } from "../src/sealed-live";
@@ -159,14 +159,33 @@ test("a plug has its power, what it used, and each day of the week", () => {
   expect(text("chart-r15-said")).toMatch(/kWh in the last week\.$/);
 });
 
-test("a plug that can't measure what is on it says it is reachable, with no watts, meter or line", () => {
-  const body: House = { ...house, reads: house.reads.map((r) => (r.kind === "power" ? { ...r, val: 0, qs: r.qs.map(() => 0), days: r.days.map(() => [0, 0, 0]) } : r.kind === "energy" ? { ...r, val: 41, qs: r.qs.map(() => 41), days: r.days.map(() => null) } : r)) };
+test("a plug that measured nothing says that, with no watts, meter or line", () => {
+  const body: House = { ...house, reads: house.reads.map((r) => (r.kind === "power" ? { ...r, val: 0, qs: r.qs.map(() => 0), days: r.days.map(() => [0, 0, 0]) } : r.kind === "energy" ? { ...r, val: 0, qs: r.qs.map(() => 0), days: r.days.map(() => [0, 0, 0]) } : r)) };
   show("house", { body });
-  expect(text("plug-0")).toBe("Water pumpPump houseReachable, on or off not known");
+  expect(text("plug-0")).toBe("Water pumpPump houseNo power measured in the last week, on or off not known");
   cleanup();
   show(7, { body });
-  expect([text("finding"), text("room")]).toEqual(["Water pump is reachable", expect.stringContaining("Whether it is on or off doesn't come here yet.")]);
-  expect(text("room")).not.toMatch(/watt|kWh|Last week|No temperature/);
+  expect([text("finding"), text("room")]).toEqual(["Water pump: no power measured in the last week", expect.stringContaining("Whether it is on or off doesn't come here yet.")]);
+  expect(text("room")).not.toMatch(/watt|\skWh|Last week|No temperature/);
+  // The only plug, by the room's own name, is in the line at the top and isn't said again; beside a unit that line leaves it out.
+  const as = (change: (r: HouseRead) => HouseRead[]): House => ({ ...body, reads: body.reads.flatMap((r) => (r.kind === "power" || r.kind === "energy" ? change({ ...r, name: "Pump house", room: "Pump house" }) : [r])) });
+  const unit = house.reads.find((r) => r.kind === "unit")!;
+  const temp = house.reads.find((r) => r.kind === "temp")!;
+  const blank = () => screen.queryByTestId("blank")?.textContent ?? null;
+  const words = "No power measured in the last week. Whether it is on or off doesn't come here yet.";
+  cleanup();
+  show(7, { body: as((r) => [r]) });
+  expect([text("finding"), blank()]).toEqual(["Pump house: no power measured in the last week", null]);
+  cleanup();
+  show(7, { body: as((r) => (r.kind === "power" ? [r, { ...unit, k: "u9", name: "Pump unit", room: "Pump house" }] : [r])) });
+  expect([text("finding"), blank()]).toEqual(["Pump house", words]);
+  // A thermometer by the same name keeps its line.
+  cleanup();
+  show(7, { body: as((r) => (r.kind === "power" ? [r, { ...temp, k: "t9", name: "Pump house", room: "Pump house" }] : [r])) });
+  expect([blank(), !!screen.queryByTestId("chart-t9"), !!screen.queryByTestId("chart-r14")]).toEqual([words, true, false]);
+  tap("range-week");
+  expect(text("room")).not.toMatch(/watt|\skWh/);
+  expect([screen.getAllByTestId(/^chart-[a-z]+\d+$/).map((c) => c.getAttribute("data-testid")), screen.queryByTestId("used")]).toEqual([["chart-t9"], null]);
 });
 
 test("a room with a unit alone says so and draws nothing; one that isn't there says that", () => {

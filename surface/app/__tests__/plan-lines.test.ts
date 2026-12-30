@@ -1,5 +1,5 @@
 import type { DayEvent, DaysAhead } from "../../shared/calendar";
-import { entries } from "../src/calendar";
+import { entries, plusDays } from "../src/calendar";
 import type { One } from "../src/life";
 import { few, busyOf, comesBack, guesses, lastDays, misfits, noDayBack, placeLines, placesHead, planned, span, taken, weekLine, weekPlaces, weeksAhead, weeksSaid } from "../src/plan";
 import { hidden } from "../src/sums";
@@ -84,6 +84,43 @@ describe("where hours could go", () => {
     expect(busyOf(night, entries(night))).toHaveLength(1);
     const spring = cal([], { from: "2027-03-12", to: "2027-04-22", work: [["2027-03-14T05:00:00Z", "2027-03-15T04:00:00Z"]] });
     expect(busyOf(spring, entries(spring))).toEqual([]);
+  });
+  test("every day left out of the hours of work is unsure, and says why", () => {
+    const iso = (s: string) => new Date(s).toISOString().replace(".000Z", "Z");
+    // [from, work, the days it fills]: a day, two in one stretch, a day away by another place's midnights, both clock changes, a long shift.
+    for (const [from, a, z, full] of [
+      ["2027-01-08", at(11, 0), at(12, 0), ["2027-01-11"]],
+      ["2027-01-08", at(10, 20), at(13, 3), ["2027-01-11", "2027-01-12"]],
+      ["2027-01-08", at(11, 3), at(12, 3), []],
+      ["2027-03-12", "2027-03-14T05:00:00Z", "2027-03-15T04:00:00Z", ["2027-03-14"]],
+      ["2027-11-05", "2027-11-07T04:00:00Z", "2027-11-08T05:00:00Z", ["2027-11-07"]],
+      ["2027-11-05", "2027-11-07T04:00:00Z", "2027-11-08T04:00:00Z", []],
+      ["2027-01-08", at(11, 23), at(13, 1), ["2027-01-12"]],
+    ] as const) {
+      const live = new Date(`${from}T12:00:00Z`);
+      const made = iso(`${from}T11:56:00Z`);
+      const d = cal([], { made, from, to: plusDays(from, 41), read: { me: made, family: made, work: made }, work: [[a, z]] });
+      const busy = busyOf(d, entries(d));
+      const left = weekPlaces(d, entries(d), busy, 3, live, live).filter(({ day }) => Date.parse(a) < day.to && Date.parse(z) > day.from && !busy.some((b) => b.from < day.to && b.to > day.from));
+      expect([a, left.map((x) => x.day.day)]).toEqual([a, full]);
+      for (const x of left) expect(x.slots.map((s) => s.why)).toEqual(x.slots.map(() => "Something is on your work calendar all day."));
+      expect(left.every((x) => x.slots.length)).toBe(true);
+      expect(weeksAhead(d, entries(d), busy, [], live)[0].blocked).toBe(full.length);
+    }
+  });
+  test("days left out are said beside the total, a real shift of 26 hours with them", () => {
+    const line = (work: [string, string][], events: DayEvent[] = []) => {
+      const d = cal(events, { work });
+      const week = weeksAhead(d, entries(d), busyOf(d, entries(d)), [], now);
+      return [weekLine(week[0]), weeksSaid(week)[0].line];
+    };
+    expect(line([[at(10, 23), at(13, 10)], [at(14, 9), at(14, 17)]])[0]).toBe("No hours of yours, 19 hours busy on your work calendar, not counting two days blocked all day");
+    expect(line([[at(11, 23), at(13, 1)]])[0]).toBe("No hours of yours, 2 hours busy on your work calendar, not counting one day blocked all day");
+    expect(line([[at(11, 0), at(12, 0)]])[0]).toBe("Nothing at a set time, one day blocked all day");
+    expect(line([[at(11, 0), at(12, 0)]], [event(12, 9, 11, "Vet")])).toEqual(["2 hours yours, one day blocked all day", "2 hours yours, one day blocked all day"]);
+    // Weeks that share a line say it too.
+    expect(line([[at(11, 0), at(12, 0)], [at(18, 0), at(19, 0)]])[1]).toBe("Two days blocked all day, nothing of yours yet");
+    expect(line([[at(11, 23), at(13, 1)]])[1]).toBe("Up to 2 hours a week busy on your work calendar, not counting one day blocked all day, nothing of yours yet");
   });
   test("only the length asked for, and nothing already gone", () => {
     const d = cal([event(9, 10, 16, "Fair")]);
