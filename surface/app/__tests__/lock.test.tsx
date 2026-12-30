@@ -1,10 +1,12 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
 import type { Answering } from "../src/answering";
 import { makeFixture, makeLife } from "../src/dev/fixture";
-import { lanes } from "../src/life";
+import { AnsweredCard } from "../src/components/Answer";
+import { lanes, type One } from "../src/life";
 import { AWAY_MS, isLocked, prove, saysYes, shut, unlock } from "../src/lock";
+import { sameWords, useShut } from "../src/asks";
 import { needsYou } from "../src/model";
 import { toBoard } from "../src/snapshot";
 
@@ -16,8 +18,8 @@ const mockNow = new Date(2027, 0, 5, 9, 0);
 let mockBoard = toBoard(makeFixture(mockNow));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));
 const mockLife = makeLife(mockNow);
-let mockNone = false; // no list on this device
-jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: mockNone ? "none" : "open", body: mockNone ? null : mockLife, reason: null, offline: false, busy: false, refresh: async () => {} }, things: mockNone ? null : mockLife.things }) }));
+let mockNone: string | false = false; // no list on this device, and why
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: mockNone || "open", body: mockNone ? null : mockLife, reason: null, offline: false, busy: false, refresh: async () => {} }, things: mockNone ? null : mockLife.things }) }));
 let mockDoor: Partial<Answering> = { phase: "ready", prove: null };
 jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering"), useAnswering: () => ({ ...jest.requireActual("../src/answering").ANSWERING_OFF, ...mockDoor }) }));
 
@@ -36,6 +38,7 @@ const mine = lanes(mockLife.things, mockLife.duties, "2027-01-05").find((l) => l
 const one = mockLife.things.find((x) => x.t === "Book a check-up")!;
 const PAGES: Record<string, () => React.JSX.Element> = { part: () => <Part />, aside: () => <AsidePage />, decide: () => <Decide />, area: () => <Area />, sheet: () => <ThingSheet k={one.k} /> };
 let again: (() => void) | null = null;
+const AnswerCardHere = () => <AnsweredCard rows={[]} now={mockNow} shut={useShut(mockBoard)} />;
 const show = (page: string) => {
   [mockK, mockPath] = [one.k, `/${page}/${page === "decide" ? one.k : "health"}`];
   const tree = () => (
@@ -133,10 +136,31 @@ test.each([["the page of what needs him", () => <NeedsYou />], ["Cain's page", (
   for (const s of [one.t, item.title]) expect(all()).toContain(s);
   mockBoard = was;
 });
+test("an answered question whose row has left is only that there was one, unless his list says it isn't health", () => {
+  const { result } = renderHook(() => useShut(mockBoard));
+  expect(result.current({ text: "Ring about the knee?" })).toBe("A question from Cain");
+  expect(result.current({ text: "Ring about the knee?", item: null })).toBeNull(); // still on the board
+  expect(result.current({ text: mockLife.things.find((t) => t.a === "farm")!.t })).toBeNull();
+});
+// The card itself, over every state his list can be in and with it there. What it is about is on his list or nowhere.
+test.each([false, "off", "none", "stopped", "opening", "waiting"] as const)("the card of one he answered has neither the question nor his answer while it is locked (list: %s)", async (state) => {
+  const [was, door] = [mockBoard, mockDoor];
+  const sent = (n: number, text: string, label: string) => ({ nonce: `${n}`.repeat(32), card: `${n}`.repeat(18), text, label, sent: mockNow.toISOString(), state: "sent" as const });
+  mockNone = state;
+  mockDoor = { phase: "ready", prove: async () => true, pending: [sent(1, "Ring about the knee?", "Use the left brace"), sent(2, one.t, "Morning is best")] };
+  render(<SafeAreaProvider><AnswerCardHere /></SafeAreaProvider>);
+  const html = () => document.documentElement.outerHTML;
+  expect(screen.getByTestId(`answered-${"1".repeat(18)}`)).toBeTruthy();
+  expect(screen.getByTestId(`answered-${"2".repeat(18)}`)).toBeTruthy();
+  for (const s of ["knee", "brace", one.t, "Morning"]) expect(html()).not.toContain(s);
+  await act(async () => void unlock(async () => true));
+  for (const s of ["Ring about the knee?", "Use the left brace", one.t, "Morning is best"]) expect(html()).toContain(s);
+  [mockNone, mockBoard, mockDoor] = [false, was, door];
+});
 test("with no list here, a question whose part of life isn't known is only that there is one, until the lock opens", async () => {
   const was = mockBoard;
   const ask = (text: string, n: number, item: string | null) => ({ text, link: `https://discord.com/channels/@me/111111111111111111/22222222222222222${n}`, posted: mockNow.toISOString(), item });
-  mockNone = true;
+  mockNone = "none";
   mockBoard = { ...was, items: [{ ...needsYou(was)[0], id: "f1", title: "Which hay to buy?", area: "farm" }], waiting: [ask("Ring about the knee?", 1, null), ask("Which hay to buy?", 2, "f1")] };
   render(<SafeAreaProvider><ToastProvider><SheetProvider><NeedsYou /></SheetProvider></ToastProvider></SafeAreaProvider>);
   expect(screen.getAllByText("A question from Cain")).toHaveLength(1);
@@ -294,4 +318,11 @@ describe("away", () => {
     turn("hidden");
     expect(cover()).toBeNull();
   });
+});
+
+test("a question is the same one on his list when only its date or its amount is another", () => {
+  const things: One[] = [{ ...mockLife.things[0], choice: undefined, t: "Made-up knee visit on Jan 12, $40?", a: "health" }];
+  expect(things).toHaveLength(1);
+  for (const q of ["Made-up knee visit on Jan 12?", "Made-up knee visit on Jan 14th?", "made-up knee visit on Jan 3, $55?"]) expect([q, sameWords(q, things).length]).toEqual([q, 1]);
+  expect(sameWords("Made-up hay visit on Jan 12?", things)).toEqual([]);
 });
