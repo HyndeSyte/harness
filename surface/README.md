@@ -1083,7 +1083,7 @@ plain cover hides the page, so the phone's app switcher has only that to picture
 - **A question about his health** is only "Something private needs your answer" with the button, on every page that lists questions
   (`app/src/asks.ts`). It is one when his own list has the same words under Health, or the board's row it hangs on is Health's. A
   question with neither can't be told apart, so it shows. With no list read here to check against, it is only "A question from
-  Cain" with the button. That can leave one unreadable on a device with neither a list nor a passkey; Discord still has it.
+  Cain" with the button. So is one he answered here whose row has left the board, list or not, unless the list names it: his answer isn't shown either. That can leave one unreadable on a device with neither a list nor a passkey; Discord still has it.
 - **Outside it:** a health matter that shows in the older pages' lists of what is in motion, late or planned, the calendar and his
   mail, which have their own rules; a screenshot; and the word "health" in the address of the page itself.
 
@@ -1141,12 +1141,19 @@ The words and the lines are worked out in `app/src/house.ts` from the sealed rea
 
 ### Amounts of money
 
-`app/src/sums.ts` takes every amount out of the life list before a screen is given it: a `cost` goes whole and reads "Locked", and
-"$400", "$20-35" or "300 dollars" anywhere else in a thing's words reads "[amount]".
-`app/src/amounts.ts` finds them by shape: a number with a currency's symbol, code or word on either side, and any bare number tied
-to one ("$20 or 35", "between 20 and $35"). Unclear counts as money; "$400 to 2 vendors" keeps its vendors, as it goes down.
+`app/src/sums.ts` takes every amount out of the life list before a screen is given it. Which number is the amount can't be told
+from its shape, so nothing tries to: the lock fails closed.
+
+- **The whole thing is asked once** (`ofMoney`): it speaks of money when it is Money's, has a `cost`, or any words in it, its options'
+  too, have a currency's sign or code or a word of money (dollars, cash, pay, price, bill, fee and the like: `app/src/amounts.ts`).
+- **Then every number in all its words goes**, digits or words, dates and counts too: "Pay $400 by 7/14" reads "Pay [amount] by
+  [amount]". A `cost` goes whole and reads "Locked". Days, clocks and keys in their own fields stay.
+- **A thing that doesn't is never changed.** So a number in one that nowhere says money, isn't Money's and has no cost still shows
+  ("Give the neighbor 350"), and so does one spelled in another language.
+
 While a choice has amounts behind the lock its options can read the same, so it has no buttons (`isBlind`), and the unlock stands there.
-A title, a row's line or an option never has a bracket: `bare` drops the amount and the words that only led to it ("Sample plan:
+`useActs` (`app/src/acts.ts`), where every button comes from, holds to that, again as he taps.
+A title, a row's line or an option never has a bracket: `bare` drops the number and the words that only led to it ("Sample plan:
 $7 or $9" is "Sample plan"), and `titled` falls back to the next step, then to "A money choice". Only a page that asks (`useThings(true)`)
 gets them, and only while the lock is open: `/part/money`, a thing's own sheet and its decision. Each has a "The amounts are locked" card with
 the button. Today, Load, Plan and `/house` never ask, so nothing they show or read out has one, open or not. On Today that
@@ -1154,8 +1161,10 @@ covers Cain's questions too, and one with an amount in it opens on `/needs-you`,
 
 - `/part/money` is what is to decide, then bills and other days, then the rest of his, what Cain has, and what else on
   the list has a cost (never a Health thing). It adds nothing up, and says that balances and spending aren't there.
-- **Outside it:** the calendar, his mail, Cain's answers and the older pages show what was written, amounts and all. An amount in words
-  ("four hundred") is only caught in a `cost`.
+- **On Today** each source has its amounts taken out before the page makes anything of it: an event with its place (and a drive with the
+  event it is for), an email with its sender and subject, a question of Cain's with its answers, its item and what the list has under the same words.
+- **Outside it:** a question of Cain's on his own page and `/needs-you`, the calendar's own page and an event's sheet, the mail page, Cain's
+  answers and the older pages show what was written, amounts and all.
 
 ### The look
 

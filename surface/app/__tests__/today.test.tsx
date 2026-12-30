@@ -173,6 +173,23 @@ describe("the page", () => {
     act(() => void fireEvent.click(screen.getByText("Pay the made-up shop today?")));
     expect(mockPush).toHaveBeenCalledWith("/needs-you");
   });
+  test("no number of what speaks of money is on it, named or read out, whatever says it: an event, an email, a question or its answers", () => {
+    const row = (n: number, text: string, labels: string[]) => ({ text, link: `https://discord.com/channels/@me/100/30${n}`, posted: now.toISOString(), item: null, offer: { card: `30${n}`, rev: "a".repeat(16), choices: labels.map((label) => ({ label, strong: false })) } });
+    const thing = { k: "t1", a: "farm" as const, t: "Which made-up saddle", who: "him" as const, next: "Pick one", cost: "812" };
+    const matter = (k: string, what: string, who: string, over = {}) => ({ k, what, who, w: "office" as const, n: "lapses" as const, since: "2027-01-04", ...over });
+    show(
+      daysOf([ev("a", at(10, 30), at(11, 30), { t: "Made-up fence cash 8641", p: PLACE }), ev("d", at(10), at(10, 30), { c: "drive", o: "a", t: "Drive to made-up fence 8641" }), ev("b", at(14), at(15), { t: "8642 dollars", p: "8643 cash at the gate" }), ev("c", at(16), at(17), { t: "Room 12" })]),
+      {
+        board: { board: { ...toBoard(makeFixture(now)), items: [], asks: {}, waiting: [row(1, "Which made-up size?", ["$8644", "$8645"]), row(2, "Which made-up saddle", ["Take 8646", "None"]), row(3, "Is stall 7 right?", ["Yes", "No"])] } },
+        life: { v: 1, made, tz: "UTC", things: [thing], duties: [], more: 0 } as never,
+        owed: { state: "open", body: { v: 1, made, tz: "UTC", read: made, stop: null, more: 0, items: [matter("m1", "Pay 8647 to the made-up shop", "Shop 8648"), matter("m2", "Answer before the 8649", "Made-up shop", { n: "costs" })] } as never },
+      },
+    );
+    if (has("more")) act(() => void fireEvent.click(screen.getByTestId("more")));
+    const html = document.body.innerHTML.replaceAll(encodeURIComponent(PLACE), "");
+    expect(html).not.toMatch(/864\d|812/);
+    for (const s of ["Made-up fence", "Which made-up size?", "Which made-up saddle", "Is stall 7 right?"]) expect(html).toContain(s);
+  });
   test("a private question on the older list has no to-do line under it", () => {
     const fresh = toBoard(makeFixture(now));
     const item = needsYou(fresh)[0];
