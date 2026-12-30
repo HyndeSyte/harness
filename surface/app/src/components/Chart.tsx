@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Platform, StyleSheet, View } from "react-native";
 import Svg, { Circle, Line, Path } from "react-native-svg";
-import { drawn, nearest, say, spoken, values, type Series } from "../house";
+import { drawn, nearest, noValue, say, spoken, values, type Series } from "../house";
 import { thin, useLook } from "../look";
 import { OpenRow } from "./Page";
 import { Say } from "./Say";
@@ -31,7 +31,7 @@ export function Chart({ s, name, now, width, testID }: { s: Series; name: string
         </Say>
         {p || now ? (
           <Say as="quiet" color={look.mute} testID={`${testID}-at`}>
-            {!p ? now : `${p.name}: ${p.v === null ? "nothing came" : p.low !== p.high ? `${say(s.kind, p.low!)} to ${say(s.kind, p.high!)}` : say(s.kind, p.v)}`}
+            {!p ? now : `${p.name}: ${p.v === null ? noValue(s).toLowerCase() : p.low !== p.high ? `${say(s.kind, p.low!)} to ${say(s.kind, p.high!)}` : say(s.kind, p.v)}`}
           </Say>
         ) : null}
       </View>
@@ -89,24 +89,6 @@ export function Chart({ s, name, now, width, testID }: { s: Series; name: string
           ))}
         </View>
       ) : null}
-    </View>
-  );
-}
-
-// The last day of one reading as a line with no words, for a tile that says the rest.
-export function Trace({ s, width }: { s: Series; width: number }) {
-  const look = useLook();
-  const d = drawn(s, width, 34);
-  return (
-    <View {...quiet} style={{ height: 34, marginTop: 6 }}>
-      <Svg width={width} height={34}>
-        {d.runs.map((r) => (
-          <Path key={r} d={r} fill="none" stroke={look.area.home} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
-        ))}
-        {d.dots.map(([x, y]) => (
-          <Circle key={x} cx={x} cy={y} r={2.4} fill={look.area.home} />
-        ))}
-      </Svg>
     </View>
   );
 }

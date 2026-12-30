@@ -1096,10 +1096,12 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
 
 ### The house readings
 
-The words and the lines are worked out in `app/src/house.ts` from the sealed readings (`shared/house.ts`, opened by
-`app/src/house-live.ts` the way the life list is), and `app/src/components/Chart.tsx` draws a line. No page shows them yet.
+The words and the lines are worked out in `app/src/house.ts` from the sealed readings (`shared/house.ts`, opened the
+way the life list is), and `app/src/components/Chart.tsx` draws a line. No page shows them yet.
 
 - A silent reading shows since when and no number. When the whole copy is old, the page's title says when it is from.
+- A meter's day is what went through it, never its totals. A total with a part missing says "at least". A silent meter has no today.
+- A unit isn't working only when it says so. A mode is told as what it is set to, and a silent unit as unknown.
 - A gap in the history is left open in the line, and the sentence under it says when nothing came.
 - "Every room is in its usual range" is said only when every temperature and humidity has a range. Else it is only that they come in.
 - "Too warm", "too damp" and the like come only from a reading's own `low` and `high`. With none set anywhere, the page says

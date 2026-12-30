@@ -34,7 +34,6 @@ import {
 import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
 import { clearDevice, dropCalendar, getOptions, keepCalendar, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
-import { HouseContext, useHouseLive } from "./house-live";
 import { LifeContext, useLifeLive } from "./life-live";
 import { prove } from "./lock";
 import { forgetSeen, OwedContext, useOwedLive } from "./owed-live";
@@ -365,15 +364,12 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const calendar = useCalendarLive({ ...sealed, copy: env.store });
   const owed = useOwedLive(sealed);
   const life = useLifeLive(sealed);
-  const house = useHouseLive(sealed);
   return (
     <AnsweringContext.Provider value={value}>
       <TalkingContext.Provider value={talking}>
         <CalendarContext.Provider value={calendar}>
           <OwedContext.Provider value={owed}>
-            <LifeContext.Provider value={life}>
-              <HouseContext.Provider value={house}>{children}</HouseContext.Provider>
-            </LifeContext.Provider>
+            <LifeContext.Provider value={life}>{children}</LifeContext.Provider>
           </OwedContext.Provider>
         </CalendarContext.Provider>
       </TalkingContext.Provider>
