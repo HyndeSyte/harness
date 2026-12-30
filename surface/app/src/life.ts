@@ -245,7 +245,7 @@ export interface Waiting {
   id: string;
   title: string;
   area?: AreaId; // when it is known. Not known is said aloud as a bare question
-  k?: string; // the thing of his list it is the question of (src/asks.ts)
+  ks?: readonly string[]; // the things of his list it is the question of (src/asks.ts)
   bare?: true; // it says only that there are some, so all of it can be read aloud
 }
 export interface Need {
@@ -307,15 +307,17 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
   return order.map(({ n: { rank: _r, ...need } }) => need);
 }
 // A question of Cain's that is also on his list is one row, and always the question's, since only it has the answers. They
-// are joined only once both are chosen: nothing is left out for a thing that isn't shown. It takes the better place.
+// are joined only once both are chosen: nothing is left out for a thing that isn't shown. It takes the better place, and the
+// line and the day of the thing there. The one row for those that are locked takes in every thing they are of.
 export function oneEach(list: readonly Need[], asks: readonly Waiting[]): Need[] {
-  const out = [...list];
+  let out = [...list];
   for (const a of asks) {
-    const [i, j] = [out.findIndex((n) => n.from === "ask" && n.ref === a.id), out.findIndex((n) => n.from === "thing" && n.ref === a.k)];
-    if (i < 0 || j < 0) continue;
-    const one = { ...out[i], line: out[j].line, due: out[j].due };
-    out[Math.min(i, j)] = one;
-    out.splice(Math.max(i, j), 1);
+    const i = out.findIndex((n) => n.from === "ask" && n.ref === a.id);
+    const own = out.filter((n) => n.from === "thing" && a.ks?.includes(n.ref));
+    if (i < 0 || !own.length) continue;
+    const [ask, at] = [out[i], Math.min(i, out.indexOf(own[0]))];
+    out[at] = { ...ask, line: own[0].line, due: own[0].due };
+    out = out.filter((n, x) => x === at || (x !== i && !own.includes(n)));
   }
   return out;
 }

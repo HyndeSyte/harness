@@ -50,13 +50,12 @@ export default function Today() {
   // What waits on him, from everywhere it can. His own list, when this device has it, is what the older list was.
   const rows = board ? liveAsks(board) : [];
   const plain = rows.filter((r) => !askOf.shut(r));
-  const locked = rows.length - plain.length + (board && !things ? needsYou(board).length : 0);
-  const asks: Waiting[] = plain.map((r) => {
-    const t = askOf.thing(r);
-    return { id: askId(r), title: r.text, area: t?.a, k: t?.k };
-  });
+  const held = rows.filter(askOf.shut);
+  const locked = held.length + (board && !things ? needsYou(board).length : 0);
+  const keys = (list: typeof rows) => list.flatMap((r) => askOf.key(r) ?? []);
+  const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text, area: askOf.thing(r)?.a, ks: keys([r]) }));
   // Those that can't be read here are one line, which leads to where they can.
-  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), bare: true });
+  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), bare: true, ks: keys(held) });
   // Mail he may have answered since is not said to need him.
   const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
   const list = oneEach(needs({ things: things ?? [], asks, mail, today }), asks);

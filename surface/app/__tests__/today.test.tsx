@@ -234,6 +234,15 @@ describe("the page", () => {
       expect(text("need-ask-locked")).toContain("Cain has a question");
     }
   });
+  test("one that is locked and its own thing are one row too, with the day; another thing keeps its own", () => {
+    const own = { shows: "name" as const, choice: { q: "Post the form?", opts: [{ t: "Yes" }, { t: "No" }] }, when: "now" as const, by: "2027-01-06" };
+    show(daysOf([]), { board: { board: ask("Post the form?") }, life: thing(own) });
+    expect(screen.getAllByTestId(NEED)).toHaveLength(1);
+    expect(text("need-ask-locked")).toMatch(/^Cain has a question.*Due tomorrow/);
+    show(daysOf([]), { board: { board: ask("Post the other form?") }, life: thing(own) });
+    expect(screen.getAllByTestId(NEED)).toHaveLength(2);
+    expect(text("need-ask-locked")).not.toContain("Due");
+  });
   test("a failure of the board is never hidden by one of the calendar, and the age is the older one's", () => {
     const old = { condition: "failed" as const, reason: "slow" as const, made: momentOf(now.getTime() - 5 * 86_400_000) };
     const said = troubleOf(old, { days: daysOf([], { made: momentOf(now.getTime() - 7_200_000) }), reason: null, offline: false }, now)!.text;

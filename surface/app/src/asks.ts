@@ -17,15 +17,18 @@ export const asksLine = (n: number) => (n === 1 ? PLAIN_ASK : `Cain has ${word(n
 type Asked = Pick<Row, "text" | "offer" | "about">;
 // The board's parts that go by another name on his list. "else" and "outdoors" have none there, so they fit nothing.
 const PART: Partial<Record<string, Thing["a"]>> = { vehicles: "home", dock: "cain" };
-export function askThing({ text, offer, about }: Asked, things: readonly Thing[] | null): Thing | null {
-  const same = things?.filter((t) => t.choice?.q === text) ?? [];
-  if (!offer || same.some((t) => t.shows !== "all" || isLocked(t.a))) return null;
+export const askThing = (q: Asked, things: readonly Thing[] | null): Thing | null =>
+  things?.some((t) => t.choice?.q === q.text && (t.shows !== "all" || isLocked(t.a))) ? null : itsThing(q, things);
+// The same thing whatever its mark, for its key alone.
+export function itsThing({ text, offer, about }: Asked, things: readonly Thing[] | null): Thing | null {
+  if (!offer) return null;
   const said = offer.choices.map((c) => c.label);
-  const fit = same.filter(({ choice }) => choice!.opts.length === said.length && choice!.opts.every((o, i) => o.t === said[i]));
+  const fit = (things ?? []).filter(({ choice: c }) => c?.q === text && c.opts.length === said.length && c.opts.every((o, i) => o.t === said[i]));
   return fit.length === 1 && (!about || (PART[about] ?? about) === fit[0].a) ? fit[0] : null;
 }
 export interface Asks {
-  thing: (q: Asked) => Thing | null; // its key and part are all a page takes from it
+  thing: (q: Asked) => Thing | null; // its part is all a page takes from it
+  key: (q: Asked) => string | undefined; // the key of the thing it is of, also of one that can't be read
   shut: (q: Asked) => boolean; // nothing of it may be seen or tapped
   now: (q: Asked) => boolean; // the same, asked as he taps
 }
@@ -34,5 +37,5 @@ export function useAsks(all = true): Asks {
   const things = useWhole();
   const open = useLock() === "open" && all;
   const thing = (q: Asked) => askThing(q, things);
-  return { thing, shut: (q) => !open && !thing(q), now: (q) => !(all && lockNow() === "open") && !thing(q) };
+  return { thing, key: (q) => itsThing(q, things)?.k, shut: (q) => !open && !thing(q), now: (q) => !(all && lockNow() === "open") && !thing(q) };
 }
