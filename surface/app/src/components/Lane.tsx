@@ -24,6 +24,9 @@ export function Key() {
   const look = useLook();
   return (
     <View style={styles.key} testID="key">
+      <Say as="quiet" color={look.mute} style={{ width: "100%" }}>
+        Each box is one thing:
+      </Say>
       {([["his", "yours"], ["cain", "Cain's"], ["waits", "waiting"]] as const).map(([mark, name]) => (
         <View key={mark} style={styles.keyed}>
           <Block mark={mark} color={look.mute} />
@@ -147,9 +150,11 @@ export function Jobs({ duties }: { duties: readonly Duty[] }) {
   return duties.map((d, i) => (
     <View key={i} style={styles.duty}>
       <Say>{d.t}</Say>
-      <Say as="quiet" color={look.mute}>
-        {[d.how, d.sure || noneSure ? null : "Not confirmed yet"].filter(Boolean).join(". ")}
-      </Say>
+      {d.how || !(d.sure || noneSure) ? (
+        <Say as="quiet" color={look.mute}>
+          {[d.how, d.sure || noneSure ? null : "Not confirmed yet"].filter(Boolean).join(". ")}
+        </Say>
+      ) : null}
     </View>
   ));
 }
@@ -172,7 +177,7 @@ function Whole({ lane, today, onThing }: { lane: Lane; today: string; onThing: (
             <View style={styles.inner}>
               {rows(f.id === "aside" ? f.things.filter((t) => hasBack(t, today)) : f.things)}
               {f.id === "aside" && f.things.some((t) => !hasBack(t, today)) ? (
-                <Group name="No day to come back">
+                <Group name="No date yet">
                   {rows(f.things.filter((t) => !hasBack(t, today)), true)}
                 </Group>
               ) : null}
@@ -194,7 +199,7 @@ const styles = StyleSheet.create({
   strip: { borderRadius: 6, paddingHorizontal: 10, paddingVertical: 3 },
   blocks: { flexDirection: "row", flexWrap: "wrap", gap: 5 },
   block: { width: 28, height: 24, borderRadius: 7, borderWidth: 2.5 },
-  key: { flexDirection: "row", flexWrap: "wrap", gap: 18, marginTop: 20, marginBottom: 16 },
+  key: { flexDirection: "row", flexWrap: "wrap", columnGap: 16, rowGap: 6, marginTop: 20, marginBottom: 16 },
   keyed: { flexDirection: "row", alignItems: "center", gap: 7 },
   duty: { paddingVertical: 7 },
   acts: { flexDirection: "row", paddingBottom: 10 },

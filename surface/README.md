@@ -1090,8 +1090,9 @@ Whoever writes a thing on his list marks what may be seen of it while the lock i
 goes by the mark alone. No code reads his words to look for an amount.
 
 - **Marked `all`**: nothing in it is an amount, so it is there whole and can be answered. **Marked `name`**: its name, its days and
-  who has it. **No mark**: only its part of life ("Something for the house"), its days and who has it. The row then says "The rest
-  is locked", and one tap opens the thing and asks for Face ID. A regular job is seen only with the mark `all`.
+  who has it. **No mark**: only its part of life ("Something for the house"), its days and who has it. The row says no more
+  than that. Each page with such a row says once, over one button, that some of it is locked, counting only rows in view
+  where it counts, and a tap on the row opens the thing and asks for Face ID. A regular job is seen only with the mark `all`.
 - **A choice's last safe day** is one of those days, so what is short still comes up in time. It passes only as a checked date
   (`decideBy`), never as words. Every page, order and line goes by the earliest day that binds (`bindDay` in `app/src/life.ts`): the
   firm last day, or "Decide by" the safe day of a choice still open. A thing put off is back on that day too.
@@ -1132,14 +1133,16 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
   weekend day between 8 AM and 6 PM, with the calendar, Family and work all read lately, nothing on all day (Family's counts,
   marked his or not), and nothing beside it
   that is somewhere to be with no drive on the calendar. Every other place is hatched and says why: a workday, an evening, a Family
-  thing not marked his, an old copy. Three such lines show, the nearest first, then a row for the rest. How many regular jobs
-  the list gives no hours is said, and that one on the calendar is counted.
+  thing not marked his, an old copy. The picture is there at first; "Exact times" opens the hours of each place, why one isn't
+  sure, and how many regular jobs the list gives no hours.
 - **The weeks ahead** counts hours the calendar has, his and work, each hour once. What is due with no hours given is said as that.
-  The picture has every week. In words only a week with something in it stands alone; quiet ones next to each other share a line.
+  The picture has every week, and "Week by week" opens the words, with the way to `/days`. Hours on the work calendar are called
+  busy there, never his week at work. In words only a week with something in it stands alone; quiet ones next to each other share a line.
 - **What doesn't fit** is two of his own things at one time, one due before it comes back, and what is past its day. A clash with
   work isn't one: work shares only its busy times, and his own things are often held there too.
-- **Last days** are real ones only; five rows and then one for the rest. Guessed ones are a count and the nearest. A thing put off past its real last day isn't put off.
-- **What comes back** is the next 14 days, five rows at most, then one row to `/aside/all` for the rest and what has no day.
+- **Last days** are real ones only: three rows, then one that says how many more and opens them, guesses last and called that. A thing put off past its real last day isn't put off.
+- **What is set aside** is two rows: how many have a day, which opens the next five and then leads to `/aside/all`, and how many
+  have none, which leads there. A fold's number is always what is under it.
 - With a calendar unread, or an old copy, no week is said to be all there is: "but some may be missing".
 - **Health** is one row that leads to its own page, always there, whatever it holds. Nothing here says it has a day, a count or a
   regular job, locked or open. A thing not marked `all` is short, as on Load. An event shows as his calendar names it, but

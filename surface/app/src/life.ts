@@ -33,9 +33,8 @@ export interface One extends Thing {
   decideBy?: string; // with cut only: the last day its choice is safe, a day and never words
 }
 // Said on every short row, so it never passes for the whole. open: the lock is, but this page never shows the rest.
-export const REST = { shut: "The rest is locked", open: "Open it for the rest" } as const;
-export type Cut = keyof typeof REST;
-export const restLine = (t: { cut?: Cut }): string | null => (t.cut ? REST[t.cut] : null);
+export type Cut = "shut" | "open";
+export const restLine = (t: { cut?: Cut }): string | null => (t.cut === "open" ? "Open it for the rest" : null);
 
 export function laid(life: Pick<Life, "things">, said: readonly Said[], today: string): One[] {
   const last = new Map<string, Said>();
@@ -110,7 +109,7 @@ export function dayLines(t: One, today: string): string[] {
 // In a row, where there is room for one. One gone by leaves room for the next, which is still to come.
 export const bindLine = (t: One, today: string): string | null => dayLines(t, today).slice(0, (bindDay(t) ?? today) < today ? 2 : 1).join(". ") || null;
 // Only for a thing that is aside. Any other has no such line.
-export const backLine = (t: One, today: string) => (!isAside(t, today) ? null : t.back ? `Back ${onDay(t.back, today)}` : "No day to come back");
+export const backLine = (t: One, today: string) => (!isAside(t, today) ? null : t.back ? `Back ${onDay(t.back, today)}` : "No date yet");
 // Whose move it is, with what the move is when the record has it.
 export function moveLine(t: One, today: string): string {
   if (t.end) return `${t.end === "done" ? "Done" : "Let go"}${t.ended ? ` ${onDay(t.ended, today)}` : ""}`;
@@ -198,7 +197,7 @@ export function loadHead(all: readonly Lane[], more = 0): { finding: string; sub
       finding: full.length === 1 ? `${names[0]} is the crowded one` : full.length === 2 ? `${names[0]} and ${names[1]} are crowded` : `${Cap(word(full.length))} parts are crowded`,
       sub: `${thingsAre(full[0].his.length, nHis)} yours ${full.length === 1 ? "there" : `in ${names[0]}`}. ${moving}${kept}`,
     };
-  return { finding: his ? `${thingsAre(his, nHis)} yours` : more ? "The list here isn't whole" : "Nothing counted here is yours", sub: `${moving}${his && !more ? " No part counted here is piling up." : ""}${kept}`.trim() };
+  return { finding: his ? `${thingsAre(his, nHis)} yours` : more ? "The list here isn't whole" : "Nothing counted here is yours", sub: `${moving}${kept}`.trim() };
 }
 export const nearLine = (l: Lane, today: string) => (l.near ? bindLine(l.near, today)!.replace(". Still open.", "") : null);
 // A row as a screen reader says it, in one go. Of money it says how many, never which or when.

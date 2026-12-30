@@ -4,6 +4,7 @@ import type { Life, Thing } from "../../shared/life";
 import { CALENDAR_OFF, type Calendar } from "../src/calendar-live";
 import { makeLife, sampleDays } from "../src/dev/fixture";
 import type { Live } from "../src/sealed-live";
+import { hidden } from "../src/sums";
 
 // The Plan page over a made-up week and list: the places first, no button that does nothing, and nothing of Health's.
 const mockPush = jest.fn();
@@ -34,10 +35,19 @@ afterEach(cleanup);
 test("the first picture is where three hours could go, and only the sure ones are counted", () => {
   show();
   expect(text("finding")).toBe("Two good places for three hours this week");
-  expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["Two good places for three hours this week", "Where could three hours go?", "The weeks ahead", "What doesn't fit", "Last days that don't move", "What comes back"]);
-  expect(text("sure")).toBe("SureSaturday, 8 AM to 6 PMSunday, 8 AM to 6 PM");
-  expect(text("may")).toMatch(/it is a workday/);
-  expect(text("duties")).toMatch(/^Three regular jobs aren't checked.*Any that is on your calendar is counted\.$/);
+  expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["Two good places for three hours this week", "Where could three hours go?", "The weeks ahead", "What doesn't fit", "Last days that don't move"]);
+  expect(["sure", "may", "duties", "said", "later", "backs"].filter((id) => screen.queryByTestId(id))).toEqual([]);
+  expect(text("finding-sub")).toMatch(/^\w+ more might work\.$/);
+  tap("fold-times");
+  expect(text("sure")).toBe("SureSaturday, 8 AM to 6 PMSunday, 8 AM to 6 PMNothing is on your calendar, Family or work then.");
+  expect(text("may")).toMatch(/^Might work.*it is a workday/);
+  expect(text("duties")).toBe("Three regular jobs have no hours on your list, so they count only if they are on your calendar.");
+  tap("fold-times");
+  expect(screen.queryByTestId("may")).toBeNull();
+  tap("fold-said");
+  tap("days");
+  expect(mockPush).toHaveBeenLastCalledWith("/days");
+  expect(text("week-0")).toMatch(/busy on your work calendar/);
   tap("need-1");
   expect(screen.getByText("Where could an hour go?")).toBeTruthy();
 });
@@ -61,22 +71,52 @@ test("the days that matter lead to their things; none of Health's is here", () =
   tap("last-0");
   expect(mockThing).toHaveBeenCalledWith(expect.objectContaining({ t: "Fence by the gate" }));
 });
-test("a long list is cut: the nearest rows, then one row for the rest, and nothing far off that comes back", () => {
+test("a long list is three rows and one that says how many more, and each fold opens exactly what it counted", () => {
   const life = makeLife(mockAt);
   const day = (n: number) => `2027-01-${String(n).padStart(2, "0")}`;
   const made = (i: number, over: Partial<Thing>): Thing => ({ k: `row-${i}`, t: `Row ${i}`, a: "farm", who: "me", when: "week", ...over });
   const back = (i: number, n: number) => made(i, { when: "parked", back: day(n) });
-  show({}, { body: { ...life, things: [...[6, 7, 8, 9, 10, 11, 12].map((n, i) => made(i, { by: day(n) })), back(10, 9), back(11, 19), back(12, 20), back(13, 30), made(14, { when: "parked" }), made(15, { by: day(20), guess: true }), made(16, { by: day(15), guess: true })] } });
-  expect([screen.queryByTestId("last-4"), screen.queryByTestId("last-5")].map((r) => !!r)).toEqual([true, false]);
-  expect(text("more")).toBe("Two more last days");
-  tap("more");
-  expect(screen.getByTestId("last-6")).toBeTruthy();
-  expect(text("around")).toBe("Two more are only guesses. The nearest is Row 16, around January 15.");
-  expect([text("back-0"), text("back-1")].map((s) => s.slice(0, 6))).toEqual(["Row 10", "Row 11"]);
-  expect(screen.queryByTestId("back-2")).toBeNull();
-  expect(text("aside")).toBe("Two more come back laterOne with no day to come back");
+  const things = [...[6, 7, 8, 9, 10, 11, 12].map((n, i) => made(i, { by: day(n) })), ...[9, 19, 20, 28, 29, 30].map((n, i) => back(10 + i, n)), made(20, { when: "parked" }), made(21, { by: day(20), guess: true }), made(22, { by: day(15), guess: true })];
+  show({}, { body: { ...life, things } });
+  const seen = () => things.filter((t) => screen.getByTestId("plan").textContent!.match(new RegExp(`${t.t}(?!\\d)`))).length;
+  expect(screen.getAllByTestId(/^last-/).map((r) => r.textContent!.slice(0, 5))).toEqual(["Row 0", "Row 1", "Row 2"]);
+  expect(seen()).toBe(3);
+  expect(text("fold-later")).toBe("Six moreTwo are only guessesShow");
+  tap("fold-later");
+  expect(seen()).toBe(9);
+  expect(text("around-0")).toBe("Row 22Only a guess. YoursAround January 15");
+  expect(text("fold-backs")).toBe("Six set aside, first back SaturdayShow");
+  tap("fold-backs");
+  expect(seen()).toBe(14);
+  expect(text("back-more")).toBe("One more");
+  tap("back-more");
+  expect(mockPush).toHaveBeenLastCalledWith("/aside/all");
+  expect(text("aside")).toBe("One set aside with no date");
   tap("aside");
-  expect(mockPush).toHaveBeenCalledWith("/aside/all");
+  expect(mockPush).toHaveBeenCalledTimes(2);
+  // Three or fewer have no row for more, and nothing set aside says so.
+  cleanup();
+  show({}, { body: { ...life, things: things.slice(0, 3) } });
+  expect(["fold-later", "fold-backs", "aside"].filter((id) => screen.queryByTestId(id))).toEqual([]);
+  expect(text("plan")).toContain("Nothing here is set aside.");
+});
+test("a locked row is its name and its day, and one block under them counts the ones he can see", () => {
+  const life = makeLife(mockAt);
+  const made = (i: number, over: Partial<Thing>): Thing => ({ k: `row-${i}`, t: `Row ${i}`, a: "farm", who: "me", when: "week", by: `2027-01-${20 + i}`, ...over });
+  const health = made(9, { a: "health", by: "2027-01-19" });
+  show({}, { body: { ...life, things: [made(0, { shows: "all" }), made(1, { shows: "name" }), made(2, {}), made(3, {}), made(4, { shows: "name", by: undefined, when: "parked", back: "2027-01-25" }), health].map((t) => hidden(t)) } });
+  expect(text("last-0")).toMatch(/^Row 0Yours/);
+  expect(text("last-1")).toMatch(/^Row 1January 21$/);
+  expect(text("last-2")).toMatch(/^Something for the farmJanuary 22$/);
+  expect(text("locked-rows")).toMatch(/^Two of these are locked/);
+  tap("fold-later");
+  expect(text("locked-rows")).toMatch(/^Three of these/);
+  tap("fold-backs");
+  expect(text("back-0")).toMatch(/^Row 4January 25$/);
+  expect(text("locked-rows")).toMatch(/^Four of these/);
+  expect(screen.getAllByTestId("locked-rows")).toHaveLength(1);
+  tap("fold-backs");
+  expect(text("locked-rows")).toMatch(/^Three of these/);
 });
 test("no work times and an old copy count no place, and say so", () => {
   const days = sampleDays(mockAt);
@@ -147,4 +187,16 @@ test("a place of one hour says so", () => {
   show({ days: { ...days, tz: "UTC", events: [on("one", "08:00", "12:00"), on("two", "13:00", "22:00")] } });
   tap("need-1");
   expect(text("day-2027-01-09")).toMatch(/(^|\D)1 hour(?!s)/);
+});
+
+test("rows pressed one right after another all open", async () => {
+  show();
+  const rows = ["fold-times", "fold-said", "fold-later", "fold-backs"].map((id) => screen.getByTestId(id));
+  // As a browser does it: nothing is drawn between the presses, so none of them may go by what was drawn before.
+  const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  env.IS_REACT_ACT_ENVIRONMENT = false;
+  rows.forEach((row) => row.click());
+  await new Promise((done) => setTimeout(done, 50));
+  env.IS_REACT_ACT_ENVIRONMENT = true;
+  expect(["times", "said", "later", "backs"].filter((id) => !screen.queryByTestId(id))).toEqual([]);
 });

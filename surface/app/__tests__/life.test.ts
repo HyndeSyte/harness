@@ -37,7 +37,7 @@ test("nothing stays set aside past its real last day, and every line says the sa
   expect(see({ when: "parked", by: "2027-03-01" })).toEqual(here);
   expect(see({ back: "2027-04-01", by: TODAY })).toEqual(here);
   // A guess brings nothing back, nor does a last day still to come.
-  expect(see({ when: "parked", by: TODAY, guess: true })).toEqual([true, 0, 1, "No day to come back", "No day to come back", "none"]);
+  expect(see({ when: "parked", by: TODAY, guess: true })).toEqual([true, 0, 1, "No date yet", "No date yet", "none"]);
   expect(see({ back: "2027-04-01", by: "2027-03-11" }).slice(0, 5)).toEqual([true, 0, 1, "Back April 1", "Back April 1"]);
   // The day before it comes back, on it and after, it is in one place.
   for (const [day, his] of [["2027-03-14", 0], ["2027-03-15", 1], ["2027-03-16", 1]] as const) expect(see({ back: "2027-03-15" }, day).slice(1, 3)).toEqual([his, 1 - his]);
@@ -61,7 +61,7 @@ test("a day is said as what it is: due, gone by, a guess, or none", () => {
   expect([due({}), due({ by: TODAY }), due({ by: "2027-03-12" }), due({ by: "2027-04-30" }), due({ by: "2027-02-12" })]).toEqual([null, "Due today", "Due Friday", "Due April 30", "Was due February 12. Still open."]);
   expect([due({ by: "2027-04-30", guess: true }), due({ by: "2027-02-12", guess: true })]).toEqual(["Around April 30, a guess", "Was guessed for February 12. Still open."]);
   expect(onDay("2028-03-01", TODAY)).toBe("March 1, 2028");
-  expect([backLine(thing("a", { when: "parked" }), TODAY), backLine(thing("a", { back: "2027-04-01" }), TODAY)]).toEqual(["No day to come back", "Back April 1"]);
+  expect([backLine(thing("a", { when: "parked" }), TODAY), backLine(thing("a", { back: "2027-04-01" }), TODAY)]).toEqual(["No date yet", "Back April 1"]);
 });
 
 test("whose move it is, never a made-up one", () => {
@@ -92,7 +92,7 @@ describe("Load", () => {
     const head = (t: Thing[], more = 0) => loadHead(lanes(t, [], TODAY), more);
     expect(head([...four, thing("e", { who: "cain" })])).toEqual({ finding: "Farm is the crowded one", sub: "Four things are yours there. Cain is moving one." });
     expect(head([...four, ...["f", "g", "h", "i", "j"].map((k) => thing(k, { a: "home" }))]).finding).toBe("Home and Farm are crowded");
-    expect(head([thing("a"), thing("e", { who: "cain" })])).toEqual({ finding: "One thing is yours", sub: "Cain is moving one. No part counted here is piling up." });
+    expect(head([thing("a"), thing("e", { who: "cain" })])).toEqual({ finding: "One thing is yours", sub: "Cain is moving one." });
     expect(head([], 3)).toEqual({ finding: "The list here isn't whole", sub: "Three more stayed home." });
     expect(head([thing("a")], 1).sub).toBe("One more stayed home.");
   });
@@ -107,7 +107,7 @@ describe("Load", () => {
   });
   test("counts beside each other are all words, or all figures once one is past twelve", () => {
     const many = Array.from({ length: 13 }, (_, i) => thing(`c${i}`, { who: "cain" }));
-    expect(loadHead(lanes([thing("a"), ...many], [], TODAY))).toEqual({ finding: "1 thing is yours", sub: "Cain is moving 13. No part counted here is piling up." });
+    expect(loadHead(lanes([thing("a"), ...many], [], TODAY))).toEqual({ finding: "1 thing is yours", sub: "Cain is moving 13." });
   });
   test("a row said in one go", () => {
     const [, work, farm] = lanes([thing("a", { by: "2027-03-12", t: "Fence" }), thing("b", { who: "cain" })], [{ a: "farm", t: "Chores", how: "twice a day" }], TODAY);

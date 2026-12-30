@@ -69,7 +69,7 @@ export default function AsidePage() {
         ) : null}
         {still.length ? (
           <View style={two && back.length ? styles.col : null} testID="still">
-            <Head>No day to come back</Head>
+            <Head>No date yet</Head>
             {lane
               ? rows(still, true)
               : every.map((l) => {

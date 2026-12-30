@@ -98,8 +98,8 @@ export function placesOn(d: Day, busy: readonly Busy[], need: number, old: boole
     // A place somewhere to be, and no drive to it on the calendar: how much of this is the road isn't known.
     const road = edges.find((e) => e.place && !e.trip && !drove.has(e.k));
     const drive = road ? `There is no drive time for “${road.title}”.` : null;
-    const evening = "Nothing is on your calendar then, but evenings and chores have no hours here.";
-    const light = isWeekday(d.day) ? "Nothing is booked then, but it is a workday, and work shares only its busy times." : drive;
+    const evening = "Nothing is on your calendar then, but it is the evening.";
+    const light = isWeekday(d.day) ? "Nothing is booked then, but it is a workday." : drive;
     const parts: [number, number, string | null][] = [
       [a, Math.min(z, dusk), light],
       [Math.max(a, dusk), z, evening],
@@ -145,7 +145,6 @@ export function placesHead(week: readonly PlanDay[], need: number): { finding: s
     finding: sure ? `${Cap(count(sure, "good place"))} for ${span} this week` : `No sure place for ${span} this week`,
     sub: [
       may ? `${Cap(word(may))} ${sure ? "more might" : "might"} work.` : null,
-      sure ? "The sure ones are clear of your calendar, Family, work and drives." : null,
     ].filter(Boolean).join(" ") || (week.length === 7 && week.every((d) => d.known) ? "Every day is taken." : "No stretch that long is left on what was read, and some may be missing."),
   };
 }
@@ -226,7 +225,9 @@ export function weeksAhead(days: DaysAhead, all: Entry[], busy: readonly Busy[],
   }
   return out;
 }
-const hoursLine = (w: WeekAhead) => (w.own || w.work ? `${w.own ? `${Cap(hours(w.own))} yours` : "No hours of yours"}${w.work ? `, ${hours(w.work)} work` : ""}` : "Nothing with hours");
+// What the work calendar is taken for. It is not how long his week at work is, so it is never called that.
+const ON_WORK = "busy on your work calendar";
+const hoursLine = (w: WeekAhead) => (w.own || w.work ? `${w.own ? `${Cap(hours(w.own))} yours` : "No hours of yours"}${w.work ? `, ${hours(w.work)} ${ON_WORK}` : ""}` : "Nothing at a set time");
 export const weekLine = (w: WeekAhead) => `${hoursLine(w)}${w.read ? "" : ", but some may be missing"}`;
 
 // The weeks in words: one that stands out has its own, and those next to each other with nothing in them share a line.
@@ -247,8 +248,8 @@ export function weeksSaid(weeks: readonly WeekAhead[]): WeekSaid[] {
     const same: WeekAhead[] = [];
     while (i < weeks.length && !weeks[i].why.length && weeks[i].read === w.read) same.push(weeks[i++]);
     const [low, high] = [Math.min(...same.map((x) => x.work)), Math.max(...same.map((x) => x.work))].map((h) => Math.round(h * 2) / 2);
-    const each = same.length > 1 ? " each" : "";
-    const work = !high ? null : `${low === high ? "About" : low ? `About ${low} to` : "Up to"} ${hours(high)} of work${each}`;
+    const each = same.length > 1 ? " a week" : "";
+    const work = !high ? null : `${low === high ? "About" : low ? `About ${low} to` : "Up to"} ${hours(high)}${each} ${ON_WORK}`;
     const none = `${work ? "nothing" : "Nothing"} of yours ${w.read ? "yet" : "seen, but some may be missing"}`;
     out.push({ name: daySpan(w.from, same[same.length - 1].to), line: [work, none].filter(Boolean).join(", "), why: [] });
   }

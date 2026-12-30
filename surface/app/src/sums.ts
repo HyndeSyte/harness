@@ -15,7 +15,7 @@
 // A wrong mark shows an amount. Nothing here can tell.
 import type { Duty, Thing } from "../../shared/life";
 import { isDay } from "../../shared/sealed";
-import { bindDay, byDay, isAside, isOpen, REST, type Cut, type One } from "./life";
+import { bindDay, byDay, isAside, isOpen, restLine, type Cut, type One } from "./life";
 import type { AreaId } from "./look";
 
 // All that is said of a thing without a mark, from its part of life alone.
@@ -39,7 +39,7 @@ export function hidden(t: Thing, cut: Cut = "shut"): One {
 // `sure` is a yes or no, and the page says "none confirmed yet" without it.
 export type Job = Duty & { cut?: Cut };
 export function hiddenDuty(d: Duty, cut: Cut = "shut"): Job {
-  return d.shows === "all" ? d : { a: d.a, t: NO_NAME[d.a], how: REST[cut], sure: d.sure, cut };
+  return d.shows === "all" ? d : { a: d.a, t: NO_NAME[d.a], how: restLine({ cut }) ?? "", sure: d.sure, cut };
 }
 // Whether some of it isn't here. Nothing on it can be tapped then but what opens it.
 export const isBlind = (t: One | Job): boolean => !!t.cut;

@@ -39,7 +39,7 @@ test("of its choice only the last safe day passes, and only when it is a day", (
 });
 test("a duty with no mark is its part of life", () => {
   const d = like<Duty>(Object.fromEntries([...DUTY_FIELDS, "later"].map((f) => [f, both])));
-  expect(hiddenDuty({ ...d, a: "farm", sure: true, shows: undefined })).toEqual({ a: "farm", t: NO_NAME.farm, how: "The rest is locked", sure: true, cut: "shut" });
+  expect(hiddenDuty({ ...d, a: "farm", sure: true, shows: undefined })).toEqual({ a: "farm", t: NO_NAME.farm, how: "", sure: true, cut: "shut" });
   expect(isBlind(hiddenDuty({ ...d, a: "farm", shows: undefined }))).toBe(true);
   expect(hiddenDuty({ ...d, shows: "all" })).toEqual({ ...d, shows: "all" });
 });

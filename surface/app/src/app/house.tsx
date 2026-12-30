@@ -4,6 +4,7 @@ import { silentAt, type House as Readings, type HouseRead } from "../../../share
 import { todayAt } from "../calendar";
 import { Trace } from "../components/Chart";
 import { Row } from "../components/Lane";
+import { LockedRows } from "../components/Lock";
 import { NoList, OldList } from "../components/NoList";
 import { Head, OpenRow, Page, useContent } from "../components/Page";
 import { Press } from "../components/Press";
@@ -140,6 +141,7 @@ function Open() {
       {today ? some.map((t) => <Row key={t.k} t={t} today={today} onThing={goThing} />) : null}
       <OpenRow name="All of home" under={more ? `${more} more of yours, and what is set aside` : "What is open and what is set aside, cars and gear too"} onPress={() => router.push("/part/home")} testID="has-home" />
       <OpenRow name="Money" under="Bills, days and choices. No balances yet." last onPress={() => router.push("/part/money")} testID="has-money" />
+      <LockedRows n={some.filter((t) => t.cut === "shut").length} />
     </View>
   );
 }

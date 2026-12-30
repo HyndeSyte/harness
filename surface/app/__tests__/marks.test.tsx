@@ -190,11 +190,13 @@ test("Today counts the same on one list, shut and open: what is short still coun
     const [head, rows] = [said(), screen.queryAllByTestId(/^need-/)];
     expect(head).toMatch(/need/);
     // One button there opens what is locked, and it says how many of the things counted are: all but the rows that say it all.
-    const whole = rows.filter((r) => !/The rest is locked|Something private|Money needs a look|Cain (has|is|asks)/.test(r.textContent!)).length;
+    const plain = rows.filter((r) => !/Something private|Money needs a look|Cain (has|is|asks)/.test(r.textContent!)).map((r) => r.dataset.testid!);
     const total = [...Array(99).keys()].find((n) => new RegExp(`^${word(n)} `, "i").test(head!))!;
-    expect(text("locked-rows")).toMatch(new RegExp(`^${cap(word(total - whole))} of these (is|are) locked`));
+    const locked = text("locked-rows");
     expect(screen.getAllByTestId("unlock")).toHaveLength(1);
     await open();
+    const whole = plain.filter((id) => !text(id).includes("Open it for the rest")).length;
+    expect(locked).toMatch(new RegExp(`^${cap(word(total - whole))} of these (is|are) locked`));
     expect([said(), has("locked-rows")]).toEqual([head, false]);
   }
   expect(said()).toMatch(/^Three/);
@@ -241,6 +243,24 @@ test("the pages that ask for the whole have it while it is open, and lose it aga
     expect([path, id, near(given(), SECRET)]).toEqual([path, id, undefined]);
     if (!has("locked-page") && !/health/.test(id)) expect([path, has("unlock")]).toEqual([path, true]);
   }
+});
+
+test("a locked row has no line that says it is locked: each list page says it once, over the one button", async () => {
+  mockBoard = boardOf([]);
+  for (const [path, page, id] of LISTS) {
+    act(shut);
+    await show(page, path, id);
+    unfold();
+    expect([path, screen.queryAllByTestId("unlock").length]).toEqual([path, 1]);
+    expect([path, given().match(/Open it for the rest|(rest|this|these) (is|are) locked/g)?.length]).toEqual([path, 1]);
+    await open();
+    expect([path, has("unlock")]).toEqual([path, false]);
+  }
+  // Nothing locked, nothing said. Health's own row says for itself that it is.
+  act(shut);
+  mockLife = { ...LIFE, things: [of("all-home-now")], duties: [] };
+  await show(<Load />, "/load");
+  expect(has("locked-sums")).toBe(false);
 });
 
 test("what is seen of each mark, in words he can act on", async () => {

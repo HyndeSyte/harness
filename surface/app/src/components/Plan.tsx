@@ -74,9 +74,9 @@ export function WeekPlaces({ week, width, shown, onDay }: { week: readonly PlanD
       })}
       <View style={styles.key} testID="key">
         <Keyed name="sure" fill={look.sun} edge={look.dark ? look.sun : look.area.home} />
-        <Keyed name="might work" edge={look.dark ? look.sun : look.area.home} slant />
+        <Keyed name="maybe" edge={look.dark ? look.sun : look.area.home} slant />
         <Keyed name="yours" fill={look.area.family} />
-        <Keyed name="work" fill={look.area.work} />
+        <Keyed name="work calendar" fill={look.area.work} />
       </View>
     </View>
   );
@@ -101,7 +101,7 @@ function Keyed({ name, fill = "none", edge = "none", slant, turned }: { name: st
 
 // A last day is a solid diamond, a day something comes back is an open ring.
 const mark = (kind: "last" | "back", x: number, y: number) => (kind === "last" ? `M${x} ${y - 5}l5 5l-5 5l-5 -5Z` : `M${x - 4} ${y}a4 4 0 1 0 8 0a4 4 0 1 0 -8 0Z`);
-const HIGH = 92;
+const HIGH = 66;
 const TOP = 32; // room for the two marks over a day
 
 export function Strip({ weeks, width }: { weeks: readonly WeekAhead[]; width: number }) {
@@ -139,8 +139,8 @@ export function Strip({ weeks, width }: { weeks: readonly WeekAhead[]; width: nu
       </View>
       <View style={styles.key}>
         <Keyed name="yours" fill={look.area.family} />
-        <Keyed name="work" fill={look.area.work} />
-        <Keyed name="last day" turned="last" />
+        <Keyed name="work calendar" fill={look.area.work} />
+        <Keyed name="due" turned="last" />
         <Keyed name="comes back" turned="back" />
       </View>
     </View>
@@ -149,9 +149,9 @@ export function Strip({ weeks, width }: { weeks: readonly WeekAhead[]; width: nu
 
 const styles = StyleSheet.create({
   hours: { height: 20, marginTop: 16 },
-  day: { flexDirection: "row", alignItems: "center", minHeight: 46, borderBottomWidth: 1 },
+  day: { flexDirection: "row", alignItems: "center", minHeight: 44, borderBottomWidth: 1 },
   size: { position: "absolute", top: 8 },
   under: { position: "absolute", top: 4 },
-  key: { flexDirection: "row", flexWrap: "wrap", columnGap: 18, rowGap: 6, marginTop: 12 },
-  keyed: { flexDirection: "row", alignItems: "center", gap: 7 },
+  key: { flexDirection: "row", flexWrap: "wrap", columnGap: 8, rowGap: 6, marginTop: 12 },
+  keyed: { flexDirection: "row", alignItems: "center", gap: 4 },
 });

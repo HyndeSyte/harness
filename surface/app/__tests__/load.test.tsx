@@ -51,6 +51,7 @@ afterEach(() => (cleanup(), act(shut)));
 test("the crowded part says so and opens to its first two; the rest stay shut", () => {
   show();
   expect(screen.getByTestId("finding").textContent).toBe("Farm is the crowded one");
+  expect(screen.getByTestId("load").textContent!.match(/box is one thing/g)).toHaveLength(1);
   const farm = within(screen.getByTestId("lane-farm"));
   expect(farm.getAllByTestId("block-his")).toHaveLength(4);
   expect(farm.getAllByTestId("block-cain")).toHaveLength(1);
@@ -190,7 +191,7 @@ test("what is set aside with no day to come back is said once, over the list, an
   tap("lane-self-open");
   tap("fold-self-aside");
   const all = screen.getByTestId("all-self").textContent!;
-  expect(all.match(/No day to come back/g)).toHaveLength(1);
-  expect(all.indexOf("Back April 1")).toBeLessThan(all.indexOf("No day to come back"));
+  expect(all.match(/No date yet/g)).toHaveLength(1);
+  expect(all.indexOf("Back April 1")).toBeLessThan(all.indexOf("No date yet"));
   expect(screen.getByTestId(`thing-${"one".padEnd(22, "0")}`).textContent).toBe("Aside one");
 });

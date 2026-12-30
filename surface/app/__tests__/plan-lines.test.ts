@@ -18,7 +18,7 @@ const thing = (t: string, over: Partial<One> = {}): One => ({ k: t, t, a: "farm"
 
 describe("where hours could go", () => {
   test("a clear weekend day is sure in the day, and its evening is not", () => {
-    expect(on(cal(), SAT)).toEqual([[8, 18, null], [18, 22, expect.stringMatching(/evenings and chores have no hours/)]]);
+    expect(on(cal(), SAT)).toEqual([[8, 18, null], [18, 22, expect.stringMatching(/but it is the evening\.$/)]]);
   });
   test("a workday is never sure: work shares only its busy times", () => {
     const d = cal([], { work: [[at(11, 9), at(11, 12)]] });
@@ -113,13 +113,13 @@ describe("the weeks ahead", () => {
     expect(taken(busy.filter((b) => !b.work), Date.parse(at(11, 0)), Date.parse(at(12, 0)))).toBe(3);
     const weeks = weeksAhead(d, entries(d), busy, [], now);
     expect(weeks).toHaveLength(6);
-    expect(weekLine(weeks[0])).toBe("3 hours yours, 1 hour work");
+    expect(weekLine(weeks[0])).toBe("3 hours yours, 1 hour busy on your work calendar");
     expect(weeks[0].why).toEqual(["Monday is the fullest, 3 hours: Vet."]);
-    expect(weekLine(weeks[1])).toBe("Nothing with hours");
+    expect(weekLine(weeks[1])).toBe("Nothing at a set time");
     // With any calendar unread, or an old copy, no week is said to be all there is.
     for (const over of [{ read: { ...d.read, family: null } }, { read: { ...d.read, work: null } }, { made: "2027-01-08T09:00:00Z" }]) {
       const part = { ...d, ...over };
-      expect(weeksAhead(part, entries(part), busy, [], now).slice(0, 2).map(weekLine)).toEqual(["3 hours yours, 1 hour work, but some may be missing", "Nothing with hours, but some may be missing"]);
+      expect(weeksAhead(part, entries(part), busy, [], now).slice(0, 2).map(weekLine)).toEqual(["3 hours yours, 1 hour busy on your work calendar, but some may be missing", "Nothing at a set time, but some may be missing"]);
     }
   });
   test("what has no hours is named as not known", () => {
@@ -134,12 +134,12 @@ describe("the weeks ahead", () => {
     const d = cal([event(11, 9, 11, "Vet")], { work: [work(18, 12), work(26, 12)] });
     expect(said(d)).toEqual([
       ["January 8 to 14", "2 hours yours", 1],
-      ["January 15 to 28", "About 3 hours of work each, nothing of yours yet", 0],
-      ["January 29 to February 4", "Nothing with hours", 1],
+      ["January 15 to 28", "About 3 hours a week busy on your work calendar, nothing of yours yet", 0],
+      ["January 29 to February 4", "Nothing at a set time", 1],
       ["February 5 to 18", "Nothing of yours yet", 0],
     ]);
-    expect(said({ ...d, work: [work(18, 12), work(26, 14)] })[1][1]).toBe("About 3 to 5 hours of work each, nothing of yours yet");
-    expect(said({ ...d, read: { ...d.read, family: null } })[1][1]).toBe("About 3 hours of work each, nothing of yours seen, but some may be missing");
+    expect(said({ ...d, work: [work(18, 12), work(26, 14)] })[1][1]).toBe("About 3 to 5 hours a week busy on your work calendar, nothing of yours yet");
+    expect(said({ ...d, read: { ...d.read, family: null } })[1][1]).toBe("About 3 hours a week busy on your work calendar, nothing of yours seen, but some may be missing");
   });
 });
 
