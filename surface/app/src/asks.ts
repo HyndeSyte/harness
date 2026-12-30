@@ -17,9 +17,9 @@ export const PART: Partial<Record<Item["area"], AreaId>> = { farm: "farm", famil
 //   what it was about. Not known is not "not health": it stays shut until his list names it, or the lock opens.
 export type Asked = { text: string; item?: string | null };
 
-// What his list has under the same words, health first. The words are held side by side without their numbers, since the
-// list may come with its amounts out.
-const words = (s: string) => bare(s, true)?.toLowerCase().replace(/\s+/g, " ") ?? null;
+// What his list has under the same words, health first. The words are held side by side without their numbers, a date's too, since
+// the list may come with its amounts out and a day may have moved.
+const words = (s: string) => bare(s, true)?.toLowerCase().replace(/\p{N}+(?:st|nd|rd|th)?/gu, " ").replace(/[^\p{L}\p{M}]+/gu, " ").trim() || null;
 export function sameWords(text: string, things: readonly One[] | null): One[] {
   const w = words(text);
   const same = w ? (things ?? []).filter((t) => words(t.t) === w || (t.choice && words(t.choice.q) === w)) : [];

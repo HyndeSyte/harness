@@ -4,9 +4,9 @@ import { RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
 import type { Answering } from "../src/answering";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import { AnsweredCard } from "../src/components/Answer";
-import { lanes } from "../src/life";
+import { laid, lanes } from "../src/life";
 import { AWAY_MS, isLocked, prove, saysYes, shut, unlock } from "../src/lock";
-import { useShut } from "../src/asks";
+import { sameWords, useShut } from "../src/asks";
 import { needsYou } from "../src/model";
 import { toBoard } from "../src/snapshot";
 
@@ -318,4 +318,11 @@ describe("away", () => {
     turn("hidden");
     expect(cover()).toBeNull();
   });
+});
+
+test("a question is the same one on his list when only its date or its amount is another", () => {
+  const things = laid({ things: [{ ...mockLife.things[0], choice: undefined, t: "Made-up knee visit on Jan 12, $40?", a: "health" }] }, [], "2027-01-05");
+  expect(things).toHaveLength(1);
+  for (const q of ["Made-up knee visit on Jan 12?", "Made-up knee visit on Jan 14th?", "made-up knee visit on Jan 3, $55?"]) expect([q, sameWords(q, things).length]).toEqual([q, 1]);
+  expect(sameWords("Made-up hay visit on Jan 12?", things)).toEqual([]);
 });
