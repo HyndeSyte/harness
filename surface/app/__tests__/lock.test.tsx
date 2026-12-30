@@ -143,7 +143,7 @@ describe("a sheet that is up when the lock shuts", () => {
   const WAYS: Record<string, () => void> = {
     "it is shut": () => act(shut),
     "two minutes away": () => (turn("hidden"), act(() => void jest.advanceTimersByTime(AWAY_MS)), turn("visible")),
-    "five idle minutes": () => act(() => void jest.advanceTimersByTime(QUIET_MS)),
+    "five idle minutes": () => act(() => void jest.advanceTimersByTime(QUIET_MS + 100)), // a sheet takes the focus just after it opens
   };
   test.each((["health", "his move"] as const).flatMap((i) => Object.keys(WAYS).map((way) => [i, way] as const)))("%s, %s: neither the item nor the message about it shows, and what he typed is there after", async (which, way) => {
     jest.useFakeTimers({ now: mockNow, doNotFake: ["queueMicrotask", "nextTick", "setImmediate"] });
@@ -209,6 +209,50 @@ test("a yes that comes after it was shut opens nothing", async () => {
   show("area");
   expect(locked()).toBe(true);
 });
+describe("a message sheet that is up when its item changes", () => {
+  const health = { ...mockBoard.items[0], id: "check-up", area: "health" as const, move: "cain" as const, title: "Sample check-up" };
+  const plain = { ...health, area: "home" as const, title: "Sample shelf" };
+  const waits = { ...plain, move: "you" as const };
+  type Filed = typeof health | typeof plain | typeof waits;
+  // As it was opened, then as the board has it after (null: it left), one change after the other. The board
+  // may already have it otherwise when an old copy of it is opened.
+  test.each<[string, Filed, (Filed | null)[], Filed?]>([
+    ["filed out of health", health, [plain]],
+    ["filed out of health, then gone", health, [plain, null]],
+    ["made his move, then gone", plain, [waits, null]],
+    ["made his move, then not", plain, [waits, plain]],
+    ["filed out of health before it was opened", health, [plain], plain],
+  ])("%s: it stays locked, and open it shows what it was opened on", async (_, opened, after, before = opened) => {
+    function Opens() {
+      const { openTalk } = useSheet();
+      return <button data-testid="talks" onClick={() => openTalk(opened, "Sample words")} />;
+    }
+    const tree = () => <SafeAreaProvider><ToastProvider><SheetProvider><LockWatch /><Opens /></SheetProvider></ToastProvider></SafeAreaProvider>;
+    const items = mockBoard.items;
+    mockBoard.items = [...items, before];
+    const { rerender } = render(tree());
+    const shown = () => /Sample/.test(document.documentElement.outerHTML);
+    fireEvent.click(screen.getByTestId("talks"));
+    expect(locked()).toBe(opened === health);
+    for (const a of after) {
+      mockBoard.items = a ? [...items, a] : items;
+      rerender(tree());
+      expect([locked(), shown()]).toEqual([true, false]);
+    }
+    await press();
+    expect(screen.getByTestId("talk-pin").textContent).toContain(opened.title);
+    act(shut);
+    expect([locked(), shown()]).toEqual([true, false]);
+    // The next sheet is judged afresh.
+    mockBoard.items = [...items, plain];
+    rerender(tree());
+    if (opened === plain) {
+      fireEvent.click(screen.getByTestId("talks"));
+      expect(locked()).toBe(false);
+    }
+    mockBoard.items = items;
+  });
+});
 describe("in view with nothing touched", () => {
   const FAKE = { now: mockNow, doNotFake: ["queueMicrotask", "nextTick", "setImmediate"] as ("queueMicrotask" | "nextTick" | "setImmediate")[] };
   const open = async () => {
@@ -227,7 +271,7 @@ describe("in view with nothing touched", () => {
     expect(locked()).toBe(true);
     nothing();
   });
-  test.each(["pointerdown", "pointermove", "touchstart", "touchmove", "wheel", "scroll", "keydown", "input"])("a %s starts the five minutes again", async (type) => {
+  test.each(["pointerdown", "pointermove", "touchstart", "touchmove", "wheel", "keydown", "input", "focusin"])("a %s starts the five minutes again", async (type) => {
     await open();
     wait(QUIET_MS - 1000);
     at(type, 7);
@@ -236,12 +280,47 @@ describe("in view with nothing touched", () => {
     wait(1);
     expect(locked()).toBe(true);
   });
-  test("a scroll inside a list counts, though it doesn't rise to the page", async () => {
+  test("a scroll with no touch or key just before it is the page's own, and holds nothing open", async () => {
+    await open();
+    at("pointerdown");
+    for (let i = 0; i < 4; i++) (wait(60_000), at("scroll"));
+    wait(60_000 - 1);
+    expect(locked()).toBe(false);
+    wait(1);
+    expect(locked()).toBe(true);
+  });
+  test("a scroll just after a touch counts, inside a list too, though it doesn't rise to the page", async () => {
+    await open();
+    at("touchmove");
+    wait(5000);
+    act(() => void document.body.firstElementChild!.dispatchEvent(new Event("scroll")));
+    wait(QUIET_MS - 1);
+    expect(locked()).toBe(false);
+    wait(1);
+    expect(locked()).toBe(true);
+  });
+  const WAKES: Record<string, () => void> = {
+    "the page is hidden": () => turn("hidden"),
+    "the page is shown": () => turn("visible"),
+    "the page resumes": () => act(() => void document.dispatchEvent(new Event("resume"))),
+    "the window has the focus": () => act(() => void window.dispatchEvent(new Event("focus"))),
+    "nothing at all is said": () => wait(15_000),
+  };
+  test.each(Object.keys(WAKES))("a laptop that slept with the page in view and wakes with no input shuts: %s", async (wake) => {
+    await open();
+    jest.setSystemTime(mockNow.getTime() + QUIET_MS);
+    expect(locked()).toBe(false);
+    WAKES[wake]();
+    expect(locked()).toBe(true);
+    turn("visible");
+    expect(locked()).toBe(true);
+  });
+  test("the window having the focus is no sign of him by itself", async () => {
     await open();
     wait(QUIET_MS - 1000);
-    act(() => void document.body.firstElementChild!.dispatchEvent(new Event("scroll")));
-    wait(2000);
-    expect(locked()).toBe(false);
+    WAKES["the window has the focus"]();
+    wait(1000);
+    expect(locked()).toBe(true);
   });
   test("a pointer that is said to move but stays where it was is nobody", async () => {
     await open();
@@ -298,9 +377,9 @@ describe("in view with nothing touched", () => {
 describe("away", () => {
   const cover = () => document.getElementById("cover");
   const open = async () => {
+    jest.useFakeTimers({ now: mockNow, doNotFake: ["queueMicrotask", "nextTick", "setImmediate"] });
     show("area");
     await press();
-    jest.useFakeTimers({ now: mockNow });
   };
   test("out of sight it is covered at once; back within two minutes it is still open and uncovered", async () => {
     await open();
