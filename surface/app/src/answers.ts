@@ -206,6 +206,8 @@ export interface Pending {
   sent: string; // ISO, when he tapped
   state: "sending" | "sent" | "failed";
   failure?: Failure;
+  offer?: Row["offer"]; // the row's own, with its part, to know it by once it has left (src/asks.ts)
+  about?: Row["about"];
   unconfirmed?: boolean; // sent, with no answer from the site: it may not have gone
 }
 
@@ -273,10 +275,11 @@ const FAILED: Record<Failure, string> = {
 // One answer's line, from the signed snapshot's results only: Done when applied, the Pi's own plain words
 // when refused or expired. Until then: Sent at once, then "Sent, waiting for home" with the time, then
 // after three minutes that home hasn't picked it up, and after fifteen the buttons again, pointing to Discord.
-export function statusOf(p: Pending, results: readonly AnswerResult[] | undefined, now: Date): Status {
+// bare: without home's own words, which can hold anything.
+export function statusOf(p: Pending, results: readonly AnswerResult[] | undefined, now: Date, bare = false): Status {
   const r = results?.find((x) => x.nonce === p.nonce);
   if (r?.state === "applied") return { text: "Done", done: true, open: false, waiting: false };
-  if (r) return { text: r.why ?? (r.state === "expired" ? "It ran out of time." : "It wasn't taken."), done: false, open: true, waiting: false };
+  if (r) return { text: (!bare && r.why) || (r.state === "expired" ? "It ran out of time." : "It wasn't taken."), done: false, open: true, waiting: false };
   if (p.state === "failed") return { text: FAILED[p.failure ?? "other"], done: false, open: true, waiting: false };
   if (p.state === "sending") return { text: "Sent", done: false, open: false, waiting: true };
   const age = now.getTime() - Date.parse(p.sent);
