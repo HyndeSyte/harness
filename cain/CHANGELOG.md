@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.48
+## 0.35.49
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,13 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.48
+
+- What shows on your site while it is locked is now marked by whoever writes it, not guessed from the words. A thing with no mark shows no words of its own until you unlock.
+- When the words of a thing change, its mark comes off, so new words stay hidden until someone marks them again.
+- A mark lands only when its writer read the words as they are now. If they changed in between, the rest of the change is kept and the thing stays hidden.
+- Nothing you see changes yet. This starts with your new site.
 
 ## 0.35.47
 

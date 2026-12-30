@@ -74,10 +74,10 @@ describe("DOCS and the CHANGELOG describe the settings hash as the code checks i
     expect(docs).toContain("at a start as his own user, when his managed settings in the update aren't the ones it was built with");
     expect(docs).toContain("The old way's starts don't check that hash.");
     expect(docs).toContain("On the first switch to his own user, a mismatch fails the switch before it installs his rules");
-    // The 0.35.47 section by its heading: a later change's section goes on top of it.
-    const at = log.indexOf("\n## 0.35.47\n");
-    expect(at).toBeGreaterThan(-1);
-    const section = log.slice(at, log.indexOf("\n## ", at + 1));
+    // The entry of the version that brought it: a later version's own entry goes above it.
+    const from = log.indexOf("\n## 0.35.47\n");
+    expect(from).toBeGreaterThan(-1);
+    const section = log.slice(from, log.indexOf("\n## ", from + 1));
     expect(section).toContain("Cain isn't started as his own user and you're told");
     expect(section).toContain("On the first move to his own user, the move fails instead and is undone");
   });
