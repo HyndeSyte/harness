@@ -18,7 +18,7 @@ export const SITE_ID = /^site-/i;                       // its request ids
 // (link/act.ts). So only one of the two can happen.
 export const takenName = (file: string) => file.replace(/(\.taken)?\.json$/, ".taken.json");
 export const TAP_EVIDENCE = "his tap on his site, ";
-const SETS = ["who", "whom", "when", "back", "next", "choice", "end", "ended", "moved"];
+export const SITE_SETS = ["who", "whom", "when", "back", "next", "choice", "end", "ended", "moved"];
 const ITEM_THING = /^P\d+$/;                            // one put off (L) or with no item (N) has no open row
 
 // The row a tap moved, as its line stood, and the Done row that tap wrote.
@@ -35,7 +35,7 @@ export function siteProblem(j: any): string | null {
   if (typeof o.item !== "string" || o.new !== undefined || o.was !== undefined || typeof o.base !== "string") return "site changes one thing, at its base";
   if (!ACTS.includes(o.act) || j.summary !== siteSummary(o.act)) return "site names the tap, and says no more";
   if (typeof o.at !== "string" || new Date(Date.parse(o.at) || 0).toISOString() !== o.at) return "site gives the tap's time";
-  const odd = Object.keys(o.set ?? {}).find((k) => !SETS.includes(k));
+  const odd = Object.keys(o.set ?? {}).find((k) => !SITE_SETS.includes(k));
   if (odd !== undefined) return `site can't set ${/^[A-Za-z]{1,20}$/.test(odd) ? odd : "that"}`;
   if (o.act !== "undo" && (o.set?.end ?? "") !== (o.act === "done" || o.act === "gone" ? o.act : "")) return "site ends a thing by done or gone alone";
   const r = o.row;
