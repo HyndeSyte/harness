@@ -1039,7 +1039,7 @@ the others, and one line says what is wrong, built from the calendar and Cain's 
 A question of Cain's always keeps its row and its answers, even when his list has the same thing; one about his health
 is only said to be there. "Nothing needs you" is said only when Cain's questions, his list and his mail were all checked
 and none is over a day old; otherwise the page names the ones that weren't. A copy of the calendar over a day old says nothing about today. An
-empty day is said only when every calendar was read. Read out uses the device's own voice and leaves out money, health
+empty day is said only when every calendar was read. Read out uses only a voice kept on the device, has no button where there is none, and leaves out money, health
 and every event's name, since a name may be a doctor's. The page that was here is now what Cain is doing, at `/cain`.
 
 ### Load
