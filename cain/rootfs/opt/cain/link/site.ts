@@ -174,9 +174,14 @@ export class SiteStore {
   }
   // What the site's calendar parcel is (calendar.ts CalendarKept); null when that can't be read.
   get calendarForPath() { return join(this.dir, "calendar-for.json"); }
-  calendarFor(): CalendarKept | null {
-    if (!existsSync(this.calendarForPath)) return { for: [], n: 0, at: "" };
-    const f = readJson<any>(this.calendarForPath, null);
+  calendarFor(): CalendarKept | null { return this.parcelFor(this.calendarForPath); }
+  // The same of his open things (life.ts).
+  get lifeForPath() { return join(this.dir, "life-for.json"); }
+  lifeFor(): CalendarKept | null { return this.parcelFor(this.lifeForPath); }
+  saveLifeFor(k: CalendarKept): void { writeSecret(this.lifeForPath, JSON.stringify(k)); }
+  private parcelFor(path: string): CalendarKept | null {
+    if (!existsSync(path)) return { for: [], n: 0, at: "" };
+    const f = readJson<any>(path, null);
     return Array.isArray(f?.for) && f.for.every(isDeviceId) && Number.isSafeInteger(f.n) && f.n >= 0 && (f.at === "" || isMoment(f.at)) ? { for: f.for, n: f.n, at: f.at, ...(f.maybe === true ? { maybe: true } : {}) } : null;
   }
   saveCalendarFor(k: CalendarKept): void { writeSecret(this.calendarForPath, JSON.stringify(k)); }
@@ -270,6 +275,7 @@ export interface SiteDeps {
   // through refresh(), after every poll.
   // Null when that list can't be read: nothing new is sealed then, so nobody is shut out but one gone from the ids in it.
   calendar?: { devices: (boxes: Record<string, string> | null, ids?: string[]) => void };
+  life?: SiteDeps["calendar"];                     // his open things (life.ts), told the same
   // His tap, by its copy's id, to the calendar App; its answer, or null when none came (main.ts).
   handTap?: (id: string, user: string) => Promise<{ status: string; him: string } | null>;
 }
@@ -313,14 +319,17 @@ export class SiteAnswers {
     const now = this.d.now();
     return this.d.store.devices().filter((x) => now - x.last_used <= DEVICE_LAPSE_MS).slice(0, DEVICES_MAX);
   }
+  // His calendar and his open things: each told by itself, so a fault in one never keeps a removed device in the other.
   private tellCalendar(): void {
     // Read once, and what it names chosen as boxes() chooses: only a device with no readable last use stays, when it isn't known.
+    let boxes: Record<string, string> | null, ids: string[];
     try {
       const { list, known } = this.d.store.devicesRead(), now = this.d.now();
       const on = list.filter((x) => !(now - x.last_used > DEVICE_LAPSE_MS)).slice(0, DEVICES_MAX).filter((x) => typeof x.box === "string");
-      this.d.calendar?.devices(known ? Object.fromEntries(on.map((x) => [x.id, x.box as string])) : null, on.map((x) => x.id));
-    }
-    catch { this.log("his calendar couldn't be told his devices"); }
+      boxes = known ? Object.fromEntries(on.map((x) => [x.id, x.box as string])) : null; ids = on.map((x) => x.id);
+    } catch { this.log("his calendar and his open things couldn't be told his devices"); return; }
+    for (const [name, page] of [["his calendar", this.d.calendar], ["his open things", this.d.life]] as const)
+      try { page?.devices(boxes, ids); } catch { this.log(`${name} couldn't be told his devices`); }
   }
   private boxes(): Record<string, string> {
     const boxes: Record<string, string> = {};

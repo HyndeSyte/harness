@@ -1,9 +1,26 @@
 # Changelog
 
-## 0.35.43
+## 0.35.46
 
 - **A change whose tests write a date as eight digits, year, month and day, can now be checked in full by an outside review**: such a date in the code is shown as a date mark, as a dashed date already is, instead of the whole line being hidden. Until now a check of a cut could end with "can't check" over those lines alone.
 - Account and card numbers are still hidden as before: spaced digits, nine or more digits, numbers that look like a card, eight digits that aren't a real date, and a date's digits that sit next to other numbers or a plus sign, or are part of a phone number.
+
+## 0.35.45
+
+- **A finished change that was joined with main in an unusual order no longer needs another review**: what counts is that it holds exactly the reviewed change and main, not which was joined to which.
+- Every join on the way is checked as well. Its files must be what git makes of the two sides by itself, or what the release step makes of the version files. If not, the change is refused, even when a later join puts it right again. The messages on the joins are not checked.
+
+## 0.35.44
+
+- **The list of what is open in your life keeps up by itself**: when something is closed in your record, or a put-off thing is taken out, its entry on the list ends in the same step.
+- **Nothing goes missing quietly**: an open thing that isn't on the list, or that the list has wrong, is named to Cain at once and again at the check-in, until it is put right.
+- **Cain can change one entry** without sending the whole list, and a change that would break the list is refused. Until the list is in your record, nothing changes.
+
+## 0.35.43
+
+- **Your site can have the list of what is open in your life**: the App reads `state/life.json` from your record and sends it to your site sealed, so only your own devices can open it. Your site's host sees neither a word of it nor how many things there are.
+- **It goes when the list changes, and at least once an hour.** Until that file is in your record, nothing is sent and nothing else changes. It also needs your site's next update.
+- **One bad entry never costs you the rest**: it is left out and counted, and Cain is told. If your site hasn't had the list for 20 minutes, you get one alert, unless your calendar's is up already.
 
 ## 0.35.42
 

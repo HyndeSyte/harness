@@ -1,11 +1,12 @@
 // PUT and GET /mail in the Worker: the calendar's route on the same table (src/calendar.ts ROADS), so the same rules
 // hold, and the two pages never stand in for each other. calendar-route.test.ts holds every rule; this holds what a
-// second page adds. Made-up values only.
+// second page adds, and a third (/life). Made-up values only.
 import { beforeAll, expect, test } from "bun:test";
 import { sign } from "node:crypto";
 import { makeKeyPair, privateKey } from "../export/lib";
 import { CALENDAR, type DaysAhead, sealCalendar } from "../shared/calendar";
 import { toBase64 } from "../shared/canonical";
+import { LIFE, LIFE_PARCEL_MAX, type Life, openLife, sealLife } from "../shared/life";
 import { MAIL, MAIL_PARCEL_MAX, type MailOwed, openMail, sealMail } from "../shared/mail";
 import { DEVICE_HEADER, type Names, NOT_A_DEVICE, type Sealed, uploadBytes } from "../shared/sealed";
 import { makeBoxPair, rawOf } from "../shared/talk";
@@ -107,4 +108,22 @@ test("every sealed page has both its routes, reads for the owner's side and uplo
   ] as const)
     expect([url, method, (await s.ask(`${url}/mail`, method, headers, method === "PUT" ? body : undefined)).status]).toEqual([url, method, status]);
   expect(s.m.size).toBe(0);
+});
+
+test("his open things go up and come back to an added device; the Worker holds and logs nothing of his; no other page's parcel or signature is taken there, nor theirs elsewhere", async () => {
+  const s = setUp();
+  const life: Life = { v: 1, made: "2027-01-07T13:59:00Z", tz: "America/New_York", things: [{ k: "made-up-key-0000000001", t: "Fix the zebra barn roof", a: "farm", who: "me", when: "week", cost: "about $1,900" }], duties: [], more: 7 };
+  expect(await s.read("/life")).toEqual({ status: 404, body: { error: "no list of his things yet" } });
+  const l = await sealLife(pi.privateKey, life, boxes, NOW), m = await mail();
+  expect((await s.up("/life", signed(MAIL, m))).status).toBe(400);
+  expect((await s.up("/mail", signed(LIFE, l))).status).toBe(413);
+  expect((await s.up("/life", { ...signed(LIFE, l), sig: signed(MAIL, { ...l, purpose: MAIL.purpose }).sig })).status).toBe(403);
+  expect(s.m.size).toBe(0);
+  expect([(await s.up("/life", signed(LIFE, l))).status, (await s.up("/mail", signed(MAIL, m))).status]).toEqual([200, 200]);
+  expect([...s.m.keys()].sort()).toEqual(["parcel:life", "parcel:mail"]);
+  expect(await openLife(one.privateKey, await rawOf(pi.publicKey), DEV, (await s.read("/life")).body)).toEqual(life);
+  expect(/zebra barn|1,900|New_York/.test(JSON.stringify([...s.m, s.logged]))).toBe(false);
+  expect((await s.up("/life", "x".repeat(LIFE_PARCEL_MAX + 1))).status).toBe(413);
+  expect((await s.up("/life", signed(LIFE, await sealLife(pi.privateKey, life, { [DEV]: boxes[DEV] }, NOW + 1000)))).status).toBe(200);
+  expect(await s.read("/life", DEV2)).toEqual({ status: 410, body: { error: NOT_A_DEVICE } });
 });
