@@ -591,3 +591,14 @@ def test_fix4_a_reply_by_its_headers_never_counts(s):
     get(s, "Your order", f"The date to keep: Nov 20, 2026.\n\n{ORDER_TEXT}", window("Walmart return window: Lamp"),
         frm=SHOP, name="Shop", hello="", extra="In-Reply-To: <9@mail.example>\r\n")
     assert family(s) == [] and s.google.titles() == ["Last day: Walmart return window: Lamp"]
+
+
+@pytest.mark.parametrize("what", ["Refund deadline", "Last day for refund", "Refund window", "Refund request"])
+def test_fix5_a_refund_only_generic_title_is_no_return(s, what):
+    assert not mail_dates.is_return("window_closes", "Your order", what)
+    order(s, "Your order", window(what))
+    assert family(s) == [] and s.google.titles() == [f"Last day: {what}"]
+
+
+def test_fix5_a_generic_title_that_says_return_still_counts():
+    assert mail_dates.is_return("window_closes", "Your order", "Return refund window")

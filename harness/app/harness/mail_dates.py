@@ -562,8 +562,8 @@ def is_return(kind: str, subject: str, what: str, alone: bool = True, text: str 
     if kind != "window_closes" or any(rx.search(t or "") for rx in (_NOT_RETURN, _VETO, _NOT_PURCHASE)
                                       for t in (what, subject, text)):
         return False
-    if _generic(what):
-        return alone and bool(_RETURN.search(what or ""))
+    if _generic(what):                         # fix round: a refund alone ("Refund deadline") is no return
+        return alone and bool(re.search(r"(?i)\breturns?\b", what or ""))
     if not _RETURN.search(what or ""):
         return False
     return bool(_PLAIN_RETURN.search(what or ""))
