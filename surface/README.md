@@ -1140,9 +1140,10 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
   busy there, never his week at work. In words only a week with something in it stands alone; quiet ones next to each other share a line.
 - **What doesn't fit** is two of his own things at one time, one due before it comes back, and what is past its day. A clash with
   work isn't one: work shares only its busy times, and his own things are often held there too.
-- **Last days** are real ones only: three rows, then one that says how many more and opens them, guesses last and called that. A thing put off past its real last day isn't put off.
+- **Last days** are real ones only: three rows, then one that says how many more, names the nearest day among them and opens them, guesses last and called that. What is due in seven days with no hours is said outside it. A thing put off past its real last day isn't put off.
 - **What is set aside** is two rows: how many have a day, which opens the next five and then leads to `/aside/all`, and how many
-  have none, which leads there. A fold's number is always what is under it.
+  have none, which leads there. A fold's number is always what is under it, and what it holds back about the
+  page's own numbers is on its row. A second press within 300 ms is the same one. A locked row is its name and its day.
 - With a calendar unread, or an old copy, no week is said to be all there is: "but some may be missing".
 - **Health** is one row that leads to its own page, always there, whatever it holds. Nothing here says it has a day, a count or a
   regular job, locked or open. A thing not marked `all` is short, as on Load. An event shows as his calendar names it, but

@@ -54,6 +54,9 @@ describe("where hours could go", () => {
     const sub = (d: DaysAhead, live: Date | null = now) => placesHead(places(d, 3, live), 3).sub;
     expect(sub(cal(full))).toBe("Every day is taken.");
     for (const s of [sub(cal(full, { to: "2027-01-10" })), sub(cal(full), null), sub(cal(full, { read: { me: read, family: null, work: read } })), placesHead([], 3).sub]) expect(s).toMatch(/some may be missing/);
+    // With good places and none that only might, there is no line under them at all.
+    const week = places(cal([]), 3, now).map((d) => ({ ...d, slots: d.slots.map((s) => ({ ...s, why: null })) }));
+    expect(placesHead(week, 3)).toEqual({ finding: expect.stringMatching(/good places? for three hours/), sub: "" });
   });
   test("beside a place with no drive on the calendar it isn't sure", () => {
     expect(on(cal([event(9, 12, 13, "Show", { p: "Town hall" })]), SAT).slice(0, 2).map((s) => s[2])).toEqual(["There is no drive time for “Show”.", "There is no drive time for “Show”."]);

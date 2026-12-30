@@ -143,9 +143,13 @@ export function placesHead(week: readonly PlanDay[], need: number): { finding: s
   const span = count(need, "hour");
   return {
     finding: sure ? `${Cap(count(sure, "good place"))} for ${span} this week` : `No sure place for ${span} this week`,
-    sub: [
-      may ? `${Cap(word(may))} ${sure ? "more might" : "might"} work.` : null,
-    ].filter(Boolean).join(" ") || (week.length === 7 && week.every((d) => d.known) ? "Every day is taken." : "No stretch that long is left on what was read, and some may be missing."),
+    sub: may
+      ? `${Cap(word(may))} ${sure ? "more might" : "might"} work.`
+      : sure
+        ? ""
+        : week.length === 7 && week.every((d) => d.known)
+          ? "Every day is taken."
+          : "No stretch that long is left on what was read, and some may be missing.",
   };
 }
 const short = (ms: number) => clock(new Date(ms).toISOString()).replace(":00", "");

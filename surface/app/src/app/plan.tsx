@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import type { CalendarName, DaysAhead } from "../../../shared/calendar";
 import type { Thing } from "../../../shared/life";
@@ -115,7 +115,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
         </View>
       ) : null}
       {sure.length || may.length ? (
-        <Fold id="times" name="Exact times" open={open} flip={flip}>
+        <Fold id="times" name="Exact times" under={duties.length ? `${cap(duties.length)} regular ${duties.length === 1 ? "job has" : "jobs have"} no hours` : undefined} open={open} flip={flip}>
           {sure.length ? (
             <View testID="sure" style={styles.why}>
               <Say as="strong">Sure</Say>
@@ -153,7 +153,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
         <View testID="weeks">
           <Head>The weeks ahead</Head>
           <Strip weeks={weeks} width={wide} />
-          <Fold id="said" name="Week by week" open={open} flip={flip}>
+          <Fold id="said" name="Week by week" under={weeks.every((w) => w.read) ? undefined : "Some may be missing"} open={open} flip={flip}>
             {weeksSaid(weeks).map((w, i) => (
               <View key={w.name} testID={`week-${i}`} style={[styles.week, { borderColor: look.line }]}>
                 <Say as="strong">{w.name}</Say>
@@ -191,10 +191,21 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
   );
 }
 
+const TWICE_MS = 300;
 // What is long is one row that says what is under it, and opens where it stands.
 function useFolds(): [readonly string[], (id: string) => void] {
   const [open, setOpen] = useState<readonly string[]>([]);
-  return [open, (id) => setOpen((was) => (was.includes(id) ? was.filter((x) => x !== id) : [...was, id]))];
+  const last = useRef<Record<string, number>>({});
+  return [
+    open,
+    (id) => {
+      // A second press this soon is the same one twice: it would shut what the first opened.
+      const at = Date.now();
+      if (Math.abs(at - (last.current[id] ?? 0)) < TWICE_MS) return;
+      last.current[id] = at;
+      setOpen((was) => (was.includes(id) ? was.filter((x) => x !== id) : [...was, id]));
+    },
+  ];
 }
 function Fold({ id, name, under, open, flip, children }: { id: string; name: string; under?: string; open: readonly string[]; flip: (id: string) => void; children: ReactNode }) {
   const on = open.includes(id);
@@ -233,7 +244,15 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   const row = (key: string, t: One, line: string, under?: string | null) => <OpenRow key={key} name={t.t} line={line} under={under} onPress={() => goThing(t)} testID={key} />;
   // One that is locked is its name and its day. That it is locked is said once, under them all, with the button.
   const who = (t: One) => (t.cut === "shut" ? null : [t.who === "me" ? "Yours" : t.who === "cain" ? "Cain has it" : `With ${t.whom ?? "someone else"}`, restLine(t)].filter(Boolean).join(". "));
-  const lastRow = (l: LastDay, i: number) => row(`last-${i}`, l.t, onDay(l.day, today), l.choose ? "To choose by then" : who(l.t));
+  const lastRow = (l: LastDay, i: number) => {
+    const [day, shut] = [onDay(l.day, today), l.t.cut === "shut"];
+    return row(`last-${i}`, l.t, shut && l.choose ? `Decide by ${day}` : day, l.choose && !shut ? "To choose by then" : who(l.t));
+  };
+  // What is under the row for more: the nearest day in it, so none that is near is out of sight, and how many are guesses.
+  const under = [
+    lasts.length > FEW ? `Next is ${onDay(lasts[FEW].day, today)}` : null,
+    around.length ? `${cap(around.length)} ${around.length === 1 ? "is only a guess" : "are only guesses"}` : null,
+  ].filter(Boolean).join(". ");
   const seen: One[] = [...odd.list.flatMap((m) => m.t ?? []), ...some.map((l) => l.t), ...(open.includes("later") ? [...lasts.slice(FEW).map((l) => l.t), ...around] : []), ...(open.includes("backs") ? backs : [])];
   const unknown = odd.unknown ? (
     <Say as="quiet" color={look.mute} style={styles.gap} testID="unknown">
@@ -256,14 +275,12 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
           {some.map(lastRow)}
           {lasts.length ? null : <Say color={look.mute}>None here.</Say>}
           {more ? (
-            <Fold id="later" name={`${cap(more)} more`} under={around.length ? `${cap(around.length)} ${around.length === 1 ? "is only a guess" : "are only guesses"}` : undefined} open={open} flip={flip}>
+            <Fold id="later" name={`${cap(more)} more`} under={under} open={open} flip={flip}>
               {lasts.slice(FEW).map((l, i) => lastRow(l, i + FEW))}
-              {around.map((t, i) => row(`around-${i}`, t, `Around ${onDay(t.by!, today)}`, ["Only a guess", who(t)].filter(Boolean).join(". ")))}
-              {odd.list.length ? null : unknown}
+              {around.map((t, i) => row(`around-${i}`, t, `Around ${onDay(t.by!, today)}`, t.cut === "shut" ? null : `Only a guess. ${who(t)}`))}
             </Fold>
-          ) : odd.list.length ? null : (
-            unknown
-          )}
+          ) : null}
+          {odd.list.length ? null : unknown}
           <OpenRow name="Health" line="On its own page" onPress={() => router.push("/part/health")} testID="health" />
           {all.length ? (
             <Fold id="backs" name={`${Cap(nBack)} set aside, ${all.length === 1 ? "back" : "first back"} ${onDay(all[0].back!, today)}`} open={open} flip={flip}>
@@ -273,7 +290,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
           ) : null}
           {still ? <OpenRow name={`${Cap(nStill)} set aside with no date`} last onPress={() => router.push("/aside/all")} testID="aside" /> : null}
           {all.length || still ? null : <Say color={look.mute}>Nothing here is set aside.</Say>}
-          <LockedRows n={seen.filter((t) => t.cut === "shut").length} />
+          <LockedRows n={new Set(seen.filter((t) => t.cut === "shut").map((t) => t.k)).size} />
         </>
       ) : live.state === "opening" ? null : (
         <Say as="quiet" color={look.mute} style={styles.gap} testID="no-list">
