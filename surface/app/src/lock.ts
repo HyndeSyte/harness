@@ -1,4 +1,4 @@
-// The lock on what is private: health, and any question of Cain's that isn't marked free of amounts of money
+// The lock on what is private: health, and every question of Cain's
 // (src/asks.ts). It opens with the passkey this device already answers with, and Face ID or Windows Hello
 // must have said yes. Open is held in memory only: closing the site or two minutes away from it shuts it again.
 //

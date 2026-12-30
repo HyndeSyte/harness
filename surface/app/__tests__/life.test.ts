@@ -144,9 +144,9 @@ describe("what needs him today", () => {
     expect(got.map((n) => [n.id, n.title, n.line, n.aloud])).toEqual([["private-money", "Money needs a look", null, ""], ["private-health", "Something private needs a look", null, ""]]);
     expect(JSON.stringify(got)).not.toMatch(/bill|90|Blood|Health/);
   });
-  test("an email or a question nobody has placed is read aloud without its words", () => {
-    const got = needs({ things: [], asks: [{ id: "q", title: "Refill the tablets?" }, { id: "r", title: "Pay it?", area: "money" }, { id: "s", title: "Mend the gate?", area: "farm" }], mail: mail(matter("a", { what: "Pay the clinic" })), today: TODAY });
-    expect(got.map((n) => n.aloud)).toEqual(["A question from Cain", "A question from Cain", "Mend the gate?", "An email that is waiting on you"]);
+  test("an email or a question is read aloud without its words", () => {
+    const got = needs({ things: [], asks: [{ id: "q", title: "Refill the tablets?" }, { id: "s", title: "Cain has two questions", bare: true }], mail: mail(matter("a", { what: "Pay the clinic" })), today: TODAY });
+    expect(got.map((n) => n.aloud)).toEqual(["A question from Cain", "Cain has two questions", "An email that is waiting on you"]);
   });
   test("the words over them, and what is under the first three", () => {
     const got = needs({ things: ["11", "12", "13", "15"].map((d) => thing(d, { by: `2027-03-${d}` })), today: TODAY });

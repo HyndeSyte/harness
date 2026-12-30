@@ -53,8 +53,7 @@ export type { AnswerResult, Area, DeviceRow, Enrolling, Item, LaterRow, Move, Of
 
 // A waiting row as the app keeps it: version 6 may add an offer, the buttons he can press from the site.
 // A row without one (version 5, or a version 6 row the Pi gave none) stays a link to Discord.
-// about: the part of its own item, when it names one; "else" for one that isn't on the board.
-export type Row = Waiting & { offer?: Offer; about?: Item["area"] };
+export type Row = Waiting & { offer?: Offer };
 
 // What the screens draw: the items in the order they are shown, every theme's counts, and the counts of
 // rows not shown.
@@ -244,7 +243,6 @@ export function toBoard(raw: {
     const r = (w && typeof w === "object" ? w : {}) as Record<string, unknown>;
     if (!str(r.text) || !r.text.trim() || !isDiscordLink(r.link) || !str(r.posted) || Number.isNaN(Date.parse(r.posted))) continue;
     const row: Row = { text: r.text, link: r.link, posted: r.posted, item: str(r.item) && ids.has(r.item) ? r.item : null };
-    if (r.item != null) row.about = items.find((i) => i.id === row.item)?.area ?? "else";
     // An offer that doesn't fit is dropped, never the row: it stays a link to Discord.
     if (r.offer != null && offerProblem(r.offer, r.link) === null) row.offer = r.offer as Offer;
     waiting.push(row);
