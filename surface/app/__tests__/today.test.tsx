@@ -248,6 +248,7 @@ describe("the page", () => {
     for (const over of [
       { life: none, board: { board: null, condition: "failed" as const, reason: "slow" as const } },
       { life: none, board: { board: empty, condition: "failed" as const, reason: "slow" as const } },
+      ...(["ready", "stale"] as const).map((condition) => ({ life: none, board: { board: { ...empty, madeAt: momentOf(now.getTime() - 3 * 86_400_000) }, condition } })),
       { life: none, board: { board: empty }, owed: mail(3) },
       { life: none, live: { state: "open", body: { ...none, made: momentOf(now.getTime() - 3 * 86_400_000) } }, board: { board: empty } },
       { life: null, live: { state: "none", body: null }, board: { board: empty } },
