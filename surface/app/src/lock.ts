@@ -7,13 +7,20 @@
 // opened on the device with the device's own key, before this lock is asked, so someone who can run code in this browser,
 // or take its unlocked key store, gets past it. The passkey's own signature isn't checked either: its public key is kept
 // at home, not here, and nobody but this page asked. The older pages (the board, the calendar, his mail) are outside it, but
-// for the questions on them (src/asks.ts).
+// for the questions on them (src/asks.ts), and what is opened or said about an item (isKept).
 import { useSyncExternalStore } from "react";
 import { fromBase64url, RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
 
 export const AWAY_MS = 2 * 60_000;
 export const QUIET_MS = 5 * 60_000;
 export const isLocked = (area: string | null | undefined) => area === "health";
+// An item of the board has no mark of its own, so one that waits on him is locked as its card is, and so is all of health.
+export const isKept = (i: { area: string; move: string }) => isLocked(i.area) || i.move === "you";
+// What a message is about is only a title: it is told while the lock is shut only when the board has it, on nothing kept.
+export const isTold = (about: string, items: readonly { title: string; area: string; move: string }[]) => {
+  const same = items.filter((i) => i.title === about);
+  return same.length > 0 && !same.some(isKept);
+};
 
 // One passkey, asked for by its id, with Face ID or Windows Hello required.
 export function askFor(challenge: Uint8Array<ArrayBuffer>, credential: string): CredentialRequestOptions {

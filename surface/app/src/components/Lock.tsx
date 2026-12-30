@@ -5,14 +5,13 @@ import { Linking, StyleSheet, View } from "react-native";
 import { useAnswering, type Answering } from "../answering";
 import { asksLine } from "../asks";
 import { config } from "../config";
-import { isLocked, lockNow, shut, unlock, useLock, watchAway, watchQuiet, type State } from "../lock";
+import { isKept, lockNow, shut, unlock, useLock, watchAway, watchQuiet, type State } from "../lock";
 import type { One } from "../life";
 import { useLook } from "../look";
-import type { Row } from "../snapshot";
+import type { Item, Row } from "../snapshot";
 import { isBlind, type Job } from "../sums";
 import { Button, Page } from "./Page";
-import { Say } from "./Say";
-import { SHEET_TITLE_ID } from "./Sheets";
+import { Say, SHEET_TITLE_ID } from "./Say";
 
 export const LOCKED = "This is locked";
 // Dev only: a stand-in for the passkey, which only works on the real site.
@@ -62,7 +61,8 @@ export function LockedBlock({ sheet }: { sheet?: boolean }) {
 }
 
 // Under a list or a thing that is short of something (src/sums.ts): that it is locked, and the button. Nothing when all is there.
-export const LockedSums = ({ of }: { of: readonly (One | Job)[] }) => (of.some(isBlind) ? <Shut name="The rest is locked" testID="locked-sums" /> : null);
+export const LockedSums = ({ of }: { of: readonly (One | Job)[] }) => (of.some(isBlind) ? <LockedRest /> : null);
+export const LockedRest = () => <Shut name="The rest is locked" testID="locked-sums" />;
 // In the place of Cain's questions while it is shut (src/asks.ts): how many, and the button. older: how many of them are on
 // the older list. Where the lock can't be opened, the way there is Discord: the one message, or his conversation (dm).
 const DISCORD = "https://discord.com/channels/@me";
@@ -100,10 +100,10 @@ function Shut({ name, testID, way = null, children }: { name: string; testID: st
   );
 }
 
-// A sheet's content, or the lock in its place. What it hides is not even built until the lock is open.
-export function Behind({ area, children }: { area: string | null | undefined; children: () => ReactNode }) {
+// What a sheet says of an item, or the lock in its place from the moment it shuts. What it hides isn't built until it is open.
+export function Behind({ item, children }: { item: Item | null; children: () => ReactNode }) {
   const lock = useLock();
-  return isLocked(area) && lock !== "open" ? <LockedBlock sheet /> : <>{children()}</>;
+  return item && isKept(item) && lock !== "open" ? <LockedBlock sheet /> : <>{children()}</>;
 }
 
 // Held once by the app: shuts the lock after two minutes away, after five in view with nothing touched, or when this device's passkey goes or changes, and covers the page while it is out of sight.

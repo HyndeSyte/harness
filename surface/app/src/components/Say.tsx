@@ -5,6 +5,7 @@ import { MAX_FONT_SCALE } from "../theme";
 import { FontScale } from "./Text";
 
 // Every piece of text on a new screen: one of the named sizes, in ink unless told otherwise, as large as his phone asks.
+export const SHEET_TITLE_ID = "sheet-title"; // a sheet's heading, which names the sheet
 export function Say({ as = "read", color, style, ...rest }: TextProps & { as?: Size; color?: string }) {
   const look = useLook();
   const scale = useContext(FontScale);

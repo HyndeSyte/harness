@@ -10,7 +10,8 @@ import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Behind } from "./components/Lock";
 import { ThingSheet } from "./components/Thing";
-import { CloseButton, EventSheet, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/Sheets";
+import { CloseButton, EventSheet, ItemSheet, TalkSheet } from "./components/Sheets";
+import { SHEET_TITLE_ID } from "./components/Say";
 import { useCalendar } from "./calendar-live";
 import { useBoard } from "./data";
 import { tap } from "./haptics";
@@ -57,6 +58,8 @@ export function SheetProvider({ children }: { children: ReactNode }) {
   const state = up?.sheet ?? null;
   // With no board loaded (a failed first load), the sheet shows the item as it was opened.
   const item = state?.kind === "item" ? (live ? live.items.find((i) => i.id === state.item.id) : state.item) : undefined;
+  // Whether a message is about something locked goes by the item as it is now, and as it was once it has left the board.
+  const about = (state?.kind === "talk" && state.item && (live?.items.find((i) => i.id === state.item?.id) ?? state.item)) || null;
   // An event's sheet goes with the days, whatever hides them.
   const { days } = useCalendar();
   const gone = (state?.kind === "item" && !item) || (state?.kind === "event" && !days);
@@ -113,13 +116,13 @@ export function SheetProvider({ children }: { children: ReactNode }) {
       {up && state && !gone ? (
         <Host key={up.id} id={up.id} leaving={!!up.leaving} onGone={closed} onClose={close} dialogKey={state.kind} fresh={state.kind === "thing"}>
           {state.kind === "talk" ? (
-            <Behind area={state.item?.area}>{() => <TalkSheet item={state.item} prefill={typed.current ?? state.prefill} onText={onText} onSend={onSend} />}</Behind>
+            <Behind item={about}>{() => <TalkSheet item={state.item} prefill={typed.current ?? state.prefill} onText={onText} onSend={onSend} />}</Behind>
           ) : state.kind === "event" ? (
             <EventSheet k={state.k} />
           ) : state.kind === "thing" ? (
             <ThingSheet k={state.k} />
           ) : item ? (
-            <Behind area={item.area}>{() => <ItemSheet item={item} board={live ?? state.board} now={now} onTalk={talkAbout} />}</Behind>
+            <Behind item={item}>{() => <ItemSheet item={item} board={live ?? state.board} now={now} onTalk={talkAbout} />}</Behind>
           ) : null}
         </Host>
       ) : null}

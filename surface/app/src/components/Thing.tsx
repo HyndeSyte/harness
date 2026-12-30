@@ -15,8 +15,7 @@ import { isBlind } from "../sums";
 import { Dot } from "./Lane";
 import { LockedBlock, LockedSums } from "./Lock";
 import { Button, OpenRow } from "./Page";
-import { Say } from "./Say";
-import { SHEET_TITLE_ID } from "./Sheets";
+import { Say, SHEET_TITLE_ID } from "./Say";
 
 export function ThingSheet({ k }: { k: string }) {
   const look = useLook();

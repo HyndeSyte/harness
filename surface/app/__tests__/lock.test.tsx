@@ -138,36 +138,40 @@ test("with no passkey here it says so and has no button", () => {
     cleanup();
   }
 });
-describe("an older item's sheet", () => {
-  const item = { ...mockBoard.items[0], id: "check-up", area: "health" as const, title: "Sample check-up" };
-  const board = { ...mockBoard, items: [...mockBoard.items, item] };
-  function Opens() {
-    const { openItem } = useSheet();
-    return <button data-testid="opens" onClick={() => openItem(item, board)} />;
-  }
-  test("neither it nor the message about it shows once the lock shuts, and what he typed is still there after", async () => {
+describe("a sheet that is up when the lock shuts", () => {
+  const items = { health: { ...mockBoard.items[0], id: "check-up", area: "health" as const, move: "cain" as const, title: "Sample check-up", status: "Sample status" }, "his move": { ...mockBoard.items[0], id: "quote", area: "money" as const, move: "you" as const, title: "Sample quote", status: "Sample status" } };
+  const WAYS: Record<string, () => void> = {
+    "it is shut": () => act(shut),
+    "two minutes away": () => (turn("hidden"), act(() => void jest.advanceTimersByTime(AWAY_MS)), turn("visible")),
+    "five idle minutes": () => act(() => void jest.advanceTimersByTime(QUIET_MS)),
+  };
+  test.each((["health", "his move"] as const).flatMap((i) => Object.keys(WAYS).map((way) => [i, way] as const)))("%s, %s: neither the item nor the message about it shows, and what he typed is there after", async (which, way) => {
+    jest.useFakeTimers({ now: mockNow, doNotFake: ["queueMicrotask", "nextTick", "setImmediate"] });
+    const item = items[which], board = { ...mockBoard, items: [...mockBoard.items, item] };
+    function Opens() {
+      const { openItem, openTalk } = useSheet();
+      return <><button data-testid="opens" onClick={() => openItem(item, board)} /><button data-testid="talks" onClick={() => openTalk(item, "Sample words")} /></>;
+    }
     mockBoard.items.push(item);
-    render(
-      <SafeAreaProvider>
-        <ToastProvider>
-          <SheetProvider>
-            <Opens />
-          </SheetProvider>
-        </ToastProvider>
-      </SafeAreaProvider>,
-    );
-    const shown = () => document.documentElement.outerHTML.includes(item.title);
+    render(<SafeAreaProvider><ToastProvider><SheetProvider><LockWatch /><Opens /></SheetProvider></ToastProvider></SafeAreaProvider>);
+    const shown = () => /Sample/.test(document.documentElement.outerHTML);
+    const box = () => document.querySelector("textarea");
+    fireEvent.click(screen.getByTestId("talks"));
+    expect([locked(), shown()]).toEqual([true, false]);
     fireEvent.click(screen.getByTestId("opens"));
     expect([locked(), shown()]).toEqual([true, false]);
     await press();
-    expect(shown()).toBe(true);
+    expect([locked(), shown()]).toEqual([false, true]);
+    WAYS[way]();
+    expect([locked(), shown()]).toEqual([true, false]);
+    await press();
     fireEvent.click(screen.getByTestId("sheet-talk"));
     expect(screen.getByTestId("talk-pin").textContent).toContain(item.title);
-    fireEvent.change(document.querySelector("textarea")!, { target: { value: "Half a thought" } });
-    act(shut);
-    expect([locked(), shown(), screen.queryByTestId("talk-pin")]).toEqual([true, false, null]);
+    fireEvent.change(box()!, { target: { value: "Half a thought" } });
+    WAYS[way]();
+    expect([locked(), shown(), box()]).toEqual([true, false, null]);
     await press();
-    expect(document.querySelector("textarea")!.value).toBe("Half a thought");
+    expect(box()!.value).toBe("Half a thought");
     mockBoard.items.pop();
   });
 });
