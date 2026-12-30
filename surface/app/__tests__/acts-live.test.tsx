@@ -54,7 +54,7 @@ const tapped = async () => {
 };
 const word = (state: "applied" | "refused", why: string | null = null) => act(async () => answer({ nonce: nonces.at(-1)!, state, why } as AnswerResult));
 beforeEach(() => ((nonces = []), (drawn = []), localStorage.clear()));
-afterEach(() => (cleanup(), act(shut)));
+afterEach(() => (jest.restoreAllMocks(), cleanup(), act(shut)));
 
 test("the list changes only at home's word, and an undo puts it back", async () => {
   await open();
@@ -145,17 +145,80 @@ test("what can't be read is said, and closes; what can't be saved is said while 
   const say = (over: Partial<Acts>) => <ActsContext.Provider value={{ ...ACTS_OFF, ...over }}><TapTrouble /></ActsContext.Provider>;
   const { rerender } = render(say({}));
   expect(screen.queryByTestId("tap-trouble")).toBeNull();
-  rerender(say({ trouble: { unread: 1, unsaved: false } }));
+  const [a, b, c] = ["d:1", "d:2", "e:1"].map((n) => ACT_KEY + n);
+  rerender(say({ trouble: { unread: [a], unsaved: false } }));
   expect(screen.getByTestId("tap-trouble").textContent).toContain("One tap saved on this device can't be read, so what came of it isn't known.");
   await act(async () => void fireEvent.click(screen.getByTestId("tap-trouble-ok")));
   expect(screen.queryByTestId("tap-trouble")).toBeNull();
-  rerender(say({ trouble: { unread: 2, unsaved: false } }));
+  // As many as he closed, or fewer that are new: each new one is said, on this device or the next. The closed one isn't, after a reload too.
+  for (const unread of [[b], [c], [a, b]]) {
+    rerender(say({ trouble: { unread, unsaved: false } }));
+    expect(screen.getByTestId("tap-trouble").textContent).toContain("One tap");
+  }
+  rerender(say({ trouble: { unread: [a, b, c], unsaved: false } }));
   expect(screen.getByTestId("tap-trouble").textContent).toContain("2 taps");
-  rerender(say({ trouble: { unread: 1, unsaved: true } }));
+  cleanup();
+  const { rerender: anew } = render(say({ trouble: { unread: [a], unsaved: false } }));
   expect(screen.queryByTestId("tap-trouble")).toBeNull();
-  rerender(say({ trouble: { unread: 1, unsaved: true }, all: [{ state: "waiting" } as Acts["all"][number]] }));
+  anew(say({ trouble: { unread: [a], unsaved: true } }));
+  expect(screen.queryByTestId("tap-trouble")).toBeNull();
+  anew(say({ trouble: { unread: [a], unsaved: true }, all: [{ state: "waiting" } as Acts["all"][number]] }));
   expect(screen.getByTestId("tap-trouble").textContent).toContain("can't save right now");
 });
+test("a first read that fails is tried again on the minute, until one works", async () => {
+  const t = await open();
+  await tapped();
+  await act(async () => new Promise((f) => setTimeout(f, 200))); // the post is over and written
+  cleanup();
+  const store = jest.spyOn(Storage.prototype, "key").mockImplementationOnce(() => { throw new Error("no store"); });
+  const key = jest.spyOn(crypto.subtle, "deriveBits").mockImplementationOnce(async () => { throw new Error("no key"); });
+  const again = await open(list(), t.sender);
+  await act(async () => new Promise((f) => setTimeout(f, 200)));
+  const got = [acts.all.length];
+  for (const at of ["09:01", "09:02"]) {
+    await again.again(t.sender, new Date(`2026-10-01T${at}:00Z`));
+    await act(async () => new Promise((f) => setTimeout(f, 200)));
+    got.push(acts.all.length);
+  }
+  // First the store, then the key it is sealed with.
+  expect([got, acts.trouble.unread]).toEqual([[0, 0, 1], []]);
+  const reads = store.mock.calls.length;
+  await again.again(t.sender, new Date("2026-10-01T09:03:00Z"));
+  expect(store.mock.calls.length).toBe(reads);
+  store.mockRestore();
+  key.mockRestore();
+}, 20_000);
+test("a take-back that failed isn't said as one that may have gone, and is over once its tap is", async () => {
+  await open();
+  await waitFor(() => expect(acts.on).toBe(true));
+  // Held here: written down, and the page closed before it left.
+  const write = Storage.prototype.setItem;
+  let n = 0;
+  const held = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+    if (k.startsWith(ACT_KEY) && ++n > 1) throw new Error("full");
+    write.call(this, k, v);
+  });
+  await act(async () => void expect(await acts.tap({ act: "done" }, K)).toBe("kept"));
+  await waitFor(() => expect(acts.trouble.unsaved).toBe(true));
+  const broken = jest.spyOn(Storage.prototype, "key").mockImplementation(() => { throw new Error("no store"); });
+  await act(async () => void expect(await acts.undo(acts.all[0])).toBe("stays"));
+  expect([acts.full, acts.stays, acts.all[0].state]).toEqual([K, true, "waiting"]);
+  broken.mockRestore();
+  // Taken back in another tab.
+  localStorage.clear();
+  await act(async () => void window.dispatchEvent(new Event("storage")));
+  await waitFor(() => expect(acts.all).toEqual([]));
+  expect([acts.full, acts.stays, nonces]).toEqual([null, false, []]);
+  held.mockRestore();
+  // An undo of one home has: a tap of its own, so nothing was sent.
+  await tapped();
+  await word("applied");
+  await waitFor(() => expect(acts.all[0].state).toBe("applied"));
+  const full = jest.spyOn(Storage.prototype, "key").mockImplementation(() => { throw new Error("no store"); });
+  await act(async () => void expect(await acts.undo(acts.all[0])).toBe("full"));
+  full.mockRestore();
+  expect([acts.full, acts.stays, nonces.length]).toEqual([K, false, 1]);
+}, 20_000);
 
 // The buttons here are of a page that never asks whether a choice is locked, as a new one might forget to.
 const opts = [{ t: "Small", cost: "$11" }, { t: "Big", cost: "$19" }];

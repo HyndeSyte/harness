@@ -37,7 +37,7 @@ import { BOARD_KEY, fetchBoard, useNow } from "./data";
 import { clearDevice, dropCalendar, getOptions, keepCalendar, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
 import { HouseContext, useHouseLive } from "./house-live";
 import { ActsContext, useActsLive } from "./acts";
-import { forgetActs } from "./act-keep";
+import { forgetActs, TOLD_KEY } from "./act-keep";
 import { LifeContext, useLifeLive } from "./life-live";
 import { prove } from "./lock";
 import { forgetSeen, OwedContext, useOwedLive } from "./owed-live";
@@ -296,6 +296,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       forgetActs(env.ls, deviceRef.current.id);
     }
     put(env.ls, OLD_FLOOR, null);
+    put(env.ls, TOLD_KEY, null);
     forgetSeen(env.ls);
     setDevice(null);
     setError(null);

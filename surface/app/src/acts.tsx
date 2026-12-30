@@ -26,17 +26,19 @@ export interface Acts {
   now: number;
   today: string; // by home's clock, as the list is
   full: string | null; // the thing whose tap this device couldn't keep, so it wasn't sent
+  stays: boolean; // of `full`: it was a take-back, so the tap it was for still waits and may go
   trouble: Trouble; // what can't be read or saved here (src/components/TapTrouble.tsx says it)
   /** Whether a new tap on it has to wait: one is on its way, or the list here is older than the last. */
   held: (k: string) => boolean;
   tap: (on: ActOn, k: string) => Promise<Tapped | "locked">;
-  undo: (r: Kept) => Promise<Tapped | boolean>;
+  /** Taking back one still here: true, or false when it may have gone, or "stays" when this device couldn't. Else a tap. */
+  undo: (r: Kept) => Promise<Tapped | boolean | "stays">;
 }
 const NONE: readonly Kept[] = [];
-const FINE: Trouble = { unread: 0, unsaved: false };
+const FINE: Trouble = { unread: [], unsaved: false };
 const nothing = () => () => undefined;
-const quiet = () => undefined; // a try that failed: what it was for is still kept, and the next minute tries again
-export const ACTS_OFF: Acts = { on: false, all: NONE, now: 0, today: "", full: null, trouble: FINE, held: () => true, tap: async () => "waits", undo: async () => false };
+const quiet = () => undefined; // a try that failed: what it was for is still kept, and the minute tries it again (a first read too: `look` below)
+export const ACTS_OFF: Acts = { on: false, all: NONE, now: 0, today: "", full: null, stays: false, trouble: FINE, held: () => true, tap: async () => "waits", undo: async () => false };
 export const ActsContext = createContext<Acts>(ACTS_OFF);
 export const useActs = (): Acts => useContext(ActsContext);
 
@@ -67,14 +69,20 @@ export function useActsLive(args: ActArgs): Acts {
   const trouble = useSyncExternalStore(keep?.hear ?? nothing, () => keep?.trouble() ?? FINE, () => FINE);
   const [now, setNow] = useState(() => Date.now());
   const clock = useNow(); // each minute, and when the page is looked at again
-  const [unkept, setUnkept] = useState<{ of: ActKeep; k: string } | null>(null);
-  const full = unkept && unkept.of === keep ? unkept.k : null;
+  const [unkept, setUnkept] = useState<{ of: ActKeep; k: string; back?: string } | null>(null);
+  // A take-back that failed is said only while its tap still waits.
+  const lost = unkept && unkept.of === keep && (!unkept.back || all.some((r) => r.id === unkept.back && r.state === "waiting")) ? unkept : null;
+  const full = lost && lost.k, stays = !!lost?.back;
   const on = !!keep && !!inbox && life.body?.acts === true;
   may.current = on;
 
+  // Read when it opens and when another tab writes. One that fails is tried again each minute until it doesn't: with nothing
+  // read there is nothing due, so nothing else would.
+  const read = useRef<ActKeep | null>(null);
+  const look = useCallback(() => void keep?.look().then(() => void (read.current = keep), () => void (read.current = null)), [keep]);
   useEffect(() => {
-    void keep?.look().catch(quiet);
-  }, [keep]);
+    if (read.current !== keep) look();
+  }, [keep, look, clock]);
   useEffect(() => setNow(Date.now()), [all, clock]);
 
   // What is due goes, now or at its time. A page opened again picks up what the last one left. With taps off nothing goes,
@@ -88,14 +96,14 @@ export function useActsLive(args: ActArgs): Acts {
   }, [keep, on, all, clock]);
   useEffect(() => {
     if (!keep || typeof window === "undefined" || !window.addEventListener) return;
-    const online = () => void keep.work(true).catch(quiet), other = () => void keep.look().catch(quiet);
+    const online = () => void keep.work(true).catch(quiet);
     window.addEventListener("online", online);
-    window.addEventListener("storage", other); // another tab's tap
+    window.addEventListener("storage", look); // another tab's tap
     return () => {
       window.removeEventListener("online", online);
-      window.removeEventListener("storage", other);
+      window.removeEventListener("storage", look);
     };
-  }, [keep]);
+  }, [keep, look]);
 
   // Home's word, then the list as it is after it. Each minute too: one that couldn't be written, or that waits on another,
   // gets no newer board to start it.
@@ -132,11 +140,14 @@ export function useActsLive(args: ActArgs): Acts {
     setUnkept(got === "full" ? { of: keep, k } : null);
     return got;
   }, [keep]);
-  const undo = useCallback(async (r: Kept) => {
+  const undo = useCallback(async (r: Kept): Promise<Tapped | boolean | "stays"> => {
     if (!keep) return false;
     const how = canUndo(r, keep.list(), Date.now());
-    if (how === "back") return keep.back(r.id).catch(() => false);
-    return how === "undo" ? keep.undo(r.id, last.current.life.body?.things.find((t) => t.k === r.thing.k)).catch(() => false) : false;
+    if (!how) return false;
+    const { k } = r.thing;
+    const got = how === "back" ? await keep.back(r.id).catch(() => "stays" as const) : await keep.undo(r.id, last.current.life.body?.things.find((t) => t.k === k)).catch((): Tapped => "full");
+    setUnkept(got === "full" ? { of: keep, k } : got === "stays" ? { of: keep, k, back: r.id } : null);
+    return got;
   }, [keep]);
   const body = life.body;
   const today = body ? todayAt(body, clock) : "";
@@ -145,5 +156,5 @@ export function useActsLive(args: ActArgs): Acts {
     const thing = body?.things.find((t) => t.k === k);
     return !body || !thing || isOlder(thing, all, body, clock.getTime());
   }, [all, body, clock]);
-  return useMemo(() => ({ on, all: on ? all : NONE, now, today, full, trouble, held, tap, undo }), [on, all, now, today, full, trouble, held, tap, undo]);
+  return useMemo(() => ({ on, all: on ? all : NONE, now, today, full, stays, trouble, held, tap, undo }), [on, all, now, today, full, stays, trouble, held, tap, undo]);
 }
