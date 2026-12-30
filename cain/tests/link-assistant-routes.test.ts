@@ -39,6 +39,9 @@ describe("a gate that throws refuses Cain's words: nothing goes out", () => {
 describe("a gate rule that keeps failing is told to him once, in the link's own words", () => {
   const ask = (r: ReturnType<typeof rig>) => r.link.ask({ text: "Book the plumber for Tuesday?", options: ["Yes", "Not now"], item: "none" }).catch(() => 0);
   const told = (r: ReturnType<typeof rig>) => r.calls.filter((c: any) => c.method === "POST" && c.body?.content === GATE_BROKEN).length;
+  test("the line is fixed text that claims no more than it knows", () => {
+    expect(GATE_BROKEN).toBe("Some of Cain's messages are being refused because the message check is failing. The App needs a fix.");
+  });
   test("the third refusal in a row posts the fixed line; more refusals post nothing more", async () => {
     let broken = true;
     const r = rig({ extra: { gate: (t: string, ctx: any) => { if (broken) throw new Error("a rule broke"); return gateCheck(t, ctx); } } });

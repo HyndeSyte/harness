@@ -1289,7 +1289,7 @@ type Put = { message: string; first: boolean; fromLink?: boolean };
 
 interface Batch { keep: (id: string, e: PausedCard) => Promise<boolean>; settle: (id: string, token: string, greyed: boolean) => void }
 // Told once when Cain's words keep failing the gate's rules (cainWords): fixed words, the link's own.
-export const GATE_BROKEN = "Cain's messages are being refused because a rule of the message gate is broken, so nothing he writes reaches you. The App needs a fix.";
+export const GATE_BROKEN = "Some of Cain's messages are being refused because the message check is failing. The App needs a fix.";
 
 export class Link {
   private chain: Promise<unknown> = Promise.resolve();
