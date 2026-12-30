@@ -57,7 +57,7 @@ export default function Today() {
   const list = oneEach(needs({ things: things ?? [], asks, mail, today }), things ?? [], asks);
   // What could hold something for him and wasn't looked at, or is more than a day old. A part this site doesn't have is none.
   const missed = [
-    (!board || (state.condition !== "ready" && state.condition !== "stale")) && "Cain's questions",
+    (!board || (state.condition !== "ready" && state.condition !== "stale") || stale({ made: board.madeAt }, now)) && "Cain's questions",
     live && live.state !== "off" && (!live.body || stale(live.body, now)) && "your list",
     owed.state !== "off" && !mail && "your mail",
   ].filter((m): m is string => !!m);
