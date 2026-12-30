@@ -58,7 +58,7 @@ export function LockedBlock({ sheet }: { sheet?: boolean }) {
   );
 }
 
-// In the place of Cain's questions that can't be read yet (src/asks.ts): how many, and the button.
+// In the place of Cain's questions while it is shut (src/asks.ts): how many, and the button.
 export const LockedAsks = ({ n }: { n: number }) => (n ? <Shut name={asksLine(n)} testID="private-ask" /> : null);
 function Shut({ name, testID }: { name: string; testID: string }) {
   const look = useLook();

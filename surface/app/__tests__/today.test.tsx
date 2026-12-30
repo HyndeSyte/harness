@@ -7,6 +7,7 @@ import { CALENDAR_OFF, CalendarContext, type Calendar } from "../src/calendar-li
 import type { BoardState } from "../src/data";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import type { Need } from "../src/life";
+import { shut, unlock } from "../src/lock";
 import { OwedContext, OWED_OFF } from "../src/owed-live";
 import { toBoard } from "../src/snapshot";
 import { skyOf, spoken, stripOf, troubleOf } from "../src/today";
@@ -20,7 +21,7 @@ let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 let mockLife: Life | null = null;
 let mockLive: unknown = null;
-jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLife && jest.requireActual("../src/life").laid(mockLife, [], "2027-01-05") }), useWhole: () => mockLife?.things ?? null }));
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLife && jest.requireActual("../src/life").laid(mockLife, [], "2027-01-05") }) }));
 
 import Today from "../src/app/index";
 import { SheetProvider } from "../src/sheet";
@@ -217,22 +218,17 @@ describe("the page", () => {
   const ask = (words: string) => ({ ...toBoard(makeFixture(now)), items: [], waiting: [{ text: words, link, posted: now.toISOString(), item: null, offer: { card: link.split("/").pop()!, rev: "0123456789abcdef", choices: ["Yes", "No"].map((label) => ({ label, strong: false })) } }] });
   const thing = (over: object) => ({ ...makeLife(now), things: [{ k: "form", t: "Post the form", a: "farm" as const, who: "me" as const, when: "later" as const, ...over }] });
   const NEED = /^need-(thing|ask|private)-[^-]+$/;
-  test("a question of Cain's that is a thing's own is one row with the day; any other is only that there is one", () => {
-    const own = { shows: "all" as const, choice: { q: "Post the form?", opts: [{ t: "Yes" }, { t: "No" }] } };
-    // Not near, so the list alone wouldn't show it.
-    show(daysOf([]), { board: { board: ask("Post the form?") }, life: thing(own) });
-    expect(has("need-ask-222222222222222222-open")).toBe(true);
-    // Near, so both would show: one row, the question's, with the day.
-    show(daysOf([]), { board: { board: ask("Post the form?") }, life: thing({ ...own, when: "now", by: "2027-01-06" }) });
-    expect(screen.getAllByTestId(NEED)).toHaveLength(1);
-    expect(has("need-ask-222222222222222222-open")).toBe(true);
-    expect(text("need-ask-222222222222222222")).toContain("Due tomorrow");
-    // Of the same name but not its question, not marked, or about his health: that there is one, and nothing of it.
-    for (const over of [{ shows: "all" as const }, { ...own, shows: undefined }, { ...own, a: "health" as const }]) {
-      show(daysOf([]), { board: { board: ask("Post the form?") }, life: thing(over) });
-      expect(document.body.textContent).not.toContain("Post the form?");
-      expect(text("need-ask-locked")).toContain("Cain has a question");
+  test("a question of Cain's is only that there is one until the lock is open, and never takes a thing's place or day", async () => {
+    const own = { shows: "all" as const, choice: { q: "Post the form?", opts: [{ t: "Yes" }, { t: "No" }] }, when: "now" as const, by: "2027-01-06" };
+    for (const open of [false, true]) {
+      if (open) await act(async () => void (await unlock(async () => true)));
+      show(daysOf([]), { board: { board: ask("Post the form?") }, life: thing(own) });
+      expect(screen.getAllByTestId(NEED)).toHaveLength(2);
+      expect(text("need-thing-form")).toContain("Due tomorrow");
+      expect(has("need-ask-222222222222222222-open")).toBe(open);
+      expect(has("need-ask-locked")).toBe(!open);
     }
+    act(shut);
   });
   test("a failure of the board is never hidden by one of the calendar, and the age is the older one's", () => {
     const old = { condition: "failed" as const, reason: "slow" as const, made: momentOf(now.getTime() - 5 * 86_400_000) };

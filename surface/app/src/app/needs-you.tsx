@@ -1,6 +1,5 @@
 import { StyleSheet, View } from "react-native";
 import { useSaw } from "../components/Alerts";
-import { useAsks } from "../asks";
 import { AnswerBlock } from "../components/Answer";
 import { LockedAsks } from "../components/Lock";
 import { Empty, MoreCard, NeedCard, Section, WaitCard } from "../components/Parts";
@@ -16,9 +15,8 @@ const waitingLine = (n: number) => (n ? `${things(n).charAt(0).toUpperCase()}${t
 export default function NeedsYou() {
   const state = useBoard();
   const { openItem, openTalk } = useSheet();
-  const { shut } = useAsks();
   const open = useLock() === "open";
-  useSaw(state.board ? liveAsks(state.board).filter((r) => !shut(r)).map(askId) : []);
+  useSaw(state.board && open ? liveAsks(state.board).map(askId) : []);
   return (
     <Screen state={state} barTitle="Needs you" heading={() => "Needs you"} sub={(b) => waitingLine(needCount(b))} testID="needs-you">
       {(board) => {
@@ -27,8 +25,8 @@ export default function NeedsYou() {
         const live = liveAsks(board);
         const asks = needsYou(board);
         const more = moreAsks(board);
-        // What can't be read yet is one card with the way to open it. A thing on the older list has no mark to go by.
-        const plain = live.filter((r) => !shut(r));
+        // What can't be read yet is one card with the way to open it.
+        const plain = open ? live : [];
         const todo = open ? asks : [];
         return (
           <>

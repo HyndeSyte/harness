@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAloud } from "../aloud";
 import { useAnswering } from "../answering";
-import { asksLine, useAsks } from "../asks";
+import { asksLine } from "../asks";
 import { directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { AlertNotes, useSaw } from "../components/Alerts";
@@ -16,8 +16,9 @@ import { reloadPage } from "../components/Screen";
 import { DayStrip } from "../components/Strip";
 import { useBoard } from "../data";
 import { useGoThing } from "../go";
-import { FIRST, goodFor, moreLine, needs, oneEach, restful, dueLine, type Need, type Waiting } from "../life";
+import { FIRST, goodFor, moreLine, needs, restful, dueLine, type Need, type Waiting } from "../life";
 import { useThings } from "../life-now";
+import { useLock } from "../lock";
 import { useLook } from "../look";
 import { askId, liveAsks, moreAsks, moreLine as moreInDiscord, needsYou } from "../model";
 import { useOwed } from "../owed-live";
@@ -37,7 +38,7 @@ export default function Today() {
   const owed = useOwed();
   const { live, things } = useThings();
   const { openEvent } = useSheet();
-  const askOf = useAsks(false);
+  const unlocked = useLock() === "open";
   const { start } = useDoor();
   const goThing = useGoThing();
   const { two } = useContent();
@@ -49,17 +50,14 @@ export default function Today() {
 
   // What waits on him, from everywhere it can. His own list, when this device has it, is what the older list was.
   const rows = board ? liveAsks(board) : [];
-  const plain = rows.filter((r) => !askOf.shut(r));
+  const plain = unlocked ? rows : [];
   const locked = rows.length - plain.length + (board && !things ? needsYou(board).length : 0);
-  const asks: Waiting[] = plain.map((r) => {
-    const t = askOf.thing(r);
-    return { id: askId(r), title: r.text, area: t?.a, k: t?.k };
-  });
+  const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text }));
   // Those that can't be read here are one line, which leads to where they can.
   if (locked) asks.push({ id: LOCKED, title: asksLine(locked), bare: true });
   // Mail he may have answered since is not said to need him.
   const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
-  const list = oneEach(needs({ things: things ?? [], asks, mail, today }), asks);
+  const list = needs({ things: things ?? [], asks, mail, today });
   // What could hold something for him and wasn't looked at, or is more than a day old. A part this site doesn't have is none.
   const missed = [
     (!board || (state.condition !== "ready" && state.condition !== "stale") || stale({ made: board.madeAt }, now)) && "Cain's questions",
@@ -103,7 +101,7 @@ export default function Today() {
           {unchecked}
         </Say>
       ) : null}
-      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow all={false} /> : null}
+      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow /> : null}
       {shown.map((n, i) => (
         <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} last={i === shown.length - 1 && !rest.length} />
       ))}

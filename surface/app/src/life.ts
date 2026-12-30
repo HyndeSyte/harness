@@ -244,8 +244,6 @@ export const FIRST = 3;
 export interface Waiting {
   id: string;
   title: string;
-  area?: AreaId; // when it is known. Not known is said aloud as a bare question
-  k?: string; // the thing of his list it is the question of (src/asks.ts)
   bare?: true; // it says only that there are some, so all of it can be read aloud
 }
 export interface Need {
@@ -270,7 +268,7 @@ export interface NeedsOf {
 export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[] {
   const week = plusDays(today, 7);
   const rank = (due: string | null, other: number) => (due && due >= today && due <= week ? 0 : due && due < today ? 1 : other);
-  const out: Ranked[] = asks.map((a) => ({ id: `ask-${a.id}`, from: "ask", ref: a.id, title: a.title, line: null, due: null, aloud: a.bare || (a.area && !isPrivate(a.area)) ? a.title : "A question from Cain", rank: 2 }));
+  const out: Ranked[] = asks.map((a) => ({ id: `ask-${a.id}`, from: "ask", ref: a.id, title: a.title, line: null, due: null, aloud: a.bare ? a.title : "A question from Cain", rank: 2 }));
   const shut = new Map<AreaId, Ranked>();
   for (const t of things) {
     // Answered here already, or not his move, or nothing about it is near.
@@ -305,19 +303,6 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
   // Inside one rank the order given stands, but by the day where there is one.
   order.sort((x, y) => x.n.rank - y.n.rank || (x.n.rank === 0 ? x.n.due!.localeCompare(y.n.due!) : x.n.rank === 1 ? y.n.due!.localeCompare(x.n.due!) : 0) || x.i - y.i);
   return order.map(({ n: { rank: _r, ...need } }) => need);
-}
-// A question of Cain's that is also on his list is one row, and always the question's, since only it has the answers. They
-// are joined only once both are chosen: nothing is left out for a thing that isn't shown. It takes the better place.
-export function oneEach(list: readonly Need[], asks: readonly Waiting[]): Need[] {
-  const out = [...list];
-  for (const a of asks) {
-    const [i, j] = [out.findIndex((n) => n.from === "ask" && n.ref === a.id), out.findIndex((n) => n.from === "thing" && n.ref === a.k)];
-    if (i < 0 || j < 0) continue;
-    const one = { ...out[i], line: out[j].line, due: out[j].due };
-    out[Math.min(i, j)] = one;
-    out.splice(Math.max(i, j), 1);
-  }
-  return out;
 }
 export const needTitle = (n: number) => (n === 0 ? "Nothing needs you" : n === 1 ? "One thing needs you" : `${Cap(word(n))} things need you`);
 // What is under the first three, never a bare count when one of them has a day. Money and health keep theirs.

@@ -3,7 +3,6 @@ import { useContext } from "react";
 import { StyleSheet, View } from "react-native";
 import { usePageWidth } from "../frame";
 import { useAnswering } from "../answering";
-import { useAsks } from "../asks";
 import { homeRow } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { AlertNotes, Alerts, useSaw } from "../components/Alerts";
@@ -41,16 +40,15 @@ export default function Cain() {
   // Sized from the width Screen gives its content (less its hairlines and the safe-area insets).
   const { twoUp, main, side: sideW, tileW } = homeLayout(width, contentWidth(width, true, useSafeAreaInsets()), useContext(FontScale));
   const cardsShown = twoUp ? CARDS_ON_DESKTOP : CARDS_ON_HOME;
-  const { shut } = useAsks();
   const open = useLock() === "open";
-  useSaw(state.board ? liveAsks(state.board).filter((r) => !shut(r)).slice(0, cardsShown).map(askId) : []);
+  useSaw(state.board && open ? liveAsks(state.board).slice(0, cardsShown).map(askId) : []);
   return (
     <Screen state={state} home heading={(b) => stateLine(b, state.now)} sub={() => longDate(state.now)} testID="home">
       {(board) => {
         // Live asks first (what waits on his tap in Discord), then the things to do; one count for both.
-        // One that can't be read yet (src/asks.ts) is only counted, in one card with the way to open it.
+        // While the lock is shut they are only counted, in one card with the way to open it.
         const every = liveAsks(board);
-        const live = every.filter((r) => !shut(r));
+        const live = open ? every : [];
         const older = needsYou(board);
         const asks = open ? older : [];
         const locked = every.length - live.length + older.length - asks.length;

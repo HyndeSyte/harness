@@ -1036,8 +1036,7 @@ on Today money is only "needs a look" and health isn't named at all, and nothing
 The page the site opens on (`app/src/app/index.tsx`), worked out in `app/src/today.ts`: when to leave, or plainly that there
 is no drive, his day as a strip, then three things that need him and the rest behind one line. Each part stands without
 the others, and one line says what is wrong, built from the calendar and Cain's updates both, with the older one's age.
-A question of Cain's keeps its row and its answers when it may be read there; the others are one line that says how many
-there are and opens the lock (Amounts of money, below). "Nothing needs you" is said only when Cain's questions, his list and his mail were all checked
+While the lock is shut Cain's questions are one line that says how many there are and opens it (Cain's questions, below). "Nothing needs you" is said only when Cain's questions, his list and his mail were all checked
 and none is over a day old; otherwise the page names the ones that weren't. A copy of the calendar over a day old says nothing about today. An
 empty day is said only when every calendar was read. Read out uses only a voice kept on the device, has no button where there is none, and leaves out money, health
 and every event's name, since a name may be a doctor's. The page that was here is now what Cain is doing, at `/cain`.
@@ -1088,9 +1087,12 @@ plain cover hides the page, so the phone's app switcher has only that to picture
 Whoever writes a thing on his list marks what may be seen of it while the lock is shut (`shows` in `shared/life.ts`), and the app
 goes by the mark alone. No code reads his words to look for an amount.
 
-- **A question of Cain's** can be read and answered while it is shut only when its words and its answers are exactly those of a thing
-  marked `all`. Any other is "Cain has a question", with the button to open the lock. So is an answer he gave once its question left.
-  A tap is asked about again as it is made. Today keeps to this with the lock open too, since what it says can be read aloud.
+#### Cain's questions
+
+A question comes with no mark. It is never tied to a thing by its words, so while the lock is shut none is read or answered: all of
+them are one row, "Cain has a question" or how many, with the way to open the lock. An answer he gave whose question has left
+says only how it went, in the page's own words. A tap is asked about again as it is made. A thing on his list stands on its own
+mark, and the same matter as a thing and as a question is two rows. Read out never says a question's words, lock open or not.
 
 ### A part's page, and what is set aside
 

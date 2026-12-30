@@ -121,35 +121,59 @@ const text = (id: string) => screen.getByTestId(id).textContent!;
 
 describe("Cain's questions while it is shut", () => {
   const PAGES_OF: [string, React.JSX.Element, string][] = [["/cain", <Cain key="c" />, "private-ask"], ["/needs-you", <NeedsYou key="n" />, "private-ask"], ["/question", <Question key="q" />, "private-ask"], ["/", <Today key="t" />, "need-ask-locked"]];
-  test("one that is a thing's, whole, is read and answered; the rest are how many there are", async () => {
-    for (const [path, page, id] of PAGES_OF) {
+  // As a stranger would try it: a thing marked "all" with the same words and answers, the same question twice, one with no
+  // item behind it, one the board has under another part, one only answered in Discord.
+  const twins = [good, { ...good, link: `https://discord.com/channels/@me/100000000000000001/${card(9)}`, offer: { ...good.offer!, card: card(9) } }];
+  const lone = { ...good, offer: undefined };
+  const marked = { ...LIFE, things: all.filter((t) => t.shows === "all") }; // so what is found of a secret is a question's
+  test("not one is read or answered, whatever stands on the list: only how many there are", async () => {
+    mockLife = marked;
+    for (const [waiting, state, line] of [
+      [[good, ...bad, priv], "open", /^Cain has six questions/],
+      [[good], "open", /^Cain has a question/],
+      [[good], "off", /^Cain has a question/],
+      [twins, "open", /^Cain has two questions/],
+      [[lone], "open", /^Cain has a question/],
+    ] as const) {
+      [mockState, mockBoard, mockIds] = [state, boardOf([...waiting]), waiting.map(askId)];
+      for (const [path, page, id] of PAGES_OF) {
+        await show(page, path);
+        unfold();
+        expect(text(id)).toMatch(line);
+        expect([path, near(given(), SECRET), document.body.innerHTML.includes(card(1))]).toEqual([path, undefined, false]);
+        expect([path, screen.queryAllByRole("button").filter((b) => /choice|answer-clear/.test(b.dataset.testid ?? "")).length]).toEqual([path, 0]);
+        // Today has the thing's own row, by the thing's own mark. No other page has any of its words.
+        if (path !== "/") expect([path, near(given(), new RegExp(SEEN))]).toEqual([path, undefined]);
+        else expect(screen.getAllByTestId(/^need-ask-/)).toHaveLength(1);
+      }
+    }
+  });
+  test("open, each is read and answered, the same on Today", async () => {
+    await open();
+    for (const [path, page] of PAGES_OF) {
+      [mockBoard, mockIds] = [boardOf([bad[0]]), [askId(bad[0])]];
+      mockChoose.mockClear();
       await show(page, path);
       unfold();
-      expect([path, given().includes(good.text)]).toEqual([path, true]);
-      expect(text(id)).toContain("Cain has five questions");
-      mockChoose.mockClear();
-      const buttons = screen.getAllByRole("button").filter((b) => /-choice-\d$/.test(b.dataset.testid ?? ""));
-      expect([path, buttons.map((b) => b.textContent)]).toEqual([path, good.offer!.choices.map((c) => c.label)]);
-      fireEvent.click(buttons[0]);
-      expect([path, mockChoose.mock.calls]).toEqual([path, [[good, 0]]]);
+      expect([path, given().includes(bad[0].text)]).toEqual([path, true]);
+      fireEvent.click(screen.getAllByRole("button").filter((b) => /-choice-0$/.test(b.dataset.testid ?? ""))[0]);
+      expect([path, mockChoose.mock.calls]).toEqual([path, [[bad[0], 0]]]);
+    }
+  });
+  test("a thing and a question in the same words are two rows, shut and open: neither takes the other's place", async () => {
+    mockLife = { ...LIFE, things: [of("all-home-pick")] };
+    mockBoard = boardOf([good]);
+    for (const go of [null, open]) {
+      await go?.();
+      await show(<Today />, "/");
+      expect([has("need-thing-all-home-pick"), screen.getAllByTestId(/^need-ask-[a-z0-9]+$/).length]).toEqual([true, 1]);
+      expect(text("need-thing-all-home-pick")).toContain("tomorrow");
     }
   });
   test("a row's own buttons hold to that by themselves, whatever page draws them", async () => {
-    await show(<RowAnswer row={good} now={mockNow} />, "/");
-    expect(screen.getAllByRole("button")).toHaveLength(2);
-    for (const r of [...bad, priv]) {
+    for (const r of [good, ...bad, priv]) {
       await show(<RowAnswer row={r} now={mockNow} />, "/");
       expect(screen.queryAllByRole("button")).toHaveLength(0);
-    }
-  });
-  test("with no list, or with one alone, it is only that he has one", async () => {
-    mockState = "off";
-    mockBoard = boardOf([good]);
-    mockIds = [askId(good)];
-    for (const [path, page, id] of PAGES_OF) {
-      await show(page, path);
-      expect([path, near(given(), new RegExp(SEEN))]).toEqual([path, undefined]);
-      expect(text(id)).toMatch(/^Cain has a question/);
     }
   });
   test("a button left from while it was open does nothing, and no line clears one that can't be read", async () => {
@@ -167,30 +191,18 @@ describe("Cain's questions while it is shut", () => {
       expect([path, has("answer-clear"), near(given(), SECRET)]).toEqual([path, false, undefined]);
     }
   });
-  test("an answer whose question has left says how it went, and what it was only once open", async () => {
-    const sent = (n: number, text: string, label: string): Pending => ({ nonce: String(n).repeat(32), card: card(n), text, label, sent: mockNow.toISOString(), state: "sent" });
-    mockBoard = boardOf([]);
-    mockPending = [sent(1, good.text, good.offer!.choices[0].label), sent(2, bad[0].text, `Wide ${NUM}`), sent(3, priv.text, priv.offer!.choices[0].label), sent(4, good.text, `Wide ${NUM}`)];
-    for (const [path, page] of [PAGES_OF[1], PAGES_OF[3]]) {
+  test("an answer whose question has left says only how it went, in the page's own words, until it is open", async () => {
+    const sent = (n: number, q: Row): Pending => ({ nonce: String(n).repeat(32), card: card(n), text: q.text, label: `Wide ${NUM}`, sent: mockNow.toISOString(), state: "sent" });
+    mockLife = marked;
+    mockBoard = { ...boardOf([]), answers: [{ nonce: "3".repeat(32), state: "refused", why: `Over ${NUM}, ${WORD}` }] };
+    mockPending = [sent(1, good), sent(2, bad[0]), sent(3, good)];
+    for (const [path, page] of [PAGES_OF[0], PAGES_OF[1], PAGES_OF[3]]) {
       await show(page, path);
-      for (const n of [1, 2, 3, 4]) expect([path, text(`answered-${card(n)}`)]).toEqual([path, "An answer of yoursSent"]);
+      expect([path, ...[1, 2, 3].map((n) => text(`answered-${card(n)}`))]).toEqual([path, "An answer of yoursSent", "An answer of yoursSent", "An answer of yoursIt didn't go through"]);
+      expect([path, near(given(), SECRET)]).toEqual([path, undefined]);
       await open();
-      expect([path, text(`answered-${card(2)}`).includes(NUM)]).toEqual([path, path !== "/"]);
+      expect([path, text(`answered-${card(2)}`).includes(NUM), text(`answered-${card(3)}`).includes(WORD)]).toEqual([path, true, true]);
       act(shut);
-    }
-  });
-  test("one the board has under his health is only counted, though a thing marked all asks the same", async () => {
-    const raw = makeFixture(mockNow);
-    const id = raw.items[0].id;
-    for (const [item, area, seen] of [[id, "home", true], [id, "health", false], ["NONE", "home", false]] as const) {
-      const r = { ...good, item };
-      mockBoard = { ...toBoard({ ...raw, items: [{ ...raw.items[0], area, move: "cain" }], waiting: [r] }), answers: [], devices: [] };
-      for (const [path, page] of PAGES_OF) {
-        await show(page, path);
-        unfold();
-        const taps = screen.queryAllByRole("button").some((b) => /-choice-\d$/.test(b.dataset.testid ?? ""));
-        expect([path, item, area, taps, path === "/" || given().includes(good.text)]).toEqual([path, item, area, seen, path === "/" || seen]); // Today has the thing's own row
-      }
     }
   });
   test("what waits on the older list has no mark, so it is only counted", async () => {
