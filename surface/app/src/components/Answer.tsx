@@ -257,7 +257,7 @@ export function AnswerBlock({
   const clearable = !!clear && open && a.phase === "ready" && clearGroups(rows, a.pending, results, now).length > 0;
   if (!setup && !notes && !clearable) return null;
   return (
-    <View style={[styles.block, gapBelow ? { marginBottom: 10 } : null]} testID="answer-block">
+    <View style={[styles.block, gapBelow ? { marginTop: 18, marginBottom: 10 } : null]} testID="answer-block">
       {setup ? <SetupCard rows={rows} force={locked} noneLine={locked ? "Set this device up once to open what is locked." : undefined} /> : null}
       {clearable ? <ClearCard rows={rows} results={results} now={now} /> : null}
       <AnsweredCard rows={rows} results={results} now={now} />
