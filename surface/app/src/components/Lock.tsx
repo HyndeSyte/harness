@@ -5,7 +5,7 @@ import { Linking, StyleSheet, View } from "react-native";
 import { useAnswering, type Answering } from "../answering";
 import { asksLine } from "../asks";
 import { config } from "../config";
-import { isLocked, lockNow, shut, unlock, useLock, watchAway, type State } from "../lock";
+import { isLocked, lockNow, shut, unlock, useLock, watchAway, watchQuiet, type State } from "../lock";
 import type { One } from "../life";
 import { useLook } from "../look";
 import type { Row } from "../snapshot";
@@ -19,7 +19,7 @@ export const LOCKED = "This is locked";
 const pretend = (): Answering["prove"] => (require("../dev/fixture") as typeof import("../dev/fixture")).sampleProve();
 
 export function lockWords(state: State, phase: Answering["phase"], can: boolean): string | null {
-  if (can) return state === "failed" ? "It didn't open, so it is still locked." : "It opens with Face ID or Windows Hello, and shuts when you have been away for two minutes.";
+  if (can) return state === "failed" ? "It didn't open, so it is still locked." : "It opens with Face ID or Windows Hello, and shuts after two minutes away or five without a touch.";
   if (phase === "loading" || phase === "busy") return null;
   if (phase === "off") return "This browser can't use a passkey here, so it stays locked.";
   return "This device has no passkey for the site, so it stays locked here. Answer from here, on Cain's page, sets one up.";
@@ -106,7 +106,7 @@ export function Behind({ area, children }: { area: string | null | undefined; ch
   return isLocked(area) && lock !== "open" ? <LockedBlock sheet /> : <>{children()}</>;
 }
 
-// Held once by the app: shuts the lock after two minutes away or when this device's passkey goes or changes, and covers the page while it is out of sight.
+// Held once by the app: shuts the lock after two minutes away, after five in view with nothing touched, or when this device's passkey goes or changes, and covers the page while it is out of sight.
 export function LockWatch() {
   const { bg } = useLook();
   const { id, prove } = useAnswering();
@@ -117,6 +117,7 @@ export function LockWatch() {
   const color = useRef(bg);
   useEffect(() => void (color.current = bg), [bg]);
   useEffect(() => (typeof document === "undefined" ? undefined : watchAway(() => color.current)), []);
+  useEffect(() => (typeof document === "undefined" ? undefined : watchQuiet()), []);
   return null;
 }
 
