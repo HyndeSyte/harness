@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fakeClock } from "./fake-clock";
 import { CONNECTOR_LABEL, CONNECTOR_URL, cardsView, Refusal, RESUME, SAID_MAX, STOP, withoutOutcome } from "../rootfs/opt/cain/link/core";
 import { CardsWriter, publishCards, readTranscripts, seedReplies, stateFile } from "../rootfs/opt/cain/link/publish";
 import { KEEP_MS, RequestLog, SignedOps, writeSynced } from "../rootfs/opt/cain/link/auth";
@@ -217,16 +218,17 @@ describe("the cards, published for the reply hook", () => {
     expect([fresh.load().owner, fresh.lost()]).toEqual(["old", 0]);
     writeFileSync(p, "{oops");                                           // both damaged
     let t = 1_800_000_000_000;
-    const lost = stateFile(p, () => {}, undefined, () => t);
+    const c = fakeClock();
+    const lost = stateFile(p, () => {}, undefined, () => t, c);
     const got = lost.load();
     expect([got.owner, Object.keys(got.cards).length, lost.lost(), lost.lostNow()]).toEqual([undefined, 0, t, true]);
     expect(readdirSync(dir).filter((f) => f.includes(".damaged-")).length).toBe(2);
     lost.save(got);
-    t += KEEP_MS - 1;
-    const after = stateFile(p, () => {}, undefined, () => t);
+    t += KEEP_MS - 1; c.pass(KEEP_MS - 1);
+    const after = stateFile(p, () => {}, undefined, () => t, c);
     expect([after.lost(), after.lostNow()]).toEqual([1_800_000_000_000, false]);         // a restart remembers, told once
-    t += 2;
-    expect(stateFile(p, () => {}, undefined, () => t).lost()).toBe(0);                    // until it can't matter
+    t += 2; c.pass(2);
+    expect(stateFile(p, () => {}, undefined, () => t, c).lost()).toBe(0);                    // until it can't matter
   });
 
   test("a loss is recorded before the damaged copies move, and a crash between the two still counts as a loss (C1 re-check B1)", () => {

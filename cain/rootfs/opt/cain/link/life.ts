@@ -7,12 +7,15 @@
 // - A file that can't be used sends nothing: the site keeps the last list with its time showing (when its file was read).
 //   Cain is told once each time, he after 20 minutes. Only a file that was never there is quiet.
 // - Nothing logged or passed on holds a word of the list: only a field's name and its place.
+// - A mark for what may be seen while his page is locked goes up only over the very words it was set over, whoever wrote
+//   the file (record/marks.ts). Any other is taken off, and named.
 // - The record's copy is changed under us now and then, so a fault counts once it is seen twice in a row.
 // How a parcel goes, is tried again, and shuts out a removed device is calendar.ts's SealedSender.
 import { createHmac } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { readNoFollow } from "../feed/side";
 import { isMoment, momentOf } from "../surface/shared/calendar";
+import { unstaleAll } from "../record/marks";
 import { cleanLife, LIFE, LIFE_MORE_MAX, LIFE_V, type Life, type LifeParcel, sealLife } from "../surface/shared/life";
 import { dayAt, uploadBytes } from "../surface/shared/sealed";
 import { AHEAD_MS, type Page, SealedSender, type SenderDeps } from "./calendar";
@@ -101,14 +104,14 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       if (text === this.text && held && held.made >= at && age < AGAIN_MS && age >= -AHEAD_MS) return this.well();
       const list = listOf(text, key, made);
       if (typeof list === "string") return this.wrong(list);
-      const c = cleanLife(list);
+      const t = unstaleAll(list.things, "things"), u = unstaleAll(list.duties, "duties"), c = cleanLife({ ...list, things: t.list, duties: u.list });
       // The site is never told his list is empty when all of it is wrong.
       if (list.things.length && !c.list.things.length) return this.wrong(`nothing in it can be used: ${c.left[0]}`);
       // Suddenly empty, or less than half of what it was: the same twice running before it goes. After a start only empty shows.
       const had = held ? held.things.length : this.kept().none ? 0 : 1;
       if (c.list.things.length * 2 < had && text !== short) { this.short = text; this.log("the record's list is much shorter: it goes if the next look finds the same"); return; }
       this.well();
-      this.leftOut(c.left);
+      this.leftOut([...t.left, ...u.left, ...c.left]);
       this.text = text; this.days = c.list;
       void this.send();
     } catch { this.wrong("an error of its own"); }
@@ -146,6 +149,6 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
     this.told = what;
     if (!what) return;
     this.log(what);
-    this.d.tell?.(`His site shows his open things without some that ${LIFE_FILE} in the record has wrong (${what}). ${RIGHT}`);
+    this.d.tell?.(`His site shows his open things without some parts that ${LIFE_FILE} in the record has wrong (${what}). ${RIGHT}`);
   }
 }

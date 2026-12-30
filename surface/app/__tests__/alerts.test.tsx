@@ -17,6 +17,11 @@ jest.mock("../src/sheet", () => ({ ...jest.requireActual("../src/sheet"), useShe
 let mockDays: object | null = null;
 jest.mock("../src/calendar-live", () => ({ ...jest.requireActual("../src/calendar-live"), useCalendar: () => ({ days: mockDays }) }));
 import Question from "../src/app/question";
+import { shut, unlock } from "../src/lock";
+
+// These are about the cards themselves, so the lock is open. What they are while it is shut is in marks.test.tsx.
+beforeEach(async () => void (await unlock(async () => true)));
+afterEach(shut);
 
 // A browser and the Worker, stood in for: what each allows, and every ask of the Worker.
 const URL_HERE = "https://web.push.apple.com/here";

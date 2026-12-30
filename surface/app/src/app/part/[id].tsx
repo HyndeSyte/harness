@@ -13,7 +13,7 @@ import { AREA_NAMES, dutiesLine, lanes, thingLine, type Lane, type One } from ".
 import { useThings } from "../../life-now";
 import { isLocked, useLock } from "../../lock";
 import { useLook } from "../../look";
-import { costLine, moneyOf, type Money } from "../../sums";
+import { costLine, moneyOf, type Job, type Money } from "../../sums";
 import { asideOf, PART_NOTE, columns, columnsSpoken, isPart, partHead } from "../../part";
 
 // One part of his life: how much is his, when it is for, the next thing, and the rest a tap down. All eight have this one
@@ -21,7 +21,7 @@ import { asideOf, PART_NOTE, columns, columnsSpoken, isPart, partHead } from "..
 export default function Part() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const now = useNow();
-  const { live, things } = useThings(id === "money");
+  const { live, things } = useThings(true);
   const lock = useLock();
   if (isLocked(id) && lock !== "open") return <LockedPage testID="part" />;
   if (!live.body || !things) return <NoList live={live} name="Opening" testID="part" />;
@@ -32,13 +32,14 @@ export default function Part() {
   return (
     <Page finding={head.finding} sub={head.sub} testID="part">
       <OldList live={live} body={live.body} now={now} />
-      <Whole key={lane.a} lane={lane} money={lane.a === "money" ? moneyOf(things, today) : null} today={today} />
+      <Whole key={lane.a} lane={lane} money={lane.a === "money" ? moneyOf(things, today) : null} short={[...(lane.a === "money" ? things.filter((t) => t.a !== "health") : things.filter((t) => t.a === lane.a)), ...lane.duties]} today={today} />
     </Page>
   );
 }
 
 export const FEW = 5; // how many of his show before the rest is a tap away
-function Whole({ lane, money, today }: { lane: Lane; money: Money | null; today: string }) {
+// short: what may be here without the rest of it. On the money page that is every part but health, since a cost can stand in any.
+function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null; short: readonly (One | Job)[]; today: string }) {
   const look = useLook();
   const router = useRouter();
   const goThing = useGoThing();
@@ -102,7 +103,7 @@ function Whole({ lane, money, today }: { lane: Lane; money: Money | null; today:
       ) : null}
       {cain.length ? <View style={styles.gap}>{fold("cain", `Cain is moving ${told.size && cain.length < lane.cain.length ? `${cain.length} more` : cain.length}`, rows(cain))}</View> : null}
       {money ? priced("What else has a cost", money.costs, "costs", true) : null}
-      {money ? <LockedSums of={[...lane.his, ...lane.waits, ...lane.cain, ...lane.aside, ...lane.ended, ...lane.duties, ...money.costs]} /> : null}
+      <LockedSums of={short} />
     </View>
   );
   const stands = (

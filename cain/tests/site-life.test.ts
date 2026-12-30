@@ -12,6 +12,7 @@ import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
 import { UNREAD } from "../rootfs/opt/cain/link/calendar";
 import { AGAIN_MS, keyOf, LIFE_BROKEN, LIFE_FILE_MAX, LIFE_LATE, LIFE_REMOVED, LIFE_UNSURE, listOf, NONE, readLife, SiteLife } from "../rootfs/opt/cain/link/life";
 import { ALARM_AFTER_MS, SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
+import { stamped } from "../rootfs/opt/cain/record/marks";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
 import { LIFE as WORKER_LIFE } from "../../surface/shared/life";
 import { parcelFetch, readUpload } from "../../surface/worker/src/calendar";
@@ -240,6 +241,19 @@ test("a bad thing stays home, counted, and its place and field are said once to 
   expect(x.told).toHaveLength(1);
   expect(x.told[0]).toMatch(/5 left out: things\[1\]: k: .*things\[2\]: t: .*things\[3\]: k: .*things\[4\]: a: .*things\[5\]: /);
   expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l))).toEqual([]);
+});
+
+test("a mark goes up only over the words it was set over, a duty's too; any other is off, said once, and its hash stays home", async () => {
+  const good = stamped(thing(1, "Zebra", { shows: "all" })), duty = stamped({ a: "farm", t: "Feeds the zebra", how: "daily", shows: "all" });
+  const stale = [{ ...good, id: 2, about: "Forty a week" }, thing(3, "Quagga", { shows: "name" }), { ...good, id: 4, when: "now" }];
+  const x = await setup(file([good, ...stale], { duties: [duty, { ...duty, how: "Forty a week" }] })), d = await x.add(A);
+  for (let i = 0; i < 3; i++) await x.look(x.life, 60 * MIN);
+  const got = await x.open(d);
+  expect([got.things.map((t) => t.shows), got.duties.map((t) => t.shows), got.more]).toEqual([["all", undefined, undefined, "all"], ["all", undefined], 0]);
+  expect(JSON.stringify(got)).not.toContain("shows_of");
+  expect(x.told).toHaveLength(1);
+  expect(x.told[0]).toMatch(/things\[1\]: shows: .*things\[2\]: shows: .*duties\[1\]: shows: /);
+  expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l) || /forty/i.test(l))).toEqual([]);
 });
 
 test("a removed device is out at once, with a broken file and after a restart too, whatever the calendar's page does", async () => {

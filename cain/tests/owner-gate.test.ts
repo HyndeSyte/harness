@@ -218,7 +218,7 @@ function raw(port: number, target: string, headers: string[]): Promise<number> {
   });
 }
 const UPGRADE = ["Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Version: 13",
-                 "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="];
+                 "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="];  // TESTONLY: RFC 6455's public sample key, gitleaks:allow
 
 describe.skipIf(!NGINX || !BASH)(`Cain's panel behind real nginx${NGINX ? "" : " (skipped: nginx not found)"}`, () => {
   // What the owner gets from each location. /codex and /tty/ are proxied to a stand-in

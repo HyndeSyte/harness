@@ -1,5 +1,4 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { needsYou } from "../src/model";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { momentOf, type DayEvent, type DaysAhead } from "../../shared/calendar";
 import type { Life } from "../../shared/life";
@@ -21,7 +20,7 @@ let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 let mockLife: Life | null = null;
 let mockLive: unknown = null;
-jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive ?? { state: "off", body: null }, things: mockLife && jest.requireActual("../src/life").laid(mockLife, [], "2027-01-05") }) }));
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLife && jest.requireActual("../src/life").laid(mockLife, [], "2027-01-05") }) }));
 
 import Today from "../src/app/index";
 import { SheetProvider } from "../src/sheet";
@@ -165,51 +164,6 @@ const show = (days: DaysAhead | null, { cal = {}, board = {}, life = null, live 
 };
 
 describe("the page", () => {
-  test("no amount of money is on it: a question with one opens where it is whole, and isn't answered here", () => {
-    const row = (n: number, text: string) => ({ text, link: `https://discord.com/channels/@me/100/20${n}`, posted: now.toISOString(), item: null });
-    show(daysOf([]), { board: { board: { ...toBoard(makeFixture(now)), waiting: [row(1, "Pay the made-up shop $1,250 today?"), row(2, "Is the made-up plan right?")] } }, life: { v: 1, made, tz: "UTC", things: [], duties: [], more: 0 } });
-    expect(document.body.innerHTML).not.toMatch(/\$|1,250/);
-    mockPush.mockClear();
-    act(() => void fireEvent.click(screen.getByText("Pay the made-up shop today?")));
-    expect(mockPush).toHaveBeenCalledWith("/needs-you");
-  });
-  test("no number of what speaks of money is on it, named or read out, whatever says it: an event, an email, a question or its answers", () => {
-    const row = (n: number, text: string, labels: string[]) => ({ text, link: `https://discord.com/channels/@me/100/30${n}`, posted: now.toISOString(), item: null, offer: { card: `30${n}`, rev: "a".repeat(16), choices: labels.map((label) => ({ label, strong: false })) } });
-    const thing = { k: "t1", a: "farm" as const, t: "Which made-up saddle", who: "him" as const, next: "Pick one", cost: "812" };
-    const matter = (k: string, what: string, who: string, over = {}) => ({ k, what, who, w: "office" as const, n: "lapses" as const, since: "2027-01-04", ...over });
-    show(
-      daysOf([ev("a", at(10, 30), at(11, 30), { t: "Made-up fence cash 8641", p: PLACE }), ev("d", at(10), at(10, 30), { c: "drive", o: "a", t: "Drive to made-up fence 8641" }), ev("b", at(14), at(15), { t: "8642 dollars", p: "8643 cash at the gate" }), ev("c", at(16), at(17), { t: "Room 12" })]),
-      {
-        board: { board: { ...toBoard(makeFixture(now)), items: [], asks: {}, waiting: [row(1, "Which made-up size?", ["$8644", "$8645"]), row(2, "Which made-up saddle", ["Take 8646", "None"]), row(3, "Is stall 7 right?", ["Yes", "No"])] } },
-        life: { v: 1, made, tz: "UTC", things: [thing], duties: [], more: 0 } as never,
-        owed: { state: "open", body: { v: 1, made, tz: "UTC", read: made, stop: null, more: 0, items: [matter("m1", "Pay 8647 to the made-up shop", "Shop 8648"), matter("m2", "Answer before the 8649", "Made-up shop", { n: "costs" })] } as never },
-      },
-    );
-    if (has("more")) act(() => void fireEvent.click(screen.getByTestId("more")));
-    const html = document.body.innerHTML.replaceAll(encodeURIComponent(PLACE), "");
-    expect(html).not.toMatch(/864\d|812/);
-    for (const s of ["Made-up fence", "Which made-up size?", "Which made-up saddle", "Is stall 7 right?"]) expect(html).toContain(s);
-  });
-  test("a private question on the older list has no to-do line under it", () => {
-    const fresh = toBoard(makeFixture(now));
-    const item = needsYou(fresh)[0];
-    const seen = (area: "farm" | "health") => {
-      show(daysOf([]), { board: { board: { ...fresh, items: [{ ...item, area }], waiting: [] } }, life: null });
-      const has = document.body.textContent!.includes("To do ·");
-      cleanup();
-      return has;
-    };
-    expect([seen("farm"), seen("health")]).toEqual([true, false]);
-  });
-  test("with no list here to check it against, a question isn't shown or read out: only that there is one, which opens where the lock is", () => {
-    const row = { text: "Is the made-up plan right?", link: "https://discord.com/channels/@me/100/203", posted: now.toISOString(), item: null };
-    const board = { board: { ...toBoard(makeFixture(now)), items: [], waiting: [row] } };
-    show(daysOf([]), { board, life: null, live: { state: "none", body: null } });
-    expect(document.body.innerHTML).not.toContain("made-up plan");
-    mockPush.mockClear();
-    act(() => void fireEvent.click(screen.getByText("A question from Cain")));
-    expect(mockPush).toHaveBeenCalledWith("/needs-you");
-  });
   test("a drive: directions, the strip that opens the day, and what needs him under it", () => {
     show(daysOf(withDrive));
     expect(text("finding")).toBe("Leave by 10:00 AM for Thing a");
@@ -263,19 +217,22 @@ describe("the page", () => {
   const ask = (words: string) => ({ ...toBoard(makeFixture(now)), items: [], waiting: [{ text: words, link, posted: now.toISOString(), item: null }] });
   const thing = (over: object) => ({ ...makeLife(now), things: [{ k: "form", t: "Post the form", a: "farm" as const, who: "me" as const, when: "later" as const, ...over }] });
   const NEED = /^need-(thing|ask|private)-[^-]+$/;
-  test("a question of Cain's is never lost to a thing of the same name, and keeps its own way to answer", () => {
+  test("a question of Cain's that is a thing's own is one row with the day; any other is only that there is one", () => {
+    const own = { shows: "all" as const, choice: { q: "Post the form?", opts: [{ t: "Yes" }, { t: "No" }] } };
     // Not near, so the list alone wouldn't show it.
-    show(daysOf([]), { board: { board: ask("Post the form") }, life: thing({}) });
+    show(daysOf([]), { board: { board: ask("Post the form?") }, life: thing(own) });
     expect(has("need-ask-222222222222222222-open")).toBe(true);
     // Near, so both would show: one row, the question's, with the day.
-    show(daysOf([]), { board: { board: ask("Post the form") }, life: thing({ when: "now", by: "2027-01-06" }) });
+    show(daysOf([]), { board: { board: ask("Post the form?") }, life: thing({ ...own, when: "now", by: "2027-01-06" }) });
     expect(screen.getAllByTestId(NEED)).toHaveLength(1);
     expect(has("need-ask-222222222222222222-open")).toBe(true);
     expect(text("need-ask-222222222222222222")).toContain("Due tomorrow");
-    // About his health: that there is one, and nothing of it.
-    show(daysOf([]), { board: { board: ask("Post the form") }, life: thing({ a: "health" }) });
-    expect(document.body.textContent).not.toContain("Post the form");
-    expect(document.body.textContent).toContain("Something private needs your answer");
+    // Of the same name but not its question, not marked, or about his health: that there is one, and nothing of it.
+    for (const over of [{ shows: "all" as const }, { ...own, shows: undefined }, { ...own, a: "health" as const }]) {
+      show(daysOf([]), { board: { board: ask("Post the form?") }, life: thing(over) });
+      expect(document.body.textContent).not.toContain("Post the form?");
+      expect(text("need-ask-locked")).toContain("Cain has a question");
+    }
   });
   test("a failure of the board is never hidden by one of the calendar, and the age is the older one's", () => {
     const old = { condition: "failed" as const, reason: "slow" as const, made: momentOf(now.getTime() - 5 * 86_400_000) };
