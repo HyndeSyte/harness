@@ -80,7 +80,7 @@ export function placesOn(d: Day, busy: readonly Busy[], need: number, old: boole
   if (at < close) gaps.push([at, close]);
   const long = ([a, z]: readonly [number, number, ...unknown[]]) => z - a >= need * HOUR;
   return gaps.flatMap(([a, z]) => {
-    const edges = busy.flatMap((b) => (b.e && (b.to === a || b.from === z) ? [b.e] : [])); // everything it touches, not only the last
+    const edges = busy.flatMap((b) => (b.e && (b.to === a || (b.from === z && z < close)) ? [b.e] : [])); // all it touches; what starts at the picture's end is past it
     // A place somewhere to be, and no drive to it on the calendar: how much of this is the road isn't known.
     const road = edges.find((e) => e.place && !e.trip && !drove.has(e.k));
     const drive = road ? `There is no drive time for “${road.title}”.` : null;
