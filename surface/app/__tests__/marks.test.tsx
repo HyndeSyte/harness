@@ -186,7 +186,12 @@ test("Today counts the same on one list, shut and open: what is short still coun
     act(shut);
     [mockLife, mockBoard] = [life, board];
     await show(<Today />, "/");
-    if (has("more")) fireEvent.click(screen.getByTestId("more"));
+    // Before the rest is opened it counts only what is in view.
+    if (has("more")) {
+      const before = text("locked-rows");
+      fireEvent.click(screen.getByTestId("more"));
+      expect(text("locked-rows")).not.toBe(before);
+    }
     const [head, rows] = [said(), screen.queryAllByTestId(/^need-/)];
     expect(head).toMatch(/need/);
     // One button there opens what is locked, and it says how many of the things counted are: all but the rows that say it all.
@@ -276,6 +281,9 @@ test("what is seen of each mark, in words he can act on", async () => {
   expect(text("choose")).toMatch(/Named money pick.*Thing zebrawood 73915 money pick/);
   expect(text("dated")).toContain(`Cost: ${NUM}`);
   expect(text("costs")).toContain(`Thing ${WORD} ${NUM} home now`);
+  // Some of Cain's stand above, so what is left is no second number for what he is moving.
+  expect(text("finding-sub")).toMatch(/Cain is moving \w+/);
+  expect(text("fold-cain")).toBe("The rest of what Cain is movingShow");
   // One of money's own with no day has its cost there too, and nowhere else on the page.
   unfold();
   expect(text("costs")).toMatch(/Thing zebrawood 73915 money later.*Cost: 73915/);
@@ -443,10 +451,10 @@ describe("Cain's questions while it is shut", () => {
   test("several are said to open, and one thing or one question does", async () => {
     for (const n of [1, 2]) {
       await show(<LockedAsks rows={bad.slice(0, n)} />, "/cain");
-      expect([n, /They open with.*and lock again after/.test(text("private-ask")!), /It opens with/.test(text("private-ask")!)]).toEqual([n, n > 1, n === 1]);
+      expect([n, /opens them\./.test(text("private-ask")!), /opens it\./.test(text("private-ask")!)]).toEqual([n, n > 1, n === 1]);
     }
     await show(<LockedRest />, "/");
-    expect(text("locked-sums")).toContain("It opens with");
+    expect(text("locked-sums")).toContain("opens it.");
     // The other two ways it can stand.
     for (const [many, it] of [[true, /^They didn't|they stay locked/], [false, /^It didn't|it stays locked/]] as const)
       for (const w of [lockWords("failed", "ready", true, many), lockWords("shut", "off", false, many), lockWords("shut", "none", false, many)]) expect(w).toMatch(it);

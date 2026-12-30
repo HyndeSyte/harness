@@ -21,8 +21,8 @@ const pretend = (): Answering["prove"] => (require("../dev/fixture") as typeof i
 
 // many: they stand under a name that says more than one ("Cain has two questions").
 export function lockWords(state: State, phase: Answering["phase"], can: boolean, many = false): string | null {
-  if (can && many) return state === "failed" ? "They didn't open, so they are still locked." : "They open with Face ID or Windows Hello, and lock again after two minutes away or five without a touch.";
-  if (can) return state === "failed" ? "It didn't open, so it is still locked." : "It opens with Face ID or Windows Hello, and shuts after two minutes away or five without a touch.";
+  if (can && many) return state === "failed" ? "They didn't open, so they are still locked." : "Face ID or Windows Hello opens them.";
+  if (can) return state === "failed" ? "It didn't open, so it is still locked." : "Face ID or Windows Hello opens it.";
   if (phase === "loading" || phase === "busy") return null;
   if (phase === "off") return `This browser can't use a passkey here, so ${many ? "they stay" : "it stays"} locked.`;
   return `This device has no passkey for the site, so ${many ? "they stay" : "it stays"} locked here. Answer from here, on Cain's page, sets one up.`;
@@ -94,13 +94,17 @@ function Shut({ name, many, testID, way = null, children }: { name: string; many
   const { words, button } = useDoor(many);
   return (
     <View testID={testID} style={[styles.sums, { backgroundColor: look.soft }]}>
-      <Say as="strong">{name}</Say>
-      {words ? (
-        <Say as="quiet" color={look.mute} role="status">
-          {words}
-        </Say>
-      ) : null}
-      <View style={styles.act}>{button ?? (words ? way : null)}</View>
+      <View style={styles.beside}>
+        <View style={styles.told}>
+          <Say as="strong">{name}</Say>
+          {words ? (
+            <Say as="quiet" color={look.mute} role="status">
+              {words}
+            </Say>
+          ) : null}
+        </View>
+        {button ?? (words ? way : null)}
+      </View>
       {children}
     </View>
   );
@@ -130,5 +134,7 @@ export function LockWatch() {
 const styles = StyleSheet.create({
   act: { alignSelf: "flex-start", marginTop: 18 },
   sums: { borderRadius: 14, padding: 16, marginTop: 18 },
+  beside: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 14 },
+  told: { flexGrow: 1, flexShrink: 1, flexBasis: 170 },
   title: { paddingRight: 48, marginTop: 10 },
 });

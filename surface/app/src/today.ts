@@ -99,7 +99,7 @@ export interface Mark {
   k: string;
   x: number;
   w: number;
-  label: string | null; // no room for its time: a small dot. Its time is in what is spoken, and one tap away
+  label: string | null; // "Next 10:00" on the one still to start, and a small dot for each other: a bare time says nothing
   past: boolean;
 }
 export interface Strip {
@@ -117,18 +117,17 @@ export function stripOf(day: Day, now: Date, width: number, scale = 1): Strip | 
   const z = Math.min(day.to, Math.max(day.from + 22 * HOURS, ...timed.map((e) => e.to)));
   const x = (ms: number) => (Math.min(Math.max(ms, a), z) - a) / (z - a) * width;
   const works = timed.filter((e) => e.work).map((e) => ({ x: x(e.from), w: Math.max(6, x(e.to) - x(e.from)) }));
-  const pill = Math.round(50 * scale);
-  // The one the heading names has its time first, work too while it is still to start; then what is still to come, his before
-  // the family's, then what is over.
+  const pill = Math.round(86 * scale);
+  // The time is said of one: what the heading names while it is still to start, work too, else the first still to start.
   const named = nextOf(day, now);
-  const events = timed.filter((e) => !e.work || (e === named && e.from > t));
-  const order = [...events].sort((p, q) => Number(q === named) - Number(p === named) || Number(over(p, now)) - Number(over(q, now)) || Number(q.his) - Number(p.his) || p.from - q.from);
-  const put: Mark[] = [];
-  for (const e of order) {
-    const at = Math.max(4, Math.min(width - pill - 4, x(e.from) - 4));
-    const fits = !put.some((m) => m.label && at < m.x + m.w + 3 && at + pill + 3 > m.x);
-    put.push({ k: e.k, past: over(e, now), ...(fits ? { x: at, w: pill, label: clock(new Date(Math.max(e.from, a)).toISOString()).replace(/\s?[AP]M$/, "") } : { x: Math.max(4, Math.min(width - 10, x(e.from))), w: 6, label: null }) });
-  }
+  const next = named && named.from > t ? named : timed.filter((e) => !e.work && e.from > t).sort((p, q) => p.from - q.from)[0];
+  const put = timed
+    .filter((e) => !e.work || e === next)
+    .map((e): Mark => {
+      const mark = { k: e.k, past: over(e, now) };
+      if (e !== next) return { ...mark, x: Math.max(4, Math.min(width - 10, x(e.from))), w: 6, label: null };
+      return { ...mark, x: Math.max(4, Math.min(width - pill - 4, x(e.from) - 4)), w: pill, label: `Next ${clock(new Date(e.from).toISOString()).replace(/\s?[AP]M$/, "")}` };
+    });
   // How his day is laid out, not what is on it: an event's name may be a doctor's, and is one tap away.
   const say = (e: Entry) => `${e.work ? "work" : "something"} ${e.from < day.from ? "until" : "at"} ${clock(new Date(e.from < day.from ? e.to : e.from).toISOString())}`;
   return { works, marks: put.sort((p, q) => p.x - q.x), now: t >= a && t <= z ? x(t) : null, spoken: `Your day. ${timed.map(say).join(", ")}` };

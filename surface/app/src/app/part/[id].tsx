@@ -101,7 +101,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
           {rows(waits)}
         </View>
       ) : null}
-      {cain.length ? <View style={styles.gap}>{fold("cain", `Cain is moving ${told.size && cain.length < lane.cain.length ? `${cain.length} more` : cain.length}`, rows(cain))}</View> : null}
+      {cain.length ? <View style={styles.gap}>{fold("cain", told.size && cain.length < lane.cain.length ? "The rest of what Cain is moving" : `Cain is moving ${cain.length}`, rows(cain))}</View> : null}
       {money ? priced("What else has a cost", money.costs, "costs", true) : null}
       <LockedSums of={short} />
     </View>
@@ -111,7 +111,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
       {lane.duties.length ? <View style={styles.gap}>{fold("jobs", dutiesLine(lane)!, <Jobs duties={lane.duties} />, lane.duties.some((d) => d.sure) ? null : `${lane.duties.length === 1 ? "Not" : "None"} confirmed yet`)}</View> : null}
       {kept.length ? (
         <View testID="kept">
-          <Head>Kept</Head>
+          <Head>Set aside or done</Head>
           {kept}
         </View>
       ) : null}

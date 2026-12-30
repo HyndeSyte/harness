@@ -125,15 +125,15 @@ describe("read out", () => {
 
 describe("the strip", () => {
   const strip = (days: DaysAhead, t = now, width = 375) => stripOf(dayOf(days, entries(days), "2027-01-05", t)!, t, width);
-  test("each thing at its time, inside the band, none over another", () => {
+  test("each thing at its time, inside the band, and the time is said of the next one only", () => {
     const s = strip(daysOf([...withDrive, ev("b", at(10, 45), at(12)), ev("c", at(21, 30), at(23)), ev("z", at(5), at(5, 30))], { work: [[at(9), at(17)]] }))!;
     const labels = s.marks.filter((m) => m.label);
-    expect(labels.map((m) => m.label)).toEqual(["5:00", "10:30", "9:30"]);
-    expect(s.marks.find((m) => m.k === "b")!.label).toBeNull();
-    for (const [i, m] of labels.entries()) {
+    expect(labels.map((m) => m.label)).toEqual(["Next 10:30"]);
+    expect(s.marks).toHaveLength(4);
+    expect(strip(daysOf(withDrive), new Date(2027, 0, 5, 23, 0))!.marks.filter((m) => m.label)).toEqual([]);
+    for (const m of s.marks) {
       expect(m.x).toBeGreaterThanOrEqual(0);
       expect(m.x + m.w).toBeLessThanOrEqual(375);
-      if (i) expect(m.x).toBeGreaterThan(labels[i - 1].x + labels[i - 1].w);
     }
     expect(s.works).toHaveLength(1);
     expect(s.now).toBeGreaterThan(0);
@@ -141,16 +141,16 @@ describe("the strip", () => {
     expect(s.spoken).toContain("something at 10:45 AM");
     expect(s.spoken).not.toContain("Thing");
   });
-  test("where two starts have room for one time, it is the one the heading names, work too", () => {
+  test("the time is the one the heading names, work too", () => {
     const early = new Date(2027, 0, 5, 7, 0);
     const label = (days: DaysAhead, t: Date) => [skyOf(days, [], true, t).finding, strip(days, t)!.marks.filter((m) => m.label).map((m) => m.label)];
     const school = { ...ev("s", at(8), at(8, 30)), c: "family" as const };
-    expect(label(daysOf([school], { work: [[at(9), at(17)]] }), early)).toEqual(["Work at 9:00 AM", ["9:00"]]);
+    expect(label(daysOf([school], { work: [[at(9), at(17)]] }), early)).toEqual(["Work at 9:00 AM", ["Next 9:00"]]);
     // Under way, its start is no longer what the heading says.
-    expect(label(daysOf([school], { work: [[at(6), at(17)]] }), early)).toEqual(["Work until 5:00 PM", ["8:00"]]);
+    expect(label(daysOf([school], { work: [[at(6), at(17)]] }), early)).toEqual(["Work until 5:00 PM", ["Next 8:00"]]);
     // Two of his own: the drive it is time to leave for, before the earlier one with no drive.
     const near = [ev("a", at(9, 30), at(9, 40)), ev("b", at(10), at(11), { p: PLACE }), ev("d", at(8, 50), at(10), { c: "drive", o: "b" })];
-    expect(label(daysOf(near), now)).toEqual(["Leave now for Thing b", ["10:00"]]);
+    expect(label(daysOf(near), now)).toEqual(["Leave now for Thing b", ["Next 10:00"]]);
   });
   test("a day with no times has none, and all day is no time", () => {
     expect(strip(daysOf([]))).toBeNull();
