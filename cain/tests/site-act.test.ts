@@ -3,13 +3,14 @@
 // invented.
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SiteActs, ACT_KEEP_MS, ACT_READ_MS } from "../rootfs/opt/cain/link/act";
 import { keyOf, listOf } from "../rootfs/opt/cain/link/life";
 import { SiteAnswers, SiteStore, siteWhy, TAP_NOT_SENDER } from "../rootfs/opt/cain/link/site";
 import { cycle } from "../rootfs/opt/cain/record/main";
+import { takenName } from "../rootfs/opt/cain/record/site";
 import { ACT_SAID, ACT_TEXT, type ActOn, signAct, type SignedAct, UNDO_DAYS } from "../rootfs/opt/cain/surface/shared/act";
 import { DEVICE_LAPSE_MS, deviceIdOf, signWithDevice } from "../rootfs/opt/cain/surface/shared/answer";
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
@@ -224,6 +225,91 @@ describe("one tap acts once", () => {
     t.h.now += ACT_KEEP_MS;
     await t.tick();
     expect([t.said(a.n), t.queued(), t.thing("P11").end]).toEqual([ACT_SAID.home, [], undefined]);
+  }, 60_000);
+});
+
+// A tap already filed when he removes the device it came from, or when that device lapses: taken back while the keeper
+// hasn't claimed it, and never said as refused once it has.
+describe("its device goes while the tap is with the keeper", () => {
+  const remove = (t: Home, d: Dev) => t.store.saveDevices(t.store.devices().filter((x) => x.id !== d.id));
+  const lapse = (t: Home, d: Dev) => t.store.saveDevices(t.store.devices().map((x) => (x.id === d.id ? { ...x, last_used: t.h.now - DEVICE_LAPSE_MS - 1 } : x)));
+  // The keeper's claim alone, as record/main.ts makes it: it has read nothing yet.
+  const claim = (t: Home) => { const f = join(t.r.cfg.queue, t.queued()[0]); renameSync(f, takenName(f)); };
+  const again = async (t: Home) => { t.h.now += 6 * MIN; await t.tick(); };
+  for (const [name, off, word] of [["removed", remove, "Not applied"], ["lapsed", lapse, "Too late"]] as const) {
+    test(`${name}, not claimed: it is taken back and said, and the keeper finds nothing`, async () => {
+      const t = await home(), d = await t.pin(), was = t.text(F);
+      t.h.keeper = false;
+      const a = await t.tap(d, { act: "done" }, "P11");
+      expect([a.said, t.queued().length]).toEqual([null, 1]);
+      off(t, d);
+      await again(t);
+      expect([t.said(a.n), t.queued()]).toEqual([word, []]);
+      t.h.keeper = true;
+      cycle(t.r.cfg);
+      await again(t);
+      expect([t.text(F), t.said(a.n), t.h.relays, t.store.devices()]).toEqual([was, word, [], []]);
+    }, 60_000);
+    test(`${name}, claimed: nothing is said until the keeper's word, then that it went in, and it can be taken back`, async () => {
+      const t = await home(), d = await t.pin(), other = await t.pin(), was = t.thing("P11");
+      t.h.keeper = false;
+      t.h.pause = () => claim(t);
+      const a = await t.tap(d, { act: "done" }, "P11"), taken = t.queued();
+      expect(taken[0]).toEndWith(".taken.json");
+      off(t, d);
+      const last = t.store.devices().find((x) => x.id === d.id)?.last_used;
+      await again(t);
+      // Not a day on either, nor on a word that isn't the last or is only half written.
+      t.h.now += ACT_KEEP_MS;
+      const out = join(t.r.cfg.outcomes, taken[0].replace(".taken", ""));
+      for (const half of [null, JSON.stringify({ id: `site-${a.act.t.nonce}-1`, state: "waiting" }), '{"id":"site-']) {
+        if (half) writeFileSync(out, half);
+        await again(t);
+        expect([t.said(a.n), t.queued(), t.h.relays]).toEqual([null, taken, []]);
+      }
+      t.restart();
+      t.h.keeper = true;
+      await again(t);
+      expect([t.said(a.n), t.thing("P11").end, t.queued(), t.h.relays.length]).toEqual(["applied", "done", [], 1]);
+      expect(t.h.relays[0]).toContain("P11");
+      expect(t.h.relays[0]).not.toContain("gate");
+      expect(t.store.devices().find((x) => x.id === d.id)?.last_used).toBe(last!);
+      expect((await t.tap(other, { act: "undo", undoes: a.act.t.nonce }, "P11")).said).toBe("applied");
+      expect(t.thing("P11")).toEqual(was);
+    }, 60_000);
+  }
+  test("the keeper takes it whole in the same moment: its word stands", async () => {
+    const t = await home(), d = await t.pin();
+    t.h.pause = () => { remove(t, d); };                              // and the keeper runs before the link looks again
+    const a = await t.tap(d, { act: "done" }, "P11");
+    expect([a.said, t.thing("P11").end, t.h.relays.length]).toEqual(["applied", "done", 1]);
+  }, 60_000);
+  test("claimed, and it can't be done: that is said, and nothing is filed again for a device that is gone", async () => {
+    const t = await home(), d = await t.pin();
+    const a0 = t.thing("P11");
+    t.h.keeper = false;
+    const act = await t.sign(d, { act: "done" }, "P11"), n = await t.send(d, act);
+    t.h.pause = () => { claim(t); remove(t, d); };
+    await t.tick();
+    const id = `site-${act.t.nonce}-1`, f = t.queued()[0];
+    rmSync(join(t.r.cfg.queue, f));
+    // Out of the queue, with a word that isn't the last or can't be read whole: still not said as refused.
+    for (const half of [JSON.stringify({ id, state: "waiting" }), '{"id":"site-']) {
+      writeFileSync(join(t.r.cfg.outcomes, `${id}.json`), half);
+      await again(t);
+      expect(t.said(n)).toBe(null);
+    }
+    writeFileSync(join(t.r.cfg.outcomes, `${id}.json`), JSON.stringify({ id, state: "conflict", why: "moved" }));
+    await again(t);
+    expect([t.said(n), t.queued(), t.thing("P11"), t.h.relays]).toEqual(["Not applied", [], a0, []]);
+  }, 60_000);
+  test("none of the choices, and the device goes while it is checked: Cain hears nothing", async () => {
+    const t = await home(), d = await t.pin(), lines: string[] = [], text = t.text(F);
+    let his = true;
+    const acts = new SiteActs({ dir: t.dir, queue: t.r.cfg.queue, outcomes: t.r.cfg.outcomes, read: () => { his = false; return text; }, keep: () => t.store.key(),
+      now: () => t.h.now, sleep: async () => {}, tell: (l) => lines.push(l), sent: () => {}, log: () => {} });
+    expect(await acts.take((await t.sign(d, { act: "pick", pick: "none" }, "N7")).t, t.h.now, () => his)).toEqual({ gone: true });
+    expect([lines, t.queued()]).toEqual([[], []]);
   }, 60_000);
 });
 

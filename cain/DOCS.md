@@ -339,7 +339,8 @@ a message of yours does, and signed once more by the device itself. The App read
 thing is still as you saw it, and files the change with the record keeper; your site says it is done only once the record
 has it, and its list goes there at once. A thing that changed meanwhile is left alone and you are told so. What each tap
 changed is kept in `/data/link/acts.json` for 30 days, so you can take it back as long as the thing is as that tap left it.
-A tap the keeper hasn't taken in a day is withdrawn and shown as not saved. Nothing about a tap is posted in Discord, and
+A tap the keeper hasn't taken in a day is withdrawn and shown as not saved. One whose device you remove first is withdrawn
+too; if the keeper has taken it by then it goes in, your site says so, and Cain tells you and can put it back. Nothing about a tap is posted in Discord, and
 the log names the act and how it ended, never the thing. ("Who a request is from" below; `link/act.ts`.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when

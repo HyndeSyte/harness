@@ -41,7 +41,7 @@ import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
 import { isMoment } from "../surface/shared/calendar";
 import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, offerOf, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
-import { type Act, ACT_SAID, type SignedAct } from "../surface/shared/act";
+import { type Act, ACT_SAID, type ActSaid, type SignedAct } from "../surface/shared/act";
 import { type SignedTap, tapSettled, TAP_WORDS } from "../surface/shared/tap";
 import type { CalendarKept } from "./calendar";
 import type { ActEnd } from "./act";
@@ -94,7 +94,7 @@ interface SiteState { cursor: number; acked?: number; nonces: Record<string, num
 // `tap`: it is his tap on a thing his site shows, as his device signed it, with the key and label it checked out under; here
 // only until the calendar App has settled it. `replied`: why it wasn't taken is in his talk.
 export interface Posted { id: string; chat_id: string; user: string; user_id: string }
-interface Posting { at: number; env: string; act?: true; posted?: Posted; kept?: boolean; dropped?: boolean; tap?: SignedTap & { key: string; label: string }; replied?: boolean }
+interface Posting { at: number; env: string; act?: { t: Act; by: string }; posted?: Posted; kept?: boolean; dropped?: boolean; tap?: SignedTap & { key: string; label: string }; replied?: boolean }
 const isPosted = (p: any): p is Posted =>
   !!p && typeof p === "object" && ["id", "chat_id", "user", "user_id"].every((k) => typeof p[k] === "string" && p[k].length > 0);
 // A tap whose copy his DM has: it waits for the calendar App's word however long that takes (retryStuck, stuckAlarm).
@@ -687,19 +687,38 @@ export class SiteAnswers {
     return this.remove(id);
   }
 
+  // A tap on his list, once taken up. Every later try comes straight here, whatever became of its device: the record
+  // keeper may have it, and then what became of it is said (act.ts), never that it was refused.
+  private async settleAct(m: { device: string; nonce: string }, key: string, { t, by }: { t: Act; by: string }, first: number): Promise<"done" | "retry"> {
+    let e: ActEnd;
+    try { e = await this.d.act!(t, first, () => this.recheck(m.device, by) === "ok"); }
+    catch (x) { e = { retry: `an error (${String(x).slice(0, 80)})` }; }
+    if ("retry" in e) { this.failWhy = e.retry; return "retry"; }
+    const s = this.d.store.state(), is = this.recheck(m.device, by), end = "gone" in e ? is : e.end, done = end === "applied", late = end === "lapsed";
+    s.nonces[key] = this.d.now();
+    delete s.posting?.[key];
+    this.d.store.saveState(s);
+    if (late) this.removeLapsed(m.device, by);
+    if (done && is === "ok") this.touch(m.device, null, null);
+    this.record({ nonce: m.nonce, state: done ? "applied" : late ? "expired" : "refused",
+      why: done ? null : "gone" in e ? `its device was ${late ? "unused for 120 days" : "removed"}` : ACT_SAID[e.end as ActSaid] });
+    if (done) await this.talkRefresh();
+    return "done";
+  }
+
   // A message from his site or a device's box note: the device added and not lapsed, its signature, its time, its
   // nonce (scoped by device and purpose, talkKey); a message must open too. "retry" when it couldn't be delivered now
   // (settle parks it apart, so the queue goes on).
   private async settleTalk(seq: number, b: TalkEnvelope): Promise<"done" | "retry"> {
     const body: Message | BoxNote = b.kind === "message" ? b.message : b.box;
     const what = b.kind === "message" ? "a message" : "a box note";
+    const key = talkKey(body.device, b.kind, body.nonce), digest = envelopeDigest(b), begun = this.d.store.state().posting?.[key];
+    if (begun?.act && begun.env === digest) return this.settleAct(body, key, begun.act, begun.at);
     const dev = this.d.store.devices().find((x) => x.id === body.device);
     if (!dev) { this.log(`entry ${seq} (${what}) came from a device that isn't added; dropped`); return "done"; }
     const signer = dev.device_key;
     const bytes = b.kind === "message" ? messageBytes(b.message) : boxBytes(b.box);
     if (!(await verifyDeviceSig(fromBase64(signer), bytes, b.sig))) { this.log(`entry ${seq} (${what}): its signature doesn't verify; dropped`); return "done"; }
-    const key = talkKey(body.device, b.kind, body.nonce);
-    const digest = envelopeDigest(b);
     const now = this.d.now();
     const st = this.d.store.state();
     this.prune(st, now);
@@ -762,32 +781,14 @@ export class SiteAnswers {
         this.log(`entry ${seq}: a tap on his list that its sender didn't sign; refused`);
         return refuse("refused", TAP_NOT_SENDER);
       }
-      if (!resumed && !(Math.abs(now - Date.parse(t.at)) <= CLOCK_SKEW_MS)) return refuse("expired", "it took more than 10 minutes to reach home");
+      if (!(Math.abs(now - Date.parse(t.at)) <= CLOCK_SKEW_MS)) return refuse("expired", "it took more than 10 minutes to reach home");
       const r = this.recheck(dev.id, signer);
       if (r !== "ok") return r === "lapsed" ? lapse() : gone();
-      const first = mark?.at ?? this.d.now(), s = this.d.store.state();
-      s.posting = { ...(s.posting ?? {}), [key]: { at: first, env: digest, act: true } };
+      const first = this.d.now(), s = this.d.store.state(), tap = { t, by: signer };
+      s.posting = { ...(s.posting ?? {}), [key]: { at: first, env: digest, act: tap } };
       this.d.store.saveState(s);
       this.keepBox(dev.id, m.box, at);
-      let e: ActEnd;
-      try { e = await act(t, first, () => this.recheck(dev.id, signer) === "ok"); }
-      catch (x) { e = { retry: `an error (${String(x).slice(0, 80)})` }; }
-      if ("retry" in e) { this.failWhy = e.retry; return "retry"; }
-      if ("gone" in e) {
-        const s2 = this.d.store.state();
-        if (s2.posting) delete s2.posting[key];
-        this.d.store.saveState(s2);
-        return this.recheck(dev.id, signer) === "lapsed" ? lapse() : gone();
-      }
-      if (e.end !== "applied") return refuse("refused", ACT_SAID[e.end]);
-      const s3 = this.d.store.state();
-      s3.nonces[key] = this.d.now();
-      if (s3.posting) delete s3.posting[key];
-      this.d.store.saveState(s3);
-      this.touch(dev.id, null, null);
-      this.record({ nonce: body.nonce, state: "applied", why: null });
-      await this.talkRefresh();
-      return "done";
+      return this.settleAct(body, key, tap, first);
     }
     // A tap is the sender's own: one that names another device is no tap of this message, whoever signed it.
     if (!done && said.tap && said.tap.t.device !== dev.id) { this.log(`entry ${seq}: a tap that names another device than its sender; refused`); return refuse("refused", TAP_NOT_SENDER); }
