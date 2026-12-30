@@ -30,7 +30,7 @@ the oldest first whenever the inbox passes 200 MB.
 Only one place may run the bot at a time. Stop any other session using the same
 token first, or both will answer.
 
-## What Cain keeps, and for how long (since 0.35.47)
+## What Cain keeps, and for how long (since 0.35.48)
 
 The App's log carries ids, kinds, counts and times, never a calendar event's title, a place, a
 person's name or the words of a message. The Discord plugin's own error lines are logged by their
@@ -1145,8 +1145,11 @@ the update. `/data/trust/c1check.json` holds the check that runs as `cain` at ev
 
 Nothing of Cain's runs unchecked, and no stop is silent. The App stops him when a check of
 his own user finds a breach, when the move stops part way, when his start state is damaged,
-or when its safety setup doesn't check out at start; it pauses him (not a breach) when that
-check can't finish, and tries it again every 10 minutes until it does. If his session keeps
+when its safety setup doesn't check out at start, or, at a start as his own user, when his managed settings in the
+update aren't the ones it was built with (their hash is made when the image is built). The old way's starts don't check
+that hash. On the first switch to his own user, a mismatch fails the switch before it installs his rules: the switch is
+undone, he runs the old way, and you are told of the failed switch. It pauses him (not a breach) when the check of
+his own user can't finish, and tries it again every 10 minutes until it does. If his session keeps
 ending soon after it starts, the App keeps starting it again, and says so at the third time.
 If a question waits on his screen, where no one answers it (one of Claude Code's own, or his
 own asked there by mistake), he can't take a message until it's answered: the App presses Esc
