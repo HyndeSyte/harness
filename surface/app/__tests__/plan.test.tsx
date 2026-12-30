@@ -95,7 +95,7 @@ test("without the calendar the list's days still show, and without the list the 
 });
 test("an event is named with no amount, and one of Health's not at all", () => {
   const days = sampleDays(mockAt);
-  const [a, b] = days.events.filter((e) => e.c !== "work" && e.c !== "drive" && e.s.startsWith("2027-01-06"));
+  const [a, b] = days.events.filter((e) => e.c !== "drive" && e.s.startsWith("2027-01-06"));
   const life = makeLife(mockAt);
   const knee = { ...life.things[0], k: "knee", t: "Ring about the knee", a: "health" as const };
   const events = days.events.map((e) => (e === a ? { ...e, t: "Pay the made-up shop $850" } : e === b ? { ...e, t: knee.t } : e));
