@@ -1098,6 +1098,24 @@ is only on its own page. `/aside/all` and `/aside/<id>` hold what is set aside: 
 back on a day, then the rest by part. Health's are left out of the list of all and found from its own page. The site's
 older `/area/<id>` pages stay, reached from what Cain is doing.
 
+### Plan
+
+What a page to plan with will say is worked out in `app/src/plan.ts` from the two sealed parcels, the calendar and the life list, and from
+nothing else. No page shows it yet.
+
+- **Where could three hours go?** Seven days from 6 AM to 10 PM, and only the sure places are counted in the title. Sure is a
+  weekend day between 8 AM and 6 PM, with the calendar, Family and work all read lately, nothing on all day, and nothing beside it
+  that is somewhere to be with no drive on the calendar. Every other place is hatched and says why: a workday, an evening, a Family
+  thing not marked his, an old copy. Three such lines show, the nearest first, then a row for the rest. How many regular jobs
+  the list gives no hours is said, and that one on the calendar is counted.
+- **The weeks ahead** counts hours the calendar has, his and work, each hour once. What is due with no hours given is said as that.
+  The picture has every week. In words only a week with something in it stands alone; quiet ones next to each other share a line.
+- **What doesn't fit** is two of his own things at one time, one due before it comes back, and what is past its day. A clash with
+  work isn't one: work shares only its busy times, and his own things are often held there too.
+- **Last days** are real ones only; five rows and then one for the rest. Guessed ones are a count and the nearest. A thing put off past its real last day isn't put off.
+- **What comes back** is the next 14 days, five rows at most, then one row to `/aside/all` for the rest and what has no day.
+- With a calendar unread, or an old copy, no week is said to be all there is: "but some may be missing".
+
 ### Money and home, and one room
 
 `/house` (`app/src/app/house.tsx`) leads with one finding about the home, then what is off, a tile for each room, unit and tent, the

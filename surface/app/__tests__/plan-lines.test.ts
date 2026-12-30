@@ -1,0 +1,137 @@
+import type { DayEvent, DaysAhead } from "../../shared/calendar";
+import { entries } from "../src/calendar";
+import type { One } from "../src/life";
+import { few, busyOf, comesBack, guesses, lastDays, misfits, noDayBack, placeLines, placesHead, planned, span, taken, weekLine, weekPlaces, weeksAhead, weeksSaid } from "../src/plan";
+
+// Plan's words over a made-up calendar and list. Home is in New York, the device in UTC, and it is Friday January 8, 7 AM there.
+const now = new Date("2027-01-08T12:00:00Z");
+const at = (day: number, h: number) => new Date(Date.UTC(2027, 0, day, h + 5)).toISOString().replace(".000Z", "Z");
+const read = "2027-01-08T11:56:00Z";
+let n = 0;
+const event = (day: number, a: number, z: number, t: string, over: Partial<DayEvent> = {}): DayEvent => ({ k: `e${n++}`, t, s: at(day, a), e: at(day, z), c: "me", ...over });
+const cal = (events: DayEvent[] = [], over: Partial<DaysAhead> = {}): DaysAhead => ({ v: 1, made: read, tz: "America/New_York", from: "2027-01-08", to: "2027-02-18", read: { me: read, family: read, work: read }, events, work: [], ...over });
+const places = (d: DaysAhead, need = 3, live: Date | null = now) => weekPlaces(d, entries(d), busyOf(d, entries(d)), need, live, now);
+const on = (d: DaysAhead, day: string, need = 3, live: Date | null = now) => places(d, need, live).find((x) => x.day.day === day)!.slots.map((s) => [(s.from - Date.parse(`${day}T05:00:00Z`)) / 3_600_000, (s.to - Date.parse(`${day}T05:00:00Z`)) / 3_600_000, s.why]);
+const [SAT, MON] = ["2027-01-09", "2027-01-11"];
+const thing = (t: string, over: Partial<One> = {}): One => ({ k: t, t, a: "farm", who: "me", when: "week", ...over });
+
+describe("where hours could go", () => {
+  test("a clear weekend day is sure in the day, and its evening is not", () => {
+    expect(on(cal(), SAT)).toEqual([[8, 18, null], [18, 22, expect.stringMatching(/evenings and chores have no hours/)]]);
+  });
+  test("a workday is never sure: work shares only its busy times", () => {
+    const d = cal([], { work: [[at(11, 9), at(11, 12)]] });
+    expect(on(d, MON)[0]).toEqual([12, 18, expect.stringMatching(/workday/)]);
+  });
+  test("a drive counts both ways, and what is marked free takes nothing", () => {
+    const show = event(9, 11, 12, "Show", { p: "Town hall" });
+    const d = cal([show, event(9, 10, 11, "Drive", { c: "drive", o: show.k }), event(9, 12, 13, "Drive", { c: "drive", o: show.k }), event(9, 14, 15, "Sale", { f: true }), event(9, 16, 17, "Game", { c: "family" })]);
+    expect(on(d, SAT)[0]).toEqual([13, 16, null]);
+  });
+  test("a Family thing without him is never inside a sure place, and a place over one says so", () => {
+    const d = cal([event(9, 12, 13, "Game", { c: "family" }), event(9, 19, 20, "Play", { c: "family" })]);
+    expect(on(d, SAT)).toEqual([[8, 12, null], [13, 18, null], [18, 22, "“Play” is on Family then, and isn't marked yours."]]);
+    expect(on(d, SAT, 5).map((s) => s[2])).toEqual([null]);
+    expect(on(cal([event(9, 12, 14, "Game", { c: "family" })]), SAT, 5)).toEqual([[8, 18, "“Game” is on Family then, and isn't marked yours."]]);
+  });
+  test("beside a place with no drive on the calendar it isn't sure", () => {
+    expect(on(cal([event(9, 12, 13, "Show", { p: "Town hall" })]), SAT).slice(0, 2).map((s) => s[2])).toEqual(["There is no drive time for “Show”.", "There is no drive time for “Show”."]);
+  });
+  test("a calendar that wasn't read, an old copy and an all-day thing keep the whole day from being sure", () => {
+    const why = (d: DaysAhead, live: Date | null = now) => [...new Set(on(d, SAT, 3, live).map((s) => s[2]))];
+    expect(why(cal([], { read: { me: read, family: read, work: null } }))).toEqual(["Work times weren't read lately."]);
+    expect(why(cal([], { read: { me: read, family: null, work: read } }))).toEqual(["Family wasn't fully read lately."]);
+    expect(why(cal(), null)).toEqual(["This copy of your calendar is old."]);
+    expect(why(cal([event(9, 0, 0, "Fair", { s: SAT, e: "2027-01-10" })]))).toEqual(["“Fair” is on all day."]);
+    expect(why(cal([event(9, 0, 0, "Something here couldn't be shown", { c: "family", s: SAT, e: "2027-01-10" })]))).toEqual(["Something that day couldn't be shown."]);
+  });
+  test("only the length asked for, and nothing already gone", () => {
+    const d = cal([event(9, 10, 16, "Fair")]);
+    expect(on(d, SAT, 3).map((s) => s.slice(0, 2))).toEqual([[18, 22]]);
+    expect(on(d, SAT, 5)).toEqual([[16, 22, expect.any(String)]]);
+    expect(weekPlaces(d, entries(d), busyOf(d, entries(d)), 3, now, new Date("2027-01-09T19:10:00Z"))[0].slots.map((s) => new Date(s.from).toISOString())).toEqual(["2027-01-09T23:00:00.000Z"]);
+  });
+  test("the day the clocks change keeps its hours", () => {
+    const later = new Date("2027-03-13T13:00:00Z");
+    const made = "2027-03-13T12:58:00Z";
+    const d = cal([], { made, from: "2027-03-13", to: "2027-03-20", read: { me: made, family: made, work: made } });
+    const sunday = weekPlaces(d, entries(d), [], 3, later, later)[1];
+    expect(new Date(sunday.slots[0].from).toISOString()).toBe("2027-03-14T12:00:00.000Z"); // 8 AM, one hour earlier by UTC than the day before
+  });
+  test("only sure places are in the headline", () => {
+    const week = places(cal());
+    expect(placesHead(week, 3).finding).toBe("Two good places for three hours this week");
+    expect(placesHead(places(cal(), 3, null), 3)).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/might work\.$/) });
+    const { sure, may } = placeLines(week);
+    expect(sure).toHaveLength(2);
+    expect(may.map((m) => m.on)).toEqual([["Friday", "Monday", "Tuesday", "Wednesday", "Thursday"], ["Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday"]]);
+    expect(span(week[1].slots[0]).replace(/\s/g, " ")).toBe("1 PM to 11 PM"); // this device's clock, as every time here
+  });
+});
+
+describe("the weeks ahead", () => {
+  test("an hour under two things counts once, and work held for his own thing isn't work on top", () => {
+    const d = cal([event(11, 9, 11, "Vet"), event(11, 10, 12, "Call")], { work: [[at(11, 9), at(11, 13)]] });
+    const busy = busyOf(d, entries(d));
+    expect(taken(busy.filter((b) => !b.work), Date.parse(at(11, 0)), Date.parse(at(12, 0)))).toBe(3);
+    const weeks = weeksAhead(d, entries(d), busy, [], now);
+    expect(weeks).toHaveLength(6);
+    expect(weekLine(weeks[0])).toBe("3 hours yours, 1 hour work");
+    expect(weeks[0].why).toEqual(["Monday is the fullest, 3 hours: Vet."]);
+    expect(weekLine(weeks[1])).toBe("Nothing with hours");
+    // With any calendar unread, or an old copy, no week is said to be all there is.
+    for (const over of [{ read: { ...d.read, family: null } }, { read: { ...d.read, work: null } }, { made: "2027-01-08T09:00:00Z" }]) {
+      const part = { ...d, ...over };
+      expect(weeksAhead(part, entries(part), busy, [], now).slice(0, 2).map(weekLine)).toEqual(["3 hours yours, 1 hour work, but some may be missing", "Nothing with hours, but some may be missing"]);
+    }
+  });
+  test("what has no hours is named as not known", () => {
+    const d = cal([event(12, 0, 0, "Fair", { s: "2027-01-12", e: "2027-01-14" })]);
+    const [w] = weeksAhead(d, entries(d), [], [thing("Fence", { by: "2027-01-10" }), thing("Hay", { by: "2027-01-10", time: "an hour" }), thing("Guess", { by: "2027-01-10", guess: true })], now);
+    expect(w.why).toEqual(["All day, hours not known: Fair.", "A last day on Sunday.", "One thing of yours due, with no hours given."]);
+    expect(w.each.map((x) => x.last)).toEqual([false, false, true, false, false, false, false]);
+  });
+  test("a week with something in it is said by itself, and those with nothing next to each other share a line", () => {
+    const work = (day: number, to: number): [string, string] => [at(day, 9), at(day, to)];
+    const said = (d: DaysAhead) => weeksSaid(weeksAhead(d, entries(d), busyOf(d, entries(d)), [thing("Fence", { by: "2027-02-02", time: "an hour" })], now)).map((w) => [w.name, w.line, w.why.length]);
+    const d = cal([event(11, 9, 11, "Vet")], { work: [work(18, 12), work(26, 12)] });
+    expect(said(d)).toEqual([
+      ["January 8 to 14", "2 hours yours", 1],
+      ["January 15 to 28", "About 3 hours of work each, nothing of yours yet", 0],
+      ["January 29 to February 4", "Nothing with hours", 1],
+      ["February 5 to 18", "Nothing of yours yet", 0],
+    ]);
+    expect(said({ ...d, work: [work(18, 12), work(26, 14)] })[1][1]).toBe("About 3 to 5 hours of work each, nothing of yours yet");
+    expect(said({ ...d, read: { ...d.read, family: null } })[1][1]).toBe("About 3 hours of work each, nothing of yours seen, but some may be missing");
+  });
+});
+
+describe("the days that matter", () => {
+  const today = "2027-01-08";
+  test("real last days in order, the day to choose by its own name, never a guess or a thing that ended", () => {
+    const choice = { q: "Which?", opts: [{ t: "A" }, { t: "B" }], safe: "2027-01-09" };
+    const list = [thing("Late", { by: "2027-01-02" }), thing("Hay", { by: "2027-01-12", choice }), thing("Guess", { by: "2027-01-10", guess: true }), thing("Over", { by: "2027-01-10", end: "done" })];
+    expect(lastDays(list, today).map((l) => [l.t.t, l.day, l.choose])).toEqual([["Hay", "2027-01-09", true], ["Hay", "2027-01-12", false]]);
+    expect(guesses(list, today).map((t) => t.t)).toEqual(["Guess"]);
+  });
+  test("what doesn't fit is only what the two sources prove", () => {
+    const d = cal([event(9, 10, 12, "Fair"), event(9, 11, 13, "Vet"), event(9, 11, 13, "Vet", { c: "family", h: true })], { work: [[at(9, 10), at(9, 14)]] });
+    const list = [thing("Late", { by: "2027-01-02" }), thing("Back", { by: "2027-01-20", back: "2027-01-25" }), thing("Open", { by: "2027-01-10" })];
+    const odd = misfits(list, busyOf(d, entries(d)), today, now, (ms) => new Date(ms).toISOString().slice(0, 10));
+    expect(odd.list.map((m) => m.name)).toEqual(["Late", "Back", "Vet and Fair"]);
+    expect(odd.unknown).toBe(1);
+    expect(comesBack(list, today).map((t) => t.t)).toEqual(["Back"]);
+  });
+});
+test("put off past its real last day is not put off, and is said once", () => {
+  const list = [thing("Late", { by: "2027-01-02", back: "2027-01-25" }), thing("Parked", { by: "2027-01-08", when: "parked" }), thing("Rest", { when: "parked" })];
+  expect(comesBack(list, "2027-01-08")).toEqual([]);
+  expect(noDayBack(list, "2027-01-08")).toBe(1);
+  expect(misfits(list, [], "2027-01-08", now, () => "").list.map((m) => [m.name, m.line])).toEqual([["Late", expect.stringMatching(/^Was due .*Still open\.$/)]]);
+  expect(planned([...list, thing("Check-up", { a: "health" })])).toHaveLength(3);
+});
+test("a choice due the day its thing is due is one last day, and a long list names three", () => {
+  const choice = { q: "Which?", opts: [{ t: "One" }, { t: "Two" }], safe: "2027-01-10" };
+  expect(lastDays([thing("Gate", { by: "2027-01-10", choice }), thing("Roof", { by: "2027-01-12", choice })], "2027-01-08").map((l) => [l.t.t, l.choose])).toEqual([["Gate", false], ["Roof", true], ["Roof", false]]);
+  expect([few(["a", "b"], ", "), few(["a", "b", "c", "d", "e"], ", ")]).toEqual(["a, b", "a, b, c, and 2 more"]);
+});

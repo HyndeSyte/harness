@@ -11,7 +11,7 @@ import { asOf, clock, madeWhen, word } from "./time";
 
 const HOUR = 3_600_000;
 // The sender's title for an event it couldn't show, sent as all day: its time isn't known.
-const UNSHOWN = "Something here couldn't be shown";
+export const UNSHOWN = "Something here couldn't be shown";
 
 // One line of a day: an event with the drive to it folded in, or a stretch when work is busy.
 export interface Entry {
