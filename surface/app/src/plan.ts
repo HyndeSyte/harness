@@ -5,7 +5,7 @@
 // everything that has hours was read and stays clear of it; any other is drawn hatched, says why, and is never counted.
 import type { DaysAhead } from "../../shared/calendar";
 import { UNSHOWN, daySpan, dayOf, late, plusDays, todayAt, weekday, type Day, type Entry } from "./calendar";
-import { isAside, isOpen, lastDay, onDay, type One } from "./life";
+import { bindDay, bindLine, isAside, isOpen, onDay, type One } from "./life";
 import { clock, word } from "./time";
 
 const HOUR = 3_600_000;
@@ -259,11 +259,8 @@ export function lastDays(things: readonly One[], today: string): LastDay[] {
   return things
     .filter(isOpen)
     .flatMap((t) => {
-      const safe = t.choice?.safe ?? t.decideBy; // a short one has only the day
-      return [
-        ...((lastDay(t) ?? "") >= today ? [{ t, day: lastDay(t)!, choose: false }] : []),
-        ...(safe && safe >= today && safe !== lastDay(t) && t.said?.act !== "pick" ? [{ t, day: safe, choose: true }] : []),
-      ];
+      const [by, first] = [t.guess ? null : t.by, bindDay(t)];
+      return [...(by && by >= today ? [{ t, day: by, choose: false }] : []), ...(first && first >= today && first !== by ? [{ t, day: first, choose: true }] : [])];
     })
     .sort((a, b) => a.day.localeCompare(b.day) || a.t.t.localeCompare(b.t.t));
 }
@@ -281,8 +278,8 @@ export interface Misfit {
 }
 export function misfits(things: readonly One[], busy: readonly Busy[], today: string, now: Date, dayOfTime: (ms: number) => string): { list: Misfit[]; unknown: number } {
   const open = things.filter(isOpen);
-  const late = open.filter((t) => t.who === "me" && (lastDay(t) ?? today) < today).map((t) => ({ name: t.t, line: `Was due ${onDay(t.by!, today)}. Still open.`, t, e: null }));
-  const after = open.filter((t) => t.back && t.back > today && (lastDay(t) ?? "") >= today && t.back > lastDay(t)!).map((t) => ({ name: t.t, line: `Due ${onDay(t.by!, today)}, but it only comes back ${onDay(t.back!, today)}.`, t, e: null }));
+  const late = open.filter((t) => t.who === "me" && (bindDay(t) ?? today) < today).map((t) => ({ name: t.t, line: `${bindLine(t, today)!.replace(/\.$/, "")}.`, t, e: null }));
+  const after = open.filter((t) => t.back && t.back > today && (bindDay(t) ?? "") >= today && t.back > bindDay(t)!).map((t) => ({ name: t.t, line: `${bindLine(t, today)}, but it only comes back ${onDay(t.back!, today)}.`, t, e: null }));
   const own = busy.filter((b): b is Busy & { e: Entry } => !!b.e && !b.work && b.to > now.getTime());
   const twice: Misfit[] = [];
   own.forEach((b, i) => {

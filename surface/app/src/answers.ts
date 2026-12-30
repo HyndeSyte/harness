@@ -206,8 +206,6 @@ export interface Pending {
   sent: string; // ISO, when he tapped
   state: "sending" | "sent" | "failed";
   failure?: Failure;
-  offer?: Row["offer"]; // the row's own, with its part, to know it by once it has left (src/asks.ts)
-  about?: Row["about"];
   unconfirmed?: boolean; // sent, with no answer from the site: it may not have gone
 }
 

@@ -1,5 +1,5 @@
-// The lock on what is private: health, and whatever on his list or in a question of Cain's isn't marked free of amounts of
-// money (src/sums.ts, src/asks.ts). It opens with the passkey this device already answers with, and Face ID or Windows Hello
+// The lock on what is private: health, whatever on his list isn't marked free of amounts of money (src/sums.ts), and every
+// question of Cain's (src/asks.ts). It opens with the passkey this device already answers with, and Face ID or Windows Hello
 // must have said yes. Open is held in memory only: closing the site or two minutes away from it shuts it again.
 //
 // What it is for: someone holding his phone while it is unlocked. What it is not: a guard on the list itself. The list is

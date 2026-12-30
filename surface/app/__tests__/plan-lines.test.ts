@@ -158,3 +158,16 @@ test("a choice due the day its thing is due is one last day, and a long list nam
   expect(lastDays([thing("Gate", { by: "2027-01-10", choice }), thing("Roof", { by: "2027-01-12", choice })], "2027-01-08").map((l) => [l.t.t, l.choose])).toEqual([["Gate", false], ["Roof", true], ["Roof", false]]);
   expect([few(["a", "b"], ", "), few(["a", "b", "c", "d", "e"], ", ")]).toEqual(["a, b", "a, b, c, and 2 more"]);
 });
+test("a choice's last safe day counts as the last day here too, gone by or before the day it comes back", () => {
+  const today = "2027-01-08";
+  const of = (safe: string) => ({ q: "Which?", opts: [{ t: "One" }, { t: "Two" }], safe });
+  const list = [thing("Gone", { choice: of("2027-01-05"), by: "2027-01-20" }), thing("Bare", { choice: of("2027-01-06") }), thing("Off", { choice: of("2027-01-10"), back: "2027-01-15" }), thing("After", { choice: of("2027-01-14"), by: "2027-01-12" })];
+  for (const l of [list, list.map((t) => hidden(t))])
+    expect(misfits(l, [], today, now, () => "").list.map((m) => m.line)).toEqual([
+      "The last safe day was Tuesday. Due January 20.",
+      "The last safe day was Wednesday.",
+      "Decide by Sunday, but it only comes back January 15.",
+    ]);
+  // A day to choose by that is after the thing's own last day binds nothing.
+  expect(lastDays(list, today).map((l) => [l.t.t, l.day, l.choose])).toEqual([["Off", "2027-01-10", true], ["After", "2027-01-12", false], ["Gone", "2027-01-20", false]]);
+});
