@@ -104,7 +104,10 @@ RUN set -eu; seed=/opt/cain/plugin-seed; pin=/opt/cain/discord/pin.json; \
 # Cain's rules (/opt/cain/settings.json and CLAUDE.md) go to /etc/claude-code, where Claude
 # Code reads managed policy, at every start that runs him as his own user, checked by hash
 # (c1/lock.sh): a container Home Assistant recreates keeps only /data, and the old way of
-# starting, before the first cutover, must run without them.
+# starting, before the first cutover, must run without them. The hash is made here, from the
+# shipped file (own-user review, point 4), so it can't go stale: lock.sh settings-hash.
+RUN sha256sum /opt/cain/settings.json | cut -d' ' -f1 > /opt/cain/settings.sha256 \
+    && chmod 0444 /opt/cain/settings.sha256 && test "$(wc -c < /opt/cain/settings.sha256)" = 65
 
 # No setuid or setgid program can raise him (his session also runs with no_new_privs). The fresh lock of the
 # liveness check (Cain 0.25.3) is checked here too: flock loads from this image's C library, and the lock is
@@ -115,6 +118,6 @@ RUN find / -xdev -type f -perm /6000 -exec chmod ug-s {} + \
 
 LABEL \
     io.hass.type="addon" \
-    io.hass.version="0.35.47" \
+    io.hass.version="0.35.48" \
     org.opencontainers.image.title="Cain" \
     org.opencontainers.image.description="Claude Code answering a private Discord bot"

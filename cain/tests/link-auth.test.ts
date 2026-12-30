@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { linkRoutes, rootFetch } from "../rootfs/opt/cain/link/http";
 import { rig } from "./link-rig";
+import { fakeClock } from "./fake-clock";
 import { CAIN_ROUTES, checkRequest, KEEP_MS, RequestLog, requestId, ROOT_ROUTES, routeAllowed, signRequest, signResponse, SPECIALIST_ROUTES } from "../rootfs/opt/cain/link/auth";
 
 const KEY = "a".repeat(64);
@@ -56,17 +57,20 @@ describe("the request log: each id runs once, across restarts", () => {
     const path = join(mkdtempSync(join(tmpdir(), "reqlog-")), "requests.json");
     const a = new RequestLog(path);
     a.put("f".repeat(32), { at: NOW, state: "received" });
-    expect(new RequestLog(path).get("f".repeat(32), NOW + 1)?.state).toBe("received");
+    expect(new RequestLog(path).get("f".repeat(32))?.state).toBe("received");
     a.put("f".repeat(32), { at: NOW + 5, state: "done", status: 200, body: '{"id":4}' });
-    expect(new RequestLog(path).get("f".repeat(32), NOW + 1000)).toEqual({ at: NOW + 5, state: "done", status: 200, body: '{"id":4}' });
+    expect(new RequestLog(path).get("f".repeat(32))).toMatchObject({ at: NOW + 5, state: "done", status: 200, body: '{"id":4}' });
   });
 
   test("kept 8 days, longer than the specialist retries an operation (7 days), then gone", () => {
-    const log = new RequestLog(null);
+    const c = fakeClock();
+    const log = new RequestLog(null, NOW, undefined, c);
     log.put("f".repeat(32), { at: NOW, state: "done", status: 200, body: "{}" });
     expect(KEEP_MS).toBe(8 * 24 * 3_600_000);
-    expect(log.get("f".repeat(32), NOW + KEEP_MS - 1)).not.toBeNull();
-    expect(log.get("f".repeat(32), NOW + KEEP_MS + 1)).toBeNull();
+    c.pass(KEEP_MS - 1);
+    expect(log.get("f".repeat(32))).not.toBeNull();
+    c.pass(2);
+    expect(log.get("f".repeat(32))).toBeNull();
   });
 });
 
