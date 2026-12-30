@@ -29,8 +29,10 @@ const cap = (n: number) => word(n).replace(/^./, (c) => c.toUpperCase());
 const NAMELESS: Record<CalendarName, string> = { me: "Something of yours", family: "Something on Family", drive: "A drive", school: "A school run" };
 // Words side by side: no case, accents, marks or spacing, with an edge at both ends.
 const plain = (s: string) => ` ${s.normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
-// The list may come with its numbers out, so each is held as written, without its numbers, and as a title without them.
-const forms = (s: string) => [s, without(s, " "), bare(s, true) ?? ""].map(plain).filter((w) => w.trim());
+// The list may come with its numbers out, so each is held as written, without its numbers, a date's too, and as a title
+// without them.
+const bereft = (s: string) => s.replace(/\p{N}+(?:st|nd|rd|th)?/gu, " ");
+const forms = (s: string) => [s, bereft(without(s, " ")), bereft(bare(s, true) ?? "")].map(plain).filter((w) => w.trim());
 export function told(days: DaysAhead, things: readonly One[] | null): DaysAhead {
   if (!things) return { ...days, events: days.events.map((e) => (e.t === UNSHOWN ? e : { ...e, t: NAMELESS[e.c] })) };
   const names = things.filter((t) => t.a === "health").flatMap((t) => [t.t, t.choice?.q ?? ""]).flatMap(forms);

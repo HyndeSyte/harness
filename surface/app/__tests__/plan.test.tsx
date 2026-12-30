@@ -108,10 +108,10 @@ test("an event is named with no amount, and one of Health's not at all", () => {
 test("a Health name is found wherever it stands in a title, however it is written, and never inside a longer word", () => {
   const life = makeLife(mockAt);
   const health = (t: string, over: Partial<Thing> = {}): Thing => ({ ...life.things[0], k: `h-${t}`, choice: undefined, t, a: "health", ...over });
-  const things = [health("Ring about the knee"), health("Dr. Sample"), health("See to it", { choice: { q: "Which made-up brace?", opts: [] } }), health("Pay the clinic for scan 2")];
+  const things = [health("Ring about the knee"), health("Dr. Sample"), health("See to it", { choice: { q: "Which made-up brace?", opts: [] } }), health("Pay the clinic for scan 2"), health("Made-up refill on Jan 12")];
   const base = sampleDays(mockAt);
   const names = (...t: string[]) => told({ ...base, events: t.map((x, i) => ({ k: `e${i}`, t: x, s: "2027-01-06", e: "2027-01-07", c: "me" })) }, things).events.map((e) => e.t);
-  const shut = ["Ring about the knee, 9 AM", "RING  about\u00a0the Knee", "Re: ring about the knee!", "ring about the kn\u200bee", "dr sample", "Lunch, then Dr. Sample (bring card)", "which made-up brace", "Pay the clinic $95 for scan 2", "Pay the clinic for scan"];
+  const shut = ["Ring about the knee, 9 AM", "RING  about\u00a0the Knee", "Re: ring about the knee!", "ring about the kn\u200bee", "dr sample", "Lunch, then Dr. Sample (bring card)", "which made-up brace", "Pay the clinic $95 for scan 2", "Pay the clinic for scan", "Made-up refill on Jan 14th, 9 AM"];
   expect(names(...shut)).toEqual(shut.map(() => "Something private"));
   expect(names("Ring about the kneeler", "Hydr. sampler", "Ring about the hay")).toEqual(["Ring about the kneeler", "Hydr. sampler", "Ring about the hay"]);
   const drive = told({ ...base, events: [{ k: "a", t: "Dr. Sample", s: "2027-01-06T14:00:00Z", e: "2027-01-06T15:00:00Z", c: "me" }, { k: "b", t: "Drive to 5 Sample Road", s: "2027-01-06T13:00:00Z", e: "2027-01-06T14:00:00Z", c: "drive", o: "a" }] }, things);
