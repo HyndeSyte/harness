@@ -23,6 +23,7 @@ export function hatch(x: number, y: number, w: number, h: number, step = 7): str
   return out.join("");
 }
 
+const hours = (n: number) => (n === 1 ? "1 hour" : `${n} hours`);
 export function WeekPlaces({ week, width, shown, onDay }: { week: readonly PlanDay[]; width: number; shown: string | null; onDay: (day: string) => void }) {
   const look = useLook();
   const w = width - NAME;
@@ -63,7 +64,7 @@ export function WeekPlaces({ week, width, shown, onDay }: { week: readonly PlanD
               {slots.map((s) =>
                 s.why ? null : (
                   <Say key={s.from} as="small" color={look.onSun} style={[styles.size, { left: x(s.from) + 8 }]}>
-                    {`${Math.floor((s.to - s.from) / 1_800_000) / 2} hours`}
+                    {hours(Math.floor((s.to - s.from) / 1_800_000) / 2)}
                   </Say>
                 ),
               )}

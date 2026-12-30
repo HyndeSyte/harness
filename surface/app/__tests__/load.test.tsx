@@ -16,7 +16,7 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 let mockLive: Live<Life>;
 jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLive.body && jest.requireActual("../src/life").laid(mockLive.body, [], "2027-01-05") }) }));
 let mockActs: (t: One) => readonly Act[] = () => [];
-jest.mock("../src/acts", () => ({ useActs: () => mockActs }));
+jest.mock("../src/taps", () => ({ useTaps: () => mockActs }));
 
 import Load from "../src/app/load";
 import { shut, unlock } from "../src/lock";
