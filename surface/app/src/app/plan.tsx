@@ -1,8 +1,9 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
-import type { DaysAhead } from "../../../shared/calendar";
-import { CLOCK_WRONG, TOO_OLD, WHY, awayLine, calendarNotice, dayHere, entries, failed, late, longDay, missing, plusDays, times, todayAt, workLine } from "../calendar";
+import type { CalendarName, DaysAhead } from "../../../shared/calendar";
+import { without } from "../amounts";
+import { CLOCK_WRONG, TOO_OLD, UNSHOWN, WHY, awayLine, calendarNotice, dayHere, entries, failed, late, longDay, missing, plusDays, times, todayAt, workLine } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { Note, OldList } from "../components/NoList";
 import { Head, OpenRow, Page, useContent } from "../components/Page";
@@ -17,16 +18,26 @@ import { useThings, type Things } from "../life-now";
 import { useLook } from "../look";
 import { LENGTHS, busyOf, comesBack, guesses, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksSaid } from "../plan";
 import { useSheet } from "../sheet";
-import { bare } from "../sums";
+import { bare, hiddenEvents } from "../sums";
 import { word } from "../time";
 
 const cap = (n: number) => word(n).replace(/^./, (c) => c.toUpperCase());
 
-// The calendar as this page names it: no amount, and nothing his list has under Health. A tap opens the event, whole.
-const told = (days: DaysAhead, things: readonly One[] | null): DaysAhead => {
-  const health = new Set(things?.filter((t) => t.a === "health").map((t) => bare(t.t)));
-  return { ...days, events: days.events.map((e) => { const t = bare(e.t); return { ...e, t: t === null ? "Something with an amount" : health.has(t) ? "Something private" : t }; }) };
-};
+// The calendar as this page names it. Always: no amount (src/sums.ts), and nothing his list has under Health, wherever in a
+// title it stands. Without his list nothing says which titles are Health's, so none is shown: each is only which calendar it
+// is on. Its hours, and so every count and place on the page, stay; a tap opens the event, whole.
+const NAMELESS: Record<CalendarName, string> = { me: "Something of yours", family: "Something on Family", drive: "A drive", school: "A school run" };
+// Words side by side: no case, accents, marks or spacing, with an edge at both ends.
+const plain = (s: string) => ` ${s.normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+// The list may come with its numbers out, so each is held as written, without its numbers, and as a title without them.
+const forms = (s: string) => [s, without(s, " "), bare(s, true) ?? ""].map(plain).filter((w) => w.trim());
+export function told(days: DaysAhead, things: readonly One[] | null): DaysAhead {
+  if (!things) return { ...days, events: days.events.map((e) => (e.t === UNSHOWN ? e : { ...e, t: NAMELESS[e.c] })) };
+  const names = things.filter((t) => t.a === "health").flatMap((t) => [t.t, t.choice?.q ?? ""]).flatMap(forms);
+  const found = new Set(days.events.filter((e) => forms(e.t).some((w) => names.some((n) => w.includes(n)))).map((e) => e.k));
+  // A drive or a school run to one of them is one too.
+  return { ...days, events: hiddenEvents(days.events).map((e) => (found.has(e.k) || found.has(e.o ?? "") ? { ...e, t: "Something private" } : e)) };
+}
 
 // Plan: where a stretch of hours could go this week, how full each week ahead is and why, the last days that don't move, what
 // comes back when, and what doesn't fit. It shows and never holds a place or moves a thing.
@@ -36,7 +47,7 @@ export default function Plan() {
   const now = useNow();
   const { days, state, reason, offline, busy } = calendar;
   const router = useRouter();
-  if (days) return <Whole days={told(days, mine.things)} now={now} mine={mine} note={calendarNotice(days, reason, offline, now)} busy={busy} refresh={calendar.refresh} />;
+  if (days) return <Whole days={told(days, mine.things)} own={new Map(days.events.map((e) => [e.k, e.t]))} now={now} mine={mine} note={calendarNotice(days, reason, offline, now)} busy={busy} refresh={calendar.refresh} />;
   const note = reason === "signin" ? { text: "Your sign-in ran out.", name: "Sign in again", go: reloadPage } : state === "none" ? { text: failed(calendar), name: "Try again", go: () => void calendar.refresh() } : null;
   return (
     <Page finding={state === "opening" ? "Plan" : state === "old" ? TOO_OLD : state === "clock" ? CLOCK_WRONG : "Your calendar isn't here"} sub={WHY[state] ?? null} testID="plan">
@@ -47,7 +58,8 @@ export default function Plan() {
   );
 }
 
-function Whole({ days, now, mine, note, busy, refresh }: { days: DaysAhead; now: Date; mine: Things; note: ReturnType<typeof calendarNotice>; busy: boolean; refresh: () => Promise<void> }) {
+// own: each event's own title, only to tell one from another, never to show.
+function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead; own: ReadonlyMap<string, string>; now: Date; mine: Things; note: ReturnType<typeof calendarNotice>; busy: boolean; refresh: () => Promise<void> }) {
   const look = useLook();
   const router = useRouter();
   const { openEvent } = useSheet();
@@ -149,7 +161,7 @@ function Whole({ days, now, mine, note, busy, refresh }: { days: DaysAhead; now:
           ))}
         </View>
       ) : null}
-      <Dates mine={mine} now={now} held={held} />
+      <Dates mine={mine} now={now} held={held} own={own} />
     </View>
   );
   return (
@@ -173,7 +185,7 @@ function Whole({ days, now, mine, note, busy, refresh }: { days: DaysAhead; now:
 
 const [NEAR, FEW, SOON] = [3, 5, 14]; // places that might work, rows of days, and how many days ahead a thing that comes back is named
 // The days his list gives. None of Health's is here, nor whether it has any: its one row leads to its own page, behind the lock.
-function Dates({ mine, now, held = [] }: { mine: Things; now: Date; held?: ReturnType<typeof busyOf> }) {
+function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: ReturnType<typeof busyOf>; own?: ReadonlyMap<string, string> }) {
   const look = useLook();
   const router = useRouter();
   const goThing = useGoThing();
@@ -190,7 +202,7 @@ function Dates({ mine, now, held = [] }: { mine: Things; now: Date; held?: Retur
   const rest = noDayBack(list, today);
   const noDay = `${cap(rest)} with no day to come back`;
   const around = guesses(list, today);
-  const odd = misfits(list, held, today, now, dayHere);
+  const odd = misfits(list, held, today, now, dayHere, own);
   const row = (key: string, t: One, line: string, last: boolean, under?: string) =>
     <OpenRow key={key} name={t.t} line={line} under={under} last={last} onPress={() => goThing(t)} testID={key} />;
   const who = (t: One) => (t.who === "me" ? "Yours" : t.who === "cain" ? "Cain has it" : `With ${t.whom ?? "someone else"}`);

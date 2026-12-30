@@ -1118,7 +1118,9 @@ older `/area/<id>` pages stay, reached from what Cain is doing.
 - With a calendar unread, or an old copy, no week is said to be all there is: "but some may be missing".
 - **Health** is one row that leads to its own page, always there, whatever it holds. Nothing here says it has a day, a count or a
   regular job, locked or open. A money thing is named with its amounts taken out, as on Load, and so is what is on the calendar;
-  an event named as a Health thing is only "Something private" there, and a tap on it opens the event whole.
+  an event with a Health thing's name anywhere in its title is only "Something private" there, and so is a drive to it. While his
+  list isn't there (still opening, missing or failed) nothing says which those are, so no title shows: each is "Something of yours",
+  "Something on Family", "A drive" or "A school run", with its hours. A tap opens the event whole.
 - It holds no place and books nothing yet, so it has no button for that.
 
 ### Money and home, and one room

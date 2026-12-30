@@ -18,7 +18,7 @@ const mockEvent = jest.fn();
 const mockThing = jest.fn();
 jest.mock("../src/sheet", () => ({ useSheet: () => ({ openEvent: mockEvent, openThing: mockThing }) }));
 
-import PlanPage from "../src/app/plan";
+import PlanPage, { told } from "../src/app/plan";
 
 const rest = { reason: null, offline: false, busy: false, refresh: async () => {} };
 const show = (calendar: Partial<Calendar> = {}, life: Partial<Live<Life>> = {}) => {
@@ -104,6 +104,42 @@ test("an event is named with no amount, and one of Health's not at all", () => {
   expect(text("day")).toContain("Pay the made-up shop");
   expect(text("day")).toContain("Something private");
   expect(document.body.textContent).not.toMatch(/850|knee/);
+});
+test("a Health name is found wherever it stands in a title, however it is written, and never inside a longer word", () => {
+  const life = makeLife(mockAt);
+  const health = (t: string, over: Partial<Thing> = {}): Thing => ({ ...life.things[0], k: `h-${t}`, choice: undefined, t, a: "health", ...over });
+  const things = [health("Ring about the knee"), health("Dr. Sample"), health("See to it", { choice: { q: "Which made-up brace?", opts: [] } }), health("Pay the clinic for scan 2")];
+  const base = sampleDays(mockAt);
+  const names = (...t: string[]) => told({ ...base, events: t.map((x, i) => ({ k: `e${i}`, t: x, s: "2027-01-06", e: "2027-01-07", c: "me" })) }, things).events.map((e) => e.t);
+  const shut = ["Ring about the knee, 9 AM", "RING  about\u00a0the Knee", "Re: ring about the knee!", "ring about the kn\u200bee", "dr sample", "Lunch, then Dr. Sample (bring card)", "which made-up brace", "Pay the clinic $95 for scan 2", "Pay the clinic for scan"];
+  expect(names(...shut)).toEqual(shut.map(() => "Something private"));
+  expect(names("Ring about the kneeler", "Hydr. sampler", "Ring about the hay")).toEqual(["Ring about the kneeler", "Hydr. sampler", "Ring about the hay"]);
+  const drive = told({ ...base, events: [{ k: "a", t: "Dr. Sample", s: "2027-01-06T14:00:00Z", e: "2027-01-06T15:00:00Z", c: "me" }, { k: "b", t: "Drive to 5 Sample Road", s: "2027-01-06T13:00:00Z", e: "2027-01-06T14:00:00Z", c: "drive", o: "a" }] }, things);
+  expect(drive.events.map((e) => e.t)).toEqual(["Something private", "Something private"]);
+});
+test.each(["opening", "none", "stopped", "nokey", "off"] as const)("while his list is %s no title is shown or said, and the page still says when", (state) => {
+  const days = sampleDays(mockAt);
+  const events = days.events.map((e, i) => ({ ...e, t: `Zebra ${i} knee` }));
+  show({ days: { ...days, events } }, { state, body: null });
+  tap("day-2027-01-06");
+  expect(document.documentElement.outerHTML).not.toMatch(/zebra|knee/i);
+  expect(text("day")).toMatch(/Something of yours|Something on Family/);
+  expect(text("day")).toMatch(/\d (AM|PM)/);
+  expect(text("finding")).toMatch(/places? for three hours/);
+  expect(screen.getByTestId("weeks")).toBeTruthy();
+});
+test("two things at one time are still said to be when neither can be named, and one held on both calendars is still one", () => {
+  const days = sampleDays(mockAt);
+  const on = (k: string, t: string, c: "me" | "family" = "me") => ({ k, t, c, h: c === "family" || undefined, s: "2027-01-09T08:00:00Z", e: "2027-01-09T10:00:00Z" });
+  const odd = (...events: ReturnType<typeof on>[]) => {
+    show({ days: { ...days, tz: "UTC", events: events.map(({ h, ...e }) => (h ? { ...e, h } : e)) } }, { state: "none", body: null });
+    const said = screen.queryByTestId("odd-0")?.textContent ?? null;
+    cleanup();
+    return said;
+  };
+  expect(odd(on("a", "Zebra"), on("b", "Lion"))).toMatch(/^Two things on your calendar/);
+  expect(odd(on("a", "Zebra"), on("b", "Lion", "family"))).toMatch(/^Something on Family and something of yours/);
+  expect(odd(on("a", "Zebra"), on("b", "Zebra", "family"))).toBeNull();
 });
 test("a place of one hour says so", () => {
   const days = sampleDays(mockAt);

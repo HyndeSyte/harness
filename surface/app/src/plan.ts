@@ -269,24 +269,25 @@ export const comesBack = (things: readonly One[], today: string) => things.filte
 export const noDayBack = (things: readonly One[], today: string) => things.filter((t) => isOpen(t) && isAside(t, today) && !t.back).length;
 
 // What doesn't fit, only where the two sources prove it: a day already gone by, a last day that falls before the thing comes
-// back, and two things at one time. Work is left out of that last one: a personal thing is often held on the work calendar too. For what is due with no hours, that it can't be told.
+// back, and two things at one time (told apart by their own `titles`, since two can be shown under one neutral name). Work is left out of that last one: a personal thing is often held on the work calendar too. For what is due with no hours, that it can't be told.
 export interface Misfit {
   name: string;
   line: string;
   t: One | null;
   e: Entry | null;
 }
-export function misfits(things: readonly One[], busy: readonly Busy[], today: string, now: Date, dayOfTime: (ms: number) => string): { list: Misfit[]; unknown: number } {
+export function misfits(things: readonly One[], busy: readonly Busy[], today: string, now: Date, dayOfTime: (ms: number) => string, titles: ReadonlyMap<string, string> = new Map()): { list: Misfit[]; unknown: number } {
   const open = things.filter(isOpen);
   const late = open.filter((t) => t.who === "me" && (lastDay(t) ?? today) < today).map((t) => ({ name: t.t, line: `Was due ${onDay(t.by!, today)}. Still open.`, t, e: null }));
   const after = open.filter((t) => t.back && t.back > today && (lastDay(t) ?? "") >= today && t.back > lastDay(t)!).map((t) => ({ name: t.t, line: `Due ${onDay(t.by!, today)}, but it only comes back ${onDay(t.back!, today)}.`, t, e: null }));
   const own = busy.filter((b): b is Busy & { e: Entry } => !!b.e && !b.work && b.to > now.getTime());
   const twice: Misfit[] = [];
+  const called = ({ e }: { e: Entry }) => titles.get(e.k) ?? e.title;
   own.forEach((b, i) => {
-    const x = own.slice(0, i).find((o) => o.to > b.from && o.e.title !== b.e.title);
-    const name = x && `${b.e.title} and ${x.e.title}`;
+    const x = own.slice(0, i).find((o) => o.to > b.from && called(o) !== called(b));
+    const name = x && (x.e.title === b.e.title ? "Two things on your calendar" : `${b.e.title} and ${x.e.title.replace(/^Something (?=of|on|private|with)/, "something ")}`);
     // One thing held on both his calendars is one.
-    if (x && name && !own.slice(0, i).some((o) => o.from === b.from && o.e.title === b.e.title)) twice.push({ name, line: `At the same time ${onDay(dayOfTime(b.from), today)}, ${short(b.from)}.`, t: null, e: b.e });
+    if (x && name && !own.slice(0, i).some((o) => o.from === b.from && called(o) === called(b))) twice.push({ name, line: `At the same time ${onDay(dayOfTime(b.from), today)}, ${short(b.from)}.`, t: null, e: b.e });
   });
   return { list: [...late, ...after, ...twice], unknown: lastDays(things, today).filter((l) => !l.choose && l.t.who === "me" && !l.t.time && l.day <= plusDays(today, 6)).length };
 }
