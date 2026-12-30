@@ -13,6 +13,8 @@ import { byLine, dayWord, sorted } from "./owed";
 import { word, words } from "./time";
 
 export const AREA_NAMES: Record<AreaId, string> = { family: "Family", work: "Work", farm: "Farm", money: "Money", home: "Home", health: "Health", self: "Yourself", cain: "Cain" };
+export const PRIVATE_ASK = "Something private needs your answer";
+export const PLAIN_ASK = "A question from Cain"; // one whose part of his life can't be looked up here
 export const isPrivate = (a: AreaId) => a === "money" || a === "health";
 
 // --- his answers, laid over ---------------------------------------------------------------------------------
@@ -270,7 +272,7 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
   const week = plusDays(today, 7);
   const rank = (due: string | null, other: number) => (due && due >= today && due <= week ? 0 : due && due < today ? 1 : other);
   // A question about his health keeps its words where they are asked: here it is only that there is one.
-  const out: Ranked[] = asks.map((a) => ({ id: `ask-${a.id}`, from: "ask", ref: a.id, title: a.area === "health" ? "Something private needs your answer" : a.title, line: null, due: null, aloud: a.area && !isPrivate(a.area) ? a.title : "A question from Cain", rank: 2 }));
+  const out: Ranked[] = asks.map((a) => ({ id: `ask-${a.id}`, from: "ask", ref: a.id, title: a.area === "health" ? PRIVATE_ASK : a.title, line: null, due: null, aloud: a.area && !isPrivate(a.area) ? a.title : PLAIN_ASK, rank: 2 }));
   const shut = new Map<AreaId, Ranked>();
   for (const t of things) {
     // Answered here already, or not his move, or nothing about it is near.

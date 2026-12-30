@@ -75,6 +75,23 @@ export function LockedSums({ of }: { of: readonly One[] }) {
   );
 }
 
+// In place of a question that is shut (useShut in src/asks.ts): that there is one, and the button.
+export function PrivateAsk({ name }: { name: string }) {
+  const look = useLook();
+  const { words, button } = useDoor();
+  return (
+    <View testID="private-ask" style={[styles.sums, { backgroundColor: look.soft, marginTop: 0 }]}>
+      <Say as="strong">{name}</Say>
+      {words ? (
+        <Say as="quiet" color={look.mute} role="status">
+          {words}
+        </Say>
+      ) : null}
+      <View style={styles.act}>{button}</View>
+    </View>
+  );
+}
+
 // A sheet's content, or the lock in its place. What it hides is not even built until the lock is open.
 export function Behind({ area, children }: { area: string | null | undefined; children: () => ReactNode }) {
   const lock = useLock();

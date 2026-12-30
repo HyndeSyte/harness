@@ -2,6 +2,8 @@ import { StyleSheet, View } from "react-native";
 import { useSaw } from "../components/Alerts";
 import { AnswerBlock } from "../components/Answer";
 import { Empty, MoreCard, NeedCard, Section, WaitCard } from "../components/Parts";
+import { PrivateAsk } from "../components/Lock";
+import { useShut } from "../asks";
 import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
 import { askId, liveAsks, moreAsks, needCount, needsYou, things } from "../model";
@@ -12,8 +14,9 @@ const waitingLine = (n: number) => (n ? `${things(n).charAt(0).toUpperCase()}${t
 // Every thing that needs him, when Home has more than it shows.
 export default function NeedsYou() {
   const state = useBoard();
+  const shut = useShut(state.board);
   const { openItem, openTalk } = useSheet();
-  useSaw(state.board ? liveAsks(state.board).map(askId) : []);
+  useSaw(state.board ? liveAsks(state.board).filter((w) => !shut(w)).map(askId) : []);
   return (
     <Screen state={state} barTitle="Needs you" heading={() => "Needs you"} sub={(b) => waitingLine(needCount(b))} testID="needs-you">
       {(board) => {
@@ -26,15 +29,15 @@ export default function NeedsYou() {
           <>
             <Section title="Waiting on you" need={live.length + more + asks.length > 0} testID="sec-all-needs" />
             <View style={styles.cards}>
-              <AnswerBlock rows={live} results={board.answers} now={state.now} clear />
+              <AnswerBlock rows={live} results={board.answers} now={state.now} shut={shut} clear />
               {live.length + more + asks.length ? (
                 <>
                   {live.map((w) => (
-                    <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
+                    shut(w) ? <PrivateAsk key={w.link} name={shut(w)!} /> : <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
                   ))}
                   {more && board.dmLink ? <MoreCard count={more} link={board.dmLink} /> : null}
                   {asks.map((i) => (
-                    <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
+                    shut({ text: i.title, item: i.id }) ? <PrivateAsk key={i.id} name={shut({ text: i.title, item: i.id })!} /> : <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
                   ))}
                 </>
               ) : (

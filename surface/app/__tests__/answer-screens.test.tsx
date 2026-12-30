@@ -18,6 +18,8 @@ const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGo
 jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
 let mockState: BoardState;
 // The board and the app's one clock (a row reads only the clock: useNow).
+// A site with no life list: what a question shows while one is unread is lock.test.tsx's.
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: "off", body: null }, things: null }) }));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 
 import Home from "../src/app/cain";

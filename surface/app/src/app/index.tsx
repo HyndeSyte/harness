@@ -4,6 +4,7 @@ import { Linking, StyleSheet, View } from "react-native";
 import type { Act } from "../acts";
 import { useAloud } from "../aloud";
 import { useAnswering } from "../answering";
+import { PART, askArea, useShut } from "../asks";
 import { directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { AlertNotes, useSaw } from "../components/Alerts";
@@ -17,15 +18,12 @@ import { useBoard } from "../data";
 import { useGoThing } from "../go";
 import { FIRST, goodFor, moreLine, needs, oneEach, restful, dueLine, type Need, type Waiting } from "../life";
 import { useThings } from "../life-now";
-import { useLook, type AreaId } from "../look";
+import { useLook } from "../look";
 import { askId, liveAsks, moreAsks, moreLine as moreInDiscord, needsYou, toDoLine } from "../model";
+import { bare, hasSum, hide, titled } from "../sums";
 import { useOwed } from "../owed-live";
 import { useSheet } from "../sheet";
-import type { Item } from "../snapshot";
 import { needsHead, skyOf, spoken, troubleOf, uncheckedLine } from "../today";
-
-// The board's areas that are one of the nine parts of his life. Any other is not known here.
-const PART: Partial<Record<Item["area"], AreaId>> = { farm: "farm", family: "family", home: "home", vehicles: "home", money: "money", health: "health" };
 
 // Today: when to leave and for what, his day as a strip, and what needs him. Each part stands without the others: with no
 // calendar it opens on what needs him, and with no list it still says when to leave.
@@ -41,6 +39,7 @@ export default function Today() {
   const goThing = useGoThing();
   const { two } = useContent();
   const aloud = useAloud();
+  const behind = useShut(state.board);
   const [all, setAll] = useState(false);
   const { board, now } = state;
   const days = calendar.days;
@@ -49,12 +48,15 @@ export default function Today() {
   // What waits on him, from everywhere it can. His own list, when this device has it, is what the older list was.
   const rows = board ? liveAsks(board) : [];
   const older = board && !things ? needsYou(board) : [];
-  const areaOf = (words: string) => (things ?? []).find((t) => t.t === words || t.choice?.q === words)?.a;
-  const asks: Waiting[] = rows.map((r) => ({ id: askId(r), title: r.text, area: areaOf(r.text) ?? PART[board!.items.find((i) => i.id === r.item)?.area ?? "else"] }));
-  asks.push(...older.map((i) => ({ id: i.id, title: board!.asks?.[i.id]?.question ?? i.title, area: PART[i.area] })));
+  // No amount of money is on this page or read out from it, whoever wrote the line (src/sums.ts).
+  const said = [
+    ...rows.map((r) => ({ id: askId(r), text: r.text, area: askArea(r, board, things), shut: behind(r) })),
+    ...older.map((i) => ({ id: i.id, text: board!.asks?.[i.id]?.question ?? i.title, area: PART[i.area], shut: behind({ text: i.title, item: i.id }) })),
+  ];
+  const asks: Waiting[] = said.map((a) => ({ id: a.id, title: a.shut ?? titled(a.text), area: a.area }));
   // Mail he may have answered since is not said to need him.
   const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
-  const list = oneEach(needs({ things: things ?? [], asks, mail, today }), things ?? [], asks);
+  const list = oneEach(needs({ things: things ?? [], asks, mail, today }), things ?? [], asks).map((n) => ({ ...n, title: titled(n.title), line: n.line && (bare(n.line) ?? hide(n.line)) }));
   // What could hold something for him and wasn't looked at, or is more than a day old. A part this site doesn't have is none.
   const missed = [
     (!board || (state.condition !== "ready" && state.condition !== "stale")) && "Cain's questions",
@@ -64,9 +66,12 @@ export default function Today() {
   const unchecked = uncheckedLine(missed);
   const known = !!board || !!things;
   const shown = all ? list : list.slice(0, FIRST);
-  const seen = new Set(shown.map((n) => n.ref));
-  const shut = new Set(asks.filter((a) => a.area === "health").map((a) => a.id));
-  useSaw(rows.map(askId).filter((id) => seen.has(id) && !shut.has(id)));
+  const shut = new Set(said.filter((a) => a.shut || a.area === "health").map((a) => a.id));
+  const summed = new Set(said.filter((a) => hasSum(a.text)).map((a) => a.id));
+  // Neither a question of health nor one with its amount out of sight is answered here: it opens where it is whole.
+  const cut = (n: Need) => n.from === "ask" && (shut.has(n.ref) || summed.has(n.ref));
+  const seen = new Set(shown.filter((n) => !cut(n)).map((n) => n.ref));
+  useSaw(rows.map(askId).filter((id) => seen.has(id)));
 
   const none = days ? null : homeRow(calendar, now, answering.phase, settable(answering));
   const why = none && [none.title === "Your calendar" ? null : `${none.title}.`, none.line].filter(Boolean).join(" ");
@@ -77,12 +82,9 @@ export default function Today() {
   const more = board ? moreAsks(board) : 0;
 
   const open = (n: Need): (() => void) | undefined => {
+    if (shut.has(n.ref) || (cut(n) && rows.some((r) => askId(r) === n.ref))) return () => router.push("/needs-you");
     if (n.from === "mail") return () => router.push("/owed");
     if (n.from === "private") return () => router.push(`/part/${n.ref}`);
-    if (n.from === "ask" && shut.has(n.ref)) {
-      const item = older.find((i) => i.id === n.ref);
-      return item && board ? () => openItem(item, board) : () => router.push("/needs-you");
-    }
     const t = n.from === "thing" ? things?.find((x) => x.k === n.ref) : undefined;
     return t && (() => goThing(t));
   };
@@ -91,14 +93,16 @@ export default function Today() {
     const item = n.from === "ask" && board && !shut.has(n.ref) ? older.find((i) => i.id === n.ref) : undefined;
     if (!item || !board) return [];
     const ask = board.asks?.[item.id];
+    const more = { name: "See more", label: `See more: ${titled(item.title)}`, onPress: () => openItem(item, board) };
+    if (cut(n) || (ask && hasSum(ask.reply))) return [more];
     return [
-      { name: ask?.reply ?? "Answer Cain", label: ask ? undefined : `Answer Cain about ${item.title}`, onPress: () => openTalk(item, ask?.replyText) },
-      { name: "See more", label: `See more: ${item.title}`, onPress: () => openItem(item, board) },
+      { name: ask?.reply ?? "Answer Cain", label: ask ? undefined : `Answer Cain about ${titled(item.title)}`, onPress: () => openTalk(item, ask?.replyText) },
+      more,
     ];
   };
   const withLine = (n: Need): Need => {
     const item = n.from === "ask" ? older.find((i) => i.id === n.ref) : undefined;
-    return item ? { ...n, line: toDoLine(item, now) } : n;
+    return item ? { ...n, line: hide(toDoLine(item, now)) } : n;
   };
   const rest = list.slice(FIRST);
   const good = sky.empty && things ? goodFor(things, list, today) : [];
@@ -112,9 +116,9 @@ export default function Today() {
           {unchecked}
         </Say>
       ) : null}
-      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow /> : null}
+      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} shut={behind} gapBelow /> : null}
       {shown.map((n, i) => (
-        <NeedRow key={n.id} need={withLine(n)} row={n.from === "ask" && !shut.has(n.ref) ? rows.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} acts={actsOf(n)} last={i === shown.length - 1 && !rest.length} />
+        <NeedRow key={n.id} need={withLine(n)} row={n.from === "ask" && !cut(n) ? rows.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} acts={actsOf(n)} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
       {more && board?.dmLink ? <OpenRow name={moreInDiscord(more)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
@@ -168,7 +172,7 @@ export default function Today() {
       act={
         <View style={styles.acts}>
           {sky.place ? <Button name="Directions" kind="sun" label={`Directions to ${sky.place}`} onPress={() => void Linking.openURL(directions(sky.place!)).catch(() => undefined)} testID="directions" /> : null}
-          {aloud && !waiting ? <Button name={aloud.on ? "Stop" : "Read out"} kind="sky" label={aloud.on ? "Stop reading" : "Read this page out"} onPress={() => aloud.toggle(words())} testID="read-out" /> : null}
+          {aloud && !waiting ? <Button name={aloud.on ? "Stop" : "Read out"} kind="sky" label={aloud.on ? "Stop reading" : "Read this page out"} onPress={() => aloud.toggle(hide(words()))} testID="read-out" /> : null}
         </View>
       }
       picture={sky.day ? <DayStrip day={sky.day} now={now} onPress={() => router.push("/days")} /> : null}

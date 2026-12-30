@@ -20,7 +20,7 @@ let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 let mockLife: Life | null = null;
 let mockLive: unknown = null;
-jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLife && jest.requireActual("../src/life").laid(mockLife, [], "2027-01-05") }) }));
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive ?? { state: "off", body: null }, things: mockLife && jest.requireActual("../src/life").laid(mockLife, [], "2027-01-05") }) }));
 
 import Today from "../src/app/index";
 import { SheetProvider } from "../src/sheet";
@@ -164,6 +164,23 @@ const show = (days: DaysAhead | null, { cal = {}, board = {}, life = null, live 
 };
 
 describe("the page", () => {
+  test("no amount of money is on it: a question with one opens where it is whole, and isn't answered here", () => {
+    const row = (n: number, text: string) => ({ text, link: `https://discord.com/channels/@me/100/20${n}`, posted: now.toISOString(), item: null });
+    show(daysOf([]), { board: { board: { ...toBoard(makeFixture(now)), waiting: [row(1, "Pay the made-up shop $1,250 today?"), row(2, "Is the made-up plan right?")] } }, life: { v: 1, made, tz: "UTC", things: [], duties: [], more: 0 } });
+    expect(document.body.innerHTML).not.toMatch(/\$|1,250/);
+    mockPush.mockClear();
+    act(() => void fireEvent.click(screen.getByText("Pay the made-up shop today?")));
+    expect(mockPush).toHaveBeenCalledWith("/needs-you");
+  });
+  test("with no list here to check it against, a question isn't shown or read out: only that there is one, which opens where the lock is", () => {
+    const row = { text: "Is the made-up plan right?", link: "https://discord.com/channels/@me/100/203", posted: now.toISOString(), item: null };
+    const board = { board: { ...toBoard(makeFixture(now)), items: [], waiting: [row] } };
+    show(daysOf([]), { board, life: null, live: { state: "none", body: null } });
+    expect(document.body.innerHTML).not.toContain("made-up plan");
+    mockPush.mockClear();
+    act(() => void fireEvent.click(screen.getByText("A question from Cain")));
+    expect(mockPush).toHaveBeenCalledWith("/needs-you");
+  });
   test("a drive: directions, the strip that opens the day, and what needs him under it", () => {
     show(daysOf(withDrive));
     expect(text("finding")).toBe("Leave by 10:00 AM for Thing a");

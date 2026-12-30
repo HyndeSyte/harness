@@ -9,6 +9,8 @@ import { AlertNotes, Alerts, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
 import { QuietRow } from "../components/Owed";
 import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile, WaitCard } from "../components/Parts";
+import { PrivateAsk } from "../components/Lock";
+import { useShut } from "../asks";
 import { Screen } from "../components/Screen";
 import { FontScale } from "../components/Text";
 import { useBoard } from "../data";
@@ -26,6 +28,7 @@ import { longDate } from "../time";
 // present even when empty. Whether alerts are on for this device comes last.
 export default function Cain() {
   const state = useBoard();
+  const shut = useShut(state.board);
   const router = useRouter();
   const { openItem, openTalk } = useSheet();
   const calendar = useCalendar();
@@ -38,7 +41,7 @@ export default function Cain() {
   // Sized from the width Screen gives its content (less its hairlines and the safe-area insets).
   const { twoUp, main, side: sideW, tileW } = homeLayout(width, contentWidth(width, true, useSafeAreaInsets()), useContext(FontScale));
   const cardsShown = twoUp ? CARDS_ON_DESKTOP : CARDS_ON_HOME;
-  useSaw(state.board ? liveAsks(state.board).slice(0, cardsShown).map(askId) : []);
+  useSaw(state.board ? liveAsks(state.board).slice(0, cardsShown).filter((w) => !shut(w)).map(askId) : []);
   return (
     <Screen state={state} home heading={(b) => stateLine(b, state.now)} sub={() => longDate(state.now)} testID="home">
       {(board) => {
@@ -59,14 +62,14 @@ export default function Cain() {
         const needs = (
           <>
             <Section title="Needs you" need={total > 0} testID="sec-needs" />
-            <AnswerBlock rows={live} results={board.answers} now={state.now} gapBelow />
+            <AnswerBlock rows={live} results={board.answers} now={state.now} shut={shut} gapBelow />
             {total ? (
               <View style={styles.cards}>
                 {liveShown.map((w) => (
-                  <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
+                  shut(w) ? <PrivateAsk key={w.link} name={shut(w)!} /> : <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
                 ))}
                 {asks.slice(0, cardsShown - liveShown.length).map((i) => (
-                  <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
+                  shut({ text: i.title, item: i.id }) ? <PrivateAsk key={i.id} name={shut({ text: i.title, item: i.id })!} /> : <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
                 ))}
                 {total > cardsShown ? (
                   <LinkRow

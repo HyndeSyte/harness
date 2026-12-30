@@ -5,6 +5,7 @@ import type { Answering } from "../src/answering";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import { lanes } from "../src/life";
 import { AWAY_MS, isLocked, prove, saysYes, shut, unlock } from "../src/lock";
+import { needsYou } from "../src/model";
 import { toBoard } from "../src/snapshot";
 
 // The lock: what opens it, what never does, when it shuts, and that nothing behind it is on the page before then.
@@ -12,16 +13,19 @@ let mockK = "";
 let mockPath = "";
 jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({ k: mockK, id: "health" }), usePathname: () => mockPath, Redirect: () => null }));
 const mockNow = new Date(2027, 0, 5, 9, 0);
-const mockBoard = toBoard(makeFixture(mockNow));
+let mockBoard = toBoard(makeFixture(mockNow));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));
 const mockLife = makeLife(mockNow);
-jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: "open", body: mockLife, reason: null, offline: false, busy: false, refresh: async () => {} }, things: mockLife.things }) }));
+let mockNone = false; // no list on this device
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: mockNone ? "none" : "open", body: mockNone ? null : mockLife, reason: null, offline: false, busy: false, refresh: async () => {} }, things: mockNone ? null : mockLife.things }) }));
 let mockDoor: Partial<Answering> = { phase: "ready", prove: null };
 jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering"), useAnswering: () => ({ ...jest.requireActual("../src/answering").ANSWERING_OFF, ...mockDoor }) }));
 
 import Area from "../src/app/area/[id]";
 import AsidePage from "../src/app/aside/[id]";
 import Decide from "../src/app/decide/[k]";
+import Cain from "../src/app/cain";
+import NeedsYou from "../src/app/needs-you";
 import Part from "../src/app/part/[id]";
 import { LockWatch } from "../src/components/Lock";
 import { ThingSheet } from "../src/components/Thing";
@@ -112,6 +116,35 @@ test.each(Object.keys(PAGES))("%s: nothing of it is on the page until the lock o
   await press();
   expect(locked()).toBe(false);
   expect(screen.queryByTestId("unlock")).toBeNull();
+});
+test.each([["the page of what needs him", () => <NeedsYou />], ["Cain's page", () => <Cain />]])("%s: a question about his health is only that there is one until the lock opens", async (_, page) => {
+  const was = mockBoard;
+  const link = (n: number) => `https://discord.com/channels/@me/111111111111111111/22222222222222222${n}`;
+  const posted = mockNow.toISOString();
+  const item = { ...needsYou(was)[0], id: "h1", title: "Ring about the knee", area: "health" as const };
+  mockBoard = { ...was, items: [item], waiting: [{ text: one.t, link: link(1), posted, item: null }, { text: "Which hay to buy?", link: link(2), posted, item: null }] };
+  render(<SafeAreaProvider><ToastProvider><SheetProvider>{page()}</SheetProvider></ToastProvider></SafeAreaProvider>);
+  const all = () => document.documentElement.outerHTML;
+  expect(screen.getAllByText("Something private needs your answer")).toHaveLength(2);
+  expect(all()).toContain("Which hay to buy?");
+  for (const s of [one.t, item.title, link(1)]) expect(all()).not.toContain(s);
+  await act(async () => void fireEvent.click(screen.getAllByTestId("unlock")[0]));
+  expect(screen.queryByText("Something private needs your answer")).toBeNull();
+  for (const s of [one.t, item.title]) expect(all()).toContain(s);
+  mockBoard = was;
+});
+test("with no list here, a question whose part of life isn't known is only that there is one, until the lock opens", async () => {
+  const was = mockBoard;
+  const ask = (text: string, n: number, item: string | null) => ({ text, link: `https://discord.com/channels/@me/111111111111111111/22222222222222222${n}`, posted: mockNow.toISOString(), item });
+  mockNone = true;
+  mockBoard = { ...was, items: [{ ...needsYou(was)[0], id: "f1", title: "Which hay to buy?", area: "farm" }], waiting: [ask("Ring about the knee?", 1, null), ask("Which hay to buy?", 2, "f1")] };
+  render(<SafeAreaProvider><ToastProvider><SheetProvider><NeedsYou /></SheetProvider></ToastProvider></SafeAreaProvider>);
+  expect(screen.getAllByText("A question from Cain")).toHaveLength(1);
+  expect(document.documentElement.outerHTML).not.toContain("knee");
+  expect(document.documentElement.outerHTML).toContain("Which hay to buy?");
+  await act(async () => void fireEvent.click(screen.getByTestId("unlock")));
+  expect(document.documentElement.outerHTML).toContain("Ring about the knee?");
+  [mockNone, mockBoard] = [false, was];
 });
 test("money's things stay open; only health is behind it", () => {
   expect(["health", "money", "farm", null, undefined].map(isLocked)).toEqual([true, false, false, false, false]);

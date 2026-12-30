@@ -1080,8 +1080,12 @@ plain cover hides the page, so the phone's app switcher has only that to picture
 - **It doesn't protect** the list itself. The device opens the sealed list with its own key before the lock is asked, so
   someone who can run code in his browser or take its unlocked key store gets past it. The passkey's signature isn't checked
   (its public key is kept at home, and only this page asked), so it is a door on the page, not a second key on the data.
-- **Outside it:** a health matter that shows on the older pages (the board's lists and cards, the calendar, his mail), which have
-  their own rules; a screenshot; and the word "health" in the address of the page itself.
+- **A question about his health** is only "Something private needs your answer" with the button, on every page that lists questions
+  (`app/src/asks.ts`). It is one when his own list has the same words under Health, or the board's row it hangs on is Health's. A
+  question with neither can't be told apart, so it shows. With no list read here to check against, it is only "A question from
+  Cain" with the button. That can leave one unreadable on a device with neither a list nor a passkey; Discord still has it.
+- **Outside it:** a health matter that shows in the older pages' lists of what is in motion, late or planned, the calendar and his
+  mail, which have their own rules; a screenshot; and the word "health" in the address of the page itself.
 
 ### A part's page, and what is set aside
 
@@ -1117,11 +1121,12 @@ The words and the lines are worked out in `app/src/house.ts` from the sealed rea
 A title, a row's line or an option never has a bracket: `bare` drops the amount and the words that only led to it ("Sample plan:
 $7 or $9" is "Sample plan"), and `titled` falls back to the next step, then to "A money choice". Only a page that asks (`useThings(true)`)
 gets them, and only while the lock is open: `/part/money`, a thing's own sheet and its decision. Each has a "The amounts are locked" card with
-the button. Today, Load and `/house` never ask, so nothing they show or read out has one, open or not.
+the button. Today, Load and `/house` never ask, so nothing they show or read out has one, open or not. On Today that
+covers Cain's questions too, and one with an amount in it opens on `/needs-you`, where it is whole, instead of being answered.
 
 - `/part/money` is what is to decide, then bills and other days, then the rest of his, what Cain has, and what else on
   the list has a cost (never a Health thing). It adds nothing up, and says that balances and spending aren't there.
-- **Outside it:** a question of Cain's (on Today too), the calendar, his mail, Cain's answers and the older pages show what was written, amounts and all. An amount in words
+- **Outside it:** the calendar, his mail, Cain's answers and the older pages show what was written, amounts and all. An amount in words
   ("four hundred") is only caught in a `cost`.
 
 ### The look

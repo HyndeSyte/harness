@@ -1,11 +1,14 @@
 // Answering from the site, as drawn: the one-time set-up ("Answer from here"), a row's choice buttons and
 // its answer's line, "Clear these" for a choice several rows offer, and the lines of answers whose rows have
 // left. Plain words only; every control is at least 44 points tall (Press).
+import type { Shut } from "../asks";
 import { StyleSheet, View } from "react-native";
 import { batchGroups, gone, rowStatus, statusOf, type Enrollment, type Group } from "../answers";
 import { useAnswering, type Answering } from "../answering";
 import type { AnswerResult, Row } from "../snapshot";
 import { RADIUS, TAP_MAIN, elevate, useTheme } from "../theme";
+import { bare, titled } from "../sums";
+import { PLAIN_ASK, PRIVATE_ASK } from "../life";
 import { Press } from "./Press";
 import { T } from "./Text";
 
@@ -202,7 +205,8 @@ export function ClearCard({ rows, results, now }: { rows: readonly Row[]; result
 }
 
 // Answers sent from here whose rows have left (answered, or gone), each with its line, for a little while.
-export function AnsweredCard({ rows, results, now }: { rows: readonly Row[]; results?: readonly AnswerResult[]; now: Date }) {
+// Today shows this too, so an amount in one is taken out (src/sums.ts).
+export function AnsweredCard({ rows, results, now, shut }: { rows: readonly Row[]; results?: readonly AnswerResult[]; now: Date; shut?: Shut }) {
   const theme = useTheme();
   const a = useAnswering();
   if (a.phase === "off") return null;
@@ -218,9 +222,9 @@ export function AnsweredCard({ rows, results, now }: { rows: readonly Row[]; res
         return (
           <View key={p.nonce} style={styles.note} testID={`answered-${p.card}`}>
             <T variant="subhead" numberOfLines={2}>
-              {p.text}
+              {shut?.(p) === PRIVATE_ASK ? "Something private" : shut?.(p) ? PLAIN_ASK : titled(p.text)}
             </T>
-            <T variant="subheadStrong" color={s.done ? theme.ok : theme.muted} role="status">{`${p.label} · ${s.text}`}</T>
+            <T variant="subheadStrong" color={s.done ? theme.ok : theme.muted} role="status">{shut?.(p) ? s.text : `${bare(p.label) ?? "Your answer"} · ${s.text}`}</T>
           </View>
         );
       })}
@@ -235,25 +239,28 @@ export function AnswerBlock({
   results,
   now,
   clear,
+  shut,
   gapBelow,
 }: {
   rows: readonly Row[];
   results?: readonly AnswerResult[];
   now: Date;
   clear?: boolean;
+  shut?: Shut; // which are behind the lock: none of those is named, or answered with the rest unseen
   gapBelow?: boolean;
 }) {
   const a = useAnswering();
   if (a.phase === "off" || a.phase === "loading") return null;
   const setup = (a.phase === "waiting" && !!a.enrollment) || ((a.phase === "none" || a.phase === "busy") && offered(rows));
   const notes = gone(rows, a.pending, now).length > 0;
-  const clearable = !!clear && a.phase === "ready" && clearGroups(rows, a.pending, results, now).length > 0;
+  const plain = rows.filter((r) => !shut?.(r));
+  const clearable = !!clear && a.phase === "ready" && clearGroups(plain, a.pending, results, now).length > 0;
   if (!setup && !notes && !clearable) return null;
   return (
     <View style={[styles.block, gapBelow ? { marginBottom: 10 } : null]} testID="answer-block">
       <SetupCard rows={rows} />
-      {clear ? <ClearCard rows={rows} results={results} now={now} /> : null}
-      <AnsweredCard rows={rows} results={results} now={now} />
+      {clear ? <ClearCard rows={plain} results={results} now={now} /> : null}
+      <AnsweredCard rows={rows} results={results} now={now} shut={shut} />
     </View>
   );
 }
