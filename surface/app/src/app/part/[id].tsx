@@ -46,8 +46,8 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
   const { two } = useContent();
   const [all, setAll] = useState(false);
   const [shown, setShown] = useState<readonly string[]>(lane.his.length ? [] : ["cain", "jobs"]);
-  // Money's choices and what has a day stand under their own names, so they aren't said again below.
-  const told = new Set(money ? [...money.choose, ...money.dated] : []);
+  // What stands under a name of its own on the money page isn't said again below.
+  const told = new Set(money ? [...money.choose, ...money.dated, ...money.costs] : []);
   const [his, waits, cain] = [lane.his, lane.waits, lane.cain].map((l) => l.filter((t) => !told.has(t)));
   const [next, rest] = money ? [undefined, his] : [his[0], his.slice(1)];
   const some = all || rest.length <= FEW + 1 ? rest : rest.slice(0, FEW);
@@ -78,7 +78,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
       <View testID={id}>
         <Head>{name}</Head>
         {list.map((t, i) => (
-          <OpenRow key={t.k} name={t.t} under={[id === "costs" ? AREA_NAMES[t.a] : thingLine(t, today), costLine(t)].filter(Boolean).join(". ").replace(/\.\. /g, ". ")} mark={dot ? <Dot a={t.a} /> : null} last={i === list.length - 1} onPress={() => goThing(t)} testID={`${id}-${i}`} />
+          <OpenRow key={t.k} name={t.t} under={[id === "costs" && t.a !== lane.a ? AREA_NAMES[t.a] : thingLine(t, today), costLine(t)].filter(Boolean).join(". ").replace(/\.\. /g, ". ")} mark={dot ? <Dot a={t.a} /> : null} last={i === list.length - 1} onPress={() => goThing(t)} testID={`${id}-${i}`} />
         ))}
       </View>
     ) : null;
