@@ -7,11 +7,9 @@
 // - One bad thing never costs him the list: it is left out and counted in `more`.
 // - A problem names a field and its place, never a word of his, so it can be logged.
 // - No link and no email address in any line. Money and days are fine.
-// - What may be seen while his page is locked is what the writer marked, in `shows`: whoever wrote the thing read the
-//   whole of it and says there is no amount of money in what the mark lets out. No code reads words to decide that, and
-//   none makes a mark. With no mark no word of it is seen while locked.
-// - A mark that plainly can't be true (over a cost, or a currency sign) is dropped and named, never the thing. That only
-//   catches slips: "forty a week" passes it, so a wrong mark still shows an amount.
+// - `shows` is the writer's word that no amount of money is in what it lets be seen while his page is locked. No code makes
+//   or judges a mark; with none, no word is seen. One that can't be true (over a cost or a currency sign) is dropped and
+//   named, never the thing. That catches slips only: "forty a week" passes, and shows.
 //
 // A thing says only what the record says. A day is given only when the record has it: `by` is a real last day unless
 // `guess` says it is not. A field with nothing behind it is left out, and the page says so in words, never a stand-in.
@@ -32,9 +30,8 @@ export const AREAS = ["family", "work", "farm", "money", "home", "health", "self
 export const WHO = ["me", "cain", "wait"] as const; // whose move it is: his, Cain's, or someone else's
 export const WHEN = ["now", "week", "month", "later", "none", "parked"] as const; // none: open, with no day yet. parked: put away
 export const ENDS = ["done", "gone"] as const; // finished, or let go; kept a while so it can come back
-// What may be seen while locked. all: no amount of money anywhere in it. name: none in `t`, and of its words only `t` is
-// seen. A thing's area, days, whose move it is and whether it ended always show (NO_WORDS). The record keeps beside a mark
-// which words it was set over (`shows_of`, record/marks.ts), and a mark over other words never leaves the house.
+// all: no amount anywhere in it. name: none in `t`, the only words seen then. NO_WORDS always show. A mark over other words
+// than it was set over never leaves the house (record/marks.ts).
 export const SHOWS = ["all", "name"] as const;
 
 export interface Option {
@@ -77,7 +74,7 @@ export interface Thing {
   on?: string; // the day of that source
   end?: (typeof ENDS)[number];
   ended?: string; // the day it ended; with end, and only then
-  shows?: (typeof SHOWS)[number]; // the writer's mark; left out: no word of it is seen while locked
+  shows?: (typeof SHOWS)[number]; // the writer's mark
 }
 export interface Duty {
   a: (typeof AREAS)[number];
@@ -145,7 +142,7 @@ function choiceProblem(c: Record<string, unknown>): string | null {
   }
   return c.pick !== undefined && !((c.pick as number) >= 0 && (c.pick as number) < opts.length) ? "pick: not a place in opts" : null;
 }
-// Why a mark can't be true, or null. `rule` says which marks there are; `whole` is what is sealed of the thing or duty.
+// Why a mark can't be true, or null. `whole`: what is sealed of its thing or duty.
 function markProblem(whole: unknown, rule: Rule): string | null {
   if (!isPlainObject(whole) || whole.shows === undefined) return null;
   if (!rule[0](whole.shows)) return `shows: ${rule[1]}`;
@@ -215,7 +212,7 @@ function neat(v: unknown): unknown {
 }
 // How every sender keeps one bad thing from costing the list: what no device would take is left out, and a thing left out
 // is counted in `more`. `left` says which and why, by place and field, for the sender's log. Nothing is ever cut short: half
-// a sum or half a sentence would say something the record doesn't. A mark that can't be true goes alone, and is named too.
+// a sum or half a sentence would say something the record doesn't.
 export function cleanLife(d: Life): { list: Life; left: string[] } {
   const left: string[] = [];
   const day = isPlainObject(d) && isMoment(d.made) ? dayAt(d.tz) : null;

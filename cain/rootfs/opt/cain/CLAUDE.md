@@ -1138,8 +1138,12 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      `shows` is your mark for what he may see while his page is locked: `all` when no amount of money is anywhere in
      the thing, its cost and choice too, `name` when none is in `t` (only that is seen then), left out when even `t`
      has one. Read the whole thing before you set it: digits, words ("forty a week") and a range are all
-     amounts, and no code checks you. Change any of its words and the mark goes, so send it again; the outcome names
-     each id with no mark, and until it has one he sees only its area and days. Closing the item, or taking it out of state/later.md, ends its thing;
+     amounts, and no code checks you. On a thing already there, send `over` too, every field of words
+     as you read it: `"set": {"shows": "all"}, "over": {"t": "...", "next": "..."}` (for `name`, `t` is enough; after
+     another op on it in the request, as that one leaves it). Without it, or if the words changed since, the rest lands
+     with no mark: read it again and resend. Change any of its words and the mark goes; the outcome names each id with
+     no mark, and until it has one he sees only its area and days. A duty (`duty:0` is the first) has no op: its mark is
+     put back on a laptop, with cain/tools/life-marks.ts. Closing the item, or taking it out of state/later.md, ends its thing;
      let go rather than finished, send `"end": "gone"` with it.
 
    Holds and notes (see Who holds what):
