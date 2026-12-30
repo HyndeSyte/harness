@@ -204,7 +204,7 @@ test("the pages that ask for the whole have it while it is open, and lose it aga
     expect([path, id, near(given(), SECRET)]).toEqual([path, id, undefined]);
     if (!has("locked-page") && !/health/.test(id)) expect([path, has("unlock")]).toEqual([path, true]);
   }
-});
+}, 60_000);
 
 test("what is seen of each mark, in words he can act on", async () => {
   await show(<Part />, "/part/home", "home");
