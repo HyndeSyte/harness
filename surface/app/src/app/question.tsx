@@ -59,8 +59,8 @@ export default function Question() {
       {(b) =>
         open.length || found ? (
           <View style={styles.cards}>
-            <AnswerBlock rows={liveAsks(b)} results={b.answers} now={state.now} />
-            <LockedAsks n={open.length - plain.length} />
+            <AnswerBlock rows={liveAsks(b)} results={b.answers} now={state.now} locked={open.length > plain.length} />
+            <LockedAsks rows={open.filter(shut)} dm={b.dmLink} />
             {plain.map((w) => (
               <WaitCard key={w.link} wait={w} now={state.now} results={b.answers} />
             ))}

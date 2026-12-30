@@ -205,7 +205,7 @@ export function ClearCard({ rows, results, now }: { rows: readonly Row[]; result
 }
 
 // Answers sent from here whose rows have left (answered, or gone), each with its line, for a little while. One that can't
-// be read (src/asks.ts; `all` as there) says only how it went.
+// be read (src/asks.ts; `all` as there) says only how it went, in this app's own words.
 export function AnsweredCard({ rows, results, now, all }: { rows: readonly Row[]; results?: readonly AnswerResult[]; now: Date; all?: boolean }) {
   const theme = useTheme();
   const a = useAnswering();
@@ -219,14 +219,14 @@ export function AnsweredCard({ rows, results, now, all }: { rows: readonly Row[]
         Answered here
       </T>
       {list.map((p) => {
-        const s = statusOf(p, results, now);
-        const shut = asks.shut({ text: p.text, label: p.label });
+        const shut = asks.shut(p);
+        const s = statusOf(p, results, now, shut);
         return (
           <View key={p.nonce} style={styles.note} testID={`answered-${p.card}`}>
             <T variant="subhead" numberOfLines={2}>
               {shut ? "An answer of yours" : p.text}
             </T>
-            <T variant="subheadStrong" color={s.done ? theme.ok : theme.muted} role="status">{shut ? (s.done ? "Done" : s.waiting ? "Sent" : "It didn't go through") : `${p.label} · ${s.text}`}</T>
+            <T variant="subheadStrong" color={s.done ? theme.ok : theme.muted} role="status">{shut ? s.text : `${p.label} · ${s.text}`}</T>
           </View>
         );
       })}
@@ -243,6 +243,7 @@ export function AnswerBlock({
   clear,
   gapBelow,
   all,
+  locked,
 }: {
   rows: readonly Row[];
   results?: readonly AnswerResult[];
@@ -250,17 +251,18 @@ export function AnswerBlock({
   clear?: boolean;
   gapBelow?: boolean;
   all?: boolean; // as in useAsks: false where what is said may be read aloud
+  locked?: boolean; // the page holds back some that are locked, and what opens them is this set-up
 }) {
   const a = useAnswering();
   const asks = useAsks();
   if (a.phase === "off" || a.phase === "loading") return null;
-  const setup = (a.phase === "waiting" && !!a.enrollment) || ((a.phase === "none" || a.phase === "busy") && offered(rows));
+  const setup = (a.phase === "waiting" && !!a.enrollment) || ((a.phase === "none" || a.phase === "busy") && (locked || offered(rows)));
   const notes = gone(rows, a.pending, now).length > 0;
   const clearable = !!clear && a.phase === "ready" && clearGroups(rows.filter((r) => !asks.shut(r)), a.pending, results, now).length > 0;
   if (!setup && !notes && !clearable) return null;
   return (
     <View style={[styles.block, gapBelow ? { marginBottom: 10 } : null]} testID="answer-block">
-      <SetupCard rows={rows} />
+      <SetupCard rows={rows} force={locked} noneLine={offered(rows) ? undefined : "Set this device up once to open what is locked here."} />
       {clear ? <ClearCard rows={rows} results={results} now={now} /> : null}
       <AnsweredCard rows={rows} results={results} now={now} all={all} />
     </View>

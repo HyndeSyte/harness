@@ -6,12 +6,14 @@
 // 1. Only a page that asks (useThings(true)) gets the whole of a thing not marked "all", and only while the lock is open.
 //    Today, Load, Plan, the house page and what is read aloud never ask, so they have the short form, open or not.
 // 2. The short form is built from the fields named in `hidden`, never by taking some away: a new field is hidden by itself.
-//    None of them holds words but `t`, and that is his own only under "name". Nothing is worked out from what is hidden.
+//    None of them holds words but `t`, and that is his own only under "name". Of a choice only its last safe day passes,
+//    and only when it is a day, so that none goes by unseen. Nothing else is worked out from what is hidden.
 // 3. A question is words of the whole thing: it is seen only on one marked "all".
 // 4. A tap is taken only on a thing that is drawn whole (isBlind here): asked where it is drawn, and again at the tap.
 // 5. Health is behind its own lock whatever its marks say.
 // A wrong mark shows an amount. Nothing here can tell.
 import type { Duty, Thing } from "../../shared/life";
+import { isDay } from "../../shared/sealed";
 import { isAside, isOpen, REST, type Cut, type One } from "./life";
 import type { AreaId } from "./look";
 
@@ -30,7 +32,8 @@ export const NO_NAME: Record<AreaId, string> = {
 export function hidden(t: Thing, cut: Cut = "shut"): One {
   if (t.shows === "all") return t;
   const { k, a, who, when, by, guess, back, moved, on, end, ended } = t;
-  return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who, when, by, guess, back, moved, on, end, ended, cut };
+  const decideBy = isDay(t.choice?.safe) ? t.choice.safe : undefined;
+  return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who, when, by, guess, back, moved, on, end, ended, decideBy, cut };
 }
 // `sure` is a yes or no, and the page says "none confirmed yet" without it.
 export type Job = Duty & { cut?: Cut };
@@ -45,18 +48,16 @@ export const isBlind = (t: One | Job): boolean => !!t.cut;
 export interface Money {
   choose: One[]; // a choice of money's that is still open
   dated: One[]; // a bill or anything else of money's with a day, whoever has it, the soonest first
-  costs: One[]; // what else is open and has a cost noted, in any part but Health. None is known of while it is shut
+  costs: One[]; // what else is open and has a cost noted, money's too, in any part but Health. None is known of while it is shut
 }
 const byDay = (a: One, b: One) => (a.by ?? "9").localeCompare(b.by ?? "9") || a.t.localeCompare(b.t);
 export function moneyOf(things: readonly One[], today: string): Money {
   const open = things.filter((t) => isOpen(t) && !isAside(t, today));
   const mine = open.filter((t) => t.a === "money");
   const choose = mine.filter((t) => t.choice && !t.told).sort(byDay);
-  return {
-    choose,
-    dated: mine.filter((t) => t.by && !choose.includes(t)).sort(byDay),
-    costs: open.filter((t) => t.a !== "health" && t.a !== "money" && costLine(t)).sort(byDay),
-  };
+  const dated = mine.filter((t) => t.by && !choose.includes(t)).sort(byDay);
+  const said = new Set([...choose, ...dated]);
+  return { choose, dated, costs: open.filter((t) => t.a !== "health" && costLine(t) && !said.has(t)).sort(byDay) };
 }
 // What a thing costs as its row says it. With a choice each option has its own, so the row says it hangs on that.
 export const costLine = (t: One): string | null => (t.cost ? `Cost: ${t.cost}` : t.choice?.opts.some((o) => o.cost) ? "The cost depends on what you choose" : null);
