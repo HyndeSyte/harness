@@ -88,7 +88,8 @@ import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer, SiteCalen
 import { HOUSE_BROKEN, HOUSE_FILE, houseLine, houseTick, quietLine, readHouse, SiteHouse, startHouse } from "./house";
 import { HouseIn, houseKey, openHouse } from "./house-in";
 import { HouseStore } from "./house-store";
-import { LIFE_FILE, LIFE_FILE_MAX, lifeLine, LOOK_MS, SiteLife } from "./life";
+import { LIFE_FILE, lifeLine, LOOK_MS, readLife, SiteLife } from "./life";
+import { SiteActs } from "./act";
 import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
 import { KEY_DIR, keyIdOf, readNoFollow } from "../feed/side";
@@ -419,16 +420,18 @@ async function handTap(id: string, user: string): Promise<{ status: string; him:
     return b && typeof b.status === "string" ? { status: b.status, him: typeof b.him === "string" ? b.him.trim().slice(0, 500) : "" } : null;
   } catch { return null; }
 }
-// His open things, from the record's copy (life.ts): their own alarm too (kind site-list, group sitelist).
+// life.ts
+const openThings = () => readLife(`${RECORD}/${LIFE_FILE}`);
 const siteLife = new SiteLife({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
   key: () => siteStore.talk.key(siteStore.talkLive()), store: { calendarFor: () => siteStore.lifeFor(), saveCalendarFor: (k) => siteStore.saveLifeFor(k) }, signer: siteSigner,
-  read: () => { const b = readNoFollow(`${RECORD}/${LIFE_FILE}`, LIFE_FILE_MAX); return typeof b === "string" ? null : b.toString("utf8"); },
+  read: openThings,
   keep: () => siteStore.key(), tell: (line) => link.relayLine(line), hush: () => siteCalendar.stands(),
-  alarm: (cause) => {
-    raiseAlarm(cause, capLog, "site-list");
-    link.relayLine(lifeLine(cause));
-  },
-  clearAlarm: () => clearAlarm(capLog, "sitelist") });
+  alarm: (cause) => { raiseAlarm(cause, capLog, "site-list"); link.relayLine(lifeLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitelist") });
+// His taps on them (act.ts), filed with the record keeper: record/main.ts reads the same two folders.
+const siteActs = new SiteActs({ dir: DIR, queue: process.env.RECORD_QUEUE ?? "/data/record-queue", outcomes: process.env.RECORD_OUTCOMES ?? "/data/record-outcomes",
+  read: () => { const b = openThings(); return typeof b === "string" ? null : Buffer.from(b).toString("utf8"); },
+  keep: () => siteStore.key(), now: Date.now, sleep: (ms) => Bun.sleep(ms), tell: (line) => link.relayLine(line), sent: () => siteLife.look(),
+  log: (line) => console.log(`[cain] link: ${line}`) });
 // His home's readings (house.ts): what Home Assistant posts, for the readings the record lists. Two alarms: his site
 // doesn't take them (kind site-house, group sitehouse), and the house has gone silent (kind house-list, group houselist).
 const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
@@ -449,7 +452,7 @@ const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.no
   raiseAlarm(HOUSE_BROKEN, capLog, "site-house");
   link.relayLine(houseLine(HOUSE_BROKEN));
 });
-const site: SiteAnswers = new SiteAnswers({ link, handTap, load, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,
+const site: SiteAnswers = new SiteAnswers({ link, handTap, act: (t, first, still) => siteActs.take(t, first, still), load, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
   clearAlarm: () => clearAlarm(capLog, "siteanswers") });

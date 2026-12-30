@@ -6,9 +6,14 @@
 // - No request makes the file one the site would not take whole: it is refused with the field and its place.
 // - An item a request closes, or takes out of state/later.md, leaves no thing open.
 // - Only the thing named changes: every other thing, and every field not named, stays as it was (`proof` too).
-// - A reason, a note or an owed line holds ids and field names, never a word of the list.
+// - A reason, a note or an owed line holds ids and this file's own field names: never a word of a list, nor a name sent.
 // - Ids match in any case and stay as written, since the site knows a thing by a key made from its id.
+//   An N id is given once: `last` keeps the highest given, when no thing shows it any more.
+// - Only a thing that ended long ago is let go when the file is full, and it is named.
+// - An op with a `base` changes the thing as it was read, or fails its request: never done for one not changed.
+import { createHash } from "node:crypto";
 import { LATER_COLUMNS, markedPrivate, tables } from "../surface/export/lib.ts";
+import { canonical } from "../surface/shared/canonical.ts";
 import { cleanLife, LIFE_MORE_MAX, LIFE_V, THING_FIELDS, type Life } from "../surface/shared/life.ts";
 import { momentOf } from "../surface/shared/calendar.ts";
 import { dayAt } from "../surface/shared/sealed.ts";
@@ -21,7 +26,7 @@ const MOVES = ["who", "when", "by", "back", "next", "end"];   // a change to one
 type Fields = Record<string, unknown>;
 type Thing = Fields & { id: string | number };
 type List = Fields & { tz: string; things: Thing[] };
-export type ThingOp = { op: "thing"; item: string; was?: string; set: Fields } | { op: "thing"; new: Fields };
+export type ThingOp = { op: "thing"; item: string; was?: string; base?: string; set: Fields } | { op: "thing"; new: Fields };
 // Where the items stand. sure: the open list could be read, so an id not in it really isn't open. later: null when
 // state/later.md can't be read as one table.
 export type Rows = { open: Set<string>; sure: boolean; private: Set<string>; later: Map<string, { area: string; line: number; private: boolean }> | null; areas: Map<string, string> };
@@ -29,6 +34,11 @@ export type Rows = { open: Set<string>; sure: boolean; private: Set<string>; lat
 const isObject = (v: unknown): v is Fields => !!v && typeof v === "object" && !Array.isArray(v);
 const idOf = (t: unknown) => (isObject(t) && (typeof t.id === "string" || Number.isSafeInteger(t.id)) ? String(t.id).trim().toUpperCase() : "");
 const ID = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
+// A thing as it stands, every field: the `base` an op was read at.
+export const thingHash = (t: Fields): string => createHash("sha1").update(canonical(t)).digest("hex");
+const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 0;
+const topN = (things: Thing[]) => Math.max(0, ...things.map((t) => Number(/^N(\d{1,9})$/.exec(idOf(t))?.[1] ?? 0)));
+export const highestN = (list?: List) => (list ? Math.max(topN(list.things), isCount(list.last) ? list.last : 0) : 0);
 
 // The rows of state/later.md by id, or null when it isn't one table.
 export function laterRows(text: string | null): Rows["later"] {
@@ -36,6 +46,10 @@ export function laterRows(text: string | null): Rows["later"] {
   if (found.length !== 1) return null;
   return new Map(found[0].rows.map((r) => [r.cells.id.trim().toUpperCase(), { area: r.cells.area.trim().toLowerCase(), line: r.line - 1, private: markedPrivate(r.cells, r.raw) }]));
 }
+
+// The rows there that owe a thing but whose Id is no id: by line, since the cell is somebody's words.
+export const noIdRows = (text: string | null): string =>
+  [...(laterRows(text) ?? [])].filter(([id, r]) => !ID.test(id) && r.area !== "dock" && !r.private).slice(0, 20).map(([, r]) => r.line + 1).join(", ");
 
 // What the site's own reading leaves out of these things and duties, first fault first; null when it takes them all.
 // (cleanLife judges nothing when `made` is no moment of its kind: momentOf, not an ISO time with its parts of a second.)
@@ -54,6 +68,7 @@ export function readLife(text: string, at: Date): { list?: List; fault?: string 
   if (!Array.isArray(f.things)) return { fault: "things: not a list" };
   if (f.duties !== undefined && !Array.isArray(f.duties)) return { fault: "duties: not a list" };
   if (f.more !== undefined && !(Number.isSafeInteger(f.more) && Number(f.more) >= 0 && Number(f.more) <= LIFE_MORE_MAX)) return { fault: "more: not a count" };
+  if (f.last !== undefined && !isCount(f.last)) return { fault: "last: not a count" };
   const seen = new Set<string>();
   let fault: string | null = null;
   for (const [i, t] of f.things.entries()) {
@@ -62,7 +77,7 @@ export function readLife(text: string, at: Date): { list?: List; fault?: string 
     else if (seen.has(id)) fault ??= `things[${i}]: id: ${id} twice`;
     seen.add(id);
   }
-  fault ??= siteFault(f.tz, f.things, f.duties ?? [], at);
+  fault ??= siteFault(f.tz, f.things, (f.duties ?? []) as unknown[], at);
   return { list: { ...f, tz: f.tz, things: f.things }, ...(fault ? { fault } : {}) };
 }
 
@@ -82,17 +97,19 @@ export function thingsOff(list: List, rows: Rows): string[] {
   }
   if (rows.sure && rows.later) for (const [id, t] of things)
     if (t.end === undefined && !/^N\d+$/.test(id) && !rows.open.has(id) && !rows.later.has(id)) off.add(id);
-  return [...off];
+  return [...off].filter((id) => ID.test(id));   // a cell that is no id is somebody's words
 }
 
 // What is wrong with a thing op as sent, before the record is read.
 export function thingOpProblem(o: Fields): string | null {
   const name = o.new === undefined ? `thing ${String(o.item)}` : "thing", set = o.new ?? o.set;
-  if (o.new !== undefined && (o.item !== undefined || o.set !== undefined || o.was !== undefined)) return "thing: new goes with no item, set or was";
+  if (o.new !== undefined && (o.item !== undefined || o.set !== undefined || o.was !== undefined || o.base !== undefined)) return "thing: new goes with no item, set, was or base";
+  if (o.new === undefined && o.item === undefined) return "thing: needs an item id, like P33, or new";
   if (!isObject(set) || !Object.keys(set).length) return `${name}: needs ${o.new === undefined ? "set" : "new"}, the fields of the thing`;
   if (o.was !== undefined && !(typeof o.was === "string" && ID.test(o.was.toUpperCase()) && o.was.toUpperCase() !== o.item)) return `${name}: was must be the id the thing had before`;
-  for (const k of Object.keys(set))
-    if (k === "k" || (k !== "proof" && !THING_FIELDS.includes(k))) return `${name}: ${/^[A-Za-z]{1,20}$/.test(k) ? k : "one"} isn't a field of a thing`;
+  if (o.base !== undefined && !(typeof o.base === "string" && /^[0-9a-f]{40}$/.test(o.base))) return `${name}: base must be the thing's hash as read`;
+  for (const [i, k] of Object.keys(set).entries())
+    if (k === "k" || (k !== "proof" && !THING_FIELDS.includes(k))) return `${name}: field ${i + 1} of it isn't one a thing has`;
   return null;
 }
 
@@ -114,20 +131,25 @@ function layOut(list: List, was: string): string {
   return /\r\n/.test(was) ? text.replace(/\n/g, "\r\n") : text;
 }
 
-export type Changed = { text?: string; made: string[]; ended: string[] } | { rejected: string } | { full: true };
-// The thing ops of a request, then an end for every thing whose item it closed. ended: the ids a thing op ended.
-export function changeThings(was: string, list: List, ops: ThingOp[], closed: (id: string) => boolean, rows: Rows, at: Date, max: number): Changed {
-  const today = dayAt(list.tz)!(at.toISOString()), made: string[] = [], ended: string[] = [];
-  let things = [...list.things], changed = false;
+export type Changed = { text?: string; made: string[]; ended: string[]; none: string[]; dropped: string[] } | { rejected: string } | { conflict: string } | { full: true };
+// The thing ops of a request, then an end for every thing whose item it closed. ended: the ids a thing op
+// ended, that still stand so. dropped: those let go for room. highest: the highest N id before the request.
+// none: those it would have ended with their row, but that never had a thing: nothing to do, and the rest lands.
+export function changeThings(was: string, list: List, ops: ThingOp[], closed: (id: string) => boolean, rows: Rows, at: Date, max: number, highest = 0): Changed {
+  const today = dayAt(list.tz)!(at.toISOString()), made: string[] = [], none: string[] = [], dropped: string[] = [];
+  let things = [...list.things], changed = false, ended: string[] = [], last = Math.max(highest, highestN(list));
   const find = (id: string) => things.findIndex((t) => idOf(t) === id);
   for (const o of ops) {
     let id: string, i: number, before: Thing;
     if ("new" in o) {
-      id = `N${Math.max(0, ...things.map((t) => Number(/^N(\d{1,9})$/.exec(idOf(t))?.[1] ?? 0))) + 1}`;
+      id = `N${++last}`;
       i = -1; before = { id };
       made.push(id);
     } else {
       id = o.item; i = find(id);
+      if (i < 0 && o.base === undefined && o.was === undefined && typeof o.set.end === "string" && Object.keys(o.set).length === 1 && closed(id)) { none.push(id); continue; }
+      if ([id, o.was?.toUpperCase()].some((x) => x && things.filter((t) => idOf(t) === x).length > 1)) return { rejected: `thing ${id}: the list has it twice` };
+      if (o.base !== undefined && (i < 0 || thingHash(things[i]) !== o.base)) return { conflict: `thing ${id}: ${i < 0 ? "it isn't in the list" : "it changed since it was read"}` };
       if (o.was !== undefined) {
         const from = find(o.was.toUpperCase());
         if (from < 0) return { rejected: `thing ${id}: ${o.was.toUpperCase()} has no thing` };
@@ -145,15 +167,18 @@ export function changeThings(was: string, list: List, ops: ThingOp[], closed: (i
     changed = true;
   }
   things = things.map((t) => (t && idOf(t) && t.end === undefined && closed(idOf(t)) ? (changed = true, setFields(t, { end: "done" }, today)) : t));
-  if (!changed) return { made, ended };
+  ended = ended.filter((id) => things[find(id)]?.end !== undefined);
+  const kept = isCount(list.last) ? list.last : 0, count = () => (last > Math.max(kept, topN(things)) ? { last } : {});
+  if (!changed && !("last" in count())) return { made, ended, none, dropped };
   // A full file lets its oldest ended things go; the record's history has them.
-  const oldest = things.filter((t) => typeof t?.ended === "string" && Date.parse(today) - Date.parse(t.ended) > KEEP_ENDED_DAYS * 86_400_000)
+  const oldest = things.filter((t) => typeof t?.end === "string" && typeof t.ended === "string" && Date.parse(today) - Date.parse(t.ended) > KEEP_ENDED_DAYS * 86_400_000)
     .sort((a, b) => (String(a.ended) < String(b.ended) ? -1 : 1));
   for (;;) {
-    const text = layOut({ ...list, things }, was);
-    if (Buffer.byteLength(text) <= max) return { text, made, ended };
+    const text = layOut({ ...list, things, ...count() }, was);
+    if (Buffer.byteLength(text) <= max) return { text, made, ended, none, dropped };
     const drop = oldest.shift();
     if (!drop) return { full: true };
+    dropped.push(ID.test(idOf(drop)) ? idOf(drop) : "one with no id");
     things = things.filter((t) => t !== drop);
   }
 }

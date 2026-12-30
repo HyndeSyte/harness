@@ -326,8 +326,9 @@ takes the message down and leaves the note. The log says each reason once. (surf
 
 **Your open things on your site.** The App reads `state/life.json` in its copy of your record every minute, seals the list for
 the devices you added, and sends it to the site when it changes and about once an hour. The record's own numbers and proofs
-stay home. A missing file sends nothing, and neither does a broken one: the site keeps the last list with its time showing,
-the log says why once, and Cain, who writes the file, is told of a broken one. A thing the site wouldn't take is left out
+stay home. A file that is gone, broken or can't be read sends nothing: the site keeps the last list with its time showing,
+the log says why once, Cain, who writes the file, is told, and after 20 minutes so are you. Only a file that was never there is quiet. A list that is suddenly empty, or less than half as long, goes only when the next look, a minute
+later, finds the same. A thing the site wouldn't take is left out
 and counted, and Cain is told its place and field, never its words. All that is said above of the calendar's sending, its
 alarm and a removed device holds here too, with three differences: the note is `/data/link/life-for.json`, the alarm is
 `sitelist` (`/opt/cain/notice.sh clear sitelist`), and a late update is told after 20 minutes, not 10, and only while the
@@ -359,6 +360,15 @@ refused shows only in the App's own log, by number and reason, never what it hel
 - If an update hasn't gone through for 30 minutes, or none can be made for 20, the alarm is `sitehouse`. If Home Assistant
   has sent nothing on the list for 30 minutes, that is one alarm for the whole house, `houselist`, told by day. Each ends by itself; by hand,
   `/opt/cain/notice.sh clear sitehouse` or `clear houselist`. (surface/README.md, The house.)
+
+**Your taps on your open things.** This half is at home; the buttons come with a later version of the site. A tap (Done, Let go, Later, Cain take it, a choice, Bring it back, Undo) comes sealed, as
+a message of yours does, and signed once more by the device itself. The App reads `state/life.json` again, checks that the
+thing is still as you saw it, and files the change with the record keeper; your site says it is done only once the record
+has it, and its list goes there at once. A thing that changed meanwhile is left alone and you are told so. What each tap
+changed is kept in `/data/link/acts.json` for 30 days, so you can take it back as long as the thing is as that tap left it.
+A tap the keeper hasn't taken in a day is withdrawn and shown as not saved. One whose device you remove first is withdrawn
+too; if the keeper has taken it by then it goes in, your site says so, and Cain tells you and can put it back. Nothing about a tap is posted in Discord, and
+the log names the act and how it ended, never the thing. ("Who a request is from" below; `link/act.ts`.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
 your site is to remind you and sends it those minutes, and your site reminds you on your iPhone. That works only once your site
@@ -467,7 +477,9 @@ tries less often, up to every 5 minutes. The link keeps its files in `/data/link
 only: `site-key` (made once, so a card's tag on your site can't be guessed from its words), `devices.json` (the
 devices you added, with their public keys), `site.json` (what goes to your site: open choices, the last 50
 outcomes, each device's name, never a key, and the device waiting to be added with its code) and
-`site-state.json` (where the reading is, and how far your site has been told it was read). The link's `/health`
+`site-state.json` (where the reading is, and how far your site has been told it was read). One of the last three
+that is damaged is set aside as `.bad` and begun again; while one can't be read, nothing is written over it, your
+answers wait in your site's queue, and the same alarm comes after 10 minutes. The link's `/health`
 shows whether the reading works (`site`).
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
@@ -1837,7 +1849,7 @@ and `remove`:
 | `row-add` | `item`, `cells` | Adds a row at the end of the open table, `Since` today. Needs `Item`. Refuses an ID in use, or one used before in Done. Anyone may add a row. |
 | `row-close` | `item`, `evidence` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. |
 | `line` | `item`, `set`, `base?` | Writes the item's line in `state/surface.md`, what he reads on his site, and stamps its Written with the keeper's time. `set` covers `Area`, `Theme`, `Title`, `Status`, `Waits`, `Done`, `Move`, `Asked`; the columns it leaves out stay, and an item with no line gets one. An empty `set` says the line was read again and is still true. `base` is the row's hash as read, needed when the row was open before the request. Every other line stays as it is, so two requests on different lines both land. Refused, with the reason: a line the site's own check won't take, one naming an item id, a file, a pull request or a commit, or one for an item that isn't open. It needs no hold. |
-| `thing` | `item`, `set`, `was?`, or `new` | Changes one of his open things in `state/life.json`, the list his site shows. `set` names only the fields that change (the fields of `Thing` in `surface/shared/life.ts`, and `proof`, which stays home); null takes one out. An item with no thing gets one. `was` is the id the thing had before, when an item goes on under a new one; `new` makes a thing with no item, under the next N id, named in the outcome. A change of who, when, by, back, next or end stamps `moved`; `end` stamps `ended`. Ending the thing of an item in `state/later.md` takes that row out. No hold needed. |
+| `thing` | `item`, `set`, `was?`, `base?`, or `new` | Changes one of his open things in `state/life.json`, the list his site shows. `set` names only the fields that change (the fields of `Thing` in `surface/shared/life.ts`, and `proof`, which stays home); null takes one out. An item with no thing gets one. `was` is the id the thing had before, when an item goes on under a new one; `new` makes a thing with no item, under the next N id, named in the outcome (an N id is never given twice: `last` in the file keeps the highest once no thing shows it). With `base` (`thingHash` of the thing as read, in `record/things.ts`) it is a conflict when the thing has changed since, and refused when the file can't take it, never set aside. A change of who, when, by, back, next or end stamps `moved`; `end` stamps `ended`. Ending the thing of an item in `state/later.md` takes that row out. No hold needed. |
 | `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`; upper-case hex is read in lower case), `state` is `open` (an open row) or `done` (a row in Done, and not open). IDs are matched in any case here: two open rows that differ only in case are a conflict for `hash` and `open`, and one still open in another case is not `done`. Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. A note in a request whose `expect` fails is dropped with the request, so a writer sends his words in a request of their own. |
 
@@ -1904,7 +1916,8 @@ and `remove`:
   shown as work of now while it is put off, open while its row is gone), stops nothing: the outcome names it under `things`, and
   the check-in lists every one. A request that would leave `state/life.json` as something his site would not take whole is refused
   with the field and its place. With no file nothing changes; with one that can't be read, `thing` ops are set aside and the rest lands.
-  At 200 KB the things that ended over 90 days ago go first.
+  An op on an id the list has twice is refused. At 200 KB the things that ended over 90 days ago go first, and the outcome names
+  them. The check-in also names, by its line, a put-off row whose Id is no id.
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is
   changed only with a `put` of the whole file.
 - Every change to `state/PENDING.md`, `put` included, is checked row by row: a row
@@ -1954,9 +1967,18 @@ Words about P33 for whoever holds it, oldest first, filed by the record keeper f
 
 ### Who a request is from
 
-`from` is `cain` (only through Cain's local queue), `laptop:<session id>` (stamped
-by `record-send.ts`), or `page` (your page). Older writers that send plain `laptop`
-or `claude-code` may still write, recorded as such, but can't hold anything.
+`from` is `cain` or `site` (both only through this machine's local queue),
+`laptop:<session id>` (stamped by `record-send.ts`), or `page` (your page). Older
+writers that send plain `laptop` or `claude-code` may still write, recorded as such,
+but can't hold anything.
+
+`site` is a tap you made on your own list, once the link has checked your device's
+signature (`record/site.ts`). It may change one thing, read at a base, and nothing else
+but that item's own row: Done and Let go close it, with "his tap on his site" and the
+time as the evidence, and taking that tap back puts the row where it was. If a session
+holds the row, a commitment on it is still out, or it has moved since, your tap still
+counts, the row stays as it is, and Cain (and the session, by a note) is told. Cain also
+hears of a Take or a Pick, so he starts, and of old things a full list let go, to tell you.
 
 Who a request says it is from is taken as said. Anything that can push to the
 record's inbox could claim to be any laptop session, though never Cain. Holds stop

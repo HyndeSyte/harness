@@ -2,10 +2,17 @@
 
 ## 0.35.45
 
+- **Your taps on what is open in your life are taken at home**: done, let go, later, hand it to Cain, pick a choice, bring it back, or undo. Each one is signed by your device and written to your record, and the list on your site follows.
+- **A tap changes only the thing you saw**: if it changed meanwhile, your site says so and nothing is written. The row in your record that goes with a thing changes in the same step.
+- **The list keeps itself in shape**: things that ended long ago are let go when room is needed, and named to Cain; a number is never used twice; a put-off row without a proper number is named at the check-in by its line.
+- **A damaged file never costs you what was in it**: if one of the files behind answering from your site is damaged, it is set aside first. If one can't be read, nothing is written over it, your answers wait, and one alarm comes after 10 minutes.
+- **A list that is suddenly empty, or less than half as long, is read twice before your site shows it.** Its alarm also ends properly after a restart, and never hides the one about a device you removed.
 - **The App can hear your home's readings**: each room's temperature and humidity, what each heating and cooling unit is doing, and what the few plugs that measure say, once Home Assistant is set to send them. Until then nothing changes.
 - **It only listens.** It can't ask Home Assistant anything or change anything in your home, and it opens no port to your home network. Doors, locks, motion, who is home, cameras and lights are refused.
 - **The history stays home**: a value each quarter hour for 8 days, and each day's low, high and mean for 400 days. Your site gets the last 2 days and 5 weeks, sealed so only your own devices can open it. That needs your site's next update.
 - **If your home goes quiet for 30 minutes, or nothing it sends is on your list, you get one alert**, by day, not one for each room. One sensor that goes quiet alone shows when it was last heard.
+
+The buttons come with your site's next update. Until then you see no change.
 
 ## 0.35.44
 

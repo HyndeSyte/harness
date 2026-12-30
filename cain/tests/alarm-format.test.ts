@@ -219,7 +219,9 @@ test("his site's open things: by day but for a removal, once each, beside the ca
   const at = (h: string, ...a: string[]) => { w.env.NOTICE_HOUR = h; expect(w.run(...a).exitCode).toBe(0); return w.lines("bot").length; };
   expect([at("22", "tell", "site-list", life.LIFE_LATE), at("9", "tick"), at("9", "tell", "site-list", UNREAD)]).toEqual([0, 1, 1]);
   expect([at("23", "tell", "site-list", life.LIFE_REMOVED), at("23", "tell", "site-list", life.LIFE_UNSURE), at("23", "tell", "site-calendar", REMOVED)]).toEqual([2, 2, 3]);
-  expect([at("10", "clear", "sitelist"), at("10", "clear", "sitelist")]).toEqual([4, 4]);
+  // With the device shut out, a list that can't be used is what stands: no new message, and its end is told like any.
+  expect([at("23", "tell", "site-list", life.LIFE_BROKEN), at("23", "tell", "site-list", life.LIFE_REMOVED)]).toEqual([3, 4]);
+  expect([at("10", "clear", "sitelist"), at("10", "clear", "sitelist")]).toEqual([5, 5]);
   expect(w.lines("bot").at(-1)).toBe("quiet|Cain's App can update the open things on your site again.");
 }, 60_000);
 

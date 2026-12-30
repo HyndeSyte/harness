@@ -181,14 +181,13 @@ GROUPS_ALL+=" usage signinend"   # probe/ahead.ts
 GROUPS_ALL+=" siteanswers sitecalendar sitelist sitehouse houselist remindersoff"
 # What can wait for the morning is neither raised nor retried from 9 PM to 9 AM. The link raises site-calendar once, so
 # that one is kept, and the tick says it at 9 (tell); not when a removed device is still let in (let_in): that never waits.
-# site_page <kind>: a page sealed at home for his devices, his calendar, his open things (kind "site-list", group
-# "sitelist", link/life.ts) or his home's readings (kind "site-house", group "sitehouse"): one rule for all.
-site_page() { [ "$1" = site-calendar ] || [ "$1" = site-list ] || [ "$1" = site-house ]; }
+# site_page <kind>: a page sealed at home for his devices, his calendar, his open things (link/life.ts) or his home's readings (link/house.ts).
+site_page() { [[ "$1" = site-@(calendar|list|house) ]]; }
 # let_in <kind> <cause>: true when the cause is that a device off his list is, or may be, still let in to the calendar the
 # site holds (link/calendar.ts REMOVED and UNSURE). It is about that device, not about an alarm being let through.
 let_in() { site_page "$1" && [[ "$2" = *"still open the last "@(calendar|list|readings)* ]]; }
 # The cause a removal's gives way to once the device is shut out (link/calendar.ts UNREAD).
-list_unread() { site_page "$1" && [[ "$2" = *"list of your devices"* ]]; }
+list_unread() { site_page "$1" && [[ "$2" = *"list "@(of your devices|at home)* ]]; }
 waits() {   # waits <kind> [cause]
   local h="${NOTICE_HOUR:-$(date +%-H)}"
   case "$1" in usage-most|signin-ends|surface-stopped|site-calendar|site-list|site-house|house-list) ! let_in "$1" "${2:-}" && { [ "$h" -lt 9 ] || [ "$h" -ge 21 ]; } ;; *) return 1 ;; esac
@@ -556,7 +555,7 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
   if h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
     # stop), the sign-in alarm and each site feed alarm (0.21.0): again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-ends|usage-*|frozen|frozen-*|surface-*|site-answers|site-calendar|site-list|site-house|house-list|reminders-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-ends|usage-*|frozen|frozen-*|surface-*|site-*|house-list|reminders-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       # One of his reminders' that his bot has is kept as taken before it goes: a kill on the way doesn't ring his phone twice.
       local was="$sent $fp"
       if [ "$G:$discord" = remindersoff:1 ]; then sent="$now"; fp="$(hash16 "$h")"; save || { sent="${was% *}"; fp="${was#* }"; missed="Home Assistant"; return 0; }; fi

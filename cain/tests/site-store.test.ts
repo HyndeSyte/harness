@@ -1,0 +1,88 @@
+// The files the link keeps for his site (link/site.ts SiteStore), when one is damaged or can't be read: a damaged one is
+// set aside before anything is written, and one that can't be read is never written over.
+import { afterAll, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ALARM_AFTER_MS, SiteAnswers, SiteStore, Unread } from "../rootfs/opt/cain/link/site";
+
+const made: string[] = [];
+afterAll(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
+const ID = "0123456789abcdef", NAMES = ["site.json", "site-state.json", "devices.json"] as const;
+function rig() {
+  const dir = mkdtempSync(join(tmpdir(), "cain-store-"));
+  made.push(dir);
+  const h = { now: Date.UTC(2026, 11, 29, 15), logs: [] as string[], asks: 0, alarms: 0, entries: [] as { seq: number; received: string; body: unknown }[] };
+  const store = new SiteStore(dir, (l) => h.logs.push(l));
+  const site = new SiteAnswers({
+    link: { siteTap: async () => { throw new Error("no"); }, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { throw new Error("no"); } },
+    load: () => ({ cards: {}, messages: {} }) as any, store, now: () => h.now, log: (l) => h.logs.push(l), alarm: () => { h.alarms++; },
+    tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), folder: () => {},
+    fetch: (async (url: unknown) => { h.asks++; return Response.json(String(url).includes("/ack") ? {} : h.entries); }) as any,
+  });
+  return { dir, h, store, site, at: (n: string) => join(dir, n) };
+}
+// A folder where the file should be: there, and no read of it works.
+const block = (path: string) => { rmSync(path, { force: true }); mkdirSync(path); };
+
+test("a damaged file is set aside whole, said once, and begun again", () => {
+  const t = rig(), read = { "site.json": () => t.store.site(), "site-state.json": () => t.store.state(), "devices.json": () => t.store.devices() };
+  for (const n of NAMES) for (const bad of ['{"v":1,"seq":4,"answ', '{"other":true}', "", "null"]) {
+    writeFileSync(t.at(n), bad);
+    t.h.logs.length = 0;
+    read[n](); read[n]();
+    expect([n, readFileSync(t.at(`${n}.bad`), "utf8"), existsSync(t.at(n)), t.h.logs.length]).toEqual([n, bad, false, 1]);
+  }
+  expect([t.store.site().seq, t.store.state().cursor, t.store.devices()]).toEqual([0, 0, []]);
+});
+
+test("a file that isn't there is only empty, and one that can't be read throws; the key is never made again over it", () => {
+  const t = rig();
+  expect([t.store.site().seq, t.store.state(), t.store.devices(), t.store.lifeFor(), t.h.logs]).toEqual([0, { cursor: 0, nonces: {} }, [], { for: [], n: 0, at: "" }, []]);
+  for (const n of [...NAMES, "site-key", "life-for.json"]) block(t.at(n));
+  for (const read of [() => t.store.site(), () => t.store.state(), () => t.store.devices()]) expect(read).toThrow(Unread);
+  expect([t.store.key(), t.store.lifeFor(), t.store.devicesRead()]).toEqual([null, null, { list: [], known: false }]);
+});
+
+test("while one can't be read nothing is asked for or written, the alarm comes after 10 minutes, and it all goes on after", async () => {
+  for (const n of NAMES) {
+    const t = rig();
+    const kept = { "site.json": { v: 1, seq: 7, offers: {}, answers: [{ nonce: "n1", state: "applied", why: null }], devices: [], pending: null, talk: null },
+      "site-state.json": { cursor: 5, acked: 5, nonces: { n1: t.h.now } }, "devices.json": [{ id: ID, label: "Safari on iPad", device_key: "k", passkey: { id: "p", key: "k" }, count: 0, added: t.h.now, last_used: t.h.now }] };
+    for (const m of NAMES) writeFileSync(t.at(m), JSON.stringify(kept[m]));
+    block(t.at(n));
+    t.h.entries = [{ seq: 6, received: "", body: {} }];
+    expect(await t.site.tick()).toBe(0);
+    t.site.refresh();
+    for (const m of NAMES) if (m !== n && m !== "site.json") expect(JSON.parse(readFileSync(t.at(m), "utf8"))).toEqual(kept[m] as any);
+    if (n !== "site.json") expect(JSON.parse(readFileSync(t.at("site.json"), "utf8"))).toEqual(kept["site.json"]);
+    t.h.now += ALARM_AFTER_MS;
+    await t.site.tick();
+    expect([n, t.h.asks, t.h.alarms]).toEqual([n, 0, 1]);
+    rmSync(t.at(n), { recursive: true });
+    writeFileSync(t.at(n), JSON.stringify(kept[n]));
+    expect([n, await t.site.tick(), t.store.state().cursor, t.store.state().nonces.n1 !== undefined, t.store.site().answers.length, t.store.devices().length]).toEqual([n, 1, 6, true, 1, 1]);
+  }
+});
+
+test("one that can't be read in the middle of an entry keeps the entry in the queue", async () => {
+  const t = rig();
+  t.h.entries = [{ seq: 6, received: "", body: {} }];
+  const real = t.site.settle.bind(t.site);
+  t.site.settle = async () => { throw new Unread("devices.json can't be read (EIO)"); };
+  expect([await t.site.tick(), t.store.state().cursor, t.site.health().ok]).toEqual([0, 0, false]);
+  t.site.settle = async () => { throw new Error("odd"); };
+  expect([await t.site.tick(), t.store.state().cursor, t.site.health().ok]).toEqual([1, 6, true]);
+  t.site.settle = real;
+});
+
+test("a reply that comes before the state can be read waits, behind the ones already kept", async () => {
+  const t = rig(), old = { tool: "reply", ids: ["100000000000000001"], reply_to: "100000000000000000", since: t.h.now };
+  block(t.at("site-state.json"));
+  writeFileSync(t.at("talk.json"), "{");                                  // his thread can't be read either: a reply is held
+  await t.site.captured({ tool: "reply", ids: ["100000000000000003"], reply_to: "100000000000000002" });
+  rmSync(t.at("site-state.json"), { recursive: true });
+  writeFileSync(t.at("site-state.json"), JSON.stringify({ cursor: 1, nonces: {}, handoffs: [old] }));
+  await t.site.captured({ tool: "reply", ids: ["100000000000000005"], reply_to: "100000000000000004" });
+  expect(t.store.state().handoffs!.map((x: any) => x.ids[0])).toEqual(["100000000000000001", "100000000000000003", "100000000000000005"]);
+});
