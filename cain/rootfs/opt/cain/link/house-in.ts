@@ -5,12 +5,15 @@
 // - Nothing here can reach Home Assistant or change anything in the house. The App has no address, token or permission for
 //   it. The answer is a number with no words: 404 to a stranger, and 204 to whoever has the secret, its post taken or not,
 //   since Home Assistant logs the whole text of a post that is refused. What was refused shows in this App's own log.
+//   While the secret can't be read everyone is a stranger.
 // - A post counts only from the internal gateway, which is where Home Assistant's own calls come from, with the secret.
 //   Both are looked at before a byte of the body. Other Apps on the host's network share that address, so the secret is
 //   what proves it; the address keeps out every other container and this App's own programs.
-// - Nobody can fill the memory or hold a call open: BODY_MAX for anyone, 16 KB and READ_MS for who has the secret, and
-//   the connection closes with the answer.
-// - At most about one a minute, in the one shape, each newer than the last. Only a post that is taken uses the minute up.
+// - A body is bounded: BODY_MAX for anyone (one said to be longer gets Bun's own 413, before anything here), POST_MAX and
+//   READ_MS for who has the secret, and the connection closes with the answer. How slowly the headers come and how many
+//   connections are open at once are not bounded here. Only programs on this machine's own network can reach the port.
+// - At most about one a minute, in the one shape, each newer than the last taken, from before a restart too. Only a post
+//   that is taken uses the minute up.
 // - It is plain HTTP inside the machine. A program that took this App's name or address there could read a post, the secret
 //   in it too. The most it could then do is send made-up readings of the five kinds: the secret opens nothing else.
 //   To replace the secret: delete `house-key` in the App's data, start the App again, and give Home Assistant the new one.
@@ -111,16 +114,17 @@ export interface HouseInDeps {
   steady: () => number;                            // a clock nobody can set, for the minute
   log: (line: string) => void;
   take: (post: Post) => void;                      // what the house says (link/house.ts)
+  since: number | null;                            // the last post kept before this start (HouseStore.taken): no older one is taken
   readMs?: number;
 }
 export class HouseIn {
   private last = -Infinity;                        // when one was last taken, by the steady clock
-  private at = -Infinity;                          // that post's own time
+  private at: number;                              // that post's own time
   private key: string | null = null;
   private asked = -Infinity;
   private counts = new Map<Refusal, number>();
   private said = -Infinity;
-  constructor(private d: HouseInDeps) { this.askKey(); }
+  constructor(private d: HouseInDeps) { this.at = d.since ?? -Infinity; this.askKey(); }
   private askKey(): void {
     if (this.key || this.d.steady() - this.asked < KEY_AGAIN_MS) return;
     this.asked = this.d.steady();

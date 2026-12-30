@@ -1,7 +1,7 @@
 // His home's readings, at home: the one way in and every way it says no (link/house-in.ts), and what is kept
 // (link/house-store.ts). What goes to his site is site-house.test.ts's. Made-up values only.
 import { expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +24,7 @@ const list = (more: object = {}): HouseList => houseList({ ...LIST, ...more })!.
 // ---- the way in ----
 function door(key: string | null = KEY) {
   const s = { t: 1e6, now: NOW, posts: [] as Post[], logs: [] as string[], fails: false, key };
-  const h = new HouseIn({ key: () => s.key, readMs: 400, now: () => s.now, steady: () => s.t, log: (l) => void s.logs.push(l), take: (p) => { if (s.fails) throw new Error("zebra"); s.posts.push(p); } });
+  const h = new HouseIn({ key: () => s.key, since: null, readMs: 400, now: () => s.now, steady: () => s.t, log: (l) => void s.logs.push(l), take: (p) => { if (s.fails) throw new Error("zebra"); s.posts.push(p); } });
   const ask = async (o: { ip?: string; method?: string; path?: string; head?: Record<string, string>; body?: BodyInit | null } = {}) => {
     const method = o.method ?? "POST";
     const req = new Request(`http://app.example:8101${o.path ?? "/house"}`, { method, headers: o.head ?? { [HOUSE_HEADER]: KEY }, ...(method === "GET" || method === "HEAD" ? {} : { body: o.body === undefined ? body() : o.body }) });
@@ -346,7 +346,7 @@ test("a history that can't be read just now is not a damaged one: nothing is sav
     expect(at(h, NOW + 5 * QUARTER_MS).reads[0].qs).toEqual([70, null, null, null, null, 61]);
     writeFileSync(x.path, good);
   }
-  expect(new Set(logs)).toEqual(new Set(["the history of his home can't be read just now. Nothing is saved over it, and it is tried again"]));
+  expect(new Set(logs)).toEqual(new Set(["the history of his home can't be read just now. Nothing is saved over it, readings meanwhile are not kept, and it is tried again"]));
   expect(logs).toHaveLength(2);
 });
 
@@ -385,8 +385,11 @@ test("a clock far off never costs the history: a copy is set aside first, and wh
   expect([x.logs.length, x.logs[0]]).toEqual([2, expect.stringContaining("a copy of their history is set aside first")]);
   // The den didn't speak since: nothing of the wrong time shows later.
   expect(at(x.h, NOW + 2 * QUARTER_MS).reads[0]).toMatchObject({ silent: true, qs: [null, null] });
-  const y = shelf(); give(y.h, NOW, [["den_t", "temp", 70]]); give(y.h, NOW + 2 * QUARTER_MS, [["den_t", "temp", 75]]); give(y.h, NOW + QUARTER_MS, [["den_t", "temp", null]]);
-  expect([at(y.h, NOW + 3 * QUARTER_MS).reads[0].qs, y.logs]).toEqual([[70, null, null, null], []]);
+  // So is a small step, once it is more than the way in lets pass: what goes is in the copy. Under that it says nothing.
+  for (const [back, copies] of [[POST_SKEW_MS, 0], [POST_SKEW_MS + 1000, 1], [QUARTER_MS, 1]]) {
+    const y = shelf(); give(y.h, NOW, [["den_t", "temp", 70]]); give(y.h, NOW + 2 * QUARTER_MS, [["den_t", "temp", 75]]); give(y.h, NOW + 2 * QUARTER_MS - back, [["den_t", "temp", null]]);
+    expect([at(y.h, NOW + 3 * QUARTER_MS).reads[0].qs, y.logs.length, asides(y.path).map((t) => JSON.parse(t).reads.den_t.q)]).toEqual([[70, null, null, null], copies, copies ? [[70, null, 75]] : []]);
+  }
 });
 
 test("a clock set back or far ahead never gives a time to come or a shape his site would refuse", () => {
@@ -397,4 +400,66 @@ test("a clock set back or far ahead never gives a time to come or a shape his si
     give(h, then, [["den_t", "temp", 71]]);
     expect(at(h, then).reads[0]).toMatchObject({ val: 71, at: iso(then) });
   }
+});
+
+test("a look after the clock was set back doesn't hide it: one copy, one line, nothing left of the time ahead", () => {
+  const x = shelf(), back = NOW - 10 * DAY;
+  give(x.h, NOW, [["den_t", "temp", 70], ["attic_u", "unit", 68]]);
+  expect([x.h.heard(back), at(x.h, back).heard, x.h.heard(NOW + MIN)]).toEqual([back, iso(back), NOW]);
+  give(x.h, back, [["den_t", "temp", 71]]);
+  expect([asides(x.path).map((t) => JSON.parse(t).reads.den_t.q), x.logs]).toEqual([[[70]], [expect.stringContaining("the time moved a long way")]]);
+  const { reads } = JSON.parse(readFileSync(x.path, "utf8"));
+  expect([reads.den_t.q, reads.attic_u.q]).toEqual([[71], []]);
+});
+
+test("a jump is handled once, though nothing on the list has come since, and after a restart too", () => {
+  const x = shelf(), off: Said[] = [["zebra", "temp", 70]];
+  give(x.h, NOW, [["den_t", "temp", 70]]);
+  for (let i = 0; i < 4; i++) give(x.h, NOW + 30 * DAY + i * MIN, off);
+  const y = shelf(x.path); give(y.h, NOW + 30 * DAY + 5 * MIN, off);
+  expect([x.logs.length, y.logs, asides(x.path).length, y.h.heard(NOW + 31 * DAY)]).toEqual([1, [], 1, NOW]);
+  // Weeks of posts with nothing on the list aren't the clock jumping.
+  const z = shelf(); for (let d = 0; d < 20; d++) give(z.h, NOW + d * DAY, d ? off : [["den_t", "temp", 70]]);
+  expect([z.logs, asides(z.path)]).toEqual([[], []]);
+});
+
+test("files set aside are numbered, so a wrong clock never makes the newest the one that goes", () => {
+  const x = shelf();
+  for (let i = 0; i < 13; i++) { writeFileSync(x.path, `zebra ${i}`); give(shelf(x.path).h, NOW - i * DAY, [["den_t", "temp", 70]]); }
+  const names = readdirSync(join(x.path, "..")).filter((f) => f.includes(".bad-")).map((f) => Number(f.split("-").at(-1))).sort((a, b) => a - b);
+  expect([names, readFileSync(`${x.path}.bad-13`, "utf8")]).toEqual([[1, 10, 11, 12, 13], "zebra 12"]);
+});
+
+test("a save that fails after the file was set aside leaves the history in its place; one that is gone with copies beside it is said", () => {
+  const x = shelf();
+  give(x.h, NOW, [["den_t", "temp", 70]]);
+  mkdirSync(`${x.path}.tmp`);                        // nothing can be written
+  give(x.h, NOW + 30 * DAY, [["den_t", "temp", 71]]); x.h.flush(NOW + 30 * DAY);
+  expect(asides(x.path)).toEqual([readFileSync(x.path, "utf8")]);
+  const y = shelf(x.path);
+  expect([y.h.heard(NOW + DAY), at(y.h, NOW).reads[0].val, y.logs]).toEqual([NOW, 70, []]);
+  rmSync(x.path);
+  expect(shelf(x.path).logs).toEqual(["the history of his home is gone, though copies of it were set aside before. A new one starts"]);
+  expect(shelf().logs).toEqual([]);
+});
+
+test("the last post played again after a restart is not taken: the way in starts from the time kept", async () => {
+  const x = shelf(); give(x.h, NOW, [["zebra", "temp", 70]]); x.h.flush(NOW);
+  const since = shelf(x.path).h.taken(), s: Post[] = [];
+  const h = new HouseIn({ key: () => KEY, now: () => NOW + MIN, steady: () => 0, log: () => {}, take: (p) => void s.push(p), since });
+  const send = (when: number) => h.handle(new Request("http://a/house", { method: "POST", headers: { [HOUSE_HEADER]: KEY }, body: body(undefined, { at: iso(when) }) }), CORE);
+  await send(NOW); await send(NOW - MIN);
+  expect([since, s.length]).toEqual([NOW, 0]);
+  await send(NOW + MIN);
+  expect(s.map((p) => p.at)).toEqual([NOW + MIN]);
+});
+
+test("what Home Assistant sends is taken as it writes it: whole numbers with a point, a unit's word, null for what is gone, and every time in it", () => {
+  const t = iso(NOW - MIN), sent = [{ k: "den_t", kind: "temp", at: t, val: 70.9 }, { k: "den_h", kind: "humid", at: t, val: 41 }, { k: "attic_u", kind: "unit", at: t, val: 68, state: "heating" },
+    { k: "hall_u", kind: "unit", at: t, val: null, state: null }, { k: "fan_w", kind: "power", at: t, val: 12.5 }, { k: "fan_e", kind: "energy", at: null, val: null }];
+  const text = body(sent).replaceAll('"val":68', '"val":68.0'), p = postOf(text, NOW);
+  expect(typeof p === "string" ? p : [p.at, p.wild, [...p.read].map(([k, r]) => [k, r.val, r.state, r.said, r.at])]).toEqual([NOW, 0, [["den_t", 70.9, undefined, true, NOW - MIN], ["den_h", 41, undefined, true, NOW - MIN],
+    ["attic_u", 68, "heating", true, NOW - MIN], ["hall_u", null, undefined, false, NOW - MIN], ["fan_w", 12.5, undefined, true, NOW - MIN], ["fan_e", null, undefined, false, 0]]]);
+  // Each reading says when its device last spoke, and the post when it was sent: without either it is refused.
+  expect([postOf(body([{ ...sent[0], at: undefined }]), NOW), postOf(body(sent, { at: undefined }), NOW)]).toEqual(["shape", "shape"]);
 });
