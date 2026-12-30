@@ -220,7 +220,7 @@ export function AnsweredCard({ rows, results, now, all }: { rows: readonly Row[]
       </T>
       {list.map((p) => {
         const s = statusOf(p, results, now);
-        const shut = asks.shut({ text: p.text, label: p.label });
+        const shut = asks.shut(p);
         return (
           <View key={p.nonce} style={styles.note} testID={`answered-${p.card}`}>
             <T variant="subhead" numberOfLines={2}>

@@ -245,6 +245,7 @@ export interface Waiting {
   id: string;
   title: string;
   area?: AreaId; // when it is known. Not known is said aloud as a bare question
+  k?: string; // the thing of his list it is the question of (src/asks.ts)
   bare?: true; // it says only that there are some, so all of it can be read aloud
 }
 export interface Need {
@@ -305,15 +306,12 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
   order.sort((x, y) => x.n.rank - y.n.rank || (x.n.rank === 0 ? x.n.due!.localeCompare(y.n.due!) : x.n.rank === 1 ? y.n.due!.localeCompare(x.n.due!) : 0) || x.i - y.i);
   return order.map(({ n: { rank: _r, ...need } }) => need);
 }
-// A question of Cain's that is also on his list is one row, and always the question's, since only it has the answers. The
-// question carries the board's id and the list's thing its own, and neither names the other, so they are matched by their
-// words, and only once both are chosen: nothing is left out for a thing that isn't shown. It takes the better place.
-export function oneEach(list: readonly Need[], things: readonly One[], asks: readonly Waiting[]): Need[] {
+// A question of Cain's that is also on his list is one row, and always the question's, since only it has the answers. They
+// are joined only once both are chosen: nothing is left out for a thing that isn't shown. It takes the better place.
+export function oneEach(list: readonly Need[], asks: readonly Waiting[]): Need[] {
   const out = [...list];
   for (const a of asks) {
-    const same = things.find((t) => t.choice?.q === a.title);
-    if (!same || isPrivate(same.a)) continue;
-    const [i, j] = [out.findIndex((n) => n.from === "ask" && n.ref === a.id), out.findIndex((n) => n.from === "thing" && n.ref === same.k)];
+    const [i, j] = [out.findIndex((n) => n.from === "ask" && n.ref === a.id), out.findIndex((n) => n.from === "thing" && n.ref === a.k)];
     if (i < 0 || j < 0) continue;
     const one = { ...out[i], line: out[j].line, due: out[j].due };
     out[Math.min(i, j)] = one;

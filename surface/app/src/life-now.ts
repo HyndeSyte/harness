@@ -20,6 +20,8 @@ const useList: () => Live<Life> = config.fixture ? useSample : useLife;
 
 // What he did here that home hasn't settled. None can be sent yet, so none is kept yet.
 const NONE: readonly Said[] = [];
+// The list as it came, for src/asks.ts to find a question in. Never drawn.
+export const useWhole = () => useList().body?.things ?? null;
 export interface Things {
   live: Live<Life>;
   things: One[] | null; // null: this device has no list, whatever the reason

@@ -167,17 +167,30 @@ describe("Cain's questions while it is shut", () => {
       expect([path, has("answer-clear"), near(given(), SECRET)]).toEqual([path, false, undefined]);
     }
   });
-  test("an answer whose question has left says how it went, and what it was only where it may be read", async () => {
+  test("an answer whose question has left says how it went, and what it was only once open", async () => {
     const sent = (n: number, text: string, label: string): Pending => ({ nonce: String(n).repeat(32), card: card(n), text, label, sent: mockNow.toISOString(), state: "sent" });
     mockBoard = boardOf([]);
     mockPending = [sent(1, good.text, good.offer!.choices[0].label), sent(2, bad[0].text, `Wide ${NUM}`), sent(3, priv.text, priv.offer!.choices[0].label), sent(4, good.text, `Wide ${NUM}`)];
     for (const [path, page] of [PAGES_OF[1], PAGES_OF[3]]) {
       await show(page, path);
-      expect([path, text(`answered-${card(1)}`).includes(good.text)]).toEqual([path, true]);
-      for (const n of [2, 3, 4]) expect([path, text(`answered-${card(n)}`)]).toEqual([path, "An answer of yoursSent"]);
+      for (const n of [1, 2, 3, 4]) expect([path, text(`answered-${card(n)}`)]).toEqual([path, "An answer of yoursSent"]);
       await open();
       expect([path, text(`answered-${card(2)}`).includes(NUM)]).toEqual([path, path !== "/"]);
       act(shut);
+    }
+  });
+  test("one the board has under his health is only counted, though a thing marked all asks the same", async () => {
+    const raw = makeFixture(mockNow);
+    const id = raw.items[0].id;
+    for (const [item, area, seen] of [[id, "home", true], [id, "health", false], ["NONE", "home", false]] as const) {
+      const r = { ...good, item };
+      mockBoard = { ...toBoard({ ...raw, items: [{ ...raw.items[0], area, move: "cain" }], waiting: [r] }), answers: [], devices: [] };
+      for (const [path, page] of PAGES_OF) {
+        await show(page, path);
+        unfold();
+        const taps = screen.queryAllByRole("button").some((b) => /-choice-\d$/.test(b.dataset.testid ?? ""));
+        expect([path, item, area, taps, path === "/" || given().includes(good.text)]).toEqual([path, item, area, seen, path === "/" || seen]); // Today has the thing's own row
+      }
     }
   });
   test("what waits on the older list has no mark, so it is only counted", async () => {

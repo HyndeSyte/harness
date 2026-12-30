@@ -51,12 +51,15 @@ export default function Today() {
   const rows = board ? liveAsks(board) : [];
   const plain = rows.filter((r) => !askOf.shut(r));
   const locked = rows.length - plain.length + (board && !things ? needsYou(board).length : 0);
-  const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text, area: askOf.thing(r)?.a }));
+  const asks: Waiting[] = plain.map((r) => {
+    const t = askOf.thing(r);
+    return { id: askId(r), title: r.text, area: t?.a, k: t?.k };
+  });
   // Those that can't be read here are one line, which leads to where they can.
   if (locked) asks.push({ id: LOCKED, title: asksLine(locked), bare: true });
   // Mail he may have answered since is not said to need him.
   const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
-  const list = oneEach(needs({ things: things ?? [], asks, mail, today }), things ?? [], asks);
+  const list = oneEach(needs({ things: things ?? [], asks, mail, today }), asks);
   // What could hold something for him and wasn't looked at, or is more than a day old. A part this site doesn't have is none.
   const missed = [
     (!board || (state.condition !== "ready" && state.condition !== "stale") || stale({ made: board.madeAt }, now)) && "Cain's questions",

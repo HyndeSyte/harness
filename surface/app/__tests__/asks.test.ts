@@ -13,8 +13,19 @@ describe("a question of Cain's", () => {
   const same = asks(choice.q, ["Wide", "Narrow"]);
   test("is a thing's only when its words and its answers are exactly the same and the thing is marked all", () => {
     expect(askThing(same, of())?.k).toBe("k");
-    expect(askThing(asks(choice.q, null), of())?.k).toBe("k"); // it can only be answered in Discord
+    expect(askThing({ ...same, about: "farm" }, of())?.k).toBe("k");
+    expect(askThing({ ...same, about: "vehicles" }, of({ a: "home" }))?.k).toBe("k");
+    // The same words with other answers are another question, and don't stand in the way.
+    expect(askThing(same, [...of({ k: "other", choice: { ...choice, opts: [{ t: "Red" }, { t: "Green" }] } }), ...of()])?.k).toBe("k");
     for (const [q, list] of [
+      [asks(choice.q, null), of()], // only answered in Discord: nothing says that it is this one
+      [same, [...of(), ...of({ k: "k2" })]],
+      [same, [...of(), ...of({ k: "k2", a: "health" })]],
+      [same, [...of(), ...of({ k: "k2", shows: undefined })]],
+      [same, [...of({ k: "k2", shows: "name", choice: { ...choice, opts: [{ t: "Red" }] } }), ...of()]],
+      [{ ...same, about: "health" as const }, of()],
+      [{ ...same, about: "money" as const }, of()],
+      [{ ...same, about: "else" as const }, of()],
       [same, of({ shows: "name" })],
       [same, of({ shows: undefined })],
       [same, null],
@@ -30,13 +41,10 @@ describe("a question of Cain's", () => {
     ] as const)
       expect(askThing(q, list)).toBeNull();
   });
-  test("about his health is shut whatever its mark, and one that has left needs the answer he gave to be there too", async () => {
+  test("about his health is shut whatever its mark", async () => {
     expect(askThing(same, of({ a: "health" }))).toBeNull();
     await unlock(async () => true);
     expect(askThing(same, of({ a: "health" }))).toBeNull(); // the open lock opens it on a page that asks, not the mark
     shut();
-    expect(askThing({ text: choice.q, label: "Wide" }, of())?.k).toBe("k");
-    expect(askThing({ text: choice.q, label: `Wide ${NUM}` }, of())).toBeNull();
-    expect(askThing({ text: `${choice.q} 2`, label: "Wide" }, of())).toBeNull();
   });
 });
