@@ -1104,7 +1104,8 @@ What a page to plan with will say is worked out in `app/src/plan.ts` from the tw
 nothing else. No page shows it yet.
 
 - **Where could three hours go?** Seven days from 6 AM to 10 PM, and only the sure places are counted in the title. Sure is a
-  weekend day between 8 AM and 6 PM, with the calendar, Family and work all read lately, nothing on all day, and nothing beside it
+  weekend day between 8 AM and 6 PM, with the calendar, Family and work all read lately, nothing on all day (Family's counts,
+  marked his or not), and nothing beside it
   that is somewhere to be with no drive on the calendar. Every other place is hatched and says why: a workday, an evening, a Family
   thing not marked his, an old copy. Three such lines show, the nearest first, then a row for the rest. How many regular jobs
   the list gives no hours is said, and that one on the calendar is counted.

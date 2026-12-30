@@ -49,6 +49,7 @@ export interface PlanDay {
   day: Day;
   busy: Busy[];
   slots: Slot[];
+  known: boolean; // all of it was read, and the copy isn't old
 }
 const isWeekday = (day: string) => ![0, 6].includes(new Date(`${day}T00:00:00Z`).getUTCDay());
 // What keeps a whole day from being sure. The first that holds is the one said.
@@ -59,27 +60,27 @@ function dayWhy({ read, list }: Day, old: boolean): string | null {
   if (!read.work) return "Work times weren't read lately.";
   if (list.some((e) => e.title === UNSHOWN)) return "Something that day couldn't be shown.";
   const held = list.find((e) => e.his && e.allDay);
-  return held ? `“${held.title}” is on all day.` : null;
+  if (held) return `“${held.title}” is on all day.`;
+  // Family's all day without him: it may still be the whole family's day, and it has no hours to stay clear of.
+  const theirs = list.find((e) => e.family && e.allDay);
+  return theirs ? `“${theirs.title}” is on Family all day, and isn't marked yours.` : null;
 }
 export function placesOn(d: Day, busy: readonly Busy[], need: number, old: boolean, now: number, drove: ReadonlySet<string>): Slot[] {
   const all = dayWhy(d, old);
   const start = Math.max(hourOf(d, OPEN), Math.ceil(now / (HOUR / 2)) * (HOUR / 2));
   const [dusk, close] = [hourOf(d, DUSK), hourOf(d, CLOSE)];
-  const gaps: [number, number, Entry[]][] = [];
-  let [at, before]: [number, Entry[]] = [start, []];
-  const near = (b?: Busy) => (b?.e ? [b.e] : []);
+  const gaps: [number, number][] = [];
+  let at = start;
   for (const b of busy) {
-    if (b.to <= at) {
-      if (b.to === at) before = near(b);
-      continue;
-    }
+    if (b.to <= at) continue;
     if (b.from >= close) break;
-    if (b.from > at) gaps.push([at, b.from, [...before, ...near(b)]]);
-    [at, before] = [b.to, near(b)];
+    if (b.from > at) gaps.push([at, b.from]);
+    at = b.to;
   }
-  if (at < close) gaps.push([at, close, before]);
+  if (at < close) gaps.push([at, close]);
   const long = ([a, z]: readonly [number, number, ...unknown[]]) => z - a >= need * HOUR;
-  return gaps.flatMap(([a, z, edges]) => {
+  return gaps.flatMap(([a, z]) => {
+    const edges = busy.flatMap((b) => (b.e && (b.to === a || b.from === z) ? [b.e] : [])); // everything it touches, not only the last
     // A place somewhere to be, and no drive to it on the calendar: how much of this is the road isn't known.
     const road = edges.find((e) => e.place && !e.trip && !drove.has(e.k));
     const drive = road ? `There is no drive time for “${road.title}”.` : null;
@@ -114,7 +115,7 @@ export function weekPlaces(days: DaysAhead, all: Entry[], busy: readonly Busy[],
     const day = dayOf(days, all, plusDays(today, n), live);
     if (!day) return [];
     const on = busy.filter((b) => b.to > day.from && b.from < day.to);
-    return [{ day, busy: on, slots: placesOn(day, on, need, !live, now.getTime(), drove) }];
+    return [{ day, busy: on, slots: placesOn(day, on, need, !live, now.getTime(), drove), known: !!live && isRead(day) }];
   });
 }
 // Whether a day may be spoken for whole: all three calendars were read lately and every event could be shown.
@@ -131,7 +132,7 @@ export function placesHead(week: readonly PlanDay[], need: number): { finding: s
     sub: [
       may ? `${Cap(word(may))} ${sure ? "more might" : "might"} work.` : null,
       sure ? "The sure ones are clear of your calendar, Family, work and drives." : null,
-    ].filter(Boolean).join(" ") || (week.every((d) => isRead(d.day)) ? "Every day is taken." : "No stretch that long is left on what was read, and some may be missing."),
+    ].filter(Boolean).join(" ") || (week.length === 7 && week.every((d) => d.known) ? "Every day is taken." : "No stretch that long is left on what was read, and some may be missing."),
   };
 }
 const short = (ms: number) => clock(new Date(ms).toISOString()).replace(":00", "");
