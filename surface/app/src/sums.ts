@@ -5,7 +5,8 @@
 // What always holds while it is shut:
 // 1. What speaks of money is one whole: a thing with its choice and options, a job, a question with its answers, an event.
 //    `ofMoney` is the only place that decides, and everything below is told what it said.
-// 2. In such a whole no digit and no number in words is left in anything he or Cain wrote, whatever it counts.
+// 2. In such a whole no digit and no number in words is left in anything he or Cain wrote, whatever it counts,
+//    but in a plain date ("Jan 12"; what is one, and the one amount that can pass for it, is in src/amounts.ts).
 // 3. In any other, nothing is changed at all.
 // 4. A day, a clock or a key from its own field isn't words, and stays.
 // 5. A title or a button's name never has a bracket in it.
