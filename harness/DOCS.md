@@ -1673,8 +1673,17 @@ that waits for the morning message. An
 *Undo* that Family doesn't confirm within a day of tries says "Couldn't take this off Family; it may still be
 there", with an *Undo* to try again. An email with more than the 5,000 characters that are sent always asks. So does one with anything
 struck through, another email attached, a quoted email or a disclaimer with any words in it, or video call details that say
-more, since no reader is sent those. So does one with any word under "--" or a closing like "Thanks,", or beside it on its
-line, even a name alone.
+more, since no reader is sent those. So does one with any word beside a closing like "Thanks," on its line, even a name
+alone, or under that or "--", until its sender's lines there are known. Harness knows a line once the same one stood under a signature in
+an earlier, different email that Gmail proves is from that sender in `school_senders`; spaces and capitals don't count. One
+new line makes a card. It learns only lines in the shape of a signature: a name, a title, a class, a room, a phone number, an email
+address, a website with no page after it. A name counts after "Ms." or the like, or when it's the name the email came
+from. Any other line makes a card however often it came: a sentence, a motto, a school's name, a street, a symbol like ❌, a day, or
+anything that says something is off or moved. So does one with a private word or a child's name, also in a plain title like
+"School Nurse". An email that stays unread or asks for one of these other reasons teaches nothing; whether the readers were
+sure of its dates doesn't count. Harness keeps only a scrambled mark of each line, never its words, on the Pi, for 180 days after the
+line last came: 40 lines for each of 40 senders. If that's lost or damaged, the log says it starts again, and you get cards until it has
+learned.
 
 When a school email has a word like "cancelled" and none of the dates found in it is a change, the day's one message says so,
 once for each email. It also says so when an email was read but a part that wasn't sent gives a day to come, like a second
