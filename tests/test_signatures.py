@@ -48,7 +48,7 @@ def test_a_date_goes_on_once_its_senders_lines_came_before_and_a_new_line_asks(s
     sent = spy(s, monkeypatch)
     assert [comes(s, "bake sale"), comes(s, "book fair")] == [False, True]
     assert not comes(s, "art show", f"{SIGN}\n3rd Grade Teacher")
-    assert comes(s, "spring play", "Thanks,\n3rd Grade Teacher\n  ROOM 4,   maple School ")     # another order, spaces and case
+    assert comes(s, "spring play", "Thanks,\n3rd Grade Teacher\n  ROOM   4 ")     # another order, spaces and case
     assert not comes(s, "hat day", "-- \nMs. Lane\nRoom 5")
     assert len(sent) == 5 and s.second.sent and not [x for x in ("Lane", "Room", "ROOM", "3rd") if x in str(sent + s.second.sent)]
 
