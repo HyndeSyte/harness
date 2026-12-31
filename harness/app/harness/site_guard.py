@@ -285,7 +285,7 @@ class Guard:
             for key, at, kept in [*_answers(self.ledger, device), *_presses(self.ledger, device)]:
                 self.ledger.set_meta(key, f"{at} {json.dumps({**kept, 'counts': False})}", db)
             self._say(f"{_name(device, pause.get('label'))} can change your calendar and answer invitations again. What it was "
-                      "stopped at wasn't done. If its card is still open, tap it again; if not, say the change once more.", db)
+                      "stopped at wasn't done. If its card is still open, its buttons work now. If not, say the change once more.", db)
 
     def _say(self, text: str, db=None) -> None:
         self.ledger.enqueue(chat_id=self.owner(), kind="alert", text=text, db=db)
