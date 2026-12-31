@@ -2,13 +2,14 @@
 the card he said yes on. Cain's link, Discord, his calendar and his device are fakes. All names and ids are invented."""
 import pytest
 
-from harness import site_change
+from harness import caldav, site_change
 from harness.cain_relay import LinkError
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_handover_round6 import HAIRCUT, MOVE_HAIRCUT, seed_haircut
 from test_handover_round7 import _gmail_refuses_every_fence
 from test_handover_round17_taps import restart
-from test_site_change import DENTIST, LUNCH, nonce_of, s  # noqa: F401  (s: the fixture)
+from test_plain_commands import PT_ID
+from test_site_change import DENTIST, LUNCH, PT, nonce_of, s  # noqa: F401  (s: the fixture)
 
 pytestmark = pytest.mark.cain_builds
 
@@ -109,3 +110,91 @@ def test_the_outcome_is_never_cut_to_fit(s):
         f"Pick\n{site_change.IN_DISCORD}"
     said = site_change.end_said(led, got, "a " * 2000, None, None, None)["text"]
     assert "too long to show here" in said and len(said) < site_change.END_MAX
+
+
+# -- an undo that isn't known to be done, or is only half done ----------------------------------------------------
+
+def undo_row(s):
+    return s.m.c.ledger.db.execute("SELECT undo_state, undo_json FROM calendar_changes ORDER BY rowid DESC").fetchone()
+
+
+def silent_after(s, monkeypatch, name="change"):
+    """From the undo's own write on, a read of that event in Gmail gives no answer, until the list is cleared."""
+    down, look, write = [], s.m.gmail.look, getattr(s.m.gmail, name)
+
+    def wrote(*a, **kw):
+        out = write(*a, **kw)
+        down.append(name)
+        return out
+    monkeypatch.setattr(s.m.gmail, name, wrote)
+    monkeypatch.setattr(s.m.gmail, "look", lambda *a, **kw: ("unknown", None) if down else look(*a, **kw))
+    return down
+
+
+def test_an_undo_no_read_has_shown_is_kept_as_not_confirmed_and_said_undone_once_a_read_shows_it(s, monkeypatch):
+    seed_haircut(s.m)
+    id = done(s, MOVE_HAIRCUT)
+    down = silent_after(s, monkeypatch)
+    s.m.undo()
+    later(s)
+    text = ends(s, id)[-1][0]
+    assert start(s) == "10:00" and undo_row(s)["undo_state"] == "settling"         # it landed; nothing says undone
+    assert text.startswith("Not confirmed: I put ") and "didn't answer. I'm still checking." in text, text
+    said = len(ends(s, id))
+    s.turn(90)
+    s.m.c.outbox.flush()
+    assert undo_row(s)["undo_state"] == "settling" and len(ends(s, id)) == said    # no answer yet: not said twice
+    writes = len(down)
+    down.clear()
+    s.turn(90)
+    s.m.c.outbox.flush()
+    assert undo_row(s)["undo_state"] == "undone" and ends(s, id)[-1][0].startswith("Undone."), ends(s, id)
+    assert writes == 1 and not down                                                # read again, never written again
+
+
+def test_what_was_put_back_and_changed_before_a_read_showed_it_is_never_said_undone_or_unchanged(s, monkeypatch):
+    seed_haircut(s.m)
+    id = done(s, MOVE_HAIRCUT)
+    down = silent_after(s, monkeypatch)
+    s.m.undo()
+    later(s)
+    event = s.m.gmail.events[HAIRCUT]
+    event.update(summary="Haircut and beard", etag='"his-own"',
+                 start={"dateTime": event["start"]["dateTime"].replace("T10:00", "T12:00")})
+    down.clear()
+    s.turn(90)
+    s.m.c.outbox.flush()
+    text = ends(s, id)[-1][0]
+    assert start(s) == "12:00" and not down and undo_row(s)["undo_state"] == "open"
+    assert text.startswith("Not confirmed: I put ") and "someone changed that event since" in text, text
+    assert "Nothing changed" not in text
+
+
+def test_an_undo_half_done_says_what_is_left_and_what_to_type_where_no_button_is(s, monkeypatch):
+    s.types("PT moved to 11:30 today", PT)
+    id = nonce_of(s.card()["site"])
+    s.taps()
+    later(s)
+    write = s.m.gmail.change
+    monkeypatch.setattr(s.m.gmail, "change", lambda *a, **kw: caldav.Outcome("denied"))      # after the copy went back
+    s.m.undo()
+    later(s)
+    text, offer = ends(s, id)[-1]
+    assert text.startswith("Not fully undone:") and "Undo tries" not in text and offer is None, text
+    assert 'What\'s left is on Gmail. Say "undo that" to Cain in Discord, and it tries what\'s left again.' in text, text
+    monkeypatch.setattr(s.m.gmail, "change", write)
+    s.m.undo()                                                                     # and that is so
+    later(s)
+    assert ends(s, id)[-1][0].startswith("Undone."), ends(s, id)[-1]
+
+
+def test_people_invited_since_the_change_are_never_written_to_by_its_undo(s):
+    s.types("PT moved to 11:30 today", PT)
+    id = nonce_of(s.card()["site"])
+    s.taps()
+    later(s)
+    s.m.icloud.human_edit(s.m.copy_path, "SUMMARY:", "ATTENDEE:mailto:friend@example.com\r\nSUMMARY:")
+    before = s.m.icloud.events[s.m.copy_path], s.m.gmail_times(PT_ID)
+    s.m.undo()
+    later(s)
+    assert (s.m.icloud.events[s.m.copy_path], s.m.gmail_times(PT_ID)) == before and ends(s, id)[-1][0].startswith("Not undone:")

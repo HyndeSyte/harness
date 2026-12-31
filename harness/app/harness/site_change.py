@@ -52,7 +52,7 @@ UNDO_CHOICE = "calendar_change_undo"
 UNDO_LINE = "you tapped Undo on your site: "
 UNDO_GONE = "That Undo wasn't taken: it was already used, or it isn't open any more. Nothing more was changed."
 UNDO_NOT_DONE = "That Undo didn't go through and nothing changed. It is still open."
-UNDO_NOT_BEGUN = "That Undo didn't start, so nothing changed. Say \"undo that\" to Cain to ask for it again."
+UNDO_NOT_BEGUN = "That Undo didn't start, so nothing changed. Say \"undo that\" to Cain in Discord to ask for it again."
 UNDO_FAILED = ("That Undo didn't go through. What came of it is said under your message, and nothing is written again by "
                "itself.")
 UNDO_STOPPED = "Changes are stopped, so nothing was undone. Undo is still open for when they are turned back on."
@@ -99,11 +99,16 @@ WHY = {
     "event": "the event it is for, which can't be read",
     "wide": "more than one day in it",
     "copy": "something it would write that isn't in the lines above",
+    "long": "more in it than your site can show at once",
 }
+GUESTS = "Other people are invited to this one. I can help you write to them."      # his site changes none of these
+LINES_MAX, LINE_MAX = 40, 600      # what Cain's link takes of a card (surface/shared/talk.ts offerOf; a test ties them)
 
 
 def unshown_line(key=None) -> str:
     """The card's line for it: the App's own fixed words, picked by one of WHY's keys (anything else: the plainest)."""
+    if key == "guests":
+        return GUESTS
     return (f"On your site this card can't be answered: it has {WHY.get(key if isinstance(key, str) else None, WHY['detail'])}. "
             "Its buttons here in Discord work as ever.")
 
@@ -111,7 +116,7 @@ def unshown_line(key=None) -> str:
 def _why(e: Unshown) -> str:
     """Which of WHY's keys it carries; whatever else it holds is never read out."""
     key = e.args[0] if e.args else None
-    return key if isinstance(key, str) and key in WHY else "detail"
+    return key if isinstance(key, str) and key in {*WHY, "guests"} else "detail"
 
 
 # Every field of a change the writer may read (effects._CHANGE_KEYS and "kind", "every"). One not here: Unshown.
@@ -298,8 +303,7 @@ def _one(c: dict, tz, today: date, bound: list[dict] = ()) -> tuple[str, list[di
                 f"{_and([_DAYS.get(d, d) for d in c['days'].split(',')])}, {hours}, from {_day(start, today)} on, "
                 "with no end date.")
         more += [] if same_day else [f"{long.capitalize()} each time."]
-    if any(b.get("scope") == "occurrence" for b in mine):
-        more.append(f"Only {'that day' if len(days) == 1 else 'those days'}; the rest of the repeat stays.")
+    more += [_REST.format("that day" if len(days) == 1 else "those days")] if _of_repeat(mine) else []
     more += [f"At {c['location']}."] if c.get("location") else []
     more += [f"It is at {x}." for x in sorted({_place(b) for b in mine} - {""})]
     more += _written(c, tz)
@@ -309,9 +313,17 @@ def _one(c: dict, tz, today: date, bound: list[dict] = ()) -> tuple[str, list[di
     return " ".join([text, _on(calendars), *more]), mine
 
 
+_REST = "Only {}; the rest of the repeat stays."
+
+
+def _of_repeat(bound: list[dict]) -> bool:
+    """Whether any is one day of a repeat, whatever he called it."""
+    return any(b.get("scope") == "occurrence" for b in bound)
+
+
 def _event(b: dict, calendars: list[str], tz, today: date) -> str:
     return (f'The event as it is now: "{b.get("title")}", {_at(*_times(b, tz), today)}. {_on(calendars)}'
-            + (f" It is at {_place(b)}." if _place(b) else ""))
+            + (f" {_REST.format('that day')}" if _of_repeat([b]) else "") + (f" It is at {_place(b)}." if _place(b) else ""))
 
 
 def said(changes: list[dict], bound: list[dict], tz, today: date) -> list[str]:
@@ -431,10 +443,19 @@ def _exact(ledger, a, tz) -> list[str]:
     his site."""
     changes, kept = _kept(ledger, a)
     bound = kept.get("bound") or []
+    if any(b.get("guests") for b in bound):
+        raise Unshown("guests")
     lines = said(changes, bound, tz, ledger.now().astimezone(tz).date())
     _one_day(changes, bound)
     _covered(changes[0], kept, tz)
     return lines
+
+
+def _fits(strings: list[str]) -> list[str]:
+    """Them, when Cain's link takes them all: it drops the whole offer for one too many or too long, and says nothing."""
+    if len(strings) > LINES_MAX or any(len(x.encode("utf-16-le")) // 2 > LINE_MAX for x in strings):
+        raise Unshown("long")
+    return strings
 
 
 def _named(lines: Callable[[list[dict], list[dict]], list[str]], changes: list[dict], bound: list[dict]) -> str:
@@ -465,14 +486,13 @@ def offer(ledger, text: str, buttons, tz) -> dict | str | None:
             a = _open(ledger.db, got[1], ledger.now())
             if a is None or not typed_on_site(ledger, a["job_id"]):
                 return None
+            lines = [line.strip() for line in render.plain(text).splitlines() if line.strip()]
             try:
-                exact = _exact(ledger, a, tz)
+                plain = [render.no_dashes(x) for x in _exact(ledger, a, tz)]     # a long dash is a hyphen in all he is shown
+                strings = _fits(lines + [x for x in plain if x not in lines and HEAD + x not in lines]
+                                + ["Answers: " + " / ".join(str(x[0]) for x in row)])
             except Unshown as e:
                 return unshown_line(_why(e))
-            lines = [line.strip() for line in render.plain(text).splitlines() if line.strip()]
-            plain = [render.no_dashes(x) for x in exact]        # a long dash reads as a hyphen in all he is shown
-            strings = lines + [x for x in plain if x not in lines and HEAD + x not in lines] \
-                + ["Answers: " + " / ".join(str(x[0]) for x in row)]
             ledger.set_meta(f"site_change:{got[1]}", json.dumps(strings))
             return {"kind": KIND, "id": f"{got[1]}-{_mark(*_kept(ledger, a))}", "strings": strings,
                     "answers": sorted(ANSWERS)}
@@ -536,17 +556,17 @@ def _undo_offer(ledger, text: str, label: str, nonce: str, tz) -> dict | None:
         return None
     changes, kept = _kept(ledger, a)
     today = ledger.now().astimezone(tz).date()
-    try:
-        back, exact = _put_back(changes[0], kept.get("bound") or [], tz, today), _exact(ledger, a, tz)
-    except Unshown:
-        return None
     at = datetime.fromisoformat(a["consumed_at"]).astimezone(tz)
     lines = [line.strip() for line in render.plain(text).splitlines() if line.strip()]
-    strings = [render.no_dashes(x) for x in back] + _follows(changes, kept.get("bound") or []) + lines \
-        + [f"The change was: {render.no_dashes(x)}" for x in exact] + [
-        f"You said yes to it on {_day(at, today)}, at {_hour(at.replace(second=0))}.",
-        "If any of it was changed since, all of it is left as it is.",
-        f"Answers: {label}"]
+    try:
+        strings = _fits([render.no_dashes(x) for x in _put_back(changes[0], kept.get("bound") or [], tz, today)]
+                        + _follows(changes, kept.get("bound") or []) + lines
+                        + [f"The change was: {render.no_dashes(x)}" for x in _exact(ledger, a, tz)] + [
+                            f"You said yes to it on {_day(at, today)}, at {_hour(at.replace(second=0))}.",
+                            "If any of it was changed since, all of it is left as it is.",
+                            f"Answers: {label}"])
+    except Unshown:                      # his site then says its buttons are in Discord (end_said)
+        return None
     ledger.set_meta(f"site_change:{nonce}", json.dumps(strings))
     return {"kind": UNDO, "id": f"{nonce}-{_mark(changes, kept)}", "strings": strings, "answers": [UNDO]}
 

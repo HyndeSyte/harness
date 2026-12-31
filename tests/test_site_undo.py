@@ -14,7 +14,7 @@ from test_handover_round6 import HAIRCUT, MOVE_HAIRCUT, correct_haircut, seed_ha
 from test_handover_round17_taps import restart
 from test_plain_commands import PT_ID
 from test_site_change import DENTIST, HOME, LUNCH, PT, at, change, nonce_of, s  # noqa: F401  (s: the fixture)
-from test_site_end import done, ends, later, start
+from test_site_end import done, ends, later, silent_after, start
 from test_site_press import SITE_ID, site_press
 from test_site_words import Device
 
@@ -264,11 +264,42 @@ def test_an_undo_that_reads_back_otherwise_is_not_kept_as_undone_and_undo_reads_
     undo(s, id)
     later(s, 2)
     text, offer = ends(s, id)[-1]
-    assert not sent and text.startswith("Not undone:") and offer is None, text     # still otherwise: left as it is
+    assert not sent and text.startswith("Not confirmed: I put ") and offer is None, text     # still otherwise: left as it is
     s.m.gmail.events[HAIRCUT]["end"] = {"dateTime": at(10, 30).isoformat()}
     s.m.undo()                                                                     # by his words to Cain
     later(s)
     assert not sent and ends(s, id)[-1][0].startswith("Undone.")
+
+
+def test_his_undo_tap_is_never_told_undone_before_a_read_shows_it(s, monkeypatch):
+    seed_haircut(s.m)
+    id = done(s, MOVE_HAIRCUT)
+    down = silent_after(s, monkeypatch)
+    undo(s, id)
+    first = s.last
+    later(s)
+    text, offer = ends(s, id)[-1]
+    assert start(s) == "10:00" and text.startswith("Not confirmed: I put ") and offer is None, text
+    assert s.m.handover(paired=OWNER, message=first)["status"] == "sending"
+    down.clear()
+    s.turn(90)
+    s.m.c.outbox.flush()
+    assert ends(s, id)[-1][0].startswith("Undone.") and not down
+    assert s.m.handover(paired=OWNER, message=first)["status"] == "undone"
+
+
+def test_an_undo_too_long_for_the_link_is_left_to_discord_and_his_site_says_so(s, monkeypatch):
+    seed_haircut(s.m)
+    s.types("a change for today", MOVE_HAIRCUT)
+    id = nonce_of(s.card()["site"])
+    monkeypatch.setattr(site_change, "LINES_MAX", 3)                               # its card fitted, its Undo doesn't
+    s.taps()
+    later(s)
+    text, offer = ends(s, id)[-1]
+    assert text.startswith("Done.") and offer is None and text.endswith(site_change.IN_DISCORD), text
+    s.m.tap("Undo")
+    later(s)
+    assert start(s) == "10:00"
 
 
 def test_an_undo_that_worked_with_its_answer_lost_is_told_to_the_same_tap_and_not_written_again(s, monkeypatch):
