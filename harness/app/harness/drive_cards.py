@@ -36,7 +36,7 @@ import secrets
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import choices, places, render
+from . import choices, places, render, site_guard
 from .ledger import Ledger, iso
 
 log = logging.getLogger("harness.drive_cards")
@@ -311,8 +311,11 @@ class DriveCards:
             self._set(key, hold="", bid="", listed="", approved_at="")
 
     def approved_at(self, key: str) -> datetime | None:
-        """When he tapped Take them off for this appointment's drives, or None."""
+        """When he tapped Take them off for this appointment's drives, or None; also once the device he tapped on may
+        not change his calendar any more: they are asked about again."""
         row = self._row(key)
+        if row is not None and row["approved_at"] and site_guard.why_button(self.ledger, "drive_remove", row["bid"]):
+            return None
         try:
             return datetime.fromisoformat(row["approved_at"]) if row is not None and row["approved_at"] else None
         except ValueError:

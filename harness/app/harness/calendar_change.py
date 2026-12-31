@@ -9438,6 +9438,7 @@ class CalendarChange:
                                        kind="add_anyway", db=db)
             parent = self.ledger.get_meta(f"job_parent:{p['job_id']}") or p["job_id"]
             self.ledger.set_meta(f"job_parent:{job}", parent, db)
+            site_guard.carry(self.ledger, job, "calendar_change_add_anyway", proposal_id, db)
             pid = _create(self.ledger, job, params, p["policy_version"], db)
             self.ledger.set_meta(f"calendar_change_force:{pid}", "1", db)
             # Seventeenth round: its fixed ids come from the receipt's proposal (add_anyway_op), so the same tap

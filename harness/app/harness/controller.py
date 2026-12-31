@@ -34,8 +34,8 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
-               handover, policy, provenance, render, rules, scrub, site_change, site_guard, site_taps, site_words, vault, waiting,
-               watch, words_match)
+               handover, policy, provenance, render, rules, scrub, site_change, site_guard, site_press, site_taps, site_words, vault,
+               waiting, watch, words_match)
 from .calendar_change import CalendarChange
 from .sync_model import Issue
 from .chat import Decision, Incoming
@@ -189,6 +189,7 @@ class Controller:
         self.discord_chat = None
         self.handovers = None
         scrub.set_provider("controller", self._secrets)   # twenty-sixth round: its keys, for every sink's scrub
+        self._site_press: int | None = None      # the ordinary press from his site being taken just now
         self._discord_seen: str | None = None    # fingerprint of the token it identified with
         self._reconciled = False
         self._handover_jobs: dict[str, list] = {}
@@ -323,10 +324,11 @@ class Controller:
             out.append(str(m.get("id")))
         return out
 
-    def _mail_to_family(self, title: str, day, start) -> bool:
+    def _mail_to_family(self, title: str, day, start, button: tuple[str, str] | None = None) -> bool:
         """A date from his mail he tapped Add to Family on (mail_dates.py): one add on Family, as a
         calendar change his tap already approved, so its receipt and Undo come as for any other.
-        A timed one is an hour long. True once it's handed over, or once it can't ever be."""
+        A timed one is an hour long. `button`: the kind and target he tapped. True once it's handed over, or once it
+        can't ever be."""
         if start is not None:
             first, last = start.isoformat(), (start + timedelta(hours=1)).isoformat()
         else:
@@ -345,6 +347,8 @@ class Controller:
                                                  f"{day:%a %b} {day.day}", kind="mail_family", db=db)
             # 0.28.0: his Apply on the mail card was his choice: it runs at once, never a second card.
             self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
+            if button:
+                site_guard.carry(self.ledger, job_id, *button, db)
         # His tap on the mail card is the go, so it runs with its receipt and Undo; mail never
         # reaches a calendar any other way (runner._offer puts anything else from mail on a card).
         self.runner._offer(self.ledger.job(job_id), d, params, {"source": "mail", "tapped": True}, [], None)
@@ -3048,6 +3052,7 @@ class Controller:
         inc = Incoming(update_id=-int(time.time() * 1000), kind="callback", user_id=self.config.owner_user_id,
                        chat_id=self.config.owner_user_id, chat_type="private", message_id=mid, callback_id="",
                        callback_data=cid[len(DISCORD_PREFIX):])
+        site_press.again(self.ledger, self._site_press, inc.update_id)
         got = self.callbacks.handle(inc)
         if got == "ok" or got == "stopped":
             return ""
@@ -3299,8 +3304,19 @@ class Controller:
                 "SELECT 1 FROM updates WHERE bot_id=? AND update_id=? AND kind='callback'",
                 (self.ledger.bot_id(), inc.update_id)).fetchone():
             return "already taken", ""         # a journaled tap the last run already took: not taken twice
+        plain = site and not signed            # the link's word alone says which device: checked as a signed tap's is
+        if plain:
+            no = site_press.check(self.ledger, self.site_taps.devices(), p)
+            if no:
+                return no
         self.ledger.ingest([Decision(inc, True, None, None)])
-        got = self.callbacks.handle(inc)
+        self._site_press = inc.update_id if plain else None
+        try:
+            got = self.callbacks.handle(inc)
+        finally:
+            self._site_press = None
+            if plain:
+                site_press.settle(self.ledger, inc.update_id)
         return str(got or ""), (self.callbacks.site_said if site else "")
 
     def _handover(self, h) -> None:

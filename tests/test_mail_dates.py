@@ -4,8 +4,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from harness import choices, google_cal
+from harness import choices, google_cal, site_guard
 from harness.engines import EngineResult
+from harness.ledger import iso
 from harness.mail_dates import (MAX_TO_ENGINE, MailDates, Message, clean, parse_items, picked,
                                 text_of, title, Found)
 from fake_caldav import no_network  # noqa: F401  (autouse)
@@ -1092,7 +1093,7 @@ def test_a_date_from_school_mail_never_lands_on_gmail_and_its_card_names_family(
     rig_mail(g, [msg(1, "Field trip permission slip", sender="Oak Elementary <office@oak.example>")],
              {"Field trip permission slip": FIELD_TRIP})
     handed = []
-    g.md.to_family = lambda title_, day, start: handed.append((title_, day, start)) or True
+    g.md.to_family = lambda title_, day, start, *_: handed.append((title_, day, start)) or True
     read(g)
     g.md.run(paused=False)
     assert g.google.live() == {}
@@ -1256,3 +1257,40 @@ def test_the_mail_connection_checks_gmails_certificate_and_name(monkeypatch):
     assert mail_dates.Mailbox("someone@example.org", "x").connect() == "the session"
     ctx = seen["ssl_context"]
     assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname is True
+
+
+# -- a tap on his site from a device that was taken off since --------------------------------------------------------
+
+def _from_the_site(g, kind):
+    """That tap came from his site, from a device nothing is known of any more (site_guard.why_button)."""
+    g.ledger.db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE kind=?",
+                        (iso(g.ledger.now()), 2 ** 52 + 5, kind))
+
+
+def test_an_apply_for_family_from_a_device_taken_off_since_adds_nothing_and_says_so(g):
+    rig_mail(g, [msg(1, "Field trip permission slip", sender="Oak Elementary <office@oak.example>")],
+             {"Field trip permission slip": FIELD_TRIP})
+    handed = []
+    g.md.to_family = lambda title_, day, start, *_: handed.append(title_) or True
+    read(g)
+    g.md.run(paused=False)
+    g.c.outbox.flush()
+    c = _choice(g, "Apply")
+    g.md.on_choice(c["kind"], c["target"])
+    _from_the_site(g, c["kind"])
+    g.md.run(paused=False)
+    g.md.run(paused=False)
+    g.c.outbox.flush()
+    assert handed == [] and g.google.live() == {}
+    assert g.bot.sent[-1][1] == f"Nothing was added for Due: Field trip form, because {site_guard.REMOVED}."
+    assert g.md.on_choice(c["kind"], c["target"]) == "That one's already settled."
+
+
+def test_an_apply_to_move_from_a_device_taken_off_since_moves_nothing_and_says_so(g, monkeypatch):
+    _, key, day = _asked_move(g, monkeypatch)
+    before = {uid: dict(e) for uid, e in g.google.events.items()}
+    _from_the_site(g, "mail_dates_move")
+    assert _move_now(g, key, day) is True
+    g.c.outbox.flush()
+    assert g.google.events == before
+    assert g.bot.sent[-1][1].startswith("Nothing moved for ") and site_guard.REMOVED in g.bot.sent[-1][1]

@@ -959,3 +959,16 @@ def test_r2_7_the_days_cap_counts_writes_after_his_midnight_in_a_zone_ahead_of_u
     assert len(family(s)) == 15
     get(s, "School Mint", "Mint day Jan 27.", item("Mint day", "2027-01-27"))
     assert len(family(s)) == 15 and any("more than I add" in t for t, _ in told(s))
+
+
+def test_apply_from_a_device_taken_off_his_site_since_puts_nothing_on_family_and_says_so(s):
+    get(s, "Oak School news", "Art show Nov 9. Play Nov 10.", item("Art show", "2026-11-09"), item("Play", "2026-11-10"),
+        frm="m.reed@oak.example")
+    only_a_card(s)
+    took, choose = s.md.on_choice, lambda kind, target: (took(kind, target), s.ledger.db.execute(
+        "UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE kind=? AND target=?",
+        (s.ledger.now().isoformat(), 2 ** 52 + 5, kind, target)))[0]
+    s.md.on_choice = choose                     # the tap came from his site, from a device nothing is known of any more
+    tap(s, "Apply")
+    assert family(s) == []
+    assert any("Not put on Family, because the device you tapped on was removed or paused" in text for text, _ in told(s))

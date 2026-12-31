@@ -3020,7 +3020,7 @@ def test_the_remove_all_blocks_option_is_off_unless_plainly_on(tmp_path, text, o
     assert cleanup_from_options(str(tmp_path)) is on
 
 
-@pytest.mark.parametrize("tap", ["Take them off", "Keep them"])
+@pytest.mark.parametrize("tap", ["Take them off", "Keep them", "Take them off, on a device taken off his site since"])
 def test_more_than_three_gone_at_once_asks_him_first_and_nothing_comes_off_before_his_go(drives, tap):
     feed_rig(drives)
     quiet_family(drives)
@@ -3055,7 +3055,9 @@ def test_more_than_three_gone_at_once_asks_him_first_and_nothing_comes_off_befor
         fetch(drives, dentist, headers={"etag": f'"w{n}"'})
     drives.tick()
     assert len(asked()) == 1 and blocks(drives) == before and len(drives.google.writes()) == written
-    drives.press(card, tap)
+    drives.press(card, tap.partition(",")[0])
+    if "since" in tap:                                              # nothing comes off, and he is asked again
+        drives.ledger.db.execute("UPDATE choices SET consumed_update_id=? WHERE kind='drive_remove'", (2 ** 52 + 5,))
     fetch(drives, dentist, headers={"etag": '"x1"'})
     fetch(drives, dentist, headers={"etag": '"x2"'})
     drives.tick()
@@ -3063,7 +3065,7 @@ def test_more_than_three_gone_at_once_asks_him_first_and_nothing_comes_off_befor
         assert len(blocks(drives)) == 2                             # the dentist's only
     else:
         assert blocks(drives) == before
-    assert len(asked()) == 1
+    assert len(asked()) == (2 if "since" in tap else 1)
 
 
 def test_a_believed_shrink_asks_before_any_drive_comes_off(drives):
