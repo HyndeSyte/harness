@@ -775,6 +775,7 @@ describe("the thing as he saw it, or not at all", () => {
     t.cain([{ op: "thing", item: "P11", set: { next: "Call the maker" } }]);
     const u = await t.tap(d, { act: "undo", undoes: a.act.t.nonce }, "P11");
     expect([u.said, t.thing("P11").when, t.thing("P11").next]).toEqual([ACT_SAID.changed, "later", "Call the maker"]);
+    expect(readdirSync(t.r.cfg.outcomes).filter((f) => f.startsWith(`site-${u.act.t.nonce}-`)).length).toBe(1);   // asked once: he hears it at once
   }, 60_000);
   test("undo of a tap nobody knows, of another thing's, and one a month old: refused", async () => {
     const t = await home(), d = await t.pin(), a = await t.tap(d, { act: "take" }, "P11");
