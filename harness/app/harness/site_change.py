@@ -724,6 +724,9 @@ class Change:
                 return Word("refused", f"That tap wasn't taken: {why}. {self.open_still}")
             if a is None or a["message_id"] is None:
                 return Word("nothing", self.gone)
+            paused = site_guard.over(self.ledger, tap.device, tap.label) if tap.answer == "do" else ""      # never an Undo
+            if paused:
+                return Word("refused", paused)
             got, said = self.press({"id": str(self._press_id(tap)), "token": "", "app": handover.SITE_APP,
                                     "custom_id": self._button(tap), "message_id": str(a["message_id"])})
         finally:
