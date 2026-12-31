@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from harness import caldav, invites as inv, site_change, site_guard, site_words
+from harness import caldav, google_cal, invites as inv, site_change, site_guard, site_words
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_invites import his, shown, site  # noqa: F401
 from test_site_change import DENTIST, LUNCH
@@ -172,3 +172,42 @@ def test_answers_that_send_mail_are_stopped_like_changes_and_the_ones_that_dont_
     assert w.r.hands(tap(w, "yes"))["status"] == "sending"
     tick(w, 20)
     assert len(w.g.mails) == 3 and his(w) == "accepted"
+
+
+def state(g):
+    return tuple(g.m.c.ledger.db.execute("SELECT state, undo_state FROM calendar_changes ORDER BY rowid DESC").fetchone())
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_a_change_that_ends_as_not_confirmed_counts_once_and_one_shown_not_to_be_there_no_more(g, monkeypatch, there):
+    day, insert, ledger = g.m.gmail.events_between, g.m.gmail.insert, g.m.c.ledger
+    monkeypatch.setattr(g.m.gmail, "events_between", lambda *a, **kw: [
+        e for e in day(*a, **kw) if e.get("summary") != "Dentist"])
+    if not there:                                                # Google said yes, and no read ever shows it
+        monkeypatch.setattr(g.m.gmail, "insert", lambda address, event: (
+            insert(address, event), g.m.gmail.events.pop(event["id"]))[0])
+    assert g.does(DENTIST)["status"] == "sending"
+    seen = []
+    for _ in range(6):
+        seen.append((state(g)[0], site_guard.written(ledger, g.dev.id)))
+        g.turn(150)
+    if there:
+        assert seen[0] == ("unverified", 1) and seen[1:] == [("done", 1)] * 5, seen
+        with ledger.tx() as db:                                  # one with nothing kept to put back counts all the same
+            db.execute("UPDATE calendar_changes SET state='unverified', undo_state='none', undo_json='[]'")
+        assert site_guard.written(ledger, g.dev.id) == 1
+    else:
+        assert seen[0] == ("settling", 1) and seen[-1] == ("not_landed", 0), seen
+
+
+def test_a_change_whose_undo_is_not_confirmed_still_counts_once(g, monkeypatch):
+    g.does(DENTIST)
+    drop, look, down = g.m.gmail.drop, g.m.gmail.look, []
+    monkeypatch.setattr(g.m.gmail, "drop", lambda *a, **kw: (drop(*a, **kw), down.append(1))[0])
+    monkeypatch.setattr(g.m.gmail, "look", lambda *a, **kw: ("unknown", None) if down else look(*a, **kw))
+    g.m.undo()
+    g.turn(5)
+    assert down and state(g)[1] == "settling" and site_guard.written(g.m.c.ledger, g.dev.id) == 1
+    down.clear()
+    g.turn(90)
+    assert state(g)[1] == "undone" and site_guard.written(g.m.c.ledger, g.dev.id) == 1
