@@ -200,9 +200,10 @@ function thingProblem(t: unknown, last: string): string | null {
 const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/['\u2018\u2019]/g, "").replace(/[\p{P}\s]+/gu, " ").trim();
 /** Whether two lines say the same, word for word: only case and punctuation may differ. Two with no word don't. */
 export const saysSame = (a: string | undefined, b: string | undefined): boolean => bare(a) !== "" && bare(a) === bare(b);
+const stepOn = (t: Pick<Thing, "steps" | "end">) => (t.end === undefined && Array.isArray(t.steps) ? t.steps.find((s) => s?.s === "now") : undefined);
 /** Whose move a thing is. The step that is on says so, unless the thing's next step is another one: then the thing does. */
 export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end">): Thing["who"] {
-  const on = t.end === undefined && Array.isArray(t.steps) ? t.steps.find((s) => s.s === "now") : undefined;
+  const on = stepOn(t);
   return on?.who && (t.next === undefined || saysSame(t.next, on.t)) ? on.who : t.who;
 }
 const trackless = (t: unknown): unknown => pick(t, THING_FIELDS.filter((f) => f !== "steps"));
@@ -275,6 +276,7 @@ function neatThing(v: unknown): unknown {
 // a sum or half a sentence would say something the record doesn't.
 // A thing whose step says another has the move than it does goes with the step's word (whoOf), so no screen has two of them,
 // and `odd` names it for whoever writes the list. That is no fault: nothing is left out for it.
+// Where the move is his and no next step is written, the step that is on is it: without one he could only end the whole.
 export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] } {
   const left: string[] = [], odd: string[] = [];
   const day = isPlainObject(d) && isMoment(d.made) ? dayAt(d.tz) : null;
@@ -295,9 +297,9 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
     if (p) { left.push(`things[${i}]: ${p}`); continue; }
     for (const why of [track, mark]) if (why) left.push(`things[${i}]: ${why}`);
     keys.add(t.k);
-    const who = whoOf(t), { whom, ...rest } = t;
+    const who = whoOf(t), on = who === "me" && t.next === undefined ? stepOn(t) : undefined, { whom, ...rest } = on ? { ...t, next: on.t } : t;
     if (who !== t.who) odd.push(`things[${i}]: who: ${t.who}, and its step that is on says ${who}`);
-    things.push(who === t.who ? t : { ...rest, who });
+    things.push(who === t.who && !on ? t : { ...rest, who });
   }
   const duties: Duty[] = [];
   for (const [i, raw] of d.duties.entries()) {
