@@ -157,6 +157,8 @@ function markProblem(whole: unknown, rule: Rule): string | null {
   if (all && [whole, ...(has(c, "opts") && Array.isArray(c.opts) ? c.opts : [])].some((o) => isPlainObject(o) && o.cost !== undefined)) return "shows: all, on one with a cost";
   return /\p{Sc}/u.test(JSON.stringify(all ? whole : whole.t)) ? "shows: over a currency sign" : null;
 }
+/** Whether a thing has a mark, and one that can be true of it. Over which words it was set, only home knows (record/marks.ts). */
+export const markFits = (t: Thing): boolean => t.shows !== undefined && !markProblem(knownThing(t), THING.shows);
 function thingProblem(t: unknown, last: string): string | null {
   const p = fieldsProblem(t, THING, ["k", "t", "a", "who", "when"]);
   if (p || !isPlainObject(t)) return p;

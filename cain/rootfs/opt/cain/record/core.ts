@@ -14,7 +14,7 @@ import { LATER_FILE, SURFACE_COLUMNS, SURFACE_FILE, linePrivate, lineProblem, ma
 import { changeThings, laterRows, LIFE_PATH, NO_LIFE, readLife, thingOpProblem, thingsOff, type Rows, type ThingOp } from "./things.ts";
 import { highestN, noIdRows, thingHash } from "./things.ts";
 import { unstale } from "./marks.ts";
-import { SITE, siteProblem, siteRows, TAP_EVIDENCE, type RowWas, type SiteOp, type SiteRows, type Tapped } from "./site.ts";
+import { SITE, siteProblem, siteRows, TAP_EVIDENCE, type RowWas, type SiteOp, type SiteRows, type Tapped, withMark } from "./site.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
 export const LINE_FIELDS = ["Area", "Theme", "Title", "Status", "Waits", "Done", "Move", "Asked"];
@@ -1651,8 +1651,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       const wasDone = doneCount(tree.read(PENDING_PATH)), done = doneCount(current(PENDING_PATH));
       const closed = (id: string) => !rows.open.has(id) && !rows.later?.has(id)
         && ((done.get(id) ?? 0) > (wasDone.get(id) ?? 0) || (rows.later !== null && !!rowsWere.later?.has(id)));
-      const mine = () => list!.things.find((x) => String(x.id).trim().toUpperCase() === tap?.item), marked = unstale(mine())?.shows;
-      const c = changeThings(text, list, thingOps, closed, rows, at, MAX_BYTES, was === null ? 0 : highestN(readLife(was, at).list));
+      const mine = () => list!.things.find((x) => String(x.id).trim().toUpperCase() === tap?.item), old = unstale(mine()), marked = old?.shows;
+      const c = changeThings(text, list, tap ? [withMark(tap, old)] : thingOps, closed, rows, at, MAX_BYTES, was === null ? 0 : highestN(readLife(was, at).list));
       if ("rejected" in c) return rejected(c.rejected);
       if ("conflict" in c) return conflict(c.conflict);
       if ("full" in c) lifeAside = `it is at its ${MAX_BYTES / 1000} KB limit`;

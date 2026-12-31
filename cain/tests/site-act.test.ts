@@ -166,7 +166,7 @@ describe("a tap, from his device to the record and back", () => {
     const was = { ...THINGS[0], next: "Call the maker", mine: "The call", by: "2099-01-01" }, t = await home([was, ...THINGS.slice(1)]), d = await t.pin(), row = t.text(P);
     const s = await t.tap(d, { act: "step" }, "P11");
     const { moved: _m, ...now } = t.thing("P11");
-    expect([s.said, now]).toEqual(["applied", { ...was, who: "cain", next: "Cain works out what comes after: Call the maker" }]);
+    expect([s.said, now]).toEqual(["applied", { ...was, who: "cain", next: "Cain works out what comes after: Call the maker", mine: undefined }]);
     expect(t.text(P)).toBe(row);
     expect(t.seen("P11").who).toBe("cain");
     expect(tellsCain(t)).toContain("did the step of P11");
@@ -213,6 +213,14 @@ describe("a tap, from his device to the record and back", () => {
 
 describe("a tap and the mark of what may be seen while his page is locked", () => {
   const [gate, , shed] = THINGS, all = <T extends object>(t: T, shows = "all") => stamped({ ...t, shows }) as T & { id: string; shows: string; shows_of: string };
+  test("a step he did keeps it, all or the name alone, and his page goes on seeing the thing; taking it back takes it off", async () => {
+    const { choice: _, ...open } = shed, t = await home([all({ ...gate, next: "Call the maker", mine: "The call" }), THINGS[1], all({ ...open, next: "Measure it" }, "name")]), d = await t.pin();
+    const s = await t.tap(d, { act: "step" }, "P11"), n = await t.tap(d, { act: "step" }, "N7");
+    expect([s.said, t.seen("P11").shows, t.seen("P11").next, n.said, t.seen("N7").shows]).toEqual(["applied", "all", "Cain works out what comes after: Call the maker", "applied", "name"]);
+    expect(tellsCain(t)).not.toContain("mark (shows)");
+    expect((await t.tap(d, { act: "undo", undoes: s.act.t.nonce }, "P11")).said).toBe("applied");
+    expect([t.seen("P11").who, t.seen("P11").mine, t.seen("P11").shows]).toEqual(["me", "The call", undefined]);
+  }, 60_000);
   test("a tap that changes the words takes the mark off, and taking it back never puts one on", async () => {
     const t = await home([all(gate), all(shed, "name"), all({ ...gate, id: "P44", t: "Mend the pump", who: "wait", whom: "The maker" })]), d = await t.pin();
     const p = await t.tap(d, { act: "pick", pick: "1" }, "N7");

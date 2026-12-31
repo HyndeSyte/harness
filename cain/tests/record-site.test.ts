@@ -5,7 +5,7 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_BYTES, parseRequest, plan, type Hold, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { thingHash } from "../rootfs/opt/cain/record/things.ts";
-import { stamped } from "../rootfs/opt/cain/record/marks.ts";
+import { stamped, unstale } from "../rootfs/opt/cain/record/marks.ts";
 import { siteSummary } from "../rootfs/opt/cain/record/site.ts";
 import { blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
 import { actSet, STEP_NEXT } from "../rootfs/opt/cain/surface/shared/act.ts";
@@ -58,8 +58,11 @@ describe("what may be sent as his site", () => {
     "a mark's hash": { ...good, ops: [{ ...op, set: { ...op.set, shows_of: "x" } }] },
     "its last day": { ...good, ops: [{ ...op, set: { by: null } }] },
     "a step that leaves the thing with him": { ...good, ops: [{ ...op, act: "step", set: { next: "Ring" } }], summary: siteSummary("step") },
-    "a step with nothing next": { ...good, ops: [{ ...op, act: "step", set: { who: "cain" } }], summary: siteSummary("step") },
-    "a step that ends the thing": { ...good, ops: [{ ...op, act: "step", set: { who: "cain", next: "Ring", end: "done" } }], summary: siteSummary("step") },
+    "a step with nothing next": { ...good, ops: [{ ...op, act: "step", set: { who: "cain", mine: null } }], summary: siteSummary("step") },
+    "a step that ends the thing": { ...good, ops: [{ ...op, act: "step", set: { who: "cain", next: "Ring", mine: null, end: "done" } }], summary: siteSummary("step") },
+    "a step that leaves his part on it": { ...good, ops: [{ ...op, act: "step", set: { who: "cain", next: "Ring" } }], summary: siteSummary("step") },
+    "his part, by another tap": { ...good, ops: [{ ...op, set: { ...op.set, mine: null } }] },
+    "a mark of its own": { ...good, ops: [{ ...op, act: "step", set: { who: "cain", next: "Ring", mine: null, shows: "all" } }], summary: siteSummary("step") },
     "a tap it doesn't know": { ...good, ops: [{ ...op, act: "burn" }] },
     "an end by another tap": { ...good, ops: [{ ...op, act: "take" }], summary: siteSummary("take") },
     "a done that ends nothing": { ...good, ops: [{ ...op, set: { who: "cain" } }] },
@@ -188,10 +191,11 @@ test("given to Cain, or answered: he hears it in one line that says nothing of t
 
 describe("the step he did", () => {
   const mine = { who: "me", whom: undefined, next: "Call the maker" }, files = (more = {}) => ({ ...FILES, [F]: life([thing("P11", { ...mine, ...more })]) });
-  const SHORT = { who: "cain", next: STEP_NEXT }, KEPT = { who: "cain", next: "Cain works out what comes after: Call the maker" };
+  const SHORT = { who: "cain", next: STEP_NEXT, mine: null }, KEPT = { who: "cain", next: "Cain works out what comes after: Call the maker", mine: null };
   test("the thing is Cain's to carry on, its row stays open, and he hears where the words are, not what they say", () => {
-    const f = files(), out = tap("step", "P11", KEPT, f), now = after(f, out);
-    expect(thingOf(now, "P11")).toMatchObject({ ...KEPT, when: "week", proof: "note 12" });
+    const f = files({ mine: "The call" }), out = tap("step", "P11", KEPT, f), now = after(f, out);
+    expect(thingOf(now, "P11").mine).toBeUndefined();
+    expect(thingOf(now, "P11")).toMatchObject({ who: "cain", next: KEPT.next, when: "week", proof: "note 12" });
     expect(thingOf(now, "P11").end).toBeUndefined();
     expect(out.writes.has(P)).toBe(false);
     expect(out.tell).toMatch(/did the step of P11 .*its next step in state\/life\.json: write the next step and whose it is there, or end it if that was the last one/);
@@ -210,10 +214,38 @@ describe("the step he did", () => {
     const his = tap("step", "P11", KEPT, f, {}, { P11: hold("cain") });
     expect([his.tell.includes("write the next step"), his.writes.has("state/notes/P11.md")]).toEqual([true, false]);
   });
-  test("a mark comes off with the new words, and Cain hears that too", () => {
-    const f = { ...FILES, [F]: life([stamped(JSON.parse(JSON.stringify(thing("P11", { ...mine, shows: "all" }))))]) }, out = tap("step", "P11", KEPT, f);
+  const marked = (more: object, stamp = stamped) => ({ ...FILES, [F]: life([stamp(JSON.parse(JSON.stringify(thing("P11", { ...mine, mine: "The call", ...more }))))]) });
+  const MARK = "took off its mark";
+  test("a mark in force stays, set over the new words, and Cain isn't told it came off", () => {
+    for (const shows of ["all", "name"]) for (const set of [KEPT, SHORT]) {
+      const f = marked({ shows, ...(set === SHORT ? { next: "Measure the gate, then ask both of the makers for a price and a day" } : {}) }), out = tap("step", "P11", set, f), now = thingOf(after(f, out), "P11");
+      expect([now.shows, unstale(now), now.shows_of === thingOf(f, "P11").shows_of]).toEqual([shows, now, false]);
+      expect(unstale({ ...now, next: "Pay the maker" }).shows).toBeUndefined();
+      expect(out.tell).not.toContain("mark");
+      const was = thingOf(f, "P11"), back = send(request("undo", "P11", { who: "me", next: was.next, mine: was.mine }, out.tapped.now, { undoes: TAP }), after(f, out), {}, () => out);
+      expect(back).toMatchObject({ state: "ok" });
+      const again = thingOf(after(after(f, out), back), "P11");
+      expect([again.who, again.next, again.mine, again.shows]).toEqual(["me", was.next, "The call", undefined]);   // no mark, as with any tap taken back
+    }
+  });
+  test("one not over its words, or gone, isn't made again", () => {
+    for (const f of [marked({ shows: "all" }, (o) => ({ ...o, shows_of: "x" })), marked({ shows: "all" }, (o) => o), files()]) {
+      const out = tap("step", "P11", KEPT, f), now = thingOf(after(f, out), "P11");
+      expect([now.shows, now.shows_of]).toEqual([undefined, undefined]);
+      expect(out.tell).not.toContain(MARK);
+    }
+  });
+  test("one that can't be true is dropped, not made again, and the step still lands", () => {
+    for (const more of [{ shows: "all", cost: "40 zebras" }, { shows: "all", about: "It is \u20ac40" }, { shows: "yes" }]) {
+      const f = marked(more), out = tap("step", "P11", KEPT, f);
+      expect([out.state, thingOf(after(f, out), "P11").shows]).toEqual(["ok", undefined]);
+      expect(out.tell).toContain(MARK);
+    }
+  });
+  test("a step that sets other words than its own keeps none", () => {
+    const f = marked({ shows: "all" }), out = tap("step", "P11", { ...KEPT, next: "Pay the maker" }, f);
     expect(thingOf(after(f, out), "P11").shows).toBeUndefined();
-    expect(out.tell).toContain("took off its mark");
+    expect(out.tell).toContain(MARK);
   });
 });
 
@@ -308,7 +340,7 @@ describe("through the keeper", () => {
   test("a step whose words didn't fit: the record shows them just as Cain is told to look", () => {
     const did = "Measure the gate, then ask both of the makers for a price and a day", was = { ...THINGS[0], who: "me", whom: undefined, next: did };
     const r = rig({ ...FILES, [F]: life([was]) } as Record<string, string>), id = "site-0123456789abcdef-9";
-    r.cain(request("step", "P11", { who: "cain", next: STEP_NEXT }, thingHash(JSON.parse(JSON.stringify(was))), {}, id));
+    r.cain(request("step", "P11", { who: "cain", next: STEP_NEXT, mine: null }, thingHash(JSON.parse(JSON.stringify(was))), {}, id));
     cycle(r.cfg);
     const [, grep] = /git log -1 -p --grep="([^"]+)" -- state\/life\.json/.exec(r.relayed())!;
     expect(sh(["git", "log", "-1", "-p", `--grep=${grep}`, "--", F], r.cfg.dir)).toContain(`"next": "${did}"`);
