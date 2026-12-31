@@ -863,8 +863,7 @@ describe("the real provider", () => {
   const later = (d: Date, min: number) => new Date(d.getTime() + min * 60_000).toISOString();
   test.each<[string, boolean, string | null, string | null, string | null]>([
     ["his No in Discord, seen waiting or not", true, "refused", "you said No in Discord", null],
-    ["a No while the page was hidden", false, "refused", "you said No in Discord", null],
-    ["no room", false, "refused", "10 devices are already added", null],
+    ["a No while the page was hidden, or no room", false, "refused", "10 devices are already added", null],
     ["no reason given", false, "refused", null, null],
     ["no word of it from home in time", false, null, null, null],
     ["no word of it, once seen waiting", true, null, null, null],
@@ -883,7 +882,7 @@ describe("the real provider", () => {
     const line = `The new key wasn't added, so nothing changed.${why ? ` Home says: ${why.replace(/\.$/, "")}.` : ""}`;
     if (mark) return expect([text("answer-move-error"), x.has("answer-move-no")]).toEqual([`${line} You can try again.`, true]);
     expect([text("answer-move-line"), text("answer-move-go"), x.has("answer-move-no"), x.has("answer-move-error")]).toEqual([line, "Try again", false, false]);
-    // Until he leaves the page: another over it, and back. Then never offered, whatever answers.
+    // Until he leaves the page. Then never offered, whatever answers.
     mockPath = "/days";
     await x.show({});
     mockPath = "/";
@@ -892,7 +891,7 @@ describe("the real provider", () => {
     expect([x.has("answer-move"), x.ls.getItem(MOVE)]).toEqual([false, "no"]);
   });
 
-  test("Try again after a refusal: one he cancels keeps the line, and one that goes waits like the first", async () => {
+  test("Try again after a refusal: one he cancels, and one that goes", async () => {
     const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
     await x.go();
     await x.show({ enrolling: null, answers: [{ nonce: x.kept.next!.nonce!, state: "refused", why: null }] });
@@ -935,7 +934,7 @@ describe("the real provider", () => {
 
   test.each<[string, (old: string) => { id: string; label: string }[], (old: string) => string | null]>([
     ["by its tag", (id) => [{ id, label: "Chrome on Windows" }], (id) => id.slice(0, 8)],
-    ["by all of its id, when another's starts the same", (id) => [{ id, label: "Chrome on Windows" }, { id: id.slice(0, 8) + (id.endsWith("0".repeat(8)) ? "1" : "0").repeat(8), label: "Safari on iPad" }], (id) => id],
+    ["by all of its id, when another's starts the same", (id) => [{ id, label: "Chrome on Windows" }, { id: `${id.slice(0, 8)}zz`, label: "Safari on iPad" }], (id) => id],
     ["not at all, when its label tells it apart", (id) => [{ id, label: "Edge on Windows" }], () => null],
     ["not at all, when it is off the list", () => [], () => null],
   ])("once the new one is in use, the old one is named: %s", async (_, others, tag) => {
@@ -969,7 +968,7 @@ describe("the real provider", () => {
     expect([x.has("answer-move-go", 1), x.has("answer-move-line", 1)]).toEqual([false, true]);
     await x.show(listing(x.first.id, next.id), [x.drawn[0]]);
     await x.approve(1);
-    // His phone answered for the old one, which this browser no longer uses: nothing is offered for it.
+    // His phone answered for the old one, no longer in use: no offer.
     expect([x.kept.this, x.askedFor(), x.ls.getItem(MOVE)]).toEqual([next, "cred-1", null]);
     const strong = JSON.parse(posts().at(-1)![1].body as string).answer.nonce;
     await x.show({ ...listing(x.first.id, next.id), answers: [{ nonce: strong, state: "refused", why: null }] }, [x.drawn[1]]);
