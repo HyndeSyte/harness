@@ -21,26 +21,25 @@ export const isKept = (i: { area: string; move: string }) => isLocked(i.area) ||
 // kept one is only its part of life. One filed under Money, whatever its words, and one elsewhere that quotes an amount keep
 // their name, unless the amount is in it, and no other words.
 type Words = { title: string; area: string; move: string; status?: string; waits?: string | null; done?: string };
-// A currency, or a number of hundreds or more. One like a year counts only near a word for paying, "grand" only after a
-// quantity or near one, and the number of a PR, an error or a "#" not at all, unless it is written as a sum or a word for
+// A currency, or a number of hundreds or more. One like a year counts only near a word for paying, "grand" but before
+// a thing it describes, and the number of a PR, an error or a "#" not at all, unless it is written as a sum or a word for
 // paying is there. "Issue 1200" may be a verb, so it counts. A smaller one with no currency is seen as an amount
 // only in a name under Money.
 const CURRENCY = /\p{Sc}|(?:^|[^a-z])(?:usd|eur|gbp|dollars?|bucks?|euros?|cents?)(?![a-z])/iu;
 const NUMBERED = /(?:#|\b(?:prs?|errors?)\s?#?)\s?\d+(?![\da-z]|[,.]\d|[\s-]?(?:k|grand|hundred|thousand|million)\b)/giu;
 const SUM = /\d[,.]\d{3}(?!\d)|\d\s?k\b|\b(?!(?:19|20)\d\d\b)\d{3,}|\b(?:hundred|thousand|million)s?\b/iu;
 const GRAND = /(?:\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|half a|(?:few|couple)(?: of)?))[\s-]?grand\b/iu;
-// "A grand" is an amount where the words end or go on past it ("a grand to the roofer"), not before what it describes.
-const A_GRAND = /\b(?:a|another|several|many)[\s-]grand(?!\s+(?!(?:to|for|on|in|by|from|with|and|or|off|more|each|per|at|if|is|was|now|today|tomorrow|this|next|last|due|extra|total)\b)\p{L})/iu;
+// Any other "grand" is one too, but right before one of the few things it describes.
+const A_GRAND = /\bgrands?\b(?!\s+(?:pianos?|openings?|plans?|finales?|tours?|prix|canyon|jury|slams?)\b)/iu;
 const PAY = "\\b(?:quot(?:e|es|ed|ing)|cost(?:s|ing)?|pay(?:s|ing|ments?)?|paid|ow(?:e|es|ed|ing)|deposit(?:s|ed)?|total(?:s|ed|ing|ling)?|rent(?:s|ed|al)?)\\b";
 const YEAR = "\\b(?:19|20)\\d\\d\\b";
 const NEAR = "(?:[\\s,:=-]+[^\\s,:;.!?=-]+){0,3}[\\s,:=-]+"; // up to three words between, in one sentence
 const PAID = new RegExp(`${PAY}${NEAR}${YEAR}|${YEAR}${NEAR}${PAY}`, "iu");
-const PAYING = new RegExp(PAY, "iu");
-const PAID_GRAND = new RegExp(`${PAY}${NEAR}grand\\b|\\bgrand${NEAR}${PAY}`, "iu");
+const PAYING = new RegExp(`${PAY}|\\b(?:refund|invoice|fee|price|bill|charge|loan)(?:s|d|ed)?\\b`, "iu"); // beside one, no number is only a reference
 function quotes(words?: string | null): boolean {
   if (!words) return false;
   const rest = PAYING.test(words) ? words : words.replace(NUMBERED, " ");
-  return CURRENCY.test(words) || [SUM, GRAND, A_GRAND, PAID, PAID_GRAND].some((r) => r.test(rest));
+  return CURRENCY.test(words) || [SUM, GRAND, A_GRAND, PAID].some((r) => r.test(rest));
 }
 const isMoney = (i: Words) => i.area === "money";
 const names = (i: Words) => quotes(i.title) || (isMoney(i) && /\b(?!(?:19|20)\d\d\b)\d/.test(i.title));
