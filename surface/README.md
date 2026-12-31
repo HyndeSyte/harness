@@ -9,8 +9,7 @@ The **Roadmap** is one tap from Cain's page: how many are in motion, then Next, 
 grouped by area and folded, so where anything stands is never a question. Home keeps its order. Which
 item goes where is decided by the app's code (The Roadmap screen, below).
 
-Areas are a stage 2 view too: a tile per area of the owner's life on Home, each one tap from that
-area's own page (Areas, below).
+Each part of the owner's life has its own page, `/part/<id>` (Areas, below).
 
 Three parts, none of them a Home Assistant App:
 
@@ -967,7 +966,7 @@ rows, never motion.
   and nothing under Not moving reads three or less.
 - **Chips.** An item with its proof shows its Move's word; one without shows "Not moving" (a parked one
   keeps "Parked": it is meant to sit). So an idle item never says "Cain's on it", on Cain's page
-  (which lists it under Waiting), an area screen, the In motion screen or the item sheet. The sheet of
+  (which lists it under Waiting), the In motion screen or the item sheet. The sheet of
   an item that isn't the owner's move shows the same proof line as its row, in place of "moved N days ago".
 - **Words.** The state line says "Cain has it in hand" or "Cain has the rest" only when every item that
   isn't the owner's move is moving and no rows are still being written up (those carry no proof). Otherwise
@@ -1070,7 +1069,7 @@ question Cain is still preparing says the choice is his, and what Cain is findin
 ### The lock
 
 On a phone or tablet Health opens with Face ID, once a day (`app/src/lock.ts`, `app/src/components/Lock.tsx`): its page, its set-aside list, a
-health thing's decision and sheet, and the older `/area/health` and an item's sheet. So does the sheet of any item that waits on
+health thing's decision and sheet, and an item's sheet. So does the sheet of any item that waits on
 him (an item has no mark of its own), and the message to Cain about a health item or one of those, which once locked stays so while
 it is up. In the conversation with Cain, a line about anything but an item the board has as neither says only "About something that
 is locked." What may hold an amount of money is behind
@@ -1113,7 +1112,7 @@ goes by the mark alone. No code reads his words to look for an amount.
   (`decideBy`), never as words. Every page, order and line goes by the earliest day that binds (`bindDay` in `app/src/life.ts`): the
   firm last day, or "Decide by" the safe day of a choice still open. A thing put off is back on that day too. A safe day gone by
   never hides a last day still ahead, nor the other way round: Load's nearest day and Today go by the soonest one still to come
-  (`nextDay`), and the line and what is read out name that same thing and day. On Load and a part's page a row that is shut has
+  (`nextDay`), and the line and what is read out name that same thing and day. On every page a row that is shut has
   the day alone, with no "Decide by".
 - **What is short takes no tap** but the one that opens it. That is asked where the button is drawn and again as he taps.
 - **Today, Load and the house page stay short after it opened**, and so does what is read aloud. A row there opens the thing's own
@@ -1153,8 +1152,7 @@ while the lock is open, what else has a cost, each once. Health is named only on
 
 The Set aside row says when one of them needs a look before its last day. `/aside/all` counts what is "here": a private one
 is only on its own page. `/aside/all` and `/aside/<id>` hold what is set aside: a thing whose last day comes before it does is first, then what comes
-back on a day, then the rest by part. Health's are left out of the list of all and found from its own page. The site's
-older `/area/<id>` pages stay, reached from the Roadmap ("By part of life").
+back on a day, then the rest by part. Health's are left out of the list of all and found from its own page.
 
 ### Plan
 
@@ -1262,14 +1260,6 @@ What is counted but not listed gets a line each: what needs him, rows still bein
 and Cain's own fixes, and under Later the ideas with no title yet and the ones held back. With no `later` in the
 snapshot, or a null one, Later says the ideas can't be shown, never that there are none. Home's count for later is
 every one of these, listed or not; while the ideas can't be read it says it can't tell, and gives no number.
-
-### What an area's page shows
-
-Each of the nine (`app/src/app/area/[id].tsx`) lists its open items, one with an overdue promise saying how late it is
-in place of its last move, then **Saved for later**: that area's put-off ideas from `later`. An area with none has no
-such section; when the list is missing or can't be read, every area says the ideas can't be shown. Ideas with no title yet
-or held back carry no area, so only the Roadmap counts them. There are no money figures: nothing in the snapshot
-carries any.
 
 ### The calendar page
 
@@ -1551,45 +1541,11 @@ events with the same minute and the same start are one pair, so one reminder.
 
 ### Areas
 
-Home's tiles (`tile`) are drawn on no page now. Their rule: one
-tile per area named in the snapshot, sorted by name, then **Everything else** last. At most nine area
-tiles: with more, the areas holding a Needs you item come first, then the most items (ties by name),
-and the rest are in Everything else. Everything else also holds the area `other` and a **No area** group for any item
-whose area is missing, blank or not a string (the loader keeps such an item with a blank area instead
-of dropping it), and its tile shows only when there is something of that kind. A tile shows the
-area's name and one line: the first item that needs the owner, else the first in-motion title, else
-the first next, else the first later. With nothing that needs the owner, nothing in motion and
-nothing next it lies flat in the muted grey, in the same place and at the same size. A version 2 item (no phase) is in motion, as on Home. No
-counts, no red, no second accent. On a phone a tile fills the width (so large text wraps inside it);
-on a wide screen as many fit as the column allows. Each tile is a link at least 44 points tall, named
-for a screen reader with its line (and "Quiet" when dimmed).
-
-A tile opens `/area/<name>` (`app/src/app/area/[name].tsx`). The name is one path segment
-(`areaHref` in `app/src/areas.ts`), worked on UTF-16 code units with no normalization: letters,
-digits, `-` and `_` stand as they are, and every other unit, `~` itself always included, is `~` and its
-four hex digits, written upper-case and read in either case, so `/`, `%`, `?`, `#`, `.` and spaces never reach the URL,
-no name makes a dot segment, and expo-router's own decoding (which runs twice on web, so a
-percent-encoded `%` would not come back) leaves it as it is. Anything else in that segment, malformed
-or percent-encoded, is no name. Everything else has its own fixed address, `/everything-else`
-(`app/src/app/everything-else.tsx`), outside `/area/`, so a real area named "Everything else" keeps
-its own page; there each list is grouped by area, and each named group's heading links to that area's
-page. The page keeps the shared skeleton: the state line and its control, Needs you (that area's),
-then the area's In motion (newest move first), Next and Later (the record's order; Later folded, each
-line with its age), and the talk bar. The control is the new pages' own link back (`components/Back.tsx`):
-it names the page he came from, and opened directly (a reload or a link) the page above, here the Roadmap,
-which it leads to by replace. The name is looked up exactly (no case folding) in a `Map`
-keyed by the snapshot's own strings, so `__proto__` or `constructor` is no area unless the snapshot
-names one so, and it is never drawn from the address: an unknown or empty one is the line "There is
-no area by that name." and the way Home. Every snapshot field reaches the screen only as a text node
-or a text accessibility label. The stale banner, offline and sign-in states are the same as on Home.
-All of it is worked out in `app/src/areas.ts` from fields the snapshot already carries: no exporter,
-Worker or snapshot change.
-
-The web build is one page (`web.output` `single`, pinned in `app.json` and by the dist check), so
-`/area/<name>` has no file of its own: Pages serves `index.html` there because no file in `dist`
-answers that path and `dist` has no `404.html` (Pages' single-page fallback), and the page loads there
-because its scripts are named from the root. The dist check fails if any of that stops holding, for a
-list of sample addresses that includes dotted ones (`/area/a.b`, `/area/index.html`) and escaped ones.
+The older pages `/area/<id>` and `/everything-else` are gone. The Roadmap's "By part of life" opens `/part/<id>`, and an
+old address goes there too: `dock` to `/cain`, one that is no part to the Roadmap (`areaPage`, `app/src/frame.ts`). What
+is broken in Cain opens in place on `/cain`. An address the site has no page for says so, with a row to Today
+(`app/src/app/+not-found.tsx`): the build is one page and has no `404.html`, so the site itself answers every address.
+The dist check fails if that stops holding.
 
 ## Tests
 
@@ -1666,14 +1622,7 @@ item in exactly one place whatever its move and last step, the open list's order
 Later closed until tapped, the counted lines, an empty list and a missing one, and Home's way in. An area's page: a
 late item's line, its saved ideas, none, and a missing or broken list; and Needs you with the latest first.
 
-**Areas** (`app/__tests__/areas.test.tsx`, `app/__tests__/screens.test.tsx`, and the dist check's
-tests): the tiles' order, the nine limit and its ties, each tile's line, dimming and Needs you keeping
-a tile awake, Everything else (its own address, its groups and their links, No area, and when its tile
-shows), an area page's lists and their order, exact lookup (case, `__proto__`, `constructor`), names
-with `/`, `%`, `?`, `#`, `.`, a trailing space or `index` opening their own page on a direct load and a
-refresh, malformed addresses, a version 2 snapshot on the tile and the page, markup-looking names drawn
-as text, the sign-in, offline and stale states on an area page, Back after a deep load, and the dist's
-single-page fallback, dotted paths and the pinned output.
+**Old addresses** (`app/__tests__/old-addresses.test.tsx`): where each goes, and what one with no page says.
 
 **The Worker under workerd** (`worker/workerd/suite.workerd.ts`): the Worker bundled as one module
 by wrangler itself (`wrangler deploy --dry-run`, the version the manual deploy runs, pinned in the suite's

@@ -5,7 +5,7 @@
 // everything that has hours was read and stays clear of it; any other is drawn hatched, says why, and is never counted.
 import type { DaysAhead } from "../../shared/calendar";
 import { UNSHOWN, boundsOf, daySpan, dayOf, late, plusDays, todayAt, weekday, whole, type Day, type Entry } from "./calendar";
-import { bindDay, bindLine, isAside, isOpen, onDay, type One } from "./life";
+import { bindDay, bindLine, isAside, isOpen, nextDay, onDay, type One } from "./life";
 import { clock, word } from "./time";
 
 const HOUR = 3_600_000;
@@ -290,7 +290,7 @@ export function lastDays(things: readonly One[], today: string): LastDay[] {
   return things
     .filter(isOpen)
     .flatMap((t) => {
-      const [by, first] = [t.guess ? null : t.by, bindDay(t)];
+      const [by, first] = [t.guess ? null : t.by, nextDay(t, today)];
       return [...(by && by >= today ? [{ t, day: by, choose: false }] : []), ...(first && first >= today && first !== by ? [{ t, day: first, choose: true }] : [])];
     })
     .sort((a, b) => a.day.localeCompare(b.day) || a.t.t.localeCompare(b.t.t));

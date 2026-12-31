@@ -38,7 +38,6 @@ const mockSend = jest.fn(async () => ({ copied: true, told: "Copied. Paste it to
 jest.mock("../src/talk", () => ({ send: (...a: unknown[]) => mockSend(...(a as [])) }));
 
 import Roadmap from "../src/app/roadmap";
-import AreaScreen from "../src/app/area/[id]";
 import Home from "../src/app/cain";
 import Opening from "../src/app/index";
 import InMotion from "../src/app/in-motion";
@@ -119,11 +118,17 @@ describe("Home", () => {
     expect(["roadmap-row", "fixes-row"].map((id) => !!screen.queryByTestId(id))).toEqual([true, false]);
   });
 
-  test("Cain's own fixes are counted in one row, the only way to their page", () => {
+  test("Cain's own fixes are counted in one row that opens to what they are about", () => {
     show(<Home />);
     expect(text("fixes-row")).toMatch(/^Cain's own fixes\d+ open$/);
+    expect(screen.queryByTestId("fixes")).toBeNull();
     fireEvent.click(screen.getByTestId("fixes-row"));
-    expect(mockRouter.push).toHaveBeenCalledWith("/area/dock");
+    expect([text("theme-installs"), text("theme-checks")]).toEqual([expect.stringContaining("18 open, 3 paused. "), expect.stringContaining("10 open. ")]);
+    expect(screen.queryByTestId("theme-other")).toBeNull(); // it has none
+    expect(text("fixes-foot")).toMatch(/^Paused means a check found a problem/);
+    expect(mockRouter.push).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("fixes-row"));
+    expect(screen.queryByTestId("fixes")).toBeNull();
   });
 
   test("many things that need him: three of them, then one row to the rest", () => {
@@ -446,10 +451,9 @@ describe("moving needs proof, on every screen", () => {
     expect(document.body.textContent).not.toMatch(/Not moving|Cain's on it/);
   });
 
-  test("an area screen and the item sheet follow the same rule", () => {
+  test("In motion and the item sheet follow the same rule", () => {
     set(idleBoard());
-    mockParams = { id: "vehicles" };
-    show(<AreaScreen />);
+    show(<InMotion />);
     expect(text("chip-F2")).toBe("Not moving");
     expect(text("row-F2")).not.toContain("Cain's on it");
     fireEvent.click(screen.getByTestId("row-F2"));
@@ -464,14 +468,13 @@ describe("moving needs proof, on every screen", () => {
     expect([text("empty-working"), screen.getAllByTestId(/^row-/).length]).toEqual(["Nothing is being worked on.", 3]);
   });
 
-  test("an old snapshot is said as old on Home, an area row and the sheet", () => {
+  test("an old snapshot is said as old on Home, a row and the sheet", () => {
     mockState = { board: fixture(), condition: "stale", reason: null, refreshing: false, now: new Date(now.getTime() + 5 * DAY), refresh };
     const home = show(<Home />);
     expect([text("sec-working"), text("sec-waiting")]).toEqual(["Working on as of Thursday", "Waiting as of Thursday"]);
     expect(screen.getByTestId("row-F2").getAttribute("aria-label")).toContain("Last moved 2 days before this update");
     home.unmount();
-    mockParams = { id: "vehicles" };
-    show(<AreaScreen />);
+    show(<InMotion />);
     expect(text("moved-F2")).toBe("Last moved 2 days before this update");
     fireEvent.click(screen.getByTestId("row-F2"));
     expect(text("sheet-moved")).toBe("Last moved 2 days before this update");
@@ -691,59 +694,6 @@ describe("the other screens", () => {
     [mockPath, mockStack] = ["/", []];
   });
 
-  test("an area: its items, or a quiet line", () => {
-    mockParams = { id: "else" };
-    show(<AreaScreen />);
-    expect(text("heading")).toBe("Everything else");
-    expect(text("sub")).toBe("Two things on the list.");
-    expect(screen.getAllByTestId(/^row-/).length).toBe(2);
-  });
-
-  const idea = (title: string, area: string, asked: string | null = null) => ({ area, title, asked, since: "2026-12-02T00:00:00.000Z" });
-  const five = ["One budget", "Compare insurers", "Close the old account", "Name a target", "Ask about fees"].map((t) => idea(t, "money"));
-  const ideas = (list: unknown[], over = {}) => ({ unwritten: 0, excluded: 0, list, ...over });
-  const money = (over = {}) => {
-    const items = makeFixture(now).items.map((i) => (["F4", "F5"].includes(i.id) ? { ...i, area: "money" as const } : i));
-    set(toBoard({ ...makeFixture(now, { items }), later: ideas([...five, idea("Fix the gate", "farm")]), ...over }));
-    mockParams = { id: "money" };
-    return show(<AreaScreen />);
-  };
-
-  test("an area's page has its open items and its own saved ideas: two and five are seven things", () => {
-    money();
-    expect(text("sec-saved")).toBe("Saved for later");
-    expect(screen.getAllByTestId("idea").map((n) => n.textContent)).toEqual(five.map((i) => i.title));
-    expect(screen.getAllByTestId(/^(row-|idea$)/).length).toBe(7);
-  });
-
-  test("an area's late item says how late it is; the others keep their proof line, and no list hides a late one", () => {
-    const overdue = { count: 3, list: [{ item: "F5", days: 5 }, { item: "F7", days: 2 }, { item: "F7", days: 8 }] };
-    const page = money({ overdue });
-    expect([text("moved-F4"), text("moved-F5")]).toEqual(["Last moved 18 days ago", "5 days late"]);
-    expect(screen.getByTestId("row-F5").getAttribute("aria-label")).toMatch(/\. 5 days late$/);
-    page.unmount();
-    mockParams = { id: "dock" };
-    show(<AreaScreen />);
-    expect([text("moved-F6"), text("moved-F7")]).toEqual(["Last moved 2 hours ago", "2 promises late, the oldest by 8 days"]);
-  });
-
-  test("ideas that are missing or can't be read say so on every kind of area; none has no section", () => {
-    const said = (id: string, later?: unknown) => {
-      set(toBoard({ ...makeFixture(now), ...(later === undefined ? {} : { later }) }));
-      mockParams = { id };
-      const { unmount } = show(<AreaScreen />);
-      const out = [screen.queryByTestId("sec-saved") !== null, screen.queryByTestId("saved-note")?.textContent ?? null];
-      unmount();
-      return out;
-    };
-    const cant = (when: string) => [true, `Ideas saved for later that aren't on the open list can't be shown ${when}.`];
-    for (const id of ["money", "dock"]) {
-      expect([said(id), said(id, null), said(id, { list: [] })]).toEqual([cant("yet"), cant("right now"), cant("right now")]);
-      expect([said(id, ideas([])), said(id, ideas([idea("Fix the gate", "farm")], { excluded: 2 }))]).toEqual([[false, null], [false, null]]);
-      expect(said(id, ideas([idea("Something", id)]))).toEqual([true, null]);
-    }
-  });
-
   test("Needs you puts the latest first and keeps the rest in order, on Home and on its own page", () => {
     const base = makeFixture(now).items[0];
     const items = ["Y1", "Y2", "Y3", "Y4", "Y5"].map((id) => ({ ...base, id, title: `Ask ${id}` }));
@@ -758,31 +708,6 @@ describe("the other screens", () => {
     const list = [{ item: "Y3", days: 2 }, { item: "Y5", days: 9 }];
     expect(order({ count: 2, list })).toEqual([["Y5", "Y3", "Y1"], ["Y5", "Y3", "Y1", "Y2", "Y4"]]);
     for (const none of [undefined, null, { count: 0, list: [] }]) expect(order(none)).toEqual([["Y1", "Y2", "Y3"], ["Y1", "Y2", "Y3", "Y4", "Y5"]]);
-  });
-
-  test("an empty area keeps its header and says so", () => {
-    mockParams = { id: "farm" };
-    show(<AreaScreen />);
-    expect(text("sec-list")).toBe("On the list");
-    expect(text("empty-list")).toBe("Nothing in Farm is open.");
-  });
-
-  test("an unknown area is one plain line", () => {
-    mockParams = { id: "garden" };
-    show(<AreaScreen />);
-    expect(text("heading")).toBe("There is no area by that name.");
-  });
-
-  test("Dry dock: his asks, then Cain's own fixes by theme in plain words, and the footnote", () => {
-    mockParams = { id: "dock" };
-    show(<AreaScreen />);
-    expect(text("sub")).toBe("Where Cain gets better. Nothing here needs you.");
-    expect(screen.getAllByTestId(/^row-/).map((n) => n.getAttribute("data-testid"))).toEqual(["row-F6", "row-F7"]);
-    expect(text("sec-fixes")).toBe("Cain's own fixes");
-    expect(text("theme-installs-n")).toBe("18 · 3 paused");
-    expect(text("theme-checks-n")).toBe("10");
-    expect(screen.queryByTestId("theme-other")).toBeNull();
-    expect(text("dock-foot")).toBe("Paused means a check found problems, and Cain is making the fix smaller before trying again.");
   });
 
   test("Needs you, all of them", () => {

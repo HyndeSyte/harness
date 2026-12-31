@@ -7,7 +7,7 @@ import { Head, LineRow, OpenRow } from "../components/Page";
 import { Say } from "../components/Say";
 import { HELD, isHeld, told, useLock } from "../lock";
 import { useLook } from "../look";
-import { CARDS_ON_HOME, agoOf, fixesTotal, idleFor, motionAsOf, movedLine, overdueKnown, overdueLine, overdueOldest, roadmapLine, waitKnown, workingOn } from "../model";
+import { CARDS_ON_HOME, THEME_LABEL, agoOf, fixesTotal, idleFor, motionAsOf, movedLine, overdueKnown, overdueLine, overdueOldest, roadmapLine, themeCount, waitKnown, workingOn } from "../model";
 import { AWAY, homeRow } from "../owed";
 import { useOwed } from "../owed-live";
 import { useSheet } from "../sheet";
@@ -25,6 +25,7 @@ const WAITING = 3;
 function Work({ board, now }: { board: Board; now: Date }) {
   const look = useLook();
   const router = useRouter();
+  const [themes, setThemes] = useState(false);
   const mail = useOwed();
   const { working, waiting, unknown } = workingOn(board);
   const at = motionAsOf(board, now); // an old board: the headings say when it was true, and no row gives a time that would read as now
@@ -57,10 +58,36 @@ function Work({ board, now }: { board: Board; now: Date }) {
       <View style={{ height: 26 }} />
       <OpenRow name="Roadmap" under={roadmapLine(board, now)} label={`Roadmap. ${roadmapLine(board, now)}`} onPress={() => router.push("/roadmap")} testID="roadmap-row" />
       {!overdueKnown(board) ? null : oldest ? <OpenRow name={late} under={oldest} label={`${late}. ${oldest}`} onPress={() => router.push("/overdue")} testID="overdue-row" /> : quiet(late, "overdue-none")}
-      {fixes ? <OpenRow name="Cain's own fixes" line={`${fixes} open${at ? ` ${at}` : ""}`} onPress={() => router.push("/area/dock")} testID="fixes-row" /> : null}
+      {fixes ? <OpenRow name="Cain's own fixes" line={`${fixes} open${at ? ` ${at}` : ""}`} expanded={themes} onPress={() => setThemes(!themes)} testID="fixes-row" /> : null}
+      {fixes && themes ? <Fixes board={board} /> : null}
       {!owes ? null : owes.link ? <OpenRow name={owes.title} under={owes.line} label={[owes.title, owes.line].filter(Boolean).join(". ")} onPress={() => router.push("/owed")} testID="mail-row" /> : quiet(owes.title, "mail-row")}
       <Alerts />
     </>
+  );
+}
+
+// His own fixes by what they are about, under their row. None opens: they are his to do.
+function Fixes({ board }: { board: Board }) {
+  const look = useLook();
+  return (
+    <View style={{ paddingLeft: 14 }} testID="fixes">
+      {board.themes
+        .filter((t) => t.count > 0)
+        .map((t) => {
+          const l = THEME_LABEL[t.theme];
+          return (
+            <View key={t.theme} accessible accessibilityLabel={`${l.title}: ${themeCount(t)}. ${l.about}`} style={{ paddingVertical: 10, borderBottomWidth: 1, borderColor: look.line }} testID={`theme-${t.theme}`}>
+              <Say as="strong">{l.title}</Say>
+              <Say as="quiet" color={look.mute}>{`${themeCount(t)}. ${l.about}`}</Say>
+            </View>
+          );
+        })}
+      {board.themes.some((t) => t.paused > 0) ? (
+        <Say as="quiet" color={look.mute} style={{ paddingVertical: 10 }} testID="fixes-foot">
+          Paused means a check found a problem, and Cain is making the fix smaller before trying again.
+        </Say>
+      ) : null}
+    </View>
   );
 }
 

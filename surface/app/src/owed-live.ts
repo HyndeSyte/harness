@@ -56,6 +56,6 @@ export function useOwedLive(args: LiveArgs): Owed {
   }, [removed, phase, ls, id]);
   // The lowest number this device takes is there once a list opened here, and outlives the copy.
   const lost = !!id && MISSED.includes(live.state) && floorOf(ls, MAIL, id).get() > 0;
-  const never = !!id && neverOpened(ls, MAIL, id) && QUIET.includes(live.state) && !live.reason && !live.offline;
+  const never = !!id && neverOpened(ls, MAIL, id) && QUIET.includes(live.state) && !live.reason && !live.failing && !live.offline;
   return useMemo(() => ({ ...live, lost, never, seen, see }), [live, lost, never, seen, see]);
 }
