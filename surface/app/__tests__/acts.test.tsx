@@ -335,6 +335,7 @@ describe("on the pages", () => {
       expect([0, 1, 2].map((i) => screen.getByTestId(`tap-${i}`).getAttribute("aria-label"))).toEqual(["Winter hay", "Something about money", farm.t]);
       expect([0, 1, 2].map((i) => [!!screen.queryByTestId(`tap-${i}-undo`), !!screen.queryByTestId(`tap-${i}-open`)])).toEqual([[false, true], [false, true], [true, false]]);
       expect(given()).not.toMatch(/sample bill|64|400|340|bigger bales/i);
+      expect(screen.getByTestId("finding-sub").textContent).toBe("Your taps on this device show here for a while.");
       cleanup();
     }
   });
