@@ -115,14 +115,17 @@ test("an aerobic one is a workout by its own name, in the week's line, the histo
   row(m);
   expect(text("move")).toBe("Workout doneAerobic, 30 minutes");
 });
-test("a kind not on the list is another session, on the page and in Today's row, with nothing of what it was", () => {
-  const m = { ...moves(), did: [{ d: TODAY, n: "other" as const, m: 20 }, { d: "2027-01-04", n: "other" as const, m: 9, part: true as const }] };
+test("with only another session today, the history has it, the week's line doesn't rise, and the row still offers Start and Short", () => {
+  const m = moves({ did: [{ d: TODAY, n: "other", m: 20 }, ...moves().did] });
   page({ ...makeLife(now), moves: m });
-  expect(text("move-week")).toBe("As of Tuesday, one workout this week, Tuesday.");
-  expect([text("did-0"), text("did-1")]).toEqual(["TodayAnother session, 20 minutes", "Monday, January 4Another session, part done, 9 minutes"]);
+  expect(text("move-week")).toBe("As of Tuesday, one workout this week, Monday.");
+  expect(text("did-0")).toBe("TodayAnother session, 20 minutes");
+  expect(text("finding-sub")).toBe("Start opens your training app.");
   cleanup();
   row(m);
-  expect(text("move")).toBe("Workout doneAnother session, 20 minutes");
+  expect(text("move-open")).toBe("Workout");
+  expect(screen.getByTestId("move-start")).toBeTruthy();
+  expect(screen.getByTestId("move-short")).toBeTruthy();
 });
 
 test("locked, the page has his workouts and nothing medical", () => {
