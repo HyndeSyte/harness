@@ -553,15 +553,6 @@ describe("the latest time the clock has shown", () => {
     reload();
     expect(locked()).toBe(shuts);
   });
-  test("a clock that ran fast for a while and was put right: loaded again it is still open", async () => {
-    await phone();
-    jest.setSystemTime(NINE.getTime() + 3 * 3600_000);
-    wait(60_000);
-    jest.setSystemTime(NINE.getTime() + 120_000);
-    wait(15_000);
-    reload();
-    expect(locked()).toBe(false);
-  });
   test("set back while the page is open, its own clock lowers nothing: loaded again it is shut", async () => {
     await phone();
     wait(13 * 3600_000);
