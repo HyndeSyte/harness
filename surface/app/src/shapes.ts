@@ -13,6 +13,7 @@ export interface Live<B> {
   state: "off" | "add" | "removed" | "nokey" | "nohome" | "noboard" | "opening" | "none" | "waiting" | "old" | "clock" | "joining" | "stopped" | "open";
   body: B | null;
   reason: Trouble | null;
+  failing?: boolean; // a try failed and no load has come since
   offline: boolean;
   busy: boolean;
   refresh: () => Promise<void>;

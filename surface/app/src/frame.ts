@@ -12,14 +12,17 @@ export const PLACES: { id: PlaceId; name: string; to: string }[] = [
   { id: "house", name: "Money, home", to: "/house" },
 ];
 export const CORNER = "/cain";
+// The old area pages are gone: each goes to its part of life, Cain's own to his corner, and one with no part to the Roadmap,
+// which lists every area's things.
+export const areaPage = (id: string) => (Object.hasOwn(AREA_NAMES, id) ? `/part/${id}` : id === "dock" ? CORNER : "/roadmap");
 
-const HOUSE = /^\/(house$|(area|part|aside)\/(money|home|vehicles)$)/;
-const LOAD = ["/load", "/roadmap", "/everything-else"];
+const HOUSE = /^\/(house$|(part|aside)\/(money|home|vehicles)$)/;
+const LOAD = ["/load", "/roadmap"];
 // The place a page belongs to, marked in the bar. Cain's own pages mark his corner.
 export function placeOf(path: string): PlaceId | "cain" {
   if (path === "/plan" || path === "/days") return "plan";
   if (HOUSE.test(path) || path.startsWith("/room/")) return "house";
-  if (LOAD.includes(path) || /^\/(area|decide|part|aside)\//.test(path)) return "load";
+  if (LOAD.includes(path) || /^\/(decide|part|aside)\//.test(path)) return "load";
   if ([CORNER, "/in-motion", "/overdue"].includes(path)) return "cain";
   return "today";
 }
@@ -31,7 +34,7 @@ export function parentOf(path: string): string | null {
   if (path === "/question") return "/needs-you";
   if (path === "/overdue") return CORNER;
   if (path === "/roadmap") return "/load";
-  if (path === "/in-motion" || path.startsWith("/area/")) return "/roadmap";
+  if (path === "/in-motion") return "/roadmap";
   if (path === "/taps") return "/";
   const [, kind, id] = path.split("/");
   if (kind === "room") return "/house";

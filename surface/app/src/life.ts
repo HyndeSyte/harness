@@ -61,14 +61,14 @@ export function dueLine(t: Thing, today: string): string | null {
   if (t.by < today) return `${t.guess ? "Was guessed for" : "Was due"} ${day}. Still open.`;
   return t.guess ? `Around ${day}, a guess` : `Due ${day}`;
 }
-const safeLine = (safe: string, today: string) => `${safe < today ? "The last safe day was" : "Decide by"} ${onDay(safe, today)}`;
-// The same day where what it asks is locked: the day alone.
-const bareLine = (day: string, today: string) => (day < today ? `Was ${onDay(day, today)}` : Cap(onDay(day, today)));
+// A choice's safe day. Where what it asks is locked, the day alone.
+const safeLine = (t: One, safe: string, today: string) =>
+  t.cut === "shut" ? (safe < today ? `Was ${onDay(safe, today)}` : Cap(onDay(safe, today))) : `${safe < today ? "The last safe day was" : "Decide by"} ${onDay(safe, today)}`;
 // The day that binds, in words, then its own last day when that is another. A choice's day says what to do by it, and is named
 // too where it is the next one with its own last day gone by.
 export function dayLines(t: One, today: string): string[] {
   const safe = safeDay(t);
-  const first = safe && (bindDay(t) === safe || nextDay(t, today) === safe) ? safeLine(safe, today) : null;
+  const first = safe && (bindDay(t) === safe || nextDay(t, today) === safe) ? safeLine(t, safe, today) : null;
   return [first, t.by === safe ? null : dueLine(t, today)].filter((l): l is string => !!l);
 }
 // In a row, where there is room for one. One gone by leaves room for the next, which is still to come.
@@ -206,7 +206,7 @@ export function loadHead(all: readonly Lane[], more = 0): { finding: string; sub
 // Of that one it names the day it was picked by, and no other.
 export function nearLine({ near }: Lane, today: string): string | null {
   const day = near && nextDay(near, today);
-  return !day ? null : day === safeDay(near) ? (near.cut === "shut" ? bareLine : safeLine)(day, today) : dueLine(near, today)!.replace(". Still open.", "");
+  return !day ? null : day === safeDay(near) ? safeLine(near, day, today) : dueLine(near, today)!.replace(". Still open.", "");
 }
 // A row as a screen reader says it, in one go. Of money it says how many, never which or when.
 export function laneSpoken(l: Lane, today: string): string {
@@ -225,7 +225,7 @@ export function laneSpoken(l: Lane, today: string): string {
 // A thing in its row: the move, when it says more than whose it is, then its last day.
 export const thingLine = (t: One, today: string, moveSaid = false): string | null => {
   const move = moveSaid ? null : t.end || isAside(t, today) || t.who === "wait" ? moveLine(t, today) : t.told && t.cut !== "shut" ? "You said none of these" : (t.mine ?? t.next ?? (t.choice ? "Yours to choose" : null));
-  return [move, t.end ? null : t.cut === "shut" && bindDay(t) && bindDay(t) === safeDay(t) ? bareLine(nextDay(t, today)!, today) : bindLine(t, today), restLine(t)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
+  return [move, t.end ? null : bindLine(t, today), restLine(t)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
 };
 // Set aside, with a day to come back first and the ones without under one heading that says so.
 export const hasBack = (t: One, today: string) => !!t.back && isAside(t, today);
@@ -289,6 +289,9 @@ export interface Need {
   many?: number; // how many it counts for, so the count is the same with the lock shut and open
 }
 type Ranked = Need & { rank: number; gone?: string | null }; // gone: the day it is ordered by among what is just past
+// Inside one rank the order given stands, but by the day where there is one.
+const inRank = (x: Pick<Ranked, "rank" | "due" | "gone">, y: typeof x): number =>
+  x.rank - y.rank || (x.rank === 0 ? x.due!.localeCompare(y.due!) : x.rank === 1 ? (y.gone ?? y.due!).localeCompare(x.gone ?? x.due!) : 0);
 export interface NeedsOf {
   things: readonly One[];
   asks?: readonly Waiting[];
@@ -317,7 +320,8 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
     const past = bind && bind <= today ? { late: true as const } : null;
     if (isPrivate(t.a)) {
       const had = shut.get(t.a);
-      const first = !had || r < had.rank || (r === had.rank && (due ?? LAST) < (had.due ?? LAST));
+      const sooner = had && inRank({ rank: r, due, gone }, had);
+      const first = !had || sooner! < 0 || (sooner === 0 && (due ?? LAST) < (had.due ?? LAST));
       const late = had?.late || !!past;
       if (had && late) had.late = true;
       if (first) shut.set(t.a, { ...(late ? { late: true } : null), id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line: null, due, aloud: "", rank: r, gone });
@@ -337,8 +341,7 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
     }
   }
   const order = out.map((n, i) => ({ n, i }));
-  // Inside one rank the order given stands, but by the day where there is one.
-  order.sort((x, y) => x.n.rank - y.n.rank || (x.n.rank === 0 ? x.n.due!.localeCompare(y.n.due!) : x.n.rank === 1 ? (y.n.gone ?? y.n.due!).localeCompare(x.n.gone ?? x.n.due!) : 0) || x.i - y.i);
+  order.sort((x, y) => inRank(x.n, y.n) || x.i - y.i);
   return order.map(({ n: { rank: _r, gone: _g, ...need } }) => need);
 }
 const WAITS: Record<Matter["w"], string> = { person: "Someone is waiting", office: "An office is waiting", account: "It is about one of your accounts" };

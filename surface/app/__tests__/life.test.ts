@@ -184,6 +184,11 @@ describe("what needs him today", () => {
     expect(got.map((n) => [n.id, n.title, n.line, n.aloud])).toEqual([["private-money", "Money needs a look", null, ""], ["private-health", "Something private needs a look", null, ""]]);
     expect(JSON.stringify(got)).not.toMatch(/bill|90|Blood|Health/);
   });
+  test("with several of money's just past, its one row stands where the newest of them would, whichever comes first in the list", () => {
+    const [old, late, farm] = [thing("a", { a: "money", by: "2027-02-20" }), thing("b", { a: "money", by: "2027-03-08" }), thing("f", { by: "2027-03-05" })];
+    for (const list of [[old, late, farm], [late, old, farm]]) expect(ids({ things: list })).toEqual(["private-money", "thing-f"]);
+    expect(ids({ things: [old, farm] })).toEqual(["thing-f", "private-money"]);
+  });
   test("an email or a question is read aloud without its words", () => {
     const got = needs({ things: [], asks: [{ id: "q", title: "Refill the tablets?" }, { id: "s", title: "Cain has two questions", bare: true }], mail: mail(matter("a", { what: "Pay the clinic" })), today: TODAY });
     expect(got.map((n) => n.aloud)).toEqual(["A question from Cain", "Cain has two questions", "An email that is waiting on you"]);

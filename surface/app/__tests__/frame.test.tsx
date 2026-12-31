@@ -67,14 +67,14 @@ test("on a wide screen the bar goes left with Cain's mark in it, the page is tol
 });
 
 test("every page belongs to one place", () => {
-  const at = { "/": "today", "/needs-you": "today", "/owed": "today", "/taps": "today", "/plan": "plan", "/days": "plan", "/load": "load", "/roadmap": "load", "/area/farm": "load", "/area/money": "house", "/area/home": "house", "/part/home": "house", "/part/farm": "load", "/aside/all": "load", "/aside/money": "house", "/aside/home": "house", "/aside/vehicles": "house", "/part/vehicles": "house", "/aside/farm": "load", "/decide/x": "load", "/house": "house", "/room/3": "house", "/cain": "cain", "/in-motion": "cain" };
+  const at = { "/": "today", "/needs-you": "today", "/owed": "today", "/taps": "today", "/plan": "plan", "/days": "plan", "/load": "load", "/roadmap": "load", "/part/home": "house", "/part/farm": "load", "/aside/all": "load", "/aside/money": "house", "/aside/home": "house", "/aside/vehicles": "house", "/part/vehicles": "house", "/aside/farm": "load", "/decide/x": "load", "/house": "house", "/room/3": "house", "/cain": "cain", "/in-motion": "cain" };
   expect(Object.fromEntries(Object.keys(at).map((p) => [p, placeOf(p)]))).toEqual(at);
 });
 
 test("every page below a place has one above it, and a name that never says a private part", () => {
-  const up = { "/": null, "/load": null, "/plan": null, "/days": "/plan", "/area/farm": "/roadmap", "/in-motion": "/roadmap", "/roadmap": "/load", "/overdue": "/cain", "/owed": "/", "/question": "/needs-you", "/decide/x": "/load", "/part/farm": "/load", "/part/money": "/house", "/room/3": "/house", "/aside/all": "/load", "/aside/farm": "/part/farm", "/cain": "/", "/taps": "/" };
+  const up = { "/": null, "/load": null, "/plan": null, "/days": "/plan", "/in-motion": "/roadmap", "/roadmap": "/load", "/overdue": "/cain", "/owed": "/", "/question": "/needs-you", "/decide/x": "/load", "/part/farm": "/load", "/part/money": "/house", "/room/3": "/house", "/aside/all": "/load", "/aside/farm": "/part/farm", "/cain": "/", "/taps": "/" };
   expect(Object.fromEntries(Object.keys(up).map((p) => [p, parentOf(p)]))).toEqual(up);
-  expect(["/", "/load", "/cain", "/decide/x", "/aside/all", "/part/farm", "/part/health", "/aside/health", "/room/3", "/area/health", "/needs-you", "/in-motion", "/taps"].map(nameOf)).toEqual(["Today", "Load", "Cain", "The choice", "Set aside", "Farm", "Back", "Back", "The room", "Back", "Needs you", "In motion", "Your last taps"]);
+  expect(["/", "/load", "/cain", "/decide/x", "/aside/all", "/part/farm", "/part/health", "/aside/health", "/room/3", "/needs-you", "/in-motion", "/taps"].map(nameOf)).toEqual(["Today", "Load", "Cain", "The choice", "Set aside", "Farm", "Back", "Back", "The room", "Needs you", "In motion", "Your last taps"]);
 });
 
 test("Money and home opens the pages there are and says when there are no readings", () => {

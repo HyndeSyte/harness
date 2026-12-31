@@ -145,6 +145,11 @@ export function useSealedLive<B, P extends keyof typeof PAGES>(road: Road<B, P>,
     refetchInterval: ({ state: { data } }) => (data?.parcel && !data.stopped ? 5 * 60_000 : joining() ? 5_000 : SOON_MS),
   });
   const offline = useNoSignal(q.dataUpdatedAt);
+  // Kept here, since the query forgets it as the next try starts. It goes when a load comes, or for another device.
+  const failed = useRef<{ id?: string; at: number } | null>(null);
+  if (q.failureCount > 0) failed.current = { id, at: q.dataUpdatedAt };
+  else if (failed.current?.id !== id || failed.current?.at !== q.dataUpdatedAt) failed.current = null;
+  const failing = !!failed.current;
   const kept = q.data && dropSpent(q.data);
   const stopped = !!kept?.stopped;
   // One held from before that is under the lowest number stays hidden: this device was told it isn't one while it held it.
@@ -230,5 +235,5 @@ export function useSealedLive<B, P extends keyof typeof PAGES>(road: Road<B, P>,
     : "none";
   // A fault kept from an earlier visit is no Error any more, and says nothing of this one.
   const reason = q.error instanceof LoadError ? q.error.reason : q.error instanceof Error ? "fault" : typeof got === "string" ? "unverified" : null;
-  return useMemo(() => ({ state, body, reason, offline, busy, refresh }), [state, body, reason, offline, busy, refresh]);
+  return useMemo(() => ({ state, body, reason, failing, offline, busy, refresh }), [state, body, reason, failing, offline, busy, refresh]);
 }
