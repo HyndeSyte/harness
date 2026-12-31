@@ -7,7 +7,7 @@ import { Press } from "../components/Press";
 import { Screen } from "../components/Screen";
 import { T } from "../components/Text";
 import { useBoard } from "../data";
-import { fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, roadmap, roadmapLine, unwrittenLine } from "../model";
+import { AREA_LIST, fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, roadmap, roadmapLine, unwrittenLine } from "../model";
 import { useSheet } from "../sheet";
 import type { Item } from "../snapshot";
 import { SPACE, useTheme } from "../theme";
@@ -36,7 +36,7 @@ export default function Roadmap() {
             {moving.length ? (
               <LinkRow title={`${moving.length} in motion`} line={MOVED} label={`${moving.length} in motion. ${MOVED}`} onPress={() => router.push("/in-motion")} testID="moving-row" />
             ) : (
-              <Empty testID="empty-moving">{motionEmpty(board)}</Empty>
+              <LinkRow title={motionEmpty(board)} label={motionEmpty(board)} onPress={() => router.push("/in-motion")} testID="empty-moving" />
             )}
             <Section title="Next" right={next.length > 1 ? "Oldest first" : undefined} testID="sec-next" />
             {next.length ? (
@@ -67,6 +67,13 @@ export default function Roadmap() {
                 </Empty>
               ))}
             </List>
+            <View style={styles.rest}>
+              <Fold id="areas" name="By part of life" count={AREA_LIST.length} what="pages">
+                {AREA_LIST.map((a) => (
+                  <LinkRow key={a.id} title={a.name} label={a.name} onPress={() => router.push(`/area/${a.id}`)} testID={`area-row-${a.id}`} />
+                ))}
+              </Fold>
+            </View>
             {uncounted.length ? (
               <View style={styles.rest} testID="not-listed">
                 {uncounted.map((l) => (

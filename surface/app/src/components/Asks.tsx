@@ -6,9 +6,8 @@ import type { ReactNode } from "react";
 import { View } from "react-native";
 import { needLine } from "../asks";
 import { useBoard } from "../data";
-import { useThings } from "../life-now";
 import { useLock } from "../lock";
-import { askId, liveAsks, moreAsks, needsYou, notice } from "../model";
+import { askId, liveAsks, moreAsks, needsYou, notice, shareLine } from "../model";
 import { useSheet } from "../sheet";
 import type { Board } from "../snapshot";
 import { AlertNotes, useSaw } from "./Alerts";
@@ -31,11 +30,10 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
   const { two } = useContent();
   const live = board ? liveAsks(board) : [];
   const all = board ? needsYou(board) : [];
-  // Without a question of Cain's it is a thing to do. His own list, when this device has it, says those on Today and Load, so
-  // Cain's page only counts them, in a row of its own that leads to them here.
+  // Without a question of Cain's it is a thing to do. Cain's page only counts those, in a row that leads to Needs you, which
+  // names them all.
   const asked = all.filter((i) => board?.asks?.[i.id]);
-  const listed = useThings().things !== null && !!first;
-  const older = listed ? asked : all;
+  const older = first ? asked : all;
   const kept = all.length - older.length;
   const more = board ? moreAsks(board) : 0;
   const total = live.length + more + older.length;
@@ -58,7 +56,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
       {todo.map((i) => (
         <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
       ))}
-      {rest > 0 ? <OpenRow name={rest === total ? `${rest} in Discord` : `${rest} more`} under={rest === more && rest < total ? "Only in Discord." : null} label={rest === total ? `${rest} in Discord` : `${rest} more that need you`} last onPress={() => router.push("/needs-you")} testID="show-all" /> : null}
+      {rest > 0 ? <OpenRow name={rest === more ? shareLine(more, total) : `${rest} more`} label={rest === more ? shareLine(more, total) : `${rest} more that need you`} last onPress={() => router.push("/needs-you")} testID="show-all" /> : null}
     </View>
   ) : null;
   const todos = kept ? <OpenRow name="Your to-dos with Cain" line={`${kept}`} label={`Your to-dos with Cain, ${kept}`} last onPress={() => router.push("/needs-you")} testID="todos-row" /> : null;

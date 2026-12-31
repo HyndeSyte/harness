@@ -16,7 +16,8 @@ import Roadmap from "../src/app/roadmap";
 import Overdue from "../src/app/overdue";
 import Area from "../src/app/area/[id]";
 import { act, type ReactNode } from "react";
-import { shut, unlock } from "../src/lock";
+import { isHeld, shut, told, unlock } from "../src/lock";
+import { AREA_LIST } from "../src/model";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
@@ -131,10 +132,41 @@ test("five worked on and three waiting are shown; the rest open where they are, 
   expect(screen.queryByTestId("row-B4")).toBeNull();
 });
 
-test("an old update says when it was true, in small type beside each heading", () => {
-  show([row("A1", {}), row("B1", { move: "queued" })], {}, new Date(now.getTime() + 5 * 86_400_000));
+test("an old update says when it was true beside each heading and on the fixes row, and no row gives an age as if it were now", () => {
+  const items = [row("A1", {}), row("B1", { move: "queued", last_moved: ago(9) }), row("U1", { last_moved: "" })];
+  show(items);
+  expect([text("row-A1"), text("row-B1"), text("fixes-row")]).toEqual(["Thing A1a day ago", "Thing B19 days", expect.stringMatching(/\d open$/)]);
+  cleanup();
+  show(items, {}, new Date(now.getTime() + 5 * 86_400_000));
   expect(screen.getAllByText("as of Thursday").map((n) => n.previousElementSibling?.textContent)).toEqual(["Working on", "Waiting"]);
   expect(screen.getAllByRole("heading").map((n) => n.textContent)).toEqual(expect.arrayContaining(["Working on", "Waiting"]));
+  expect([text("row-A1"), text("row-B1"), text("fixes-row")]).toEqual(["Thing A1", "Thing B1", expect.stringMatching(/\d open as of Thursday$/)]);
+  expect(label("row-B1")).toContain("before this update");
+});
+
+test("what can't be checked is one set: the empty line, the row's count and the page it opens, with the parked and queued apart", () => {
+  const others = [row("P1", { move: "parked", last_moved: "" }), row("Q1", { move: "queued", last_moved: "" })];
+  show(others);
+  expect([text("empty-working"), screen.queryByTestId("more-unknown")]).toEqual(["Nothing is being worked on.", null]);
+  cleanup();
+  const all = [row("D1", { last_moved: "" }), ...others];
+  show(all);
+  expect(text("more-unknown")).toMatch(/^1 can't be checked/);
+  cleanup();
+  show(all, {}, now, InMotion);
+  const ids = screen.getAllByTestId(/^(row-|sec-)/).map((n) => n.getAttribute("data-testid"));
+  expect(ids.slice(ids.indexOf("sec-unknown"))).toEqual(["sec-unknown", "row-D1", "sec-unknown-rest", "row-P1", "row-Q1"]);
+});
+
+test("In motion and every part of life's page are a tap from the Roadmap, with nothing moving too", () => {
+  show([row("P1", { move: "parked", last_moved: ago(30) })], {}, now, Roadmap);
+  fireEvent.click(screen.getByTestId("empty-moving"));
+  expect(mockPush).toHaveBeenLastCalledWith("/in-motion");
+  fireEvent.click(screen.getByTestId("fold-areas"));
+  mockPush.mockClear();
+  screen.getAllByTestId(/^area-row-/).forEach((n) => fireEvent.click(n));
+  expect(mockPush.mock.calls.map(([to]) => to)).toEqual(AREA_LIST.map((a) => `/area/${a.id}`));
+  expect(AREA_LIST.map((a) => a.id)).toContain("else");
 });
 
 // What the item's sheet keeps behind the lock, no page says in front of it, drawn or read aloud.
@@ -176,11 +208,44 @@ describe("the lock over an item's words", () => {
     expect(drawn()).toEqual(["sec-working", "sec-waiting", "row-N1", "more-waiting"]);
     expect(text("more-waiting")).toBe("2 more waiting");
     fireEvent.click(screen.getByTestId("more-waiting"));
-    expect(rows()).toEqual(["NameN1ReasonN19 days", "NameM19 days", "Something private9 days"]);
-    expect(label("row-H1")).toBe("Something private. Last moved 9 days ago");
+    expect(rows()).toEqual(["NameN1ReasonN19 days", "NameM1Details locked", "Something privateDetails locked"]);
+    expect(label("row-H1")).toBe("Something private. Details locked");
     await open();
     expect(rows()).toEqual(["NameN1ReasonN19 days", "NameM1ReasonM1 of $3509 days", "NameH1ReasonH19 days"]);
     expect(screen.queryByTestId("more-waiting")).toBeNull();
+  });
+  test("in an opened list one held gives its name and that it is locked, never when it moved: opened shut, or locked again", async () => {
+    const queued = ["Q1", "Q2", "Q3", "Q4"].map((id) => it(id, { area: "health" }));
+    const cains = ["C1", "C2"].map((id) => it(id, { area: "health", move: "cain", last_moved: ago(1) }));
+    show([...cains, ...queued]);
+    for (const id of ["more-being", "more-waiting"]) fireEvent.click(screen.getByTestId(id));
+    const shutNow = () => {
+      for (const id of ["row-C1", "row-C2", "row-Q1", "row-Q4"]) expect([text(id), label(id)]).toEqual(["Something privateDetails locked", "Something private. Details locked"]);
+    };
+    shutNow();
+    await open();
+    expect([text("row-C1"), text("row-Q1")]).toEqual(["NameC1a day ago", "NameQ1ReasonQ19 days"]);
+    if (screen.queryByTestId("row-Q4") === null) fireEvent.click(screen.getByTestId("more-waiting"));
+    act(() => shut());
+    for (const id of ["more-being", "more-waiting"]) if (screen.getByTestId(id).getAttribute("aria-expanded") !== "true") fireEvent.click(screen.getByTestId(id));
+    shutNow();
+  });
+  test("on the other pages too, one held says so where its reason would be", () => {
+    show([it("H1", { area: "health" })], {}, now, Roadmap);
+    expect([text("row-H1"), label("row-H1")]).toEqual([expect.stringContaining("Details locked"), expect.stringContaining("Details locked")]);
+    cleanup();
+    show([it("H1", { area: "health" })], {}, now, InMotion);
+    expect([text("row-H1"), label("row-H1")]).toEqual([expect.stringContaining("Details locked"), expect.stringContaining("Details locked")]);
+  });
+  test("what counts as an amount: one table, by what is told of a thing and by whether it is held", () => {
+    const sum = ["Payment of 2027", "Quote 2050", "Deposit 2000", "It costs about 1950", "Owes 2026", "Total: 2040", "Rent 2000", "2000 for the rent", "60 cents", "Two million", "USD60", "60USD", "Five grand", "5 grand", "A couple of grand", "PR 564 at $60", "Issue 12, 4,500 all in", "350 for parts"];
+    const none = ["Grand piano repair", "The grand opening", "PR 564", "PR #564", "#564", "Issue 120", "Error 404", "The 2027 plan", "January 9", "Parent night 2027", "Pay it by phone. The 2027 plan"];
+    for (const [list, held] of [[sum, true], [none, false]] as const)
+      for (const words of list)
+        for (const at of ["title", "status", "waits", "done"]) {
+          const i = { ...row("T1", { title: "Plain", status: "Plain", waits: null, done: "" }), [at]: words };
+          expect([words, at, isHeld(i), told(i, false).held, JSON.stringify(told(i, false)).includes(words)]).toEqual([words, at, held, held, !held && at !== "done"]);
+        }
   });
   test.each([[sums[0], true], [sums[2], true], [kept[0], true], [plain, false]])("a sheet asks for the lock just when its row holds back (%#)", (item, locked) => {
     show([item]);
@@ -195,7 +260,7 @@ describe("the lock over an item's words", () => {
       fireEvent.click(screen.getByTestId("more-waiting"));
     };
     opened(items.slice(0, 2));
-    expect(["row-P1", "row-P2"].map(text)).toEqual(["NameP19 days", "NameP29 days"]);
+    expect(["row-P1", "row-P2"].map(text)).toEqual(["NameP1Details locked", "NameP2Details locked"]);
     for (const id of ["P1", "P2"]) {
       fireEvent.click(screen.getByTestId(`row-${id}`));
       expect(screen.queryByTestId("item-sheet")).toBeNull();
@@ -204,7 +269,7 @@ describe("the lock over an item's words", () => {
     expect(said).not.toMatch(/60|(Status|Reason)P/);
     cleanup();
     opened(items.slice(2));
-    expect(["row-P3", "row-P4"].map(text)).toEqual(["Something about money9 days", "NameP4 for 20279 days"]);
+    expect(["row-P3", "row-P4"].map(text)).toEqual(["Something about moneyDetails locked", "NameP4 for 2027Details locked"]);
     cleanup();
     await open();
     show([items[0]]);

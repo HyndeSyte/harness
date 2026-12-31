@@ -4,9 +4,9 @@
 import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useNow } from "../data";
-import { useTold } from "../lock";
+import { HELD, useTold } from "../lock";
 import { useLook } from "../look";
-import { MOVE_LABEL, NOT_MOVING, UNKNOWN, ageLine, askedLine, isMoving, isUnchecked, lateNote, moreLine, movedLine, toDoLine, waitLine } from "../model";
+import { MOVE_LABEL, NOT_MOVING, UNKNOWN, ageLine, askedLine, isMoving, isUnchecked, lateNote, movedLine, shareLine, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, LaterRow, Move, Row } from "../snapshot";
 import { RADII, SPACE, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
@@ -110,7 +110,8 @@ export function ItemRow({ item, board, onOpen, late }: { item: Item; board: Boar
   const now = useNow();
   const moved = (late && lateNote(board, item, now)) || (item.move === "you" ? null : movedLine(board, item, now));
   const live = item.move === "you" || isMoving(board, item);
-  const { title, status: line } = useTold(item);
+  const { title, status, held } = useTold(item);
+  const line = held ? HELD : status;
   return (
     <Press
       onPress={() => onOpen(item, board)}
@@ -142,8 +143,8 @@ export function ItemRow({ item, board, onOpen, late }: { item: Item; board: Boar
 // An item as the Roadmap lists it.
 export function NextRow({ item, onOpen }: { item: Item; onOpen: () => void }) {
   const now = useNow();
-  const { title, waits } = useTold(item);
-  return <PlanRow title={title} waits={waits ? `Waiting on: ${waits}` : item.waits?.trim() ? null : "Waiting on: Nothing right now"} age={ageLine(item, now)} onOpen={onOpen} testID={`row-${item.id}`} />;
+  const { title, waits, held } = useTold(item);
+  return <PlanRow title={title} waits={held ? HELD : waits ? `Waiting on: ${waits}` : "Waiting on: Nothing right now"} age={ageLine(item, now)} onOpen={onOpen} testID={`row-${item.id}`} />;
 }
 // One thing not moving yet: what it waits on and its age. A saved idea has no more to open, so it is no button.
 export function PlanRow({ title, waits = null, age, onOpen, testID }: { title: string; waits?: string | null; age: string | null; onOpen?: () => void; testID: string }) {
@@ -278,7 +279,7 @@ const useNeedRow = () => ({ paddingVertical: 16, gap: 8, borderBottomWidth: 1, b
 // More waiting than the site was sent (round 1 of review): how many, and one button that opens his DM in
 // Discord, where they are.
 export function MoreCard({ count, all, link, open = (u) => Linking.openURL(u) }: { count: number; all: number; link: string; open?: (url: string) => Promise<unknown> }) {
-  const line = moreLine(count, all);
+  const line = shareLine(count, all);
   return (
     <View role="group" aria-label={line} testID="wait-more" style={useNeedRow()}>
       <Say as="ask">{line}</Say>

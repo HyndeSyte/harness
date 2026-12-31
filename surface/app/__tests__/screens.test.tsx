@@ -93,7 +93,7 @@ describe("Home", () => {
   test("a Needs you card says only what the snapshot carries: no made-up default, the waits line as its question", () => {
     const base = makeFixture(now).items[0];
     set(fixture({ items: [{ ...base, id: "Q1", title: "Roof quote", waits: null }] }));
-    show(<Home />);
+    show(<NeedsYou />);
     const card = text("need-Q1")!;
     expect(card).not.toMatch(/if you do nothing/i);
     expect(card).not.toMatch(/booked/i);
@@ -104,6 +104,9 @@ describe("Home", () => {
     expect([text("finding"), screen.queryByTestId("need-Q1-acts")]).toEqual(["One thing needs you.", null]);
     fireEvent.click(screen.getByTestId("need-Q1-open"));
     expect(screen.getByTestId("item-sheet")).toBeTruthy();
+    // The way to say something about it is there.
+    fireEvent.click(screen.getByTestId("sheet-talk"));
+    expect([text("talk-pin"), !!screen.getByTestId("talk-input")]).toEqual(["About: Roof quote", true]);
   });
 
   test("with nothing open it says so once, and what it led to is still there", () => {
@@ -122,9 +125,9 @@ describe("Home", () => {
 
   test("many things that need him: three of them, then one row to the rest", () => {
     const base = makeFixture(now).items[0];
-    set(fixture({ items: Array.from({ length: 17 }, (_, i) => ({ ...base, id: `Y${i}`, title: `Ask ${i}` })) }));
+    set({ ...fixture({ items: Array.from({ length: 17 }, (_, i) => ({ ...base, id: `Y${i}`, title: `Ask ${i}` })) }), asks: Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`Y${i}`, FIXTURE_ASKS.F1])) });
     show(<Home />);
-    expect(text("finding")).toBe("17 things need you.");
+    expect(text("finding")).toBe("Cain has 17 questions.");
     expect(screen.getAllByTestId(/^need-Y\d+-open$/).length).toBe(3);
     expect(text("show-all")).toBe("14 more");
     fireEvent.click(screen.getByTestId("show-all"));
@@ -182,7 +185,7 @@ describe("Home", () => {
     const rows = Array.from({ length: 50 }, (_, i) => wait(i + 1, `Question ${i + 1}?`, i + 1));
     set({ ...toBoard({ ...makeFixture(now), waiting: rows, waiting_more: 7 }), asks: FIXTURE_ASKS });
     show(<NeedsYou />);
-    expect(text("wait-more")).toBe("Seven things more wait on your tap in Discord.Open in Discord");
+    expect(text("wait-more")).toBe("Seven of them wait in Discord.Open in Discord");
     fireEvent.click(screen.getByTestId("wait-more-open"));
     expect(open.mock.calls[0][0]).toBe(`https://discord.com/channels/@me/${DM}`);
     expect(text("finding")).toBe("Cain has 58 questions.");
@@ -478,7 +481,7 @@ describe("moving needs proof, on every screen", () => {
     set(fixture({ items: makeFixture(now).items.map((i) => (moved[i.id] ? { ...i, last_moved: moved[i.id] } : i)) }));
     show(<InMotion />);
     const ids = screen.getAllByTestId(/^(row-|sec-)/).map((n) => n.getAttribute("data-testid"));
-    expect(ids).toEqual(["sec-list", "row-F6", "sec-still", "row-F5", "row-F7", "row-F3", "sec-unknown", "row-F2", "row-F4"]);
+    expect(ids).toEqual(["sec-list", "row-F6", "sec-still", "row-F5", "row-F7", "row-F3", "sec-unknown", "row-F2", "sec-unknown-rest", "row-F4"]);
     expect(text("sec-unknown")).toBe("Can't be checked");
     expect([text("chip-F2"), text("moved-F2")]).toEqual(["Unknown", "Last step is dated after this update"]);
     expect([text("chip-F4"), text("moved-F4")]).toEqual(["Unknown", "Last move can't be checked"]);
@@ -486,8 +489,8 @@ describe("moving needs proof, on every screen", () => {
   });
 
   // Third follow-ups, item 3: Home and In motion agree on a parked item whose step can't be read. Home says
-  // nothing of it; In motion lists it under Can't be checked, its chip still Parked.
-  test("a parked item whose step can't be read is not named on Home, and is under Can't be checked on In motion", () => {
+  // nothing of it; In motion lists it apart from Cain's own that can't be checked, its chip still Parked.
+  test("a parked item whose step can't be read is not named on Home, and is among the waiting or parked on In motion", () => {
     // Through toBoard, as a received snapshot comes in.
     set(fixture({ items: makeFixture(now).items.map((i) => (i.id === "F3" ? { ...i, last_moved: "garbage" } : i)) }));
     const home = show(<Home />);
@@ -496,7 +499,7 @@ describe("moving needs proof, on every screen", () => {
     // The same board on In motion.
     show(<InMotion />);
     const ids = screen.getAllByTestId(/^(row-|sec-)/).map((n) => n.getAttribute("data-testid"));
-    expect(ids).toEqual(["sec-list", "row-F6", "row-F2", "sec-still", "row-F4", "row-F5", "row-F7", "sec-unknown", "row-F3"]);
+    expect(ids).toEqual(["sec-list", "row-F6", "row-F2", "sec-still", "row-F4", "row-F5", "row-F7", "sec-unknown-rest", "row-F3"]);
     expect([text("chip-F3"), text("moved-F3")]).toEqual(["Parked", "Last move can't be checked"]);
   });
 
@@ -735,7 +738,7 @@ describe("the other screens", () => {
     const items = ["Y1", "Y2", "Y3", "Y4", "Y5"].map((id) => ({ ...base, id, title: `Ask ${id}` }));
     const order = (overdue?: unknown) =>
       [<Home />, <NeedsYou />].map((el) => {
-        set(toBoard({ ...makeFixture(now, { items }), overdue }));
+        set({ ...toBoard({ ...makeFixture(now, { items }), overdue }), asks: Object.fromEntries(items.map((i) => [i.id, FIXTURE_ASKS.F1])) });
         const { unmount } = show(el);
         const got = screen.getAllByTestId(/^need-Y\d-open$/).map((n) => n.getAttribute("data-testid")!.slice(5, 7));
         unmount();

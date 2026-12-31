@@ -107,6 +107,8 @@ export function dueLine(t: Thing, today: string): string | null {
   return t.guess ? `Around ${day}, a guess` : `Due ${day}`;
 }
 const safeLine = (safe: string, today: string) => `${safe < today ? "The last safe day was" : "Decide by"} ${onDay(safe, today)}`;
+// The same day where what it asks is locked: the day alone.
+const bareLine = (day: string, today: string) => (day < today ? `Was ${onDay(day, today)}` : Cap(onDay(day, today)));
 // The day that binds, in words, then its own last day when that is another. A choice's day says what to do by it, and is named
 // too where it is the next one with its own last day gone by.
 export function dayLines(t: One, today: string): string[] {
@@ -211,7 +213,7 @@ export function loadHead(all: readonly Lane[], more = 0): { finding: string; sub
 // Of that one it names the day it was picked by, and no other.
 export function nearLine({ near }: Lane, today: string): string | null {
   const day = near && nextDay(near, today);
-  return !day ? null : day === safeDay(near) ? safeLine(day, today) : dueLine(near, today)!.replace(". Still open.", "");
+  return !day ? null : day === safeDay(near) ? (near.cut === "shut" ? bareLine : safeLine)(day, today) : dueLine(near, today)!.replace(". Still open.", "");
 }
 // A row as a screen reader says it, in one go. Of money it says how many, never which or when.
 export function laneSpoken(l: Lane, today: string): string {
@@ -230,7 +232,7 @@ export function laneSpoken(l: Lane, today: string): string {
 // A thing in its row: the move, when it says more than whose it is, then its last day.
 export const thingLine = (t: One, today: string, moveSaid = false): string | null => {
   const move = moveSaid ? null : t.end || isAside(t, today) || t.who === "wait" ? moveLine(t, today) : (t.mine ?? t.next ?? (t.choice ? "Yours to choose" : null));
-  return [move, t.end ? null : bindLine(t, today), restLine(t)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
+  return [move, t.end ? null : t.cut === "shut" && bindDay(t) && bindDay(t) === safeDay(t) ? bareLine(nextDay(t, today)!, today) : bindLine(t, today), restLine(t)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
 };
 // Set aside, with a day to come back first and the ones without under one heading that says so.
 export const hasBack = (t: One, today: string) => !!t.back && isAside(t, today);

@@ -954,8 +954,8 @@ rows, never motion.
   offset itself.
 - **Third follow-ups (Dec 20).** With more than five asks the state line still says the unknown count when
   nothing is known to stand still. A close counts only for the opening it names (`sheet.tsx`), so a late one
-  leaves a sheet opened since, and a closed one is always taken off the screen, whatever the library does. A parked item whose step can't be told is listed under "Can't be
-  checked" on In motion (its chip still Parked), as Home counts it with the unknown ones. A row reads only
+  leaves a sheet opened since, and a closed one is always taken off the screen, whatever the library does. A parked item whose step can't be told is listed under "Waiting
+  or parked, last step unknown" on In motion (its chip still Parked); "Can't be checked" there is Cain's own, the ones Cain's page counts. A row reads only
   the shared clock (`useNow`), never `useBoard`, so a list of rows opens no board query each. `toBoard` never
   drops an item for its last move: one with no offset, an impossible date or no time at all stays on the board as
   can't be checked, and a waiting row whose posted time has no offset still shows. Only the proof reads times with
@@ -1102,7 +1102,8 @@ goes by the mark alone. No code reads his words to look for an amount.
   (`decideBy`), never as words. Every page, order and line goes by the earliest day that binds (`bindDay` in `app/src/life.ts`): the
   firm last day, or "Decide by" the safe day of a choice still open. A thing put off is back on that day too. A safe day gone by
   never hides a last day still ahead, nor the other way round: Load's nearest day and Today go by the soonest one still to come
-  (`nextDay`), and the line and what is read out name that same thing and day.
+  (`nextDay`), and the line and what is read out name that same thing and day. On Load and a part's page a row that is shut has
+  the day alone, with no "Decide by".
 - **What is short takes no tap** but the one that opens it. That is asked where the button is drawn and again as he taps.
 - **Today, Load and the house page stay short after it opened**, and so does what is read aloud. A row there opens the thing's own
   sheet, which has the rest. The money page, a part's page, what is set aside, a decision and a sheet have all of it while it is open.
@@ -1111,18 +1112,20 @@ goes by the mark alone. No code reads his words to look for an amount.
 **An item on the board has no mark**, so `told` in `app/src/lock.ts` decides what of it is drawn or read out while the lock is shut, for its rows
 and its sheet alike. One of health's, or one that waits on him, is only its part of life. One filed under Money keeps its
 name and no other words, whatever they are: where it is filed holds it, not what it says. Its name goes too if it has a number in it
-that isn't a year. In the other parts one that quotes an amount (a currency, or a number of hundreds or more that isn't a year) keeps
-its name, unless the amount is in it, and no other words.
+that isn't a year. In the other parts one that quotes an amount keeps its name, unless the amount is in it, and no other words. A currency is an amount,
+and so is a number of hundreds or more, "five grand" and "two million". A number like a year is one only within three words of a word for
+paying, and the number of a PR, an issue or an error is none. A row that holds something back says "Details locked" where its reason would be.
 
 What this doesn't do: **a wrong mark shows an amount**, and nothing here can tell (home refuses a mark beside a cost or a currency
 sign, and takes it off when the words change). **Calendar titles aren't covered**: an event shows as his calendar has it. Neither is
-the Mail page. **A small number with no currency** ("60") on an item filed anywhere but Money isn't seen as an amount, so it shows.
+the Mail page. **A small number with no currency** ("60") on an item filed anywhere but Money isn't seen as an amount, so it shows; nor
+is a sum like a year with no word for paying near it, a small one spelled out, "2m", slang, or a currency code past the usual three.
 
 #### Cain's questions
 
 A question comes with no mark. It is never tied to a thing by its words, so while the lock is shut none is read or answered: all of
 them are one row, "Cain has a question" or how many, with the way to open the lock. Those held only in Discord are in that number:
-the box says how many, and Open in Discord stands there whatever Face ID did. With only those, neither the box nor Today offers Face ID. An answer he gave whose question has left
+the box says how many ("Three of them wait in Discord", as does every page), and Open in Discord stands there whatever Face ID did. With only those, neither the box nor Today offers Face ID. An answer he gave whose question has left
 says only how it went, in the page's own words. A tap is asked about again as it is made. A thing on his list stands on its own
 mark, and the same matter as a thing and as a question is two rows.
 
@@ -1139,7 +1142,7 @@ while the lock is open, what else has a cost, each once. Health is named only on
 The Set aside row says when one of them needs a look before its last day. `/aside/all` counts what is "here": a private one
 is only on its own page. `/aside/all` and `/aside/<id>` hold what is set aside: a thing whose last day comes before it does is first, then what comes
 back on a day, then the rest by part. Health's are left out of the list of all and found from its own page. The site's
-older `/area/<id>` pages stay, reached from what Cain is doing.
+older `/area/<id>` pages stay, reached from the Roadmap ("By part of life").
 
 ### Plan
 
@@ -1212,8 +1215,8 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   the word beside the mark says it too. What is his move or moving sits raised; what is not lies flat
   on the page.
 - **Only a question of Cain's is called one, and only it has answers.** A thing to do is a plain row that opens its sheet, where he can
-  talk to Cain about it; with any of those in it a count says "things need you" (`needLine`). His own list has the same things on
-  Today and Load, so on a device that has it Cain's page counts them in one row, which leads to them on Needs you.
+  talk to Cain about it; with any of those in it a count says "things need you" (`needLine`). Cain's page never
+  names them: one row there, "Your to-dos with Cain" and how many, leads to Needs you, which names them all.
 - **Cain's page** (`/cain`) is short on purpose: Cain's questions, then what Cain is working on (five at most) and what
   waits (three), a short row each whose words wrap and are never cut, then one row each to the Roadmap, what is overdue, Cain's own fixes and the mail he owes,
   and Alerts. Working on is only what the board gives Cain with a step in the last three days, by its name and that step's
@@ -1221,7 +1224,7 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   waits for in the board's own words (`waitKnown`, `told`) and its time once that is over three days. One of Cain's whose
   last step can't be told is in neither: one row counts those. No row says where a thing stands; that is on its sheet.
   The rest of either list opens where it is. Once the board is over three hours old both headings say when it was true
-  ("as of yesterday at 2:02 PM", `motionAsOf`). While the lock is shut, one it holds is only in that count, and in the open
+  ("as of yesterday at 2:02 PM", `motionAsOf`), and so does the row of fixes; the rows then give no times. While the lock is shut, one it holds is only in that count, and in the open
   list by its part of life. From 860 points the questions are on the left and the rest on the right.
 - **One order in every piece**: what it is, where it stands, then its state and proof on the last line.
   The text always has the full width.
@@ -1235,7 +1238,7 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
 `later`. `roadmap` in `app/src/model.ts` puts every item that isn't his move in exactly one of three:
 
 - **In motion**: what has its proof (`isMoving`), as one row with the count. It opens In motion's own screen, which
-  lists the same items.
+  lists the same items, and is there with nothing moving too.
 - **Next**: the rest that aren't parked, each with what it waits on and its age. Oldest first by that age
   (`asked`, else `since`, then the number in its code): the snapshot sorts its items
   by move and last step, so the app sorts them again. Past eight, the rest fold under them with their count.

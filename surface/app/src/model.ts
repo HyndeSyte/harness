@@ -63,8 +63,6 @@ export const moreAsks = (b: Board) => (b.dmLink ? (b.waitingMore ?? 0) : 0);
 // Those as a share of all that need him, said after how many that is, so they are never heard as more on top.
 export const shareLine = (n: number, all: number) =>
   n < all ? `${cap(word(n))} of them ${n === 1 ? "waits" : "wait"} in Discord.` : n === 1 ? "It is in Discord." : `${n === 2 ? "Both" : `All ${word(n)}`} are in Discord.`;
-// On the screen they stand under the others, and are more only when there are others.
-export const moreLine = (n: number, all: number) => (n < all ? `${cap(things(n))} more ${n === 1 ? "waits" : "wait"} on your tap in Discord.` : shareLine(n, all));
 // How many things need him: the live asks (those past the rows sent too) and the things to do.
 export const needCount = (b: Board) => liveAsks(b).length + moreAsks(b) + needsYou(b).length;
 // Dec 18 ("I cannot prove the status"): an item is moving only with proof, a recorded step (a note, a
@@ -126,9 +124,8 @@ export const agoOf = (b: Board, i: Item) => {
 export const idleFor = (b: Board, i: Item) => (proofOf(b, i) === "idle" ? (agoOf(b, i)?.replace(/ ago$/, "") ?? null) : null);
 // Whether an item's last step can't be told: none, unreadable, or dated past the allowance.
 const unproven = (b: Board, i: Item) => ["future", "unknown"].includes(proofOf(b, i));
-// Can't be checked: doesn't need him and its last step can't be told, parked ones included (a parked one
-// keeps its Parked chip, listed here). Home counts the same items as unknown (unknownCount), so Home and
-// In motion agree on one board.
+// Doesn't need him and its last step can't be told, parked ones included (a parked one keeps its Parked chip). In motion
+// lists Cain's own of these (workingOn's unknown, the ones Cain's page counts) as can't be checked, and the rest apart.
 export const isUnchecked = (b: Board, i: Item) => i.move !== "you" && unproven(b, i);
 export const unchecked = (b: Board) => b.items.filter((i) => isUnchecked(b, i));
 // Not moving: doesn't need him, and is parked with its last step known, or known to have sat over three
@@ -138,11 +135,10 @@ export const notMoving = (b: Board) => b.items.filter((i) => i.move !== "you" &&
 // sit; it is still listed under Not moving with its proof line, but it raises no alarm.
 export const stalled = (b: Board) => notMoving(b).filter((i) => i.move !== "parked");
 // Dec 20: a parked item whose last step can't be told keeps its Parked chip (with "Last move can't be
-// checked"), but it is counted with the unknown ones and listed under Can't be checked, never as parked:
+// checked"), but it is counted with the unknown ones and listed with them, never as parked:
 // its history is not known.
 const parkedCount = (b: Board) => b.items.filter((i) => i.move === "parked" && !unproven(b, i)).length;
-// Every item that isn't his move and whose last step can't be told, parked ones included: exactly the rows
-// In motion lists under Can't be checked.
+// Every item that isn't his move and whose last step can't be told, parked ones included.
 export const unknownCount = (b: Board) => unchecked(b).length;
 // A count said in a word up to twelve, past that "many", as the asks line never counts a long list out.
 const countWord = (n: number) => (n > 12 ? "many" : word(n));

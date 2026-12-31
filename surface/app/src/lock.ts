@@ -21,17 +21,31 @@ export const isKept = (i: { area: string; move: string }) => isLocked(i.area) ||
 // kept one is only its part of life. One filed under Money, whatever its words, and one elsewhere that quotes an amount keep
 // their name, unless the amount is in it, and no other words.
 type Words = { title: string; area: string; move: string; status?: string; waits?: string | null; done?: string };
-// A currency, or a number of hundreds or more that isn't a year. A smaller one with no currency is seen as
-// an amount only in a name under Money.
-const AMOUNT = /\p{Sc}|\b(?:usd|eur|gbp|dollars?|bucks?|euros?|cents?|grand)\b|\d[,.]\d{3}(?!\d)|\d\s?k\b|\b(?!(?:19|20)\d\d\b)\d{3,}|\b(?:hundred|thousand)s?\b/iu;
-const quotes = (words?: string | null) => !!words && AMOUNT.test(words);
+// A currency, or a number of hundreds or more. One like a year counts only near a word for paying, "grand" only after a
+// quantity, and the number of an issue, a PR or an error not at all. A smaller one with no currency is seen as an amount
+// only in a name under Money.
+const CURRENCY = /\p{Sc}|(?:^|[^a-z])(?:usd|eur|gbp|dollars?|bucks?|euros?|cents?)(?![a-z])/iu;
+const NUMBERED = /(?:#|\b(?:prs?|issues?|errors?)\s?#?)\s?\d[\d,.]*(?![\da-z])/giu;
+const SUM = /\d[,.]\d{3}(?!\d)|\d\s?k\b|\b(?!(?:19|20)\d\d\b)\d{3,}|\b(?:hundred|thousand|million)s?\b/iu;
+const GRAND = /(?:\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|half a|(?:few|couple)(?: of)?))[\s-]?grand\b/iu;
+const PAY = "\\b(?:quot(?:e|es|ed|ing)|cost(?:s|ing)?|pay(?:s|ing|ments?)?|paid|ow(?:e|es|ed|ing)|deposit(?:s|ed)?|total(?:s|ed|ing|ling)?|rent(?:s|ed|al)?)\\b";
+const YEAR = "\\b(?:19|20)\\d\\d\\b";
+const NEAR = "(?:[\\s,:=-]+[^\\s,:;.!?=-]+){0,3}[\\s,:=-]+"; // up to three words between, in one sentence
+const PAID = new RegExp(`${PAY}${NEAR}${YEAR}|${YEAR}${NEAR}${PAY}`, "iu");
+function quotes(words?: string | null): boolean {
+  if (!words) return false;
+  const rest = words.replace(NUMBERED, " ");
+  return CURRENCY.test(words) || [SUM, GRAND, PAID].some((r) => r.test(rest));
+}
 const isMoney = (i: Words) => i.area === "money";
 const names = (i: Words) => quotes(i.title) || (isMoney(i) && /\b(?!(?:19|20)\d\d\b)\d/.test(i.title));
 export const isHeld = (i: Words) => isKept(i) || isMoney(i) || [i.title, i.status, i.waits, i.done].some(quotes);
-export function told(i: Words, open: boolean): { title: string; status: string | null; waits: string | null } {
-  if (open || !isHeld(i)) return { title: i.title, status: i.status ?? null, waits: i.waits?.trim() || null };
+// held: the row says HELD where its reason would be, so it doesn't look like one nobody knows.
+export const HELD = "Details locked";
+export function told(i: Words, open: boolean): { title: string; status: string | null; waits: string | null; held: boolean } {
+  if (open || !isHeld(i)) return { title: i.title, status: i.status ?? null, waits: i.waits?.trim() || null, held: false };
   const bare = (NO_NAME as Record<string, string>)[i.area] ?? "Something locked";
-  return { title: isKept(i) || names(i) ? bare : i.title, status: null, waits: null };
+  return { title: isKept(i) || names(i) ? bare : i.title, status: null, waits: null, held: true };
 }
 export const useTold = (i: Words) => told(i, useLock() === "open");
 // What a message is about is only a title: it is told while the lock is shut only when the board has it, on nothing held.

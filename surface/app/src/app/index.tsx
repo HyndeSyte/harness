@@ -3,8 +3,8 @@ import { useState } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAloud } from "../aloud";
 import { useAnswering } from "../answering";
-import { inDiscord, needLine } from "../asks";
-import { directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
+import { asksLine, inDiscord } from "../asks";
+import { cap, directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { AlertNotes, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
@@ -20,7 +20,8 @@ import { FIRST, counted, goodFor, moreLine, needs, restful, dueLine, type Need, 
 import { useThings } from "../life-now";
 import { useLock } from "../lock";
 import { useLook } from "../look";
-import { askId, liveAsks, moreAsks, moreLine as moreInDiscord, needsYou } from "../model";
+import { askId, liveAsks, moreAsks, needsYou, shareLine } from "../model";
+import { word } from "../time";
 import { useOwed } from "../owed-live";
 import { useSheet } from "../sheet";
 import { needsHead, skyOf, spoken, troubleOf, uncheckedLine } from "../today";
@@ -59,11 +60,14 @@ export default function Today() {
   const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text }));
   // Those that can't be read here are one line, which leads to where they can.
   const afar = !unlocked && more > 0 && more === locked; // all of them are only in Discord, so opening the lock shows none. Open, those have their own row
-  if (locked) asks.push({ id: LOCKED, title: needLine(locked - todo, todo), line: afar ? inDiscord(more, locked) : null, bare: true, many: locked });
+  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), line: afar ? inDiscord(more, locked) : null, bare: true, many: locked });
   // Mail he may have answered since is not said to need him.
   const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
-  const list = needs({ things: things ?? [], asks, mail, today });
-  const count = counted(list) + (unlocked ? more : 0);
+  const listed = needs({ things: things ?? [], asks, mail, today });
+  const count = counted(listed) + (unlocked ? more : 0);
+  // With a thing to do among those it says where they open, and how many only when the heading above has more.
+  const where = `${locked < count ? `${cap(word(locked))} to open` : `Open ${locked > 1 ? "them" : "it"}`} on Needs you`;
+  const list = todo ? listed.map((n) => (n.ref === LOCKED ? { ...n, title: where } : n)) : listed;
   // What could hold something for him and wasn't looked at, or is more than a day old. A part this site doesn't have is none.
   const missed = [
     (!board || (state.condition !== "ready" && state.condition !== "stale") || stale({ made: board.madeAt }, now)) && "Cain's questions",
@@ -114,7 +118,7 @@ export default function Today() {
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
       {/* What is only in Discord or on the older list can't be read here, open or not: a row of nothing else is none that opens. */}
       {unlocked ? null : <LockedRows n={shown.filter((n) => isShut(n) && (n.ref !== LOCKED || rows.length)).length} />}
-      {unlocked && more && board?.dmLink ? <OpenRow name={moreInDiscord(more, count)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
+      {unlocked && more && board?.dmLink ? <OpenRow name={shareLine(more, count)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
       {waiting ? (
         <Say color={look.mute} style={styles.gap} testID="waiting">
           Getting what needs you…
