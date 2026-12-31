@@ -1893,7 +1893,7 @@ and `remove`:
 - **His open things.** An item a request closes, or takes out of `state/later.md`, ends its thing (done, that day) in the same
   request. An open item or a put-off one outside Dry dock with no thing, or with one that says otherwise (ended while its row is open,
   shown as work of now while it is put off, open while its row is gone), stops nothing: the outcome names it under `things`, and
-  the check-in lists every one. A request that would leave `state/life.json` as something his site would not take whole is refused
+  the check-in lists every one, and those he did the step of until what comes next is written. A request that would leave `state/life.json` as something his site would not take whole is refused
   with the field and its place. With no file nothing changes; with one that can't be read, `thing` ops are set aside and the rest lands.
   An op on an id the list has twice is refused. At 200 KB the things that ended over 90 days ago go first, and the outcome names
   them. The check-in also names, by its line, a put-off row whose Id is no id.
