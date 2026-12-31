@@ -16,6 +16,8 @@ export const STALE_AFTER = 30 * MINUTE;
 
 const WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 export const word = (n: number) => WORDS[n] ?? String(n);
+// Counts said side by side: all in words, or all in figures once one of them has no word.
+export const words = (...ns: number[]): string[] => (ns.every((n) => n < WORDS.length) ? ns.map(word) : ns.map(String));
 const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
 
 export function ageInWords(ms: number): string {

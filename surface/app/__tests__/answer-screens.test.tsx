@@ -20,11 +20,16 @@ let mockState: BoardState;
 // The board and the app's one clock (a row reads only the clock: useNow).
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 
-import Home from "../src/app/index";
+import Home from "../src/app/cain";
 import NeedsYou from "../src/app/needs-you";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 import { countCrypto, settle } from "./fixtures/settle";
+import { shut, unlock } from "../src/lock";
+
+// These are about the cards themselves, so the lock is open. What they are while it is shut is in marks.test.tsx.
+beforeEach(async () => void (await unlock(async () => true)));
+afterEach(shut);
 
 // A stand-in browser object (a passkey, a credentials container) read as the type the code takes.
 const like = <T,>(v: unknown): T => v as T;
@@ -73,10 +78,11 @@ describe("as drawn", () => {
     expect(text(`wait-${card(1)}`)).toBe("Is the shed layout right?In Discord · asked todayOpen in Discord");
   });
 
-  test("not set up: one Answer from here above the rows, and the rows stay links until it is done", () => {
+  test("not set up: one Set up this device above the rows, and the rows stay links until it is done", () => {
     const a = answering({ phase: "none" });
     showWith(a, <NeedsYou />);
     expect(text("answer-setup-line")).toBe("Answer these here instead of in Discord. Set this device up once.");
+    expect(text("answer-setup-go")).toBe("Set up this device");
     expect(screen.queryAllByTestId(/choice/).length).toBe(0);
     fireEvent.click(screen.getByTestId("answer-setup-go"));
     expect(a.setUp).toHaveBeenCalledTimes(1);
@@ -97,9 +103,9 @@ describe("as drawn", () => {
   });
 
   test("on iPhone or iPad in Safari, the Home Screen tip; a set-up that failed says why", () => {
-    showWith(answering({ phase: "none", homeTip: true, error: "Set-up was cancelled. Tap Answer from here to try again." }), <NeedsYou />);
+    showWith(answering({ phase: "none", homeTip: true, error: "Set-up was cancelled. Tap Set up this device to try again." }), <NeedsYou />);
     expect(text("answer-home-tip")).toMatch(/^Tip: add this site to your Home Screen/);
-    expect(text("answer-setup-error")).toBe("Set-up was cancelled. Tap Answer from here to try again.");
+    expect(text("answer-setup-error")).toBe("Set-up was cancelled. Tap Set up this device to try again.");
   });
 
   test("waiting on Discord: the six-digit code and what to tap, only when the signed snapshot holds this very device", () => {
@@ -190,6 +196,9 @@ describe("as drawn", () => {
     set(boardOf({ waiting: ROWS.slice(1), answers: [{ nonce: "d".repeat(32), state: "applied", why: null }] }));
     showWith(answering({ phase: "ready", pending: [pending()] }), <Home />);
     expect(text(`answered-${card(1)}`)).toBe("Is the shed layout right?Yes · Done");
+    // The question is never cut short: no dots, no number of lines.
+    const drawn = getComputedStyle(screen.getByText("Is the shed layout right?"));
+    expect([drawn.textOverflow === "ellipsis", drawn.getPropertyValue("-webkit-line-clamp") || "none"]).toEqual([false, "none"]);
   });
 
   test("every new control is at least 44 points tall", () => {
@@ -253,8 +262,8 @@ jest.setTimeout(60_000);
 
 describe("the real provider", () => {
   const fetchMock = jest.fn();
-  // What the site posted (a refresh of /snapshot after a post is not one).
-  const posts = () => (fetchMock.mock.calls as [string, RequestInit][]).filter(([u]) => u !== "/snapshot");
+  // What the site posted as answers or set-up (a refresh of /snapshot after a post is not one, nor is what /alerts is asked).
+  const posts = () => (fetchMock.mock.calls as [string, RequestInit][]).filter(([u]) => u !== "/snapshot" && u !== "/alerts");
   beforeEach(() => {
     fetchMock.mockReset();
     fetchMock.mockResolvedValue({ ok: true, status: 202, type: "basic", redirected: false });
@@ -266,6 +275,9 @@ describe("the real provider", () => {
     const ls = memoryStorage();
     live({ store: { load: async () => d, save: async () => {}, clear: async () => {} }, ls }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
     await flush();
+    // What Home shows is said to be seen, so it isn't told again in the morning (Alerts): the cards on it, no others.
+    const cards = screen.getAllByTestId(/^wait-\d+$/).map((n) => n.getAttribute("data-testid")!.slice(5));
+    expect(fetchMock.mock.calls.filter(([u, i]) => u === "/alerts" && i?.body).map(([, i]) => JSON.parse(i.body))).toEqual([{ opened: cards }]);
     fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-0`));
     expect(text(`wait-${card(1)}-status`)).toBe("Yes · Sent");
     await flush();
@@ -464,9 +476,9 @@ describe("the real provider", () => {
     const spki = await crypto.subtle.exportKey("spki", pk.publicKey);
     const create = jest.fn(async () => like<Credential>({ rawId: new Uint8Array([7]).buffer, response: { getPublicKey: () => spki } }));
     const save = jest.fn(async () => {});
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} } }, boardOf());
     await flush();
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     fireEvent.click(screen.getByTestId("answer-setup-go"));
     await flush();
     expect(text("answer-setup-error")).toBe("An earlier set-up is still waiting for home, or for your OK in Discord. Try again in a few minutes.");

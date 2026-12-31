@@ -20,6 +20,7 @@ export function Press({
   disabled,
   expanded,
   selected,
+  current,
   haptic = true,
   dim = true,
   pressRef,
@@ -35,6 +36,7 @@ export function Press({
   disabled?: boolean;
   expanded?: boolean;
   selected?: boolean;
+  current?: boolean; // the page he is on, in a list of pages
   haptic?: boolean;
   // false: a disabled control keeps its full colour (one that is only busy, and still read).
   dim?: boolean;
@@ -66,6 +68,7 @@ export function Press({
       accessibilityHint={hint}
       aria-expanded={expanded}
       aria-selected={selected}
+      aria-current={current ? "page" : undefined}
       accessibilityState={disabled ? { disabled: true } : undefined}
       style={(state) => [
         { minHeight: TAP, borderRadius: RADII.row },

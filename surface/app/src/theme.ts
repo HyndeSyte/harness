@@ -1,10 +1,10 @@
 import { useColorScheme } from "react-native";
 
-// The prototype's palette, light and dark (the approved Dec 3 prototype), with four tokens nudged so
-// every text pair reads at 4.5:1 or better (__tests__/theme.test.ts measures each one): light faint,
-// accent and ok, and dark faint. The accent is Needs you's alone: its header, its card (the one tinted
-// surface on any screen), the "Your move" mark and an area tile's mark. Nothing else uses it, and there is
-// no red or amber anywhere. Dark is the same warm paper at night: its greys lean brown, never blue.
+import { SAY, day, night, thin, type Look } from "./look";
+
+// The older pages' colours and type, by the names they already use. Every value is the look's own (look.ts) or one
+// thinned from it, so there is one look on the site and nothing here to keep in step by hand. The accent is the look's
+// act: Needs you's header, its card, the "Your move" mark. Each text pair is measured (__tests__/theme.test.ts).
 // Surfaces step up in a fixed order: bg (behind the column), app (the page), card (resting), raised (what
 // is live: a moving row, the talk bar); a sheet sits at card height. In light the shadow carries the step;
 // in dark, where a shadow can't show, each step is a lighter fill with a lighter hairline.
@@ -42,88 +42,69 @@ export interface Theme {
   barFill: string;
 }
 
+const of = (k: Look) => ({ dark: k.dark, app: k.bg, ink: k.ink, muted: k.mute, line: k.line, edge: k.edge, accent: k.act, onAccent: k.onAct });
+
 export const light: Theme = {
-  dark: false,
-  bg: "#f3efe8",
-  app: "#faf8f4",
-  card: "#ffffff",
-  raised: "#ffffff",
-  sheet: "#faf8f4",
-  ink: "#1c1f22",
-  muted: "#5f646a",
-  faint: "#656a70",
-  line: "#e6e0d6",
-  lineRaised: "#e6e0d6",
-  edge: "#8a8378",
-  soft: "#f0ebe3",
-  soft2: "#e6dfd4",
-  accent: "#a84e28",
-  accentSoft: "#f7e7dd",
-  accentLine: "rgba(168, 78, 40, 0.32)",
-  onAccent: "#ffffff",
-  ok: "#2c744d",
-  okSoft: "#e3f1e8",
-  queue: "#5f6670",
-  shadow: "rgba(40, 30, 20, 0.10)",
+  ...of(day),
+  bg: day.bg,
+  card: day.bg,
+  raised: day.bg,
+  sheet: day.bg,
+  faint: thin(day.ink, day.mute, 0.1),
+  lineRaised: day.line,
+  soft: day.soft,
+  soft2: day.line,
+  accentSoft: thin(day.act, day.bg, 0.08),
+  accentLine: thin(day.act, day.bg, 0.32),
+  ok: thin(day.ink, day.area.farm, 0.25),
+  okSoft: thin(day.area.farm, day.bg, 0.12),
+  queue: thin(day.act, day.mute, 0.3),
+  shadow: "rgba(16, 36, 58, 0.10)",
   scrim: "rgba(0, 0, 0, 0.32)",
-  barFill: "rgba(250, 248, 244, 0.82)",
+  barFill: "rgba(255, 255, 255, 0.82)",
 };
 
 export const dark: Theme = {
-  dark: true,
-  bg: "#0c0b0a",
-  app: "#151412",
-  card: "#1f1d1a",
-  raised: "#2b2824",
-  sheet: "#1f1d1a",
-  ink: "#efebe4",
-  muted: "#b0aaa1",
-  faint: "#a29c94",
-  line: "#312e29",
-  lineRaised: "#45403a",
-  edge: "#8c857b",
-  soft: "#34302c",
-  soft2: "#423d37",
-  accent: "#e58a5f",
-  accentSoft: "#3b271d",
-  accentLine: "rgba(229, 138, 95, 0.4)",
-  onAccent: "#1a1613",
-  ok: "#74c095",
-  okSoft: "#1c3026",
-  queue: "#b3aea6",
+  ...of(night),
+  bg: thin("#000000", night.bg, 0.15),
+  card: thin(night.soft, night.bg, 0.5),
+  raised: night.soft,
+  sheet: thin(night.soft, night.bg, 0.5),
+  faint: thin(night.bg, night.mute, 0.06),
+  lineRaised: thin(night.edge, night.line, 0.2),
+  soft: thin(night.edge, night.soft, 0.12),
+  soft2: thin(night.edge, night.line, 0.2),
+  accentSoft: thin(night.act, night.bg, 0.12),
+  accentLine: thin(night.act, night.bg, 0.4),
+  ok: thin(night.ink, night.area.farm, 0.3),
+  okSoft: thin(night.area.farm, night.bg, 0.2),
+  queue: thin(night.ink, night.mute, 0.15),
   shadow: "rgba(0, 0, 0, 0.35)",
   scrim: "rgba(0, 0, 0, 0.5)",
-  barFill: "rgba(21, 20, 18, 0.82)",
+  barFill: "rgba(14, 26, 38, 0.82)",
 };
 
 export function useTheme(): Theme {
   return useColorScheme() === "dark" ? dark : light;
 }
 
-// The serif is the site's voice: the wordmark, the state line, every section's name, the question on a
-// Needs you card, a link row's title and sheet titles. What he reads at length (a row, a status, a
-// button) stays the system UI font. These are the names expo-font registers (src/app/_layout.tsx).
-export const SERIF = "InstrumentSerif_400Regular";
-export const SERIF_ITALIC = "InstrumentSerif_400Regular_Italic";
-
-// The named type ramp, sizes in points at the default text size. Text scales with the OS setting up
-// to MAX_FONT_SCALE (src/components/Text.tsx). Nothing he reads is under 14 points (a phone at arm's
-// length). A section's name is a serif line with a hairline running on from it.
+// The named type ramp, each a size of the look's own (SAY), in the system's letters. Text scales with the OS setting up
+// to MAX_FONT_SCALE (src/components/Text.tsx). Nothing he reads is under 14 points (a phone at arm's length).
 export const RAMP = {
-  largeTitle: { fontSize: 34, lineHeight: 38, font: "serif" },
-  title: { fontSize: 28, lineHeight: 32, font: "serif" },
-  wordmark: { fontSize: 26, lineHeight: 30, font: "serifItalic" },
+  largeTitle: SAY.finding,
+  title: { fontSize: 24, lineHeight: 29, fontWeight: "700" },
+  wordmark: SAY.head,
   // A link row's title, or a card's own name.
-  lede: { fontSize: 22, lineHeight: 27, font: "serif" },
-  headline: { fontSize: 20, lineHeight: 26, fontWeight: "600" },
-  body: { fontSize: 17, lineHeight: 24 },
-  bodyStrong: { fontSize: 17, lineHeight: 23, fontWeight: "600" },
-  callout: { fontSize: 16, lineHeight: 23 },
-  subhead: { fontSize: 16, lineHeight: 22 },
-  subheadStrong: { fontSize: 16, lineHeight: 21, fontWeight: "600" },
-  footnote: { fontSize: 14, lineHeight: 19 },
-  section: { fontSize: 24, lineHeight: 28, font: "serif" },
-  caption: { fontSize: 14, lineHeight: 18, fontWeight: "600", caps: true },
+  lede: SAY.ask,
+  headline: SAY.ask,
+  body: SAY.read,
+  bodyStrong: SAY.strong,
+  callout: SAY.read,
+  subhead: SAY.quiet,
+  subheadStrong: { ...SAY.quiet, fontWeight: "600" },
+  footnote: SAY.small,
+  section: SAY.head,
+  caption: { ...SAY.small, fontWeight: "600" },
 } as const;
 
 export type Variant = keyof typeof RAMP;
@@ -142,7 +123,7 @@ export function columnFor(width: number, home = false): number {
   return width >= READ_AT ? READ_COLUMN : COLUMN;
 }
 // The pages that take the wide column: Home, and the calendar (/days) for its week.
-export const isWide = (path: string) => path === "/" || path === "/days";
+export const isWide = (path: string) => ["/", "/load", "/cain", "/days", "/plan"].includes(path);
 // The side gutter: wider once the column is.
 export function gutterFor(width: number): number {
   return width >= READ_AT ? 32 : GUTTER;

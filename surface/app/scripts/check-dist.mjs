@@ -71,6 +71,13 @@ export function snapshotFiles(dir) {
 // each of the nine areas), the old address that now redirects (/everything-else), an unknown
 // area, and dotted ones typed by hand, which the app shows as no area.
 export const SAMPLE_PATHS = [
+  "/cain",
+  "/house",
+  "/plan",
+  "/load",
+  "/part/farm",
+  "/aside/all",
+  "/decide/some-choice",
   "/in-motion",
   "/overdue",
   "/needs-you",
