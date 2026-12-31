@@ -98,7 +98,8 @@ def written(ledger, device: str) -> int:
     n = sum(1 for _ in _answers(ledger, device))
     for r in ledger.db.execute(
             "SELECT c.proposal_id FROM calendar_changes c WHERE c.created_at>? AND ("
-            "c.undo_state!='none' OR c.undo_json!='[]' OR c.state IN ('sending', 'settling', 'lapsed', 'landed_late'))",
+            "c.undo_state!='none' OR c.undo_json!='[]'"
+            " OR c.state IN ('sending', 'settling', 'unverified', 'lapsed', 'landed_late'))",
             (iso(ledger.now() - WITHIN),)).fetchall():
         by = _by(ledger, r["proposal_id"])
         n += by.get("device") == device and bool(by.get("counts"))

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness import site_guard, site_taps, site_words
+from harness import site_change, site_guard, site_taps, site_words
 from harness.cain_relay import LinkError
 from harness.handover import Handover
 from fake_caldav import no_network  # noqa: F401  (autouse)
@@ -215,6 +215,20 @@ def test_a_removed_device_is_refused_in_words_and_never_asks_him_again(g):
         g.m.clock.advance(days=2)
         assert not devices.cleared(signed(g.dev))
     assert len(g.asked()) == asks + 1 and not g.events("Game 1")
+
+
+def test_a_removed_device_can_neither_confirm_nor_undo(g):
+    g.does(DENTIST)
+    offer = [c["site"] for c in g.m.link.cards.values() if (c.get("site") or {}).get("kind") == site_change.UNDO][-1]
+    g.types("lunch too", LUNCH)
+    g.removes()
+    undo = g.tap(kind="undo", id=offer["id"], answer="undo", strings=offer["strings"])
+    assert g.hands(undo)["him"] == site_taps.REMOVED
+    assert g.taps()["him"] == site_taps.NO_THING                 # its waiting card closed with it, and a new one is no way in
+    g.types("lunch again", LUNCH)
+    assert g.taps()["him"] == site_taps.REMOVED
+    g.turn(5)
+    assert g.events() and not g.events("Lunch")                  # what was done stays, what was waiting isn't done
 
 
 def test_a_device_waiting_for_his_thumbs_up_can_be_removed_for_good_too(g):
