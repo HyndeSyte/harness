@@ -419,7 +419,7 @@ def _exact(ledger, a, tz) -> list[str]:
     his site."""
     changes, kept = _kept(ledger, a)
     bound = kept.get("bound") or []
-    if any(b.get("guests") for b in bound):
+    if kept.get("guests"):
         raise Unshown("guests")
     lines = said(changes, bound, tz, ledger.now().astimezone(tz).date())
     _one_day(changes, bound)
