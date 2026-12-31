@@ -13,7 +13,7 @@ import { LATER_COLUMNS } from "../surface/export/lib.ts";
 import { LATER_FILE, SURFACE_COLUMNS, SURFACE_FILE, linePrivate, lineProblem, markedPrivate, normalise, openTable, surfaceLines, tables, type SurfaceLine } from "../surface/export/lib.ts";
 import { changeThings, laterRows, LIFE_PATH, NO_LIFE, readLife, thingOpProblem, thingsOff, type Rows, type ThingOp } from "./things.ts";
 import { highestN, noIdRows } from "./things.ts";
-import { SITE, siteChange, siteProblem, siteRows, siteSummary, TAP_EVIDENCE, tappedOf, thingOf, type RowWas, type SiteOp, type SiteRows, type Tapped } from "./site.ts";
+import { SITE, siteChange, siteProblem, siteRows, TAP_EVIDENCE, tappedOf, thingOf, type RowWas, type SiteOp, type SiteRows, type Tapped } from "./site.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
 export const LINE_FIELDS = ["Area", "Theme", "Title", "Status", "Waits", "Done", "Move", "Asked"];
@@ -62,7 +62,7 @@ export type Outcome = {
   owed?: Owed;         // open items this request leaves without a line for his site
   tapped?: Tapped; tell?: string;   // of a tap on his site (./site.ts): what taking it back needs, and what Cain hears
   things?: Owed;       // items it leaves with no thing in state/life.json, or one that says otherwise
-  undoes?: string;     // the tap of his that this one takes back
+  undoes?: string;     // the tap it takes back
   knows?: string[];    // KEEPER_KNOWS of the keeper that logged it
 };
 // Newer ops this keeper takes. The laptop's tools run from main, ahead of the keeper until the install: they read this first.
@@ -1110,7 +1110,7 @@ export type PlanContext = {
   relink?: () => LinkRecords;   // read the link's records again (a tap logged after the round's read)
   storeSeen?: StoreSeen | null; // what the keeper last saw of the commitments store (its /data state)
   before?: (id: string) => Outcome | undefined;   // the logged outcome of an earlier request
-  undone?: (id: string) => boolean;   // that tap of his was taken back already
+  undone?: (id: string) => boolean;   // that tap was taken back
   keyed?: boolean;        // main.ts: this inbox request is from the stall check and carries its good mark (stallMark)
 };
 // The nightly stall check (build-and-ship design, section 8) runs outside every session, so it can't
@@ -1322,14 +1322,14 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   const tap = sender === SITE ? (req.ops as unknown as SiteOp[])[0] : null;
   let moved: SiteRows = {}, change: { op: ThingOp; was: Record<string, unknown> } | undefined;
   if (tap) {
-    const text = tree.read(LIFE_PATH), life = text === null ? { fault: NO_LIFE } : readLife(text, at), first = tap.undoes ? ctx.before?.(tap.undoes) : undefined, kept = first?.tapped;
-    if (kept && ctx.undone?.(tap.undoes!)) return conflict(`thing ${tap.item}: that tap was taken back already`);
-    const c = life.list ? siteChange(tap, life.list, kept, at) : { rejected: `${LIFE_PATH}: ${life.fault}` };
+    const text = tree.read(LIFE_PATH), life = text === null ? { fault: NO_LIFE } : readLife(text, at), first = tap.undoes ? ctx.before?.(tap.undoes) : undefined;
+    if (first?.tapped && ctx.undone?.(tap.undoes!)) return conflict(`thing ${tap.item}: that tap was taken back already`);
+    const c = life.list ? siteChange(tap, life.list, first?.tapped, at) : { rejected: `${LIFE_PATH}: ${life.fault}` };
     if ("rejected" in c) return rejected(c.rejected);
     if ("conflict" in c) return conflict(c.conflict);
     change = c;
     explicit = true;                                  // none of the choices: nothing to write, and Cain hears of it
-    moved = siteRows(tap, c.op.set, req.id, kept?.row, tree.read(PENDING_PATH), tree.read(LATER_FILE), holds, readStore(), at, tz, c.was, !!kept && !Object.keys(kept.was).length && first!.summary === siteSummary("pick"));
+    moved = siteRows(tap, c.op.set, req.id, first, tree.read(PENDING_PATH), tree.read(LATER_FILE), holds, readStore(), at, tz, c.was);
     if (moved.pending !== undefined) writes.set(PENDING_PATH, moved.pending);
     if (moved.later !== undefined) writes.set(LATER_FILE, moved.later);
     const np = notesPath(tap.item);

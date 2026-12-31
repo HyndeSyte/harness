@@ -191,7 +191,7 @@ test("given to Cain, or answered: he hears it in one line that says nothing of t
 
 test("none of the choices: nothing is written, and Cain hears that the question is open; taken back, that he can stop looking", () => {
   const ASK = "Dane wants none of the choices for P44 on his site. Its question stays open: find him others, or ask him what is missing.";
-  const BACK = "Dane took back his tap on P44 on his site that he wants none of the choices. Its question is open again as it was: stop looking for others, and leave the choice to him.";
+  const BACK = 'Dane took back "none of the choices" for P44 on his site. Its question is open again as it was: stop looking for others, it is his to answer.';
   for (const t of [thing("P44", CHOICE), stamped(thing("P44", { shows: "all", ...CHOICE })), { shows_of: "x", shows: "all", ...thing("P44", CHOICE) }]) {
     const f = list(t), out = tap("pick", "P44", f, { pick: "none" }), now = after(f, out), back = undoOf("P44", { ...out, summary: siteSummary("pick") }, now);
     expect([out.state, out.tell, out.tapped]).toEqual(["ok", ASK, { now: thingHash(bare(thingOf(now, "P44"))), was: {} }]);
@@ -200,7 +200,7 @@ test("none of the choices: nothing is written, and Cain hears that the question 
   const f = list(thing("P44", CHOICE));
   expect(tap("pick", "P44", f, { pick: "none" }).writes.size).toBe(0);
   const held = send(request("undo", "P44", thingHash(thingOf(f, "P44")), { undoes: TAP }), f, { P44: hold("laptop:abc") }, () => ({ ...tap("pick", "P44", f, { pick: "none" }), summary: siteSummary("pick") }));
-  expect([held.writes.size, held.tell]).toEqual([0, BACK.replace("choices.", "choices. P44 is held by laptop:abc.")]);   // whoever holds it never heard of the tap
+  expect([held.writes.size, held.tell]).toEqual([0, BACK.replace("site.", "site. P44 is held by laptop:abc.")]);   // whoever holds it never heard of the tap
 });
 
 test("put off again to the day it had: nothing changes, and it can be taken back all the same", () => {

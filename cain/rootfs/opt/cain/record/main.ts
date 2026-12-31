@@ -596,7 +596,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       // keyed: an inbox request with the stall check's good mark. A take that waits is planned again unkeyed.
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">, keyed = false): Outcome => {
         const p = plan(req, t, ctx(new Date(base.at), keyed));
-        if (p.state === "ok") return apply(p, base);
+        if (p.state === "ok") return apply(p, req.from === SITE ? { ...base, undoes: (req.ops as any)[0].undoes } : base);
         if (p.state === "waiting") st.waiting.push({ req, since: base.at, local });
         return { ...base, state: p.state, reason: clean(p.reason) };
       };
@@ -645,7 +645,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         // or the add-on restarted before letting it go): never apply twice.
         if (it.local && it.req && seen.has(id) && !it.error) { outcomes.push(null); continue; }
         const base = { id, from: clean(it.req?.from ?? "unknown", 80), kind: it.req?.kind ?? "unknown",
-          summary: clean(it.req?.summary ?? "(unreadable request)", 200), at: at.toISOString(), ...(it.req?.from === SITE ? { undoes: (it.req.ops?.[0] as any)?.undoes } : {}) };
+          summary: clean(it.req?.summary ?? "(unreadable request)", 200), at: at.toISOString() };
         let o: Outcome;
         if (it.error) o = { ...base, state: "rejected", reason: clean(it.error) };
         else if (seen.has(id)) o = { ...base, state: "rejected", reason: "an id that was already used" };
