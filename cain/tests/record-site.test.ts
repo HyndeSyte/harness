@@ -478,7 +478,7 @@ describe("through the keeper", () => {
   }, 30_000);
   test("none of the choices, taken back once: a second time, in the same round or later, is a conflict, and Cain hears one line", () => {
     const f = list(thing("P11", CHOICE)), r = rig(f as Record<string, string>), id = (n: number) => `site-0123456789abcdef-${n}`, base = thingHash(thingOf(f, "P11"));
-    const send = (...xs: object[]) => { for (const x of xs) r.cain(x); expect(cycle(r.cfg).ok).toBe(true); };
+    const send = (...xs: Record<string, unknown>[]) => { for (const x of xs) r.cain(x); expect(cycle(r.cfg).ok).toBe(true); };
     const none = (n: number) => request("pick", "P11", base, { pick: "none" }, id(n)), undo = (n: number, of: number, b = base) => request("undo", "P11", b, { undoes: id(of) }, id(n));
     const states = (...ns: number[]) => ns.map((n) => r.outcome(id(n))?.state), told = () => r.relayed().match(/stop looking for others/g)?.length ?? 0;
     send(none(1));
