@@ -324,7 +324,7 @@ test("a decision not marked for it still has its last safe day on Today, first, 
         await act(async () => void (await go()));
         await show(<Today />, "/");
         const rows = screen.getAllByTestId(/^need-thing-[a-z-]+$/).map((e) => e.textContent);
-        expect([mark, by, rows.length, rows[0]]).toEqual([mark, by, 2, expect.stringContaining("Decide by today")]);
+        expect([mark, by, rows.length, rows[0]]).toEqual([mark, by, 2, expect.stringContaining(go === shut ? "Today" : "Decide by today")]);
         expect(near(given(), SECRET)).toBeUndefined();
       }
       act(shut);
@@ -343,7 +343,7 @@ test("the last safe day of a choice is the day said, sorted and counted by on ev
           const at = [a, mark, by, go === shut ? "shut" : "open"];
           await act(async () => void (await go()));
           await show(<Today />, "/");
-          if (a === "home") expect([at, screen.getAllByTestId(/^need-thing-/).map((e) => /Decide by tomorrow/.test(e.textContent!))]).toEqual([at, [true, false]]);
+          if (a === "home") expect([at, screen.getAllByTestId(/^need-thing-/).map((e) => [/tomorrow/i.test(e.textContent!), /Decide by/.test(e.textContent!)])]).toEqual([at, [[true, go !== shut || mark === "all"], [false, false]]]);
           else expect([at, has("need-private-money")]).toEqual([at, true]);
           // What is short has only its day on these.
           const whole = go !== shut || mark === "all";
@@ -358,9 +358,9 @@ test("the last safe day of a choice is the day said, sorted and counted by on ev
           expect([at, rows[0], rows.length]).toEqual([at, whole ? expect.stringContaining(SAFE) : expect.stringMatching(plain), 2]);
           if (a === "money") expect([at, has("choose")]).toEqual([at, whole]);
           await show(<Decide />, `/decide/${it.k}`, it.k);
-          expect([at, text("finding-sub").includes([SAFE, DUE[`${by}`]].filter(Boolean).join(". "))]).toEqual([at, !whole]);
+          expect([at, text("finding-sub").includes([go === shut ? "Tomorrow" : SAFE, DUE[`${by}`]].filter(Boolean).join(". "))]).toEqual([at, !whole]);
           await show(<ThingSheet k={it.k} />, "/", it.k);
-          expect([at, text("thing-sheet")]).toEqual([at, expect.stringContaining(SAFE + DUE[`${by}`])]);
+          expect([at, text("thing-sheet")]).toEqual([at, expect.stringContaining((whole ? SAFE : "Tomorrow") + DUE[`${by}`])]);
         }
         act(shut);
       }

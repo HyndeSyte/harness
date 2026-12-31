@@ -7,7 +7,7 @@ import { Press } from "../components/Press";
 import { Screen } from "../components/Screen";
 import { T } from "../components/Text";
 import { useBoard } from "../data";
-import { AREA_LIST, fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, roadmap, roadmapLine, unwrittenLine } from "../model";
+import { fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, roadmap, roadmapLine, unwrittenLine } from "../model";
 import { AREA_NAMES } from "../life";
 import { useSheet } from "../sheet";
 import type { Item } from "../snapshot";
@@ -15,6 +15,7 @@ import { SPACE, useTheme } from "../theme";
 
 // The rest fold under these, so Later is never a long scroll away.
 const NEXT_SHOWN = 8;
+const PARTS = Object.entries(AREA_NAMES);
 const MOVED = "Moved in the three days before this update.";
 
 // One tap from Home: how many are in motion (their rows are on In motion's page), then Next, then Later by area.
@@ -69,9 +70,9 @@ export default function Roadmap() {
               ))}
             </List>
             <View style={styles.rest}>
-              <Fold id="areas" name="By part of life" count={AREA_LIST.length} what="pages">
-                {AREA_LIST.map((a) => (
-                  <LinkRow key={a.id} title={a.name} label={a.name} onPress={() => router.push(a.id in AREA_NAMES ? `/part/${a.id}` : `/area/${a.id}`)} testID={`area-row-${a.id}`} />
+              <Fold id="areas" name="By part of life" count={PARTS.length} what="pages">
+                {PARTS.map(([id, name]) => (
+                  <LinkRow key={id} title={name} label={name} onPress={() => router.push(`/part/${id}`)} testID={`area-row-${id}`} />
                 ))}
               </Fold>
             </View>

@@ -19,7 +19,6 @@ jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: "open",
 let mockDoor: Partial<Answering> = { phase: "ready", prove: null };
 jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering"), useAnswering: () => ({ ...jest.requireActual("../src/answering").ANSWERING_OFF, ...mockDoor }) }));
 
-import Area from "../src/app/area/[id]";
 import AsidePage from "../src/app/aside/[id]";
 import Decide from "../src/app/decide/[k]";
 import Part from "../src/app/part/[id]";
@@ -30,7 +29,7 @@ import { ToastProvider } from "../src/toast";
 
 const mine = lanes(mockLife.things, mockLife.duties, "2027-01-05").find((l) => l.a === "health")!;
 const one = mockLife.things.find((x) => x.t === "Book a check-up")!;
-const PAGES: Record<string, () => React.JSX.Element> = { part: () => <Part />, aside: () => <AsidePage />, decide: () => <Decide />, area: () => <Area />, sheet: () => <ThingSheet k={one.k} /> };
+const PAGES: Record<string, () => React.JSX.Element> = { part: () => <Part />, aside: () => <AsidePage />, decide: () => <Decide />, sheet: () => <ThingSheet k={one.k} /> };
 let again: (() => void) | null = null;
 const show = (page: string) => {
   [mockK, mockPath] = [one.k, `/${page}/${page === "decide" ? one.k : "health"}`];
@@ -119,7 +118,7 @@ test("money's things stay open; only health is behind it", () => {
 test("cancelled, it says it is still locked, and the one button tries again", async () => {
   let yes = false;
   mockDoor.prove = async () => yes;
-  show("area");
+  show("part");
   await press();
   expect(screen.getByText("It didn't open, so it is still locked.")).toBeTruthy();
   expect(screen.getByTestId("unlock").textContent).toBe("Try again");
@@ -131,7 +130,7 @@ test("cancelled, it says it is still locked, and the one button tries again", as
 test("with no passkey here it says so and has no button", () => {
   for (const [phase, says] of [["none", /no passkey for the site/], ["off", /can't use a passkey/]] as const) {
     mockDoor = { phase, prove: null };
-    show("area");
+    show("part");
     expect(document.body.textContent).toMatch(says);
     expect(screen.queryByTestId("unlock")).toBeNull();
     nothing();
@@ -182,7 +181,7 @@ test("a yes to an earlier question opens nothing while a later one stands", asyn
   const second = unlock(ask);
   say[0](true);
   await first;
-  show("area");
+  show("part");
   expect(locked()).toBe(true);
   await act(async () => (say[1](true), await second));
   expect(locked()).toBe(false);
@@ -193,7 +192,7 @@ test("a yes that comes after it was shut opens nothing", async () => {
   act(shut);
   say(true);
   await asking;
-  show("area");
+  show("part");
   expect(locked()).toBe(true);
 });
 describe("a message sheet that is up when its item changes", () => {
@@ -254,7 +253,7 @@ const clock = (at: Date | number) => jest.useFakeTimers({ ...FAKE, now: at });
 const phone = async (at: Date = NINE) => {
   clock(at);
   mockDoor = { phase: "ready", id: "one", lock: PHONE, prove: async () => true };
-  show("area");
+  show("part");
   await press();
   expect(locked()).toBe(false);
 };
@@ -264,7 +263,7 @@ const reload = () => {
   const kept = localStorage.getItem(LOCK_KEY);
   act(() => hold(null));
   if (kept !== null) localStorage.setItem(LOCK_KEY, kept);
-  show("area");
+  show("part");
 };
 const wait = (ms: number) => act(() => void jest.advanceTimersByTime(ms));
 const cover = () => document.getElementById("cover");
@@ -374,7 +373,7 @@ describe("a phone: one yes until 4:00 AM", () => {
     clock(at + 60_000);
     mockDoor = { phase: "ready", lock: PHONE, prove: async () => true };
     localStorage.setItem(LOCK_KEY, stored);
-    show("area");
+    show("part");
     expect(locked()).toBe(true);
     nothing();
     // Another tab's, with a newer passkey, isn't this one's to throw away.
@@ -451,14 +450,14 @@ test("no passkey here when the site is opened: what is kept opens nothing, and i
   const kept = JSON.stringify({ at: NINE.getTime(), seen: NINE.getTime(), device: "one", passkey: "pass" });
   localStorage.setItem(LOCK_KEY, kept);
   mockDoor = { phase: "none", lock: null, prove: null };
-  show("area");
+  show("part");
   expect([locked(), localStorage.getItem(LOCK_KEY)]).toEqual([true, kept]);
 });
 test("a request the phone dropped without an answer ends on the way back, once past its own time; its late yes opens nothing", async () => {
   clock(NINE);
   let say = (_: boolean) => {};
   mockDoor = { phase: "ready", lock: PHONE, prove: () => new Promise((r) => (say = r)) };
-  show("area");
+  show("part");
   await press();
   const off = () => (screen.getByTestId("unlock") as HTMLButtonElement).disabled;
   jest.setSystemTime(NINE.getTime() + 119_999);
@@ -480,7 +479,7 @@ describe("an answer that comes late", () => {
   beforeEach(async () => {
     clock(NINE);
     mockDoor = { phase: "ready", lock: PHONE, prove: () => new Promise((r) => (say = r)) };
-    show("area");
+    show("part");
     await press();
   });
   // The page was frozen: no timer ran and nothing told it so.
@@ -573,7 +572,7 @@ test("a yes in another tab opens this one at once, asking or not, even one earli
   clock(NINE);
   let say = (_: boolean) => {};
   mockDoor = { phase: "ready", lock: PHONE, prove: () => new Promise((r) => (say = r)) };
-  show("area");
+  show("part");
   const other = (at: number) => (localStorage.setItem(LOCK_KEY, JSON.stringify({ at, seen: at, device: "one", passkey: "pass" })), act(() => void window.dispatchEvent(new Event("storage"))));
   await press();
   other(NINE.getTime() - 1000);
@@ -632,7 +631,7 @@ describe("the cover", () => {
     expect(cover()).toBeNull();
   });
   test("a locked page needs no cover", () => {
-    show("area");
+    show("part");
     turn("hidden");
     expect(cover()).toBeNull();
   });

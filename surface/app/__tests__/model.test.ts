@@ -1,7 +1,6 @@
 import { makeFixture } from "../src/dev/fixture";
 import {
   AREA_LIST,
-  dockSub,
   inMotion,
   notMoving,
   movedLine,
@@ -26,8 +25,6 @@ import {
   talkText,
   THEME_LABEL,
   themeCount,
-  tile,
-  tileLabel,
   whenLine,
   askLine,
   hiddenLine,
@@ -249,24 +246,9 @@ describe("honest words", () => {
   });
 });
 
-describe("tiles", () => {
+describe("areas", () => {
   test("the nine areas, in their fixed order", () =>
     expect(AREA_LIST.map((a) => a.name)).toEqual(["Farm", "Family", "Home", "Money", "Health", "Vehicles", "Outdoors", "Dry dock", "Everything else"]));
-  test("each tile's line and spoken label", () => {
-    expect(AREA_LIST.map((a) => tileLabel(fx, a.id))).toEqual([
-      "Farm, nothing open",
-      "Family, nothing open",
-      "Home, Pick a paint colour for the hall",
-      "Money, nothing open",
-      "Health, locked",
-      "Vehicles, Roof rack for the car",
-      "Outdoors, needs you",
-      "Dry dock, 38 fixes, 2 you asked for",
-      "Everything else, 2 things",
-    ]);
-    expect(tile(fx, "outdoors")).toMatchObject({ line: "Needs you", needsYou: true, quiet: false });
-    expect(tile(fx, "farm")).toMatchObject({ line: "Nothing open", quiet: true, needsYou: false });
-  });
 });
 
 describe("Dry dock", () => {
@@ -277,11 +259,8 @@ describe("Dry dock", () => {
     expect(THEME_LABEL.discord.title).toBe("Talking with you on Discord");
     expect(THEME_LABEL.app.title).toBe("This app");
     expect(THEME_LABEL.other.title).toBe("Other fixes");
-    expect(themeCount({ count: 18, paused: 3 })).toBe("18 · 3 paused");
-    expect(themeCount({ count: 10, paused: 0 })).toBe("10");
-  });
-  test("the line under the title says when something there needs him", () => {
-    expect(dockSub(fx)).toBe("Where Cain gets better. Nothing here needs you.");
+    expect(themeCount({ count: 18, paused: 3 })).toBe("18 open, 3 paused");
+    expect(themeCount({ count: 10, paused: 0 })).toBe("10 open");
   });
 });
 

@@ -3,7 +3,6 @@
 // words exactly as he will.
 import type { Area, Move, Theme } from "../../shared/v4";
 import type { Board, Item, Reason } from "./snapshot";
-import { isLocked, told } from "./lock";
 import { asOf, daysAgo, elapsedAgo, instant, madeWhen, word } from "./time";
 
 // The nine areas, in the fixed order of the tiles. Their places never move.
@@ -20,7 +19,6 @@ export const AREA_LIST: { id: Area; name: string }[] = [
 ];
 
 export const areaName = (id: Area) => AREA_LIST.find((a) => a.id === id)?.name ?? "Everything else";
-export const isArea = (v: unknown): v is Area => AREA_LIST.some((a) => a.id === v);
 
 export const MOVE_LABEL: Record<Move, string> = {
   you: "Your move",
@@ -231,7 +229,6 @@ export function laterNotes(b: Board): string[] {
   const notes = [...n(l.unwritten, "is being written up", "are being written up"), ...n(l.excluded, "isn't shown here", "aren't shown here")];
   return notes.length || laterByArea(b).length ? notes : ["Nothing is saved for later."];
 }
-export const inArea = (b: Board, area: Area) => b.items.filter((i) => i.area === area);
 
 // The state line, in Cain's voice, from the data alone. Many asks are not counted out loud: one is
 // named, two to five are "a few", more are "several", with the first one up top. Dry dock's themes count
@@ -368,49 +365,8 @@ export const hiddenLine = (b: Board) => (b.hidden > 0 ? `${b.hidden} more ${b.hi
 
 export const fixesTotal = (b: Board) => b.themes.reduce((n, t) => n + t.count, 0);
 
-// One area tile: its one line, how a screen reader says it, whether it needs him (the dot), and whether
-// it is quiet (nothing in it).
-export function tile(b: Board, area: Area, open = false): { line: string; spoken: string; needsYou: boolean; quiet: boolean } {
-  if (isLocked(area) && !open) return { line: "Locked", spoken: "locked", needsYou: false, quiet: true };
-  const its = inArea(b, area);
-  const you = its.some((i) => i.move === "you");
-  if (area === "dock") {
-    const fixes = fixesTotal(b);
-    const asked = its.length;
-    const parts = [fixes ? `${fixes} ${fixes === 1 ? "fix" : "fixes"}` : "", asked ? `${asked} you asked for` : ""].filter(Boolean);
-    if (you) return { line: "Needs you", spoken: "needs you", needsYou: true, quiet: false };
-    if (!parts.length) return { line: "Nothing open", spoken: "nothing open", needsYou: false, quiet: true };
-    const line = parts.join(", ");
-    return { line, spoken: line, needsYou: false, quiet: false };
-  }
-  if (you) return { line: "Needs you", spoken: "needs you", needsYou: true, quiet: false };
-  if (!its.length) return { line: "Nothing open", spoken: "nothing open", needsYou: false, quiet: true };
-  if (its.length === 1) {
-    const { title } = told(its[0], open);
-    return { line: title, spoken: title, needsYou: false, quiet: false };
-  }
-  return { line: `${its.length} things`, spoken: `${its.length} things`, needsYou: false, quiet: false };
-}
-
-export const tileLabel = (b: Board, area: Area, open = false) => `${areaName(area)}, ${tile(b, area, open).spoken}`;
-
-// The line under an area's title.
-export function areaSub(b: Board, area: Area): string {
-  const n = inArea(b, area).length;
-  if (!n) return "Nothing open here right now.";
-  return `${cap(things(n))} on the list.`;
-}
-
-export function dockSub(b: Board): string {
-  const you = inArea(b, "dock").filter((i) => i.move === "you").length;
-  if (!you) return "Where Cain gets better. Nothing here needs you.";
-  return `Where Cain gets better. ${cap(things(you))} here need${you === 1 ? "s" : ""} you.`;
-}
-
-// "18 · 3 paused"
-export const themeCount = (t: { count: number; paused: number }) => (t.paused > 0 ? `${t.count} · ${t.paused} paused` : String(t.count));
-export const themeCountSpoken = (t: { count: number; paused: number }) =>
-  `${t.count} open${t.paused > 0 ? `, ${t.paused} paused` : ""}`;
+// "18 open, 3 paused"
+export const themeCount = (t: { count: number; paused: number }) => `${t.count} open${t.paused > 0 ? `, ${t.paused} paused` : ""}`;
 
 // His own items' last move, by calendar day; one that can't be read says so, never an age made from nothing.
 const lastMove = (item: Item, now: Date) => (Number.isFinite(instant(item.last_moved)) ? `moved ${daysAgo(item.last_moved, now)}` : "last move can't be checked");

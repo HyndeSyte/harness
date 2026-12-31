@@ -367,10 +367,10 @@ describe("this device's copy", () => {
     const grabbed = { over: () => {} };
     const Grab = () => ((grabbed.over = useAnswering().startOver), null);
     // Opened anew, as after a reload: with the board in hand, or still to come.
-    const start = async (el: ReactElement, loaded: Board | null = board) => {
+    const start = async (el: ReactElement, loaded: Board | null = board, retry: number | false = false) => {
       cleanup();
       setBoard(today, board);
-      last = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      last = new QueryClient({ defaultOptions: { queries: { retry } } });
       if (loaded) last.setQueryData(BOARD_KEY, loaded);
       render(<QueryClientProvider client={last}><AnsweringProvider env={env}><Grab />{page(el)}</AnsweringProvider></QueryClientProvider>);
       await flush();
@@ -397,6 +397,22 @@ describe("this device's copy", () => {
       if (then) { x.answer.now = then; await again(); }
       return text("never");
     };
+    const live = async (list: () => Promise<unknown>, retry: number | false = false) => {
+      const x = await rig();
+      const other = globalThis.fetch;
+      globalThis.fetch = ((url: string, init: never) => (url === "/mail" ? list() : other(url, init))) as never;
+      await x.start(<Never />, undefined, retry);
+      return text("never");
+    };
+    let first = "";
+    const slow = async () => {
+      await new Promise((r) => setTimeout(r, 50));
+      first ||= text("never")!;
+      throw new Error("no");
+    };
+    expect(await live(slow)).toBe("false");
+    expect(first).toBe("true"); // still asking for the first time: nothing had failed
+    expect(await live(() => Promise.reject(new Error("no")), 3)).toBe("false"); // while it is tried again too
     expect(await at(none)).toBe("true");
     for (const bad of [{ status: 500 }, { status: 403 }, { not: "a parcel" }]) {
       expect(await at(bad)).toBe("false"); // the first look failed: his mail may well be on

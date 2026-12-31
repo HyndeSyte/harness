@@ -18,25 +18,34 @@ export const isKept = (i: { area: string; move: string }) => isLocked(i.area) ||
 // kept one is only its part of life. One filed under Money, whatever its words, and one elsewhere that quotes an amount keep
 // their name, unless the amount is in it, and no other words.
 type Words = { title: string; area: string; move: string; status?: string; waits?: string | null; done?: string };
-// A currency, or a number of hundreds or more. One like a year counts only near a word for paying, "grand" always,
-// and the number of a PR, an error or a "#" not at all, unless it is written as a sum or a word for
-// paying is there. "Issue 1200" may be a verb, so it counts. A smaller one with no currency is seen as an amount
-// only in a name under Money.
+// A currency, or a number of hundreds or more. One like a year counts only near a word for paying, and "grand" always. In
+// doubt it counts. The number of a PR, an error or a "#" doesn't, unless it is written as a sum or its sentence has a word for
+// paying. "Issue 1200" may be a verb, so it counts too, but where the words round it say it is one that is fixed or open.
 const CURRENCY = /\p{Sc}|(?:^|[^a-z])(?:usd|eur|gbp|dollars?|bucks?|euros?|cents?)(?![a-z])/iu;
-const NUMBERED = /(?:#|\b(?:prs?|errors?)\s?#?)\s?\d+(?![\da-z]|[,.]\d|[\s-]?(?:k|grand|hundred|thousand|million)\b)/giu;
+const NUMBERED = /(?:#|\b(?:prs?|errors?|(?:fix(?:e[sd])?|close[sd]?|see) issues?)\s?#?)\s?\d+(?![\da-z]|[,.]\d|[\s-]?(?:k|grand|hundred|thousand|million)\b)|\bissue \d+(?= (?:is|was) (?:now |still )?(?:fixed|closed|open|solved|done)\b)/giu;
 const SUM = /\d[,.]\d{3}(?!\d)|\d\s?k\b|\b(?!(?:19|20)\d\d\b)\d{3,}|\b(?:hundred|thousand|million)s?\b/iu;
 const GRAND = /(?:\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|half a|(?:few|couple)(?: of)?))[\s-]?grand\b/iu;
 // Any other "grand" is one too, whatever it stands before.
 const A_GRAND = /\bgrands?\b/iu;
-const PAY = "\\b(?:quot(?:e|es|ed|ing)|cost(?:s|ing)?|pay(?:s|ing|ments?)?|paid|ow(?:e|es|ed|ing)|deposit(?:s|ed)?|total(?:s|ed|ing|ling)?|rent(?:s|ed|al)?|(?:refund|fee|bill|loan)(?:s|ed|ing)?|(?:invoic|pric|charg)(?:e|es|ed|ing))\\b"; // beside one, no number is only a reference
-const YEAR = "\\b(?:19|20)\\d\\d\\b";
-const NEAR = "(?:[\\s,:=-]+[^\\s,:;.!?=-]+){0,3}[\\s,:=-]+"; // up to three words between, in one sentence
-const PAID = new RegExp(`${PAY}${NEAR}${YEAR}|${YEAR}${NEAR}${PAY}`, "iu");
+// The one list of words for paying. A "fine" is one only where it isn't "good": "works fine" is no sum.
+const FINE = "fine[sd]|(?:an?|the|this|that|parking|speeding|library|late) fine(?! (?!(?:is|was|of|for|to|due|came|comes)\\b)\\p{L})|fine(?=:? (?:of )?\\d)";
+const PAY = `\\b(?:quot(?:e|es|ed|ing)|cost(?:s|ing)?|pay(?:s|ing|ments?)?|paid|ow(?:e|es|ed|ing)|deposit(?:s|ed)?|total(?:s|ed|ing|ling)?|rent(?:s|ed|al)?|(?:refund|fee|bill|loan)(?:s|ed|ing)?|(?:invoic|pric|charg)(?:e|es|ed|ing)|(?:balance|wage|mortgage|premium)s?|salar(?:y|ies)|tax(?:es|ed)?|budget(?:s|ed|ing)?|spen(?:t|d|ds|ding)|worth|${FINE})(?![\\p{L}\\d])`;
+// Up to three words between, in one sentence. One that is no year of these is an amount however far off in it.
+const GAP = '\\s,:=#()~/"\u2013\u2014-';
+const near = (most: string) => `(?:[${GAP}]+[^;.!?${GAP}]+)${most}[${GAP}]+`;
+const beside = (year: string, gap: string) => `${PAY}${gap}${year}|${year}${gap}${PAY}`;
+const PAID = new RegExp(`${beside("\\b(?:19|20)\\d\\d\\b", near("{0,3}"))}|${beside("\\b(?:19\\d|20[014-9])\\d\\b", near("*"))}`, "iu");
 const PAYING = new RegExp(PAY, "iu");
+// A year that can only be one: "in 2027", "January 5, 2027", "the 2027 budget", "taxes for 2026".
+const YEAR = "20[23]\\d(?![\\d,.]\\d|\\d)";
+const DATED = [new RegExp(`(\\b(?:in|since|during|until|year|(?:jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]*(?: \\d{1,2},?)?) )${YEAR}`, "giu"), new RegExp(`(\\b(?:tax(?:es)?|budget)(?: return)? for )${YEAR}`, "giu"), new RegExp(`()\\b${YEAR}(?= (?:tax(?:es)?|budget)\\b)`, "giu")];
 function quotes(words?: string | null): boolean {
   if (!words) return false;
-  const rest = PAYING.test(words) ? words : words.replace(NUMBERED, " ");
-  return CURRENCY.test(words) || [SUM, GRAND, A_GRAND, PAID].some((r) => r.test(rest));
+  if (CURRENCY.test(words)) return true;
+  return words.replace(/\b(approx|incl)\./giu, "$1").split(/[.!?;]+\s/).some((part) => {
+    const rest = PAYING.test(part) ? part : part.replace(NUMBERED, " ");
+    return [SUM, GRAND, A_GRAND].some((r) => r.test(rest)) || PAID.test(DATED.reduce((w, r) => w.replace(r, "$1"), rest));
+  });
 }
 const isMoney = (i: Words) => i.area === "money";
 const names = (i: Words) => quotes(i.title) || (isMoney(i) && /\b(?!(?:19|20)\d\d\b)\d/.test(i.title));
