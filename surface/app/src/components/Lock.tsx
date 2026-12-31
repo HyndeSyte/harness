@@ -47,9 +47,8 @@ export function useDoor(many = false): { words: string | null; button: ReactNode
 
 export function LockedPage({ testID }: { testID: string }) {
   const { words, button } = useDoor();
-  const unread = useUnread();
   return (
-    <Page finding={unread ? "" : LOCKED} sub={words} testID={testID}>
+    <Page finding={useUnread() ? "" : LOCKED} sub={words} testID={testID}>
       <View style={styles.act}>{button}</View>
     </Page>
   );
@@ -176,8 +175,7 @@ export function Behind({ held, children }: { held: boolean; children: () => Reac
   return held && lock !== "open" ? <LockedBlock sheet /> : <>{children()}</>;
 }
 
-// Held once by the app: tells the lock whose it is as soon as that is known and when it changes, before anything is drawn
-// with it, and covers the page while it is out of sight.
+// Held once by the app: tells the lock whose it is, before anything is drawn with that, and covers the page while it is out of sight.
 export function LockWatch() {
   const { bg } = useLook();
   const { lock } = useAnswering();

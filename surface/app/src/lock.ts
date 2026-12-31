@@ -2,9 +2,9 @@
 // question of Cain's (src/asks.ts). It opens with the passkey this device already answers with, and Face ID or Windows Hello
 // must have said yes. On a phone or tablet one yes opens it until 4:00 AM. A computer that is one of his has no lock.
 //
-// What it is for: someone holding his unlocked phone on a day he hasn't opened it yet. What it is not: a guard after that, on his
-// computer, or on the list itself. The list is opened on the device with the device's own key, before this lock is asked, so
-// someone who can run code in this browser, or take its unlocked key store, gets past it. The passkey's own signature isn't checked either: its public key is kept
+// What it is for: someone holding his unlocked phone before he has opened it that day. What it is not: a guard after that, or on the list itself. The list is
+// opened on the device with the device's own key, before this lock is asked, so someone who can run code in this browser,
+// or take its unlocked key store, gets past it. The passkey's own signature isn't checked either: its public key is kept
 // at home, not here, and nobody but this page asked. The older pages (the board, the calendar, his mail) are outside it, but
 // for the questions on them (src/asks.ts), and what is opened or said of an item (told).
 import { useSyncExternalStore } from "react";
@@ -100,8 +100,8 @@ export function prove(credentials: Pick<CredentialsContainer, "get">, credential
 
 // How long it stays open. A computer that is one of his (free) has no lock: it is open for as long as the device is his.
 // Anywhere else one yes lasts until 4:00 AM next comes on this device's clock, and never more than 24 hours. Kept on the
-// device: when the yes was, and the device and passkey it was for. Anything there that isn't
-// whole, for the ones here and still running is thrown away. Where nothing can be stored, a yes holds for this visit.
+// device: when the yes was, and the device and passkey it was for; anything else there is thrown away. Where nothing can be
+// stored, a yes holds for this visit.
 // A clock set back: to before the yes, it shuts. To a time after it, an open page counts on by the browser's steady clock,
 // which a phone may stop while it sleeps; a page loaded anew has only the clock, and can't tell.
 export const LOCK_KEY = "cain-lock-yes";
@@ -186,19 +186,19 @@ export async function unlock(ask: () => Promise<boolean>): Promise<void> {
   if (lockNow() === "open" || state === "asking") return;
   const mine = ++asked;
   set("asking");
-  const said = await ask().catch(() => false);
+  const yes = await ask().catch(() => false);
   // Shut again while it was asking: a late yes opens nothing, not even while a newer question stands.
   if (mine !== asked || now() !== "asking") return;
-  if (!said) return set("failed");
+  if (!yes) return set("failed");
   const at = Date.now();
   if (holder) keep({ at, device: holder.device, passkey: holder.passkey });
   opened(at);
 }
 
 const COVER = "cover";
-// Watches the site going out of sight. While it is, and there is a lock and it is open, a plain sheet covers the page, so the
-// picture the phone keeps for its app switcher shows none of it, as far as the browser draws it in time. Coming back, the lock
-// is settled first and the cover taken off after, since a phone stops timers in the background.
+// Watches the site going out of sight. While it is, and there is a lock and it is open, a plain sheet covers the page, so the picture the
+// phone keeps for its app switcher shows none of it, as far as the browser draws it in time. Coming back, the lock is
+// settled first and the cover taken off after. The clock is read then, since a phone stops timers in the background.
 export function watchAway(color: () => string): () => void {
   let away = false;
   const out = () => {
