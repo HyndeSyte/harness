@@ -513,10 +513,15 @@ describe("no word is lost, and none is said that isn't so", () => {
       expect((await t.tap(d, { act: "undo", undoes: act.t.nonce }, "P11")).said).toBe("applied");
     }, 60_000);
   test("its end can't be saved: Cain is told only once it is", async () => {
-    const t = await home(), d = await t.pin(), act = await t.sign(d, { act: "pick", pick: "none" }, "N7"), n = await t.send(d, act);
-    fs.mkdirSync(join(t.dir, "acts.json.tmp"));                         // so no file of that name can be opened
+    const t = await home(), d = await t.pin(), act = await t.sign(d, { act: "done" }, "P11"), n = await t.send(d, act);
+    t.h.keeper = false;
+    t.h.pause = () => claim(t);
     await t.tick();
-    expect([t.said(n), t.h.relays]).toEqual([null, []]);
+    t.store.saveDevices([]);
+    t.h.keeper = true;
+    fs.mkdirSync(join(t.dir, "acts.json.tmp"));                         // so no file of that name can be opened
+    await again(t);
+    expect([t.said(n), t.thing("P11").end, t.h.relays]).toEqual([null, "done", []]);
     rmSync(join(t.dir, "acts.json.tmp"), { recursive: true });
     await again(t); await again(t);
     expect([t.said(n), t.h.relays.length]).toEqual(["applied", 1]);
