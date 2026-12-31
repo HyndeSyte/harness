@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.35.50 and Harness 0.29.18 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.35.50 and Harness 0.29.19 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -20,7 +20,7 @@ This change leaves `harness/` alone (another change holds that code). Each line,
 
 | File and line | Log line | What it carries |
 |---|---|---|
-| `calendar_change.py:6521` | `read back of %s (%s): %s` | The first 40 characters of the title of every event on the days read back after a change or undo, twice per change |
+| `calendar_change.py:6634` | `read back of %s (%s): %s` | The first 40 characters of the title of every event on the days read back after a change or undo, twice per change |
 | `mail_dates.py:1597` | `mail date: %s %s (from %s), already found` | The day, the mail date's title (up to 60 characters taken from the mail) and the mail's subject |
 | `mail_dates.py:1600` | `mail date: %s %s (from %s)` | The same |
 | `mail_dates.py:1661` | `mail date waiting: %s %s` | The day and the mail date's title |
@@ -121,6 +121,7 @@ findings above). Its store is `/data/harness.sqlite` (schema `ledger.py:36-460`)
 | Data | Where | For how long, and what removes it | Why |
 |---|---|---|---|
 | His Discord messages | `job_text.text` (`ledger.py:118-121`) | No expiry found | Every request ends in a receipt |
+| A request's series end cut to one day (since Harness 0.29.19): the calendar, the event's title and its dates | Ledger meta `job_series_from:<request>` (`runner.py`, `calendar_change.py`) | Removed when the request is handed over again or no longer cut to a day; otherwise no expiry found, as the request's other rows | So the one day is still found as a day of the series |
 | One calendar sync (since Harness 0.27.3, its store only, not used yet): each event as read (`sync_source.raw`), the blocks it makes with title, start and end (`sync_owned`), and its journal of writes with before and after (`sync_journal`) | `sync_source`, `sync_owned`, `sync_journal` (`ledger.py:394-459`, `sync_store.py`) | A read event's row goes when it leaves its calendar or the calendar is dropped; blocks and the journal: no expiry found | Keeping one calendar in step |
 | The mail trial (since Harness 0.28.7, off until the `mail_judge` option is on): for each new inbox email, the sender (up to 200 characters), the day and the first 600 characters of its text go to Claude (the subject doesn't) | Kept: `mail_calls` (a hash of the Message-ID, the call and its score) and `mail_pending` (where the email is in the mailbox, when judged, its kind, whether answered or starred) (`ledger.py:222-234`) | `mail_pending` rows deleted when the call is scored, about three days on; `mail_calls`: no expiry found. The sender, subject and text are not kept or logged | Judging what mail needs him |
 | The words check (since Harness 0.29.11): before a change from his words runs with no card, his words for that request, his own messages sent after them (at most a few, none with a file, a forward or what looks like a secret) and the change's lines (calendar, title, day and times, and the event found) go to Anthropic | Kept: counts of each outcome by month (meta `words_match:<month>`), no text (`words_match.py`) | No expiry found for the counts; the text is not kept or logged | A no-card change runs only if it is what he asked for |
