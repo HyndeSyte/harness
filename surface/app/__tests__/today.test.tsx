@@ -300,13 +300,13 @@ describe("the page", () => {
     show(daysOf([]), { life: none, board: { board: empty } });
     expect(text("needs-head")).toBe("Nothing needs you");
     expect(has("rest")).toBe(true);
-    const mail = (day: number) => ({ had: true, state: "open" as const, body: { v: 1 as const, made: momentOf(now.getTime() - day * 86_400_000), more: 0, first: [], wait: [] } as never });
+    const mail = (day: number) => ({ state: "open" as const, body: { v: 1 as const, made: momentOf(now.getTime() - day * 86_400_000), more: 0, first: [], wait: [] } as never });
     for (const over of [
       { life: none, board: { board: null, condition: "failed" as const, reason: "slow" as const } },
       { life: none, board: { board: empty, condition: "failed" as const, reason: "slow" as const } },
       ...(["ready", "stale"] as const).map((condition) => ({ life: none, board: { board: { ...empty, madeAt: momentOf(now.getTime() - 3 * 86_400_000) }, condition } })),
       { life: none, board: { board: empty }, owed: mail(3) },
-      ...(["none", "waiting", "opening"] as const).map((state) => ({ life: none, board: { board: empty }, owed: { state, had: true } })),
+      ...(["none", "waiting", "opening", "add", "nokey", "noboard"] as const).map((state) => ({ life: none, board: { board: empty }, owed: { state } })),
       { life: none, live: { state: "open", body: { ...none, made: momentOf(now.getTime() - 3 * 86_400_000) } }, board: { board: empty } },
       { life: null, live: { state: "none", body: null }, board: { board: empty } },
     ]) {
@@ -317,8 +317,8 @@ describe("the page", () => {
       show(null, over);
       expect(document.body.textContent).not.toContain("Nothing needs you");
     }
-    for (const state of ["none", "waiting", "opening", "joining"] as const) {
-      show(daysOf([]), { life: none, board: { board: empty }, owed: { state } }); // no list of his mail ever came: nothing to say
+    for (const state of ["waiting", "opening", "joining"] as const) {
+      show(daysOf([]), { life: none, board: { board: empty }, owed: { state, never: true } }); // no list of his mail ever came: nothing to say
       expect(text("needs-head")).toBe("Nothing needs you");
       expect(has("unchecked")).toBe(false);
     }

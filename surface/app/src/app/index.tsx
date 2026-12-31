@@ -69,11 +69,11 @@ export default function Today() {
   const where = `${locked < count ? `${cap(word(locked))} to open` : `Open ${locked > 1 ? "them" : "it"}`} on Needs you`;
   const list = todo ? listed.map((n) => (n.ref === LOCKED ? { ...n, title: where } : n)) : listed;
   // What could hold something for him and wasn't looked at, or is more than a day old. A part this site doesn't have is none, and
-  // so is his mail while no list of it ever came: that isn't turned on.
+  // so is his mail while no list of it ever came and nothing went wrong: that isn't turned on.
   const missed = [
     (!board || (state.condition !== "ready" && state.condition !== "stale") || stale({ made: board.madeAt }, now)) && "Cain's questions",
     live && live.state !== "off" && (!live.body || stale(live.body, now)) && "your list",
-    owed.had && !mail && "your mail",
+    owed.state !== "off" && !owed.never && !mail && "your mail",
   ].filter((m): m is string => !!m);
   const unchecked = uncheckedLine(missed);
   const known = !!board || !!things;
