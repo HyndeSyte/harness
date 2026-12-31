@@ -6,17 +6,18 @@
 //   it: the host can't tell which thing it was, nor what he did.
 // - `shown` is a digest of the whole thing as the page had it. A thing that has changed since is left as it is.
 // - It changes the one thing it names. It never spends, books, writes to anyone or deletes.
-// - An ended thing takes only `back` and `undo`.
+// - An ended thing takes only `back` and `undo`. `step` ends nothing: he did his part, and what comes next is Cain's.
 // - Its shape is its own, never a calendar tap's (tap.ts): neither can be read as the other.
 // - The host may read only ACT_SAID of how it ended, which names neither. The fuller words (ACT_WHY) are the page's own.
 import { signWithDevice } from "./answer";
 import { canonical, hex, isPlainObject } from "./canonical";
 import { dayNumber, isDay } from "./sealed";
 import type { Thing } from "./life";
+import { isText } from "./plain";
 import { shownOf } from "./tap";
 
 export const PURPOSE_ACT = "heycain-life-act";
-export const ACTS = ["done", "gone", "later", "take", "pick", "back", "undo"] as const;
+export const ACTS = ["done", "step", "gone", "later", "take", "pick", "back", "undo"] as const;
 export const ACT_DAYS_MAX = 731; // `later` reaches two years out, no farther
 export const UNDO_DAYS = 30; // how long a tap can be undone
 
@@ -66,7 +67,7 @@ export function actProblem(s: unknown): string | null {
 /** What an act says of what was shown: a digest of every field of the thing, as the page had it. */
 export const actShown = (thing: Thing): Promise<string> => shownOf([canonical(thing)]);
 
-export type ActOn = { act: "done" | "gone" | "take" | "back" } | { act: "later"; day: string } | { act: "pick"; pick: string } | { act: "undo"; undoes: string };
+export type ActOn = { act: "done" | "step" | "gone" | "take" | "back" } | { act: "later"; day: string } | { act: "pick"; pick: string } | { act: "undo"; undoes: string };
 export async function signAct(key: CryptoKey, device: string, on: ActOn, thing: Thing, now = new Date()): Promise<SignedAct> {
   const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
   const t: Act = { v: 1, purpose: PURPOSE_ACT, device, at: now.toISOString(), nonce, k: thing.k, ...on, shown: await actShown(thing) };
@@ -83,8 +84,15 @@ export const ACT_WHY = {
   cant: "There is no part of this Cain can do.",
   his: "Cain has this already.",
   option: "That choice isn't there any more.",
+  choose: "This waits on your choice. Pick one first.",
+  step: "There is no step of yours on this now.",
 } as const;
 export type ActNo = keyof typeof ACT_WHY;
+
+// The next step once he did his: what he did stays in it where that fits, and is never cut.
+const NEXT_MAX = 90; // life.ts
+export const STEP_NEXT = "Cain works out what comes next.";
+const afterStep = (did: string) => { const w = `Cain works out what comes after: ${did}`; return isText(w, NEXT_MAX) ? w : STEP_NEXT; };
 
 // What the act changes: the fields to set, null for one that goes. `today` is the day in the list's time zone. An undo is
 // not judged here: only home knows what the thing was before. No fields: nothing to write, Cain only hears of it.
@@ -93,6 +101,11 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (a.act === "back") return t.end === undefined && t.back === undefined && t.when !== "later" && t.when !== "parked" ? { no: "open" } : { set: { end: null, ended: null, back: null, when: "now" } };
   if (t.end !== undefined) return { no: "ended" };
   if (a.act === "done" || a.act === "gone") return { set: { end: a.act } };
+  if (a.act === "step") {
+    if (t.who === "cain") return { no: "his" };
+    if (t.choice) return { no: "choose" };
+    return t.who !== "me" || t.next === undefined ? { no: "step" } : { set: { who: "cain", next: afterStep(t.next) } };
+  }
   if (a.act === "take") return t.who === "cain" ? { no: "his" } : t.can === undefined ? { no: "cant" } : { set: { who: "cain" } };
   if (a.act === "later") {
     const day = a.day ?? "";
@@ -103,7 +116,7 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (a.act !== "pick" || !t.choice) return { no: "option" };
   if (a.pick === "none") return { set: {} };
   const o = t.choice.opts[Number(a.pick)];
-  return o ? { set: { next: o.t, choice: null } } : { no: "option" };
+  return o ? { set: { who: "cain", next: o.t, choice: null } } : { no: "option" };
 }
 
 // How it ended, as the host may read it. A tap with no word yet is still on its way (ACT_SENDING, then ACT_TRYING).
