@@ -1,7 +1,7 @@
 // A tap on his list (act.ts), against the examples in tests/fixtures/site-acts.json.
 import { describe, expect, test } from "bun:test";
 import EXAMPLES from "../../tests/fixtures/site-acts.json";
-import { ACT_BYTES, ACT_SAID, ACT_TEXT, ACT_WHY, type Act, ACTS, actProblem, type ActSet, actSet, actShown, signAct, STEP_NEXT, stepMark, unwritten } from "./act";
+import { ACT_BYTES, ACT_SAID, ACT_TEXT, ACT_WHY, type Act, ACTS, actProblem, type ActSet, actSet, actShown, signAct, STEP_NEXT, unwritten } from "./act";
 import { deviceIdOf, verifyDeviceSig } from "./answer";
 import { canonical, fromBase64 } from "./canonical";
 import { lifeProblem, type Thing } from "./life";
@@ -39,7 +39,7 @@ test("what an act does to a thing, or why it can't", () => {
 test("a thing after any of them, a step or a pick among them, is one the page takes", () => {
   for (const r of EXAMPLES.rules) {
     if (!("set" in r.gives)) continue;
-    const { whom: _, ...was } = r.thing as Thing, now = Object.fromEntries(Object.entries({ ...was, ...r.gives.set, ...("end" in r.gives.set && r.gives.set.end ? { ended: EXAMPLES.today } : {}) }).filter(([, v]) => v !== null));
+    const now = Object.fromEntries(Object.entries({ ...r.thing, ...r.gives.set, ...("end" in r.gives.set && r.gives.set.end ? { ended: EXAMPLES.today } : {}) }).filter(([, v]) => v !== null));
     expect(lifeProblem({ v: 1, made: "2026-11-11T15:00:00Z", tz: "UTC", things: [now], duties: [], more: 0 }), JSON.stringify(r)).toBeNull();
   }
 });
@@ -53,7 +53,7 @@ test("the words a step leaves are told from a next step somebody wrote, those th
 
 describe("the mark a step he did keeps", () => {
   const open: Thing = { k: ON.k, t: "Fix the gate", a: "home", who: "me", when: "week", next: "Call a maker", mine: "The call" };
-  const mark = (t: Thing, act: Act["act"] = "step") => { const a = actSet(t, { act, day: EXAMPLES.today, pick: "0" }, EXAMPLES.today); return "no" in a ? a.no : stepMark(t, act, a.set); };
+  const mark = (t: Thing, act: Act["act"] = "step") => { const a = actSet(t, { act, day: EXAMPLES.today, pick: "0" }, EXAMPLES.today); return "no" in a ? a.no : a.set.shows; };
   test("the one it had, for words that fit and for words that don't", () => {
     for (const next of ["Call a maker", "Call a maker ".repeat(6).trim()]) for (const shows of ["all", "name"] as const) expect(mark({ ...open, next, shows })).toBe(shows);
     expect(mark({ ...open, shows: "name", cost: "40 zebras" })).toBe("name");
@@ -62,12 +62,10 @@ describe("the mark a step he did keeps", () => {
     expect(mark(open)).toBeUndefined();
     for (const bad of [{ shows: "yes" as "all" }, { shows: "all", cost: "40 zebras" }, { shows: "all", about: "It is \u20ac40" }, { shows: "name", t: "The \u20ac40 gate" }] as Partial<Thing>[]) expect(mark({ ...open, ...bad }), JSON.stringify(bad)).toBeUndefined();
   });
-  test("by a step alone, and for its own words alone", () => {
-    const all: Thing = { ...open, shows: "all", can: "Call them" }, { set } = actSet(all, { act: "step" }, "") as { set: ActSet };
+  test("by a step alone", () => {
+    const all: Thing = { ...open, shows: "all", can: "Call them" };
     for (const act of ["done", "gone", "later", "take", "back"] as const) expect(mark(all, act)).not.toBe("all");
     expect(mark({ ...all, choice: { q: "Which?", opts: [{ t: "One" }, { t: "Two" }] } }, "pick")).toBeUndefined();
-    for (const other of [{ ...set, next: "Pay the maker" }, { ...set, mine: "The bill" }, { who: "cain" }]) expect(stepMark(all, "step", other)).toBeUndefined();
-    for (const act of ["undo", "take"] as const) expect(stepMark(all, act, set)).toBeUndefined();
   });
 });
 

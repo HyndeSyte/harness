@@ -1142,7 +1142,7 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      amounts, and no code checks you. On a thing already there, send `over` too, every field of words
      as you read it: `"set": {"shows": "all"}, "over": {"t": "...", "next": "..."}` (for `name`, `t` is enough; after
      another op on it in the request, as that one leaves it). Without it, or if the words changed since, the rest lands
-     with no mark: read it again and resend. Change any of its words and the mark goes (a step he did on his site keeps it); the outcome names each id with
+     with no mark: read it again and resend. Change any of its words and the mark goes; the outcome names each id with
      no mark, and until it has one he sees only its area and days. A duty (`duty:0` is the first) has no op: its mark is
      put back on a laptop, with cain/tools/life-marks.ts. Closing the item, or taking it out of state/later.md, ends its thing;
      let go rather than finished, send `"end": "gone"` with it.

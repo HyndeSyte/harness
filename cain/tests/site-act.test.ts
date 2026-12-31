@@ -552,7 +552,7 @@ describe("no word is lost, and none is said that isn't so", () => {
     a.back();
     await again(t);
     expect([t.said(a.n), t.thing("P11")]).toEqual(["applied", was]);
-    expect(JSON.parse(readFileSync(join(t.dir, "acts.json"), "utf8")).acts[first.act.t.nonce].before).toBe(undefined);
+    expect(JSON.parse(readFileSync(join(t.dir, "acts.json"), "utf8")).acts[first.act.t.nonce].did).toBe(undefined);
   }, 60_000);
   test("filed, and found nowhere a day on: not said as unsaved", async () => {
     const t = await home(), d = await t.pin();
@@ -692,9 +692,9 @@ describe("a damaged file is not an empty one: what it held is looked for in what
     t.h.keeper = true;
     await again(t); await again(t);
     expect([t.said(a.n), t.thing("P11").end]).toEqual(["applied", "done"]);
-    // What it was went with the file, so it can't be taken back; the next tap works.
-    expect((await t.tap(d, { act: "undo", undoes: a.act.t.nonce }, "P11")).said).toBe(ACT_SAID.not);
-    expect((await t.tap(d, { act: "back" }, "P11")).said).toBe("applied");
+    // What it was is the keeper's to know, so it can still be taken back.
+    expect((await t.tap(d, { act: "undo", undoes: a.act.t.nonce }, "P11")).said).toBe("applied");
+    expect(t.thing("P11").end).toBeUndefined();
   }, 60_000);
   test("filed twice and answered, its device then removed: the second is taken back, and the answer stands", async () => {
     const t = await home(), d = await t.pin();
