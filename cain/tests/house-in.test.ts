@@ -129,13 +129,14 @@ test("a post from another time is refused, and any while the clock isn't set", (
   expect(postOf(body([den], { at: "2020-01-01T00:00:00Z" }), Date.parse("2020-01-01T00:00:00Z"))).toBe("time");
 });
 
-test("null, unknown and a number its kind can't have are silent; a unit's word this doesn't know is heard and not shown", () => {
+test("null, unknown and a number its kind can't have are silent; a unit's word this doesn't know is silent too", () => {
   const got = (r: object) => { const p = postOf(body([{ at: iso(NOW), ...r }]), NOW); if (typeof p === "string") return p; const { at: _, ...first } = [...p.read.values()][0]; return [first, p.wild]; };
   expect(got({ ...den, val: null })).toEqual([{ kind: "temp", val: null, said: false }, 0]);
   expect(got({ k: "x", kind: "humid", val: 140 })).toEqual([{ kind: "humid", val: null, said: false }, 1]);
   for (const state of ["unavailable", "unknown", null]) expect(got({ k: "u", kind: "unit", val: null, state })).toEqual([{ kind: "unit", val: null, said: false }, 0]);
   expect(got({ k: "u", kind: "unit", val: null, state: "off" })).toEqual([{ kind: "unit", val: null, state: "off", said: true }, 0]);
-  expect(got({ k: "u", kind: "unit", val: null, state: "zebra" })).toEqual([{ kind: "unit", val: null, said: true }, 0]);
+  expect(got({ k: "u", kind: "unit", val: null, state: "zebra" })).toEqual([{ kind: "unit", val: null, said: false }, 0]);
+  expect(got({ k: "u", kind: "unit", val: 68, state: "zebra" })).toEqual([{ kind: "unit", val: 68, said: true }, 0]);
 });
 
 test("a fault of its own is the same empty answer, counted, its words unsaid", async () => {

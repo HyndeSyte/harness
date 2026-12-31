@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOUSE, type HouseParcel, openHouse as unseal } from "../rootfs/opt/cain/surface/shared/house";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
-import { HOUSE_BROKEN, HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, houseTick, NO_MATCH, NO_WORD, NONE, NOT_KEPT, quietLine, readHouse, SiteHouse, startHouse } from "../rootfs/opt/cain/link/house";
+import { HOUSE_BROKEN, HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, houseTick, NONE, readHouse, SiteHouse, startHouse } from "../rootfs/opt/cain/link/house";
 import { type HouseIn, type Post, postOf } from "../rootfs/opt/cain/link/house-in";
 import { HouseStore } from "../rootfs/opt/cain/link/house-store";
 import { SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
@@ -32,7 +32,7 @@ const post = (...r: [string, string, number | null, string?][]): Post => {
 };
 async function setup(text: string | null = JSON.stringify(LIST)) {
   const r = rig(), dir = mkdtempSync(join(tmpdir(), "cain-house-")), store = new SiteStore(dir);
-  const logs: string[] = [], told: string[] = [], alarms = { raised: [] as string[], cleared: 0, quiet: [] as string[], quietOver: 0 };
+  const logs: string[] = [], told: string[] = [], alarms = { raised: [] as string[], cleared: 0 };
   const pair = generateKeyPairSync("ed25519"), pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }) as string;
   const list = [{ id: keyIdOf(pem), raw: new Uint8Array(pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32)), retired: false }];
   const kept = new Map<string, unknown>();
@@ -57,7 +57,7 @@ async function setup(text: string | null = JSON.stringify(LIST)) {
   const make = () => new SiteHouse({ ...base, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
     store: { calendarFor: () => store.houseFor(), saveCalendarFor: (k) => store.saveHouseFor(k) },
     signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }),
-    read: () => (s.text === null ? s.no : Buffer.from(s.text)), copy: () => readHouse(copy), keep: (t) => { if (!s.keeps) throw new Error("zebra"); writeFileSync(copy, t); }, history, tell: (l) => void told.push(l), hush: () => s.hush, quiet: (c) => void alarms.quiet.push(c), clearQuiet: () => void alarms.quietOver++,
+    read: () => (s.text === null ? s.no : Buffer.from(s.text)), copy: () => readHouse(copy), keep: (t) => { if (!s.keeps) throw new Error("zebra"); writeFileSync(copy, t); }, history, tell: (l) => void told.push(l), hush: () => s.hush,
     alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
   const page = make();
   const answers = (house: SiteHouse) => new SiteAnswers({ ...base, link: r.link as any, load: () => r.state(), store, house });
@@ -118,21 +118,18 @@ test("it goes once in each quarter hour of the clock, whatever happens at home, 
   expect(when).toEqual(["14:15", "14:30", "14:45", "15:00", "15:15", "15:30", "15:45", "16:00", "16:15", "16:30"]);
 }, 60_000);
 
-test("nothing for 30 minutes: every reading silent, one alarm for the whole house, over with the next reading on the list", async () => {
+test("nothing for 30 minutes: every reading silent, since when is on the page, and no alarm; over with the next reading on the list", async () => {
   const x = await setup(), d = await x.add(A);
   await x.look(x.page, 45 * MIN);
-  expect(x.alarms.quiet).toEqual([]);                          // never heard: nothing has stopped
   x.page.take(show(["den_t", "temp", 70], ["attic_u", "unit", 68, "heating"])); await x.look(x.page, MIN);
   const last = iso(x.s.now - MIN);
   await x.look(x.page, 14 * MIN); await x.look(x.page, 14 * MIN);
-  expect([x.alarms.quiet, (await x.open(d)).reads.map((r) => r.silent)]).toEqual([[], [undefined, undefined]]);
+  expect((await x.open(d)).reads.map((r) => r.silent)).toEqual([undefined, undefined]);
   for (let i = 0; i < 16; i++) await x.look(x.page, MIN);
-  expect(x.alarms.quiet).toEqual(["the last came Jan 5, 9:45 AM"]);
   const got = await x.open(d);
   expect([got.heard, got.reads.map((r) => [r.val, r.state, r.at, r.silent])]).toEqual([last, [[null, undefined, last, true], [null, undefined, last, true]]]);
-  const over = x.alarms.quietOver;
-  x.page.take(show()); x.page.take(show());
-  expect(x.alarms.quietOver).toBe(over + 1);
+  x.page.take(show()); await x.look(x.page, 15 * MIN);
+  expect((await x.open(d)).reads[0].val).toBe(70);
   expect(x.alarms.raised).toEqual([]);
 });
 
@@ -146,70 +143,34 @@ test("one sensor gone quiet in a house that is heard shows as silent, with no al
   }
   await x.look(x.page, 15 * MIN);
   expect((await x.open(d)).reads.map((r) => [r.val, r.at, r.silent])).toEqual([[null, iso(old), true], [68, iso(old + 13 * 60 * MIN), undefined]]);
-  expect([x.alarms.quiet, x.alarms.raised]).toEqual([[], []]);
+  expect(x.alarms.raised).toEqual([]);
 });
 
-test("posts that hold nothing on the list aren't the house back: one alarm that says so, ended only by a reading that is", async () => {
-  const x = await setup(); await x.add(A);
-  const stray = () => x.page.take(show(["zebra", "temp", 60], ["den_t", "humid", 40]));
-  const go = async (minutes: number, each: () => void) => { for (let m = 0; m < minutes; m += 5) { each(); await x.look(x.page, 5 * MIN); } };
-  // From the start, with nothing on the list ever heard.
-  await go(25, stray); expect(x.alarms.quiet).toEqual([]);
-  await go(60, stray); expect([x.alarms.quiet, x.alarms.quietOver]).toEqual([[NO_MATCH], 0]);
-  x.page.take(show()); expect(x.alarms.quietOver).toBe(1);
-  // And once it was.
-  await go(120, stray); expect([x.alarms.quiet, x.alarms.quietOver]).toEqual([[NO_MATCH, NO_MATCH], 1]);
-  x.page.take(show()); expect(x.alarms.quietOver).toBe(2);
-  // Strays that stop too: the last on the list is what counts.
-  stray(); await x.look(x.page, 31 * MIN);
-  expect(x.alarms.quiet.at(-1)).toMatch(/^the last came Jan 5, /);
-  // A list with nothing on it waits for nothing.
-  x.s.text = JSON.stringify({ ...LIST, read: [] }); await x.look(x.page, MIN);
-  expect([x.alarms.quietOver, (await x.look(x.page, 90 * MIN), x.alarms.quiet.length)]).toEqual([3, 3]);
-  expect([x.alarms.raised, x.told]).toEqual([[], []]);
-});
-
-test("after a restart it listens 30 minutes before the alarm says the house is silent, and no quarter hour is left out meanwhile", async () => {
+test("after a restart into a silent house no quarter hour is left out", async () => {
   const x = await setup(); await x.add(A);
   x.page.take(show()); await x.look(x.page, 15 * MIN);
   x.s.now += 3 * 60 * MIN;
   const puts = x.s.puts, next = x.make();
   x.answers(next).refresh();
-  await x.look(next); await x.look(next, 15 * MIN);
-  expect([x.alarms.quiet, x.s.puts]).toEqual([[], puts + 1]);
-  await x.look(next, 14 * MIN); expect(x.alarms.quiet).toEqual([]);
-  await x.look(next, MIN);
-  expect([x.alarms.quiet.length, x.s.puts]).toEqual([1, puts + 2]);
+  await x.look(next); await x.look(next, 15 * MIN); await x.look(next, 15 * MIN);
+  expect(x.s.puts).toBe(puts + 2);
 });
 
-test("a house that sends only readings with nothing in them is silent: one alarm that says so, ended by the first with a value", async () => {
-  const x = await setup(), d = await x.add(A), empty = () => x.page.take(show(["den_t", "temp", null], ["attic_u", "unit", null]));
+test("a house that sends only readings with nothing in them, or a unit's word this doesn't know, is silent on the page", async () => {
+  const x = await setup(), d = await x.add(A), empty = () => x.page.take(show(["den_t", "temp", null], ["attic_u", "unit", null, "zebra"]));
   x.page.take(show(["den_t", "temp", 70], ["attic_u", "unit", 68, "heating"])); await x.look();
-  const last = x.s.now, over = x.alarms.quietOver;
+  const last = x.s.now;
   for (let i = 0; i < 90; i++) { x.s.now += MIN; empty(); await x.look(); }
-  expect([x.alarms.quiet, x.alarms.quietOver, x.history.heard(x.s.now)]).toEqual([[NO_WORD], over, last]);
   const got = await x.open(d);
-  expect([got.heard, got.reads.map((r) => r.silent)]).toEqual([iso(last), [true, true]]);
-  expect([quietLine(NO_WORD), x.logs.some((l) => l.includes("aren't on the record's list"))]).toEqual([expect.stringContaining("It does send"), false]);
-  x.page.take(show()); expect(x.alarms.quietOver).toBe(over + 1);
+  expect([x.history.heard(x.s.now), got.heard, got.reads.map((r) => r.silent)]).toEqual([last, iso(last), [true, true]]);
+  expect(x.logs.some((l) => l.includes("aren't on the record's list"))).toBe(false);
 });
 
-test("a post that can't be taken in is still a house that sends, even one never heard; what came before there was a list isn't", async () => {
-  const x = await setup(); x.history.take = () => { throw new Error("zebra"); };
-  for (let i = 0; i < 40; i++) { x.s.now += MIN; expect(() => x.page.take(show())).toThrow(); await x.look(); }
-  expect([x.alarms.quiet, quietLine(NOT_KEPT)]).toEqual([[NOT_KEPT], expect.stringContaining("It does send")]);
-  const y = await setup(null);
-  for (let i = 0; i < 40; i++) { y.page.take(show()); await y.look(y.page, MIN); }
-  y.s.text = JSON.stringify(LIST); await y.look(y.page, MIN); await y.look(y.page, MIN);
-  expect(y.alarms.quiet).toEqual([]);
-});
-
-test("the site's alarm from before a restart: a good look ends it once when the site holds nothing, else the next update does", async () => {
-  // Never set up: nothing will ever go up to end it.
-  const x = await setup(null); expect(x.alarms.cleared).toBe(1);
-  for (let i = 0; i < 30; i++) await x.look(x.page, MIN);
-  expect([x.alarms.cleared, x.s.puts]).toEqual([1, 0]);
-  // Something is there, perhaps for a device since removed: a look proves nothing of that.
+test("the site's alarm from before a restart: a look alone never ends it, the next update the site takes does, once", async () => {
+  // Nothing on the site yet, and it takes nothing: good looks prove nothing.
+  const x = await setup(); await x.add(A); x.s.down = 500; x.page.take(show());
+  for (let i = 0; i < 20; i++) await x.look(x.page, MIN);
+  expect([x.alarms.cleared, x.s.puts > 0]).toEqual([0, true]);
   const y = await setup(); await y.add(A); y.page.take(show()); await y.look(y.page, 15 * MIN);
   const next = y.make(), before = y.alarms.cleared; y.answers(next).refresh();
   await y.look(next); await y.look(next, MIN); expect(y.alarms.cleared).toBe(before);
@@ -217,14 +178,13 @@ test("the site's alarm from before a restart: a good look ends it once when the 
   await y.look(next, 15 * MIN); expect(y.alarms.cleared).toBe(before + 1);
 });
 
-test("no port or no secret for 20 minutes is the page's own alarm, not the house's, and ends when there is one; never set up stays quiet", async () => {
+test("no port or no secret for 20 minutes is the page's own alarm, and ends when there is one; never set up stays quiet", async () => {
   const x = await setup(); await x.add(A); x.page.take(show()); await x.look();
   const shut = async (minutes: number) => { for (let i = 0; i < minutes; i++) { x.s.now += MIN; x.page.look(true); await x.idle(); } };
   await shut(20); expect(x.alarms.raised).toEqual([]);
-  await shut(60); expect([x.alarms.raised, x.alarms.quiet, x.logs.filter((l) => l.includes("the port or the secret")).length]).toEqual([[HOUSE_BROKEN], [], 1]);
+  await shut(60); expect([x.alarms.raised, x.logs.filter((l) => l.includes("the port or the secret")).length]).toEqual([[HOUSE_BROKEN], 1]);
   const cleared = x.alarms.cleared;
-  await x.look(x.page, MIN); expect([x.alarms.cleared, x.alarms.quiet]).toEqual([cleared + 1, []]);
-  await x.look(x.page, 30 * MIN); expect(x.alarms.quiet).toHaveLength(1);
+  await x.look(x.page, MIN); expect(x.alarms.cleared).toBe(cleared + 1);
   const y = await setup(null);
   for (let i = 0; i < 60; i++) { y.s.now += MIN; y.page.look(true); await y.idle(); }
   expect([y.alarms.raised, y.told]).toEqual([[], []]);
@@ -279,7 +239,7 @@ test("the last whole list stands through a missing, broken or all-wrong one, ove
     expect([says, (await x.open(d)).reads.map((r) => [r.name, r.val])]).toEqual([says, [["Zebra den", 72], ["Quagga unit", null]]]);
     // The house's own alarm works on: this list is still what it waits for.
     for (let i = 0; i < 40; i++) await x.look(next, MIN);
-    expect([says, x.alarms.quiet.length, x.alarms.raised, x.told.length]).toEqual([says, 1, [], 2]);
+    expect([says, x.alarms.raised, x.told.length]).toEqual([says, [], 2]);
     expect(x.told.join() + x.logs.join()).not.toMatch(/zebra|den_t/i);
   }
 }, 60_000);
@@ -375,7 +335,7 @@ test("the App: wired once, no way to the house, no port to the home network, and
   const main = read("rootfs/opt/cain/link/main.ts"), config = read("config.yaml");
   for (const line of ["readHouse(`${RECORD}/${HOUSE_FILE}`)", "keep: (text) => writeSecret(`${DIR}/house-list.json`, text)", "= startHouse(() => new SiteHouse(", "house: siteHouse", "const tickHouse = houseTick(siteHouse, () => new HouseIn(", "since: siteHouse?.taken() ?? null }), openHouse, capLog);", "setInterval(tickHouse, LOOK_MS)", "try { siteHouse?.flush(); } catch", "hush: () => siteLife.down() || siteCalendar.down()",
     '() => raiseAlarm(HOUSE_BROKEN, capLog, "site-house"), () => link.relayLine(houseLine(HOUSE_BROKEN)));',
-    'raiseAlarm(cause, capLog, "site-house")', 'clearAlarm(capLog, "sitehouse")', 'raiseAlarm(cause, capLog, "house-list")', 'clearAlarm(capLog, "houselist")'])
+    'raiseAlarm(cause, capLog, "site-house")', 'clearAlarm(capLog, "sitehouse")'])
     expect([line, main.split(line).length]).toEqual([line, 2]);
   expect(config).toMatch(/^homeassistant_api: false$/m);
   expect(config).toMatch(/^hassio_api: false$/m);
@@ -385,7 +345,5 @@ test("the App: wired once, no way to the house, no port to the home network, and
   const text = (...a: string[]) => Bun.spawnSync(["bash", join(import.meta.dir, "../rootfs/opt/cain/notice.sh"), "text", ...a]).stdout.toString();
   for (const cause of [HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, HOUSE_BROKEN])
     expect(text("site-house", cause)).toBe(`Your site's home readings aren't updating\nIt still shows them as of its last update (${cause}). The App keeps trying, and you hear once it works again.\n`);
-  expect(text("house-list", "the last came Jan 5, 9:40 AM")).toBe("Your home's readings have stopped\nNone on your site's list have come from Home Assistant for 30 minutes (the last came Jan 5, 9:40 AM). Your site shows each one's last time instead. The App only listens, so it can't tell why. You hear once they come again.\n");
-  expect(text("house-list", NO_MATCH)).toContain("for 30 minutes (what it sends isn't on the list of readings). Your site");
   expect(HOUSE.path).toBe("/readings");
 });

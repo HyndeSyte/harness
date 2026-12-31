@@ -225,18 +225,14 @@ test("his site's open things: by day but for a removal, once each, beside the ca
   expect(w.lines("bot").at(-1)).toBe("quiet|Cain's App can update the open things on your site again.");
 }, 60_000);
 
-// His home's readings (link/house.ts): his site's page of them by the same rules, and the house gone silent, one of its own.
+// His home's readings (link/house.ts): his site's page of them, by the same rules.
 const house = await import("../rootfs/opt/cain/link/house");
-test("his home's readings: both alarms wait for day, a removal doesn't, each is once and its end said once", () => {
+test("his home's readings: the page's alarm waits for day, a removal doesn't, and its end is said once", () => {
   const w = world({ ha: false });
   const at = (h: string, ...a: string[]) => { w.env.NOTICE_HOUR = h; expect(w.run(...a).exitCode).toBe(0); return w.lines("bot").length; };
-  const last = "the last came Jan 5, 9:40 PM";
-  expect([at("22", "tell", "house-list", last), at("8", "tick"), at("9", "tick"), at("9", "tell", "house-list", last)]).toEqual([0, 0, 1, 1]);
-  expect([at("22", "tell", "site-house", house.HOUSE_LATE), at("9", "tick"), at("23", "tell", "site-house", house.HOUSE_REMOVED), at("23", "tell", "site-house", house.HOUSE_UNSURE)]).toEqual([1, 2, 3, 3]);
-  expect([at("10", "clear", "houselist"), at("10", "clear", "houselist"), at("10", "clear", "sitehouse")]).toEqual([4, 4, 5]);
-  expect(w.lines("bot").slice(-2)).toEqual(["quiet|Home Assistant is sending your home's readings again.", "quiet|Cain's App can update your home's readings on your site again."]);
-  // Silent and back within one night: nothing is said.
-  expect([at("23", "tell", "house-list", last), at("23", "clear", "houselist"), at("9", "tick")]).toEqual([5, 5, 5]);
+  expect([at("22", "tell", "site-house", house.HOUSE_LATE), at("9", "tick"), at("23", "tell", "site-house", house.HOUSE_REMOVED), at("23", "tell", "site-house", house.HOUSE_UNSURE)]).toEqual([0, 1, 2, 2]);
+  expect([at("10", "clear", "sitehouse"), at("10", "clear", "sitehouse")]).toEqual([3, 3]);
+  expect(w.lines("bot").at(-1)).toBe("quiet|Cain's App can update your home's readings on your site again.");
 }, 60_000);
 
 // Cain 0.35.22, from the second review of the link's half.

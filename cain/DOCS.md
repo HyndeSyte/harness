@@ -360,9 +360,9 @@ refused shows only in the App's own log, by number and reason, never what it hel
 - Your site gets the last 2 days and 5 weeks of it, sealed for the devices you added, once each quarter hour. The note
   of what was sent is `/data/link/house-for.json`.
 - If an update hasn't gone through for 30 minutes, or for 20 none can be made or nothing your home sends could be taken,
-  the alarm is `sitehouse`. If no reading on the list has said anything for 30 minutes, whether Home Assistant is quiet or
-  sends them empty, that is one alarm for the whole house, `houselist`, told by day. Each ends by itself; by hand,
-  `/opt/cain/notice.sh clear sitehouse` or `clear houselist`. (surface/README.md, The house.)
+  the alarm is `sitehouse`. It ends by itself; by hand, `/opt/cain/notice.sh clear sitehouse`. If no reading on the list
+  has said anything for 30 minutes, the page shows none as now and says since when; no alarm is sent for that.
+  (surface/README.md, The house.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
 your site is to remind you and sends it those minutes, and your site reminds you on your iPhone. That works only once your site

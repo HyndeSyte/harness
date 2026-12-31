@@ -5,7 +5,6 @@
 - **The App can take your home's readings**: each room's temperature and humidity, what each heating and cooling unit is doing, and what the few plugs that measure say. Nothing is sent, to the App or to your site, until your house is set up to send, so this update alone changes nothing you see.
 - **It only listens.** It can't ask Home Assistant anything or change anything in your home, and it opens no port to your home network. Doors, locks, motion, who is home, cameras and lights are refused.
 - **The history stays home**: a value each quarter hour for 8 days, and each day's low, high and mean for 400 days. Once your house sends, your site gets the last 2 days and 5 weeks, sealed so only your own devices can open it.
-- **If a house that was sending goes quiet for 30 minutes, or nothing it sends is on your list, you get one alert**, by day, not one for each room. One sensor that goes quiet alone shows when it was last heard.
 - **An outside review is held back less often.** It loosens one safeguard: an optional outside review is now refused only when a reviewer it needs is low, not when any reviewer is. No spending limit changes.
 - A review that can't finish within its own cost limit ends at once and says so.
 

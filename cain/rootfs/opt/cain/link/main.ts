@@ -85,7 +85,7 @@ import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollm
 import { linkRoutes, rootFetch } from "./http";
 import { SITE_HOST, SiteAnswers, SiteStore, type Tokens as SiteTokens, writeSecret } from "./site";
 import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer, SiteCalendar } from "./calendar";
-import { HOUSE_BROKEN, HOUSE_FILE, houseLine, houseTick, quietLine, readHouse, SiteHouse, startHouse } from "./house";
+import { HOUSE_BROKEN, HOUSE_FILE, houseLine, houseTick, readHouse, SiteHouse, startHouse } from "./house";
 import { HouseIn, houseKey, openHouse } from "./house-in";
 import { HouseStore } from "./house-store";
 import { LIFE_FILE, lifeLine, LOOK_MS, readLife, SiteLife } from "./life";
@@ -425,8 +425,8 @@ const siteLife = new SiteLife({ host: SITE_HOST, now: Date.now, fetch, tokens: s
   read: () => readLife(`${RECORD}/${LIFE_FILE}`),
   keep: () => siteStore.key(), tell: (line) => link.relayLine(line), hush: () => siteCalendar.stands(),
   alarm: (cause) => { raiseAlarm(cause, capLog, "site-list"); link.relayLine(lifeLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitelist") });
-// His home's readings (house.ts): what Home Assistant posts, for the readings the record lists. Two alarms: his site
-// doesn't take them (kind site-house, group sitehouse), and the house has gone silent (kind house-list, group houselist).
+// His home's readings (house.ts): what Home Assistant posts, for the readings the record lists. One alarm: his
+// site doesn't take them, or none can be made (kind site-house, group sitehouse). A house gone silent is said on the page alone.
 const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
   key: () => siteStore.talk.key(siteStore.talkLive()), store: { calendarFor: () => siteStore.houseFor(), saveCalendarFor: (k) => siteStore.saveHouseFor(k) }, signer: siteSigner,
   read: () => readHouse(`${RECORD}/${HOUSE_FILE}`), copy: () => readHouse(`${DIR}/house-list.json`), keep: (text) => writeSecret(`${DIR}/house-list.json`, text),
@@ -435,12 +435,7 @@ const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.no
     raiseAlarm(cause, capLog, "site-house");
     link.relayLine(houseLine(cause));
   },
-  clearAlarm: () => clearAlarm(capLog, "sitehouse"),
-  quiet: (cause) => {
-    raiseAlarm(cause, capLog, "house-list");
-    link.relayLine(quietLine(cause));
-  },
-  clearQuiet: () => clearAlarm(capLog, "houselist") }),
+  clearAlarm: () => clearAlarm(capLog, "sitehouse") }),
   () => capLog("his home's readings couldn't be set up, so none are taken; the rest of the link goes on"),
   () => raiseAlarm(HOUSE_BROKEN, capLog, "site-house"), () => link.relayLine(houseLine(HOUSE_BROKEN)));
 const site: SiteAnswers = new SiteAnswers({ link, handTap, load, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,

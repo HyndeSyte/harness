@@ -98,12 +98,11 @@ export function postOf(text: string, now: number): Post | Refusal {
     const { kind, val, state } = r;
     if (val !== null && typeof val !== "number") return "shape";
     if (state !== undefined && state !== null && (kind !== "unit" || typeof state !== "string" || !/^[a-z_]{1,24}$/.test(state))) return "shape";
-    const fits = fitsKind(kind, val), word = typeof state === "string" && state !== "unknown" && state !== "unavailable";
+    const fits = fitsKind(kind, val), word = typeof state === "string" && isUnitState(state);
     if (val !== null && !fits) wild++;
     if (r.at !== null && !isMoment(r.at) || r.at === null && (fits || word)) return "shape";
     if ((fits || word) && !fitsSource(kind, r.dom, r.cls, r.unit)) { odd++; read.set(r.k, { kind, val: null, said: false, at: 0 }); continue; }
-    // A unit that says a word this doesn't know is heard, and shows no word.
-    read.set(r.k, { kind, val: fits ? tenth(val) : null, ...(word && isUnitState(state) ? { state } : {}), said: fits || word, at: r.at === null ? 0 : Math.min(Date.parse(r.at), sent), ...(kind === "temp" && fits ? { deg: r.unit === "\u00b0C" ? "C" as const : "F" as const } : {}) });
+    read.set(r.k, { kind, val: fits ? tenth(val) : null, ...(word ? { state } : {}), said: fits || word, at: r.at === null ? 0 : Math.min(Date.parse(r.at), sent), ...(kind === "temp" && fits ? { deg: r.unit === "\u00b0C" ? "C" as const : "F" as const } : {}) });
   }
   return { at: sent, read, wild, odd };
 }
