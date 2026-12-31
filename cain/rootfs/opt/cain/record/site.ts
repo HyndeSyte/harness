@@ -8,7 +8,8 @@
 //     is told. No row is ever lost, copied twice, or put over a newer one.
 //   - Taking a tap back names that tap's request, and restores only what the record says it moved, while the thing is as it
 //     left it: a Done row goes only when it is the very one the tap wrote.
-//   - What Cain is told names the item and the tap, never the thing's words.
+//   - What Cain is told names the item and the tap, never the thing's words. Words of his part (`mine`) that a step or a
+//     choice cleared and no field still says are never lost in silence: he hears it, and where the record has them.
 import { ACTS, type Act, STEP_NEXT, stepMark } from "../surface/shared/act.ts";
 import { closeRow, inDone, openAnyCase, putBack, shortDate, type Commitments, type Holds } from "./core.ts";
 import { laterRows, type ThingOp } from "./things.ts";
@@ -40,7 +41,8 @@ export function siteProblem(j: any): string | null {
   if (odd !== undefined) return `site can't set ${/^[A-Za-z]{1,20}$/.test(odd) ? odd : "that"}`;
   if (o.act !== "undo" && o.set?.end !== (o.act === "done" || o.act === "gone" ? o.act : o.act === "back" ? null : undefined)) return "site ends a thing by done or gone alone";
   if (o.act === "step" && (o.set?.who !== "cain" || typeof o.set.next !== "string" || o.set.mine !== null)) return "a step he did leaves the thing with Cain, says what's next, and clears his part";
-  if (o.act !== "step" && o.act !== "undo" && o.set?.mine !== undefined) return "site clears his part with a step alone";
+  if (o.act === "pick" && o.set?.mine !== null) return "a choice he made clears his part";
+  if (!["step", "pick", "undo"].includes(o.act) && o.set?.mine !== undefined) return "site clears his part with a step or a choice alone";
   if (o.row !== undefined || (o.act === "undo" ? typeof o.undoes !== "string" || !SITE_ID.test(o.undoes) : o.undoes !== undefined)) return "site takes back one named tap, and sends no row";
   return null;
 }
@@ -61,16 +63,21 @@ export type SiteRows = {
 };
 
 // The row that goes with a tap. req: its request. row: what the tap it takes back moved. store null: it can't be read.
-export function siteRows(o: SiteOp, req: string, row: RowWas | undefined, pending: string | null, later: string | null, holds: Holds, store: Commitments | null, now: Date, tz: string): SiteRows {
+// was: the thing before the tap.
+export function siteRows(o: SiteOp, req: string, row: RowWas | undefined, pending: string | null, later: string | null, holds: Holds, store: Commitments | null, now: Date, tz: string, was?: { next?: unknown; mine?: unknown }): SiteRows {
   const id = o.item, h = holds[id], held = h ? ` ${id} is held by ${h.holder}.` : "";
   const open = openAnyCase(pending, id), off = laterRows(later)?.get(id);
   if (o.act === "take") return { tell: `Dane gave you ${id} with a tap on his site.${held} Read it in state/life.json and start on it.` };
-  if (o.act === "pick") return { tell: `Dane chose an answer for ${id} on his site.${held} Its next step in state/life.json is his choice: start on it.` };
+  const at = `the record's commit of this tap shows it (git log -1 -p --grep="request ${req}," -- state/life.json)`;
+  // A step keeps the words it was shown by (next), so his part is said to be gone only where it said something else.
+  const words = (v: unknown) => String(v ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const part = was?.mine !== undefined && (o.act === "pick" || words(was.mine) !== words(was.next)) ? ` His own part (mine) was there too and was cleared; ${at}.` : "";
+  if (o.act === "pick") return { tell: `Dane chose an answer for ${id} on his site.${held} Its next step in state/life.json is his choice: start on it.${part}` };
   if (o.act === "step") {
     const said = `Dane did the step of ${id} with a tap on his site`;
     const did = o.set!.next !== STEP_NEXT ? "What he did is in its next step in state/life.json"
-      : `What he did didn't fit in its next step in state/life.json; the record's commit of this tap shows it (git log -1 -p --grep="request ${req}," -- state/life.json)`;
-    const todo = `${did}: write the next step and whose it is there, or end it if that was the last one.`;
+      : `What he did didn't fit in its next step in state/life.json; ${at}`;
+    const todo = `${did}: write the next step and whose it is there${open.length || off ? ", and bring its row along (its step and Who are still the old ones)" : ""}, or end it if that was the last one.${part}`;
     return h && h.holder !== "cain" ? { note: `${said}. ${todo}`, tell: `${said}.${held} What comes next is theirs to write; they have a note.` } : { tell: `${said}. ${todo}` };
   }
   if (o.act === "done" || o.act === "gone") {
