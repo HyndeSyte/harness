@@ -53,7 +53,7 @@ async function setup(text: string | null = file()) {
     read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), tell: (l) => void told.push(l), hush: () => s.hush,
     alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
   const life = make();
-  const answers = (page: SiteLife, calendar?: any) => new SiteAnswers({ ...base, link: r.link as any, load: () => r.state(), store, life: page, calendar });
+  const answers = (page: SiteLife, calendar?: any, house?: any) => new SiteAnswers({ ...base, link: r.link as any, load: () => r.state(), store, life: page, calendar, house });
   const site = answers(life, { devices: () => { throw new Error("the other page's own fault"); } });
   store.markLive(s.now); store.markTalkLive(s.now);
   const add = async (id: string) => {
@@ -84,6 +84,17 @@ test("the record's list goes up sealed for each added device, without its ids an
   expect((await x.open(one)).things).toHaveLength(90);
   expect(new Set(x.s.sizes).size).toBe(1);
   expect([x.logs.join("\n"), x.told.join("\n"), x.files()].filter((t) => PRIVATE.test(t))).toEqual([]);
+});
+
+test("his home's readings failing on his devices leaves the calendar and the open things with the whole list", async () => {
+  const x = await setup(), told: string[][] = [];
+  const one = await x.add(A), two = await x.add(B);
+  let threw = 0;
+  x.answers(x.life, { devices: (b: Record<string, string>) => void told.push(Object.keys(b)) }, { devices: () => { threw++; throw new Error("Zebra"); } }).refresh();
+  expect([threw > 0, told.at(-1)]).toEqual([true, [A, B]]);
+  await x.look();
+  expect(await x.open(one)).toEqual(await x.open(two));
+  expect([x.logs.filter((l) => l.includes("his home's readings couldn't be told his devices")).length, x.logs.join().includes("Zebra")]).toEqual([1, false]);
 });
 
 test("k is the same for the same id, after a restart too, another for another id, and nothing without the key at home", async () => {
