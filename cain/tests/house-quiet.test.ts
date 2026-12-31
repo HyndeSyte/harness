@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { houseTick, readHouse, type SiteHouse } from "../rootfs/opt/cain/link/house";
 import { CORE, HOUSE_HEADER, HouseIn } from "../rootfs/opt/cain/link/house-in";
-import { HouseQuiet, LISTEN_MS, QUIET_ALARM_MS, quietLine } from "../rootfs/opt/cain/link/house-quiet";
+import { HouseQuiet, LISTEN_MS, QUIET_ALARM_MS, quietLine, STEP_MS } from "../rootfs/opt/cain/link/house-quiet";
 
 const NOW = Date.parse("2027-01-05T19:05:00Z"), MIN = 60_000, KEY = "k".repeat(43), SINCE = "since Jan 5, 2:05\u202fPM".replace(/\s/g, " ");
 const iso = (t: number) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
@@ -48,14 +48,39 @@ test("a restart of Home Assistant or its backup is no outage, with the App resta
   expect(x.news()).toEqual(["back"]);   // the first taken after a start, which says nothing when none stands
 });
 
-test("a restart forgets no silence: it goes on from the last post, after 30 minutes of listening, however often it restarts", async () => {
-  const x = home(); await x.post(); await x.up(40); x.news(); x.down(1); await x.up(29); expect(x.news()).toEqual([]);
+test("a restart forgets no silence: it goes on from the last post, 5 minutes after a start at the earliest", async () => {
+  const x = home(); await x.post(); await x.up(40); x.news(); x.down(1); await x.up(18); expect(x.news()).toEqual([]);
   await x.up(1); expect(x.news()).toEqual([`${SINCE}. Possible causes: ${OFF}`]);
   // Told before a restart: it isn't over by one, nor by a look. It is raised again, which notice.sh says no second time.
-  x.down(1); await x.up(29); expect(x.news()).toEqual([]); await x.up(1); expect(x.news()).toEqual([`${SINCE}. Possible causes: ${OFF}`]);
-  x.down(1); await x.up(5); await x.post(); await x.up(1); expect(x.news()).toEqual(["back"]);
+  x.down(1); await x.up(4); expect(x.news()).toEqual([]); await x.up(1); expect(x.news()).toEqual([`${SINCE}. Possible causes: ${OFF}`]);
+  x.down(1); await x.up(4); await x.post(); await x.up(1); expect(x.news()).toEqual(["back"]);
   // The App itself down for a day took nothing: a home that sends again within 30 minutes was never silent.
   x.down(24 * 60); await x.up(29); await x.post(); await x.up(1); expect(x.news()).toEqual(["back"]);
+});
+
+test("restarts every 20 minutes, or every 6, still raise it, and with a note that can't be read too", async () => {
+  for (const each of [20, 6]) for (const note of [undefined, "zebra"]) {
+    const x = home(note); if (!note) await x.post();
+    let n = 0; for (; n < 30 && !x.s.said.some((l) => l !== "back"); n++) { await x.up(each); x.down(2); }
+    expect(x.news().at(-1)).toBe(`${note ? "for over an hour" : SINCE}. Possible causes: ${OFF}`);
+    expect(n * (each + 2)).toBeLessThanOrEqual(120);
+  }
+});
+
+test("a nightly backup of 25 minutes raises nothing, night after night, with the App restarted in it at any minute", async () => {
+  for (let at = 0; at <= 25; at++) {
+    const x = home(); await x.up(30, {}); x.news();
+    for (let night = 0; night < 3; night++) { await x.up(at); x.down(2); await x.up(25 - at); await x.up(60, {}); }
+    expect(x.news().filter((l) => l !== "back")).toEqual([]);
+  }
+});
+
+test("the note is written with each post and at most twelve times more in a silence; one that fails is tried again each minute", async () => {
+  const x = home(), heard = () => readFileSync(x.file, "utf8"); await x.post(); expect(heard()).toBe("2027-01-05T19:05:00Z 0\n");
+  const seen = new Set<string>(); for (let i = 0; i < 300; i++) { await x.up(1); seen.add(heard()); }
+  expect([seen.size, heard()]).toEqual([13, "2027-01-05T19:05:00Z 60\n"]);
+  x.s.full = true; await x.post(); await x.up(3); expect(heard()).toContain("19:05:00Z 60"); x.s.full = false; await x.up(1);
+  expect(heard()).toBe(`${iso(NOW + 300 * MIN)} 3\n`);
 });
 
 test("the causes: refused while it still is, a wrong path or address only when one came since the last taken, or the App's own way in", async () => {
@@ -84,7 +109,7 @@ test("the App: wired once, looked at even when the page couldn't be set up, and 
   for (const line of ["read: () => readHouse(`${DIR}/house-heard`)", "writeSecret(`${DIR}/house-heard`, text)", 'raiseAlarm(cause, capLog, "site-quiet")', 'clearAlarm(capLog, "sitequiet")'])
     expect([line, main.split(line).length]).toEqual([line, 2]);
   const did: unknown[] = []; houseTick(undefined, () => { throw new Error("zebra"); }, () => 0, () => {}, { look: (...a) => void did.push(a) })(); expect(did).toEqual([[false, null, 0]]);
-  expect([QUIET_ALARM_MS, LISTEN_MS]).toEqual([60 * MIN, 30 * MIN]);
+  expect([QUIET_ALARM_MS, LISTEN_MS, STEP_MS]).toEqual([60 * MIN, 30 * MIN, 5 * MIN]);
   // notice.sh keeps 160 letters of a cause.
   const longest = `since Dec 25, 12:05 PM. Possible causes: ${OFF}; they go to a wrong address or path`; expect(longest.length).toBeLessThan(160);
   const text = Bun.spawnSync(["bash", join(import.meta.dir, "../rootfs/opt/cain/notice.sh"), "text", "site-quiet", longest]).stdout.toString();

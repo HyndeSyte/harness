@@ -383,8 +383,8 @@ here, and one Home Assistant couldn't write is never sent: both are only in Home
   did send was refused, the alarm is `sitehouse`. It ends by itself; by hand, `/opt/cain/notice.sh clear sitehouse`. If no reading on the list
   has said anything for 30 minutes, the page shows none as now and says since when.
 - If the App has taken no post at all for an hour, the alarm is `sitequiet`. It is apart from the one above, so both can stand. When
-  a post was last taken is kept in `/data/link/house-heard`, so a restart doesn't forget it; after one the App listens for 30
-  minutes first. Only a post that is taken ends it. To stop sending for good, delete that file and restart the App: with no such file and no post, nothing is said. By hand, `/opt/cain/notice.sh clear sitequiet`.
+  a post was last taken is kept in `/data/link/house-heard`, so a restart doesn't forget it, with the
+  minutes the App was up since: 30 of them are needed, and 5 after each start. Only a post that is taken ends it. To stop sending for good, delete that file once the alarm came and restart the App: with no such file and no post, nothing is said. By hand, `/opt/cain/notice.sh clear sitequiet`.
   (surface/README.md, The house.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
