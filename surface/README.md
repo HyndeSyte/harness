@@ -1069,21 +1069,27 @@ question Cain is still preparing says the choice is his, and what Cain is findin
 
 ### The lock
 
-Health opens with Face ID or Windows Hello (`app/src/lock.ts`, `app/src/components/Lock.tsx`): its page, its set-aside list, a
+On a phone or tablet Health opens with Face ID, once a day (`app/src/lock.ts`, `app/src/components/Lock.tsx`): its page, its set-aside list, a
 health thing's decision and sheet, and the older `/area/health` and an item's sheet. So does the sheet of any item that waits on
 him (an item has no mark of its own), and the message to Cain about a health item or one of those, which once locked stays so while
 it is up. In the conversation with Cain, a line about anything but an item the board has as neither says only "About something that
 is locked." What may hold an amount of money is behind
 the same lock (Amounts of money, below). It asks for the passkey the device already answers with, by its id and
 with verification required, and checks the site, the question, the passkey and the "present" and "verified" marks in what
-comes back. No new key, nothing stored, and nothing is sent anywhere. Open is held in memory: closing the site shuts it, and so do
-two minutes away, five minutes in view with no touch, key or pointer move (a scroll or a move of the focus counts only just after one: a page
-moves itself too), and this device's passkey going or changing. What he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button. With no passkey on the device it says so and stays shut;
+comes back. No new key, and nothing is sent anywhere. One yes opens every page until 4:00 AM next comes on the device's clock, 24 hours at
+most, whether the site is reloaded, closed or stopped. Only when the yes was, and the device and passkey it was for, are kept, on the device; anything
+else there is thrown away. With nowhere to keep it, it holds for that visit. A clock set back to more than five seconds before the yes shuts it; set back to after it, an open page counts on
+by the steady clock, and one loaded anew can't tell. It shuts at once when this device is taken off his list or its passkey changes. What he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button; a request the phone never answers ends when he comes back after two minutes. With no passkey on the device it says so and stays shut;
 there is no other way in: such a device can't open the sheets, the messages or the lines above. A locked page is given nothing of what it hides. While the site is out of sight and the lock is open, a
 plain cover hides the page, so the phone's app switcher has only that to picture, if the browser draws it in time.
 
-- **It protects** against someone holding his phone while it is unlocked.
-- **It doesn't protect** the list itself. The device opens the sealed list with its own key before the lock is asked, so
+**A computer that is one of his has no lock**: all of it is there, with no button, question or cover, for as long as the computer is on his list. One that lost what it had stored says nothing of a lock, and opens nothing, until the board says it is his. One that isn't added
+is locked as a phone is. Windows is a computer, with a touch screen or not, and so is a Mac or Linux with none; anything else counts as a phone
+(`isComputer` in `app/src/answers.ts`).
+
+- **It protects** against someone holding his unlocked phone before he has opened it that day.
+- **It doesn't protect** against someone holding it later that day, or at his signed-in computer: he chose that.
+- **Nor does it protect** the list itself. The device opens the sealed list with its own key before the lock is asked, so
   someone who can run code in his browser or take its unlocked key store gets past it. The passkey's signature isn't checked
   (its public key is kept at home, and only this page asked), so it is a door on the page, not a second key on the data.
 - **Outside it:** a health matter that shows on the older pages (the board's lists and cards, the calendar, his mail), which have
@@ -1097,7 +1103,7 @@ goes by the mark alone. No code reads his words to look for an amount.
 - **Marked `all`**: nothing in it is an amount, so it is there whole and can be answered. **Marked `name`**: its name, its days and
   who has it. **No mark**: only its part of life ("Something for the house"), its days and who has it. The row says no more
   than that. Each page with such a row says once, over one button, that some of it is locked, counting only the rows in view
-  where it counts (one row for five questions is one), and a tap on the row opens the thing and asks for Face ID. A regular job is seen only with the mark `all`.
+  where it counts (one row for five questions is one), and a tap on the row opens the thing and, while it is shut, asks for Face ID. A regular job is seen only with the mark `all`.
 - **A choice's last safe day** is one of those days, so what is short still comes up in time. It passes only as a checked date
   (`decideBy`), never as words. Every page, order and line goes by the earliest day that binds (`bindDay` in `app/src/life.ts`): the
   firm last day, or "Decide by" the safe day of a choice still open. A thing put off is back on that day too. A safe day gone by

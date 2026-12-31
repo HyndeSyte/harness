@@ -5,7 +5,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { bytesOf, challengeOf, deviceIdOf, verifyDeviceSig } from "../../shared/answer";
 import type { Offer } from "../../shared/v6";
 import { ENROLL_AGAIN_MS, PENDING_KEY, WRITE_HEADER, type Pending } from "../src/answers";
-import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, type Answering, type WebEnv } from "../src/answering";
+import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, useAnswering, type Answering, type WebEnv } from "../src/answering";
 import type { BoardState } from "../src/data";
 import { BOARD_KEY } from "../src/data";
 import type { StoredDevice } from "../src/device";
@@ -22,6 +22,7 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 
 import Home from "../src/app/cain";
 import NeedsYou from "../src/app/needs-you";
+import { LockedPage } from "../src/components/Lock";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 import { countCrypto, settle } from "./fixtures/settle";
@@ -259,6 +260,62 @@ const flush = () => settle(last);
 beforeAll(countCrypto);
 // Far above any wait in here, as in calendar.test.tsx.
 jest.setTimeout(60_000);
+
+describe("whose lock it is", () => {
+  const PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15";
+  const Says = () => <i data-testid="lock">{JSON.stringify(useAnswering().lock)}</i>;
+  const storeOf = (d: StoredDevice | null) => ({ load: async () => d, save: async () => {}, clear: async () => {} });
+  const says = async (d: StoredDevice | null, over: object, env: Partial<WebEnv> = {}) => {
+    const { unmount } = live({ store: storeOf(d), ...env }, boardOf(over), <Says />);
+    await flush();
+    const said = JSON.parse(text("lock")!);
+    unmount();
+    return said;
+  };
+  test("free only on a computer that is on his list, or was when last told; a device taken off it has none", async () => {
+    const d = await storedDevice();
+    const on = { devices: [{ id: d.id, label: "Sample" }] };
+    const off = { devices: [{ id: "fedcba9876543210", label: "Sample" }] };
+    const was = () => memoryStorage({ "cain-answers-enrolled": d.id });
+    const lock = (free: boolean) => ({ device: d.id, passkey: d.credential, free });
+    expect(await says(d, on)).toEqual(lock(true));
+    expect(await says(d, on, { ua: PHONE, touchPoints: 5 })).toEqual(lock(false));
+    // Waiting for his OK, or not known yet to be added: it asks, as before.
+    expect(await says(d, off)).toEqual(lock(false));
+    expect(await says(d, { devices: undefined })).toEqual(lock(false));
+    expect(await says(d, { devices: undefined }, { ls: was() })).toEqual(lock(true));
+    expect(await says(d, off, { ls: was() })).toBeNull();
+    expect(await says(null, on)).toBeNull();
+  });
+  test("a computer that forgot it was added: nothing says locked or opens until the board says whose it is", async () => {
+    const d = await storedDevice();
+    const page = <LockedPage testID="page" />;
+    const door = () => [/lock/i.test(text("page")!), screen.queryByTestId("unlock") !== null];
+    const { client } = live({ store: storeOf(d) }, like<Board>(undefined), <>{page}<Says /></>);
+    await flush();
+    expect([...door(), text("lock")]).toEqual([false, false, "null"]);
+    act(() => void client.setQueryData(BOARD_KEY, boardOf({ devices: [{ id: d.id, label: "Sample" }] })));
+    await flush();
+    expect(JSON.parse(text("lock")!).free).toBe(true);
+    cleanup();
+    // A phone is locked either way, and says so.
+    live({ store: storeOf(d), ua: PHONE, touchPoints: 5 }, like<Board>(undefined), page);
+    await flush();
+    expect(door()).toEqual([true, true]);
+  });
+  test("a board kept from last time isn't shown before this device's keys are read", async () => {
+    const real = jest.requireActual<typeof import("../src/data")>("../src/data").useBoard;
+    const Shown = () => {
+      const { board, condition } = real();
+      return <i data-testid="board">{board ? "board" : condition}</i>;
+    };
+    let read = (_: StoredDevice | null) => {};
+    live({ store: { ...storeOf(null), load: () => new Promise((r) => (read = r)) } }, boardOf(), <Shown />);
+    expect(text("board")).toBe("loading");
+    await act(async () => read(null));
+    expect(text("board")).toBe("board");
+  });
+});
 
 describe("the real provider", () => {
   const fetchMock = jest.fn();
