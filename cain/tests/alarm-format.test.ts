@@ -249,7 +249,7 @@ test("his home's readings: 20 minutes of wrong secrets, at the App's own door, i
   const { HOUSE_HEADER, HouseIn } = await import("../rootfs/opt/cain/link/house-in"), CORE = "172.30.32.1", KEY = "k".repeat(43), MIN = 60_000;
   const w = world({ ha: false }); w.env.NOTICE_HOUR = "10";
   const clock = { at: Date.parse("2027-01-05T14:00:00Z") }, now = () => clock.at, iso = () => new Date(clock.at).toISOString().replace(".000Z", "Z");
-  const read = [{ k: "den_t", name: "Zebra den", kind: "temp" }], list = Buffer.from(JSON.stringify({ v: 1, tz: "America/New_York", read }));
+  const read = [{ k: "den_t", name: "Zebra den", kind: "temp" }], list = Buffer.from(JSON.stringify({ v: 1, tz: "America/New_York", deg: "F", read }));
   // No device is let in, so nothing is sent: what is left of the page is its alarm, said as main.ts says it.
   const page = new house.SiteHouse({ host: "ingest.example.com", now, steady: now, fetch, tokens: () => null, key: async () => null, signer: () => null, log: () => {},
     store: { calendarFor: () => null, saveCalendarFor: () => {} }, read: () => list, copy: () => list, keep: () => {}, tell: () => {},

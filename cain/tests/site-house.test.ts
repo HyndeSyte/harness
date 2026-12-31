@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DAYS_SENT, HOUSE, type HouseParcel, houseProblem, openHouse as unseal, QUARTER_MS, QUARTERS_SENT } from "../rootfs/opt/cain/surface/shared/house";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
-import { FIRST_MS, HOUSE_BLANK, HOUSE_BROKEN, HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, houseTick, NONE, readHouse, REFUSED, SHUT, SiteHouse, startHouse } from "../rootfs/opt/cain/link/house";
+import { FIRST_MS, HOUSE_BLANK, HOUSE_BROKEN, HOUSE_DEGREES, HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, houseLine, houseTick, NONE, readHouse, REFUSED, SHUT, SiteHouse, startHouse } from "../rootfs/opt/cain/link/house";
 import { CORE, FIVE_MS, HOUSE_HEADER, HouseIn, type Post, postOf } from "../rootfs/opt/cain/link/house-in";
 import { LATE, SiteCalendar } from "../rootfs/opt/cain/link/calendar";
 import { SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
@@ -21,7 +21,7 @@ const NOW = Date.parse("2027-01-05T14:00:00Z"), MIN = 60_000, HOUR = 60 * MIN, D
 const A = "a".repeat(16), B = "b".repeat(16), KEY = "k".repeat(43);
 const iso = (t: number) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
 const read = (f: string) => readFileSync(join(import.meta.dir, "..", f), "utf8");
-const LIST = { v: 1, tz: "America/New_York", read: [{ k: "den_t", name: "Zebra den", room: "Den", kind: "temp", low: 66, high: 74 }, { k: "attic_u", name: "Quagga unit", kind: "unit" }] };
+const LIST = { v: 1, tz: "America/New_York", deg: "F", read: [{ k: "den_t", name: "Zebra den", room: "Den", kind: "temp", low: 66, high: 74 }, { k: "attic_u", name: "Quagga unit", kind: "unit" }] };
 // What Home Assistant says each comes from.
 const FROM: Record<string, object> = { temp: { dom: "sensor", cls: "temperature", unit: "\u00b0F" }, humid: { dom: "sensor", cls: "humidity", unit: "%" }, power: { dom: "sensor", cls: "power", unit: "W" }, energy: { dom: "sensor", cls: "energy", unit: "kWh" }, unit: { dom: "climate", cls: null, unit: null } };
 type Say = [k: string, kind: string, val: number | null, state?: string, at?: number];
@@ -422,21 +422,55 @@ test("a temperature in degrees other than the list's goes no further, now or bef
   expect([n.val, n.silent, n.qs.every((v) => v === null), m.val, m.state]).toEqual([null, true, true, null, "heating"]);
 });
 
-test("a list that names no degrees shows temperatures while all come in the same ones, and neither them nor a unit while they don't", async () => {
+test("one sensor in other degrees is silent alone, and with it a unit's number, which nothing then says the degrees of; no alarm comes for it", async () => {
   const x = await setup(JSON.stringify({ ...LIST, read: [...LIST.read, { k: "loft_t", name: "Zebra loft", kind: "temp" }, DAMP] })), d = await x.add(A), past = { den_t: { m5: Array(573).fill(70) }, loft_t: { m5: Array(573).fill(21) }, hall_h: { m5: ONE } };
-  const now = async (loft: string, den = "\u00b0F") => {
-    const p = JSON.parse(wire(x.s.now, [...BOTH, ["loft_t", "temp", 21], ["hall_h", "humid", 41]], past)); p.read[0].unit = den; p.read[2].unit = loft;
+  for (let i = 0; i < 12; i++) {
+    const p = JSON.parse(wire(x.s.now, [...BOTH, ["loft_t", "temp", 21], ["hall_h", "humid", 41]], past)); p.read[2].unit = "\u00b0C";
     const got = postOf(JSON.stringify(p), x.s.now); if (typeof got === "string") throw new Error(got);
-    x.page.take(got); await x.look(x.page, 15 * MIN);
-    const h = await x.open(d); return [h.deg, h.reads.map((r) => r.val), h.reads.map((r) => r.qs.some((v) => v !== null))];
-  };
-  expect(await now("\u00b0F")).toEqual([undefined, [70, 68, 21, 41], [true, false, true, true]]);
-  expect(await now("\u00b0C")).toEqual([undefined, [null, null, null, 41], [false, false, false, true]]);
-  expect(await now("\u00b0C", "\u00b0C")).toEqual([undefined, [70, 68, 21, 41], [true, false, true, true]]);
-  // The past held is in the degrees of then, so it is left out once they change.
-  const p = JSON.parse(wire(x.s.now, BOTH, null)), got = postOf(JSON.stringify(p), x.s.now) as Post;
-  x.page.take(got); await x.look(x.page, 15 * MIN);
-  const h = await x.open(d); expect([h.reads[0].val, h.reads[0].qs.every((v) => v === null)]).toEqual([70, true]);
+    x.page.take(got); await x.look(x.page, 5 * MIN);
+  }
+  const { reads } = await x.open(d);
+  expect([reads.map((r) => r.val), reads.map((r) => r.qs.some((v) => v !== null)), x.alarms.raised]).toEqual([[70, null, null, 41], [true, false, false, true], []]);
+});
+
+test("a list with a temperature or a unit and no degrees is not whole; one with neither needs none", async () => {
+  const { deg: _, ...BARE } = LIST;
+  for (const read of [LIST.read, LIST.read.slice(0, 1), LIST.read.slice(1)]) for (const deg of [undefined, null, "K"]) {
+    const x = await setup(JSON.stringify({ ...BARE, deg, read })); await x.add(A);
+    for (const _ of minutes(25)) { x.say(); await x.look(x.page, MIN); }
+    expect([x.s.puts, x.alarms.raised, x.told.length, x.told[0].includes("no deg that is F or C")]).toEqual([0, [HOUSE_BROKEN], 1, true]);
+  }
+  const y = await setup(JSON.stringify({ ...BARE, read: [DAMP] })), d = await y.add(A);
+  y.say([["hall_h", "humid", 41]]); await y.look(y.page, 15 * MIN); expect([(await y.open(d)).reads[0].val, y.told]).toEqual([41, []]);
+  // The last whole list goes on while the record's names none.
+  const z = await setup(), e = await z.add(A); z.s.text = JSON.stringify(BARE);
+  for (const _ of minutes(25)) { z.say(); await z.look(z.page, MIN); }
+  expect([(await z.open(e)).reads[0].val, z.told.length, z.alarms.raised]).toEqual([70, 1, []]);
+});
+
+test("his home itself in other degrees: no temperature shows and he is told once after 20 minutes, the rest goes on, and it ends when they are right", async () => {
+  const x = await setup(JSON.stringify({ ...LIST, read: [...LIST.read, DAMP] })), d = await x.add(A), past = { den_t: { m5: ONE }, hall_h: { m5: ONE } };
+  const run = async (n: number, unit: string | null, at?: number) => { for (let i = 0; i < n; i++) {
+    const p = JSON.parse(wire(x.s.now, [["den_t", "temp", 21, undefined, at], BOTH[1], ["hall_h", "humid", 41]], past)); p.read[0].unit = unit;
+    const got = postOf(JSON.stringify(p), x.s.now); if (typeof got === "string") throw new Error(got);
+    if (unit) x.page.take(got); await x.look(x.page, 5 * MIN);
+  } };
+  await run(6, "\u00b0F"); await run(4, "\u00b0C"); await run(1, "\u00b0F"); await run(4, "\u00b0C"); expect(x.alarms.raised).toEqual([]);
+  await run(8, "\u00b0C"); expect([x.alarms.raised, (await x.open(d)).reads.map((r) => r.val), x.logs.filter((l) => l.includes("in other degrees than deg in")).length]).toEqual([[HOUSE_DEGREES], [null, null, 41], 1]);
+  // Silence unsays nothing; the first right one does.
+  const { cleared } = x.alarms; await run(24, null); expect([x.alarms.raised, x.alarms.cleared]).toEqual([[HOUSE_DEGREES], cleared]);
+  await run(1, "\u00b0F"); expect(x.alarms.cleared).toBe(cleared + 1);
+  await run(3, "\u00b0F"); expect((await x.open(d)).reads.map((r) => r.val)).toEqual([21, 68, 41]);
+  // Posts that stopped before the 20 minutes, and a dead sensor's old word, are no such thing.
+  await run(1, "\u00b0C"); await run(24, null); await run(12, "\u00b0C", x.s.now - 13 * HOUR); expect(x.alarms.raised).toEqual([HOUSE_DEGREES]);
+});
+
+test("what is wrong with the past is said once while it lasts, not again with each history", async () => {
+  const x = await setup(); await x.add(A);
+  const run = async (hot: number) => { for (let i = 0; i < 12; i++) { x.say([DEN], x.page, i % 3 ? null : { den_t: { m5: [...ONE, ...Array(hot ? hot + i : 0).fill(9e9)], day: hot ? [[NOW - DAY + i * MIN, 60, 70, 65]] : [] } }); await x.look(x.page, 5 * MIN); } };
+  const said = () => ["of the past values sent can't be", "of the past days sent start at no midnight"].map((w) => x.logs.filter((l) => l.includes(w)).length);
+  await run(2); expect(said()).toEqual([1, 1]);
+  await run(0); await run(2); expect(said()).toEqual([2, 2]);
 });
 
 test("no list and nothing ever set up is quiet; once anything is, a list that can't be used is told", async () => {
@@ -583,5 +617,8 @@ test("the App: wired once, no way to the house, no port to the home network, and
   const text = (...a: string[]) => Bun.spawnSync(["bash", join(import.meta.dir, "../rootfs/opt/cain/notice.sh"), "text", ...a]).stdout.toString();
   for (const cause of [HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, HOUSE_BROKEN, HOUSE_BLANK])
     expect(text("site-house", cause)).toBe(`Your site's home readings aren't updating\nIt still shows them as of its last update (${cause}). The App keeps trying, and you hear once it works again.\n`);
+  // His other readings go on then, so neither he nor Cain is told that nothing does.
+  expect(text("site-house", HOUSE_DEGREES)).toBe(`Your site shows no temperatures from your home\nIt leaves them out so none is wrong (${HOUSE_DEGREES}). The rest goes on. Cain knows, and you hear once they are back.\n`);
+  expect([houseLine(HOUSE_DEGREES).includes("aren't updating"), houseLine(HOUSE_BLANK).includes("aren't updating")]).toEqual([false, true]);
   expect(HOUSE.path).toBe("/readings");
 });

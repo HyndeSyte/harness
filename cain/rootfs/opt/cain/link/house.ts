@@ -9,14 +9,14 @@
 //   so with units alone a post is enough. Only a site that holds no page gets one without. Posts that go on coming with no
 //   history raise the page's own alarm.
 // - What came before never makes a reading look current: its own time and value now decide that alone. A gap stays null.
-// - A temperature shows only in the page's degrees, and a unit's only when a listed temperature in the same post is in them
+// - A temperature shows only in the list's degrees, and a unit's only when a listed temperature in the same post is in them
 //   and none is in others. What the unit is doing shows either way.
 // - It goes once in each quarter hour of the clock, whether or not anything changed or came: when it goes says nothing
 //   of the house. Only a removed device is shut out at once.
 // - A list that was whole once is kept for a restart, and stands until the record has another whole one.
 // - When no reading on the list says anything for 30 minutes the page says so, or shows its own age, and no alarm is sent for
-//   it. No list, no port or secret, posts that all are refused, none with a history, or an error of this code's own, for 20
-//   minutes: the page's own alarm. A house never set up is quiet.
+//   it. No list, no port or secret, posts that all are refused, none with a history, no temperature in the list's degrees, or an
+//   error of this code's own, for 20 minutes: the page's own alarm. A house never set up is quiet.
 // - Nothing logged or passed on holds a name, a key or a reading.
 // How a parcel goes, is tried again, and shuts out a removed device is the calendar's own code (calendar.ts, SealedSender).
 import { isMoment, momentOf } from "../surface/shared/calendar";
@@ -43,14 +43,16 @@ export const HOUSE_UNSURE = "it can't be told whether a device that left your li
 export const HOUSE_LATE = "an update hasn't gone through for 30 minutes";
 export const HOUSE_BROKEN = "they can't be put together at home";
 export const HOUSE_BLANK = "your home sends readings but no history";
+export const HOUSE_DEGREES = "your home sends temperatures in other degrees than your list";
 // What the log says of each, once while it lasts.
 const LINES: Readonly<Record<string, string>> = {
   [OWN]: "", [SHUT]: "nothing his home sends can be taken: the port or the secret for it isn't there",
   [REFUSED]: "all his home has sent for 20 minutes was refused: the line on readings not taken says why. A post to a wrong path is only in that line, and one to a wrong address or port only in Home Assistant's own log",
   [REFUSED_LAST]: "nothing has come from his home since the last posts, which were refused: Home Assistant's automation that sends the readings, or its log, says why",
   [HOUSE_BLANK]: "his home sends readings but no history for any on the list, so the page from before this start stays: Home Assistant's statistics, or a line here on readings left out, say why",
+  [HOUSE_DEGREES]: `every temperature his home sends is in other degrees than deg in ${HOUSE_FILE}, so none shows, nor a unit's; the rest goes on`,
 };
-export const houseLine = (cause: string) => `The readings of his home on his site aren't updating: ${cause}. Your App tells him that itself. The Cain App's log says why (lines with "his home's readings on his site"); log a Build item with what it says unless one is open.`;
+export const houseLine = (cause: string) => cause === HOUSE_DEGREES ? `His site shows no temperatures: ${cause}. Your App tells him that itself. Put deg in ${HOUSE_FILE} right if it is his home's degrees that changed.` : `The readings of his home on his site aren't updating: ${cause}. Your App tells him that itself. The Cain App's log says why (lines with "his home's readings on his site"); log a Build item with what it says unless one is open.`;
 // The list or its copy, or why it can't be read: NONE only when nothing has its name.
 export const readHouse = (path: string): Uint8Array | string => (isGone(path) ? NONE : readNoFollow(path, HOUSE_FILE_MAX));
 // The page, or nothing when it can't be set up. The rest of the link goes on, and so does each way of saying so.
@@ -87,7 +89,6 @@ const PAGE: Page<House> = {
 export interface Said {
   heard: number | null;                            // the last post in which one of them said something current
   on: number;                                      // when that came, by the steady clock
-  deg?: "F" | "C";                                 // the page's degrees: the list's, else those all temperatures last came in
   now: Map<string, Heard>;                         // as of the last post
   spoke: Map<string, { kind: Heard["kind"]; at: number }>;   // when each last said anything
   past: Map<string, Before>;                       // each one's last history with anything to show
@@ -122,7 +123,7 @@ function frameOf(tz: string, now: number) {
 }
 // The house as his devices get it, in the list's order.
 export function pageOf(said: Said, list: HouseList, now: number, made: string): House {
-  const { q0, d0, dayOf } = frameOf(list.tz, now), shown = Math.max(now, Date.parse(made)), deg = list.deg ?? said.deg;
+  const { q0, d0, dayOf } = frameOf(list.tz, now), shown = Math.max(now, Date.parse(made)), { deg } = list;
   const heard = said.heard === null ? null : Math.min(said.heard, now), quiet = heard === null || now - heard >= QUIET_MS;
   const of = <T extends { kind: string; deg?: "F" | "C" }>(x: T | undefined, item: HouseItem) => (x && x.kind === item.kind && (!x.deg || x.deg === deg) ? x : null);
   const reads = list.read.map((item): HouseRead => {
@@ -167,6 +168,7 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
   private slot: number;                            // the quarter hour that is done
   private home: Said = { heard: null, on: 0, now: new Map(), spoke: new Map(), past: new Map() };
   private began: number;                           // this start, by the steady clock
+  private others = false;                          // of the temperatures in it that say something current, none was in the list's degrees
   private fed: number | null = null;               // when a post was last taken since the start, by that clock
   private notes: Record<string, number> = {};
   constructor(d: HouseDeps) {
@@ -187,8 +189,7 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
     let { odd } = post, off = list ? post.read.size : 0;
     const past = new Map<string, Before>(), frame = frameOf(list?.tz ?? "UTC", now), degs = new Set<"F" | "C">();
     for (const { k, kind } of list?.read ?? []) { const h = post.read.get(k); if (kind === "temp" && h?.kind === kind && h.deg) degs.add(h.deg); }
-    const deg = list?.deg ?? (degs.size === 1 ? [...degs][0] : undefined), sure = degs.size > 0 && [...degs].every((d) => d === deg);
-    if (degs.size) said.deg = deg;
+    const deg = list?.deg, sure = degs.size > 0 && [...degs].every((d) => d === deg), speak = new Set<boolean>();   // speak: those in its degrees, or not
     said.now = new Map();
     for (const { k, kind } of list?.read ?? []) {
       let h = post.read.get(k);
@@ -196,6 +197,7 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
       if (old) past.set(k, old);
       if (h?.kind !== kind) continue;
       off--;
+      if (h.deg && h.said && !isStale(kind, momentOf(h.at), now)) speak.add(h.deg === deg);
       if (h.deg && h.deg !== deg) { odd++; continue; }
       // A unit's number comes without its degrees: only a temperature beside it can say what they are.
       if (kind === "unit") { if (sure) h = { ...h, deg }; else { if (h.val !== null) odd++; h = noNumber(h); } }
@@ -206,14 +208,17 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
       said.spoke.set(k, { kind, at: h.at });
       if (!isStale(kind, momentOf(h.at), now)) { said.heard = post.at; said.on = this.d.steady(); }
     }
-    said.past = past;
-    if (post.past) this.note(frame.skew(), "of the past days sent start at no midnight of the list's time zone, so they are left out");
+    said.past = past; this.others = speak.has(false) && !speak.has(true);
+    if (post.past) this.note(post.wildPast, "of the past values sent can't be what their kind says, or come from a later time than their post, so they are left out", true);
+    if (post.past) this.note(frame.skew(), "of the past days sent start at no midnight of the list's time zone, so they are left out", true);
     this.note(off, "of the readings sent aren't on the record's list, so they are dropped");
     this.note(post.wild, "of the values sent can't be what their kind says, or come from a later time than their post, so they are left out");
     this.note(odd, "of the readings sent come from another sort of device than their kind's, or in degrees the page isn't in, or are a unit's number with no temperature on the list beside it to say its degrees, so they are left out");
   }
-  private note(n: number, what: string): void {
-    if ((this.notes[what] ?? 0) !== n && n) this.log(`${n} ${what}`);
+  // `once`: for the past, whose count moves as it goes by, so only its start is said.
+  private note(n: number, what: string, once = false): void {
+    const was = this.notes[what] ?? 0;
+    if (n && (once ? !was : was !== n)) this.log(`${n} ${what}`);
     this.notes[what] = n;
   }
   // Every minute, and at the start. `shut`: why nothing his home sends can be taken now, or "". `refused`: when the last of the posts
@@ -222,10 +227,12 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
     let why = OWN;
     try {
       const own = this.step(), no = shut || (refused === null ? "" : this.d.steady() - refused <= REFUSED_GAP_MS ? REFUSED : REFUSED_LAST);
-      why = own && own !== HOUSE_BLANK ? own : (!this.never() && no) || own;
+      why = own && own !== HOUSE_BLANK ? own : (!this.never() && no) || (this.degrees() ? HOUSE_DEGREES : own);
     } catch { /* counted below; its own words might hold a reading */ }
     try { this.stand(why); } catch { this.log("couldn't raise the alarm"); }
   }
+  // Whether posts come with temperatures and none in the list's degrees. The page goes on without them. A silence after he was told unsays nothing.
+  private degrees(): boolean { return this.others && this.fed !== null && (this.out || this.d.steady() - this.fed <= REFUSED_GAP_MS); }
   // Why no page can be made now, or "".
   private step(): string {
     this.readList();
@@ -268,7 +275,7 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
       if (!told && !had && now - this.since < BROKEN_MS) return;
       if (LINES[why] && !this.logged.has(why)) { this.logged.add(why); this.log(LINES[why]); }
       if (told) return;
-      this.out = this.ends = true; this.cause = why === HOUSE_BLANK ? HOUSE_BLANK : HOUSE_BROKEN;
+      this.out = this.ends = true; this.cause = why === HOUSE_BLANK || why === HOUSE_DEGREES ? why : HOUSE_BROKEN;
       this.d.alarm(this.cause);
       return;
     }
@@ -319,5 +326,7 @@ function listOf(text: string): { list: HouseList; left: string[] } | string {
   try { f = JSON.parse(text); } catch { return "not JSON"; }
   const got = houseList(f);
   if (!got) return "not a list of readings with its v, tz and read";
+  // Without its degrees a temperature could be shown as what it isn't, and the posts can't say which are right.
+  if (!got.list.deg && got.list.read.some((r) => r.kind === "temp" || r.kind === "unit")) return "it has a temperature or a unit, and no deg that is F or C";
   return !got.list.read.length && got.left.some((l) => l.startsWith("read[")) ? `nothing in it can be used: ${got.left[0]}` : got;
 }

@@ -341,9 +341,10 @@ network; no port is opened to your home network. It takes a post only from Home 
 secret, at most one a minute and 257 KB, in one fixed shape. Doors, locks, motion, who is home, cameras and lights are refused
 in the code, whatever the list says, and a reading counts, now and before, only if Home Assistant has its device down as what
 its kind says: a temperature sensor in °F or °C, a humidity sensor in %, a power sensor in W, an energy sensor in kWh, or a
-heating and cooling unit. If the list says which degrees (`deg`), a temperature in the other counts as silent; if it doesn't,
-all do while a post has both sorts. A unit's own number comes with no degrees, so it shows only when a temperature on the list,
-in the same post, says which they are. What the unit is doing shows either way.
+heating and cooling unit. A temperature in other degrees than the list's (`deg`) counts as silent, and only that one. A unit's
+own number comes with no degrees, so it shows only when a temperature on the list, in the same post, is in the list's and none
+is in the other. What the unit is doing shows either way. If Home Assistant itself is switched to the other degrees, every
+temperature is silent until `deg` is changed too, and after 20 minutes that is the alarm `sitehouse`.
 Any post from that address gets an empty 204, taken or not and whatever its secret, since Home Assistant would log a refused one
 whole; one with a wrong secret is counted and never read. Everything else gets an empty 404. So what was refused shows only in the
 App's own log, by number and reason, never what it held.
@@ -355,9 +356,13 @@ here, and one Home Assistant couldn't write is never sent: both are only in Home
 - `past` is what Home Assistant's own statistics have, and may be left out. `m5` is a value for each 5 minutes from `from` on,
   null for a gap: the mean, or where a meter stood. `day` is a row for each day: when it began, in seconds since 1970, then its
   low, high and mean, or where the meter stood at its end. A unit has none. A day on which a meter fell shows no number.
-- The list of readings, with their names and rooms, is `state/house.json` in your record. What isn't on it is dropped. The
-  last whole one is kept as `/data/link/house-list.json`, only what was checked of it, and stands while the record's can't be
+- The list of readings, with their names and rooms, is `state/house.json` in your record. What isn't on it is dropped. A list
+  with a temperature or a unit must have `deg`, `"F"` or `"C"`: without it the list is not whole. The last whole one is kept as `/data/link/house-list.json`, only what was checked of it, and stands while the record's can't be
   used; Cain is told.
+- An `energy` reading must be a meter that only counts up, never one for today's or this month's energy. The App takes a day as
+  the meter's rise since the day before, so one that starts again each day shows wrong days, and nothing in a post tells them apart.
+- After Home Assistant restarts, a dead sensor's old number can look current for up to the hours below, since some devices'
+  last value is put back with the restart's time on it.
 - Each reading comes with the time its device last reported. One past 12 hours old (temperature, humidity) or a day old
   (the rest) shows as not heard from, whatever its past says. So does one stamped over 5 minutes later than its post.
 - The secret is `/data/link/house-key`. The App makes it, shows it nowhere, and only root can read it. It goes into Home

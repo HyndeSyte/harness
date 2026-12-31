@@ -380,7 +380,9 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     site-list) T="Your site's list of open things isn't updating"
       M="It still shows them as of its last update${c}. The App keeps trying, and you hear once it works again." ;;
     site-house) T="Your site's home readings aren't updating"
-      M="It still shows them as of its last update${c}. The App keeps trying, and you hear once it works again." ;;
+      M="It still shows them as of its last update${c}. The App keeps trying, and you hear once it works again."
+      case "$c" in *"in other degrees than your list"*) T="Your site shows no temperatures from your home"
+        M="It leaves them out so none is wrong${c}. The rest goes on. Cain knows, and you hear once they are back." ;; esac ;;
     reminders-off) T="Reminders may still be on"
       M="Your site hasn't confirmed they're off yet, so some can still come. You hear when it has." ;;
     reminder-missed) T="Your phone hasn't confirmed a reminder"
