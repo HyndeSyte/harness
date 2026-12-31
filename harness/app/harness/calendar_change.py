@@ -2035,6 +2035,8 @@ class CalendarChange:
             shown = self._print_of(x, raw)
             if shown is not None:
                 b["print"] = shown
+            if x.calendar == "family" and ics_edit.people(getattr(x.raw, "data", "") or ""):
+                b["guests"] = True       # his site changes none of these (site_change._exact); the write reads for them again
             if x.ended and x.calendar == "family" and x is not f:
                 # 0.26.3, round 2: an ended copy is checked by its own step just before its delete (_ended_read),
                 # so a change to it since the card leaves it there and never stops the Gmail removal he approved.
