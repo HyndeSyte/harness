@@ -398,6 +398,20 @@ describe("a phone: one yes until 4:00 AM", () => {
     reload();
     expect(locked()).toBe(true);
   });
+  test("what is stored can't be taken away: it still shuts at 4:00 AM, and when the device is no longer his", async () => {
+    const stuck = jest.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+      throw new Error("no");
+    });
+    await phone();
+    wait(FOUR - Date.now());
+    expect(locked()).toBe(true);
+    await press();
+    expect(locked()).toBe(false);
+    mockDoor = { ...mockDoor, lock: null };
+    again!();
+    expect(locked()).toBe(true);
+    stuck.mockRestore();
+  });
   test.each<[string, Holder | null]>([["is taken off his list", null], ["is another one", { ...PHONE, device: "two" }], ["has another passkey", { ...PHONE, passkey: "other" }]])("the device %s while it is open, phone or computer: shut at once, and the old yes never counts again", async (_, next) => {
     await phone();
     for (const lock of [next, PHONE, { ...PHONE, free: true }, next]) {
@@ -538,6 +552,23 @@ describe("the latest time the clock has shown", () => {
     seen = "visible";
     reload();
     expect(locked()).toBe(shuts);
+  });
+  test("a clock that ran fast for a while and was put right: loaded again it is still open", async () => {
+    await phone();
+    jest.setSystemTime(NINE.getTime() + 3 * 3600_000);
+    wait(60_000);
+    jest.setSystemTime(NINE.getTime() + 120_000);
+    wait(15_000);
+    reload();
+    expect(locked()).toBe(false);
+  });
+  test("set back while the page is open, its own clock lowers nothing: loaded again it is shut", async () => {
+    await phone();
+    wait(13 * 3600_000);
+    jest.setSystemTime(NINE.getTime() + 60_000);
+    wait(15_000);
+    reload();
+    expect(locked()).toBe(true);
   });
   test("it is written once a minute at most", async () => {
     await phone();

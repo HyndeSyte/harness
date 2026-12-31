@@ -137,18 +137,23 @@ function stored(of: Holder | null): Partial<Yes> | null {
     return null;
   }
 }
+// Where it can't be taken away the page shuts all the same.
 function drop(of: Holder | null) {
-  if (stored(of)) localStorage.removeItem(LOCK_KEY);
+  try {
+    if (stored(of)) localStorage.removeItem(LOCK_KEY);
+  } catch {}
 }
 function kept(of: Holder | null): number | null {
   const { at, seen } = stored(of) ?? {};
   if (typeof at !== "number" || typeof seen !== "number" || !Number.isSafeInteger(at)) return null;
   return lasts(at, Date.now()) && Date.now() >= seen - BACK_MS ? at : null;
 }
-// The clock has shown this time: a yes from before it can't be had back by setting the clock back.
-function saw(every: number) {
+// The clock has shown this time: a yes from before it can't be had back by setting the clock back. One well ahead of both
+// clocks (steady is the page's own) is from a clock that ran fast and was put right: it is lowered, or a page loaded anew would ask.
+function saw(every: number, steady = Infinity) {
   const was = stored(holder);
-  if (holder && yes && was?.at === yes.at && Date.now() - (was.seen ?? 0) >= every) keep({ at: yes.at, seen: Date.now(), device: holder.device, passkey: holder.passkey });
+  const seen = was?.seen ?? 0;
+  if (holder && yes && was?.at === yes.at && (Date.now() - seen >= every || seen - BACK_MS > Math.max(Date.now(), steady))) keep({ at: yes.at, seen: Date.now(), device: holder.device, passkey: holder.passkey });
 }
 
 export type State = "shut" | "asking" | "failed" | "open";
@@ -191,7 +196,7 @@ function settle() {
     const steady = yes.at + performance.now() - yes.steady;
     if (lasts(yes.at, Date.now()) && lasts(yes.at, steady)) {
       timer = setTimeout(settle, Math.min(LOOK_MS, endOf(yes.at) - Math.max(Date.now(), steady)));
-      return saw(SEEN_MS);
+      return saw(SEEN_MS, steady);
     }
   }
   const at = kept(holder);
