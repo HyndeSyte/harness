@@ -1,10 +1,11 @@
-// Answering from the site, as drawn: the one-time set-up ("Answer from here"), a row's choice buttons and
+// Answering from the site, as drawn: the one-time set-up ("Set up this device"), a row's choice buttons and
 // its answer's line, "Clear these" for a choice several rows offer, and the lines of answers whose rows have
 // left. Plain words only; every control is at least 44 points tall (Press).
 import { StyleSheet, View } from "react-native";
 import { batchGroups, gone, rowStatus, statusOf, type Enrollment, type Group } from "../answers";
 import { useAnswering, type Answering } from "../answering";
 import type { AnswerResult, Row } from "../snapshot";
+import { lockNow, useLock } from "../lock";
 import { RADIUS, TAP_MAIN, elevate, useTheme } from "../theme";
 import { Press } from "./Press";
 import { T } from "./Text";
@@ -27,7 +28,7 @@ const WAITING_LINES: Record<Exclude<Enrollment, "yours">, string> = {
 // Whether the card has anything to show: it has nothing on a device that is added, or while that is still being read.
 export const settable = (a: Pick<Answering, "phase" | "enrollment">) => a.phase === "none" || a.phase === "busy" || (a.phase === "waiting" && !!a.enrollment);
 
-export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "Answer from here", to }: { rows: readonly Row[]; force?: boolean; id?: string; noneLine?: string; go?: string; to?: string }) {
+export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "Set up this device", to }: { rows: readonly Row[]; force?: boolean; id?: string; noneLine?: string; go?: string; to?: string }) {
   const theme = useTheme();
   const a = useAnswering();
   if (a.phase === "waiting" && a.enrollment) {
@@ -105,13 +106,14 @@ function HomeTip({ id }: { id: string }) {
   );
 }
 
-// A row's buttons and its answer's line. Nothing at all for a row with no offer, or on a device that
-// can't answer here.
+// A row's buttons and its answer's line. Nothing at all for a row with no offer, while the lock is shut
+// (asked again at the tap), or on a device that can't answer here.
 export function RowAnswer({ row, results, now }: { row: Row; results?: readonly AnswerResult[]; now: Date }) {
   const theme = useTheme();
   const a = useAnswering();
+  const open = useLock() === "open";
   const offer = row.offer;
-  if (!offer || a.phase === "off") return null;
+  if (!offer || !open || a.phase === "off") return null;
   const id = offer.card;
   const st = rowStatus(row, a.pending, results, now);
   const buttons = a.phase === "ready" && (!st || st.status.open);
@@ -122,7 +124,7 @@ export function RowAnswer({ row, results, now }: { row: Row; results?: readonly 
           {offer.choices.map((c, i) => (
             <Press
               key={c.label}
-              onPress={() => a.choose(row, i)}
+              onPress={() => void (lockNow() !== "open" || a.choose(row, i))}
               label={c.label}
               hint={c.strong ? "Asks for Face ID or Windows Hello, then answers" : "Answers this"}
               testID={`wait-${id}-choice-${i}`}
@@ -172,13 +174,11 @@ function clearGroups(rows: readonly Row[], pending: Answering["pending"], result
 }
 
 // "Clear these": a choice two or more rows offer (an ordinary one, never one that needs Face ID), sent for
-// all of them with one tap. Only rows whose buttons show are counted.
-export function ClearCard({ rows, results, now }: { rows: readonly Row[]; results?: readonly AnswerResult[]; now: Date }) {
+// all of them with one tap. Only rows whose buttons show are counted, and none while the lock is shut.
+function ClearCard({ rows, results, now }: { rows: readonly Row[]; results?: readonly AnswerResult[]; now: Date }) {
   const theme = useTheme();
   const a = useAnswering();
-  if (a.phase !== "ready") return null;
   const groups = clearGroups(rows, a.pending, results, now);
-  if (!groups.length) return null;
   return (
     <View role="group" aria-label="Clear these" testID="answer-clear" style={[styles.card, elevate(theme, 2)]}>
       <T variant="lede">Clear these</T>
@@ -186,7 +186,7 @@ export function ClearCard({ rows, results, now }: { rows: readonly Row[]; result
         {groups.map((g, i) => (
           <Press
             key={g.label}
-            onPress={() => a.clear(g)}
+            onPress={() => void (lockNow() !== "open" || a.clear(g))}
             label={`${g.label} on all ${g.members.length}`}
             hint={`Answers ${g.label} on ${g.members.length} cards at once`}
             testID={`answer-clear-${i}`}
@@ -201,10 +201,12 @@ export function ClearCard({ rows, results, now }: { rows: readonly Row[]; result
   );
 }
 
-// Answers sent from here whose rows have left (answered, or gone), each with its line, for a little while.
+// Answers sent from here whose rows have left (answered, or gone), each with its line, for a little while. While the
+// lock is shut each says only how it went, in words of this page's own: a refusal's can hold an amount.
 export function AnsweredCard({ rows, results, now }: { rows: readonly Row[]; results?: readonly AnswerResult[]; now: Date }) {
   const theme = useTheme();
   const a = useAnswering();
+  const open = useLock() === "open";
   if (a.phase === "off") return null;
   const list = gone(rows, a.pending, now);
   if (!list.length) return null;
@@ -214,13 +216,13 @@ export function AnsweredCard({ rows, results, now }: { rows: readonly Row[]; res
         Answered here
       </T>
       {list.map((p) => {
-        const s = statusOf(p, results, now);
+        const s = statusOf(p, results, now, !open);
         return (
           <View key={p.nonce} style={styles.note} testID={`answered-${p.card}`}>
-            <T variant="subhead" numberOfLines={2}>
-              {p.text}
+            <T variant="subhead">
+              {open ? p.text : "An answer of yours"}
             </T>
-            <T variant="subheadStrong" color={s.done ? theme.ok : theme.muted} role="status">{`${p.label} · ${s.text}`}</T>
+            <T variant="subheadStrong" color={s.done ? theme.ok : theme.muted} role="status">{open ? `${p.label} · ${s.text}` : s.text}</T>
           </View>
         );
       })}
@@ -236,23 +238,30 @@ export function AnswerBlock({
   now,
   clear,
   gapBelow,
+  locked,
+  setup: asks = true,
+  to = "Set this device up once to open what is locked.",
 }: {
   rows: readonly Row[];
   results?: readonly AnswerResult[];
   now: Date;
   clear?: boolean;
   gapBelow?: boolean;
+  locked?: boolean; // the page holds some back, and what opens them is this set-up
+  setup?: boolean; // false: the box of what is locked asks for it instead
+  to?: string; // what locked says it is for
 }) {
   const a = useAnswering();
+  const open = useLock() === "open";
   if (a.phase === "off" || a.phase === "loading") return null;
-  const setup = (a.phase === "waiting" && !!a.enrollment) || ((a.phase === "none" || a.phase === "busy") && offered(rows));
+  const setup = asks && ((a.phase === "waiting" && !!a.enrollment) || ((a.phase === "none" || a.phase === "busy") && (locked || offered(rows))));
   const notes = gone(rows, a.pending, now).length > 0;
-  const clearable = !!clear && a.phase === "ready" && clearGroups(rows, a.pending, results, now).length > 0;
+  const clearable = !!clear && open && a.phase === "ready" && clearGroups(rows, a.pending, results, now).length > 0;
   if (!setup && !notes && !clearable) return null;
   return (
-    <View style={[styles.block, gapBelow ? { marginBottom: 10 } : null]} testID="answer-block">
-      <SetupCard rows={rows} />
-      {clear ? <ClearCard rows={rows} results={results} now={now} /> : null}
+    <View style={[styles.block, gapBelow ? { marginTop: 18, marginBottom: 10 } : null]} testID="answer-block">
+      {setup ? <SetupCard rows={rows} force={locked} noneLine={locked ? to : undefined} /> : null}
+      {clearable ? <ClearCard rows={rows} results={results} now={now} /> : null}
       <AnsweredCard rows={rows} results={results} now={now} />
     </View>
   );

@@ -23,10 +23,9 @@ import { thingHash } from "../record/things";
 import { type Act, ACT_SAID, type ActSaid, actSet, actShown, UNDO_DAYS } from "../surface/shared/act";
 import { momentOf } from "../surface/shared/calendar";
 import { canonical } from "../surface/shared/canonical";
-import { cleanLife } from "../surface/shared/life";
 import { dayAt } from "../surface/shared/sealed";
 import { writeSynced } from "./auth";
-import { keyOf, listOf } from "./life";
+import { asSent, keyOf, listOf } from "./life";
 
 export const ACT_TRIES = 3;                          // times the thing is read again after the file moved under a try
 export const ACT_WAIT_MS = 12_000;                   // how long one go waits for the keeper: it looks every 2 seconds
@@ -127,14 +126,14 @@ export class SiteActs {
     const list = text !== null && key ? listOf(text, key, now) : null;
     if (!list || typeof list === "string") return { retry: "his list in the record can't be read" };
     const all = (JSON.parse(text!) as { things: unknown[] }).things;
-    const raw = all.find((x): x is Raw => isRaw(x) && keyOf(key!, String(x.id)) === t.k), thing = cleanLife(list).list.things.find((x) => x.k === t.k);
+    const raw = all.find((x): x is Raw => isRaw(x) && keyOf(key!, String(x.id)) === t.k), thing = asSent(list).list.things.find((x) => x.k === t.k);
     if (!raw || !thing) return { end: "gone" };
     const base = thingHash(raw), op = { op: "thing", item: String(raw.id), base, act: t.act, at: t.at };
     if (t.act === "undo") {
       const was = this.load()[t.undoes!], from = was?.before;
       if (!from || !was.after || was.k !== t.k || !(this.d.now() - was.at <= UNDO_DAYS * 86_400_000)) return { end: "not" };
       if (was.after.now !== base) return { end: "changed" };
-      // `moved` always, so the thing is as it was to the last field.
+      // `moved` always, so the thing is as it was to the last field, but for a mark a tap took off (`shows`): no tap sets one.
       const set = Object.fromEntries(SITE_SETS.filter((f) => f === "moved" || !same(from[f], raw[f])).map((f) => [f, from[f] ?? null]));
       return { op: { ...op, set, ...(was.after.row ? { row: was.after.row } : {}) }, before: raw };
     }

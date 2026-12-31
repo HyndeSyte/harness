@@ -7,15 +7,16 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SiteActs, ACT_KEEP_MS, ACT_READ_MS } from "../rootfs/opt/cain/link/act";
-import { keyOf, listOf } from "../rootfs/opt/cain/link/life";
+import { asSent, keyOf, listOf } from "../rootfs/opt/cain/link/life";
 import { SiteAnswers, SiteStore, siteWhy, TAP_NOT_SENDER } from "../rootfs/opt/cain/link/site";
 import { cycle } from "../rootfs/opt/cain/record/main";
+import { stamped } from "../rootfs/opt/cain/record/marks";
 import { takenName } from "../rootfs/opt/cain/record/site";
 import { ACT_SAID, ACT_TEXT, type ActOn, signAct, type SignedAct, UNDO_DAYS } from "../rootfs/opt/cain/surface/shared/act";
 import { DEVICE_LAPSE_MS, deviceIdOf, signWithDevice } from "../rootfs/opt/cain/surface/shared/answer";
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { momentOf } from "../rootfs/opt/cain/surface/shared/calendar";
-import { cleanLife } from "../rootfs/opt/cain/surface/shared/life";
+import { openLife, sealLife, type Thing } from "../rootfs/opt/cain/surface/shared/life";
 import { makeBoxPair, messageBytes, rawOf, sealMessage } from "../rootfs/opt/cain/surface/shared/talk";
 import { PENDING, T0, rig } from "./rig";
 
@@ -37,8 +38,8 @@ async function device(): Promise<Dev> {
   return { id: await deviceIdOf(raw), key: k.privateKey, b64: toBase64(raw), box, boxRaw: await rawOf(box.publicKey) };
 }
 
-async function home() {
-  const r = rig({ [P]: PENDING, [L]: LATER, [F]: JSON.stringify({ tz: "America/New_York", things: THINGS, duties: [] }, null, 1) + "\n" });
+async function home(things: { id: string }[] = THINGS) {
+  const r = rig({ [P]: PENDING, [L]: LATER, [F]: JSON.stringify({ tz: "America/New_York", things, duties: [] }, null, 1) + "\n" });
   cycle(r.cfg);
   const dir = mkdtempSync(join(tmpdir(), "cain-act-"));
   made.push(r.root, dir);
@@ -79,7 +80,15 @@ async function home() {
   const seen = (id: string) => {
     const key = store.key()!, l = listOf(file(), key, momentOf(h.now));
     if (typeof l === "string") throw new Error(l);
-    return cleanLife(l).list.things.find((x) => x.k === keyOf(key, id))!;
+    return asSent(l).list.things.find((x) => x.k === keyOf(key, id))!;
+  };
+  // The same thing by the whole road: sealed at home, opened on his device by the page's own code.
+  const opened = async (d: Dev, id: string): Promise<Thing> => {
+    const key = store.key()!, l = listOf(file(), key, momentOf(h.now));
+    if (typeof l === "string") throw new Error(l);
+    const o = await openLife(d.box.privateKey, inbox, d.id, await sealLife((await store.talk.key(false))!.priv, asSent(l).list, { [d.id]: d.boxRaw }, h.now));
+    if (typeof o === "string") throw new Error(o);
+    return o.things.find((x) => x.k === keyOf(key, id))!;
   };
   const sign = (d: Dev, on: ActOn, id: string, thing = seen(id)) => signAct(d.key, d.id, on, thing, new Date(h.now));
   const send = async (d: Dev, act: SignedAct) => {
@@ -97,7 +106,7 @@ async function home() {
     writeFileSync(join(r.cfg.queue, "a-cain.json"), JSON.stringify({ id: `c-${randomBytes(4).toString("hex")}`, from: "cain", kind: "change", summary: "a change", ops }));
     r.at(new Date(h.now)); cycle(r.cfg);
   };
-  return { r, h, store, dir, pin, seen, sign, send, tick, said, tap, thing, cain, queued, restart: () => { site = start(); },
+  return { r, h, store, dir, pin, seen, opened, sign, send, tick, said, tap, thing, cain, queued, restart: () => { site = start(); },
     text: (p: string) => readFileSync(join(r.cfg.dir, p), "utf8") };
 }
 type Home = Awaited<ReturnType<typeof home>>;
@@ -156,6 +165,66 @@ describe("a tap, from his device to the record and back", () => {
     const all = t.h.logs.join("\n");
     expect(all).toContain("a tap on his list (done): done");
     for (const w of ["P11", "gate", t.seen("P11").k]) expect(all).not.toContain(w);
+  }, 60_000);
+});
+
+describe("a tap and the mark of what may be seen while his page is locked", () => {
+  const [gate, , shed] = THINGS, all = <T extends object>(t: T, shows = "all") => stamped({ ...t, shows }) as T & { id: string; shows: string; shows_of: string };
+  test("a tap that changes the words takes the mark off, and taking it back never puts one on", async () => {
+    const t = await home([all(gate), all(shed, "name"), all({ ...gate, id: "P44", t: "Mend the pump", who: "wait", whom: "The maker" })]), d = await t.pin();
+    const p = await t.tap(d, { act: "pick", pick: "1" }, "N7");
+    expect([p.said, t.thing("N7").next, t.thing("N7").shows, t.thing("N7").shows_of]).toEqual(["applied", "The big one", undefined, undefined]);
+    expect((await t.tap(d, { act: "undo", undoes: p.act.t.nonce }, "N7")).said).toBe("applied");
+    const { moved: _, ...back } = t.thing("N7");
+    expect(back).toEqual(shed);
+    // Handed to Cain, who it waited on goes, and that was a word too.
+    expect((await t.tap(d, { act: "take" }, "P44")).said).toBe("applied");
+    expect([t.thing("P44").whom, t.thing("P44").shows]).toEqual([undefined, undefined]);
+    expect(t.thing("P11")).toEqual(all(gate));
+  }, 60_000);
+  test("done, later and back change no word: the mark stands, over the words it was set over", async () => {
+    const t = await home([all(gate), THINGS[1], all(shed)]), d = await t.pin(), marked = all(shed);
+    for (const on of [{ act: "later", day: dayOn(9) }, { act: "back" }, { act: "done" }, { act: "back" }] as ActOn[]) {
+      expect((await t.tap(d, on, "N7")).said).toBe("applied");
+      expect(t.thing("N7")).toMatchObject({ t: marked.t, choice: shed.choice, shows: "all", shows_of: marked.shows_of });
+      expect(t.seen("N7").shows).toBe("all");
+    }
+    const a = await t.tap(d, { act: "done" }, "P11");
+    expect((await t.tap(d, { act: "undo", undoes: a.act.t.nonce }, "P11")).said).toBe("applied");
+    const { moved: _, ...back } = t.thing("P11");
+    expect(back).toEqual(all(gate));
+  }, 60_000);
+  test("a thing whose mark is off already is his to tap, as his page had it: with none", async () => {
+    const t = await home([{ ...all(gate), about: "Other words" }, THINGS[1], { ...shed, shows: "name" } as typeof shed]), d = await t.pin();
+    expect([(await t.opened(d, "P11")).shows, (await t.opened(d, "N7")).shows]).toEqual([undefined, undefined]);
+    const a = await t.tap(d, { act: "done" }, "P11"), p = await t.tap(d, { act: "pick", pick: "0" }, "N7");
+    expect([a.said, p.said, t.thing("P11").shows, t.thing("N7").shows]).toEqual(["applied", "applied", undefined, undefined]);
+    expect((await t.tap(d, { act: "undo", undoes: a.act.t.nonce }, "P11")).said).toBe("applied");
+  }, 60_000);
+  test("a mark Cain sets or takes off after he looked is a change: the tap waits for a new look", async () => {
+    const t = await home(), d = await t.pin(), plain = await t.sign(d, { act: "done" }, "P11"), { proof: _, id: __, ...words } = gate;
+    t.cain([{ op: "thing", item: "P11", set: { shows: "all" }, over: words }]);
+    expect(t.thing("P11").shows).toBe("all");
+    const n = await t.send(d, plain), late = await t.sign(d, { act: "done" }, "P11");
+    await t.tick();
+    expect(t.said(n)).toBe(ACT_SAID.changed);
+    t.cain([{ op: "thing", item: "P11", set: { shows: null } }]);
+    const m = await t.send(d, late);
+    await t.tick();
+    expect([t.said(m), t.thing("P11").end]).toEqual([ACT_SAID.changed, undefined]);
+  }, 60_000);
+  test("his page holds the whole thing while it is locked: what it opened is what home compares, and a cut one is not", async () => {
+    const t = await home([gate, THINGS[1], all(shed, "name")]), d = await t.pin();
+    for (const [id, on] of [["P11", { act: "done" }], ["N7", { act: "pick", pick: "0" }]] as [string, ActOn][]) {
+      const whole = await t.opened(d, id);
+      const { can: _, choice: __, ...cut } = whole;
+      const n = await t.send(d, await t.sign(d, on, id, cut));
+      await t.tick();
+      expect(t.said(n)).toBe(ACT_SAID.changed);
+      const m = await t.send(d, await t.sign(d, on, id, whole));
+      await t.tick();
+      expect(t.said(m)).toBe("applied");
+    }
   }, 60_000);
 });
 

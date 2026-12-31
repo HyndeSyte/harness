@@ -6,7 +6,7 @@ import { CALENDAR, openCalendar, type DaysAhead, type Parcel } from "../../share
 import { config } from "./config";
 import { useNow } from "./data";
 import type { Kept as Held } from "./sealed-keep";
-import { fetchSealed, useSealedLive, type Floor, type Live, type LiveArgs } from "./sealed-live";
+import { fetchSealed, useSealedLive, type Copy, type Floor, type Live, type LiveArgs } from "./sealed-live";
 import type { loadJson } from "./snapshot";
 
 export { SOON_MS, type Floor, type Trouble } from "./sealed-live";
@@ -24,8 +24,8 @@ export const CalendarContext = createContext<Calendar>(CALENDAR_OFF);
 function useSample(): Calendar {
   const now = useNow();
   return useMemo(() => {
-    const { makeDays } = require("./dev/fixture") as typeof import("./dev/fixture");
-    return { ...CALENDAR_OFF, state: "open", days: makeDays(now) };
+    const { sampleDays } = require("./dev/fixture") as typeof import("./dev/fixture");
+    return { ...CALENDAR_OFF, state: "open", days: sampleDays(now) };
   }, [now]);
 }
 export const useCalendar: () => Calendar = config.fixture ? useSample : () => useContext(CalendarContext);
@@ -34,7 +34,7 @@ export type Kept = Held<typeof CALENDAR.purpose>;
 export const fetchParcel = (device: string, floor: Floor, kept: Kept | undefined, opens: (p: Parcel) => ReturnType<typeof openCalendar>, fetchImpl?: Parameters<typeof loadJson>[2]): Promise<Kept> =>
   fetchSealed(CALENDAR, device, floor, kept, opens, fetchImpl);
 
-export function useCalendarLive(args: LiveArgs): Calendar {
+export function useCalendarLive(args: LiveArgs & { copy?: Copy<typeof CALENDAR.purpose> }): Calendar {
   const { body, ...rest } = useSealedLive(CALENDAR, CALENDAR_KEY, args);
   return useMemo(() => ({ ...rest, days: body }), [body, rest.state, rest.reason, rest.offline, rest.busy, rest.refresh]);
 }

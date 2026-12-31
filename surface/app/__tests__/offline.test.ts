@@ -73,6 +73,7 @@ test("a screen's file that is gone brings one clear question, and reloads on his
 
 test("Sign in again marks its own address, on the screen he was on", () => {
   expect(signInAddress("https://app.example/area/farm?x=1")).toBe("https://app.example/area/farm?x=1&signin=1");
+  expect(signInAddress("https://app.example/cain")).toBe("https://app.example/cain?signin=1");
   expect(signInAddress("https://app.example/?signin=1")).toBe("https://app.example/?signin=1");
 });
 

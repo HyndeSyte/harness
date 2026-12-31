@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform } from "react-native";
 import { CALENDAR } from "../../shared/calendar";
+import { clearAlert } from "./alerts";
 import {
   ANSWERS_PATH,
   answerEnvelope,
@@ -32,8 +33,10 @@ import {
 } from "./answers";
 import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
-import { clearDevice, getOptions, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
+import { clearDevice, dropCalendar, getOptions, keepCalendar, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
+import { HouseContext, useHouseLive } from "./house-live";
 import { LifeContext, useLifeLive } from "./life-live";
+import { prove } from "./lock";
 import { forgetSeen, OwedContext, useOwedLive } from "./owed-live";
 import { floorOf, forgetFloors } from "./sealed-live";
 import type { Board, Row } from "./snapshot";
@@ -62,6 +65,7 @@ export interface Answering {
   startOver: () => void;
   choose: (row: Row, index: number) => void;
   clear: (group: Group) => void;
+  prove: (() => Promise<boolean>) | null; // asks for this device's passkey, to open the lock (lock.ts). null: it has none
 }
 
 const noop = () => {};
@@ -78,6 +82,7 @@ export const ANSWERING_OFF: Answering = {
   startOver: noop,
   choose: noop,
   clear: noop,
+  prove: null,
 };
 export const AnsweringContext = createContext<Answering>(ANSWERING_OFF);
 export const useAnswering = () => useContext(AnsweringContext);
@@ -103,7 +108,7 @@ function moveFloor(ls: Storage | null, id: string) {
 }
 
 const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
-  cancelled: "Set-up was cancelled. Tap Answer from here to try again.",
+  cancelled: "Set-up was cancelled. Tap Set up this device to try again.",
   nopasskey: "This browser can't make a passkey here. Answer in Discord instead.",
   full: "The queue is full right now, so set-up didn't send. Try again in a while.",
   busy: "Too many at once. Wait a minute, then try again.",
@@ -122,6 +127,9 @@ export interface WebEnv {
     save: (d: StoredDevice) => Promise<void>;
     clear: () => Promise<void>;
     addBox?: (d: StoredDevice) => Promise<StoredDevice | null>;
+    // The calendar's sealed parcel where a service worker can read it (device.ts keepCalendar, dropCalendar).
+    keep?: (c: Parameters<typeof keepCalendar>[1]) => Promise<unknown>;
+    drop?: (but?: string) => Promise<unknown>;
   };
   ua: string;
   touchPoints: number;
@@ -141,7 +149,7 @@ function webEnv(): WebEnv | null {
       ls = w.localStorage;
     } catch {}
     const idb = indexedDB;
-    const store = { load: () => loadDevice(idb), save: (d: StoredDevice) => saveDevice(idb, d), clear: () => clearDevice(idb), addBox: (d: StoredDevice) => withBox(idb, d) };
+    const store = { load: () => loadDevice(idb), save: (d: StoredDevice) => saveDevice(idb, d), clear: () => clearDevice(idb), addBox: (d: StoredDevice) => withBox(idb, d), keep: (c: Parameters<typeof keepCalendar>[1]) => keepCalendar(idb, c), drop: (but?: string) => dropCalendar(idb, but) };
     return { credentials: navigator.credentials, store, ua: nav.userAgent, touchPoints: nav.maxTouchPoints ?? 0, standalone, ls };
   } catch {
     return null;
@@ -251,10 +259,11 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   }, [fast, q.refetch]);
 
   const add = useCallback((entries: Pending[]) => setPending((list) => [...entries, ...list]), []);
-  const settle = useCallback((nonces: string[], posted: Posted) => {
+  const settle = useCallback((nonces: string[], cards: string[], posted: Posted) => {
     setPending((list) =>
       list.map((p) => (nonces.includes(p.nonce) ? (posted.ok || posted.failure === "unconfirmed" ? { ...p, state: "sent", failure: undefined, unconfirmed: !posted.ok } : { ...p, state: "failed", failure: posted.failure }) : p)),
     );
+    if (posted.ok) void clearAlert(cards);
     if (posted.ok || posted.failure === "unconfirmed") void q.refetch();
   }, [q.refetch]);
 
@@ -318,7 +327,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
             },
           )
           .then(
-            (p) => settle([a.nonce], p),
+            (p) => settle([a.nonce], [a.card], p),
             () => add([{ ...entry, state: "failed", failure: "cancelled" }]),
           );
         return;
@@ -327,7 +336,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       void answerEnvelope(a, d.pair.privateKey)
         .then((e) => postEnvelope(ANSWERS_PATH, e))
         .catch(() => ({ ok: false, failure: "other" }) as Posted)
-        .then((p) => settle([a.nonce], p));
+        .then((p) => settle([a.nonce], [a.card], p));
     },
     [env, add, settle],
   );
@@ -343,25 +352,28 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       void batchEnvelope(batchOf(d.id, answers), d.pair.privateKey)
         .then((e) => postEnvelope(ANSWERS_PATH, e))
         .catch(() => ({ ok: false, failure: "other" }) as Posted)
-        .then((p) => settle(nonces, p));
+        .then((p) => settle(nonces, answers.map((a) => a.card), p));
     },
     [add, settle],
   );
 
   const homeTip = phase !== "ready" && isAppleTouch(env.ua, env.touchPoints) && !env.standalone && flags.tip !== "shown";
   const code = device && enrollment === "yours" ? device.code : null;
-  const value: Answering = { phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp, startOver, choose, clear };
+  const value: Answering = { phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp, startOver, choose, clear, prove: device && !removed ? () => prove(env.credentials, device.credential) : null };
   const talking = useTalkingLive({ ls: env.ls, device, phase, talk: board?.talk, results: board?.answers, refetch: q.refetch, now });
   const sealed = { device, phase, removed, ls: env.ls, board: !!board, inbox: board?.talk?.inbox, now };
-  const calendar = useCalendarLive(sealed);
+  const calendar = useCalendarLive({ ...sealed, copy: env.store });
   const owed = useOwedLive(sealed);
   const life = useLifeLive(sealed);
+  const house = useHouseLive(sealed);
   return (
     <AnsweringContext.Provider value={value}>
       <TalkingContext.Provider value={talking}>
         <CalendarContext.Provider value={calendar}>
           <OwedContext.Provider value={owed}>
-            <LifeContext.Provider value={life}>{children}</LifeContext.Provider>
+            <LifeContext.Provider value={life}>
+              <HouseContext.Provider value={house}>{children}</HouseContext.Provider>
+            </LifeContext.Provider>
           </OwedContext.Provider>
         </CalendarContext.Provider>
       </TalkingContext.Provider>

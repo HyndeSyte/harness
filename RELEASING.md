@@ -68,9 +68,32 @@ branch is up to date with `main` and these checks passed on it:
     since it rests on network lookups: it becomes required (in the pr check's list and the
     ruleset) once a week of its runs shows no network failures. The `secrets` scan honours a
     baseline, `.gitleaksignore` at the repository's root (one finding's fingerprint a line, each
-    under a `#` line with its reason), empty to start: the first full-history run after this lands
-    on `main` may surface old findings, and they are triaged into it (a real secret is revoked and
-    replaced, never listed). `tests.yml` has no push trigger (each pull request push runs it
+    under a `#` line with its reason), triaged from the first full-history run (a real secret is
+    revoked and replaced, never listed). Since Dec 28 both scans' `Baseline` step
+    (`.github/scripts/baseline_check.py`) holds it to the history: a scan with no baseline over the
+    head's whole history must find exactly its entries (a stale entry or an unlisted finding fails),
+    each entry's commit is behind the head and holds its file, and each reason is at least 20
+    characters ending with `[line:<12 hex>]`, the flagged line's hash at that commit
+    (`baseline_check.py --line-hash <commit> <file> <line> [<end line>]` prints it; a finding over
+    several lines is hashed over all of them). A fingerprint seen more than once in one scan fails
+    unless its reason states `[count:<N>]` before the tag. Since Dec 29 the step also scans the
+    history with gitleaks' allow markers ignored: every value only a marker hides must match an entry
+    of `.gitleaks-markers` (`<file>:<rule>:<line hash>` under a reason line), so a marked line whose
+    value changes or gains a second value fails until its entry is updated, and at its own commit it
+    must sit in a tests folder, never under `rootfs/`, with `TESTONLY` on the line. The scan's JSON
+    report must agree with its exit status. The check proves the baseline and the inventory match the
+    history; it does not prove a value is fake. A person reviews every new or changed baseline or
+    inventory entry (the line at its commit, the reason) before it lands. No path is exempt from the
+    scan, docs/ included.
+
+    A stale entry after a rebase (the rebase rewrote the commit a baseline entry names, or a
+    conflict changed a marked line): run `python3 .github/scripts/baseline_check.py --gitleaks
+    <gitleaks 8.28.0>`, which names each stale entry and each finding not listed; look at each such
+    line at its new commit (`git show <commit>:<file>`) and confirm it is the same made-up value;
+    rewrite the entry (the fingerprint as the check prints it, or the inventory's hash) with a fresh
+    tag from `--line-hash`, keeping its reason; drop an entry only when the check calls it stale and
+    nothing it excused is left; run the check again until it is clean; and say in the pull request
+    which entries changed, so they are reviewed like new ones. `tests.yml` has no push trigger (each pull request push runs it
     once); `.github/workflows/secrets-main.yml` (job `main-history`, not required) runs the same
     pinned, hash-checked scan over `main`'s whole history on each push to `main`, or by hand.
 
@@ -255,7 +278,13 @@ from the `main` it judged. It fails closed: only an explicit yes lets the review
 error, timeout, missing commit, shallow copy or answer in an unexpected shape refuses. What it checks
 (round 1 of its own review made each exact):
 - R is an ancestor of H and on H's first-parent line within 50 commits; each commit between is a merge
-  with exactly two parents, its second on `main`, or a one-parent commit.
+  with exactly two parents, its second on `main`, or a one-parent commit. Or R was joined in from the side
+  (Cain 0.35.43): then every commit that neither R nor `main` has, at most 50, is a merge of two parents, each on
+  `main`, in R's history, or another such merge, and R isn't in `main` yet. One newest `main` holds every other one
+  merged and the one R came from. Each such merge is held to the rules below, and its exempt files are all git's own
+  merge, or byte for byte what is asked of H below, for the part of R and the `main` that merge holds. H is still
+  held to a fresh merge of R with that newest `main`. A step added after the review isn't taken in this shape.
+- The messages and authors of the merges and commits made after the review are not checked, in either shape.
 - Every three-way merge uses the one base `git merge-base --all` gives; a criss-cross refuses.
 - The exempt paths come from the base, R and that `main` only (never from H): for each App above,
   exactly `<app>/config.yaml`, `<app>/Dockerfile` and `<app>/CHANGELOG.md`, and for Harness its
@@ -408,8 +437,12 @@ above, which is off.
      (with the gitleaks already there; with none it says the scan did not run); a Build runs
      it by hand. A finding names the file and line, never the value. In a commit not yet
      pushed it is fixed in that commit (rewrite it locally, take the value from the fakes
-     above); never list a new made-up value in `.gitleaksignore` to get past it. That file is
-     only for a value already pushed, under the owner's Nov 19 rule.
+     above); a made-up value a test must spell out (a public RFC sample, a file hash) is marked
+     on its own line with a comment `TESTONLY: <why>,` then gitleaks' inline allow marker (its name,
+     a colon, `allow`; `tests/test_secret_baseline.py` keeps it to test folders), never by file or folder,
+     and gets an entry in `.gitleaks-markers` (`baseline_check.py --line-hash` gives its hash).
+     Never list a new made-up value in `.gitleaksignore` to get past it: that file is for history
+     only, a value already pushed, under the owner's Nov 19 rule, with its line hash.
    - A change to Cain's managed settings (`cain/rootfs/opt/cain/settings.json`) also needs
      the connector check, `cain/tools/connector-check.sh`, which CI can't run (no signed-in
      account; `cain/docs/connector-check.md`). Cain runs it himself on the live server (the
@@ -579,6 +612,13 @@ for 2 hours, without which Cain can't start the job.
      The hook still lets the run start only on a valid, unused Ship pass for that pull request and head (a missing,
      invalid or replayed token, or a Stop since his tap, refuses it). Cain's install is Home Assistant's update of
      the Cain App with `backup: true` (the update entity's install with its backup option on), and nothing else.
+     **A backup already running is waited for, for every App this job installs.** Home Assistant makes one backup at a
+     time, and its own nightly one takes about 25 minutes. Right before each install, read
+     `sensor.backup_backup_manager_state` (`ha_get_state`): on `idle`, install; on anything else, read it again each
+     minute, for up to 45 minutes in all. An install answered `Backup manager busy` started nothing: go back to waiting,
+     inside the same 45 minutes, then send that same install again, with its backup. If the 45 minutes run out, end with
+     `<App>: another backup was still running after 45 minutes, nothing installed`. If the sensor is missing or can't be
+     read, send the install as usual. Any other failed backup is the next rule's: stop, no second try.
      If the backup fails, or the update's answer doesn't show it was taken, the Ship job stops there and reports
      `Cain: backup failed, nothing installed` with Home Assistant's answer, installing nothing (not Harness either);
      it never runs the update again without the backup. A bad Cain update is rolled back by hand from that backup

@@ -5,6 +5,7 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_BYTES, parseRequest, plan, type Hold, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { thingHash } from "../rootfs/opt/cain/record/things.ts";
+import { stamped } from "../rootfs/opt/cain/record/marks.ts";
 import { siteSummary } from "../rootfs/opt/cain/record/site.ts";
 import { blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
 import { PENDING, T0, cleanEnv, rig, sh } from "./rig.ts";
@@ -48,6 +49,9 @@ describe("what may be sent as his site", () => {
     "a new thing": { ...good, ops: [{ op: "thing", new: { t: "x" }, act: "done", at: AT }] },
     "another id": { ...good, ops: [{ ...op, was: "N7" }] },
     "its words": { ...good, ops: [{ ...op, set: { t: "Other words" } }] },
+    "a mark of what may be seen while locked": { ...good, ops: [{ ...op, set: { ...op.set, shows: "all" } }] },
+    "a mark with the words as read": { ...good, ops: [{ ...op, set: { ...op.set, shows: "all" }, over: { t: "Fix the gate" } }] },
+    "a mark's hash": { ...good, ops: [{ ...op, set: { ...op.set, shows_of: "x" } }] },
     "its last day": { ...good, ops: [{ ...op, set: { by: null } }] },
     "a tap it doesn't know": { ...good, ops: [{ ...op, act: "burn" }] },
     "an end by another tap": { ...good, ops: [{ ...op, act: "take" }], summary: siteSummary("take") },
@@ -163,6 +167,15 @@ test("given to Cain, or answered: he hears it in one line that says nothing of t
     expect(out.tell).toContain("P44");
     expect(out.tell).not.toMatch(/gate|county/i);
   }
+});
+
+test("a tap that takes a mark off says so to Cain; one that takes none, or finds it off already, doesn't", () => {
+  const OFF = "That took off its mark (shows), as its words changed: read it and set it again.", all = (more = {}) => ({ ...FILES, [F]: life([stamped(thing("P44", { shows: "all" })), { ...thing("P11", { shows: "all" }), shows_of: "x", ...more }]) });
+  const out = tap("pick", "P44", { next: "Ring the county" }, all());
+  expect(out.tell).toEndWith(`start on it. ${OFF}`);
+  expect(undoOf("P44", out, after(all(), out)).tell ?? "").not.toContain("mark");
+  expect(tap("take", "P44", { who: "cain", whom: null }, all()).tell).toEndWith(OFF);
+  for (const [act, id, set] of [["done", "P44", DONE], ["pick", "P11", { next: "Ring" }]] as const) expect(tap(act, id, set, all()).tell ?? "").not.toContain("mark");
 });
 
 describe("through the keeper", () => {

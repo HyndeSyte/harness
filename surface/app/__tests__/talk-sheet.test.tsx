@@ -12,6 +12,7 @@ import type { BoardState } from "../src/data";
 import { BOARD_KEY } from "../src/data";
 import type { StoredDevice } from "../src/device";
 import { makeFixture } from "../src/dev/fixture";
+import { shut, unlock } from "../src/lock";
 import { NOT_SAVED, OUT_PREFIX, putOut, readOut } from "../src/outbox";
 import { toBoard, type Board } from "../src/snapshot";
 import { boxRetryMs, postTimed, TALK_POST_MS, TALK_TIMING } from "../src/talking";
@@ -159,7 +160,9 @@ function held() {
   const p = new Promise((r) => (let_go = r));
   return { p, go: (v: unknown = { ok: true, status: 202, type: "basic", redirected: false }) => let_go(v) };
 }
+const opened = async () => (await act(() => unlock(async () => true)), await flush());
 afterEach(() => {
+  act(shut);
   TALK_TIMING.postMs = 30_000;
   TALK_TIMING.retryMs = boxRetryMs;
 });
@@ -179,7 +182,7 @@ beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockResolvedValue({ ok: true, status: 202, type: "basic", redirected: false });
   // The calendar and the mail he owes each ask for their own parcel beside the talk (sealed-live.ts): none yet, and never one of these posts.
-  (globalThis as { fetch?: unknown }).fetch = async (u: string, init?: RequestInit) => (u === "/calendar" || u === "/mail" || u === "/life" ? { ok: false, status: 404, type: "basic", redirected: false } : fetchMock(u, init));
+  (globalThis as { fetch?: unknown }).fetch = async (u: string, init?: RequestInit) => (u === "/calendar" || u === "/mail" || u === "/life" || u === "/readings" ? { ok: false, status: 404, type: "basic", redirected: false } : fetchMock(u, init));
 });
 
 describe("on a device he added, with the conversation in the snapshot", () => {
@@ -350,7 +353,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     live({ store: store(d) }, boardOf({ devices: added(d), talk: await confirmedTalk(d) }), true);
     await flush();
     fireEvent.click(screen.getByTestId("open-about"));
-    await flush();
+    await opened();
     expect(text("talk-pin")).toBe("About: Bike tune-up");
     type("Book me a slot");
     fireEvent.click(screen.getByTestId("talk-send"));
@@ -388,6 +391,11 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(text(`talk-sent-${slow}-status`)).toBe("Sent. No word back yet.");
     expect(screen.queryByTestId(`talk-sent-${slow}-again`)).toBeNull();
     expect(text(`talk-sent-${lost}-status`)).toBe("Not confirmed yet");
+    // What it is about waits on him, so neither that nor its words are here until the lock opens.
+    expect(text(`talk-sent-${lost}`)).toContain("About something that is locked.");
+    expect(document.documentElement.outerHTML).not.toMatch(/Bike tune-up|Lost one/);
+    expect(screen.queryByTestId(`talk-sent-${lost}-again`)).toBeNull();
+    await opened();
     expect(text(`talk-sent-${lost}`)).toContain("About Bike tune-up");
     expect(getComputedStyle(screen.getByTestId(`talk-sent-${lost}-again`)).minHeight).toBe("44px");
     fireEvent.click(screen.getByTestId(`talk-sent-${lost}-again`));
@@ -398,6 +406,26 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(await openMessage(inbox.privateKey, env.message)).toEqual({ about: "Bike tune-up", text: "Lost one" });
     expect(text(`talk-sent-${lost}-status`)).toBe("Sent. On its way to Cain.");
     expect(outbox(ls)[lost]).toMatchObject({ nonce: lost, text: "Lost one", state: "sent" });
+  });
+
+  test("while the lock is shut a line is told only when it is about nothing, or about an item that is open", async () => {
+    const d = await storedDevice();
+    const [base] = makeFixture(new Date()).items;
+    const items = [{ ...base, id: "a", move: "cain", title: "New fence" }, { ...base, id: "b", move: "cain", area: "health", title: "Check-up" }, { ...base, id: "c", move: "you", title: "Roof quote" }, { ...base, id: "d", move: "you", title: "Same name" }, { ...base, id: "e", move: "cain", title: "Same name" }];
+    const about = [null, "New fence", "Check-up", "Roof quote", "Same name", "Long gone"];
+    const ls = memoryStorage(Object.fromEntries(about.map((a, i) => [OUT_PREFIX + `${i}`.repeat(32), JSON.stringify({ nonce: `${i}`.repeat(32), about: a, text: `Words ${i}`, sent: new Date().toISOString(), state: "sent" } satisfies Sent)])));
+    live({ store: store(d), ls }, { ...boardOf({ devices: added(d), talk: await confirmedTalk(d) }), items: toBoard({ ...makeFixture(new Date()), items }).items });
+    await flush();
+    await open();
+    const told = () => about.map((a, i) => document.documentElement.outerHTML.includes(`Words ${i}`) && (!a || text(`talk-sent-${`${i}`.repeat(32)}`).includes(a)));
+    expect(told()).toEqual([true, true, false, false, false, false]);
+    expect(document.documentElement.outerHTML).not.toMatch(/Check-up|Roof quote|Same name|Long gone/);
+    expect(text("locked-sums")).toMatch(/The rest is locked/);
+    await opened();
+    expect(told()).toEqual(about.map(() => true));
+    expect(screen.queryByTestId("locked-sums")).toBeNull();
+    await act(async () => shut());
+    expect(told()).toEqual([true, true, false, false, false, false]);
   });
 
   test("a failed post says why, and Send again is there, under the same message id", async () => {

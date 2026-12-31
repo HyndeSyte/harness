@@ -2,9 +2,8 @@
 // bar (the bar's own title fades in as it goes), pull to refresh, the one calm notice line, the first-load
 // skeleton, and room at the bottom for the talk bar.
 import { BlurView } from "expo-blur";
-import { useRouter } from "expo-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Platform, RefreshControl, StyleSheet, View, useWindowDimensions, type ViewStyle } from "react-native";
+import { ActivityIndicator, Platform, RefreshControl, StyleSheet, View, type ViewStyle } from "react-native";
 import Animated, {
   interpolate,
   useAnimatedScrollHandler,
@@ -15,13 +14,14 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { usePageWidth } from "../frame";
 import type { BoardState } from "../data";
 import { notice } from "../model";
 import { signInAddress } from "../offline";
 import type { Board } from "../snapshot";
 import { bordered, columnFor, gutterFor, useTheme } from "../theme";
 import { updatedLabel } from "../time";
-import { Icon } from "./Icon";
+import { BackLink } from "./Back";
 import { Press } from "./Press";
 import { T } from "./Text";
 
@@ -63,7 +63,7 @@ export function Screen({
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const width = usePageWidth();
   const scrollY = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler((e) => {
     scrollY.value = e.contentOffset.y;
@@ -137,11 +137,9 @@ function Bar({
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
-  const router = useRouter();
+  const width = usePageWidth();
   const edge = useAnimatedStyle(() => ({ opacity: interpolate(scrollY.value, [20, 44], [0, 1], "clamp") }));
   const mid = useAnimatedStyle(() => ({ opacity: interpolate(scrollY.value, [24, 52], [0, 1], "clamp") }));
-  const back = () => (router.canGoBack() ? router.back() : router.replace("/"));
   const fill: ViewStyle =
     Platform.OS === "web"
       ? ({ backgroundColor: theme.barFill, backdropFilter: "saturate(1.6) blur(18px)", WebkitBackdropFilter: "saturate(1.6) blur(18px)" } as ViewStyle)
@@ -161,6 +159,7 @@ function Bar({
       <View style={[styles.barRow, { marginTop: insets.top, paddingLeft: Math.max(gutterFor(width), insets.left), paddingRight: Math.max(gutterFor(width), insets.right) }]}>
         {home ? (
           <>
+            <BackLink old />
             <T variant="wordmark" accessibilityLabel="Cain">
               Cain
             </T>
@@ -179,10 +178,7 @@ function Bar({
           </>
         ) : (
           <>
-            <Press onPress={back} label="Back to Home" testID="back" style={styles.back} containerStyle={{ borderRadius: 10 }}>
-              <Icon name="back" size={22} color={theme.ink} />
-              <T variant="body">Home</T>
-            </Press>
+            <BackLink old />
             {title ? (
               <Animated.View style={[styles.mid, mid]} pointerEvents="none" aria-hidden>
                 <T variant="bodyStrong" numberOfLines={1} testID="bar-title">
@@ -190,7 +186,6 @@ function Bar({
                 </T>
               </Animated.View>
             ) : null}
-            <View style={{ width: 60 }} />
           </>
         )}
       </View>
@@ -272,8 +267,7 @@ const styles = StyleSheet.create({
   barRow: { height: BAR, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   fresh: { flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 10 },
   freshDot: { width: 10, height: 10, borderRadius: 5 },
-  back: { flexDirection: "row", alignItems: "center", gap: 2, paddingRight: 8 },
-  mid: { position: "absolute", left: 80, right: 80, alignItems: "center", justifyContent: "center", top: 0, bottom: 0 },
+  mid: { flex: 1, minWidth: 0, alignItems: "flex-end" }, // beside the link back, whose name may be long, never under it
   notice: { flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 12, paddingVertical: 10, paddingLeft: 14, paddingRight: 10, marginTop: 14, flexWrap: "wrap" },
   noticeBtn: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 14, alignItems: "center", justifyContent: "center" },
   skel: { gap: 12, paddingTop: 18 },

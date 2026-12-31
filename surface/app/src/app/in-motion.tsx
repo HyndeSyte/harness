@@ -1,7 +1,8 @@
+import { Fragment } from "react";
 import { Empty, ItemRow, List, Section } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
-import { hiddenLine, inMotion, motionEmpty, motionTitles, notMoving, unchecked, unwrittenLine } from "../model";
+import { hiddenLine, inMotion, motionEmpty, motionTitles, notMoving, unchecked, unwrittenLine, workingOn } from "../model";
 import { useSheet } from "../sheet";
 
 // In motion: what doesn't need him, split by proof. Moving now is what had a recorded step in the three
@@ -16,7 +17,9 @@ export default function InMotion() {
       {(board) => {
         const items = inMotion(board);
         const still = notMoving(board);
-        const unknown = unchecked(board);
+        // Cain's own that can't be checked are the ones his page counts; one that waits or is parked is told apart.
+        const { unknown } = workingOn(board);
+        const rest = unchecked(board).filter((i) => !unknown.includes(i));
         const titles = motionTitles(board, state.now);
         const more = unwrittenLine(board);
         const left = hiddenLine(board);
@@ -42,16 +45,18 @@ export default function InMotion() {
                 </List>
               </>
             ) : null}
-            {unknown.length ? (
-              <>
-                <Section title="Can't be checked" testID="sec-unknown" />
-                <List>
-                  {unknown.map((i) => (
-                    <ItemRow key={i.id} item={i} board={board} onOpen={openItem} />
-                  ))}
-                </List>
-              </>
-            ) : null}
+            {([["Can't be checked", unknown, "sec-unknown"], ["Waiting or parked, last step unknown", rest, "sec-unknown-rest"]] as const).map(([title, some, id]) =>
+              some.length ? (
+                <Fragment key={id}>
+                  <Section title={title} testID={id} />
+                  <List>
+                    {some.map((i) => (
+                      <ItemRow key={i.id} item={i} board={board} onOpen={openItem} />
+                    ))}
+                  </List>
+                </Fragment>
+              ) : null,
+            )}
             {more ? <Empty testID="unwritten">{more}</Empty> : null}
             {left ? <Empty testID="hidden">{left}</Empty> : null}
           </>

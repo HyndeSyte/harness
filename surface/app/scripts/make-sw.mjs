@@ -7,15 +7,26 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const LINE = /^const SHELL = .*;$/m;
+// Where the reminder code goes (src/sw-remind.ts, which a worker can't import): between these two lines of sw.js.
+const REMIND = /^\/\/ REMIND-BEGIN$[\s\S]*?^\/\/ REMIND-END$/m;
+// Bundled by the Bun that runs this script, as one function that runs where it stands.
+export function bundle(entry) {
+  const r = Bun.spawnSync([process.execPath, "build", entry, "--target=browser", "--format=iife", "--minify"], { stdout: "pipe", stderr: "pipe" });
+  if (r.exitCode !== 0 || !r.stdout.length) throw new Error(`the reminder code could not be built: ${r.stderr.toString().slice(-500)}`);
+  return r.stdout.toString().trim();
+}
+let built;
+const remindCode = () => (built ??= bundle(join(import.meta.dirname, "..", "src", "sw-remind.ts")));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-export const OFF = `// The off switch (scripts/make-sw.mjs --off): takes over from any earlier worker, removes what it kept and itself.
-// Both start at once, and neither is waited on for long.
+export const OFF = `// The off switch (scripts/make-sw.mjs --off): takes over from any earlier worker, removes what it kept, this device's alerts and itself.
+// All start at once, and none is waited on for long.
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) =>
   e.waitUntil(
     Promise.race([
       Promise.allSettled([
+        self.registration.pushManager?.getSubscription().then((s) => s?.unsubscribe()),
         self.registration.unregister(),
         caches.keys().then((ks) => Promise.all(ks.filter((k) => /^(shell-|signed-out$)/.test(k)).map((k) => caches.delete(k)))),
       ]),
@@ -49,7 +60,8 @@ export function makeSw(dist) {
   const sw = join(dist, "sw.js");
   const text = readFileSync(sw, "utf8");
   if (!LINE.test(text)) throw new Error("dist/sw.js has no SHELL line to fill in: export again first");
-  writeFileSync(sw, text.replace(LINE, () => line(dist)));
+  if (!REMIND.test(text)) throw new Error("dist/sw.js has no place for the reminder code: export again first");
+  writeFileSync(sw, text.replace(LINE, () => line(dist)).replace(REMIND, () => `// REMIND-BEGIN\n${remindCode()}\n// REMIND-END`));
 }
 
 // For check-dist.mjs. A missing sw.js is a fault, never a way to turn it off: Pages would answer /sw.js with
@@ -60,7 +72,8 @@ export function swProblems(dist) {
   const text = readFileSync(sw, "utf8");
   if (text === OFF) return [];
   try {
-    return LINE.exec(text)?.[0] === line(dist) ? [] : ["dist/sw.js doesn't list this build's files: run bun scripts/make-sw.mjs after the export"];
+    if (LINE.exec(text)?.[0] !== line(dist)) return ["dist/sw.js doesn't list this build's files: run bun scripts/make-sw.mjs after the export"];
+    return REMIND.exec(text)?.[0].includes(`\n${remindCode()}\n`) ? [] : ["dist/sw.js doesn't hold this build's reminder code: run bun scripts/make-sw.mjs after the export"];
   } catch (e) {
     return [e.message];
   }

@@ -1,14 +1,49 @@
 # Changelog
 
+## 0.35.50
+
+- Home can now take your taps on what is open in your life: done, let go, later, hand it to Cain, pick a choice, bring it back, or undo.
+- Your site looks the same after this install: it has no buttons for them yet.
+- Each tap is signed by your device and changes only what you saw. If it changed meanwhile, nothing is written and you're told.
+- When a tap changes a thing's words, they stay hidden while your site is locked until Cain, who is told, marks them again.
+- A list that is suddenly empty, or less than half as long, is read twice before your site shows it.
+- Things that ended long ago are let go when the list is full, and Cain is told which.
+- A damaged file behind your answers is set aside, never written over. If one can't be read, your answers wait and one alarm comes after 10 minutes.
+- An install you tap while Home Assistant is making its nightly backup now waits for it instead of giving up.
+
+## 0.35.49
+
+- The pages of your new site are ready at home. Your site itself doesn't change with this update: that waits for your own yes.
+- The App checks your life list by the same rules as the new pages do.
+- This loosens one safeguard: some outside reviews can start that the spending guard refused before. A review is now held only when a reviewer it really needs is low, not when any reviewer is.
+- Work of every other kind is held exactly as before, and no spending limit changes.
+- A review that can't be finished within its own cost limit ends at once and says so. Before, it could wait up to a day for nothing.
+- If the record of what was spent is damaged, the guard now treats that as low and holds the work. Before, it read some damage as nothing spent.
+
+## 0.35.48
+
+- What shows on your site while it is locked is now marked by whoever writes it, not guessed from the words. A thing with no mark shows no words of its own until you unlock.
+- When the words of a thing change, its mark comes off, so new words stay hidden until someone marks them again.
+- A mark lands only when its writer read the words as they are now. If they changed in between, the rest of the change is kept and the thing stays hidden.
+- Nothing you see changes yet. This starts with your new site.
+
+## 0.35.47
+
+- **A clock that jumps no longer ends a wait early.** The Pi has no clock chip, so its time can be wrong until it syncs. What the App keeps for a while (its record of the calendar App's requests, a damaged-records pause, the 6 hours after three failed moves to Cain's own user) now counts the time the App has actually run.
+- **If Cain's managed settings in an update aren't the ones it was built with, Cain isn't started as his own user and you're told**, through Home Assistant and your bot. On the first move to his own user, the move fails instead and is undone, and he runs the old way meanwhile.
+- **Cain's cards and messages through his App are never sent unchecked.** If the message check itself fails, nothing goes out and Cain sends again.
+- **If the message check keeps failing, the notice that says so is tried again until it reaches you**, not just once.
+- **During the move to Cain's own user, his session and his Discord channel wait until the move is done or undone.**
+
+## 0.35.46
+
+- **A change whose tests write a date as eight digits, year, month and day, can now be checked in full by an outside review**: such a date in the code is shown as a date mark, as a dashed date already is, instead of the whole line being hidden. Until now a check of a cut could end with "can't check" over those lines alone.
+- Account and card numbers are still hidden as before: spaced digits, nine or more digits, numbers that look like a card, eight digits that aren't a real date, and a date's digits that sit next to other numbers or a plus sign, or are part of a phone number.
+
 ## 0.35.45
 
-- **Your taps on what is open in your life are taken at home**: done, let go, later, hand it to Cain, pick a choice, bring it back, or undo. Each one is signed by your device and written to your record, and the list on your site follows.
-- **A tap changes only the thing you saw**: if it changed meanwhile, your site says so and nothing is written. The row in your record that goes with a thing changes in the same step.
-- **The list keeps itself in shape**: things that ended long ago are let go when room is needed, and named to Cain; a number is never used twice; a put-off row without a proper number is named at the check-in by its line.
-- **A damaged file never costs you what was in it**: if one of the files behind answering from your site is damaged, it is set aside first. If one can't be read, nothing is written over it, your answers wait, and one alarm comes after 10 minutes.
-- **A list that is suddenly empty, or less than half as long, is read twice before your site shows it.** Its alarm also ends properly after a restart, and never hides the one about a device you removed.
-
-The buttons come with your site's next update. Until then you see no change.
+- **A finished change that was joined with main in an unusual order no longer needs another review**: what counts is that it holds exactly the reviewed change and main, not which was joined to which.
+- Every join on the way is checked as well. Its files must be what git makes of the two sides by itself, or what the release step makes of the version files. If not, the change is refused, even when a later join puts it right again. The messages on the joins are not checked.
 
 ## 0.35.44
 

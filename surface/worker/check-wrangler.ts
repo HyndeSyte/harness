@@ -14,7 +14,7 @@ import { ROADS } from "./src/calendar";
 export const APP_PLACEHOLDER = "app-hostname.invalid";
 export const INGEST_PLACEHOLDER = "ingest-hostname.invalid";
 // The only routes the Worker is bound to: the snapshot's two paths and the site's two answer posts
-// (/answers, /devices), outage count (/outages), alerts (/alerts) and sealed pages (/calendar, /mail, /life) on the app hostname, and the whole ingest hostname (the Pi's GET /answers and
+// (/answers, /devices), outage count (/outages), alerts (/alerts) and sealed pages (/calendar, /mail, /life, /readings) on the app hostname, and the whole ingest hostname (the Pi's GET /answers and
 // POST /answers/ack included).
 export const routesFor = (app: string, ingest: string) => [`${app}/snapshot`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${app}/outages`, `${app}/alerts`, `${app}/alerts/shown`, ...Object.keys(ROADS).map((p) => `${app}${p}`), `${ingest}/*`];
 

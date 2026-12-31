@@ -78,19 +78,6 @@ export function Fold({ list, today, open, onPress }: { list: Matter[]; today: st
   );
 }
 
-// Home's row when nothing is new: one quiet line that still leads to the page.
-export function QuietRow({ title, onPress }: { title: string; onPress: () => void }) {
-  const theme = useTheme();
-  return (
-    <Press onPress={onPress} role="link" label={title} testID="mail-row" style={styles.quiet}>
-      <T variant="subhead" color={theme.muted} style={{ flex: 1 }}>
-        {title}
-      </T>
-      <Icon name="chev" size={18} color={theme.muted} />
-    </Press>
-  );
-}
-
 export function Left({ list, today }: { list: Matter[]; today: string }) {
   const theme = useTheme();
   return (
@@ -114,5 +101,4 @@ const styles = StyleSheet.create({
   wide: { minHeight: TAP_MAIN, borderRadius: 14, paddingVertical: SPACE.md, paddingHorizontal: SPACE.lg, alignItems: "center", justifyContent: "center" },
   fold: { minHeight: TAP, flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", paddingRight: SPACE.sm },
   left: { paddingVertical: SPACE.sm },
-  quiet: { minHeight: TAP, flexDirection: "row", alignItems: "center", gap: SPACE.md },
 });

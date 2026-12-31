@@ -321,6 +321,7 @@ export class SiteAnswers {
   private running: Promise<void> | null = null;
   private notYet = false;
   constructor(private d: SiteDeps) { this.unreadAt = d.now(); }
+  get takesActs(): boolean { return !!this.d.act; }   // what his list says of taps on it (life.ts)
   private log(line: string) { this.d.log(`[cain] link: site answers: ${line}`); }
 
   // -- site.json ---------------------------------------------------------------

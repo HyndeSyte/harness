@@ -7,11 +7,12 @@ import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LIFE, type LifeParcel, openLife } from "../rootfs/opt/cain/surface/shared/life";
+import { LIFE, type LifeParcel, lifeProblem, openLife } from "../rootfs/opt/cain/surface/shared/life";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
 import { UNREAD } from "../rootfs/opt/cain/link/calendar";
-import { AGAIN_MS, keyOf, LIFE_BROKEN, LIFE_FILE_MAX, LIFE_LATE, LIFE_REMOVED, LIFE_UNSURE, listOf, NONE, readLife, SiteLife } from "../rootfs/opt/cain/link/life";
+import { AGAIN_MS, keyOf, LIFE_BROKEN, LIFE_FILE_MAX, LIFE_LATE, LIFE_REMOVED, LIFE_UNSURE, type LifeDeps, listOf, NONE, readLife, SiteLife } from "../rootfs/opt/cain/link/life";
 import { ALARM_AFTER_MS, SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
+import { stamped } from "../rootfs/opt/cain/record/marks";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
 import { LIFE as WORKER_LIFE } from "../../surface/shared/life";
 import { parcelFetch, readUpload } from "../../surface/worker/src/calendar";
@@ -46,13 +47,13 @@ async function setup(text: string | null = file()) {
     return Response.json({ stored: parcel.n });
   };
   const base = { now: () => s.now, fetch: fetch as any, tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: (l: string) => void logs.push(l) };
-  const make = () => new SiteLife({ ...base, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
+  const make = (more: Pick<LifeDeps, "acts"> = {}) => new SiteLife({ ...base, ...more, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
     store: { calendarFor: () => store.lifeFor(), saveCalendarFor: (k) => store.saveLifeFor(k) },
     signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }),
     read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), tell: (l) => void told.push(l), hush: () => s.hush,
     alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
   const life = make();
-  const answers = (page: SiteLife, calendar?: any) => new SiteAnswers({ ...base, link: r.link as any, load: () => r.state(), store, life: page, calendar });
+  const answers = (page: SiteLife, calendar?: any, act?: any) => new SiteAnswers({ ...base, act, link: r.link as any, load: () => r.state(), store, life: page, calendar });
   const site = answers(life, { devices: () => { throw new Error("the other page's own fault"); } });
   store.markLive(s.now); store.markTalkLive(s.now);
   const add = async (id: string) => {
@@ -242,6 +243,51 @@ test("a bad thing stays home, counted, and its place and field are said once to 
   expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l))).toEqual([]);
 });
 
+test("a mark goes up only over the words it was set over, a duty's too; any other is off, said once, and its hash stays home", async () => {
+  const good = stamped(thing(1, "Zebra", { shows: "all" })), duty = stamped({ a: "farm", t: "Feeds the zebra", how: "daily", shows: "all" });
+  const stale = [{ ...good, id: 2, about: "Forty a week" }, thing(3, "Quagga", { shows: "name" }), { ...good, id: 4, when: "now" }];
+  const x = await setup(file([good, ...stale], { duties: [duty, { ...duty, how: "Forty a week" }] })), d = await x.add(A);
+  for (let i = 0; i < 3; i++) await x.look(x.life, 60 * MIN);
+  const got = await x.open(d);
+  expect([got.things.map((t) => t.shows), got.duties.map((t) => t.shows), got.more]).toEqual([["all", undefined, undefined, "all"], ["all", undefined], 0]);
+  expect(JSON.stringify(got)).not.toContain("shows_of");
+  expect(x.told).toHaveLength(1);
+  expect(x.told[0]).toMatch(/things\[1\]: shows: .*things\[2\]: shows: .*duty:1: shows: /);
+  expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l) || /forty/i.test(l))).toEqual([]);
+});
+
+test("the list says taps are taken only while home takes them, the word alone sends it again, and it is only under the seal", async () => {
+  const x = await setup();
+  let on = false;
+  const page = x.make({ acts: () => on }), one = await x.add(A), had = async () => { await x.look(page, MIN); return [(await x.open(one)).acts, x.s.puts]; };
+  page.devices({ [A]: x.store.devices()[0]!.box! });
+  const [none, puts] = await had() as [unknown, number];
+  expect(none).toBeUndefined();
+  expect(await had()).toEqual([undefined, puts]);
+  on = true;
+  expect(await had()).toEqual([true, puts + 1]);
+  expect(await had()).toEqual([true, puts + 1]);
+  expect(JSON.stringify(x.s.held)).not.toContain("acts");
+  on = false;
+  expect(await had()).toEqual([undefined, puts + 2]);
+});
+test("home takes them only while the site's answers have somewhere to hand one on", async () => {
+  for (const act of [undefined, async () => ({ state: "applied" })]) {
+    const x = await setup(), page: SiteLife = x.make({ acts: () => site.takesActs }), site: SiteAnswers = x.answers(page, undefined, act), one = await x.add(A);
+    page.devices({ [A]: x.store.devices()[0]!.box! });
+    await x.look(page, MIN);
+    expect((await x.open(one)).acts).toBe(act && true);
+  }
+});
+test("a list that fills the room is trimmed with that word in it, and is still one the site opens", async () => {
+  const x = await setup(file(Array.from({ length: 200 }, (_, i) => thing(`n${i}`, "\u00e9".repeat(28), { about: "\u00e9".repeat(160), can: "\u00e9".repeat(160), next: "\u00e9".repeat(90), mine: "\u00e9".repeat(90), cost: "\u00e9".repeat(120), time: "\u00e9".repeat(120) }))));
+  const page = x.make({ acts: () => true }), one = await x.add(A);
+  page.devices({ [A]: x.store.devices()[0]!.box! });
+  await x.look(page, MIN);
+  const got = await x.open(one);
+  expect([got.acts, got.things.length + got.more, lifeProblem(got)]).toEqual([true, 200, null]);
+  expect(got.more).toBeGreaterThan(0);
+});
 test("a removed device is out at once, with a broken file and after a restart too, whatever the calendar's page does", async () => {
   const x = await setup(), a = await x.add(A), b = await x.add(B);
   await x.look();
@@ -278,7 +324,7 @@ test("its alarm: after 20 minutes, not while the calendar's already says it, a r
 
 test("the App: the record's own file, its own alarm, and words that ask nothing of him", () => {
   const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
-  for (const line of ["readLife(`${RECORD}/${LIFE_FILE}`)", "life: siteLife", "setInterval(() => siteLife.look(), LOOK_MS)", 'raiseAlarm(cause, capLog, "site-list")', 'clearAlarm(capLog, "sitelist")', "hush: () => siteCalendar.stands()"])
+  for (const line of ["acts: () => site.takesActs", "act: (t, first, still) => siteActs.take(t, first, still)", "readLife(`${RECORD}/${LIFE_FILE}`)", "life: siteLife", "setInterval(() => siteLife.look(), LOOK_MS)", 'raiseAlarm(cause, capLog, "site-list")', 'clearAlarm(capLog, "sitelist")', "hush: () => siteCalendar.stands()"])
     expect(main.split(line)).toHaveLength(2);
   const notice = join(import.meta.dir, "../rootfs/opt/cain/notice.sh");
   for (const cause of [LIFE_LATE, LIFE_BROKEN, LIFE_REMOVED, LIFE_UNSURE, UNREAD])
