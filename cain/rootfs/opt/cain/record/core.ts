@@ -12,9 +12,8 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { LATER_COLUMNS } from "../surface/export/lib.ts";
 import { LATER_FILE, SURFACE_COLUMNS, SURFACE_FILE, linePrivate, lineProblem, markedPrivate, normalise, openTable, surfaceLines, tables, type SurfaceLine } from "../surface/export/lib.ts";
 import { changeThings, laterRows, LIFE_PATH, NO_LIFE, readLife, thingOpProblem, thingsOff, type Rows, type ThingOp } from "./things.ts";
-import { highestN, noIdRows, thingHash } from "./things.ts";
-import { unstale } from "./marks.ts";
-import { SITE, siteProblem, siteRows, TAP_EVIDENCE, type RowWas, type SiteOp, type SiteRows, type Tapped, withMark } from "./site.ts";
+import { highestN, noIdRows } from "./things.ts";
+import { SITE, siteChange, siteProblem, siteRows, TAP_EVIDENCE, tappedOf, thingOf, type RowWas, type SiteOp, type SiteRows, type Tapped } from "./site.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
 export const LINE_FIELDS = ["Area", "Theme", "Title", "Status", "Waits", "Done", "Move", "Asked"];
@@ -62,7 +61,6 @@ export type Outcome = {
   reason?: string; at: string; commit?: string;
   owed?: Owed;         // open items this request leaves without a line for his site
   tapped?: Tapped; tell?: string;   // of a tap on his site (./site.ts): what taking it back needs, and what Cain hears
-  dropped?: string[];  // every thing let go to make room for it
   things?: Owed;       // items it leaves with no thing in state/life.json, or one that says otherwise
   knows?: string[];    // KEEPER_KNOWS of the keeper that logged it
 };
@@ -147,7 +145,7 @@ export function siteLinesOk(before: string | null, after: string, now: number): 
 // accidents, not against a writer set on pretending.
 const SESSION = /^laptop:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const isHolder = (s: unknown): s is string => s === "cain" || (typeof s === "string" && SESSION.test(s));
-export const knownSender = (s: unknown): boolean => s === "page" || s === SITE || s === "laptop" || s === "claude-code" || isHolder(s);
+export const knownSender = (s: unknown): boolean => s === "page" || s === "laptop" || s === "claude-code" || isHolder(s);
 export const ITEM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 const NEVER_HELD = new Set(["main", "master", "HEAD"]);
 export function okBranch(b: unknown): b is string {
@@ -187,9 +185,9 @@ export function parseRequest(raw: string): { req?: Request; error?: string } {
   // From here the request is identifiable, so errors keep it (its id and sender
   // go into the log and the reply).
   const req = j as Request;
-  if (!knownSender(j.from)) return { req, error: "from must be cain or laptop:<session id> (or page, for Dane's page)" };
-  const site = j.from === SITE && siteProblem(j);
-  if (site) return { req, error: site };
+  const site = j.from === SITE, odd = site && siteProblem(j);
+  if (!site && !knownSender(j.from)) return { req, error: "from must be cain or laptop:<session id> (or page, for Dane's page)" };
+  if (odd) return { req, error: odd };
   if (j.kind === "note") {
     if (!j.note || typeof j.note.text !== "string" || !j.note.text.trim()) return { req, error: "note needs text" };
     return { req };
@@ -206,7 +204,7 @@ export function parseRequest(raw: string): { req?: Request; error?: string } {
     if (["take", "pass", "release", "renew", "row", "row-add", "row-close", "note", "line", "thing", "expect", "commit", "keep", "commit-release", "reply"].includes(o.op)) {
       if (typeof o.item !== "string" || !ITEM.test(o.item)) return { req, error: `${o.op}: needs an item id, like P33` };
       o.item = o.item.toUpperCase();   // p33 and P33 are one item, with one hold
-      const why = itemOpProblem(o);
+      const why = site ? null : itemOpProblem(o);
       if (why) return { req, error: why };
       continue;
     }
@@ -1251,7 +1249,7 @@ function lendProblem(o: { item: string; base: string; set: Record<string, string
 
 // lent: held rows the stall check changed under the rule above, each with its holder (main.ts tells Cain of his).
 export type Plan =
-  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; things?: Owed; made?: string[]; unmarked?: string[]; note?: string; tapped?: Tapped; tell?: string; dropped?: string[] }
+  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; things?: Owed; made?: string[]; unmarked?: string[]; note?: string; tapped?: Tapped; tell?: string }
   | { state: "conflict" | "rejected" | "refused" | "waiting"; reason: string };
 
 // Checks a change against the record and returns the files to write, or why not.
@@ -1319,13 +1317,16 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   };
 
   // A tap on his site: first its row (./site.ts), then its thing op below.
-  const tap = sender === SITE ? (req.ops as SiteOp[])[0] : null;
-  let moved: SiteRows = {};
+  const tap = sender === SITE ? (req.ops as unknown as SiteOp[])[0] : null;
+  let moved: SiteRows = {}, change: { op: ThingOp; was: Record<string, unknown> } | undefined;
   if (tap) {
-    const was = tap.act === "undo" ? ctx.before?.(tap.undoes!)?.tapped : undefined;
-    if (tap.act === "undo" && was?.now !== tap.base) return rejected("the tap it takes back left something else");
-    moved = siteRows(tap, req.id, was?.row, tree.read(PENDING_PATH), tree.read(LATER_FILE), holds, readStore(), at, tz,
-      readLife(tree.read(LIFE_PATH), at).list?.things.find((x) => String(x.id).trim().toUpperCase() === tap.item));
+    const text = tree.read(LIFE_PATH), life = text === null ? { fault: NO_LIFE } : readLife(text, at), kept = tap.undoes ? ctx.before?.(tap.undoes)?.tapped : undefined;
+    const c = life.list ? siteChange(tap, life.list, kept, at) : { rejected: `${LIFE_PATH}: ${life.fault}` };
+    if ("rejected" in c) return rejected(c.rejected);
+    if ("conflict" in c) return conflict(c.conflict);
+    change = c;
+    explicit = true;                                  // none of the choices: nothing to write, and Cain hears of it
+    moved = siteRows(tap, c.op.set, req.id, kept?.row, tree.read(PENDING_PATH), tree.read(LATER_FILE), holds, readStore(), at, tz, c.was);
     if (moved.pending !== undefined) writes.set(PENDING_PATH, moved.pending);
     if (moved.later !== undefined) writes.set(LATER_FILE, moved.later);
     const np = notesPath(tap.item);
@@ -1638,7 +1639,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   // His open things, last: each thing op, then an end for the thing of every item this request closed or took out of
   // state/later.md. A thing op that ends one put off takes its row out too. No file, or none that can be read or has room,
   // stops nothing: the thing ops are set aside. What the request itself writes must be a file his site takes whole.
-  const thingOps = (req.ops ?? []).filter((o): o is ThingOp => o.op === "thing"), asked = thingOps.map((o) => ("item" in o ? o.item : "a new one"));
+  const thingOps = change ? [change.op] : (req.ops ?? []).filter((o): o is ThingOp => o.op === "thing"), asked = thingOps.map((o) => ("item" in o ? o.item : "a new one"));
   let things: Owed | undefined, thingsLeft: string[] = [], lifeAside = "", made: string[] = [], none: string[] = [], unmarked: string[] = [];
   let tapped: Tapped | undefined, unmarks = false, dropped: string[] = [];
   if (thingOps.length || [PENDING_PATH, SURFACE_FILE, LATER_FILE, LIFE_PATH].some((p) => writes.has(p))) {
@@ -1652,8 +1653,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       const wasDone = doneCount(tree.read(PENDING_PATH)), done = doneCount(current(PENDING_PATH));
       const closed = (id: string) => !rows.open.has(id) && !rows.later?.has(id)
         && ((done.get(id) ?? 0) > (wasDone.get(id) ?? 0) || (rows.later !== null && !!rowsWere.later?.has(id)));
-      const mine = () => list!.things.find((x) => String(x.id).trim().toUpperCase() === tap?.item), old = unstale(mine()), marked = old?.shows;
-      const c = changeThings(text, list, tap ? [withMark(tap, old)] : thingOps, closed, rows, at, MAX_BYTES, was === null ? 0 : highestN(readLife(was, at).list));
+      const c = changeThings(text, list, thingOps, closed, rows, at, MAX_BYTES, was === null ? 0 : highestN(readLife(was, at).list));
       if ("rejected" in c) return rejected(c.rejected);
       if ("conflict" in c) return conflict(c.conflict);
       if ("full" in c) lifeAside = `it is at its ${MAX_BYTES / 1000} KB limit`;
@@ -1667,9 +1667,9 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         ({ made, none, dropped, unmarked } = c);
         const lack = unmarked.filter((u) => u.includes("("));   // why, when a mark was all it sent
         if (lack.length && !writes.size && !explicit && store === undefined && !setAside.length) return rejected(`changes nothing; no mark (shows): ${lack.join(", ")}`);
-        const t = tap && mine();
-        unmarks = !!marked && !t?.shows;
-        if (t) tapped = { now: thingHash(t), ...(moved.row ? { row: moved.row } : {}) };
+        const t = tap && thingOf(list, tap.item);
+        unmarks = !!change?.was.shows && !t?.shows;
+        if (t && tap.act !== "undo") tapped = tappedOf(change!.was, t, moved.row);
       }
       const before = was === null ? undefined : readLife(was, at).list, off = new Set(before ? thingsOff(before, rowsWere) : []);
       const row = new Set(changedBetween(origOpen, openRows(current(PENDING_PATH))).map((id) => id.toUpperCase()));
@@ -1742,10 +1742,10 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   }
   // What Cain hears of a tap: its own line, what went, and what it leaves out of step.
   const lack = tap && [owed && owedText(owed), things && thingsText(things)].filter(Boolean).join("; ");
-  const room = dropped.length && `let go to make room, ended long ago: ${dropped.slice(0, OWED_MAX).join(", ")}${dropped.length > OWED_MAX ? ` and ${dropped.length - OWED_MAX} more` : ""}`;
+  const room = dropped.length && `let go to make room, ended long ago: ${dropped.slice(0, OWED_MAX).join(", ")}${dropped.length > OWED_MAX ? ` and ${dropped.length - OWED_MAX} more (all are in its commit: git log -1 -p --grep="request ${req.id}," -- ${LIFE_PATH})` : ""}`;
   const tell = [moved.tell, tap && unmarks && `That took off its mark (shows), as its words changed: read it and set it again.`, tap && room && `His list was full. Tell him what his tap on ${tap.item} ${room}.`, lack && `After his tap on ${tap.item} the record still needs ${lack}.`].filter(Boolean).join(" ");
   const note = [off.note, none.length ? `${none.join(", ")}: no thing to end` : "", room].filter(Boolean).join("; ");
-  return { state: "ok", ...(tapped ? { tapped } : {}), ...(tell ? { tell } : {}), ...(dropped.length ? { dropped } : {}), writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(things ? { things } : {}), ...(made.length ? { made } : {}), ...(unmarked.length ? { unmarked } : {}), ...(note ? { note } : {}) };
+  return { state: "ok", ...(tapped ? { tapped } : {}), ...(tell ? { tell } : {}), writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(things ? { things } : {}), ...(made.length ? { made } : {}), ...(unmarked.length ? { unmarked } : {}), ...(note ? { note } : {}) };
 }
 
 export function frontMatter(text: string): { id?: string; title?: string; sources: string[]; replaces: string[]; aliases: string[] } {
