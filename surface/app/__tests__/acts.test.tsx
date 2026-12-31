@@ -20,6 +20,7 @@ import { ACTS_OFF, ActsContext, type Acts, useActs } from "../src/acts";
 import AsidePage from "../src/app/aside/[id]";
 import Decide from "../src/app/decide/[k]";
 import Load from "../src/app/load";
+import Part from "../src/app/part/[id]";
 import Taps from "../src/app/taps";
 import { ActRow, TapBar, ThingActs, WORDS } from "../src/components/Acts";
 import { FontScale } from "../src/components/Text";
@@ -329,6 +330,29 @@ describe("on the pages", () => {
     expect(screen.getByTestId("tap-bar-line").textContent).toContain(ACT_SENDING);
     act(shut);
     expect(document.body.textContent).not.toContain(health.t);
+  });
+  test("on Health and fitness his workouts stand with taps on, a medical row has its one button only once it is open, and each line stands once", async () => {
+    mockPath = "/part/health"; mockK = "health";
+    render(wrap(<Part />));
+    await ready();
+    const theirs = life.things.filter((t) => t.a === "health");
+    const none = () => {
+      const html = document.documentElement.outerHTML;
+      for (const t of theirs) for (const s of [t.t, t.k, t.next, ...(t.steps ?? []).map((x) => x.t)]) if (s) expect(html).not.toContain(s);
+      expect(document.querySelectorAll('[data-testid^="act-"]')).toHaveLength(0);
+    };
+    none();
+    const did = screen.getByTestId("did-0").textContent!;
+    await act(() => unlock(async () => true));
+    const all = () => document.body.textContent!;
+    for (const s of [did, ...theirs.map((t) => t.t)]) expect(all().split(s).length).toBeLessThanOrEqual(2);
+    const button = document.querySelector('[data-testid^="act-"][role="button"], button[data-testid^="act-"]')!;
+    const k = button.getAttribute("data-testid")!.slice(4);
+    await act(() => void fireEvent.click(button));
+    await waitFor(() => expect(live.all[0]).toMatchObject({ thing: { k } }), { timeout: 5000 });
+    act(shut);
+    none();
+    expect(screen.getByTestId("did-0").textContent).toBe(did);
   });
   test("that some may be locked is said the same with none, and the way to the list isn't drawn for them alone", () => {
     const [none, some] = [acts(), acts(rec(health), rec(of("Sample bill")))].map((a) => {

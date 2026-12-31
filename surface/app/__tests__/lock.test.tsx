@@ -122,7 +122,7 @@ test("cancelled, it says it is still locked, and the one button tries again", as
   await press();
   expect(screen.getByText("It didn't open, so it is still locked.")).toBeTruthy();
   expect(screen.getByTestId("unlock").textContent).toBe("Try again");
-  nothing();
+  nothing("part");
   yes = true;
   await press();
   expect(locked()).toBe(false);
@@ -133,7 +133,7 @@ test("with no passkey here it says so and has no button", () => {
     show("part");
     expect(document.body.textContent).toMatch(says);
     expect(screen.queryByTestId("unlock")).toBeNull();
-    nothing();
+    nothing("part");
     cleanup();
   }
 });
@@ -287,7 +287,7 @@ describe("a phone: one yes until 4:00 AM", () => {
     expect(locked()).toBe(false);
     wait(1);
     expect(locked()).toBe(true);
-    nothing();
+    nothing("part");
     expect(localStorage.getItem(LOCK_KEY)).toBeNull();
     await press();
     wait(3600_000);
@@ -300,7 +300,7 @@ describe("a phone: one yes until 4:00 AM", () => {
     expect(locked()).toBe(false);
     turn("visible");
     expect([locked(), cover() !== null]).toEqual([true, true]);
-    nothing();
+    nothing("part");
     wait(100);
     expect(cover()).toBeNull();
     await press();
@@ -375,7 +375,7 @@ describe("a phone: one yes until 4:00 AM", () => {
     localStorage.setItem(LOCK_KEY, stored);
     show("part");
     expect(locked()).toBe(true);
-    nothing();
+    nothing("part");
     // Another tab's, with a newer passkey, isn't this one's to throw away.
     const own = /"one","passkey":"pass"/.test(stored);
     expect(localStorage.getItem(LOCK_KEY)).toBe(own ? null : stored);
@@ -439,7 +439,7 @@ describe("a phone: one yes until 4:00 AM", () => {
     reload();
     turn("visible");
     expect(document.body.textContent).not.toMatch(/lock/i);
-    nothing();
+    nothing("part");
     mockDoor = { phase: "ready", lock: PHONE, prove: async () => true };
     again!();
     expect(locked()).toBe(false);
