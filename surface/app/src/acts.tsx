@@ -109,10 +109,14 @@ export function useActsLive(args: ActArgs): Acts {
   useEffect(() => {
     if (!keep || typeof window === "undefined" || !window.addEventListener) return;
     const online = () => void keep.work(true).catch(quiet);
+    // He may have come back online while the page was frozen, with nothing to hear it.
+    const seen = () => visible() && online();
     window.addEventListener("online", online);
+    document.addEventListener("visibilitychange", seen);
     window.addEventListener("storage", look); // another tab's tap
     return () => {
       window.removeEventListener("online", online);
+      document.removeEventListener("visibilitychange", seen);
       window.removeEventListener("storage", look);
     };
   }, [keep, look]);

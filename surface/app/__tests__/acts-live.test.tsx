@@ -21,7 +21,7 @@ jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({
 // here; against Cain's own code see cain/tests/site-page-acts.
 const K = "a".repeat(22);
 const list = (over: Partial<Life> = {}): Life => ({ made: new Date(Date.now() - 60_000).toISOString().replace(/\.\d+Z$/, "Z"), tz: "UTC", things: [{ k: K, t: "Fix the gate", a: "farm", who: "me", when: "week", shows: "all" }], duties: [], acts: true, ...over }) as Life;
-let acts: Acts, seen: Things, nonces: string[], answer: (a: AnswerResult) => void, drawn: number[];
+let acts: Acts, seen: Things, nonces: string[], answer: (a: AnswerResult) => void, drawn: number[], away = false;
 function Spy() {
   acts = useActs();
   drawn.push(acts.all.length);
@@ -33,6 +33,7 @@ function Page({ life: body, sender, inbox, children }: { life: Life; sender: Act
   const [answers, setAnswers] = useState<readonly AnswerResult[]>([]);
   answer = (a) => setAnswers((all) => [...all, a]);
   const [post] = useState(() => async (e: Parameters<ActDeps["post"]>[0]) => {
+    if (away) return { ok: false as const, failure: "offline" as const };
     if (e.kind === "message") nonces.push(e.message.nonce);
     return { ok: true as const };
   });
@@ -53,7 +54,7 @@ const tapped = async () => {
   await waitFor(() => expect(nonces).toHaveLength(1), { timeout: 5000 });
 };
 const word = (state: "applied" | "refused", why: string | null = null) => act(async () => answer({ nonce: nonces.at(-1)!, state, why } as AnswerResult));
-beforeEach(() => ((nonces = []), (drawn = []), localStorage.clear()));
+beforeEach(() => ((nonces = []), (away = false), (drawn = []), localStorage.clear()));
 afterEach(() => (jest.restoreAllMocks(), cleanup(), act(shut)));
 
 test("the list changes only at home's word, and an undo puts it back", async () => {
@@ -125,6 +126,22 @@ test("once the device is removed here nothing of it is saved or sent", async () 
   await act(async () => void window.dispatchEvent(new Event("online")));
   await waitFor(() => expect(acts.all).toEqual([]));
   expect([nonces.length, Object.keys(localStorage).filter((k) => k.startsWith(ACT_KEY))]).toEqual([1, []]);
+}, 20_000);
+test("a tap with no connection goes at once when the page is looked at again, where nothing said he was back online", async () => {
+  away = true;
+  await open();
+  await waitFor(() => expect(acts.on).toBe(true));
+  await act(async () => void (await acts.tap({ act: "done" }, K)));
+  await waitFor(() => expect(acts.all[0]?.failed).toBe("offline"), { timeout: 5000 });
+  away = false;
+  const seen = jest.spyOn(document, "visibilityState", "get");
+  const turn = async (to: DocumentVisibilityState) => {
+    seen.mockReturnValue(to);
+    await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+    await act(async () => new Promise((f) => setTimeout(f, 500)));
+    return nonces.length;
+  };
+  expect([await turn("hidden"), await turn("visible"), await turn("visible")]).toEqual([0, 1, 1]);
 }, 20_000);
 test("a tap kept here isn't sent to an App that takes none, and goes once one does", async () => {
   const t = await open();
