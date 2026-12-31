@@ -397,6 +397,18 @@ def test_a_one_off_goes_and_undo_brings_it_back(r):
     assert "Oil change" in r.body(path)
 
 
+def test_a_removed_event_back_some_other_way_reads_as_changed_not_as_undone(r):
+    path = FAMILY_PATH + "one-off.ics"
+    r.icloud.seed(path, ONE)
+    r.tell(change(title="oil change", dates="2026-12-01"))
+    steps = json.loads(r.ledger.db.execute("SELECT undo_json FROM calendar_changes").fetchone()[0])
+    assert r.cc.undo_parts({"steps": steps}) == ["not_done"]
+    r.icloud.seed(path, ONE)
+    assert r.cc.undo_parts({"steps": steps}) == ["done"]
+    r.icloud.human_edit(path, "Oil change", "Oil change and tires")
+    assert r.cc.undo_parts({"steps": steps}) == ["changed"]
+
+
 def test_a_title_it_cant_find_changes_nothing_and_says_whats_there(r):
     before = r.body()
     r.tell(change(title="Karate", dates="2026-11-23"))
