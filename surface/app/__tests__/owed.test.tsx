@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, dehydrate } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { useCallback, useState, type ReactElement } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { momentOf } from "../../shared/calendar";
@@ -11,7 +11,7 @@ import { BOARD_KEY, persistOptions, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
 import { makeFixture } from "../src/dev/fixture";
 import { OPEN_MAIL, SHOWN, byLine, dayWord, findLine, heading, homeRow, mark, readLines, sorted, sub, spoken, whoLine } from "../src/owed";
-import { OWED_OFF, OwedContext, useOwed, type Owed } from "../src/owed-live";
+import { OWED_OFF, OwedContext, useOwed, useOwedLive, type Owed } from "../src/owed-live";
 import { toBoard, type Board } from "../src/snapshot";
 import { countCrypto, settle } from "./fixtures/settle";
 
@@ -420,6 +420,36 @@ describe("this device's copy", () => {
     }
     expect(await at(none, undefined, true)).toBe("false"); // one was here
     expect(await at(none, undefined, false, true)).toBe("false"); // nothing can say none was
+  });
+  test("a failed check is said until a load comes or the device changes, also while it asks again", async () => {
+    const box = await makeBoxPair();
+    const inbox = await rawOf(box.publicKey);
+    const kv = (await rig()).kv;
+    const ls = { length: 0, key: () => null, getItem: (k: string) => kv.get(k) ?? null, setItem: () => {}, removeItem: () => {}, clear: () => {} } as Storage;
+    const args = (id: string) => ({ device: { id, box }, phase: "ready", removed: false, ls, board: true, inbox, now: new Date() }) as never;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let answer: (status: number) => void = () => {};
+    globalThis.fetch = (() => new Promise((r) => (answer = (status) => r({ ok: false, status, type: "basic", redirected: false, json: async () => ({}) })))) as never;
+    const { result, rerender } = renderHook(({ id }) => useOwedLive(args(id)), { initialProps: { id: ID }, wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> });
+    const wait = () => act(async () => void (await new Promise((r) => setTimeout(r, 30))));
+    const says = async (status?: number) => {
+      if (status) answer(status);
+      await wait();
+      return !result.current.never; // what Today says "Couldn't be checked" by
+    };
+    const ask = () => void client.refetchQueries({ queryKey: ["owed"] });
+    expect(await says()).toBe(false);
+    expect(await says(500)).toBe(true);
+    ask();
+    expect(await says()).toBe(true);
+    expect(client.isFetching()).toBe(1);
+    expect(await says(404)).toBe(false); // it came, and there is no list
+    ask();
+    await wait();
+    expect(await says(500)).toBe(true);
+    rerender({ id: "fedcba9876543210" });
+    expect(await says()).toBe(false);
+    client.clear();
   });
   test("it asks /mail by its own name, opens the list in memory, keeps only the sealed one, and drops it when told it isn't a device", async () => {
     const x = await rig();

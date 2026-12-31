@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { makeFixture } from "../src/dev/fixture";
+import { hidBefore } from "./fixtures/amounts-before";
 import { toBoard, type Board, type Item } from "../src/snapshot";
 import type { BoardState } from "../src/data";
 
@@ -243,17 +244,29 @@ describe("the lock over an item's words", () => {
     const sum = ["Refund 2000", "Charging 2000", "Pricing 2000", "Invoicing 2000", "Charges of 2000", "Billed 2000", "Refunding 2000", "The fee is 2000", "1950 for the invoice", "Two loans of about 2000", "It cost a grand opening the shop", "Two and a half grand opening deposit", "A grand\nopening the shop", "Rent a grand piano", "Grand piano repair", "The grand opening", "A grand plan", "PR 900 refund", "#900 invoice", "Error 450 fee", "A grand should cover repairs", "Sam needs a grand up front", "The roofer wants a grand a month", "Lend Sam a grand before Friday", "A grand will do", "Several grand still outstanding", "Two and a half grand for the roof", "The grand is due", "Five grand plan B", "2 grands", "Pay the roofer a grand", "A grand to the roofer", "Another grand.", "Several grand", "Half the grand is owed", "Issue 1200 refund", "Issue 1,500 to the contractor", "Issue 120", "PR 1,500", "Error 12 grand", "Pay PR 1200", "Payment of 2027", "Quote 2050", "Deposit 2000", "It costs about 1950", "Owes 2026", "Total: 2040", "Rent 2000", "2000 for the rent", "60 cents", "Two million", "USD60", "60USD", "Five grand", "5 grand", "A couple of grand", "PR 564 at $60", "Issue 12, 4,500 all in", "350 for parts",
       "The balance is 2000", "Salary 2000", "Wages of 1950", "Tax 2040", "Tax of 2027", "Budget: 2000", "The 2027 budget is 2000", "Spent 2000 on hay", "Fine 2000", "The fine is 2000", "Parking fine, 2000", "Fined 1950", "Mortgage 2000", "It is worth 2000",
       "Refund (2000)", "Invoice #2000", "Refund - 2000", "2000/month for rent", "Refund of approx. 2000", "The refund we are still waiting on from them is 2000", "2000 is what they say the roof will cost",
-      "Pay 2027", "Budget 2027", "Paid in January, 2000", "Issue 564", "Fix PR 564 and pay the vet", "Fixed. Refund PR 900"];
+      "Pay 2027", "Budget 2027", "Paid in January, 2000", "Issue 564", "Fix PR 564 and pay the vet", "Fixed. Refund PR 900", "PR 564 is merged. Pay the vet", "Issue 564 is fixed",
+      "Owe Mark 2030", "Pay septic 2025", "Rent: May 2025/month", "Pay 2035 tax", "Budget for 2035",
+      "The 2027 budget", "Budget for 2027", "2026 taxes", "Tax return for 2026", "Tax year 2026", "Time spent in 2027", "Pay the rent in January 2027"];
     const none = ["Call the grandparents", "PR 564", "PR #564", "#564", "Issue #120", "Error 404", "The 2027 plan", "January 9", "Parent night 2027", "Pay it by phone. The 2027 plan",
-      "The 2027 budget", "Budget for 2027", "2026 taxes", "Tax return for 2026", "Tax year 2026", "Time spent in 2027", "Pay the rent in January 2027", "The bill is due January 5, 2027", "Pay the school for the whole of the 2027 spring term",
-      "All fine in 2027", "A fine day in 2027", "It works fine since 2026", "Fine, 2027 it is", "Read the fine print of 2027", "PR 564 is fine",
-      "Issue 564 is fixed", "Issue 564 is still open", "Fixed issue 564", "PR 564 is merged. Pay the vet", "Pay the vet", "Balance the wheels", "Do the taxes"];
+      "Pay the school for the whole of the 2027 spring term", "The bill is due January 5, 2027", "All fine in 2027", "A fine day in 2027", "It works fine since 2026", "Fine, 2027 it is", "Read the fine print of 2027", "PR 564 is fine",
+      "Pay the vet", "Balance the wheels", "Do the taxes"];
     for (const [list, held] of [[sum, true], [none, false]] as const)
       for (const words of list)
         for (const at of ["title", "status", "waits", "done"]) {
           const i = { ...row("T1", { title: "Plain", status: "Plain", waits: null, done: "" }), [at]: words };
           expect([words, at, isHeld(i), told(i, false).held, JSON.stringify(told(i, false)).includes(words)]).toEqual([words, at, held, held, !held && at !== "done"]);
         }
+  });
+  test("the list of words shows nothing it hid before", () => {
+    const pay = ["Pay", "Owe Mark", "the rent", "Refund", "Quoted", "Budget", "Fine", "Tax", "It works", "PR", "Issue", "Fixed issue"];
+    const gap = [" ", " in ", " for ", ", ", ": ", ". ", "; ", " (", " #", "/", " May ", " a/b/c/d ", " one two three ", " one two three four ", " approx. ", " incl."];
+    const sums = ["12", "564", "1950", "2025", "2035", "2050", "2,000", "grand", "2k", "$5"];
+    const made = pay.flatMap((p) => gap.flatMap((g) => sums.flatMap((n) => [p + g + n, n + g + p, `${p}${g}${n} tax`, `${n} is fixed${g}${p}`])));
+    const texts = (x: unknown): string[] => (typeof x === "string" ? [x] : x && typeof x === "object" ? Object.values(x).flatMap(texts) : []);
+    const all = [...made, ...texts(makeFixture(now))];
+    const hid = all.filter(hidBefore);
+    expect(hid.length).toBeGreaterThan(1000);
+    expect(hid.filter((w) => !isHeld(row("T1", { title: w, status: "Plain" })) || !isHeld(row("T1", { title: "Plain", status: w })))).toEqual([]);
   });
   test.each([[sums[0], true], [sums[2], true], [kept[0], true], [plain, false]])("a sheet asks for the lock just when its row holds back (%#)", (item, locked) => {
     show([item]);

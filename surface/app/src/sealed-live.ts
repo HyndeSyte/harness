@@ -27,7 +27,7 @@ export interface Live<B> {
   state: "off" | "add" | "removed" | "nokey" | "nohome" | "noboard" | "opening" | "none" | "waiting" | "old" | "clock" | "joining" | "stopped" | "open";
   body: B | null;
   reason: Trouble | null;
-  failing?: boolean; // the last try failed, though it may still be trying again by itself
+  failing?: boolean; // a try failed and no load has come since
   offline: boolean;
   busy: boolean;
   refresh: () => Promise<void>;
@@ -154,7 +154,11 @@ export function useSealedLive<B, P extends keyof typeof PAGES>(road: Road<B, P>,
     refetchInterval: ({ state: { data } }) => (data?.parcel && !data.stopped ? 5 * 60_000 : joining() ? 5_000 : SOON_MS),
   });
   const offline = useNoSignal(q.dataUpdatedAt);
-  const failing = q.failureCount > 0;
+  // Kept here, since the query forgets it as the next try starts. It goes when a load comes, or for another device.
+  const failed = useRef<{ id?: string; at: number } | null>(null);
+  if (q.failureCount > 0) failed.current = { id, at: q.dataUpdatedAt };
+  else if (failed.current?.id !== id || failed.current?.at !== q.dataUpdatedAt) failed.current = null;
+  const failing = !!failed.current;
   const kept = q.data && dropSpent(q.data);
   const stopped = !!kept?.stopped;
   // One held from before that is under the lowest number stays hidden: this device was told it isn't one while it held it.
