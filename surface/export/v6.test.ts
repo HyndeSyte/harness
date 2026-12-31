@@ -11,6 +11,7 @@ import { canonical, READ_VERSIONS, SCHEMA_V6, signedBytes, wellFormed } from "..
 import { keyList, verifySnapshot } from "../shared/snapshot";
 import { WAITING_GENERIC, WAITING_TEXT_MAX } from "../shared/v5";
 import { SIGNED_FIELDS_V6, type SiteFile } from "../shared/v6";
+import { PRESS_WHYS } from "../../cain/rootfs/opt/cain/link/site";
 import {
   buildSnapshot,
   checkSigned,
@@ -137,6 +138,7 @@ describe("version 6: answering from the site", () => {
     for (const label of ["Call Morgan", "Do Morgan", "Ask Juniper", "Ask Bartholomew"]) expect(labelProblem(label, policy)).not.toBeNull();
     expect(answerWhy("Answered in Discord first", policy)).toEqual({ why: "Answered in Discord first", held: false });
     expect(answerWhy("Morgan answered first", policy)).toEqual({ why: WHY_HELD, held: true });
+    for (const why of Object.values(PRESS_WHYS)) expect(answerWhy(why, policy)).toEqual({ why, held: false });   // what to do about a tap turned away
     // The rows keep their own gate: a capitalised word that is also a name still fails there.
     for (const text of ["Do it", "Call someone about the fence?"]) expect(liveTextProblem(text, policy)).toBe("a capitalised word off the lists");
   });
