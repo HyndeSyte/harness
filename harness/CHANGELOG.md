@@ -3,11 +3,11 @@
 ## 0.29.19
 
 - **"End the whole series" now ends the series,** even when a single event of the same name sits at the same time on one of its days. Ending a series only ever looks at repeating events, so you aren't asked which of the two you meant, and a single event is never ended in its place.
-- **"End the whole series" keeps the change whole even when that sentence doesn't name the event,** but only for ending one series, with an ending word like end, stop or cancel, and not when it's a question, quoted or forwarded words, holds a number, or another sentence of your message names a different event. Otherwise it's cut to the one day, as before.
+- **"End the whole series" keeps the change whole even when that sentence doesn't name the event,** but only as a plain request to end one series ("end the whole series", "please end it from now on", "can you end the whole series"). Not when it's a question, a statement like "I need to end the whole series", quoted or forwarded words, holds a number, or another sentence names a different event or says to keep something. Otherwise it's cut to the one day, as before.
 - **When the second check of a change against your words errs or runs out of time,** you get a card again, now with the whole series end on it, so one tap does all of it. Nothing changes before the tap.
-- **A series end cut to one day takes off the series's day, never the single event beside it,** but only when your words point at the series ("end standup", "every week"). "No standup Monday" still asks which one.
-- **When Cain names the event by its id, that settles it.** If that id picks one series out of several, or comes only from his note, the end waits for your tap and says which series keep going. An id for a single event, or for another event, is asked about.
-- **A request Cain sends again without a note no longer uses his earlier note to pick the event.** A message with no words is still stopped, even with a note from Cain.
+- **A series end cut to one day takes off the series's day, never the single event beside it,** but only when the sentence that names the event points at the series ("end standup", "the weekly standup"). "Cancel standup Monday" or "No standup Monday" still asks which one, even when another sentence says "weekly" or "from now on" about something else.
+- **When Cain names the event by its id, that settles it.** If an id from his note picks one series out of several, the end waits for your tap, and the card says which one ends and which keep going, by day and time ("Ends the Monday 8:00 Standup; the Wednesday 8:00 one keeps going"). Ids that disagree, or one he says not to touch, are asked about and nothing ends; so is an id for a single event or another event.
+- **A request Cain sends again without a note no longer uses his earlier note to pick the event,** even after you answer a question about it. A message with no words is still stopped, even with a note from Cain.
 
 ## 0.29.18
 
