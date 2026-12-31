@@ -368,7 +368,7 @@ test("its alarm: after 20 minutes, not while the calendar's already says it, a r
 
 test("the App: the record's own file, its own alarm, and words that ask nothing of him", () => {
   const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
-  for (const line of ["acts: () => site.takesActs", "act: (t, first, still) => siteActs.take(t, first, still)", "readLife(`${RECORD}/${LIFE_FILE}`)", "life: siteLife", "setInterval(() => siteLife.look(), LOOK_MS)", 'raiseAlarm(cause, capLog, "site-list")', 'clearAlarm(capLog, "sitelist")', "hush: () => siteCalendar.stands()"])
+  for (const line of ["acts: () => site.takesActs", "act: (t, first, still, on) => siteActs.take(t, first, still, on)", "acts: (say) => siteActs.round(say)", "readLife(`${RECORD}/${LIFE_FILE}`)", "life: siteLife", "setInterval(() => siteLife.look(), LOOK_MS)", 'raiseAlarm(cause, capLog, "site-list")', 'clearAlarm(capLog, "sitelist")', "hush: () => siteCalendar.stands()"])
     expect(main.split(line)).toHaveLength(2);
   const notice = join(import.meta.dir, "../rootfs/opt/cain/notice.sh");
   for (const cause of [LIFE_LATE, LIFE_BROKEN, LIFE_REMOVED, LIFE_UNSURE, UNREAD])
