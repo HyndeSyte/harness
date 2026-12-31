@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DAYS_SENT, HOUSE, type HouseParcel, houseProblem, openHouse as unseal, QUARTER_MS, QUARTERS_SENT } from "../rootfs/opt/cain/surface/shared/house";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
-import { FIRST_MS, HOUSE_BROKEN, HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, houseTick, NONE, readHouse, REFUSED, SHUT, SiteHouse, startHouse } from "../rootfs/opt/cain/link/house";
+import { FIRST_MS, HOUSE_BLANK, HOUSE_BROKEN, HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, houseTick, NONE, readHouse, REFUSED, SHUT, SiteHouse, startHouse } from "../rootfs/opt/cain/link/house";
 import { CORE, FIVE_MS, HOUSE_HEADER, HouseIn, type Post, postOf } from "../rootfs/opt/cain/link/house-in";
 import { LATE, SiteCalendar } from "../rootfs/opt/cain/link/calendar";
 import { SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
@@ -31,6 +31,7 @@ const pastFrom = (now: number) => Math.floor(now / QUARTER_MS) * QUARTER_MS - 2 
 const wire = (now: number, r: Say[], past: Past | null = {}) => JSON.stringify({ v: 2, at: iso(now), read: r.map(([k, kind, val, state, at]) => ({ k, kind, val, at: iso(at ?? now), ...FROM[kind], ...(state ? { state } : {}) })),
   ...(past ? { past: { from: iso(pastFrom(now)), of: Object.fromEntries(Object.entries(past).map(([k, b]) => [k, { m5: b.m5 ?? [], day: (b.day ?? []).map(([t, ...v]) => [t / 1000, ...v]) }])) } } : {}) });
 const post = (...a: Parameters<typeof wire>): Post => { const p = postOf(wire(...a), a[0]); if (typeof p === "string") throw new Error(p); return p; };
+const ONE = [...Array(300).fill(null), 60];
 const DEN: Say = ["den_t", "temp", 70], BOTH: Say[] = [DEN, ["attic_u", "unit", 68, "heating"]];
 async function setup(text: string | null = JSON.stringify(LIST)) {
   const r = rig(), dir = mkdtempSync(join(tmpdir(), "cain-house-")), store = new SiteStore(dir);
@@ -76,7 +77,7 @@ async function setup(text: string | null = JSON.stringify(LIST)) {
     return { id, box };
   };
   // What the house says now, taken by `l`: with a history, unless `past` is null.
-  const say = (r: Say[] = [DEN], l = page, past: Past | null = Object.fromEntries(r.filter(([, kind]) => kind !== "unit").map(([k]) => [k, { m5: [60] }]))) => l.take(post(s.now, r, past));
+  const say = (r: Say[] = [DEN], l = page, past: Past | null = Object.fromEntries(r.filter(([, kind]) => kind !== "unit").map(([k]) => [k, { m5: ONE }]))) => l.take(post(s.now, r, past));
   const idle = async (l = page) => { for (let i = 0; i < 3; i++) await l.send(); };
   const look = async (l = page, ms = 0) => { s.now += ms; l.look(); await idle(l); };
   const fire = async (l = page) => { const due = timers; timers = []; for (const run of due) run(); await calendar.send(); await idle(l); };
@@ -130,7 +131,8 @@ test("the days are the list's own, the short and the long one of the year too; d
     expect([h.d0, h.reads[0].days.slice(-4)]).toEqual([d0, [null, [60, 70, 65], [61, 71, 66], [62, 72, 67]]]);
     expect(x.logs).toEqual([]);
     x.say(BOTH, x.page, { den_t: { day: [[Date.parse(starts[2]) + HOUR, 62, 72, 67]] } }); await x.look(x.page, 15 * MIN);
-    expect([(await x.open(d)).reads[0].days.every((v) => v === null), x.logs.length, x.logs[0]]).toEqual([true, 1, expect.stringContaining("1 of the past days sent start at no midnight")]);
+    // None of those can be shown, so the ones held stay.
+    expect([(await x.open(d)).reads[0].days.slice(-4), x.logs.length, x.logs[0]]).toEqual([[null, [60, 70, 65], [61, 71, 66], [62, 72, 67]], 1, expect.stringContaining("1 of the past days sent start at no midnight")]);
   }
 });
 
@@ -162,20 +164,118 @@ const GOOD: Past = { den_t: { m5: Array(573).fill(70) } };
 // What Home Assistant sends while its statistics fail, or for readings nobody listed.
 const BLANK: [string, Past | null][] = [["none", null], ["empty", {}], ["all null", { den_t: { m5: Array(573).fill(null) } }], ["of others", { zebra: { m5: Array(573).fill(60) } }]];
 
-test("after a restart a page with a history stays on the site, however long no history or a blank one comes, and one with anything in it ends that", async () => {
+test("after a restart a page with a history stays on the site, however long no history or a blank one comes; he is told when posts come without one, once, and one with anything in it ends both", async () => {
   for (const [what, past] of [["no post", undefined], ...BLANK] as const) {
     const x = await setup(), d = await x.add(A);
     x.say([DEN], x.page, GOOD); await x.look(x.page, 15 * MIN);
     const before = x.s.puts, good = await x.open(d), next = restart(x); await x.look(next);
     for (let m = 0; m < 2 * FIRST_MS / MIN; m += 5) { if (past !== undefined) next.take(post(x.s.now, [DEN, ["zebra", "temp", 60]], past)); await x.look(next, 5 * MIN); }
     // The page says itself how old it is: when it was made, and when anything was last heard.
-    expect([what, x.s.puts, await x.open(d), x.alarms.raised]).toEqual([what, before, good, []]);
+    // When nothing comes that is all; when posts do and none can end it, he hears why.
+    expect([what, x.s.puts, await x.open(d), x.alarms.raised, x.logs.filter((l) => l.includes("no history for any on the list")).length]).toEqual([what, before, good, ...(past === undefined ? [[], 0] : [[HOUSE_BLANK], 1])]);
+    const { cleared } = x.alarms;
     expect(good.reads[0].qs.filter((v) => v === 70).length).toBeGreaterThan(180);
     next.take(post(x.s.now, [["den_t", "temp", 71]], { den_t: { day: [[Date.parse("2027-01-05T05:00:00Z"), 60, 70, 65]] } })); await x.look(next, MIN);
     const h = await x.open(d);
-    expect([what, x.s.puts, h.reads[0].val, h.reads[0].days[34]]).toEqual([what, before + 1, 71, [60, 70, 65]]);
+    expect([what, x.s.puts, h.reads[0].val, h.reads[0].days[34], x.alarms.cleared > cleared, x.alarms.raised.length]).toEqual([what, before + 1, 71, [60, 70, 65], true, past === undefined ? 0 : 1]);
   }
 }, 60_000);
+
+// A page with a history on the site, and the App started again.
+const again = async (list: object = LIST, r: Say[] = [DEN], past: Past = GOOD) => {
+  const x = await setup(JSON.stringify(list)), d = await x.add(A);
+  x.say(r, x.page, past); await x.look(x.page, 15 * MIN);
+  const next = restart(x); await x.look(next);
+  const { puts } = x.s, run = async (minutes: number, r?: Say[], past: Past | null = null) => { for (let m = 0; m < minutes; m += 5) { if (r) next.take(post(x.s.now, r, past)); await x.look(next, 5 * MIN); } return x.s.puts - puts; };
+  return { x, d, next, run };
+};
+test("the page held for want of a history: told after 50 minutes, not unsaid by a silence or a clock set back, and never told while nothing comes", async () => {
+  const { x, next, run } = await again();
+  expect([await run(45, [DEN]), x.alarms.raised]).toEqual([0, []]);
+  await run(10, [DEN]); expect(x.alarms.raised).toEqual([HOUSE_BLANK]);
+  const { cleared } = x.alarms;
+  await run(120); x.s.now -= 175 * MIN; x.s.back = 175 * MIN;
+  await run(20); expect([x.alarms.raised, x.alarms.cleared]).toEqual([[HOUSE_BLANK], cleared]);
+  // What stops the posts counts as itself, and he isn't told again.
+  for (let i = 0; i < 30; i++) { x.s.now += MIN; next.look(SHUT); await x.idle(next); }
+  expect([x.alarms.raised, x.alarms.cleared, x.logs.filter((l) => l.includes("the port or the secret")).length]).toEqual([[HOUSE_BLANK], cleared, 1]);
+  // His last device removed: the site takes the empty page for that at once, and the alarm stands in the words it was told in.
+  x.store.saveDevices([]); x.answers(next).refresh(); await x.idle(next);
+  expect([x.s.puts, x.alarms.raised, x.alarms.cleared]).toEqual([2, [HOUSE_BLANK, HOUSE_BLANK], cleared]);
+  // Posts that came and stopped before the 30 minutes were over are a silence.
+  const y = await again(); await y.run(20, [DEN]); await y.run(180); expect([y.x.alarms.raised, y.x.logs]).toEqual([[], []]);
+  // Refused since the start, then taken without a history: the page still can't go, so its end isn't said until it can.
+  const z = await again();
+  for (let i = 0; i < 25; i++) { z.x.s.now += MIN; z.next.look("", z.x.s.now); await z.x.idle(z.next); }
+  const was = z.x.alarms.cleared;
+  expect([z.x.alarms.raised, await z.run(10, [DEN]), await z.run(120), z.x.alarms.raised, z.x.alarms.cleared]).toEqual([[HOUSE_BROKEN], 0, 0, [HOUSE_BROKEN], was]);
+  await z.run(15, [DEN], GOOD); expect(z.x.alarms.cleared).toBeGreaterThan(was);
+});
+
+test("units alone have no history to wait for: after a restart the next quarter hour has them once a post came, and until then the page stays", async () => {
+  const UNITS = { ...LIST, read: LIST.read.slice(1) }, { x, d, run } = await again(UNITS, [BOTH[1]], {});
+  expect([await run(45), x.alarms.raised]).toEqual([0, []]);
+  expect(await run(5, [["attic_u", "unit", null, "cooling"]])).toBe(1);
+  expect((await x.open(d)).reads.map((r) => [r.state, r.silent])).toEqual([["cooling", undefined]]);
+  await run(60, [BOTH[1]]); expect(x.alarms.raised).toEqual([]);
+  // A list he emptied has nothing to wait for at all.
+  const y = await again(); y.x.s.text = JSON.stringify({ ...LIST, read: [] });
+  expect([await y.run(15), (await y.x.open(y.d)).reads]).toEqual([1, []]);
+});
+
+test("after a restart the page waits for the history of every reading, 30 minutes at most for one Home Assistant keeps none of", async () => {
+  const TWO = { ...LIST, read: [...LIST.read, DAMP] }, ALL: Say[] = [...BOTH, ["hall_h", "humid", 41]], both = { ...GOOD, hall_h: { m5: ONE } };
+  const x = await again(TWO, ALL, both);
+  expect([await x.run(25, ALL, GOOD), await x.run(5, ALL, GOOD), x.x.alarms.raised]).toEqual([0, 1, []]);
+  expect((await x.x.open(x.d)).reads.map((r) => [r.val, r.qs.some((v) => v !== null)])).toEqual([[70, true], [68, false], [41, false]]);
+  // The second's comes before that, in a post of its own.
+  const y = await again(TWO, ALL, both);
+  expect([await y.run(15, ALL, GOOD), await y.run(5, ALL, { hall_h: { m5: ONE } })]).toEqual([0, 1]);
+  expect((await y.x.open(y.d)).reads.map((r) => r.qs.some((v) => v !== null))).toEqual([true, false, true]);
+});
+
+test("each reading's history stands by itself: one number for one wipes no other, and it goes when the reading leaves the list or changes kind or degrees", async () => {
+  const TWO = { ...LIST, read: [...LIST.read, DAMP] }, HALL: Say = ["hall_h", "humid", 41], day = (n: number) => [[Date.parse("2027-01-05T05:00:00Z"), n, n + 2, n + 1]];
+  const x = await setup(JSON.stringify(TWO)), d = await x.add(A);
+  const has = async (r: Say[] | string, past: Past | null = null) => {
+    if (typeof r !== "string") x.say(r, x.page, past); else { const p = postOf(r, x.s.now); if (typeof p === "string") throw new Error(p); x.page.take(p); }
+    await x.look(x.page, 15 * MIN); return (await x.open(d)).reads.filter((r) => r.kind !== "unit").map((r) => [r.qs.findLast((v) => v !== null) ?? null, r.days[34]?.[0] ?? null]);
+  };
+  const full = { den_t: { m5: GOOD!.den_t.m5, day: day(60) }, hall_h: { m5: [...ONE, null, null, 40], day: day(30) } };
+  expect(await has([DEN, HALL], full)).toEqual([[70, 60], [40, 30]]);
+  expect(await has([DEN, HALL], { hall_h: { m5: [...ONE, null, null, 44] } })).toEqual([[70, 60], [44, 30]]);
+  // Each half too; and numbers from before the first quarter hour, or days at no midnight, are nothing to show.
+  expect(await has([DEN, HALL], { den_t: { day: day(64) }, hall_h: { m5: [], day: [[Date.parse("2027-01-05T06:00:00Z"), 1, 3, 2]] } })).toEqual([[70, 64], [44, 30]]);
+  const old = JSON.parse(wire(x.s.now, [DEN, HALL], { den_t: { m5: [1, 2, 3] } })); old.past.from = iso(pastFrom(x.s.now) - DAY);
+  expect(await has(JSON.stringify(old))).toEqual([[70, 64], [44, 30]]);
+  expect(await has([HALL])).toEqual([[70, 64], [44, 30]]);
+  // Another kind under the same key, then the first again: its history went with it.
+  expect(await has([DEN, ["hall_h", "power", 9]])).toEqual([[70, 64], [null, null]]);
+  expect(await has([DEN, HALL])).toEqual([[70, 64], [null, null]]);
+  // The same with degrees, and with the list.
+  const cold = JSON.parse(wire(x.s.now, [DEN, HALL], null)); cold.read[0].unit = "\u00b0C"; await has(JSON.stringify(cold));
+  expect(await has([DEN, HALL], { hall_h: full.hall_h })).toEqual([[null, null], [40, 30]]);
+  x.s.text = JSON.stringify(LIST); await x.look(x.page, MIN); await has([DEN, HALL]);
+  x.s.text = JSON.stringify(TWO); await x.look(x.page, MIN); expect(await has([DEN, HALL])).toEqual([[null, null], [null, null]]);
+});
+
+test("a unit's number shows only with a listed temperature in the same post to say its degrees; what it is doing shows either way", async () => {
+  const x = await setup(JSON.stringify({ ...LIST, deg: "F" })), d = await x.add(A);
+  const unit = async (r: Say[], change?: (read: Record<string, unknown>[]) => void): Promise<unknown[]> => {
+    const p = JSON.parse(wire(x.s.now, r, GOOD)); change?.(p.read); const got = postOf(JSON.stringify(p), x.s.now); if (typeof got === "string") throw new Error(got);
+    x.page.take(got); await x.look(x.page, 15 * MIN); const u = (await x.open(d)).reads[1]; return [u.val, u.state, u.silent];
+  };
+  const number = [68, "heating", undefined], none = [null, "heating", undefined];
+  expect(await unit(BOTH)).toEqual(number);
+  // No temperature with it, or only one that isn't on the list, whatever came before.
+  expect(await unit([BOTH[1]])).toEqual(none);
+  expect(await unit([BOTH[1], ["zebra", "temp", 70]])).toEqual(none);
+  // One with no value now still says its degrees; one whose device isn't a thermometer says none.
+  expect(await unit([["den_t", "temp", null], BOTH[1]])).toEqual(number);
+  expect(await unit(BOTH, (r) => { r[0].cls = "voltage"; })).toEqual(none);
+  // With no word for what it is doing there is nothing left to show.
+  expect(await unit([["attic_u", "unit", 68]])).toEqual([null, undefined, true]);
+});
 
 test("a history that is held stays when a blank one follows it, and the readings of now go on", async () => {
   for (const [what, past] of BLANK) {
@@ -299,37 +399,40 @@ test("20 minutes of posts that are all refused is the page's own alarm, over wit
   await run(120, null); await run(1, "x".repeat(43)); await run(120, null); expect(x.alarms.raised).toEqual([]);
   await run(20, "x".repeat(43)); expect(x.alarms.raised).toEqual([]);
   await run(1, "x".repeat(43)); expect([x.alarms.raised, x.logs.filter((l) => l.includes("for 20 minutes was refused")).length]).toEqual([[HOUSE_BROKEN], 1]);
-  await run(60, "x".repeat(43)); await run(60, null); expect(x.alarms.raised).toEqual([HOUSE_BROKEN]);
+  const later = () => x.logs.filter((l) => l.includes("nothing has come from his home since")).length;
+  await run(60, "x".repeat(43)); expect(later()).toBe(0);
+  // Nothing at all after that is said as that, once, and he isn't told again.
+  await run(60, null); expect([x.alarms.raised, later()]).toEqual([[HOUSE_BROKEN], 1]);
   const { cleared } = x.alarms; await run(1, KEY); expect(x.alarms.cleared).toBe(cleared + 1);
 });
 
 test("a temperature in degrees other than the list's goes no further, now or before, and shows once they are right; an odd device is counted once", async () => {
-  const x = await setup(JSON.stringify({ ...LIST, deg: "C", read: [...LIST.read, DAMP] })), d = await x.add(A), past = { den_t: { m5: Array(573).fill(70) }, hall_h: { m5: [40] } }, ALL: Say[] = [...BOTH, ["hall_h", "humid", 41]];
+  const x = await setup(JSON.stringify({ ...LIST, deg: "C", read: [...LIST.read, DAMP] })), d = await x.add(A), past = { den_t: { m5: Array(573).fill(70) }, hall_h: { m5: ONE } }, ALL: Say[] = [...BOTH, ["hall_h", "humid", 41]];
   for (const _ of minutes(3)) x.say(ALL, x.page, past);
   await x.look(x.page, 15 * MIN);
   const [t, u, w] = (await x.open(d)).reads;
   // The unit's number has no degrees of its own, so what a temperature beside it comes in is all there is to know it by.
-  expect([t.val, t.silent, t.qs.every((v) => v === null), u.val, u.silent, w.val, x.logs]).toEqual([null, true, true, null, true, 41, [expect.stringMatching(/: 2 of the readings sent come from another sort of device/)]]);
+  expect([t.val, t.silent, t.qs.every((v) => v === null), u.val, u.state, u.silent, w.val, x.logs]).toEqual([null, true, true, null, "heating", undefined, 41, [expect.stringMatching(/: 2 of the readings sent come from another sort of device/)]]);
   x.s.text = JSON.stringify({ ...LIST, deg: "F" }); await x.look(x.page, MIN);
   x.say(ALL, x.page, past); await x.look(x.page, 15 * MIN);
   expect((await x.open(d)).reads.map((r) => r.val)).toEqual([70, 68]);
   // The list changes after the post it goes by: what is held is in the other degrees now.
-  x.s.text = JSON.stringify({ ...LIST, deg: "C" }); await x.look(x.page, 15 * MIN);
+  x.s.now += MIN; x.say(ALL, x.page, past); x.s.text = JSON.stringify({ ...LIST, deg: "C" }); await x.look(x.page, 14 * MIN);
   const [n, m] = (await x.open(d)).reads;
-  expect([n.val, n.silent, n.qs.every((v) => v === null), m.val]).toEqual([null, true, true, null]);
+  expect([n.val, n.silent, n.qs.every((v) => v === null), m.val, m.state]).toEqual([null, true, true, null, "heating"]);
 });
 
 test("a list that names no degrees shows temperatures while all come in the same ones, and neither them nor a unit while they don't", async () => {
-  const x = await setup(JSON.stringify({ ...LIST, read: [...LIST.read, { k: "loft_t", name: "Zebra loft", kind: "temp" }, DAMP] })), d = await x.add(A), past = { den_t: { m5: Array(573).fill(70) }, loft_t: { m5: Array(573).fill(21) }, hall_h: { m5: [40] } };
+  const x = await setup(JSON.stringify({ ...LIST, read: [...LIST.read, { k: "loft_t", name: "Zebra loft", kind: "temp" }, DAMP] })), d = await x.add(A), past = { den_t: { m5: Array(573).fill(70) }, loft_t: { m5: Array(573).fill(21) }, hall_h: { m5: ONE } };
   const now = async (loft: string, den = "\u00b0F") => {
     const p = JSON.parse(wire(x.s.now, [...BOTH, ["loft_t", "temp", 21], ["hall_h", "humid", 41]], past)); p.read[0].unit = den; p.read[2].unit = loft;
     const got = postOf(JSON.stringify(p), x.s.now); if (typeof got === "string") throw new Error(got);
     x.page.take(got); await x.look(x.page, 15 * MIN);
     const h = await x.open(d); return [h.deg, h.reads.map((r) => r.val), h.reads.map((r) => r.qs.some((v) => v !== null))];
   };
-  expect(await now("\u00b0F")).toEqual([undefined, [70, 68, 21, 41], [true, false, true, false]]);
-  expect(await now("\u00b0C")).toEqual([undefined, [null, null, null, 41], [false, false, false, false]]);
-  expect(await now("\u00b0C", "\u00b0C")).toEqual([undefined, [70, 68, 21, 41], [true, false, true, false]]);
+  expect(await now("\u00b0F")).toEqual([undefined, [70, 68, 21, 41], [true, false, true, true]]);
+  expect(await now("\u00b0C")).toEqual([undefined, [null, null, null, 41], [false, false, false, true]]);
+  expect(await now("\u00b0C", "\u00b0C")).toEqual([undefined, [70, 68, 21, 41], [true, false, true, true]]);
   // The past held is in the degrees of then, so it is left out once they change.
   const p = JSON.parse(wire(x.s.now, BOTH, null)), got = postOf(JSON.stringify(p), x.s.now) as Post;
   x.page.take(got); await x.look(x.page, 15 * MIN);
@@ -453,10 +556,10 @@ test("a fault at the start takes neither the link nor the page down, and the por
   expect(startHouse(() => { throw new Error("zebra"); }, fails("log"), fails("alarm"), fails("line"))).toBeUndefined();
   expect(failed).toEqual(["log", "alarm", "line"]);
   const logs: string[] = [], did: string[] = [], s = { door: false, open: false, key: false, no: false };
-  const page = { look: (shut: string) => void did.push(shut || "look") } as unknown as SiteHouse, door = { report: () => void did.push("report"), keyed: () => s.key, refusing: () => s.no } as unknown as HouseIn;
+  const page = { look: (shut: string, refused: number | null) => void did.push(shut || (refused === null ? "look" : `refused ${refused}`)) } as unknown as SiteHouse, door = { report: () => void did.push("report"), keyed: () => s.key, refusedAt: () => (s.no ? 7 : null) } as unknown as HouseIn;
   const tick = houseTick(page, () => { if (!s.door) throw new Error("zebra"); return door; }, () => { if (!s.open) throw new Error("zebra"); did.push("open"); }, (l) => void logs.push(l));
   tick(); tick(); s.door = true; tick(); s.open = true; tick(); s.key = true; tick(); s.no = true; tick();
-  expect(did).toEqual([SHUT, SHUT, SHUT, "open", "report", SHUT, "report", "look", "report", REFUSED]);
+  expect(did).toEqual([SHUT, SHUT, SHUT, "open", "report", SHUT, "report", "look", "report", "refused 7"]);
   expect(logs).toEqual(["the port his home's readings come to can't be opened. It is tried again each minute"]);
   houseTick(undefined, () => { throw new Error("zebra"); }, () => 0, () => { throw new Error("zebra"); })();
 });
@@ -478,7 +581,7 @@ test("the App: wired once, no way to the house, no port to the home network, and
   // The new code calls nobody: what goes out goes by the calendar's own sender.
   for (const f of ["house-in", "house"]) expect(read(`rootfs/opt/cain/link/${f}.ts`)).not.toMatch(/fetch\(|SUPERVISOR|http:|https:|spawn|exec\(/);
   const text = (...a: string[]) => Bun.spawnSync(["bash", join(import.meta.dir, "../rootfs/opt/cain/notice.sh"), "text", ...a]).stdout.toString();
-  for (const cause of [HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, HOUSE_BROKEN])
+  for (const cause of [HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, HOUSE_BROKEN, HOUSE_BLANK])
     expect(text("site-house", cause)).toBe(`Your site's home readings aren't updating\nIt still shows them as of its last update (${cause}). The App keeps trying, and you hear once it works again.\n`);
   expect(HOUSE.path).toBe("/readings");
 });

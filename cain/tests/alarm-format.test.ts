@@ -245,6 +245,26 @@ test("his home's readings: a removal gives way to a list that can't be read with
   expect([at("10", "tell", "site-house", house.HOUSE_REMOVED), at("10", "tell", "site-house", UNREAD), at("10", "tick"), at("23", "tell", "site-house", house.HOUSE_REMOVED), at("23", "tick")])
     .toEqual([[1, true], [1, false], [1, false], [2, true], [2, true]]);
 }, 60_000);
+test("his home's readings: 20 minutes of wrong secrets, at the App's own door, is one message to him, and one post taken ends it", async () => {
+  const { HOUSE_HEADER, HouseIn } = await import("../rootfs/opt/cain/link/house-in"), CORE = "172.30.32.1", KEY = "k".repeat(43), MIN = 60_000;
+  const w = world({ ha: false }); w.env.NOTICE_HOUR = "10";
+  const clock = { at: Date.parse("2027-01-05T14:00:00Z") }, now = () => clock.at, iso = () => new Date(clock.at).toISOString().replace(".000Z", "Z");
+  const read = [{ k: "den_t", name: "Zebra den", kind: "temp" }], list = Buffer.from(JSON.stringify({ v: 1, tz: "America/New_York", read }));
+  // No device is let in, so nothing is sent: what is left of the page is its alarm, said as main.ts says it.
+  const page = new house.SiteHouse({ host: "ingest.example.com", now, steady: now, fetch, tokens: () => null, key: async () => null, signer: () => null, log: () => {},
+    store: { calendarFor: () => null, saveCalendarFor: () => {} }, read: () => list, copy: () => list, keep: () => {}, tell: () => {},
+    alarm: (cause) => void w.run("tell", "site-house", cause), clearAlarm: () => void w.run("clear", "sitehouse") });
+  const door = new HouseIn({ key: () => KEY, now, steady: now, log: () => {}, take: (p) => page.take(p) }), tick = house.houseTick(page, () => door, () => 0, () => {});
+  const body = () => JSON.stringify({ v: 2, at: iso(), read: [{ k: "den_t", kind: "temp", dom: "sensor", cls: "temperature", unit: "\u00b0F", at: iso(), val: 70 }],
+    past: { from: new Date(Math.floor(clock.at / (15 * MIN)) * 15 * MIN - 15 * MIN).toISOString().replace(".000Z", "Z"), of: { den_t: { m5: [70], day: [] } } } });
+  const run = async (n: number, key: string) => { for (let i = 0; i < n; i++, clock.at += MIN) {
+    if (i % 5 === 0) await door.handle(new Request("http://app.example:8101/house", { method: "POST", headers: { [HOUSE_HEADER]: key }, body: body() }), CORE);
+    tick();
+  } };
+  await run(20, "x".repeat(43)); expect(w.lines("bot")).toEqual([]);
+  await run(15, "x".repeat(43)); expect(w.lines("bot")).toEqual([expect.stringContaining(house.HOUSE_BROKEN)]);
+  await run(6, KEY); expect(w.lines("bot").slice(1)).toEqual(["quiet|Cain's App can update your home's readings on your site again."]);
+}, 120_000);
 test("each page's alarm knows a removal by its own words alone", () => {
   const sh = readFileSync(NOTICE, "utf8"), fn = (name: string) => sh.slice(sh.indexOf(`\n${name}() {`), sh.indexOf("\n}\n", sh.indexOf(`\n${name}() {`)) + 3);
   const kinds = ["site-calendar", "site-list", "site-house", "site-answers"], what = ["calendar", "list", "readings"];

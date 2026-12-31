@@ -3,17 +3,20 @@
 //
 // What always holds:
 // - The name and the room of a reading come from the record alone, never from what was posted.
-// - No reading is saved here. Home Assistant keeps the history and sends it whole: what came last is held in memory, and the
-//   next replaces it, unless it is blank. After a start the site keeps the page it has until a history has come: only a
-//   site that holds none gets one without, after FIRST_MS.
+// - No reading is saved here. Home Assistant keeps the history and sends it whole: each reading's last is held in memory, and
+//   its next replaces it, unless that shows nothing. It goes when the reading leaves the list or changes kind or degrees.
+// - After a start the site keeps the page it has until each reading has a history, or one has after FIRST_MS. Units have none,
+//   so with units alone a post is enough. Only a site that holds no page gets one without. Posts that go on coming with no
+//   history raise the page's own alarm.
 // - What came before never makes a reading look current: its own time and value now decide that alone. A gap stays null.
-// - A temperature shows only in the page's degrees, and a unit's only while no temperature that came with it is in others.
+// - A temperature shows only in the page's degrees, and a unit's only when a listed temperature in the same post is in them
+//   and none is in others. What the unit is doing shows either way.
 // - It goes once in each quarter hour of the clock, whether or not anything changed or came: when it goes says nothing
 //   of the house. Only a removed device is shut out at once.
 // - A list that was whole once is kept for a restart, and stands until the record has another whole one.
 // - When no reading on the list says anything for 30 minutes the page says so, or shows its own age, and no alarm is sent for
-//   it. No list, no port or secret, posts that all are refused, or an error of this code's own, for 20 minutes: the page's own
-//   alarm. A house never set up is quiet.
+//   it. No list, no port or secret, posts that all are refused, none with a history, or an error of this code's own, for 20
+//   minutes: the page's own alarm. A house never set up is quiet.
 // - Nothing logged or passed on holds a name, a key or a reading.
 // How a parcel goes, is tried again, and shuts out a removed device is the calendar's own code (calendar.ts, SealedSender).
 import { isMoment, momentOf } from "../surface/shared/calendar";
@@ -22,22 +25,31 @@ import { DAYS_SENT, type DaySpan, type House, HOUSE, HOUSE_LIST_V, HOUSE_V, type
 import { dayAt, dayNumber, uploadBytes } from "../surface/shared/sealed";
 import { AHEAD_MS, type Page, SealedSender, type SenderDeps } from "./calendar";
 import { readNoFollow } from "../feed/side";
-import { type Before, FIVE_MS, type Heard, type HouseIn, isGone, type Post } from "./house-in";
+import { type Before, FIVE_MS, type Heard, type HouseIn, isGone, type Post, REFUSED_GAP_MS } from "./house-in";
 import { ALARM_AFTER_MS } from "./site";
 
 export const HOUSE_FILE = "state/house.json";
 export const HOUSE_FILE_MAX = 256 * 1024;
-export const FIRST_MS = 30 * 60_000;              // how long after a start a site with no page waits for a history
+export const FIRST_MS = 30 * 60_000;              // how long after a start a page waits for the history of every reading
 export const NONE = "there is none";
 const OWN = "an error of its own";
 export const SHUT = "nothing can be taken";
 export const REFUSED = "nothing sent is taken";
+export const REFUSED_LAST = "what came last was refused, and nothing has come since";
 const DAY_MS = 86_400_000;
 const BROKEN_MS = 2 * ALARM_AFTER_MS;
 export const HOUSE_REMOVED = "a device that is off your list may still open the last readings sent there";
 export const HOUSE_UNSURE = "it can't be told whether a device that left your list can still open the last readings sent there";
 export const HOUSE_LATE = "an update hasn't gone through for 30 minutes";
 export const HOUSE_BROKEN = "they can't be put together at home";
+export const HOUSE_BLANK = "your home sends readings but no history";
+// What the log says of each, once while it lasts.
+const LINES: Readonly<Record<string, string>> = {
+  [OWN]: "", [SHUT]: "nothing his home sends can be taken: the port or the secret for it isn't there",
+  [REFUSED]: "all his home has sent for 20 minutes was refused: the line on readings not taken says why. A post to a wrong path is only in that line, and one to a wrong address or port only in Home Assistant's own log",
+  [REFUSED_LAST]: "nothing has come from his home since the last posts, which were refused: Home Assistant's automation that sends the readings, or its log, says why",
+  [HOUSE_BLANK]: "his home sends readings but no history for any on the list, so the page from before this start stays: Home Assistant's statistics, or a line here on readings left out, say why",
+};
 export const houseLine = (cause: string) => `The readings of his home on his site aren't updating: ${cause}. Your App tells him that itself. The Cain App's log says why (lines with "his home's readings on his site"); log a Build item with what it says unless one is open.`;
 // The list or its copy, or why it can't be read: NONE only when nothing has its name.
 export const readHouse = (path: string): Uint8Array | string => (isGone(path) ? NONE : readNoFollow(path, HOUSE_FILE_MAX));
@@ -51,14 +63,14 @@ export function houseTick(page: SiteHouse | undefined, door: () => HouseIn, open
   let at: HouseIn | null = null, is = false, said = false;
   return () => {
     if (!page) return;
-    let ready = false, refused = false;
+    let ready = false, refused: number | null = null;
     try {
       at ??= door();
       if (!is) { open(at); is = true; }
       at.report();
-      ready = at.keyed(); refused = at.refusing();
+      ready = at.keyed(); refused = at.refusedAt();
     } catch { if (!said) { said = true; log("the port his home's readings come to can't be opened. It is tried again each minute"); } }
-    page.look(!ready ? SHUT : refused ? REFUSED : "");
+    page.look(ready ? "" : SHUT, refused);
   };
 }
 
@@ -78,10 +90,9 @@ export interface Said {
   deg?: "F" | "C";                                 // the page's degrees: the list's, else those all temperatures last came in
   now: Map<string, Heard>;                         // as of the last post
   spoke: Map<string, { kind: Heard["kind"]; at: number }>;   // when each last said anything
-  past: Map<string, Before> | null;                // the last history that came with anything in it
+  past: Map<string, Before>;                       // each one's last history with anything to show
 }
-// Whether a history holds anything, a number or a day.
-const holds = (b: Before) => b.day.length > 0 || b.m5.some((v) => v !== null);
+const some = (l: readonly unknown[]) => l.some((v) => v !== null);
 
 // Each quarter hour from `q0` on: the mean of the five-minute values that start in it, or where a meter stood at its last.
 function quarters({ kind, from, m5 }: Before, q0: number): (number | null)[] {
@@ -100,18 +111,23 @@ function daysOf({ kind, day }: Before, d0: number, dayOf: (start: number) => num
     return [low, high, mean];
   });
 }
-// The house as his devices get it, in the list's order. `skew`: days that came and start at no midnight of its time zone.
-export function pageOf(said: Said, list: HouseList, now: number, made: string): { house: House; skew: number } {
-  const day = dayAt(list.tz), dayIs = (ms: number) => { const at = momentOf(ms); return dayNumber(day ? day(at) : at.slice(0, 10)); };
+// The page's first quarter hour and day as of `now`, and what day starts at a moment. `skew`: the starts asked for that are no midnight.
+function frameOf(tz: string, now: number) {
+  const day = dayAt(tz), dayIs = (ms: number) => { const at = momentOf(ms); return dayNumber(day ? day(at) : at.slice(0, 10)); };
   const starts = new Map<number, number | null>(), dayOf = (ms: number) => {
     if (!starts.has(ms)) starts.set(ms, dayIs(ms - 1000) === dayIs(ms) ? null : dayIs(ms));
     return starts.get(ms) ?? null;
   };
-  const q0 = Math.floor(now / QUARTER_MS) - QUARTERS_SENT + 1, d0 = dayIs(now) - DAYS_SENT + 1, shown = Math.max(now, Date.parse(made));
+  return { q0: Math.floor(now / QUARTER_MS) - QUARTERS_SENT + 1, d0: dayIs(now) - DAYS_SENT + 1, dayOf, skew: () => [...starts.values()].filter((d) => d === null).length };
+}
+// The house as his devices get it, in the list's order.
+export function pageOf(said: Said, list: HouseList, now: number, made: string): House {
+  const { q0, d0, dayOf } = frameOf(list.tz, now), shown = Math.max(now, Date.parse(made)), deg = list.deg ?? said.deg;
   const heard = said.heard === null ? null : Math.min(said.heard, now), quiet = heard === null || now - heard >= QUIET_MS;
-  const of = <T extends { kind: string; deg?: "F" | "C" }>(x: T | undefined, item: HouseItem) => (x && x.kind === item.kind && (!x.deg || x.deg === (list.deg ?? said.deg)) ? x : null);
+  const of = <T extends { kind: string; deg?: "F" | "C" }>(x: T | undefined, item: HouseItem) => (x && x.kind === item.kind && (!x.deg || x.deg === deg) ? x : null);
   const reads = list.read.map((item): HouseRead => {
-    const h = of(said.now.get(item.k), item), spoke = of(said.spoke.get(item.k), item), past = of(said.past?.get(item.k), item);
+    const got = said.now.get(item.k), h = of(got?.kind === "unit" && got.deg !== deg ? noNumber(got) : got, item);
+    const spoke = of(said.spoke.get(item.k), item), past = of(said.past.get(item.k), item);
     const is = quiet || !h?.said || isStale(item.kind, momentOf(h.at), shown) ? null : h;
     // One silent since before this App's start was last heard when its last five minutes with a value began.
     const last = past ? past.m5.findLastIndex((v) => v !== null) : -1, at = spoke?.at ?? (past && last >= 0 ? past.from + last * FIVE_MS : null);
@@ -120,9 +136,10 @@ export function pageOf(said: Said, list: HouseList, now: number, made: string): 
       qs: past ? quarters(past, q0) : Array(QUARTERS_SENT).fill(null), days: past ? daysOf(past, d0, dayOf) : Array(DAYS_SENT).fill(null),
     };
   });
-  const house: House = { v: HOUSE_V, made, tz: list.tz, ...(list.deg ? { deg: list.deg } : {}), heard: heard === null ? null : momentOf(heard), q0: momentOf(q0 * QUARTER_MS), d0: new Date(d0 * DAY_MS).toISOString().slice(0, 10), reads };
-  return { house, skew: [...starts.values()].filter((d) => d === null).length };
+  return { v: HOUSE_V, made, tz: list.tz, ...(list.deg ? { deg: list.deg } : {}), heard: heard === null ? null : momentOf(heard), q0: momentOf(q0 * QUARTER_MS), d0: new Date(d0 * DAY_MS).toISOString().slice(0, 10), reads };
 }
+// A unit whose number can't be told: what it is doing is all it says.
+const noNumber = (h: Heard): Heard => ({ kind: h.kind, val: null, ...(h.state ? { state: h.state } : {}), said: !!h.state, at: h.at });
 
 export interface HouseDeps extends SenderDeps {
   read: () => Uint8Array | string;                 // the record's list (readHouse)
@@ -144,17 +161,19 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
   private errors = 0;                              // looks in a row that ended in an error
   private since: number | null = null;             // since when no page can be made
   private out = false;                             // he was told
+  private cause = HOUSE_BROKEN;                    // and what
+  private logged = new Set<string>();              // the reasons in the log for it
   private ends = false;                            // that alarm ends once a page can be made
   private slot: number;                            // the quarter hour that is done
-  private home: Said = { heard: null, on: 0, now: new Map(), spoke: new Map(), past: null };
+  private home: Said = { heard: null, on: 0, now: new Map(), spoke: new Map(), past: new Map() };
   private began: number;                           // this start, by the steady clock
-  private posted = false;                          // something was sent here since the start
+  private fed: number | null = null;               // when a post was last taken since the start, by that clock
   private notes: Record<string, number> = {};
   constructor(d: HouseDeps) {
     super(d, PAGE);
     this.slot = Math.floor(d.now() / QUARTER_MS); this.began = d.steady();
     // While no page can be made, nothing that goes up ends that alarm (life.ts has the same).
-    this.d = { ...d, clearAlarm: () => { if (this.since === null) { this.ends = false; return d.clearAlarm(); } this.ends = true; if (this.out) d.alarm(HOUSE_BROKEN); } };
+    this.d = { ...d, clearAlarm: () => { if (this.since === null) { this.ends = false; return d.clearAlarm(); } this.ends = true; if (this.out) d.alarm(this.cause); } };
     const b = d.copy();
     this.setUp = b !== NONE;
     const got = typeof b === "string" ? null : listOf(textOf(b));
@@ -164,39 +183,47 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
   // A post that was taken. With no list yet there is nothing to know a reading by, so none is kept.
   take(post: Post): void {
     const now = this.d.now(), { list, home: said } = this;
-    this.posted = true;
+    this.fed = this.d.steady();
     let { odd } = post, off = list ? post.read.size : 0;
-    const past = new Map<string, Before>(), degs = new Set<"F" | "C">();
+    const past = new Map<string, Before>(), frame = frameOf(list?.tz ?? "UTC", now), degs = new Set<"F" | "C">();
     for (const { k, kind } of list?.read ?? []) { const h = post.read.get(k); if (kind === "temp" && h?.kind === kind && h.deg) degs.add(h.deg); }
-    const deg = list?.deg ?? (degs.size === 1 ? [...degs][0] : undefined), mixed = [...degs].some((d) => d !== deg);
+    const deg = list?.deg ?? (degs.size === 1 ? [...degs][0] : undefined), sure = degs.size > 0 && [...degs].every((d) => d === deg);
     if (degs.size) said.deg = deg;
     said.now = new Map();
     for (const { k, kind } of list?.read ?? []) {
-      const h = post.read.get(k), b = post.past?.get(k);
-      if (!list || h?.kind !== kind) continue;
+      let h = post.read.get(k);
+      const b = post.past?.get(k), was = said.past.get(k), old = was?.kind === kind && (!h || (h.kind === kind && (!h.deg || h.deg === was.deg))) ? was : undefined;
+      if (old) past.set(k, old);
+      if (h?.kind !== kind) continue;
       off--;
-      // A unit's number comes without its degrees, so with a temperature in others beside it nobody can say what it is.
-      if (kind === "unit" ? mixed && h.said : h.deg && h.deg !== deg) { odd++; continue; }
-      said.now.set(k, kind === "unit" ? { ...h, deg } : h);
-      if (b) past.set(k, b);
+      if (h.deg && h.deg !== deg) { odd++; continue; }
+      // A unit's number comes without its degrees: only a temperature beside it can say what they are.
+      if (kind === "unit") { if (sure) h = { ...h, deg }; else { if (h.val !== null) odd++; h = noNumber(h); } }
+      said.now.set(k, h);
+      // Each half of its history by itself: one with nothing to show, as when Home Assistant's statistics fail, leaves what is held.
+      if (b) past.set(k, { ...(!old || some(quarters(b, frame.q0)) ? b : old), day: (some(daysOf(b, frame.d0, frame.dayOf)) || !old ? b : old).day });
       if (!h.said) continue;
       said.spoke.set(k, { kind, at: h.at });
       if (!isStale(kind, momentOf(h.at), now)) { said.heard = post.at; said.on = this.d.steady(); }
     }
-    // A blank one, as when Home Assistant's statistics fail, never takes the place of one that says something.
-    if ([...past.values()].some(holds)) said.past = past;
+    said.past = past;
+    if (post.past) this.note(frame.skew(), "of the past days sent start at no midnight of the list's time zone, so they are left out");
     this.note(off, "of the readings sent aren't on the record's list, so they are dropped");
     this.note(post.wild, "of the values sent can't be what their kind says, or come from a later time than their post, so they are left out");
-    this.note(odd, "of the readings sent come from another sort of device than their kind's, or in degrees the page isn't in, so they count as silent");
+    this.note(odd, "of the readings sent come from another sort of device than their kind's, or in degrees the page isn't in, or are a unit's number with no temperature on the list beside it to say its degrees, so they are left out");
   }
   private note(n: number, what: string): void {
     if ((this.notes[what] ?? 0) !== n && n) this.log(`${n} ${what}`);
     this.notes[what] = n;
   }
-  // Every minute, and at the start. `shut`: why nothing his home sends is taken now, or "". Never throws.
-  look(shut = ""): void {
+  // Every minute, and at the start. `shut`: why nothing his home sends can be taken now, or "". `refused`: when the last of the posts
+  // that all are refused came (HouseIn.refusedAt). Never throws.
+  look(shut = "", refused: number | null = null): void {
     let why = OWN;
-    try { why = this.step() || (this.never() ? "" : shut); } catch { /* counted below; its own words might hold a reading */ }
+    try {
+      const own = this.step(), no = shut || (refused === null ? "" : this.d.steady() - refused <= REFUSED_GAP_MS ? REFUSED : REFUSED_LAST);
+      why = own && own !== HOUSE_BLANK ? own : (!this.never() && no) || own;
+    } catch { /* counted below; its own words might hold a reading */ }
     try { this.stand(why); } catch { this.log("couldn't raise the alarm"); }
   }
   // Why no page can be made now, or "".
@@ -206,40 +233,48 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
     if (!list) return this.never() ? "" : this.fault;
     if (slot === this.slot) return "";
     const kept = this.kept(), t = this.d.steady();
-    // With no history since the start, a page the site holds for a device stays: it shows when it was made and last heard, so
-    // a home whose statistics fail while its values come sees the old page grow old, never blank graphs or old values as new.
-    // A site with none gets the values that come and empty graphs. One history is enough: from then on, or once this run
-    // has put a page up, pages go each quarter hour, and what no history covers is a gap.
-    if (!this.home.past && !this.days && (t - this.began < FIRST_MS || !(kept.none || kept.for?.length === 0))) return "";
     // Never behind the time the site holds: after a clock set back it would take nothing. Nor is what was heard any younger
     // than the steady clock says, so a clock set back keeps nothing current.
     const held = kept.at, soon = momentOf(now), { heard, on } = this.home;
-    const { house, skew } = pageOf({ ...this.home, heard: heard === null ? null : Math.min(heard, now - (t - on)) }, list, now, isMoment(held) && held > soon ? held : soon);
-    this.note(skew, "of the past days sent start at no midnight of the list's time zone, so they are left out");
+    const house = pageOf({ ...this.home, heard: heard === null ? null : Math.min(heard, now - (t - on)) }, list, now, isMoment(held) && held > soon ? held : soon);
+    const wait = this.days ? null : this.holdsBack(house, kept.none || kept.for?.length === 0, t);
+    if (wait !== null) { this.slot = -1; return wait; }   // no quarter hour is done, so a clock set back ends nothing
     this.days = house;
     void this.send();
     this.slot = slot;
     return "";
   }
-  // Nothing was ever set up here: no list, no copy of one, nothing posted, and nothing on the site.
-  private never(): boolean { return this.fault === NONE && !this.setUp && !this.posted && this.kept().none; }
+  // Null once this start's first page may go, else why it can't be, or "" for what the page's own age says. `bare`: the site
+  // holds none for a device. One it holds stays while the new one would have blank graphs, since it shows when it was made and
+  // last heard. It waits for each reading that can have a history, but after FIRST_MS one is enough, so a sensor Home Assistant
+  // keeps no statistics of holds up nothing. From the first page on, what no history covers is a gap.
+  private holdsBack(house: House, bare: boolean, t: number): string | null {
+    const early = t - this.began < FIRST_MS, came = this.fed !== null, want = house.reads.filter((r) => r.kind !== "unit"), have = want.filter((r) => some(r.qs) || some(r.days)).length;
+    const all = want.length ? have === want.length : came || !house.reads.length, any = want.length ? have > 0 : all;
+    if (all || (early ? bare && any : bare || any)) return null;
+    // Posts go on coming and none can end this. Once he was told, of this or of posts refused before it, only a page that can go ends it.
+    const blank = want.length > 0 && this.fed !== null && (this.out || (!early && t - this.fed < QUIET_MS));
+    return blank ? HOUSE_BLANK : "";
+  }
+  // Nothing was ever set up here: no list, no copy of one, no post taken, and nothing on the site.
+  private never(): boolean { return this.fault === NONE && !this.setUp && this.fed === null && this.kept().none; }
   private stand(why: string): void {
     const now = this.d.now();
     if (why !== OWN) this.errors = 0;
     else if (++this.errors === 2) this.log("no page can be made: an error of its own");
     if (why) {
       this.since = Math.min(this.since ?? now, now);
-      if (!this.out && (why === REFUSED || now - this.since >= BROKEN_MS)) {   // REFUSED has had its 20 minutes (house-in.ts)
-        this.out = this.ends = true;
-        if (why === SHUT) this.log("nothing his home sends can be taken: the port or the secret for it isn't there");
-        if (why === REFUSED) this.log("all his home has sent for 20 minutes was refused: the line on readings not taken says why");
-        this.d.alarm(HOUSE_BROKEN);
-      }
+      const told = this.out, had = why === REFUSED || why === REFUSED_LAST;   // these have had their 20 minutes (house-in.ts)
+      if (!told && !had && now - this.since < BROKEN_MS) return;
+      if (LINES[why] && !this.logged.has(why)) { this.logged.add(why); this.log(LINES[why]); }
+      if (told) return;
+      this.out = this.ends = true; this.cause = why === HOUSE_BLANK ? HOUSE_BLANK : HOUSE_BROKEN;
+      this.d.alarm(this.cause);
       return;
     }
     // One from before a restart ends with the next update the site takes (SealedSender), never by a look alone.
     const over = this.ends, own = this.stands();   // the sender's own ends when it sends
-    this.since = null; this.out = false;
+    this.since = null; this.out = false; this.logged.clear();
     if (over || own) this.ends = false;
     if (over && !own) this.d.clearAlarm();
   }
