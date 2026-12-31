@@ -1,7 +1,7 @@
 // A tap on his list (act.ts), against the examples in tests/fixtures/site-acts.json.
 import { describe, expect, test } from "bun:test";
 import EXAMPLES from "../../tests/fixtures/site-acts.json";
-import { ACT_BYTES, ACT_SAID, ACT_TEXT, ACT_WHY, type Act, ACTS, actProblem, type ActSet, actSet, actShown, signAct, stepMark } from "./act";
+import { ACT_BYTES, ACT_SAID, ACT_TEXT, ACT_WHY, type Act, ACTS, actProblem, type ActSet, actSet, actShown, worksItOut, saysSame, signAct, STEP_NEXT, stepMark } from "./act";
 import { deviceIdOf, verifyDeviceSig } from "./answer";
 import { canonical, fromBase64 } from "./canonical";
 import { lifeProblem, type Thing } from "./life";
@@ -34,6 +34,20 @@ test("any field of the thing that changed changes the digest, a choice's options
 test("what an act does to a thing, or why it can't", () => {
   for (const r of EXAMPLES.rules) expect(actSet(r.thing as Thing, r.act as Act, EXAMPLES.today), JSON.stringify(r)).toEqual(r.gives as ReturnType<typeof actSet>);
   expect(new Set<string>(EXAMPLES.rules.flatMap((r) => ("no" in r.gives ? [String(r.gives.no)] : [])))).toEqual(new Set(Object.keys(ACT_WHY)));
+});
+
+test("two lines say the same only word for word: case, punctuation and spaces aside, and never two with no word", () => {
+  for (const [a, b] of [["Call the maker", "call the maker."], ["Call  the maker", "\u201CCall the maker!\u201D"], ["The maker's price", "The maker\u2019s price"], ["Pick-up day", "Pick up day"]]) expect(saysSame(a, b)).toBe(true);
+  for (const [a, b] of [["Choose a day", "Choose a day and book it"], ["Call the maker", "Call a maker"], ["Pay 4", "Pay 40"], ["Pay $4", "Pay 4"], ["", ""], ["?", "!"], [undefined, undefined], ["Call", undefined]]) expect(saysSame(a, b)).toBe(false);
+});
+
+test("a thing he just did the step of is being worked out until Cain wrote its next one", () => {
+  for (const next of ["Call a maker", "Measure the gate, then send both its sizes to both makers."]) {
+    const t: Thing = { k: "A".repeat(22), t: "Fix the gate", a: "home", who: "me", when: "week", next }, got = actSet(t, { act: "step" }, "2026-11-11");
+    if ("no" in got) throw new Error(got.no);
+    expect([worksItOut(t), worksItOut({ who: "cain", next: got.set.next! }), worksItOut({ who: "me", next: got.set.next! })]).toEqual([false, true, false]);
+  }
+  expect([worksItOut({ who: "cain", next: STEP_NEXT }), worksItOut({ who: "cain", next: "Ask for a price" }), worksItOut({ who: "cain" })]).toEqual([true, false, false]);
 });
 
 test("a thing after any of them, a step or a pick among them, is one the page takes", () => {

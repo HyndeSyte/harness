@@ -17,6 +17,7 @@ import { asSent, keyOf, listOf, SiteLife } from "../rootfs/opt/cain/link/life";
 import { SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
 import { cycle } from "../rootfs/opt/cain/record/main";
 import { stamped } from "../rootfs/opt/cain/record/marks";
+import { WHO as HOME_WHO } from "../rootfs/opt/cain/surface/shared/life";
 import { deviceIdOf } from "../rootfs/opt/cain/surface/shared/answer";
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
@@ -196,6 +197,36 @@ describe("from the page's own code to Cain's, and back", () => {
     await t.sent(page);
     await t.round(page);
     expect([t.kept("N8").steps, t.thing("N8").steps, laid().steps]).toEqual([steps, steps, steps]);
+  }, 60_000);
+
+  test("a step with other words than the track's: the thing goes to Cain, the step stays on, and undo puts it back", async () => {
+    const steps = [{ t: "Buy the wire", s: "done" }, { t: "Walk the line and mark it", s: "now", who: "me" }, { t: "String it", s: "later" }];
+    const t = await world([...THINGS.slice(0, 2), stamped({ ...THINGS[2], steps }), THINGS[3]]), page = t.open(), old = t.all(), shown = t.thing("N8");
+    const laid = () => overlaid(old.things, page.list(), old).find((x) => x.k === shown.k)!, did = await t.tap(page, { act: "step" }, "N8");
+    expect([did.state, t.kept("N8").who, laid().who, t.kept("N8").mine]).toEqual(["applied", "cain", "cain", undefined]);
+    expect([t.kept("N8").steps, t.thing("N8").steps, laid().steps, t.thing("N8").shows]).toEqual([steps, steps, steps, "all"]);
+    expect(await page.undo(did.id, t.thing("N8"))).toBe("kept");
+    await t.sent(page);
+    await t.round(page);
+    expect(t.kept("N8")).toMatchObject({ who: "me", next: "Walk the line", steps });
+  }, 60_000);
+
+  test("a page older than home, that leaves the track out: his tap still counts, and undo too", async () => {
+    // Home's own copy of the shared rules knows one more word for whose step it is; the page's copy doesn't.
+    const words = HOME_WHO as unknown as string[], steps = [{ t: "Buy the wire", s: "done" }, { t: "Walk the line", s: "now", who: "me" }, { t: "String it", s: "later", who: "both" }];
+    words.push("both");
+    try {
+      const t = await world([...THINGS.slice(0, 2), stamped({ ...THINGS[2], steps }), THINGS[3]]), page = t.open();
+      expect([t.checked("N8").steps, t.thing("N8").steps, t.all().more]).toEqual([steps as Thing["steps"], undefined, 0]);
+      const did = await t.tap(page, { act: "step" }, "N8");
+      expect([did.state, t.kept("N8").who, t.kept("N8").steps.map((s: { s: string }) => s.s)]).toEqual(["applied", "cain", ["done", "done", "now"]]);
+      expect(await page.undo(did.id, t.thing("N8"))).toBe("kept");
+      await t.sent(page);
+      await t.round(page);
+      expect([page.list()[0].state, t.kept("N8").who, t.kept("N8").steps]).toEqual(["applied", "me", steps]);
+    } finally {
+      words.pop();
+    }
   }, 60_000);
 
   // Every field there is, words with breaks and spaces, fields with nothing in them, ones the page never gets, and marks

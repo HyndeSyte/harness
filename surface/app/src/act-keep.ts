@@ -25,7 +25,7 @@
 import { ACT_SAID, ACT_TEXT, type ActOn, actProblem, actSet, signAct, type SignedAct, stepMark, UNDO_DAYS } from "../../shared/act";
 import { type Envelope, signWithDevice } from "../../shared/answer";
 import { canonical, hex, isPlainObject } from "../../shared/canonical";
-import { type Life, NO_WORDS, type Thing } from "../../shared/life";
+import { asItCame, type Life, NO_WORDS, type Thing } from "../../shared/life";
 import { agreed, enc, jsonOf, messageBytes, openWith, randomBytes, rawOf, sealMessage, sealWith } from "../../shared/talk";
 import type { AnswerResult } from "../../shared/v6";
 import { plusDays } from "./calendar";
@@ -213,7 +213,7 @@ export class ActKeep {
     const to = { ...t, at: new Date(at).toISOString() };
     return { t: to, sig: await signWithDevice(this.d.sender.key, enc.encode(canonical(to))) };
   }
-  /** His tap. `thing` is the one on his list, untouched: what home checks is a digest of the whole of it. */
+  /** His tap. `thing` is the one on his list, untouched: what home checks is a digest of the whole of it, as it came. */
   async tap(on: ActOn, thing: Thing): Promise<Tapped> {
     if (this.busy.has(thing.k)) return "waits";
     this.busy.add(thing.k);
@@ -221,7 +221,7 @@ export class ActKeep {
       const got = await this.locked(async (all): Promise<Tapped> => {
         if (this.blocks(all, on, thing)) return "waits";
         const now = this.d.now();
-        const act = await signAct(this.d.sender.key, this.d.sender.id, on, thing, new Date(now));
+        const act = await signAct(this.d.sender.key, this.d.sender.id, on, asItCame(thing), new Date(now));
         const rec: Kept = { id: hex(randomBytes(12)), n: (all.length ? Math.max(...all.map((r) => r.n)) : 0) + 1, on, thing, at: now, act, sends: [], state: "waiting", next: now, set: now, tries: 0, late: 0 };
         if (await this.write(rec)) return "kept";
         this.mark(rec.id, null); // it isn't kept, so there is nothing to try again

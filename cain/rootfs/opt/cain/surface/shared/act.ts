@@ -4,7 +4,7 @@
 // What always holds:
 // - It goes only inside the sealed words of an ordinary message (talk.ts), padded to one length, with fixed words beside
 //   it: the host can't tell which thing it was, nor what he did.
-// - `shown` is a digest of the whole thing as the page had it. A thing that has changed since is left as it is.
+// - `shown` is a digest of the whole thing as home sent it, also of what an older page left out. A thing that has changed since is left as it is.
 // - It changes the one thing it names. It never spends, books, writes to anyone or deletes.
 // - An ended thing takes only `back` and `undo`. `step` ends nothing: he did his part, and what comes next is Cain's.
 // - Its shape is its own, never a calendar tap's (tap.ts): neither can be read as the other.
@@ -92,16 +92,23 @@ export type ActNo = keyof typeof ACT_WHY;
 // The next step once he did his: what he did stays in it where that fits, and is never cut.
 const NEXT_MAX = 90; // life.ts
 export const STEP_NEXT = "Cain works out what comes next.";
-const afterStep = (did: string) => { const w = `Cain works out what comes after: ${did}`; return isText(w, NEXT_MAX) ? w : STEP_NEXT; };
+const AFTER = "Cain works out what comes after: ";
+const afterStep = (did: string) => { const w = `${AFTER}${did}`; return isText(w, NEXT_MAX) ? w : STEP_NEXT; };
+/** Whether its next step is still the words his tap left there: Cain has yet to say what comes next, and whose it is. */
+export const worksItOut = (t: Pick<Thing, "who" | "next">): boolean => t.who === "cain" && (t.next === STEP_NEXT || !!t.next?.startsWith(AFTER));
+
+const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/['\u2018\u2019]/g, "").replace(/[\p{P}\s]+/gu, " ").trim();
+/** Whether two lines say the same, word for word: only case and punctuation may differ. Two with no word don't. */
+export const saysSame = (a: string | undefined, b: string | undefined): boolean => bare(a) !== "" && bare(a) === bare(b);
 
 /**
  * His track once he did the step that is on: that one done today, and the one written after it on. The order is the
- * track's own, so nothing is guessed; whose move it is then, Cain still says. Undefined, and nothing moves, with no track
- * or when the step that is on is someone else's.
+ * track's own, so nothing is guessed; whose move it is then, Cain still says. Undefined, and nothing moves, with no track,
+ * when the step that is on is someone else's, or when what he tapped under (`did`) says anything else: that may be a part of it.
  */
-function afterDone(steps: Thing["steps"], today: string): Step[] | undefined {
+function afterDone(steps: Thing["steps"], did: string, today: string): Step[] | undefined {
   const i = steps?.findIndex((x) => x.s === "now") ?? -1;
-  if (!steps || i < 0 || (steps[i].who ?? "me") !== "me") return undefined;
+  if (!steps || i < 0 || (steps[i].who ?? "me") !== "me" || !saysSame(did, steps[i].t)) return undefined;
   return steps.map((x, n) => (n === i ? { ...x, s: "done", on: today } : n === i + 1 ? { ...x, s: "now" } : x));
 }
 
@@ -116,7 +123,7 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
     if (t.who === "cain") return { no: "his" };
     if (t.choice) return { no: "choose" };
     if (t.who !== "me" || t.next === undefined) return { no: "step" };
-    const steps = afterDone(t.steps, today);
+    const steps = afterDone(t.steps, t.next, today);
     return { set: { who: "cain", next: afterStep(t.next), mine: null, ...(steps && { steps }) } };
   }
   if (a.act === "take") return t.who === "cain" ? { no: "his" } : t.can === undefined ? { no: "cant" } : { set: { who: "cain" } };
