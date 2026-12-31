@@ -199,10 +199,48 @@ test("a list suddenly empty, or less than half of what it was, goes only when tw
   const c = x.make(); x.answers(c).refresh(); await x.idle(c);
   x.s.text = file([]); await x.look(c, MIN); expect(await shown()).toBe(1);
   await x.look(c, MIN); expect(await shown()).toBe(0);
-  expect([x.told, x.alarms.raised]).toEqual([[], []]);
+  // Cain hears of each that went, and only then: how many, and no word of it.
+  expect([x.told.map((l) => /: (\d+) things and \d+ duties, from (\d+)/.exec(l)?.slice(1)), x.alarms.raised]).toEqual([[["0", "5"], ["1", "3"], ["0", "1"]], []]);
   // With none there yet, an empty one is the first.
   const y = await setup(file([])), e = await y.add(A); await y.look();
   expect((await y.open(e)).things).toEqual([]);
+});
+
+test("a much shorter list goes when the same things are there twice, their words changed or not; with others at every look he is told, and the good one stays", async () => {
+  const x = await setup(file([1, 2, 3, 4, 5, 6].map((n) => thing(n)))), d = await x.add(A), ids = async () => (await x.open(d)).things.length;
+  await x.look();
+  const read = async (things: unknown[], more = {}) => { x.s.text = file(things, more); await x.look(x.life, MIN); return ids(); };
+  expect([await read([thing(1, "Zebra one"), thing(2)]), await read([thing(2), thing(1, "Zebra two")])]).toEqual([6, 2]);
+  expect(await read([1, 2, 3, 4, 5, 6].map((n) => thing(n)))).toBe(6);
+  x.told.length = x.alarms.cleared = 0;
+  // What it leaves out is said at the first look, not after the wait.
+  await read([thing(9), thing(10, "ok", { a: "zebra" })]);
+  expect(x.told).toEqual([expect.stringContaining("1 left out: things[1]: a: ")]);
+  for (let i = 0; i < 21; i++) expect(await read([thing(20 + i)])).toBe(6);
+  expect(x.alarms).toEqual({ raised: [LIFE_BROKEN], cleared: 0 });
+  expect(x.logs.filter((l) => l.includes("much shorter"))).toHaveLength(2);
+  expect([await read([1, 2, 3, 4, 5].map((n) => thing(n))), x.alarms.cleared]).toEqual([5, 1]);
+  // Duties gone, with every thing there, wait too.
+  const seen = async () => (await x.open(d)).duties.length;
+  await read([1, 2, 3, 4, 5].map((n) => thing(n)), { duties: [] }); expect(await seen()).toBe(1);
+  await read([1, 2, 3, 4, 5].map((n) => thing(n)), { duties: [] }); expect(await seen()).toBe(0);
+});
+
+test("after a restart one short read doesn't take the place of the whole list, for things and for duties", async () => {
+  const all = [1, 2, 3, 4, 5].map((n) => thing(n)), x = await setup(file(all)), d = await x.add(A);
+  await x.look();
+  expect(x.store.lifeFor()?.had).toEqual([5, 1]);
+  const again = async (text: string) => { const c = x.make(); x.answers(c).refresh(); await x.idle(c); x.s.text = text; await x.look(c, MIN); const o = await x.open(d); return [c, o.things.length, o.duties.length] as const; };
+  expect((await again(file([thing(1)]))).slice(1)).toEqual([5, 1]);
+  const [c, ...held] = await again(file(all, { duties: [] }));
+  expect([held, x.told]).toEqual([[5, 1], []]);
+  await x.look(c, MIN);
+  expect([(await x.open(d)).duties.length, x.store.lifeFor()?.had]).toEqual([0, [5, 0]]);
+  expect(x.told).toEqual([expect.stringContaining("5 things and 0 duties, from 5 and 1.")]);
+  // A note from before it was kept, or a wrong one, only knows that there is a list.
+  x.store.saveLifeFor({ ...x.store.lifeFor()!, had: [1] });
+  expect(x.store.lifeFor()?.had).toBeUndefined();
+  expect((await again(file([thing(1)]))).slice(1)).toEqual([1, 1]);
 });
 
 test("the file's alarm from before a restart ends at the first look that finds things in order, but a removal's waits for the site", async () => {
@@ -231,6 +269,12 @@ test("the file's alarm never takes the place of a removed device's, and follows 
   expect(x.alarms).toEqual({ raised: [LIFE_REMOVED, LIFE_BROKEN], cleared: 0 });
   x.s.text = file(); await x.look(x.life, MIN);
   expect(x.alarms.cleared).toBe(1);
+  // One that is over without a word of its end: he is told of the file at the next look, not never.
+  x.s.text = "{"; for (let i = 0; i < 19; i++) await x.look(x.life, MIN);
+  let stood = true; x.life.stands = () => stood; await x.look(x.life, 5 * MIN); await x.look(x.life, MIN);
+  expect(x.alarms.raised).toHaveLength(2);
+  stood = false; await x.look(x.life, MIN); await x.look(x.life, MIN);
+  expect(x.alarms.raised.slice(2)).toEqual([LIFE_BROKEN]);
 });
 
 test("a bad thing stays home, counted, and its place and field are said once to the log and to Cain", async () => {

@@ -91,11 +91,16 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   private out = false;    // he was told
   private ends = false;   // an alarm ends once it can
   private first = true;   // nothing has been in order since the start: one may stand from before it
-  private short = "";     // a list much shorter than the last, read once
+  private short = "";     // which things a list much shorter than the last has, read once
   constructor(d: LifeDeps) {
     super(d, PAGE);
     // While the file can't be used, nothing that goes up ends the alarm.
-    this.d = { ...d, clearAlarm: () => { if (this.since === null) return d.clearAlarm(); this.ends = true; if (this.out) d.alarm(LIFE_BROKEN); } };
+    this.d = { ...d, clearAlarm: () => { if (this.since === null) return d.clearAlarm(); this.ends = true; if (this.isLate()) { this.out = true; d.alarm(LIFE_BROKEN); } },
+      // Beside a number the site just took: how many things and duties went with it, for the look after a restart.
+      store: { calendarFor: () => d.store.calendarFor(), saveCalendarFor: (k) => {
+        const was = d.store.calendarFor(), had = this.days && k.n > (was?.n ?? 0) ? [this.days.things.length, this.days.duties.length] : was?.had;
+        d.store.saveCalendarFor(had ? { ...k, had } : k);
+      } } };
   }
 
   // Every minute: the file read, and sent when it changed or its last list is near an hour old. Never throws.
@@ -108,26 +113,42 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       if (typeof file === "string") return this.wrong(file);
       if (!key) return this.wrong("the key at home can't be read");
       const text = Buffer.from(file).toString("utf8"), age = held ? now - Date.parse(held.made) : Infinity;
-      if (text === this.text && held && held.made >= at && age < AGAIN_MS && age >= -AHEAD_MS && !!held.acts === acts) return this.well();
+      if (text === this.text && held && held.made >= at && age < AGAIN_MS && age >= -AHEAD_MS && !!held.acts === acts) { this.readable(); return this.over(); }
       const list = listOf(text, key, made, acts);
       if (typeof list === "string") return this.wrong(list);
       const c = asSent(list);
       // The site is never told his list is empty when all of it is wrong.
       if (list.things.length && !c.list.things.length) return this.wrong(`nothing in it can be used: ${c.left[0]}`);
-      // Suddenly empty, or less than half of what it was: the same twice running before it goes. After a start only empty shows.
-      const had = held ? held.things.length : this.kept().none ? 0 : 1;
-      if (c.list.things.length * 2 < had && text !== short) { this.short = text; this.log("the record's list is much shorter: it goes if the next look finds the same"); return; }
-      this.well();
-      this.leftOut([...c.off, ...c.left]);
+      const left = [...c.off, ...c.left], { things, duties } = c.list;
+      this.readable();
+      // Suddenly empty, or less than half of what it was: the same things twice running, whatever their words, before it
+      // goes. One that has others at every look never does: past LATE_MS he is told, and the good one stays.
+      const [t, d] = held ? [held.things.length, held.duties.length] : this.d.store.calendarFor()?.had ?? [this.kept().none ? 0 : 1, 0];
+      const less = things.length * 2 < t || duties.length * 2 < d, which = JSON.stringify([things.map((x) => x.k).sort(), duties.length]);
+      if (less && which !== short) {
+        if (!short) this.log("the record's list is much shorter: it goes if the next look finds the same");
+        this.short = which;
+        if (left.length) this.leftOut(left);
+        return this.unusable(now);
+      }
+      this.over();
+      if (less) this.d.tell?.(`The list of his open things on his site is much shorter now: ${things.length} things and ${duties.length} duties, from ${t} and ${d}. ${LIFE_FILE} in the record said so twice running. If that isn't meant, put back what is gone.`);
+      this.leftOut(left);
       this.text = text; this.days = c.list;
       void this.send();
     } catch { this.wrong("an error of its own"); }
   }
-  // It can be used: the next fault is a new one.
-  private well(): void {
+  // It can be read: the next fault is a new one.
+  private readable(): void {
     this.fault = "";
     if (this.told.startsWith("!")) { this.told = ""; this.log("the record's list can be read again"); }
-    this.over();
+  }
+  private isLate(): boolean { return this.since !== null && this.d.now() - this.since >= LATE_MS; }
+  // No list goes: since when, and he is told once it is late.
+  private unusable(now: number): void {
+    this.since = Math.min(this.since ?? now, now);
+    // The sender's own alarm (a removed device may still look) keeps its place, and this one follows it.
+    if (!this.out && this.isLate() && !this.stands()) { this.out = this.ends = true; this.d.alarm(LIFE_BROKEN); }
   }
   private over(): void {
     // The sender's own ends when it sends, and so does one from before a start, but where the site holds nothing to replace.
@@ -138,11 +159,7 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   private wrong(what: string): void {
     const now = this.d.now();
     if (what === NONE && this.kept().none) { what += " yet"; this.over(); }
-    else {
-      this.since = Math.min(this.since ?? now, now);
-      // The sender's own alarm (a removed device may still look) keeps its place, and this one follows it.
-      if (!this.out && now - this.since >= LATE_MS) { this.out = this.ends = true; if (!this.stands()) this.d.alarm(LIFE_BROKEN); }
-    }
+    else this.unusable(now);
     if (this.fault !== what) { this.fault = what; return; }
     if (this.told === `!${what}`) return;
     this.told = `!${what}`;
