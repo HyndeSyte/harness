@@ -43,7 +43,7 @@ export default function OwedMail() {
     const off = offline || reason === "offline";
     const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: `${off ? FAILED.offline : (reason && MISSED[reason]) || "The list hasn't come yet."} ${AGAIN}`, action: "retry" as const } : null;
     return (
-      <Screen state={state} barTitle="Mail" note={note} heading={() => TITLE[why] ?? `The list of your mail isn't ${HERE.includes(why) ? "here right now" : "on this device"}`} testID="owed">
+      <Screen state={state} barTitle="Mail" note={note} heading={() => TITLE[why === "none" && !owed.had && !reason ? "waiting" : why] ?? `The list of your mail isn't ${HERE.includes(why) ? "here right now" : "on this device"}`} testID="owed">
         {() => (WHY[why] ? <Empty testID="why">{WHY[why]}</Empty> : null)}
       </Screen>
     );

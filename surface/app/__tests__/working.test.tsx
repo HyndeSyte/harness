@@ -173,7 +173,7 @@ test("In motion and every part of life's page are a tap from the Roadmap, with n
   fireEvent.click(screen.getByTestId("fold-areas"));
   mockPush.mockClear();
   screen.getAllByTestId(/^area-row-/).forEach((n) => fireEvent.click(n));
-  expect(mockPush.mock.calls.map(([to]) => to)).toEqual(AREA_LIST.map((a) => `/area/${a.id}`));
+  expect(mockPush.mock.calls.map(([to]) => to)).toEqual(AREA_LIST.map((a) => (["vehicles", "outdoors", "dock", "else"].includes(a.id) ? `/area/${a.id}` : `/part/${a.id}`)));
   expect(AREA_LIST.map((a) => a.id)).toContain("else");
 });
 
@@ -246,7 +246,7 @@ describe("the lock over an item's words", () => {
     expect([text("row-H1"), label("row-H1")]).toEqual([expect.stringContaining("Details locked"), expect.stringContaining("Details locked")]);
   });
   test("what counts as an amount: one table, by what is told of a thing and by whether it is held", () => {
-    const sum = ["It cost a grand opening the shop", "Two and a half grand opening deposit", "A grand\nopening the shop", "Rent a grand piano", "Grand piano repair", "The grand opening", "A grand plan", "PR 900 refund", "#900 invoice", "Error 450 fee", "A grand should cover repairs", "Sam needs a grand up front", "The roofer wants a grand a month", "Lend Sam a grand before Friday", "A grand will do", "Several grand still outstanding", "Two and a half grand for the roof", "The grand is due", "Five grand plan B", "2 grands", "Pay the roofer a grand", "A grand to the roofer", "Another grand.", "Several grand", "Half the grand is owed", "Issue 1200 refund", "Issue 1,500 to the contractor", "Issue 120", "PR 1,500", "Error 12 grand", "Pay PR 1200", "Payment of 2027", "Quote 2050", "Deposit 2000", "It costs about 1950", "Owes 2026", "Total: 2040", "Rent 2000", "2000 for the rent", "60 cents", "Two million", "USD60", "60USD", "Five grand", "5 grand", "A couple of grand", "PR 564 at $60", "Issue 12, 4,500 all in", "350 for parts"];
+    const sum = ["Refund 2000", "The fee is 2000", "1950 for the invoice", "Two loans of about 2000", "It cost a grand opening the shop", "Two and a half grand opening deposit", "A grand\nopening the shop", "Rent a grand piano", "Grand piano repair", "The grand opening", "A grand plan", "PR 900 refund", "#900 invoice", "Error 450 fee", "A grand should cover repairs", "Sam needs a grand up front", "The roofer wants a grand a month", "Lend Sam a grand before Friday", "A grand will do", "Several grand still outstanding", "Two and a half grand for the roof", "The grand is due", "Five grand plan B", "2 grands", "Pay the roofer a grand", "A grand to the roofer", "Another grand.", "Several grand", "Half the grand is owed", "Issue 1200 refund", "Issue 1,500 to the contractor", "Issue 120", "PR 1,500", "Error 12 grand", "Pay PR 1200", "Payment of 2027", "Quote 2050", "Deposit 2000", "It costs about 1950", "Owes 2026", "Total: 2040", "Rent 2000", "2000 for the rent", "60 cents", "Two million", "USD60", "60USD", "Five grand", "5 grand", "A couple of grand", "PR 564 at $60", "Issue 12, 4,500 all in", "350 for parts"];
     const none = ["Call the grandparents", "PR 564", "PR #564", "#564", "Issue #120", "Error 404", "The 2027 plan", "January 9", "Parent night 2027", "Pay it by phone. The 2027 plan"];
     for (const [list, held] of [[sum, true], [none, false]] as const)
       for (const words of list)
