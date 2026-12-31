@@ -1,13 +1,14 @@
 # Changelog
 
-## 0.35.52
+## 0.35.51
 
 - If your home's readings stop coming to your site for an hour, you're told once: since when, what may be wrong, and what still works. You hear when they are back.
 - A restart of Home Assistant or its nightly backup is too short to set it off. From 9 PM to 9 AM it waits for the morning.
 - A restart of Cain's App doesn't forget it, and only a reading that really came in ends it.
 - Until Home Assistant has sent its first readings, nothing is said.
+- A Ship card needs fewer reads of GitHub, and says so when GitHub's own limit is what it waits for.
 
-## 0.35.51
+## 0.35.50
 
 - Cain can now take your home's readings from Home Assistant: temperature, humidity, the heating and cooling units, and the plugs that measure. They come with the last 2 days and 5 weeks.
 - Nothing comes until Home Assistant is set up to send it, which waits for your own yes.
