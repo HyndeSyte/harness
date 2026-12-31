@@ -16,6 +16,7 @@ import { takenName } from "../rootfs/opt/cain/record/site";
 import { ACT_SAID, ACT_TEXT, type ActOn, signAct, type SignedAct, UNDO_DAYS } from "../rootfs/opt/cain/surface/shared/act";
 import { DEVICE_LAPSE_MS, deviceIdOf, signWithDevice } from "../rootfs/opt/cain/surface/shared/answer";
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
+import { thingHash } from "../rootfs/opt/cain/record/things";
 import { momentOf } from "../rootfs/opt/cain/surface/shared/calendar";
 import { openLife, sealLife, type Thing } from "../rootfs/opt/cain/surface/shared/life";
 import { makeBoxPair, messageBytes, rawOf, sealMessage } from "../rootfs/opt/cain/surface/shared/talk";
@@ -166,7 +167,7 @@ describe("a tap, from his device to the record and back", () => {
     const was = { ...THINGS[0], next: "Call the maker", mine: "The call", by: "2099-01-01" }, t = await home([was, ...THINGS.slice(1)]), d = await t.pin(), row = t.text(P);
     const s = await t.tap(d, { act: "step" }, "P11");
     const { moved: _m, ...now } = t.thing("P11");
-    expect([s.said, now]).toEqual(["applied", { ...was, who: "cain", next: "Cain works out what comes after: Call the maker", mine: undefined }]);
+    expect([s.said, now]).toEqual(["applied", { ...was, who: "cain", next: "Cain works out what comes after: Call the maker", mine: undefined, can: undefined }]);
     expect(t.text(P)).toBe(row);
     expect(t.seen("P11").who).toBe("cain");
     expect(tellsCain(t)).toContain("did the step of P11");
@@ -208,9 +209,8 @@ describe("a tap, from his device to the record and back", () => {
     const t = await home(), d = await t.pin(), was = t.thing("N7");
     expect((await t.tap(d, { act: "pick", pick: "none" }, "N7")).said).toBe("applied");
     expect([t.thing("N7"), t.queued()]).toEqual([was, []]);
-    expect(t.h.relays.length).toBe(1);
-    expect(t.h.relays[0]).toContain("N7");
-    expect(t.h.relays[0]).not.toContain("shed");
+    expect(tellsCain(t)).toContain("none of the choices for N7");
+    expect(tellsCain(t)).not.toContain("shed");
   }, 60_000);
   test("the log names the act and never the thing", async () => {
     const t = await home(), d = await t.pin();
@@ -223,21 +223,21 @@ describe("a tap, from his device to the record and back", () => {
 
 describe("a tap and the mark of what may be seen while his page is locked", () => {
   const [gate, , shed] = THINGS, all = <T extends object>(t: T, shows = "all") => stamped({ ...t, shows }) as T & { id: string; shows: string; shows_of: string };
-  test("a step he did keeps it, all or the name alone, and his page goes on seeing the thing; taking it back takes it off", async () => {
+  test("a step he did keeps it, all or the name alone, and his page goes on seeing the thing; so does taking it back", async () => {
     const { choice: _, ...open } = shed, t = await home([all({ ...gate, next: "Call the maker", mine: "The call" }), THINGS[1], all({ ...open, next: "Measure it" }, "name")]), d = await t.pin();
     const s = await t.tap(d, { act: "step" }, "P11"), n = await t.tap(d, { act: "step" }, "N7");
     expect([s.said, t.seen("P11").shows, t.seen("P11").next, n.said, t.seen("N7").shows]).toEqual(["applied", "all", "Cain works out what comes after: Call the maker", "applied", "name"]);
     expect(tellsCain(t)).not.toContain("mark (shows)");
     expect((await t.tap(d, { act: "undo", undoes: s.act.t.nonce }, "P11")).said).toBe("applied");
-    expect([t.seen("P11").who, t.seen("P11").mine, t.seen("P11").shows]).toEqual(["me", "The call", undefined]);
+    expect([t.seen("P11").who, t.seen("P11").mine, t.seen("P11").shows]).toEqual(["me", "The call", "all"]);
   }, 60_000);
-  test("a tap that changes the words takes the mark off, and taking it back never puts one on", async () => {
+  test("a tap that changes the words takes the mark off, and taking it back puts back the one it had", async () => {
     const t = await home([all(gate), all(shed, "name"), all({ ...gate, id: "P44", t: "Mend the pump", who: "wait", whom: "The maker" })]), d = await t.pin();
     const p = await t.tap(d, { act: "pick", pick: "1" }, "N7");
     expect([p.said, t.thing("N7").next, t.thing("N7").shows, t.thing("N7").shows_of]).toEqual(["applied", "The big one", undefined, undefined]);
     expect((await t.tap(d, { act: "undo", undoes: p.act.t.nonce }, "N7")).said).toBe("applied");
     const { moved: _, ...back } = t.thing("N7");
-    expect(back).toEqual(shed);
+    expect(back).toEqual(all(shed, "name"));
     // Handed to Cain, who it waited on goes, and that was a word too.
     expect((await t.tap(d, { act: "take" }, "P44")).said).toBe("applied");
     expect([t.thing("P44").whom, t.thing("P44").shows]).toEqual([undefined, undefined]);
@@ -757,6 +757,15 @@ describe("the thing as he saw it, or not at all", () => {
     t.h.pause = move;
     const a = await t.tap(d, { act: "done" }, "P11");
     expect([a.said, n, t.thing("P11").end, t.queued()]).toEqual([ACT_SAID.changed, 3, undefined, []]);
+  }, 60_000);
+  test("what goes to the keeper is the tap and nothing of the thing, and none of it is kept here", async () => {
+    const t = await home(), d = await t.pin(), day = dayOn(3), first = await t.tap(d, { act: "later", day }, "P11"), base = thingHash(t.thing("P11"));
+    t.h.keeper = false;
+    const u = await t.sign(d, { act: "undo", undoes: first.act.t.nonce }, "P11");
+    await t.send(d, u); await t.tick();
+    const [name] = t.queued(), sent = JSON.parse(readFileSync(join(t.r.cfg.queue, name), "utf8"));
+    expect(sent.ops).toEqual([{ op: "thing", item: "P11", base, act: "undo", at: u.t.at, undoes: `site-${first.act.t.nonce}-1` }]);
+    expect(readFileSync(join(t.dir, "acts.json"), "utf8")).not.toMatch(/gate|note 12|two makers/);
   }, 60_000);
   test("undo after a later change overwrites nothing", async () => {
     const t = await home(), d = await t.pin(), a = await t.tap(d, { act: "later", day: dayOn(3) }, "P11");
