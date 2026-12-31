@@ -306,7 +306,8 @@ export interface SiteDeps {
   // Null when that list can't be read: nothing new is sealed then, so nobody is shut out but one gone from the ids in it.
   calendar?: { devices: (boxes: Record<string, string> | null, ids?: string[]) => void };
   life?: SiteDeps["calendar"];                     // his open things (life.ts), told the same
-  act?: (t: Act, first: number, still: () => boolean) => Promise<ActEnd>;   // his tap on one of them (act.ts)
+  act?: (t: Act, first: number, still: () => boolean, on: string) => Promise<ActEnd>;   // his tap on one of them (act.ts)
+  acts?: (say: (on: string, end: "applied" | ActSaid) => boolean) => void;               // and what is left over of them, each round
   // His tap, by its copy's id, to the calendar App; its answer, or null when none came (main.ts).
   handTap?: (id: string, user: string) => Promise<{ status: string; him: string } | null>;
 }
@@ -695,7 +696,7 @@ export class SiteAnswers {
   // try gets the same end from act.ts and says it again.
   private async settleAct(m: { device: string; nonce: string }, key: string, { t, by }: { t: Act; by: string }, first: number): Promise<"done" | "retry"> {
     let e: ActEnd;
-    try { e = await this.d.act!(t, first, () => this.recheck(m.device, by) === "ok"); }
+    try { e = await this.d.act!(t, first, () => this.recheck(m.device, by) === "ok", m.nonce); }
     catch (x) { e = { retry: `an error (${String(x).slice(0, 80)})` }; }
     if ("retry" in e) { this.failWhy = e.retry; return "retry"; }
     const is = this.recheck(m.device, by), end = "gone" in e ? is : e.end, done = end === "applied", late = end === "lapsed";
@@ -1263,6 +1264,12 @@ export class SiteAnswers {
   // the last ack the Worker took (site-state.json acked), so an ack that failed once is sent again at the next good
   // poll. Returns how many were settled. No tokens counts as a failing poll: answers sent from his site wait.
   async tick(): Promise<number> {
+    try {
+      this.d.acts?.((nonce, end) => {
+        this.record({ nonce, state: end === "applied" ? end : "refused", why: end === "applied" ? null : ACT_SAID[end] });
+        return this.d.store.site().answers.some((a) => a.nonce === nonce && a.why !== ACT_SAID.lost);
+      });
+    } catch (e) { this.log(`what is left of his taps waits for the next round: ${String(e).slice(0, 80)}`); }
     const t = this.d.tokens();
     if (!t) { this.failed("the site's tokens aren't set up in the App's options"); return 0; }
     let entries: QueueEntry[], st0: SiteState;

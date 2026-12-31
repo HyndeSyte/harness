@@ -11,8 +11,9 @@
 // - What the thing was is kept before the change goes, so a change that lands can be taken back for UNDO_DAYS, and only
 //   while the thing is as that tap left it.
 // - He is told it is done only on the keeper's word that it is in the record. While that word is out he is told nothing. A
-//   word that can't be read is asked for again; after a day he is told that home can't tell, and Cain is told to look.
-// - An end is on disk before anyone is told of it. Only "not found" means a file isn't there: any other error is looked at again.
+//   word that can't be read is asked for again; after a day he is told that home can't tell, and Cain is told to look. A
+//   word that comes after that is still taken: his site says it then, and undo works.
+// - An end is on disk before anyone is told of it, with the line Cain is to hear, which goes only once he was told. Only "not found" means a file isn't there: any other error is looked at again.
 // - It goes only if the device is still his at that moment (`still`). Once filed it is taken back only while the
 //   keeper hasn't claimed it (record/site.ts takenName): a claimed one is waited for, and its end stands and can be undone.
 // - Nothing logged holds a word or an id of the thing: only the act's name and how it ended.
@@ -45,6 +46,9 @@ interface Kept {
   before?: Raw;                                      // the thing as it was
   after?: { now: string; id: string };               // its hash as the tap left it, and the request that did (the keeper's word)
   end?: "applied" | ActSaid | "device";              // device: taken back, its device gone
+  tell?: string;                                     // Cain's line with that end, until he has it
+  on?: string;                                       // lost: the message his site knows it by, for a word that comes late
+  undoes?: string;                                   // and the tap it takes back
 }
 export type ActEnd = { end: "applied" | ActSaid } | { retry: string } | { gone: true };
 export interface ActDeps {
@@ -62,6 +66,11 @@ export interface ActDeps {
 const isRaw = (v: unknown): v is Raw => !!v && typeof v === "object" && !Array.isArray(v);
 const missing = (e: unknown) => (e as { code?: string }).code === "ENOENT";
 const same = (a: unknown, b: unknown) => canonical(a ?? null) === canonical(b ?? null);
+
+// The keeper's word as an end; and what taking a tap back needs once it went in. Taking one back is not itself taken back:
+// the row it put back would not move with it.
+const endOf = (o: Outcome) => (o.state === "done" ? "applied" : o.state === "conflict" ? "changed" : o.state === "rejected" ? "not" : "home");
+const went = (k: Kept, o: Outcome): Kept => (o.state !== "done" || k.act === "undo" ? { ...k, before: undefined } : { ...k, after: o.tapped && { now: o.tapped.now, id: o.id } });
 
 export class SiteActs {
   private begun: number;                             // when this run began
@@ -91,17 +100,38 @@ export class SiteActs {
     writeSynced(this.path, JSON.stringify({ v: 1, acts: all }));
   }
 
+  // Cain's lines, each told and then let go: a stop between the two tells one twice, never not at all.
+  private pass(): void {
+    const acts = this.load(), left = Object.values(acts).filter((k) => k.tell);
+    for (const k of left) { this.d.tell(k.tell!); delete k.tell; }
+    if (left.length) writeSynced(this.path, JSON.stringify({ v: 1, acts }));
+  }
+  // Every round (site.ts tick): a line a stop kept from Cain, and the keeper's word on a tap given up as lost. say: puts an
+  // end on his site; false when it isn't there yet, and the next round says it again.
+  round(say: (on: string, end: "applied" | ActSaid) => boolean): void {
+    this.pass();
+    for (const [nonce, k] of Object.entries(this.load())) {
+      const o = k.end === "lost" && k.on && k.sent ? this.said(k.sent.id) : null;
+      if (!o || o === "unread" || !say(k.on!, endOf(o))) continue;
+      const { sent: _, on: __, undoes, ...rest } = went(k, o);
+      this.save(nonce, { ...rest, end: endOf(o), tell: `The record keeper has now answered Dane's tap (${k.act}) on ${String(k.before!.id)} that nobody could speak for: ${o.state === "done" ? "it went in" : "it did not go in"}, and his site says so. Read it again in state/life.json.` }, o.state === "done" ? undoes : undefined);
+      this.pass();
+      this.d.sent();
+    }
+  }
+
   // One tap. first: when it was first taken up. still: whether its device is his at this moment.
-  async take(t: Act, first: number, still: () => boolean): Promise<ActEnd> {
+  async take(t: Act, first: number, still: () => boolean, on?: string): Promise<ActEnd> {
     const tap = createHash("sha256").update(canonical(t)).digest("hex"), kept = this.load()[t.nonce];
     if (kept && kept.tap !== tap) return { end: "not" };
     if (kept?.end) return kept.end === "device" ? { gone: true } : { end: kept.end };
     let k: Kept = kept ?? { at: this.d.now(), tap, act: t.act, k: t.k };
     const end = (e: "applied" | ActSaid | "device", tell?: string): ActEnd => {
       const { sent: _, ...rest } = k;
-      this.save(t.nonce, e === "applied" ? { ...rest, end: e } : { at: k.at, tap, act: k.act, k: k.k, end: e }, e === "applied" ? t.undoes : undefined);
+      const left: Kept = e === "applied" ? rest : e === "lost" ? { ...k, on, undoes: t.undoes } : { at: k.at, tap, act: k.act, k: k.k };
+      this.save(t.nonce, { ...left, end: e, tell }, e === "applied" ? t.undoes : undefined);
       this.d.log(`a tap on his list (${t.act}): ${e === "applied" ? "done" : e === "device" ? "taken back, its device gone" : ACT_SAID[e].toLowerCase()}`);
-      if (tell) this.d.tell(tell);
+      if (tell) this.pass();
       return e === "device" ? { gone: true } : { end: e };
     };
     for (let n = k.sent?.n ?? 1; ; n++) {
@@ -121,13 +151,12 @@ export class SiteActs {
       if (o === "never") return end(still() ? "home" : "device");
       if (o === "lost") return end("lost", `Nobody can say what became of Dane's tap (${t.act}) on ${id}: the record keeper's word on it is gone or can't be read. Look at ${id} in state/life.json, put it right, and tell him.`);
       if (o.state === "done") {
-        // Taking a tap back is not itself taken back: the row it put back would not move with it.
-        k = t.act === "undo" ? { ...k, before: undefined } : { ...k, after: o.tapped && { now: o.tapped.now, id: o.id } };
+        k = went(k, o);
         const e = end("applied", still() ? undefined : `A tap on ${id} from his site went in, though its device was removed or ran out before he was told. Tell him, and put it back if he asks.`);
         this.d.sent();
         return e;
       }
-      if (o.state !== "conflict") return end(o.state === "rejected" ? "not" : "home");
+      if (o.state !== "conflict") return end(endOf(o));
       if (n >= ACT_TRIES) return end("changed");
       k = { ...k, sent: undefined };
     }
