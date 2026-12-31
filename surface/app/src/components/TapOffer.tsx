@@ -3,6 +3,7 @@ import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import type { Offer } from "../../../shared/talk";
 import type { TapOut } from "../conversation";
+import { lockNow } from "../lock";
 import { useTalking } from "../talking";
 import { useTheme } from "../theme";
 import { Press } from "./Press";
@@ -18,6 +19,7 @@ export function TapOffer({ offer, out, disabled, testID }: {
   const talking = useTalking();
   const [busy, setBusy] = useState(false);
   const tap = (answer: string) => {
+    if (lockNow() !== "open") return; // shut since this was drawn
     setBusy(true);
     void talking.tap(offer, answer).finally(() => setBusy(false));
   };

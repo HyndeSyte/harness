@@ -1607,6 +1607,25 @@ describe("his tap on his site", () => {
     expect(t.site.proof(id)?.added).toBe(false);
   });
 
+  test("which device words were typed on: only the calendar App may ask, only for typed words, only while the device is added", async () => {
+    const t = await tapped([null]);
+    const other = await device();
+    t.pin(other);
+    await t.say({ about: null, text: "Move the dentist to 4" });
+    const typed = t.thread()[0].id;
+    expect(t.site.from(typed)).toBe(t.d.id);
+    await t.send();
+    expect([t.site.from(t.thread()[1].id), t.site.from("1")]).toEqual([null, null]);   // a tap is not words, and has its own proof
+    const { linkRoutes } = await import("../rootfs/opt/cain/link/http");
+    const route = linkRoutes({ link: t.r.link, toHarness: async () => true, site: { list: () => [], find: () => ({ status: "", said: "" }), from: (m) => t.site.from(m) } });
+    const ask = async (caller: any, m: string) => { const url = new URL(`http://link/site-from?m=${m}`); const r = await route(new Request(url), url, caller, ""); return { status: r.status, body: await r.json() }; };
+    expect(await ask("specialist", typed)).toEqual({ status: 200, body: { device: t.d.id } });
+    expect(await ask("specialist", "1")).toEqual({ status: 200, body: { device: null } });
+    expect((await ask("cain", typed)).status).toBe(403);
+    t.site.remove(t.d.id);
+    expect(t.site.from(typed)).toBeNull();
+  });
+
   test("not taken: the App's words come into his talk as the answer", async () => {
     const why = "That tap wasn't taken: this device isn't added to your site now.";
     const t = await tapped([{ status: "refused", him: why }]);

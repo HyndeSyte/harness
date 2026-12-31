@@ -593,7 +593,7 @@ const passAndPause = async (b: any) => {
   return a;
 };
 const routeDeps = { link, toHarness, tz: process.env.CHECKIN_TZ, shipPass: passAndPause,
-  site: { list: () => site.list(), find: (who: unknown) => site.find(who), proof: (id: string) => site.proof(id) } };
+  site: { list: () => site.list(), find: (who: unknown) => site.find(who), proof: (id: string) => site.proof(id), from: (id: string) => site.from(id) } };
 const route = linkRoutes(routeDeps);
 
 // The specialist's signed requests: each id handled once (SignedOps, auth.ts), its answer kept
