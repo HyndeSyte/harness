@@ -464,7 +464,7 @@ describe("moving needs proof, on every screen", () => {
   test("an old snapshot is said as old on Home, an area row and the sheet", () => {
     mockState = { board: fixture(), condition: "stale", reason: null, refreshing: false, now: new Date(now.getTime() + 5 * DAY), refresh };
     const home = show(<Home />);
-    expect([text("sec-working"), text("sec-waiting")]).toEqual(["Working onas of Thursday", "Waitingas of Thursday"]);
+    expect([text("sec-working"), text("sec-waiting")]).toEqual(["Working on as of Thursday", "Waiting as of Thursday"]);
     expect(screen.getByTestId("row-F2").getAttribute("aria-label")).toContain("Last moved 2 days before this update");
     home.unmount();
     mockParams = { id: "vehicles" };

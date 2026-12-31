@@ -1,7 +1,7 @@
 // What stands in place of anything behind the lock (src/lock.ts): that it is locked, and the one button. It is given nothing
 // about what it hides, so nothing of it can be on the page.
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Linking, StyleSheet, View } from "react-native";
+import { useEffect, useRef, type ReactNode } from "react";
+import { StyleSheet, View } from "react-native";
 import { useAnswering, type Answering } from "../answering";
 import { asksLine, inDiscord } from "../asks";
 import { cap } from "../calendar";
@@ -13,6 +13,7 @@ import type { Row } from "../snapshot";
 import { isBlind, type Job } from "../sums";
 import { word } from "../time";
 import { SetupCard, settable } from "./Answer";
+import { useDiscord } from "./Discord";
 import { Button, Page } from "./Page";
 import { Press } from "./Press";
 import { Say, SHEET_TITLE_ID } from "./Say";
@@ -78,36 +79,36 @@ export const LockedRest = ({ name = "The rest is locked" }: { name?: string }) =
 const DISCORD = "https://discord.com/channels/@me";
 export function LockedAsks({ rows, older = 0, more = 0, dm, told }: { told?: boolean; rows: readonly Row[]; older?: number; more?: number; dm?: string | null }) {
   const look = useLook();
-  const [failed, setFailed] = useState(false);
   const { button } = useDoor();
   const a = useAnswering();
   const n = rows.length + older + more;
-  if (!n) return null;
   const many = n > 1;
-  const link = (!many && rows[0]?.link) || dm || DISCORD;
-  const go = () => void Linking.openURL(link).then(() => setFailed(false), () => setFailed(true));
-  const oops = failed ? (
-    <Say as="quiet" color={look.mute} role="status" selectable testID="locked-failed">
-      {`Discord didn't open from here. You can copy the way there: ${link}`}
-    </Say>
-  ) : null;
+  const { go, oops } = useDiscord((!many && rows[0]?.link) || dm || DISCORD, "locked-failed");
+  if (!n) return null;
   const shut = n - more; // what opening the lock shows
   const there = inDiscord(more, n);
   const all = more ? `${cap(word(shut))} ${shut > 1 ? "are" : "is"} locked` : n === 1 ? "It is locked" : n === 2 ? "Both are locked" : `All ${word(n)} are locked`;
+  const waits = !!told && a.phase === "waiting" && settable(a); // a set-up's code is in sight whatever else is here
+  const quiet = (name: string, onPress: () => void, testID: string, disabled = false) => (
+    <Press onPress={onPress} disabled={disabled} testID={testID} style={styles.quiet}>
+      <Say as="quiet" color={look.mute} style={{ textDecorationLine: "underline" }}>
+        {name}
+      </Say>
+    </Press>
+  );
   // On a device not set up yet the one button is that set-up, and Discord is a quiet line under it.
   if (told && shut && !button && settable(a))
     return (
       <View testID="private-ask" style={styles.setup}>
-        <SetupCard rows={rows} force noneLine={[`${all}. Set this device up once to open ${shut > 1 ? "them" : "it"}.`, there].filter(Boolean).join(" ")} />
-        <Press onPress={go} label="Open in Discord" testID="locked-discord" style={styles.quiet}>
-          <Say as="quiet" color={look.mute} style={{ textDecorationLine: "underline" }}>
-            Or open in Discord
-          </Say>
-        </Press>
+        <Say as="strong" style={{ marginBottom: 10 }} testID="locked-count">
+          {[`${all}.`, there].filter(Boolean).join(" ")}
+        </Say>
+        <SetupCard rows={rows} force noneLine={`Set this device up once to open ${shut > 1 ? "them" : "it"}.`} />
+        {quiet("Or open in Discord", go, "locked-discord")}
         {oops}
       </View>
     );
-  return (
+  const box = (
     <Shut
       many={(told ? shut : n) > 1}
       name={!told ? asksLine(n) : shut ? all : there!}
@@ -117,7 +118,22 @@ export function LockedAsks({ rows, older = 0, more = 0, dm, told }: { told?: boo
       way={<Button name="Open in Discord" onPress={go} testID="locked-discord" />}
     >
       {oops}
+      {told && !shut && !waits && settable(a) ? quiet(a.phase === "busy" ? "Setting up…" : "Or set this device up to answer here", a.setUp, "locked-setup", a.phase === "busy") : null}
+      {told && !shut && a.error ? (
+        <Say as="quiet" color={look.mute} role="alert">
+          {a.error}
+        </Say>
+      ) : null}
     </Shut>
+  );
+  if (!waits) return box;
+  return (
+    <>
+      {box}
+      <View style={styles.setup}>
+        <SetupCard rows={rows} force />
+      </View>
+    </>
   );
 }
 // way: what stands where the button would, on a device that can't open the lock. there: what the lock doesn't hold, in words,

@@ -2,7 +2,7 @@
 // state, the state mark, item rows, and the Needs you card. One rule orders every one of
 // them: what it is first, where it stands next, its state and proof on the last line.
 import type { ReactNode } from "react";
-import { Linking, StyleSheet, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { useNow } from "../data";
 import { HELD, useTold } from "../lock";
 import { useLook } from "../look";
@@ -10,6 +10,7 @@ import { MOVE_LABEL, NOT_MOVING, UNKNOWN, ageLine, askedLine, isMoving, isUnchec
 import type { AnswerResult, Ask, Board, Item, LaterRow, Move, Row } from "../snapshot";
 import { RADII, SPACE, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
+import { useDiscord } from "./Discord";
 import { Icon } from "./Icon";
 import { Button } from "./Page";
 import { Press } from "./Press";
@@ -250,7 +251,7 @@ export function WaitCard({
   wait,
   now,
   results,
-  open = (u) => Linking.openURL(u),
+  open,
 }: {
   wait: Row;
   now: Date;
@@ -259,6 +260,7 @@ export function WaitCard({
 }) {
   const id = wait.link.split("/").pop();
   const answerable = useAnswerable(wait, results, now);
+  const { go, oops } = useDiscord(wait.link, `wait-${id}-failed`, open);
   return (
     <View role="group" aria-label={`Waiting on your tap: ${wait.text}`} testID={`wait-${id}`} style={useNeedRow()}>
       <Say as="ask">{wait.text}</Say>
@@ -267,8 +269,9 @@ export function WaitCard({
       </Say>
       <RowAnswer row={wait} results={results} now={now} />
       <View style={styles.acts}>
-        <Button kind={answerable ? "soft" : "go"} name="Open in Discord" label={`Open in Discord: ${wait.text}`} onPress={() => void open(wait.link).catch(() => undefined)} testID={`wait-${id}-open`} />
+        <Button kind={answerable ? "soft" : "go"} name="Open in Discord" label={`Open in Discord: ${wait.text}`} onPress={go} testID={`wait-${id}-open`} />
       </View>
+      {oops}
     </View>
   );
 }
@@ -278,14 +281,16 @@ const useNeedRow = () => ({ paddingVertical: 16, gap: 8, borderBottomWidth: 1, b
 
 // More waiting than the site was sent (round 1 of review): how many, and one button that opens his DM in
 // Discord, where they are.
-export function MoreCard({ count, all, link, open = (u) => Linking.openURL(u) }: { count: number; all: number; link: string; open?: (url: string) => Promise<unknown> }) {
+export function MoreCard({ count, all, link, open }: { count: number; all: number; link: string; open?: (url: string) => Promise<unknown> }) {
   const line = shareLine(count, all);
+  const { go, oops } = useDiscord(link, "wait-more-failed", open);
   return (
     <View role="group" aria-label={line} testID="wait-more" style={useNeedRow()}>
       <Say as="ask">{line}</Say>
       <View style={styles.acts}>
-        <Button name="Open in Discord" label={`Open in Discord: ${line}`} onPress={() => void open(link).catch(() => undefined)} testID="wait-more-open" />
+        <Button name="Open in Discord" label={`Open in Discord: ${line}`} onPress={go} testID="wait-more-open" />
       </View>
+      {oops}
     </View>
   );
 }

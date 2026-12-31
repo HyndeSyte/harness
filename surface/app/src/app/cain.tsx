@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
-import { useState } from "react";
-import { View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { View, type HostInstance } from "react-native";
 import { Alerts } from "../components/Alerts";
 import { AsksPage } from "../components/Asks";
 import { Head, LineRow, OpenRow } from "../components/Page";
@@ -70,18 +70,22 @@ function Lines({ items, most, what, row, board, now }: { items: Item[]; most: nu
   const { openItem } = useSheet();
   const open = useLock() === "open";
   const [all, setAll] = useState(false);
+  // The rows that open stand before the button that opened them, so the keyboard goes to the first.
+  const first = useRef<HostInstance>(null);
+  useEffect(() => void (all && first.current?.focus()), [all]);
   const named = items.filter((i) => open || !isHeld(i));
   const shown = all ? [...named, ...items.filter((i) => !named.includes(i))] : named.slice(0, most);
-  const left = items.length - Math.min(named.length, most);
+  const few = Math.min(named.length, most);
+  const left = items.length - few;
   return (
     <>
-      {shown.map((i) => {
+      {shown.map((i, n) => {
         const { title, waits, held } = told(i, open);
         const { words, time } = held ? { words: HELD, time: null } : row(i, waits);
         const label = held ? [title, HELD] : [title, words && `Waiting on: ${words}`, movedLine(board, i, now)];
-        return <LineRow key={i.id} name={title} words={words} time={time} label={label.filter(Boolean).join(". ")} onPress={() => openItem(i, board)} testID={`row-${i.id}`} />;
+        return <LineRow key={i.id} name={title} words={words} time={time} label={label.filter(Boolean).join(". ")} pressRef={n === few ? first : undefined} onPress={() => openItem(i, board)} testID={`row-${i.id}`} />;
       })}
-      {left ? <OpenRow name={all ? "Show fewer" : `${left} ${named.length ? "more " : ""}${what}`} expanded={all} last onPress={() => setAll(!all)} testID={`more-${what.split(" ")[0]}`} /> : null}
+      {left ? <OpenRow name={all ? "Show fewer" : `${left} ${named.length ? "more " : ""}${what}`} label={all ? `Show fewer ${what}` : undefined} expanded={all} last onPress={() => setAll(!all)} testID={`more-${what.split(" ")[0]}`} /> : null}
     </>
   );
 }

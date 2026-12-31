@@ -34,9 +34,10 @@ jest.mock("../src/taps", () => ({ useTaps: () => (t: { t: string }) => [{ name: 
 let mockPending: Pending[] = [];
 let mockPhase = "ready";
 let mockProve: jest.Mock | null = jest.fn();
+let mockSetup: object = {}; // the rest of a set-up: whose code waits, and what starts one
 const mockChoose = jest.fn();
 const mockClear = jest.fn();
-jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering"), useAnswering: () => ({ ...jest.requireActual("../src/answering").ANSWERING_OFF, phase: mockPhase, prove: mockProve, pending: mockPending, choose: mockChoose, clear: mockClear }) }));
+jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering"), useAnswering: () => ({ ...jest.requireActual("../src/answering").ANSWERING_OFF, phase: mockPhase, prove: mockProve, pending: mockPending, choose: mockChoose, clear: mockClear, ...mockSetup }) }));
 const mockSaid = jest.fn();
 jest.mock("../src/aloud", () => ({ useAloud: () => ({ on: false, toggle: mockSaid }) }));
 let mockDays: DaysAhead | null = null;
@@ -113,6 +114,7 @@ beforeEach(() => {
   mockIds = [good, ...bad, priv].map(askId);
   mockPending = [];
   mockPhase = "ready";
+  mockSetup = {};
   mockProve = jest.fn(async () => true);
   for (const f of [mockTap, mockChoose, mockClear, mockSaid, mockPush]) f.mockClear();
 });
@@ -564,7 +566,7 @@ describe("Cain's questions while it is shut", () => {
     for (const [waiting, items, to] of [
       [[alone], [], alone.link],
       [bad, [], dm],
-      [[alone], older, dm], // two of them, so not the one's own message
+      [[alone], older, dm], // two of them on Needs you, so not the one's own message
       [[], older, "https://discord.com/channels/@me"], // on the older list alone: no message of theirs is known
     ] as const) {
       [mockBoard, mockIds] = [boardOf([...waiting], [...items]), waiting.map(askId)];
@@ -671,8 +673,8 @@ describe("Cain's questions while it is shut", () => {
           await show(page, path);
           expect([path, text("finding")]).toEqual([path, expect.stringMatching(line)]);
           // The way there stands whether or not the lock can be opened, and nothing offers to open it for those alone.
-          expect([path, phase, has("answer-setup-go"), has("locked-discord"), has("unlock"), has("wait-more")]).toEqual([path, phase, phase === "none", true, phase === "ready" && !!waiting.length, false]);
-          expect([path, near(text("private-ask"), /Face ID|passkey|Set this device up/) !== undefined]).toEqual([path, !!waiting.length]);
+          expect([path, phase, has("answer-setup-go"), has("locked-setup"), has("locked-discord"), has("unlock"), has("wait-more")]).toEqual([path, phase, phase === "none" && !!waiting.length, phase === "none" && !waiting.length, true, phase === "ready" && !!waiting.length, false]);
+          expect([path, near(text("private-ask"), /Face ID|passkey|Set this device up once/) !== undefined]).toEqual([path, !!waiting.length]);
           expect(text("private-ask")).toMatch(waiting.length ? /^One is locked.*One is only in Discord\./ : more > 1 ? /^They are only in Discord\./ : /^It is only in Discord\./);
           expect(has("show-all")).toBe(false);
           link.mockClear();
@@ -687,6 +689,76 @@ describe("Cain's questions while it is shut", () => {
       expect(text("show-all")).toBe(held);
       act(shut);
     }
+    link.mockRestore();
+  });
+  const DM = "https://discord.com/channels/@me/100000000000000001";
+  test("with only those on a device not set up there is one box, nothing is called locked, and the set-up is its quiet second way", async () => {
+    const setUp = jest.fn();
+    mockLife = { ...LIFE, things: [] };
+    [mockBoard, mockIds, mockPhase, mockProve] = [{ ...boardOf([]), waitingMore: 2, dmLink: DM }, [], "none", null];
+    for (const [path, page] of ASKED) {
+      mockSetup = { setUp };
+      await show(page, path);
+      expect([path, screen.getAllByTestId("private-ask").length, has("answer-setup"), has("locked-count")]).toEqual([path, 1, false, false]);
+      expect(document.body.textContent).not.toMatch(/locked/i);
+      setUp.mockClear();
+      fireEvent.click(screen.getByTestId("locked-setup"));
+      expect([path, setUp.mock.calls.length]).toEqual([path, 1]);
+      mockSetup = { setUp, error: "It didn't work." };
+      await show(page, path);
+      expect(text("private-ask")).toContain("It didn't work.");
+    }
+  });
+  test("a set-up that waits for its code hides no count, and its code is in sight with any mix of questions", async () => {
+    mockLife = { ...LIFE, things: [] };
+    const alone = row(7, `Ship ${WORD}?`, null);
+    for (const [waiting, more, count] of [
+      [[alone], 1, /One is locked.*One is only in Discord/],
+      [[alone], 0, /It is locked/],
+      [[], 2, /They are only in Discord/],
+    ] as const)
+      for (const [enrollment, code, said] of [["yours", "123456", /123456/], ["home", null, /Your code shows here/]] as const)
+        for (const prove of [null, jest.fn(async () => true)])
+          for (const [path, page] of ASKED) {
+            [mockBoard, mockIds] = [{ ...boardOf([...waiting]), waitingMore: more, dmLink: DM }, waiting.map(askId)];
+            [mockPhase, mockProve, mockSetup] = ["waiting", prove, { enrollment, code }];
+            await show(page, path);
+            expect([path, enrollment, document.body.textContent]).toEqual([path, enrollment, expect.stringMatching(count)]);
+            expect([path, screen.getAllByTestId("answer-setup").length]).toEqual([path, 1]);
+            expect(text("answer-setup")).toMatch(said);
+          }
+    mockSetup = {};
+    [mockBoard, mockIds] = [{ ...boardOf([alone]), waitingMore: 1, dmLink: DM }, [askId(alone)]];
+    for (const phase of ["loading", "off", "none", "busy", "ready"])
+      for (const [path, page] of ASKED) {
+        [mockPhase, mockProve] = [phase, phase === "ready" ? jest.fn(async () => true) : null];
+        await show(page, path);
+        expect([phase, path, text("private-ask")]).toEqual([phase, path, expect.stringMatching(/One is locked.*One is only in Discord/)]);
+      }
+  });
+  test("with nothing locked, setting the device up is said to be for answering", async () => {
+    mockLife = { ...LIFE, things: [] };
+    [mockBoard, mockIds, mockPhase, mockProve] = [boardOf([]), [], "none", null];
+    await show(<NeedsYou />, "/needs-you");
+    expect(document.body.textContent).toContain("Set this device up once to answer here.");
+    expect(document.body.textContent).not.toMatch(/locked/);
+  });
+  test("a question or the rest in Discord that didn't open says so, and the next try clears it", async () => {
+    const link = jest.spyOn(Linking, "openURL").mockRejectedValue(new Error("no app"));
+    mockLife = { ...LIFE, things: [] };
+    [mockBoard, mockIds] = [{ ...boardOf([row(7, "Book the tune-up?", null)]), waitingMore: 1 }, []];
+    await open();
+    await show(<NeedsYou />, "/needs-you");
+    for (const press of screen.getAllByTestId(/^wait-(\d+|more)-open$/)) {
+      const id = press.getAttribute("data-testid")!.replace(/open$/, "failed");
+      expect(has(id)).toBe(false);
+      await act(async () => void fireEvent.click(press));
+      expect(text(id)).toMatch(/Discord/);
+      link.mockResolvedValueOnce(undefined as never);
+      await act(async () => void fireEvent.click(press));
+      expect(has(id)).toBe(false);
+    }
+    expect(screen.getAllByTestId(/^wait-(\d+|more)-open$/).length).toBe(2);
     link.mockRestore();
   });
   test("Today offers no Face ID for those that are only in Discord, and says where they are", async () => {

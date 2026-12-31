@@ -240,6 +240,7 @@ export function AnswerBlock({
   gapBelow,
   locked,
   setup: asks = true,
+  to = "Set this device up once to open what is locked.",
 }: {
   rows: readonly Row[];
   results?: readonly AnswerResult[];
@@ -248,6 +249,7 @@ export function AnswerBlock({
   gapBelow?: boolean;
   locked?: boolean; // the page holds some back, and what opens them is this set-up
   setup?: boolean; // false: the box of what is locked asks for it instead
+  to?: string; // what locked says it is for
 }) {
   const a = useAnswering();
   const open = useLock() === "open";
@@ -258,7 +260,7 @@ export function AnswerBlock({
   if (!setup && !notes && !clearable) return null;
   return (
     <View style={[styles.block, gapBelow ? { marginTop: 18, marginBottom: 10 } : null]} testID="answer-block">
-      {setup ? <SetupCard rows={rows} force={locked} noneLine={locked ? "Set this device up once to open what is locked." : undefined} /> : null}
+      {setup ? <SetupCard rows={rows} force={locked} noneLine={locked ? to : undefined} /> : null}
       {clearable ? <ClearCard rows={rows} results={results} now={now} /> : null}
       <AnsweredCard rows={rows} results={results} now={now} />
     </View>

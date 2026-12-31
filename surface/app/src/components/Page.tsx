@@ -1,7 +1,7 @@
 // A page in the new look: the sky band with the one finding in it and Cain's mark, a picture under it when the page has
 // one, then the rest on the plain ground.
-import { useContext, type ReactNode } from "react";
-import { ScrollView, StyleSheet, View } from "react-native";
+import { useContext, type ReactNode, type Ref } from "react";
+import { ScrollView, StyleSheet, View, type HostInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { PAGE, Rail, usePageWidth } from "../frame";
 import { useLook } from "../look";
@@ -49,29 +49,27 @@ export function Page({ finding, sub, act, picture, children, testID }: { finding
   );
 }
 
-// small: when it was true, in small type beside it.
+// small: when it was true, in small type beside it and part of its name.
 export function Head({ children, small, testID }: { children: ReactNode; small?: string | null; testID?: string }) {
   const look = useLook();
   return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 8, marginTop: 26, marginBottom: 8 }} testID={testID}>
-      <Say as="head" role="heading" aria-level={2}>
-        {children}
-      </Say>
+    <Say as="head" role="heading" aria-level={2} style={{ marginTop: 26, marginBottom: 8 }} testID={testID}>
+      {children}
       {small ? (
         <Say as="small" color={look.mute}>
-          {small}
+          {` ${small}`}
         </Say>
       ) : null}
-    </View>
+    </Say>
   );
 }
 
 // A short row: a name, a few words after it, or under it when both don't fit, and a time at the end. Long words wrap and are
 // never cut, and the time stays on one line.
-export function LineRow({ name, words, time, label, onPress, testID }: { name: string; words?: string | null; time?: string | null; label: string; onPress: () => void; testID?: string }) {
+export function LineRow({ name, words, time, label, onPress, pressRef, testID }: { name: string; words?: string | null; time?: string | null; label: string; onPress: () => void; pressRef?: Ref<HostInstance>; testID?: string }) {
   const look = useLook();
   return (
-    <Press onPress={onPress} label={label} testID={testID} style={[styles.row, styles.line, { borderColor: look.line }]}>
+    <Press onPress={onPress} pressRef={pressRef} label={label} testID={testID} style={[styles.row, styles.line, { borderColor: look.line }]}>
       <View style={styles.words}>
         <Say as="strong" style={styles.wraps}>
           {name}

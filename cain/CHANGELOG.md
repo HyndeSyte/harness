@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.50
+
+- The pages of your new site are ready at home. Your site itself doesn't change with this update: that waits for your own yes.
+- The App checks your life list by the same rules as the new pages do.
+
 ## 0.35.49
 
 - **The App can take your home's readings**: each room's temperature and humidity, what each heating and cooling unit is doing, and what the few plugs that measure say. Nothing is sent, to the App or to your site, until your house is set up to send, so this update alone changes nothing you see.

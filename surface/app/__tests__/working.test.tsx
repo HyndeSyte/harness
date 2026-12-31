@@ -62,7 +62,7 @@ test("one Cain has that hasn't moved in three days waits, and says so by its tim
 
 test("a board over three hours old is dated beside the heading, with nothing listed too; a newer one is not", () => {
   for (const items of [[row("A1", {})], []])
-    for (const [hours, said] of [[4, "Working onas of "], [2, "Working on"]] as const) {
+    for (const [hours, said] of [[4, "Working on as of "], [2, "Working on"]] as const) {
       show(items, {}, new Date(now.getTime() + hours * 3_600_000));
       expect(text("sec-working")).toMatch(hours > 3 ? new RegExp(`^${said}`) : new RegExp(`^${said}$`));
       cleanup();
@@ -132,14 +132,13 @@ test("five worked on and three waiting are shown; the rest open where they are, 
   expect(screen.queryByTestId("row-B4")).toBeNull();
 });
 
-test("an old update says when it was true beside each heading and on the fixes row, and no row gives an age as if it were now", () => {
+test("an old update says when it was true in each heading and on the fixes row, and no row gives an age as if it were now", () => {
   const items = [row("A1", {}), row("B1", { move: "queued", last_moved: ago(9) }), row("U1", { last_moved: "" })];
   show(items);
   expect([text("row-A1"), text("row-B1"), text("fixes-row")]).toEqual(["Thing A1a day ago", "Thing B19 days", expect.stringMatching(/\d open$/)]);
   cleanup();
   show(items, {}, new Date(now.getTime() + 5 * 86_400_000));
-  expect(screen.getAllByText("as of Thursday").map((n) => n.previousElementSibling?.textContent)).toEqual(["Working on", "Waiting"]);
-  expect(screen.getAllByRole("heading").map((n) => n.textContent)).toEqual(expect.arrayContaining(["Working on", "Waiting"]));
+  expect(screen.getAllByRole("heading").map((n) => n.textContent)).toEqual(expect.arrayContaining(["Working on as of Thursday", "Waiting as of Thursday"]));
   expect([text("row-A1"), text("row-B1"), text("fixes-row")]).toEqual(["Thing A1", "Thing B1", expect.stringMatching(/\d open as of Thursday$/)]);
   expect(label("row-B1")).toContain("before this update");
 });
@@ -156,6 +155,15 @@ test("what can't be checked is one set: the empty line, the row's count and the 
   show(all, {}, now, InMotion);
   const ids = screen.getAllByTestId(/^(row-|sec-)/).map((n) => n.getAttribute("data-testid"));
   expect(ids.slice(ids.indexOf("sec-unknown"))).toEqual(["sec-unknown", "row-D1", "sec-unknown-rest", "row-P1", "row-Q1"]);
+});
+
+test("opening a list moves the keyboard to its first new row, and each toggle names its list", () => {
+  show([...[1, 2, 3, 4, 5, 6].map((n) => row(`A${n}`, {})), ...[1, 2, 3, 4].map((n) => row(`B${n}`, { move: "queued" }))]);
+  for (const [id, first, fewer] of [["more-being", "row-A6", "Show fewer being worked on"], ["more-waiting", "row-B4", "Show fewer waiting"]]) {
+    fireEvent.click(screen.getByTestId(id));
+    expect(document.activeElement).toBe(screen.getByTestId(first));
+    expect(label(id) ?? text(id)).toBe(fewer);
+  }
 });
 
 test("In motion and every part of life's page are a tap from the Roadmap, with nothing moving too", () => {

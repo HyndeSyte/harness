@@ -47,7 +47,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
   const finding = board ? (total ? `${needLine(live.length + more + asked.length, older.length - asked.length)}.` : kept ? NO_ASKS : NOTHING) : condition === "loading" ? "Getting what Cain has…" : "Nothing to show yet.";
   const asks = board ? (
     <View testID="asks">
-      <AnswerBlock rows={live} results={board.answers} now={now} gapBelow clear={!first} setup={!shut} locked={!open && !shut} />
+      <AnswerBlock rows={live} results={board.answers} now={now} gapBelow clear={!first} setup={open || !total} locked={!open && !total} to="Set this device up once to answer here." />
       {open ? null : <LockedAsks told rows={live} older={older.length} more={more} dm={board.dmLink} />}
       {rows.map((w) => (
         <WaitCard key={w.link} wait={w} now={now} results={board.answers} />

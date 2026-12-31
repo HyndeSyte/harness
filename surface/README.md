@@ -1125,7 +1125,8 @@ is a sum like a year with no word for paying near it, a small one spelled out, "
 
 A question comes with no mark. It is never tied to a thing by its words, so while the lock is shut none is read or answered: all of
 them are one row, "Cain has a question" or how many, with the way to open the lock. Those held only in Discord are in that number:
-the box says how many ("Three of them wait in Discord", as does every page), and Open in Discord stands there whatever Face ID did. With only those, neither the box nor Today offers Face ID. An answer he gave whose question has left
+the box says how many ("Three of them wait in Discord", as does every page), and Open in Discord stands there whatever Face ID did. With only those, neither the box nor Today offers Face ID,
+and setting the device up is a quiet second way. The counts stand while a set-up waits, and its code is always in sight. An answer he gave whose question has left
 says only how it went, in the page's own words. A tap is asked about again as it is made. A thing on his list stands on its own
 mark, and the same matter as a thing and as a question is two rows.
 
