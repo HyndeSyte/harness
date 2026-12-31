@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.50
+## 0.35.51
 
 - Home can now take your taps on what is open in your life: did the step, done, let go, later, hand it to Cain, pick a choice, bring it back, or undo.
 - Your site looks the same after this install: it has no buttons for them yet.
@@ -10,6 +10,15 @@
 - Things that ended long ago are let go when the list is full, and Cain is told which.
 - A damaged file behind your answers is set aside, never written over. If one can't be read, your answers wait and one alarm comes after 10 minutes.
 - An install you tap while Home Assistant is making its nightly backup now waits for it instead of giving up.
+
+## 0.35.50
+
+- Cain can now take your home's readings from Home Assistant: temperature, humidity, the heating and cooling units, and the plugs that measure.
+- Nothing comes until Home Assistant is set up to send it, which waits for your own yes.
+- It only listens. It can't ask your home anything or change anything in it, and it refuses doors, locks, motion and who is home.
+- The history stays in Home Assistant. Only your own devices can open what your site holds.
+- If the readings then stop for an hour, you're told once: since when, what may be wrong, and what still works. From 9 PM to 9 AM it waits for the morning. You hear when they are back.
+- A Ship card needs fewer reads of GitHub, and says so when GitHub's own limit is what it waits for.
 
 ## 0.35.49
 

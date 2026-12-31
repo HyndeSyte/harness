@@ -8,6 +8,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ActKeep, canUndo, type Kept, NO_WORD, overlaid, toldNone } from "../../surface/app/src/act-keep";
+import { tapLine } from "../../surface/app/src/act-say";
 import { ACT_SAID, type ActOn, actSet, actShown } from "../../surface/shared/act";
 import { type Envelope, envelopeProblem } from "../../surface/shared/answer";
 import { type Life, type LifeParcel, openLife, type Thing } from "../../surface/shared/life";
@@ -28,6 +29,8 @@ const THINGS = [
   { id: "P11", t: "Fix the gate", a: "home", who: "me", when: "week", proof: "note 12", can: "Ask two makers for a price" },
   { id: "L001", t: "Paint the shed", a: "farm", who: "me", when: "parked" },
   stamped({ id: "N8", t: "Mend the fence", a: "farm", who: "me", when: "week", next: "Walk the line", mine: "The far side", shows: "all" }),
+  stamped({ id: "N9", t: "Mend the pump", a: "farm", who: "wait", whom: "The pump shop", when: "week", can: "Call the shop", shows: "all" }),
+  stamped({ id: "N10", t: "Sell the trailer", a: "farm", who: "me", when: "week", can: "Write the ad", shows: "all" }),
   { id: "N7", t: "Pick a shed", a: "farm", who: "me", when: "week", by: "2099-01-01", choice: { q: "Which shed?", opts: [{ t: "The small one" }, { t: "The big one" }] } },
 ];
 const dayOn = (n: number) => new Date(T0.getTime() + n * DAY).toISOString().slice(0, 10);
@@ -129,7 +132,9 @@ async function world(things: object[] = THINGS) {
   const kept = (id: string) => JSON.parse(file()).things.find((x: { id: string }) => x.id === id);
   // The thing as Cain's own check holds a tap against it (link/act.ts).
   const checked = (id: string): Thing => asSent(listOf(file(), store.key()!, new Date(w.now).toISOString().replace(/\.\d+Z$/, "Z"), true) as Life).list.things.find((x) => x.k === keyOf(store.key()!, id))!;
-  return { w, r, ls, told, checked, open, thing, tap, round, sent, home, restart, read, kept, all: () => list!, words: () => store.site().answers };
+  // What Cain hears: from the site's side, and from the record keeper.
+  const heard = () => [...told, ...r.relayed().split(" / ").filter(Boolean)];
+  return { w, r, ls, told: heard, checked, open, thing, tap, round, sent, home, restart, read, kept, all: () => list!, words: () => store.site().answers };
 }
 
 describe("from the page's own code to Cain's, and back", () => {
@@ -138,12 +143,14 @@ describe("from the page's own code to Cain's, and back", () => {
     ["let go", { act: "gone" }, "P11", { end: "gone", ended: dayOn(0) }],
     ["later", { act: "later", day: dayOn(3) }, "P11", { when: "later", back: dayOn(3) }],
     ["take it", { act: "take" }, "P11", { who: "cain" }],
+    ["take one that waits on somebody", { act: "take" }, "N9", { who: "cain" }],
+    ["take one he showed whole", { act: "take" }, "N10", { who: "cain", shows: "all" }],
     ["a pick", { act: "pick", pick: "1" }, "N7", { next: "The big one" }],
     ["bring back", { act: "back" }, "L001", { when: "now" }],
   ];
   for (const [name, on, id, is] of each)
     test(`${name}: home does it, the page hears it and shows it, and undo puts it back`, async () => {
-      const t = await world(), page = t.open(), was = t.kept(id), shown = t.thing(id);
+      const t = await world(), page = t.open(), old = t.all(), was = t.kept(id), shown = t.thing(id);
       expect(t.all().acts).toBe(true);
       expect(await t.tap(page, on, id)).toMatchObject({ state: "applied", on });
       expect(t.kept(id)).toMatchObject(is);
@@ -152,6 +159,9 @@ describe("from the page's own code to Cain's, and back", () => {
       if ("no" in ruled) throw new Error(ruled.no);
       for (const [f, v] of Object.entries(ruled.set)) expect([f, t.kept(id)[f] ?? null]).toEqual([f, f === "ended" && v ? dayOn(0) : v]);
       expect(t.thing(id)).not.toEqual(shown);
+      // What the page laid over the list it had is what home's next list says, but for the day home writes on it.
+      const day = ({ moved: _, ...rest }: Thing) => rest;
+      expect(day(overlaid(old.things, page.list(), old).find((x) => x.k === shown.k)!)).toEqual(day(t.thing(id)));
       expect(canUndo(page.list()[0], page.list(), t.w.now)).toBe("undo");
       const did = page.list()[0];
       expect(await page.undo(did.id, t.thing(id))).toBe("kept");
@@ -164,7 +174,7 @@ describe("from the page's own code to Cain's, and back", () => {
       expect(t.w.posts).toBe(2);
     }, 60_000);
 
-  test("a step he did: home hands it to Cain with its mark kept, and undo puts back all but the mark, as the page has it both times", async () => {
+  test("a step he did: home hands it to Cain with its mark kept, and undo puts back all of it, as the page has it both times", async () => {
     const t = await world(), page = t.open(), old = t.all(), was = t.kept("N8"), shown = t.thing("N8");
     const day = ({ moved: _, ...rest }: Thing) => rest, laid = () => day(overlaid(old.things, page.list(), old).find((x) => x.k === shown.k)!);
     const ruled = actSet(shown, { act: "step" }, dayOn(0));
@@ -178,10 +188,9 @@ describe("from the page's own code to Cain's, and back", () => {
     await t.sent(page);
     await t.round(page);
     expect(page.list()[0]).toMatchObject({ state: "applied", on: { act: "undo" } });
-    const { shows: _s, shows_of: _o, ...bare } = was, { shows: _m, ...unmarked } = shown;
-    expect(t.kept("N8")).toEqual(bare);
-    expect(t.thing("N8")).toEqual(unmarked);
-    expect(laid()).toEqual(day(unmarked));
+    expect(t.kept("N8")).toEqual(was);
+    expect(t.thing("N8")).toEqual(shown);
+    expect(laid()).toEqual(day(shown));
   }, 60_000);
 
   // Every field there is, words with breaks and spaces, fields with nothing in them, ones the page never gets, and marks
@@ -211,12 +220,26 @@ describe("from the page's own code to Cain's, and back", () => {
       expect(await t.tap(page, { act: "done" }, "P21")).toMatchObject({ state: "applied" });
     }, 60_000);
 
+  // The page and home are put out on their own days, so for a while one knows more than the other.
+  test("a page older than home, that hasn't all of a thing, and a newer one, that asks what home can't read: each hears that it wasn't done", async () => {
+    const t = await world(), page = t.open(), file = t.kept("N8"), { mine: _, ...less } = t.thing("N8");
+    const no = async (on: ActOn, thing: Thing) => {
+      expect(await page.tap(on, thing)).toBe("kept");
+      await t.sent(page);
+      await t.round(page);
+      expect([page.list()[0].state, t.kept("N8")]).toEqual(["refused", file]);
+      return tapLine(page.list()[0], page.list(), t.w.now, dayOn(0));
+    };
+    expect(await no({ act: "done" }, less as Thing)).toBe("Not done. It changed since you saw it.");
+    expect(await no({ act: "done", newer: "1" } as ActOn, t.thing("N8"))).toBe("Not done. Couldn't be read at home.");
+  }, 60_000);
+
   test("none of these: nothing is written, Cain is told, and the page knows it is his move", async () => {
     const t = await world(), page = t.open(), was = t.kept("N7");
     expect((await t.tap(page, { act: "pick", pick: "none" }, "N7")).state).toBe("applied");
     expect(t.kept("N7")).toEqual(was);
     expect(toldNone(t.thing("N7"), page.list(), dayOn(0))).toBe(true);
-    expect(t.told).toHaveLength(1);
+    expect(t.told()).toEqual([expect.stringContaining("none of the choices for N7")]);
   }, 60_000);
 
   test("what the page lays over an older list is what home then sends", async () => {
@@ -342,7 +365,7 @@ describe("a second copy of a tap, against what became of the first", () => {
     await t.restart();
     await give(first);
     await page.heard(t.words());
-    expect([page.list()[0].state, t.told.length]).toEqual(["applied", 1]);
+    expect([page.list()[0].state, t.told().length]).toEqual(["applied", 1]);
   }, 60_000);
   test("a post that threw may have gone: it can't be taken back, and is undone once home has it", async () => {
     const { t, page, first, give } = await two("threw");

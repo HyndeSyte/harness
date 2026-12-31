@@ -22,8 +22,8 @@ import { FontScale } from "./Text";
 const DAY = 86_400_000;
 /** The taps that may be on a screen now: while the lock isn't open, none on a thing that is held back, not even that there is one. */
 export const inSight = (acts: Acts, lock: State): readonly Kept[] => (lock === "open" ? acts.all : acts.all.filter((r) => !acts.shut(r.thing)));
-// But for the last one, for two minutes, when it was made on a whole thing that is held back since, as an undo takes the mark
-// off a step: the thing goes dark under his finger, so how the tap stands is said, unnamed, and where the thing is.
+// But for the last one, for two minutes, when it was made on a whole thing that is held back since, as a pick takes the mark
+// off: the thing goes dark under his finger, so how the tap stands is said, unnamed, and where the thing is.
 const wentDark = (acts: Acts, lock: State, k?: string): Kept | null => {
   const last = lock === "open" ? undefined : acts.all.find((r) => !k || r.thing.k === k);
   return last && acts.now - (last.heard ?? last.at) < 2 * 60_000 && acts.went(last) ? last : null;
@@ -275,13 +275,13 @@ const styles = StyleSheet.create({
   words: { flexGrow: 1, flexShrink: 1, flexBasis: 160 },
   brief: { flexGrow: 1, flexShrink: 1, flexBasis: 110 },
   acts: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 12 },
-  picks: { alignItems: "flex-start", gap: 10, marginTop: 16 },
+  picks: { gap: 10, marginTop: 16, maxWidth: 420 },
   can: { marginTop: 10 },
   step: { marginTop: 14 },
   apart: { marginTop: 26 },
   days: { marginTop: 16, paddingTop: 14, borderTopWidth: 1 },
   other: { marginTop: 14 },
-  row: { flexDirection: "row", flexWrap: "wrap", columnGap: 10 },
-  side: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, minHeight: 56, maxWidth: "100%", paddingVertical: 5 },
+  row: { flexDirection: "row", flexWrap: "wrap", columnGap: 10, minHeight: 56 },
+  side: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, alignSelf: "center", maxWidth: "100%", paddingVertical: 5 },
   bar: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, paddingHorizontal: 18, paddingVertical: 8, borderTopWidth: 1 },
 });

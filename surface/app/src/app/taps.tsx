@@ -36,7 +36,7 @@ export default function Taps() {
     return `${day === today ? "today" : onDay(day, today)}, ${time}`;
   };
   return (
-    <Page finding={list.length ? "Your last taps" : "No taps to show"} sub="On this device, in the last 30 days. Each can be undone until something else is done to it." testID="taps-page">
+    <Page finding={list.length ? "Your last taps" : "No taps to show"} sub={`On this device, in the last 30 days.${list.length ? " Each can be undone until something else is done to it." : ""}`} testID="taps-page">
       <View style={styles.list}>
         {list.map((r, i) => {
           const name = named(r), thing = things.find((t) => t.k === r.thing.k);
