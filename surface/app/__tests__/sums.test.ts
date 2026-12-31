@@ -12,7 +12,7 @@ const like = <T,>(v: unknown): T => v as T;
 const option = (n: number) => Object.fromEntries(OPTION_FIELDS.map((f) => [f, `${both} ${f} ${n}`]));
 const CHOICE = { ...Object.fromEntries(CHOICE_FIELDS.map((f) => [f, `${both} ${f}`])), opts: [option(0), option(1)], pick: 0, safe: "2027-02-03", lacks: [both] };
 const PLAIN = { k: "k", a: "farm", who: "me", when: "week", by: "2027-01-09", guess: true, back: "2027-01-08", moved: "2027-01-02", on: "2027-01-01", end: "done", ended: "2027-01-04" };
-const WORDS = { t: `Name ${both}`, whom: both, about: both, next: both, mine: both, can: both, cost: NUM, time: both, ends: both, from: both, choice: CHOICE };
+const WORDS = { t: `Name ${both}`, whom: both, about: both, next: both, mine: both, can: both, cost: NUM, time: both, ends: both, from: both, steps: [{ t: both, s: "now", note: both }], choice: CHOICE };
 const thing = (over: object = {}) => like<Thing>({ ...PLAIN, ...WORDS, ...over });
 const kept = (o: object) => Object.entries(o).flatMap(([k, v]) => (v === undefined ? [] : [k])).sort();
 

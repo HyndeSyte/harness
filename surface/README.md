@@ -2014,6 +2014,8 @@ its own. What always holds:
   isn't counted.
 - A list from a newer home still opens on an older page: a thing in an area, or with a word, the page doesn't know yet is
   left out there and counted in `more`.
+- A big thing may carry its track (`steps`): three to seven in order, those done, the one now, those later. A track that
+  isn't sound, or has a word the page doesn't know yet, is left out alone and its thing stays.
 - A list too long leaves the least pressing home, counted (`fitLife`): what has ended, then put away, then the farthest off.
 - Text may hold money and days. A link, an email address or a hidden character is refused. A street address isn't
   something a check can tell from other words, so whoever writes a thing leaves it out.

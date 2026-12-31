@@ -10,6 +10,7 @@
 //   thing is left out, never mended. Money and days are fine.
 // - A list from a newer home, with an area or a word this page doesn't know yet, still opens: only those things are left
 //   out, and counted.
+// - A track (`steps`) that isn't sound, or has a word this page doesn't know yet, goes alone: its thing stays, without it.
 // - `shows` is the writer's word that no amount of money is in what it lets be seen while his page is locked. No code makes
 //   or judges a mark; with none, no word is seen. One that can't be true (over a cost or a currency sign) is dropped and
 //   named, never the thing. That catches slips only: "forty a week" passes, and shows.
@@ -54,6 +55,14 @@ export interface Choice {
   none?: string; // what happens if he never answers
   lacks?: string[]; // what nobody knows yet and would change the answer, at most 3
 }
+export const STEP_STATES = ["done", "now", "later"] as const;
+export interface Step {
+  t: string; // what is done in it, at most 40
+  s: (typeof STEP_STATES)[number];
+  who?: (typeof WHO)[number]; // whose step it is
+  on?: string; // the day it was done, or is meant for
+  note?: string; // at most 60
+}
 export interface Thing {
   k: string; // 22 characters, minted at home and kept for its life
   t: string; // its short name, at most 28
@@ -72,6 +81,7 @@ export interface Thing {
   time?: string;
   ends?: string; // what finished looks like
   choice?: Choice;
+  steps?: Step[]; // a big thing's track, three to seven in order: those done, the one now, those later. All done has no now
   moved?: string; // the day it last moved
   from?: string; // where this is known from: "your message", "an email from the county"
   on?: string; // the day of that source
@@ -113,18 +123,21 @@ const CHOICE = {
   none: line(160),
   lacks: [(v) => Array.isArray(v) && v.length <= 3 && v.every(line(120)[0]), "not at most 3 plain lines"],
 } satisfies Record<keyof Choice, Rule>;
+const STEP = { t: line(40), s: among(STEP_STATES), who: among(WHO), on: DAY, note: line(60) } satisfies Record<keyof Step, Rule>;
 const THING = {
   k: [(v) => typeof v === "string" && /^[A-Za-z0-9_-]{22}$/.test(v), "not a key minted at home"],
   t: line(28), a: among(AREAS), who: among(WHO), whom: line(60), when: among(WHEN),
   by: DAY, guess: TRUE, back: DAY,
   about: line(160), next: line(90), mine: line(90), can: line(160), cost: SUMS, time: SUMS, ends: line(120),
   choice: [isPlainObject, "not a choice"],
+  steps: [(v) => Array.isArray(v) && v.length >= 3 && v.length <= 7, "not three to seven"],
   moved: DAY, from: line(90), on: DAY, end: among(ENDS), ended: DAY,
   shows: among(SHOWS),
 } satisfies Record<keyof Thing, Rule>;
 export const THING_FIELDS: readonly string[] = Object.keys(THING);
 export const CHOICE_FIELDS: readonly string[] = Object.keys(CHOICE);
 export const OPTION_FIELDS: readonly string[] = Object.keys(OPTION);
+export const STEP_FIELDS: readonly string[] = Object.keys(STEP);
 // Of those, the ones that hold no words. Any other is words, a new one too until it is named here.
 export const NO_WORDS: readonly string[] = ["k", "a", "who", "when", "by", "guess", "back", "moved", "on", "end", "ended", "shows"] satisfies (keyof Thing)[];
 const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE, shows: among(["all"]) } satisfies Record<keyof Duty, Rule>;
@@ -149,6 +162,20 @@ function choiceProblem(c: Record<string, unknown>): string | null {
   }
   return c.pick !== undefined && !((c.pick as number) >= 0 && (c.pick as number) < opts.length) ? "pick: not a place in opts" : null;
 }
+// What is wrong with a thing's track, or null. last: the day the list was made, which no done step is after.
+function stepsProblem(steps: unknown, last: string): string | null {
+  if (steps === undefined) return null;
+  if (!THING.steps[0](steps)) return `steps: ${THING.steps[1]}`;
+  let row = "";
+  for (const [i, x] of (steps as unknown[]).entries()) {
+    const wrong = fieldsProblem(x, STEP, ["t", "s"]);
+    if (wrong) return `steps[${i}]: ${wrong}`;
+    const { s, on } = x as Step;
+    if (s === "done" && on !== undefined && on > last) return `steps[${i}]: on: after the day it was made`;
+    row += s[0];
+  }
+  return /^d*(nl*)?$/.test(row) ? null : "steps: not those done, then one now, then those later";
+}
 // Why a mark can't be true, or null. `whole`: what is sealed of its thing or duty.
 function markProblem(whole: unknown, rule: Rule): string | null {
   if (!isPlainObject(whole) || whole.shows === undefined) return null;
@@ -167,8 +194,9 @@ function thingProblem(t: unknown, last: string): string | null {
   if ((t.end === undefined) !== (t.ended === undefined)) return "end, ended: not both or neither";
   for (const f of ["moved", "on", "ended"] as const) if (t[f] !== undefined && (t[f] as string) > last) return `${f}: after the day it was made`;
   const c = t.choice === undefined ? null : choiceProblem(t.choice as Record<string, unknown>);
-  return c ? `choice.${c}` : markProblem(knownThing(t), THING.shows);
+  return c ? `choice.${c}` : stepsProblem(t.steps, last) ?? markProblem(knownThing(t), THING.shows);
 }
+const trackless = (t: unknown): unknown => pick(t, THING_FIELDS.filter((f) => f !== "steps"));
 const knownDuty = (d: unknown) => pick(d, Object.keys(DUTY));
 const dutyProblem = (d: unknown) => fieldsProblem(d, DUTY, ["a", "t", "how"]) ?? markProblem(knownDuty(d), DUTY.shows);
 
@@ -201,7 +229,7 @@ const pick = (o: unknown, fields: readonly string[]): unknown => (isPlainObject(
 const each = (v: unknown, f: (x: unknown) => unknown): unknown => (Array.isArray(v) ? v.map(f) : v);
 const has = (o: unknown, f: string): o is Record<string, unknown> => isPlainObject(o) && Object.hasOwn(o, f);
 function knownThing(v: unknown): unknown {
-  const t = pick(v, Object.keys(THING));
+  const o = pick(v, Object.keys(THING)), t = has(o, "steps") ? { ...o, steps: each(o.steps, (s) => pick(s, STEP_FIELDS)) } : o;
   if (!has(t, "choice")) return t;
   const c = pick(t.choice, Object.keys(CHOICE));
   return { ...t, choice: has(c, "opts") ? { ...c, opts: each(c.opts, (o) => pick(o, Object.keys(OPTION))) } : c };
@@ -226,6 +254,7 @@ function neat(o: unknown, rules: Rules): unknown {
 }
 function neatThing(v: unknown): unknown {
   const t = neat(v, THING);
+  if (has(t, "steps")) t.steps = each(t.steps, (s) => neat(s, STEP));
   if (!isPlainObject(t) || !isPlainObject(t.choice)) return t;
   const c = neat(t.choice, CHOICE) as Record<string, unknown>;
   if (Array.isArray(c.opts)) c.opts = c.opts.map((o) => neat(o, OPTION));
@@ -249,10 +278,11 @@ export function cleanLife(d: Life): { list: Life; left: string[] } {
   const keys = new Set<string>();
   const things: Thing[] = [];
   for (const [i, raw] of d.things.entries()) {
-    const [t, mark] = unmark(neatThing(raw) as Thing, THING.shows);
+    const whole = neatThing(raw), track = isPlainObject(whole) ? stepsProblem(whole.steps, last) : null;
+    const [t, mark] = unmark((track ? trackless(whole) : whole) as Thing, THING.shows);
     const p = thingProblem(t, last) ?? (keys.has(t.k) ? "k: a key twice" : null);
     if (p) { left.push(`things[${i}]: ${p}`); continue; }
-    if (mark) left.push(`things[${i}]: ${mark}`);
+    for (const why of [track, mark]) if (why) left.push(`things[${i}]: ${why}`);
     keys.add(t.k);
     things.push(t);
   }
@@ -285,10 +315,12 @@ export function fitLife(d: Life): Life {
 
 // The words that may grow. One this page doesn't know yet, in the shape of a word, is a newer home's, no fault.
 const GROW: [string, readonly string[]][] = [["a", AREAS], ["who", WHO], ["when", WHEN], ["end", ENDS]];
-const newer = (o: unknown) => isPlainObject(o) && GROW.some(([f, list]) => typeof o[f] === "string" && /^[a-z]{1,16}$/.test(o[f]) && !list.includes(o[f]));
+const newer = (o: unknown, grow = GROW) => isPlainObject(o) && grow.some(([f, list]) => typeof o[f] === "string" && /^[a-z]{1,16}$/.test(o[f]) && !list.includes(o[f]));
+const GROW_STEP: typeof GROW = [["s", STEP_STATES], ["who", WHO]];
+const newTrack = (t: unknown) => has(t, "steps") && Array.isArray(t.steps) && t.steps.some((s) => newer(s, GROW_STEP));
 function readable(d: unknown): unknown {
   if (!isPlainObject(d) || !Array.isArray(d.things) || !Array.isArray(d.duties)) return d;
-  const things = d.things.filter((t) => !newer(t)), duties = d.duties.filter((t) => !newer(t));
+  const things = d.things.filter((t) => !newer(t)).map((t) => (newTrack(t) ? trackless(t) : t)), duties = d.duties.filter((t) => !newer(t));
   return { ...d, things, duties, more: addMore(d.more as number, d.things.length - things.length + d.duties.length - duties.length) };
 }
 
