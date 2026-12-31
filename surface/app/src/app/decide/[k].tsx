@@ -1,6 +1,8 @@
 import { useLocalSearchParams } from "expo-router";
 import { useContext } from "react";
 import { StyleSheet, View } from "react-native";
+import { picked } from "../../act-say";
+import { useActs } from "../../acts";
 import { todayAt } from "../../calendar";
 import { ThingActs } from "../../components/Acts";
 import { Dot } from "../../components/Lane";
@@ -27,12 +29,14 @@ export default function Decide() {
   const { openThing } = useSheet();
   const { two } = useContent();
   const lock = useLock();
+  const acts = useActs();
   if (!live.body || !things) return <NoList live={live} name="Your choice" testID="decide" />;
   const t = things.find((x) => x.k === k);
   if (!t) return <Page finding="This isn't here now" sub="It isn't in the newest list on this device." testID="decide">{null}</Page>;
   if (isLocked(t.a) && lock !== "open") return <LockedPage testID="decide" />;
   const today = todayAt(live.body, now);
-  const head = decideHead(t, today);
+  const pick = picked(t, acts.all);
+  const head = pick ? { finding: `You picked: ${pick.name}`, sub: pick.q } : decideHead(t, today);
   const c = t.end ? undefined : t.choice;
   const whose = c ? [whoseLine(t), safeLine(t, today)].filter((l): l is string => !!l) : [];
   const facts = c ? around(t) : [];
@@ -54,7 +58,7 @@ export default function Decide() {
           ))}
         </View>
       ) : null}
-      {c ? null : <ThingActs t={t} today={today} />}
+      {c ? null : <ThingActs t={t} today={today} led={pick?.by} />}
       <View style={two ? styles.split : null}>
         {c ? (
           <View style={two ? styles.wide : null}>

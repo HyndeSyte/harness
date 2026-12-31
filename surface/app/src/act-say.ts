@@ -41,6 +41,16 @@ export function dayNo(t: Thing, day: string, today: string): string | null {
   return "no" in got ? ACT_WHY[got.no] : null;
 }
 
+/** What he picked for a question that is closed by it, while the thing is still as that pick left it and Cain has it. Not of
+ *  one that is short here, nor once Cain or he has changed it since. */
+export function picked(t: One, all: readonly Kept[]): { by: Kept; name: string; q: string } | null {
+  if (t.cut || t.end || t.choice || t.who !== "cain") return null;
+  const by = all.find((r) => r.thing.k === t.k && r.state === "applied" && r.on.act !== "undo" && !undone(r, all));
+  const c = by?.on.act === "pick" && by.on.pick !== "none" ? by.thing.choice : undefined;
+  const name = by?.on.act === "pick" ? c?.opts[Number(by.on.pick)]?.t : undefined;
+  return by && c && name && name === t.next ? { by, name, q: c.q } : null;
+}
+
 const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
 // What this device couldn't write down (src/acts.tsx, Fail), said beside its thing.
 export const NOT_KEPT = "This device couldn't save a copy, so nothing was sent.";
@@ -82,7 +92,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     case "pick": {
       if (on.pick === "none") return "You said none of these. Cain has been told.";
       const o = (open ? r.thing : hidden(r.thing)).choice?.opts[Number(on.pick)]?.t;
-      return o ? `You picked: ${stop(o)}` : "You picked one. Cain has it.";
+      return `${o ? `You picked: ${stop(o)}` : "You picked one."} Cain has it.`;
     }
   }
 }

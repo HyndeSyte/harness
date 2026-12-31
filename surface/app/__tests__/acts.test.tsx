@@ -4,7 +4,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Thing } from "../../shared/life";
 import { ACT_SENDING, ACT_TRYING } from "../../shared/act";
 import type { Kept } from "../src/act-keep";
-import { dayNo, isFresh, named, offered, rowOffer, soon, tapLine } from "../src/act-say";
+import { dayNo, isFresh, named, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
 
 // His taps as he sees them. The screens run on the sample list with the sample App (src/dev/acts.tsx), which opens the
 // same sealed message a real one gets, so a tap here goes the whole way. Against Cain's own code: cain/tests/site-page-acts.
@@ -67,8 +67,21 @@ describe("what is offered, and how it is said", () => {
   test("a picked option and the thing itself are named only as its mark allows; on its own page, open, the option is", () => {
     const choice = { q: "Which?", opts: [{ t: "The big barrel" }, { t: "Two" }] };
     const pick = (over: Partial<Thing>, open?: boolean) => tapLine(kept({ state: "applied", on: { act: "pick", pick: "0" }, thing: thing({ choice, ...over }) }), [], 2000, TODAY, undefined, open);
-    expect([pick({}), pick({ shows: "name" }), pick({ shows: "all" }), pick({}, true)]).toEqual(["You picked one. Cain has it.", "You picked one. Cain has it.", "You picked: The big barrel.", "You picked: The big barrel."]);
+    expect([pick({}), pick({ shows: "name" }), pick({ shows: "all" }), pick({}, true)]).toEqual(["You picked one. Cain has it.", "You picked one. Cain has it.", "You picked: The big barrel. Cain has it.", "You picked: The big barrel. Cain has it."]);
     expect([{}, { shows: "name" }, { shows: "all" }].map((o) => named(kept({ thing: thing(o as Partial<Thing>) })))).toEqual(["Something for the farm", "Fix the gate", "Fix the gate"]);
+  });
+  test("what he picked is said for as long as the thing is as the pick left it, and Cain's", () => {
+    const choice = { q: "Which?", opts: [{ t: "The big barrel" }, { t: "Two" }] };
+    const by = kept({ state: "applied", on: { act: "pick", pick: "0" }, thing: thing({ choice }), done: "p" });
+    const now = thing({ who: "cain", next: "The big barrel" });
+    expect(picked(now, [by])).toEqual({ by, name: "The big barrel", q: "Which?" });
+    // A tap that was turned down since changes nothing. Any other change does, and so does an undo.
+    expect(picked(now, [kept({ id: "2", state: "refused" }), by])?.by).toBe(by);
+    const off = [{ ...now, next: "Order it" }, { ...now, who: "me" as const }, { ...now, choice }, { ...now, end: "done" as const }, { ...now, cut: "shut" as const }, { ...now, k: "b" }];
+    expect(off.map((t) => picked(t, [by]))).toEqual(off.map(() => null));
+    expect(picked(now, [kept({ id: "2", state: "applied", on: { act: "undo", undoes: "p" } }), by])).toBeNull();
+    expect(picked(now, [{ ...by, state: "waiting" }])).toBeNull();
+    expect(picked(now, [{ ...by, on: { act: "pick", pick: "none" } }])).toBeNull();
   });
   test("why home said no is worked out from the whole thing, never from a short one", () => {
     const no = kept({ state: "refused", why: "That can't be done now", on: { act: "take" } });

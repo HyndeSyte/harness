@@ -48,8 +48,9 @@ const undoOf = (acts: Acts, r: Kept, name: string, testID: string, then?: () => 
   ) : null;
 
 // The whole set, with how the last tap on it stands. Of a thing that isn't whole here: only the way to open it. `choose` is the question's own page: its options are buttons there,
-// and what else he may say to it follows them.
-export function ThingActs({ t, today, choose = false }: { t: One; today: string; choose?: boolean }) {
+// and what else he may say to it follows them. `led`: the pick that page leads with, so it isn't said again here: only that Cain has it.
+// The button in the colour for pressing is on what is his to do, and on nothing that Cain or someone else has.
+export function ThingActs({ t, today, choose = false, led }: { t: One; today: string; choose?: boolean; led?: Kept }) {
   const acts = useActs();
   const look = useLook();
   const line = useRef<HostInstance>(null);
@@ -57,7 +58,7 @@ export function ThingActs({ t, today, choose = false }: { t: One; today: string;
   const open = useLock() === "open";
   if (isBlind(t)) return <LockedSums of={[t]} />;
   const last = acts.all.find((r) => r.thing.k === t.k);
-  const show = last && (isFresh(last, acts.now) || (last.state === "applied" && acts.now - last.at < DAY && canUndo(last, acts.all, acts.now))) ? last : null;
+  const show = last && (isFresh(last, acts.now) || (last.state === "applied" && acts.now - last.at < DAY && canUndo(last, acts.all, acts.now))) ? last : (led ?? null);
   const fail = acts.fail?.thing.k === t.k ? acts.fail : null;
   if (!acts.on && !show && !fail) return null;
   const settle = () => {
@@ -70,6 +71,7 @@ export function ThingActs({ t, today, choose = false }: { t: One; today: string;
   };
   const held = !acts.on || acts.held(t.k);
   const name = t.t;
+  const first = t.who === "me" && !t.told ? "go" : "soft";
   // Two that read the same are told apart by their place in the row of them.
   const called = (i: number) => (picks.some((o, j) => j !== i && o.t === picks[i].t) ? `Choice ${i + 1}: ${picks[i].t}` : picks[i].t);
   // Once he said none of these, they are Cain's to change: they stay to read, and Undo brings their buttons back.
@@ -78,14 +80,14 @@ export function ThingActs({ t, today, choose = false }: { t: One; today: string;
   return (
     <View testID="thing-acts">
       <Line boxRef={line} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
-        {fail ? FAILED[fail.kind] : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
+        {fail ? FAILED[fail.kind] : show && show === led ? "Cain has it." : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
       </Line>
       {held ? null : (
         <>
           {picks.length ? (
             <View style={styles.picks} testID="picks">
               {picks.map((_, i) => (
-                <Button key={i} name={called(i)} label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? "go" : "soft"} onPress={() => go({ act: "pick", pick: String(i) })} testID={`pick-${i}`} />
+                <Button key={i} name={called(i)} label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? first : "soft"} onPress={() => go({ act: "pick", pick: String(i) })} testID={`pick-${i}`} />
               ))}
               <Button name="None of these" label="None of these: Cain looks again" onPress={() => go({ act: "pick", pick: "none" })} testID="pick-none" />
             </View>
@@ -95,7 +97,7 @@ export function ThingActs({ t, today, choose = false }: { t: One; today: string;
               o === "later" ? (
                 <Button key={o} name={picks.length ? "Ask me on a day" : OFFER.later} label={`${picks.length ? "Ask me on a day" : OFFER.later}: ${name}`} expanded={days} onPress={() => setDays(!days)} testID="act-later" />
               ) : (
-                <Button key={o} name={OFFER[o]} label={`${OFFER[o]}: ${name}`} kind={i === 0 && !picks.length ? "go" : "soft"} onPress={() => go({ act: o })} testID={`act-${o}`} />
+                <Button key={o} name={OFFER[o]} label={`${OFFER[o]}: ${name}`} kind={i === 0 && !picks.length ? first : "soft"} onPress={() => go({ act: o })} testID={`act-${o}`} />
               ),
             )}
           </View>

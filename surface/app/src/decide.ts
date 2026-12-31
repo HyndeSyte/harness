@@ -12,7 +12,7 @@ export function decideHead(t: One, today: string): { finding: string; sub: strin
   const c = t.choice;
   // Here short (src/sums.ts): whether a question is open in it isn't known, so nothing is said of one.
   if (t.cut) return { finding: t.t, sub: t.end ? moveLine(t, today) : dayLines(t, today).join(". ") };
-  if (!c || t.end) return { finding: t.t, sub: t.end ? moveLine(t, today) : "There is no question open here." };
+  if (!c || t.end) return { finding: t.t, sub: t.end ? moveLine(t, today) : `${t.who === "cain" ? "Cain has it. " : ""}There is no question open here.` };
   if (t.told) return { finding: "You said none of these", sub: "Cain has been told. The choices stay here to read until Cain changes them." };
   const pick = c.pick === undefined ? undefined : c.opts[c.pick];
   if (pick) return { finding: `${t.who === "cain" ? "Cain's pick so far" : "Cain's pick"}: ${pick.t}`, sub: c.q };

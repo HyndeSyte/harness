@@ -99,6 +99,46 @@ test("a head is no button: Cain's pick has an outline and its words, in no colou
   }
   light.mockRestore();
 });
+const YES = `rgb(${[1, 3, 5].map((i) => parseInt(look.day.act.slice(i, i + 2), 16)).join(", ")})`;
+const yellow = () => screen.queryAllByRole("button").filter((b) => [b, b.firstElementChild].some((e) => e && getComputedStyle(e).backgroundColor === YES)).map((b) => b.textContent);
+test("once he picked, the page leads with that and that Cain has it, with Undo, and no button there asks to be pressed", () => {
+  const { choice, ...rest } = of("Winter hay");
+  const pick = { id: "1", n: 1, on: { act: "pick", pick: "1" }, thing: { ...rest, choice }, at: 1000, heard: 2000, state: "applied", sends: [], done: "p" } as object as Acts["all"][number];
+  const undo = jest.fn(async () => "kept" as const);
+  const t: One = { ...rest, who: "cain", next: choice!.opts[1].t };
+  // Ten days on it still stands, for as long as it can be undone.
+  for (const now of [3000, 10 * 86_400_000]) {
+    acts = { ...ACTS_OFF, on: true, held: () => false, all: [pick], now, undo };
+    show(t);
+    expect(screen.getByTestId("decide").textContent).toContain(`You picked: ${choice!.opts[1].t}${choice!.q}`);
+    expect(screen.getByTestId("tap-line").textContent).toBe("Cain has it.");
+    expect(screen.queryByText(/no question open/)).toBeNull();
+    expect(yellow()).toEqual([]);
+    act(() => void fireEvent.click(screen.getByTestId("tap-undo")));
+    expect(undo).toHaveBeenLastCalledWith(pick);
+    cleanup();
+  }
+  // With no pick of his known here, Cain still has it.
+  acts = { ...ACTS_OFF, on: true, held: () => false };
+  show(t);
+  expect(screen.getByTestId("decide").textContent).toContain("Cain has it. There is no question open here.");
+  expect(yellow()).toEqual([]);
+});
+test("the colour for pressing is on what is his alone", () => {
+  acts = { ...ACTS_OFF, on: true, held: () => false };
+  const t = of("Winter hay"), { choice: _, ...plain } = t;
+  const told = { ...t, told: true };
+  for (const x of [{ ...t, who: "cain" }, { ...t, who: "wait" }, { ...plain, who: "cain" }, { ...plain, who: "wait" }, told] as One[]) {
+    show(x);
+    expect(yellow()).toEqual([]);
+    cleanup();
+  }
+  for (const x of [{ ...t, who: "me" }, { ...plain, who: "me" }] as One[]) {
+    show(x);
+    expect(yellow().length).toBe(1);
+    cleanup();
+  }
+});
 test("two options that read the same are told apart by their place", () => {
   acts = { ...ACTS_OFF, on: true, held: () => false };
   const t = of("Winter hay");
