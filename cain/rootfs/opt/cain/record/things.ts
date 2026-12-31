@@ -111,9 +111,12 @@ export function thingsOff(list: List, rows: Rows): string[] {
 }
 
 // The ids of Cain's open things that still hold the words a step he did left (surface/shared/act.ts).
-// None he put off, until its day.
-const asleep = (t: Thing, at: Date) => (t.when === "later" || t.when === "parked") && !(typeof t.back === "string" && t.back <= at.toISOString().slice(0, 10));
-export const stepsLeft = (list: List, at: Date): string[] => list.things.filter((t) => t.end === undefined && t.who === "cain" && unwritten(t.next) && !asleep(t, at)).map(idOf).filter((id) => ID.test(id));
+// None he put off, until its day or its last day comes where he is, as his page has it.
+export const stepsLeft = (list: List, at: Date): string[] => {
+  const today = dayAt(list.tz)!(at.toISOString()), ahead = (d: unknown) => typeof d === "string" && d > today;
+  const aside = (t: Thing) => (t.back ? ahead(t.back) : t.when === "parked") && (!t.by || !!t.guess || ahead(t.by));
+  return list.things.filter((t) => t.end === undefined && t.who === "cain" && unwritten(t.next) && !aside(t)).map(idOf).filter((id) => ID.test(id));
+};
 
 // What is wrong with a thing op as sent, before the record is read.
 export function thingOpProblem(o: Fields): string | null {
