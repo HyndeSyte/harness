@@ -51,6 +51,13 @@ describe("the mark a step he did keeps", () => {
     for (const next of ["Call a maker", "Call a maker ".repeat(6).trim()]) for (const shows of ["all", "name"] as const) expect(mark({ ...open, next, shows })).toBe(shows);
     expect(mark({ ...open, shows: "name", cost: "40 zebras" })).toBe("name");
   });
+  test("over a track that moved, whatever the day, and none over one that moved otherwise", () => {
+    const steps: Thing["steps"] = [{ t: "Measure it", s: "done" }, { t: "Call a maker", s: "now", who: "me" }, { t: "Hang it", s: "later" }], all: Thing = { ...open, steps, shows: "all" };
+    expect([mark(all), mark({ ...all, shows: "name" })]).toEqual(["all", "name"]);
+    const { set } = actSet(all, { act: "step" }, "2026-11-11") as { set: ActSet }, [a, b, c] = set.steps!;
+    for (const wrong of [[a, { ...b, on: "Pay the maker" }, c], [a, b, { ...c, t: "Pay the maker" }], [a, b], steps]) expect(stepMark(all, "step", { ...set, steps: wrong })).toBeUndefined();
+    expect(stepMark(all, "step", { ...set, steps: undefined })).toBeUndefined();
+  });
   test("none where there was none, or none that could be true", () => {
     expect(mark(open)).toBeUndefined();
     for (const bad of [{ shows: "yes" as "all" }, { shows: "all", cost: "40 zebras" }, { shows: "all", about: "It is \u20ac40" }, { shows: "name", t: "The \u20ac40 gate" }] as Partial<Thing>[]) expect(mark({ ...open, ...bad }), JSON.stringify(bad)).toBeUndefined();

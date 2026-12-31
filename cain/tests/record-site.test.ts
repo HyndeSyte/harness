@@ -228,6 +228,15 @@ describe("the step he did", () => {
       expect([again.who, again.next, again.mine, again.shows]).toEqual(["me", was.next, "The call", undefined]);   // no mark, as with any tap taken back
     }
   });
+  test("its track moves with it: his step done, the next one on, the mark kept, and a tap taken back puts it back", () => {
+    const steps = [{ t: "Measure it", s: "done" }, { t: "Call the maker", s: "now", who: "me" }, { t: "Hang it", s: "later" }], f = marked({ steps, shows: "all" }), on = T0.toISOString().slice(0, 10);
+    const moved = [steps[0], { ...steps[1], s: "done", on }, { ...steps[2], s: "now" }], out = tap("step", "P11", { ...KEPT, steps: moved }, f), now = thingOf(after(f, out), "P11");
+    expect([now.steps, now.shows]).toEqual([moved, "all"]);
+    const was = thingOf(f, "P11"), back = send(request("undo", "P11", { who: "me", next: was.next, mine: was.mine, steps }, out.tapped.now, { undoes: TAP }), after(f, out), {}, () => out);
+    expect(thingOf(after(after(f, out), back), "P11").steps).toEqual(steps);
+    expect(tap("take", "P11", { who: "cain", steps: moved }, f).state).toBe("rejected");
+    expect(tap("step", "P11", { ...KEPT, steps: moved.slice(1) }, f).state).toBe("rejected");
+  });
   test("one not over its words, or gone, isn't made again", () => {
     for (const f of [marked({ shows: "all" }, (o) => ({ ...o, shows_of: "x" })), marked({ shows: "all" }, (o) => o), files()]) {
       const out = tap("step", "P11", KEPT, f), now = thingOf(after(f, out), "P11");

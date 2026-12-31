@@ -1136,6 +1136,9 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      Write it when the item is made or moves, in plain words for someone who forgot it: who has the next move
      (`who`: me is him, cain, or wait with `whom`), what that move is (`next`), and a day (`by`) only if there is one.
      A field with nothing behind it stays out.
+     A big thing may have a track, `steps`: three to seven in order, `{"t": "Pick a builder", "s": "done"}`, those `done`
+     (with `on`, the day, if known), one `now`, then `later`; `who` and a short `note` if known. Send the whole track, with `who` and
+     `next` true to its `now`. When he does his step on his site, that one is done and the one after it is `now`.
      `shows` is your mark for what he may see while his page is locked: `all` when no amount of money is anywhere in
      the thing, its cost and choice too, `name` when none is in `t` (only that is seen then), left out when even `t`
      has one. Read the whole thing before you set it: digits, words ("forty a week") and a range are all

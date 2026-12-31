@@ -184,6 +184,20 @@ describe("from the page's own code to Cain's, and back", () => {
     expect(laid()).toEqual(day(unmarked));
   }, 60_000);
 
+  test("a step he did on a thing with a track, page and home alike: his step is done today, the next is on, and undo puts it back", async () => {
+    const steps = [{ t: "Buy the wire", s: "done", on: "2026-09-30" }, { t: "Walk the line", s: "now", who: "me" }, { t: "The men set the posts", s: "later", who: "wait" }, { t: "String it", s: "later" }];
+    const t = await world([...THINGS.slice(0, 2), stamped({ ...THINGS[2], steps }), THINGS[3]]), page = t.open(), old = t.all(), shown = t.thing("N8");
+    expect(shown).toMatchObject({ steps, shows: "all" });
+    const laid = () => overlaid(old.things, page.list(), old).find((x) => x.k === shown.k)!;
+    const did = await t.tap(page, { act: "step" }, "N8"), moved = [steps[0], { ...steps[1], s: "done", on: dayOn(0) }, { ...steps[2], s: "now" }, steps[3]];
+    expect(did.state).toBe("applied");
+    expect([t.kept("N8").steps, t.thing("N8").steps, laid().steps, t.thing("N8").shows, laid().shows]).toEqual([moved, moved, moved, "all", "all"]);
+    expect(await page.undo(did.id, t.thing("N8"))).toBe("kept");
+    await t.sent(page);
+    await t.round(page);
+    expect([t.kept("N8").steps, t.thing("N8").steps, laid().steps]).toEqual([steps, steps, steps]);
+  }, 60_000);
+
   // Every field there is, words with breaks and spaces, fields with nothing in them, ones the page never gets, and marks
   // that stand, that a changed word took off, and that nobody set: the page's word for each is the App's own.
   const full = { id: "P21", t: "Order the feed", a: "farm", who: "wait", whom: "The feed store", when: "week", by: "2099-02-01", guess: true, about: "Feed\nfor the  hens", next: "Ask what is in stock", mine: "Say how much", can: "Ask for a price", cost: "About 40", time: "An hour", ends: "The feed is in the barn", moved: "2026-09-30", from: "your message", on: "2026-09-29", choice: { q: "Which feed?", opts: [{ t: "Pellets", d: "Less waste" }, { t: "Mash" }], pick: 1, why: "They like it", safe: "2099-01-20" }, proof: "note 3", shows: "name" };

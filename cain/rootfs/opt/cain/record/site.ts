@@ -19,7 +19,7 @@ export const SITE_ID = /^site-/i;                       // its request ids
 // (link/act.ts). So only one of the two can happen.
 export const takenName = (file: string) => file.replace(/(\.taken)?\.json$/, ".taken.json");
 export const TAP_EVIDENCE = "his tap on his site, ";
-export const SITE_SETS = ["who", "whom", "when", "back", "next", "mine", "choice", "end", "ended", "moved"];
+export const SITE_SETS = ["who", "whom", "when", "back", "next", "mine", "choice", "steps", "end", "ended", "moved"];
 const ITEM_THING = /^P\d+$/;                            // one put off (L) or with no item (N) has no open row
 
 // The row a tap moved, as its line stood, and the Done row that tap wrote.
@@ -41,6 +41,7 @@ export function siteProblem(j: any): string | null {
   if (o.act !== "undo" && o.set?.end !== (o.act === "done" || o.act === "gone" ? o.act : o.act === "back" ? null : undefined)) return "site ends a thing by done or gone alone";
   if (o.act === "step" && (o.set?.who !== "cain" || typeof o.set.next !== "string" || o.set.mine !== null)) return "a step he did leaves the thing with Cain, says what's next, and clears his part";
   if (o.act !== "step" && o.act !== "undo" && o.set?.mine !== undefined) return "site clears his part with a step alone";
+  if (o.act !== "step" && o.act !== "undo" && o.set?.steps !== undefined) return "site moves a track with a step alone";
   if (o.row !== undefined || (o.act === "undo" ? typeof o.undoes !== "string" || !SITE_ID.test(o.undoes) : o.undoes !== undefined)) return "site takes back one named tap, and sends no row";
   return null;
 }

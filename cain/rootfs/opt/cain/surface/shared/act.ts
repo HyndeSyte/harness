@@ -12,7 +12,7 @@
 import { signWithDevice } from "./answer";
 import { canonical, hex, isPlainObject } from "./canonical";
 import { dayNumber, isDay } from "./sealed";
-import { markFits, type Thing } from "./life";
+import { markFits, type Step, type Thing } from "./life";
 import { isText } from "./plain";
 import { shownOf } from "./tap";
 
@@ -94,9 +94,20 @@ const NEXT_MAX = 90; // life.ts
 export const STEP_NEXT = "Cain works out what comes next.";
 const afterStep = (did: string) => { const w = `Cain works out what comes after: ${did}`; return isText(w, NEXT_MAX) ? w : STEP_NEXT; };
 
+/**
+ * His track once he did the step that is on: that one done today, and the one written after it on. The order is the
+ * track's own, so nothing is guessed; whose move it is then, Cain still says. Undefined, and nothing moves, with no track
+ * or when the step that is on is someone else's.
+ */
+function afterDone(steps: Thing["steps"], today: string): Step[] | undefined {
+  const i = steps?.findIndex((x) => x.s === "now") ?? -1;
+  if (!steps || i < 0 || (steps[i].who ?? "me") !== "me") return undefined;
+  return steps.map((x, n) => (n === i ? { ...x, s: "done", on: today } : n === i + 1 ? { ...x, s: "now" } : x));
+}
+
 // What the act changes: the fields to set, null for one that goes. `today` is the day in the list's time zone. An undo is
 // not judged here: only home knows what the thing was before. No fields: nothing to write, Cain only hears of it.
-export type ActSet = { [F in "who" | "when" | "back" | "next" | "mine" | "choice" | "end" | "ended"]?: string | null };
+export type ActSet = { [F in "who" | "when" | "back" | "next" | "mine" | "choice" | "end" | "ended"]?: string | null } & { steps?: Step[] };
 export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: string): { no: ActNo } | { set: ActSet } {
   if (a.act === "back") return t.end === undefined && t.back === undefined && t.when !== "later" && t.when !== "parked" ? { no: "open" } : { set: { end: null, ended: null, back: null, when: "now" } };
   if (t.end !== undefined) return { no: "ended" };
@@ -104,7 +115,9 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (a.act === "step") {
     if (t.who === "cain") return { no: "his" };
     if (t.choice) return { no: "choose" };
-    return t.who !== "me" || t.next === undefined ? { no: "step" } : { set: { who: "cain", next: afterStep(t.next), mine: null } };
+    if (t.who !== "me" || t.next === undefined) return { no: "step" };
+    const steps = afterDone(t.steps, today);
+    return { set: { who: "cain", next: afterStep(t.next), mine: null, ...(steps && { steps }) } };
   }
   if (a.act === "take") return t.who === "cain" ? { no: "his" } : t.can === undefined ? { no: "cant" } : { set: { who: "cain" } };
   if (a.act === "later") {
@@ -125,7 +138,8 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
  * gives: its old words with ours around them, or ours alone. So the mark is as true of the new words. Home sets it over them.
  */
 export function stepMark(t: Thing, act: Act["act"], set: ActSet): Thing["shows"] {
-  const step = act === "step" && markFits(t) ? actSet(t, { act }, "") : { no: "step" };
+  const i = t.steps?.findIndex((x) => x.s === "now") ?? -1, day = set.steps?.[i]?.on ?? ""; // the day it was done holds no word
+  const step = act === "step" && markFits(t) && (day === "" || isDay(day)) ? actSet(t, { act }, day) : { no: "step" };
   return "set" in step && canonical(step.set) === canonical(set) ? t.shows : undefined;
 }
 
