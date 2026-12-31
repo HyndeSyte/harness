@@ -272,11 +272,11 @@ def test_a_repeat_is_said_in_words_and_a_time_from_another_zone_says_so():
         one({**SERIES, "start": at(17).replace(tzinfo=None).isoformat()})     # no zone at all
 
 
-def ev(start, end, title="Dentist", calendar="family", op="move", scope="event"):
+def ev(start, end, title="Dentist", calendar="family", op="move", scope="event", place=""):
     """An event a card is bound to, as calendar_change keeps it (_bound_of)."""
     utc = lambda t: t.astimezone(timezone.utc).isoformat() if isinstance(t, datetime) else t.isoformat()   # noqa: E731
     return {"calendar": calendar, "title": title, "start": start.isoformat(), "op": op, "scope": scope,
-            "print": {"start": utc(start), "end": utc(end)}}
+            "print": {"start": utc(start), "end": utc(end), "location": place}}
 
 
 def test_a_move_says_the_old_hour_the_new_one_and_the_length():
@@ -298,14 +298,47 @@ def test_a_move_says_the_old_hour_the_new_one_and_the_length():
     for odd in ({**was, "title": "Dentist, new"}, {**was, "calendar": "gmail"}, ev(jan(7, 14), jan(7, 15))):
         lines = say(move, odd)
         assert len(lines) == 2 and lines[0].startswith('Move "Dentist" on Tuesday, Jan 5 to Tuesday, Jan 5, 3:00 PM.')
-        assert lines[1].startswith(f'The event as it is now: "{odd["title"]}", ') and "2:00 PM" in lines[1], lines
+        assert lines[1].startswith(f'The event as it is now: "{odd["title"]}", ') and "2:00 to 3:00 PM" in lines[1], lines
     two = say(move, was, ev(jan(5, 8), jan(5, 9)))               # two of that name that day: both are shown
-    assert [("2:00 PM" in x, "8:00 AM" in x) for x in two] == [(False, False), (True, False), (False, True)], two
+    assert [("2:00 to 3:00 PM" in x, "8:00 to 9:00 AM" in x) for x in two] == [(False, False), (True, False), (False, True)], two
     # A day stays a day, and a whole day that gets hours says both.
     day = ev(date(2027, 1, 5), date(2027, 1, 6))
     assert say({**move, "start": "2027-01-06", "end": "2027-01-06"}, day) == [
         'Move "Dentist" from Tuesday, Jan 5, all day to Wednesday, Jan 6, all day. Family calendar. One day, as before.']
     assert "from all day to 3:00 PM." in say(move, day)[0] and "One hour, was one day." in say(move, day)[0]
+
+
+def test_what_comes_off_is_shown_to_its_end():
+    jan = lambda d, h=0: datetime(2027, 1, d, h, tzinfo=HOME) if h else date(2027, 1, d)   # noqa: E731
+
+    def say(*bound, dates="2027-01-05"):
+        off = change("family", "remove", "Trip", dates=dates)
+        return site_change.said([off], [ev(*b, "Trip", op="remove") if isinstance(b, tuple) else b for b in bound],
+                                HOME, date(2027, 1, 2))
+    assert say((jan(5), jan(10))) == ['Take "Trip" off Tuesday, Jan 5 to Saturday, Jan 9, all day. Family calendar.']
+    assert say((jan(5), jan(6))) == ['Take "Trip" off Tuesday, Jan 5, all day. Family calendar.']
+    assert say((jan(5, 9), jan(5, 17))) == ['Take "Trip" off Tuesday, Jan 5, 9:00 AM to 5:00 PM. Family calendar.']
+    assert say((jan(5, 22), jan(7, 6))) == [
+        'Take "Trip" off Tuesday, Jan 5, 10:00 PM to Thursday, Jan 7, 6:00 AM. Family calendar.']
+    # A copy that ends otherwise, and two that each run on past their day, have a line of their own with their end.
+    both = say((jan(5), jan(10)), ev(jan(5), jan(6), "Trip", "gmail", "remove"))
+    assert both[1:] == ['The event as it is now: "Trip", Tuesday, Jan 5 to Saturday, Jan 9, all day. Family calendar.',
+                        'The event as it is now: "Trip", Tuesday, Jan 5, all day. Gmail calendar.']
+    two = say((jan(5), jan(7)), (jan(12), jan(14)), dates="2027-01-05,2027-01-12")
+    assert "Jan 5 to Wednesday, Jan 6" in two[1] and "Jan 12 to Wednesday, Jan 13" in two[2], two
+
+
+def test_the_event_it_is_for_is_told_apart_by_its_calendar_and_place():
+    jan = lambda d, h: datetime(2027, 1, d, h, tzinfo=HOME)   # noqa: E731
+    off = change("family", "remove", "Dentist", dates="2027-01-05")
+
+    def say(*bound):
+        return site_change.said([off], list(bound), HOME, date(2027, 1, 2))
+    here = ev(jan(5, 14), jan(5, 15), op="remove", place="Oak Street")
+    assert say(here, {**ev(jan(5, 14), jan(5, 15), op="remove"), "calendar": "gmail"}) == [
+        'Take "Dentist" off Tuesday, Jan 5, 2:00 to 3:00 PM. Family and Gmail calendars. It is at Oak Street.']
+    lines = say(here, ev(jan(5, 14), jan(5, 15), op="remove", place="Elm Street"))
+    assert [("Oak" in x, "Elm" in x) for x in lines] == [(False, False), (True, False), (False, True)], lines
 
 
 def test_what_comes_off_and_what_cant_be_said_plainly():
@@ -314,10 +347,14 @@ def test_what_comes_off_and_what_cant_be_said_plainly():
     off = change("family", "remove", "Swim", dates="2027-01-05,2027-01-12")
     each = [ev(jan(d, 17), jan(d, 18), "Swim", op="remove", scope="occurrence") for d in (5, 12)]
     assert site_change.said([off], each, HOME, today) == [
-        'Take "Swim" off Tuesday, Jan 5, 2027 and Tuesday, Jan 12, 2027, 5:00 PM. Family calendar. '
+        'Take "Swim" off Tuesday, Jan 5, 2027 and Tuesday, Jan 12, 2027, 5:00 to 6:00 PM. Family calendar. '
         "Only those days; the rest of the repeat stays."]
     lines = site_change.said([off], each[:1], HOME, today)       # only one of them was found: said apart
-    assert len(lines) == 2 and "5:00 PM" not in lines[0] and "Jan 5, 2027, 5:00 PM" in lines[1], lines
+    assert len(lines) == 2 and "PM" not in lines[0] and "Jan 5, 2027, 5:00 to 6:00 PM" in lines[1], lines
+    # No event found for it, or one whose end isn't known: he is not asked.
+    for unknown in ([], [{**each[0], "print": {}}], [{**each[0], "print": None}]):
+        with pytest.raises(site_change.Unshown, match="event"):
+            site_change.said([off], unknown, HOME, today)
     # A kind of change with no plain words, and a field its kind has no words for, are shown as they are written.
     runs = {**change("gmail", "remove_runs", "School run", dates="2027-01-05"), "days": "pickup:FR"}
     assert site_change.said([runs], [], HOME, today) == [
