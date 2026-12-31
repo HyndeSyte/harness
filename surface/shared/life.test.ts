@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { CALENDAR } from "./calendar";
 import { fromBase64 } from "./canonical";
-import { cleanLife, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, NO_WORDS, onlyKnownLife, openLife, sealLife, type Thing, THINGS_MAX } from "./life";
+import { cleanLife, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, type Moves, movesProblem, NO_WORDS, onlyKnownLife, openLife, sealLife, type Thing, THINGS_MAX } from "./life";
 import { MAIL } from "./mail";
 import * as sealed from "./sealed";
 import { KEYS_MAX, makeBoxPair, rawOf } from "./talk";
@@ -197,6 +197,31 @@ describe("the sealed parcel", () => {
       expect(sealed.parcelProblem(road, p)).not.toBeNull();
       expect(typeof (await sealed.open<unknown, string>(road as sealed.Road<unknown>, one.privateKey, inbox, DEV, { ...p, purpose: road.purpose }))).toBe("string");
       expect(sealed.uploadBytes<string>(road, p, "k")).not.toEqual(sealed.uploadBytes(LIFE, p, "k"));
+    }
+  });
+});
+
+describe("his workouts, beside the list", () => {
+  const moves = (over: object = {}): Moves => ({ whole: "2027-01-07", next: "B", did: [{ d: "2027-01-06", n: "A", m: 41 }, { d: "2027-01-05", n: "aerobic", m: 30 }, { d: "2026-12-30", n: "old", part: true }], ...over });
+  const did = (over: object) => moves({ did: [{ d: "2027-01-06", n: "A", ...over }] });
+  test("they reach a device whole, and a word beside them stays home", async () => {
+    const { pi, one, inbox, boxes } = await set();
+    const sent = moves({ note: "zebra", did: [{ d: "2027-01-06", n: "A", m: 41, note: "zebra" }] });
+    const got = await openLife(one.privateKey, inbox, DEV, await sealLife(pi.privateKey, life({ moves: sent }), boxes, N));
+    expect((got as Life).moves).toEqual(moves({ did: [{ d: "2027-01-06", n: "A", m: 41 }] }));
+  });
+  test("bad ones are named by place, left out, and never cost him the list", async () => {
+    const { pi, one, inbox, boxes } = await set();
+    const bad: [string, unknown][] = [["not what", "zebra"], ["whole:", moves({ whole: "zebra" })], ["next:", moves({ next: "MVS" })], ["next:", moves({ next: undefined })], ["did:", moves({ did: Array(201).fill({ d: "2027-01-06", n: "A" }) })], ["did[0]: n:", did({ n: "zebra" })], ["did[0]: d:", did({ d: "zebra" })], ["did[0]: m:", did({ m: 4256 })], ["did[0]: m:", did({ m: 0 })], ["did[0]: part:", did({ part: false })]];
+    for (const [where, m] of bad) {
+      expect(movesProblem(m)).toStartWith(where);
+      let left: string[] = [];
+      const got = (await openLife(one.privateKey, inbox, DEV, await sealLife(pi.privateKey, life({ moves: m as Moves }), boxes, N, (l) => (left = l)))) as Life;
+      expect(left).toHaveLength(1);
+      expect(left[0]).toStartWith(`moves: ${where}`);
+      expect(left[0]).not.toContain("zebra");
+      expect(got.things).toHaveLength(life().things.length);
+      expect("moves" in got).toBe(false);
     }
   });
 });

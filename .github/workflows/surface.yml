@@ -75,10 +75,11 @@ jobs:
     env:
       # The build needs nothing from Expo's servers.
       EXPO_OFFLINE: "1"
-      # The talk link is blank here (the manual deploy sets it); the key list comes from
+      # The talk link and the training app's are blank here (the manual deploy sets it); the key list comes from
       # surface/public-keys.txt (the step below), the same file the Worker's settings take. Public values
       # only: no secret goes into a web build.
       EXPO_PUBLIC_SURFACE_TALK_URL: ""
+      EXPO_PUBLIC_SURFACE_TRAIN_URL: ""
     defaults:
       run:
         working-directory: surface/app
