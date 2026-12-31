@@ -1,6 +1,6 @@
 import { houseProblem, type House, type HouseRead } from "../../shared/house";
 import { makeHouse } from "../src/dev/fixture";
-import { drawn, gaps, houseHead, isUnmeasured, nearest, offOf, plugs, quiet, roomAt, roomHead, rooms, series, silentLine, spoken, tiles, unitLine, usedLine, values } from "../src/house";
+import { drawn, gaps, houseHead, isUnmeasured, nearest, offOf, outOf, plugs, quiet, roomAt, roomHead, rooms, series, silentLine, spoken, tiles, unitLine, usedLine, values } from "../src/house";
 
 const now = new Date(2027, 0, 5, 14, 7);
 const house = makeHouse(now);
@@ -195,4 +195,11 @@ test("only a unit that says so isn't working: a mode is a setting, and a silent 
   expect(said({}, { state: "cool" })).toBe("Of two units, one is set to cool.");
   expect(said({}, mute)).toMatch(/Of two units, one is unknown\.$/);
   expect(said(mute, mute)).toBe("What the units are doing isn't known.");
+});
+
+test("a reading is judged by the number shown, so the page never says too dry beside a number in the range", () => {
+  const humid = (val: number) => outOf({ ...read("r1"), kind: "humid", low: 35, high: 60, val });
+  expect([34.4, 34.5, 34.9, 35, 60.4, 60.5].map(humid)).toEqual(["too dry", null, null, null, null, "too damp"]);
+  const power = (val: number) => outOf({ ...read("r1"), kind: "power", low: 2.5, high: 20, val });
+  expect([2.44, 2.46, 9.9, 20.4, 20.6].map(power)).toEqual(["using less than usual", null, null, null, "using more than usual"]);
 });

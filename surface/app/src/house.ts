@@ -73,7 +73,8 @@ export const plugs = (all: readonly Room[]) => all.flatMap((room) => room.spots.
 // --- numbers and words --------------------------------------------------------------------------------------------
 
 export type Shown = "temp" | "humid" | "power" | "energy";
-const count = (v: number, tenths: boolean) => ((tenths ? Math.round(v * 10) / 10 : Math.round(v)) + 0).toLocaleString("en-US");
+const round = (v: number, tenths: boolean) => (tenths ? Math.round(v * 10) / 10 : Math.round(v)) + 0;
+const count = (v: number, tenths: boolean) => round(v, tenths).toLocaleString("en-US");
 export const say = (kind: Shown, v: number): string =>
   kind === "temp" ? `${count(v, false)}\u00b0` : kind === "humid" ? `${count(v, false)}%` : kind === "energy" ? `${count(v, true)}\u00a0kWh` : `${count(v, Math.abs(v) < 10)}\u00a0${count(v, Math.abs(v) < 10) === "1" ? "watt" : "watts"}`;
 const span = (kind: Shown, low: number, high: number) => (say(kind, low) === say(kind, high) ? `at ${say(kind, low)}` : `between ${say(kind, low)} and ${say(kind, high)}`);
@@ -106,9 +107,11 @@ export function unitLine(h: House, r: HouseRead, now: Date): string {
 
 const OUT = { temp: ["too cold", "too warm"], humid: ["too dry", "too damp"], power: ["using less than usual", "using more than usual"] } as const;
 const isJudged = (k: HouseRead["kind"]): k is keyof typeof OUT => k === "temp" || k === "humid" || k === "power";
+// Judged as the page shows it, reading and range both: 34.9% reads "35%", and "35%, too dry, usually 35% to 60%" is no finding.
 export function outOf(r: HouseRead, v = r.val): string | null {
   if (v === null || !isJudged(r.kind)) return null;
-  return r.low !== undefined && v < r.low ? OUT[r.kind][0] : r.high !== undefined && v > r.high ? OUT[r.kind][1] : null;
+  const { kind, low, high } = r, seen = (n: number) => round(n, kind === "power" && Math.abs(n) < 10);
+  return low !== undefined && seen(v) < seen(low) ? OUT[kind][0] : high !== undefined && seen(v) > seen(high) ? OUT[kind][1] : null;
 }
 export const usual = (r: HouseRead): string | null => {
   if (!isJudged(r.kind) || (r.low === undefined && r.high === undefined)) return null;
