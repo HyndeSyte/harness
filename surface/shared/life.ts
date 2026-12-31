@@ -8,6 +8,8 @@
 // - A problem names a field and its place, never a word of his, so it can be logged.
 // - No link, no email address and no hidden character in any line: one in a sum could hide what it says, so its
 //   thing is left out, never mended. Money and days are fine.
+// - A list from a newer home, with an area or a word this page doesn't know yet, still opens: only those things are left
+//   out, and counted.
 // - `shows` is the writer's word that no amount of money is in what it lets be seen while his page is locked. No code makes
 //   or judges a mark; with none, no word is seen. One that can't be true (over a cost or a currency sign) is dropped and
 //   named, never the thing. That catches slips only: "forty a week" passes, and shows.
@@ -91,6 +93,7 @@ export interface Life {
   things: Thing[]; // in no order the page may lean on
   duties: Duty[];
   more: number; // things left out: too many to fit, or not fit to show
+  acts?: true; // home takes his taps on these things (act.ts); left out by one that doesn't
 }
 
 type Rule = readonly [ok: (v: unknown) => boolean, not: string, words?: true];
@@ -126,7 +129,7 @@ export const OPTION_FIELDS: readonly string[] = Object.keys(OPTION);
 export const NO_WORDS: readonly string[] = ["k", "a", "who", "when", "by", "guess", "back", "moved", "on", "end", "ended", "shows"] satisfies (keyof Thing)[];
 const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE, shows: among(["all"]) } satisfies Record<keyof Duty, Rule>;
 export const DUTY_FIELDS: readonly string[] = Object.keys(DUTY);
-const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more"] as const;
+const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more", "acts"] as const;
 
 function fieldsProblem(o: unknown, rules: Rules, needs: readonly string[]): string | null {
   if (!isPlainObject(o)) return "not what belongs there";
@@ -177,6 +180,7 @@ export function lifeProblem(d: unknown): string | null {
   if (!Array.isArray(d.things) || d.things.length > THINGS_MAX) return `things: not at most ${THINGS_MAX}`;
   if (!Array.isArray(d.duties) || d.duties.length > DUTIES_MAX) return `duties: not at most ${DUTIES_MAX}`;
   if (!Number.isSafeInteger(d.more) || (d.more as number) < 0 || (d.more as number) > LIFE_MORE_MAX) return "more: not a count";
+  if (d.acts !== undefined && d.acts !== true) return "acts: not true or left out";
   const last = day(d.made);
   const keys = new Set<unknown>();
   for (const [i, t] of d.things.entries()) {
@@ -277,6 +281,15 @@ export function fitLife(d: Life): Life {
   return out.size ? { ...d, things: d.things.filter((_, i) => !out.has(i)), more: addMore(d.more, out.size) } : d;
 }
 
+// The words that may grow. One this page doesn't know yet, in the shape of a word, is a newer home's, no fault.
+const GROW: [string, readonly string[]][] = [["a", AREAS], ["who", WHO], ["when", WHEN], ["end", ENDS]];
+const newer = (o: unknown) => isPlainObject(o) && GROW.some(([f, list]) => typeof o[f] === "string" && /^[a-z]{1,16}$/.test(o[f]) && !list.includes(o[f]));
+function readable(d: unknown): unknown {
+  if (!isPlainObject(d) || !Array.isArray(d.things) || !Array.isArray(d.duties)) return d;
+  const things = d.things.filter((t) => !newer(t));
+  return { ...d, things, duties: d.duties.filter((t) => !newer(t)), more: addMore(d.more as number, d.things.length - things.length) };
+}
+
 export const LIFE: Road<Life, typeof PURPOSE_LIFE> = {
   purpose: PURPOSE_LIFE,
   info: "heycain-life v1",
@@ -287,8 +300,8 @@ export const LIFE: Road<Life, typeof PURPOSE_LIFE> = {
   bodyMax: LIFE_BYTES_MAX,
   padStep: LIFE_BYTES_MAX,
   parcelMax: LIFE_PARCEL_MAX,
-  problem: lifeProblem,
-  known: onlyKnownLife,
+  problem: (d) => lifeProblem(readable(d)),
+  known: (d) => onlyKnownLife(readable(d) as Life),
   made: (d) => d.made,
 };
 export type LifeParcel = Sealed<typeof PURPOSE_LIFE>;

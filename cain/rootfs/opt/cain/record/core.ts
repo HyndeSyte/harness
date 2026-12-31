@@ -11,6 +11,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { LATER_FILE, SURFACE_COLUMNS, SURFACE_FILE, linePrivate, lineProblem, markedPrivate, normalise, openTable, surfaceLines, tables, type SurfaceLine } from "../surface/export/lib.ts";
 import { changeThings, laterRows, LIFE_PATH, NO_LIFE, readLife, thingOpProblem, thingsOff, type Rows, type ThingOp } from "./things.ts";
+import { highestN, noIdRows } from "./things.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
 export const LINE_FIELDS = ["Area", "Theme", "Title", "Status", "Waits", "Done", "Move", "Asked"];
@@ -504,7 +505,7 @@ export const owedOf = (ids: string[]): Owed => ({ count: ids.length, items: ids.
 export const owedText = (o: Owed) => `a line on his site for ${o.items.join(", ")}${o.count > o.items.length ? ` and ${o.count - o.items.length} more` : ""}${o.why ? ` (${o.why})` : ""}`;
 
 export const thingsText = (o: Owed) => [o.count ? `${LIFE_PATH} has no thing, or one that says otherwise, for ${o.items.join(", ")}${o.count > o.items.length ? ` and ${o.count - o.items.length} more` : ""}` : "",
-  o.why ? (o.count ? `(${o.why})` : `${LIFE_PATH}: ${o.why}`) : ""].filter(Boolean).join(" ");
+  o.why ? (o.count ? `(${o.why})` : o.why.startsWith(LATER_FILE) ? o.why : `${LIFE_PATH}: ${o.why}`) : ""].filter(Boolean).join(" ");
 
 const linesOf = (text: string | null): SurfaceLine[] | null => {
   try { return text === null ? null : surfaceLines(text); } catch { return null; }
@@ -537,7 +538,8 @@ function standing(pending: string | null, surface: string | null, later: string 
 export function owedThings(life: string | null, pending: string | null, surface: string | null, later: string | null, at: Date): Owed | null {
   if (life === null) return null;
   const { list, fault } = readLife(life, at), ids = list ? thingsOff(list, standing(pending, surface, later)) : [];
-  return ids.length || fault ? { ...owedOf(ids), ...(fault ? { why: fault } : {}) } : null;
+  const bad = noIdRows(later), why = [fault, bad && `${LATER_FILE}: no item id on line ${bad}`].filter(Boolean).join("; ");
+  return ids.length || why ? { ...owedOf(ids), ...(why ? { why } : {}) } : null;
 }
 
 // The lines of closed items, to take off: only those of items this request itself closed (one more row in Done than
@@ -1589,6 +1591,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   // stops nothing: the thing ops are set aside. What the request itself writes must be a file his site takes whole.
   const thingOps = (req.ops ?? []).filter((o): o is ThingOp => o.op === "thing"), asked = thingOps.map((o) => ("item" in o ? o.item : "a new one"));
   let things: Owed | undefined, thingsLeft: string[] = [], lifeAside = "", made: string[] = [], none: string[] = [], unmarked: string[] = [];
+  let dropped: string[] = [];
   if (thingOps.length || [PENDING_PATH, SURFACE_FILE, LATER_FILE, LIFE_PATH].some((p) => writes.has(p))) {
     const was = safe(tree.read, LIFE_PATH), text = safe(current, LIFE_PATH), f = text === null ? { fault: NO_LIFE } : readLife(text, at);
     if (text !== null && writes.has(LIFE_PATH) && f.fault) return rejected(`${LIFE_PATH}: ${f.fault}`);
@@ -1600,15 +1603,18 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       const wasDone = doneCount(tree.read(PENDING_PATH)), done = doneCount(current(PENDING_PATH));
       const closed = (id: string) => !rows.open.has(id) && !rows.later?.has(id)
         && ((done.get(id) ?? 0) > (wasDone.get(id) ?? 0) || (rows.later !== null && !!rowsWere.later?.has(id)));
-      const c = changeThings(text, list, thingOps, closed, rows, at, MAX_BYTES);
+      const c = changeThings(text, list, thingOps, closed, rows, at, MAX_BYTES, was === null ? 0 : highestN(readLife(was, at).list));
       if ("rejected" in c) return rejected(c.rejected);
+      if ("conflict" in c) return conflict(c.conflict);
       if ("full" in c) lifeAside = `it is at its ${MAX_BYTES / 1000} KB limit`;
       else {
         const out = new Set(c.ended.map((id) => rows.later?.get(id)?.line).filter((n) => n !== undefined));
         if (out.size) writes.set(LATER_FILE, laterText!.split("\n").filter((_, i) => !out.has(i)).join("\n"));
         for (const id of c.ended) rows.later?.delete(id);
-        if (c.text !== undefined) { writes.set(LIFE_PATH, c.text); list = readLife(c.text, at).list!; }
-        ({ made, none, unmarked } = c);
+        const now = c.text === undefined ? f : readLife(c.text, at);
+        if (now.fault && !f.fault && thingOps.length) return rejected(`${LIFE_PATH}: ${now.fault}`);
+        if (c.text !== undefined) { writes.set(LIFE_PATH, c.text); list = now.list!; }
+        ({ made, none, dropped, unmarked } = c);
         const lack = unmarked.filter((u) => u.includes("("));   // why, when a mark was all it sent
         if (lack.length && !writes.size && !explicit && store === undefined && !setAside.length) return rejected(`changes nothing; no mark (shows): ${lack.join(", ")}`);
       }
@@ -1616,6 +1622,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       const row = new Set(changedBetween(origOpen, openRows(current(PENDING_PATH))).map((id) => id.toUpperCase()));
       thingsLeft = thingsOff(list, rows).filter((id) => row.has(id) || !off.has(id));
     }
+    // With a base it was that change or nothing: its sender would take "done" for changed.
+    if (lifeAside && thingOps.some((o) => "base" in o && o.base !== undefined)) return rejected(`${LIFE_PATH}: ${lifeAside}`);
     if (lifeAside) thingsLeft = [...new Set([...asked, ...thingsLeft])];
     if (thingsLeft.length) things = { ...owedOf(thingsLeft), ...(lifeAside ? { why: lifeAside } : {}) };
   }
@@ -1679,7 +1687,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     const left = new Set([...setAside, ...(owedLines(after, safe(current, SURFACE_FILE)) ?? []).filter((id) => row.has(id) || !was?.includes(id))]);
     if (left.size) owed = { ...owedOf([...left]), ...(setAside.length ? { why: aside } : {}) };
   }
-  const note = [off.note, none.length ? `${none.join(", ")}: no thing to end` : ""].filter(Boolean).join("; ");
+  const room = dropped.length && `let go to make room, ended long ago: ${dropped.slice(0, OWED_MAX).join(", ")}${dropped.length > OWED_MAX ? ` and ${dropped.length - OWED_MAX} more` : ""}`;
+  const note = [off.note, none.length ? `${none.join(", ")}: no thing to end` : "", room].filter(Boolean).join("; ");
   return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(things ? { things } : {}), ...(made.length ? { made } : {}), ...(unmarked.length ? { unmarked } : {}), ...(note ? { note } : {}) };
 }
 

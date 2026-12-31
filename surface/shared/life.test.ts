@@ -128,6 +128,17 @@ describe("his things", () => {
     const d = loose(); d.things[0].choice.opts[1] = deep(200_000); d.duties.push({ a: "farm", t: deep(200_000), how: "daily" });
     expect(cleanLife(d).left).toEqual(["things[0]: choice.opts[1]: not what belongs there", expect.stringMatching(/^duties\[1\]: t: /)]);
   });
+  test("a list from a newer home opens without the things this page has no word for, and counts them", async () => {
+    const { pi, one, inbox, boxes } = await set(), d = loose();
+    d.things[0].a = "boats"; d.things[1].who = "robot"; d.duties.push({ ...duty(), a: "boats" });
+    const road = { ...LIFE, problem: () => null, known: (x: Life) => x };   // a home that knows those words
+    const read = await openLife(one.privateKey, inbox, DEV, await sealed.seal(road, pi.privateKey, d, boxes, N));
+    expect(read).toEqual(life({ things: life().things.slice(2), more: 2 }));
+    // What is no word at all is still a fault, and home itself takes only the words it knows.
+    d.things[2].when = "Zebra time";
+    expect(await openLife(one.privateKey, inbox, DEV, await sealed.seal(road, pi.privateKey, d, boxes, N))).toBe("unreadable");
+    expect(cleanLife(d).left).toHaveLength(4);
+  });
   test("the record's own id and proof, and any field nobody decided on, are never sealed at any level", async () => {
     const d = loose();
     d.secret = "zebra"; d.duties[0].proof = "zebra";
@@ -171,6 +182,13 @@ describe("the size", () => {
     expect(sealed.bodyBytes(d).length).toBe(LIFE_BYTES_MAX);
     expect(fitLife(d)).toEqual(d);
     expect(lifeProblem(d)).toBeNull();
+  });
+  test("whether home takes taps is kept, counted in the size, and never anything but true", () => {
+    const d = life({ acts: true, things: Array.from({ length: 300 }, (_, i) => long(i)) }), out = fitLife(cleanLife(d).list);
+    expect([out.acts, lifeProblem(out)]).toEqual([true, null]);
+    expect(out.things.length).toBeLessThan(300);
+    expect(onlyKnownLife(d).acts).toBe(true);
+    for (const acts of [false, "yes", 1, null]) expect(lifeProblem({ ...life(), acts })).toBe("acts: not true or left out");
   });
   test("150 full things in plain letters all go", () => {
     const d = life({ things: Array.from({ length: 150 }, (_, i) => thing({ k: key(i), about: "a".repeat(160), can: "b".repeat(160), next: "c".repeat(90), mine: "d".repeat(90) })) });
