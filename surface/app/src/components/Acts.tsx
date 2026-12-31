@@ -128,7 +128,7 @@ function Days({ t, today, onDay: put }: { t: One; today: string; onDay: (day: st
       </View>
       {Platform.OS === "web" ? (
         <View style={styles.other}>
-          {createElement("label", { htmlFor: "back-on", style: { color: look.ink, fontFamily: "inherit" } }, <Say as="quiet">Another day</Say>)}
+          {createElement("label", { htmlFor: "back-on", style: { color: look.ink } }, <Say as="quiet">Another day</Say>)}
           <View style={styles.acts}>
             {createElement("input", {
               id: "back-on", type: "date", value: day, min: plusDays(today, 1), onChange: field, "data-testid": "day-field", "aria-describedby": no ? "day-no" : undefined,
