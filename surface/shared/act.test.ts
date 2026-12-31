@@ -1,7 +1,7 @@
 // A tap on his list (act.ts), against the examples in tests/fixtures/site-acts.json.
 import { describe, expect, test } from "bun:test";
 import EXAMPLES from "../../tests/fixtures/site-acts.json";
-import { ACT_BYTES, ACT_SAID, ACT_TEXT, ACT_WHY, type Act, ACTS, actProblem, type ActSet, actSet, actShown, signAct, stepMark } from "./act";
+import { ACT_BYTES, ACT_SAID, ACT_TEXT, ACT_WHY, type Act, ACTS, actProblem, type ActSet, actSet, actShown, signAct, STEP_NEXT, stepMark, unwritten } from "./act";
 import { deviceIdOf, verifyDeviceSig } from "./answer";
 import { canonical, fromBase64 } from "./canonical";
 import { lifeProblem, type Thing } from "./life";
@@ -42,6 +42,13 @@ test("a thing after any of them, a step or a pick among them, is one the page ta
     const { whom: _, ...was } = r.thing as Thing, now = Object.fromEntries(Object.entries({ ...was, ...r.gives.set, ...("end" in r.gives.set && r.gives.set.end ? { ended: EXAMPLES.today } : {}) }).filter(([, v]) => v !== null));
     expect(lifeProblem({ v: 1, made: "2026-11-11T15:00:00Z", tz: "UTC", things: [now], duties: [], more: 0 }), JSON.stringify(r)).toBeNull();
   }
+});
+
+test("the words a step leaves are told from a next step somebody wrote, those that fit and those that don't", () => {
+  const steps = EXAMPLES.rules.filter((r) => r.act.act === "step" && "set" in r.gives).map((r) => (r.gives as { set: ActSet }).set.next);
+  expect(new Set(steps.map((n) => n === STEP_NEXT))).toEqual(new Set([true, false]));
+  for (const next of steps) expect(unwritten(next), String(next)).toBe(true);
+  for (const next of ["Call a maker", "The big one", "Cain works out what comes after", "", undefined, null]) expect(unwritten(next), String(next)).toBe(false);
 });
 
 describe("the mark a step he did keeps", () => {

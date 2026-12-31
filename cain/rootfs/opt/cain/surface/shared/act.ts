@@ -92,7 +92,10 @@ export type ActNo = keyof typeof ACT_WHY;
 // The next step once he did his: what he did stays in it where that fits, and is never cut.
 const NEXT_MAX = 90; // life.ts
 export const STEP_NEXT = "Cain works out what comes next.";
-const afterStep = (did: string) => { const w = `Cain works out what comes after: ${did}`; return isText(w, NEXT_MAX) ? w : STEP_NEXT; };
+const AFTER = "Cain works out what comes after: ";
+const afterStep = (did: string) => { const w = AFTER + did; return isText(w, NEXT_MAX) ? w : STEP_NEXT; };
+/** Still the words a step he did left: nobody has written what comes next. */
+export const unwritten = (next: unknown) => typeof next === "string" && (next === STEP_NEXT || next.startsWith(AFTER));
 
 // What the act changes: the fields to set, null for one that goes. `today` is the day in the list's time zone. An undo is
 // not judged here: only home knows what the thing was before. No fields: nothing to write, Cain only hears of it.
@@ -116,7 +119,7 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (a.act !== "pick" || !t.choice) return { no: "option" };
   if (a.pick === "none") return { set: {} };
   const o = t.choice.opts[Number(a.pick)];
-  return o ? { set: { who: "cain", next: o.t, choice: null } } : { no: "option" };
+  return o ? { set: { who: "cain", next: o.t, choice: null, mine: null } } : { no: "option" };
 }
 
 /**
