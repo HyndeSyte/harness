@@ -181,7 +181,7 @@ export class SiteActs {
         return e;
       }
       if (o.state !== "conflict") return end(endOf(o));
-      if (t.act === "undo" || n >= ACT_TRIES) return end("changed");   // a later change is never taken back with it
+      if (t.act === "undo" || n >= ACT_TRIES) return end("changed");   // for an undo the keeper would say the same again
       k = { ...k, sent: undefined };
     }
   }
