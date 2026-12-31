@@ -48,7 +48,7 @@ const AGAIN = "again";                             // one()'s word that the next
 export interface Signer { key_id: string; sign: (bytes: Uint8Array) => string }
 // `for`: the devices the site's parcel may be sealed for. `n`, `at`: the last parcel's that the site took; 0 and "" for none,
 // and they move only on its 200, or past what its 409 names. `maybe`: it was never heard to take one, but one may be there.
-export interface CalendarKept { for: string[]; n: number; at: string; maybe?: boolean }
+export interface CalendarKept { for: string[]; n: number; at: string; maybe?: boolean; had?: number[] }   // had: life.ts
 // One may be there with no number known: noted so (`maybe`: before it goes to a site heard to take a calendar, and for
 // any site once a send may have got there, with its answer lost or an error after it was whole), or only who it was
 // sent for (Cain 0.35.21 wrote that and no more, and so does a send that hasn't got anywhere yet). The second counts

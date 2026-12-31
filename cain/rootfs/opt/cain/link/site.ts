@@ -211,7 +211,7 @@ export class SiteStore {
     try { b = bytesAt(path); } catch { return null; }
     if (!b) return { for: [], n: 0, at: "" };
     const f = parsed(b) as any;
-    return Array.isArray(f?.for) && f.for.every(isDeviceId) && Number.isSafeInteger(f.n) && f.n >= 0 && (f.at === "" || isMoment(f.at)) ? { for: f.for, n: f.n, at: f.at, ...(f.maybe === true ? { maybe: true } : {}) } : null;
+    return Array.isArray(f?.for) && f.for.every(isDeviceId) && Number.isSafeInteger(f.n) && f.n >= 0 && (f.at === "" || isMoment(f.at)) ? { for: f.for, n: f.n, at: f.at, ...(f.maybe === true ? { maybe: true } : {}), ...(Array.isArray(f.had) && f.had.length === 2 && f.had.every(Number.isSafeInteger) ? { had: f.had } : {}) } : null;
   }
   saveCalendarFor(k: CalendarKept): void { writeSecret(this.calendarForPath, JSON.stringify(k)); }
   saveDevices(d: Device[]): void { writeSecret(this.devicesPath, JSON.stringify(d)); }

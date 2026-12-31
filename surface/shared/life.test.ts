@@ -128,12 +128,31 @@ describe("his things", () => {
     const d = loose(); d.things[0].choice.opts[1] = deep(200_000); d.duties.push({ a: "farm", t: deep(200_000), how: "daily" });
     expect(cleanLife(d).left).toEqual(["things[0]: choice.opts[1]: not what belongs there", expect.stringMatching(/^duties\[1\]: t: /)]);
   });
+  test("a mark is judged on the entry as it goes, a thing's and a duty's: off alone and named, or as it was, and a field nobody decided on goes neither way", () => {
+    const bare = { ...thing(), cost: undefined, choice: undefined }, put = (t: object, d: object = {}) => cleanLife({ ...loose(), things: [{ ...bare, ...t }], duties: [{ ...duty(), ...d }] } as Loose);
+    const { list: { things: [clean], duties: [chore] } } = put({});
+    for (const [t, d, says] of [
+      [{ shows: "all", cost: " zebra\t" }, {}, /^things\[0\]: shows: all, on one with a cost$/], [{ shows: "all", about: "\n$4\u3000a zebra" }, {}, /^things\[0\]: shows: over a currency/], [{ shows: "zebra" }, {}, /^things\[0\]: shows: /], [{ shows: " all" }, {}, /^things\[0\]: shows: /],
+      [{}, { shows: "all", how: "\t\u20AC4\u00A0a zebra" }, /^duties\[0\]: shows: over a currency/], [{}, { shows: "zebra" }, /^duties\[0\]: shows: /], [{}, { shows: ["all"] }, /^duties\[0\]: shows: /],
+    ] as [Record<string, string>, Record<string, string>, RegExp][]) {
+      const { list, left } = put(t, d), words = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).filter(([f]) => f !== "shows").map(([f, v]) => [f, v.replace(/\s+/g, " ").trim()]));
+      expect(left).toEqual([expect.stringMatching(says)]);
+      expect([list.things, list.duties, list.more]).toEqual([[{ ...clean!, ...words(t) }], [{ ...chore!, ...words(d) }], 0]);
+    }
+    // A cost of only spaces is none, and a sum in a field that stays home is not in what goes.
+    const { list, left } = put({ shows: "all", cost: " \t ", zebra: "$4" }, { shows: "all", zebra: "$4" });
+    expect(left).toEqual([]);
+    expect([list.things, list.duties]).toEqual([[{ ...clean!, shows: "all" }], [{ ...chore!, shows: "all" }]]);
+  });
   test("a list from a newer home opens without the things this page has no word for, and counts them", async () => {
     const { pi, one, inbox, boxes } = await set(), d = loose();
     d.things[0].a = "boats"; d.things[1].who = "robot"; d.duties.push({ ...duty(), a: "boats" });
     const road = { ...LIFE, problem: () => null, known: (x: Life) => x };   // a home that knows those words
     const read = await openLife(one.privateKey, inbox, DEV, await sealed.seal(road, pi.privateKey, d, boxes, N));
-    expect(read).toEqual(life({ things: life().things.slice(2), more: 2 }));
+    expect(read).toEqual(life({ things: life().things.slice(2), more: 3 }));
+    // One duty with such a word, and nothing else.
+    const e = { ...loose(), duties: [duty(), { ...duty(), a: "boats" }] };
+    expect(await openLife(one.privateKey, inbox, DEV, await sealed.seal(road, pi.privateKey, e, boxes, N))).toEqual(life({ more: 1 }));
     // What is no word at all is still a fault, and home itself takes only the words it knows.
     d.things[2].when = "Zebra time";
     expect(await openLife(one.privateKey, inbox, DEV, await sealed.seal(road, pi.privateKey, d, boxes, N))).toBe("unreadable");

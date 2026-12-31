@@ -112,6 +112,7 @@ export const ACT_SAID = {
   gone: "It is no longer there",
   not: "That can't be done now",
   home: "Not saved at home",
+  lost: "Look at it, home can't tell if it was saved",
 } as const;
 export type ActSaid = keyof typeof ACT_SAID;
 export const ACT_SENDING = "Sending";
