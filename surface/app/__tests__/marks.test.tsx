@@ -484,7 +484,10 @@ test("no page, sheet or question draws a button of a tap when the list doesn't s
   }
 }, 120_000);
 test("while shut nothing says a thing that is held back was tapped: no waiting line, refusal, undo, notice or what he said to it", async () => {
-  const back = all.filter((t) => t.a === "health" || t.shows !== "all"), now = mockNow.getTime(), made = "9999";
+  // The choices have no last day near, or "none of these" would be over and say nothing anyway.
+  const things = all.map((t): Thing => (t.choice ? { ...t, by: undefined, choice: { ...t.choice, safe: "2027-02-01" } } : t));
+  mockLife = { ...LIFE, things };
+  const back = things.filter((t) => t.a === "health" || t.shows !== "all"), now = mockNow.getTime(), made = "9999";
   const kinds: ((t: Thing) => Partial<Kept>)[] = [
     () => ({ state: "waiting", sends: [] }),
     () => ({ state: "refused", why: "It changed since you looked" }),
