@@ -42,7 +42,8 @@ function sessionOf(text: string, tz: string): Session | "deleted" | null {
 }
 
 // The log, or why it can't be used; null when there is none.
-export function readMoves(dir: string, tz: string): Moves | string | null {
+// others is told how many entries are of a kind not named here, never which.
+export function readMoves(dir: string, tz: string, others?: (n: number) => void): Moves | string | null {
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return null;
   const index = readNoFollow(join(dir, "log.md"), FILE_MAX);
   if (typeof index === "string") return `log.md: ${index}`;
@@ -61,6 +62,7 @@ export function readMoves(dir: string, tz: string): Moves | string | null {
   }
   if (bad) return `${bad} of its session files can't be used`;
   all.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  others?.(all.filter((s) => !s.did).length);
   const last = all.find((s) => s.core)?.core;
   return { whole: whole as string, next: last ? ROUND[(ROUND.indexOf(last as Moves["next"]) + 1) % ROUND.length] : ROUND[0], did: all.flatMap((s) => (s.did ? [s.did] : [])).slice(0, DID_MAX) };
 }

@@ -51,7 +51,7 @@ async function setup(text: string | null = file()) {
   const make = () => new SiteLife({ ...base, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
     store: { calendarFor: () => store.lifeFor(), saveCalendarFor: (k) => store.saveLifeFor(k) },
     signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }),
-    read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), moves: (tz) => (s.moves === undefined ? null : readMoves(s.moves, tz)), tell: (l) => void told.push(l), hush: () => s.hush,
+    read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), moves: (tz, others) => (s.moves === undefined ? null : readMoves(s.moves, tz, others)), tell: (l) => void told.push(l), hush: () => s.hush,
     alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
   const life = make();
   const answers = (page: SiteLife, calendar?: any) => new SiteAnswers({ ...base, link: r.link as any, load: () => r.state(), store, life: page, calendar });
@@ -155,6 +155,23 @@ test("from empty: the list goes alone, then with his workouts at the next hand-o
   await x.look(x.life, MIN);
   expect((await x.open(one)).moves).toMatchObject({ whole: "2027-01-06", next: "C" });
   expect(new Set(x.s.sizes).size).toBe(1);
+  expect([x.logs.join("\n"), x.told.join("\n"), x.files()].filter((t) => PRIVATE.test(t))).toEqual([]);
+});
+
+test("entries of a kind it doesn't know are counted in the log once, never named, and hold nothing back", async () => {
+  const x = await setup(), one = await x.add(A), said = () => x.logs.filter((l) => /left out, of a kind/.test(l));
+  const a = session(1, "A", "2027-01-05"), gone = session(4, "Zebra", "2027-01-03", { Deleted: "__YES__" }), other = (n: number) => session(n, "Zebra", "2027-01-04");
+  x.s.moves = logAt("2027-01-05", [a, gone]);
+  await x.look();
+  expect(said()).toEqual([]);
+  logAt("2027-01-05", [a, gone, other(2)], x.s.moves);
+  for (let i = 0; i < 3; i++) await x.look(x.life, MIN);
+  expect(said()).toHaveLength(1);
+  expect(said()[0]).toContain("1 entry left out");
+  logAt("2027-01-05", [a, gone, other(2), other(3)], x.s.moves);
+  for (let i = 0; i < 3; i++) await x.look(x.life, MIN);
+  expect(said()).toHaveLength(2);
+  expect((await x.open(one)).moves!.did).toHaveLength(1);
   expect([x.logs.join("\n"), x.told.join("\n"), x.files()].filter((t) => PRIVATE.test(t))).toEqual([]);
 });
 

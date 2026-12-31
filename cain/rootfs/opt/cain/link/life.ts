@@ -74,7 +74,7 @@ export function listOf(text: string, key: Uint8Array, made: string): Life | stri
 export interface LifeDeps extends SenderDeps {
   read: () => Uint8Array | string;    // readLife
   keep: () => Uint8Array | null;      // the Pi-only key `k` is made with
-  moves?: (tz: string) => Moves | string | null; // moves.ts: his workouts, why they can't be read, or null with no log
+  moves?: (tz: string, others: (n: number) => void) => Moves | string | null; // moves.ts: his workouts, why they can't be read, or null with no log
   tell?: (line: string) => void;      // to Cain, who writes the file
 }
 
@@ -87,6 +87,7 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   private ends = false;   // an alarm ends once it can
   private moves: Moves | null = null;    // his workouts as last read whole
   private movesAt = "";   // the same as text, with what is wrong now
+  private others = 0;     // entries of a kind it doesn't know, as last logged
   private gap = "";       // what was wrong with the log at the last look
   constructor(d: LifeDeps) {
     super(d, PAGE);
@@ -122,7 +123,7 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   private workouts(text: string): boolean {
     let got: Moves | string | null | undefined, tz: string;
     try { tz = (JSON.parse(text) as { tz: string }).tz; new Intl.DateTimeFormat("en", { timeZone: tz }); } catch { return false; } // the list's own fault, said below
-    try { got = this.d.moves?.(tz); } catch { got = "an error of its own"; }
+    try { got = this.d.moves?.(tz, (n) => this.unknown(n)); } catch { got = "an error of its own"; }
     if (typeof got === "string") {
       const again = this.gap === got || this.movesAt === `!${got}`;
       this.gap = got;
@@ -137,6 +138,11 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
     this.movesAt = at;
     this.moves = typeof got === "object" ? got : null;
     return true;
+  }
+  // Said once for each count, so a new kind of workout never goes missing without a word.
+  private unknown(n: number): void {
+    if (n && n !== this.others) this.log(`the record's training log: ${n} ${n === 1 ? "entry" : "entries"} left out, of a kind it doesn't know`);
+    this.others = n;
   }
   // It can be used: the next fault is a new one.
   private well(): void {
