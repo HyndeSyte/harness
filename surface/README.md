@@ -506,7 +506,8 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   If the key is gone (Safari can clear it) or the device was removed, it offers set-up again.
   On an added computer whose approval the browser says his phone answered, one quiet card offers a key made there: a
   second set-up with its own Add it tap. The first goes on being used until his list has the new one, and stays on the
-  list until he removes it. Not offered again once he says no.
+  list until he removes it. Not offered again once he says no, or once home
+  says it wasn't added for any reason but its time running out: that is said with a Try again, until he leaves the page.
 - **A tap.** An ordinary choice is signed by the device key with no prompt; a strong one asks for Face ID or
   Windows Hello inside the tap itself (Safari needs that), its challenge the answer's own hash. Each goes to
   `POST /answers` from the app's own origin, as JSON with `X-Surface-Reset: answers` (set-up's post carries

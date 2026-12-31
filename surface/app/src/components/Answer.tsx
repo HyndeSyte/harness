@@ -1,6 +1,8 @@
 // Answering from the site, as drawn: the one-time set-up ("Set up this device"), a row's choice buttons and
 // its answer's line, "Clear these" for a choice several rows offer, and the lines of answers whose rows have
 // left. Plain words only; every control is at least 44 points tall (Press).
+import { usePathname } from "expo-router";
+import { useEffect, useRef } from "react";
 import { StyleSheet, View } from "react-native";
 import { batchGroups, gone, rowStatus, statusOf, type Enrollment, type Group } from "../answers";
 import { useAnswering, type Answering, type Move } from "../answering";
@@ -101,12 +103,20 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "
 export function MoveCard({ move: m, id = "answer" }: { move: Move; id?: string }) {
   const theme = useTheme();
   const busy = m.step === "busy";
+  // How it ended is said until he leaves this page: another over it, or this one gone.
+  const path = usePathname();
+  const here = useRef(path).current === path;
+  const told = !!m.told;
+  const left = m.left;
+  useEffect(() => (told && here ? left : undefined), [told, here, left]);
   return (
     <View role="group" aria-label="Make a key on this computer" testID={`${id}-move`} style={[styles.card, elevate(theme, 0)]}>
       <T variant="subhead" role="status" aria-live="polite" accessibilityLiveRegion="polite" testID={`${id}-move-line`}>
-        {m.step !== "waiting"
-          ? `This computer asks for your phone to approve. Make a key here, and ${m.key ?? "this computer"} is enough.`
-          : `${m.code ? "Check Discord: tap Add it on the card showing this same code." : "Your code shows here in a minute or two, to check against the card in Discord."} Everything works as before until you tap Add it.`}
+        {m.told
+          ? m.told.line
+          : m.step !== "waiting"
+            ? `This computer asks for your phone to approve. Make a key here, and ${m.key ?? "this computer"} is enough.`
+            : `${m.code ? "Check Discord: tap Add it on the card showing this same code." : "Your code shows here in a minute or two, to check against the card in Discord."} Everything works as before until you tap Add it.`}
       </T>
       {m.code ? (
         <T variant="title" style={styles.code} testID={`${id}-move-code`}>
@@ -118,14 +128,16 @@ export function MoveCard({ move: m, id = "answer" }: { move: Move; id?: string }
           {m.error}
         </T>
       ) : null}
-      {m.step === "waiting" ? null : (
+      {m.step === "waiting" || (m.told && !m.told.again) ? null : (
         <View style={styles.acts}>
-          <Press onPress={m.go} disabled={busy} label="Make a key here" testID={`${id}-move-go`} style={[styles.btn, { backgroundColor: theme.soft }]}>
-            <T variant="subheadStrong">{busy ? "Setting up…" : "Make a key here"}</T>
+          <Press onPress={m.go} disabled={busy} label={m.told ? "Try again" : "Make a key here"} testID={`${id}-move-go`} style={[styles.btn, { backgroundColor: theme.soft }]}>
+            <T variant="subheadStrong">{busy ? "Setting up…" : m.told ? "Try again" : "Make a key here"}</T>
           </Press>
-          <Press onPress={m.no} disabled={busy} label="Keep using my phone" testID={`${id}-move-no`} style={styles.btn}>
-            <T variant="subhead" color={theme.muted}>Keep using my phone</T>
-          </Press>
+          {m.told ? null : (
+            <Press onPress={m.no} disabled={busy} label="Keep using my phone" testID={`${id}-move-no`} style={styles.btn}>
+              <T variant="subhead" color={theme.muted}>Keep using my phone</T>
+            </Press>
+          )}
         </View>
       )}
     </View>

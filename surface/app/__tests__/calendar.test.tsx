@@ -1129,7 +1129,7 @@ describe("this device's copy", () => {
   afterEach(() => void (globalThis.fetch = real));
   const create = jest.fn(async () => null);
   beforeEach(() => void create.mockClear());
-  async function start(first: (seal: Awaited<ReturnType<typeof sealer>>) => Promise<Response | unknown>, listed = true, has = true, inbox = true, kept_: Record<string, string> = {}, held?: () => unknown, before?: Map<string, unknown>) {
+  async function start(first: (seal: Awaited<ReturnType<typeof sealer>>) => Promise<Response | unknown>, listed = true, has = true, inbox = true, kept_: Record<string, string> = {}, held?: () => unknown, before?: Map<string, unknown>, waits: StoredDevice | null = null) {
     const s = await sealer();
     const board = (on: boolean): Board => ({ ...toBoard(makeFixture(today)), answers: [], devices: on ? [{ id: ID, label: "Phone" }] : [], talk: { ...(inbox ? { inbox: s.inbox } : null), thread: [] } }) as Board;
     setBoard(today, board(listed));
@@ -1159,7 +1159,7 @@ describe("this device's copy", () => {
     const env: WebEnv = {
       credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} },
       ua: "Chrome", touchPoints: 0, standalone: false, ls,
-      store: { load: async () => (has ? device : null), save: async () => {}, clear: () => clearDevice(idb), keep: (c) => keepCalendar(idb, c), drop: (but) => dropCalendar(idb, but) },
+      store: { load: async () => (has ? device : null), save: async () => {}, clear: () => clearDevice(idb), keep: (c) => keepCalendar(idb, c), drop: (but) => dropCalendar(idb, but), next: waits ? { load: async () => waits, add: async (d) => d, take: async () => waits, drop: async () => null } : undefined },
     };
     render(<QueryClientProvider client={client}><AnsweringProvider env={env}><Grab />{page(<Days />)}</AnsweringProvider></QueryClientProvider>);
     await flush();
@@ -1621,6 +1621,19 @@ describe("this device's copy", () => {
     ahead = 0;
     const y = await start(async () => ({ status: 410 }));
     expect([text("heading"), y.asked.length]).toEqual(["Your calendar isn't here right now", 1]);
+  });
+  test("a new key that takes the old one's place is just added too: nothing is sealed to it yet, so it waits and asks every few seconds", async () => {
+    const box = await makeBoxPair();
+    const waits: StoredDevice = { id: "b".repeat(32), pair: box, box, credential: "Y3JlZC0y", code: "654 321", made: today.toISOString() };
+    const x = await start((s) => s.seal("Zebra walk", 5), true, true, true, {}, undefined, undefined, waits);
+    expect(shows("Zebra walk")).toBe(true);
+    x.answer.now = { status: 410 };
+    await act(async () => void x.client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b, devices: [...b.devices!, { id: waits.id, label: "Chrome on Windows" }] }));
+    await flush();
+    const q = x.client.getQueryCache().find({ queryKey: [...CALENDAR_KEY, waits.id] })!;
+    await waitFor(() => expect(q.state.fetchStatus).toBe("idle"));
+    expect(x.asked.at(-1)![1]).toEqual({ [DEVICE_HEADER]: waits.id });
+    expect([text("heading"), (q.observers[0].options.refetchInterval as (q: unknown) => number)(q)]).toEqual(["Your calendar isn't here yet", 5_000]);
   });
 
   test("a newer one another tab took counts from the next draw: the one here is hidden and the site is asked, each time", async () => {

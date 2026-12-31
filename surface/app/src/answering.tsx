@@ -79,8 +79,10 @@ export interface Move {
   code: string | null; // the code its card in Discord shows, while home holds this very one
   key?: string; // what answers on this computer. none: it has no name we know
   error: string | null;
+  told: { line: string; again: boolean } | null; // how it ended, said until he leaves the page. again: one Try again beside it
   go: () => void;
   no: () => void;
+  left: () => void; // he has left the page that said it
 }
 
 const noop = () => {};
@@ -117,9 +119,10 @@ const SEEN = "cain-answers-enrolled";
 const COMPUTER = "cain-answers-computer"; // the device id, and whether its row there says a computer
 const TIP = "cain-answers-home-tip";
 const SENT = "cain-answers-enroll-sent"; // the device whose kept enrollment has gone
-// Whether to offer a key made on this computer: "offer"; "sent", one waits for home; "held", home has shown it; "no", he
-// said no, here or in Discord. The other open tabs hear of each change, so they see the one that waits, and each takes it up
-// by its own board. One that hears nothing goes on with the old key, which home still takes.
+// Whether to offer a key made on this computer: "offer"; "sent", one waits for home; "no", never again: he said no here, or
+// it wasn't added, since home's word can't tell his No from another refusal. The other open tabs hear of each change, so they
+// see the one that waits, and each takes it up by its own board. One that hears nothing goes on with the old key, which home
+// still takes.
 const MOVE = "cain-answers-move";
 const OLD_FLOOR = "cain-calendar-floor";
 // An earlier version kept one number for the whole browser. Parcels are numbered by home's clock, the same for every device
@@ -134,6 +137,10 @@ function moveFloor(ls: Storage | null, id: string) {
 const KEYS: Partial<Record<string, string>> = { Windows: "Windows Hello", Mac: "Touch ID" };
 const keyHere = (env: WebEnv) => KEYS[systemOf(env.ua, env.touchPoints)];
 const ELSEWHERE = (key?: string) => `That key wasn't made on this computer, so it isn't used here. Try again and ${key ? `choose ${key}, not your phone` : "save it on this computer, not on your phone"}.`;
+const NOT_ADDED = (why?: string | null) => `The new key wasn't added, so nothing changed.${why ? ` Home says: ${why.replace(/\.$/, "")}.` : ""}`;
+// The start of a device's id, or all of it when another's starts the same: what the card that removes one names it by
+// (home's link/core.ts deviceTag).
+const tagOf = (id: string, all: { id: string }[]) => (all.some((d) => d.id !== id && d.id.slice(0, 8) === id.slice(0, 8)) ? id : id.slice(0, 8));
 const SETUP_FAILED: Record<Exclude<SetUpError["failure"], "elsewhere">, string> = {
   cancelled: "Set-up was cancelled. Tap Set up this device to try again.",
   nopasskey: "This browser can't make a passkey here. Answer in Discord instead.",
@@ -347,12 +354,19 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const key = keyHere(env);
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
+  const [told, setTold] = useState<Move["told"]>(null);
+  const left = useCallback(() => (setTold(null), setMoveError(null)), []);
   // Offered only when the browser says an approval was answered from somewhere else: a failed one says nothing of where.
-  const answeredBy = (cred: Credential | null) => {
-    const [where, was] = [whereIs(cred), get(env.ls, MOVE)];
-    if (where === "here" && was === "offer") mark(null);
-    if (where !== "elsewhere" || was || !env.store.next || !isComputer(env.ua, env.touchPoints)) return;
-    void (env.builtIn?.() ?? Promise.resolve(true)).then((can) => can && mark("offer"), noop);
+  // Nor does one by a key this browser no longer uses: the stored one is asked, since another tab may have changed it.
+  const answeredBy = (cred: Credential | null, by: string) => {
+    const where = whereIs(cred);
+    if (where === "unknown" || !env.store.next || !isComputer(env.ua, env.touchPoints)) return;
+    void Promise.all([env.builtIn?.() ?? true, env.store.load()]).then(([can, d]) => {
+      const was = get(env.ls, MOVE);
+      if (d?.credential !== by) return;
+      if (where === "here" && was === "offer") mark(null);
+      if (where === "elsewhere" && !was && can) mark("offer");
+    }, noop);
   };
   const goMove = () => {
     if (moving || next) return;
@@ -369,39 +383,43 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       })
       .finally(() => setMoving(false));
   };
-  useEffect(() => {
-    if (next && stands === "yours" && get(env.ls, MOVE) === "sent") mark("held");
-  }, [env, next, stands, mark]);
   // Over only by home's word: its result, or a board made too late for home to take it that doesn't name it. An old copy
   // settles nothing. With this device taken off the list, the new one is all there is, so it is taken up as it waits.
   const listed = !!next && !!devices?.some((d) => d.id === next.id);
-  const said = next ? board?.answers?.find((r) => r.nonce === next.nonce && r.state !== "applied")?.state : undefined;
+  const word = next ? board?.answers?.find((r) => r.nonce === next.nonce && r.state !== "applied") : undefined;
+  const said = word?.state;
+  const why = word?.why;
   const late = !!next && !!board && board.enrolling?.id !== next.id && Date.parse(board.madeAt) - Date.parse(next.made) >= ENROLL_TAKE_MS;
   const fate = !next ? null : listed ? "listed" : said || late ? "over" : removed ? "alone" : null;
   useEffect(() => {
     if (!next || !fate) return;
     if (fate === "over") {
       void env.store.next?.drop(next.id).catch(noop).then(() => {
-        const no = ["held", "no"].includes(get(env.ls, MOVE) ?? "") && said !== "expired"; // "no": another tab was first
+        // Only its time running out may be offered again, and not over a no from another tab.
+        const again = said === "expired" && get(env.ls, MOVE) !== "no";
         setNext(null);
-        setMoveError(no ? null : "The new key wasn't added, so nothing changed. You can try again.");
-        mark(no ? "no" : "offer");
+        setMoveError(again ? `${NOT_ADDED(why)} You can try again.` : null);
+        setTold(again ? null : { line: NOT_ADDED(why), again: true });
+        mark(again ? "offer" : "no");
       });
       return;
     }
     void env.store.next?.take(next.id).then((d) => {
       if (!d) return;
+      const [was, is] = [deviceRef.current?.id, d.id].map((id) => devices?.find((x) => x.id === id));
+      const twice = was && is && was.id !== is.id && was.label === is.label;
+      setTold(twice ? { line: `The key on this computer is in use now. Your list has ${is.label} more than once: this computer's old one is device ${tagOf(was.id, devices!)}. Ask Cain to remove it.`, again: false } : null);
       setNext(null);
       setDevice(d);
       flag(HAD, d.id);
       flag(SEEN, fate === "listed" ? d.id : null);
       mark(null);
     }, noop);
-  }, [env, next, fate, said, flag, mark]);
+  }, [env, next, fate, said, why, devices, flag, mark]);
   const move: Move | null =
-    phase !== "ready" || !(next || offer === "offer")
+    phase !== "ready" || !(next || told || offer === "offer")
       ? null
-      : { step: next ? "waiting" : moving ? "busy" : "offer", code: next && stands === "yours" ? next.code : null, key, error: moveError, go: goMove, no: () => mark("no") };
+      : { step: next ? "waiting" : moving ? "busy" : "offer", code: next && stands === "yours" ? next.code : null, key, error: moveError, told: next ? null : told, go: goMove, no: () => mark("no"), left };
 
   const startOver = useCallback(() => {
     if (deviceRef.current) forgetFloors(env.ls, deviceRef.current.id);
@@ -409,13 +427,14 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     forgetSeen(env.ls);
     setDevice(null);
     setNext(null);
+    left();
     mark(null);
     setError(null);
     setOwnSeen(null);
     flag(HAD, null);
     flag(SEEN, null);
     void env.store.clear();
-  }, [env, flag, mark]);
+  }, [env, flag, mark, left]);
 
   const choose = useCallback(
     (row: Row, index: number) => {
@@ -437,7 +456,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
         void asked
           .then(
             (cred) => {
-              answeredBy(cred);
+              answeredBy(cred, d.credential);
               const envelope = strongEnvelope(a, cred);
               if (!envelope) throw new Error("no passkey");
               add([entry]);

@@ -15,7 +15,8 @@ import { toBoard, type Board, type Row } from "../src/snapshot";
 // Answering from the site, as he sees it on Needs you and Home: set-up once, a row's buttons, its line,
 // Clear these, and the taps (a strong one asks for the passkey inside the tap itself).
 const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: jest.fn(() => true) };
-jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
+let mockPath = "/";
+jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => ({}), usePathname: () => mockPath, Redirect: () => null }));
 let mockState: BoardState;
 // The board and the app's one clock (a row reads only the clock: useNow).
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
@@ -781,7 +782,7 @@ describe("the real provider", () => {
   const listing = (...ids: string[]) => ({ devices: ids.map((id) => ({ id, label: "Chrome on Windows" })) });
   const PHONE = { ua: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36", touchPoints: 5 };
   const TABLET = { ua: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", touchPoints: 5 };
-  const NOT_ADDED = "The new key wasn't added, so nothing changed. You can try again.";
+  beforeEach(() => void (mockPath = "/"));
 
   test.each<[string, string | null | Error, Partial<WebEnv>, boolean]>([
     ["his phone answered", "cross-platform", {}, true],
@@ -827,7 +828,7 @@ describe("the real provider", () => {
     const strong = JSON.parse(posts()[2][1].body as string).answer.nonce;
     // No result of the set-up is needed: his list is what counts.
     await x.show({ ...listing(x.first.id, next.id), enrolling: null, answers: [{ nonce: strong, state: "refused", why: "Not applied" }] });
-    expect([x.kept, x.has("answer-move"), x.has("answer-setup"), x.ls.getItem(MOVE)]).toEqual([{ this: next, next: null }, false, false, null]);
+    expect([x.kept, x.has("answer-move-go"), x.has("answer-setup"), x.ls.getItem(MOVE)]).toEqual([{ this: next, next: null }, false, false, null]);
     expect(JSON.parse(x.ls.getItem(PENDING_KEY)!)).toEqual(expect.arrayContaining(sent));
     await x.approve();
     expect(x.askedFor()).toBe("new-1");
@@ -844,24 +845,107 @@ describe("the real provider", () => {
     expect([posts().length, x.kept]).toEqual([0, { this: x.first, next: null }]);
   });
 
-  test("how it ends without him adding it", async () => {
-    const later = (d: Date, min: number) => new Date(d.getTime() + min * 60_000).toISOString();
-    for (const [held, end, offered] of [[true, "refused", false], [true, "expired", true], [false, "refused", true], [false, "late", true], [true, "late", false]] as const) {
-      const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
-      await x.go();
-      const { id, code, nonce = "" } = x.kept.next!;
-      const made = x.now();
-      if (held) await x.show({ madeAt: later(made, 1), enrolling: { id, code } });
-      await x.show({ madeAt: later(made, 11), enrolling: null }); // home could still take it: nothing is dropped
-      await x.show({ madeAt: later(made, 20), enrolling: { id, code } }); // nor while home names it
-      if (!held) x.ls.setItem(MOVE, "sent");
-      expect(x.kept.next?.id).toBe(id);
-      await x.show(end === "late" ? { madeAt: later(made, 13), enrolling: null } : { enrolling: null, answers: [{ nonce, state: end, why: null }] });
-      expect([held, end, x.kept, x.has("answer-move-go")]).toEqual([held, end, { this: x.first, next: null }, offered]);
-      if (offered) expect(text("answer-move-error")).toBe(NOT_ADDED);
-      cleanup();
-      fetchMock.mockClear();
-    }
+  const later = (d: Date, min: number) => new Date(d.getTime() + min * 60_000).toISOString();
+  test.each<[string, boolean, string | null, string | null, string | null]>([
+    ["his No in Discord, seen waiting or not", true, "refused", "you said No in Discord", null],
+    ["a No while the page was hidden", false, "refused", "you said No in Discord", null],
+    ["no room", false, "refused", "10 devices are already added", null],
+    ["no reason given", false, "refused", null, null],
+    ["no word of it from home in time", false, null, null, null],
+    ["no word of it, once seen waiting", true, null, null, null],
+    ["its time ran out", true, "expired", "the card in Discord wasn't answered in time.", "offer"],
+  ])("how it ends without him adding it: %s", async (_, held, state, why, mark) => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    await x.go();
+    const { id, code, nonce = "" } = x.kept.next!;
+    const made = x.now();
+    if (held) await x.show({ madeAt: later(made, 1), enrolling: { id, code } });
+    await x.show({ madeAt: later(made, 11), enrolling: null }); // home could still take it: nothing is dropped
+    if (held) await x.show({ madeAt: later(made, 20), enrolling: { id, code } }); // nor while home names it
+    expect(x.kept.next?.id).toBe(id);
+    await x.show(state ? { enrolling: null, answers: [{ nonce, state: state as "refused", why }] } : { madeAt: later(made, 13), enrolling: null });
+    expect([x.kept, x.ls.getItem(MOVE)]).toEqual([{ this: x.first, next: null }, mark ?? "no"]);
+    const line = `The new key wasn't added, so nothing changed.${why ? ` Home says: ${why.replace(/\.$/, "")}.` : ""}`;
+    if (mark) return expect([text("answer-move-error"), x.has("answer-move-no")]).toEqual([`${line} You can try again.`, true]);
+    expect([text("answer-move-line"), text("answer-move-go"), x.has("answer-move-no"), x.has("answer-move-error")]).toEqual([line, "Try again", false, false]);
+    // Until he leaves the page: another over it, and back. Then never offered, whatever answers.
+    mockPath = "/days";
+    await x.show({});
+    mockPath = "/";
+    await x.show({});
+    await x.approve();
+    expect([x.has("answer-move"), x.ls.getItem(MOVE)]).toEqual([false, "no"]);
+  });
+
+  test("Try again after a refusal: one he cancels keeps the line, and one that goes waits like the first", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    await x.go();
+    await x.show({ enrolling: null, answers: [{ nonce: x.kept.next!.nonce!, state: "refused", why: null }] });
+    x.create.mockRejectedValueOnce(new DOMException("no", "NotAllowedError"));
+    await x.go();
+    expect([text("answer-move-line"), text("answer-move-error"), text("answer-move-go")]).toEqual(["The new key wasn't added, so nothing changed.", "Cancelled. Nothing changed.", "Try again"]);
+    await x.go();
+    expect([x.has("answer-move-go"), text("answer-move-line"), x.ls.getItem(MOVE)]).toEqual([false, expect.stringContaining("Everything works as before"), "sent"]);
+  });
+
+  test("Try again in one tab: the other, still saying it wasn't added, says one waits now", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" }, 2);
+    const heard = async () => (act(() => void window.dispatchEvent(new StorageEvent("storage", { key: MOVE, newValue: x.ls.getItem(MOVE) }))), await flush());
+    await x.go();
+    await heard();
+    await x.show({ enrolling: null, answers: [{ nonce: x.kept.next!.nonce!, state: "refused", why: null }] });
+    expect(x.has("answer-move-go", 1)).toBe(true);
+    await x.go();
+    await heard();
+    expect([x.has("answer-move-go", 1), within(x.drawn[1].container).getByTestId("answer-move-line").textContent]).toEqual([false, expect.stringContaining("Everything works as before")]);
+  });
+
+  test("a refusal that comes while he is on another page waits for him on this one", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    await x.go();
+    mockPath = "/days";
+    await x.show({ enrolling: null, answers: [{ nonce: x.kept.next!.nonce!, state: "refused", why: null }] });
+    mockPath = "/";
+    await x.show({});
+    expect(text("answer-move-go")).toBe("Try again");
+  });
+
+  test("after a refusal, a page opened again says nothing and offers nothing", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    await x.go();
+    await x.show({ enrolling: null, answers: [{ nonce: x.kept.next!.nonce!, state: "refused", why: null }] });
+    expect(x.has("answer-move-go")).toBe(true);
+    cleanup();
+    const y = await computer("cross-platform", {}, { [MOVE]: x.ls.getItem(MOVE)! });
+    await y.approve();
+    expect(y.has("answer-move")).toBe(false);
+  });
+
+  test("its time ran out here, after he said no in another tab: his no stands", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    await x.go();
+    x.ls.setItem(MOVE, "no");
+    await x.show({ enrolling: null, answers: [{ nonce: x.kept.next!.nonce!, state: "expired", why: null }] });
+    expect(x.ls.getItem(MOVE)).toBe("no");
+  });
+
+  test.each<[string, (old: string) => { id: string; label: string }[], (old: string) => string | null]>([
+    ["by its tag", (id) => [{ id, label: "Chrome on Windows" }], (id) => id.slice(0, 8)],
+    ["by all of its id, when another's starts the same", (id) => [{ id, label: "Chrome on Windows" }, { id: id.slice(0, 8) + (id.endsWith("0".repeat(8)) ? "1" : "0").repeat(8), label: "Safari on iPad" }], (id) => id],
+    ["not at all, when its label tells it apart", (id) => [{ id, label: "Edge on Windows" }], () => null],
+    ["not at all, when it is off the list", () => [], () => null],
+  ])("once the new one is in use, the old one is named: %s", async (_, others, tag) => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    await x.go();
+    const next = x.kept.next!;
+    await x.show({ devices: [...others(x.first.id), { id: next.id, label: "Chrome on Windows" }] });
+    expect(x.kept.this).toBe(next);
+    const want = tag(x.first.id);
+    if (!want) return expect(x.has("answer-move")).toBe(false);
+    expect([text("answer-move-line"), x.has("answer-move-go")]).toEqual([`The key on this computer is in use now. Your list has Chrome on Windows more than once: this computer's old one is device ${want}. Ask Cain to remove it.`, false]);
+    mockPath = "/days";
+    await x.show(listing(x.first.id, next.id));
+    expect(x.has("answer-move")).toBe(false);
   });
 
   test("the old one taken off his list while the new one waits: the new one goes on alone", async () => {
@@ -881,7 +965,8 @@ describe("the real provider", () => {
     expect([x.has("answer-move-go", 1), x.has("answer-move-line", 1)]).toEqual([false, true]);
     await x.show(listing(x.first.id, next.id), [x.drawn[0]]);
     await x.approve(1);
-    expect([x.kept.this, x.askedFor()]).toEqual([next, "cred-1"]);
+    // His phone answered for the old one, which this browser no longer uses: nothing is offered for it.
+    expect([x.kept.this, x.askedFor(), x.ls.getItem(MOVE)]).toEqual([next, "cred-1", null]);
     const strong = JSON.parse(posts().at(-1)![1].body as string).answer.nonce;
     await x.show({ ...listing(x.first.id, next.id), answers: [{ nonce: strong, state: "refused", why: null }] }, [x.drawn[1]]);
     await x.approve(1);
