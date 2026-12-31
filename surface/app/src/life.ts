@@ -7,6 +7,7 @@
 // is only "needs a look" and health isn't named at all; neither is ever read aloud. On Load health is counted, and none of
 // it is named.
 import { AREAS, type Duty, type Life, type Step, type Thing } from "../../shared/life";
+import { worksItOut } from "../../shared/act";
 import type { MailOwed, Matter } from "../../shared/mail";
 import { plusDays } from "./calendar";
 import type { AreaId } from "./look";
@@ -73,6 +74,8 @@ export function dayLines(t: One, today: string): string[] {
 export const bindLine = (t: One, today: string): string | null => dayLines(t, today).slice(0, (bindDay(t) ?? today) < today ? 2 : 1).join(". ") || null;
 // Only for a thing that is aside. Any other has no such line.
 export const backLine = (t: One, today: string) => (!isAside(t, today) ? null : t.back ? `Back ${onDay(t.back, today)}` : "No date yet");
+// Right after his tap: he did his part, and Cain hasn't read it yet.
+const ON_CAIN = "Waiting on Cain";
 // Whose move it is, with what the move is when the record has it.
 export function moveLine(t: One, today: string): string {
   if (t.end) return `${t.end === "done" ? "Done" : "Let go"}${t.ended ? ` ${onDay(t.ended, today)}` : ""}`;
@@ -80,31 +83,33 @@ export function moveLine(t: One, today: string): string {
   if (back) return back;
   if (t.who === "wait") return `Waiting on ${t.whom ?? "someone else"}`;
   if (t.told && t.cut !== "shut") return "You said none of these. Cain has been told.";
-  return t.who === "cain" ? "Cain is on it" : (t.mine ?? t.next ?? "Yours");
+  return t.who === "cain" ? (worksItOut(t) ? ON_CAIN : "Cain is on it") : (t.mine ?? t.next ?? "Yours");
 }
 
 // --- A thing with steps ---------------------------------------------------------------------------------------
 // Only a thing that is whole here has them (src/sums.ts takes them off with the rest).
 export const nowStep = (t: One) => (t.cut ? undefined : t.steps?.find((s) => s.s === "now"));
-export type Turn = "his" | "cain" | "waits";
-export const turnOf = (t: One): Turn => (t.who === "wait" ? "waits" : t.who === "cain" || t.told ? "cain" : "his");
-export const turnLine = (t: One) => ({ his: "Your move", cain: "Cain has it", waits: `Waiting on ${t.whom ?? "someone else"}` })[turnOf(t)];
+// "still" is no one's: the thing is over, or put off.
+export type Turn = "his" | "cain" | "waits" | "still";
+export const turnOf = (t: One, today: string): Turn => (t.end || isAside(t, today) ? "still" : t.who === "wait" ? "waits" : t.who === "cain" || t.told ? "cain" : "his");
+export const turnLine = (t: One, today: string) => ({ his: "Your move", cain: t.told || worksItOut(t) ? ON_CAIN : "Cain has it", waits: `Waiting on ${t.whom ?? "someone else"}`, still: moveLine(t, today) })[turnOf(t, today)];
 export const movedLine = (t: One, today: string) => (t.moved ? `Last moved ${onDay(t.moved, today)}` : null);
 export const stepNote = (s: Step, today: string) => [s.on && Cap(onDay(s.on, today)), s.note].filter(Boolean).join(". ") || null;
 // What a screen reader hears for the mark: where it is and whose move, which the eye has from the colour.
-export function stepSay(t: One, i = (t.steps ?? []).findIndex((s) => s.s === "now")): string {
+export function stepSay(t: One, today: string, i = (t.steps ?? []).findIndex((s) => s.s === "now")): string {
   const all = t.steps?.length ?? 0;
-  if (i < 0) return "Every step is done";
+  const turn = turnOf(t, today);
+  const how = turn === "his" ? "needs you" : turn === "still" ? (t.end === "done" ? "the whole thing is done" : t.end ? "let go" : "set aside") : turnLine(t, today).replace("Waiting", "waiting");
+  if (i < 0) return `Every step is done, ${how}`;
   const s = t.steps![i].s;
-  const how = s !== "now" ? s : { his: "needs you", cain: "Cain has it", waits: `waiting on ${t.whom ?? "someone else"}` }[turnOf(t)];
-  return `Step ${i + 1} of ${all}, ${how}`;
+  return `Step ${i + 1} of ${all}, ${s === "now" || (s === "later" && t.end) ? how : s}`;
 }
-const TURNS: readonly Turn[] = ["his", "cain", "waits"];
+const TURNS: readonly Turn[] = ["his", "cain", "waits", "still"];
 // The big ones, those that need him first. Never health, whose name isn't said on this page.
 export const bigOnes = (things: readonly One[], today: string) =>
   things
     .filter((t) => !t.cut && !!t.steps && t.a !== "health" && isOpen(t) && !isAside(t, today))
-    .sort((a, b) => TURNS.indexOf(turnOf(a)) - TURNS.indexOf(turnOf(b)) || byPress(today)(a, b));
+    .sort((a, b) => TURNS.indexOf(turnOf(a, today)) - TURNS.indexOf(turnOf(b, today)) || byPress(today)(a, b));
 
 export const TIMES = [
   { id: "now", name: "Now" },

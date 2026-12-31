@@ -93,7 +93,7 @@ export type ActNo = keyof typeof ACT_WHY;
 const NEXT_MAX = 90; // life.ts
 export const STEP_NEXT = "Cain works out what comes next.";
 const AFTER = "Cain works out what comes after: ";
-const afterStep = (did: string) => { const w = `${AFTER}${did}`; return isText(w, NEXT_MAX) ? w : STEP_NEXT; };
+export const afterStep = (did: string) => { const w = `${AFTER}${did}`; return isText(w, NEXT_MAX) ? w : STEP_NEXT; };
 /** Whether its next step is still the words his tap left there: Cain has yet to say what comes next, and whose it is. */
 export const worksItOut = (t: Pick<Thing, "who" | "next">): boolean => t.who === "cain" && (t.next === STEP_NEXT || !!t.next?.startsWith(AFTER));
 

@@ -176,7 +176,7 @@ describe("on the pages", () => {
     expect(screen.getByTestId("step").textContent).toContain(t.next);
     await said("tap-line", "You did that. Cain works out what comes next.");
     expect([screen.queryByTestId("act-step"), screen.queryByTestId("act-back"), screen.queryByTestId("step")]).toEqual([null, null, null]);
-    expect(screen.getByTestId("thing-move").textContent).toBe("Cain is on it");
+    expect(screen.getByTestId("thing-move").textContent).toBe("Waiting on Cain");
     click("tap-undo");
     await waitFor(() => expect(screen.getByTestId("act-step")).toBeTruthy(), { timeout: 5000 });
   }, 20_000);

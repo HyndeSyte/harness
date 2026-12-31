@@ -1,29 +1,32 @@
 // A big thing's steps: as one bar in a list, and one under the other on its own sheet. Filled is done, yellow is his move,
-// dotted is someone else's, and an outline is still to come. Whose move it is comes from the thing, so no two places differ.
+// dotted is someone else's, and an outline is still to come, or no one's now. Whose move it is comes from the thing, so no two places differ.
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import type { Step } from "../../../shared/life";
-import { type Look, useLook } from "../look";
+import { day, type Look, useLook } from "../look";
 import { bigOnes, movedLine, nowStep, type One, stepNote, stepSay, turnLine, turnOf } from "../life";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { Say } from "./Say";
 
+// Home's gold in the dark is too near the yellow of his move, which stands right beside it here and nowhere else.
+const tone = (t: One, look: Look) => (t.a === "home" ? day.area.home : look.area[t.a]);
 // The yellow alone is too pale on white, so it has the outline of a control there.
-const paint = (t: One, s: Step, look: Look) => {
-  if (s.s === "done") return { backgroundColor: look.area[t.a], borderColor: look.area[t.a] };
-  if (s.s === "later") return { borderColor: look.edge };
-  const turn = turnOf(t);
-  return turn === "his" ? { backgroundColor: look.sun, borderColor: look.dark ? look.sun : look.edge } : { borderColor: look.area[t.a], borderWidth: 2, borderStyle: turn === "waits" ? ("dotted" as const) : ("solid" as const) };
+const his = (look: Look) => ({ backgroundColor: look.sun, borderColor: look.dark ? look.sun : look.edge });
+const paint = (t: One, s: Step, look: Look, today: string) => {
+  const color = tone(t, look), turn = turnOf(t, today);
+  if (s.s === "done") return { backgroundColor: color, borderColor: color };
+  if (s.s === "later" || turn === "still") return { borderColor: look.edge };
+  return turn === "his" ? his(look) : { borderColor: color, borderWidth: 2, borderStyle: turn === "waits" ? ("dotted" as const) : ("solid" as const) };
 };
 
-function Turn({ t }: { t: One }) {
+function Turn({ t, today }: { t: One; today: string }) {
   const look = useLook();
-  const turn = turnOf(t);
+  const turn = turnOf(t, today);
   return (
-    <View style={[styles.pill, turn === "his" ? { backgroundColor: look.sun, borderColor: look.sun } : turn === "waits" ? { borderColor: look.edge, borderStyle: "dotted" } : { backgroundColor: look.soft, borderColor: look.soft }]}>
+    <View style={[styles.pill, turn === "his" ? his(look) : { borderColor: look.edge, borderStyle: turn === "waits" ? "dotted" : "solid" }]} testID="turn">
       <Say as="small" color={turn === "his" ? look.onSun : look.ink}>
-        {turnLine(t)}
+        {turnLine(t, today)}
       </Say>
     </View>
   );
@@ -37,18 +40,18 @@ export function BigOnes({ things, today, two, onThing }: { things: readonly One[
   const one = (t: One, i: number) => {
     const now = nowStep(t);
     const next = now ? `Next: ${now.t}` : "Every step is done";
-    const moved = turnOf(t) === "waits" ? movedLine(t, today) : null;
+    const moved = turnOf(t, today) === "waits" ? movedLine(t, today) : null;
     return (
-      <Press key={t.k} onPress={() => onThing(t)} label={[t.t, stepSay(t), now && next, moved].filter(Boolean).join(". ")} style={[styles.one, i ? { borderTopWidth: 1, borderColor: look.line } : null]} testID={`big-${t.k}`}>
+      <Press key={t.k} onPress={() => onThing(t)} label={[t.t, stepSay(t, today), now && next, moved].filter(Boolean).join(". ")} style={[styles.one, i ? { borderTopWidth: 1, borderColor: look.line } : null]} testID={`big-${t.k}`}>
         <View style={styles.name}>
           <Say as="ask" style={styles.title}>
             {t.t}
           </Say>
-          {now ? <Turn t={t} /> : null}
+          <Turn t={t} today={today} />
         </View>
         <View style={styles.bar} testID="bar">
           {t.steps!.map((s, n) => (
-            <View key={n} style={[styles.part, paint(t, s, look)]} testID={`part-${s.s}`} />
+            <View key={n} style={[styles.part, paint(t, s, look, today)]} testID={`part-${s.s}`} />
           ))}
         </View>
         <Say as="quiet" color={look.mute}>
@@ -83,18 +86,18 @@ export function Steps({ t, today, children }: { t: One; today: string; children?
   const cut = on < 0 ? steps.length : on + 1;
   const row = (s: Step, i: number) => {
     const note = stepNote(s, today);
-    const mark = paint(t, s, look);
+    const mark = paint(t, s, look, today);
     const last = i === steps.length - 1;
     return (
       <View key={i} style={styles.row} testID={`step-${i + 1}`}>
         <View style={styles.rail}>
-          <View role="img" aria-label={stepSay(t, i)} style={[styles.ring, mark]}>
-            {s.s === "done" ? <Icon name="tick" size={14} color={look.bg} /> : s.s === "now" && turnOf(t) === "his" ? <Say as="small" color={look.onSun} aria-hidden style={styles.bang}>!</Say> : null}
+          <View role="img" aria-label={stepSay(t, today, i)} style={[styles.ring, mark]}>
+            {s.s === "done" ? <Icon name="tick" size={14} color={look.bg} /> : s.s === "now" && turnOf(t, today) === "his" ? <Say as="small" color={look.onSun} aria-hidden style={styles.bang}>!</Say> : null}
           </View>
-          {last ? null : <View style={[styles.join, { backgroundColor: look.line }]} />}
+          {last ? null : <View style={[styles.join, { backgroundColor: look.edge }]} testID="join" />}
         </View>
         <View style={[styles.words, last || i === on ? null : styles.apart]}>
-          <Say as={s.s === "now" ? "strong" : "read"} color={s.s === "later" ? look.mute : look.ink}>
+          <Say as={s.s === "now" && !t.end ? "strong" : "read"} color={s.s === "later" ? look.mute : look.ink}>
             {s.t}
           </Say>
           {note ? (
@@ -110,7 +113,7 @@ export function Steps({ t, today, children }: { t: One; today: string; children?
     <View style={styles.steps} testID="steps">
       {steps.slice(0, cut).map(row)}
       <View key="acts" style={styles.row}>
-        <View style={on < 0 ? null : styles.rail}>{on < 0 || on === steps.length - 1 ? null : <View style={[styles.join, { backgroundColor: look.line }]} />}</View>
+        <View style={on < 0 ? null : styles.rail}>{on < 0 || on === steps.length - 1 ? null : <View style={[styles.join, { backgroundColor: look.edge }]} testID="join" />}</View>
         <View style={[styles.words, styles.acts]}>{children}</View>
       </View>
       {steps.slice(cut).map((s, i) => row(s, cut + i))}

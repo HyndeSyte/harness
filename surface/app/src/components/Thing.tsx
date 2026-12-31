@@ -3,11 +3,12 @@
 import { usePathname, useRouter } from "expo-router";
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
+import { afterStep, saysSame, worksItOut } from "../../../shared/act";
 import { todayAt } from "../calendar";
 import { useNow } from "../data";
 import { hasStep } from "../act-say";
 import { useActs } from "../acts";
-import { AREA_NAMES, dayLines, facts, isAside, isUp, movedLine, moveLine, nowStep, turnLine, turnOf } from "../life";
+import { AREA_NAMES, dayLines, facts, isUp, movedLine, moveLine, nowStep, turnLine, turnOf } from "../life";
 import { useThings } from "../life-now";
 import { isLocked, useLock } from "../lock";
 import { useLook } from "../look";
@@ -47,15 +48,16 @@ export function ThingSheet({ k }: { k: string }) {
   const whole = `/part/${t.a}` as const;
   // Its next step stands right over the button that says he did it (ThingActs), so it isn't said a second time here.
   const step = acts.on && !isBlind(t) && hasStep(t, today);
-  // With steps, the one that is on says what the move is. The same in other words is one tap down, with the background.
+  // With steps, the one that is on says what the move is. His part or the next step in other words is no repeat: it may be the smaller
+  // thing his tap is about, so it stays in sight.
   const steps = !isBlind(t) && !!t.steps, on = nowStep(t)?.t;
   const line = moveLine(t, today);
-  const move = on && !t.end && !isAside(t, today) && turnOf(t) === "his" ? turnLine(t) : line;
+  const inSteps = (says?: string) => saysSame(says, on) || (steps && worksItOut(t) && t.steps!.some((s) => s.s === "done" && saysSame(says, afterStep(s.t))));
+  const move = steps && turnOf(t, today) === "his" && (on || !(t.mine ?? t.next)) ? turnLine(t, today) : line;
   // Said in sight where he would ask it: of a thing with steps, and of one that waits on someone else.
   const moved = !isBlind(t) && !t.end && (steps || t.who === "wait") ? movedLine(t, today) : null;
-  const up = (label: string) => isUp(label) && !(on && (label === "Your part" || label === "Next step"));
-  const known = facts(t, today, move).filter(([label, text]) => text !== on && (label !== "Next step" || !step || !!on) && (label !== "Last moved" || !moved));
-  const behind = isBlind(t) ? [] : known.filter(([label]) => !up(label));
+  const known = facts(t, today, move).filter(([label, text]) => !inSteps(text) && (label !== "Next step" || !step) && (label !== "Your part" || !saysSame(text, t.next)) && (label !== "Last moved" || !moved));
+  const behind = isBlind(t) ? [] : known.filter(([label]) => !isUp(label));
   const choose = t.choice && !t.end && path !== `/decide/${k}` ? t.choice.q : null;
   const fact = ([label, text]: [string, string]) => (
     <View key={label} style={[styles.fact, { borderColor: look.line }]}>
@@ -86,12 +88,12 @@ export function ThingSheet({ k }: { k: string }) {
       {t.about ? <Say style={styles.gap}>{t.about}</Say> : null}
       {steps ? (
         <Steps t={t} today={today}>
-          <ThingActs t={t} today={today} under={!!on} />
+          <ThingActs t={t} today={today} under={inSteps(t.next)} />
         </Steps>
       ) : (
         <ThingActs t={t} today={today} />
       )}
-      {known.filter(([label]) => up(label)).map(fact)}
+      {known.filter(([label]) => isUp(label)).map(fact)}
       {behind.length ? (
         <View style={styles.gap}>
           <OpenRow name="More about it" line={more ? "Hide" : "Show"} label="More about it" expanded={more} last onPress={() => setMore(!more)} testID="thing-more" />

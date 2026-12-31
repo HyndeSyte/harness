@@ -57,7 +57,7 @@ export const night: Look = {
   onSun: "#10243a",
   act: "#ffc233",
   onAct: "#10243a",
-  area: { family: "#4a93e8", work: "#e06a3c", farm: "#1fa87a", money: "#9085e9", home: "#94660f", self: "#db6390", health: "#a3b4c4", cain: "#a3b4c4" },
+  area: { family: "#4a93e8", work: "#e06a3c", farm: "#1fa87a", money: "#9085e9", home: "#c98500", self: "#db6390", health: "#a3b4c4", cain: "#a3b4c4" },
 };
 export const useLook = (): Look => (useColorScheme() === "dark" ? night : day);
 
