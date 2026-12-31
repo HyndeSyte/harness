@@ -6,7 +6,7 @@ import { createElement, useContext, useRef, useState, type ReactNode, type Ref }
 import { Platform, StyleSheet, View, type HostInstance } from "react-native";
 import type { ActOn } from "../../../shared/act";
 import { canUndo, type Kept } from "../act-keep";
-import { dayNo, FAILED, isFresh, named, OFFER, offered, rowOffer, soon, tapLine } from "../act-say";
+import { ALL_DONE, dayNo, DID, FAILED, hasStep, isFresh, named, OFFER, type Offer, offered, rowOffer, soon, tapLine } from "../act-say";
 import { type Acts, useActs } from "../acts";
 import { plusDays } from "../calendar";
 import { onDay, type One } from "../life";
@@ -76,12 +76,27 @@ export function ThingActs({ t, today, choose = false, led }: { t: One; today: st
   const called = (i: number) => (picks.some((o, j) => j !== i && o.t === picks[i].t) ? `Choice ${i + 1}: ${picks[i].t}` : picks[i].t);
   // Once he said none of these, they are Cain's to change: they stay to read, and Undo brings their buttons back.
   const picks = choose && !t.end && !t.told ? (t.choice?.opts ?? []) : [];
-  const rest = offered(t, today).filter((o) => !picks.length || o !== "done");
+  const { first: all, apart } = offered(t, today);
+  const rest = all.filter((o) => !picks.length || o !== "done");
+  // The words "I did this" is about, right over it. They stay while a tap waits, so nothing moves.
+  const step = acts.on && hasStep(t, today) ? t.next : null;
+  const button = (o: Exclude<Offer, "later">, kind: "go" | "soft" | "quiet") => {
+    const says = o === "done" && step ? ALL_DONE : OFFER[o];
+    return <Button key={o} name={says} label={`${says}: ${o === "step" ? t.next : name}`} kind={kind} onPress={() => go({ act: o })} testID={`act-${o}`} />;
+  };
   return (
     <View testID="thing-acts">
       <Line boxRef={line} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
         {fail ? FAILED[fail.kind] : show && show === led ? "Cain has it." : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
       </Line>
+      {step ? (
+        <View style={styles.step} testID="step">
+          <Say as="small" color={look.mute}>
+            Next step
+          </Say>
+          <Say as="strong">{step}</Say>
+        </View>
+      ) : null}
       {held ? null : (
         <>
           {picks.length ? (
@@ -97,7 +112,7 @@ export function ThingActs({ t, today, choose = false, led }: { t: One; today: st
               o === "later" ? (
                 <Button key={o} name={picks.length ? "Ask me on a day" : OFFER.later} label={`${picks.length ? "Ask me on a day" : OFFER.later}: ${name}`} expanded={days} onPress={() => setDays(!days)} testID="act-later" />
               ) : (
-                <Button key={o} name={OFFER[o]} label={`${OFFER[o]}: ${name}`} kind={i === 0 && !picks.length ? first : "soft"} onPress={() => go({ act: o })} testID={`act-${o}`} />
+                button(o, i === 0 && !picks.length ? first : "soft")
               ),
             )}
           </View>
@@ -107,6 +122,14 @@ export function ThingActs({ t, today, choose = false, led }: { t: One; today: st
             </Say>
           ) : null}
           {days ? <Days t={t} today={today} onDay={(day) => go({ act: "later", day })} /> : null}
+          {apart.length ? (
+            <View style={styles.apart} testID="apart">
+              <Say as="small" color={look.mute}>
+                The whole thing
+              </Say>
+              <View style={styles.acts}>{apart.map((o) => (o === "later" ? null : button(o, "quiet")))}</View>
+            </View>
+          ) : null}
         </>
       )}
     </View>
@@ -158,26 +181,29 @@ function Days({ t, today, onDay: put }: { t: One; today: string; onDay: (day: st
   );
 }
 
+type RowAct = "step" | "done" | "back" | "gone";
 // The least its words are left with beside a button, at the page's own text size. With less, the button goes under them.
 export const WORDS = 150;
 // A row with its one button at its right, level with its name, and none when it is short: the row opens the sheet. While its tap is on the way, the word for that stands there instead.
-// gone: the page of what is set aside, where a row has its other way out as well.
-export function ActRow({ t, today, last, gone = false, children }: { t: One; today: string; last: boolean; gone?: boolean; children: (last: boolean) => ReactNode }) {
+// gone: the page of what is set aside, where a row has its other way out as well. children: the row, told whether it is the last,
+// and whether its button is for its next step: it has to say that step then.
+export function ActRow({ t, today, last, gone = false, children }: { t: One; today: string; last: boolean; gone?: boolean; children: (last: boolean, step: boolean) => ReactNode }) {
   const acts = useActs();
   const look = useLook();
   const scale = useContext(FontScale);
   const spot = useRef<HostInstance>(null);
   const waiting = t.cut === "shut" ? undefined : acts.all.find((r) => r.thing.k === t.k && r.state === "waiting");
-  const o = acts.on && !waiting && !acts.held(t.k) && !isBlind(t) ? rowOffer(t, today) : null;
-  const go = (act: "done" | "back" | "gone") => {
+  const fits = acts.on && !isBlind(t) ? rowOffer(t, today) : null;
+  const o = waiting || acts.held(t.k) ? null : fits;
+  const go = (act: RowAct) => {
     void acts.tap({ act }, t.k);
     if (Platform.OS === "web") spot.current?.focus();
   };
-  const button = (act: "done" | "back" | "gone", id: string) => <Button name={OFFER[act]} label={`${OFFER[act]}: ${t.t}`} onPress={() => go(act)} testID={`${id}-${t.k}`} />;
+  const button = (act: RowAct, id: string) => <Button name={act === "step" ? DID : OFFER[act]} label={act === "step" ? `${DID}: ${t.next}, ${t.t}` : `${OFFER[act]}: ${t.t}`} onPress={() => go(act)} testID={`${id}-${t.k}`} />;
   const under = !!waiting || !!o;
   return (
     <View style={under ? [styles.row, { borderColor: look.line, borderBottomWidth: last ? 0 : 1 }] : null} testID={under ? `acted-${t.k}` : undefined}>
-      <View style={under ? { flexGrow: 1, flexShrink: 1, flexBasis: WORDS * scale } : null}>{children(last || under)}</View>
+      <View style={under ? { flexGrow: 1, flexShrink: 1, flexBasis: WORDS * scale } : null}>{children(last || under, fits === "step")}</View>
       <View ref={spot} tabIndex={-1} style={under ? styles.side : null}>
         {waiting ? (
           <Say as="quiet" color={look.mute} style={{ flexShrink: 1 }} testID={`act-${t.k}-line`}>
@@ -233,6 +259,8 @@ const styles = StyleSheet.create({
   acts: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 12 },
   picks: { alignItems: "flex-start", gap: 10, marginTop: 16 },
   can: { marginTop: 10 },
+  step: { marginTop: 14 },
+  apart: { marginTop: 26 },
   days: { marginTop: 16, paddingTop: 14, borderTopWidth: 1 },
   other: { marginTop: 14 },
   row: { flexDirection: "row", flexWrap: "wrap", columnGap: 10 },

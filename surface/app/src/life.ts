@@ -259,6 +259,9 @@ export interface NeedsOf {
 }
 // By what is lost and by when: a last day inside a week, the nearest first; then what is just past, the newest first; then
 // Cain's questions, since his work stops on them; then mail that costs or lapses; then the rest.
+// What is under its name there. `step`: its next step in place of his part, for the row whose button says he did that.
+export const needLine = (t: One, today: string, step = false): string | null =>
+  [bindLine(t, today), t.choice ? null : step ? t.next : t.mine, restLine(t)].filter(Boolean).join(". ").replace(/\.\. /g, ". ") || null;
 export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[] {
   const week = plusDays(today, 7);
   const rank = (due: string | null, other: number) => (due && due >= today && due <= week ? 0 : due && due < today ? 1 : other);
@@ -283,8 +286,7 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
       continue;
     }
     const day = bindLine(t, today);
-    const line = [day, t.choice ? null : t.mine, restLine(t)].filter(Boolean).join(". ").replace(/\.\. /g, ". ");
-    out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: line || null, due, aloud: t.choice?.q ?? [t.t, day].filter(Boolean).join(", "), rank: r, gone, ...past });
+    out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: needLine(t, today), due, aloud: t.choice?.q ?? [t.t, day].filter(Boolean).join(", "), rank: r, gone, ...past });
   }
   out.push(...shut.values());
   if (mail) {

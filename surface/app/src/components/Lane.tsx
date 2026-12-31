@@ -123,7 +123,7 @@ function FullRow({ lane, today, onThing, onPart }: RowOf) {
 export function Row({ t, today, onThing, last = false, moveSaid, dot = false, gone }: { t: One; today: string; moveSaid?: boolean; dot?: boolean; onThing: (t: One) => void; last?: boolean; gone?: boolean }) {
   return (
     <ActRow t={t} today={today} last={last} gone={gone}>
-      {(end) => <OpenRow name={t.t} under={thingLine(t, today, moveSaid)} mark={dot ? <Dot a={t.a} /> : null} last={end} onPress={() => onThing(t)} testID={`thing-${t.k}`} />}
+      {(end, step) => <OpenRow name={t.t} under={step ? thingLine({ ...t, mine: undefined }, today) : thingLine(t, today, moveSaid)} mark={dot ? <Dot a={t.a} /> : null} last={end} onPress={() => onThing(t)} testID={`thing-${t.k}`} />}
     </ActRow>
   );
 }

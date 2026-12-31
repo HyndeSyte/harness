@@ -17,7 +17,7 @@ import { reloadPage } from "../components/Screen";
 import { DayStrip } from "../components/Strip";
 import { useBoard } from "../data";
 import { useGoThing } from "../go";
-import { FIRST, counted, goodFor, moreLine, needs, restful, dueLine, type Need, type Waiting } from "../life";
+import { FIRST, counted, goodFor, moreLine, needs, restful, dueLine, needLine, type Need, type Waiting } from "../life";
 import { useThings } from "../life-now";
 import { useLock } from "../lock";
 import { useLook } from "../look";
@@ -135,7 +135,7 @@ export default function Today() {
           <Head>Good for today</Head>
           {good.map((t, i) => (
             <ActRow key={t.k} t={t} today={today} last={i === good.length - 1}>
-              {(end) => <OpenRow name={t.t} under={dueLine(t, today)} last={end} onPress={() => goThing(t)} testID={`good-${t.k}`} />}
+              {(end, step) => <OpenRow name={t.t} under={step ? needLine(t, today, true) : dueLine(t, today)} last={end} onPress={() => goThing(t)} testID={`good-${t.k}`} />}
             </ActRow>
           ))}
         </>

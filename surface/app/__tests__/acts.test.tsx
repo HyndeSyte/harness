@@ -21,11 +21,12 @@ import AsidePage from "../src/app/aside/[id]";
 import Decide from "../src/app/decide/[k]";
 import Load from "../src/app/load";
 import Taps from "../src/app/taps";
-import { TapBar, WORDS } from "../src/components/Acts";
+import { ActRow, TapBar, WORDS } from "../src/components/Acts";
 import { FontScale } from "../src/components/Text";
 import { ThingSheet } from "../src/components/Thing";
 import { SampleActs } from "../src/dev/acts";
 import { makeLife } from "../src/dev/fixture";
+import { needLine } from "../src/life";
 import { shut, unlock } from "../src/lock";
 import { hidden, isBlind } from "../src/sums";
 import { SheetProvider } from "../src/sheet";
@@ -37,16 +38,40 @@ const kept = (over: Partial<Kept> = {}): Kept => ({ id: "1", thing: thing(), on:
 
 describe("what is offered, and how it is said", () => {
   test("only what the shared rules would take, the likeliest first", () => {
-    expect(offered(thing(), TODAY)).toEqual(["done", "later", "gone"]);
-    expect(offered(thing({ can: "Book it" }), TODAY)).toEqual(["done", "later", "take", "gone"]);
-    expect(offered(thing({ when: "parked" }), TODAY).slice(0, 2)).toEqual(["back", "gone"]);
-    expect(offered(thing({ end: "done", ended: TODAY }), TODAY)).toEqual(["back"]);
+    const all = (over: Partial<Thing>) => offered(thing(over), TODAY);
+    expect(all({})).toEqual({ first: ["done", "later", "gone"], apart: [] });
+    expect(all({ can: "Book it" })).toEqual({ first: ["done", "later", "take", "gone"], apart: [] });
+    expect(all({ when: "parked" }).first.slice(0, 2)).toEqual(["back", "gone"]);
+    expect(all({ end: "done", ended: TODAY, next: "Call" })).toEqual({ first: ["back"], apart: [] });
     // On its last day there is no later day to put it to.
-    expect(offered(thing({ by: TODAY }), TODAY)).not.toContain("later");
+    expect(all({ by: TODAY }).first).not.toContain("later");
   });
-  test("a row has Done on his, Bring back on what he put away, and nothing on Cain's, another's or a question", () => {
+  test("with a next step, that he did it comes first, and what ends the whole thing stands apart", () => {
+    const all = (over: Partial<Thing>) => offered(thing({ next: "Call a builder", ...over }), TODAY);
+    expect(all({ can: "Book it" })).toEqual({ first: ["step", "later", "take"], apart: ["done", "gone"] });
+    expect(all({ when: "parked" })).toEqual({ first: ["back", "step", "later"], apart: ["done", "gone"] });
+    // Cain's, another's or a question's next step isn't his to have done.
+    const none = [{ who: "cain" }, { who: "wait" }, { choice: { q: "Which?", opts: [{ t: "One" }, { t: "Two" }] } }] as Partial<Thing>[];
+    expect(none.map((o) => all(o)).every((o) => !o.first.includes("step") && !o.apart.length)).toBe(true);
+    expect(tapLine(kept({ state: "applied", on: { act: "step" } }), [], 2000, TODAY)).toBe("You did that. Cain works out what comes next.");
+  });
+  test("a row has Did it on his next step, Done where there is none, Bring back on what he put away, and nothing on Cain's, another's or a question", () => {
     const choice = { q: "Which?", opts: [{ t: "One" }, { t: "Two" }] };
-    expect([thing(), thing({ when: "parked" }), thing({ who: "cain" }), thing({ who: "wait" }), thing({ choice })].map((t) => rowOffer(t, TODAY))).toEqual(["done", "back", null, null, null]);
+    const next = "Call a builder";
+    expect([thing(), thing({ next }), thing({ when: "parked", next }), thing({ who: "cain", next }), thing({ who: "wait", next }), thing({ choice, next })].map((t) => rowOffer(t, TODAY))).toEqual(["done", "step", "back", null, null, null]);
+  });
+  test("a row that says Did it says the step it means, whatever else is known of it", () => {
+    const t = thing({ mine: "Pick the day", next: "Call a builder", by: "2027-03-12" });
+    expect(needLine(t, TODAY)).toMatch(/\. Pick the day$/);
+    expect(needLine(t, TODAY, true)).toMatch(/\. Call a builder$/);
+    const row = (last: boolean, step: boolean) => <span>{`${step}`}</span>;
+    const seen = [t, thing({ mine: "Pick the day" }), { ...t, who: "cain" as const }, hidden(t)].map((x) => {
+      const { container } = render(<ActRow t={x} today={TODAY} last>{row}</ActRow>, { wrapper: ({ children }) => <ActsContext.Provider value={{ ...ACTS_OFF, on: true, held: () => false }}>{children}</ActsContext.Provider> });
+      const says = container.textContent;
+      cleanup();
+      return says;
+    });
+    expect(seen).toEqual(["trueDid it", "falseDone", "false", "false"]);
   });
   test("real days first, none past its own last day, and a reason for a day that can't be", () => {
     expect(soon(thing(), TODAY)).toEqual([{ name: "Tomorrow", day: "2027-03-11" }, { name: "Saturday", day: "2027-03-13" }, { name: "Next Monday", day: "2027-03-15" }, { name: "In a month", day: "2027-04-10" }]);
@@ -124,13 +149,47 @@ describe("on the pages", () => {
     act(() => (fireEvent.click(button), void fireEvent.click(button)));
     await said("tap-line", ACT_SENDING);
     expect(screen.queryByTestId("act-done")).toBeNull();
-    expect(screen.getByTestId("thing-acts").textContent).not.toContain("Done");
+    expect(screen.getByTestId("thing-acts").textContent).not.toMatch(/Done|finished/);
     await said("tap-line", /^Done\.$/);
     expect(live.all).toHaveLength(1);
     expect(screen.getByTestId("act-back").textContent).toBe("Bring back");
     click("tap-undo");
     await said("tap-line", /^Undone/);
     await waitFor(() => expect(screen.getByTestId("act-done")).toBeTruthy());
+  }, 20_000);
+  test("he did its next step: its words stand once, right over the button, and the thing goes on as Cain's, with Undo", async () => {
+    const t = of("Fence by the gate");
+    render(wrap(<ThingSheet k={t.k} />));
+    await ready();
+    await act(() => unlock(async () => true));
+    const text = () => screen.getByTestId("thing-sheet").textContent!;
+    expect(text().split(t.next!)).toHaveLength(2);
+    expect(screen.getByTestId("thing-acts").textContent).toMatch(new RegExp(`Next step${t.next}I did this`));
+    expect(screen.getByTestId("act-step").getAttribute("aria-label")).toBe(`I did this: ${t.next}`);
+    expect(within(screen.getByTestId("apart")).getAllByRole("button").map((b) => b.textContent)).toEqual(["All finished", "Let go"]);
+    // His own part is other words, so it is still said.
+    expect(screen.getByTestId("thing-move").textContent).toBe(t.mine);
+    click("act-step");
+    await said("tap-line", ACT_SENDING);
+    expect(screen.getByTestId("step").textContent).toContain(t.next);
+    await said("tap-line", "You did that. Cain works out what comes next.");
+    expect([screen.queryByTestId("act-step"), screen.queryByTestId("act-back"), screen.queryByTestId("step")]).toEqual([null, null, null]);
+    expect(screen.getByTestId("thing-move").textContent).toBe("Cain is on it");
+    click("tap-undo");
+    await waitFor(() => expect(screen.getByTestId("act-step")).toBeTruthy(), { timeout: 5000 });
+  }, 20_000);
+  test("a picked option: the page leads with it once home has it, and Undo asks the question again", async () => {
+    const t = of("Winter hay");
+    mockK = t.k;
+    mockPath = `/decide/${t.k}`;
+    render(wrap(<Decide />));
+    await ready();
+    await act(() => unlock(async () => true));
+    click("pick-1");
+    await said("tap-line", /^Cain has it\.$/);
+    expect(screen.getByTestId("decide").textContent).toContain(`You picked: ${t.choice!.opts[1].t}${t.choice!.q}`);
+    click("tap-undo");
+    await waitFor(() => expect(screen.getByTestId("pick-1")).toBeTruthy(), { timeout: 5000 });
   }, 20_000);
   test("later: a real day in two taps, and a typed day that can't be says why and sends nothing", async () => {
     const t = of("Fence by the gate");
@@ -153,14 +212,18 @@ describe("on the pages", () => {
     const t = of("Fence by the gate");
     render(wrap(<Load />));
     await ready();
+    await act(() => unlock(async () => true));
     expect(screen.queryByTestId("taps")).toBeNull();
     click("lane-farm-open");
+    // What he says he did is the step, so the row says that step and not his other part.
+    expect([screen.getByTestId(`act-${t.k}`).textContent, screen.getByTestId(`act-${t.k}`).getAttribute("aria-label")]).toEqual(["Did it", `Did it: ${t.next}, ${t.t}`]);
+    expect([t.next!, t.mine!].map((w) => screen.getByTestId(`thing-${t.k}`).textContent!.includes(w))).toEqual([true, false]);
     click(`act-${t.k}`);
     await said(`act-${t.k}-line`, ACT_SENDING);
-    await said("tap-bar-line", `${t.t}: Done.`);
+    await said("tap-bar-line", `${t.t}: You did that. Cain works out what comes next.`);
     expect(screen.queryByTestId(`thing-${t.k}`)).toBeNull();
     expect(screen.getByTestId("taps")).toBeTruthy();
-    click("tap-bar-undo");
+    await act(async () => void (await live.undo(live.all[0])));
     await waitFor(() => expect(screen.getByTestId(`act-${t.k}`)).toBeTruthy(), { timeout: 5000 });
   }, 20_000);
   test("set aside: bring back and let go in the row", async () => {

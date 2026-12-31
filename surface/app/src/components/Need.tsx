@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAnswering } from "../answering";
 import { rowStatus } from "../answers";
-import type { Need, One } from "../life";
+import { needLine, type Need, type One } from "../life";
 import { lockNow, useLock } from "../lock";
 import { useLook } from "../look";
 import { waitLine } from "../model";
@@ -15,7 +15,7 @@ import { Say } from "./Say";
 
 export function NeedRow({ need, row, results, now, open, thing, today, last }: { need: Need; row?: Row; results?: readonly AnswerResult[]; now: Date; open?: () => void; thing?: One; today: string; last: boolean }) {
   if (row) return <AskRow need={need} row={row} results={results} now={now} last={last} />;
-  if (open && thing) return <ActRow t={thing} today={today} last={last}>{(end) => <OpenRow name={need.title} under={need.line} onPress={open} last={end} testID={`need-${need.id}`} />}</ActRow>;
+  if (open && thing) return <ActRow t={thing} today={today} last={last}>{(end, step) => <OpenRow name={need.title} under={step ? needLine(thing, today, true) : need.line} onPress={open} last={end} testID={`need-${need.id}`} />}</ActRow>;
   if (open) return <OpenRow name={need.title} under={need.line} onPress={open} last={last} testID={`need-${need.id}`} />;
   return <Plain need={need} last={last} />;
 }
