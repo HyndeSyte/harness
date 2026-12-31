@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.19
+
+- **"End the whole series" now ends the series,** even when a single event of the same name sits at the same time on one of its days. Ending a series only ever looks at the repeating event, so you aren't asked which of the two you meant.
+- **Words like "the whole series", "from now on" or "no longer" keep the change whole,** even when that sentence doesn't name the event, as long as only one series change is asked for. Before, the change was cut to that one day.
+- **When the second check of a change against your words errs or runs out of time,** a series change your words plainly asked for still goes as you said it. If that check answers no, you still get a card, now with the whole series on it.
+- **A series end cut to one day still takes off the series's day,** never the single event of the same name beside it.
+- **When Cain names the event by its id, that settles it.** Before, his note was dropped and you heard "already asked". A note or a new day that settles the question is now acted on.
+
 ## 0.29.18
 
 - **A signed school email stops asking you once Harness knows its signature.** Until now any word under "--" or "Thanks," made each of its dates a card. Now those lines count as known once the same ones came in an earlier, different email from that sender. The first email from a sender still makes a card.

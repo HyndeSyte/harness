@@ -346,12 +346,21 @@ class Runner:
             return
         if cc.refuse(job, receipt, params):
             return
-        from .calendar_change import scope_guard
+        from .calendar_change import SERIES_FROM, said_in_words, scope_guard
         his = self.ledger.job_text(job["id"]).split(NOTE_HEAD, 1)[0]
         run, decide, notes = scope_guard(params["changes"], his)
-        if notes:
+        # 0.29.19: a series end his words didn't make reach past the day is a removal of that one day, but still of a
+        # day of the series: kept for the read that finds it (calendar_change._settle_of, _resolve's series_only).
+        cut = [[c["calendar"], c["title"], c["dates"]] for c in params["changes"]
+               if c["op"] == "end_series" and c not in run]
+        if notes or cut or self.ledger.get_meta(f"{SERIES_FROM}{job['id']}") is not None:
             with self.ledger.tx() as db:
-                self.ledger.set_meta(f"job_scope_note:{job['id']}", json.dumps(notes), db)
+                if notes:
+                    self.ledger.set_meta(f"job_scope_note:{job['id']}", json.dumps(notes), db)
+                if cut:
+                    self.ledger.set_meta(f"{SERIES_FROM}{job['id']}", json.dumps(cut), db)
+                else:
+                    db.execute("DELETE FROM meta WHERE key=?", (f"{SERIES_FROM}{job['id']}",))
         loose_labels = None
         if run:
             seen = cc.preview(job, receipt, {"changes": run})
@@ -386,6 +395,13 @@ class Runner:
             sent, later = self._sent_and_later(job)
             match_why = self.words_match.ask(
                 his, [render.plain(x) for x in seen.lines], run, sent, seen.bound, later)
+            from .words_match import WHY as MATCH_WHY
+            if match_why == MATCH_WHY["unanswered"] and said_in_words(run, his):
+                # 0.29.19: a change his own words put past the day ("the whole series", "from now on") goes with its
+                # full scope when the cold check errs, runs out of time or doesn't answer: the literal phrase is
+                # enough. A plain "no" from it, or a later message of his, is still his card, the scope whole.
+                log.info("job %s: the words check didn't answer; his words say it in so many words", job["id"])
+                match_why = ""
             if match_why:
                 decide, run = run + decide, []
         card_job = job
