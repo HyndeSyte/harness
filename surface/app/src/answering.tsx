@@ -33,7 +33,7 @@ import {
   type Posted,
 } from "./answers";
 import { CalendarContext, useCalendarLive } from "./calendar-live";
-import { BOARD_KEY, fetchBoard, useNow } from "./data";
+import { BOARD_KEY, fetchBoard, Unread, useNow } from "./data";
 import { clearDevice, dropCalendar, getOptions, keepCalendar, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
 import { HouseContext, useHouseLive } from "./house-live";
 import { LifeContext, useLifeLive } from "./life-live";
@@ -365,7 +365,9 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   // On his list, or it was when the list was last here: a page shows before the list does. Taken off it, it is removed.
   const added = enrolled || flags.seen === device?.id;
   const lock = device && !removed ? { device: device.id, passkey: device.credential, free: added && isComputer(env.ua, env.touchPoints) } : null;
-  const value: Answering = { phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp, startOver, choose, clear, prove: device && !removed ? () => prove(env.credentials, device.credential) : null, lock };
+  // A computer that lost what it had stored: only the board says whether it is one of his. Until then it is as unread.
+  const unknown = phase === "waiting" && !board && !added && isComputer(env.ua, env.touchPoints);
+  const value: Answering = { phase: unknown ? "loading" : phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp, startOver, choose, clear, prove: device && !removed && !unknown ? () => prove(env.credentials, device.credential) : null, lock: unknown ? null : lock };
   const talking = useTalkingLive({ ls: env.ls, device, phase, talk: board?.talk, results: board?.answers, refetch: q.refetch, now });
   const sealed = { device, phase, removed, ls: env.ls, board: !!board, inbox: board?.talk?.inbox, now };
   const calendar = useCalendarLive({ ...sealed, copy: env.store });
@@ -378,7 +380,9 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
         <CalendarContext.Provider value={calendar}>
           <OwedContext.Provider value={owed}>
             <LifeContext.Provider value={life}>
-              <HouseContext.Provider value={house}>{children}</HouseContext.Provider>
+              <HouseContext.Provider value={house}>
+                <Unread.Provider value={value.phase === "loading"}>{children}</Unread.Provider>
+              </HouseContext.Provider>
             </LifeContext.Provider>
           </OwedContext.Provider>
         </CalendarContext.Provider>

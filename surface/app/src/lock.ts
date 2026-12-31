@@ -55,6 +55,7 @@ export const isTold = (about: string, items: readonly Words[]) => {
   return same.length > 0 && !same.some(isHeld);
 };
 
+const ASK_MS = 120_000;
 // One passkey, asked for by its id, with Face ID or Windows Hello required.
 export function askFor(challenge: Uint8Array<ArrayBuffer>, credential: string): CredentialRequestOptions {
   return {
@@ -63,7 +64,7 @@ export function askFor(challenge: Uint8Array<ArrayBuffer>, credential: string): 
       allowCredentials: [{ type: "public-key", id: new Uint8Array(fromBase64url(credential)) }],
       userVerification: "required",
       rpId: RP_ID,
-      timeout: 120_000,
+      timeout: ASK_MS,
     },
   };
 }
@@ -102,10 +103,11 @@ export function prove(credentials: Pick<CredentialsContainer, "get">, credential
 // Anywhere else one yes lasts until 4:00 AM next comes on this device's clock, and never more than 24 hours. Kept on the
 // device: when the yes was, and the device and passkey it was for; anything else there is thrown away. Where nothing can be
 // stored, a yes holds for this visit.
-// A clock set back: to before the yes, it shuts. To a time after it, an open page counts on by the browser's steady clock,
+// A clock set back: to before the yes, it shuts, but for a moment (JUMP_MS), as a phone puts its clock right. To a time after it, an open page counts on by the browser's steady clock,
 // which a phone may stop while it sleeps; a page loaded anew has only the clock, and can't tell.
 export const LOCK_KEY = "cain-lock-yes";
 export const DAY_MS = 24 * 60 * 60_000;
+const JUMP_MS = 5000;
 const LOOK_MS = 15_000; // how often an open lock is looked at, so a wake that says nothing leaves it open no longer than this
 export type Holder = { device: string; passkey: string; free: boolean };
 type Yes = { at: number; device: string; passkey: string };
@@ -115,7 +117,7 @@ export function endOf(at: number): number {
   if (four.getTime() <= at) four.setDate(four.getDate() + 1);
   return Math.min(four.getTime(), at + DAY_MS); // the night the clocks go back has 25 hours
 }
-const lasts = (at: number, now: number) => at <= now && now < endOf(at);
+const lasts = (at: number, now: number) => at - JUMP_MS <= now && now < endOf(at);
 function keep(yes: Yes | null) {
   try {
     if (yes) localStorage.setItem(LOCK_KEY, JSON.stringify(yes));
@@ -136,6 +138,8 @@ export type State = "shut" | "asking" | "failed" | "open";
 let state: State = "shut";
 let holder: Holder | null = null;
 let yes: { at: number; steady: number } | null = null; // the yes this page goes by, on both clocks
+let asked = 0;
+let since = { at: 0, steady: 0 }; // when the passkey was last asked for
 let timer: ReturnType<typeof setTimeout> | undefined;
 const now = (): State => state;
 const hearing = new Set<() => void>();
@@ -158,7 +162,13 @@ function opened(at: number) {
 // Shuts it once its yes has run out, unless he has said a later one in another tab.
 function settle() {
   clearTimeout(timer);
-  if (holder?.free || state === "asking") return;
+  if (holder?.free) return;
+  if (state === "asking") {
+    // A phone can drop a request and never say so. Past its own time it is over, so he can ask again.
+    if (Math.max(Date.now() - since.at, performance.now() - since.steady) < ASK_MS) return;
+    asked++;
+    shut();
+  }
   if (state === "open" && yes && lasts(yes.at, Date.now()) && lasts(yes.at, yes.at + performance.now() - yes.steady)) {
     timer = setTimeout(settle, Math.min(LOOK_MS, endOf(yes.at) - Date.now()));
     return;
@@ -171,9 +181,9 @@ function settle() {
 }
 // Asked outside any drawing, as he taps.
 export const lockNow = (): State => (settle(), state);
-// Whose lock it is, from the moment the device is read (null: it has no passkey, or was taken off his list).
+// Whose lock it is, once the device is read (null: it has no passkey, or was taken off his list).
 export function hold(to: Holder | null) {
-  if (!to && !holder) return;
+  if (!to && !holder) return keep(null);
   [holder, yes] = [to, null];
   if (to?.free) return set("open");
   const at = to && kept(to);
@@ -181,10 +191,10 @@ export function hold(to: Holder | null) {
   keep(null);
   shut();
 }
-let asked = 0;
 export async function unlock(ask: () => Promise<boolean>): Promise<void> {
   if (lockNow() === "open" || state === "asking") return;
   const mine = ++asked;
+  since = { at: Date.now(), steady: performance.now() };
   set("asking");
   const yes = await ask().catch(() => false);
   // Shut again while it was asking: a late yes opens nothing, not even while a newer question stands.

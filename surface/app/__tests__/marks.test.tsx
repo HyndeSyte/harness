@@ -733,8 +733,8 @@ describe("Cain's questions while it is shut", () => {
       for (const [path, page] of ASKED) {
         [mockPhase, mockProve] = [phase, phase === "ready" ? jest.fn(async () => true) : null];
         await show(page, path);
-        // Before this device's keys are read nothing says locked.
-        if (phase === "loading") expect([path, /locked/i.test(document.body.textContent!), screen.queryByTestId("private-ask")]).toEqual([path, false, null]);
+        // Before this device's keys are read nothing says a question is locked.
+        if (phase === "loading") expect([path, screen.queryByTestId("private-ask")]).toEqual([path, null]);
         else expect([phase, path, text("private-ask")]).toEqual([phase, path, expect.stringMatching(/One is locked.*One is only in Discord/)]);
       }
   });

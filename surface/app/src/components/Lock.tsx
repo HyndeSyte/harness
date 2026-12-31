@@ -7,7 +7,7 @@ import { isComputer } from "../answers";
 import { asksLine, inDiscord } from "../asks";
 import { cap } from "../calendar";
 import { config } from "../config";
-import { HELD, hold, lockNow, unlock, useLock, watchAway, type State } from "../lock";
+import { hold, lockNow, unlock, useLock, watchAway, type State } from "../lock";
 import type { One } from "../life";
 import { useLook } from "../look";
 import type { Row } from "../snapshot";
@@ -23,9 +23,8 @@ export const LOCKED = "This is locked";
 // Dev only: a stand-in for the passkey, which only works on the real site.
 const pretend = (): Answering["prove"] => (require("../dev/fixture") as typeof import("../dev/fixture")).sampleProve();
 
-// Until this device's keys are read nothing is known to be locked, so nothing says it is.
+// Until it is known whether this device has a lock, nothing says locked.
 const useUnread = () => useAnswering().phase === "loading";
-export const useHeld = () => (useUnread() ? null : HELD);
 const who = () => (isComputer(navigator.userAgent, navigator.maxTouchPoints) ? "Your passkey" : "Face ID");
 // many: they stand under a name that says more than one ("Cain has two questions").
 export function lockWords(state: State, phase: Answering["phase"], can: boolean, many = false): string | null {
@@ -179,7 +178,8 @@ export function Behind({ held, children }: { held: boolean; children: () => Reac
 export function LockWatch() {
   const { bg } = useLook();
   const { lock } = useAnswering();
-  useLayoutEffect(() => hold(lock), [lock?.device, lock?.passkey, lock?.free]);
+  const unread = useUnread();
+  useLayoutEffect(() => (unread ? undefined : hold(lock)), [unread, lock?.device, lock?.passkey, lock?.free]);
   // Watched once for as long as the app is up: a phone turns light and dark while it takes its pictures, and starting the
   // watch again then would drop the cover.
   const color = useRef(bg);

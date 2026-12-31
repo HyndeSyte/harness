@@ -1078,12 +1078,12 @@ the same lock (Amounts of money, below). It asks for the passkey the device alre
 with verification required, and checks the site, the question, the passkey and the "present" and "verified" marks in what
 comes back. No new key, and nothing is sent anywhere. One yes opens every page until 4:00 AM next comes on the device's clock, 24 hours at
 most, whether the site is reloaded, closed or stopped. Only when the yes was, and the device and passkey it was for, are kept, on the device; anything
-else there is thrown away. With nowhere to keep it, it holds for that visit. A clock set back to before the yes shuts it; set back to after it, an open page counts on
-by the steady clock, and one loaded anew can't tell. It shuts at once when this device is taken off his list or its passkey changes. What he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button. With no passkey on the device it says so and stays shut;
+else there is thrown away. With nowhere to keep it, it holds for that visit. A clock set back to more than five seconds before the yes shuts it; set back to after it, an open page counts on
+by the steady clock, and one loaded anew can't tell. It shuts at once when this device is taken off his list or its passkey changes. What he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button; a request the phone never answers ends when he comes back after two minutes. With no passkey on the device it says so and stays shut;
 there is no other way in: such a device can't open the sheets, the messages or the lines above. A locked page is given nothing of what it hides. While the site is out of sight and the lock is open, a
 plain cover hides the page, so the phone's app switcher has only that to picture, if the browser draws it in time.
 
-**A computer that is one of his has no lock**: all of it is there, with no button, question or cover, for as long as the computer is on his list. One that isn't added
+**A computer that is one of his has no lock**: all of it is there, with no button, question or cover, for as long as the computer is on his list. One that lost what it had stored says nothing of a lock, and opens nothing, until the board says it is his. One that isn't added
 is locked as a phone is. Windows is a computer, with a touch screen or not, and so is a Mac or Linux with none; anything else counts as a phone
 (`isComputer` in `app/src/answers.ts`).
 

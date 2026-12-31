@@ -332,11 +332,15 @@ describe("a phone: one yes until 4:00 AM", () => {
   });
   test("a clock set back to before the yes shuts it, in the page and loaded again", async () => {
     await phone();
-    jest.setSystemTime(NINE.getTime() - 1);
     const kept = localStorage.getItem(LOCK_KEY)!;
-    wait(15_000 - 1);
-    jest.setSystemTime(NINE.getTime() - 60_000);
-    wait(1);
+    // Put right by a moment it stays.
+    jest.setSystemTime(NINE.getTime() - 5000);
+    turn("visible");
+    expect(locked()).toBe(false);
+    reload();
+    expect([locked(), localStorage.getItem(LOCK_KEY)]).toEqual([false, kept]);
+    jest.setSystemTime(NINE.getTime() - 5001);
+    turn("visible");
     expect(locked()).toBe(true);
     localStorage.setItem(LOCK_KEY, kept);
     reload();
@@ -363,7 +367,7 @@ describe("a phone: one yes until 4:00 AM", () => {
     ["another device", said({ device: "two" })],
     ["another passkey", said({ passkey: "other" })],
     ["no passkey", said({ passkey: undefined })],
-    ["a time to come", said({ at: at + 60_001 })],
+    ["a time to come", said({ at: at + 65_001 })],
     ["the day before", said({ at: at - DAY_MS })],
   ])("what is stored is %s: shut, and it is thrown away", (_, stored) => {
     clock(at + 60_000);
@@ -424,6 +428,32 @@ describe("a phone: one yes until 4:00 AM", () => {
     again!();
     expect(locked()).toBe(false);
   });
+});
+test("a device already off his list when the site is opened: what is kept is thrown away", () => {
+  clock(NINE);
+  localStorage.setItem(LOCK_KEY, JSON.stringify({ at: NINE.getTime(), device: "one", passkey: "pass" }));
+  mockDoor = { phase: "none", lock: null, prove: null };
+  show("area");
+  expect([locked(), localStorage.getItem(LOCK_KEY)]).toEqual([true, null]);
+});
+test("a request the phone dropped without an answer ends on the way back, once past its own time; its late yes opens nothing", async () => {
+  clock(NINE);
+  let say = (_: boolean) => {};
+  mockDoor = { phase: "ready", lock: PHONE, prove: () => new Promise((r) => (say = r)) };
+  show("area");
+  await press();
+  const off = () => (screen.getByTestId("unlock") as HTMLButtonElement).disabled;
+  jest.setSystemTime(NINE.getTime() + 119_999);
+  turn("visible");
+  expect(off()).toBe(true);
+  jest.setSystemTime(NINE.getTime() + 120_000);
+  turn("visible");
+  expect(off()).toBe(false);
+  await act(async () => say(true));
+  expect([locked(), localStorage.getItem(LOCK_KEY)]).toEqual([true, null]);
+  await press();
+  await act(async () => say(true));
+  expect(locked()).toBe(false);
 });
 describe("a computer that is one of his has no lock", () => {
   const FREE = { ...PHONE, free: true };
