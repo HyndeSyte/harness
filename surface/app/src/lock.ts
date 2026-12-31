@@ -137,8 +137,11 @@ function stored(of: Holder | null): Partial<Yes> | null {
     return null;
   }
 }
+// Where it can't be taken away the page shuts all the same.
 function drop(of: Holder | null) {
-  if (stored(of)) localStorage.removeItem(LOCK_KEY);
+  try {
+    if (stored(of)) localStorage.removeItem(LOCK_KEY);
+  } catch {}
 }
 function kept(of: Holder | null): number | null {
   const { at, seen } = stored(of) ?? {};
