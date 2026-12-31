@@ -225,6 +225,20 @@ test("his site's open things: by day but for a removal, once each, beside the ca
   expect(w.lines("bot").at(-1)).toBe("quiet|Cain's App can update the open things on your site again.");
 }, 60_000);
 
+// His home's readings (link/house.ts): his site's page of them, by the same rules.
+const house = {
+  HOUSE_LATE: "an update hasn't gone through for 30 minutes",
+  HOUSE_REMOVED: "a device that is off your list may still open the last readings sent there",
+  HOUSE_UNSURE: "it can't be told whether a device that left your list can still open the last readings sent there",
+};
+test("his home's readings: the page's alarm waits for day, a removal doesn't, and its end is said once", () => {
+  const w = world({ ha: false });
+  const at = (h: string, ...a: string[]) => { w.env.NOTICE_HOUR = h; expect(w.run(...a).exitCode).toBe(0); return w.lines("bot").length; };
+  expect([at("22", "tell", "site-house", house.HOUSE_LATE), at("9", "tick"), at("23", "tell", "site-house", house.HOUSE_REMOVED), at("23", "tell", "site-house", house.HOUSE_UNSURE)]).toEqual([0, 1, 2, 2]);
+  expect([at("10", "clear", "sitehouse"), at("10", "clear", "sitehouse")]).toEqual([3, 3]);
+  expect(w.lines("bot").at(-1)).toBe("quiet|Cain's App can update your home's readings on your site again.");
+}, 60_000);
+
 // Cain 0.35.22, from the second review of the link's half.
 test("his site's calendar: held at night and over before morning, neither its start nor its end is said anywhere", () => {
   const w = world();

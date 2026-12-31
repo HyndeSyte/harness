@@ -82,6 +82,7 @@
 # Since 0.35.20, "sitecalendar" (kind "site-calendar": his calendar on his site isn't updating, link/calendar.ts;
 # cleared by the next upload the site takes, "clear sitecalendar"). While it stands it is said once in each place, whatever
 # its later causes; only a removed device that is still let in is said again over another cause, and at night.
+# "sitehouse" (kind "site-house", link/house.ts) is the same for his home's readings.
 # "remindersoff" (kind "reminders-off": he turned reminders off and his site hasn't said so in 2 minutes; or kind
 # "reminders-stuck": they are on and can't be relied on, whatever the reason; link/reminders.ts):
 # once in each place, at night too, however often it is raised; cleared by the site's answer, "clear remindersoff".
@@ -175,19 +176,19 @@ export TZ="${CHECKIN_TZ:-America/New_York}"
 GROUPS_ALL+=" usage signinend"   # probe/ahead.ts
 # (0.35.21) A group in this list is one the tick tries again: an alarm not yet through, held for the morning, or whose
 # notification is still to come down. One left out is tried once, at its raise. siteanswers had been left out.
-GROUPS_ALL+=" siteanswers sitecalendar sitelist remindersoff"
+GROUPS_ALL+=" siteanswers sitecalendar sitelist sitehouse remindersoff"
 # What can wait for the morning is neither raised nor retried from 9 PM to 9 AM. The link raises site-calendar once, so
 # that one is kept, and the tick says it at 9 (tell); not when a removed device is still let in (let_in): that never waits.
 # site_page <kind>: a page sealed at home for his devices, his calendar or his open things (link/life.ts).
-site_page() { [[ "$1" = site-@(calendar|list) ]]; }
+site_page() { [[ "$1" = site-@(calendar|list|house) ]]; }
 # let_in <kind> <cause>: true when the cause is that a device off his list is, or may be, still let in to the calendar the
 # site holds (link/calendar.ts REMOVED and UNSURE). It is about that device, not about an alarm being let through.
-let_in() { site_page "$1" && [[ "$2" = *"still open the last "@(calendar|list)* ]]; }
+let_in() { site_page "$1" && [[ "$2" = *"still open the last "@(calendar|list|readings)* ]]; }
 # The cause a removal's gives way to once the device is shut out (link/calendar.ts UNREAD).
 list_unread() { site_page "$1" && [[ "$2" = *"list "@(of your devices|at home)* ]]; }
 waits() {   # waits <kind> [cause]
   local h="${NOTICE_HOUR:-$(date +%-H)}"
-  case "$1" in usage-most|signin-ends|surface-stopped|site-calendar|site-list) ! let_in "$1" "${2:-}" && { [ "$h" -lt 9 ] || [ "$h" -ge 21 ]; } ;; *) return 1 ;; esac
+  case "$1" in usage-most|signin-ends|surface-stopped|site-calendar|site-list|site-house) ! let_in "$1" "${2:-}" && { [ "$h" -lt 9 ] || [ "$h" -ge 21 ]; } ;; *) return 1 ;; esac
 }
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -237,6 +238,7 @@ group_of() {
     site-answers) echo siteanswers ;;
     site-calendar) echo sitecalendar ;;
     site-list) echo sitelist ;;
+    site-house) echo sitehouse ;;
     reminders-off|reminders-stuck) echo remindersoff ;;
     reminder-missed) echo remindermissed ;;
     self-off) echo watchdog ;;
@@ -373,6 +375,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="It still shows the days as of its last update${c}. The App keeps trying, and you hear once it works again." ;;
     site-list) T="Your site's list of open things isn't updating"
       M="It still shows them as of its last update${c}. The App keeps trying, and you hear once it works again." ;;
+    site-house) T="Your site's home readings aren't updating"
+      M="It still shows them as of its last update${c}. The App keeps trying, and you hear once it works again." ;;
     reminders-off) T="Reminders may still be on"
       M="Your site hasn't confirmed they're off yet, so some can still come. You hear when it has." ;;
     reminder-missed) T="Your phone hasn't confirmed a reminder"
@@ -437,6 +441,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     surfacesetup) CT="Your site's feed setup is in place"; CM="What Cain's App was waiting on for your site is in place now." ;;
     sitecalendar) CT="Your site's calendar can update again"; CM="Cain's App can update the calendar on your site again." ;;
     sitelist) CT="Your site's list of open things can update again"; CM="Cain's App can update the open things on your site again." ;;
+    sitehouse) CT="Your site's home readings can update again"; CM="Cain's App can update your home's readings on your site again." ;;
     remindersoff) CT="Your reminders are as you set them"; CM="Your site has your change: reminders on your phone are as you set them."
       [ "$kind" != reminders-stuck ] || { CT="Your site has your reminders again"; CM="Your site has your reminders again."; }
       [ "$cause" != changed ] || { CT="Ignore the last reminders alert"; CM="It no longer applies."; } ;;
@@ -822,8 +827,8 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; stuck) groups="stuck" ;;
-    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|siteanswers|sitecalendar|sitelist|remindersoff) groups="$1" ;; remindersseton|reminderssetoff|reminderssetdry) groups="remindersoff" ;;
-    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd, siteanswers, sitecalendar, remindersoff or remindersset" >&2; return 2 ;; esac
+    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|siteanswers|sitecalendar|sitelist|sitehouse|remindersoff) groups="$1" ;; remindersseton|reminderssetoff|reminderssetdry) groups="remindersoff" ;;
+    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd, siteanswers, sitecalendar, sitelist, sitehouse, remindersoff or remindersset" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
     if [ "$clear" != 1 ]; then case "$1:$kind" in
