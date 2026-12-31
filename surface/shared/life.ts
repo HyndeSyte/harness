@@ -201,7 +201,7 @@ const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/['\u2018\u20
 export const saysSame = (a: string | undefined, b: string | undefined): boolean => bare(a) !== "" && bare(a) === bare(b);
 /** Whose move a thing is. The step that is on says so, unless the thing's next step is another one: then the thing does. */
 export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end">): Thing["who"] {
-  const on = t.end === undefined && Array.isArray(t.steps) ? t.steps.find((s) => s.s === "now") : undefined;
+  const on = t.end === undefined && Array.isArray(t.steps) ? t.steps.find((s) => s?.s === "now") : undefined;
   return on?.who && (t.next === undefined || saysSame(t.next, on.t)) ? on.who : t.who;
 }
 const trackless = (t: unknown): unknown => pick(t, THING_FIELDS.filter((f) => f !== "steps"));

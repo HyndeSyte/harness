@@ -235,6 +235,9 @@ describe("the step he did", () => {
     const was = thingOf(f, "P11"), back = send(request("undo", "P11", { who: "me", next: was.next, mine: was.mine, steps }, out.tapped.now, { undoes: TAP }), after(f, out), {}, () => out);
     expect(thingOf(after(after(f, out), back), "P11").steps).toEqual(steps);
     expect(tap("take", "P11", { who: "cain", steps: moved }, f).state).toBe("rejected");
+    const can = marked({ steps, shows: "all", can: "Call them" }), his = [steps[0], { ...steps[1], who: "cain" }, steps[2]], given = tap("take", "P11", { who: "cain", steps: his }, can), g = thingOf(after(can, given), "P11");
+    expect([g.who, g.steps, g.shows]).toEqual(["cain", his, "all"]);
+    expect(tap("later", "P11", { when: "later", back: "2099-01-01", steps: his }, f).state).toBe("rejected");
     expect(tap("step", "P11", { ...KEPT, steps: moved.slice(1) }, f).state).toBe("rejected");
   });
   test("one not over its words, or gone, isn't made again", () => {

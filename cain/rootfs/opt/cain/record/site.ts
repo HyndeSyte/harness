@@ -41,7 +41,8 @@ export function siteProblem(j: any): string | null {
   if (o.act !== "undo" && o.set?.end !== (o.act === "done" || o.act === "gone" ? o.act : o.act === "back" ? null : undefined)) return "site ends a thing by done or gone alone";
   if (o.act === "step" && (o.set?.who !== "cain" || typeof o.set.next !== "string" || o.set.mine !== null)) return "a step he did leaves the thing with Cain, says what's next, and clears his part";
   if (o.act !== "step" && o.act !== "undo" && o.set?.mine !== undefined) return "site clears his part with a step alone";
-  if (o.act !== "step" && o.act !== "undo" && o.set?.steps !== undefined) return "site moves a track with a step alone";
+  const given = (o.act === "take" || o.act === "pick") && o.set?.who === "cain" && Array.isArray(o.set.steps) && o.set.steps.find((s: any) => s?.s === "now")?.who === "cain";
+  if (o.act !== "step" && o.act !== "undo" && o.set?.steps !== undefined && !given) return "site moves a track with a step alone, or gives Cain the one that is on";
   if (o.row !== undefined || (o.act === "undo" ? typeof o.undoes !== "string" || !SITE_ID.test(o.undoes) : o.undoes !== undefined)) return "site takes back one named tap, and sends no row";
   return null;
 }

@@ -1,10 +1,10 @@
 // A tap on his list (act.ts), against the examples in tests/fixtures/site-acts.json.
 import { describe, expect, test } from "bun:test";
 import EXAMPLES from "../../tests/fixtures/site-acts.json";
-import { ACT_BYTES, ACT_SAID, ACT_TEXT, ACT_WHY, type Act, ACTS, actProblem, type ActSet, actSet, actShown, worksItOut, saysSame, signAct, STEP_NEXT, stepMark } from "./act";
+import { ACT_BYTES, ACT_SAID, ACT_TEXT, ACT_WHY, type Act, ACTS, actProblem, type ActSet, actSet, actShown, worksItOut, signAct, STEP_NEXT, stepMark } from "./act";
 import { deviceIdOf, verifyDeviceSig } from "./answer";
 import { canonical, fromBase64 } from "./canonical";
-import { lifeProblem, type Thing } from "./life";
+import { lifeProblem, saysSame, type Thing, whoOf } from "./life";
 import { openMessage, rawOf, type Said, saidProblem, sealMessage } from "./talk";
 import { tapProblem } from "./tap";
 
@@ -71,6 +71,20 @@ describe("the mark a step he did keeps", () => {
     const { set } = actSet(all, { act: "step" }, "2026-11-11") as { set: ActSet }, [a, b, c] = set.steps!;
     for (const wrong of [[a, { ...b, on: "Pay the maker" }, c], [a, b, { ...c, t: "Pay the maker" }], [a, b], steps]) expect(stepMark(all, "step", { ...set, steps: wrong })).toBeUndefined();
     expect(stepMark(all, "step", { ...set, steps: undefined })).toBeUndefined();
+  });
+  test("a step given to Cain keeps it too, and he has the thing then", () => {
+    const steps: Thing["steps"] = [{ t: "Measure it", s: "done" }, { t: "Call a maker", s: "now", who: "me" }, { t: "Hang it", s: "later" }], all: Thing = { ...open, steps, can: "Call them", shows: "all" };
+    const { set } = actSet(all, { act: "take" }, "2026-11-11") as { set: ActSet };
+    expect([stepMark(all, "take", set), whoOf({ ...all, ...set } as Thing)]).toEqual(["all", "cain"]);
+    expect(stepMark(all, "take", { ...set, steps: [steps[0]!, { ...set.steps![1]!, t: "Pay the maker" }, steps[2]!] })).toBeUndefined();
+  });
+  test("a track that is no list is none: nothing throws, and nothing of it moves", () => {
+    for (const steps of ["zebra", {}, 7, null, [null, 3]]) {
+      const t = { ...open, shows: "name", steps } as object as Thing, { set } = actSet(t, { act: "step" }, "2026-11-11") as { set: ActSet };
+      expect(set).toEqual({ who: "cain", next: "Cain works out what comes after: Call a maker", mine: null });
+      expect(() => stepMark(t, "step", set)).not.toThrow();
+      expect(stepMark(t, "step", { ...set, steps: steps as object as Thing["steps"] })).toBeUndefined();
+    }
   });
   test("none where there was none, or none that could be true", () => {
     expect(mark(open)).toBeUndefined();
