@@ -721,15 +721,32 @@ describe("the real provider", () => {
     });
   });
 
-  test("set-up on a computer whose new key went to his phone: nothing kept or posted, and what to choose", async () => {
+  // What only a browser makes: its word on where a key is, read by a getter that takes nothing else.
+  class BrowsersOwn {
+    #said: string | null;
+    constructor(said: string | null, rest: object) {
+      this.#said = said;
+      Object.assign(this, rest);
+    }
+    get authenticatorAttachment() {
+      return this.#said;
+    }
+  }
+  beforeAll(() => void Object.defineProperty(globalThis, "PublicKeyCredential", { value: BrowsersOwn, configurable: true }));
+  afterAll(() => void Reflect.deleteProperty(globalThis, "PublicKeyCredential"));
+
+  test.each([
+    ["Windows", {}, "choose Windows Hello, not your phone."],
+    ["Linux", { ua: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36" }, "save it on this computer, not on your phone."],
+  ])("set-up on a computer (%s) whose new key went to his phone: nothing kept or posted, and what to choose", async (_, over, choose) => {
     const spki = await crypto.subtle.exportKey("spki", ((await crypto.subtle.generateKey(P256, true, ["sign"])) as CryptoKeyPair).publicKey);
-    const create = jest.fn(async () => like<Credential>({ authenticatorAttachment: "cross-platform", rawId: new Uint8Array([9]).buffer, response: { getPublicKey: () => spki } }));
+    const create = jest.fn(async () => like<Credential>(new BrowsersOwn("cross-platform", { rawId: new Uint8Array([9]).buffer, response: { getPublicKey: () => spki } })));
     const save = jest.fn(async () => {});
-    live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} } }, boardOf());
+    live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} }, ...over }, boardOf());
     await flush();
     fireEvent.click(screen.getByTestId("answer-setup-go"));
     await flush();
-    expect(text("answer-setup-error")).toBe("That key wasn't made on this computer, so it wasn't kept. Try again and choose Windows Hello, not your phone.");
+    expect(text("answer-setup-error")).toBe(`That key wasn't made on this computer, so it isn't used here. Try again and ${choose}`);
     expect([posts().length, save.mock.calls.length, !!screen.queryByTestId("answer-setup-go")]).toEqual([0, 0, true]);
   });
 

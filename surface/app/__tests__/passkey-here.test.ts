@@ -23,13 +23,25 @@ const KINDS: [string, string | null | undefined, string[] | null, Where][] = [
   ["nothing said", undefined, [], "unknown"],
   ["a browser with no getTransports", undefined, null, "unknown"],
 ];
+// As a browser's own: what it says is read by a getter that takes nothing else.
+class BrowsersOwn {
+  static signalUnknownCredential = jest.fn(async (_: { rpId: string; credentialId: string }) => {});
+  #said: string | null | undefined;
+  constructor(said: string | null | undefined, rest: object) {
+    this.#said = said;
+    Object.assign(this, rest);
+  }
+  get authenticatorAttachment() {
+    return this.#said;
+  }
+}
 const passkey = async (attachment: string | null | undefined, transports: string[] | null, id = 7) => {
   const k = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"])) as CryptoKeyPair;
   const spki = await crypto.subtle.exportKey("spki", k.publicKey);
-  return like<Credential>({ authenticatorAttachment: attachment, rawId: new Uint8Array([id]).buffer, response: { getPublicKey: () => spki, ...(transports ? { getTransports: () => transports } : {}) } });
+  return like<Credential>(new BrowsersOwn(attachment, { rawId: new Uint8Array([id]).buffer, response: { getPublicKey: () => spki, ...(transports ? { getTransports: () => transports } : {}) } }));
 };
-const signal = jest.fn(async (_: { rpId: string; credentialId: string }) => {});
-beforeAll(() => void Object.defineProperty(globalThis, "PublicKeyCredential", { value: { signalUnknownCredential: signal }, configurable: true }));
+const signal = BrowsersOwn.signalUnknownCredential;
+beforeAll(() => void Object.defineProperty(globalThis, "PublicKeyCredential", { value: BrowsersOwn, configurable: true }));
 afterAll(() => void Reflect.deleteProperty(globalThis, "PublicKeyCredential"));
 beforeEach(() => signal.mockClear());
 
@@ -61,6 +73,24 @@ describe("where a passkey is", () => {
         expect(like<StoredDevice>(out).here).toEqual(where === "here" ? transports : undefined);
         expect(signal).not.toHaveBeenCalled();
       }
+    }
+  });
+  // A password manager that answers in the page: an object of its own, made to look like the browser's.
+  test.each([["cross-platform", ["internal", "hybrid"]], ["cross-platform", ["hybrid"]], ["cross-platform", null], [null, ["hybrid"]]])("a password manager on this computer that says %s, %j: never refused", async (said, transports) => {
+    const { rawId, response } = like<{ rawId: ArrayBuffer; response: object }>(await passkey(said, transports));
+    const cred = like<Credential>(Object.setPrototypeOf({ rawId, response }, BrowsersOwn.prototype));
+    Object.defineProperty(cred, "authenticatorAttachment", { value: said });
+    expect(whereIs(cred)).toBe("unknown");
+    const { out, post } = await made(cred, WINDOWS);
+    expect([like<StoredDevice>(out).credential, post.mock.calls.length, signal.mock.calls.length]).toEqual(["Bw", 1, 0]);
+  });
+  test("a browser without that getter: what it says is not sure enough to refuse", async () => {
+    const cred = await passkey("cross-platform", ["hybrid"]);
+    Object.defineProperty(globalThis, "PublicKeyCredential", { value: { prototype: {} }, configurable: true });
+    try {
+      expect(whereIs(cred)).toBe("unknown");
+    } finally {
+      Object.defineProperty(globalThis, "PublicKeyCredential", { value: BrowsersOwn, configurable: true });
     }
   });
   test.each(KINDS)("set-up on a phone or tablet, %s: never refused", async (_, attachment, transports) => {

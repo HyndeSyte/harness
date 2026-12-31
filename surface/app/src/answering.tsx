@@ -117,7 +117,7 @@ function moveFloor(ls: Storage | null, id: string) {
 }
 
 const KEYS: Partial<Record<string, string>> = { Windows: "Windows Hello", Mac: "Touch ID" };
-const ELSEWHERE = (key: string) => `That key wasn't made on this computer, so it wasn't kept. Try again and choose ${key}, not your phone.`;
+const ELSEWHERE = (key?: string) => `That key wasn't made on this computer, so it isn't used here. Try again and ${key ? `choose ${key}, not your phone` : "save it on this computer, not on your phone"}.`;
 const SETUP_FAILED: Record<Exclude<SetUpError["failure"], "elsewhere">, string> = {
   cancelled: "Set-up was cancelled. Tap Set up this device to try again.",
   nopasskey: "This browser can't make a passkey here. Answer in Discord instead.",
@@ -303,7 +303,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       })
       .catch((e) => {
         const f = e instanceof SetUpError ? e.failure : "other";
-        setError(f === "elsewhere" ? ELSEWHERE(KEYS[systemOf(env.ua, env.touchPoints)] ?? "this computer") : SETUP_FAILED[f]);
+        setError(f === "elsewhere" ? ELSEWHERE(KEYS[systemOf(env.ua, env.touchPoints)]) : SETUP_FAILED[f]);
       })
       .finally(() => setBusy(false));
   }, [busy, env, flag]);
