@@ -196,6 +196,14 @@ function thingProblem(t: unknown, last: string): string | null {
   const c = t.choice === undefined ? null : choiceProblem(t.choice as Record<string, unknown>);
   return c ? `choice.${c}` : stepsProblem(t.steps, last) ?? markProblem(knownThing(t), THING.shows);
 }
+const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/['\u2018\u2019]/g, "").replace(/[\p{P}\s]+/gu, " ").trim();
+/** Whether two lines say the same, word for word: only case and punctuation may differ. Two with no word don't. */
+export const saysSame = (a: string | undefined, b: string | undefined): boolean => bare(a) !== "" && bare(a) === bare(b);
+/** Whose move a thing is. The step that is on says so, unless the thing's next step is another one: then the thing does. */
+export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end">): Thing["who"] {
+  const on = t.end === undefined && Array.isArray(t.steps) ? t.steps.find((s) => s.s === "now") : undefined;
+  return on?.who && (t.next === undefined || saysSame(t.next, on.t)) ? on.who : t.who;
+}
 const trackless = (t: unknown): unknown => pick(t, THING_FIELDS.filter((f) => f !== "steps"));
 const knownDuty = (d: unknown) => pick(d, Object.keys(DUTY));
 const dutyProblem = (d: unknown) => fieldsProblem(d, DUTY, ["a", "t", "how"]) ?? markProblem(knownDuty(d), DUTY.shows);
@@ -264,10 +272,12 @@ function neatThing(v: unknown): unknown {
 // How every sender keeps one bad thing from costing the list: what no device would take is left out, and a thing left out
 // is counted in `more`. `left` says which and why, by place and field, for the sender's log. Nothing is ever cut short: half
 // a sum or half a sentence would say something the record doesn't.
-export function cleanLife(d: Life): { list: Life; left: string[] } {
-  const left: string[] = [];
+// A thing whose step says another has the move than it does goes with the step's word (whoOf), so no screen has two of them,
+// and `odd` names it for whoever writes the list. That is no fault: nothing is left out for it.
+export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] } {
+  const left: string[] = [], odd: string[] = [];
   const day = isPlainObject(d) && isMoment(d.made) ? dayAt(d.tz) : null;
-  if (!day || !Array.isArray(d.things) || !Array.isArray(d.duties)) return { list: d, left };
+  if (!day || !Array.isArray(d.things) || !Array.isArray(d.duties)) return { list: d, left, odd };
   const last = day(d.made);
   const unmark = <T extends Thing | Duty>(t: T, rule: Rule): [T, string | null] => {
     const why = markProblem(t, rule);
@@ -284,7 +294,9 @@ export function cleanLife(d: Life): { list: Life; left: string[] } {
     if (p) { left.push(`things[${i}]: ${p}`); continue; }
     for (const why of [track, mark]) if (why) left.push(`things[${i}]: ${why}`);
     keys.add(t.k);
-    things.push(t);
+    const who = whoOf(t), { whom, ...rest } = t;
+    if (who !== t.who) odd.push(`things[${i}]: who: ${t.who}, and its step that is on says ${who}`);
+    things.push(who === t.who ? t : { ...rest, who });
   }
   const duties: Duty[] = [];
   for (const [i, raw] of d.duties.entries()) {
@@ -293,7 +305,7 @@ export function cleanLife(d: Life): { list: Life; left: string[] } {
     if (p ?? mark) left.push(`duties[${i}]: ${p ?? mark}`);
     if (!p) duties.push(t);
   }
-  return { list: { ...d, things, duties, more: addMore(d.more, d.things.length - things.length) }, left };
+  return { list: { ...d, things, duties, more: addMore(d.more, d.things.length - things.length) }, left, odd };
 }
 const addMore = (more: number, n: number) => (Number.isSafeInteger(more) && more >= 0 ? Math.min(LIFE_MORE_MAX, more + n) : more);
 
