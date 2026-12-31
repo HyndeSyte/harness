@@ -6,6 +6,7 @@ import { momentOf } from "../../shared/calendar";
 import { mailProblem, sealMail, type MailOwed, type Matter } from "../../shared/mail";
 import { DEVICE_HEADER } from "../../shared/sealed";
 import { makeBoxPair, rawOf } from "../../shared/talk";
+import { TOLD_KEY } from "../src/act-keep";
 import { AnsweringProvider, useAnswering, type WebEnv } from "../src/answering";
 import { BOARD_KEY, persistOptions, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
@@ -440,9 +441,10 @@ describe("this device's copy", () => {
     expect(x.kv.has(mine)).toBe(false);
     await x.boardIs(x.board);
     x.kv.set(mine, seen);
+    x.kv.set(TOLD_KEY, "[]"); // and the taps he was told can't be read
     act(() => x.over());
     await flush();
-    expect(x.kv.has(mine)).toBe(false);
+    expect([x.kv.has(mine), x.kv.has(TOLD_KEY)]).toEqual([false, false]);
   });
   test("Home misses a list only on a device that once opened one, whatever keeps it away now", async () => {
     const x = await rig();

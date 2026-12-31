@@ -6,6 +6,7 @@ import { useAnswering } from "../answering";
 import { asksLine, inDiscord } from "../asks";
 import { cap, directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
 import { useCalendar } from "../calendar-live";
+import { ActRow, TapsRow } from "../components/Acts";
 import { AlertNotes, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
 import { LockedRows, useDoor } from "../components/Lock";
@@ -16,7 +17,7 @@ import { reloadPage } from "../components/Screen";
 import { DayStrip } from "../components/Strip";
 import { useBoard } from "../data";
 import { useGoThing } from "../go";
-import { FIRST, counted, goodFor, moreLine, needs, restful, dueLine, type Need, type Waiting } from "../life";
+import { FIRST, counted, goodFor, moreLine, needs, restful, dueLine, needLine, type Need, type Waiting } from "../life";
 import { useThings } from "../life-now";
 import { useLock } from "../lock";
 import { useLook } from "../look";
@@ -114,7 +115,7 @@ export default function Today() {
       ) : null}
       {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow locked={!!locked} /> : null}
       {shown.map((n, i) => (
-        <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} last={i === shown.length - 1 && !rest.length} />
+        <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} thing={n.from === "thing" ? things?.find((t) => t.k === n.ref) : undefined} today={today} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
       {/* What is only in Discord or on the older list can't be read here, open or not: a row of nothing else is none that opens. */}
@@ -133,7 +134,9 @@ export default function Today() {
         <>
           <Head>Good for today</Head>
           {good.map((t, i) => (
-            <OpenRow key={t.k} name={t.t} under={dueLine(t, today)} last={i === good.length - 1} onPress={() => goThing(t)} testID={`good-${t.k}`} />
+            <ActRow key={t.k} t={t} today={today} last={i === good.length - 1}>
+              {(end, step) => <OpenRow name={t.t} under={step ? needLine(t, today, true) : dueLine(t, today)} last={end} onPress={() => goThing(t)} testID={`good-${t.k}`} />}
+            </ActRow>
           ))}
         </>
       ) : null}
@@ -200,6 +203,7 @@ export default function Today() {
           {gaps}
         </>
       )}
+      <TapsRow />
     </Page>
   );
 }

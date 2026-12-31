@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Life, Thing } from "../../shared/life";
+import { ACTS_OFF, ActsContext, type Acts } from "../src/acts";
 import type { BoardState } from "../src/data";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import { facts, thingLine, type One } from "../src/life";
@@ -14,6 +15,7 @@ let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 let mockLive: Live<Life>;
 jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLive.body?.things ?? null }) }));
+let acts: Acts = ACTS_OFF;
 
 import Load from "../src/app/load";
 import { shut, unlock } from "../src/lock";
@@ -29,17 +31,20 @@ const show = (over: Partial<Live<Life>> = {}) => {
   mockLive = { ...OFF, state: "open", body: life, ...over };
   render(
     <SafeAreaProvider>
-      <ToastProvider>
-        <SheetProvider>
-          <Load />
-        </SheetProvider>
-      </ToastProvider>
+      <ActsContext.Provider value={acts}>
+        <ToastProvider>
+          <SheetProvider>
+            <Load />
+          </SheetProvider>
+        </ToastProvider>
+      </ActsContext.Provider>
     </SafeAreaProvider>,
   );
 };
 const tap = (id: string) => act(() => void fireEvent.click(screen.getByTestId(id)));
 beforeEach(() => {
   mockState = { board: toBoard(makeFixture(now)), now, condition: "ready", reason: null, refreshing: false, refresh: async () => {} };
+  acts = ACTS_OFF;
   mockPush.mockClear();
 });
 afterEach(() => (cleanup(), act(shut)));
@@ -152,6 +157,36 @@ test("a thing opens its own sheet, with what is known and no button; one with a 
   const before = screen.getByTestId("thing-sheet").textContent!;
   tap("thing-more");
   expect([before, screen.getByTestId("thing-sheet").textContent!].map((s) => s.includes("Finished when"))).toEqual([false, true]);
+});
+
+test("a row of his has Did it or Done, one that asks or is another's has none, and the sheet has the whole set", () => {
+  const did = jest.fn(async () => "kept" as const);
+  acts = { ...ACTS_OFF, on: true, held: () => false, tap: did };
+  show();
+  const k = of("Fence by the gate").k;
+  tap("lane-farm-open");
+  for (const t of life.things.filter((x) => x.a === "farm" && !x.end)) {
+    const b = screen.queryByTestId(`act-${t.k}`);
+    if (b) expect([t.who, !!t.choice, b.textContent]).toEqual(["me", false, t.next ? "Did it" : "Done"]);
+    else expect(t.who !== "me" || !!t.choice || !!t.back || t.when === "parked").toBe(true);
+  }
+  tap(`act-${k}`);
+  tap(`thing-${k}`);
+  tap("act-done");
+  expect(did.mock.calls).toEqual([[{ act: "step" }, k], [{ act: "done" }, k]]);
+  expect(screen.getByTestId("act-gone").textContent).toBe("Let go");
+});
+test("with no part of his own, the next step is said once, over its button; with no taps it is said at the top", () => {
+  const { mine: _, ...t } = of("Fence by the gate");
+  for (const on of [true, false]) {
+    acts = { ...ACTS_OFF, on, held: () => false };
+    show({ body: { ...life, things: life.things.map((x) => (x.k === t.k ? t : x)) } });
+    tap("lane-farm-open");
+    tap(`thing-${t.k}`);
+    const sheet = within(screen.getByTestId("thing-sheet"));
+    expect([sheet.queryByTestId("thing-move")?.textContent, !!sheet.queryByTestId("step"), sheet.getAllByText(t.next!)]).toEqual([on ? undefined : t.next, on, [expect.anything()]]);
+    cleanup();
+  }
 });
 
 test("a field the record doesn't have is not there, and a guess says it is one", () => {
