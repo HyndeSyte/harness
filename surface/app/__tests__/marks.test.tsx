@@ -1,9 +1,8 @@
-import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Linking } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { momentOf, type DaysAhead } from "../../shared/calendar";
 import type { Choice, Life, Thing } from "../../shared/life";
-import { useActs } from "../src/acts";
 import type { Pending } from "../src/answers";
 import { makeFixture, makeLife, sampleDays } from "../src/dev/fixture";
 import { shut, unlock } from "../src/lock";
@@ -29,8 +28,6 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 let mockLife: Life;
 let mockState = "open";
 jest.mock("../src/life-live", () => ({ ...jest.requireActual("../src/life-live"), useLife: () => ({ ...jest.requireActual("../src/life-live").LIFE_OFF, state: mockState, body: mockState === "open" ? mockLife : null }) }));
-const mockTap = jest.fn();
-jest.mock("../src/taps", () => ({ useTaps: () => (t: { t: string }) => [{ name: "Take it", label: `Take it: ${t.t}`, onPress: mockTap }] }));
 let mockPending: Pending[] = [];
 let mockPhase = "ready";
 let mockProve: jest.Mock | null = jest.fn();
@@ -116,7 +113,7 @@ beforeEach(() => {
   mockPhase = "ready";
   mockSetup = {};
   mockProve = jest.fn(async () => true);
-  for (const f of [mockTap, mockChoose, mockClear, mockSaid, mockPush]) f.mockClear();
+  for (const f of [mockChoose, mockClear, mockSaid, mockPush]) f.mockClear();
 });
 afterEach(() => (cleanup(), act(shut)));
 
@@ -369,24 +366,12 @@ test("a thing that isn't whole takes no tap but the one that opens it, with a ch
   for (const [path, page, id] of own([of("none-home-now"), of("name-home-now"), of("none-home-pick"), of("name-home-pick")])) {
     if (path === "/decide" && !of(id).choice) continue;
     await show(page, path, id);
-    expect([id, has("thing-acts"), screen.getAllByTestId("unlock").length]).toEqual([id, false, 1]);
+    expect([id, screen.getAllByTestId("unlock").length]).toEqual([id, 1]);
     await open();
-    expect([id, has("thing-act-0"), has("unlock")]).toEqual([id, true, false]);
+    expect([id, has("unlock")]).toEqual([id, false]);
     act(shut);
-    expect([id, has("thing-acts")]).toEqual([id, false]);
+    expect([id, has("unlock")]).toEqual([id, true]);
   }
-  await show(<ThingSheet k="all-home-now" />, "/", "all-home-now");
-  fireEvent.click(screen.getByTestId("thing-act-0"));
-  expect(mockTap).toHaveBeenCalledTimes(1);
-  // A button left from while it was open, tapped after it shut.
-  const acts = renderHook(() => useActs()).result.current;
-  await open();
-  const held = ["none-home-now", "name-home-now", "all-health-now", "all-home-now"].map((k) => acts(of(k))[0]);
-  act(shut);
-  held.slice(0, 3).forEach((a) => a.onPress());
-  expect(mockTap).toHaveBeenCalledTimes(1);
-  held[3].onPress();
-  expect(mockTap).toHaveBeenCalledTimes(2);
 });
 
 test("a tap on a short row opens the thing's own sheet and asks for the passkey, and there it is whole", async () => {
@@ -398,7 +383,6 @@ test("a tap on a short row opens the thing's own sheet and asks for the passkey,
     expect(mockPush).not.toHaveBeenCalled();
     expect(mockProve).toHaveBeenCalledTimes(1);
     expect(SECRET.test(text("thing-sheet"))).toBe(true);
-    expect(has("thing-act-0")).toBe(true);
     act(shut);
     expect(near(given(), SECRET)).toBeUndefined();
     mockProve!.mockClear();

@@ -1,4 +1,5 @@
 import { CHOICE_FIELDS, DUTY_FIELDS, OPTION_FIELDS, THING_FIELDS, type Duty, type Thing } from "../../shared/life";
+import { needs, type One } from "../src/life";
 import { hidden, hiddenDuty, isBlind, moneyOf, NO_NAME } from "../src/sums";
 
 // The marks alone, with no page: what passes of a thing, field by field. The secrets are a made-up word and a made-up number,
@@ -36,6 +37,12 @@ test("a thing with no mark is its part of life, its days and who has it; one mar
 test("of its choice only the last safe day passes, and only when it is a day", () => {
   for (const safe of [both, NUM, `2027-02-03 ${NUM}`, "2027-13-99", "", undefined, 73915, ["2027-02-03"]]) expect(hidden(thing({ choice: { ...CHOICE, safe } })).decideBy).toBeUndefined();
   expect(hidden(thing({ choice: undefined })).decideBy).toBeUndefined();
+});
+test("once he said none of them fits, a short one asks nothing more of him, near as its day is", () => {
+  const near = { who: "me", when: "now", by: "2027-01-05", guess: undefined, back: undefined, end: undefined, choice: { ...CHOICE, safe: "2027-01-05" } };
+  const asked = (over: object) => needs({ things: [hidden(like<One>({ ...thing(near), ...over }))], today: "2027-01-05" }).length;
+  expect([asked({}), asked({ told: true })]).toEqual([1, 0]);
+  expect(hidden(like<One>({ ...thing(near), told: both })).told).toBeUndefined(); // never words
 });
 test("a duty with no mark is its part of life", () => {
   const d = like<Duty>(Object.fromEntries([...DUTY_FIELDS, "later"].map((f) => [f, both])));
