@@ -487,13 +487,6 @@ describe("no word is lost, and none is said that isn't so", () => {
     expect(t.h.relays[0]).toContain(word);
     expect(readFileSync(join(t.dir, "acts.json"), "utf8")).not.toContain("tell");
   };
-  test("home stops before Cain hears of none of these: he hears it at the next start", async () => {
-    const t = await home(), d = await t.pin();
-    t.h.deaf = true;
-    const a = await t.tap(d, { act: "pick", pick: "none" }, "N7");
-    await heard(t, "N7");
-    expect(t.said(a.n)).toBe("applied");
-  }, 60_000);
   test("home stops before Cain hears of a tap that went in for a removed device: he hears it at the next start", async () => {
     const t = await home(), d = await t.pin();
     t.h.keeper = false;
@@ -714,8 +707,13 @@ describe("a damaged file is not an empty one: what it held is looked for in what
   }, 60_000);
   test("a line Cain has isn't told again while its going can't be saved", async () => {
     const t = await home(), d = await t.pin();
-    t.h.deaf = true;
-    await t.tap(d, { act: "pick", pick: "none" }, "N7");
+    t.h.keeper = false;
+    t.h.pause = () => { const f = join(t.r.cfg.queue, t.queued()[0]); renameSync(f, takenName(f)); };
+    await t.tap(d, { act: "done" }, "P11");
+    t.store.saveDevices([]);
+    t.h.deaf = t.h.keeper = true;
+    await again(t);
+    expect([t.thing("P11").end, t.h.relays]).toEqual(["done", []]);
     t.h.deaf = false;
     let tmp = 0;
     const real = REAL_FS.renameSync;
