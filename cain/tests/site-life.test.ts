@@ -7,10 +7,10 @@ import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LIFE, type LifeParcel, openLife } from "../rootfs/opt/cain/surface/shared/life";
+import { LIFE, type LifeParcel, lifeProblem, openLife } from "../rootfs/opt/cain/surface/shared/life";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
 import { UNREAD } from "../rootfs/opt/cain/link/calendar";
-import { AGAIN_MS, keyOf, LIFE_BROKEN, LIFE_FILE_MAX, LIFE_LATE, LIFE_REMOVED, LIFE_UNSURE, listOf, NONE, readLife, SiteLife } from "../rootfs/opt/cain/link/life";
+import { AGAIN_MS, keyOf, LIFE_BROKEN, LIFE_FILE_MAX, LIFE_LATE, LIFE_REMOVED, LIFE_UNSURE, type LifeDeps, listOf, NONE, readLife, SiteLife } from "../rootfs/opt/cain/link/life";
 import { ALARM_AFTER_MS, SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
 import { stamped } from "../rootfs/opt/cain/record/marks";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
@@ -47,7 +47,7 @@ async function setup(text: string | null = file()) {
     return Response.json({ stored: parcel.n });
   };
   const base = { now: () => s.now, fetch: fetch as any, tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: (l: string) => void logs.push(l) };
-  const make = () => new SiteLife({ ...base, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
+  const make = (more: Pick<LifeDeps, "acts"> = {}) => new SiteLife({ ...base, ...more, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
     store: { calendarFor: () => store.lifeFor(), saveCalendarFor: (k) => store.saveLifeFor(k) },
     signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }),
     read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), tell: (l) => void told.push(l), hush: () => s.hush,
@@ -202,6 +202,97 @@ test("a removal over while the file can't be used: the alarm goes back to the fi
   expect([y.told.length, y.alarms.raised.length, y.alarms.cleared]).toEqual([1, 1, 1]);
 });
 
+test("a list suddenly empty, or less than half of what it was, goes only when two looks running find the same", async () => {
+  const x = await setup(file([1, 2, 3, 4, 5].map((n) => thing(n)))), d = await x.add(A), shown = async () => (await x.open(d)).things.length;
+  await x.look();
+  const read = async (things: unknown[]) => { x.s.text = file(things); await x.look(x.life, MIN); return shown(); };
+  expect([await read([]), await read([1, 2, 3, 4, 5].map((n) => thing(n))), await read([]), await read([thing(1)]), await read([])]).toEqual([5, 5, 5, 5, 5]);
+  // A file that can't be used between the two starts the count again.
+  x.s.text = "{"; await x.look(x.life, MIN);
+  expect([await read([]), await read([])]).toEqual([5, 0]);
+  expect([await read([1, 2, 3, 4, 5].map((n) => thing(n))), await read([1, 2, 3].map((n) => thing(n))), await read([thing(1)]), await read([thing(1)])]).toEqual([5, 3, 3, 1]);
+  // After a start what the site holds isn't known, only that it holds a list: an empty one waits all the same.
+  const c = x.make(); x.answers(c).refresh(); await x.idle(c);
+  x.s.text = file([]); await x.look(c, MIN); expect(await shown()).toBe(1);
+  await x.look(c, MIN); expect(await shown()).toBe(0);
+  // Cain hears of each that went, and only then: how many, and no word of it.
+  expect([x.told.map((l) => /: (\d+) things and \d+ duties, from (\d+)/.exec(l)?.slice(1)), x.alarms.raised]).toEqual([[["0", "5"], ["1", "3"], ["0", "1"]], []]);
+  // With none there yet, an empty one is the first.
+  const y = await setup(file([])), e = await y.add(A); await y.look();
+  expect((await y.open(e)).things).toEqual([]);
+});
+
+test("a much shorter list goes when the same things are there twice, their words changed or not; with others at every look he is told, and the good one stays", async () => {
+  const x = await setup(file([1, 2, 3, 4, 5, 6].map((n) => thing(n)))), d = await x.add(A), ids = async () => (await x.open(d)).things.length;
+  await x.look();
+  const read = async (things: unknown[], more = {}) => { x.s.text = file(things, more); await x.look(x.life, MIN); return ids(); };
+  expect([await read([thing(1, "Zebra one"), thing(2)]), await read([thing(2), thing(1, "Zebra two")])]).toEqual([6, 2]);
+  expect(await read([1, 2, 3, 4, 5, 6].map((n) => thing(n)))).toBe(6);
+  x.told.length = x.alarms.cleared = 0;
+  // What it leaves out is said at the first look, not after the wait.
+  await read([thing(9), thing(10, "ok", { a: "zebra" })]);
+  expect(x.told).toEqual([expect.stringContaining("1 left out: things[1]: a: ")]);
+  for (let i = 0; i < 21; i++) expect(await read([thing(20 + i)])).toBe(6);
+  expect(x.alarms).toEqual({ raised: [LIFE_BROKEN], cleared: 0 });
+  expect(x.logs.filter((l) => l.includes("much shorter"))).toHaveLength(2);
+  expect([await read([1, 2, 3, 4, 5].map((n) => thing(n))), x.alarms.cleared]).toEqual([5, 1]);
+  // Duties gone, with every thing there, wait too.
+  const seen = async () => (await x.open(d)).duties.length;
+  await read([1, 2, 3, 4, 5].map((n) => thing(n)), { duties: [] }); expect(await seen()).toBe(1);
+  await read([1, 2, 3, 4, 5].map((n) => thing(n)), { duties: [] }); expect(await seen()).toBe(0);
+});
+
+test("after a restart one short read doesn't take the place of the whole list, for things and for duties", async () => {
+  const all = [1, 2, 3, 4, 5].map((n) => thing(n)), x = await setup(file(all)), d = await x.add(A);
+  await x.look();
+  expect(x.store.lifeFor()?.had).toEqual([5, 1]);
+  const again = async (text: string) => { const c = x.make(); x.answers(c).refresh(); await x.idle(c); x.s.text = text; await x.look(c, MIN); const o = await x.open(d); return [c, o.things.length, o.duties.length] as const; };
+  expect((await again(file([thing(1)]))).slice(1)).toEqual([5, 1]);
+  const [c, ...held] = await again(file(all, { duties: [] }));
+  expect([held, x.told]).toEqual([[5, 1], []]);
+  await x.look(c, MIN);
+  expect([(await x.open(d)).duties.length, x.store.lifeFor()?.had]).toEqual([0, [5, 0]]);
+  expect(x.told).toEqual([expect.stringContaining("5 things and 0 duties, from 5 and 1.")]);
+  // A note from before it was kept, or a wrong one, only knows that there is a list.
+  x.store.saveLifeFor({ ...x.store.lifeFor()!, had: [1] });
+  expect(x.store.lifeFor()?.had).toBeUndefined();
+  expect((await again(file([thing(1)]))).slice(1)).toEqual([1, 1]);
+});
+
+test("the file's alarm from before a restart ends at the first look that finds things in order, but a removal's waits for the site", async () => {
+  const x = await setup("{"); await x.add(A);
+  for (let i = 0; i < 25; i++) await x.look(x.life, MIN);
+  expect(x.alarms).toEqual({ raised: [LIFE_BROKEN], cleared: 0 });
+  // Taken away while the App was down, with nothing on the site: no list ever goes to end it.
+  const c = x.make(); x.answers(c).refresh(); x.s.text = null;
+  await x.look(c, MIN); await x.look(c, MIN);
+  expect(x.alarms.cleared).toBe(1);
+  // With a list on the site, one that may be a removal's stands until the site has taken the next.
+  const y = await setup(); await y.add(A); await y.add(B); await y.look();
+  y.s.down = 500; y.site.remove(B); await y.idle(); y.alarms.cleared = 0;
+  const e = y.make(); y.answers(e).refresh(); await y.look(e, MIN); await y.look(e, MIN);
+  expect(y.alarms.cleared).toBe(0);
+  y.s.down = 0; await y.fire(e);
+  expect([y.alarms.cleared > 0, Object.keys(y.s.held!.keys)]).toEqual([true, [A]]);   // the first run's own timer ends its own
+});
+
+test("the file's alarm never takes the place of a removed device's, and follows it", async () => {
+  const x = await setup(); await x.add(A); await x.add(B); await x.look();
+  x.s.down = 500; x.site.remove(B); await x.idle(); x.alarms.cleared = 0;
+  x.s.text = "{"; for (let i = 0; i < 25; i++) await x.look(x.life, MIN);
+  expect(x.alarms).toEqual({ raised: [LIFE_REMOVED], cleared: 0 });
+  x.s.down = 0; await x.fire();
+  expect(x.alarms).toEqual({ raised: [LIFE_REMOVED, LIFE_BROKEN], cleared: 0 });
+  x.s.text = file(); await x.look(x.life, MIN);
+  expect(x.alarms.cleared).toBe(1);
+  // One that is over without a word of its end: he is told of the file at the next look, not never.
+  x.s.text = "{"; for (let i = 0; i < 19; i++) await x.look(x.life, MIN);
+  let stood = true; x.life.stands = () => stood; await x.look(x.life, 5 * MIN); await x.look(x.life, MIN);
+  expect(x.alarms.raised).toHaveLength(2);
+  stood = false; await x.look(x.life, MIN); await x.look(x.life, MIN);
+  expect(x.alarms.raised.slice(2)).toEqual([LIFE_BROKEN]);
+});
+
 test("a bad thing stays home, counted, and its place and field are said once to the log and to Cain", async () => {
   const x = await setup(file([thing(1), { ...thing(2), id: undefined }, thing(3, "see https://zebra.example.com"), thing(1), thing(4, "ok", { a: "zebra" }), "zebra"])), d = await x.add(A);
   for (let i = 0; i < 3; i++) await x.look(x.life, 60 * MIN);
@@ -225,6 +316,30 @@ test("a mark goes up only over the words it was set over, a duty's too; any othe
   expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l) || /forty/i.test(l))).toEqual([]);
 });
 
+test("the list says taps are taken only while home takes them, the word alone sends it again, and it is only under the seal", async () => {
+  const x = await setup();
+  let on = false;
+  const page = x.make({ acts: () => on }), one = await x.add(A), had = async () => { await x.look(page, MIN); return [(await x.open(one)).acts, x.s.puts]; };
+  page.devices({ [A]: x.store.devices()[0]!.box! });
+  const [none, puts] = await had() as [unknown, number];
+  expect(none).toBeUndefined();
+  expect(await had()).toEqual([undefined, puts]);
+  on = true;
+  expect(await had()).toEqual([true, puts + 1]);
+  expect(await had()).toEqual([true, puts + 1]);
+  expect(JSON.stringify(x.s.held)).not.toContain("acts");
+  on = false;
+  expect(await had()).toEqual([undefined, puts + 2]);
+});
+test("a list that fills the room is trimmed with that word in it, and is still one the site opens", async () => {
+  const x = await setup(file(Array.from({ length: 200 }, (_, i) => thing(`n${i}`, "\u00e9".repeat(28), { about: "\u00e9".repeat(160), can: "\u00e9".repeat(160), next: "\u00e9".repeat(90), mine: "\u00e9".repeat(90), cost: "\u00e9".repeat(120), time: "\u00e9".repeat(120) }))));
+  const page = x.make({ acts: () => true }), one = await x.add(A);
+  page.devices({ [A]: x.store.devices()[0]!.box! });
+  await x.look(page, MIN);
+  const got = await x.open(one);
+  expect([got.acts, got.things.length + got.more, lifeProblem(got)]).toEqual([true, 200, null]);
+  expect(got.more).toBeGreaterThan(0);
+});
 test("a removed device is out at once, with a broken file and after a restart too, whatever the calendar's page does", async () => {
   const x = await setup(), a = await x.add(A), b = await x.add(B);
   await x.look();

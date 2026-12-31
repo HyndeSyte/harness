@@ -4,7 +4,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MAX_BYTES, owedThings, parseRequest, plan, type Request, type Tree } from "../rootfs/opt/cain/record/core.ts";
+import { MAX_BYTES, owedThings, parseRequest, plan, thingsText, type Request, type Tree } from "../rootfs/opt/cain/record/core.ts";
+import { thingHash } from "../rootfs/opt/cain/record/things.ts";
 import { blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
 import { stamped, unstale } from "../rootfs/opt/cain/record/marks.ts";
 import { A, PENDING, T0, cleanEnv, rig, sh } from "./rig.ts";
@@ -67,6 +68,9 @@ describe("what ends an item ends its thing", () => {
     expect(run([put(L, without("L001")), set("L001", { end: "gone" })], later)).toMatchObject({ state: "ok", note: "L001: no thing to end" });
     // Only an end, and only beside what closes it: anything else about no item is still refused.
     expect(run([close("P11"), set("P11", { when: "now" })], none).state).toBe("rejected");
+    const both = run([close("P11"), set("P11", { end: "gone", when: "now" })], none);
+    expect(both.state).toBe("rejected");
+    expect(both.reason).toStartWith("thing P11: it is neither an open item");
     expect(run([close("P44"), set("P99", { end: "gone" })]).state).toBe("rejected");
   });
   test("one put off keeps its id or takes a new one, and one started too: never shown as done", () => {
@@ -91,6 +95,11 @@ describe("what ends an item ends its thing", () => {
     const open = run([set("P11", { end: "done" })]);
     expect(open.writes.has(P)).toBe(false);
     expect(open.things).toEqual({ count: 1, items: ["P11"] });
+  });
+  test("so is one with only its proof beside it; any other field with it still asks for a thing", () => {
+    const none = { ...FILES, [F]: life(THINGS.slice(1)) }, to = (more: object) => run([close("P11"), set("P11", { end: "gone", ...more }), set("P44", { when: "now" })], none);
+    expect(to({ proof: "note 14" })).toMatchObject({ state: "ok", note: "P11: no thing to end" });
+    expect(to({ next: "Call" })).toMatchObject({ state: "rejected" });
   });
   test("lists that can't be read end nothing", () => {
     expect(run([put(L, "# Later\n\nmoved\n")])).toMatchObject({ state: "ok" });
@@ -121,12 +130,20 @@ describe("owed, and named, never stopped", () => {
     expect(all(life())).toBeNull();
     expect(all(null)).toBeNull();
     expect(all(life([...THINGS, thing("N8", { t: "x".repeat(40) })]))).toEqual({ count: 0, items: [], why: "things[5]: t: not one plain line of at most 28 characters with no link or address" });
+    // Two rows there with no id are two, whatever is in the last.
+    const two = LATER.replace("| L001 |", "|  |").replace("| L002 | dock |", "|  | dock |").replace("| L003 |", "|  |");
+    expect(owedThings(life(), PENDING, LINES, two, T0)?.why).toEndWith(`no item id on line ${[1, 3].map((n) => two.split("\n").findIndex((l) => l.startsWith("|  |")) + n).join(", ")}`);
     // Words where an id belongs, in any of the lists, are named by none of them.
-    const words = life([...THINGS, thing("a secret plan"), thing("N8", { secret: 1 })]);
-    const told = JSON.stringify(owedThings(words, PENDING.replace("| P11 |", "| a secret row |"), LINES, LATER.replace("| L001 |", "| a secret shed |"), T0));
-    expect(told).toContain("things[5]: id: not one");
-    expect(told).not.toContain("SECRET");
-    expect(told).not.toContain("secret");
+    const words = life([...THINGS, thing("a secret plan"), thing("N8", { secret: 1 })]), good = life(THINGS);
+    const row = PENDING.replace("| P11 |", "| a secret row |"), shed = LATER.replace("| L001 |", "| a secret shed |");
+    // Each by itself, so one that is caught can't hide another, then all three.
+    for (const [list, pending, later, says] of [[words, PENDING, LATER, "things[5]: id: not one"], [good, row, LATER, "P11"], [good, PENDING, shed, "state/later.md: no item id on line 5"], [words, row, shed, "things[5]: id: not one"]] as const) {
+      const told = JSON.stringify(owedThings(list, pending, LINES, later, T0));
+      expect(told).toContain(says);
+      expect(told.toLowerCase()).not.toContain("secret");
+    }
+    const bad = LATER.replace("| L001 |", "| |").replace("| L002 |", "| a tool |");   // Dry dock owes nothing, so nothing is said
+    expect(thingsText(owedThings(life([THINGS[0], THINGS[1], THINGS[3]]), PENDING, LINES, bad, T0)!)).toBe("state/later.md: no item id on line 5");
     expect(all("{ not json")).toEqual({ count: 0, items: [], why: "not JSON" });
   });
 });
@@ -139,6 +156,54 @@ describe("the thing op", () => {
     const ended = { ...FILES, [F]: life([thing("N7", { end: "done", ended: "2026-11-01" })]) };
     expect(kept(run([set("N7", { end: null })], ended)).N7).toEqual({ ...thing("N7"), moved: day });
     expect(run([set("P11", { when: "week" })])).toMatchObject({ state: "rejected", reason: "changes nothing" });
+  });
+  test("with a base, changes the thing only as it was read, and never says done of one it couldn't write", () => {
+    const p44 = THINGS[1], base = thingHash(p44), done = { end: "done" };
+    expect(run([set("P44", done, { base })])).toMatchObject({ state: "ok" });
+    // The hash is of the thing, not of how the file lays it out; one word changed in it, `proof` too, is another thing.
+    expect(thingHash(Object.fromEntries(Object.entries(p44).reverse()))).toBe(base);
+    for (const now of [{ ...p44, next: "Call" }, { ...p44, proof: "note 13" }]) {
+      const out = run([set("P44", done, { base })], { ...FILES, [F]: life([now]) });
+      expect(out).toMatchObject({ state: "conflict", reason: "thing P44: it changed since it was read" });
+    }
+    expect(run([set("P44", done, { base })], { ...FILES, [F]: life([]) }).state).toBe("conflict");
+    for (const file of [undefined, "{"]) expect(run([set("P44", done, { base })], { ...FILES, [F]: file }).state).toBe("rejected");
+    // A mark that is off is no change to it: the hash of the thing as read is the one the keeper compares.
+    const stale = { ...stamped({ ...p44, shows: "all" }), t: "Something else" };
+    expect(thingHash(stale)).toBe(thingHash(unstale(stale)));
+    expect(run([set("P44", done, { base: thingHash(stale) })], { ...FILES, [F]: life(THINGS.map((x) => (x.id === "P44" ? stale : x))) }).state).toBe("ok");
+    for (const bad of [set("P44", done, { base: "x" }), { op: "thing", new: GOOD, base }, { op: "thing", new: GOOD, over: GOOD }]) expect(run([bad]).state).toBe("rejected");
+  });
+  test("a thing that takes a new id is held to its base under the one it had", () => {
+    const base = thingHash(THINGS[2]), files = { ...FILES, [P]: PENDING, [F]: life(THINGS.filter((t) => t.id !== "P11")) };
+    const out = run([set("P11", { when: "now" }, { was: "L001", base })], files);
+    expect(out).toMatchObject({ state: "ok" });
+    expect(kept(out).P11).toMatchObject({ when: "now", proof: "note 12" });
+    expect(run([set("P11", { when: "now" }, { was: "L001", base: thingHash(THINGS[1]) })], files)).toMatchObject({ state: "conflict", reason: "thing P11: it changed since it was read" });
+    expect(run([set("P11", { when: "now" }, { base })], files)).toMatchObject({ state: "conflict", reason: "thing P11: it isn't in the list" });
+  });
+  test("an N id is given once: one that took a new id, or was taken out by hand, never lends it to another", () => {
+    const add2 = { op: "thing", new: GOOD }, next = (out: any) => run([add2], { ...FILES, [F]: out.writes.get(F) }).made;
+    const moved = run([add("P60"), set("P60", { who: "cain" }, { was: "N7" })]);
+    expect(JSON.parse(moved.writes.get(F)).last).toBe(7);
+    expect(next(moved)).toEqual(["N8"]);
+    const byHand = run([put(F, life(THINGS.slice(0, 4)))]);
+    expect(next(byHand)).toEqual(["N8"]);
+    expect(run([set("N7", { end: "done" })]).writes.get(F)).not.toContain('"last"');   // still there to see
+    for (const last of [-1, "9", 1.5]) expect(run([put(F, life(THINGS, { last }))])).toMatchObject({ state: "rejected", reason: `${F}: last: not a count` });
+  });
+  test("one put off that a request ends and brings back keeps its row", () => {
+    const back = run([set("L001", { end: "done" }), set("L001", { end: null, when: "parked" })]);
+    expect(back).toMatchObject({ state: "ok" });
+    expect(back.writes.has(L)).toBe(false);
+    const on = run([add("P60"), set("L001", { end: "done" }), set("P60", { end: null }, { was: "L001" })]);
+    expect(on).toMatchObject({ state: "ok", things: { items: ["L001"] } });
+    expect(on.writes.has(L)).toBe(false);
+  });
+  test("an id the list has twice is changed by nobody's guess, and still ends with its row", () => {
+    const files = { ...FILES, [F]: life([...THINGS, thing("p11", { when: "now" })]) };
+    expect(run([set("P11", { who: "me" })], files)).toMatchObject({ state: "rejected", reason: "thing P11: the list has it twice" });
+    expect(kept(run([close("P11")], files))).toMatchObject({ P11: { end: "done" }, p11: { end: "done" } });
   });
   test("id is item by another name; new makes one with no item, named in the answer", () => {
     expect(kept(run([{ op: "thing", id: "P11", set: { when: "now" } }])).P11.when).toBe("now");
@@ -297,12 +362,19 @@ describe("the file", () => {
     const fat = (n: number, more: object) => Array.from({ length: n }, (_, i) => thing(`N${100 + i}`, { proof: "p".repeat(1000), ...more }));
     const size = (t: unknown[]) => Buffer.byteLength(life(t)), old = fat(20, { end: "done", ended: "2026-01-05" });
     const open = fat(160, {}).map((t, i) => ({ ...t, id: `N${200 + i}` })), n = Math.floor((MAX_BYTES - size([...THINGS, ...old])) / (size(open) / 160));
+    const odd = { ...old[0], id: "N119", ended: "2026-01-01" } as any; delete odd.end; old[19] = odd;   // a date alone is no end
     const full = [...THINGS, ...old, ...open.slice(0, n)], more = { proof: "p".repeat(3000) };
     const out = run([set("P11", more)], { ...FILES, [F]: life(full) });
     expect(Buffer.byteLength(out.writes.get(F))).toBeLessThanOrEqual(MAX_BYTES);
     const left = kept(out);
     expect(full.filter((t: any) => !left[t.id]).every((t: any) => t.end === "done")).toBe(true);
-    expect(Object.keys(left).length).toBeLessThan(full.length);
+    const gone = full.filter((t: any) => !left[t.id]).map((t: any) => t.id);
+    expect(gone.length).toBeGreaterThan(0);
+    expect(out.note).toStartWith(`let go to make room, ended long ago: ${gone[0]}`);
+    // The highest N id let go is still never given again.
+    const top = [...THINGS.slice(0, 4), ...open.slice(0, n).map((t, i) => ({ ...t, id: `P${2000 + i}` })), ...old.slice(0, 19).map((t, i) => ({ ...t, id: `N${918 - i}` }))];
+    const trimmed = JSON.parse(run([set("P11", { proof: "p".repeat(3000) })], { ...FILES, [F]: life(top) }).writes.get(F));
+    expect([trimmed.things.some((t: any) => t.id === "N918"), trimmed.last]).toEqual([false, 918]);
     const stuck = run([close("P11"), set("P44", { proof: "p".repeat(150_000) })], { ...FILES, [F]: life([...THINGS, ...open.slice(0, 100)]) });
     expect(stuck).toMatchObject({ state: "ok", things: { items: ["P44", "P11"], why: "it is at its 200 KB limit" } });
     expect(stuck.writes.has(F)).toBe(false);
