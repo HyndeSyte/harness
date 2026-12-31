@@ -217,7 +217,7 @@ export function roadmapLine(b: Board, now: Date): string {
 // What the Roadmap counts but doesn't list.
 export const needsLine = (b: Board) => {
   const n = needCount(b);
-  return n ? `${cap(things(n))} ${n === 1 ? "needs" : "need"} you, up top on Home.` : null;
+  return n ? `${cap(things(n))} ${n === 1 ? "needs you. It is" : "need you. They are"} on Today.` : null;
 };
 export const fixesLine = (b: Board) => {
   const n = fixesTotal(b);

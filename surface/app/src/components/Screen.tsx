@@ -2,7 +2,6 @@
 // bar (the bar's own title fades in as it goes), pull to refresh, the one calm notice line, the first-load
 // skeleton, and room at the bottom for the talk bar.
 import { BlurView } from "expo-blur";
-import { useRouter } from "expo-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Platform, RefreshControl, StyleSheet, View, type ViewStyle } from "react-native";
 import Animated, {
@@ -23,7 +22,6 @@ import type { Board } from "../snapshot";
 import { bordered, columnFor, gutterFor, useTheme } from "../theme";
 import { updatedLabel } from "../time";
 import { BackLink } from "./Back";
-import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { T } from "./Text";
 
@@ -140,10 +138,8 @@ function Bar({
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const width = usePageWidth();
-  const router = useRouter();
   const edge = useAnimatedStyle(() => ({ opacity: interpolate(scrollY.value, [20, 44], [0, 1], "clamp") }));
   const mid = useAnimatedStyle(() => ({ opacity: interpolate(scrollY.value, [24, 52], [0, 1], "clamp") }));
-  const back = () => (router.canGoBack() ? router.back() : router.replace("/"));
   const fill: ViewStyle =
     Platform.OS === "web"
       ? ({ backgroundColor: theme.barFill, backdropFilter: "saturate(1.6) blur(18px)", WebkitBackdropFilter: "saturate(1.6) blur(18px)" } as ViewStyle)
@@ -182,10 +178,7 @@ function Bar({
           </>
         ) : (
           <>
-            <Press onPress={back} label="Back to Home" testID="back" style={styles.back} containerStyle={{ borderRadius: 10 }}>
-              <Icon name="back" size={22} color={theme.ink} />
-              <T variant="body">Home</T>
-            </Press>
+            <BackLink old />
             {title ? (
               <Animated.View style={[styles.mid, mid]} pointerEvents="none" aria-hidden>
                 <T variant="bodyStrong" numberOfLines={1} testID="bar-title">
@@ -275,7 +268,6 @@ const styles = StyleSheet.create({
   barRow: { height: BAR, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   fresh: { flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 10 },
   freshDot: { width: 10, height: 10, borderRadius: 5 },
-  back: { flexDirection: "row", alignItems: "center", gap: 2, paddingRight: 8 },
   mid: { position: "absolute", left: 80, right: 80, alignItems: "center", justifyContent: "center", top: 0, bottom: 0 },
   notice: { flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 12, paddingVertical: 10, paddingLeft: 14, paddingRight: 10, marginTop: 14, flexWrap: "wrap" },
   noticeBtn: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 14, alignItems: "center", justifyContent: "center" },

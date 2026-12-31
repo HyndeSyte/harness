@@ -7,7 +7,7 @@ import { laterByArea, roadmap } from "../src/model";
 import { toBoard, type Board, type Item } from "../src/snapshot";
 
 const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: () => true };
-jest.mock("expo-router", () => ({ useRouter: () => mockRouter, usePathname: () => "/roadmap" }));
+jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), usePathname: () => "/roadmap" }));
 let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 
@@ -75,7 +75,7 @@ test("each row says what it waits on and its age, and opens its sheet; Later sta
   await act(() => unlock(async () => true));
   show(<Roadmap />, toBoard(makeFixture(now)));
   expect(text("sub")).toBe("2 in motion, 3 next. Can't tell how many are for later.");
-  expect(text("needs-line")).toBe("One thing needs you, up top on Home.");
+  expect(text("needs-line")).toBe("One thing needs you. It is on Today.");
   expect(["sec-moving", "sec-next", "sec-later"].map(text)).toEqual(["In motion", "Next", "Later"]);
   expect(rows()).toEqual(["F7", "F4", "F5"]);
   expect(text("row-F4")).toBe("Renew library cardWaiting on: Other Cain work firstOn the list 18 days");

@@ -72,9 +72,9 @@ test("every page belongs to one place", () => {
 });
 
 test("every page below a place has one above it, and a name that never says a private part", () => {
-  const up = { "/": null, "/load": null, "/plan": null, "/days": "/plan", "/area/farm": null, "/decide/x": "/load", "/part/farm": "/load", "/part/money": "/house", "/room/3": "/house", "/aside/all": "/load", "/aside/farm": "/part/farm", "/cain": "/" };
+  const up = { "/": null, "/load": null, "/plan": null, "/days": "/plan", "/area/farm": "/roadmap", "/in-motion": "/roadmap", "/roadmap": "/load", "/overdue": "/cain", "/owed": "/", "/question": "/needs-you", "/decide/x": "/load", "/part/farm": "/load", "/part/money": "/house", "/room/3": "/house", "/aside/all": "/load", "/aside/farm": "/part/farm", "/cain": "/" };
   expect(Object.fromEntries(Object.keys(up).map((p) => [p, parentOf(p)]))).toEqual(up);
-  expect(["/", "/load", "/cain", "/decide/x", "/aside/all", "/part/farm", "/part/health", "/aside/health", "/room/3", "/owed"].map(nameOf)).toEqual(["Today", "Load", "Cain", "The choice", "Set aside", "Farm", "Back", "Back", "The room", "Back"]);
+  expect(["/", "/load", "/cain", "/decide/x", "/aside/all", "/part/farm", "/part/health", "/aside/health", "/room/3", "/area/health", "/needs-you", "/in-motion"].map(nameOf)).toEqual(["Today", "Load", "Cain", "The choice", "Set aside", "Farm", "Back", "Back", "The room", "Back", "Needs you", "In motion"]);
 });
 
 test("Money and home opens the pages there are and says when there are no readings", () => {

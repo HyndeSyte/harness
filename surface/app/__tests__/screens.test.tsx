@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { BoardState, Condition } from "../src/data";
@@ -11,7 +11,10 @@ import { toBoard, type Board, type Item, type Reason } from "../src/snapshot";
 // message to Cain.
 const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: jest.fn(() => true) };
 let mockParams: Record<string, unknown> = {};
-jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => mockParams, usePathname: () => "/", Redirect: () => null }));
+let mockPath = "/";
+let mockStack: { key?: string; name: string; params?: object }[] = [];
+const mockNav = { getState: () => ({ routes: mockStack }) };
+jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => mockParams, usePathname: () => mockPath, useRoute: () => ({ key: "here" }), useNavigation: () => mockNav, Redirect: () => null }));
 
 const now = new Date("2026-12-03T14:02:00.000Z");
 const fixture = (over = {}): Board => ({ ...toBoard(makeFixture(now, over)), asks: FIXTURE_ASKS });
@@ -661,8 +664,6 @@ describe("the other screens", () => {
     expect(text("chip-F3")).toBe("Parked");
     expect(text("unwritten")).toBe("Two more are being written up.");
     expect(screen.queryByTestId("hidden")).toBeNull();
-    fireEvent.click(screen.getByTestId("back"));
-    expect(mockRouter.back).toHaveBeenCalled();
   });
 
   test("In motion: rows left out or that couldn't be drawn are counted in one quiet line", () => {
@@ -672,12 +673,22 @@ describe("the other screens", () => {
     expect(text("hidden")).not.toMatch(/excluded|skipped|private|malformed/i);
   });
 
-  test("Back opened directly (a reload or a link) goes Home by replace", () => {
+  test("the way back on an older page names where it leads: the page he came from, or opened directly the one above", () => {
+    mockPath = "/in-motion";
+    mockStack = [{ name: "cain" }, { key: "here", name: "in-motion" }];
+    show(<InMotion />);
+    expect(text("back")).toBe("Cain");
+    fireEvent.click(screen.getByTestId("back"));
+    expect(mockRouter.back).toHaveBeenCalled();
+    cleanup();
+    mockStack = [{ key: "here", name: "in-motion" }];
     mockRouter.canGoBack.mockReturnValue(false);
     show(<InMotion />);
+    expect(text("back")).toBe("Roadmap");
     fireEvent.click(screen.getByTestId("back"));
-    expect(mockRouter.replace).toHaveBeenCalledWith("/");
+    expect(mockRouter.replace).toHaveBeenCalledWith("/roadmap");
     mockRouter.canGoBack.mockReturnValue(true);
+    [mockPath, mockStack] = ["/", []];
   });
 
   test("an area: its items, or a quiet line", () => {

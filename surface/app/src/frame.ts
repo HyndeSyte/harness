@@ -27,6 +27,11 @@ export function placeOf(path: string): PlaceId | "cain" {
 export function parentOf(path: string): string | null {
   if (path === CORNER) return "/";
   if (path === "/days") return "/plan";
+  if (path === "/owed") return "/";
+  if (path === "/question") return "/needs-you";
+  if (path === "/overdue") return CORNER;
+  if (path === "/roadmap") return "/load";
+  if (path === "/in-motion" || path.startsWith("/area/")) return "/roadmap";
   const [, kind, id] = path.split("/");
   if (kind === "room") return "/house";
   if (kind === "aside" && id && id !== "all") return `/part/${id}`;
@@ -39,6 +44,10 @@ export function nameOf(path: string): string {
   if (place) return place.name;
   const [, kind, id] = path.split("/");
   if (path === CORNER) return "Cain";
+  if (path === "/needs-you") return "Needs you";
+  if (path === "/roadmap") return "Roadmap";
+  if (path === "/in-motion") return "In motion";
+  if (path === "/days") return "Calendar";
   if (kind === "decide") return "The choice";
   if (kind === "room") return "The room";
   if (kind === "aside" && id !== "health") return "Set aside";

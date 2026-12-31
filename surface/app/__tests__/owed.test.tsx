@@ -19,7 +19,7 @@ import { countCrypto, settle } from "./fixtures/settle";
 // unless the mail was read lately, and that this device takes it from /mail as it takes his calendar. Made-up people.
 const mockPush = jest.fn();
 let mockPath = "/owed";
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), usePathname: () => mockPath, Redirect: () => null }));
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), usePathname: () => mockPath, Redirect: () => null }));
 let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 

@@ -1564,9 +1564,9 @@ or percent-encoded, is no name. Everything else has its own fixed address, `/eve
 its own page; there each list is grouped by area, and each named group's heading links to that area's
 page. The page keeps the shared skeleton: the state line and its control, Needs you (that area's),
 then the area's In motion (newest move first), Next and Later (the record's order; Later folded, each
-line with its age), and the talk bar. The control is Back, to Home or the Roadmap, wherever the owner
-came from; opened directly (a reload or a link) it is Home, and the tap asks the router again: back
-if it can go back, else Home by replace. The name is looked up exactly (no case folding) in a `Map`
+line with its age), and the talk bar. The control is the new pages' own link back (`components/Back.tsx`):
+it names the page he came from, and opened directly (a reload or a link) the page above, here the Roadmap,
+which it leads to by replace. The name is looked up exactly (no case folding) in a `Map`
 keyed by the snapshot's own strings, so `__proto__` or `constructor` is no area unless the snapshot
 names one so, and it is never drawn from the address: an unknown or empty one is the line "There is
 no area by that name." and the way Home. Every snapshot field reaches the screen only as a text node

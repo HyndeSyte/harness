@@ -11,7 +11,7 @@ let mockPath = "/";
 // The window's width as react-native-web reads it (the document's client width), changed with a resize.
 Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => mockWidth });
 Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, get: () => 900 });
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), usePathname: () => mockPath, Redirect: () => null }));
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), usePathname: () => mockPath, Redirect: () => null }));
 const now = new Date("2026-12-03T14:02:00.000Z");
 const wait = { text: "Is the packet filed?", link: "https://discord.com/channels/@me/100000000000000001/200000000000000001", posted: now.toISOString(), item: null };
 const boardOf = (over = {}) => ({ ...toBoard({ ...makeFixture(now, over), waiting: [wait] }), asks: FIXTURE_ASKS });
