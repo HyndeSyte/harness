@@ -157,6 +157,8 @@ function markProblem(whole: unknown, rule: Rule): string | null {
   if (all && [whole, ...(has(c, "opts") && Array.isArray(c.opts) ? c.opts : [])].some((o) => isPlainObject(o) && o.cost !== undefined)) return "shows: all, on one with a cost";
   return /\p{Sc}/u.test(JSON.stringify(all ? whole : whole.t)) ? "shows: over a currency sign" : null;
 }
+/** Whether a thing has a mark, and one that can be true of it. Over which words it was set, only home knows (record/marks.ts). */
+export const markFits = (t: Thing): boolean => t.shows !== undefined && !markProblem(knownThing(t), THING.shows);
 function thingProblem(t: unknown, last: string): string | null {
   const p = fieldsProblem(t, THING, ["k", "t", "a", "who", "when"]);
   if (p || !isPlainObject(t)) return p;
@@ -286,8 +288,8 @@ const GROW: [string, readonly string[]][] = [["a", AREAS], ["who", WHO], ["when"
 const newer = (o: unknown) => isPlainObject(o) && GROW.some(([f, list]) => typeof o[f] === "string" && /^[a-z]{1,16}$/.test(o[f]) && !list.includes(o[f]));
 function readable(d: unknown): unknown {
   if (!isPlainObject(d) || !Array.isArray(d.things) || !Array.isArray(d.duties)) return d;
-  const things = d.things.filter((t) => !newer(t));
-  return { ...d, things, duties: d.duties.filter((t) => !newer(t)), more: addMore(d.more as number, d.things.length - things.length) };
+  const things = d.things.filter((t) => !newer(t)), duties = d.duties.filter((t) => !newer(t));
+  return { ...d, things, duties, more: addMore(d.more as number, d.things.length - things.length + d.duties.length - duties.length) };
 }
 
 export const LIFE: Road<Life, typeof PURPOSE_LIFE> = {

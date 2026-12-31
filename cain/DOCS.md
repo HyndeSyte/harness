@@ -334,10 +334,10 @@ alarm and a removed device holds here too, with three differences: the note is `
 `sitelist` (`/opt/cain/notice.sh clear sitelist`), and a late update is told after 20 minutes, not 10, and only while the
 calendar's alarm isn't already up, so a site that is down is one message. (surface/README.md, His open things.)
 
-**Your taps on your open things.** This half is at home: the list says home takes taps (`acts`), and a page shows the buttons only then. A tap (Done, Let go, Later, Cain take it, a choice, Bring it back, Undo) comes sealed, as
+**Your taps on your open things.** This half is at home: the list says home takes taps (`acts`), and a page shows the buttons only then. A tap (I did this step, Done, Let go, Later, Cain take it, a choice, Bring it back, Undo) comes sealed, as
 a message of yours does, and signed once more by the device itself. The App reads `state/life.json` again, checks that the
 thing is still as you saw it, and files the change with the record keeper; your site says it is done only once the record
-has it, and its list goes there at once. A thing that changed meanwhile is left alone and you are told so. What each tap
+has it, and its list goes there at once. A thing that changed meanwhile is left alone and you are told so. A step you did ends nothing: like a choice you made, it leaves the thing with Cain, who works out what comes after. Your part of it is cleared, and what showed while your site is locked still shows. What each tap
 changed is kept in `/data/link/acts.json` for 30 days, so you can take it back as long as the thing is as that tap left it.
 A tap the keeper hasn't taken in a day is withdrawn and shown as not saved. One whose device you remove first is withdrawn
 too; if the keeper has taken it by then it goes in, your site says so, and Cain tells you and can put it back. Nothing about a tap is posted in Discord, and
@@ -1957,7 +1957,8 @@ but that item's own row: Done and Let go close it, with "his tap on his site" an
 time as the evidence, and taking that tap back puts the row where it was. If a session
 holds the row, a commitment on it is still out, or it has moved since, your tap still
 counts, the row stays as it is, and Cain (and the session, by a note) is told. Cain also
-hears of a Take or a Pick, so he starts, and of old things a full list let go, to tell you.
+hears of a Take or a Pick, so he starts, of a step you did, so he writes what comes next
+or ends it (a session that holds the item gets the note instead), and of old things a full list let go, to tell you.
 
 Who a request says it is from is taken as said. Anything that can push to the
 record's inbox could claim to be any laptop session, though never Cain. Holds stop

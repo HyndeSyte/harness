@@ -2,10 +2,10 @@
 
 ## 0.35.50
 
-- Home can now take your taps on what is open in your life: done, let go, later, hand it to Cain, pick a choice, bring it back, or undo.
+- Home can now take your taps on what is open in your life: did the step, done, let go, later, hand it to Cain, pick a choice, bring it back, or undo.
 - Your site looks the same after this install: it has no buttons for them yet.
 - Each tap is signed by your device and changes only what you saw. If it changed meanwhile, nothing is written and you're told.
-- When a tap changes a thing's words, they stay hidden while your site is locked until Cain, who is told, marks them again.
+- When a tap other than a step you did changes a thing's words, they stay hidden while your site is locked until Cain, who is told, marks them again.
 - A list that is suddenly empty, or less than half as long, is read twice before your site shows it.
 - Things that ended long ago are let go when the list is full, and Cain is told which.
 - A damaged file behind your answers is set aside, never written over. If one can't be read, your answers wait and one alarm comes after 10 minutes.

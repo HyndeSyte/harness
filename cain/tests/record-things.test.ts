@@ -96,6 +96,11 @@ describe("what ends an item ends its thing", () => {
     expect(open.writes.has(P)).toBe(false);
     expect(open.things).toEqual({ count: 1, items: ["P11"] });
   });
+  test("so is one with only its proof beside it; any other field with it still asks for a thing", () => {
+    const none = { ...FILES, [F]: life(THINGS.slice(1)) }, to = (more: object) => run([close("P11"), set("P11", { end: "gone", ...more }), set("P44", { when: "now" })], none);
+    expect(to({ proof: "note 14" })).toMatchObject({ state: "ok", note: "P11: no thing to end" });
+    expect(to({ next: "Call" })).toMatchObject({ state: "rejected" });
+  });
   test("lists that can't be read end nothing", () => {
     expect(run([put(L, "# Later\n\nmoved\n")])).toMatchObject({ state: "ok" });
     expect(run([put(L, "# Later\n\nmoved\n")]).writes.has(F)).toBe(false);
@@ -125,6 +130,9 @@ describe("owed, and named, never stopped", () => {
     expect(all(life())).toBeNull();
     expect(all(null)).toBeNull();
     expect(all(life([...THINGS, thing("N8", { t: "x".repeat(40) })]))).toEqual({ count: 0, items: [], why: "things[5]: t: not one plain line of at most 28 characters with no link or address" });
+    // Two rows there with no id are two, whatever is in the last.
+    const two = LATER.replace("| L001 |", "|  |").replace("| L002 | dock |", "|  | dock |").replace("| L003 |", "|  |");
+    expect(owedThings(life(), PENDING, LINES, two, T0)?.why).toEndWith(`no item id on line ${[1, 3].map((n) => two.split("\n").findIndex((l) => l.startsWith("|  |")) + n).join(", ")}`);
     // Words where an id belongs, in any of the lists, are named by none of them.
     const words = life([...THINGS, thing("a secret plan"), thing("N8", { secret: 1 })]), good = life(THINGS);
     const row = PENDING.replace("| P11 |", "| a secret row |"), shed = LATER.replace("| L001 |", "| a secret shed |");
@@ -165,6 +173,14 @@ describe("the thing op", () => {
     expect(thingHash(stale)).toBe(thingHash(unstale(stale)));
     expect(run([set("P44", done, { base: thingHash(stale) })], { ...FILES, [F]: life(THINGS.map((x) => (x.id === "P44" ? stale : x))) }).state).toBe("ok");
     for (const bad of [set("P44", done, { base: "x" }), { op: "thing", new: GOOD, base }, { op: "thing", new: GOOD, over: GOOD }]) expect(run([bad]).state).toBe("rejected");
+  });
+  test("a thing that takes a new id is held to its base under the one it had", () => {
+    const base = thingHash(THINGS[2]), files = { ...FILES, [P]: PENDING, [F]: life(THINGS.filter((t) => t.id !== "P11")) };
+    const out = run([set("P11", { when: "now" }, { was: "L001", base })], files);
+    expect(out).toMatchObject({ state: "ok" });
+    expect(kept(out).P11).toMatchObject({ when: "now", proof: "note 12" });
+    expect(run([set("P11", { when: "now" }, { was: "L001", base: thingHash(THINGS[1]) })], files)).toMatchObject({ state: "conflict", reason: "thing P11: it changed since it was read" });
+    expect(run([set("P11", { when: "now" }, { base })], files)).toMatchObject({ state: "conflict", reason: "thing P11: it isn't in the list" });
   });
   test("an N id is given once: one that took a new id, or was taken out by hand, never lends it to another", () => {
     const add2 = { op: "thing", new: GOOD }, next = (out: any) => run([add2], { ...FILES, [F]: out.writes.get(F) }).made;
