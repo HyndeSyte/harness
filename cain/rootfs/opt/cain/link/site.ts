@@ -690,19 +690,23 @@ export class SiteAnswers {
 
   // A tap on his list, once taken up. Every later try comes straight here, whatever became of its device: the record
   // keeper may have it, and then what became of it is said (act.ts), never that it was refused.
+  // What became of it is on his site before its nonce is spent: a stop between the two, or a write that failed, and the next
+  // try gets the same end from act.ts and says it again.
   private async settleAct(m: { device: string; nonce: string }, key: string, { t, by }: { t: Act; by: string }, first: number): Promise<"done" | "retry"> {
     let e: ActEnd;
     try { e = await this.d.act!(t, first, () => this.recheck(m.device, by) === "ok"); }
     catch (x) { e = { retry: `an error (${String(x).slice(0, 80)})` }; }
     if ("retry" in e) { this.failWhy = e.retry; return "retry"; }
-    const s = this.d.store.state(), is = this.recheck(m.device, by), end = "gone" in e ? is : e.end, done = end === "applied", late = end === "lapsed";
+    const is = this.recheck(m.device, by), end = "gone" in e ? is : e.end, done = end === "applied", late = end === "lapsed";
+    this.record({ nonce: m.nonce, state: done ? "applied" : late ? "expired" : "refused",
+      why: done ? null : "gone" in e ? `its device was ${late ? "unused for 120 days" : "removed"}` : ACT_SAID[e.end as ActSaid] });
+    if (!this.listed(m.nonce)) { this.failWhy = "what became of a tap couldn't be put on his site"; return "retry"; }
+    const s = this.d.store.state();
     s.nonces[key] = this.d.now();
     delete s.posting?.[key];
     this.d.store.saveState(s);
     if (late) this.removeLapsed(m.device, by);
     if (done && is === "ok") this.touch(m.device, null, null);
-    this.record({ nonce: m.nonce, state: done ? "applied" : late ? "expired" : "refused",
-      why: done ? null : "gone" in e ? `its device was ${late ? "unused for 120 days" : "removed"}` : ACT_SAID[e.end as ActSaid] });
     if (done) await this.talkRefresh();
     return "done";
   }
