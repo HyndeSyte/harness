@@ -52,8 +52,8 @@ export function moveSub(moves: Moves | undefined, today: string): string | null 
   const { today: done } = toldOf(moves, today);
   return done ? `Done today: ${MOVE_NAMES[done.n]}.` : trainLink("next") && "Start opens your training app.";
 }
-// This week in one line, and what the log holds.
-export function MoveLog({ moves, today }: { moves?: Moves; today: string }) {
+// This week in one line, and what the log holds. gone: with none here, none is on its way.
+export function MoveLog({ moves, gone, today }: { moves?: Moves; gone: boolean; today: string }) {
   const look = useLook();
   const [all, setAll] = useState(false);
   const { two } = useContent();
@@ -61,7 +61,7 @@ export function MoveLog({ moves, today }: { moves?: Moves; today: string }) {
   if (!moves)
     return (
       <Say color={look.mute} style={styles.none} testID="move-none">
-        History not loaded yet
+        {gone ? "Workout history isn't available" : "History not loaded yet"}
       </Say>
     );
   const shown = all || did.length <= FEW + 1 ? did : did.slice(0, FEW);
