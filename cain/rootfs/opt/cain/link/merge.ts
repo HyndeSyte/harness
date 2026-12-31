@@ -38,6 +38,7 @@ export interface MergeDeps {
   git: (args: string[], o?: { ssh?: boolean; timeoutMs?: number; env?: Record<string, string> }) => Promise<Git>;   // env: added to its own (onlyMain's PINNED_ENV)
   stopped: () => boolean;
   remote?: (repo: string) => string;   // where git fetches and pushes; GitHub over SSH unless a test says
+  tz?: string;                         // his time zone, for when GitHub's read limit returns (limitWatch)
   landings?: Landings;                 // the link's own landing record (Cain 0.20.2): without it nothing lands
 }
 // The link's landing record (Cain 0.20.2). main is locked so that only the link lands pull requests, so
@@ -247,8 +248,19 @@ async function pagesOf(d: Pick<MergeDeps, "api">, path: (page: number) => string
 //     (1 to its run_attempt), that attempt's jobs, every page; a job named pcjobs-windows is
 //     an attempt (a job's id is its check run's id, so the two listings join by id).
 // Any listing that isn't whole, a page that fails, or more than ATTEMPT_LISTS attempt listings:
-// null, and the gate holds. trace, when given, gets every path read, for the dry run.
+// null, and the gate holds.
+// Few reads: every edit of a pull request adds a run to its head. So with two or more runs that passed at their
+// only attempt, the head's check runs of every name are listed once, after the runs, when all the jobs of those
+// exist. Such a run's own jobs stay unread when that shows its jobs and no Windows job (noWindows); it still counts
+// toward ATTEMPT_LISTS. A run that ended any other way is always read, whatever is listed for it, and so is every
+// run of the workflow the Windows job is in: one that passed can still hold a skipped or an excused Windows job.
 const ATTEMPT_LISTS = 30;
+const once = (r: any, head: string) => r?.head_sha === head && r.run_attempt === 1 && r.status === "completed" && r.conclusion === "success" && Number.isInteger(r.check_suite_id)
+  && typeof r.path === "string" && !r.path.includes(TESTS_YML);
+function noWindows(r: any, head: string, all: any[]): boolean {
+  const own = all.filter((c) => c?.check_suite?.id === r.check_suite_id);
+  return once(r, head) && own.length > 0 && own.every((c) => c.status === "completed" && typeof c.name === "string" && c.name !== WINDOWS_CHECK);
+}
 export interface WindowsAttempt { id: number; name: string; status: string; conclusion: string | null; head_sha: string; app: { id: number }; run_id?: number; run_attempt?: number; via: string[] }
 export async function windowsAttempts(d: Pick<MergeDeps, "api">, repo: string, head: string): Promise<WindowsAttempt[] | "missing" | null> {
   const checks = await runsOf(d, repo, head, WINDOWS_CHECK, "all");
@@ -268,9 +280,13 @@ export async function windowsAttempts(d: Pick<MergeDeps, "api">, repo: string, h
     out.set(id, prev && rank(prev) >= rank(a) ? { ...prev, ...extra, status: prev.status, conclusion: prev.conclusion, via: a.via } : prev ? { ...prev, ...a } : a);
   };
   for (const c of checks) if (c?.name === WINDOWS_CHECK && c?.app?.id === ACTIONS_APP) add(c, "check_runs");
+  const every = runs.filter((r) => once(r, head)).length < 2 ? []
+    : await pagesOf(d, (page) => `/repos/${repo}/commits/${head}/check-runs?app_id=${ACTIONS_APP}&filter=all&per_page=100&page=${page}`, "check_runs");
+  if (every === null || every === "missing") return null;
   let lists = 0;
   for (const r of runs) {
     if (r?.head_sha !== head) continue;
+    if (noWindows(r, head, every)) { if (++lists > ATTEMPT_LISTS) return null; continue; }
     const n = Number(r?.run_attempt ?? 1);
     if (!Number.isInteger(n) || n < 1) return null;
     for (let a = 1; a <= n; a++) {
@@ -296,10 +312,13 @@ export async function checkRuns(d: Pick<MergeDeps, "api">, repo: string, head: s
 // job still makes the card wait for a run under that name). windows: it must pass, since
 // tests.yml names it or it ran on the head. "missing" or null as for checkRuns; null too
 // when tests.yml can't be read, so nothing is judged without knowing whether it's defined.
+// Limited, in place of null, when it was GitHub's read limit that refused one of these reads.
 export interface HeadChecks { runs: any[]; windows: boolean }
-export async function headChecks(d: Pick<MergeDeps, "api">, repo: string, head: string): Promise<HeadChecks | "missing" | null> {
-  const h = await headDetail(d, repo, head);
-  return h === "missing" || h === null ? h : h.checks;
+export interface Limited { limit: string }
+export async function headChecks(d: Pick<MergeDeps, "api" | "tz">, repo: string, head: string): Promise<HeadChecks | Limited | "missing" | null> {
+  const seen = limitWatch(d), h = await headDetail(seen, repo, head), limit = seen.limit();
+  if (h === null) return limit === null ? null : { limit };
+  return h === "missing" ? h : h.checks;
 }
 // The same reading with what it rests on, for the dry run and the probe's ship_gate step
 // (shipGate, below): the workflow file read at the head (named: it names pcjobs-windows;
@@ -1032,11 +1051,31 @@ export function failedChecks(h: HeadChecks): Landed | null {
   return null;
 }
 
+// One judgement's own reads of GitHub, and limit(): its read limit in words once one of these very reads was refused for it,
+// else null. Nothing is kept for the next judgement, so no other failure is ever called a limit. The time is only ever
+// GitHub's own, rounded up to the minute: its reset time counts only with no read left (a burst limit names no time by it).
+function limitWatch(d: Pick<MergeDeps, "api" | "tz">): Pick<MergeDeps, "api"> & { limit: () => string | null } {
+  let spent = false, back = 0;
+  const clock = (ms: number) => new Intl.DateTimeFormat("en-US", { timeZone: d.tz || "America/New_York", hour: "numeric", minute: "2-digit" }).format(Math.ceil(ms / 60_000) * 60_000);
+  return {
+    api: async (path) => {
+      const r = await d.api(path), at = Date.now();
+      if (refusalOf(r, at)?.kind === "rate_limit") {
+        const h = r.headers ?? {}, wait = h["retry-after"]?.trim(), reset = h["x-ratelimit-remaining"]?.trim() === "0" ? h["x-ratelimit-reset"]?.trim() : undefined;
+        spent = true;
+        back = Math.max(back, /^\d{1,6}$/.test(wait ?? "") ? at + Number(wait) * 1000 : wait === undefined && /^\d{9,11}$/.test(reset ?? "") ? Number(reset) * 1000 : 0);
+      }
+      return r;
+    },
+    limit: () => !spent ? null : `GitHub's read limit is spent ${back ? `until ${clock(back)}` : "(GitHub didn't say until when)"}, so this couldn't be checked`,
+  };
+}
+
 export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
   const repo = l.repo.toLowerCase();
-  const pull = await read(d, `/repos/${l.repo}/pulls/${l.pr}`);
+  const seen = limitWatch(d), pull = await read(seen, `/repos/${l.repo}/pulls/${l.pr}`);
   if (pull === "missing") return no("GitHub has no such pull request");
-  if (!pull) return no("GitHub didn't answer about the pull request", true);
+  if (!pull) return no(seen.limit() ?? "GitHub didn't answer about the pull request", true);
   const merged = pull.merged === true;
   if (!merged) {
     if (pull.state !== "open") return no("the pull request was closed");
@@ -1046,6 +1085,7 @@ export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
     const runs = await headChecks(d, l.repo, l.head);
     if (runs === "missing") return no("GitHub doesn't have that commit");
     if (!runs) return no("GitHub didn't answer about its checks", true);
+    if ("limit" in runs) return no(runs.limit, true);
     const bad = failedChecks(runs);
     if (bad) return bad;
   }
