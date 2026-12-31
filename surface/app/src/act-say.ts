@@ -106,5 +106,9 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     }
   }
 }
+/** The same where its thing is held back since that tap and the lock is shut: how the tap stands and where the thing is now,
+ *  and nothing of it is named. */
+export const wentLine = (r: Kept, all: readonly Kept[], now: number, today: string): string =>
+  `${tapLine({ ...r, thing: { ...r.thing, shows: undefined } }, all, now, today)}${r.state === "waiting" ? "" : " Open the lock to see it."}`;
 // How long a tap's line stays in sight: while it waits, two minutes once it went through, ten when it didn't.
 export const isFresh = (r: Kept, now: number): boolean => r.state === "waiting" || now - (r.heard ?? r.at) < (r.state === "refused" ? 10 : 2) * MIN;

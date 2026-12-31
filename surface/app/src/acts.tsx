@@ -37,6 +37,8 @@ export interface Acts {
   short: (r: Kept) => boolean;
   /** Whether nothing of a thing's tap may be said while the lock is shut: it is on health, or its words are held back. */
   shut: (was: Thing) => boolean;
+  /** Whether a tap was made on a thing that is whole with the lock shut, and that thing is held back since. */
+  went: (r: Kept) => boolean;
   tap: (on: ActOn, k: string) => Promise<Tapped | "locked">;
   /** Taking back one still here: true, or false when it may have gone, or "stays" when this device couldn't. Else a tap, or
    *  "unsaved" when this device couldn't write that down: nothing went, and what he had done stands. */
@@ -46,7 +48,7 @@ const NONE: readonly Kept[] = [];
 const FINE: Trouble = { unread: [], unsaved: [] };
 const nothing = () => () => undefined;
 const quiet = () => undefined; // a try that failed: what it was for is still kept, and the minute tries it again (a first read too: `look` below)
-export const ACTS_OFF: Acts = { on: false, all: NONE, now: 0, today: "", fail: null, trouble: FINE, held: () => true, short: () => true, shut: () => true, tap: async () => "waits", undo: async () => false };
+export const ACTS_OFF: Acts = { on: false, all: NONE, now: 0, today: "", fail: null, trouble: FINE, held: () => true, short: () => true, shut: () => true, went: () => false, tap: async () => "waits", undo: async () => false };
 export const ActsContext = createContext<Acts>(ACTS_OFF);
 export const useActs = (): Acts => useContext(ActsContext);
 
@@ -176,5 +178,9 @@ export function useActsLive(args: ActArgs): Acts {
     const t = body?.things.find((x) => x.k === was.k) ?? was;
     return isLocked(was.a) || isLocked(t.a) || isShort(t, all, body);
   }, [all, body]);
-  return useMemo(() => ({ on, all, now, today, fail, trouble, held, short, shut, tap, undo }), [on, all, now, today, fail, trouble, held, short, shut, tap, undo]);
+  const went = useCallback((r: Kept) => {
+    const t = body?.things.find((x) => x.k === r.thing.k) ?? r.thing;
+    return !isBlind(hidden(r.thing)) && !isLocked(r.thing.a) && !isLocked(t.a) && isShort(t, all, body);
+  }, [all, body]);
+  return useMemo(() => ({ on, all, now, today, fail, trouble, held, short, shut, went, tap, undo }), [on, all, now, today, fail, trouble, held, short, shut, went, tap, undo]);
 }

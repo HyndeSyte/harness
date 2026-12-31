@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useEffect } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Thing } from "../../shared/life";
-import { ACT_SENDING, ACT_TRYING } from "../../shared/act";
+import { ACT_SENDING, ACT_TRYING, ACT_WHY } from "../../shared/act";
 import type { Kept } from "../src/act-keep";
 import { dayNo, isFresh, named, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
 
@@ -21,7 +21,7 @@ import AsidePage from "../src/app/aside/[id]";
 import Decide from "../src/app/decide/[k]";
 import Load from "../src/app/load";
 import Taps from "../src/app/taps";
-import { ActRow, TapBar, WORDS } from "../src/components/Acts";
+import { ActRow, TapBar, ThingActs, WORDS } from "../src/components/Acts";
 import { FontScale } from "../src/components/Text";
 import { ThingSheet } from "../src/components/Thing";
 import { SampleActs } from "../src/dev/acts";
@@ -134,6 +134,8 @@ const wrap = (page: React.ReactNode, acts?: Acts) => (
     </ToastProvider>
   </SafeAreaProvider>
 );
+const ActsLine = ({ t }: { t: Thing }) => <ThingActs t={t} today={new Date().toISOString().slice(0, 10)} />;
+const GONE_DARK = /^Undone\. It is as it was\. Open the lock to see it\.$/;
 const click = (id: string) => act(() => void fireEvent.click(screen.getByTestId(id)));
 const said = (id: string, text: string | RegExp) => waitFor(() => expect(screen.getByTestId(id).textContent).toMatch(text), { timeout: 5000 });
 const ready = () => waitFor(() => expect(live.on).toBe(true), { timeout: 5000 });
@@ -212,7 +214,6 @@ describe("on the pages", () => {
     const t = of("Fence by the gate");
     render(wrap(<Load />));
     await ready();
-    await act(() => unlock(async () => true));
     expect(screen.queryByTestId("taps")).toBeNull();
     click("lane-farm-open");
     // What he says he did is the step, so the row says that step and not his other part.
@@ -223,8 +224,31 @@ describe("on the pages", () => {
     await said("tap-bar-line", `${t.t}: You did that. Cain works out what comes next.`);
     expect(screen.queryByTestId(`thing-${t.k}`)).toBeNull();
     expect(screen.getByTestId("taps")).toBeTruthy();
-    await act(async () => void (await live.undo(live.all[0])));
-    await waitFor(() => expect(screen.getByTestId(`act-${t.k}`)).toBeTruthy(), { timeout: 5000 });
+    // Undone, its mark is off, so with the lock shut it is held back: the page says so and names nothing of it.
+    click("tap-bar-undo");
+    await said("tap-bar-line", GONE_DARK);
+    const row = () => screen.getByTestId(`thing-${t.k}`).textContent!;
+    expect([row().includes("Something for the farm"), [t.t, t.next!, t.mine!].some((w) => document.body.textContent!.includes(w))]).toEqual([true, false]);
+    expect([screen.queryByTestId("tap-bar-undo"), screen.queryByTestId(`act-${t.k}`)]).toEqual([null, null]);
+    await act(() => unlock(async () => true));
+    expect(screen.getByTestId("tap-bar-line").textContent).toBe(`${t.t}: Undone. It is as it was.`);
+  }, 20_000);
+  test("a step undone on its own sheet with the lock shut: that it is undone and where it is, in the same line, and all of it once open", async () => {
+    const t = of("Fence by the gate");
+    render(wrap(<ThingSheet k={t.k} />));
+    await ready();
+    click("act-step");
+    await said("tap-line", "You did that. Cain works out what comes next.");
+    const line = screen.getByTestId("tap-line");
+    click("tap-undo");
+    await said("tap-line", GONE_DARK);
+    // The line a reader listens to, and that has the focus, is the one that was there.
+    expect(screen.getByTestId("tap-line")).toBe(line);
+    expect(line.parentElement!.contains(document.activeElement)).toBe(true);
+    expect([screen.getAllByTestId("unlock").length, screen.queryAllByTestId(/^act-/), document.body.textContent!.includes(t.t)]).toEqual([1, [], false]);
+    await act(() => unlock(async () => true));
+    expect(screen.getByTestId("tap-line").textContent).toBe("Undone. It is as it was.");
+    expect([screen.getByTestId("step").textContent, !!screen.getByTestId("act-step")]).toEqual([`Next step${t.next}`, true]);
   }, 20_000);
   test("set aside: bring back and let go in the row", async () => {
     mockK = "all";
@@ -388,6 +412,30 @@ describe("on the pages", () => {
       expect(screen.getAllByTestId("unlock")).toHaveLength(1);
       cleanup();
     }
+  });
+  test("one that a tap on this page took the mark off is said for two minutes with no name; one that was never whole, or is on health, isn't", async () => {
+    const all = { ...farm, choice: { q: "Which wire?", opts: [{ t: "Zebrawood" }, { t: "Steel" }] }, shows: "all" as const };
+    const at = Date.now(), r = rec(all, { state: "applied", heard: at, on: { act: "pick", pick: "0" } });
+    const dark = (x: Kept, now = at): Acts => ({ ...acts(x), now, short: () => true, shut: () => true, went: (y) => y.thing.shows === "all" });
+    const bar = () => screen.getByTestId("tap-bar-line").textContent;
+    for (const path of ["/load", "/taps"]) {
+      mockPath = path;
+      render(wrap(null, dark(r)));
+      expect([bar(), screen.queryByTestId("tap-bar-undo")]).toEqual(["You picked one. Cain has it. Open the lock to see it.", null]);
+      cleanup();
+    }
+    for (const a of [dark(r, at + 3 * 60_000), dark({ ...r, state: "waiting", heard: undefined }, at + 3 * 60_000), dark({ ...r, thing: { ...all, shows: undefined } })]) (render(wrap(null, a)), expect(bar()).toBe(""), cleanup());
+  });
+  test("a step home would turn down says why in his words, from the thing as it is now", () => {
+    const no = (over: Partial<Thing>) => {
+      const now = { ...farm, ...over };
+      render(wrap(<ActsLine t={now} />, acts(rec(now, { state: "refused", heard: Date.now(), why: "It changed since you saw it", on: { act: "step" } }))));
+      const words = screen.getByTestId("tap-line").textContent;
+      cleanup();
+      return words;
+    };
+    expect(no({ choice: { q: "Which?", opts: [{ t: "One" }, { t: "Two" }] } })).toBe(ACT_WHY.choose);
+    expect([no({ who: "wait", whom: "The maker" }), no({ next: undefined })]).toEqual([ACT_WHY.step, ACT_WHY.step]);
   });
   test("a question that isn't whole: its picks are there only while it is, and one way to open it", async () => {
     mockK = of("Winter hay").k;

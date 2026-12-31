@@ -2,13 +2,13 @@
 // follows a tap (surface/app/src/act-keep.ts), and Cain's that opens it, files it with the real record keeper and answers
 // (link/site.ts, link/act.ts), over the list Cain's own sender sealed for that device (link/life.ts). It starts from
 // nothing each time. Only the clock, the site's queue and Discord are stand-ins. Everything here is invented.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ActKeep, canUndo, type Kept, NO_WORD, overlaid, toldNone } from "../../surface/app/src/act-keep";
-import { ACT_SAID, type ActOn, actShown } from "../../surface/shared/act";
+import { ACT_SAID, type ActOn, actSet, actShown } from "../../surface/shared/act";
 import { type Envelope, envelopeProblem } from "../../surface/shared/answer";
 import { type Life, type LifeParcel, openLife, type Thing } from "../../surface/shared/life";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
@@ -27,10 +27,19 @@ const LATER = "# Later\n\n| Id | Area | Title | Asked | Written |\n|---|---|---|
 const THINGS = [
   { id: "P11", t: "Fix the gate", a: "home", who: "me", when: "week", proof: "note 12", can: "Ask two makers for a price" },
   { id: "L001", t: "Paint the shed", a: "farm", who: "me", when: "parked" },
+  stamped({ id: "N8", t: "Mend the fence", a: "farm", who: "me", when: "week", next: "Walk the line", mine: "The far side", shows: "all" }),
   { id: "N7", t: "Pick a shed", a: "farm", who: "me", when: "week", by: "2099-01-01", choice: { q: "Which shed?", opts: [{ t: "The small one" }, { t: "The big one" }] } },
 ];
 const dayOn = (n: number) => new Date(T0.getTime() + n * DAY).toISOString().slice(0, 10);
 const made: string[] = [];
+// The record made here is pushed, to a folder: where a checkout has the privacy hook on, it reads this invented list.
+const lists = mkdtempSync(join(tmpdir(), "cain-page-terms-")), terms = join(lists, "terms.txt"), before = process.env.PUBLIC_TEXT_TERMS;
+beforeAll(() => { writeFileSync(terms, "# invented\nAcme Corp\n"); process.env.PUBLIC_TEXT_TERMS = terms; });
+afterAll(() => {
+  if (before === undefined) delete process.env.PUBLIC_TEXT_TERMS;
+  else process.env.PUBLIC_TEXT_TERMS = before;
+  rmSync(lists, { recursive: true, force: true });
+});
 afterEach(() => { for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
 // A browser's own store, shared by every page opened on it.
@@ -138,6 +147,10 @@ describe("from the page's own code to Cain's, and back", () => {
       expect(t.all().acts).toBe(true);
       expect(await t.tap(page, on, id)).toMatchObject({ state: "applied", on });
       expect(t.kept(id)).toMatchObject(is);
+      // Every field as the shared rule gives it, whatever that is.
+      const ruled = actSet(shown, on, dayOn(0));
+      if ("no" in ruled) throw new Error(ruled.no);
+      for (const [f, v] of Object.entries(ruled.set)) expect([f, t.kept(id)[f] ?? null]).toEqual([f, f === "ended" && v ? dayOn(0) : v]);
       expect(t.thing(id)).not.toEqual(shown);
       expect(canUndo(page.list()[0], page.list(), t.w.now)).toBe("undo");
       const did = page.list()[0];
@@ -150,6 +163,26 @@ describe("from the page's own code to Cain's, and back", () => {
       expect(canUndo(did, page.list(), t.w.now)).toBeNull();
       expect(t.w.posts).toBe(2);
     }, 60_000);
+
+  test("a step he did: home hands it to Cain with its mark kept, and undo puts back all but the mark, as the page has it both times", async () => {
+    const t = await world(), page = t.open(), old = t.all(), was = t.kept("N8"), shown = t.thing("N8");
+    const day = ({ moved: _, ...rest }: Thing) => rest, laid = () => day(overlaid(old.things, page.list(), old).find((x) => x.k === shown.k)!);
+    const ruled = actSet(shown, { act: "step" }, dayOn(0));
+    if ("no" in ruled) throw new Error(ruled.no);
+    const did = await t.tap(page, { act: "step" }, "N8");
+    expect(did.state).toBe("applied");
+    for (const [f, v] of Object.entries(ruled.set)) expect([f, t.kept("N8")[f] ?? null]).toEqual([f, v]);
+    expect(t.thing("N8")).toMatchObject({ who: "cain", shows: "all", next: expect.stringContaining(shown.next!) });
+    expect(laid()).toEqual(day(t.thing("N8")));
+    expect(await page.undo(did.id, t.thing("N8"))).toBe("kept");
+    await t.sent(page);
+    await t.round(page);
+    expect(page.list()[0]).toMatchObject({ state: "applied", on: { act: "undo" } });
+    const { shows: _s, shows_of: _o, ...bare } = was, { shows: _m, ...unmarked } = shown;
+    expect(t.kept("N8")).toEqual(bare);
+    expect(t.thing("N8")).toEqual(unmarked);
+    expect(laid()).toEqual(day(unmarked));
+  }, 60_000);
 
   // Every field there is, words with breaks and spaces, fields with nothing in them, ones the page never gets, and marks
   // that stand, that a changed word took off, and that nobody set: the page's word for each is the App's own.

@@ -22,7 +22,7 @@
 //   store. Only how many there are and when each was written shows. (A message waiting to be sent is kept in plain words:
 //   src/outbox.ts.)
 // - One thing has at most one tap on its way. Every tab reads and writes under one lock, so two tabs are one page here.
-import { ACT_SAID, ACT_TEXT, type ActOn, actProblem, actSet, signAct, type SignedAct, UNDO_DAYS } from "../../shared/act";
+import { ACT_SAID, ACT_TEXT, type ActOn, actProblem, actSet, signAct, type SignedAct, stepMark, UNDO_DAYS } from "../../shared/act";
 import { type Envelope, signWithDevice } from "../../shared/answer";
 import { canonical, hex, isPlainObject } from "../../shared/canonical";
 import { type Life, NO_WORDS, type Thing } from "../../shared/life";
@@ -420,9 +420,15 @@ export function changed(t: Thing, on: ActOn, today: string): Thing {
   if ("no" in got) return t;
   const { set } = got;
   const kept = Object.fromEntries(Object.entries({ ...t, ...set, ...(set.end ? { ended: today } : null) }).filter(([, v]) => v !== null));
-  // As at home: a mark is over the words it was set on, so with other words there is none.
-  if (Object.keys(set).some((f) => !NO_WORDS.includes(f))) delete kept.shows;
+  // As at home: a mark is over the words it was set on, so with other words there is none, but for a step he did.
+  if (Object.keys(set).some((f) => !NO_WORDS.includes(f)) && !stepMark(t, on.act, set)) delete kept.shows;
   return kept as object as Thing;
+}
+/** A thing as an undo leaves it. was: before the tap. then: after it. As at home, no mark is set again over words the undo changes. */
+export function backTo(was: Thing, then: Thing): Thing {
+  const { shows: _, ...bare } = was;
+  const words = ([...new Set([...Object.keys(was), ...Object.keys(then)])] as (keyof Thing)[]).filter((f) => !NO_WORDS.includes(f));
+  return words.every((f) => same(then[f] ?? null, was[f] ?? null)) ? was : bare;
 }
 /** The list as it stands once what home has taken is laid over it. A tap home hasn't taken changes nothing here. */
 export function overlaid<T extends Thing>(things: readonly T[], all: readonly Kept[], { made, tz }: Pick<Life, "made" | "tz">): readonly T[] {
@@ -434,7 +440,8 @@ export function overlaid<T extends Thing>(things: readonly T[], all: readonly Ke
       if (r.thing.k !== t.k) continue;
       const was = r.on.act === "undo" ? all.find((x) => x.done === undoes(r)) : undefined;
       // Undone before a newer list came: the undo was made on the list as it still was, not as the first tap left it.
-      if (was && (same(now, r.thing) || same(now, changed(was.thing, was.on, dayOf(was, tz))))) now = was.thing;
+      const then = was && changed(was.thing, was.on, dayOf(was, tz));
+      if (was && then && (same(now, r.thing) || same(now, then))) now = backTo(was.thing, then);
       else if (!was && same(now, r.thing)) now = changed(now, r.on, dayOf(r, tz));
     }
     return now as T;

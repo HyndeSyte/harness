@@ -6,14 +6,14 @@ import type { Envelope } from "../../../shared/answer";
 import { ACT_SAID, actSet, type SignedAct } from "../../../shared/act";
 import type { Life, Thing } from "../../../shared/life";
 import { makeBoxPair, openMessage, rawOf } from "../../../shared/talk";
-import { type ActDeps, changed } from "../act-keep";
+import { type ActDeps, backTo, changed } from "../act-keep";
 import { ActsContext, useActsLive } from "../acts";
 import { useSample } from "../life-now";
 import type { AnswerResult } from "../snapshot";
 
 const KEPT = "surface-dev-fixture-v4-acts"; // carries the sample's mark, so a build that held this file would be caught
 let made = "";
-const now = new Map<string, Thing>(), was = new Map<string, { k: string; t: Thing | undefined }>();
+const now = new Map<string, Thing>(), was = new Map<string, Thing>();
 const hearing = new Set<() => void>();
 const hear = (f: () => void) => (hearing.add(f), () => void hearing.delete(f));
 type Done = (life: Life) => Life;
@@ -27,11 +27,10 @@ function take(life: Life, { t }: SignedAct): AnswerResult["why"] {
   if (t.act === "undo") {
     const old = was.get(t.undoes ?? "");
     if (!old) return ACT_SAID.not;
-    if (old.t) now.set(old.k, old.t);
-    else now.delete(old.k);
+    now.set(t.k, backTo(old, thing));
   } else {
     if ("no" in actSet(thing, t, day)) return ACT_SAID.not;
-    was.set(t.nonce, { k: t.k, t: now.get(t.k) });
+    was.set(t.nonce, thing);
     if (t.act === "pick") now.set(t.k, changed(thing, { act: "pick", pick: t.pick ?? "none" }, day));
     else if (t.act === "later") now.set(t.k, changed(thing, { act: "later", day: t.day ?? "" }, day));
     else now.set(t.k, changed(thing, { act: t.act }, day));
@@ -58,6 +57,8 @@ export function SampleActs({ children }: { children: ReactNode }) {
       const home = await makeBoxPair();
       setKeys({ sender: { id: "d".repeat(16), key: privateKey, box: await makeBoxPair() }, home: home.privateKey, inbox: await rawOf(home.publicKey) });
     })();
+    // What was done goes with the page it was done on.
+    return () => (now.clear(), was.clear());
   }, []);
   const post = useMemo(() => async (e: Envelope) => {
     if (typeof navigator !== "undefined" && !navigator.onLine) return { ok: false as const, failure: "offline" };

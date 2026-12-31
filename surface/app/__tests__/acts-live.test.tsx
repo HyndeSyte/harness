@@ -267,7 +267,7 @@ const thing = (k: string, over: object = {}) => ({ k: k.repeat(22), t: "Mend the
 const choice = { q: "Which plan?", opts: [{ t: "Small" }, { t: "Big" }] };
 test("a tap goes only on a thing that may be seen whole, whatever page pressed it, and on each once it is open", async () => {
   const things = [thing("b"), thing("c", { shows: "name" }), thing("d", { choice }), thing("e", { a: "health", shows: "all" }), thing("f", { shows: "all" }), thing("g", { choice, shows: "all" })];
-  await open(list({ things } as Partial<Life>));
+  const { again } = await open(list({ things } as Partial<Life>));
   await waitFor(() => expect(acts.on).toBe(true));
   for (const k of ["b", "c", "d", "e"]) await press(k);
   for (const k of ["b", "c", "d", "e"]) expect([k, await acts.tap({ act: "done" }, k.repeat(22))]).toEqual([k, "locked"]);
@@ -284,6 +284,10 @@ test("a tap goes only on a thing that may be seen whole, whatever page pressed i
   // Taking one back is a tap too.
   for (const r of acts.all.filter((r) => "be".includes(r.thing.k[0]))) await act(async () => void expect([false, "locked"]).toContain(await undo(r)));
   expect([acts.all.length, nonces.length]).toEqual([4, 4]);
+  // Held back since the tap, by its mark alone: only what was whole while shut is said to be. Never one on health.
+  expect(acts.all.map(acts.went)).toEqual([false, false, false, false]);
+  await again(undefined, null, { life: list({ things: things.map((t) => ({ ...t, shows: undefined })) } as Partial<Life>) });
+  expect(acts.all.filter(acts.went).map((r) => r.thing.k[0]).sort()).toEqual(["f", "g"]);
 }, 30_000);
 test("one that waits here is taken back only where its thing may be seen whole", async () => {
   await open(list({ things: [thing("b"), thing("f", { shows: "all" })] } as Partial<Life>));
