@@ -1142,7 +1142,7 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      amounts, and no code checks you. On a thing already there, send `over` too, every field of words
      as you read it: `"set": {"shows": "all"}, "over": {"t": "...", "next": "..."}` (for `name`, `t` is enough; after
      another op on it in the request, as that one leaves it). Without it, or if the words changed since, the rest lands
-     with no mark: read it again and resend. Change any of its words and the mark goes (a step he did on his site keeps it); the outcome names each id with
+     with no mark: read it again and resend. Change any of its words and the mark goes; the outcome names each id with
      no mark, and until it has one he sees only its area and days. A duty (`duty:0` is the first) has no op: its mark is
      put back on a laptop, with cain/tools/life-marks.ts. Closing the item, or taking it out of state/later.md, ends its thing;
      let go rather than finished, send `"end": "gone"` with it.
@@ -1173,8 +1173,8 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    step on it.
    His own taps on his site change state/life.json at once, and close the item's row. You get one line when
    something is yours to do: he gave you an item or chose an answer (start on it), did the step that was his
-   (write the next step and whose it is, or end it if that was the last), took a tap back, or ended one whose
-   row is still open (settle it and close it). Read the item in state/life.json; don't ask him again.
+   (write the next step and whose it is, in its thing and its row, or end it if that was the last; the
+   check-in names it until you do), took a tap back, or ended one whose row is still open (settle it and close it). Read the item in state/life.json; don't ask him again.
    An open row nobody holds is yours; ids are upper-cased (P08, not p08).
    `/opt/cain/record.sh holds` prints who holds what, as the keeper last pushed it;
    `/opt/cain/record.sh notes <item>` an item's notes, and `/opt/cain/record.sh notes -`

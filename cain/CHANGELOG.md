@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.50
+## 0.35.51
 
 - Home can now take your taps on what is open in your life: did the step, done, let go, later, hand it to Cain, pick a choice, bring it back, or undo.
 - Your site looks the same after this install: it has no buttons for them yet.

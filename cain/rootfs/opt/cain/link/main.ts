@@ -429,7 +429,7 @@ const siteActs = new SiteActs({ dir: DIR, queue: process.env.RECORD_QUEUE ?? "/d
   read: () => { const b = openThings(); return typeof b === "string" ? null : Buffer.from(b).toString("utf8"); },
   keep: () => siteStore.key(), now: Date.now, sleep: (ms) => Bun.sleep(ms), tell: (line) => link.relayLine(line), sent: () => siteLife.look(),
   log: (line) => console.log(`[cain] link: ${line}`) });
-const site: SiteAnswers = new SiteAnswers({ link, handTap, act: (t, first, still) => siteActs.take(t, first, still), load, store: siteStore, calendar: siteCalendar, life: siteLife, now: Date.now, fetch, tokens: siteTokens,
+const site: SiteAnswers = new SiteAnswers({ link, handTap, act: (t, first, still, on) => siteActs.take(t, first, still, on), acts: (say) => siteActs.round(say), load, store: siteStore, calendar: siteCalendar, life: siteLife, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
   clearAlarm: () => clearAlarm(capLog, "siteanswers") });
