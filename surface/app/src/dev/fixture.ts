@@ -152,9 +152,11 @@ export function makeLife(now: Date): Life {
   });
   add("farm", "me", "month", "Barn door rollers", { time: "an hour" });
   add("farm", "me", "none", "Old trailer", { mine: "Say if it stays", about: "It hasn't been out since spring." });
-  add("farm", "wait", "week", "Farrier's new day", { whom: "Sam the farrier" });
-  add("farm", "cain", "month", "Compare feed prices", { moved: on(-1), next: "Ask the second store" });
-  add("family", "me", "week", "Recital tickets", { by: on(3), mine: "Choose the seats" });
+  add("farm", "wait", "week", "Farrier's new day", { whom: "Sam the farrier", moved: on(-3), steps: [{ t: "Ask for a new day", s: "done", on: on(-3) }, { t: "He names the day", s: "now", who: "wait" }, { t: "Shoes on all three", s: "later" }] });
+  add("farm", "cain", "month", "Compare feed prices", { moved: on(-1), next: "Ask the second store",
+    steps: [{ t: "Ask the first store", s: "done", on: on(-1) }, { t: "Ask the second store", s: "now", who: "cain" }, { t: "Choose one", s: "later" }, { t: "Order for the month", s: "later" }] });
+  add("family", "me", "week", "Recital tickets", { by: on(3), mine: "Choose the seats", next: "Choose the seats",
+    steps: [{ t: "Ask who is coming", s: "done", on: on(-6) }, { t: "Find the day it opens", s: "done", on: on(-2), note: "It opens at noon" }, { t: "Choose the seats", s: "now", who: "me", note: "Six of them" }, { t: "Pay", s: "later" }, { t: "Send them round", s: "later" }] });
   add("family", "wait", "month", "Summer camp form", { whom: "the camp office", by: on(20) });
   add("family", "cain", "week", "Library card renewal", { moved: on(-2) });
   add("work", "me", "later", "Course sign-up", { by: on(40), guess: true });

@@ -55,8 +55,9 @@ const undoOf = (acts: Acts, r: Kept, name: string, testID: string, then?: () => 
 
 // The whole set, with how the last tap on it stands. Of a thing that isn't whole here: only the way to open it. `choose` is the question's own page: its options are buttons there,
 // and what else he may say to it follows them. `led`: the pick that page leads with, so it isn't said again here: only that Cain has it.
+// `under`: they stand under the step that is on, in the list of its steps, so its next step isn't said again.
 // The button in the colour for pressing is on what is his to do, and on nothing that Cain or someone else has.
-export function ThingActs({ t, today, choose = false, led }: { t: One; today: string; choose?: boolean; led?: Kept }) {
+export function ThingActs({ t, today, choose = false, led, under }: { t: One; today: string; choose?: boolean; led?: Kept; under?: boolean }) {
   const acts = useActs();
   const look = useLook();
   const line = useRef<HostInstance>(null);
@@ -106,7 +107,7 @@ export function ThingActs({ t, today, choose = false, led }: { t: One; today: st
       <Line boxRef={line} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
         {fail ? FAILED[fail.kind] : show && show === led ? "Cain has it." : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
       </Line>
-      {step ? (
+      {step && !under ? (
         <View style={styles.step} testID="step">
           <Say as="small" color={look.mute}>
             Next step

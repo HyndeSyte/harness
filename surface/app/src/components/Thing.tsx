@@ -7,7 +7,7 @@ import { todayAt } from "../calendar";
 import { useNow } from "../data";
 import { hasStep } from "../act-say";
 import { useActs } from "../acts";
-import { AREA_NAMES, dayLines, facts, isUp, moveLine } from "../life";
+import { AREA_NAMES, dayLines, facts, isAside, isUp, movedLine, moveLine, nowStep, turnLine, turnOf } from "../life";
 import { useThings } from "../life-now";
 import { isLocked, useLock } from "../lock";
 import { useLook } from "../look";
@@ -17,6 +17,7 @@ import { ThingActs } from "./Acts";
 import { Dot } from "./Lane";
 import { LockedBlock, LockedSums } from "./Lock";
 import { OpenRow } from "./Page";
+import { Steps } from "./Track";
 import { Say, SHEET_TITLE_ID } from "./Say";
 
 export function ThingSheet({ k }: { k: string }) {
@@ -46,9 +47,15 @@ export function ThingSheet({ k }: { k: string }) {
   const whole = `/part/${t.a}` as const;
   // Its next step stands right over the button that says he did it (ThingActs), so it isn't said a second time here.
   const step = acts.on && !isBlind(t) && hasStep(t, today);
-  const move = moveLine(t, today);
-  const known = facts(t, today).filter(([label]) => !step || label !== "Next step");
-  const behind = isBlind(t) ? [] : known.filter(([label]) => !isUp(label));
+  // With steps, the one that is on says what the move is. The same in other words is one tap down, with the background.
+  const steps = !isBlind(t) && !!t.steps, on = nowStep(t)?.t;
+  const line = moveLine(t, today);
+  const move = on && !t.end && !isAside(t, today) && turnOf(t) === "his" ? turnLine(t) : line;
+  // Said in sight where he would ask it: of a thing with steps, and of one that waits on someone else.
+  const moved = !isBlind(t) && !t.end && (steps || t.who === "wait") ? movedLine(t, today) : null;
+  const up = (label: string) => isUp(label) && !(on && (label === "Your part" || label === "Next step"));
+  const known = facts(t, today, move).filter(([label, text]) => text !== on && (label !== "Next step" || !step || !!on) && (label !== "Last moved" || !moved));
+  const behind = isBlind(t) ? [] : known.filter(([label]) => !up(label));
   const choose = t.choice && !t.end && path !== `/decide/${k}` ? t.choice.q : null;
   const fact = ([label, text]: [string, string]) => (
     <View key={label} style={[styles.fact, { borderColor: look.line }]}>
@@ -74,10 +81,17 @@ export function ThingSheet({ k }: { k: string }) {
           {move}
         </Say>
       )}
+      {moved ? <Say color={look.mute}>{moved}</Say> : null}
       {(t.end ? [] : dayLines(t, today)).map((l) => <Say key={l}>{l}</Say>)}
       {t.about ? <Say style={styles.gap}>{t.about}</Say> : null}
-      <ThingActs t={t} today={today} />
-      {known.filter(([label]) => isUp(label)).map(fact)}
+      {steps ? (
+        <Steps t={t} today={today}>
+          <ThingActs t={t} today={today} under={!!on} />
+        </Steps>
+      ) : (
+        <ThingActs t={t} today={today} />
+      )}
+      {known.filter(([label]) => up(label)).map(fact)}
       {behind.length ? (
         <View style={styles.gap}>
           <OpenRow name="More about it" line={more ? "Hide" : "Show"} label="More about it" expanded={more} last onPress={() => setMore(!more)} testID="thing-more" />

@@ -6,7 +6,7 @@
 // calmly and never moved. A thing that came here short (src/sums.ts) says that, and is never guessed about. On Today money
 // is only "needs a look" and health isn't named at all; neither is ever read aloud. On Load health is counted, and none of
 // it is named.
-import { AREAS, type Duty, type Life, type Thing } from "../../shared/life";
+import { AREAS, type Duty, type Life, type Step, type Thing } from "../../shared/life";
 import type { MailOwed, Matter } from "../../shared/mail";
 import { plusDays } from "./calendar";
 import type { AreaId } from "./look";
@@ -82,6 +82,29 @@ export function moveLine(t: One, today: string): string {
   if (t.told && t.cut !== "shut") return "You said none of these. Cain has been told.";
   return t.who === "cain" ? "Cain is on it" : (t.mine ?? t.next ?? "Yours");
 }
+
+// --- A thing with steps ---------------------------------------------------------------------------------------
+// Only a thing that is whole here has them (src/sums.ts takes them off with the rest).
+export const nowStep = (t: One) => (t.cut ? undefined : t.steps?.find((s) => s.s === "now"));
+export type Turn = "his" | "cain" | "waits";
+export const turnOf = (t: One): Turn => (t.who === "wait" ? "waits" : t.who === "cain" || t.told ? "cain" : "his");
+export const turnLine = (t: One) => ({ his: "Your move", cain: "Cain has it", waits: `Waiting on ${t.whom ?? "someone else"}` })[turnOf(t)];
+export const movedLine = (t: One, today: string) => (t.moved ? `Last moved ${onDay(t.moved, today)}` : null);
+export const stepNote = (s: Step, today: string) => [s.on && Cap(onDay(s.on, today)), s.note].filter(Boolean).join(". ") || null;
+// What a screen reader hears for the mark: where it is and whose move, which the eye has from the colour.
+export function stepSay(t: One, i = (t.steps ?? []).findIndex((s) => s.s === "now")): string {
+  const all = t.steps?.length ?? 0;
+  if (i < 0) return "Every step is done";
+  const s = t.steps![i].s;
+  const how = s !== "now" ? s : { his: "needs you", cain: "Cain has it", waits: `waiting on ${t.whom ?? "someone else"}` }[turnOf(t)];
+  return `Step ${i + 1} of ${all}, ${how}`;
+}
+const TURNS: readonly Turn[] = ["his", "cain", "waits"];
+// The big ones, those that need him first. Never health, whose name isn't said on this page.
+export const bigOnes = (things: readonly One[], today: string) =>
+  things
+    .filter((t) => !t.cut && !!t.steps && t.a !== "health" && isOpen(t) && !isAside(t, today))
+    .sort((a, b) => TURNS.indexOf(turnOf(a)) - TURNS.indexOf(turnOf(b)) || byPress(today)(a, b));
 
 export const TIMES = [
   { id: "now", name: "Now" },
@@ -209,8 +232,7 @@ export const laneFolds = (l: Lane): { id: string; name: string; things: One[] }[
 // --- a thing's own sheet ------------------------------------------------------------------------------------
 
 // What is known about it, each under its own name. What the sheet already says as the move isn't said twice.
-export function facts(t: One, today: string): [string, string][] {
-  const said = moveLine(t, today);
+export function facts(t: One, today: string, said = moveLine(t, today)): [string, string][] {
   const all: [string, string | null | undefined][] = [
     ["Your part", t.mine],
     ["Next step", t.next],

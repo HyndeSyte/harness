@@ -6,6 +6,7 @@ import { Key, LaneRow } from "../components/Lane";
 import { LockedRest } from "../components/Lock";
 import { NoList, OldList } from "../components/NoList";
 import { OpenRow, Page, useContent } from "../components/Page";
+import { BigOnes } from "../components/Track";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
 import { lanes, loadHead } from "../life";
@@ -40,6 +41,7 @@ export default function Load() {
   return (
     <Page finding={head.finding} sub={head.sub} testID="load">
       <OldList live={live} body={body} now={now} />
+      <BigOnes things={things} today={today} two={two} onThing={goThing} />
       <Key />
       {two ? (
         <View style={styles.split}>

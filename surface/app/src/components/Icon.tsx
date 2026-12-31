@@ -4,10 +4,11 @@ import type { Area } from "../../../shared/v4";
 
 // The prototype's stroke set: 24-point grid, 1.7 stroke, round caps and joins, drawn in the text colour.
 // Decorative: the control around an icon carries its label, so the icon itself is hidden from readers.
-export type IconName = "chev" | "back" | "x" | "send" | "bubble" | "today" | "load" | "plan" | "house" | "cain" | "lock" | Area;
+export type IconName = "chev" | "back" | "x" | "send" | "bubble" | "today" | "load" | "plan" | "house" | "cain" | "lock" | "tick" | Area;
 
 const P: Record<IconName, { d?: string[]; c?: [number, number, number][]; w?: number }> = {
   chev: { d: ["m9 6 6 6-6 6"] },
+  tick: { d: ["m5 12.5 4.5 4.5L19 7.5"], w: 3 },
   back: { d: ["m15 5-7 7 7 7"], w: 2.2 },
   x: { d: ["M6 6l12 12M18 6 6 18"], w: 2 },
   send: { d: ["M12 19V5M6 11l6-6 6 6"], w: 2.2 },

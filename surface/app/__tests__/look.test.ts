@@ -21,6 +21,9 @@ describe.each([["light", day], ["dark", night]] as [string, Look][])("%s", (_n, 
     expect(low).toEqual([]);
     expect(ratio(t.edge, t.soft)).toBeGreaterThanOrEqual(3);
   });
+  test("the house's gold, a step that is done, can't be taken for the yellow of his move", () => {
+    expect(ratio(t.area.home, t.sun)).toBeGreaterThanOrEqual(3);
+  });
   test("six colours, then one neutral", () => {
     expect(new Set(Object.values(t.area)).size).toBe(7);
     expect(t.area.health).toBe(t.area.cain);
