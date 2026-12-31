@@ -9,6 +9,8 @@ const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.1
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
 const ANDROID = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
+const ANDROID_TABLET = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"; // asking for the desktop site
+
 const KINDS: [string, string | null | undefined, string[] | null, Where][] = [
   ["Windows Hello", "platform", ["internal"], "here"],
   ["a synced one opened by this computer", "platform", ["hybrid", "internal"], "here"],
@@ -62,7 +64,7 @@ describe("where a passkey is", () => {
     }
   });
   test.each(KINDS)("set-up on a phone or tablet, %s: never refused", async (_, attachment, transports) => {
-    for (const [ua, touch] of [[IPHONE, 5], [MAC, 5], [ANDROID, 5]] as const) {
+    for (const [ua, touch] of [[IPHONE, 5], [MAC, 5], [ANDROID, 5], [ANDROID_TABLET, 5]] as const) {
       const { out, post } = await made(await passkey(attachment, transports), ua, touch);
       expect(like<StoredDevice>(out).credential).toBe("Bw");
       expect(post).toHaveBeenCalledTimes(1);

@@ -25,7 +25,7 @@ import { type Parcel, parcelProblem, replaces } from "../../shared/calendar";
 import { toBase64 } from "../../shared/canonical";
 import { makeBoxPair } from "../../shared/talk";
 import { askFor } from "./lock";
-import { browserOf, challengeNow, DEVICES_PATH, newNonce, postEnvelope, systemOf, type Failure, type Posted } from "./answers";
+import { browserOf, challengeNow, DEVICES_PATH, isComputer, newNonce, postEnvelope, systemOf, type Failure, type Posted } from "./answers";
 import { spent } from "./sealed-keep";
 
 // What IndexedDB keeps for this device. The key pair is a CryptoKeyPair (its private half never leaves
@@ -224,8 +224,6 @@ export function whereIs(cred: unknown): Where {
   if (!by.length) return "unknown";
   return by.every((t) => t === "internal") ? "here" : by.every((t) => ROAMS.includes(t)) ? "elsewhere" : "unknown";
 }
-// Only a computer is asked to keep its own: a phone or tablet is never refused one.
-export const isComputer = (ua: string, touchPoints: number) => ["Windows", "Mac", "Linux"].includes(systemOf(ua, touchPoints));
 
 // A passkey nothing answers to any more: whoever keeps it is told, where the browser can (5.1.10.2), so it isn't
 // offered again. One on a phone isn't reached.
@@ -258,7 +256,7 @@ export function createOptions(random: (n: number) => Uint8Array<ArrayBuffer> = (
 }
 
 // Makes the passkey. Asked for before any await, so Safari takes it as part of the tap. On a computer, one that went
-// to a phone or a security key is refused here, before anything is kept or posted.
+// to a phone or a security key is refused here, before anything is kept or posted. A phone or tablet is never refused one.
 async function makePasskey(env: SetUpEnv): Promise<{ passkey: Enroll["passkey"]; here?: string[] }> {
   let cred: Credential | null;
   try {
