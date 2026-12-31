@@ -131,8 +131,9 @@ const JUMP_STEP = "A jump is the cheapest sign of a stolen key or a review stuck
 // Morning: yesterday and the month so far for every seat that has a cap or any spend, then a
 // flagged line for each jump, and a line for each cap reached. Other check-ins: only today's
 // jumps so far.
-export function spendLines(o: { ledger: Ledger; days: DayLedger; caps: Caps; today: string; morning: boolean }): string[] {
-  const { ledger, days, caps, today, morning } = o;
+// ledger: null when the spend file is there and can't be read, which is said and never shown as a zero.
+export function spendLines(o: { ledger: Ledger | null | undefined; days: DayLedger; caps: Caps; today: string; morning: boolean }): string[] {
+  const { days, caps, today, morning } = o, ledger = o.ledger ?? {};
   const out: string[] = [];
   const month = today.slice(0, 7);
   if (morning) {
@@ -143,7 +144,7 @@ export function spendLines(o: { ledger: Ledger; days: DayLedger; caps: Caps; tod
       const spent = amount(s, ledger[month]?.[s]);
       const yday = amount(s, days[y]?.[s]);
       if ((cap <= 0 || s === "router") && spent <= 0 && yday <= 0) continue;   // the trial seat: silent until it is used
-      parts.push(`${LABEL[s]} ${say(s, yday)} yesterday, ${say(s, Number(spent.toFixed(2)))} of ${say(s, cap)} this month`);
+      parts.push(`${LABEL[s]} ${say(s, yday)} yesterday, ${o.ledger === null ? "an amount that can't be read" : say(s, Number(spent.toFixed(2)))} of ${say(s, cap)} this month`);
     }
     if (parts.length) out.push(`Review spend: ${parts.join("; ")}.`);
     for (const s of SEATS) {

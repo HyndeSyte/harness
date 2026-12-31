@@ -643,7 +643,9 @@ export function backoffMs(attempt: number, rand = Math.random): number {
 }
 
 // The fix for each failure, ready for Cain to act on or pass on. Fixed text only.
+export const SPEND_UNREAD = "the file that counts this month's review spend can't be read";
 export function fixFor(seat: SeatName, kind: ErrorKind, detail = ""): string {
+  if (kind === "cap" && detail === SPEND_UNREAD) return "nothing paid is sent until that file reads again; Cain was told once how to put it right";
   const option: Record<SeatName, string> = { openai: "", gemini: "gemini_api_key", perplexity: "perplexity_api_key", claude: "anthropic_api_key" };
   const where: Record<SeatName, string> = {
     openai: "", gemini: "Google AI Studio (aistudio.google.com) billing", perplexity: "Perplexity API settings (perplexity.ai/account/api)",

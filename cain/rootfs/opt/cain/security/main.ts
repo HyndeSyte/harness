@@ -17,7 +17,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { heldLine, KEEPER_SENT, LINK_HELD, readAt } from "../gate/held.ts";
 import { configFromEnv } from "../review/config.ts";
-import { daysFileOf, type DayLedger, type Ledger } from "../review/runner.ts";
+import { readSpend } from "../review/spend.ts";
+import { daysFileOf, type DayLedger } from "../review/runner.ts";
 import {
   afterPing, type BeatState, dayOf, errorName, failUrl, heartbeatLines, heartbeatUrl, keyLines, KEYS, observeKeys, parseKeys,
   PING_EVERY_MS, PING_TIMEOUT_MS, section, setAck, setExpiry, spendLines, statusLine,
@@ -121,7 +122,7 @@ export function lines(kind: "morning" | "other", env: Record<string, string | un
   const morning = kind === "morning";
   const out = [
     ...heartbeatLines(readBeat(p.beat), morning, cfg.tz),
-    ...spendLines({ ledger: json<Ledger>(cfg.spendFile, {}), days: json<DayLedger>(daysFileOf(cfg), {}), caps: cfg.caps, today, morning }),
+    ...spendLines({ ledger: readSpend(cfg.spendFile), days: json<DayLedger>(daysFileOf(cfg), {}), caps: cfg.caps, today, morning }),
     ...(morning ? keyLines(parseKeys(read(p.keys)), today) : []),
     // A reply held for keeper.sh reply over 10 minutes ago, with no keeper reply since (third round).
     ...[heldLine(readAt(env.CAIN_LINK_HELD ?? LINK_HELD), readAt(env.CAIN_KEEPER_SENT ?? KEEPER_SENT), now.getTime())].filter((l): l is string => !!l),

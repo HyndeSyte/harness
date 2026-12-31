@@ -7,7 +7,7 @@
 // Each finished review's Reviewed line is published to /data/trust/reviewed.json
 // (../reviewed.ts) before Cain hears it's done, and the file is rebuilt from the queue
 // at start, so it survives a restart.
-import { appendFileSync, chmodSync, chownSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CAIN_UID, readOwned } from "../owned.ts";
 import { keptReviewed, type Reviewed, writeReviewed } from "../reviewed.ts";
@@ -31,7 +31,8 @@ import type { PlanReading } from "../plan-usage.ts";
 import { holdNext, needNext } from "./rounds.ts";
 import { askedOut, judgeOut, mayCost, readClass, seatsToGuard, splitNext, waitLine, type Next } from "./core.ts";
 import type { TrialFn } from "./seats/router.ts";
-import { lateTrial, trialFix, trialRun, wantsTrial, type Spender, type TrialRun } from "./core.ts";
+import { goodCopy, howBack, readSpend, rebuilt } from "./spend.ts";
+import { SPEND_UNREAD, lateTrial, trialFix, trialRun, wantsTrial, type Spender, type TrialRun } from "./core.ts";
 
 export type RunnerConfig = {
   queueDir: string; spendFile: string; healthFile: string; termsFile: string; recordQueue: string; relayFile: string;
@@ -145,7 +146,8 @@ export const SELFTEST: Brief = {
   body: "Claim: 2 + 2 = 4. Approve if it is correct, with no findings.", needs_facts: false, consequential: false,
 };
 
-export function writeAtomic(path: string, text: string) {
+// sync: on the disk before the rename, so a power cut leaves the old file or the new one, never an empty one.
+export function writeAtomic(path: string, text: string, sync = false) {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = join(dirname(path), `.${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`);
   // Readable by the folder's group (C1: his user's group), so review.sh can show status and
@@ -154,6 +156,7 @@ export function writeAtomic(path: string, text: string) {
   // and health files was lost at the first rewrite (Cain 0.13.5).
   writeFileSync(tmp, text, { mode: 0o640 });
   try { const s = statSync(path); chownSync(tmp, s.uid, s.gid); chmodSync(tmp, s.mode & 0o777); } catch { /* a new file */ }
+  if (sync) { const fd = openSync(tmp, "r+"); try { fsyncSync(fd); } finally { closeSync(fd); } }
   renameSync(tmp, path);
 }
 function readJson<T>(path: string, fallback: T): T {
@@ -207,13 +210,46 @@ export class Runner {
   terms(): TermsText { return readTerms(this.cfg.termsFile); }
   month(): string { return this.now().toLocaleDateString("en-CA", { timeZone: this.cfg.tz }).slice(0, 7); }
   day(): string { return this.now().toLocaleDateString("en-CA", { timeZone: this.cfg.tz }); }
-  ledger(): Ledger { return readJson<Ledger>(this.cfg.spendFile, {}); }
+  // The month's spend. One that can't be read is never a zero (spend.ts): this month's good copy takes its place at once,
+  // so the guard and review.sh read the same, or this throws a cap and nothing paid is sent. Only this process writes the
+  // file, and nothing is awaited between a read and its write, so two reviews that finish at once both count.
+  private spendSaid = "";
+  ledger(): Ledger {
+    const f = this.cfg.spendFile, main = readSpend(f);
+    if (main) { this.spendSaid = ""; return main; }
+    let got = rebuilt(f, daysFileOf(this.cfg), this.month());
+    if (typeof got !== "string") {
+      if (main === undefined && !Object.keys(got).length) return got;            // a fresh install
+      try {
+        this.keepLedger(got);
+        this.spendSaid = "";
+        this.log(`the spend file was ${main === null ? "damaged" : "gone"}: it is back from its good copy and the day-by-day record`);
+        return got;
+      } catch { got = howBack([f], true); }
+    }
+    if (this.spendSaid !== got) {
+      this.spendSaid = got;
+      this.log(got);
+      try { this.relay(got); } catch (e) { this.log(`that couldn't be passed on: ${(e as Error).message}`); }
+    }
+    throw new SeatError("cap", SPEND_UNREAD);
+  }
+  private ledgerOr(): Ledger | null { try { return this.ledger(); } catch { return null; } }
+  // The good copy first, so it is never behind the file; one that can't be written is not left there to be behind it.
+  private keepLedger(l: Ledger): void {
+    const f = this.cfg.spendFile, text = JSON.stringify(l, null, 1);
+    try { writeAtomic(goodCopy(f), text, true); } catch (e) {
+      try { unlinkSync(goodCopy(f)); } catch { /* the day-by-day record still holds the count up */ }
+      this.log(`the spend file's good copy wasn't written: ${(e as Error).message.slice(0, 80)}`);
+    }
+    writeAtomic(f, text, true);
+  }
   health(): Health { return readJson<Health>(this.cfg.healthFile, {}); }
   relay(text: string) { mkdirSync(dirname(this.cfg.relayFile), { recursive: true }); appendFileSync(this.cfg.relayFile, JSON.stringify({ text }) + "\n"); }
 
   // at: a trial settles where its money was set aside.
   addSpend(seat: Spender, usd: number, findings: number, searches = 0, runs = 1, at = { month: this.month(), day: this.day() }): number {
-    const l = this.ledger(), m = at.month;
+    const kept = this.ledgerOr(), l = kept ?? {}, m = at.month;
     const row = (l[m] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
     let extra = 0;
     if (seat === "gemini" && searches) {
@@ -221,10 +257,11 @@ export class Runner {
       extra = over * GROUNDING_USD;
     }
     row.usd = Number((row.usd + usd + extra).toFixed(6)); row.runs += runs; row.findings += findings; row.searches += searches;
-    writeAtomic(this.cfg.spendFile, JSON.stringify(l, null, 1));
+    if (kept) this.keepLedger(kept);           // else it can't be read: only the day's record has this, and the way back counts it
     try {
       const file = daysFileOf(this.cfg), d = at.day;
-      const days = readJson<DayLedger>(file, {});
+      const was: DayLedger | null | undefined = readSpend(file), days = was ?? {};
+      if (was === null && !kept) throw new Error("it can't be read either");    // both damaged: neither is written over
       const r = (days[d] ??= {})[seat] ??= { usd: 0, runs: 0 };
       r.usd = Number((r.usd + usd + extra).toFixed(6)); r.runs += runs;
       const oldest = new Date(Date.parse(`${d}T12:00:00Z`) - DAYS_KEPT * 86_400_000).toISOString().slice(0, 10);
@@ -253,7 +290,7 @@ export class Runner {
   private picks(r: Review, out: Outbound, own = false): { by: Map<SeatRun, Choice>; short: boolean } {
     const { modelsFile, modelsState } = this.cfg, job = roundOf(out);
     if (!modelsFile || !modelsState) return { by: new Map(r.seats.map((s) => [s, fromTable(s.seat, job, this.day())])), short: false };
-    const { list, live } = modelsNow(modelsFile, modelsState), spent = this.ledger()[this.month()];
+    const { list, live } = modelsNow(modelsFile, modelsState), spent = this.ledgerOr()?.[this.month()];   // unread: capCheck refuses
     r.not_connected = list?.entries.filter((e) => e.status === "not connected").map((e) => e.name);
     const { picks, short } = chooseRound(list, r.seats.map((s) => ({ seat: s.seat, job, needsFacts: out.needs_facts || s.role === "facts-stand-in",
       input: inputTokens(out), output: maxOutFor(this.cfg, s.seat), day: this.day(), skip: s.skip,
@@ -270,13 +307,14 @@ export class Runner {
     try {
       const l = this.ledger(), row = (l[this.month()] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
       add(row.switches ??= {}, why);
-      writeAtomic(this.cfg.spendFile, JSON.stringify(l, null, 1));
+      this.keepLedger(l);
     } catch (e) { this.log(`a switch of ${LABEL[seat]} wasn't counted in the spend file: ${(e as Error).message}`); }
   }
   // Monthly caps per seat, and the per-review limit, checked before every call. aside: what calls still out may cost.
   capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false, maxOut = maxOutFor(this.cfg, seat),
     use: Rated = pick(seat, b, selftest), aside = { seat: 0, all: 0 }): Unavailable {
-    const row = this.ledger()[this.month()]?.[seat];
+    const l = this.ledgerOr(), row = l?.[this.month()]?.[seat];
+    if (!l) return { kind: "cap", detail: SPEND_UNREAD };
     if (seat === "openai") {
       return (row?.runs ?? 0) >= this.cfg.caps.openaiRuns ? { kind: "cap", detail: `the monthly cap of ${this.cfg.caps.openaiRuns} Codex runs is reached` } : null;
     }
@@ -289,9 +327,10 @@ export class Runner {
 
   // Whether a seat's hold can never clear by itself: beside what this review has really spent, no model it could use fits
   // the per-review limit. The calls still out, the monthly cap, a vendor's own list and a list of models that is there but
-  // can't be read don't count here: all can clear. Two things do count, as neither clears within a review: a model that
-  // refused it (skip: runSeat only ever adds to it, and it is saved with the review), and one marked "not connected" (no
-  // live state but our own list's fixed mark for a model with no route: picker.ts wrong() and place(), which leaves it out).
+  // can't be read don't count here: all can clear. Two things do count: a model that refused it (skip: runSeat only ever
+  // adds to it, and it is saved with the review, so it can't clear), and one our own list marks "not connected" (no route:
+  // picker.ts wrong() and place()). That mark can clear: the list is read again each time, so an edit could give the
+  // seat a cheaper model after this made it final. It stays final all the same: nothing is sent, and a new review asks again.
   private overReview(r: Review, s: SeatRun, out: Outbound): boolean {
     const { modelsFile } = this.cfg;
     if (s.seat === "openai" || (modelsFile && existsSync(modelsFile) && !readModels(modelsFile))) return false;
@@ -785,6 +824,7 @@ export class Runner {
     this.relayHeld();
   }
   async tick(): Promise<void> {
+    this.ledgerOr();                                     // put back first when it can be: the guard reads the file itself
     try { this.recoverLost(); this.resumeCuts(); this.ingest(); await this.reviews(); }
     finally {
       if (this.publishOwed) this.publishReviewed();
@@ -1211,6 +1251,7 @@ export class Runner {
     // Not done, so it's tried again within the hour, and runs once he turns it back on.
     for (const seat of SEATS) {
       if (this.isStopped()) throw new Error("everything is stopped, so no seat is called");
+      this.ledger();                                     // unread: throws, and it is tried again within the hour
       const down = this.unavailable(seat) ?? this.capCheck(seat, SELFTEST, 0, true);
       if (down) { this.markHealth(seat, { ...down, fix: fixFor(seat, down.kind, down.detail) }, false); continue; }
       const ctl = new AbortController();

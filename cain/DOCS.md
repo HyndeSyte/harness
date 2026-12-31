@@ -79,6 +79,8 @@ its own.
   least $1, once the seat was used on at least 3 of those 7 days; or over a fifth of the month's
   cap): the cheapest sign of a stolen key or a loop. It also says when the month so far, at its
   rate, would pass a seat's cap. A seat at its monthly cap runs no reviews until the month turns.
+  When the file that counts the month's spend is damaged, Cain puts this month's last good copy
+  back. With no good copy, no paid seat is called, and Cain says once what to remove to start again.
 - **Key ages.** The App notes the day it first observed each key or token it holds (by a hash
   of it, never the key itself) in `/data/keys.json`. The morning check-in names a key within 14
   days of an expiry noted for it (`/opt/cain/keeper.sh key-expiry <name> <YYYY-MM-DD>`), and,
@@ -971,7 +973,8 @@ Since the second review of 0.18.0:
 ### Labels (since 0.16.0)
 
 Every brief, and every Build or Ship job Cain starts, carries one label: `core` (Cain answering you,
-the calendar, reminders, the morning message), `commitment` (your course first), `necessary-fix`
+the calendar, reminders, the morning message, and work on your site: its builds, reviews, fixes and
+deploy, `core` since your decision of Nov 28, 2026), `commitment` (your course first), `necessary-fix`
 (something broken now) or `other`. A missing label counts as `other`. A brief carries it in its
 `label` field; a job, in its `label` field or a `Label: <label>` line of its text. The first three
 always pass the usage guard (still within the round cap); `other` is what the guard can hold.
