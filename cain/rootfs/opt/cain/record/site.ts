@@ -8,7 +8,8 @@
 //   - A row that can't move with the thing (held, a commitment still out, moved since) stays as it is, and whoever has it
 //     is told. No row is ever lost, copied twice, or put over a newer one.
 //   - Taking a tap back names that tap's request, and restores the fields and the row that tap changed, all of them and no
-//     other, from what the record kept of it, while the thing is as it left it. A Done row goes only when it is the very
+//     other, from what the record kept of it, while the thing is as it left it but for its mark: Cain is told to set that
+//     again. The mark goes back with the words it was over. A Done row goes only when it is the very
 //     one the tap wrote. Taking one back is not itself taken back: the row it put back would not move with it.
 //   - What a thing was (Tapped) stays in the record's own log: never in an outcome file, nor in what a process logs.
 //   - What Cain is told names the item and the tap, never the thing's words. Words of his part (`mine`) that a step or a
@@ -19,7 +20,7 @@ import { canonical } from "../surface/shared/canonical.ts";
 import { cleanLife, LIFE_V, type Life } from "../surface/shared/life.ts";
 import { dayAt } from "../surface/shared/sealed.ts";
 import { closeRow, inDone, openAnyCase, putBack, shortDate, type Commitments, type Holds } from "./core.ts";
-import { SHOWS_OF, unstale } from "./marks.ts";
+import { sameWords, SHOWS_OF, stamped, unstale } from "./marks.ts";
 import { laterRows, type readLife, thingHash, type ThingOp } from "./things.ts";
 
 export const SITE = "site";
@@ -31,10 +32,11 @@ export const TAP_EVIDENCE = "his tap on his site, ";
 const ITEM_THING = /^P\d+$/;                            // one put off (L) or with no item (N) has no open row
 
 type Fields = Record<string, unknown>;
+const unmarked = (t: Fields) => thingHash(stamped({ ...t, shows: undefined }));   // its hash but for its mark
 type List = NonNullable<ReturnType<typeof readLife>["list"]>;
 // The row a tap moved, as its line stood, and the Done row that tap wrote.
 export type RowWas = { list: "open" | "later"; line: string; done?: string };
-// For taking a tap back: the thing's hash as it now stands, each field the tap changed as it was (null: not there), and that row.
+// For taking a tap back: the thing's hash as it now stands (unmarked), each field the tap changed as it was (null: not there), and that row.
 export type Tapped = { now: string; was: Fields; row?: RowWas };
 export type SiteOp = Pick<Act, "act" | "at" | "day" | "pick"> & { op: "thing"; item: string; base: string; undoes?: string };   // undoes: the request of the tap it takes back
 
@@ -63,11 +65,11 @@ export const asShown = (t: Fields, tz: string, at: Date, k = "0".repeat(22)) =>
 // What a tap changes: its thing op, and the thing before it. tapped: for one taken back, what the record kept of that tap.
 export function siteChange(o: SiteOp, list: List, tapped: Tapped | undefined, at: Date): { op: ThingOp & { set: Fields }; was: Fields } | { conflict: string } | { rejected: string } {
   const t = thingOf(list, o.item), id = o.item;
-  if (!t || thingHash(t) !== o.base) return { conflict: `thing ${id}: ${t ? "it changed since it was read" : "it isn't in the list"}` };
-  const was: Fields = unstale(t), op = (set: Fields) => ({ op: { op: "thing" as const, item: id, base: o.base, set, over: was }, was });
+  if (!t || (o.act !== "undo" && thingHash(t) !== o.base)) return { conflict: `thing ${id}: ${t ? "it changed since it was read" : "it isn't in the list"}` };
+  const was: Fields = unstale(t), op = (set: Fields) => ({ op: { op: "thing" as const, item: id, base: thingHash(t), set, over: was }, was });
   if (o.act === "undo") {
     if (!tapped?.was) return { rejected: `thing ${id}: nothing is kept to put it back to` };
-    if (tapped.now !== o.base) return { conflict: `thing ${id}: it changed since that tap` };
+    if (tapped.now !== unmarked(t)) return { conflict: `thing ${id}: it changed since that tap` };
     // Every field it has now is named, so none is filled in or dated anew (things.ts setFields).
     const { id: _, [SHOWS_OF]: __, ...now } = was;
     return op({ ...now, ...tapped.was });
@@ -78,9 +80,9 @@ export function siteChange(o: SiteOp, list: List, tapped: Tapped | undefined, at
 
 // What the record keeps of a tap, or nothing where it changed nothing.
 export function tappedOf(was: Fields, now: Fields, row?: RowWas): Tapped | undefined {
-  const other = (f: string) => f !== SHOWS_OF && canonical(was[f] ?? null) !== canonical(now[f] ?? null);
-  const fields = Object.keys({ ...was, ...now }).filter(other);
-  return fields.length ? { now: thingHash(now), was: Object.fromEntries(fields.map((f) => [f, was[f] ?? null])), ...(row ? { row } : {}) } : undefined;
+  const other = (f: string) => (f === "shows" ? !sameWords(was, now) : f !== SHOWS_OF && canonical(was[f] ?? null) !== canonical(now[f] ?? null));
+  const fields = Object.keys({ shows: 0, ...was, ...now }).filter(other);
+  return fields.length ? { now: unmarked(now), was: Object.fromEntries(fields.map((f) => [f, was[f] ?? null])), ...(row ? { row } : {}) } : undefined;
 }
 
 const when = (iso: string, tz: string) => new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: tz })
@@ -95,6 +97,8 @@ export type SiteRows = {
 // set: what it changes (siteChange). was: the thing before the tap.
 export function siteRows(o: SiteOp, set: Fields, req: string, row: RowWas | undefined, pending: string | null, later: string | null, holds: Holds, store: Commitments | null, now: Date, tz: string, was: Fields): SiteRows {
   const id = o.item, h = holds[id], held = h ? ` ${id} is held by ${h.holder}.` : "";
+  // What the holder does now; and for Cain, when that is a session, what is left to it.
+  const holder = (said: string, now: string, left = "") => h?.holder === "cain" ? { tell: `${said}. ${now}` } : { note: `${said}. ${now}`, tell: `${said}.${held} ${left}They have a note.` };
   const open = openAnyCase(pending, id), off = laterRows(later)?.get(id);
   if (o.act === "take") return { tell: `Dane gave you ${id} with a tap on his site.${held} Read it in state/life.json and start on it.` };
   const at = `the record's commit of this tap shows it (git log -1 -p --grep="request ${req}," -- state/life.json)`;
@@ -108,14 +112,13 @@ export function siteRows(o: SiteOp, set: Fields, req: string, row: RowWas | unde
     const did = set.next !== STEP_NEXT ? "What he did is in its next step in state/life.json"
       : `What he did didn't fit in its next step in state/life.json; ${at}`;
     const todo = `${did}: write the next step and whose it is there${open.length || off ? ", and bring its row along (its step and Who are still the old ones)" : ""}, or end it if that was the last one.${part}`;
-    return h && h.holder !== "cain" ? { note: `${said}. ${todo}`, tell: `${said}.${held} What comes next is theirs to write; they have a note.` } : { tell: `${said}. ${todo}` };
+    return h ? holder(said, todo, "What comes next is theirs to write. ") : { tell: `${said}. ${todo}` };
   }
   if (o.act === "done" || o.act === "gone") {
     // One put off: its line leaves state/later.md with the thing's end (core.ts).
     if (!open.length) return off ? { row: { list: "later", line: later!.split("\n")[off.line].replace(/\r$/, "") } } : {};
     const said = `Dane ended ${id} on his site (${o.act})`;
-    if (h) return h.holder === "cain" ? { tell: `${said}. You hold it, so its row is still open: stop, and close it.` }
-      : { note: `${said}. Its row is still open because you hold it: stop, and close it.`, tell: `${said}.${held} Its row stays open until they close it; they have a note.` };
+    if (h) return holder(said, "Its row is still open because you hold it: stop, and close it.", "Its row stays open until they close it. ");
     const why = !store ? "its commitments can't be read" : store.list.some((c) => c.item === id && c.state === "outstanding") ? "it still holds a commitment" : "";
     const evidence = `${TAP_EVIDENCE}${when(o.at, tz)}`, e = why ? null : closeRow(pending!, id, evidence, shortDate(now, tz));
     if (!e || !("text" in e)) return { tell: `${said}, but its row is still open: ${why || "the keeper couldn't close it"}. Settle that and close it.` };
@@ -131,8 +134,9 @@ export function siteRows(o: SiteOp, set: Fields, req: string, row: RowWas | unde
     }
     return { tell: `${said} Its row had moved since, so it was left: put it right.` };
   }
-  // back, and later: a thing of an item needs its row among the open ones.
-  if (o.act === "back" && ITEM_THING.test(id) && !open.length) return { tell: `Dane brought ${id} back on his site. Its row isn't open${inDone(pending, id) ? " (it's in Done)" : ""}: open it again.` };
-  if (o.act === "back" && off) return { tell: `Dane brought ${id} back on his site. It's still among those put off: start it.` };
+  if (o.act === "later") return h ? holder(`Dane put ${id} off until ${o.day} on his site`, "You hold it: stop until then.") : {};
+  // back: a thing of an item needs its row among the open ones.
+  if (off) return { tell: `Dane brought ${id} back on his site. It's still among those put off: start it.` };
+  if (ITEM_THING.test(id) && !open.length) return { tell: `Dane brought ${id} back on his site. Its row isn't open${inDone(pending, id) ? " (it's in Done)" : ""}: open it again.` };
   return {};
 }
