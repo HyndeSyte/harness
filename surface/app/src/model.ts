@@ -4,6 +4,7 @@
 import type { Area, Move, Theme } from "../../shared/v4";
 import type { Board, Item, Reason } from "./snapshot";
 import { isLocked, told } from "./lock";
+import type { NoticeAction } from "./shapes";
 import { asOf, daysAgo, elapsedAgo, instant, madeWhen, word } from "./time";
 
 // The nine areas, in the fixed order of the tiles. Their places never move.
@@ -455,7 +456,7 @@ export function talkText(title: string | null, message: string): string {
 
 // The one calm line under a screen's title when something is off, and its one action. Never red or
 // amber, never an apology: what happened and what he can do.
-export type NoticeAction = "retry" | "signin" | null;
+export type { NoticeAction };
 export function notice(
   condition: "loading" | "ready" | "stale" | "offline" | "problem" | "failed",
   reason: Reason | null,

@@ -41,6 +41,7 @@ import {
   type ThemeCount,
 } from "../../shared/v4";
 import { instant } from "../../shared/instant";
+import type { Reason } from "./shapes";
 import { dmLinkOf, isDiscordLink, SNAPSHOT_VERSION_5, WAITING_MAX, type Waiting } from "../../shared/v5";
 import { ANSWER_STATES, isDeviceId, isEnrollCode, isNonce, SNAPSHOT_VERSION_6, type AnswerResult, type DeviceRow, type Offer, type Pending as Enrolling } from "../../shared/v6";
 import { talkProblem, type Talk } from "../../shared/talk";
@@ -103,7 +104,7 @@ export interface Ask {
 // notallowed: the Worker itself refused it (a 403 with its JSON message). offline: no HTTP answer at all
 // (no network, DNS). slow: no whole answer in time (LOAD_LIMIT). unsupported: a version, app or purpose this app
 // doesn't know, refused before its signature is even read. unverified: the signature or the shape is wrong.
-export type Reason = "unreadable" | "unverified" | "unsupported" | "signin" | "notallowed" | "offline" | "slow";
+export type { Reason };
 export type Loaded = { ok: true; board: Board } | { ok: false; reason: Reason };
 
 // The version, app and purpose this app knows.
