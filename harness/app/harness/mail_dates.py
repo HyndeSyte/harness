@@ -418,6 +418,7 @@ class Found:
     proven: bool = False                  # Gmail proves its sender (school_dates.proof)
     listed: bool = False                  # its sender is in school_senders: else it asks, and no second reader is asked
     whole_day: bool = False               # its time isn't sure, so it goes on for the whole day
+    listed_with: tuple = ()               # asked about on one card with its sentence's other days (school_dates.together)
 
 
 def whose(sender: str, subject: str, what: str) -> str:
@@ -1285,11 +1286,12 @@ class MailDates:
     def _checked(self, m: Message, found: list[Found], today: date, r: Read) -> list[Found]:
         """What was found, each school date judged by the second reader when it could go on (could). With no answer from it, a
         card, and so for one it goes wrong with, or that comes up after CHECK_FOR_S or past the month's budget. The days it
-        takes for ordinary classes are left off, and said in one line for the email (school_dates.hold)."""
-        out, left, until = [], [], self.monotonic() + CHECK_FOR_S
+        takes for ordinary classes are left off, and said in one line for the email (school_dates.hold). A sentence that gives
+        several days is taken as a whole (school_dates.together)."""
+        answers, until = [], self.monotonic() + CHECK_FOR_S
         listed, on = self.school.lists(m), self.school.option_on() and self.family_on()
         for f in found:
-            day, f = f.day, replace(f, listed=listed)
+            was, f = f, replace(f, listed=listed)
             if f.direct and not (listed and on):       # it can only be a card: no question
                 f = replace(f, direct=on)
             elif f.direct:
@@ -1298,10 +1300,10 @@ class MailDates:
                 except Exception as e:                 # this date's trouble, not the email's
                     log.warning("a school date couldn't be checked: %s", type(e).__name__)
                     f = replace(f, direct=False)
-            if f is None:
-                left.append(day)
-            else:
-                out.append(f)
+            answers.append((was, f))
+        if listed and on:
+            answers = school_dates.together(m, answers)
+        out, left = [f for _, f in answers if f is not None], [was.day for was, f in answers if f is None]
         if left:
             r.unread += (_unread("class", m, left),)
         if (listed or any(f.school for f in found)) and not any(f.change for f in found) and mail_gate.off(m.subject, m.own):
@@ -1549,7 +1551,7 @@ class MailDates:
                             whose(m.sender, m.subject, f.what) or UNCLEAR * bool(f.school or self.school.lists(m))))
                 if f.at:
                     db.execute("UPDATE mail_dates SET at=? WHERE key=? AND at IS NULL", (f.at, key))
-                if f.direct or f.change:
+                if f.direct or f.change or f.listed_with:
                     self.school.keep(key, f, db)
                 # Read again (a new rule), what's already here learns who sent it and where.
                 db.execute("UPDATE mail_dates SET sender=? WHERE message_id=? AND sender=''",

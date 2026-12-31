@@ -1594,7 +1594,7 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   "tomorrow", "this Friday" or a plain "Friday" is, "next Friday", "on Fridays", "in two days" or "Friday the 9th"
   isn't, and none is in an email sent before 4 AM. When its sentence writes the date, the quote needs all of it. The quote is read where it stands in the email, with all of the date
   around it: "Friday" out of "next Friday", or "Nov 9" out of "Nov 9 or 10", isn't enough, and a quote with two days in it
-  keeps the card.
+  keeps the card, but for class days listed in one sentence (below).
 - The time goes on only when both readers give the same start and the email's own words by the quote give that one and no other,
   as this thing's start. That takes a sentence that opens with the thing and has the time right beside its day ("The fair is
   Nov 9 at 6 PM", "Fair: Nov 9, 6:00 to 8:00 PM") or after its own "is" or "starts" ("The fair starts at 6 PM on Nov 9"), or an
@@ -1650,6 +1650,11 @@ email is from a proven sender in `school_senders`. With anything else, like "cla
 cancelled, extra, somewhere else, may not meet, or asks for something is not ordinary: it goes on, or you're asked or
 told. Homework, tests and due dates go on like the rest. A day with no school isn't an event either. Tell Cain if you
 want either of these on.
+
+**Several days in one sentence** ("Pottery is on November 5, 12 and 19") are left off, in that same one line, only when the
+first reader found each of them as a date and the second calls each a class. One doubt about any of them, like a day the
+first reader missed, a range, "or", or a weekday that doesn't fit, makes one card for the sentence, not one for each day. It
+names every day the sentence gives. *Apply* puts the days it lists on Family, *Leave it* puts them on no calendar.
 
 The title is the one the card would show, never with a link or a phone number, and the event carries nothing
 else from the email. *Undo* leaves an event anyone has changed alone, and says so. A later email that moves
