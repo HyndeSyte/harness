@@ -11,7 +11,7 @@
 // that counts, and the record's state/holds.json is put back to it if it drifts.
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync, chownSync, chmodSync,
-  openSync, fstatSync, closeSync, constants as fsc } from "node:fs";
+  openSync, fstatSync, fsyncSync, closeSync, constants as fsc } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
   COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy, owedLines, owedThings, owedOf, KEEPER_KNOWS, NO_LINES,
@@ -213,9 +213,11 @@ function pending(cfg: Config): Pending[] {
   const out: Pending[] = [];
   mkdirSync(cfg.queue, { recursive: true });
   // Names starting with "." are still being written (record.sh copies, then renames).
-  for (const name of jsonNames(cfg.queue)) {
-    const taken = SITE_ID.test(name), local = join(cfg.queue, taken ? takenName(name) : name);
-    try { if (taken) renameSync(join(cfg.queue, name), local); }
+  const names = jsonNames(cfg.queue);
+  for (const name of names) {
+    const taken = SITE_ID.test(name) ? takenName(name) : name, local = join(cfg.queue, taken);
+    if (taken !== name && names.includes(taken)) continue;   // one already claimed is never written over: this one waits for the next round
+    try { if (taken !== name) renameSync(join(cfg.queue, name), local); }
     catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; throw e; }   // the link took it back
     const r = readRequest(local);
     // The local queue is this machine's alone: from Cain, or a tap the link checked (./site.ts), never a note from Dane.
@@ -365,12 +367,14 @@ const stateFile = (cfg: Config) => cfg.holds ?? join(dirname(cfg.queue), "record
 // A rewrite keeps the file's owner, group and mode. C1's lock.sh sets the holds copy root:cain
 // 0640 so his RemoteTrigger hook can read it; a fresh file under the run script's umask 027
 // came out root:root and refused every Build and Ship run of his (Nov 19, Cain 0.13.5).
+// On disk before it takes the name, so a power cut never leaves the name on half a file.
 export function writeAtomic(file: string, text: string) {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   let keep: { uid: number; gid: number; mode: number } | null = null;
   try { const s = statSync(file); keep = { uid: s.uid, gid: s.gid, mode: s.mode & 0o777 }; } catch { /* a new file */ }
-  writeFileSync(tmp, text);
+  const fd = openSync(tmp, "w");
+  try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
   if (keep) { try { chownSync(tmp, keep.uid, keep.gid); } catch { /* not ours to give */ } chmodSync(tmp, keep.mode); }
   renameSync(tmp, file);
 }
@@ -505,7 +509,7 @@ function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefine
     return;
   }
   // Status files are for Cain's own requests, so an inbox file can't overwrite one.
-  if (local) writeFileSync(outcomeFile(cfg, o.id), JSON.stringify(o));
+  if (local) writeAtomic(outcomeFile(cfg, o.id), JSON.stringify(o));
   log(`${o.id} from ${o.from}: ${o.state}${o.reason ? ` (${o.reason})` : ""}`);
   if (o.state === "done" && req) {
     for (const line of [...passLines(req, o), ...more]) relay(cfg, line);
@@ -564,7 +568,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       // His answers and taps, as the link recorded them, read once a round that has requests, and again
       // (relink) when one isn't there yet: a tap logged after this round's read.
       let link: LinkRecords | undefined;
-      const ctx = (at: Date, keyed = false) => ({ at, ...(keyed ? { keyed } : {}), holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null,
+      const ctx = (at: Date, keyed = false) => ({ at, ...(keyed ? { keyed } : {}), holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null, before: (id: string) => book.get(id),
         get link() { return link === undefined ? (link = linkRecords(cfg)) : link; }, relink: () => (link = linkRecords(cfg)) });
       const outcomeOf = (req: Request, at: Date) => ({ id: req.id, from: clean(req.from, 80), kind: req.kind, summary: clean(req.summary, 200), at: at.toISOString() });
       // A planned change: its files, then its holds. A failed write, the holds' included,
@@ -588,7 +592,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         // or the .next record a later start honours only when its commit landed), so a round undone after
         // planning never makes the real store look shrunken.
         const said = [p.note, p.made && `new: ${p.made.join(", ")}`, p.unmarked && `no mark (shows): ${p.unmarked.join(", ")}`].filter(Boolean).join("; ");
-        return { ...base, state: "done", ...(said ? { reason: said } : {}), ...(p.owed ? { owed: p.owed } : {}), ...(p.things ? { things: p.things } : {}), ...(p.tapped ? { tapped: p.tapped } : {}), ...(p.tell ? { tell: p.tell } : {}) };
+        return { ...base, state: "done", ...(said ? { reason: said } : {}), ...(p.owed ? { owed: p.owed } : {}), ...(p.things ? { things: p.things } : {}), ...(p.tapped ? { tapped: p.tapped } : {}), ...(p.tell ? { tell: p.tell } : {}), ...(p.dropped ? { dropped: p.dropped } : {}) };
       };
       // keyed: an inbox request with the stall check's good mark. A take that waits is planned again unkeyed.
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">, keyed = false): Outcome => {
@@ -712,9 +716,11 @@ function markStale(cfg: Config, why: string) {
   } catch { /* no status yet: nothing to mark */ }
 }
 
+const answers = (file: string, id: string) => { try { const o = JSON.parse(readFileSync(file, "utf8")); return o.id === id && typeof o.state === "string"; } catch { return false; } };
+
 // A round that finished: its state saved (so it counts as the keeper working), and
 // Cain's queued requests let go. One that was applied in an earlier round that
-// stopped before writing its status file gets that file from the log.
+// stopped before writing its status file, or whose file can't be read, gets that file from the log.
 function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | null)[], book: Map<string, Outcome>) {
   st.overdue = overdueNow(cfg.dir, cfg.now?.() ?? new Date(), cfg.tz, st.commitments);
   st.owed = owedNow(cfg.dir);
@@ -725,9 +731,10 @@ function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | n
   items.forEach((it, i) => {
     if (!it.local || outcomes[i]) return;
     const before = it.req ? book.get(it.req.id) : undefined;
-    if (before && !existsSync(outcomeFile(cfg, before.id))) {
-      if (before.from === SITE && before.state === "done" && before.tell) relay(cfg, before.tell);
-      writeFileSync(outcomeFile(cfg, before.id), JSON.stringify(before));
+    const file = before && outcomeFile(cfg, before.id);
+    if (file && !answers(file, before.id)) {
+      if (before.from === SITE && before.state === "done" && before.tell && !existsSync(file)) relay(cfg, before.tell);   // it is told before the file is there
+      writeAtomic(file, JSON.stringify(before));
     }
     rmSync(it.local, { force: true });
   });

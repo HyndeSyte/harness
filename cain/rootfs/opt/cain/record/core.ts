@@ -62,6 +62,7 @@ export type Outcome = {
   reason?: string; at: string; commit?: string;
   owed?: Owed;         // open items this request leaves without a line for his site
   tapped?: Tapped; tell?: string;   // of a tap on his site (./site.ts): what taking it back needs, and what Cain hears
+  dropped?: string[];  // every thing let go to make room for it
   things?: Owed;       // items it leaves with no thing in state/life.json, or one that says otherwise
   knows?: string[];    // KEEPER_KNOWS of the keeper that logged it
 };
@@ -1109,6 +1110,7 @@ export type PlanContext = {
   link?: LinkRecords;     // the link's records, for his answers and taps (commitments); null: unreadable
   relink?: () => LinkRecords;   // read the link's records again (a tap logged after the round's read)
   storeSeen?: StoreSeen | null; // what the keeper last saw of the commitments store (its /data state)
+  before?: (id: string) => Outcome | undefined;   // the logged outcome of an earlier request
   keyed?: boolean;        // main.ts: this inbox request is from the stall check and carries its good mark (stallMark)
 };
 // The nightly stall check (build-and-ship design, section 8) runs outside every session, so it can't
@@ -1249,7 +1251,7 @@ function lendProblem(o: { item: string; base: string; set: Record<string, string
 
 // lent: held rows the stall check changed under the rule above, each with its holder (main.ts tells Cain of his).
 export type Plan =
-  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; things?: Owed; made?: string[]; unmarked?: string[]; note?: string; tapped?: Tapped; tell?: string }
+  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; things?: Owed; made?: string[]; unmarked?: string[]; note?: string; tapped?: Tapped; tell?: string; dropped?: string[] }
   | { state: "conflict" | "rejected" | "refused" | "waiting"; reason: string };
 
 // Checks a change against the record and returns the files to write, or why not.
@@ -1320,7 +1322,9 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   const tap = sender === SITE ? (req.ops as SiteOp[])[0] : null;
   let moved: SiteRows = {};
   if (tap) {
-    moved = siteRows(tap, tree.read(PENDING_PATH), tree.read(LATER_FILE), holds, readStore(), at, tz);
+    const was = tap.act === "undo" ? ctx.before?.(tap.undoes!)?.tapped : undefined;
+    if (tap.act === "undo" && was?.now !== tap.base) return rejected("the tap it takes back left something else");
+    moved = siteRows(tap, was?.row, tree.read(PENDING_PATH), tree.read(LATER_FILE), holds, readStore(), at, tz);
     if (moved.pending !== undefined) writes.set(PENDING_PATH, moved.pending);
     if (moved.later !== undefined) writes.set(LATER_FILE, moved.later);
     const np = notesPath(tap.item);
@@ -1740,7 +1744,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   const room = dropped.length && `let go to make room, ended long ago: ${dropped.slice(0, OWED_MAX).join(", ")}${dropped.length > OWED_MAX ? ` and ${dropped.length - OWED_MAX} more` : ""}`;
   const tell = [moved.tell, tap && unmarks && `That took off its mark (shows), as its words changed: read it and set it again.`, tap && room && `His list was full. Tell him what his tap on ${tap.item} ${room}.`, lack && `After his tap on ${tap.item} the record still needs ${lack}.`].filter(Boolean).join(" ");
   const note = [off.note, none.length ? `${none.join(", ")}: no thing to end` : "", room].filter(Boolean).join("; ");
-  return { state: "ok", ...(tapped ? { tapped } : {}), ...(tell ? { tell } : {}), writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(things ? { things } : {}), ...(made.length ? { made } : {}), ...(unmarked.length ? { unmarked } : {}), ...(note ? { note } : {}) };
+  return { state: "ok", ...(tapped ? { tapped } : {}), ...(tell ? { tell } : {}), ...(dropped.length ? { dropped } : {}), writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(things ? { things } : {}), ...(made.length ? { made } : {}), ...(unmarked.length ? { unmarked } : {}), ...(note ? { note } : {}) };
 }
 
 export function frontMatter(text: string): { id?: string; title?: string; sources: string[]; replaces: string[]; aliases: string[] } {
