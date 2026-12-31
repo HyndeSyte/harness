@@ -1338,6 +1338,13 @@ class Stopped(Exception):
 
 
 NOTE_HEAD = "\n\n[A suggestion from Cain"        # how a note of Cain's is fenced in a request's text (controller)
+# 0.29.19: a series end cut to one day by scope_guard (runner): [calendar, title, dates] of each, kept for the request,
+# so its one day is still found as a day of the series (_settle_of, _resolve's series_only).
+SERIES_FROM = "job_series_from:"
+# Fix round: set on a request when Cain hands its change over again with no note (controller._change_again): the
+# earlier note stays in its text as history, and _settle_of never reads an id or a day from it for this change.
+NOTE_STALE = "job_note_stale:"
+ID_MIXED = ("", "")    # round 3: _id_group's answer for ids given that conflict or are negated, never "no id"
 
 
 def _ident(f) -> str:
@@ -1419,17 +1426,115 @@ def _names_it(title_words: set[str], clause_words: set[str]) -> bool:
                for w in title_words)
 
 
-def standing_for(c: dict, his: str) -> bool:
+# 0.29.19: the words a clause may hold beside its standing phrase and still name no event of its own ("end the whole
+# series", "cancel it from now on"): verbs for a series change, pronouns and fillers. Any other word may be an
+# event's name ("from now on soccer is Tuesdays"), so such a clause names that event, not this one. Fix round: no word
+# that lets a question or a statement through ("can", "is", "it's", "want", "have", "over").
+_BARE_WORDS = frozenset({
+    "end", "ending", "stop", "stopping", "cancel", "cancelling", "canceling", "cancelled", "canceled", "delete",
+    "remove", "kill", "drop", "scrap", "clear", "finish", "take", "off", "out", "get", "rid", "nix", "axe", "done",
+    "it", "its", "this", "that", "these", "those", "them", "they", "the", "whole", "entire", "series",
+    "please", "pls", "just", "all", "of", "and", "now", "then", "ok", "okay", "yes", "yeah", "you", "could",
+    "would", "will", "has", "had", "to", "go",
+    "going", "ahead", "do", "doing", "be", "are", "one", "thing", "a", "an", "on", "from", "until", "further",
+    "notice", "no", "longer", "every", "ones", "each", "week", "weeks", "weekly", "forward", "future", "recurring",
+    "repeating", "repeat", "repeats", "anymore", "any", "more", "happening"})
+# Fix round: a bare clause keeps a series end whole only with an ending verb in it. Round 3: as an order, first in
+# the clause after a polite opener ("please", "can you", "go ahead and"), never "I need to end".
+_ORDER = re.compile(r"^\W*(?:(?:please|pls|just|ok(?:ay)?|yes|yeah|so|then|now)\W+|(?:can|could)\s+you\W+"
+                    r"|go\s+ahead\s+and\W+)*(?:end|stop|cancel|delete|remove)\b")
+_ASKING = re.compile(r"^\s*(?:can|could|should|is|are|do|does|will|would)\b(?!\s+you\s+(?:please\s+)?"
+                     r"(?:end|stop|cancel|delete|remove)\b)")
+# Quoted or forwarded words in his message: someone else's, so a bare clause in it is no word of his.
+_QUOTED = re.compile(r"[\"\u201c\u201d\u2018\u00ab\u00bb]|^\s*>|\b(?:wrote|said):|forwarded|^\s*(?:from|sent|subject|to|date):",
+                     re.I | re.M)
+# Words another clause of his may hold, beside _BARE_WORDS and this change's title, and still name no other event:
+# a greeting, a thanks, plain linking words ("Standup is done. End the whole series.").
+_GREETING = frozenset({"hi", "hey", "hello", "thanks", "thank", "cheers", "cain", "is", "was", "it's", "over",
+                       "finished", "so", "but", "actually", "really", "think", "guess", "for", "with", "my", "our"})
+
+
+def _bare_clause(clause: str, phrase: str) -> bool:
+    """0.29.19: a clause whose only words besides its standing phrase are _BARE_WORDS: it names no event at all.
+    Fix round: and it holds no digit (one can name an event) and an ending verb, as an order (round 3, _ORDER)."""
+    rest = clause.replace(phrase, " ", 1)
+    m = _ORDER.match(rest)
+    return not re.search(r"\d", clause) and bool(m) \
+        and all(w in _BARE_WORDS for w in re.findall(r"[a-z']+", rest[m.end():]))
+
+
+def _asked_as_question(clause: str, his: str) -> bool:
+    """Fix round: the clause is a question: it opens as one, or ends with "?" in his message."""
+    if _ASKING.search(clause):
+        return True
+    parts = re.split(r"([.;!?\n]+)", (his or "").casefold().replace("\u2019", "'"))
+    return any(parts[i].strip() == clause.strip() and "?" in parts[i + 1]
+               for i in range(0, len(parts) - 1, 2))
+
+
+def _other_clauses_name_nothing(clause: str, his: str, title: set[str]) -> bool:
+    """Fix round: no other clause of his names words that aren't this change's title ("Soccer is finished. End the
+    whole series." for Standup names Soccer). Round 3: and none turns away ("Keep Standup."), its title or not."""
+    for other in _clauses(his or ""):
+        if other.strip() == clause.strip():
+            continue
+        if _NEGATING.search(other):
+            return False
+        rest = _STANDING.sub(" ", other)
+        for w in re.findall(r"[a-z0-9']+", rest):
+            if w in _BARE_WORDS or w in _GREETING or (title and _names_it(title, {w})):
+                continue
+            return False
+    return True
+
+
+def _bare_ok(c: dict, his: str, clause: str, phrase: str, title: set[str]) -> bool:
+    """Fix round: when a clause naming no event may keep a change whole (standing_for's `alone`): an end_series only,
+    with an ending verb in the clause, not a question, nothing quoted or forwarded in his message, no digit in the
+    clause, and no other clause of his naming another event."""
+    return c.get("op") == "end_series" and _bare_clause(clause, phrase) and not _asked_as_question(clause, his) \
+        and not _QUOTED.search(his or "") and _other_clauses_name_nothing(clause, his, title)
+
+
+def standing_for(c: dict, his: str, alone: bool = False) -> bool:
     """Review fix: his words say this one change reaches past one day: a clause no negating word turns holds both
     a standing phrase and a word from this change's own title (school-run words for school runs). One phrase about
-    one event never clears a series change for another ("PT this week; from now on soccer is Tuesdays")."""
+    one event never clears a series change for another ("PT this week; from now on soccer is Tuesdays").
+    0.29.19: with `alone` (this is the only change of the handover that reaches past one day), a clause no negating
+    word turns that holds a standing phrase and names no event at all ("end the whole series.") clears a series end
+    too, held to _bare_ok's rules; anything else needs the title in the clause."""
     title = _scope_words(c.get("title", ""))
     if c.get("op") in ("rule", "remove_runs"):
         title |= _SCOPE_RUN_WORDS
-    if not title:
-        return False
     for clause in _clauses(his or ""):
-        if _STANDING.search(clause) and not _NEGATING.search(clause) and _names_it(title, _scope_words(clause)):
+        hit = _STANDING.search(clause)
+        if not hit or _NEGATING.search(clause):
+            continue
+        if title and _names_it(title, _scope_words(clause)):
+            return True
+        if alone and _bare_ok(c, his, clause, hit.group(0), title):
+            return True
+    return False
+
+
+_SERIES_SIGNAL = re.compile(r"\b(?:series|every|weekly)\b")
+
+
+def series_signal(c: dict, his: str) -> bool:
+    """Fix round: his own words point at the series, so a series end cut to one day still means a day of it (runner,
+    SERIES_FROM). Round 3: only in a clause no negating word turns that names this change's title and holds "series",
+    "every", "weekly" or a standing phrase, or "end <title>" with no day named; or in a bare clause _bare_ok takes.
+    Otherwise which event the one day means is asked as before."""
+    title = _scope_words(c.get("title", ""))
+    for clause in _clauses(his or ""):
+        if _NEGATING.search(clause):
+            continue
+        hit = _STANDING.search(clause) or _SERIES_SIGNAL.search(clause)
+        if title and _names_it(title, _scope_words(clause)):
+            verb = re.search(r"\b(?:end|ending)\s+(?:the\s+)?([a-z0-9']+)", clause)
+            if hit or (verb and _names_it(title, {verb.group(1)}) and not _DAY_WORD.search(clause)):
+                return True
+        elif hit and _bare_ok(c, his, clause, hit.group(0), title):
             return True
     return False
 
@@ -1439,10 +1544,13 @@ def scope_guard(changes: list[dict], his: str) -> tuple[list[dict], list[dict], 
     one day). Each change that reaches past one day is judged on its own (standing_for): without a clause of his
     holding a standing phrase and a word of its title, a series with no end becomes one add of its first day; a
     series ended from a day on becomes a removal of that one day; a standing rule or school runs taken off by a rule
-    waits for his choice on one card. Single-day words ("I'm off the hook Tuesday") never become every Tuesday."""
+    waits for his choice on one card. Single-day words ("I'm off the hook Tuesday") never become every Tuesday.
+    0.29.19: a clause with a standing phrase and no event named in it clears the one change that reaches past a day,
+    when there is exactly one (standing_for's `alone`)."""
     run, decide, notes = [], [], []
+    alone = sum(1 for c in changes if reaches_past_one_day(c)) == 1
     for c in changes:
-        if not reaches_past_one_day(c) or standing_for(c, his):
+        if not reaches_past_one_day(c) or standing_for(c, his, alone):
             run.append(c)
         elif c["op"] == "add_series":
             run.append({**c, "op": "add", "days": "", "until": "", **({"every": ""} if "every" in c else {})})
@@ -1556,6 +1664,8 @@ class Part:
     found: Any = None
     # 0.25.0: a removal of school-run blocks by a rule (remove_runs): how many blocks in its days the rule keeps.
     kept: int = 0
+    # 0.29.19: why it waits for his tap even when he asked for it (a series end narrowed by an id in Cain's note).
+    held: str = ""
 
 
 @dataclass
@@ -1575,6 +1685,8 @@ class Preview:
     # 0.26.2: what settled which event it means, as read for this card (_settle_of): the run plans from it, so the
     # card and the write find the same event.
     settle: dict = field(default_factory=dict)
+    # 0.29.19: why a part waits for his tap even when he asked for it (Part.held): the runner puts it on his card.
+    held: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -1751,7 +1863,8 @@ class CalendarChange:
                 lines.append(p.loose)
         summary, dated = self._summary(parts)
         return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose],
-                       summary, dated, self._runs_listed(parts), dict(settle or {}))
+                       summary, dated, self._runs_listed(parts), dict(settle or {}),
+                       held=[p.held for p in parts if p.held])
 
     def _runs_listed(self, parts: list[Part]) -> list[str]:
         """0.25.0: for each removal of school runs whose dates are too many for the card's line, every block it takes
@@ -6887,7 +7000,8 @@ class CalendarChange:
         return False
 
     def _resolve(self, asked: str, days: list[date], first: list[Found], rest: list[Found],
-                 unreadable: int, unread: list[str], named: str = "") -> tuple[list[Found], int]:
+                 unreadable: int, unread: list[str], named: str = "", series_only: bool = False
+                 ) -> tuple[list[Found], int]:
         """The one event he named, on the days he named: a School Board Meeting next month doesn't
         make "school" on Monday unclear. His words in a title, or its usual long form, are how
         anyone talks about it. A real event, on either calendar, comes before a block of Harness's
@@ -6895,13 +7009,20 @@ class CalendarChange:
         When different events fit, the whole of a name of two words or more beats part of one
         ("School Day" isn't "School Day Pictures"); a one-word name is asked, always ("PT" could be
         the PT at 4:00 or the PT at the clinic). None, two that fit alike, or one only on the
-        calendar the model didn't name: he's asked, by name."""
+        calendar the model didn't name: he's asked, by name.
+        0.29.19: `series_only`, for a change that is for a day of a series (a series end cut to its one day): only
+        the events that fit and are a day of a series count; a single event of the same name in the same slot never
+        does, and with none left he's told as with none at all."""
         want, times = said(asked)
 
         def scored(pool: list[Found]) -> list[tuple[int, Found]]:
             on = [f for f in pool if any(f.first <= d <= f.last for d in days)]
             out = [(self._fits(asked, f), f) for f in on]
-            return [(score, f) for score, f in out if score and (not times or self._at(f, times))]
+            out = [(score, f) for score, f in out if score and (not times or self._at(f, times))]
+            if series_only:
+                # Fix round: only a day of a series, ever; none, or two series, is asked or refused as any is.
+                return [(score, f) for score, f in out if f.repeats]
+            return out
         pools = [scored(first), scored(rest)]
         if not want & _RUN_WORDS:
             real = [[x for x in pool if not x[1].block] for pool in pools]
@@ -7045,11 +7166,28 @@ class CalendarChange:
             texts.append(["reply", self.ledger.job_text(msg).split(NOTE_HEAD, 1)[0], self._sent_day(msg)])
         for jid in dict.fromkeys([job_id, msg, root]):
             text = self.ledger.job_text(jid)
+            if self.ledger.get_meta(f"{NOTE_STALE}{jid}") is not None:
+                continue                  # round 3: that job's note is history after a resend with none (NOTE_STALE)
             if NOTE_HEAD in text:
                 body, day = note_parts(text.rsplit(NOTE_HEAD, 1)[1])
                 texts.append(["note", body, day])
                 break
-        return {"texts": texts} if any(t for _, t, _ in texts) else {}
+        out = {"texts": texts} if any(t for _, t, _ in texts) else {}
+        for jid in dict.fromkeys([job_id, msg]):
+            try:
+                cut = json.loads(self.ledger.get_meta(f"{SERIES_FROM}{jid}") or "[]")
+            except ValueError:
+                cut = []
+            if isinstance(cut, list) and cut:
+                out["series"] = [x for x in cut if isinstance(x, list) and len(x) == 3]   # 0.29.19
+                break
+        return out
+
+    @staticmethod
+    def _series_op(c: dict, settle: dict | None) -> bool:
+        """0.29.19: this removal is a series end cut to its one day (scope_guard): it is for a day of a series."""
+        return c.get("op") == "remove" and [c.get("calendar"), c.get("title"), c.get("dates")] in \
+            ((settle or {}).get("series") or [])
 
     @staticmethod
     def _settle_texts(settle: dict | None, kinds: tuple[str, ...]) -> list[tuple[str, str | None]]:
@@ -7095,28 +7233,46 @@ class CalendarChange:
         return None if len(groups) > 1 else groups
 
     def _pinned(self, asked: str, days: list[date], first: list[Found], rest: list[Found], calendar: str,
-                op: str, settle: dict | None) -> tuple[list[Found], int]:
+                op: str, settle: dict | None, series_only: bool = False) -> tuple[list[Found], int]:
         """0.26.2: for a removal, the event on that day named by its id: the event's own id, or its series's id for
         every day of it there. Round 2: only his reply to the open question or the newest note counts, only when
         it names exactly one event read, and never in a negated clause; two texts naming different ones pin
         nothing. Only an id the calendar read just now holds counts, on the calendar the model named, and only
-        when his words fit its title. Its own fit."""
-        if op != "remove":
+        when his words fit its title. Its own fit. 0.29.19: a move too ("name it by its id" holds for every change
+        that finds one event), and the id may be a series's or one day's of it (<series>_<YYYYMMDDTHHMMSSZ>).
+        Fix round: `series_only` (a series end cut to its one day): only a day of a series is a candidate, held before
+        any id is read, so an id naming a single event is asked about, never picked."""
+        if op not in ("remove", "move"):
             return [], 0
         pool = first + rest
-        picks: set = set()
-        for text, _ in self._settle_texts(settle, ("reply", "note")):
-            named = self._ids_named(text, pool)
-            if named is None:
-                return [], 0
-            picks |= named
-        if len(picks) != 1:
+        if series_only:
+            if self._id_group(pool, settle) not in (None, *{(f.calendar, f.series) for f in pool if f.repeats}):
+                raise Unclear(f"the id I was given for {asked} isn't a day of its series, and ending a series only "
+                              "takes off a day of the series", "Which one?")
+            pool = [f for f in pool if f.repeats]
+        group = self._id_group(pool, settle)
+        if group in (None, ID_MIXED):
             return [], 0
-        group = next(iter(picks))
         hits = [f for f in pool if (f.calendar, f.series) == group and any(f.first <= d <= f.last for d in days)]
         if not hits or any(f.calendar != calendar or not fit(asked, f.title) for f in hits):
             return [], 0
         return hits, max(self._fits(asked, f) for f in hits)
+
+    def _id_group(self, pool: list[Found], settle: dict | None, kinds: tuple[str, ...] = ("reply", "note")):
+        """0.29.19: the one event (calendar, series) his reply or the newest note names by its id among `pool`; None
+        when none is named; round 3: ID_MIXED when two are, or one in a negated clause (_ids_named)."""
+        picks: set = set()
+        for text, _ in self._settle_texts(settle, kinds):
+            named = self._ids_named(text, pool)
+            if named is None:
+                return ID_MIXED
+            picks |= named
+        return next(iter(picks)) if len(picks) == 1 else ID_MIXED if picks else None
+
+    def _slot(self, f: Found) -> str:
+        """Round 3: an event's weekday and time, as a card names a series: "Monday 8:00"."""
+        t = f.start.astimezone(ZoneInfo(self.tz)) if isinstance(f.start, datetime) else None
+        return f"{t:%A} {render.clock_words(t)}" if t else f"{f.first:%A}"
 
     def _shown(self, f: Found) -> str:
         """An event as he'd name it, plain: a block of Harness's by what it's for, the rest by title."""
@@ -7237,15 +7393,17 @@ class CalendarChange:
         self._check_days(days)
         if op == "end_series":
             found, unreadable = self._read(calendar, days, END_AHEAD)
-            return self._plan_end(calendar, c["title"], days[0], c["days"], found, unreadable)
+            return self._plan_end(calendar, c["title"], days[0], c["days"], found, unreadable, settle=settle)
         first, rest, unreadable, unread = self._pool(calendar, days, ended=op == "remove" and calendar == "gmail")
         try:
             # 0.26.2: his reply or a note naming the event by its id picks it, read just now on that day, with its
             # own fit, so _part_guard and the card's rules see how well his words fit it.
-            chosen, best = self._pinned(c["title"], days, first, rest, calendar, op, settle)
+            series_only = self._series_op(c, settle)
+            chosen, best = self._pinned(c["title"], days, first, rest, calendar, op, settle, series_only)
             pinned = bool(chosen)
             if not pinned:
-                chosen, best = self._resolve(c["title"], days, first, rest, unreadable, unread, calendar)
+                chosen, best = self._resolve(c["title"], days, first, rest, unreadable, unread, calendar,
+                                             series_only=series_only)
             if best == PART:
                 self._part_guard(c["title"], days, chosen, best, op=op, settle=settle)
         except Unclear as why:
@@ -7296,6 +7454,9 @@ class CalendarChange:
                   for b in bound]
         part = Part(will, done, steps, (targets, ("move", _moment(start), _moment(end))), name=name,
                     bound=bound, expect=expect)
+        if pinned:
+            # 0.29.19: a move picked by its id comes on a card, as a removal picked so does.
+            part.warns.append("which event this is came from its id in a note or your reply, so it waits for your tap.")
         part.exception = self._exception_of(hit)
         part.found = hit
         if isinstance(start, datetime) and isinstance(hit.start, datetime) and isinstance(hit.end, datetime) \
@@ -7545,10 +7706,35 @@ class CalendarChange:
             raise Refuse(f"I couldn't read the {f.title} series") from None
 
     def _plan_end(self, calendar: str, asked: str, day: date, weekdays: str, found: list[Found],
-                  unreadable: int) -> tuple[list[Step], list[str]]:
+                  unreadable: int, settle: dict | None = None) -> tuple[list[Step], list[str]]:
         """A program can be several series under one title, one for each day of the week, so
-        this ends each one still going, or only those on the days he named."""
+        this ends each one still going, or only those on the days he named. Only a series is ever ended: a single
+        event of the same name, in the same slot or not, is never a candidate (0.29.19 pins it in tests). 0.29.19:
+        when his reply or the newest note names one of those series by its id (the series's or a day's of it), on
+        the calendar named and fitting his words, only that one ends. Round 3: ids are picked among the series only,
+        and must agree with every event found: an id for a single event, another calendar's or title's, or ids that
+        conflict or are negated (ID_MIXED) are asked, so every matching series ends only when no id is given. One
+        from Cain's note, not his own reply, waits for his tap, the card naming the series left running."""
         pool = [f for f in found if f.repeats and f.first >= day]
+        held = ""
+        group = self._id_group(pool, settle)
+        if group is not None or self._id_group(found, settle) is not None:
+            named = [f for f in pool if (f.calendar, f.series) == group and fit(asked, f.title)]
+            if group != self._id_group(found, settle) or group[0] != calendar or not named:
+                raise Unclear(f"the id I was given for {asked} isn't one series of it on "
+                              f"{'Family' if calendar == 'family' else 'your Gmail calendar'} I can end",
+                              "Which series?")
+            left = {f.series: f for f in pool if (f.calendar, f.series) != group
+                    and title_words(f.title) == title_words(named[0].title)}
+            pool = named
+            if self._id_group(pool, settle, ("reply",)) != group:
+                name = render.plain(self._name(asked, named[0]))
+                held = (f"which series came from its id in Cain's note, so it waits for your tap. Ends the "
+                        f"{self._slot(named[0])} {name}")
+                if left:
+                    slots = " and the ".join(self._slot(f) for f in sorted(left.values(), key=lambda f: f.first))
+                    held += f"; the {slots} {'one keeps' if len(left) == 1 else 'ones keep'} going"
+                held += "."
         titles = pick_titles(asked, {f.title for f in pool})
         if not titles:
             words = f"I can't find {asked} repeating on or after {_day_words(day)}"
@@ -7599,7 +7785,8 @@ class CalendarChange:
         expect = [{"kind": "ended", "calendar": f.calendar, "series": f.series, "day": day.isoformat(),
                    "title": f.title} for f in series.values()]
         return [Part(f"End {text}", f"Ended {text}", steps, (targets, ("end", day.isoformat())),
-                     ends=name, name=name, warns=[fact] if fact else [], bound=bound, expect=expect)], \
+                     ends=name, name=name, warns=[x for x in (fact, held) if x], bound=bound, expect=expect,
+                     held=held)], \
             [fact[0].upper() + fact[1:]] if fact else []
 
     # -- a tap's effect, read by its own identity (sixteenth round) -----------------------------------------------

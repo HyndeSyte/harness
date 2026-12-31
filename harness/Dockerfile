@@ -25,6 +25,6 @@ RUN mkdir /tmp/rehearsal && cd /opt/harness \
 
 LABEL \
     io.hass.type="addon" \
-    io.hass.version="0.29.18" \
+    io.hass.version="0.29.19" \
     org.opencontainers.image.title="Harness" \
     org.opencontainers.image.description="Deterministic calendar specialist behind Cain on Discord"
