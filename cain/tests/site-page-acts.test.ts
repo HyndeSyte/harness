@@ -8,14 +8,15 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ActKeep, canUndo, type Kept, NO_WORD, overlaid, toldNone } from "../../surface/app/src/act-keep";
-import { ACT_SAID, type ActOn } from "../../surface/shared/act";
+import { ACT_SAID, type ActOn, actShown } from "../../surface/shared/act";
 import { type Envelope, envelopeProblem } from "../../surface/shared/answer";
 import { type Life, type LifeParcel, openLife, type Thing } from "../../surface/shared/life";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
 import { SiteActs } from "../rootfs/opt/cain/link/act";
-import { keyOf, SiteLife } from "../rootfs/opt/cain/link/life";
+import { asSent, keyOf, listOf, SiteLife } from "../rootfs/opt/cain/link/life";
 import { SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
 import { cycle } from "../rootfs/opt/cain/record/main";
+import { stamped } from "../rootfs/opt/cain/record/marks";
 import { deviceIdOf } from "../rootfs/opt/cain/surface/shared/answer";
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
@@ -38,8 +39,8 @@ function browser() {
   return { m, getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k), key: (i: number) => [...m.keys()][i] ?? null, get length() { return m.size; } };
 }
 
-async function world() {
-  const r = rig({ [P]: PENDING, [L]: LATER, [F]: JSON.stringify({ tz: "America/New_York", things: THINGS, duties: [] }, null, 1) + "\n" });
+async function world(things: object[] = THINGS) {
+  const r = rig({ [P]: PENDING, [L]: LATER, [F]: JSON.stringify({ tz: "America/New_York", things, duties: [] }, null, 1) + "\n" });
   cycle(r.cfg);
   const dir = mkdtempSync(join(tmpdir(), "cain-page-act-"));
   made.push(r.root, dir);
@@ -117,7 +118,9 @@ async function world() {
     return page.list()[0];
   };
   const kept = (id: string) => JSON.parse(file()).things.find((x: { id: string }) => x.id === id);
-  return { w, r, ls, told, open, thing, tap, round, sent, home, restart, read, kept, all: () => list!, words: () => store.site().answers };
+  // The thing as Cain's own check holds a tap against it (link/act.ts).
+  const checked = (id: string): Thing => asSent(listOf(file(), store.key()!, new Date(w.now).toISOString().replace(/\.\d+Z$/, "Z"), true) as Life).list.things.find((x) => x.k === keyOf(store.key()!, id))!;
+  return { w, r, ls, told, checked, open, thing, tap, round, sent, home, restart, read, kept, all: () => list!, words: () => store.site().answers };
 }
 
 describe("from the page's own code to Cain's, and back", () => {
@@ -148,18 +151,45 @@ describe("from the page's own code to Cain's, and back", () => {
       expect(t.w.posts).toBe(2);
     }, 60_000);
 
+  // Every field there is, words with breaks and spaces, fields with nothing in them, ones the page never gets, and marks
+  // that stand, that a changed word took off, and that nobody set: the page's word for each is the App's own.
+  const full = { id: "P21", t: "Order the feed", a: "farm", who: "wait", whom: "The feed store", when: "week", by: "2099-02-01", guess: true, about: "Feed\nfor the  hens", next: "Ask what is in stock", mine: "Say how much", can: "Ask for a price", cost: "About 40", time: "An hour", ends: "The feed is in the barn", moved: "2026-09-30", from: "your message", on: "2026-09-29", choice: { q: "Which feed?", opts: [{ t: "Pellets", d: "Less waste" }, { t: "Mash" }], pick: 1, why: "They like it", safe: "2099-01-20" }, proof: "note 3", shows: "name" };
+  const { cost: _cost, ...free } = full;
+  const shapes: Record<string, object> = {
+    "every field": stamped(full),
+    "nothing set over its mark": full,
+    "a word changed under its mark": { ...stamped(full), next: "Ask again" },
+    "marked for all": stamped({ ...free, shows: "all" }),
+    "marked for all, with a cost": stamped({ ...full, shows: "all" }),
+    "empty fields": { id: "P21", t: "Order the feed", a: "farm", who: "me", when: "now", by: null, guess: false, about: "", next: null, end: null, shows: null },
+    "short, with what the page never gets": { id: "P21", t: "Order the feed", a: "farm", who: "me", when: "now", proof: "note 3", odd: { x: 1 } },
+  };
+  for (const [name, it] of Object.entries(shapes))
+    test(`the page's digest of a thing is the App's, and home takes a tap on it: ${name}`, async () => {
+      const t = await world([it, ...THINGS]), page = t.open(), on: ActOn = { act: "later", day: dayOn(3) };
+      expect(t.thing("P21")).toEqual(t.checked("P21"));
+      expect(await actShown(t.thing("P21"))).toBe(await actShown(t.checked("P21")));
+      expect(t.thing("P21").shows).toBe(name === "every field" ? "name" : name === "marked for all" ? "all" : undefined);
+      // The record keeper sets no such mark, and changes nothing under one put there by hand: home would refuse the tap.
+      if (name === "marked for all, with a cost") return;
+      expect(await t.tap(page, on, "P21")).toMatchObject({ state: "applied" });
+      // And after it, on the list that came then.
+      expect(await actShown(t.thing("P21"))).toBe(await actShown(t.checked("P21")));
+      expect(await t.tap(page, { act: "done" }, "P21")).toMatchObject({ state: "applied" });
+    }, 60_000);
+
   test("none of these: nothing is written, Cain is told, and the page knows it is his move", async () => {
     const t = await world(), page = t.open(), was = t.kept("N7");
     expect((await t.tap(page, { act: "pick", pick: "none" }, "N7")).state).toBe("applied");
     expect(t.kept("N7")).toEqual(was);
-    expect(toldNone(t.thing("N7"), page.list())).toBe(true);
+    expect(toldNone(t.thing("N7"), page.list(), dayOn(0))).toBe(true);
     expect(t.told).toHaveLength(1);
   }, 60_000);
 
   test("what the page lays over an older list is what home then sends", async () => {
     const t = await world(), page = t.open(), old = t.all();
     for (const [on, id] of [[{ act: "later", day: dayOn(2) }, "P11"], [{ act: "back" }, "L001"], [{ act: "pick", pick: "0" }, "N7"]] as [ActOn, string][]) await t.tap(page, on, id);
-    const laid = overlaid(old.things, page.list(), old.made, dayOn(0));
+    const laid = overlaid(old.things, page.list(), old);
     for (const id of ["P11", "L001", "N7"]) {
       const { moved: _m, ...now } = t.thing(id);
       const { moved: _n, ...then } = laid.find((x) => x.k === now.k)!;

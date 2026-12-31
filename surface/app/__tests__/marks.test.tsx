@@ -308,7 +308,7 @@ test("a locked row has no line that says it is locked: each list page says it on
   mockLife = { ...LIFE, things: [of("all-home-now")], duties: [] };
   await show(<Load />, "/load");
   expect(has("locked-sums")).toBe(false);
-});
+}, 60_000);
 
 test("what is seen of each mark, in words he can act on", async () => {
   await show(<Part />, "/part/home", "home");
@@ -454,11 +454,13 @@ test("a thing's own sheet and page have its buttons only while it is whole, and 
     for (const [path, page, id] of own([t])) {
       await show(page, path, id);
       const whole = t.shows === "all" && t.a !== "health";
-      expect([path, id, buttons().length > 0]).toEqual([path, id, whole]);
+      // The line under every page is about the last tap, not about this thing.
+      const its = () => buttons().filter((b) => !b.startsWith("tap-bar")).length > 0;
+      expect([path, id, its()]).toEqual([path, id, whole]);
       await open();
-      expect([path, id, buttons().length > 0]).toEqual([path, id, true]);
+      expect([path, id, its()]).toEqual([path, id, true]);
       act(shut);
-      expect([path, id, buttons().length > 0]).toEqual([path, id, whole]);
+      expect([path, id, its()]).toEqual([path, id, whole]);
     }
   }
 }, 60_000);
@@ -471,8 +473,10 @@ test("no page, sheet or question draws a button of a tap when the list doesn't s
         await show(page, path, id);
         if (lock === "open") await open();
         unfold();
-        if (on) drawn += buttons().length;
-        else expect([lock, path, id, buttons()]).toEqual([lock, path, id, []]);
+        // Plan's own days are named as the days of "Ask me later" are, and only choose what Plan shows.
+        const found = buttons().filter((b) => path !== "/plan" || !b.startsWith("day-"));
+        if (on) drawn += found.length;
+        else expect([lock, path, id, found]).toEqual([lock, path, id, []]);
         act(shut);
       }
     }
@@ -499,9 +503,10 @@ test("while shut nothing says a thing that is held back was tapped: no waiting l
   }
 }, 120_000);
 test("a question he said none of these to isn't counted or shown as his, and comes back to him when he undoes it", async () => {
-  mockLife = { ...LIFE, things: [of("all-home-pick")] };
+  const asked = of("all-home-pick"), it: Thing = { ...asked, by: undefined, choice: { ...asked.choice!, safe: "2027-02-01" } };
+  mockLife = { ...LIFE, things: [it] };
   mockBoard = boardOf([]);
-  const none = { ...tapOn(of("all-home-pick")), on: { act: "pick", pick: "none" } } as Kept;
+  const none = { ...tapOn(it), on: { act: "pick", pick: "none" } } as Kept;
   const rows = async (...list: Kept[]) => {
     taps = { ...actsOf(), all: list };
     await show(<Today />, "/");
@@ -545,6 +550,7 @@ describe("Cain's questions while it is shut", () => {
   const marked = { ...LIFE, things: all.filter((t) => t.shows === "all") }; // so what is found of a secret is a question's
   test("not one is read or answered, whatever stands on the list: only how many there are", async () => {
     mockLife = marked;
+    taps = { ...actsOf(), all: [] }; // a tap on a thing marked "all" may be named under any page
     for (const [waiting, state, line] of [
       [[good, ...bad, priv], "open", /Cain has six questions/],
       [[good], "open", /Cain has a question/],
