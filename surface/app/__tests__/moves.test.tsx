@@ -170,6 +170,19 @@ test("an old copy says its day, one from a day not come says it isn't known, and
   expect(text("move-history")).toBe("History");
   expect(screen.getByText("How new it is isn't known")).toBeTruthy();
 });
+test("each workout stands under its day on the phone and beside it on a wide window, the whole list one way", () => {
+  let width = 375;
+  const was = jest.spyOn(document.documentElement, "clientWidth", "get").mockImplementation(() => width);
+  for (const [w, way] of [[375, "column"], [1280, "row"]] as const) {
+    width = w;
+    act(() => void window.dispatchEvent(new Event("resize")));
+    page({ ...makeLife(now), moves: moves({ did: [{ d: "2027-01-04", n: "aerobic", m: 30 }, { d: "2027-01-02", n: "B", m: 41, part: true }] }) });
+    for (const id of ["did-0", "did-1"]) expect([getComputedStyle(screen.getByTestId(id)).flexDirection, getComputedStyle(screen.getByTestId(id)).flexWrap === "wrap"]).toEqual([way, false]);
+    cleanup();
+  }
+  was.mockRestore();
+  act(() => void window.dispatchEvent(new Event("resize")));
+});
 test("Medical is not named over nothing while this device's keys are still being read", () => {
   mockLive = { state: "open", body: makeLife(now), reason: null, offline: false, busy: false, refresh: async () => {} };
   const at = (phase: "loading" | "none") => render(<AnsweringContext.Provider value={{ ...ANSWERING_OFF, phase }}><SafeAreaProvider><ToastProvider><SheetProvider><Part /></SheetProvider></ToastProvider></SafeAreaProvider></AnsweringContext.Provider>);

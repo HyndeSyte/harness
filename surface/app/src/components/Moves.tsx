@@ -5,7 +5,7 @@ import type { DaysAhead } from "../../../shared/calendar";
 import type { Moves } from "../../../shared/life";
 import { useLook } from "../look";
 import { dayAlone, didDay, didLine, fits, MOVE_NAMES, toldOf, trainLink } from "../moves";
-import { Button, Head, OpenRow } from "./Page";
+import { Button, Head, OpenRow, useContent } from "./Page";
 import { Press } from "./Press";
 import { Say } from "./Say";
 
@@ -56,6 +56,7 @@ export function moveSub(moves: Moves | undefined, today: string): string | null 
 export function MoveLog({ moves, today }: { moves?: Moves; today: string }) {
   const look = useLook();
   const [all, setAll] = useState(false);
+  const { two } = useContent();
   const { asOf, week, all: did } = toldOf(moves, today);
   if (!moves)
     return (
@@ -74,7 +75,7 @@ export function MoveLog({ moves, today }: { moves?: Moves; today: string }) {
       <Head testID="move-history">{asOf ? `History as of ${dayAlone(asOf, today)}` : "History"}</Head>
       {asOf ? null : <Say color={look.mute}>How new it is isn't known</Say>}
       {shown.map((x, i) => (
-        <View key={i} style={[styles.did, { borderColor: look.line, borderBottomWidth: i === shown.length - 1 && shown.length === did.length ? 0 : 1 }]} testID={`did-${i}`}>
+        <View key={i} style={[styles.did, two && styles.beside, { borderColor: look.line, borderBottomWidth: i === shown.length - 1 && shown.length === did.length ? 0 : 1 }]} testID={`did-${i}`}>
           <Say as="strong" style={styles.day}>
             {didDay(x.d, today)}
           </Say>
@@ -98,6 +99,7 @@ const styles = StyleSheet.create({
   none: { marginTop: 20 },
   log: { maxWidth: 640 },
   week: { marginTop: 20 },
-  did: { flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 12, minHeight: 46, paddingVertical: 10 },
-  day: { flexGrow: 1 },
+  did: { minHeight: 46, paddingVertical: 10 }, // what it was under its day on the phone, beside it where there is room: one way for the whole list
+  beside: { flexDirection: "row", alignItems: "baseline", columnGap: 12 },
+  day: { flexGrow: 1, flexShrink: 1 },
 });
