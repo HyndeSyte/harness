@@ -19,7 +19,7 @@ import { ACT_WHY, ACT_WITH, ACTS, type Act, actSet, STEP_NEXT } from "../surface
 import { canonical } from "../surface/shared/canonical.ts";
 import { cleanLife, LIFE_V, type Life } from "../surface/shared/life.ts";
 import { dayAt } from "../surface/shared/sealed.ts";
-import { closeRow, inDone, openAnyCase, putBack, shortDate, type Commitments, type Holds } from "./core.ts";
+import { closeRow, inDone, openAnyCase, putBack, shortDate, type Commitments, type Holds, type Outcome } from "./core.ts";
 import { sameWords, SHOWS_OF, stamped, unstale } from "./marks.ts";
 import { laterRows, type readLife, thingHash, type ThingOp } from "./things.ts";
 
@@ -78,11 +78,11 @@ export function siteChange(o: SiteOp, list: List, tapped: Tapped | undefined, at
   return !r ? { rejected: `thing ${id}: his site can't show it as it is` } : "no" in r ? { rejected: `thing ${id}: ${ACT_WHY[r.no]}` } : op(r.set);
 }
 
-// What the record keeps of a tap, or nothing where it changed nothing.
-export function tappedOf(was: Fields, now: Fields, row?: RowWas): Tapped | undefined {
+// What the record keeps of a tap. It may have changed nothing: none of the choices, or the day it had.
+export function tappedOf(was: Fields, now: Fields, row?: RowWas): Tapped {
   const other = (f: string) => (f === "shows" ? !sameWords(was, now) : f !== SHOWS_OF && canonical(was[f] ?? null) !== canonical(now[f] ?? null));
   const fields = Object.keys({ shows: 0, ...was, ...now }).filter(other);
-  return fields.length ? { now: unmarked(now), was: Object.fromEntries(fields.map((f) => [f, was[f] ?? null])), ...(row ? { row } : {}) } : undefined;
+  return { now: unmarked(now), was: Object.fromEntries(fields.map((f) => [f, was[f] ?? null])), ...(row ? { row } : {}) };
 }
 
 const when = (iso: string, tz: string) => new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: tz })
@@ -93,9 +93,9 @@ export type SiteRows = {
   note?: string; tell?: string;                     // for the session that holds the item; for Cain
 };
 
-// The row that goes with a tap. req: its request. row: what the tap it takes back moved. store null: it can't be read.
+// The row that goes with a tap. req: its request. first: the tap it takes back. store null: it can't be read.
 // set: what it changes (siteChange). was: the thing before the tap.
-export function siteRows(o: SiteOp, set: Fields, req: string, row: RowWas | undefined, pending: string | null, later: string | null, holds: Holds, store: Commitments | null, now: Date, tz: string, was: Fields): SiteRows {
+export function siteRows(o: SiteOp, set: Fields, req: string, first: Outcome | undefined, pending: string | null, later: string | null, holds: Holds, store: Commitments | null, now: Date, tz: string, was: Fields): SiteRows {
   const id = o.item, h = holds[id], held = h ? ` ${id} is held by ${h.holder}.` : "";
   // What the holder does now; and for Cain, when that is a session, what is left to it.
   const holder = (said: string, now: string, left = "") => h?.holder === "cain" ? { tell: `${said}. ${now}` } : { note: `${said}. ${now}`, tell: `${said}.${held} ${left}They have a note.` };
@@ -126,6 +126,8 @@ export function siteRows(o: SiteOp, set: Fields, req: string, row: RowWas | unde
     return { pending: e.text, row: { list: "open", line: open[0], ...(done ? { done: done.replace(/\r$/, "") } : {}) } };
   }
   if (o.act === "undo") {
+    const { was: had, row } = first!.tapped!;
+    if (first!.summary === siteSummary("pick") && !Object.keys(had).length) return { tell: `Dane took back "none of the choices" for ${id} on his site.${held} Its question is open again as it was: stop looking for others, it is his to answer.` };
     const said = `Dane took back his tap on ${id} on his site: it is as it was before.`, read = " Read it again before your next step on it.";
     if (!row) return { tell: said + held + read, ...(h && h.holder !== "cain" ? { note: said + read } : {}) };
     if (!open.length && !off) {
