@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { CALENDAR } from "./calendar";
 import { fromBase64 } from "./canonical";
-import { cleanLife, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, NO_WORDS, onlyKnownLife, openLife, sealLife, type Thing, type Step, THINGS_MAX } from "./life";
+import { asItCame, cleanLife, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, NO_WORDS, onlyKnownLife, openLife, sealLife, type Thing, type Step, THINGS_MAX } from "./life";
 import { MAIL } from "./mail";
 import * as sealed from "./sealed";
 import { KEYS_MAX, makeBoxPair, rawOf } from "./talk";
@@ -141,14 +141,30 @@ describe("his things", () => {
       expect([onlyKnownLife(src).things[0]!.steps, cleanLife(src).list.things[0]!.steps]).toEqual([track(), track()]);
       expect(cleanLife(put(track().map((s) => ({ ...s, t: ` ${s.t}\n`, note: "" })))).list.things[0]!.steps!.map((s) => [s.t, "note" in s])).toEqual(track().map((s) => [s.t, false]));
     });
-    test("with a word from a newer home it goes alone, and the thing opens", async () => {
+    test("from a newer home, one this page finds unsound for any reason goes alone: the list opens, and the thing is still there as it came", async () => {
       const { pi, one, inbox, boxes } = await set(), road = { ...LIFE, problem: () => null, known: (x: Life) => x };
-      for (const over of [{ s: "skipped" }, { who: "robot" }]) {
-        const { steps: _, ...bare } = put(null).things[0], d = put([{ ...track()[0], ...over }, ...track().slice(1)]);
+      const with1 = (over: object) => [{ ...track()[0], ...over }, ...track().slice(1)];
+      for (const steps of [with1({ s: "skipped" }), with1({ who: "robot" }), run("ddnlllll"), run("dn"), run("dnnl"), with1({ note: "z".repeat(70) }), with1({ t: "z".repeat(41) }), with1({ on: "2027-02-01" }), "Zebra", null]) {
+        const { steps: _, ...bare } = put(null).things[0], d = put(steps);
         const p = await sealed.seal(road, pi.privateKey, d, boxes, N);
         const at = await openLife(one.privateKey, inbox, DEV, p);
-        expect([at?.things, at?.more]).toEqual([[JSON.parse(JSON.stringify(bare))], 0]);
+        if (typeof at === "string") throw new Error(at);
+        expect([at.things, at.more]).toEqual([[JSON.parse(JSON.stringify(bare))], 0]);
+        expect(asItCame(at.things[0]!)).toEqual(JSON.parse(JSON.stringify(d.things[0])));
       }
+    });
+    test("what this page left out is nowhere in the opened list, and the things beside one it can't take keep their own", async () => {
+      const { pi, one, inbox, boxes } = await set(), road = { ...LIFE, problem: () => null, known: (x: Life) => x };
+      const d = loose();
+      d.things[0].a = "boats"; d.things[1].zebra = "Forty stripes"; d.things[2].steps = run("ddnlllll");
+      const at = await openLife(one.privateKey, inbox, DEV, await sealed.seal(road, pi.privateKey, d, boxes, N));
+      if (typeof at === "string") throw new Error(at);
+      expect(at).toEqual(life({ things: life().things.slice(1), more: 1 }));
+      expect(JSON.stringify(at)).not.toMatch(/stripes|Part/);
+      expect(at.things.map(asItCame)).toEqual(d.things.slice(1));
+      expect(asItCame(thing())).toEqual(thing()); // one that came from nowhere is itself
+      // Sealed again, only what the rules name goes.
+      expect(await openLife(one.privateKey, inbox, DEV, await sealLife(pi.privateKey, at, boxes, N))).toEqual(at);
     });
   });
   test("the fields said to hold no words hold none", () => {
