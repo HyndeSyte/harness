@@ -39,7 +39,7 @@ test("what an act does to a thing, or why it can't", () => {
 test("a thing after any of them, a step or a pick among them, is one the page takes", () => {
   for (const r of EXAMPLES.rules) {
     if (!("set" in r.gives)) continue;
-    const { whom: _, ...was } = r.thing as Thing, now = Object.fromEntries(Object.entries({ ...was, ...r.gives.set, ...("end" in r.gives.set && r.gives.set.end ? { ended: EXAMPLES.today } : {}) }).filter(([, v]) => v !== null));
+    const now = Object.fromEntries(Object.entries({ ...r.thing, ...r.gives.set, ...("end" in r.gives.set && r.gives.set.end ? { ended: EXAMPLES.today } : {}) }).filter(([, v]) => v !== null));
     expect(lifeProblem({ v: 1, made: "2026-11-11T15:00:00Z", tz: "UTC", things: [now], duties: [], more: 0 }), JSON.stringify(r)).toBeNull();
   }
 });
