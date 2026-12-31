@@ -57,11 +57,12 @@ describe("what may be sent as his site", () => {
     "a mark with the words as read": { ...good, ops: [{ ...op, set: { ...op.set, shows: "all" }, over: { t: "Fix the gate" } }] },
     "a mark's hash": { ...good, ops: [{ ...op, set: { ...op.set, shows_of: "x" } }] },
     "its last day": { ...good, ops: [{ ...op, set: { by: null } }] },
-    "a step that leaves the thing with him": { ...good, ops: [{ ...op, act: "step", set: { next: "Ring" } }], summary: siteSummary("step") },
+    "a step that leaves the thing with him": { ...good, ops: [{ ...op, act: "step", set: { next: "Ring", mine: null } }], summary: siteSummary("step") },
     "a step with nothing next": { ...good, ops: [{ ...op, act: "step", set: { who: "cain", mine: null } }], summary: siteSummary("step") },
     "a step that ends the thing": { ...good, ops: [{ ...op, act: "step", set: { who: "cain", next: "Ring", mine: null, end: "done" } }], summary: siteSummary("step") },
     "a step that leaves his part on it": { ...good, ops: [{ ...op, act: "step", set: { who: "cain", next: "Ring" } }], summary: siteSummary("step") },
     "his part, by another tap": { ...good, ops: [{ ...op, set: { ...op.set, mine: null } }] },
+    "a choice that leaves his part": { ...good, ops: [{ ...op, act: "pick", set: { who: "cain", next: "Ring", choice: null } }], summary: siteSummary("pick") },
     "a mark of its own": { ...good, ops: [{ ...op, act: "step", set: { who: "cain", next: "Ring", mine: null, shows: "all" } }], summary: siteSummary("step") },
     "a tap it doesn't know": { ...good, ops: [{ ...op, act: "burn" }] },
     "an end by another tap": { ...good, ops: [{ ...op, act: "take" }], summary: siteSummary("take") },
@@ -79,16 +80,16 @@ describe("what may be sent as his site", () => {
   });
   test("a thing that changed or left the list since is a conflict for every tap, and its open row stays", () => {
     for (const [now, why] of [[[thing("P11", { next: "Ring them" })], "it changed since it was read"], [THINGS.slice(1), "it isn't in the list"]] as const)
-    for (const [act, set] of Object.entries({ done: DONE, gone: { end: "gone" }, later: { when: "later", back: "2026-12-01" }, take: { who: "cain" }, pick: { next: "x" }, back: { ...BACK, back: null }, undo: BACK }))
+    for (const [act, set] of Object.entries({ done: DONE, gone: { end: "gone" }, later: { when: "later", back: "2026-12-01" }, take: { who: "cain" }, pick: { next: "x", mine: null }, back: { ...BACK, back: null }, undo: BACK }))
       expect(send(request(act, "P11", set, op.base, act === "undo" ? { undoes: TAP } : {}), { ...FILES, [F]: life([...now]) }, {}, () => ({ tapped: { now: op.base } }))).toEqual({ state: "conflict", reason: `thing P11: ${why}` });
   });
   test("what a full list lets go for his tap is named to Cain, with a count of the rest", () => {
     const old = Array.from({ length: 25 }, (_, i) => thing(`N${100 + i}`, { end: "done", ended: "2026-01-05" }));
-    const pad = (n: number) => life([thing("P11", { proof: "p".repeat(n) }), ...old]), tell = (over: number) => tap("pick", "P11", { next: "Ring" }, { ...FILES, [F]: pad(MAX_BYTES - pad(0).length + over) }).tell;
+    const pad = (n: number) => life([thing("P11", { proof: "p".repeat(n) }), ...old]), tell = (over: number) => tap("pick", "P11", { next: "Ring", mine: null }, { ...FILES, [F]: pad(MAX_BYTES - pad(0).length + over) }).tell;
     expect(tell(0)).toEndWith("Tell him what his tap on P11 let go to make room, ended long ago: N100.");
     expect(tell(4000)).toMatch(/ago: N100, .*N119 and [1-5] more\.$/);
     // All of them are in the outcome.
-    const all = tap("pick", "P11", { next: "Ring" }, { ...FILES, [F]: pad(MAX_BYTES - pad(0).length + 4000) }), left = JSON.parse(all.writes.get(F)).things.map((t: any) => t.id);
+    const all = tap("pick", "P11", { next: "Ring", mine: null }, { ...FILES, [F]: pad(MAX_BYTES - pad(0).length + 4000) }), left = JSON.parse(all.writes.get(F)).things.map((t: any) => t.id);
     expect(all.dropped.length).toBeGreaterThan(20);
     expect([...all.dropped, ...left].sort()).toEqual(["P11", ...old.map((t) => t.id)].sort());
   });
@@ -181,12 +182,22 @@ describe("taking a tap back", () => {
 });
 
 test("given to Cain, or answered: he hears it in one line that says nothing of the thing", () => {
-  for (const [act, set] of [["take", { who: "cain" }], ["pick", { next: "Ring the county" }]] as const) {
+  for (const [act, set] of [["take", { who: "cain" }], ["pick", { next: "Ring the county", mine: null }]] as const) {
     const out = tap(act, "P44", set);
     expect(out.tell).toContain("start on it");
     expect(out.tell).toContain("P44");
     expect(out.tell).not.toMatch(/gate|county/i);
   }
+});
+
+const GONE = 'His own part (mine) was there too and was cleared; the record\'s commit of this tap shows it (git log -1 -p --grep="request site-0123456789abcdef-1," -- state/life.json).';
+test("a choice he made clears his part, and Cain hears that it was there; taken back, it is there again", () => {
+  const f = { ...FILES, [F]: life([thing("P11", { who: "me", whom: undefined, next: "Choose", mine: "Say how big" })]) };
+  const out = tap("pick", "P11", { who: "cain", next: "The big one", mine: null }, f);
+  expect([out.tell.includes(GONE), /how big|big one/i.test(out.tell), thingOf(after(f, out), "P11").mine]).toEqual([true, false, undefined]);
+  expect(tap("pick", "P11", { who: "cain", next: "The big one", mine: null }, { ...FILES, [F]: life([thing("P11")]) }).tell).not.toContain("(mine)");
+  const back = send(request("undo", "P11", { who: "me", next: "Choose", mine: "Say how big" }, out.tapped.now, { undoes: TAP }), after(f, out), {}, () => out);
+  expect(thingOf(after(after(f, out), back), "P11").mine).toBe("Say how big");
 });
 
 describe("the step he did", () => {
@@ -198,13 +209,32 @@ describe("the step he did", () => {
     expect(thingOf(now, "P11")).toMatchObject({ who: "cain", next: KEPT.next, when: "week", proof: "note 12" });
     expect(thingOf(now, "P11").end).toBeUndefined();
     expect(out.writes.has(P)).toBe(false);
-    expect(out.tell).toMatch(/did the step of P11 .*its next step in state\/life\.json: write the next step and whose it is there, or end it if that was the last one/);
+    expect(out.tell).toMatch(/did the step of P11 .*its next step in state\/life\.json: write the next step and whose it is there, and bring its row along .*, or end it if that was the last one/);
     expect(out.tell).not.toMatch(/maker|gate/i);
   });
   test("words too long to keep: he is told where the record has them", () => {
     const f = files({ next: "Measure the gate, then ask both of the makers for a price and a day" });
     expect(tap("step", "P11", SHORT, f).tell).toContain('git log -1 -p --grep="request site-0123456789abcdef-1," -- state/life.json');
     expect(tap("step", "P11", KEPT, files()).tell).not.toContain("git log");
+  });
+  test("a part of his that said something else is told of, with where its words are; the same words aren't", () => {
+    const long = "Measure the gate, then ask both of the makers for a price and a day";
+    for (const [set, more] of [[KEPT, {}], [SHORT, { next: long }]] as const) {
+      const out = tap("step", "P11", set, files({ mine: "The bill", ...more }));
+      expect(out.tell).toContain(GONE);
+      expect(out.tell).not.toMatch(/bill|maker|gate/i);
+      expect(tap("step", "P11", set, files({ mine: "call THE maker.", ...more, ...(set === SHORT ? { mine: long } : {}) })).tell).not.toContain("(mine)");
+      expect(tap("step", "P11", set, files(more)).tell).not.toContain("(mine)");
+    }
+    const held = tap("step", "P11", KEPT, files({ mine: "The bill" }), {}, { P11: hold("laptop:abc") });
+    expect(held.writes.get("state/notes/P11.md")).toContain(GONE);
+    expect(held.writes.get("state/notes/P11.md")).not.toContain("bill");
+  });
+  test("its row still says his step: whoever carries on is told to bring it along, where there is one", () => {
+    expect(tap("step", "P11", KEPT, files()).tell).toContain("bring its row along (its step and Who are still the old ones)");
+    expect(tap("step", "P11", KEPT, files(), {}, { P11: hold("laptop:abc") }).writes.get("state/notes/P11.md")).toContain("bring its row along");
+    const f = { ...FILES, [F]: life([thing("N7", mine)]) };
+    expect(tap("step", "N7", KEPT, f).tell).not.toContain("row");
   });
   test("a session that holds the item gets the note, and Cain hears it has", () => {
     const f = files(), out = tap("step", "P11", KEPT, f, {}, { P11: hold("laptop:abc") });
@@ -261,11 +291,11 @@ test("the shared examples: what each act sets is what the keeper takes, and the 
 
 test("a tap that takes a mark off says so to Cain; one that takes none, or finds it off already, doesn't", () => {
   const OFF = "That took off its mark (shows), as its words changed: read it and set it again.", all = (more = {}) => ({ ...FILES, [F]: life([stamped(thing("P44", { shows: "all" })), { ...thing("P11", { shows: "all" }), shows_of: "x", ...more }]) });
-  const out = tap("pick", "P44", { next: "Ring the county" }, all());
+  const out = tap("pick", "P44", { next: "Ring the county", mine: null }, all());
   expect(out.tell).toEndWith(`start on it. ${OFF}`);
   expect(undoOf("P44", out, after(all(), out)).tell ?? "").not.toContain("mark");
   expect(tap("take", "P44", { who: "cain", whom: null }, all()).tell).toEndWith(OFF);
-  for (const [act, id, set] of [["done", "P44", DONE], ["pick", "P11", { next: "Ring" }]] as const) expect(tap(act, id, set, all()).tell ?? "").not.toContain("mark");
+  for (const [act, id, set] of [["done", "P44", DONE], ["pick", "P11", { next: "Ring", mine: null }]] as const) expect(tap(act, id, set, all()).tell ?? "").not.toContain("mark");
 });
 
 describe("through the keeper", () => {
