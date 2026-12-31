@@ -31,7 +31,7 @@ import type { PlanReading } from "../plan-usage.ts";
 import { holdNext, needNext } from "./rounds.ts";
 import { askedOut, judgeOut, mayCost, readClass, seatsToGuard, splitNext, waitLine, type Next } from "./core.ts";
 import type { TrialFn } from "./seats/router.ts";
-import { goodCopy, howBack, readSpend, rebuilt } from "./spend.ts";
+import { daysFrom, goodCopy, howBack, readSpend, rebuilt } from "./spend.ts";
 import { SPEND_UNREAD, lateTrial, trialFix, trialRun, wantsTrial, type Spender, type TrialRun } from "./core.ts";
 
 export type RunnerConfig = {
@@ -210,28 +210,28 @@ export class Runner {
   terms(): TermsText { return readTerms(this.cfg.termsFile); }
   month(): string { return this.now().toLocaleDateString("en-CA", { timeZone: this.cfg.tz }).slice(0, 7); }
   day(): string { return this.now().toLocaleDateString("en-CA", { timeZone: this.cfg.tz }); }
-  // The month's spend. One that can't be read is never a zero (spend.ts): this month's good copy takes its place at once,
-  // so the guard and review.sh read the same, or this throws a cap and nothing paid is sent. Only this process writes the
-  // file, and nothing is awaited between a read and its write, so two reviews that finish at once both count.
+  // The month's spend. One that can't be read is never a zero (spend.ts): it is put back at once, for the guard and
+  // review.sh too, or this throws a cap and nothing paid is sent. Only this process writes the file, and nothing is
+  // awaited between a read and its write, so two reviews that finish at once both count.
   private spendSaid = "";
   ledger(): Ledger {
     const f = this.cfg.spendFile, main = readSpend(f);
     if (main) { this.spendSaid = ""; return main; }
+    const tell = (text: string) => {
+      this.log(text);
+      try { this.relay(text); } catch (e) { this.log(`that couldn't be passed on: ${(e as Error).message}`); }
+    };
     let got = rebuilt(f, daysFileOf(this.cfg), this.month());
     if (typeof got !== "string") {
       if (main === undefined && !Object.keys(got).length) return got;            // a fresh install
       try {
         this.keepLedger(got);
         this.spendSaid = "";
-        this.log(`the spend file was ${main === null ? "damaged" : "gone"}: it is back from its good copy and the day-by-day record`);
+        tell("The count of this month's review spend was damaged and is back from the daily record.");
         return got;
       } catch { got = howBack([f], true); }
     }
-    if (this.spendSaid !== got) {
-      this.spendSaid = got;
-      this.log(got);
-      try { this.relay(got); } catch (e) { this.log(`that couldn't be passed on: ${(e as Error).message}`); }
-    }
+    if (this.spendSaid !== got) tell(this.spendSaid = got);
     throw new SeatError("cap", SPEND_UNREAD);
   }
   private ledgerOr(): Ledger | null { try { return this.ledger(); } catch { return null; } }
@@ -249,7 +249,8 @@ export class Runner {
 
   // at: a trial settles where its money was set aside.
   addSpend(seat: Spender, usd: number, findings: number, searches = 0, runs = 1, at = { month: this.month(), day: this.day() }): number {
-    const kept = this.ledgerOr(), l = kept ?? {}, m = at.month;
+    const kept = this.ledgerOr(), l = kept ?? {}, m = at.month, file = daysFileOf(this.cfg);
+    const days: DayLedger | null = readSpend(file) ?? (kept && daysFrom(kept[m], m));
     const row = (l[m] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
     let extra = 0;
     if (seat === "gemini" && searches) {
@@ -257,11 +258,10 @@ export class Runner {
       extra = over * GROUNDING_USD;
     }
     row.usd = Number((row.usd + usd + extra).toFixed(6)); row.runs += runs; row.findings += findings; row.searches += searches;
-    if (kept) this.keepLedger(kept);           // else it can't be read: only the day's record has this, and the way back counts it
+    if (kept) this.keepLedger(kept);           // else only the day's record has this, and the way back counts it
     try {
-      const file = daysFileOf(this.cfg), d = at.day;
-      const was: DayLedger | null | undefined = readSpend(file), days = was ?? {};
-      if (was === null && !kept) throw new Error("it can't be read either");    // both damaged: neither is written over
+      const d = at.day;
+      if (!days) throw new Error("no record of the month reads");                // one from zero would pass for a whole month
       const r = (days[d] ??= {})[seat] ??= { usd: 0, runs: 0 };
       r.usd = Number((r.usd + usd + extra).toFixed(6)); r.runs += runs;
       const oldest = new Date(Date.parse(`${d}T12:00:00Z`) - DAYS_KEPT * 86_400_000).toISOString().slice(0, 10);

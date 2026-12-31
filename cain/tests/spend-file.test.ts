@@ -1,9 +1,9 @@
 // The file that counts what the paid review seats spent this month. What must always hold:
 //   1. A spend file that is there and can't be counted from (half written, empty, wrong shape, unreadable) is never a zero:
 //      no paid seat is called, in a review, beside one (the trial reviewer) or in the nightly check.
-//   2. It is never written over, unless this month's own good copy takes its place.
+//   2. It is written over only by the month's known spend: from the day-by-day record, a good copy with this month, or both.
 //   3. What takes its place is never lower, for any seat, than that copy or the day-by-day record.
-//   4. What a call cost while the file can't be read is still kept, in the day-by-day record.
+//   4. The day-by-day record always adds up to the whole month: one that was damaged or gone never starts again at zero.
 //   5. Only a file that isn't there, with nothing beside it that knows of spend, is a real zero.
 //   6. It is said once, in plain words, with what to do; and it clears by itself once the file reads again.
 // Made-up briefs and spend; nothing is sent anywhere.
@@ -46,6 +46,7 @@ const whole = JSON.stringify({ [M]: { gemini: row(7.99), claude: row(29) } });
 const BAD: [string, string | null][] = [["half written", whole.slice(0, 40)], ["empty", ""], ["null", "null"], ["a list", "[]"], ["a month that is a list", `{"${M}": []}`],
   ["a seat that is null", `{"${M}": {"gemini": null}}`], ["text for an amount", `{"${M}": {"gemini": {"usd": "7", "runs": 1}}}`],
   ["no amount", `{"${M}": {"gemini": {"runs": 1}}}`], ["an amount below zero", `{"${M}": {"gemini": {"usd": -5, "runs": 1}}}`], ["unreadable", null]];
+const BACK = "The count of this month's review spend was damaged and is back from the daily record.";
 const damage = (f: string, text: string | null) => { rmSync(f, { force: true, recursive: true }); if (text === null) mkdirSync(f); else writeFileSync(f, text); };
 const as = (f: string, text: string | null) => (text === null ? readdirSync(f).length === 0 : readFileSync(f, "utf8") === text);
 
@@ -65,16 +66,14 @@ describe("a spend file that can't be read refuses, and is left as it is", () => 
     expect(t.get().status).toBe("done");
   });
 
-  test("it breaks while calls are out: their answers and cost are kept, the file isn't touched, and removing it counts them", async () => {
-    let t: ReturnType<typeof rig>;
-    t = rig(async () => { await Bun.sleep(50); damage(t.cfg.spendFile, "{"); rmSync(t.good, { force: true }); return { verdict: "approve", findings: [], model: "m", cost_usd: 0.25 }; });
-    writeFileSync(t.cfg.spendFile, JSON.stringify({ [M]: { gemini: row(1) } })); t.put();
-    await t.runner.tick();
-    expect(t.get().status).toBe("done");
-    expect(readFileSync(t.cfg.spendFile, "utf8")).toBe("{");
-    expect(t.json(t.days)["2026-11-21"].gemini).toEqual({ usd: 0.25, runs: 1 });
-    rmSync(t.cfg.spendFile);
-    expect(t.runner.ledger()[M]!.gemini).toMatchObject({ usd: 0.25, runs: 1 });
+  test("a cost that comes in then never starts a day-by-day record at zero: that would pass for the whole month", () => {
+    for (const days of [undefined, "{"]) {
+      const t = rig(); damage(t.cfg.spendFile, "{"); if (days) damage(t.days, days);
+      t.runner.addSpend("gemini", 0.25, 0);
+      expect(readFileSync(t.cfg.spendFile, "utf8")).toBe("{");
+      expect(existsSync(t.days) ? readFileSync(t.days, "utf8") : undefined).toBe(days as string);
+      expect(() => t.start().ledger()).toThrow("can't be read");
+    }
   });
 });
 
@@ -98,7 +97,48 @@ describe("the way back", () => {
     expect(t.calls).toContain("openai");
     expect(t.calls).not.toContain("gemini");                                      // its cap still counts what was spent
     expect(t.json(t.cfg.spendFile)[M].gemini).toMatchObject(before[M].gemini);
-    expect(t.said()).toEqual([]);
+    expect(t.said()).toEqual([BACK]);
+  });
+
+  for (const [name, text] of BAD.filter((b) => b[1] !== null)) test(`the day-by-day record is enough, with no copy or a damaged one: ${name}`, async () => {
+    for (const copy of [undefined, "{"]) {
+      const t = rig(); t.runner.addSpend("gemini", 3.99, 0); t.at("2026-11-22T15:00:00Z"); t.runner.addSpend("gemini", 4, 0);
+      damage(t.cfg.spendFile, text); rmSync(t.good); if (copy) damage(t.good, copy); t.put();
+      await t.start().tick();
+      expect(t.calls).toContain("openai");
+      expect(t.calls).not.toContain("gemini");
+      for (const f of [t.cfg.spendFile, t.good]) expect(t.json(f)[M].gemini).toMatchObject({ usd: 7.99, runs: 2 });
+      expect(t.said()).toEqual([BACK]);
+    }
+  });
+
+  test("damaged on the first of a month: nothing is spent yet, and it goes on by itself", async () => {
+    const t = rig(); t.at("2026-12-31T15:00:00Z"); t.runner.addSpend("gemini", 7.99, 0);
+    t.at("2027-01-01T15:00:00Z"); damage(t.cfg.spendFile, "{"); t.put();
+    await t.start().tick();
+    expect(t.calls).toContain("gemini");
+    expect(t.json(t.cfg.spendFile)).toMatchObject({ "2026-12": { gemini: { usd: 7.99 } }, "2027-01": { gemini: { usd: 0.01, runs: 1 } } });
+    expect(t.said()).toEqual([BACK]);
+  });
+
+  test("it breaks while calls are out, and its copy is gone: nothing spent is lost", async () => {
+    let t: ReturnType<typeof rig>;
+    t = rig(async () => { await Bun.sleep(50); damage(t.cfg.spendFile, "{"); rmSync(t.good, { force: true }); return { verdict: "approve", findings: [], model: "m", cost_usd: 0.25 }; });
+    t.runner.addSpend("gemini", 1, 0); t.put();
+    await t.runner.tick();
+    expect(t.get().status).toBe("done");
+    expect(t.runner.ledger()[M]!.gemini).toMatchObject({ usd: 1.25, runs: 2 });
+  });
+
+  test("a day-by-day record that is damaged or gone starts again from the month so far, so it can still bring the file back", () => {
+    for (const lost of ["{", undefined]) {
+      const t = rig(); t.runner.addSpend("gemini", 3, 0); t.runner.addSpend("claude", 2, 0);
+      if (lost) damage(t.days, lost); else rmSync(t.days);
+      t.at("2026-11-22T15:00:00Z"); t.runner.addSpend("gemini", 1, 0);
+      expect(t.json(t.days)).toEqual({ "2026-11-01": { gemini: { usd: 3, runs: 1 }, claude: { usd: 2, runs: 1 } }, "2026-11-22": { gemini: { usd: 1, runs: 1 } } });
+      damage(t.cfg.spendFile, "{"); rmSync(t.good);
+      expect(t.start().ledger()[M]).toMatchObject({ gemini: { usd: 4, runs: 2 }, claude: { usd: 2, runs: 1 } });
+    }
   });
 
   test("a file that is gone, though something was spent, is not a zero", () => {
@@ -115,13 +155,13 @@ describe("the way back", () => {
     expect(t.runner.ledger()[M]).toMatchObject({ gemini: { usd: 5, runs: 1 }, claude: { usd: 9, runs: 4 } });
   });
 
-  test("a copy from another month, or a damaged one, isn't used", async () => {
+  test("with no day-by-day record, a copy from another month or a damaged one isn't used", async () => {
     for (const copy of [JSON.stringify({ "2026-10": { gemini: row(1) } }), "{"]) {
       const t = rig(); writeFileSync(t.good, copy); damage(t.cfg.spendFile, "{"); t.put();
       await t.runner.tick();
       expect(t.calls).toEqual([]);
       expect(readFileSync(t.cfg.spendFile, "utf8")).toBe("{");
-      expect(t.said()[0].includes(t.good)).toBe(copy === "{");                    // what has to go is named
+      expect(t.said()).toEqual([expect.stringContaining(`remove ${t.cfg.spendFile} and ${t.good} and restart`)]);
     }
     const u = rig(); writeFileSync(u.days, "{");                                  // gone, and what knows of it can't be read
     expect(() => u.runner.ledger()).toThrow("can't be read");

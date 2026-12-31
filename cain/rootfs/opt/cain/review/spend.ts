@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { isRow } from "../guard.ts";
 import { SPEND_UNREAD } from "./core.ts";
-import type { Ledger } from "./runner.ts";
+import type { DayLedger, Ledger } from "./runner.ts";
 
 // The last good copy: the runner writes it just before the file itself, so it is never behind it.
 export const goodCopy = (file: string) => `${file}.good`;
@@ -22,13 +22,13 @@ export function readSpend(file: string): Ledger | null | undefined {
   } catch { return null; }
 }
 
-// The spend file is damaged or gone: what the month has spent as far as is known, or why that can't be said (a string).
-// A damaged file gives way only to a good copy that has this month. A file that is gone is a zero only when nothing
-// beside it knows of spend. Either way no seat is lower than the day-by-day record has it.
+// The spend file is damaged or gone: what the month has spent, or why that can't be said (a string). The day-by-day record
+// holds every day of the month and the good copy is never behind, so either is enough, and each seat gets the higher of
+// the two. With neither, it is a zero only when no file is there at all: a fresh install.
 export function rebuilt(file: string, daysFile: string, month: string): Ledger | string {
-  const files = [file, goodCopy(file), daysFile], [main, good, days] = files.map(readSpend);
-  const bad = files.filter((_, i) => [main, good, days][i] === null);
-  if (!good?.[month] && bad.length) return howBack(bad, !!days);
+  const files = [file, goodCopy(file), daysFile], read = files.map(readSpend), [, good, days] = read;
+  const there = files.filter((_, i) => read[i] !== undefined);
+  if (!days && !good?.[month] && there.length) return howBack(there, false);
   const l: Ledger = good ?? {}, sums: Ledger[string] = {};
   for (const [day, seats] of Object.entries(days ?? {})) if (day.startsWith(`${month}-`)) for (const [s, r] of Object.entries(seats)) {
     const sum = sums[s as keyof typeof seats] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
@@ -40,6 +40,10 @@ export function rebuilt(file: string, daysFile: string, month: string): Ledger |
   }
   return l;
 }
+// A day-by-day record that is damaged or gone starts again from what the month has so far, set on its 1st, so it still
+// adds up to the whole month.
+export const daysFrom = (seats: Ledger[string] | undefined, month: string): DayLedger =>
+  seats ? { [`${month}-01`]: Object.fromEntries(Object.entries(seats).map(([s, r]) => [s, { usd: r!.usd, runs: r!.runs }])) } : {};
 // Said to him once: what has to go, and what the count starts from then.
 export const howBack = (files: string[], days: boolean) => `Outside reviews are paused: ${SPEND_UNREAD}, so nothing paid is sent. ` +
   `To start them again, on the Pi, remove ${files.join(" and ")} and restart Cain. ${days ? "The count then goes on from the day-by-day record."
