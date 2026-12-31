@@ -691,6 +691,7 @@ describe("the real provider", () => {
     const next = x.kept.next!;
     const { enroll } = JSON.parse(posts()[1][1].body as string);
     expect([posts()[1][0], enroll.passkey.id, enroll.nonce, x.kept.this, next.id === x.first.id]).toEqual(["/devices", "bmV3LTE", next.nonce, x.first, false]);
+    expect(x.ls.getItem("cain-answers-enroll-sent")).toBe(next.id); // taken, so a reload doesn't send it again
     expect(text("answer-move-line")).toContain("Everything works as before until you tap Add it.");
     await x.show({ enrolling: { id: next.id, code: "000 000" } });
     expect(x.has("answer-move-code")).toBe(false); // another's code never shows as his
@@ -732,10 +733,10 @@ describe("the real provider", () => {
     const { id, code, nonce = "" } = x.kept.next!;
     const made = x.now();
     if (held) await x.show({ madeAt: later(made, 1), enrolling: { id, code } });
-    await x.show({ madeAt: later(made, 11), enrolling: null }); // home could still take it: nothing is dropped
-    if (held) await x.show({ madeAt: later(made, 20), enrolling: { id, code } }); // nor while home names it
-    expect(x.kept.next?.id).toBe(id);
-    await x.show(state ? { enrolling: null, answers: [{ nonce, state: state as "refused", why }] } : { madeAt: later(made, 13), enrolling: null });
+    // None named for a moment is no word, not even as its time runs out: its card may still be up.
+    for (const m of [2, 13, 41]) await x.show({ madeAt: later(made, m), enrolling: null });
+    expect([x.kept.next?.id, x.has("answer-move-go")]).toEqual([id, false]);
+    await x.show(state ? { enrolling: null, answers: [{ nonce, state: state as "refused", why }] } : { madeAt: later(made, 43), enrolling: null });
     expect([x.kept, x.ls.getItem(MOVE)]).toEqual([{ this: x.first, next: null }, mark ?? "no"]);
     const line = `The new key wasn't added, so nothing changed.${why ? ` Home says: ${why.replace(/\.$/, "")}.` : ""}`;
     if (mark) return expect([text("answer-move-error"), x.has("answer-move-no")]).toEqual([`${line} You can try again.`, true]);
@@ -804,9 +805,31 @@ describe("the real provider", () => {
     const want = tag(x.first.id);
     if (!want) return expect(x.has("answer-move")).toBe(false);
     expect([text("answer-move-line"), x.has("answer-move-go")]).toEqual([`The key on this computer is in use now. Your list has Chrome on Windows more than once: this computer's old one is device ${want}. Ask Cain to remove it.`, false]);
-    mockPath = "/days";
-    await x.show(listing(x.first.id, next.id));
+    // Said for as long as his list has both, after a reload too.
+    x.drawn[0].unmount();
+    x.drawn[0] = live(x.drawn[0].env, boardOf(listing(x.first.id, next.id)));
+    await flush();
+    expect(text("answer-move-line")).toContain("Ask Cain to remove it.");
+    await x.show(listing(next.id));
     expect(x.has("answer-move")).toBe(false);
+  });
+
+  test("the page closes after the post and before its answer: opened again, the same new key and code wait", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    let answer = (_: unknown) => {};
+    const real = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation(async (u: string, ...rest: unknown[]) => (u === "/devices" ? new Promise((r) => (answer = r)) : real?.(u, ...rest)));
+    await x.go();
+    const { id, code } = x.kept.next!;
+    x.drawn[0].unmount();
+    x.drawn[0] = live(x.drawn[0].env, boardOf(listing(x.first.id)));
+    await flush();
+    expect(x.has("answer-move-go")).toBe(false);
+    await x.show({ enrolling: { id, code } });
+    expect([text("answer-move-code"), x.create.mock.calls.length]).toEqual([expect.stringContaining(code), 1]);
+    await x.show(listing(x.first.id, id));
+    expect(x.kept.this.id).toBe(id);
+    answer({ ok: true, status: 202, type: "basic", redirected: false });
   });
 
   test("the old one taken off his list while the new one waits: the new one goes on alone", async () => {

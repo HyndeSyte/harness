@@ -17,6 +17,7 @@ import {
   buildAnswer,
   DEVICES_PATH,
   ENROLL_AGAIN_MS,
+  ENROLL_OPEN_MS,
   ENROLL_TAKE_MS,
   enrollmentOf,
   FAST_FOR_MS,
@@ -79,7 +80,7 @@ export interface Move {
   code: string | null; // the code its card in Discord shows, while home holds this very one
   key?: string; // what answers on this computer. none: it has no name we know
   error: string | null;
-  told: { line: string; again: boolean } | null; // how it ended, said until he leaves the page. again: one Try again beside it
+  told: { line: string; again: boolean } | null; // how it ended, said until he leaves the page, or his list no longer has the old one. again: one Try again beside it
   go: () => void;
   no: () => void;
   left: () => void; // he has left the page that said it
@@ -123,6 +124,7 @@ const SENT = "cain-answers-enroll-sent"; // the device whose kept enrollment has
 // it wasn't added, since home's word can't tell his No from another refusal. Other open tabs hear of each change and
 // take the new key up by their own boards. One that hears nothing goes on with the old key, which home still takes.
 const MOVE = "cain-answers-move";
+const OLD = "cain-answers-old"; // the device a new one here took the place of, to name it while his list has both
 const OLD_FLOOR = "cain-calendar-floor";
 // An earlier version kept one number for the whole browser. Parcels are numbered by home's clock, the same for every device
 // and only rising, so it holds for whichever device is here. Moved once, before the calendar is asked for.
@@ -373,9 +375,11 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     if (moving || next) return;
     setMoveError(null);
     setMoving(true);
-    setUpDevice({ credentials: env.credentials, ua: env.ua, touchPoints: env.touchPoints, standalone: env.standalone })
-      .then(async (d) => {
-        setNext(await env.store.next!.add(d));
+    const { add, drop } = env.store.next!;
+    setUpDevice({ credentials: env.credentials, ua: env.ua, touchPoints: env.touchPoints, standalone: env.standalone, keep: add, drop })
+      .then((d) => {
+        if (!d.enroll) setSent(d.id);
+        setNext(d);
         mark("sent");
       })
       .catch((e) => {
@@ -384,13 +388,14 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       })
       .finally(() => setMoving(false));
   };
-  // Over only by home's word: its result, or a board made too late for home to take it that doesn't name it. An old copy
-  // settles nothing. With this device taken off the list, the new one is all there is, so it is taken up as it waits.
+  // Over only by home's word, its result: a board may name none waiting before home has said how it ended. If that word
+  // was missed, over once no card could be up any more. With this device taken off the list, the new one is all there
+  // is, so it is taken up as it waits.
   const listed = !!next && !!devices?.some((d) => d.id === next.id);
   const word = next ? board?.answers?.find((r) => r.nonce === next.nonce && r.state !== "applied") : undefined;
   const said = word?.state;
   const why = word?.why;
-  const late = !!next && !!board && board.enrolling?.id !== next.id && Date.parse(board.madeAt) - Date.parse(next.made) >= ENROLL_TAKE_MS;
+  const late = !!next && enrolled && board?.enrolling?.id !== next.id && Date.parse(board!.madeAt) - Date.parse(next.made) >= ENROLL_TAKE_MS + ENROLL_OPEN_MS;
   const fate = !next ? null : listed ? "listed" : said || late ? "over" : removed ? "alone" : null;
   useEffect(() => {
     if (!next || !fate) return;
@@ -407,24 +412,26 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     }
     void env.store.next?.take(next.id).then((d) => {
       if (!d) return;
-      const [was, is] = [deviceRef.current?.id, d.id].map((id) => devices?.find((x) => x.id === id));
-      const twice = was && is && was.id !== is.id && was.label === is.label;
-      setTold(twice ? { line: `The key on this computer is in use now. Your list has ${is.label} more than once: this computer's old one is device ${tagOf(was.id, devices!)}. Ask Cain to remove it.`, again: false } : null);
+      if (deviceRef.current && deviceRef.current.id !== d.id) put(env.ls, OLD, deviceRef.current.id);
       setNext(null);
       setDevice(d);
       flag(HAD, d.id);
       flag(SEEN, fate === "listed" ? d.id : null);
       mark(null);
     }, noop);
-  }, [env, next, fate, said, why, devices, flag, mark]);
+  }, [env, next, fate, said, why, flag, mark]);
+  const old = row && devices?.find((d) => d.id === get(env.ls, OLD) && d.id !== row.id && d.label === row.label);
+  const twice = old ? { line: `The key on this computer is in use now. Your list has ${old.label} more than once: this computer's old one is device ${tagOf(old.id, devices!)}. Ask Cain to remove it.`, again: false } : null;
+  const tell = next || offer === "offer" ? null : (told ?? twice);
   const move: Move | null =
-    phase !== "ready" || !(next || told || offer === "offer")
+    phase !== "ready" || !(next || tell || offer === "offer")
       ? null
-      : { step: next ? "waiting" : moving ? "busy" : "offer", code: next && stands === "yours" ? next.code : null, key, error: moveError, told: next ? null : told, go: goMove, no: () => mark("no"), left };
+      : { step: next ? "waiting" : moving ? "busy" : "offer", code: next && stands === "yours" ? next.code : null, key, error: moveError, told: tell, go: goMove, no: () => mark("no"), left };
 
   const startOver = useCallback(() => {
     if (deviceRef.current) forgetFloors(env.ls, deviceRef.current.id);
     put(env.ls, OLD_FLOOR, null);
+    put(env.ls, OLD, null);
     forgetSeen(env.ls);
     setDevice(null);
     setNext(null);
