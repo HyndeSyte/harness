@@ -162,9 +162,11 @@ export default function Today() {
   ) : null;
   // Never among what needs him, never counted and never read aloud. Where there is room it is on top of the second column, so it
   // stays put however long that list is. On the phone the only place that never moves is above the list, which it would push down.
-  const move = <MoveRow moves={live?.body?.moves} days={days} today={today} now={now} onPress={() => router.push("/part/health")} />;
+  // Whose day his workouts are on is the list's own to say, as on their page, with a calendar here or none.
+  const moveDay = live?.body ? todayAt(live.body, now) : today;
+  const move = <MoveRow moves={live?.body?.moves} days={days} today={moveDay} now={now} onPress={() => router.push("/part/health")} />;
   const words = () => spoken(sky, list, FIRST, known, note?.text ?? null, known ? unchecked : null, count, unlocked ? more : 0);
-  const side = day || free || rowShown(live?.body?.moves, today);
+  const side = day || free || rowShown(live?.body?.moves, moveDay);
 
   return (
     <Page

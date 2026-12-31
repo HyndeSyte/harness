@@ -96,6 +96,16 @@ test("signed out, locked too, his page says so with the way back in, over a list
     cleanup();
   }
 });
+test("locked, a removed device or a wrong clock is told why there is no list, and one still coming says nothing yet", () => {
+  for (const [state, why] of [["removed", "This device was removed"], ["clock", "This device's date or time is wrong"]] as const) {
+    page(null, { state });
+    expect(screen.getByTestId("locked")).toBeTruthy();
+    expect(text("no-list")).toContain(why);
+    cleanup();
+  }
+  page(null, { state: "opening" });
+  expect(screen.queryByTestId("no-list")).toBeNull();
+});
 test("an aerobic one is a workout by its own name, in the week's line, the history and Today's row", () => {
   const m = moves({ did: [{ d: TODAY, n: "aerobic", m: 30 }] });
   page({ ...makeLife(now), moves: m });

@@ -348,6 +348,13 @@ describe("his workout's row", () => {
       expect(column.firstElementChild).toBe(screen.getByTestId("move"));
     }
   });
+  test("its day is the list's own, whatever zone the calendar or this device is in", () => {
+    const west = { ...life, tz: "Pacific/Pago_Pago" }; // still the 4th there
+    show(daysOf([]), { life, live: { body: west } });
+    expect(screen.queryByTestId("move")).toBeNull();
+    show(daysOf([]), { life, live: { body: { ...west, moves: { ...life.moves, did: [{ d: "2027-01-04", n: "A" as const }] } } } });
+    expect(screen.getByTestId("move").textContent).toContain("Workout done");
+  });
   test("on the phone it is under what needs him, so it never pushes that down", () => {
     show(daysOf(withDrive), { life, live: { body: life } });
     expect(after("needs")).toBe(true);

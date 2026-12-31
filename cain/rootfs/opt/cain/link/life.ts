@@ -74,7 +74,7 @@ export function listOf(text: string, key: Uint8Array, made: string): Life | stri
 export interface LifeDeps extends SenderDeps {
   read: () => Uint8Array | string;    // readLife
   keep: () => Uint8Array | null;      // the Pi-only key `k` is made with
-  moves?: (tz: string, others: (n: number) => void) => Moves | string | null; // moves.ts: his workouts, why they can't be read, or null with no log
+  moves?: (tz: string) => Moves | string | null; // moves.ts: his workouts, why they can't be read, or null with no log
   tell?: (line: string) => void;      // to Cain, who writes the file
 }
 
@@ -87,7 +87,7 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   private ends = false;   // an alarm ends once it can
   private moves: Moves | null = null;    // his workouts as last read whole
   private movesAt = "";   // the same as text, with what is wrong now
-  private others = 0;     // entries of a kind it doesn't know, as last logged
+  private moved = false;  // they changed since the last list made
   private gap = "";       // what was wrong with the log at the last look
   constructor(d: LifeDeps) {
     super(d, PAGE);
@@ -104,8 +104,9 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       if (typeof file === "string") return this.wrong(file);
       if (!key) return this.wrong("the key at home can't be read");
       const text = Buffer.from(file).toString("utf8"), age = held ? now - Date.parse(held.made) : Infinity;
-      const moved = this.workouts(text);
-      if (!moved && text === this.text && held && held.made >= at && age < AGAIN_MS && age >= -AHEAD_MS) return this.well();
+      // Kept until a list is made, or a change seen beside a list that can't be used would wait for the hourly one.
+      this.moved = this.workouts(text) || this.moved;
+      if (!this.moved && text === this.text && held && held.made >= at && age < AGAIN_MS && age >= -AHEAD_MS) return this.well();
       const list = listOf(text, key, made);
       if (typeof list === "string") return this.wrong(list);
       if (this.moves) list.moves = this.moves;
@@ -114,7 +115,7 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       if (list.things.length && !c.list.things.length) return this.wrong(`nothing in it can be used: ${c.left[0]}`);
       this.well();
       this.leftOut([...t.left, ...u.left, ...c.left]);
-      this.text = text; this.days = c.list;
+      this.text = text; this.days = c.list; this.moved = false;
       void this.send();
     } catch { this.wrong("an error of its own"); }
   }
@@ -123,7 +124,7 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   private workouts(text: string): boolean {
     let got: Moves | string | null | undefined, tz: string;
     try { tz = (JSON.parse(text) as { tz: string }).tz; new Intl.DateTimeFormat("en", { timeZone: tz }); } catch { return false; } // the list's own fault, said below
-    try { got = this.d.moves?.(tz, (n) => this.unknown(n)); } catch { got = "an error of its own"; }
+    try { got = this.d.moves?.(tz); } catch { got = "an error of its own"; }
     if (typeof got === "string") {
       const again = this.gap === got || this.movesAt === `!${got}`;
       this.gap = got;
@@ -138,11 +139,6 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
     this.movesAt = at;
     this.moves = typeof got === "object" ? got : null;
     return true;
-  }
-  // Said once for each count, so a new kind of workout never goes missing without a word.
-  private unknown(n: number): void {
-    if (n && n !== this.others) this.log(`the record's training log: ${n} ${n === 1 ? "entry" : "entries"} left out, of a kind it doesn't know`);
-    this.others = n;
   }
   // It can be used: the next fault is a new one.
   private well(): void {
