@@ -177,6 +177,19 @@ describe("a tap, from his device to the record and back", () => {
     const { moved: _, ...back } = t.thing("P11");
     expect([back, t.text(P)]).toEqual([was, row]);
   }, 60_000);
+  test("undo of a choice works after Cain set the mark again, and not after he changed a word", async () => {
+    const t = await home([...THINGS.slice(0, 2), stamped({ ...THINGS[2], shows: "all" })]), d = await t.pin(), was = t.thing("N7");
+    const pick = () => t.tap(d, { act: "pick", pick: "1" }, "N7"), undo = (a: Awaited<ReturnType<typeof pick>>) => t.tap(d, { act: "undo", undoes: a.act.t.nonce }, "N7");
+    const mark = () => { const { id: _, ...over } = t.thing("N7"); t.cain([{ op: "thing", item: "N7", set: { shows: "all" }, over }]); return t.thing("N7").shows; };
+    const a = await pick();
+    expect([a.said, t.thing("N7").shows, mark()]).toEqual(["applied", undefined, "all"]);
+    expect((await undo(a)).said).toBe("applied");
+    const { moved: _, ...back } = t.thing("N7");
+    expect(back).toEqual(was);
+    const b = await pick();
+    t.cain([{ op: "thing", item: "N7", set: { next: "The small one" } }]);
+    expect([(await undo(b)).said, t.thing("N7").next]).toEqual([ACT_SAID.changed, "The small one"]);
+  }, 60_000);
   test("a step too long to keep whole: none of it is, and undo brings it back", async () => {
     const next = "Measure the gate, then ask both of the makers for a price and a day", t = await home([{ ...THINGS[0], next } as { id: string }]), d = await t.pin();
     const s = await t.tap(d, { act: "step" }, "P11");
