@@ -1077,11 +1077,9 @@ is locked." What may hold an amount of money is behind
 the same lock (Amounts of money, below). It asks for the passkey the device already answers with, by its id and
 with verification required, and checks the site, the question, the passkey and the "present" and "verified" marks in what
 comes back. No new key, and nothing is sent anywhere. One yes opens every page until 4:00 AM next comes on the device's clock, 24 hours at
-most, whether the site is reloaded, closed or stopped. Only when the yes was, and the device and passkey it was for, are kept on the device; anything
-there that isn't whole, isn't for this device and passkey, is from later than now or has run out is thrown away. With nowhere to keep it, it holds for that
-visit. A clock set back to before the yes shuts it; set back to after it, a page already open counts on by the browser's steady clock (unless the phone stopped that
-too), and one loaded anew can't tell. It shuts in view as 4:00 AM comes, or on the way back to it after, and at once when this device is taken off his list or
-its passkey changes. What he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button. With no passkey on the device it says so and stays shut;
+most, whether the site is reloaded, closed or stopped. Only when the yes was, and the device and passkey it was for, are kept, on the device; anything
+else there is thrown away. With nowhere to keep it, it holds for that visit. A clock set back to before the yes shuts it; set back to after it, an open page counts on
+by the steady clock, and one loaded anew can't tell. It shuts at once when this device is taken off his list or its passkey changes. What he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button. With no passkey on the device it says so and stays shut;
 there is no other way in: such a device can't open the sheets, the messages or the lines above. A locked page is given nothing of what it hides. While the site is out of sight and the lock is open, a
 plain cover hides the page, so the phone's app switcher has only that to picture, if the browser draws it in time.
 

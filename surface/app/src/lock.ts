@@ -100,9 +100,8 @@ export function prove(credentials: Pick<CredentialsContainer, "get">, credential
 
 // How long it stays open. A computer that is one of his (free) has no lock: it is open for as long as the device is his.
 // Anywhere else one yes lasts until 4:00 AM next comes on this device's clock, and never more than 24 hours. Kept on the
-// device: when the yes was, and the device and passkey it was for. It counts only when all three are whole and it is for
-// the ones here, not later than now, and not run out; anything else is thrown away and he is asked. Where nothing can be
-// stored, a yes holds for this visit.
+// device: when the yes was, and the device and passkey it was for. Anything there that isn't
+// whole, for the ones here and still running is thrown away. Where nothing can be stored, a yes holds for this visit.
 // A clock set back: to before the yes, it shuts. To a time after it, an open page counts on by the browser's steady clock,
 // which a phone may stop while it sleeps; a page loaded anew has only the clock, and can't tell.
 export const LOCK_KEY = "cain-lock-yes";

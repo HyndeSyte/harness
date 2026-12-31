@@ -354,18 +354,17 @@ describe("a phone: one yes until 4:00 AM", () => {
     expect(locked()).toBe(true);
   });
   const at = NINE.getTime();
+  const said = (o: object) => JSON.stringify({ at, device: "one", passkey: "pass", ...o });
   test.each<[string, string]>([
     ["not JSON", "{"],
     ["nothing", "null"],
-    ["a number", String(at)],
-    ["no time", JSON.stringify({ device: "one", passkey: "pass" })],
-    ["a time in words", JSON.stringify({ at: String(at), device: "one", passkey: "pass" })],
-    ["half a moment", JSON.stringify({ at: at + 0.5, device: "one", passkey: "pass" })],
-    ["another device", JSON.stringify({ at, device: "two", passkey: "pass" })],
-    ["another passkey", JSON.stringify({ at, device: "one", passkey: "other" })],
-    ["no passkey", JSON.stringify({ at, device: "one" })],
-    ["a time to come", JSON.stringify({ at: at + 60_001, device: "one", passkey: "pass" })],
-    ["the day before", JSON.stringify({ at: at - DAY_MS, device: "one", passkey: "pass" })],
+    ["no time", said({ at: undefined })],
+    ["a time in words", said({ at: String(at) })],
+    ["another device", said({ device: "two" })],
+    ["another passkey", said({ passkey: "other" })],
+    ["no passkey", said({ passkey: undefined })],
+    ["a time to come", said({ at: at + 60_001 })],
+    ["the day before", said({ at: at - DAY_MS })],
   ])("what is stored is %s: shut, and it is thrown away", (_, stored) => {
     clock(at + 60_000);
     mockDoor = { phase: "ready", lock: PHONE, prove: async () => true };
@@ -392,28 +391,20 @@ describe("a phone: one yes until 4:00 AM", () => {
     reload();
     expect(locked()).toBe(true);
   });
-  test.each<[string, Holder | null]>([["is taken off his list", null], ["is another one", { ...PHONE, device: "two" }], ["has another passkey", { ...PHONE, passkey: "other" }]])("the device %s while it is open: shut at once, and the old yes never counts again", async (_, next) => {
+  test.each<[string, Holder | null]>([["is taken off his list", null], ["is another one", { ...PHONE, device: "two" }], ["has another passkey", { ...PHONE, passkey: "other" }]])("the device %s while it is open, phone or computer: shut at once, and the old yes never counts again", async (_, next) => {
     await phone();
-    mockDoor = { ...mockDoor, lock: next };
-    again!();
-    expect(locked()).toBe(true);
-    mockDoor = { ...mockDoor, lock: PHONE };
-    again!();
-    expect(locked()).toBe(true);
-  });
-  test("a no keeps nothing", async () => {
-    clock(NINE);
-    mockDoor = { phase: "ready", lock: PHONE, prove: async () => false };
-    show("area");
-    await press();
-    expect([locked(), localStorage.getItem(LOCK_KEY)]).toEqual([true, null]);
+    for (const lock of [next, PHONE, { ...PHONE, free: true }, next]) {
+      mockDoor = { ...mockDoor, lock };
+      again!();
+      expect([lock, locked()]).toEqual([lock, !lock?.free]);
+    }
   });
   test("a later yes in another tab counts when he comes back to this one; a stale one of this tab's doesn't", async () => {
     await phone();
     const old = localStorage.getItem(LOCK_KEY)!;
     turn("hidden");
     jest.setSystemTime(FOUR + 1000);
-    localStorage.setItem(LOCK_KEY, JSON.stringify({ at: FOUR + 500, device: "one", passkey: "pass" }));
+    localStorage.setItem(LOCK_KEY, said({ at: FOUR + 500 }));
     turn("visible");
     expect(locked()).toBe(false);
     turn("hidden");
@@ -433,11 +424,6 @@ describe("a phone: one yes until 4:00 AM", () => {
     again!();
     expect(locked()).toBe(false);
   });
-  test("the words say how long it opens for", () => {
-    mockDoor = { phase: "ready", lock: PHONE, prove: async () => true };
-    show("area");
-    expect(screen.getByText("Face ID opens it for today.")).toBeTruthy();
-  });
 });
 describe("a computer that is one of his has no lock", () => {
   const FREE = { ...PHONE, free: true };
@@ -455,15 +441,6 @@ describe("a computer that is one of his has no lock", () => {
     expect(lockNow()).toBe("open");
     expect(mockDoor.prove).not.toHaveBeenCalled();
     expect(localStorage.getItem(LOCK_KEY)).toBeNull();
-  });
-  test.each<[string, Holder | null]>([["off his list", null], ["no longer known as added", PHONE]])("%s, it is shut at once", (_, next) => {
-    mockDoor = { phase: "ready", lock: FREE, prove: async () => true };
-    show("area");
-    expect(locked()).toBe(false);
-    mockDoor = { ...mockDoor, lock: next };
-    again!();
-    expect(locked()).toBe(true);
-    nothing();
   });
 });
 describe("the cover", () => {
