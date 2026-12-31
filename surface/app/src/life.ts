@@ -9,7 +9,7 @@
 import { AREAS, type Duty, type Life, type Thing } from "../../shared/life";
 import type { MailOwed, Matter } from "../../shared/mail";
 import { plusDays } from "./calendar";
-import type { AreaId } from "./look";
+import type { AreaId } from "./shapes";
 import { byLine, dayWord, sorted } from "./owed";
 import { word, words } from "./time";
 
