@@ -39,13 +39,15 @@ export interface StoredDevice {
   // The box key pair (talk): what the Pi seals the conversation to for this device, and what seals his
   // messages to the Pi. Absent on a device set up before Cain 0.29.0 until withBox adds it.
   box?: CryptoKeyPair;
-  enroll?: Envelope; // kept when its post got no answer or couldn't go, to send it again
+  enroll?: Envelope; // kept before it is posted, to send it again as it is until home surely has it
+  nonce?: string; // its enrollment's, which home answers by
   here?: string[]; // only for a passkey the browser said it made on this device: its transports, exactly as given
 }
 
 const DB = "cain-answers";
 const STORE = "device";
 const KEY = "this";
+const NEXT = "next"; // a second set-up of this same browser, until his list has it. The one above is used until then
 
 function openDb(idb: IDBFactory): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -129,9 +131,33 @@ export async function withBox(idb: IDBFactory, d: StoredDevice): Promise<StoredD
   return out?.box && out.credential === d.credential ? out : null;
 }
 
+// The set-up that waits beside the device in use. Each is one transaction, so two tabs never undo each other.
+async function changeNext(idb: IDBFactory, fn: (cur: StoredDevice | null, s: IDBObjectStore, done: (d: StoredDevice | null) => void) => void): Promise<StoredDevice | null> {
+  let out: StoredDevice | null = null;
+  await withStore(idb, "readwrite", (s) => {
+    const r = s.get(NEXT);
+    r.onsuccess = () => fn(isStored(r.result) ? r.result : null, s, (d) => (out = d));
+    return r;
+  });
+  return out;
+}
+export const nextStore = (idb: IDBFactory) => ({
+  load: () => changeNext(idb, (cur, _, done) => done(cur)).catch(() => null),
+  // The first one stays: home holds one at a time, the first it was sent.
+  add: (d: StoredDevice) => changeNext(idb, (cur, s, done) => (done(cur ?? d), cur ?? s.put(d, NEXT))),
+  drop: (id: string) => changeNext(idb, (cur, s) => cur?.id === id && s.delete(NEXT)),
+  // It becomes this device, in place of the one before, or did in another tab. Null when it is neither.
+  take: (id: string) =>
+    changeNext(idb, (cur, s, done) => {
+      if (cur?.id === id) return void (s.put(cur, KEY), s.delete(NEXT), done(cur));
+      const r = s.get(KEY);
+      r.onsuccess = () => isStored(r.result) && r.result.id === id && done(r.result);
+    }),
+});
+
 export async function clearDevice(idb: IDBFactory): Promise<void> {
   try {
-    await withStore(idb, "readwrite", (s) => (s.delete(CALENDAR), s.delete(KEY)));
+    await withStore(idb, "readwrite", (s) => (s.delete(CALENDAR), s.delete(NEXT), s.delete(KEY)));
   } catch {}
 }
 
@@ -187,6 +213,9 @@ export interface SetUpEnv {
   touchPoints: number;
   standalone: boolean;
   post?: (path: string, env: Envelope) => Promise<Posted>;
+  // Puts it in this browser before it is posted, and says which one waits there: another tab's may be first.
+  keep?: (d: StoredDevice) => Promise<StoredDevice | null>;
+  drop?: (id: string) => Promise<unknown>; // takes it out again, once it surely didn't go
   now?: () => Date;
 }
 
@@ -309,8 +338,8 @@ const post = (env: SetUpEnv, e: Envelope) => (env.post ?? ((p, x) => postEnvelop
 // Why it surely didn't go. With no answer home may have it, so what was sent is kept, and its card says where that stands.
 const refusal = (p: Posted): Failure | null => (p.ok || p.failure === "unconfirmed" || p.failure === "offline" ? null : p.failure);
 
-// Makes both keys, the enrollment signed by the device key, and posts it to /devices. Nothing is kept unless the post
-// went.
+// Makes both keys and the enrollment signed by the device key, keeps them, then posts it to /devices: a page closed before
+// the answer finds the same key and code when it opens again. Nothing stays kept when the post surely didn't go.
 export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
   const { passkey, here } = await makePasskey(env);
   try {
@@ -324,10 +353,16 @@ export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
       throw new SetUpError("other");
     }
     const { raw, enroll, envelope } = await enrollWith(env, pair, passkey);
+    const d: StoredDevice = { pair, id: await deviceIdOf(raw), credential: passkey.id, code: await enrollCode(enroll), made: enroll.at, nonce: enroll.nonce, box, ...(here ? { here } : {}), enroll: envelope };
+    const waits = await env.keep?.(d);
+    if (waits && waits.id !== d.id) return disown(passkey.id), waits;
     const posted = await post(env, envelope);
     const no = refusal(posted);
-    if (no) throw new SetUpError(no);
-    return { pair, id: await deviceIdOf(raw), credential: passkey.id, code: await enrollCode(enroll), made: enroll.at, box, ...(here ? { here } : {}), ...(posted.ok ? {} : { enroll: envelope }) };
+    if (no) {
+      await env.drop?.(d.id).catch(() => {});
+      throw new SetUpError(no);
+    }
+    return posted.ok ? { ...d, enroll: undefined } : d;
   } catch (e) {
     disown(passkey.id);
     throw e;

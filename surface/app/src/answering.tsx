@@ -292,9 +292,11 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     setError(null);
     setBusy(true);
     // Set-up asks for the passkey first thing, inside this tap (device.ts setUp).
-    setUpDevice({ credentials: env.credentials, ua: env.ua, touchPoints: env.touchPoints, standalone: env.standalone })
-      .then(async (d) => {
-        await env.store.save(d);
+    const { store } = env;
+    const before = deviceRef.current;
+    setUpDevice({ credentials: env.credentials, ua: env.ua, touchPoints: env.touchPoints, standalone: env.standalone, keep: async (d) => (await store.save(d), d), drop: () => (before ? store.save(before) : store.clear()) })
+      .then((d) => {
+        if (!d.enroll) setSent(d.id);
         flag(HAD, d.id);
         flag(SEEN, null);
         if (isAppleTouch(env.ua, env.touchPoints) && !env.standalone) flag(TIP, "shown");

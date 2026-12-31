@@ -43,7 +43,7 @@ import {
   writePending,
   type Pending,
 } from "../src/answers";
-import { createOptions, getOptions, setUp, SetUpError } from "../src/device";
+import { createOptions, getOptions, setUp, SetUpError, type StoredDevice } from "../src/device";
 import { makeFixture } from "../src/dev/fixture";
 import { check, signedBytesV4, toBoard, wellFormedV4, type Row } from "../src/snapshot";
 
@@ -488,5 +488,12 @@ describe("set-up", () => {
       expect([kept.code, kept.enroll]).toEqual([expect.stringMatching(/^\d{3} \d{3}$/), sent]);
     }
     expect((await setUp({ ...base, credentials: ok, post: async () => ({ ok: true }) })).enroll).toBeUndefined();
+    // Kept before the post, and taken out when it surely didn't go. Another tab's that waits already: this one isn't posted.
+    const [did, other] = [[] as string[], { id: "a".repeat(16) } as StoredDevice];
+    const over = { keep: async (d: StoredDevice) => (did.push(`keep ${!!d.enroll}`), d), drop: async () => did.push("drop") };
+    await setUp({ ...base, ...over, credentials: ok, post: async () => (did.push("post"), { ok: false, failure: "full" }) }).catch(() => {});
+    expect(await setUp({ ...base, ...over, keep: async () => other, credentials: ok, post: async () => (did.push("post"), { ok: true }) })).toBe(other);
+    await setUp({ ...base, ...over, keep: async () => Promise.reject(new Error("full")), credentials: ok, post: async () => (did.push("post"), { ok: true }) }).catch(() => did.push("not kept"));
+    expect(did).toEqual(["keep true", "post", "drop", "not kept"]);
   });
 });
