@@ -16,6 +16,9 @@
 // - An end is on disk before anyone is told of it, with the line Cain is to hear, which goes only once he was told. Only "not found" means a file isn't there: any other error is looked at again.
 // - It goes only if the device is still his at that moment (`still`). Once filed it is taken back only while the
 //   keeper hasn't claimed it (record/site.ts takenName): a claimed one is waited for, and its end stands and can be undone.
+// - A damaged file is not an empty one: what it held is looked for in what is left before a tap is dropped or judged. A tap
+//   is kept here whole from its first moment to its end, so site.ts finishes it from this file alone (round). With this
+//   file gone, the keeper's folders are asked for its requests first (found); such a tap can't be taken back.
 // - Nothing logged holds a word or an id of the thing: only the act's name and how it ended.
 import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
@@ -29,6 +32,7 @@ import { canonical } from "../surface/shared/canonical";
 import { dayAt } from "../surface/shared/sealed";
 import { writeSynced } from "./auth";
 import { asSent, keyOf, listOf } from "./life";
+import type { MessageEnvelope } from "./site";
 
 export const ACT_TRIES = 3;                          // times the thing is read again after the file moved under a try
 export const ACT_WAIT_MS = 12_000;                   // how long one go waits for the keeper: it looks every 2 seconds
@@ -37,11 +41,14 @@ export const ACT_READ_MS = 10 * 60_000;              // a list that can't be rea
 export const ACT_KEEP_MS = 24 * 3600_000;            // and so does a keeper that hasn't taken it from its queue in a day
 
 type Raw = Record<string, unknown>;
+export interface ActFrom { seq: number; env: MessageEnvelope; by: string }   // the message it came in, and the device key that signed it
+export type ActLeft = ActFrom & { t: Act; first: number };
 interface Kept {
   at: number;
   tap: string;                                       // the digest of the signed tap: another under its nonce is no repeat
   act: Act["act"];
   k: string;
+  m?: ActLeft;                                       // all it takes to go on with it, until it ends
   sent?: { id: string; body: string; n: number };    // the request the keeper has, until its outcome is read
   before?: Raw;                                      // the thing as it was
   after?: { now: string; id: string };               // its hash as the tap left it, and the request that did (the keeper's word)
@@ -75,6 +82,7 @@ const went = (k: Kept, o: Outcome): Kept => (o.state !== "done" || k.act === "un
 export class SiteActs {
   private begun: number;                             // when this run began
   private quiet = -Infinity;                         // when a wait last ended with no word
+  private told = new Set<string>();                  // the lines Cain has whose going isn't on disk yet
   constructor(private d: ActDeps) {
     this.begun = d.now();
     // What a stop left half filed: the keeper never reads these, and their taps are filed again.
@@ -103,32 +111,50 @@ export class SiteActs {
   // Cain's lines, each told and then let go: a stop between the two tells one twice, never not at all.
   private pass(): void {
     const acts = this.load(), left = Object.values(acts).filter((k) => k.tell);
-    for (const k of left) { this.d.tell(k.tell!); delete k.tell; }
+    for (const k of left) {
+      const line = `${k.tap} ${k.tell}`;
+      if (!this.told.has(line)) this.d.tell(k.tell!);
+      this.told.add(line);
+      delete k.tell;
+    }
     if (left.length) writeSynced(this.path, JSON.stringify({ v: 1, acts }));
+    this.told.clear();
   }
   // Every round (site.ts tick): a line a stop kept from Cain, and the keeper's word on a tap given up as lost. say: puts an
-  // end on his site; false when it isn't there yet, and the next round says it again.
-  round(say: (on: string, end: "applied" | ActSaid) => boolean): void {
+  // end on his site; false when it isn't there yet, and the next round says it again. Returns the taps with no end yet.
+  round(say: (on: string, end: "applied" | ActSaid) => boolean): ActLeft[] {
     this.pass();
     for (const [nonce, k] of Object.entries(this.load())) {
       const o = k.end === "lost" && k.on && k.sent ? this.said(k.sent.id) : null;
       if (!o || o === "unread" || !say(k.on!, endOf(o))) continue;
       const { sent: _, on: __, undoes, ...rest } = went(k, o);
-      this.save(nonce, { ...rest, end: endOf(o), tell: `The record keeper has now answered Dane's tap (${k.act}) on ${String(k.before!.id)} that nobody could speak for: ${o.state === "done" ? "it went in" : "it did not go in"}, and his site says so. Read it again in state/life.json.` }, o.state === "done" ? undoes : undefined);
+      this.save(nonce, { ...rest, end: endOf(o), tell: `The record keeper has now answered Dane's tap (${k.act}) on ${this.named(k)} that nobody could speak for: ${o.state === "done" ? "it went in" : "it did not go in"}, and his site says so. Read it again in state/life.json.` }, o.state === "done" ? undoes : undefined);
       this.pass();
       this.d.sent();
+    }
+    return Object.values(this.load()).flatMap((k) => (k.m && !k.end ? [k.m] : []));
+  }
+  // Its thing, for Cain. What it was went with a damaged file: then by its request, which the record's log has.
+  private named(k: Kept): string { return k.before ? String(k.before.id) : `the item of request ${k.sent!.id}`; }
+  // A request of a tap this file knows nothing of, looked for in the order it moves: queued, claimed, answered. Its body is
+  // gone with the file, so it is only waited for, never filed again.
+  private found(nonce: string): Kept["sent"] {
+    for (let n = ACT_TRIES; n; n--) {
+      const id = `site-${nonce}-${n}`, file = join(this.d.queue, `${id}.json`);
+      if (!this.gone(file) || !this.gone(takenName(file)) || this.said(id)) return { id, n, body: "" };
     }
   }
 
   // One tap. first: when it was first taken up. still: whether its device is his at this moment.
-  async take(t: Act, first: number, still: () => boolean, on?: string): Promise<ActEnd> {
+  async take(t: Act, first: number, still: () => boolean, from: ActFrom): Promise<ActEnd> {
     const tap = createHash("sha256").update(canonical(t)).digest("hex"), kept = this.load()[t.nonce];
     if (kept && kept.tap !== tap) return { end: "not" };
     if (kept?.end) return kept.end === "device" ? { gone: true } : { end: kept.end };
-    let k: Kept = kept ?? { at: this.d.now(), tap, act: t.act, k: t.k };
+    let k: Kept = kept?.sent ? kept : { at: this.d.now(), tap, act: t.act, k: t.k, m: { ...from, t, first }, sent: kept ? undefined : this.found(t.nonce) };
+    if (!kept) this.save(t.nonce, k);
     const end = (e: "applied" | ActSaid | "device", tell?: string): ActEnd => {
-      const { sent: _, ...rest } = k;
-      const left: Kept = e === "applied" ? rest : e === "lost" ? { ...k, on, undoes: t.undoes } : { at: k.at, tap, act: k.act, k: k.k };
+      const { sent, m: _, ...rest } = k;
+      const left: Kept = e === "applied" ? rest : e === "lost" ? { ...rest, sent, on: from.env.message.nonce, undoes: t.undoes } : { at: k.at, tap, act: k.act, k: k.k };
       this.save(t.nonce, { ...left, end: e, tell }, e === "applied" ? t.undoes : undefined);
       this.d.log(`a tap on his list (${t.act}): ${e === "applied" ? "done" : e === "device" ? "taken back, its device gone" : ACT_SAID[e].toLowerCase()}`);
       if (tell) this.pass();
@@ -138,7 +164,7 @@ export class SiteActs {
       const fresh = !k.sent;
       if (!k.sent) {
         const m = await this.make(t, k);
-        if (!still()) return { gone: true };         // nothing of it is with the keeper
+        if (!still()) return end("device");           // nothing of it is with the keeper
         if ("end" in m) return end(m.end, m.tell);
         if ("retry" in m) return this.d.now() - first >= ACT_READ_MS ? end("home") : m;
         const id = `site-${t.nonce}-${n}`;
@@ -147,7 +173,7 @@ export class SiteActs {
       }
       const o = await this.outcome(k.sent!, k.at, still, fresh);
       if (!o) return { retry: "the record keeper hasn't said what became of it" };
-      const id = String(k.before!.id);
+      const id = this.named(k);
       if (o === "never") return end(still() ? "home" : "device");
       if (o === "lost") return end("lost", `Nobody can say what became of Dane's tap (${t.act}) on ${id}: the record keeper's word on it is gone or can't be read. Look at ${id} in state/life.json, put it right, and tell him.`);
       if (o.state === "done") {
@@ -193,10 +219,10 @@ export class SiteActs {
     try { const o = JSON.parse(readFileSync(join(this.d.outcomes, `${id}.json`), "utf8")) as Outcome; return o.id === id && typeof o.state === "string" && o.state !== "waiting" ? o : "unread"; }
     catch (e) { return missing(e) ? null : "unread"; }
   }
-  // "never": it is out of the queue, unclaimed. Where it isn't there, looked for in the order it moves: claimed, answered.
+  // "never": it is out of the queue, unclaimed, with no word on it from before. Where it isn't there, looked for in the order it moves: claimed, answered.
   // "lost": found nowhere, though it was filed. null: look again.
   private takeBack(file: string, id: string, filed: boolean): Outcome | "unread" | "never" | "lost" | null {
-    try { unlinkSync(file); return "never"; } catch (e) { if (!missing(e)) return null; }
+    try { unlinkSync(file); return this.said(id) ?? "never"; } catch (e) { if (!missing(e)) return null; }
     return this.gone(takenName(file)) ? this.said(id) ?? (filed ? "lost" : "never") : null;
   }
   // The keeper's word on a request, filed first if it isn't there. Null: not yet. "never": its device removed or a day
@@ -206,7 +232,7 @@ export class SiteActs {
     const file = join(this.d.queue, `${r.id}.json`), word = this.said(r.id), again = word === "unread";
     const late = () => this.d.now() - since >= ACT_KEEP_MS, over = () => !again && (!still() || late());
     let filed = !fresh;
-    if ((again || (!word && !over())) && this.gone(file) && this.gone(takenName(file))) {
+    if (r.body && (again || (!word && !over())) && this.gone(file) && this.gone(takenName(file))) {
       // Cain's session writes in this folder too: a new file under a name nobody could have put a link at.
       const tmp = join(this.d.queue, `.site-${randomBytes(8).toString("hex")}`);
       const fd = openSync(tmp, "wx", 0o600);

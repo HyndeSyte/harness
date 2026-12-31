@@ -568,11 +568,11 @@ function standing(pending: string | null, surface: string | null, later: string 
 }
 // Every item whose thing is missing or says otherwise, those whose next step nobody wrote since he did his, and what is
 // wrong with the file; null when there is no file, or nothing is.
-export function owedThings(life: string | null, pending: string | null, surface: string | null, later: string | null, at: Date): Owed | null {
+export function owedThings(life: string | null, pending: string | null, surface: string | null, later: string | null, at: Date, holds: Holds = {}): Owed | null {
   if (life === null) return null;
   const { list, fault } = readLife(life, at), ids = list ? thingsOff(list, standing(pending, surface, later)) : [];
   const bad = noIdRows(later), why = [fault, bad && `${LATER_FILE}: no item id on line ${bad}`].filter(Boolean).join("; ");
-  const steps = list ? stepsLeft(list) : [];
+  const steps = list ? stepsLeft(list, at).filter((id) => (holds[id]?.holder ?? "cain") === "cain") : [];   // another session's is its own to write
   return ids.length || why || steps.length ? { ...owedOf(ids), ...(why ? { why } : {}), ...(steps.length ? { steps: owedOf(steps) } : {}) } : null;
 }
 

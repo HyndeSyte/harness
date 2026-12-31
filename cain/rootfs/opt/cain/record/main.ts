@@ -335,7 +335,7 @@ function owedNow(dir: string): Owed {
   return ids ? owedOf(ids) : { ...owedOf([]), why: NO_LINES };
 }
 // Every item whose thing (state/life.json) is missing or says otherwise, the same way. No file: nothing.
-const thingsNow = (dir: string, at: Date) => owedThings(surfaceText(dir, LIFE_PATH), surfaceText(dir, PENDING_PATH), surfaceText(dir), surfaceText(dir, LATER_FILE), at) ?? undefined;
+const thingsNow = (dir: string, at: Date, holds: Holds) => owedThings(surfaceText(dir, LIFE_PATH), surfaceText(dir, PENDING_PATH), surfaceText(dir), surfaceText(dir, LATER_FILE), at, holds) ?? undefined;
 // What the keeper saw of the store, never less than before.
 function seenOf(text: string | null, was?: StoreSeen): StoreSeen | undefined {
   const s = parseCommitments(text, was);
@@ -724,7 +724,7 @@ const answers = (file: string, id: string) => { try { const o = JSON.parse(readF
 function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | null)[], book: Map<string, Outcome>) {
   st.overdue = overdueNow(cfg.dir, cfg.now?.() ?? new Date(), cfg.tz, st.commitments);
   st.owed = owedNow(cfg.dir);
-  st.things = thingsNow(cfg.dir, cfg.now?.() ?? new Date());
+  st.things = thingsNow(cfg.dir, cfg.now?.() ?? new Date(), st.holds);
   st.commitments = seenOf(storeText(cfg.dir), st.commitments);
   writeAtomic(stateFile(cfg), JSON.stringify(st));
   mkdirSync(cfg.outcomes, { recursive: true });
