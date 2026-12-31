@@ -103,6 +103,9 @@ class Kind(Protocol):
         - Ending in a word of "not", it gives up its claim of the thing first, so he can tap it again.
         - "same" and "declined" say that nothing was written: never after a claim that gave a line (`settle` refuses it)."""
 
+    # A kind whose taps "undo that" in Discord takes back says so with `by_words`: only then does this App's own line
+    # offer it. An Undo has nothing left to undo, and an answer to an invitation isn't undone that way.
+
     # A kind may also have `came(tap)`: what came of a thing already answered, whichever tap or button did it, or None
     # while it is open. Reads the ledger only. Asked before a tap's age and before `find`, for a device that counts.
 
@@ -256,7 +259,8 @@ class Taps:
             got = kind.claim(tap, db)
             self._first(tap, copy, got if isinstance(got, Word) else Word("claimed"), db)
             if isinstance(got, str) and got:
-                text = site_words.told_text({"device": tap.device, "label": tap.label, "undo": True}, got)
+                text = site_words.told_text({"device": tap.device, "label": tap.label,
+                                             "undo": not getattr(kind, "by_words", False)}, got)
                 self.ledger.set_meta(f"site_tap_line:{name}", json.dumps({"text": text, "at": now.isoformat()}), db)
         if isinstance(got, Word):
             return got

@@ -26,11 +26,12 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 
 from . import approvals, effects, handover, render
+from .site_days import _line
 from .site_taps import Offer, Tap, Word, digest
 
 KIND = "change"
 ANSWERS = {"do": "approve", "not": "decline"}
-LINE = "you tapped Do it on your site for the change on the card above."
+LINE = "you tapped Do it on your site: "              # and the change itself, as its card says it (_named)
 GONE = "That tap wasn't taken: that card isn't open any more. A newer card under your message is the one to tap."
 NOT_DONE = "That tap didn't go through and nothing changed. The card is still open."
 FAILED = ("That change didn't go through as asked, or your calendar doesn't show it. What came of it is said under your "
@@ -167,6 +168,32 @@ def _on(calendars: list[str]) -> str:
     return f"{_and(names)} calendar{'s' * (len(names) != 1)}."
 
 
+def _times(b: dict, tz) -> tuple:
+    """When a bound event starts and ends as his card found it; a whole day's end is the day after its last (`print`).
+    Unshown when either isn't known: he is never asked about an event he can't see the length of."""
+    shown = b.get("print") or {}
+    if not (b.get("start") and shown.get("end")):
+        raise Unshown("event")
+    start, end = _when(b["start"], tz), _when(shown["end"], tz)
+    _span(start, end, 0)
+    return start, end
+
+
+def _at(start, end, today: date) -> str:
+    """Tuesday, Jan 5, 2:00 to 3:00 PM; both days of one over midnight; Tuesday, Jan 5 to Saturday, Jan 9, all day.
+    A whole day's `end` is the day after its last."""
+    if not isinstance(start, datetime):
+        last = end - timedelta(days=1)
+        return _day(start, today) + (f" to {_day(last, today)}" if last > start else "") + ", all day"
+    if start.date() == end.date():
+        return f"{_day(start, today)}, {_hours(start, end)}"
+    return f"{_day(start, today)}, {_hour(start)} to {_day(end, today)}, {_hour(end)}"
+
+
+def _place(b: dict) -> str:
+    return str((b.get("print") or {}).get("location") or "")
+
+
 def _written(c: dict, tz) -> list[str]:
     """The change's times as they were written, when that was in another zone than his home's then."""
     out = []
@@ -179,17 +206,24 @@ def _written(c: dict, tz) -> list[str]:
 
 
 def _mine(c: dict, days: list[date], bound: list[dict], tz) -> list[dict]:
-    """The bound events a move or a removal can say itself: each named as the change names it, all at one hour, on
-    just the change's days, on its calendar (a copy on the other one too). [] when that isn't so: each is then a line
-    of its own (_event)."""
+    """The bound events a move or a removal can say itself: each named as the change names it, all at the same hours and
+    one place, on just the change's days, on its calendar (a copy on the other one too). [] when that isn't so, or when
+    several each run past their day: each is then a line of its own (_event)."""
     mine = [b for b in bound if b.get("op") == c.get("op") and b.get("title") == c.get("title") and b.get("start")
             and _day_of(_when(b["start"], tz)) in days]
     on: dict[str, list[date]] = {}
     for b in mine:
         on.setdefault(str(b.get("calendar")), []).append(_day_of(_when(b["start"], tz)))
-    alike = len({_hour(_when(b["start"], tz)) for b in mine}) == 1 and c.get("calendar") in on \
-        and all(sorted(x) == days for x in on.values())
+    if not mine or c.get("calendar") not in on or any(sorted(x) != days for x in on.values()):
+        return []
+    times = [_times(b, tz) for b in mine]
+    alike = len({(_hour(a), _hour(z), (_day_of(z) - _day_of(a)).days) for a, z in times}) == 1 \
+        and len({_place(b) for b in mine} - {""}) < 2 and (len(days) == 1 or _one_day_long(*times[0]))
     return mine if alike else []
+
+
+def _one_day_long(start, end) -> bool:
+    return _day_of(end) == _day_of(start) + timedelta(days=not isinstance(start, datetime))
 
 
 def _day_of(at) -> date:
@@ -211,7 +245,7 @@ def _one(c: dict, tz, today: date, bound: list[dict] = ()) -> tuple[str, list[di
         raise Unshown("time") from None
     on = _and([_day(d, today) for d in days])
     mine = _mine(c, days, list(bound), tz) if op in ("move", "remove") and (op == "remove" or len(days) == 1) else []
-    was = _when(mine[0]["start"], tz) if mine else None
+    was, ended = _times(mine[0], tz) if mine else (None, None)
     more: list[str] = []
     if "start" in says:
         start, end = _when(c.get("start"), tz), _when(c.get("end"), tz)
@@ -227,11 +261,11 @@ def _one(c: dict, tz, today: date, bound: list[dict] = ()) -> tuple[str, list[di
                 _hours(was, start) if isinstance(was, datetime) and not whole else f"{_hour(was)} to {_hour(start)}") + "."
         else:
             text = f"Move {name} from {on}, {_hour(was)} to {there}, {_hour(start)}."
-        shown = (mine[0].get("print") or {}) if mine else {}
-        before = _long(*_span(_when(shown["start"], tz), _when(shown["end"], tz), 0)) if shown.get("end") else ""
+        before = _long(*_span(was, ended, 0)) if mine else ""
         more.append(long.capitalize() + (", as before." if before == long else f", was {before}." if before else "."))
     elif op == "remove":
-        text = f"Take {name} off {on}" + (f", {_hour(was)}." if was is not None else ".")
+        text = f"Take {name} off " + (on if not mine else _at(was, ended, today) if len(days) == 1 else
+                                      f"{on}, {_hours(was, ended) if isinstance(was, datetime) else 'all day'}") + "."
     elif op == "end_series":
         text = f"End {name} from {on} on" + (f", only on {_and([_DAYS.get(d, d) for d in c['days'].split(',')])}."
                                              if c.get("days") else ".")
@@ -248,6 +282,7 @@ def _one(c: dict, tz, today: date, bound: list[dict] = ()) -> tuple[str, list[di
     if any(b.get("scope") == "occurrence" for b in mine):
         more.append(f"Only {'that day' if len(days) == 1 else 'those days'}; the rest of the repeat stays.")
     more += [f"At {c['location']}."] if c.get("location") else []
+    more += [f"It is at {x}." for x in sorted({_place(b) for b in mine} - {""})]
     more += _written(c, tz)
     left = [k for k in FIELDS if c.get(k) and k not in says | {"op", "title", "calendar", "location"}]
     more += ["As written: " + "; ".join(f"{k} {c[k]}" for k in left) + "."] if left else []
@@ -256,24 +291,26 @@ def _one(c: dict, tz, today: date, bound: list[dict] = ()) -> tuple[str, list[di
 
 
 def _event(b: dict, calendars: list[str], tz, today: date) -> str:
-    if not b.get("start"):
-        raise Unshown("event")
-    at = _when(b["start"], tz)
-    return f'The event as it is now: "{b.get("title")}", {_day(at, today)}, {_hour(at)}. {_on(calendars)}'
+    return (f'The event as it is now: "{b.get("title")}", {_at(*_times(b, tz), today)}. {_on(calendars)}'
+            + (f" It is at {_place(b)}." if _place(b) else ""))
 
 
 def said(changes: list[dict], bound: list[dict], tz, today: date) -> list[str]:
     """All a card's write rests on, in plain words: each change with every field of it, and each event it is bound to,
-    in the change's own line or in one of its own. Unshown when it can't all be shown."""
+    in the change's own line or in one of its own. Unshown when it can't all be shown, or no event was found for a move
+    or a removal: how long it is isn't known then."""
     alike = [(c.get("op"), c.get("title"), c.get("dates")) for c in changes]
-    out, left = [], list(bound)
+    out, left, bare = [], list(bound), set()
     for c, key in zip(changes, alike):
         line, mine = _one(c, tz, today, left if alike.count(key) == 1 else [])
         out.append(line)
         left = [b for b in left if not any(b is m for m in mine)]
+        bare |= {c["op"]} if c.get("op") in ("move", "remove") and not mine else set()
+    if bare - {b.get("op") for b in left}:
+        raise Unshown("event")
     rest: dict[tuple, list[dict]] = {}
     for b in left:
-        rest.setdefault((b.get("title"), b.get("start")), []).append(b)
+        rest.setdefault((b.get("title"), b.get("start"), (b.get("print") or {}).get("end"), _place(b)), []).append(b)
     return out + [_event(bs[0], [str(b.get("calendar")) for b in bs], tz, today) for bs in rest.values()]
 
 
@@ -376,6 +413,18 @@ def _exact(ledger, a, tz) -> list[str]:
     return lines
 
 
+def _named(lines: Callable[[list[dict], list[dict]], list[str]], changes: list[dict], bound: list[dict]) -> str:
+    """What a tap was for, as its card says it (`lines`), for the App's own line in Discord (HTML-safe): on one line, a
+    long title or place shortened as it is on his pages, and none of it a link."""
+    def short(x: dict) -> dict:
+        shown = x.get("print") or {}
+        return {**x, "title": _line(str(x.get("title")), 80) or "(no title)",
+                **({"location": _line(x["location"], 80)} if x.get("location") else {}),
+                **({"print": {**shown, "location": _line(_place(x), 80)}} if shown else {})}
+    text = " ".join(lines([short(c) for c in changes], [short(b) for b in bound]))
+    return render.family_text(render.defang(render.no_dashes(text)))
+
+
 def offer(ledger, text: str, buttons, tz) -> dict | str | None:
     """For a card as it goes out: what his site shows for it, or None when it is no card of a change typed there: the
     card's lines as sent, all the write rests on that they don't already say to the letter (_exact), and the answers as
@@ -468,10 +517,13 @@ def _held(ledger, nonce: str) -> bool:
 
 
 class Change:
-    """The kind "change" (site_taps.Kind). `press`: the controller's taking of a tap on a card: (outcome, words)."""
+    """The kind "change" (site_taps.Kind). `press`: the controller's taking of a tap on a card: (outcome, words).
+    `tz`: his home time, asked for at each tap."""
 
-    def __init__(self, ledger, press: Callable[[dict], tuple[str, str]]):
-        self.ledger, self.press = ledger, press
+    by_words = True                          # "undo that" in Discord takes it back (site_taps.Taps._take)
+
+    def __init__(self, ledger, press: Callable[[dict], tuple[str, str]], tz: Callable):
+        self.ledger, self.press, self.tz = ledger, press, tz
         self._acting: set[str] = set()       # taps whose act is running: `found` waits for it
 
     def _strings(self, nonce: str) -> tuple[str, ...] | None:
@@ -512,7 +564,8 @@ class Change:
     def claim(self, tap: Tap, db) -> Word | str:
         """The card is held for this tap in the write that keeps the tap's id: any other answer loses (refusal)."""
         now, nonce = self.ledger.now(), _parts(tap.id)[0]
-        if not _live(_open(db, nonce, now), now):
+        a = _open(db, nonce, now)
+        if not _live(a, now):
             return Word("nothing", GONE)
         # The check and the set are one statement: taken only when no hold stands (none, or one run out).
         took = db.execute(
@@ -522,7 +575,9 @@ class Change:
              (now - HOLD).isoformat())).rowcount == 1
         if not took:
             return Word("nothing", GONE)
-        return LINE if tap.answer == "do" else ""
+        changes, kept = _kept(self.ledger, a)
+        return LINE + _named(lambda cs, bs: said(cs, bs, self.tz(), now.astimezone(self.tz()).date()), changes,
+                             kept.get("bound") or []) if tap.answer == "do" else ""
 
     @staticmethod
     def _press_id(tap: Tap) -> int:
