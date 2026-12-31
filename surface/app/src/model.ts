@@ -12,7 +12,7 @@ export const AREA_LIST: { id: Area; name: string }[] = [
   { id: "family", name: "Family" },
   { id: "home", name: "Home" },
   { id: "money", name: "Money" },
-  { id: "health", name: "Health" },
+  { id: "health", name: "Health and fitness" },
   { id: "vehicles", name: "Vehicles" },
   { id: "outdoors", name: "Outdoors" },
   { id: "dock", name: "Dry dock" },

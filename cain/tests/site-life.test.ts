@@ -4,13 +4,14 @@
 // (site-calendar.test.ts). The site's end is the Worker's own code; made-up values only.
 import { expect, test } from "bun:test";
 import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LIFE, type LifeParcel, lifeProblem, openLife } from "../rootfs/opt/cain/surface/shared/life";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
 import { UNREAD } from "../rootfs/opt/cain/link/calendar";
 import { AGAIN_MS, keyOf, LIFE_BROKEN, LIFE_FILE_MAX, LIFE_LATE, LIFE_REMOVED, LIFE_UNSURE, type LifeDeps, listOf, NONE, readLife, SiteLife } from "../rootfs/opt/cain/link/life";
+import { readMoves } from "../rootfs/opt/cain/link/moves";
 import { ALARM_AFTER_MS, SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
 import { stamped } from "../rootfs/opt/cain/record/marks";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
@@ -32,7 +33,7 @@ async function setup(text: string | null = file()) {
   const list = [{ id: keyIdOf(pem), raw: new Uint8Array(pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32)), retired: false }];
   const kept = new Map<string, unknown>();
   const state = { storage: { get: async (k: string) => kept.get(k), put: async (k: string, v: unknown) => void kept.set(k, v), delete: async (k: string) => kept.delete(k) }, blockConcurrencyWhile: <T,>(f: () => Promise<T>) => f() };
-  const s = { now: NOW, text, no: NONE, key: true, down: 0, hush: false, held: null as LifeParcel | null, sizes: [] as number[], puts: 0 };
+  const s = { now: NOW, text, no: NONE, key: true, down: 0, hush: false, moves: undefined as string | undefined, held: null as LifeParcel | null, sizes: [] as number[], puts: 0 };
   let timers: (() => void)[] = [];
   const fetch = async (url: any, init: any) => {
     const path = new URL(String(url)).pathname;
@@ -50,7 +51,7 @@ async function setup(text: string | null = file()) {
   const make = (more: Pick<LifeDeps, "acts"> = {}) => new SiteLife({ ...base, ...more, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
     store: { calendarFor: () => store.lifeFor(), saveCalendarFor: (k) => store.saveLifeFor(k) },
     signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }),
-    read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), tell: (l) => void told.push(l), hush: () => s.hush,
+    read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), moves: (tz) => (s.moves === undefined ? null : readMoves(s.moves, tz)), tell: (l) => void told.push(l), hush: () => s.hush,
     alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
   const life = make();
   const answers = (page: SiteLife, calendar?: any, house?: any, act?: any) => new SiteAnswers({ ...base, act, link: r.link as any, load: () => r.state(), store, life: page, calendar, house });
@@ -112,6 +113,97 @@ test("his open things failing on his devices leaves the calendar and his home's 
     expect(told).toEqual({ calendar: [A, B], house: [A, B] });
   }
   expect([x.logs.filter((l) => l.includes("his open things couldn't be told his devices")).length, x.logs.join().includes("Zebra")]).toEqual([2, false]);
+});
+
+// The log as the record keeps it, made up.
+const session = (n: number, kind: string, date: string, more: object = {}) => ({ name: `${date}-00000000-0000-4000-8000-${String(n).padStart(12, "0")}.md`,
+  text: `# ${date} · zebra\n\nNot deleted.\n\n## Properties\n\n\`\`\`json\n${JSON.stringify({ "Core Complete": "__YES__", Deleted: "__NO__", "Duration (min)": 41, "Session Note": "zebra stripes", "Session Type": kind, Status: "Completed", "date:Date:start": date, ...more }, null, 2)}\n\`\`\`\n\n## Body\n\nzebra rope\n` });
+const logAt = (day: string, all: ReturnType<typeof session>[], dir = mkdtempSync(join(tmpdir(), "cain-moves-"))) => {
+  for (const f of all) writeFileSync(join(dir, f.name), f.text);
+  writeFileSync(join(dir, "log.md"), `# Training session log, copied ${day}\n\n${all.map((f) => `| x | [x](${f.name}) | zebra |`).join("\n")}\n`);
+  return dir;
+};
+const TZ = "America/New_York";
+
+test("the training log: what each session is, its day at home, what follows, and only what the site may know", () => {
+  const dir = logAt("2027-01-05", [
+    session(1, "LP", "2026-10-01", { "Core Complete": "__NO__", "Duration (min)": 4256, Status: "Partial" }),
+    session(2, "Zebra", "2026-12-01"), session(13, "Zebra", "2026-11-30", { "Core Complete": "__NO__" }), // of no kind it names: another one, never the next
+    session(3, "Engine", "2026-12-02", { "Core Complete": "__NO__" }), session(12, "Engine", "2026-12-03", { "Core Complete": "__NO__", Status: "Stopped", "Duration (min)": 5 }),
+    session(4, "C", "2026-12-29"),
+    session(5, "A", "2027-01-03", { "date:Completed At:start": "2027-01-03T01:30:00.000Z" }), // the evening before, here
+    session(6, "B", "2027-01-04", { "Core Complete": "__NO__", "Duration (min)": 9, Status: "Stopped" }),
+    session(9, "B", "2027-01-03", { "Core Complete": "__NO__", Status: "Partial", "Duration (min)": 12 }),
+    session(10, "C", "2026-12-30", { Status: "Partial" }), // its main part done
+    session(11, "U1", "2026-10-03", { "Core Complete": "__NO__" }),
+    session(7, "MVS", "2027-01-05", { "Duration (min)": 14 }),
+    session(8, "B", "2027-01-05", { Deleted: "__YES__" }),
+  ]);
+  expect(readMoves(dir, TZ)).toEqual({ whole: "2027-01-05", next: "B", did: [
+    { d: "2027-01-05", n: "MVS", m: 14 }, { d: "2027-01-04", n: "B", m: 9, part: true }, { d: "2027-01-03", n: "B", m: 12, part: true }, { d: "2027-01-02", n: "A", m: 41 },
+    { d: "2026-12-30", n: "C", m: 41 }, { d: "2026-12-29", n: "C", m: 41 }, { d: "2026-12-03", n: "aerobic", m: 5, part: true }, { d: "2026-12-02", n: "aerobic", m: 41 }, { d: "2026-12-01", n: "other", m: 41 }, { d: "2026-11-30", n: "other", m: 41 }, { d: "2026-10-03", n: "old", m: 41 }, { d: "2026-10-01", n: "old", part: true },
+  ] });
+  expect(readMoves(logAt("2027-01-05", [session(1, "C", "2027-01-01")]), TZ)).toMatchObject({ next: "A" });
+  expect(readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-03"), session(2, "Engine", "2027-01-05")]), TZ)).toEqual({ whole: "2027-01-05", next: "B", did: [{ d: "2027-01-05", n: "aerobic", m: 41 }, { d: "2027-01-03", n: "A", m: 41 }] });
+  for (const kind of ["Zebra", "old", "aerobic", "other"]) expect(readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-03"), session(2, kind, "2027-01-05")]), TZ)).toMatchObject({ next: "B", did: [{ n: "other" }, { n: "A" }] });
+  expect(readMoves(logAt("2027-01-05", []), TZ)).toEqual({ whole: "2027-01-05", next: "A", did: [] });
+  expect(readMoves(join(dir, "none"), TZ)).toBeNull();
+});
+test("the training log is all there or not used: a gap, a bad file, or no day", () => {
+  const good = session(1, "A", "2027-01-03");
+  const gone = logAt("2027-01-05", [good, session(2, "B", "2027-01-04")]);
+  rmSync(join(gone, good.name));
+  expect(readMoves(gone, TZ)).toBe("1 of its sessions are only in log.md or only a file");
+  const extra = logAt("2027-01-05", [good]);
+  writeFileSync(join(extra, session(2, "B", "2027-01-04").name), "x");
+  expect(readMoves(extra, TZ)).toBe("1 of its sessions are only in log.md or only a file");
+  for (const bad of [{ ...good, text: "zebra" }, session(1, "A", "2027-01-03", { Deleted: "zebra" }), session(1, "A", "2027-01-03", { Status: "zebra" })]) expect(readMoves(logAt("2027-01-05", [bad]), TZ)).toBe("1 of its session files can't be used");
+  expect(readMoves(logAt("once", [good]), TZ)).toBe("log.md: its first line doesn't end in the day it was copied");
+});
+test("from empty: the list goes alone, then with his workouts at the next hand-over, and a broken log costs only them", async () => {
+  const x = await setup();
+  const one = await x.add(A);
+  await x.look();
+  expect("moves" in (await x.open(one))).toBe(false);
+  x.s.moves = logAt("2027-01-05", [session(1, "A", "2027-01-05")]);
+  await x.look(x.life, MIN);
+  expect((await x.open(one)).moves).toEqual({ whole: "2027-01-05", next: "B", did: [{ d: "2027-01-05", n: "A", m: 41 }] });
+  const puts = x.s.puts;
+  await x.look(x.life, MIN);
+  expect(x.s.puts).toBe(puts);                     // nothing changed, nothing sent
+  writeFileSync(join(x.s.moves, "log.md"), "zebra");
+  await x.look(x.life, MIN);
+  expect(x.s.puts).toBe(puts);                     // seen once: the copy may be changing under us
+  await x.look(x.life, MIN);
+  const got = await x.open(one);
+  expect([got.things.length, "moves" in got]).toEqual([2, false]);
+  await x.look(x.life, MIN);
+  expect(x.told).toHaveLength(1);
+  expect(x.alarms.raised).toEqual([]);
+  logAt("2027-01-06", [session(1, "A", "2027-01-05"), session(2, "B", "2027-01-06")], x.s.moves);
+  await x.look(x.life, MIN);
+  expect((await x.open(one)).moves).toMatchObject({ whole: "2027-01-06", next: "C" });
+  expect(new Set(x.s.sizes).size).toBe(1);
+  expect([x.logs.join("\n"), x.told.join("\n"), x.files()].filter((t) => PRIVATE.test(t))).toEqual([]);
+});
+
+test("a session of a kind not named here goes as another one, its word nowhere, and a change beside a broken list goes once that is mended", async () => {
+  const x = await setup(), one = await x.add(A), good = x.s.text;
+  x.s.moves = logAt("2027-01-05", [session(1, "A", "2027-01-04"), session(2, "Zebra", "2027-01-05", { "Core Complete": "__NO__", Status: "Stopped" })]);
+  await x.look();
+  expect((await x.open(one)).moves).toEqual({ whole: "2027-01-05", next: "B", did: [{ d: "2027-01-05", n: "other", m: 41, part: true }, { d: "2027-01-04", n: "A", m: 41 }] });
+  logAt("2027-01-06", [session(1, "A", "2027-01-04"), session(2, "Zebra", "2027-01-05"), session(3, "B", "2027-01-06")], x.s.moves);
+  x.s.text = JSON.stringify({ v: 2, tz: TZ });      // read, but no list can be made of it
+  const puts = x.s.puts;
+  await x.look(x.life, MIN);
+  expect(x.s.puts).toBe(puts);
+  x.s.text = good;
+  await x.look(x.life, MIN);
+  expect(x.s.puts).toBe(puts + 1);
+  expect((await x.open(one)).moves).toMatchObject({ whole: "2027-01-06", did: [{ n: "B" }, { n: "other" }, { n: "A" }] });
+  await x.look(x.life, MIN);
+  expect(x.s.puts).toBe(puts + 1);
+  expect([x.logs.join("\n"), x.told.join("\n"), x.files()].filter((t) => PRIVATE.test(t))).toEqual([]);
 });
 
 test("k is the same for the same id, after a restart too, another for another id, and nothing without the key at home", async () => {

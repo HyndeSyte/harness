@@ -248,7 +248,7 @@ describe("honest words", () => {
 
 describe("areas", () => {
   test("the nine areas, in their fixed order", () =>
-    expect(AREA_LIST.map((a) => a.name)).toEqual(["Farm", "Family", "Home", "Money", "Health", "Vehicles", "Outdoors", "Dry dock", "Everything else"]));
+    expect(AREA_LIST.map((a) => a.name)).toEqual(["Farm", "Family", "Home", "Money", "Health and fitness", "Vehicles", "Outdoors", "Dry dock", "Everything else"]));
 });
 
 describe("Dry dock", () => {

@@ -14,7 +14,7 @@ import type { AreaId } from "./shapes";
 import { byLine, dayWord, sorted } from "./owed";
 import { word, words } from "./time";
 
-export const AREA_NAMES: Record<AreaId, string> = { family: "Family", work: "Work", farm: "Farm", money: "Money", home: "Home", health: "Health", self: "Yourself", cain: "Cain" };
+export const AREA_NAMES: Record<AreaId, string> = { family: "Family", work: "Work", farm: "Farm", money: "Money", home: "Home", health: "Health and fitness", self: "Yourself", cain: "Cain" };
 export const isPrivate = (a: AreaId) => a === "money" || a === "health";
 
 export interface One extends Thing {

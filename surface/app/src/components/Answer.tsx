@@ -86,7 +86,7 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "
           onPress={a.setUp}
           disabled={a.phase === "busy"}
           label={go}
-          hint="Sets this device up with Face ID or Windows Hello"
+          hint="Makes a passkey for this device"
           testID={`${id}-setup-go`}
           style={[styles.btn, { backgroundColor: theme.accent }]}
         >
@@ -173,7 +173,7 @@ export function RowAnswer({ row, results, now }: { row: Row; results?: readonly 
               key={c.label}
               onPress={() => void (lockNow() !== "open" || a.choose(row, i))}
               label={c.label}
-              hint={c.strong ? "Asks for Face ID or Windows Hello, then answers" : "Answers this"}
+              hint={c.strong ? "Asks for your passkey, then answers" : "Answers this"}
               testID={`wait-${id}-choice-${i}`}
               containerStyle={styles.wide}
               style={[styles.btn, { backgroundColor: theme.accent }]}

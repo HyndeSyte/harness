@@ -10,6 +10,7 @@ import { ActRow, TapsRow } from "../components/Acts";
 import { AlertNotes, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
 import { LockedRows, useDoor } from "../components/Lock";
+import { MoveRow, rowShown } from "../components/Moves";
 import { NeedRow } from "../components/Need";
 import { Button, Head, OpenRow, Page, useContent } from "../components/Page";
 import { Say } from "../components/Say";
@@ -162,8 +163,13 @@ export default function Today() {
       {sky.gaps.join(" ")}
     </Say>
   ) : null;
+  // Never among what needs him, never counted and never read aloud. Where there is room it is on top of the second column, so it
+  // stays put however long that list is. On the phone the only place that never moves is above the list, which it would push down.
+  // Whose day his workouts are on is the list's own to say, as on their page, with a calendar here or none.
+  const moveDay = live?.body ? todayAt(live.body, now) : today;
+  const move = <MoveRow moves={live?.body?.moves} days={days} today={moveDay} now={now} onPress={() => router.push("/part/health")} />;
   const words = () => spoken(sky, list, FIRST, known, note?.text ?? null, known ? unchecked : null, count, unlocked ? more : 0);
-  const side = day || free;
+  const side = day || free || rowShown(live?.body?.moves, moveDay);
 
   return (
     <Page
@@ -189,8 +195,11 @@ export default function Today() {
       <AlertNotes />
       {two && side ? (
         <View style={styles.split}>
-          <View style={{ flex: 3 }}>{asking}</View>
+          <View style={{ flex: 3 }}>
+            {asking}
+          </View>
           <View style={{ flex: 2 }}>
+            {move}
             {free}
             {day}
             {gaps}
@@ -199,6 +208,7 @@ export default function Today() {
       ) : (
         <>
           {asking}
+          {move}
           {free}
           {gaps}
         </>

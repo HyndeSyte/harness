@@ -90,6 +90,7 @@ import { HouseIn, houseKey, openHouse } from "./house-in";
 import { HouseQuiet, quietLine } from "./house-quiet";
 import { LIFE_FILE, lifeLine, LOOK_MS, readLife, SiteLife } from "./life";
 import { SiteActs } from "./act";
+import { MOVES_DIR, readMoves } from "./moves";
 import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
 import { KEY_DIR, keyIdOf, readNoFollow } from "../feed/side";
@@ -424,7 +425,7 @@ async function handTap(id: string, user: string): Promise<{ status: string; him:
 const openThings = () => readLife(`${RECORD}/${LIFE_FILE}`);
 const siteLife = new SiteLife({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
   key: () => siteStore.talk.key(siteStore.talkLive()), store: { calendarFor: () => siteStore.lifeFor(), saveCalendarFor: (k) => siteStore.saveLifeFor(k) }, signer: siteSigner,
-  read: openThings, acts: () => site.takesActs,
+  read: openThings, moves: (tz) => readMoves(`${RECORD}/${MOVES_DIR}`, tz), acts: () => site.takesActs,
   keep: () => siteStore.key(), tell: (line) => link.relayLine(line), hush: () => siteCalendar.stands(),
   alarm: (cause) => { raiseAlarm(cause, capLog, "site-list"); link.relayLine(lifeLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitelist") });
 // His taps on them (act.ts), filed with the record keeper: record/main.ts reads the same two folders.

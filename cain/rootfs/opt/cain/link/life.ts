@@ -9,15 +9,17 @@
 // - Nothing logged or passed on holds a word of the list: only a field's name and its place.
 // - A mark (`shows`) goes up only over the words it was set over (record/marks.ts). Any other is taken off, and named.
 // - The record's copy is changed under us now and then, so a fault counts once it is seen twice in a row.
+// - His workouts (link/moves.ts) go up beside the list, and never hold it back.
 // How a parcel goes, is tried again, and shuts out a removed device is calendar.ts's SealedSender.
 import { createHmac } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { readNoFollow } from "../feed/side";
 import { isMoment, momentOf } from "../surface/shared/calendar";
 import { unstaleAll } from "../record/marks";
-import { cleanLife, LIFE, LIFE_MORE_MAX, LIFE_V, type Life, type LifeParcel, sealLife } from "../surface/shared/life";
+import { cleanLife, LIFE, LIFE_MORE_MAX, LIFE_V, type Life, type LifeParcel, type Moves, sealLife } from "../surface/shared/life";
 import { dayAt, uploadBytes } from "../surface/shared/sealed";
 import { AHEAD_MS, type Page, SealedSender, type SenderDeps } from "./calendar";
+import { MOVES_DIR } from "./moves";
 import { ALARM_AFTER_MS } from "./site";
 
 export const LIFE_FILE = "state/life.json";
@@ -79,6 +81,7 @@ export function listOf(text: string, key: Uint8Array, made: string, acts = false
 export interface LifeDeps extends SenderDeps {
   read: () => Uint8Array | string;    // readLife
   keep: () => Uint8Array | null;      // the Pi-only key `k` is made with
+  moves?: (tz: string) => Moves | string | null; // moves.ts: his workouts, why they can't be read, or null with no log
   tell?: (line: string) => void;      // to Cain, who writes the file
   acts?: () => boolean;               // whether his taps on these are taken (site.ts takesActs): the list says so
 }
@@ -92,6 +95,10 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   private ends = false;   // an alarm ends once it can
   private first = true;   // nothing has been in order since the start: one may stand from before it
   private short = "";     // which things a list much shorter than the last has, read once
+  private moves: Moves | null = null;    // his workouts as last read whole
+  private movesAt = "";   // the same as text, with what is wrong now
+  private moved = false;  // they changed since the last list made
+  private gap = "";       // what was wrong with the log at the last look
   constructor(d: LifeDeps) {
     super(d, PAGE);
     // While the file can't be used, nothing that goes up ends the alarm.
@@ -113,9 +120,12 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       if (typeof file === "string") return this.wrong(file);
       if (!key) return this.wrong("the key at home can't be read");
       const text = Buffer.from(file).toString("utf8"), age = held ? now - Date.parse(held.made) : Infinity;
-      if (text === this.text && held && held.made >= at && age < AGAIN_MS && age >= -AHEAD_MS && !!held.acts === acts) { this.readable(); return this.over(); }
+      // Kept until a list is sent, or a change seen beside a list that can't be used would wait for the hourly one.
+      this.moved = this.workouts(text) || this.moved;
+      if (!this.moved && text === this.text && held && held.made >= at && age < AGAIN_MS && age >= -AHEAD_MS && !!held.acts === acts) { this.readable(); return this.over(); }
       const list = listOf(text, key, made, acts);
       if (typeof list === "string") return this.wrong(list);
+      if (this.moves) list.moves = this.moves;
       const c = asSent(list);
       // The site is never told his list is empty when all of it is wrong.
       if (list.things.length && !c.list.things.length) return this.wrong(`nothing in it can be used: ${c.left[0]}`);
@@ -134,9 +144,30 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       this.over();
       if (less) this.d.tell?.(`The list of his open things on his site is much shorter now: ${things.length} things and ${duties.length} duties, from ${t} and ${d}. ${LIFE_FILE} in the record said so twice running. If that isn't meant, put back what is gone.`);
       this.leftOut(left, c.odd);
-      this.text = text; this.days = c.list;
+      this.text = text; this.days = c.list; this.moved = false;
       void this.send();
     } catch { this.wrong("an error of its own"); }
+  }
+  // Whether they changed since the last look. Trouble with the log is never trouble with the list: seen twice, the site is
+  // sent none, so it says its history isn't there, and Cain is told once.
+  private workouts(text: string): boolean {
+    let got: Moves | string | null | undefined, tz: string;
+    try { tz = (JSON.parse(text) as { tz: string }).tz; new Intl.DateTimeFormat("en", { timeZone: tz }); } catch { return false; } // the list's own fault, said below
+    try { got = this.d.moves?.(tz); } catch { got = "an error of its own"; }
+    if (typeof got === "string") {
+      const again = this.gap === got || this.movesAt === `!${got}`;
+      this.gap = got;
+      if (!again) return false;
+      if (this.movesAt !== `!${got}`) {
+        this.log(`the record's training log isn't sent: ${got}`);
+        this.d.tell?.(`His site shows no workout history: the training log in the record (${MOVES_DIR}) can't be used (${got}). ${RIGHT}`);
+      }
+    } else this.gap = "";
+    const at = typeof got === "string" ? `!${got}` : got ? JSON.stringify(got) : "";
+    if (at === this.movesAt) return false;
+    this.movesAt = at;
+    this.moves = typeof got === "object" ? got : null;
+    return true;
   }
   // It can be read: the next fault is a new one.
   private readable(): void {

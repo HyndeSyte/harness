@@ -331,3 +331,32 @@ describe("the page", () => {
     expect(has("strip") || has("free")).toBe(false);
   });
 });
+
+describe("his workout's row", () => {
+  const life = { ...makeLife(now), moves: { whole: "2027-01-05", next: "A" as const, did: [{ d: "2027-01-05", n: "A" as const, m: 41 }] } };
+  const inside = (id: string) => screen.getByTestId(id).contains(screen.getByTestId("move"));
+  const after = (id: string) => !!(screen.getByTestId(id).compareDocumentPosition(screen.getByTestId("move")) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const size = (w: number) => act(() => void ((mockWidth = w), window.dispatchEvent(new Event("resize"))));
+  afterEach(() => size(390));
+  test("on a wide window it tops the second column, whatever needs him and with nothing left of the day too", () => {
+    size(1400);
+    for (const days of [daysOf(withDrive), daysOf([]), null]) {
+      show(days, { life, live: { body: life } });
+      expect(inside("needs")).toBe(false);
+      const column = screen.getByTestId("move").parentElement!;
+      expect(column.contains(screen.getByTestId("needs"))).toBe(false);
+      expect(column.firstElementChild).toBe(screen.getByTestId("move"));
+    }
+  });
+  test("its day is the list's own, whatever zone the calendar or this device is in", () => {
+    const west = { ...life, tz: "Pacific/Pago_Pago" }; // still the 4th there
+    show(daysOf([]), { life, live: { body: west } });
+    expect(screen.queryByTestId("move")).toBeNull();
+    show(daysOf([]), { life, live: { body: { ...west, moves: { ...life.moves, did: [{ d: "2027-01-04", n: "A" as const }] } } } });
+    expect(screen.getByTestId("move").textContent).toContain("Workout done");
+  });
+  test("on the phone it is under what needs him, so it never pushes that down", () => {
+    show(daysOf(withDrive), { life, live: { body: life } });
+    expect(after("needs")).toBe(true);
+  });
+});
