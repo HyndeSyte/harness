@@ -15,7 +15,7 @@ import pytest
 from harness import caldav, calendar_change, effects, render
 from harness.calendar_change import ask_groups, dates_words
 from test_discord_keeper import OWNER
-from test_plain_commands import (DROP_OFF, GMAIL, MOVE_PT, NY, TZ, Morning, ask, change,
+from test_plain_commands import (DROP_OFF, GMAIL, MOVE_PT, NY, PT_ID, TZ, Morning, ask, change,
                                  plain_prompt)  # noqa: F401  (autouse)
 from fake_caldav import no_network  # noqa: F401  (autouse)
 
@@ -426,6 +426,23 @@ def test_the_undo_of_a_removal_of_several_days_reads_and_names_each_by_its_own_d
     monkeypatch.setattr(m.cc, "_undone_reads", lambda step: "differs" if step["id"] == ids[2] else "ok")
     m.tap("Undo")
     assert "back: Fri Nov 27:" in m.seen()[-1] and "Back the way it was: Fri Nov 13, 20." in m.seen()[-1], m.seen()[-1]
+
+
+@pytest.mark.parametrize("cain", [False, True], ids=["with its button", "with Cain in front"])
+def test_an_undo_half_done_names_only_a_way_on_that_is_there(m, monkeypatch, cain):
+    m.tells("PT moved to 11:30 today", ask(MOVE_PT))
+    m.cc.taps_off, write = cain, m.gmail.change
+    monkeypatch.setattr(m.gmail, "change", lambda *a, **kw: caldav.Outcome("denied"))       # after the copy went back
+    m.undo()
+    said = m.seen()[-1]
+    assert said.startswith("Not fully undone:") and m.gmail_times(PT_ID) == ("11:30", "12:30"), said
+    if cain:
+        assert said.endswith('What\'s left is on Gmail. Say "undo that" to Cain in Discord, and it tries what\'s left again.')
+    else:
+        assert said.endswith("Undo tries what's left again.") and "Undo" in m.labels(), said
+    monkeypatch.setattr(m.gmail, "change", write)
+    m.undo() if cain else m.tap("Undo")
+    assert m.seen()[-1].startswith("Undone.") and m.gmail_times(PT_ID) == ("12:00", "13:00"), m.seen()[-1]
 
 
 def test_undo_skips_a_date_edited_since_and_names_it(m):
