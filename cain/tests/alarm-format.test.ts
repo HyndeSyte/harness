@@ -234,6 +234,23 @@ test("his home's readings: the page's alarm waits for day, a removal doesn't, an
   expect([at("10", "clear", "sitehouse"), at("10", "clear", "sitehouse")]).toEqual([3, 3]);
   expect(w.lines("bot").at(-1)).toBe("quiet|Cain's App can update your home's readings on your site again.");
 }, 60_000);
+test("his home's readings: not being sure who can open them is said at once at night, as the first alarm of all", () => {
+  const w = world({ ha: false });
+  w.env.NOTICE_HOUR = "23"; expect(w.run("tell", "site-house", house.HOUSE_UNSURE).exitCode).toBe(0);
+  expect(w.lines("bot")).toEqual([expect.stringContaining(house.HOUSE_UNSURE)]);
+}, 60_000);
+test("his home's readings: a removal gives way to a list that can't be read with no new message, and the next removal is told again", () => {
+  const w = world({ ha: false }), state = join(w.d, "c1", "notice.d", "sitehouse");
+  const at = (h: string, ...a: string[]) => { w.env.NOTICE_HOUR = h; expect(w.run(...a).exitCode).toBe(0); return [w.lines("bot").length, readFileSync(state, "utf8").includes(house.HOUSE_REMOVED)]; };
+  expect([at("10", "tell", "site-house", house.HOUSE_REMOVED), at("10", "tell", "site-house", UNREAD), at("10", "tick"), at("23", "tell", "site-house", house.HOUSE_REMOVED), at("23", "tick")])
+    .toEqual([[1, true], [1, false], [1, false], [2, true], [2, true]]);
+}, 60_000);
+test("each page's alarm knows a removal by its own words alone", () => {
+  const sh = readFileSync(NOTICE, "utf8"), fn = (name: string) => sh.slice(sh.indexOf(`\n${name}() {`), sh.indexOf("\n}\n", sh.indexOf(`\n${name}() {`)) + 3);
+  const kinds = ["site-calendar", "site-list", "site-house", "site-answers"], what = ["calendar", "list", "readings"];
+  const p = Bun.spawnSync(["bash", "-c", `${fn("let_in")}\nfor k in ${kinds.join(" ")}; do for w in ${what.join(" ")}; do let_in "$k" "it may still open the last $w sent there" && echo "$k $w"; done; done; true`]);
+  expect(p.stdout.toString().trim().split("\n")).toEqual(["site-calendar calendar", "site-list list", "site-house readings"]);
+});
 
 // Cain 0.35.22, from the second review of the link's half.
 test("his site's calendar: held at night and over before morning, neither its start nor its end is said anywhere", () => {

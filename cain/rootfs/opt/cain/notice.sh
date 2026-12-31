@@ -181,9 +181,13 @@ GROUPS_ALL+=" siteanswers sitecalendar sitelist sitehouse remindersoff"
 # that one is kept, and the tick says it at 9 (tell); not when a removed device is still let in (let_in): that never waits.
 # site_page <kind>: a page sealed at home for his devices, his calendar or his open things (link/life.ts).
 site_page() { [[ "$1" = site-@(calendar|list|house) ]]; }
-# let_in <kind> <cause>: true when the cause is that a device off his list is, or may be, still let in to the calendar the
-# site holds (link/calendar.ts REMOVED and UNSURE). It is about that device, not about an alarm being let through.
-let_in() { site_page "$1" && [[ "$2" = *"still open the last "@(calendar|list|readings)* ]]; }
+# let_in <kind> <cause>: true when the cause is that a device off his list is, or may be, still let in to that page as the
+# site holds it (link/calendar.ts REMOVED and UNSURE; each kind's own words). It is about that device, not about an alarm being let through.
+let_in() {
+  local what
+  case "$1" in site-calendar) what=calendar ;; site-list) what=list ;; site-house) what=readings ;; *) return 1 ;; esac
+  [[ "$2" = *"still open the last $what "* ]]
+}
 # The cause a removal's gives way to once the device is shut out (link/calendar.ts UNREAD).
 list_unread() { site_page "$1" && [[ "$2" = *"list "@(of your devices|at home)* ]]; }
 waits() {   # waits <kind> [cause]
