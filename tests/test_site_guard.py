@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 
-from harness import site_change, site_guard, site_taps, site_words
+from harness import caldav, site_change, site_guard, site_taps, site_words
 from harness.cain_relay import LinkError
 from harness.handover import Handover
 from fake_caldav import no_network  # noqa: F401  (autouse)
@@ -276,6 +276,10 @@ def test_only_what_was_written_counts_and_each_device_for_itself(g, monkeypatch)
     g.lets_in(g.other)
     g.types("add the dentist 3 to 4 today", DENTIST)
     g.taps("not")
+    real, g.m.gmail.insert = g.m.gmail.insert, lambda *a, **kw: caldav.Outcome("denied")
+    assert g.does(DENTIST)["status"] == "sending" and not g.events()
+    g.m.gmail.insert = real
+    assert site_guard.written(g.m.c.ledger, g.dev.id) == 0       # tapped, but his calendar didn't take it
     g.does(LUNCH)
     assert site_guard.written(g.m.c.ledger, g.dev.id) == 1
     g.m.clock.advance(minutes=-30)                               # a clock set back takes nothing off the count

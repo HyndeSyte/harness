@@ -114,7 +114,7 @@ def test_a_device_is_listed_only_by_his_thumbs_up_on_the_apps_own_message(rig):
     assert not devices.cleared(s) and len(d.sent) == 1
     # The message shows the whole ID of the key that signed, as the device shows it on his site.
     assert site_words.code(dev.id) in d.sent[0]["content"] and len(site_words.code(dev.id).replace(" ", "")) == 16
-    assert d.sent[0]["content"].startswith("This device's ID: " + site_words.code(dev.id) + ".") and "your site says it is Chrome on Windows" in d.sent[0]["content"]
+    assert d.sent[0]["content"].startswith("This device's ID: " + site_words.code(dev.id) + ".") and "Your site says it is Chrome on Windows" in d.sent[0]["content"]
     d.thumbs_up(who=BOT)
     d.thumbs_up(who="555", emoji=UP + "\U0001F3FD")
     assert not devices.cleared(s) and not devices.stands(dev.id, dev.key) and len(d.sent) == 1
