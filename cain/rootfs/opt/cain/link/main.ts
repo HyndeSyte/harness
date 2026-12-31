@@ -83,8 +83,11 @@ import { attestFlow, rotationNeeded } from "./rotation";
 import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "./drill";
 import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
 import { linkRoutes, rootFetch } from "./http";
-import { SITE_HOST, SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
+import { SITE_HOST, SiteAnswers, SiteStore, type Tokens as SiteTokens, writeSecret } from "./site";
 import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer, SiteCalendar } from "./calendar";
+import { HOUSE_BROKEN, HOUSE_FILE, houseLine, houseTick, readHouse, SiteHouse, startHouse } from "./house";
+import { HouseIn, houseKey, openHouse } from "./house-in";
+import { HouseQuiet, quietLine } from "./house-quiet";
 import { LIFE_FILE, lifeLine, LOOK_MS, readLife, SiteLife } from "./life";
 import { SiteActs } from "./act";
 import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
@@ -230,15 +233,15 @@ const deployKey = loadDeployKey(DEPLOY_KEY, (line) => console.log(`[cain] link: 
 // GitHub, for landing his Ship taps: its API without a key (a public repository; 60 asks
 // an hour), and git in the link's own copy, over SSH with the deploy key and GitHub's
 // pinned host keys. Nothing else's config or credentials take part.
-async function githubApi(path: string): Promise<{ status: number; body: any }> {
+async function githubApi(path: string): Promise<{ status: number; body: any; headers: Record<string, string> }> {
   const r = await fetch(`https://api.github.com${path}`, { redirect: "error", signal: AbortSignal.timeout(15000),
     headers: { accept: "application/vnd.github+json", "user-agent": "cain-link", "x-github-api-version": "2022-11-28" } });
-  return { status: r.status, body: await r.json().catch(() => null) };
+  return { status: r.status, body: await r.json().catch(() => null), headers: Object.fromEntries(r.headers as any) };
 }
 const SSH = sshArgs(DEPLOY_KEY, KNOWN_HOSTS);
 const gitRun = makeGit({ repoDir: REPO_DIR, ssh: SSH.join(" "), home: DIR, timeoutBin: timeoutBin() });
 // Cain 0.20.2: the main each landing went onto, kept here (root's, 0600 in the 0700 folder) before main is changed.
-const github: MergeDeps = { api: githubApi, git: gitRun, stopped: () => readStop().stopped, landings: landingLog(`${DIR}/landings.jsonl`) };
+const github: MergeDeps = { api: githubApi, tz: process.env.CHECKIN_TZ, git: gitRun, stopped: () => readStop().stopped, landings: landingLog(`${DIR}/landings.jsonl`) };
 const SHIP_REPO = "HyndeSyte/harness";
 const pullOf = (pr: string) => { const m = PULL.exec(pr); return m ? { repo: `${m[1]}/${m[2]}`, pr: Number(m[3]) } : null; };
 
@@ -429,7 +432,20 @@ const siteActs = new SiteActs({ dir: DIR, queue: process.env.RECORD_QUEUE ?? "/d
   read: () => { const b = openThings(); return typeof b === "string" ? null : Buffer.from(b).toString("utf8"); },
   keep: () => siteStore.key(), now: Date.now, sleep: (ms) => Bun.sleep(ms), tell: (line) => link.relayLine(line), sent: () => siteLife.look(),
   log: (line) => console.log(`[cain] link: ${line}`) });
-const site: SiteAnswers = new SiteAnswers({ link, handTap, act: (t, first, still, on) => siteActs.take(t, first, still, on), acts: (say) => siteActs.round(say), load, store: siteStore, calendar: siteCalendar, life: siteLife, now: Date.now, fetch, tokens: siteTokens,
+// His home's readings (house.ts): what Home Assistant posts, for the readings the record lists. One alarm: his
+// site doesn't take them, or none can be made (kind site-house, group sitehouse). A house gone silent has its own (house-quiet.ts).
+const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
+  key: () => siteStore.talk.key(siteStore.talkLive()), store: { calendarFor: () => siteStore.houseFor(), saveCalendarFor: (k) => siteStore.saveHouseFor(k) }, signer: siteSigner,
+  read: () => readHouse(`${RECORD}/${HOUSE_FILE}`), copy: () => readHouse(`${DIR}/house-list.json`), keep: (text) => writeSecret(`${DIR}/house-list.json`, text),
+  steady: () => performance.now(), tell: (line) => link.relayLine(line), hush: () => siteLife.down() || siteCalendar.down(),
+  alarm: (cause) => {
+    raiseAlarm(cause, capLog, "site-house");
+    link.relayLine(houseLine(cause));
+  },
+  clearAlarm: () => clearAlarm(capLog, "sitehouse") }),
+  () => capLog("his home's readings couldn't be set up, so none are taken; the rest of the link goes on"),
+  () => raiseAlarm(HOUSE_BROKEN, capLog, "site-house"), () => link.relayLine(houseLine(HOUSE_BROKEN)));
+const site: SiteAnswers = new SiteAnswers({ link, handTap, act: (t, first, still, on) => siteActs.take(t, first, still, on), acts: (say) => siteActs.round(say), load, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
   clearAlarm: () => clearAlarm(capLog, "siteanswers") });
@@ -437,6 +453,12 @@ siteWrite = () => site.soon();
 site.start();
 siteLife.look();
 setInterval(() => siteLife.look(), LOOK_MS);
+// The one way in for the house (house-in.ts), on a port of its own so nothing else of the link is behind it.
+const houseQuiet = new HouseQuiet({ now: Date.now, steady: () => performance.now(), read: () => readHouse(`${DIR}/house-heard`), keep: (text) => writeSecret(`${DIR}/house-heard`, text),
+  tz: process.env.CHECKIN_TZ ?? "America/New_York", log: capLog, alarm: (cause) => { raiseAlarm(cause, capLog, "site-quiet"); link.relayLine(quietLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitequiet") });
+const tickHouse = houseTick(siteHouse, () => new HouseIn({ key: () => houseKey(`${DIR}/house-key`, (p) => readNoFollow(p, 256), capLog, (line) => link.relayLine(line)), now: Date.now, steady: () => performance.now(), log: capLog, take: (post) => { siteHouse?.take(post); houseQuiet.heard(); } }), openHouse, capLog, houseQuiet);
+tickHouse();
+setInterval(tickHouse, LOOK_MS);
 
 // Keeper 0.1.5: the last confirmed enrollment of the keeper's Ship key the link saw (ship-pass.ts enrollmentCheck).
 const KEEPER_ENROLL = process.env.CAIN_KEEPER_ENROLL ?? `${TRUST_DIR}/keeper-enrollment.json`;
