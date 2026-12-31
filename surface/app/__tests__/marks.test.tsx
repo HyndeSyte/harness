@@ -1,9 +1,8 @@
-import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Linking } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { momentOf, type DaysAhead } from "../../shared/calendar";
 import type { Choice, Life, Thing } from "../../shared/life";
-import { useActs } from "../src/acts";
 import type { Pending } from "../src/answers";
 import { makeFixture, makeLife, sampleDays } from "../src/dev/fixture";
 import { shut, unlock } from "../src/lock";
@@ -29,8 +28,6 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 let mockLife: Life;
 let mockState = "open";
 jest.mock("../src/life-live", () => ({ ...jest.requireActual("../src/life-live"), useLife: () => ({ ...jest.requireActual("../src/life-live").LIFE_OFF, state: mockState, body: mockState === "open" ? mockLife : null }) }));
-const mockTap = jest.fn();
-jest.mock("../src/taps", () => ({ useTaps: () => (t: { t: string }) => [{ name: "Take it", label: `Take it: ${t.t}`, onPress: mockTap }] }));
 let mockPending: Pending[] = [];
 let mockPhase = "ready";
 let mockProve: jest.Mock | null = jest.fn();
@@ -48,6 +45,8 @@ jest.mock("../src/calendar-live", () => {
 let mockIds: string[] = [];
 jest.mock("../src/alerts", () => ({ ...jest.requireActual("../src/alerts"), alerted: async () => mockIds }));
 
+import type { Kept } from "../src/act-keep";
+import { ACTS_OFF, ActsContext, type Acts } from "../src/acts";
 import Aside from "../src/app/aside/[id]";
 import Cain from "../src/app/cain";
 import Decide from "../src/app/decide/[k]";
@@ -62,8 +61,12 @@ import { AnswerBlock, RowAnswer } from "../src/components/Answer";
 import { LockedAsks, LockedRest, lockWords } from "../src/components/Lock";
 import { cap } from "../src/calendar";
 import { word } from "../src/time";
+import Taps from "../src/app/taps";
+import { TapBar } from "../src/components/Acts";
+import { TapTrouble } from "../src/components/TapTrouble";
 import { ThingSheet } from "../src/components/Thing";
 import { SheetProvider } from "../src/sheet";
+import { hidden, isBlind } from "../src/sums";
 import { ToastProvider } from "../src/toast";
 
 // One of each place a thing can stand in, for each mark and in three parts of life.
@@ -113,20 +116,33 @@ beforeEach(() => {
   mockBoard = boardOf([good, ...bad, priv]);
   mockIds = [good, ...bad, priv].map(askId);
   mockPending = [];
+  taps = actsOf(...all);
   mockPhase = "ready";
   mockSetup = {};
   mockProve = jest.fn(async () => true);
-  for (const f of [mockTap, mockChoose, mockClear, mockSaid, mockPush]) f.mockClear();
+  for (const f of [mockChoose, mockClear, mockSaid, mockPush, mockTap]) f.mockClear();
 });
 afterEach(() => (cleanup(), act(shut)));
 
+// His taps: the App takes them, and one was made on each thing there is, a pick on each with a choice. What it refuses is in
+// acts-live.test.tsx; here it is what a page draws and says.
+const tapOn = (t: Thing, n = 0): Kept => ({ id: t.k, n, thing: t, on: t.choice ? { act: "pick", pick: "0" } : { act: "later", day: "2027-02-01" }, at: mockNow.getTime() - 1000, set: 0, next: 0, late: 0, heard: mockNow.getTime(), made: "2027-01-04T00:00:00Z", done: `x${t.k}`, state: "applied", sends: [{ m: "m", at: 1, t: "t" }] }) as Kept;
+const mockTap = jest.fn();
+const actsOf = (...ts: readonly Thing[]): Acts => ({ ...ACTS_OFF, on: true, now: mockNow.getTime(), today: "2027-01-05", all: ts.map(tapOn), held: () => false, short: (r) => isBlind(hidden(r.thing)), tap: mockTap, undo: mockTap });
+let taps: Acts = ACTS_OFF;
 const show = async (page: React.JSX.Element, path: string, id = "") => {
   cleanup();
   [mockPath, mockId, mockK] = [path, id, id];
   render(
     <SafeAreaProvider>
       <ToastProvider>
-        <SheetProvider>{page}</SheetProvider>
+        <ActsContext.Provider value={taps}>
+          <SheetProvider>
+            {page}
+            <TapTrouble />
+            <TapBar />
+          </SheetProvider>
+        </ActsContext.Provider>
       </ToastProvider>
     </SafeAreaProvider>,
   );
@@ -146,7 +162,7 @@ const text = (id: string) => screen.getByTestId(id).textContent!;
 const ASKED = [["/cain", <Cain key="c" />], ["/needs-you", <NeedsYou key="n" />]] as const;
 const told = (id: string) => `${screen.queryByTestId("finding")?.textContent ?? ""} ${text(id)}`;
 
-const LISTS: [string, React.JSX.Element, string][] = [["/", <Today key="t" />, ""], ["/load", <Load key="l" />, ""], ["/house", <House key="h" />, ""], ["/plan", <Plan key="p" />, ""]];
+const LISTS: [string, React.JSX.Element, string][] = [["/", <Today key="t" />, ""], ["/load", <Load key="l" />, ""], ["/house", <House key="h" />, ""], ["/plan", <Plan key="p" />, ""], ["/taps", <Taps key="x" />, ""]];
 const PAGES: [string, React.JSX.Element, string][] = [
   ...LISTS,
   ...["money", "home", "health"].map((id): [string, React.JSX.Element, string] => [`/part/${id}`, <Part key={`p${id}`} />, id]),
@@ -177,7 +193,7 @@ test("Today, Load, Plan and the house page stay short after it opened, and so do
     unfold();
     if (has("read-out")) fireEvent.click(screen.getByTestId("read-out"));
     expect([path, near(given(), SECRET)]).toEqual([path, undefined]);
-    expect(given()).toContain("Open it for the rest");
+    if (path !== "/taps") expect(given()).toContain("Open it for the rest");
     expect(has("thing-acts")).toBe(false);
   }
   const said = mockSaid.mock.calls[0][0];
@@ -260,7 +276,7 @@ test("the pages that ask for the whole have it while it is open, and lose it aga
 
 test("a locked row has no line that says it is locked: each list page says it once, over the one button", async () => {
   mockBoard = boardOf([]);
-  for (const [path, page, id] of LISTS) {
+  for (const [path, page, id] of LISTS.filter(([p]) => p !== "/taps")) {
     act(shut);
     await show(page, path, id);
     unfold();
@@ -365,28 +381,16 @@ test("the last safe day of a choice is the day said, sorted and counted by on ev
         act(shut);
       }
 }, 60_000);
-test("a thing that isn't whole takes no tap but the one that opens it, with a choice in it or not", async () => {
+test("a thing that isn't whole has one button, that opens it, with a choice in it or not", async () => {
   for (const [path, page, id] of own([of("none-home-now"), of("name-home-now"), of("none-home-pick"), of("name-home-pick")])) {
     if (path === "/decide" && !of(id).choice) continue;
     await show(page, path, id);
-    expect([id, has("thing-acts"), screen.getAllByTestId("unlock").length]).toEqual([id, false, 1]);
+    expect([id, screen.getAllByTestId("unlock").length]).toEqual([id, 1]);
     await open();
-    expect([id, has("thing-act-0"), has("unlock")]).toEqual([id, true, false]);
+    expect([id, has("unlock")]).toEqual([id, false]);
     act(shut);
-    expect([id, has("thing-acts")]).toEqual([id, false]);
+    expect([id, has("unlock")]).toEqual([id, true]);
   }
-  await show(<ThingSheet k="all-home-now" />, "/", "all-home-now");
-  fireEvent.click(screen.getByTestId("thing-act-0"));
-  expect(mockTap).toHaveBeenCalledTimes(1);
-  // A button left from while it was open, tapped after it shut.
-  const acts = renderHook(() => useActs()).result.current;
-  await open();
-  const held = ["none-home-now", "name-home-now", "all-health-now", "all-home-now"].map((k) => acts(of(k))[0]);
-  act(shut);
-  held.slice(0, 3).forEach((a) => a.onPress());
-  expect(mockTap).toHaveBeenCalledTimes(1);
-  held[3].onPress();
-  expect(mockTap).toHaveBeenCalledTimes(2);
 });
 
 test("a tap on a short row opens the thing's own sheet and asks for the passkey, and there it is whole", async () => {
@@ -398,7 +402,6 @@ test("a tap on a short row opens the thing's own sheet and asks for the passkey,
     expect(mockPush).not.toHaveBeenCalled();
     expect(mockProve).toHaveBeenCalledTimes(1);
     expect(SECRET.test(text("thing-sheet"))).toBe(true);
-    expect(has("thing-act-0")).toBe(true);
     act(shut);
     expect(near(given(), SECRET)).toBeUndefined();
     mockProve!.mockClear();
@@ -410,6 +413,60 @@ test("a tap on a short row opens the thing's own sheet and asks for the passkey,
   expect(text("thing-sheet")).toMatch(/Something for the house[\s\S]*locked/);
   expect(near(given(), SECRET)).toBeUndefined();
 });
+
+// Every button that would send a tap, whatever it stands on.
+const BUTTONS = /^(act|gone|pick)-(?!.*-line$)|-undo$|^day-/;
+const buttons = () => screen.queryAllByTestId(BUTTONS).map((b) => b.getAttribute("data-testid")!);
+test("no button of a tap is on a thing that isn't whole there, and none names one", async () => {
+  for (const lock of ["shut", "open"]) {
+    for (const [path, page, id] of PAGES) {
+      await show(page, path, id);
+      if (lock === "open") await open();
+      unfold();
+      const whole = lock === "open" && /^\/(part|aside)/.test(path);
+      const ids = buttons().filter((b) => /(none|name)-(money|home|health)-/.test(b));
+      expect([lock, path, id, whole || !ids.length, ids]).toEqual([lock, path, id, true, whole ? ids : []]);
+      if (/^\/(load)?$/.test(path)) expect([path, buttons().some((b) => b.includes("all-home-"))]).toEqual([path, true]);
+      act(shut);
+    }
+  }
+}, 60_000);
+test("a thing's own sheet and page have its buttons only while it is whole, and one left over is asked again at the tap", async () => {
+  for (const t of all.filter((t) => !t.end && t.who === "me")) {
+    for (const [path, page, id] of own([t])) {
+      await show(page, path, id);
+      const whole = t.shows === "all" && t.a !== "health";
+      expect([path, id, buttons().length > 0]).toEqual([path, id, whole]);
+      await open();
+      expect([path, id, buttons().length > 0]).toEqual([path, id, true]);
+      act(shut);
+      expect([path, id, buttons().length > 0]).toEqual([path, id, whole]);
+    }
+  }
+}, 60_000);
+test("the line under a page and the list of taps name each only as its mark allows, and health not at all while shut", async () => {
+  const name = { none: { money: "Something about money", home: "Something for the house", health: "Something private" }, name: null, all: null };
+  for (const t of all) {
+    const mark = t.shows ?? "none", said = mark === "none" ? name.none[t.a as (typeof PARTS)[number]] : t.t;
+    taps = actsOf(t);
+    for (const lock of ["shut", "open"]) {
+      for (const [path, page] of [["/load", <i key="i" />], ["/taps", <Taps key="t" />]] as const) {
+        await show(page, path);
+        if (lock === "open") await open();
+        const gone = lock === "shut" && t.a === "health";
+        const now = given();
+        expect([t.k, lock, path, near(now, SECRET), now.includes(said)]).toEqual([t.k, lock, path, undefined, !gone]);
+        if (gone) expect([t.k, path, near(now, HEALTH), has("tap-bar"), has("tap-0")]).toEqual([t.k, path, undefined, false, false]);
+        else expect([t.k, lock, path, buttons().length]).toEqual([t.k, lock, path, mark === "all" ? 1 : 0]);
+        act(shut);
+      }
+    }
+  }
+  // One that couldn't be kept or read is said with no name at all.
+  taps = { ...actsOf(of("none-home-now")), full: "none-home-now", trouble: { unread: ["x"], unsaved: true } };
+  await show(<i />, "/load");
+  expect([has("tap-trouble"), near(given(), SECRET)]).toEqual([true, undefined]);
+}, 60_000);
 
 describe("Cain's questions while it is shut", () => {
   const PAGES_OF: [string, React.JSX.Element, string][] = [["/cain", <Cain key="c" />, "private-ask"], ["/needs-you", <NeedsYou key="n" />, "private-ask"], ["/question", <Question key="q" />, "private-ask"], ["/", <Today key="t" />, "need-ask-locked"]];
@@ -474,6 +531,7 @@ describe("Cain's questions while it is shut", () => {
       for (const w of [lockWords("failed", "ready", true, many), lockWords("shut", "off", false, many), lockWords("shut", "none", false, many)]) expect(w).toMatch(it);
   });
   test("a row's own buttons hold to that by themselves, whatever page draws them", async () => {
+    taps = ACTS_OFF;
     for (const r of [good, ...bad, priv]) {
       await show(<RowAnswer row={r} now={mockNow} />, "/");
       expect(screen.queryAllByRole("button")).toHaveLength(0);

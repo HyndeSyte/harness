@@ -7,6 +7,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform } from "react-native";
+import type { Envelope } from "../../shared/answer";
 import { CALENDAR } from "../../shared/calendar";
 import { clearAlert } from "./alerts";
 import {
@@ -35,12 +36,14 @@ import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
 import { clearDevice, dropCalendar, getOptions, keepCalendar, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
 import { HouseContext, useHouseLive } from "./house-live";
+import { ActsContext, useActsLive } from "./acts";
+import { forgetActs, TOLD_KEY } from "./act-keep";
 import { LifeContext, useLifeLive } from "./life-live";
 import { prove } from "./lock";
 import { forgetSeen, OwedContext, useOwedLive } from "./owed-live";
 import { floorOf, forgetFloors } from "./sealed-live";
 import type { Board, Row } from "./snapshot";
-import { TalkingContext, useTalkingLive } from "./talking";
+import { postTimed, TalkingContext, useTalkingLive } from "./talking";
 
 // off: this browser can't answer here (or it isn't the web). loading: reading this device's key. none: not
 // set up (note says why it is offered again). busy: set-up running. waiting: set up here, waiting for his
@@ -171,6 +174,8 @@ const put = (ls: Storage | null, k: string, v: string | null) => {
 };
 
 // env: only tests hand one in (a stand-in browser); the app reads the real one.
+const postAct = (e: Envelope) => postTimed(postEnvelope, e);
+
 export function AnsweringProvider({ children, env: given }: { children: ReactNode; env?: WebEnv | null }) {
   const env = useMemo(() => (given === undefined ? webEnv() : given), [given]);
   return env ? <Live env={env}>{children}</Live> : <>{children}</>;
@@ -286,8 +291,12 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   }, [busy, env, flag]);
 
   const startOver = useCallback(() => {
-    if (deviceRef.current) forgetFloors(env.ls, deviceRef.current.id);
+    if (deviceRef.current) {
+      forgetFloors(env.ls, deviceRef.current.id);
+      forgetActs(env.ls, deviceRef.current.id);
+    }
     put(env.ls, OLD_FLOOR, null);
+    put(env.ls, TOLD_KEY, null);
     forgetSeen(env.ls);
     setDevice(null);
     setError(null);
@@ -366,13 +375,17 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const owed = useOwedLive(sealed);
   const life = useLifeLive(sealed);
   const house = useHouseLive(sealed);
+  const sender = useMemo(() => (phase === "ready" && device?.box ? { id: device.id, key: device.pair.privateKey, box: device.box } : null), [phase, device]);
+  const acts = useActsLive({ sender, ls: env.ls, inbox: board?.talk?.inbox, answers: board?.answers, post: postAct, refetch: q.refetch, life });
   return (
     <AnsweringContext.Provider value={value}>
       <TalkingContext.Provider value={talking}>
         <CalendarContext.Provider value={calendar}>
           <OwedContext.Provider value={owed}>
             <LifeContext.Provider value={life}>
-              <HouseContext.Provider value={house}>{children}</HouseContext.Provider>
+              <HouseContext.Provider value={house}>
+                <ActsContext.Provider value={acts}>{children}</ActsContext.Provider>
+              </HouseContext.Provider>
             </LifeContext.Provider>
           </OwedContext.Provider>
         </CalendarContext.Provider>

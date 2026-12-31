@@ -34,7 +34,7 @@ export default function AsidePage() {
   const lane = isPart(id, every);
   if (!lane && id !== "all") return <Page finding="There is no part by that name" testID="aside-page">{null}</Page>;
   const { finding, sub, early, back, still } = asideOf(every, lane?.a ?? null, today);
-  const rows = (list: readonly One[], moveSaid = false) => list.map((t, i) => <Row key={t.k} t={t} today={today} onThing={goThing} moveSaid={moveSaid} dot={!lane} last={i === list.length - 1} />);
+  const rows = (list: readonly One[], moveSaid = false) => list.map((t, i) => <Row key={t.k} t={t} today={today} onThing={goThing} moveSaid={moveSaid} gone dot={!lane} last={i === list.length - 1} />);
   // Health isn't named beside the others: its own page leads to its own.
   const chips = lane?.a === "health" ? [] : [{ id: "all", name: "All" }, ...every.filter((l) => l.a !== "health" && l.aside.length).map((l) => ({ id: l.a as string, name: `${l.name} ${l.aside.length}` }))];
   return (

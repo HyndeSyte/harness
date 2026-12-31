@@ -1,0 +1,84 @@
+// The buttons a thing has and the words for how a tap stands. What can be done is asked of the shared rules
+// (shared/act.ts), so nothing is offered here that home would turn down.
+import { ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn } from "../../shared/act";
+import { type Kept, undone } from "./act-keep";
+import { plusDays } from "./calendar";
+import { isAside, isHis, onDay, type One } from "./life";
+import { hidden, isBlind } from "./sums";
+import type { Thing } from "../../shared/life";
+
+const MIN = 60_000;
+export const can = (t: Thing, on: ActOn, today: string): boolean => on.act !== "undo" && !("no" in actSet(t, on, today));
+
+// His whole set, the likeliest first. `later` is one button that opens the days.
+export type Offer = "back" | "done" | "later" | "take" | "gone";
+export const OFFER: Record<Offer, string> = { back: "Bring back", done: "Done", later: "Later", take: "Take it, Cain", gone: "Let go" };
+export function offered(t: One, today: string): Offer[] {
+  const order: Offer[] = t.end ? ["back"] : isAside(t, today) ? ["back", "gone", "done", "later", "take"] : ["done", "later", "take", "gone"];
+  return order.filter((o) => (o === "later" ? soon(t, today).length > 0 : can(t, { act: o }, today)));
+}
+// A row's one button, or none: Done on what is his to do, Bring back on what he set aside. A question is answered where its
+// options are, and what Cain or someone else has gets none.
+export function rowOffer(t: One, today: string): "done" | "back" | null {
+  if (t.told || t.who !== "me") return null;
+  if (isAside(t, today)) return can(t, { act: "back" }, today) ? "back" : null;
+  return isHis(t, today) && !t.choice && can(t, { act: "done" }, today) ? "done" : null;
+}
+// A few real days to put it off to. One past its own last day isn't among them.
+export function soon(t: Thing, today: string): { name: string; day: string }[] {
+  const at = new Date(`${today}T12:00:00Z`).getUTCDay();
+  const to = (n: number) => plusDays(today, (n - at + 7) % 7 || 7);
+  const [y, m, d] = today.split("-").map(Number);
+  // The same date next month, or that month's last day.
+  const month = new Date(Date.UTC(y, m, Math.min(d, new Date(Date.UTC(y, m + 1, 0)).getUTCDate()))).toISOString().slice(0, 10);
+  const days = [{ name: "Tomorrow", day: plusDays(today, 1) }, { name: "Saturday", day: to(6) }, { name: "Next Monday", day: to(1) }, { name: "In a month", day: month }];
+  return days.filter((x, i) => can(t, { act: "later", day: x.day }, today) && days.findIndex((y) => y.day === x.day) === i);
+}
+/** Why a day he typed can't be the one, or null when it can. */
+export function dayNo(t: Thing, day: string, today: string): string | null {
+  if (day === today) return "That is today. Pick a later day.";
+  const got = actSet(t, { act: "later", day }, today);
+  return "no" in got ? ACT_WHY[got.no] : null;
+}
+
+const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
+// A kept tap holds its thing as it came. Where its own page isn't, it is named only as far as its mark lets it be, open or
+// shut, as on any page that stays short.
+export const named = (r: Kept): string => hidden(r.thing).t;
+/** Where a tap stands, in words. Nothing is said to be done until home has said so. `t`: the thing as it is now. `open`: this
+ *  is its own page with the lock open, so what he picked is named whatever its mark. */
+export function tapLine(r: Kept, all: readonly Kept[], now: number, today: string, t?: One, open = false): string {
+  if (r.state === "waiting") {
+    if (r.failed === "offline") return "You're offline. It is kept here and goes when you're back.";
+    if (r.failed === "signin") return "Your sign-in ran out. It is kept here. Reload the page to send it.";
+    return now - r.at < 2 * MIN ? ACT_SENDING : ACT_TRYING;
+  }
+  if (r.state === "refused") {
+    const got = t && !isBlind(t) && r.on.act !== "undo" ? actSet(t, r.on, today) : null;
+    if (got && "no" in got) return ACT_WHY[got.no];
+    return r.why ? stop(r.why) : "It didn't reach Cain. Nothing changed.";
+  }
+  if (undone(r, all)) return "Undone.";
+  const on = r.on;
+  switch (on.act) {
+    case "done":
+      return "Done.";
+    case "gone":
+      return "Let go.";
+    case "take":
+      return "Cain has it.";
+    case "back":
+      return "Back on your list.";
+    case "later":
+      return `Put off. It comes back ${onDay(on.day, today)}.`;
+    case "undo":
+      return "Undone. It is as it was.";
+    case "pick": {
+      if (on.pick === "none") return "You said none of these. Cain has been told.";
+      const o = (open ? r.thing : hidden(r.thing)).choice?.opts[Number(on.pick)]?.t;
+      return o ? `You picked: ${stop(o)}` : "You picked one. Cain has it.";
+    }
+  }
+}
+// How long a tap's line stays in sight: while it waits, two minutes once it went through, ten when it didn't.
+export const isFresh = (r: Kept, now: number): boolean => r.state === "waiting" || now - (r.heard ?? r.at) < (r.state === "refused" ? 10 : 2) * MIN;

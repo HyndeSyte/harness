@@ -1,30 +1,13 @@
 import type { Life, Thing } from "../../shared/life";
 import type { MailOwed, Matter } from "../../shared/mail";
 import { makeLife } from "../src/dev/fixture";
-import { backLine, bindDay, bindLine, byTime, dayLines, dueLine, goodFor, isAside, laid, lanes, laneSpoken, loadHead, moreLine, moveLine, nearLine, needs, needTitle, onDay, restful, saidLine, timeOf, type One, type Said } from "../src/life";
+import { backLine, bindDay, bindLine, byTime, dayLines, dueLine, goodFor, isAside, lanes, laneSpoken, loadHead, moreLine, moveLine, nearLine, needs, needTitle, onDay, restful, thingLine, timeOf, type One } from "../src/life";
 import { asideOf } from "../src/part";
 import { moneyOf } from "../src/sums";
 
 const TODAY = "2027-03-10"; // a Wednesday
 const thing = (k: string, over: Partial<Thing> = {}): Thing => ({ k, t: `Thing ${k}`, a: "farm", who: "me", when: "none", ...over });
-const said = (k: string, act: Said["act"], over: Partial<Said> = {}): Said => ({ k, act, at: "2027-03-10T10:00:00Z", ...over });
-const over = (things: Thing[], ...s: Said[]) => laid({ things }, s, TODAY);
 const names = (l: { k: string }[]) => l.map((t) => t.k);
-
-test("an answer here is laid over the record, the newest one, and nothing else in it changes", () => {
-  const a = thing("a", { by: "2027-03-20", when: "week" });
-  expect(over([a])[0]).toBe(a);
-  expect(over([a], said("b", "done"))[0]).toBe(a);
-  expect(over([a], said("a", "take"), said("a", "done", { at: "2027-03-10T11:00:00Z" }))[0]).toMatchObject({ end: "done", ended: TODAY, by: "2027-03-20" });
-  expect(over([a], said("a", "done", { at: "2027-03-10T11:00:00Z" }), said("a", "take"))[0].end).toBe("done");
-});
-
-test("putting a thing off never moves its last day, and it is back by itself on the day", () => {
-  const [t] = over([thing("a", { by: "2027-03-20", when: "week" })], said("a", "off", { day: "2027-03-15" }));
-  expect([t.by, t.back, isAside(t, TODAY), isAside(t, "2027-03-15"), timeOf(t, "2027-03-15")]).toEqual(["2027-03-20", "2027-03-15", true, false, "now"]);
-  expect(saidLine(t, TODAY)).toBe("You put it off. It comes back Monday.");
-  expect(over([thing("a")], said("a", "off"))[0].back).toBeUndefined();
-});
 
 test("nothing stays set aside past its real last day, and every line says the same", () => {
   const see = (o: Partial<Thing>, day = TODAY) => {
@@ -41,19 +24,12 @@ test("nothing stays set aside past its real last day, and every line says the sa
   expect(see({ back: "2027-04-01", by: "2027-03-11" }).slice(0, 5)).toEqual([true, 0, 1, "Back April 1", "Back April 1"]);
   // The day before it comes back, on it and after, it is in one place.
   for (const [day, his] of [["2027-03-14", 0], ["2027-03-15", 1], ["2027-03-16", 1]] as const) expect(see({ back: "2027-03-15" }, day).slice(1, 3)).toEqual([his, 1 - his]);
-  const off = (day: string, by?: string) => saidLine(over([thing("a", { by })], said("a", "off", { day }))[0], TODAY);
-  expect([off("2027-04-01", TODAY), off("2027-03-09")]).toEqual(["You put it off, but its last day has come.", "You put it off. It came back yesterday."]);
 });
 
-test("brought back: from ended, from put off and from put away", () => {
-  const got = over([thing("a", { end: "gone", ended: "2027-03-01" }), thing("b", { back: "2027-04-01" }), thing("c", { when: "parked" })], said("a", "back"), said("b", "back"), said("c", "back"));
-  expect(got.map((t) => [t.end, t.back, t.when, isAside(t, TODAY)])).toEqual([[undefined, undefined, "none", false], [undefined, undefined, "none", false], [undefined, undefined, "none", false]]);
-});
-
-test("asked of Cain is not started: it stays his until home says otherwise", () => {
-  const [t] = over([thing("a")], said("a", "take"));
-  expect([t.who, saidLine(t, TODAY)]).toEqual(["me", "You asked Cain to take it. He hasn't started yet."]);
-  expect(saidLine({ ...t, who: "cain" }, TODAY)).toBeNull();
+test("none of these is Cain's move now, and says so in the row and on its page", () => {
+  const t: One = { ...thing("a", { when: "now", mine: "Pick one" }), told: true };
+  expect([moveLine(t, TODAY), thingLine(t, TODAY)]).toEqual(["You said none of these. Cain has been told.", "You said none of these"]);
+  expect(needs({ things: [t], today: TODAY })).toEqual([]);
 });
 
 test("a day is said as what it is: due, gone by, a guess, or none", () => {
@@ -168,7 +144,7 @@ describe("what needs him today", () => {
   });
   test("only his, only what is open, and nothing he has answered here", () => {
     const n = { when: "now" } as const;
-    expect(ids({ things: laid({ things: [thing("a", { ...n, who: "cain" }), thing("b", { ...n, who: "wait" }), thing("c", { ...n, end: "done", ended: TODAY }), thing("d", { ...n, back: "2027-03-20" }), thing("e", n), thing("f", n)] }, [said("e", "pick", { opt: 0 })], TODAY) })).toEqual(["thing-f"]);
+    expect(ids({ things: [thing("a", { ...n, who: "cain" }), thing("b", { ...n, who: "wait" }), thing("c", { ...n, end: "done", ended: TODAY }), thing("d", { ...n, back: "2027-03-20" }), { ...thing("e", n), told: true }, thing("f", n)] })).toEqual(["thing-f"]);
   });
   test("a question asks itself, and its last safe day is the day it goes by", () => {
     const choice = { q: "Which hay?", opts: [{ t: "One" }, { t: "Two" }], safe: "2027-03-12" };
@@ -188,8 +164,8 @@ describe("what needs him today", () => {
     expect(at({ by: "2027-03-01" })).toEqual(["2027-03-01", "Decide by Friday / Was due March 1. Still open.", "Decide by Friday. Was due March 1. Still open."]);
     expect(at({ by: "2027-03-01", choice: { ...choice, safe: "2027-03-08" } })[1]).toBe("The last safe day was Monday / Was due March 1. Still open.");
     expect(at({ by: "2027-03-30", choice: { ...choice, safe: "2027-03-01" } })).toEqual(["2027-03-01", "The last safe day was March 1 / Due March 30", "The last safe day was March 1. Due March 30"]);
-    // Chosen here, or ended: only its own last day is left.
-    expect(at({ by: "2027-03-30", said: { k: "a", act: "pick", opt: 0, at: "" } })).toEqual(["2027-03-30", "Due March 30", "Due March 30"]);
+    // None of them will do, or ended: only its own last day is left.
+    expect(at({ by: "2027-03-30", told: true })).toEqual(["2027-03-30", "Due March 30", "Due March 30"]);
     expect(at({ end: "done" })[0]).toBeNull();
     // Put away or put off, it is back on that day. In time, and in order, by the same day.
     const [off, late] = [{ ...thing("off", { when: "parked", back: "2027-04-01", by: "2027-03-30" }), choice }, thing("late", { when: "later", by: "2027-03-13" })];
