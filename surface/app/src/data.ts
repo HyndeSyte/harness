@@ -140,6 +140,8 @@ export function useNoSignal(readAt: number): boolean {
 // under it, useBoard's included, reads that same value, so the bar, the titles, every row and the sheet
 // word an old snapshot against one now. Outside a Clock, useNow keeps its own.
 export const Clock = createContext<Date | null>(null);
+// Whether this device's keys are still to be read (src/answering.tsx).
+export const Unread = createContext(false);
 export function useNow(): Date {
   const shared = useContext(Clock);
   const own = shared === null;
@@ -206,9 +208,11 @@ export function useBoard(): BoardState {
       setPulling(false);
     }
   }, [refetch]);
-  const board = q.data ?? null;
+  // Until this device's keys are read it isn't known what of the board is locked here, so one kept from last time waits.
+  const unread = useContext(Unread) && !!q.data;
+  const board = unread ? null : (q.data ?? null);
   const reason = q.error instanceof LoadError ? q.error.reason : q.error ? "unreadable" : null;
-  return { board, condition: conditionOf(board, reason, q.isPending && !q.error, lost, now), reason, refreshing: pulling, loadedAt: q.dataUpdatedAt, now, refresh };
+  return { board, condition: conditionOf(board, reason, unread || (q.isPending && !q.error), lost, now), reason, refreshing: pulling, loadedAt: q.dataUpdatedAt, now, refresh };
 }
 
 export function conditionOf(board: Board | null, reason: Reason | null, pending: boolean, deviceOffline: boolean, now: Date): Condition {
