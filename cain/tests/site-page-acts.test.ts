@@ -199,6 +199,18 @@ describe("from the page's own code to Cain's, and back", () => {
     expect([t.kept("N8").steps, t.thing("N8").steps, laid().steps]).toEqual([steps, steps, steps]);
   }, 60_000);
 
+  test("a step he gives Cain is Cain's, page and home alike, and so is the list sent after it; undo makes it his again", async () => {
+    const steps = [{ t: "Buy the wire", s: "done" }, { t: "Walk the line", s: "now", who: "me" }, { t: "String it", s: "later" }];
+    const t = await world([...THINGS.slice(0, 2), stamped({ ...THINGS[2], can: "Walk it", steps }), THINGS[3]]), page = t.open(), old = t.all(), k = t.thing("N8").k;
+    const laid = () => overlaid(old.things, page.list(), old).find((x) => x.k === k)!;
+    const did = await t.tap(page, { act: "take" }, "N8"), his = [steps[0], { ...steps[1], who: "cain" }, steps[2]];
+    expect(did.state).toBe("applied");
+    expect([t.kept("N8"), t.thing("N8"), laid()].map((x) => [x.who, x.steps, x.shows])).toEqual([["cain", his, "all"], ["cain", his, "all"], ["cain", his, "all"]]);
+    expect(await page.undo(did.id, t.thing("N8"))).toBe("kept");
+    await t.sent(page);
+    await t.round(page);
+    expect([t.thing("N8"), laid()].map((x) => [x.who, x.steps])).toEqual([["me", steps], ["me", steps]]);
+  }, 60_000);
   test("a step with other words than the track's: the thing goes to Cain, the step stays on, and undo puts it back", async () => {
     const steps = [{ t: "Buy the wire", s: "done" }, { t: "Walk the line and mark it", s: "now", who: "me" }, { t: "String it", s: "later" }];
     const t = await world([...THINGS.slice(0, 2), stamped({ ...THINGS[2], steps }), THINGS[3]]), page = t.open(), old = t.all(), shown = t.thing("N8");
