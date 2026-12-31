@@ -2,7 +2,7 @@
 change does it, once, as a tap in Discord would. Cain's link, Discord, his calendar and his device are fakes. All
 names, keys and ids are invented."""
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -70,9 +70,9 @@ def test_what_he_types_on_his_site_always_waits_on_a_card_with_the_exact_change(
     text = s.m.c.ledger.db.execute("SELECT text FROM outbox WHERE kind='card' ORDER BY id DESC").fetchone()[0]
     lines = [x.strip() for x in render.plain(text).splitlines() if x.strip()]
     assert site["strings"][:len(lines)] == lines
-    # Then everything the write rests on, with the day as a date, and the answers as they are worded.
-    assert site["strings"][len(lines):] == [
-        'Exactly: add "Dentist" on Gmail; starts 2026-11-11 15:00; ends 2026-11-11 16:00', "Answers: Do it / Not now"]
+    # The change is said once, in plain words, on the card in Discord and on his site alike: every field, no form lines.
+    assert lines[0] == ('Change your calendar? Add "Dentist" on Wednesday, Nov 11, 3:00 to 4:00 PM. Gmail calendar.')
+    assert site["strings"][len(lines):] == ["Answers: Do it / Not now"]
 
 
 def test_typed_on_his_site_then_the_card_then_his_signed_tap_and_one_write(s):
@@ -122,7 +122,8 @@ def test_an_event_changed_since_the_card_is_not_written_and_a_fresh_card_comes(s
     assert out["status"] == "waiting for his tap", out
     old = s.card()["site"]
     assert "Haircut" in " ".join(old["strings"])
-    assert 'The event as it is now: "Haircut", 2026-11-11 10:00, Gmail' in old["strings"]
+    assert old["strings"][0] == ('Change your calendar? Move "Haircut" on Wednesday, Nov 11, from 10:00 to 10:30 AM. '
+                                 "Gmail calendar. 30 minutes, as before."), old
     correct_haircut(s.m)                                                 # moved on his phone since the card
     as_it_is = dict(s.m.gmail.events[HAIRCUT]["start"])
     s.taps()
@@ -237,6 +238,11 @@ SERIES = {"op": "add_series", "title": "Swim", "calendar": "family", "dates": ""
           "location": "Pool"}
 
 
+def one(c):
+    """One change as its card says it, with no event found for it."""
+    return site_change._one(c, HOME, at(9).date())[0]
+
+
 def test_every_field_the_writer_reads_is_in_what_he_sees_and_in_the_digest():
     from harness import effects
     reads = effects._CHANGE_KEYS | {"kind", "every"}
@@ -245,37 +251,106 @@ def test_every_field_the_writer_reads_is_in_what_he_sees_and_in_the_digest():
              "start": at(17, 30).isoformat(), "end": at(18, 30).isoformat(), "days": "MO,FR", "until": "2027-04-01",
              "every": "3", "kind": "kids", "location": "Lake"}
     for base in (SERIES, {**SERIES, "op": "end_series", "dates": "2026-11-11", "kind": "me"}):
-        said = site_change._one(base, HOME)
+        said = one(base)
         with pytest.raises(site_change.Unshown):
-            site_change._one({**base, "until": other["until"]}, HOME)            # an end date: no offer on his site
+            one({**base, "until": other["until"]})               # an end date: no offer on his site
         for key in sorted(reads - {"until"}):
-            now = site_change._one({**base, key: other[key]}, HOME)
+            now = one({**base, key: other[key]})
             assert now != said, key                              # shown
             assert site_taps.digest([now]) != site_taps.digest([said]), key      # and signed
 
 
 def test_a_repeat_is_said_in_words_and_a_time_from_another_zone_says_so():
-    assert site_change._one(SERIES, HOME) == (
-        f'Exactly: add_series "Swim" on Family; starts {at(17):%Y-%m-%d} 17:00; ends {at(18):%Y-%m-%d} 18:00; '
-        "repeats every 2 weeks on Mon, Wed with no end date; at Pool")
-    assert "repeats every week on Mon, Wed with no end date" in site_change._one(
-        {**SERIES, "every": ""}, HOME)
+    assert one(SERIES) == ('Add "Swim" every 2 weeks on Monday and Wednesday, 5:00 to 6:00 PM, from Wednesday, Nov 11 on, '
+                           "with no end date. Family calendar. At Pool.")
+    assert 'Add "Swim" every week on Monday and Wednesday' in one({**SERIES, "every": ""})
     away = at(17).astimezone(timezone(timedelta(hours=1)))       # the same moment, written in another zone
-    said = site_change._one({**SERIES, "start": away.isoformat()}, HOME)
-    assert f"starts {at(17):%Y-%m-%d} 17:00 your time (written as {away:%H:%M} UTC+0100)" in said
-    assert said != site_change._one(SERIES, HOME)
+    said = one({**SERIES, "start": away.isoformat()})
+    assert "5:00 to 6:00 PM" in said and (f"Its start was written as {away:%b} {away.day}, {away:%H:%M} UTC+0100; the "
+                                          "hours here are your time.") in said
     with pytest.raises(site_change.Unshown):
-        site_change._one({**SERIES, "start": at(17).replace(tzinfo=None).isoformat()}, HOME)     # no zone at all
+        one({**SERIES, "start": at(17).replace(tzinfo=None).isoformat()})     # no zone at all
+
+
+def ev(start, end, title="Dentist", calendar="family", op="move", scope="event"):
+    """An event a card is bound to, as calendar_change keeps it (_bound_of)."""
+    utc = lambda t: t.astimezone(timezone.utc).isoformat() if isinstance(t, datetime) else t.isoformat()   # noqa: E731
+    return {"calendar": calendar, "title": title, "start": start.isoformat(), "op": op, "scope": scope,
+            "print": {"start": utc(start), "end": utc(end)}}
+
+
+def test_a_move_says_the_old_hour_the_new_one_and_the_length():
+    jan = lambda d, h, m=0: datetime(2027, 1, d, h, m, tzinfo=HOME)   # noqa: E731
+    today = date(2027, 1, 2)
+    move = change("family", "move", "Dentist", dates="2027-01-05", start=jan(5, 15).isoformat(), end=jan(5, 16).isoformat())
+
+    def say(c, *bound):
+        return site_change.said([c], list(bound), HOME, today)
+    was = ev(jan(5, 14), jan(5, 15))
+    assert say(move, was) == ['Move "Dentist" on Tuesday, Jan 5, from 2:00 to 3:00 PM. Family calendar. One hour, as before.']
+    assert say({**move, "end": jan(5, 16, 30).isoformat()}, was)[0].endswith("One hour 30 minutes, was one hour.")
+    assert say({**move, "start": jan(6, 9).isoformat(), "end": jan(6, 10).isoformat()}, was)[0].startswith(
+        'Move "Dentist" from Tuesday, Jan 5, 2:00 PM to Wednesday, Jan 6, 9:00 AM.')
+    # Its copy on the other calendar is named in the same line; one day of a repeat says so.
+    assert "Family and Gmail calendars." in say(move, was, {**was, "calendar": "gmail"})[0]
+    assert "Only that day; the rest of the repeat stays." in say(move, {**was, "scope": "occurrence"})[0]
+    # An event that isn't just as the change names it is never folded in: it has a line of its own.
+    for odd in ({**was, "title": "Dentist, new"}, {**was, "calendar": "gmail"}, ev(jan(7, 14), jan(7, 15))):
+        lines = say(move, odd)
+        assert len(lines) == 2 and lines[0].startswith('Move "Dentist" on Tuesday, Jan 5 to Tuesday, Jan 5, 3:00 PM.')
+        assert lines[1].startswith(f'The event as it is now: "{odd["title"]}", ') and "2:00 PM" in lines[1], lines
+    two = say(move, was, ev(jan(5, 8), jan(5, 9)))               # two of that name that day: both are shown
+    assert [("2:00 PM" in x, "8:00 AM" in x) for x in two] == [(False, False), (True, False), (False, True)], two
+    # A day stays a day, and a whole day that gets hours says both.
+    day = ev(date(2027, 1, 5), date(2027, 1, 6))
+    assert say({**move, "start": "2027-01-06", "end": "2027-01-06"}, day) == [
+        'Move "Dentist" from Tuesday, Jan 5, all day to Wednesday, Jan 6, all day. Family calendar. One day, as before.']
+    assert "from all day to 3:00 PM." in say(move, day)[0] and "One hour, was one day." in say(move, day)[0]
+
+
+def test_what_comes_off_and_what_cant_be_said_plainly():
+    jan = lambda d, h: datetime(2027, 1, d, h, tzinfo=HOME)   # noqa: E731
+    today = date(2026, 12, 30)
+    off = change("family", "remove", "Swim", dates="2027-01-05,2027-01-12")
+    each = [ev(jan(d, 17), jan(d, 18), "Swim", op="remove", scope="occurrence") for d in (5, 12)]
+    assert site_change.said([off], each, HOME, today) == [
+        'Take "Swim" off Tuesday, Jan 5, 2027 and Tuesday, Jan 12, 2027, 5:00 PM. Family calendar. '
+        "Only those days; the rest of the repeat stays."]
+    lines = site_change.said([off], each[:1], HOME, today)       # only one of them was found: said apart
+    assert len(lines) == 2 and "5:00 PM" not in lines[0] and "Jan 5, 2027, 5:00 PM" in lines[1], lines
+    # A kind of change with no plain words, and a field its kind has no words for, are shown as they are written.
+    runs = {**change("gmail", "remove_runs", "School run", dates="2027-01-05"), "days": "pickup:FR"}
+    assert site_change.said([runs], [], HOME, today) == [
+        "As written: op remove_runs; title School run; calendar gmail; dates 2027-01-05; days pickup:FR."]
+    assert one({**off, "every": "2"}).endswith("As written: every 2.")
+
+
+def test_a_card_whose_short_line_says_more_keeps_it_above_the_plain_words(s):
+    moves = [change("gmail", "add", "Lunch", dates="", start=at(12, day=d).isoformat(), end=at(13, day=d).isoformat())
+             for d in (12, 13)]
+    s.types("lunch at noon thursday and friday", *moves)
+    site = s.card()["site"]
+    text = s.m.c.ledger.db.execute("SELECT text FROM outbox WHERE kind='card' ORDER BY id DESC").fetchone()[0]
+    lines = [x.strip() for x in render.plain(text).splitlines() if x.strip()]
+    assert "applies to each date" in lines[0] and lines[1:3] == [
+        f'Add "Lunch" on {d}, 12:00 to 1:00 PM. Gmail calendar.' for d in ("Thursday, Nov 12", "Friday, Nov 13")], lines
+    assert site["strings"] == lines + ["Answers: Do it / Not now"]
+
+
+def test_a_title_made_safe_for_the_chat_is_shown_to_him_as_it_is_too(s):
+    s.types("add it", {**DENTIST, "title": "Lunch @home"})
+    strings = s.card()["site"]["strings"]
+    assert 'Add "Lunch @home" on Wednesday, Nov 11, 3:00 to 4:00 PM. Gmail calendar.' in strings[1:], strings
 
 
 def test_a_field_his_site_cant_show_means_no_offer_there_and_the_card_in_discord_says_so(s, monkeypatch):
     with pytest.raises(site_change.Unshown):
-        site_change._one({**SERIES, "colour": "red"}, HOME)
+        one({**SERIES, "colour": "red"})
     with pytest.raises(site_change.Unshown):
-        site_change._one({**SERIES, "every": 2}, HOME)           # nor a value that is no text
+        one({**SERIES, "every": 2})           # nor a value that is no text
     for odd in ("2027-03-03T18:00:00-05:00", "20270303T230000Z", "2027-03-03 18:00"):   # nor an end date with a time in it
         with pytest.raises(site_change.Unshown):
-            site_change._one({**SERIES, "until": odd}, HOME)
+            one({**SERIES, "until": odd})
     real = site_change._open
 
     def with_more(db, nonce, now):                               # the change as kept, with a made-up field in it
@@ -340,9 +415,9 @@ def test_a_series_every_two_weeks_with_a_start_in_another_zone_is_all_in_the_lin
               "end": at(18).astimezone(away).isoformat(), "days": ("MO", "TU", "WE", "TH", "FR", "SA", "SU")[at(17).weekday()]}
     out = s.types("swim every other week at 5", series)
     assert out["status"] == "waiting for his tap", out
-    exact = next(x for x in s.card()["site"]["strings"] if x.startswith("Exactly: "))
-    assert "repeats every 2 weeks on " in exact and "with no end date" in exact, exact
-    assert f"17:00 your time (written as {at(17).astimezone(away):%H:%M} UTC+0100)" in exact, exact
+    exact = s.card()["site"]["strings"][0]
+    assert 'Add "Swim" every 2 weeks on Wednesday, 5:00 to 6:00 PM, from Wednesday, Nov 11 on, with no end date.' in exact, exact
+    assert f"Its start was written as Nov 11, {at(17).astimezone(away):%H:%M} UTC+0100" in exact, exact
 
 
 def test_a_repeat_with_an_end_date_is_answered_in_discord_only(s):
