@@ -88,11 +88,7 @@ describe("what may be sent as his site", () => {
     const old = Array.from({ length: 25 }, (_, i) => thing(`N${100 + i}`, { end: "done", ended: "2026-01-05" }));
     const pad = (n: number) => life([thing("P11", { proof: "p".repeat(n) }), ...old]), tell = (over: number) => tap("later", "P11", { ...FILES, [F]: pad(MAX_BYTES - pad(0).length + over) }, { day: "2026-12-01" }).tell;
     expect(tell(0)).toEndWith("Tell him what his tap on P11 let go to make room, ended long ago: N100.");
-    expect(tell(4700)).toMatch(/ago: N100, .*N119 and [1-5] more \(all are under "dropped" of request site-0123456789abcdef-1 in log\/requests\)\.$/);
-    // All of them are in the outcome.
-    const all = tap("later", "P11", { ...FILES, [F]: pad(MAX_BYTES - pad(0).length + 4700) }, { day: "2026-12-01" }), left = JSON.parse(all.writes.get(F)).things.map((t: any) => t.id);
-    expect(all.dropped.length).toBeGreaterThan(20);
-    expect([...all.dropped, ...left].sort()).toEqual(["P11", ...old.map((t) => t.id)].sort());
+    expect(tell(4700)).toMatch(/ago: N100, .*N119 and [1-5] more \(all are in its commit: git log -1 -p --grep="request site-0123456789abcdef-1," -- state\/life\.json\)\.$/);
   });
 });
 

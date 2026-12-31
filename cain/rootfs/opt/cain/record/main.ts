@@ -504,14 +504,10 @@ const message = (o: Outcome) => o.state === "done"
 function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefined, unreadable: boolean, more: string[] = []) {
   // A tap logs its name and how it ended, never which thing; the link tells him. Cain's line goes before the status
   // file, so a stop between the two says it twice, never not at all.
-  if (local && o.from === SITE) {
-    log(`${o.summary}: ${o.state}`);
-    if (o.state === "done" && o.tell) relay(cfg, o.tell);
-    writeAtomic(outcomeFile(cfg, o.id), outcomeText(o));
-    return;
-  }
+  if (local && o.tell && o.state === "done") relay(cfg, o.tell);
   // Status files are for Cain's own requests, so an inbox file can't overwrite one.
-  if (local) writeAtomic(outcomeFile(cfg, o.id), JSON.stringify(o));
+  if (local) writeAtomic(outcomeFile(cfg, o.id), outcomeText(o));
+  if (local && o.from === SITE) return log(`${o.summary}: ${o.state}`);
   log(`${o.id} from ${o.from}: ${o.state}${o.reason ? ` (${o.reason})` : ""}`);
   if (o.state === "done" && req) {
     for (const line of [...passLines(req, o), ...more]) relay(cfg, line);
@@ -594,7 +590,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         // or the .next record a later start honours only when its commit landed), so a round undone after
         // planning never makes the real store look shrunken.
         const said = [p.note, p.made && `new: ${p.made.join(", ")}`, p.unmarked && `no mark (shows): ${p.unmarked.join(", ")}`].filter(Boolean).join("; ");
-        return { ...base, state: "done", ...(said ? { reason: said } : {}), ...(p.owed ? { owed: p.owed } : {}), ...(p.things ? { things: p.things } : {}), ...(p.tapped ? { tapped: p.tapped } : {}), ...(p.tell ? { tell: p.tell } : {}), ...(p.dropped ? { dropped: p.dropped } : {}) };
+        return { ...base, state: "done", ...(said ? { reason: said } : {}), ...(p.owed ? { owed: p.owed } : {}), ...(p.things ? { things: p.things } : {}), ...(p.tapped ? { tapped: p.tapped } : {}), ...(p.tell ? { tell: p.tell } : {}) };
       };
       // keyed: an inbox request with the stall check's good mark. A take that waits is planned again unkeyed.
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">, keyed = false): Outcome => {

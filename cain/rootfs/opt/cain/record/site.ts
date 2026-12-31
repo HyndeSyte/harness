@@ -13,12 +13,14 @@
 //   - What a thing was (Tapped) stays in the record's own log: never in an outcome file, nor in what a process logs.
 //   - What Cain is told names the item and the tap, never the thing's words. Words of his part (`mine`) that a step or a
 //     choice cleared and no field still says are never lost in silence: he hears it, and where the record has them.
+import { momentOf } from "../surface/shared/calendar.ts";
 import { ACT_WHY, ACT_WITH, ACTS, type Act, actSet, STEP_NEXT } from "../surface/shared/act.ts";
 import { canonical } from "../surface/shared/canonical.ts";
+import { cleanLife, LIFE_V, type Life } from "../surface/shared/life.ts";
 import { dayAt } from "../surface/shared/sealed.ts";
 import { closeRow, inDone, openAnyCase, putBack, shortDate, type Commitments, type Holds } from "./core.ts";
 import { SHOWS_OF, unstale } from "./marks.ts";
-import { asShown, type Fields, laterRows, type List, movedOn, thingHash, thingOf, type ThingOp } from "./things.ts";
+import { laterRows, type readLife, thingHash, type ThingOp } from "./things.ts";
 
 export const SITE = "site";
 export const SITE_ID = /^site-/i;                       // its request ids
@@ -28,6 +30,8 @@ export const takenName = (file: string) => file.replace(/(\.taken)?\.json$/, ".t
 export const TAP_EVIDENCE = "his tap on his site, ";
 const ITEM_THING = /^P\d+$/;                            // one put off (L) or with no item (N) has no open row
 
+type Fields = Record<string, unknown>;
+type List = NonNullable<ReturnType<typeof readLife>["list"]>;
 // The row a tap moved, as its line stood, and the Done row that tap wrote.
 export type RowWas = { list: "open" | "later"; line: string; done?: string };
 // For taking a tap back: the thing's hash as it now stands, each field the tap changed as it was (null: not there), and that row.
@@ -50,10 +54,16 @@ export function siteProblem(j: any): string | null {
   return null;
 }
 
+export const thingOf = (list: List, id: string) => list.things.find((t) => String(t.id).trim().toUpperCase() === id);
+// One thing as his site has it: what he saw when he tapped it (link/act.ts), and what his tap is judged on here.
+// None: no device would take it, so he never saw it.
+export const asShown = (t: Fields, tz: string, at: Date, k = "0".repeat(22)) =>
+  cleanLife({ v: LIFE_V, made: momentOf(at.getTime()), tz, things: [{ ...unstale(t), k }], duties: [], more: 0 } as unknown as Life).list.things.at(0);
+
 // What a tap changes: its thing op, and the thing before it. tapped: for one taken back, what the record kept of that tap.
 export function siteChange(o: SiteOp, list: List, tapped: Tapped | undefined, at: Date): { op: ThingOp & { set: Fields }; was: Fields } | { conflict: string } | { rejected: string } {
-  const t = thingOf(list, o.item), id = o.item, off = movedOn(id, t, o.base);
-  if (!t || off) return { conflict: off! };
+  const t = thingOf(list, o.item), id = o.item;
+  if (!t || thingHash(t) !== o.base) return { conflict: `thing ${id}: ${t ? "it changed since it was read" : "it isn't in the list"}` };
   const was: Fields = unstale(t), op = (set: Fields) => ({ op: { op: "thing" as const, item: id, base: o.base, set, over: was }, was });
   if (o.act === "undo") {
     if (!tapped?.was) return { rejected: `thing ${id}: nothing is kept to put it back to` };

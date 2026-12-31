@@ -11,9 +11,9 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { LATER_COLUMNS } from "../surface/export/lib.ts";
 import { LATER_FILE, SURFACE_COLUMNS, SURFACE_FILE, linePrivate, lineProblem, markedPrivate, normalise, openTable, surfaceLines, tables, type SurfaceLine } from "../surface/export/lib.ts";
-import { changeThings, laterRows, LIFE_PATH, NO_LIFE, readLife, thingOf, thingOpProblem, thingsOff, type Rows, type ThingOp } from "./things.ts";
+import { changeThings, laterRows, LIFE_PATH, NO_LIFE, readLife, thingOpProblem, thingsOff, type Rows, type ThingOp } from "./things.ts";
 import { highestN, noIdRows } from "./things.ts";
-import { SITE, siteChange, siteProblem, siteRows, TAP_EVIDENCE, tappedOf, type RowWas, type SiteOp, type SiteRows, type Tapped } from "./site.ts";
+import { SITE, siteChange, siteProblem, siteRows, TAP_EVIDENCE, tappedOf, thingOf, type RowWas, type SiteOp, type SiteRows, type Tapped } from "./site.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
 export const LINE_FIELDS = ["Area", "Theme", "Title", "Status", "Waits", "Done", "Move", "Asked"];
@@ -61,7 +61,6 @@ export type Outcome = {
   reason?: string; at: string; commit?: string;
   owed?: Owed;         // open items this request leaves without a line for his site
   tapped?: Tapped; tell?: string;   // of a tap on his site (./site.ts): what taking it back needs, and what Cain hears
-  dropped?: string[];  // every thing let go to make room for it
   things?: Owed;       // items it leaves with no thing in state/life.json, or one that says otherwise
   knows?: string[];    // KEEPER_KNOWS of the keeper that logged it
 };
@@ -146,7 +145,7 @@ export function siteLinesOk(before: string | null, after: string, now: number): 
 // accidents, not against a writer set on pretending.
 const SESSION = /^laptop:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const isHolder = (s: unknown): s is string => s === "cain" || (typeof s === "string" && SESSION.test(s));
-export const knownSender = (s: unknown): boolean => s === "page" || s === SITE || s === "laptop" || s === "claude-code" || isHolder(s);
+export const knownSender = (s: unknown): boolean => s === "page" || s === "laptop" || s === "claude-code" || isHolder(s);
 export const ITEM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 const NEVER_HELD = new Set(["main", "master", "HEAD"]);
 export function okBranch(b: unknown): b is string {
@@ -186,9 +185,9 @@ export function parseRequest(raw: string): { req?: Request; error?: string } {
   // From here the request is identifiable, so errors keep it (its id and sender
   // go into the log and the reply).
   const req = j as Request;
-  if (!knownSender(j.from)) return { req, error: "from must be cain or laptop:<session id> (or page, for Dane's page)" };
-  const site = j.from === SITE && siteProblem(j);
-  if (site) return { req, error: site };
+  const site = j.from === SITE, odd = site && siteProblem(j);
+  if (!site && !knownSender(j.from)) return { req, error: "from must be cain or laptop:<session id> (or page, for Dane's page)" };
+  if (odd) return { req, error: odd };
   if (j.kind === "note") {
     if (!j.note || typeof j.note.text !== "string" || !j.note.text.trim()) return { req, error: "note needs text" };
     return { req };
@@ -205,7 +204,7 @@ export function parseRequest(raw: string): { req?: Request; error?: string } {
     if (["take", "pass", "release", "renew", "row", "row-add", "row-close", "note", "line", "thing", "expect", "commit", "keep", "commit-release", "reply"].includes(o.op)) {
       if (typeof o.item !== "string" || !ITEM.test(o.item)) return { req, error: `${o.op}: needs an item id, like P33` };
       o.item = o.item.toUpperCase();   // p33 and P33 are one item, with one hold
-      const why = j.from === SITE ? null : itemOpProblem(o);   // his tap: siteProblem, above
+      const why = site ? null : itemOpProblem(o);
       if (why) return { req, error: why };
       continue;
     }
@@ -1250,7 +1249,7 @@ function lendProblem(o: { item: string; base: string; set: Record<string, string
 
 // lent: held rows the stall check changed under the rule above, each with its holder (main.ts tells Cain of his).
 export type Plan =
-  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; things?: Owed; made?: string[]; unmarked?: string[]; note?: string; tapped?: Tapped; tell?: string; dropped?: string[] }
+  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; things?: Owed; made?: string[]; unmarked?: string[]; note?: string; tapped?: Tapped; tell?: string }
   | { state: "conflict" | "rejected" | "refused" | "waiting"; reason: string };
 
 // Checks a change against the record and returns the files to write, or why not.
@@ -1743,10 +1742,10 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   }
   // What Cain hears of a tap: its own line, what went, and what it leaves out of step.
   const lack = tap && [owed && owedText(owed), things && thingsText(things)].filter(Boolean).join("; ");
-  const room = dropped.length && `let go to make room, ended long ago: ${dropped.slice(0, OWED_MAX).join(", ")}${dropped.length > OWED_MAX ? ` and ${dropped.length - OWED_MAX} more (all are under "dropped" of request ${req.id} in log/requests)` : ""}`;
+  const room = dropped.length && `let go to make room, ended long ago: ${dropped.slice(0, OWED_MAX).join(", ")}${dropped.length > OWED_MAX ? ` and ${dropped.length - OWED_MAX} more (all are in its commit: git log -1 -p --grep="request ${req.id}," -- ${LIFE_PATH})` : ""}`;
   const tell = [moved.tell, tap && unmarks && `That took off its mark (shows), as its words changed: read it and set it again.`, tap && room && `His list was full. Tell him what his tap on ${tap.item} ${room}.`, lack && `After his tap on ${tap.item} the record still needs ${lack}.`].filter(Boolean).join(" ");
   const note = [off.note, none.length ? `${none.join(", ")}: no thing to end` : "", room].filter(Boolean).join("; ");
-  return { state: "ok", ...(tapped ? { tapped } : {}), ...(tell ? { tell } : {}), ...(dropped.length ? { dropped } : {}), writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(things ? { things } : {}), ...(made.length ? { made } : {}), ...(unmarked.length ? { unmarked } : {}), ...(note ? { note } : {}) };
+  return { state: "ok", ...(tapped ? { tapped } : {}), ...(tell ? { tell } : {}), writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(things ? { things } : {}), ...(made.length ? { made } : {}), ...(unmarked.length ? { unmarked } : {}), ...(note ? { note } : {}) };
 }
 
 export function frontMatter(text: string): { id?: string; title?: string; sources: string[]; replaces: string[]; aliases: string[] } {
