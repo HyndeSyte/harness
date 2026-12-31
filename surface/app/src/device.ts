@@ -40,6 +40,7 @@ export interface StoredDevice {
   // messages to the Pi. Absent on a device set up before Cain 0.29.0 until withBox adds it.
   box?: CryptoKeyPair;
   enroll?: Envelope; // kept when its post got no answer or couldn't go, to send it again
+  here?: string[]; // only for a passkey the browser said it made on this device: its transports, exactly as given
 }
 
 const DB = "cain-answers";
@@ -89,11 +90,33 @@ export async function loadDevice(idb: IDBFactory): Promise<StoredDevice | null> 
 
 export const saveDevice = (idb: IDBFactory, d: StoredDevice) => withStore(idb, "readwrite", (s) => s.put(d, KEY)).then(() => undefined);
 
-// The device with its box key: as it is when it has one, else with a new one made (private half non-extractable)
-// and added to the stored record in one readwrite transaction: the record is read again there, and the key goes
-// in only if it is still this device (same id and credential) with no box key yet; one already there is kept.
-// What it returns is the record as committed. Null, with nothing written, when the key can't be made or saved,
-// or the device was cleared or replaced meanwhile: the conversation then stays closed to this device.
+// This device's record as it stands after `to` had its say: read, changed and written in one transaction, so another
+// tab's change is never undone. `to` gives null to leave it. Null, with nothing written, when it can't be read or
+// saved, or it is another device's by now.
+export async function changeDevice(idb: IDBFactory, id: string, to: (cur: StoredDevice) => StoredDevice | null): Promise<StoredDevice | null> {
+  let out: StoredDevice | null = null;
+  try {
+    await withStore(idb, "readwrite", (s) => {
+      const r = s.get(KEY);
+      r.onsuccess = () => {
+        const cur: unknown = r.result;
+        if (!isStored(cur) || cur.id !== id) return;
+        const next = to(cur);
+        if (next) s.put(next, KEY);
+        out = next ?? cur;
+      };
+      return r;
+    });
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+// The device with its box key: as it is when it has one, else with a new one made (private half non-extractable) and
+// added to the stored record, only if it is still this device (same id and credential) with no box key yet; one
+// already there is kept. Null when the key can't be made or saved, or the device was cleared or replaced meanwhile:
+// the conversation then stays closed to this device.
 export async function withBox(idb: IDBFactory, d: StoredDevice): Promise<StoredDevice | null> {
   if (d.box) return d;
   let box: CryptoKeyPair;
@@ -102,35 +125,8 @@ export async function withBox(idb: IDBFactory, d: StoredDevice): Promise<StoredD
   } catch {
     return null;
   }
-  try {
-    const db = await openDb(idb);
-    try {
-      return await new Promise<StoredDevice | null>((resolve, reject) => {
-        const t = db.transaction(STORE, "readwrite");
-        const s = t.objectStore(STORE);
-        let out: StoredDevice | null = null;
-        const r = s.get(KEY);
-        r.onsuccess = () => {
-          const cur: unknown = r.result;
-          if (!isStored(cur) || cur.id !== d.id || cur.credential !== d.credential) return;
-          if (cur.box) {
-            out = cur;
-            return;
-          }
-          const next: StoredDevice = { ...cur, box };
-          s.put(next, KEY);
-          out = next;
-        };
-        t.oncomplete = () => resolve(out);
-        t.onerror = () => reject(t.error);
-        t.onabort = () => reject(t.error);
-      });
-    } finally {
-      db.close();
-    }
-  } catch {
-    return null;
-  }
+  const out = await changeDevice(idb, d.id, (cur) => (cur.box || cur.credential !== d.credential ? null : { ...cur, box }));
+  return out?.box && out.credential === d.credential ? out : null;
 }
 
 export async function clearDevice(idb: IDBFactory): Promise<void> {
@@ -195,17 +191,58 @@ export interface SetUpEnv {
 }
 
 export class SetUpError extends Error {
-  constructor(public failure: Failure | "nopasskey") {
+  constructor(public failure: Failure | "nopasskey" | "elsewhere") {
     super(failure);
     this.name = "SetUpError";
   }
 }
 
+// Where a passkey is, from what the browser says as it makes or uses one (WebAuthn Level 3, 5.1 and 5.2.1):
+// - authenticatorAttachment is what was used this time: "platform", part of this device or a password manager on it,
+//   so no phone is needed; "cross-platform", a phone or a security key. It may be null, and one we don't know is null.
+// - getTransports() is how the passkey can be reached, not how it just was: a phone's says "internal" too, and so does
+//   a synced one, beside "hybrid". So with no attachment it settles only the plain cases.
+// What can't be told: which password manager took it, whether a synced one is on his other devices, or why a request
+// failed (a refusal, a time-out and no key here are one error). The backup flags say a key may be synced, never where
+// it is; the AAGUID names a maker, unproved without attestation, never a place. So neither is read. All of it is the
+// browser's word, good for ours only.
+export type Where = "here" | "elsewhere" | "unknown";
+type Told = { authenticatorAttachment?: string | null; response?: { getTransports?: () => string[] } };
+const ROAMS = ["usb", "nfc", "ble", "smart-card", "hybrid"];
+const transportsOf = (c: Told): string[] => {
+  try {
+    return [...(c.response?.getTransports?.() ?? [])];
+  } catch {
+    return [];
+  }
+};
+export function whereIs(cred: unknown): Where {
+  const c = (cred ?? {}) as Told;
+  if (c.authenticatorAttachment === "platform") return "here";
+  if (c.authenticatorAttachment === "cross-platform") return "elsewhere";
+  const by = transportsOf(c);
+  if (!by.length) return "unknown";
+  return by.every((t) => t === "internal") ? "here" : by.every((t) => ROAMS.includes(t)) ? "elsewhere" : "unknown";
+}
+// Only a computer is asked to keep its own: a phone or tablet is never refused one.
+export const isComputer = (ua: string, touchPoints: number) => ["Windows", "Mac", "Linux"].includes(systemOf(ua, touchPoints));
+
+// A passkey nothing answers to any more: whoever keeps it is told, where the browser can (5.1.10.2), so it isn't
+// offered again. One on a phone isn't reached.
+export function disown(credentialId: string): void {
+  try {
+    const api: { signalUnknownCredential?: (o: { rpId: string; credentialId: string }) => Promise<void> } = globalThis.PublicKeyCredential ?? {};
+    void api.signalUnknownCredential?.({ rpId: RP_ID, credentialId })?.catch(() => {});
+  } catch {}
+}
+
 const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
+
+type Hints = { hints: string[] }; // WebAuthn Level 3, 5.8.7: only what the browser offers first, never what it allows
 
 // The passkey's creation options: this site's RP ID, Face ID or Windows Hello required, ES256 only, no
 // attestation. The challenge is random: nothing checks a creation, only the assertions made with it later.
-export function createOptions(random: (n: number) => Uint8Array<ArrayBuffer> = (n) => crypto.getRandomValues(new Uint8Array(n))): CredentialCreationOptions {
+export function createOptions(random: (n: number) => Uint8Array<ArrayBuffer> = (n) => crypto.getRandomValues(new Uint8Array(n))): { publicKey: PublicKeyCredentialCreationOptions & Hints } {
   return {
     publicKey: {
       rp: { id: RP_ID, name: "Cain" },
@@ -214,14 +251,15 @@ export function createOptions(random: (n: number) => Uint8Array<ArrayBuffer> = (
       pubKeyCredParams: [{ type: "public-key", alg: COSE_ES256 }],
       authenticatorSelection: { authenticatorAttachment: "platform", residentKey: "preferred", userVerification: "required" },
       attestation: "none",
+      hints: ["client-device"],
       timeout: 120_000,
     },
   };
 }
 
-// Makes both keys, the enrollment signed by the device key, and posts it to /devices. The passkey is asked
-// for first, before any await, so Safari takes it as part of the tap. Nothing is kept unless the post went.
-export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
+// Makes the passkey. Asked for before any await, so Safari takes it as part of the tap. On a computer, one that went
+// to a phone or a security key is refused here, before anything is kept or posted.
+async function makePasskey(env: SetUpEnv): Promise<{ passkey: Enroll["passkey"]; here?: string[] }> {
   let cred: Credential | null;
   try {
     cred = await env.credentials.create(createOptions());
@@ -231,21 +269,22 @@ export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
   const pk = cred as (Credential & { rawId?: ArrayBuffer; response?: { getPublicKey?: () => ArrayBuffer | null } }) | null;
   const spki = pk?.response?.getPublicKey?.() ?? null;
   if (!pk?.rawId || !spki) throw new SetUpError("nopasskey");
-  const pair = (await crypto.subtle.generateKey(P256, false, ["sign", "verify"])) as CryptoKeyPair;
-  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
-  // The box key before the post: a browser that can't make it posts nothing, so the Pi never holds an
-  // enrollment for a device that kept nothing.
-  let box: CryptoKeyPair;
-  try {
-    box = await makeBoxPair();
-  } catch {
-    throw new SetUpError("other");
+  const id = toBase64url(new Uint8Array(pk.rawId));
+  const where = whereIs(pk);
+  if (where === "elsewhere" && isComputer(env.ua, env.touchPoints)) {
+    disown(id);
+    throw new SetUpError("elsewhere");
   }
+  return { passkey: { id, key: toBase64(new Uint8Array(spki)), alg: COSE_ES256 }, ...(where === "here" ? { here: transportsOf(pk as Told) } : {}) };
+}
+
+async function enrollWith(env: SetUpEnv, pair: CryptoKeyPair, passkey: Enroll["passkey"]) {
+  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
   const enroll: Enroll = {
     v: ANSWER_V,
     purpose: PURPOSE_ENROLL,
     device_key: toBase64(raw),
-    passkey: { id: toBase64url(new Uint8Array(pk.rawId)), key: toBase64(new Uint8Array(spki)), alg: COSE_ES256 },
+    passkey,
     browser: browserOf(env.ua, env.touchPoints, env.standalone),
     system: systemOf(env.ua, env.touchPoints),
     at: (env.now?.() ?? new Date()).toISOString(),
@@ -253,10 +292,35 @@ export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
   };
   const envelope: Envelope = { kind: "enroll", enroll, sig: await signWithDevice(pair.privateKey, bytesOf(enroll)) };
   if (envelopeProblem(envelope) !== null) throw new SetUpError("other");
-  const posted = await (env.post ?? ((p, e) => postEnvelope(p, e)))(DEVICES_PATH, envelope);
-  // With no answer home may have it: the device is kept, and its card says where that stands.
-  if (!posted.ok && posted.failure !== "unconfirmed" && posted.failure !== "offline") throw new SetUpError(posted.failure);
-  return { pair, id: await deviceIdOf(raw), credential: enroll.passkey.id, code: await enrollCode(enroll), made: enroll.at, box, ...(posted.ok ? {} : { enroll: envelope }) };
+  return { raw, enroll, envelope };
+}
+const post = (env: SetUpEnv, e: Envelope) => (env.post ?? ((p, x) => postEnvelope(p, x)))(DEVICES_PATH, e);
+// Why it surely didn't go. With no answer home may have it, so what was sent is kept, and its card says where that stands.
+const refusal = (p: Posted): Failure | null => (p.ok || p.failure === "unconfirmed" || p.failure === "offline" ? null : p.failure);
+
+// Makes both keys, the enrollment signed by the device key, and posts it to /devices. Nothing is kept unless the post
+// went.
+export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
+  const { passkey, here } = await makePasskey(env);
+  try {
+    const pair = (await crypto.subtle.generateKey(P256, false, ["sign", "verify"])) as CryptoKeyPair;
+    // The box key before the post: a browser that can't make it posts nothing, so the Pi never holds an
+    // enrollment for a device that kept nothing.
+    let box: CryptoKeyPair;
+    try {
+      box = await makeBoxPair();
+    } catch {
+      throw new SetUpError("other");
+    }
+    const { raw, enroll, envelope } = await enrollWith(env, pair, passkey);
+    const posted = await post(env, envelope);
+    const no = refusal(posted);
+    if (no) throw new SetUpError(no);
+    return { pair, id: await deviceIdOf(raw), credential: passkey.id, code: await enrollCode(enroll), made: enroll.at, box, ...(here ? { here } : {}), ...(posted.ok ? {} : { enroll: envelope }) };
+  } catch (e) {
+    disown(passkey.id);
+    throw e;
+  }
 }
 
 // --- a strong answer ----------------------------------------------------------------------------

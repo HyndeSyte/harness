@@ -628,6 +628,18 @@ describe("the real provider", () => {
     });
   });
 
+  test("set-up on a computer whose new key went to his phone: nothing kept or posted, and what to choose", async () => {
+    const spki = await crypto.subtle.exportKey("spki", ((await crypto.subtle.generateKey(P256, true, ["sign"])) as CryptoKeyPair).publicKey);
+    const create = jest.fn(async () => like<Credential>({ authenticatorAttachment: "cross-platform", rawId: new Uint8Array([9]).buffer, response: { getPublicKey: () => spki } }));
+    const save = jest.fn(async () => {});
+    live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} } }, boardOf());
+    await flush();
+    fireEvent.click(screen.getByTestId("answer-setup-go"));
+    await flush();
+    expect(text("answer-setup-error")).toBe("That key wasn't made on this computer, so it wasn't kept. Try again and choose Windows Hello, not your phone.");
+    expect([posts().length, save.mock.calls.length, !!screen.queryByTestId("answer-setup-go")]).toEqual([0, 0, true]);
+  });
+
   test("a stored key that is gone (Safari evicted it) offers set-up again", async () => {
     live({ ls: memoryStorage({ "cain-answers-device": "0123456789abcdef" }), store: { load: async () => null, save: async () => {}, clear: async () => {} } }, boardOf());
     await flush();

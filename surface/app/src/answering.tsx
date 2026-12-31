@@ -24,6 +24,7 @@ import {
   postEnvelope,
   readPending,
   strongEnvelope,
+  systemOf,
   writePending,
   type Enrollment,
   type Failure,
@@ -107,7 +108,9 @@ function moveFloor(ls: Storage | null, id: string) {
   if (floor.get() >= old) put(ls, OLD_FLOOR, null);
 }
 
-const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
+const KEYS: Partial<Record<string, string>> = { Windows: "Windows Hello", Mac: "Touch ID" };
+const ELSEWHERE = (key: string) => `That key wasn't made on this computer, so it wasn't kept. Try again and choose ${key}, not your phone.`;
+const SETUP_FAILED: Record<Exclude<SetUpError["failure"], "elsewhere">, string> = {
   cancelled: "Set-up was cancelled. Tap Set up this device to try again.",
   nopasskey: "This browser can't make a passkey here. Answer in Discord instead.",
   full: "The queue is full right now, so set-up didn't send. Try again in a while.",
@@ -281,7 +284,10 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
         setDevice(d);
         void (navigator as Navigator & { storage?: { persist?: () => Promise<boolean> } }).storage?.persist?.().catch(() => false);
       })
-      .catch((e) => setError(SETUP_FAILED[e instanceof SetUpError ? e.failure : "other"]))
+      .catch((e) => {
+        const f = e instanceof SetUpError ? e.failure : "other";
+        setError(f === "elsewhere" ? ELSEWHERE(KEYS[systemOf(env.ua, env.touchPoints)] ?? "this computer") : SETUP_FAILED[f]);
+      })
       .finally(() => setBusy(false));
   }, [busy, env, flag]);
 
