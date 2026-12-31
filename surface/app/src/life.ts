@@ -10,7 +10,7 @@ import { AREAS, saysSame, type Duty, type Life, type Step, type Thing } from "..
 import { unwritten } from "../../shared/act";
 import type { MailOwed, Matter } from "../../shared/mail";
 import { plusDays } from "./calendar";
-import type { AreaId } from "./look";
+import type { AreaId } from "./shapes";
 import { byLine, dayWord, sorted } from "./owed";
 import { word, words } from "./time";
 

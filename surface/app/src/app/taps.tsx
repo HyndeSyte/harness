@@ -15,7 +15,7 @@ import { useThings } from "../life-now";
 import { useLock } from "../lock";
 import { useLook } from "../look";
 
-// What he tapped here in the last month, newest first, each with its way back for as long as there is one. One on a
+// What he tapped here in the last month, and for a day what was turned down, newest first, each with its way back for as long as there is one. One on a
 // thing that is held back is here only while the lock is open; that there may be some is said the same way whether there are any or not. Each is named
 // only as its mark allows, open or not, and one that is short here is undone on its own sheet.
 export default function Taps() {
@@ -36,7 +36,7 @@ export default function Taps() {
     return `${day === today ? "today" : onDay(day, today)}, ${time}`;
   };
   return (
-    <Page finding={list.length ? "Your last taps" : "No taps to show"} sub={`On this device, in the last 30 days.${list.length ? " Each can be undone until something else is done to it." : ""}`} testID="taps-page">
+    <Page finding={list.length ? "Your last taps" : "No taps to show"} sub="Your taps on this device show here for a while." testID="taps-page">
       <View style={styles.list}>
         {list.map((r, i) => {
           const name = named(r), thing = things.find((t) => t.k === r.thing.k);

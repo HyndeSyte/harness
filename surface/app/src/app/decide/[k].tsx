@@ -35,7 +35,7 @@ export default function Decide() {
   if (!t) return <Page finding="This isn't here now" sub="It isn't in the newest list on this device." testID="decide">{null}</Page>;
   if (isLocked(t.a) && lock !== "open") return <LockedPage testID="decide" />;
   const today = todayAt(live.body, now);
-  const pick = picked(t, acts.all);
+  const pick = picked(t, acts.all, lock === "open");
   const head = pick ? { finding: `You picked: ${pick.name}`, sub: pick.q } : decideHead(t, today);
   const c = t.end ? undefined : t.choice;
   const whose = c ? [whoseLine(t), safeLine(t, today)].filter((l): l is string => !!l) : [];

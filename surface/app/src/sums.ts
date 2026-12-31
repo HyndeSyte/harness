@@ -18,7 +18,7 @@
 import type { Duty, Thing } from "../../shared/life";
 import { isDay } from "../../shared/sealed";
 import { bindDay, byDay, isAside, isOpen, restLine, type Cut, type One } from "./life";
-import type { AreaId } from "./look";
+import type { AreaId } from "./shapes";
 
 // All that is said of a thing without a mark, from its part of life alone.
 export const NO_NAME: Record<AreaId, string> = {

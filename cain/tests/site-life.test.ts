@@ -349,7 +349,7 @@ test("the list says taps are taken only while home takes them, the word alone se
   on = true;
   expect(await had()).toEqual([true, puts + 1]);
   expect(await had()).toEqual([true, puts + 1]);
-  expect(JSON.stringify(x.s.held)).not.toContain("acts");
+  expect(JSON.stringify({ ...x.s.held, ct: "" })).not.toContain("acts");   // all but the sealed part, where chance can spell it
   on = false;
   expect(await had()).toEqual([undefined, puts + 2]);
 });
