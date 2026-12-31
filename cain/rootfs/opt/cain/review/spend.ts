@@ -1,17 +1,16 @@
-// The month's spend file, read so that a damaged one is never taken for a zero. Shared by the runner (the only writer),
-// review.sh and the security watch; the way back to a file that counts is here too.
+// The month's spend file: a damaged one is never read as zero. Shared by the runner (the only writer), review.sh and the
+// security watch.
 import { readFileSync } from "node:fs";
 import { isRow } from "../guard.ts";
 import { SPEND_UNREAD } from "./core.ts";
 import type { DayLedger, Ledger } from "./runner.ts";
 
-// The last good copy: the runner writes it just before the file itself, so it is never behind it.
+// The last good copy, written just before the file itself, so never behind it.
 export const goodCopy = (file: string) => `${file}.good`;
 
 // A trial's money set aside and given back can round to a hair below zero: that isn't damage.
 const amount = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v > -0.01;
-// Read whole, as the runner writes it (months, or days, of seats with dollars and runs). undefined: no such file.
-// null: it is there and can't be counted from (as ../guard.ts, only "not there" may read as nothing spent).
+// Months (or days) of seats with dollars and runs. undefined: no such file. null: it is there and can't be counted from.
 export function readSpend(file: string): Ledger | null | undefined {
   let text: string;
   try { text = readFileSync(file, "utf8"); } catch (e: any) { return e?.code === "ENOENT" ? undefined : null; }
@@ -23,8 +22,7 @@ export function readSpend(file: string): Ledger | null | undefined {
 }
 
 // The spend file is damaged or gone: what the month has spent, or why that can't be said (a string). The day-by-day record
-// holds every day of the month and the good copy is never behind, so either is enough, and each seat gets the higher of
-// the two. With neither, it is a zero only when no file is there at all: a fresh install.
+// or the good copy is enough, and each seat gets the higher. With neither, it is zero only on a fresh install (no file).
 export function rebuilt(file: string, daysFile: string, month: string): Ledger | string {
   const files = [file, goodCopy(file), daysFile], read = files.map(readSpend), [, good, days] = read;
   const there = files.filter((_, i) => read[i] !== undefined);
@@ -40,8 +38,7 @@ export function rebuilt(file: string, daysFile: string, month: string): Ledger |
   }
   return l;
 }
-// A day-by-day record that is damaged or gone starts again from what the month has so far, set on its 1st, so it still
-// adds up to the whole month.
+// A damaged or missing day-by-day record starts again with the month so far on its 1st: it still adds up to the month.
 export const daysFrom = (seats: Ledger[string] | undefined, month: string): DayLedger =>
   seats ? { [`${month}-01`]: Object.fromEntries(Object.entries(seats).map(([s, r]) => [s, { usd: r!.usd, runs: r!.runs }])) } : {};
 // Said to him once: what has to go, and what the count starts from then.

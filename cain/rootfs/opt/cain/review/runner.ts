@@ -210,9 +210,8 @@ export class Runner {
   terms(): TermsText { return readTerms(this.cfg.termsFile); }
   month(): string { return this.now().toLocaleDateString("en-CA", { timeZone: this.cfg.tz }).slice(0, 7); }
   day(): string { return this.now().toLocaleDateString("en-CA", { timeZone: this.cfg.tz }); }
-  // The month's spend. One that can't be read is never a zero (spend.ts): it is put back at once, for the guard and
-  // review.sh too, or this throws a cap and nothing paid is sent. Only this process writes the file, and nothing is
-  // awaited between a read and its write, so two reviews that finish at once both count.
+  // The month's spend. One that can't be read is put back at once (spend.ts), or this throws a cap and nothing paid is
+  // sent. Only this process writes it, with no await between read and write, so two reviews ending at once both count.
   private spendSaid = "";
   ledger(): Ledger {
     const f = this.cfg.spendFile, main = readSpend(f);
@@ -235,7 +234,7 @@ export class Runner {
     throw new SeatError("cap", SPEND_UNREAD);
   }
   private ledgerOr(): Ledger | null { try { return this.ledger(); } catch { return null; } }
-  // The good copy first, so it is never behind the file; one that can't be written is not left there to be behind it.
+  // The good copy first; one that can't be written is removed, so it is never behind the file.
   private keepLedger(l: Ledger): void {
     const f = this.cfg.spendFile, text = JSON.stringify(l, null, 1);
     try { writeAtomic(goodCopy(f), text, true); } catch (e) {
