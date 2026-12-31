@@ -47,7 +47,7 @@ def test_the_twenty_first_change_within_an_hour_is_stopped_until_he_says_go_on(g
     go = g.buttons("Go on")[0]
     assert g.press(go)["press"] == "ok"
     assert g.seen_last().endswith("can change your calendar and answer invitations again. What it was stopped at wasn't done. "
-                                  "If its card is still open, tap it again; if not, say the change once more.")
+                                  "If its card is still open, its buttons work now. If not, say the change once more.")
     g.press(go)
     assert g.seen_last().endswith("isn't on that pause any more, so nothing changed.")
 
