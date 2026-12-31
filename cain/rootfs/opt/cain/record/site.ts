@@ -6,7 +6,8 @@
 //     closed when he ends the thing, put back when he takes that tap back.
 //   - A row that can't move with the thing (held, a commitment still out, moved since) stays as it is, and whoever has it
 //     is told. No row is ever lost, copied twice, or put over a newer one.
-//   - Taking a tap back restores only what it moved: a Done row goes only when it is the very one the tap wrote.
+//   - Taking a tap back names that tap's request, and restores only what the record says it moved, while the thing is as it
+//     left it: a Done row goes only when it is the very one the tap wrote.
 //   - What Cain is told names the item and the tap, never the thing's words.
 import { ACTS, type Act } from "../surface/shared/act.ts";
 import { closeRow, inDone, openAnyCase, putBack, shortDate, type Commitments, type Holds } from "./core.ts";
@@ -25,7 +26,7 @@ const ITEM_THING = /^P\d+$/;                            // one put off (L) or wi
 export type RowWas = { list: "open" | "later"; line: string; done?: string };
 // For taking a tap back: the thing's hash as it now stands, and that row.
 export type Tapped = { now: string; row?: RowWas };
-export type SiteOp = Extract<ThingOp, { item: string }> & { act: Act["act"]; at: string; row?: RowWas };
+export type SiteOp = Extract<ThingOp, { item: string }> & { act: Act["act"]; at: string; undoes?: string };   // undoes: the request of the tap it takes back
 
 export const siteSummary = (act: string) => `A tap on his site: ${act}`;
 
@@ -37,12 +38,8 @@ export function siteProblem(j: any): string | null {
   if (typeof o.at !== "string" || new Date(Date.parse(o.at) || 0).toISOString() !== o.at) return "site gives the tap's time";
   const odd = Object.keys(o.set ?? {}).find((k) => !SITE_SETS.includes(k));
   if (odd !== undefined) return `site can't set ${/^[A-Za-z]{1,20}$/.test(odd) ? odd : "that"}`;
-  if (o.act !== "undo" && (o.set?.end ?? "") !== (o.act === "done" || o.act === "gone" ? o.act : "")) return "site ends a thing by done or gone alone";
-  const r = o.row;
-  if (r === undefined) return null;
-  const line = (v: unknown) => typeof v === "string" && /^\|[^\u0000-\u001f\u007f\u2028\u2029]*\|\s*$/.test(v) && v.length <= 40_000;
-  if (o.act !== "undo" || !r || typeof r !== "object" || !["open", "later"].includes(r.list) || !line(r.line)
-    || (r.done !== undefined && !line(r.done))) return "site puts a row back only as it was, to take a tap back";
+  if (o.act !== "undo" && o.set?.end !== (o.act === "done" || o.act === "gone" ? o.act : o.act === "back" ? null : undefined)) return "site ends a thing by done or gone alone";
+  if (o.row !== undefined || (o.act === "undo" ? typeof o.undoes !== "string" || !SITE_ID.test(o.undoes) : o.undoes !== undefined)) return "site takes back one named tap, and sends no row";
   return null;
 }
 
@@ -54,8 +51,8 @@ export type SiteRows = {
   note?: string; tell?: string;                     // for the session that holds the item; for Cain
 };
 
-// The row that goes with a tap. store null: it can't be read.
-export function siteRows(o: SiteOp, pending: string | null, later: string | null, holds: Holds, store: Commitments | null, now: Date, tz: string): SiteRows {
+// The row that goes with a tap. row: what the tap it takes back moved. store null: it can't be read.
+export function siteRows(o: SiteOp, row: RowWas | undefined, pending: string | null, later: string | null, holds: Holds, store: Commitments | null, now: Date, tz: string): SiteRows {
   const id = o.item, h = holds[id], held = h ? ` ${id} is held by ${h.holder}.` : "";
   const open = openAnyCase(pending, id), off = laterRows(later)?.get(id);
   if (o.act === "take") return { tell: `Dane gave you ${id} with a tap on his site.${held} Read it in state/life.json and start on it.` };
@@ -74,10 +71,10 @@ export function siteRows(o: SiteOp, pending: string | null, later: string | null
   }
   if (o.act === "undo") {
     const said = `Dane took back his tap on ${id} on his site: it is as it was before.`, read = " Read it again before your next step on it.";
-    if (!o.row) return { tell: said + held + read, ...(h && h.holder !== "cain" ? { note: said + read } : {}) };
+    if (!row) return { tell: said + held + read, ...(h && h.holder !== "cain" ? { note: said + read } : {}) };
     if (!open.length && !off) {
-      const e = putBack(o.row.list === "open" ? pending : later, id, o.row);
-      if (e !== null) return { [o.row.list === "open" ? "pending" : "later"]: e, tell: said + read };
+      const e = putBack(row.list === "open" ? pending : later, id, row);
+      if (e !== null) return { [row.list === "open" ? "pending" : "later"]: e, tell: said + read };
     }
     return { tell: `${said} Its row had moved since, so it was left: put it right.` };
   }

@@ -21,16 +21,18 @@ const AT = T0.toISOString();
 const thingOf = (files: Files, id: string) => JSON.parse(files[F]!).things.find((t: any) => t.id === id);
 const request = (act: string, item: string, set: unknown, base: string, more = {}, id = "site-0123456789abcdef-1") =>
   ({ id, from: "site", kind: "change", summary: siteSummary(act), ops: [{ op: "thing", item, base, act, at: AT, set, ...more }] });
-const send = (req: unknown, files: Files, holds: Record<string, Hold> = {}): any => {
+const send = (req: unknown, files: Files, holds: Record<string, Hold> = {}, before?: (id: string) => any): any => {
   const r = parseRequest(JSON.stringify(req));
   if (r.error) return { state: "rejected", reason: r.error };
   const tree: Tree = { read: (p) => files[p] ?? null, sha: (p) => (files[p] !== undefined ? blobSha(files[p]!) : null) };
-  return plan(r.req!, tree, { at: T0, holds });
+  return plan(r.req!, tree, { at: T0, holds, before });
 };
 const tap = (act: string, item: string, set: unknown, files = FILES, more = {}, holds: Record<string, Hold> = {}) =>
   send(request(act, item, set, thingHash(thingOf(files, item)), more), files, holds);
-// Taking back the tap that left `out`.
-const undoOf = (item: string, out: any, files: Files, row = out.tapped.row) => send(request("undo", item, BACK, out.tapped.now, { row }), files);
+// Taking back the tap that left `out`: the keeper has its outcome under TAP, with the row it moved.
+const TAP = "site-0123456789abcdef-0";
+const undoOf = (item: string, out: any, files: Files, row = out.tapped.row) =>
+  send(request("undo", item, BACK, out.tapped.now, { undoes: TAP }), files, {}, (id) => (id === TAP ? { ...out, tapped: { ...out.tapped, row } } : undefined));
 const after = (files: Files, out: any): Files => ({ ...files, ...Object.fromEntries(out.writes) });
 const hold = (holder: string): Hold => ({ holder, for: "a chat", branches: [], taken: AT, renewed: AT });
 const rows = (text: string | undefined, id: string) => text!.split("\n").filter((l) => l.startsWith(`| ${id} `));
@@ -57,8 +59,10 @@ describe("what may be sent as his site", () => {
     "an end by another tap": { ...good, ops: [{ ...op, act: "take" }], summary: siteSummary("take") },
     "a done that ends nothing": { ...good, ops: [{ ...op, set: { who: "cain" } }] },
     "words of its own": { ...good, summary: "Fix the gate" },
-    "a row with a tap that takes nothing back": { ...good, ops: [{ ...op, row: { list: "open", line: "| P11 | x |" } }] },
-    "a row of two lines": { ...good, ops: [{ ...op, act: "undo", row: { list: "open", line: "| P11 |\n| P12 |" } }], summary: siteSummary("undo") },
+    "a null end by a tap that brings nothing back": { ...good, ops: [{ ...op, act: "take", set: { who: "cain", end: null } }], summary: siteSummary("take") },
+    "a row": { ...good, ops: [{ ...op, act: "undo", set: BACK, undoes: TAP, row: { list: "open", line: "| P11 | x |" } }], summary: siteSummary("undo") },
+    "a tap taken back that isn't named": { ...good, ops: [{ ...op, act: "undo", set: BACK }], summary: siteSummary("undo") },
+    "one taken back by another tap": { ...good, ops: [{ ...op, undoes: TAP }] },
   })) test(`never ${name}`, () => expect(send(bad, FILES)).toMatchObject({ state: "rejected" }));
   test("from anyone else the same op moves no row and tells nothing", () => {
     const out = send({ ...good, from: "cain" }, FILES);
@@ -67,14 +71,18 @@ describe("what may be sent as his site", () => {
   });
   test("a thing that changed or left the list since is a conflict for every tap, and its open row stays", () => {
     for (const [now, why] of [[[thing("P11", { next: "Ring them" })], "it changed since it was read"], [THINGS.slice(1), "it isn't in the list"]] as const)
-    for (const [act, set] of Object.entries({ done: DONE, gone: { end: "gone" }, later: { when: "later", back: "2026-12-01" }, take: { who: "cain" }, pick: { next: "x" }, back: BACK, undo: BACK }))
-      expect(send(request(act, "P11", set, op.base), { ...FILES, [F]: life([...now]) })).toEqual({ state: "conflict", reason: `thing P11: ${why}` });
+    for (const [act, set] of Object.entries({ done: DONE, gone: { end: "gone" }, later: { when: "later", back: "2026-12-01" }, take: { who: "cain" }, pick: { next: "x" }, back: { ...BACK, back: null }, undo: BACK }))
+      expect(send(request(act, "P11", set, op.base, act === "undo" ? { undoes: TAP } : {}), { ...FILES, [F]: life([...now]) }, {}, () => ({ tapped: { now: op.base } }))).toEqual({ state: "conflict", reason: `thing P11: ${why}` });
   });
   test("what a full list lets go for his tap is named to Cain, with a count of the rest", () => {
     const old = Array.from({ length: 25 }, (_, i) => thing(`N${100 + i}`, { end: "done", ended: "2026-01-05" }));
     const pad = (n: number) => life([thing("P11", { proof: "p".repeat(n) }), ...old]), tell = (over: number) => tap("pick", "P11", { next: "Ring" }, { ...FILES, [F]: pad(MAX_BYTES - pad(0).length + over) }).tell;
     expect(tell(0)).toEndWith("Tell him what his tap on P11 let go to make room, ended long ago: N100.");
     expect(tell(4000)).toMatch(/ago: N100, .*N119 and [1-5] more\.$/);
+    // All of them are in the outcome.
+    const all = tap("pick", "P11", { next: "Ring" }, { ...FILES, [F]: pad(MAX_BYTES - pad(0).length + 4000) }), left = JSON.parse(all.writes.get(F)).things.map((t: any) => t.id);
+    expect(all.dropped.length).toBeGreaterThan(20);
+    expect([...all.dropped, ...left].sort()).toEqual(["P11", ...old.map((t) => t.id)].sort());
   });
 });
 
@@ -142,6 +150,10 @@ describe("taking a tap back", () => {
       expect(u.tell).toContain("had moved since");
       expect(thingOf(after(files, u), "P11").end).toBeUndefined();
     }
+  });
+  test("only a tap the record knows, by what it left", () => {
+    const req = request("undo", "P11", BACK, out.tapped.now, { undoes: TAP });
+    for (const was of [undefined, { state: "conflict" }, { tapped: { ...out.tapped, now: "x" } }]) expect(send(req, now, {}, () => was)).toMatchObject({ state: "rejected" });
   });
   test("another item's row, or one of another shape, never goes in", () => {
     for (const line of ["| P99 | a | b | c | d | e | f |", "| P11 | short |"]) expect(undo(now, { ...out.tapped.row, line }).writes.has(P)).toBe(false);
@@ -213,6 +225,39 @@ describe("through the keeper", () => {
     rmSync(out, { recursive: true });
     cycle(r.cfg);
     expect([left(), r.outcome(req.id)?.state, r.states(req.id)]).toEqual([[], "done", ["done"]]);
+  }, 30_000);
+  test("an outcome that can't be read is written again from the record, and nothing is done or told twice", () => {
+    const r = rig(FILES as Record<string, string>), out = join(r.cfg.outcomes, `${req.id}.json`), cain = { ...req, id: "cain-0001", from: "cain" };
+    for (const x of [req, cain]) r.cain(x);
+    cycle(r.cfg);
+    const was = r.outcome(req.id), list = r.upstream(F);
+    for (const x of [req, cain]) {
+      writeFileSync(join(r.cfg.outcomes, `${x.id}.json`), JSON.stringify(was).slice(0, 40));
+      r.cain(x);
+    }
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(r.outcome(req.id)).toMatchObject({ state: "done", tapped: was.tapped, tell: was.tell });
+    expect([r.upstream(F), readdirSync(r.cfg.queue)]).toEqual([list, []]);
+    expect(r.outcome(cain.id)?.id).toBe(cain.id);
+    expect(r.relayed().match(/gave you P11/g)).toHaveLength(1);
+    expect(readdirSync(r.cfg.outcomes).sort()).toEqual([`${cain.id}.json`, `${req.id}.json`]);
+  }, 30_000);
+  test("a claimed request is never written over by another of its name", () => {
+    const r = rig(FILES as Record<string, string>), file = join(r.cfg.queue, `${req.id}.json`), claimed = join(r.cfg.queue, `${req.id}.taken.json`);
+    writeFileSync(claimed, JSON.stringify(req));
+    writeFileSync(file, JSON.stringify({ ...req, ops: [{ ...req.ops[0], set: { who: "me" } }] }));
+    cycle(r.cfg);
+    expect([JSON.parse(r.upstream(F)!).things[0].who, readdirSync(r.cfg.queue)]).toEqual(["cain", [`${req.id}.json`]]);
+    cycle(r.cfg);
+    expect([readdirSync(r.cfg.queue), r.states(req.id)]).toEqual([[], ["done"]]);
+  }, 30_000);
+  test("done and taken back, each by the record's own word", () => {
+    const r = rig(FILES as Record<string, string>), id = "site-0123456789abcdef-7", back = "site-0123456789abcdef-8";
+    r.cain(request("done", "P11", DONE, thingHash(THINGS[0]), {}, id));
+    cycle(r.cfg);
+    r.cain(request("undo", "P11", BACK, r.outcome(id).tapped.now, { undoes: id }, back));
+    cycle(r.cfg);
+    expect([r.outcome(back)?.state, rows(r.upstream(P)!, "P11"), r.upstream(F)]).toEqual(["done", rows(PENDING, "P11"), FILES[F]!]);
   }, 30_000);
   test("never from the inbox, by its name or by its ids", () => {
     const r = rig(FILES as Record<string, string>);
