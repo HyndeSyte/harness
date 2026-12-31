@@ -8,6 +8,7 @@ import { Screen } from "../components/Screen";
 import { T } from "../components/Text";
 import { useBoard } from "../data";
 import { AREA_LIST, fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, roadmap, roadmapLine, unwrittenLine } from "../model";
+import { AREA_NAMES } from "../life";
 import { useSheet } from "../sheet";
 import type { Item } from "../snapshot";
 import { SPACE, useTheme } from "../theme";
@@ -70,7 +71,7 @@ export default function Roadmap() {
             <View style={styles.rest}>
               <Fold id="areas" name="By part of life" count={AREA_LIST.length} what="pages">
                 {AREA_LIST.map((a) => (
-                  <LinkRow key={a.id} title={a.name} label={a.name} onPress={() => router.push(`/area/${a.id}`)} testID={`area-row-${a.id}`} />
+                  <LinkRow key={a.id} title={a.name} label={a.name} onPress={() => router.push(a.id in AREA_NAMES ? `/part/${a.id}` : `/area/${a.id}`)} testID={`area-row-${a.id}`} />
                 ))}
               </Fold>
             </View>
