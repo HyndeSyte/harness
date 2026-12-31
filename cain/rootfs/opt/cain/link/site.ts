@@ -333,8 +333,10 @@ export class SiteAnswers {
       const on = list.filter((x) => !(now - x.last_used > DEVICE_LAPSE_MS)).slice(0, DEVICES_MAX).filter((x) => typeof x.box === "string");
       boxes = known ? Object.fromEntries(on.map((x) => [x.id, x.box as string])) : null; ids = on.map((x) => x.id);
     } catch { this.log("his calendar, his open things and his home's readings couldn't be told his devices"); return; }
-    for (const [name, page] of [["his calendar", this.d.calendar], ["his open things", this.d.life], ["his home's readings", this.d.house]] as const)
-      try { page?.devices(boxes, ids); } catch { this.log(`${name} couldn't be told his devices`); }
+    for (const [name, page] of [["his calendar", this.d.calendar], ["his open things", this.d.life], ["his home's readings", this.d.house]] as const) {
+      const fault = () => this.log(`${name} couldn't be told his devices`);
+      try { const later: unknown = page?.devices(boxes, ids); if (later instanceof Promise) later.catch(fault); } catch { fault(); }
+    }
   }
   private boxes(): Record<string, string> {
     const boxes: Record<string, string> = {};

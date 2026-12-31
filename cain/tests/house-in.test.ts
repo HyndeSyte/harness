@@ -5,7 +5,8 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BODY_MAX, CORE, COUNTS_MS, FIVE_MS, FIVES_MAX, HOUSE_HEADER, HouseIn, houseKey, KEY_AGAIN_MS, openHouse, PAST_DAYS_MAX, type Post, POST_EVERY_MS, POST_MAX, POST_SKEW_MS, postOf } from "../rootfs/opt/cain/link/house-in";
+import { BODY_MAX, CORE, COUNTS_MS, FIVE_MS, FIVES_MAX, HOUSE_HEADER, HouseIn, houseKey, KEY_AGAIN_MS, openHouse, PAST_DAYS_MAX, type Post, POST_EVERY_MS, POST_MAX, POST_SKEW_MS, postOf, REFUSED_GAP_MS } from "../rootfs/opt/cain/link/house-in";
+import { READS_MAX } from "../rootfs/opt/cain/surface/shared/house";
 
 const NOW = Date.parse("2027-01-05T14:00:00Z"), MIN = 60_000, DAY = 86_400_000;
 const KEY = "k".repeat(43);
@@ -90,17 +91,27 @@ test("a secret that can't be read just now is asked for again, and nothing is ta
 
 test("posts that come and are all refused for 20 minutes, by a clock nobody sets, are told apart from silence; the next one taken ends it", async () => {
   const x = door(), wrong = { head: { [HOUSE_HEADER]: "x".repeat(43) } }, five = 5 * MIN;
-  // One refused, or others with long silences between, is no stream of them; nor is what comes from elsewhere.
-  for (const gap of [0, 3 * 3600_000, 21 * MIN]) { x.s.t += gap; await x.ask(wrong); expect(x.h.refusing()).toBe(false); }
+  // One refused, or others with silences between, is no stream of them; nor is what comes from elsewhere or to another path.
+  for (const gap of [0, 3 * 3600_000, 20 * MIN, ...Array(9).fill(12 * MIN)]) { x.s.t += gap; await x.ask(wrong); expect(x.h.refusedAt()).toBe(null); }
   x.s.t += DAY; for (let i = 0; i < 6; i++) { await x.ask({ ip: "192.0.2.7" }); await x.ask({ path: "/" }); x.s.t += five; }
-  expect(x.h.refusing()).toBe(false);
+  expect(x.h.refusedAt()).toBe(null);
   // Whatever each is refused for, and whatever the wall clock does.
   const bad = [wrong, { body: "{" }, { body: body([{ k: "gate", kind: "door", val: 1, at: iso(NOW) }]) }, { body: "x".repeat(POST_MAX + 1) }], is: boolean[] = [];
-  for (const o of [...bad, wrong]) { expect((await x.ask(o)).status).toBe(204); is.push(x.h.refusing()); x.s.t += five; x.s.now -= 3600_000; }
+  for (const o of [...bad, wrong]) { expect((await x.ask(o)).status).toBe(204); is.push(x.h.refusedAt() === x.s.t); x.s.t += five; x.s.now -= 3600_000; }
   expect(is).toEqual([false, false, false, false, true]);
-  x.s.t += DAY; await x.ask(wrong); expect(x.h.refusing()).toBe(true);
-  x.s.now = NOW; await x.ask(); expect([x.s.posts.length, x.h.refusing()]).toEqual([1, false]);
-  x.s.t += five; await x.ask(wrong); expect(x.h.refusing()).toBe(false);
+  // Silence after that leaves it as it was, at the time of the latest, and one more is the latest again.
+  const last = x.s.t - five; x.s.t += DAY; expect(x.h.refusedAt()).toBe(last); await x.ask(wrong); expect(x.h.refusedAt()).toBe(x.s.t);
+  x.s.now = NOW; await x.ask(); expect([x.s.posts.length, x.h.refusedAt()]).toEqual([1, null]);
+  x.s.t += five; await x.ask(wrong); expect(x.h.refusedAt()).toBe(null);
+});
+
+test("five refused over 20 minutes is the least that counts: not four, not five in less, not a burst and then silence", async () => {
+  const five = 5 * MIN, on = async (...gaps: number[]) => { const x = door(); for (const g of [0, ...gaps]) { x.s.t += g; await x.ask({ body: "{" }); } return x.h.refusedAt() !== null; };
+  expect([await on(five, five, five, five), await on(five, five, five, five - 1), await on(five, 10 * MIN, five), await on(five, 10 * MIN, five, five)]).toEqual([true, false, false, true]);
+  // The gap that one lost post leaves, and one longer.
+  expect([await on(REFUSED_GAP_MS, five, five, five), await on(REFUSED_GAP_MS + 1, five, five, five)]).toEqual([true, false]);
+  const burst = Array(30).fill(1000);
+  expect([await on(...burst), await on(...burst, 20 * MIN), await on(...Array(20).fill(MIN)), await on(...Array(19).fill(MIN))]).toEqual([false, false, true, false]);
 });
 
 test("a reading stamped well ahead of its own post is silent and counted, one a little ahead is as of the post", () => {
@@ -108,12 +119,13 @@ test("a reading stamped well ahead of its own post is silent and counted, one a 
   expect([p.wild, ...p.read.values()]).toEqual([1, { kind: "temp", val: 71.2, said: true, at: NOW, deg: "F" }, { kind: "unit", val: null, said: false, at: 0 }]);
 });
 
-test("256 KB at most, said or not", async () => {
+test("257 KB at most, said or not: the 256 K characters Home Assistant ends at, with a ° for each reading", async () => {
   const x = door(), pad = (n: number) => body() + " ".repeat(n - Buffer.byteLength(body()));
   const stream = (n: number) => new ReadableStream({ start(c) { for (let i = 0; i < n; i += 8192) c.enqueue(new Uint8Array(8192).fill(32)); c.close(); } });
   const ask = async (b: BodyInit, head: Record<string, string> = {}) => { x.s.t += POST_EVERY_MS; const n = x.s.posts.length; await x.ask({ body: b, head: { [HOUSE_HEADER]: KEY, ...head } }); return x.s.posts.length - n; };
   expect([await ask(pad(POST_MAX)), await ask(pad(POST_MAX + 1)), await ask(stream(POST_MAX * 4)), await ask(body(), { "content-length": String(POST_MAX + 1) })]).toEqual([1, 0, 0, 0]);
   expect(x.counts()).toBe("readings from his home not taken: 3 too long");
+  expect([256 * 1024 + READS_MAX <= POST_MAX, POST_MAX < BODY_MAX]).toEqual([true, true]);
 });
 
 test("only the one shape: each other thing refuses the whole post, and nothing of it is logged", async () => {
