@@ -13,6 +13,9 @@ What always holds:
 - one change to a card, and one day of it: a day of a repeat is bound to its series and its original start. Anything
   wider is answered in Discord (_one_day);
 - what came of a card is looked up before a tap's age or a second use (Change.came): those stop only a first write.
+
+What came of it (`end`) goes to his site with the App's own message about it: every word on a change he tapped yes to,
+the newest one standing, whatever restarted since. It is worked out from the message's own row each time it is sent.
 """
 from __future__ import annotations
 
@@ -36,6 +39,8 @@ CHECKING = ("sending", "settling", "unverified", "lapsed")     # calendar_change
 HELD = "Not taken: that card is being answered from his site right now. Nothing more was done."
 UNSIGNED = ("Not taken: on his site this card is answered only with Do it or Not now under his message, which his "
             "device signs. The card in Discord works as ever. Nothing changed.")
+IN_DISCORD = "Its buttons are on this message in Discord."
+END_MAX = 3000                    # characters of one entry his page takes (surface/shared/talk.ts ENTRY_TEXT_MAX)
 
 
 def typed_on_site(ledger, job_id: str) -> bool:
@@ -396,6 +401,44 @@ def offer(ledger, text: str, buttons, tz) -> dict | str | None:
             return {"kind": KIND, "id": f"{got[1]}-{_mark(*_kept(ledger, a))}", "strings": strings,
                     "answers": sorted(ANSWERS)}
     return None
+
+
+def _yes(ledger, column: str, value: str):
+    """The approval his yes to a change typed on his site was given with, by its proposal ("p.id") or its request
+    ("p.job_id"): the newest, or None."""
+    a = ledger.db.execute(
+        "SELECT a.nonce, a.consumed_at, p.id, p.params_json, p.job_id FROM approvals a JOIN proposals p ON "
+        f"p.id=a.proposal_id WHERE {column}=? AND p.effect_type=? AND a.outcome='approve' ORDER BY a.consumed_at DESC, "
+        "a.rowid DESC LIMIT 1", (value, effects.CALENDAR_CHANGE)).fetchone()
+    return a if a is not None and typed_on_site(ledger, a["job_id"]) else None
+
+
+def end(ledger, row) -> dict | None:
+    """For one of this App's own messages as it goes out: the change typed on his site it says the outcome of ("id", the
+    card he said yes on), its place ("n", later is newer), and the change in words when it isn't the first (`again`)."""
+    if row["kind"] != "reply" or not row["job_id"]:
+        return None
+    a = _yes(ledger, "p.job_id", row["job_id"])
+    if a is None or row["created_at"] < a["consumed_at"]:
+        return None
+    again = ledger.db.execute("SELECT 1 FROM outbox WHERE job_id=? AND kind='reply' AND id<? AND created_at>=? LIMIT 1",
+                              (row["job_id"], row["id"], a["consumed_at"])).fetchone() is not None
+    return {"id": a["nonce"], "n": row["id"], "again": again}
+
+
+def end_said(ledger, got: dict, text: str, buttons, site, tz) -> dict:
+    """`end` as the link takes it: with the message's own words, no button of it left unsaid."""
+    lines = [line.strip() for line in render.plain(text).splitlines() if line.strip()]
+    if got["again"]:
+        try:
+            lines += [f"The change was: {render.no_dashes(x)}" for x in _exact(ledger, _open(ledger.db, got["id"], ledger.now()), tz)]
+        except Unshown:
+            pass
+    if buttons and not site:
+        lines.append(IN_DISCORD)
+    said_ = "\n".join(lines)
+    return {"id": got["id"], "n": got["n"], "text": said_ if len(said_) <= END_MAX else
+            "What came of this change is too long to show here. It is on the App's message in Discord."}
 
 
 def refusal(ledger, press: dict, signed: bool = False) -> str:

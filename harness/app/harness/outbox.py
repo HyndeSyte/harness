@@ -844,11 +844,12 @@ class Outbox:
             except Exception as e:           # noqa: BLE001: its buttons then run out from their queueing, as before
                 log.warning("couldn't restart the school-runs card's expiry: %s", type(e).__name__)
         mark = self._mark(row)               # its key in the outward record (0.29.0)
+        end = self._end(row)
         try:
             # One operation, one id at the link across every retry, though the text may gain its
             # "Delayed" line: the row and when it was written (unique even if the database is new).
             mid = self._deliver(row["chat_id"], text, buttons, row["kind"], self._expires(binds),
-                                op=self._op(row), after=lead, mark=mark)
+                                op=self._op(row), after=lead, mark=mark, end=end)
         except ChatError as e:
             if row["kind"] == "quote" and e.code == 409:
                 # Round 1 of #117's review: the link can't say whether this part of his words went. It is never
@@ -883,7 +884,7 @@ class Outbox:
                                                         "said": e.description[:200], "template": bool(templated)})
             try:
                 mid = self._deliver(row["chat_id"], text, buttons, row["kind"], self._expires(binds), after=lead,
-                                    mark=mark)
+                                    mark=mark, end=end)
             except ChatError as e2:
                 again = refused_labels(e2)
                 if not again or templated:
@@ -899,7 +900,7 @@ class Outbox:
                                                             "second": True})
                 try:
                     mid = self._deliver(row["chat_id"], render.fit(self._template(row)), buttons, row["kind"],
-                                        self._expires(binds), after=lead, mark=mark)
+                                        self._expires(binds), after=lead, mark=mark, end=end)
                 except ChatError as e3:
                     self._failed(row, e3, attempt)
                     return False
@@ -1031,8 +1032,18 @@ class Outbox:
             log.warning("couldn't read which choices are ordinary (%s): every one stays strong", type(e).__name__)
             return []
 
+    def _end(self, row) -> dict | None:
+        """The change typed on his site this message says the outcome of (site_change.end), or None."""
+        try:
+            from . import site_change
+            return site_change.end(self.ledger, row)
+        except Exception as e:           # noqa: BLE001: the message goes without it, and is read in Discord
+            log.warning("couldn't tie a message to his site (%s)", type(e).__name__)
+            return None
+
     def _deliver(self, chat_id: int, text: str, buttons, kind: str | None = None,
-                 expires: str | None = None, op: str | None = None, after=None, mark: str | None = None) -> int:
+                 expires: str | None = None, op: str | None = None, after=None, mark: str | None = None,
+                 end: dict | None = None) -> int:
         """0.29.0: a row's send is noted in the outward record (outward.py) under `mark` (Outbox._mark: the row's own
         random token, never the link's operation id), before it goes and with its outcome. A row the record already
         shows sent is not sent again: its message id is answered from the record, as the link would for a repeated
@@ -1041,7 +1052,7 @@ class Outbox:
         unchanged."""
         rec = self.record if mark else None
         if rec is None:
-            return self._post(chat_id, text, buttons, kind, expires, op, after)
+            return self._post(chat_id, text, buttons, kind, expires, op, after, end)
         try:
             was, mid = rec.done(mark)
         except Exception as e:               # noqa: BLE001: not proof either way; it is sent as normal
@@ -1052,7 +1063,7 @@ class Outbox:
             return mid
         _note(rec, mark, "pending")
         try:
-            mid = self._post(chat_id, text, buttons, kind, expires, op, after)
+            mid = self._post(chat_id, text, buttons, kind, expires, op, after, end)
         except BaseException as e:
             try:
                 refused = (isinstance(e, ChatError) and not getattr(e, "retryable", True)
@@ -1068,7 +1079,7 @@ class Outbox:
         return mid
 
     def _post(self, chat_id: int, text: str, buttons, kind: str | None = None,
-              expires: str | None = None, op: str | None = None, after=None) -> int:
+              expires: str | None = None, op: str | None = None, after=None, end: dict | None = None) -> int:
         lapse = {"expires": expires} if expires else {}
         # Harness 0.27.1: what the card is (choices.card_role, from what its buttons do), for Cain's link to keep with
         # the message; his site's Needs you lists only the cards that ask him to choose (Cain 0.27.5).
@@ -1087,6 +1098,12 @@ class Outbox:
                 site = None
             if site:
                 lapse["site"] = site      # a change typed on his site: its strings and id, for his signed tap
+        if end:
+            from . import site_change
+            try:
+                lapse["end"] = site_change.end_said(self.ledger, end, text, buttons, lapse.get("site"), self.tz)
+            except Exception as e:           # noqa: BLE001: the message goes without it
+                log.warning("couldn't word a change's outcome for his site (%s)", type(e).__name__)
         if op:
             lapse["op"] = op
         if after is not None:

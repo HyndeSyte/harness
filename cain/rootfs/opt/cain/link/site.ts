@@ -248,6 +248,8 @@ export interface LinkSide {
   siteReply?: (text: string, replyTo: string, nonce: string) => Promise<void>;
   // The cards he may answer on his site with a signed tap (core.ts siteOffers).
   siteOffers?: () => { message: string; offer: Offer }[];
+  // What came of the changes he typed there (core.ts siteEnds).
+  siteEnds?: () => { message: string; at: number; text: string; offer?: Offer }[];
 }
 // A tap the calendar App says nothing of this long is asked about no more: he is told that it isn't known.
 export const TAP_KEEP_MS = 24 * 3600_000;
@@ -307,7 +309,7 @@ export class SiteAnswers {
     try { this.d.store.saveSite(next); } catch (e) { this.log(`couldn't write site.json: ${String(e).slice(0, 80)}`); }
   }
   // A card he can answer there came, or was answered or closed: his talk too, at once.
-  refresh(): void { if (this.offered !== undefined && canonical([...this.openOffers()]) !== this.offered) void this.talkRefresh().catch(() => {}); else this.write(); }
+  refresh(): void { if (this.offered !== undefined && canonical(this.standing()) !== this.offered) void this.talkRefresh().catch(() => {}); else this.write(); }
   // After a save of the link's records: one write half a second later (several saves, one write).
   soon(): void {
     if (this.soonTimer) return;
@@ -1112,21 +1114,35 @@ export class SiteAnswers {
 
   // Whether a Discord id is the copy of a message of his from the site (core.ts siteSaid).
   // Each open card he may answer here is an entry of Cain's with its offer; once it is answered or closed, only words.
-  private offers(f: TalkFile): void {
-    const open = this.openOffers();
-    this.offered = canonical([...open]);
+  // What came of the change takes the place of its card's words, in the same entry; one no longer kept comes back at its own
+  // time, so it leaves his talk when anything of that age does.
+  private offers(f: TalkFile): boolean {
+    const open = this.openOffers(), ends = this.d.link.siteEnds?.() ?? [];
+    this.offered = canonical(this.standing(open));
+    let changed = false;
+    for (const x of ends) {
+      const e = f.entries.find((e) => e.id === x.message);
+      if (e?.from === "cain") { changed ||= e.text !== x.text; e.text = x.text; }
+      else if (!e) {
+        const next = f.entries.findIndex((e) => Date.parse(e.at) > x.at);
+        f.entries.splice(next < 0 ? f.entries.length : next, 0, { id: x.message, from: "cain", at: new Date(x.at).toISOString(), about: null, text: x.text, nonce: null, key: newContentKey() });
+      }
+    }
     for (const e of f.entries) if (e.offer && !open.has(e.id)) delete e.offer;
     for (const [id, offer] of open) {
       const e = f.entries.find((x) => x.id === id);
       if (e?.from === "cain") e.offer = offer;
       else if (!e) f.entries.push({ id, from: "cain", at: atAfter(f, this.d.now()), about: null, text: offer.strings[0], nonce: null, key: newContentKey(), offer });
     }
+    return changed;
   }
+  // The open offers and the outcomes his talk shows now, to see when either changed.
+  private standing(open = this.openOffers()): unknown { return [[...open], (this.d.link.siteEnds?.() ?? []).map((x) => [x.message, x.text])]; }
   private offered: string | undefined;
   private answered = new Set<string>();   // cards with a tap at the calendar App, or taken (handTap)
   private openOffers(): Map<string, Offer> {
     const open = new Map<string, Offer>(), up = new Set<string>();
-    for (const o of this.d.link.siteOffers?.() ?? []) {
+    for (const o of [...(this.d.link.siteOffers?.() ?? []), ...(this.d.link.siteEnds?.() ?? []).flatMap((x) => (x.offer ? [{ message: x.message, offer: x.offer }] : []))]) {
       const offer = offerOf(o.offer);
       if (!offer) { this.log("a card's offer for his site isn't one; left out"); continue; }
       up.add(`${offer.kind}:${offer.id}`);
@@ -1146,10 +1162,10 @@ export class SiteAnswers {
         if (!k) { this.sealed = null; return; }
         const f = this.thread();
         const n = f.entries.length;
-        this.offers(f);
+        const ended = this.offers(f);
         pruneTalk(f, this.d.now());
         const r = await sealTalk(k.priv, k.inbox, f, this.boxes());
-        if (r.changed || f.entries.length !== n) this.d.store.talk.save(f);
+        if (r.changed || ended || f.entries.length !== n) this.d.store.talk.save(f);
         this.sealed = r.talk;
       } catch (e) { this.log(`couldn't seal the thread for his site: ${String(e).slice(0, 80)}`); }
     });
