@@ -16,7 +16,7 @@
 // - It goes only if the device is still his at that moment (`still`). Once filed it is taken back only while the
 //   keeper hasn't claimed it (record/site.ts takenName): a claimed one is waited for, and its end stands and can be undone.
 // - Nothing logged holds a word or an id of the thing: only the act's name and how it ended.
-import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { type Outcome } from "../record/core";
@@ -31,6 +31,7 @@ import { asSent, keyOf, listOf } from "./life";
 
 export const ACT_TRIES = 3;                          // times the thing is read again after the file moved under a try
 export const ACT_WAIT_MS = 12_000;                   // how long one go waits for the keeper: it looks every 2 seconds
+export const ACT_ROUND_MS = 5_000;                   // after a wait with no word, the next taps of that round only look
 export const ACT_READ_MS = 10 * 60_000;              // a list that can't be read this long ends the tap
 export const ACT_KEEP_MS = 24 * 3600_000;            // and so does a keeper that hasn't taken it from its queue in a day
 
@@ -64,7 +65,12 @@ const same = (a: unknown, b: unknown) => canonical(a ?? null) === canonical(b ??
 
 export class SiteActs {
   private begun: number;                             // when this run began
-  constructor(private d: ActDeps) { this.begun = d.now(); }
+  private quiet = -Infinity;                         // when a wait last ended with no word
+  constructor(private d: ActDeps) {
+    this.begun = d.now();
+    // What a stop left half filed: the keeper never reads these, and their taps are filed again.
+    try { for (const n of readdirSync(d.queue)) if (/^\.site-[0-9a-f]{16}$/.test(n)) unlinkSync(join(d.queue, n)); } catch { /* the next start */ }
+  }
   get path() { return join(this.d.dir, "acts.json"); }
 
   private load(): Record<string, Kept> {
@@ -179,10 +185,14 @@ export class SiteActs {
       renameSync(tmp, file);
       filed = true;
     }
-    for (let left = ACT_WAIT_MS; ; left -= 250) {
+    const wait = Math.abs(this.d.now() - this.quiet) < ACT_ROUND_MS ? 0 : ACT_WAIT_MS;
+    for (let left = wait; ; left -= 250) {
       const o = over() ? this.takeBack(file, r.id, filed) : this.said(r.id);
       if (o && o !== "unread") return o;
-      if (left <= 0) return late() && this.d.now() - this.begun >= ACT_READ_MS ? "lost" : null;
+      if (left <= 0) {
+        this.quiet = this.d.now();
+        return late() && this.quiet - this.begun >= ACT_READ_MS ? "lost" : null;
+      }
       await this.d.sleep(250);
     }
   }

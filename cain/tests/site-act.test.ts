@@ -7,7 +7,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SiteActs, ACT_KEEP_MS, ACT_READ_MS } from "../rootfs/opt/cain/link/act";
+import { SiteActs, ACT_KEEP_MS, ACT_READ_MS, ACT_WAIT_MS } from "../rootfs/opt/cain/link/act";
 import { asSent, keyOf, listOf } from "../rootfs/opt/cain/link/life";
 import { SiteAnswers, SiteStore, siteWhy, TAP_NOT_SENDER } from "../rootfs/opt/cain/link/site";
 import { cycle } from "../rootfs/opt/cain/record/main";
@@ -47,16 +47,17 @@ async function home(things: { id: string }[] = THINGS) {
   const h = {
     now: T0.getTime(), logs: [] as string[], relays: [] as string[], lists: 0, posts: 0, entries: [] as { seq: number; received: string; body: unknown }[],
     keeper: true, hide: false, seq: 1_700_000_000_000,
+    slept: 0, alarms: [] as string[],
     pause: (() => {}) as () => void,                  // run once at the first wait for the keeper
   };
   const store = new SiteStore(dir), file = () => readFileSync(join(r.cfg.dir, F), "utf8");
   const start = () => {
     const acts = new SiteActs({ dir, queue: r.cfg.queue, outcomes: r.cfg.outcomes, read: () => (h.hide ? null : file()), keep: () => store.key(), now: () => h.now,
-      sleep: async () => { const p = h.pause; h.pause = () => {}; p(); r.at(new Date(h.now)); if (h.keeper && queued().length) cycle(r.cfg); },
+      sleep: async () => { h.slept++; const p = h.pause; h.pause = () => {}; p(); r.at(new Date(h.now)); if (h.keeper && queued().length) cycle(r.cfg); },
       tell: (l) => h.relays.push(l), sent: () => { h.lists++; }, log: (l) => h.logs.push(l) });
     return new SiteAnswers({
       link: { siteTap: async () => { throw new Error("no"); }, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { h.posts++; throw new Error("no post for a tap"); } },
-      load: () => ({ cards: {}, messages: {} }) as any, store, now: () => h.now, log: (l) => h.logs.push(l), act: (t, f, s) => acts.take(t, f, s),
+      alarm: (why: string) => { h.alarms.push(why); }, load: () => ({ cards: {}, messages: {} }) as any, store, now: () => h.now, log: (l) => h.logs.push(l), act: (t, f, s) => acts.take(t, f, s),
       tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), folder: () => {},
       fetch: (async (url: unknown, init: { body: string }) => {
         const u = new URL(String(url));
@@ -512,6 +513,24 @@ describe("no word is lost, and none is said that isn't so", () => {
     rmSync(join(t.dir, "acts.json.tmp"), { recursive: true });
     await again(t); await again(t);
     expect([t.said(n), t.h.relays.length]).toEqual(["applied", 1]);
+  }, 60_000);
+  test("several taps and no keeper: one wait for all of them, and one alarm that says a tap", async () => {
+    const t = await home(), d = await t.pin();
+    t.h.keeper = false;
+    for (const id of ["P11", "L001", "N7"]) await t.send(d, await t.sign(d, { act: "gone" }, id));
+    await t.tick();
+    expect([t.queued().length, t.h.slept]).toEqual([3, ACT_WAIT_MS / 250]);
+    await again(t); await again(t);
+    expect(t.h.alarms).toEqual(["a tap on your site isn't confirmed yet; it is looked at again"]);
+    t.h.keeper = true;
+    await again(t); await again(t);
+    expect(["P11", "L001", "N7"].map((id) => t.thing(id).end)).toEqual(["gone", "gone", "gone"]);
+  }, 60_000);
+  test("what a stop left half filed is cleared at the start, and nothing else is", async () => {
+    const t = await home(), q = t.r.cfg.queue, mine = `.site-${"0a".repeat(8)}`;
+    for (const n of [mine, ".site-note", "other.txt"]) writeFileSync(join(q, n), "{");
+    t.restart();
+    expect([mine, ".site-note", "other.txt"].map((n) => existsSync(join(q, n)))).toEqual([false, true, true]);
   }, 60_000);
 });
 

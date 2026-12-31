@@ -30,7 +30,7 @@
 // Review round 1 of 0.30.0: a message Cain's session has had ANSWER_WAIT_MS with no answer threaded to it reminds Cain once,
 // naming the copy's id to reply to, and his site says so; none ANSWER_WAIT_MS after that raises the alarm once (answerWatch).
 // A reply with no reply_to still never joins.
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { basename, join } from "node:path";
 import {
@@ -121,7 +121,8 @@ export interface Tokens { id: string; secret: string; token: string }
 function writeSecret(path: string, text: string | Uint8Array): void {
   const tmp = `${path}.tmp`;
   rmSync(tmp, { force: true });
-  writeFileSync(tmp, text, { mode: 0o600 });
+  const fd = openSync(tmp, "wx", 0o600);
+  try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }   // whole on disk before it takes the name
   chmodSync(tmp, 0o600);
   renameSync(tmp, path);
 }
@@ -733,12 +734,12 @@ export class SiteAnswers {
     if (st.nonces[key] !== undefined && !resumed) return "done";
     if (mark !== undefined && !resumed) { this.log(`entry ${seq} (${what}) reuses the nonce of a message being posted; dropped`); return "done"; }
     const refuse = (state: "refused" | "expired", why: string): "done" => {
+      if (b.kind === "message") this.record({ nonce: body.nonce, state, why });   // before its nonce is spent, as in settleAct
+      else this.log(`a box note was ${state} (${why})`);                          // a box note is settled quietly
       const s = this.d.store.state();
       s.nonces[key] = this.d.now();
       if (s.posting) delete s.posting[key];
       this.d.store.saveState(s);
-      if (b.kind === "message") this.record({ nonce: body.nonce, state, why });   // a box note is settled quietly
-      else this.log(`a box note was ${state} (${why})`);
       return "done";
     };
     // Called only straight after a recheck said "lapsed", with no wait between; removeLapsed checks the row once more.
@@ -953,14 +954,14 @@ export class SiteAnswers {
       // delivered, since the calendar App may act on it or have acted. Only the App's word, or TAP_KEEP_MS, ends it (handTap).
       if (tapWaits(st.posting?.[key]) || st.posting?.[key]?.act) { wait(); continue; }
       if (tries < TALK_TRIES_MAX || st.posting?.[key]?.kept) { wait(); continue; }
-      // Past its last try: settled for good. Its nonce is spent and the result shows on his site.
+      // Past its last try: settled for good. The result shows on his site and its nonce is spent.
+      const body = s.env.kind === "message" ? s.env.message : s.env.box;
+      this.log(`a message from his site couldn't be delivered after ${tries} tries (${this.failWhy.slice(0, 80)}); settled as not delivered`);
+      if (s.env.kind === "message") this.record({ nonce: body.nonce, state: "refused", why: UNDELIVERED });
       st.stuck = stuck;
       st.nonces[key] = now;
       if (st.posting) delete st.posting[key];
       this.d.store.saveState(st);
-      const body = s.env.kind === "message" ? s.env.message : s.env.box;
-      this.log(`a message from his site couldn't be delivered after ${tries} tries (${this.failWhy.slice(0, 80)}); settled as not delivered`);
-      if (s.env.kind === "message") this.record({ nonce: body.nonce, state: "refused", why: UNDELIVERED });
     }
     this.stuckAlarm();
   }
@@ -970,9 +971,9 @@ export class SiteAnswers {
     // One his session hasn't taken: posted and dropped, but with no receipt from the broker.
     try { long = this.thread().entries.some((e) => !!e.drop && !e.got && now - (e.posted ?? now) >= ALARM_AFTER_MS); } catch { /* thread() raised its own */ }
     // A tap in his DM waits only for the calendar App's word, and may have been acted on: never said as not delivered.
-    let tap = false;
+    let tap = false, list = false;                     // list: a tap on his list, which waits for the record keeper
     const st = this.d.store.state();
-    for (const [k, s] of Object.entries(st.stuck ?? {})) if (now - s.first >= ALARM_AFTER_MS) { if (tapWaits(st.posting?.[k])) tap = true; else long = true; }
+    for (const [k, s] of Object.entries(st.stuck ?? {})) if (now - s.first >= ALARM_AFTER_MS) { if (st.posting?.[k]?.act) tap = list = true; else if (tapWaits(st.posting?.[k])) tap = true; else long = true; }
     // His messages and Cain's answers apart: the alarm goes once as each gets stuck, saying all that is stuck then, never
     // again because one of them recovered, and clears once none is. All together fit notice.sh's 160 characters.
     // An answer's wait counts only while the thread reads: until then nobody can tell that it is for his site, and
@@ -981,6 +982,7 @@ export class SiteAnswers {
     const due = [long && "message", tap && "tap", answer && "answer"].filter((c): c is string => !!c);
     const why = [long && tap ? "a message to Cain and a tap on your site aren't confirmed; both are tried again"
       : long ? "a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again"
+      : list ? "a tap on your site isn't confirmed yet; it is looked at again"
       : tap && "a tap on your site isn't confirmed yet; your calendar shows it once it's done",
       answer && "an answer from Cain couldn't be put on your site; look in Discord"].filter(Boolean).join("; ");
     const was = this.stuckAlarmed;
