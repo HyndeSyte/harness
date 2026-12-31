@@ -1,7 +1,7 @@
 import { ACT_SAID } from "../../shared/act";
 import type { Life, Thing } from "../../shared/life";
 import { makeBoxPair, rawOf } from "../../shared/talk";
-import { ACT_KEY, ActKeep, type ActDeps, atCap, backTo, canUndo, changed, forgetActs, GONE_KEY, NO_WORD, NOT_SENT, overlaid, type Sent, SENDS_MAX, toldNone } from "../src/act-keep";
+import { ACT_KEY, ActKeep, type ActDeps, atCap, canUndo, changed, forgetActs, GONE_KEY, NO_WORD, NOT_SENT, overlaid, type Sent, SENDS_MAX, toldNone } from "../src/act-keep";
 import { tapLine } from "../src/act-say";
 import type { AnswerResult } from "../src/snapshot";
 
@@ -88,7 +88,7 @@ describe("one name for life", () => {
       await p.look();
     }
     expect([new Set(t.w.posts).size, p.list()[0].sends.map((s) => s.m), atCap(p.list()[0])]).toEqual([SENDS_MAX, t.w.posts, true]);
-    expect(tapLine(p.list()[0], p.list(), t.w.now, "2026-10-02")).toBe("Sent many times with no word from Cain yet. It is kept here, and no more copies go.");
+    expect(tapLine(p.list()[0], p.list(), t.w.now, "2026-10-02")).toBe("No word from Cain after many tries. It is kept here.");
     expect(p.due()).toBe(r.at + 7 * DAY);
     // Home's word for the oldest of them is still his.
     await p.heard([word(t.w.posts[0], "applied")]);
@@ -321,15 +321,15 @@ describe("what home did, on a list that is still older", () => {
   });
 });
 
-test("a mark stays over a step he did, and comes off with other words, by a tap or by its undo", () => {
+test("a mark stays over a step he did and over a tap that changes no word, and comes off with other words", () => {
   const marked = (over: object = {}) => ({ ...thing(), who: "me", next: "Call", shows: "all", ...over }) as Thing;
   const choice = { q: "Which?", opts: [{ t: "Small" }, { t: "Big" }] };
-  const day = "2026-10-01", to = (t: Thing, on: Parameters<typeof changed>[1]) => { const then = changed(t, on, day); return [then.shows, backTo(t, then).shows]; };
-  expect(to(marked(), { act: "step" })).toEqual(["all", undefined]);
-  expect(to(marked({ choice }), { act: "pick", pick: "0" })).toEqual([undefined, undefined]);
-  expect([to(marked(), { act: "done" }), to(marked(), { act: "later", day: "2026-10-03" })]).toEqual([["all", "all"], ["all", "all"]]);
-  const t = marked(), { shows: _, ...bare } = t;
-  expect(backTo(t, changed(t, { act: "step" }, day))).toEqual(bare);
+  const to = (t: Thing, on: Parameters<typeof changed>[1]) => changed(t, on, "2026-10-01").shows;
+  expect(to(marked(), { act: "step" })).toBe("all");
+  expect(to(marked({ choice }), { act: "pick", pick: "0" })).toBeUndefined();
+  expect([to(marked(), { act: "done" }), to(marked(), { act: "later", day: "2026-10-03" }), to(marked({ choice }), { act: "pick", pick: "none" })]).toEqual(["all", "all", "all"]);
+  // Cain takes it: nobody it waited on is named any more, and where nobody was, no word of it changed.
+  expect([to(marked({ can: "Call" }), { act: "take" }), to(marked({ who: "wait", whom: "The shop", can: "Call" }), { act: "take" })]).toEqual(["all", undefined]);
 });
 
 test("none of these holds until Cain changes it, he undoes it, or a last day is two days off", async () => {
