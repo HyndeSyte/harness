@@ -64,7 +64,7 @@ export type SiteRows = {
 
 // The row that goes with a tap. req: its request. row: what the tap it takes back moved. store null: it can't be read.
 // was: the thing before the tap.
-export function siteRows(o: SiteOp, req: string, row: RowWas | undefined, pending: string | null, later: string | null, holds: Holds, store: Commitments | null, now: Date, tz: string, was?: { next?: unknown; mine?: unknown }): SiteRows {
+export function siteRows(o: SiteOp, req: string, row: RowWas | undefined, pending: string | null, later: string | null, holds: Holds, store: Commitments | null, now: Date, tz: string, was?: { id: unknown; next?: unknown; mine?: unknown }): SiteRows {
   const id = o.item, h = holds[id], held = h ? ` ${id} is held by ${h.holder}.` : "";
   const open = openAnyCase(pending, id), off = laterRows(later)?.get(id);
   if (o.act === "take") return { tell: `Dane gave you ${id} with a tap on his site.${held} Read it in state/life.json and start on it.` };
