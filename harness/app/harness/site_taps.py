@@ -332,9 +332,9 @@ class Taps:
         except DiscordError:
             return "I couldn't read your thumbs up for that device in Discord"
 
-    def tell(self, send: Callable[[str], object]) -> None:
+    def tell(self, send: Callable[..., object], button: Callable[[str], object] | None = None) -> None:
         """Each turn: this App's own lines, once their taps are settled, each kept until Discord took it. `late` hears
-        whether any has waited LATE."""
+        whether any has waited LATE. `button`: what goes under the line of this device (site_guard.Guard.button)."""
         wrote, now, left = self._wrote, self.ledger.now(), []
         if wrote == self._read or now < self._next:
             return
@@ -348,7 +348,7 @@ class Taps:
                     continue                                 # settled just now with nothing done: its line went with that
                 if (had is None or had.word in SAID) and now >= self._next:
                     if key not in self._sent:
-                        send(kept["text"])
+                        send(kept["text"], *([button(key.split(":")[1])] if button else []))
                         self._sent.add(key)
                     with self.ledger.tx() as db:
                         db.execute("DELETE FROM meta WHERE key=?", (key,))

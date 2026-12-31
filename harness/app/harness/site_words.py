@@ -60,10 +60,11 @@ def code(device: str) -> str:
 
 def ask_text(s: Signed) -> str:
     # The ID leads: it is the one thing here his device vouches for. The label is the link's word, said as such.
-    return (f"This device's ID: {code(s.device)}. A device wants its taps on your site to count as yours (your site "
-            f"says it is {s.label}). Give this a thumbs up only if \"This device's ID\" under the message box on your "
-            "screen now shows exactly these characters: it lets what is tapped on that device act for you, on your own "
-            "calendar too. A different ID, or not you: leave this alone.")
+    # And it says what a thumbs up gives: this is the one choice of which device may change his calendar (site_guard.py).
+    return (f"This device's ID: {code(s.device)}. Let this device change your calendar from your site? Your site says it "
+            f"is {s.label}. A thumbs up lets a tap on it add, move and remove events and answer invitations, until you "
+            "remove it. Give it only if \"This device's ID\" under the message box on its screen now shows exactly these "
+            "characters. A different ID, or not you: leave this alone.")
 
 
 def told_text(mark: dict, what: str) -> str:
@@ -78,7 +79,7 @@ def told_text(mark: dict, what: str) -> str:
 class Devices:
     """This App's own list of the devices that may change his calendar from his site, in the ledger's meta:
     site_device:<id> = {"key", "state": "asked" | "listed" | "removed", "ask": the message asking, "text": its
-    words, "at": when it was asked, or his thumbs up was found taken off, "quiet": once either happened to it, when a
+    words, "label", "at": when it was asked, or his thumbs up was found taken off, "quiet": once either happened to it, when a
     new message may go}. "removed": the link said the device isn't added at his site. The row stays, so
     the key is still his and nothing else can take its place, and it counts for nothing until his thumbs up on a
     NEW message: the first goes at once, so a slip costs him nothing, and the next ASK_REMOVED after it, however
@@ -182,7 +183,7 @@ class Devices:
                 self.ledger.set_meta("site_device_asked", now.isoformat(), db)
             self.ledger.set_meta(f"site_device:{s.device}", json.dumps(
                 {"key": s.key, "state": "asked", "ask": str(sent["id"]), "text": text, "at": now.isoformat(),
-                 **quiet}), db)
+                 "label": s.label, **quiet}), db)
             self.ledger.event("site_device_asked", {"device": s.device}, db=db)
         return False
 

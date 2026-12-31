@@ -34,7 +34,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
-               handover, policy, provenance, render, rules, scrub, site_change, site_taps, site_words, vault, waiting,
+               handover, policy, provenance, render, rules, scrub, site_change, site_guard, site_taps, site_words, vault, waiting,
                watch, words_match)
 from .calendar_change import CalendarChange
 from .sync_model import Issue
@@ -203,6 +203,11 @@ class Controller:
         self.site_taps.kinds[site_change.UNDO] = site_change.Undo(
             self.ledger, lambda p: self._press_inner(SimpleNamespace(journaled=False), p, signed=True),
             lambda: ZoneInfo(self.config.timezone))
+        # When a device stops being able to change his calendar from there: his button in Discord, or a pause.
+        self.site_guard = site_guard.Guard(
+            self.ledger, lambda: self.config.owner_user_id,
+            lambda text, rows: self.discord.api.send(self.discord.dm(), text, rows),
+            lambda card: self.discord_chat.edit_reply_markup(self.config.owner_user_id, card, None))
         # The mutual watch on Cain's add-on (watch.py, set by __main__), and the last
         # thing Cain's link said about itself, for the settings page.
         self.cain_watch = None
@@ -523,9 +528,13 @@ class Controller:
             self.calendar_change.touched = False
         if self.discord is not None and not self.ledger.fenced:
             try:
-                self.site_taps.tell(lambda text: self.discord.api.send(self.discord.dm(), text))
+                self.site_taps.tell(self.site_guard.send, self.site_guard.button)
             except Exception as e:                       # noqa: BLE001: tried again next turn; the turn goes on
                 log.error("the lines about taps on his site couldn't be looked at: %s", type(e).__name__)
+            try:
+                self.site_guard.tick()
+            except Exception as e:                       # noqa: BLE001: the same
+                log.error("the devices on his site couldn't be looked at: %s", type(e).__name__)
         self._announce_settings()
         self._beat()
         if self.calendar is not None:
@@ -3262,6 +3271,9 @@ class Controller:
         self.callbacks.site_said = ""          # review round 4: cleared at the start of each press, nothing carried over
         if not cid.startswith(DISCORD_PREFIX):
             return None, ""
+        took = self.site_guard.press(p)        # before anything a stop holds up: removing a device always works
+        if took:
+            return took
         no = site_change.refusal(self.ledger, p, signed)
         if no:
             return "refused", no
@@ -3455,6 +3467,8 @@ class Controller:
                     self.ledger.set_meta(f"job_parts:{root}", json.dumps(parts + [job_id]), db)
             if flags:
                 self.ledger.set_meta(f"job_flags:{job_id}", json.dumps(sorted(set(flags))))
+            if "site" in flags:
+                self.site_guard.typed(job_id, str(m["id"]), getattr(self.discord_chat, "link", None))
             self.ledger.set_meta(f"job_origin:{job_id}", json.dumps(origin))
         else:
             # The message acted on is the key: a later handover for the same message finds its
