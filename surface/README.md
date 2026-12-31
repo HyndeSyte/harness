@@ -1106,7 +1106,8 @@ goes by the mark alone. No code reads his words to look for an amount.
   the day alone, with no "Decide by".
 - **What is short takes no tap** but the one that opens it. That is asked where the button is drawn and again as he taps.
 - **Today, Load and the house page stay short after it opened**, and so does what is read aloud. A row there opens the thing's own
-  sheet, which has the rest. The money page, a part's page, what is set aside, a decision and a sheet have all of it while it is open.
+  sheet, which has the rest. Load's big projects alone are drawn whole there; while it is shut the locked line stands where
+  one is missing, and all that is known of it is that it has steps. The money page, a part's page, what is set aside, a decision and a sheet have all of it while it is open.
 - **On Today a mail says who it is from and what it waits for**. Its words are on the Mail page.
 
 **An item on the board has no mark**, so `told` in `app/src/lock.ts` decides what of it is drawn or read out while the lock is shut, for its rows
