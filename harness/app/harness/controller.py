@@ -36,7 +36,7 @@ from zoneinfo import ZoneInfo
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
                handover, policy, provenance, render, rules, scrub, site_change, site_taps, site_words, vault, waiting,
                watch, words_match)
-from .calendar_change import CalendarChange
+from .calendar_change import NOTE_STALE, CalendarChange
 from .sync_model import Issue
 from .chat import Decision, Incoming
 from .config import Config
@@ -3423,7 +3423,8 @@ class Controller:
             note = _note(h.suggestion, echoes=echoes, sent=self.ledger.now().astimezone(
                 ZoneInfo(self.config.timezone)).date().isoformat())
             text += note
-        elif h.suggestion:
+        elif h.suggestion and text.strip():
+            # Fix round: only on words of his: a message with none is still stopped below, the note or not.
             # 0.29.19: a change Cain built, with a note: the note is fenced on the request's text as any note of his is,
             # so the read that finds the event sees it (calendar_change._settle_of): an id or a day it names can settle
             # which event, and a note that does answers a question asked before ("name it by its id"). It is never his
@@ -3496,7 +3497,9 @@ class Controller:
         refused in words, or failed. Never beside a card or a change being done. Whether it was taken.
         0.29.19: `note`, Cain's note with it, fenced: added to the request's text (unless it is its newest note already), where
         the read that finds the event reads the newest note (calendar_change._settle_of). The run is a fresh one:
-        a note or a change that now settles the question is acted on, never answered "already asked"."""
+        a note or a change that now settles the question is acted on, never answered "already asked".
+        Fix round: a resend with no note leaves the earlier note in the text as history only: it settles nothing for
+        this change (calendar_change.NOTE_STALE, read by _settle_of)."""
         job = self.ledger.job(job_id)
         if job is None or job["state"] not in ("needs_clarification", "answered", "no_action", "failed", "cancelled"):
             return False
@@ -3504,6 +3507,10 @@ class Controller:
             text = self.ledger.job_text(job_id)
             if note and not _undated(text).endswith(_undated(note)):
                 db.execute("UPDATE job_text SET text=? WHERE job_id=?", (text + note, job_id))
+            if note:
+                db.execute("DELETE FROM meta WHERE key=?", (f"{NOTE_STALE}{job_id}",))
+            else:
+                self.ledger.set_meta(f"{NOTE_STALE}{job_id}", "1", db)
             self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
             self.ledger.transition(job_id, "received", db=db)
             db.execute("DELETE FROM meta WHERE key IN (?, ?, ?)", (f"clarify_due:{job_id}", f"job_scope_note:{job_id}",

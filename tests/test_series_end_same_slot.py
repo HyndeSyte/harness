@@ -10,8 +10,13 @@ against his words didn't answer. These replay it and check each fix on its own:
    single event of the same name beside it;
 2. a note naming the event's id (the series's or a day's of it) picks it, for a removal and a move;
 3. a standing phrase in his own words ("the whole series") keeps the whole scope, even with no event named in its
-   clause, and even when the words check raises or runs out of time;
+   clause; when the words check raises or runs out of time it is his card, the whole series on it;
 4. a second handover whose note or change settles the question is acted on, never answered "already asked".
+
+The fix round (pull request 574's review) adds: an unanswered words check is a card again; the bare clause is held
+to an ending verb, no question, nothing quoted, no digit and no other event named; a series end and its one-day cut
+read ids only among repeating events; an id from Cain's note that picks a series waits for his tap; the series hint
+comes only from his own words; a resend with no note reads no earlier note; an empty message stays stopped.
 
 All names are invented.
 """
@@ -20,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from harness import words_match
-from harness.calendar_change import said_in_words, scope_guard, standing_for
+from harness.calendar_change import scope_guard, series_signal, standing_for
 from harness.engines import EngineError
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
@@ -208,7 +213,6 @@ def test_a_bare_phrase_never_clears_two_series_changes_at_once():
     run, _, notes = scope_guard([dict(END16, every="", kind=""), swim], "end the whole series")
     assert [c["op"] for c in run] == ["remove", "remove"] and len(notes) == 2
     assert not standing_for(swim, "end the whole series")
-    assert said_in_words([dict(END16)], "end the whole series") and not said_in_words([dict(REMOVE16)], "end it")
 
 
 def _reader(m, opus, limit=2.0):
@@ -219,15 +223,30 @@ def _reader(m, opus, limit=2.0):
 @pytest.mark.parametrize("opus", [lambda: Opus(error=RuntimeError("boom")),
                                   lambda: Opus(error=EngineError("retryable", "overloaded")),
                                   lambda: Opus(wait=1.0), lambda: Opus(status="refused", answer=None)])
-def test_the_whole_series_goes_whole_when_the_words_check_raises_or_runs_out_of_time(m, opus):
+def test_an_unanswered_words_check_gives_one_card_whose_apply_ends_the_whole_series(m, opus):
+    """Fix round, 1: fail closed. The check erring, timing out or refusing is his card again, never a run with no
+    tap, and the card holds the whole series end, so his one tap does all of it."""
     _reader(m, opus(), limit=0.2)
     del m.gmail.events[SINGLE]                              # a day with only the series on it
     mid = m.he_says("end the whole series.")
     out = m.handover(paired=OWNER, message=mid, change=built(END16))
-    assert "Only that one day" not in out["said"], out
-    assert "didn't answer" not in out["said"], out
+    assert out["status"] == "waiting for his tap", out
+    assert "End Standup from Mon Nov 16 on" in out["said"] and "Only that one day" not in out["said"], out
+    assert not ended(m) and all(status(m, f"{SERIES}_202611{d}T130000Z") == "confirmed" for d in MONDAYS)
+    m.c.outbox.flush()
+    assert m.labels().count("Apply") == 1
     settle_taps(m)
     assert ended(m) and all(status(m, f"{SERIES}_202611{d}T130000Z") == "cancelled" for d in MONDAYS)
+
+
+def test_a_later_wait_leave_it_with_a_timed_out_check_is_also_his_card(m):
+    _reader(m, Opus(wait=1.0), limit=0.2)
+    del m.gmail.events[SINGLE]
+    mid = m.he_says("end the whole series.", ago=30)
+    m.he_says("wait, leave it", ago=5)
+    out = m.handover(paired=OWNER, message=mid, change=built(END16))
+    assert out["status"] == "waiting for his tap", out
+    assert not ended(m)
 
 
 def test_a_plain_no_from_the_words_check_is_still_his_card_with_the_whole_scope(m):
@@ -265,3 +284,169 @@ def test_the_note_on_a_built_change_is_never_read_as_his_words(m):
     m.handover(paired=OWNER, message=mid, change=built(END16), suggestion="He said to end the whole series.")
     settle_taps(m)
     assert not ended(m)
+
+
+# -- fix round, 2: the bare clause is held tight --------------------------------------------------------------------
+
+def _cut(words, c=END16):
+    run, _, notes = scope_guard([dict(c, every="", kind="")], words)
+    return run[0]["op"] == "remove" and bool(notes)
+
+
+@pytest.mark.parametrize("words", [
+    "end the whole series.", "Please end the whole series", "Thanks! End the whole series.",
+    "Standup is done. End the whole series.", "end it, the whole series"])
+def test_a_bare_end_with_an_ending_verb_keeps_the_series_end_whole(words):
+    assert not _cut(words)
+
+
+@pytest.mark.parametrize("words", [
+    "the whole series",                                      # no ending verb
+    "the whole series, gone",
+    "end the whole series?", "can you end the whole series", "could you end it from now on",   # questions
+    "should I end the whole series", "is it ending, the whole series", "do we end the whole series",
+    "would you end the whole series", "will you stop it from now on",
+    'He wrote: "end the whole series."', "> end the whole series", "Coach said: end the whole series",
+    "\u201cend the whole series\u201d", "---------- Forwarded message ----------\nend the whole series",
+    "end the whole series 2", "end all 3 of them, the whole series",                         # digits
+    "Soccer is finished. End the whole series.", "Swim lessons are over. End the whole series.",  # another event
+    "it's over, end the whole series", "I want to end the whole series", "have them end the whole series",
+])
+def test_a_bare_clause_that_fails_the_rules_falls_back_to_the_title_rule(words):
+    assert _cut(words), words
+
+
+def test_a_bare_clause_never_keeps_a_new_series_or_a_rule_whole():
+    add = dict(op="add_series", calendar="gmail", title="Standup", dates="2026-11-16", every="", kind="")
+    assert not standing_for(add, "end it from now on", alone=True)
+    assert not standing_for(dict(op="rule", title="Standup"), "end it from now on", alone=True)
+
+
+def test_the_title_in_the_clause_still_clears_it_as_before():
+    assert standing_for(dict(END16), "can you end standup from now on?")
+    assert standing_for(dict(END16), 'He wrote: "end standup from now on"')
+
+
+# -- fix round, 3 and 4: series only before any id; a note's id waits for his tap -----------------------------------
+
+OTHER = "stand1series"
+
+
+def _second_series(m):
+    """A second weekly Standup, on Wednesdays at 8:00."""
+    m.gmail.events[OTHER] = {"id": OTHER, "summary": "Standup", "status": "confirmed", "etag": '"o"',
+                             "organizer": {"email": GMAIL, "self": True}, "recurrence": ["RRULE:FREQ=WEEKLY"],
+                             "start": {"dateTime": at(8, day=4).isoformat(), "timeZone": TZ},
+                             "end": {"dateTime": at(9, day=4).isoformat(), "timeZone": TZ}}
+    for day in (18, 25):
+        uid = f"{OTHER}_202611{day}T130000Z"
+        m.gmail.events[uid] = {"id": uid, "recurringEventId": OTHER, "summary": "Standup", "status": "confirmed",
+                               "etag": f'"o{day}"', "organizer": {"email": GMAIL, "self": True},
+                               "originalStartTime": {"dateTime": at(8, day=day).isoformat()},
+                               "start": {"dateTime": at(8, day=day).isoformat(), "timeZone": TZ},
+                               "end": {"dateTime": at(9, day=day).isoformat(), "timeZone": TZ}}
+
+
+def other_ended(m):
+    return "UNTIL" in " ".join(m.gmail.events[OTHER].get("recurrence") or [])
+
+
+def test_a_series_end_never_takes_a_single_events_id_from_the_note(m):
+    mid = m.he_says("end the whole series.")
+    out = m.handover(paired=OWNER, message=mid, change=built(END16), suggestion=f"He means {SINGLE}.")
+    assert out["status"] == "needs_clarification", out
+    settle_taps(m)
+    assert not ended(m) and status(m, SINGLE) == "confirmed"
+
+
+def test_a_series_end_cut_to_one_day_never_takes_a_single_events_id_from_the_note(m):
+    mid = m.he_says("end standup")
+    out = m.handover(paired=OWNER, message=mid, change=built(END16), suggestion=f"He means {SINGLE}.")
+    assert out["status"] == "needs_clarification", out
+    settle_taps(m)
+    assert status(m, SINGLE) == "confirmed" and status(m, DAY16) == "confirmed" and not ended(m)
+
+
+def test_a_series_end_cut_to_one_day_takes_the_series_day_its_note_names(m):
+    mid = m.he_says("end standup")
+    m.handover(paired=OWNER, message=mid, change=built(END16), suggestion=f"He means {DAY16}.")
+    settle_taps(m)
+    assert status(m, DAY16) == "cancelled" and status(m, SINGLE) == "confirmed" and not ended(m)
+
+
+def test_a_note_id_that_picks_one_of_two_series_waits_for_his_tap_and_names_the_other(m):
+    _second_series(m)
+    mid = m.he_says("end the whole series.")
+    out = m.handover(paired=OWNER, message=mid, change=built(END16), suggestion=f"He means the series {SERIES}.")
+    assert out["status"] == "waiting for his tap", out
+    assert "came from its id" in out["said"] and "1 other series called Standup keeps going" in out["said"], out
+    assert not ended(m) and not other_ended(m)
+    settle_taps(m)
+    assert ended(m) and not other_ended(m) and status(m, SINGLE) == "confirmed"
+
+
+def test_with_no_id_both_series_of_the_name_end_as_before(m):
+    _second_series(m)
+    mid = m.he_says("end the whole series.")
+    m.handover(paired=OWNER, message=mid, change=built(END16))
+    settle_taps(m)
+    assert ended(m) and other_ended(m) and status(m, SINGLE) == "confirmed"
+
+
+def test_a_note_id_for_another_title_is_asked_never_every_series(m):
+    _second_series(m)
+    gmail_event(m, "swimsingle1", "Swim", at(17, day=16), at(18, day=16))
+    mid = m.he_says("end the whole series.")
+    out = m.handover(paired=OWNER, message=mid, change=built(END16), suggestion="He means swimsingle1.")
+    assert out["status"] == "needs_clarification", out
+    settle_taps(m)
+    assert not ended(m) and not other_ended(m)
+
+
+# -- fix round, 5: the one-day series hint only from his own words --------------------------------------------------
+
+def test_no_standup_monday_handed_over_as_a_series_end_is_asked_not_picked(m):
+    mid = m.he_says("no standup monday")
+    out = m.handover(paired=OWNER, message=mid, change=built(END16))
+    assert out["status"] == "needs_clarification" and "Which one?" in out["said"], out
+    assert status(m, DAY16) == "confirmed" and status(m, SINGLE) == "confirmed" and not ended(m)
+
+
+@pytest.mark.parametrize("words,signal", [
+    ("no standup monday", False), ("skip standup monday", False), ("end standup", True),
+    ("cancel the standup", True), ("standup series, monday off", True), ("every monday standup", True),
+    ("weekly standup is off monday", True), ("from now on no standup", True), ("end soccer", False)])
+def test_the_series_hint_reads_his_words(words, signal):
+    assert series_signal(dict(END16), words) is signal
+
+
+# -- fix round, 6: a resend with no note reads no earlier note --------------------------------------------------------
+
+def test_a_resend_with_changed_parameters_and_no_note_reads_no_earlier_note(m):
+    mid = m.he_says("no standup prep monday")
+    first = m.handover(paired=OWNER, message=mid, change=built(change("gmail", "remove", "Standup Prep",
+                                                                      dates="2026-11-16")),
+                       suggestion=f"He means {SINGLE}.")
+    assert first["status"] in ("needs_clarification", "not a change"), first
+    out = m.handover(paired=OWNER, message=mid, change=built(REMOVE16))
+    assert out["status"] in ("needs_clarification", "already asked"), out      # never the earlier note's pick
+    settle_taps(m)
+    assert status(m, SINGLE) == "confirmed" and status(m, DAY16) == "confirmed"
+
+
+def test_a_resend_with_a_note_reads_that_note(m):
+    mid = m.he_says("no standup prep monday")
+    m.handover(paired=OWNER, message=mid, change=built(change("gmail", "remove", "Standup Prep", dates="2026-11-16")))
+    m.handover(paired=OWNER, message=mid, change=built(REMOVE16), suggestion=f"He means {SINGLE}.")
+    settle_taps(m)
+    assert status(m, SINGLE) == "cancelled" and status(m, DAY16) == "confirmed"
+
+
+# -- fix round, 7: an empty message stays stopped, a note or not ------------------------------------------------------
+
+def test_an_empty_message_with_a_built_change_and_a_note_is_stopped(m):
+    mid = m.he_says("")
+    out = m.handover(paired=OWNER, message=mid, change=built(END16), suggestion="He means the whole series.")
+    assert "no words to act on" in out["said"], out
+    settle_taps(m)
+    assert not ended(m) and status(m, DAY16) == "confirmed"
