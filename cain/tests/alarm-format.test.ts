@@ -265,6 +265,28 @@ test("his home's readings: 20 minutes of wrong secrets, at the App's own door, i
   await run(15, "x".repeat(43)); expect(w.lines("bot")).toEqual([expect.stringContaining(house.HOUSE_BROKEN)]);
   await run(6, KEY); expect(w.lines("bot").slice(1)).toEqual(["quiet|Cain's App can update your home's readings on your site again."]);
 }, 120_000);
+test("his home's readings stop: from nothing set up, through the App's own door and restarts, one message by day and one when they are back, whatever the page's alarm does", async () => {
+  const { HOUSE_HEADER, HouseIn } = await import("../rootfs/opt/cain/link/house-in"), { HouseQuiet } = await import("../rootfs/opt/cain/link/house-quiet"), KEY = "k".repeat(43), MIN = 60_000;
+  const w = world({ ha: false }), note = join(w.d, "heard"), clock = { at: Date.parse("2027-01-05T14:00:00Z") }, now = () => clock.at;
+  const page = { look: () => {} } as unknown as InstanceType<typeof house.SiteHouse>;
+  const start = () => {
+    const quiet = new HouseQuiet({ now, steady: now, tz: "America/New_York", log: () => {}, read: () => house.readHouse(note), keep: (t) => writeFileSync(note, t),
+      alarm: (cause) => void w.run("tell", "site-quiet", cause), clearAlarm: () => void w.run("clear", "sitequiet") });
+    const door = new HouseIn({ key: () => KEY, now, steady: now, log: () => {}, take: () => quiet.heard() });
+    return { door, tick: house.houseTick(page, () => door, () => 0, () => {}, quiet) };
+  };
+  let app = start();
+  const run = (n: number) => { for (let i = 0; i < n; i++, clock.at += MIN) app.tick(); };
+  const post = (key = KEY) => app.door.handle(new Request("http://app.example:8101/house", { method: "POST", headers: { [HOUSE_HEADER]: key },
+    body: JSON.stringify({ v: 2, at: new Date(clock.at).toISOString().replace(".000Z", "Z"), read: [] }) }), "172.30.32.1");
+  run(200); await post(); run(5); expect(w.lines("bot")).toEqual([]);
+  // The page's own alarm comes and goes beside it, and it waits for the morning.
+  w.run("tell", "site-house", house.HOUSE_BROKEN); w.env.NOTICE_HOUR = "23"; run(60); expect(w.lines("bot").length).toBe(1);
+  w.env.NOTICE_HOUR = "10"; w.run("tick"); w.run("clear", "sitehouse"); expect(w.lines("bot").length).toBe(3);
+  expect(w.lines("bot")[1]).toContain("Your site has had none since Jan 5, 12:20 PM. Possible causes: Home Assistant is off; its automation is off. Only the readings stop");
+  app = start(); run(90); await post("x".repeat(43)); run(5); w.run("tick"); expect(w.lines("bot").length).toBe(3);
+  app = start(); run(2); await post(); run(2); expect(w.lines("bot").slice(3)).toEqual(["quiet|Your home's readings are coming to your site again."]);
+}, 120_000);
 test("each page's alarm knows a removal by its own words alone", () => {
   const sh = readFileSync(NOTICE, "utf8"), fn = (name: string) => sh.slice(sh.indexOf(`\n${name}() {`), sh.indexOf("\n}\n", sh.indexOf(`\n${name}() {`)) + 3);
   const kinds = ["site-calendar", "site-list", "site-house", "site-answers"], what = ["calendar", "list", "readings"];

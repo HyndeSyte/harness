@@ -176,11 +176,11 @@ export TZ="${CHECKIN_TZ:-America/New_York}"
 GROUPS_ALL+=" usage signinend"   # probe/ahead.ts
 # (0.35.21) A group in this list is one the tick tries again: an alarm not yet through, held for the morning, or whose
 # notification is still to come down. One left out is tried once, at its raise. siteanswers had been left out.
-GROUPS_ALL+=" siteanswers sitecalendar sitelist sitehouse remindersoff"
+GROUPS_ALL+=" siteanswers sitecalendar sitelist sitehouse sitequiet remindersoff"   # sitequiet: link/house-quiet.ts
 # What can wait for the morning is neither raised nor retried from 9 PM to 9 AM. The link raises site-calendar once, so
 # that one is kept, and the tick says it at 9 (tell); not when a removed device is still let in (let_in): that never waits.
 # site_page <kind>: a page sealed at home for his devices, his calendar or his open things (link/life.ts).
-site_page() { [[ "$1" = site-@(calendar|list|house) ]]; }
+site_page() { [[ "$1" = site-@(calendar|list|house|quiet) ]]; }
 # let_in <kind> <cause>: true when the cause is that a device off his list is, or may be, still let in to that page as the
 # site holds it (link/calendar.ts REMOVED and UNSURE; each kind's own words). It is about that device, not about an alarm being let through.
 let_in() {
@@ -192,7 +192,7 @@ let_in() {
 list_unread() { site_page "$1" && [[ "$2" = *"list "@(of your devices|at home)* ]]; }
 waits() {   # waits <kind> [cause]
   local h="${NOTICE_HOUR:-$(date +%-H)}"
-  case "$1" in usage-most|signin-ends|surface-stopped|site-calendar|site-list|site-house) ! let_in "$1" "${2:-}" && { [ "$h" -lt 9 ] || [ "$h" -ge 21 ]; } ;; *) return 1 ;; esac
+  case "$1" in usage-most|signin-ends|surface-stopped|site-calendar|site-list|site-house|site-quiet) ! let_in "$1" "${2:-}" && { [ "$h" -lt 9 ] || [ "$h" -ge 21 ]; } ;; *) return 1 ;; esac
 }
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -243,6 +243,7 @@ group_of() {
     site-calendar) echo sitecalendar ;;
     site-list) echo sitelist ;;
     site-house) echo sitehouse ;;
+    site-quiet) echo sitequiet ;;
     reminders-off|reminders-stuck) echo remindersoff ;;
     reminder-missed) echo remindermissed ;;
     self-off) echo watchdog ;;
@@ -381,6 +382,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="It still shows them as of its last update${c}. The App keeps trying, and you hear once it works again." ;;
     site-house) T="Your site's home readings aren't updating"
       M="It still shows them as of its last update${c}. The App keeps trying, and you hear once it works again." ;;
+    site-quiet) T="Your home's readings have stopped coming"
+      M="Your site has had none ${2:-for over an hour}. Only the readings stop: the rest of your site goes on, and the earlier ones stay on it. You hear when they are back." ;;
     reminders-off) T="Reminders may still be on"
       M="Your site hasn't confirmed they're off yet, so some can still come. You hear when it has." ;;
     reminder-missed) T="Your phone hasn't confirmed a reminder"
@@ -446,6 +449,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     sitecalendar) CT="Your site's calendar can update again"; CM="Cain's App can update the calendar on your site again." ;;
     sitelist) CT="Your site's list of open things can update again"; CM="Cain's App can update the open things on your site again." ;;
     sitehouse) CT="Your site's home readings can update again"; CM="Cain's App can update your home's readings on your site again." ;;
+    sitequiet) CT="Your home's readings are back"; CM="Your home's readings are coming to your site again." ;;
     remindersoff) CT="Your reminders are as you set them"; CM="Your site has your change: reminders on your phone are as you set them."
       [ "$kind" != reminders-stuck ] || { CT="Your site has your reminders again"; CM="Your site has your reminders again."; }
       [ "$cause" != changed ] || { CT="Ignore the last reminders alert"; CM="It no longer applies."; } ;;
@@ -826,7 +830,7 @@ tell_heals() {   # tell_heals <group> <cause> <ref>: 0 once delivered, 5 kept bu
 clear_groups() {   # clear_groups running|switched|screen|delivered|phone
   local groups g rc=0 bad was
   case "$1" in running) groups="stop session" ;; switched) groups="stop session switch" ;; screen) groups="screen" ;;
-    usage|signinend) groups="$1" ;;
+    usage|signinend|sitequiet) groups="$1" ;;
     delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; login) groups="login" ;; restarts) groups="restarts" ;;
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;

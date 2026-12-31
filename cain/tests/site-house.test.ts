@@ -599,7 +599,7 @@ test("the post the App's documentation shows is one it takes, each reading from 
 
 test("the App: wired once, no way to the house, no port to the home network, and words that ask nothing of him", () => {
   const main = read("rootfs/opt/cain/link/main.ts"), config = read("config.yaml");
-  for (const line of ["readHouse(`${RECORD}/${HOUSE_FILE}`)", "keep: (text) => writeSecret(`${DIR}/house-list.json`, text)", "= startHouse(() => new SiteHouse(", "house: siteHouse", "const tickHouse = houseTick(siteHouse, () => new HouseIn(", "take: (post) => siteHouse?.take(post) }), openHouse, capLog);", "steady: () => performance.now(), tell:", "readNoFollow(p, 256), capLog, (line) => link.relayLine(line))", "setInterval(tickHouse, LOOK_MS)", "hush: () => siteLife.down() || siteCalendar.down()",
+  for (const line of ["readHouse(`${RECORD}/${HOUSE_FILE}`)", "keep: (text) => writeSecret(`${DIR}/house-list.json`, text)", "= startHouse(() => new SiteHouse(", "house: siteHouse", "const tickHouse = houseTick(siteHouse, () => new HouseIn(", "take: (post) => { siteHouse?.take(post); houseQuiet.heard(); } }), openHouse, capLog, houseQuiet);", "steady: () => performance.now(), tell:", "readNoFollow(p, 256), capLog, (line) => link.relayLine(line))", "setInterval(tickHouse, LOOK_MS)", "hush: () => siteLife.down() || siteCalendar.down()",
     '() => raiseAlarm(HOUSE_BROKEN, capLog, "site-house"), () => link.relayLine(houseLine(HOUSE_BROKEN)));',
     'raiseAlarm(cause, capLog, "site-house")', 'clearAlarm(capLog, "sitehouse")'])
     expect([line, main.split(line).length]).toEqual([line, 2]);
@@ -607,7 +607,7 @@ test("the App: wired once, no way to the house, no port to the home network, and
   expect(config).toMatch(/^hassio_api: false$/m);
   expect(config).not.toMatch(/^ports:|8101|house/m);
   // The new code calls nobody: what goes out goes by the calendar's own sender.
-  for (const f of ["house-in", "house"]) expect(read(`rootfs/opt/cain/link/${f}.ts`)).not.toMatch(/fetch\(|SUPERVISOR|http:|https:|spawn|exec\(/);
+  for (const f of ["house-in", "house", "house-quiet"]) expect(read(`rootfs/opt/cain/link/${f}.ts`)).not.toMatch(/fetch\(|SUPERVISOR|http:|https:|spawn|exec\(/);
   const text = (...a: string[]) => Bun.spawnSync(["bash", join(import.meta.dir, "../rootfs/opt/cain/notice.sh"), "text", ...a]).stdout.toString();
   for (const cause of [HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, HOUSE_BROKEN, HOUSE_BLANK])
     expect(text("site-house", cause)).toBe(`Your site's home readings aren't updating\nIt still shows them as of its last update (${cause}). The App keeps trying, and you hear once it works again.\n`);

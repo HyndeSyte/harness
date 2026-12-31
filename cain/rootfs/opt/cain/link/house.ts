@@ -58,11 +58,11 @@ export function startHouse(make: () => SiteHouse, ...failed: (() => void)[]): Si
   try { return make(); } catch { for (const say of failed) try { say(); } catch { /* the rest goes on */ } return undefined; }
 }
 // The way in, tried again each minute until it is open. While it isn't, has no secret or refuses
-// all that comes, the page is told. Never throws.
-export function houseTick(page: SiteHouse | undefined, door: () => HouseIn, open: (door: HouseIn) => unknown, log: (line: string) => void): () => void {
+// all that comes, the page is told. `quiet` looks each time, page or not. Never throws.
+export function houseTick(page: SiteHouse | undefined, door: () => HouseIn, open: (door: HouseIn) => unknown, log: (line: string) => void, quiet?: Pick<import("./house-quiet").HouseQuiet, "look">): () => void {
   let at: HouseIn | null = null, is = false, said = false;
   return () => {
-    if (!page) return;
+    if (!page) return quiet?.look(false, null, 0);
     let ready = false, refused: number | null = null;
     try {
       at ??= door();
@@ -71,6 +71,7 @@ export function houseTick(page: SiteHouse | undefined, door: () => HouseIn, open
       ready = at.keyed(); refused = at.refusedAt();
     } catch { if (!said) { said = true; log("the port his home's readings come to can't be opened. It is tried again each minute"); } }
     page.look(ready ? "" : SHUT, refused);
+    quiet?.look(ready, refused, at?.strays() ?? 0);
   };
 }
 

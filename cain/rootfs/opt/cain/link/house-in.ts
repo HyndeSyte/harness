@@ -157,7 +157,9 @@ export interface HouseInDeps {
 export class HouseIn {
   private last = -Infinity;                        // when one was last taken, by the steady clock
   private at = -Infinity;                          // that post's own time
-  private no: { from: number; to: number; n: number } | null = null;   // since the last one taken: when they began to be refused, and the latest
+  private no: { from: number; to: number; n: number } | null = null;   // the refused with no long gap between them, since the last one taken
+  private held: number | null = null;              // the latest of those that were enough, since the last one taken
+  private stray = 0;                               // from another address or to another path, since the last one taken
   private key: string | null = null;
   private asked = -Infinity;
   private counts = new Map<Refusal, number>();
@@ -172,12 +174,14 @@ export class HouseIn {
   // Whether it has a secret to know a post by.
   keyed(): boolean { return this.key !== null; }
 
-  // When the latest was refused, by the steady clock, once posts came for REFUSED_MS and each was; then so until one is taken.
-  // Before that, a gap over REFUSED_GAP_MS starts it over. How long ago it is tells posts still refused from silence since.
-  refusedAt(): number | null { return this.no && this.no.n >= REFUSED_MIN && this.no.to - this.no.from >= REFUSED_MS ? this.no.to : null; }
+  // When the latest was refused, by the steady clock, once posts came for REFUSED_MS and each was; kept until one is taken.
+  // A gap over REFUSED_GAP_MS always starts the count over. How long ago it is tells posts still refused from silence since.
+  refusedAt(): number | null { return this.held; }
+  strays(): number { return this.stray; }
   private refused(): void {
-    const t = this.d.steady(), on = this.no && (this.refusedAt() !== null || t - this.no.to <= REFUSED_GAP_MS) ? this.no : { from: t, n: 0 };
+    const t = this.d.steady(), on = this.no && t - this.no.to <= REFUSED_GAP_MS ? this.no : { from: t, n: 0 };
     this.no = { from: on.from, to: t, n: on.n + 1 };
+    if (this.no.n >= REFUSED_MIN && t - on.from >= REFUSED_MS) this.held = t;
   }
 
   // One request. Never throws. A body is read only with the right secret.
@@ -187,7 +191,7 @@ export class HouseIn {
       no = this.stranger(req, ip);
       if (!no) { status = 204; no = this.key && sameKey(req.headers.get(HOUSE_HEADER) ?? "", this.key) ? await this.judge(req) : "secret"; }
     } catch { no = "error"; }
-    if (no && status === 204) this.refused();
+    if (no && status === 204) this.refused(); else if (no) this.stray++;
     if (no) this.counts.set(no, (this.counts.get(no) ?? 0) + 1);
     return new Response(null, { status, headers: { connection: "close" } });
   }
@@ -209,7 +213,7 @@ export class HouseIn {
     // One sent twice, or late behind a newer one. A last time still to come is from before the clock was set back.
     if (post.at <= this.at && this.at <= now + POST_SKEW_MS) return "again";
     this.d.take(post);
-    this.last = t; this.at = post.at; this.no = null;
+    this.last = t; this.at = post.at; this.no = this.held = null; this.stray = 0;
     return null;
   }
   // What was refused since the last line, by reason and number alone; at most one line an hour.

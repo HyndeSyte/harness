@@ -87,6 +87,7 @@ import { SITE_HOST, SiteAnswers, SiteStore, type Tokens as SiteTokens, writeSecr
 import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer, SiteCalendar } from "./calendar";
 import { HOUSE_BROKEN, HOUSE_FILE, houseLine, houseTick, readHouse, SiteHouse, startHouse } from "./house";
 import { HouseIn, houseKey, openHouse } from "./house-in";
+import { HouseQuiet, quietLine } from "./house-quiet";
 import { LIFE_FILE, lifeLine, LOOK_MS, readLife, SiteLife } from "./life";
 import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
@@ -425,7 +426,7 @@ const siteLife = new SiteLife({ host: SITE_HOST, now: Date.now, fetch, tokens: s
   keep: () => siteStore.key(), tell: (line) => link.relayLine(line), hush: () => siteCalendar.stands(),
   alarm: (cause) => { raiseAlarm(cause, capLog, "site-list"); link.relayLine(lifeLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitelist") });
 // His home's readings (house.ts): what Home Assistant posts, for the readings the record lists. One alarm: his
-// site doesn't take them, or none can be made (kind site-house, group sitehouse). A house gone silent is said on the page alone.
+// site doesn't take them, or none can be made (kind site-house, group sitehouse). A house gone silent has its own (house-quiet.ts).
 const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
   key: () => siteStore.talk.key(siteStore.talkLive()), store: { calendarFor: () => siteStore.houseFor(), saveCalendarFor: (k) => siteStore.saveHouseFor(k) }, signer: siteSigner,
   read: () => readHouse(`${RECORD}/${HOUSE_FILE}`), copy: () => readHouse(`${DIR}/house-list.json`), keep: (text) => writeSecret(`${DIR}/house-list.json`, text),
@@ -446,7 +447,9 @@ site.start();
 siteLife.look();
 setInterval(() => siteLife.look(), LOOK_MS);
 // The one way in for the house (house-in.ts), on a port of its own so nothing else of the link is behind it.
-const tickHouse = houseTick(siteHouse, () => new HouseIn({ key: () => houseKey(`${DIR}/house-key`, (p) => readNoFollow(p, 256), capLog, (line) => link.relayLine(line)), now: Date.now, steady: () => performance.now(), log: capLog, take: (post) => siteHouse?.take(post) }), openHouse, capLog);
+const houseQuiet = new HouseQuiet({ now: Date.now, steady: () => performance.now(), read: () => readHouse(`${DIR}/house-heard`), keep: (text) => writeSecret(`${DIR}/house-heard`, text),
+  tz: process.env.CHECKIN_TZ ?? "America/New_York", log: capLog, alarm: (cause) => { raiseAlarm(cause, capLog, "site-quiet"); link.relayLine(quietLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitequiet") });
+const tickHouse = houseTick(siteHouse, () => new HouseIn({ key: () => houseKey(`${DIR}/house-key`, (p) => readNoFollow(p, 256), capLog, (line) => link.relayLine(line)), now: Date.now, steady: () => performance.now(), log: capLog, take: (post) => { siteHouse?.take(post); houseQuiet.heard(); } }), openHouse, capLog, houseQuiet);
 tickHouse();
 setInterval(tickHouse, LOOK_MS);
 

@@ -348,7 +348,7 @@ left out of your site, and only the App's log says why.
 Any post from that address gets an empty 204, taken or not and whatever its secret, since Home Assistant would log a refused one
 whole; one with a wrong secret is counted and never read. Everything else gets an empty 404. So what was refused shows only in the
 App's own log, by number and reason, never what it held.
-A post to a wrong address or path never counts as one, so no alarm comes for it: the page only shows its age. One to a wrong path
+A post to a wrong address or path never counts as one, so it never counts as refused: it shows as no readings coming, below. One to a wrong path
 is in the App's log, in the hourly line that starts "readings from his home not taken". One to a wrong address or port never gets
 here, and one Home Assistant couldn't write is never sent: both are only in Home Assistant's own log.
 - A post is JSON like this, every time in it included. `val` or `at` is null for what isn't there, and only a unit has a `state`:
@@ -381,7 +381,10 @@ here, and one Home Assistant couldn't write is never sent: both are only in Home
   `/data/link/house-for.json`.
 - If an update hasn't gone through for 30 minutes, or for 20 none can be made, nothing your home sends could be taken, or all it
   did send was refused, the alarm is `sitehouse`. It ends by itself; by hand, `/opt/cain/notice.sh clear sitehouse`. If no reading on the list
-  has said anything for 30 minutes, the page shows none as now and says since when; no alarm is sent for that.
+  has said anything for 30 minutes, the page shows none as now and says since when.
+- If the App has taken no post at all for an hour, the alarm is `sitequiet`. It is apart from the one above, so both can stand. When
+  a post was last taken is kept in `/data/link/house-heard`, so a restart doesn't forget it; after one the App listens for 30
+  minutes first. Only a post that is taken ends it. To stop sending for good, delete that file and restart the App: with no such file and no post, nothing is said. By hand, `/opt/cain/notice.sh clear sitequiet`.
   (surface/README.md, The house.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when

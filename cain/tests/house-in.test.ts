@@ -99,8 +99,9 @@ test("posts that come and are all refused for 20 minutes, by a clock nobody sets
   const bad = [wrong, { body: "{" }, { body: body([{ k: "gate", kind: "door", val: 1, at: iso(NOW) }]) }, { body: "x".repeat(POST_MAX + 1) }], is: boolean[] = [];
   for (const o of [...bad, wrong]) { expect((await x.ask(o)).status).toBe(204); is.push(x.h.refusedAt() === x.s.t); x.s.t += five; x.s.now -= 3600_000; }
   expect(is).toEqual([false, false, false, false, true]);
-  // Silence after that leaves it as it was, at the time of the latest, and one more is the latest again.
-  const last = x.s.t - five; x.s.t += DAY; expect(x.h.refusedAt()).toBe(last); await x.ask(wrong); expect(x.h.refusedAt()).toBe(x.s.t);
+  // Silence after that leaves it at the time of the latest, and so does a stray one after it: only a new run of them moves it.
+  const last = x.s.t - five; x.s.t += DAY; expect(x.h.refusedAt()).toBe(last);
+  for (let i = 0; i < 5; i++) { await x.ask(wrong); expect(x.h.refusedAt()).toBe(i < 4 ? last : x.s.t); x.s.t += five; }
   x.s.now = NOW; await x.ask(); expect([x.s.posts.length, x.h.refusedAt()]).toEqual([1, null]);
   x.s.t += five; await x.ask(wrong); expect(x.h.refusedAt()).toBe(null);
 });
