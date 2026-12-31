@@ -343,8 +343,8 @@ in the code, whatever the list says, and a reading counts, now and before, only 
 its kind says: a temperature sensor in °F or °C, a humidity sensor in %, a power sensor in W, an energy sensor in kWh, or a
 heating and cooling unit. A temperature in other degrees than the list's (`deg`) counts as silent, and only that one. A unit's
 own number comes with no degrees, so it shows only when a temperature on the list, in the same post, is in the list's and none
-is in the other. What the unit is doing shows either way. If Home Assistant itself is switched to the other degrees, every
-temperature is silent until `deg` is changed too, and after 20 minutes that is the alarm `sitehouse`.
+is in the other. What the unit is doing shows either way. Temperatures in the wrong degrees are
+left out of your site, and only the App's log says why.
 Any post from that address gets an empty 204, taken or not and whatever its secret, since Home Assistant would log a refused one
 whole; one with a wrong secret is counted and never read. Everything else gets an empty 404. So what was refused shows only in the
 App's own log, by number and reason, never what it held.

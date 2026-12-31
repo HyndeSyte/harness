@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DAYS_SENT, HOUSE, type HouseParcel, houseProblem, openHouse as unseal, QUARTER_MS, QUARTERS_SENT } from "../rootfs/opt/cain/surface/shared/house";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
-import { FIRST_MS, HOUSE_BLANK, HOUSE_BROKEN, HOUSE_DEGREES, HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, houseLine, houseTick, NONE, readHouse, REFUSED, SHUT, SiteHouse, startHouse } from "../rootfs/opt/cain/link/house";
+import { FIRST_MS, HOUSE_BLANK, HOUSE_BROKEN, HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, houseTick, NONE, readHouse, REFUSED, SHUT, SiteHouse, startHouse } from "../rootfs/opt/cain/link/house";
 import { CORE, FIVE_MS, HOUSE_HEADER, HouseIn, type Post, postOf } from "../rootfs/opt/cain/link/house-in";
 import { LATE, SiteCalendar } from "../rootfs/opt/cain/link/calendar";
 import { SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
@@ -422,7 +422,7 @@ test("a temperature in degrees other than the list's goes no further, now or bef
   expect([n.val, n.silent, n.qs.every((v) => v === null), m.val, m.state]).toEqual([null, true, true, null, "heating"]);
 });
 
-test("one sensor in other degrees is silent alone, and with it a unit's number, which nothing then says the degrees of; no alarm comes for it", async () => {
+test("one sensor in other degrees is silent alone, and with it a unit's number, which nothing then says the degrees of", async () => {
   const x = await setup(JSON.stringify({ ...LIST, read: [...LIST.read, { k: "loft_t", name: "Zebra loft", kind: "temp" }, DAMP] })), d = await x.add(A), past = { den_t: { m5: Array(573).fill(70) }, loft_t: { m5: Array(573).fill(21) }, hall_h: { m5: ONE } };
   for (let i = 0; i < 12; i++) {
     const p = JSON.parse(wire(x.s.now, [...BOTH, ["loft_t", "temp", 21], ["hall_h", "humid", 41]], past)); p.read[2].unit = "\u00b0C";
@@ -430,7 +430,7 @@ test("one sensor in other degrees is silent alone, and with it a unit's number, 
     x.page.take(got); await x.look(x.page, 5 * MIN);
   }
   const { reads } = await x.open(d);
-  expect([reads.map((r) => r.val), reads.map((r) => r.qs.some((v) => v !== null)), x.alarms.raised]).toEqual([[70, null, null, 41], [true, false, false, true], []]);
+  expect([reads.map((r) => r.val), reads.map((r) => r.qs.some((v) => v !== null))]).toEqual([[70, null, null, 41], [true, false, false, true]]);
 });
 
 test("a list with a temperature or a unit and no degrees is not whole; one with neither needs none", async () => {
@@ -448,21 +448,15 @@ test("a list with a temperature or a unit and no degrees is not whole; one with 
   expect([(await z.open(e)).reads[0].val, z.told.length, z.alarms.raised]).toEqual([70, 1, []]);
 });
 
-test("his home itself in other degrees: no temperature shows and he is told once after 20 minutes, the rest goes on, and it ends when they are right", async () => {
+test("his home itself in other degrees: no temperature shows, the rest goes on, and they are back when they are right", async () => {
   const x = await setup(JSON.stringify({ ...LIST, read: [...LIST.read, DAMP] })), d = await x.add(A), past = { den_t: { m5: ONE }, hall_h: { m5: ONE } };
-  const run = async (n: number, unit: string | null, at?: number) => { for (let i = 0; i < n; i++) {
-    const p = JSON.parse(wire(x.s.now, [["den_t", "temp", 21, undefined, at], BOTH[1], ["hall_h", "humid", 41]], past)); p.read[0].unit = unit;
+  const run = async (n: number, unit: string) => { for (let i = 0; i < n; i++) {
+    const p = JSON.parse(wire(x.s.now, [["den_t", "temp", 21], BOTH[1], ["hall_h", "humid", 41]], past)); p.read[0].unit = unit;
     const got = postOf(JSON.stringify(p), x.s.now); if (typeof got === "string") throw new Error(got);
-    if (unit) x.page.take(got); await x.look(x.page, 5 * MIN);
+    x.page.take(got); await x.look(x.page, 5 * MIN);
   } };
-  await run(6, "\u00b0F"); await run(4, "\u00b0C"); await run(1, "\u00b0F"); await run(4, "\u00b0C"); expect(x.alarms.raised).toEqual([]);
-  await run(8, "\u00b0C"); expect([x.alarms.raised, (await x.open(d)).reads.map((r) => r.val), x.logs.filter((l) => l.includes("in other degrees than deg in")).length]).toEqual([[HOUSE_DEGREES], [null, null, 41], 1]);
-  // Silence unsays nothing; the first right one does.
-  const { cleared } = x.alarms; await run(24, null); expect([x.alarms.raised, x.alarms.cleared]).toEqual([[HOUSE_DEGREES], cleared]);
-  await run(1, "\u00b0F"); expect(x.alarms.cleared).toBe(cleared + 1);
-  await run(3, "\u00b0F"); expect((await x.open(d)).reads.map((r) => r.val)).toEqual([21, 68, 41]);
-  // Posts that stopped before the 20 minutes, and a dead sensor's old word, are no such thing.
-  await run(1, "\u00b0C"); await run(24, null); await run(12, "\u00b0C", x.s.now - 13 * HOUR); expect(x.alarms.raised).toEqual([HOUSE_DEGREES]);
+  await run(6, "\u00b0F"); await run(8, "\u00b0C"); expect((await x.open(d)).reads.map((r) => r.val)).toEqual([null, null, 41]);
+  await run(4, "\u00b0F"); expect((await x.open(d)).reads.map((r) => r.val)).toEqual([21, 68, 41]);
 });
 
 test("what is wrong with the past is said once while it lasts, not again with each history", async () => {
@@ -617,8 +611,5 @@ test("the App: wired once, no way to the house, no port to the home network, and
   const text = (...a: string[]) => Bun.spawnSync(["bash", join(import.meta.dir, "../rootfs/opt/cain/notice.sh"), "text", ...a]).stdout.toString();
   for (const cause of [HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, HOUSE_BROKEN, HOUSE_BLANK])
     expect(text("site-house", cause)).toBe(`Your site's home readings aren't updating\nIt still shows them as of its last update (${cause}). The App keeps trying, and you hear once it works again.\n`);
-  // His other readings go on then, so neither he nor Cain is told that nothing does.
-  expect(text("site-house", HOUSE_DEGREES)).toBe(`Your site shows no temperatures from your home\nIt leaves them out so none is wrong (${HOUSE_DEGREES}). The rest goes on. Cain knows, and you hear once they are back.\n`);
-  expect([houseLine(HOUSE_DEGREES).includes("aren't updating"), houseLine(HOUSE_BLANK).includes("aren't updating")]).toEqual([false, true]);
   expect(HOUSE.path).toBe("/readings");
 });
