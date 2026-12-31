@@ -567,6 +567,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       // (relink) when one isn't there yet: a tap logged after this round's read.
       let link: LinkRecords | undefined;
       const ctx = (at: Date, keyed = false) => ({ at, ...(keyed ? { keyed } : {}), holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null, before: (id: string) => book.get(id),
+        undone: (id: string) => [...book.values(), ...outcomes].some((o) => o?.state === "done" && o.undoes === id),
         get link() { return link === undefined ? (link = linkRecords(cfg)) : link; }, relink: () => (link = linkRecords(cfg)) });
       const outcomeOf = (req: Request, at: Date) => ({ id: req.id, from: clean(req.from, 80), kind: req.kind, summary: clean(req.summary, 200), at: at.toISOString() });
       // A planned change: its files, then its holds. A failed write, the holds' included,
@@ -595,7 +596,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       // keyed: an inbox request with the stall check's good mark. A take that waits is planned again unkeyed.
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">, keyed = false): Outcome => {
         const p = plan(req, t, ctx(new Date(base.at), keyed));
-        if (p.state === "ok") return apply(p, base);
+        if (p.state === "ok") return apply(p, req.from === SITE ? { ...base, undoes: (req.ops as any)[0].undoes } : base);
         if (p.state === "waiting") st.waiting.push({ req, since: base.at, local });
         return { ...base, state: p.state, reason: clean(p.reason) };
       };
