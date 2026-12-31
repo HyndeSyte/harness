@@ -21,7 +21,8 @@ import AsidePage from "../src/app/aside/[id]";
 import Decide from "../src/app/decide/[k]";
 import Load from "../src/app/load";
 import Taps from "../src/app/taps";
-import { TapBar } from "../src/components/Acts";
+import { TapBar, WORDS } from "../src/components/Acts";
+import { FontScale } from "../src/components/Text";
 import { ThingSheet } from "../src/components/Thing";
 import { SampleActs } from "../src/dev/acts";
 import { makeLife } from "../src/dev/fixture";
@@ -264,6 +265,29 @@ describe("on the pages", () => {
       render(wrap(<ThingSheet k={farm.k} />, { ...acts(), fail: { kind, thing: farm } }));
       for (const id of ["tap-line", "tap-bar-line"]) expect(screen.getByTestId(id).textContent).toBe(says);
     }
+  });
+  test("a row's button is beside its words while they have room, by the size of the text; two targets, each with its own name", () => {
+    for (const [scale, all] of [[1, []], [2, []], [2, [rec(farm)]]] as const) {
+      render(wrap(<FontScale.Provider value={scale}><Load /></FontScale.Provider>, acts(...all)));
+      click("lane-farm-open");
+      const row = screen.getByTestId(`acted-${farm.k}`), [words, side] = [...row.children] as HTMLElement[], open = screen.getByTestId(`thing-${farm.k}`);
+      const css = (e: Element) => getComputedStyle(e);
+      // One line of the two that breaks when the words' share of it is no longer there.
+      expect([css(row).flexDirection, css(row).flexWrap, css(words).flexBasis, css(words).flexGrow, css(side).maxWidth]).toEqual(["row", "wrap", `${WORDS * scale}px`, "1", "100%"]);
+      expect(words.contains(open)).toBe(true);
+      if (all.length) expect(side.textContent).toBe(ACT_SENDING);
+      else {
+        const button = screen.getByTestId(`act-${farm.k}`);
+        expect([side.contains(button), open.contains(button), parseInt(css(button).minHeight) >= 44, parseInt(css(open).minHeight) >= 44]).toEqual([true, false, true, true]);
+        expect([button, open].map((e) => e.getAttribute("aria-label")!.includes(farm.t))).toEqual([true, true]);
+        expect(button.getAttribute("aria-label")).not.toBe(open.getAttribute("aria-label"));
+      }
+      cleanup();
+    }
+    // A row with no button of its own is left as it is.
+    render(wrap(<Load />, { ...acts(), on: false }));
+    click("lane-farm-open");
+    expect(screen.queryAllByTestId(/^acted-/)).toEqual([]);
   });
   test("a thing that isn't whole: the way to open it stands where its buttons would, with taps on or off", async () => {
     // One named, with a choice, and one with no mark at all.

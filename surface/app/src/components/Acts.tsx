@@ -2,7 +2,7 @@
 // how the last one stands. What each button does and says comes from src/act-say.ts, and the sending from src/acts.tsx.
 // No button is drawn for a thing that isn't whole on the page: its sheet has the way to open it, and then they are there.
 import { usePathname, useRouter } from "expo-router";
-import { createElement, useRef, useState, type ReactNode, type Ref } from "react";
+import { createElement, useContext, useRef, useState, type ReactNode, type Ref } from "react";
 import { Platform, StyleSheet, View, type HostInstance } from "react-native";
 import type { ActOn } from "../../../shared/act";
 import { canUndo, type Kept } from "../act-keep";
@@ -17,6 +17,7 @@ import { isBlind } from "../sums";
 import { LockedSums } from "./Lock";
 import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
+import { FontScale } from "./Text";
 
 const DAY = 86_400_000;
 /** The taps that may be on a screen now: while the lock isn't open, none on a thing that is held back, not even that there is one. */
@@ -155,11 +156,14 @@ function Days({ t, today, onDay: put }: { t: One; today: string; onDay: (day: st
   );
 }
 
-// A row with its one button under it, and none when it is short: the row opens the sheet. While its tap is on the way, the word for that stands there instead.
+// The least its words are left with beside a button, at the page's own text size. With less, the button goes under them.
+export const WORDS = 150;
+// A row with its one button at its right, level with its name, and none when it is short: the row opens the sheet. While its tap is on the way, the word for that stands there instead.
 // gone: the page of what is set aside, where a row has its other way out as well.
 export function ActRow({ t, today, last, gone = false, children }: { t: One; today: string; last: boolean; gone?: boolean; children: (last: boolean) => ReactNode }) {
   const acts = useActs();
   const look = useLook();
+  const scale = useContext(FontScale);
   const spot = useRef<HostInstance>(null);
   const waiting = t.cut === "shut" ? undefined : acts.all.find((r) => r.thing.k === t.k && r.state === "waiting");
   const o = acts.on && !waiting && !acts.held(t.k) && !isBlind(t) ? rowOffer(t, today) : null;
@@ -170,18 +174,18 @@ export function ActRow({ t, today, last, gone = false, children }: { t: One; tod
   const button = (act: "done" | "back" | "gone", id: string) => <Button name={OFFER[act]} label={`${OFFER[act]}: ${t.t}`} onPress={() => go(act)} testID={`${id}-${t.k}`} />;
   const under = !!waiting || !!o;
   return (
-    <>
-      {children(last || under)}
-      <View ref={spot} tabIndex={-1} style={under ? [styles.row, { borderColor: look.line, borderBottomWidth: last ? 0 : 1 }] : null}>
+    <View style={under ? [styles.row, { borderColor: look.line, borderBottomWidth: last ? 0 : 1 }] : null} testID={under ? `acted-${t.k}` : undefined}>
+      <View style={under ? { flexGrow: 1, flexShrink: 1, flexBasis: WORDS * scale } : null}>{children(last || under)}</View>
+      <View ref={spot} tabIndex={-1} style={under ? styles.side : null}>
         {waiting ? (
-          <Say as="quiet" color={look.mute} testID={`act-${t.k}-line`}>
+          <Say as="quiet" color={look.mute} style={{ flexShrink: 1 }} testID={`act-${t.k}-line`}>
             {tapLine(waiting, acts.all, acts.now, today, t)}
           </Say>
         ) : null}
         {o ? button(o, "act") : null}
         {gone && o === "back" ? button("gone", "gone") : null}
       </View>
-    </>
+    </View>
   );
 }
 
@@ -229,6 +233,7 @@ const styles = StyleSheet.create({
   can: { marginTop: 10 },
   days: { marginTop: 16, paddingTop: 14, borderTopWidth: 1 },
   other: { marginTop: 14 },
-  row: { flexDirection: "row", flexWrap: "wrap", gap: 10, paddingBottom: 14 },
+  row: { flexDirection: "row", flexWrap: "wrap", columnGap: 10 },
+  side: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, minHeight: 56, maxWidth: "100%", paddingVertical: 5 },
   bar: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, paddingHorizontal: 18, paddingVertical: 8, borderTopWidth: 1 },
 });

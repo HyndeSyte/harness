@@ -102,7 +102,8 @@ function Options({ t }: { t: One }) {
   const col = Math.floor((room - GAP * (per - 1)) / per);
   const places = c.opts.map((_, i) => i);
   const sets = places.filter((i) => i % per === 0).map((i) => places.slice(i, i + per));
-  const picked = thin(look.act, look.bg, 0.12);
+  const picked = thin(look.ink, look.bg, 0.06);
+  // A head is read, not pressed: Cain's pick has an outline and its words, and the colour for pressing is on the buttons below.
   const cell = (r: Row, i: number) => {
     const bar = r.bars?.[i];
     return (
@@ -124,12 +125,10 @@ function Options({ t }: { t: One }) {
     <View key={set[0]} role="table" aria-label={c.q} style={styles.grid}>
       <View role="row" style={styles.row}>
         {set.map((i) => (
-          <View key={i} role="columnheader" style={[styles.name, { width: col, borderColor: i === c.pick ? look.act : look.line, backgroundColor: i === c.pick ? look.act : look.bg }]} testID={`opt-${i}`}>
-            <Say as="strong" color={i === c.pick ? look.onAct : look.ink}>
-              {c.opts[i].t}
-            </Say>
+          <View key={i} role="columnheader" style={[styles.name, { width: col, borderColor: i === c.pick ? look.ink : look.bg }]} testID={`opt-${i}`}>
+            <Say as="strong">{c.opts[i].t}</Say>
             {i === c.pick ? (
-              <Say as="small" color={look.onAct}>
+              <Say as="small">
                 Cain's pick
               </Say>
             ) : null}

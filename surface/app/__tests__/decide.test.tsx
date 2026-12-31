@@ -18,6 +18,7 @@ jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: "open",
 let acts: Acts = ACTS_OFF;
 
 import Decide from "../src/app/decide/[k]";
+import * as look from "../src/look";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
@@ -80,6 +81,23 @@ test("each option is a button, then none of these and another day, in the words 
   act(() => void fireEvent.click(screen.getByTestId("act-later")));
   act(() => void fireEvent.click(within(screen.getByTestId("days")).getByText("Tomorrow")));
   expect(did.mock.calls).toEqual([[{ act: "pick", pick: "1" }, t.k], [{ act: "pick", pick: "none" }, t.k], [{ act: "later", day: "2027-01-06" }, t.k]]);
+});
+test("a head is no button: Cain's pick has an outline and its words, in no colour a button has; the pick below has that", () => {
+  const light = jest.spyOn(look, "useLook");
+  for (const l of [look.day, look.night]) {
+    light.mockReturnValue(l);
+    acts = { ...ACTS_OFF, on: true, held: () => false };
+    show(of("Winter hay"));
+    const rgb = (hex: string) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
+    const [mine, other] = [0, 1].map((i) => getComputedStyle(screen.getByTestId(`opt-${i}`)));
+    expect([mine.backgroundColor, other.backgroundColor].map((c) => /^(rgba\(0, 0, 0, 0\)|transparent|)$/.test(c))).toEqual([true, true]);
+    expect([mine.borderTopColor, other.borderTopColor]).toEqual([rgb(l.ink), rgb(l.bg)]);
+    expect(screen.getByTestId("opt-0").textContent).toContain("Cain's pick");
+    const fill = (id: string) => getComputedStyle(screen.getByTestId(id).firstElementChild!).backgroundColor;
+    expect([fill("pick-0"), fill("pick-1"), fill("cost-0")].map((c) => c === rgb(l.act))).toEqual([true, false, false]);
+    cleanup();
+  }
+  light.mockRestore();
 });
 test("two options that read the same are told apart by their place", () => {
   acts = { ...ACTS_OFF, on: true, held: () => false };
