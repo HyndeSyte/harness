@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { bytesOf, challengeOf, deviceIdOf, verifyDeviceSig } from "../../shared/answer";
@@ -683,6 +683,159 @@ describe("the real provider", () => {
         }
       }
     });
+  });
+
+  // --- a passkey that is on his phone, on a computer --------------------------------------------
+  const buf = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
+  const MOVE = "cain-answers-move";
+  // A computer already added, `tabs` of it open. `used`: where the browser says each answer came from.
+  async function computer(used: string | null | Error, over: Partial<WebEnv> = {}, seed: Record<string, string> = {}, tabs = 1) {
+    const spki = await crypto.subtle.exportKey("spki", ((await crypto.subtle.generateKey(P256, true, ["sign"])) as CryptoKeyPair).publicKey);
+    const first = await storedDevice();
+    const x = { kept: { this: first, next: null as StoredDevice | null }, used, made: "platform" };
+    const get = jest.fn(async (_: CredentialRequestOptions) => {
+      if (x.used instanceof Error) throw x.used;
+      return like<Credential>({ authenticatorAttachment: x.used, rawId: buf("cred-1"), response: { authenticatorData: buf("auth"), clientDataJSON: buf("{}"), signature: buf("sig") } });
+    });
+    const create = jest.fn(async () => like<Credential>({ authenticatorAttachment: x.made, rawId: buf("new-1"), response: { getPublicKey: () => spki, getTransports: () => ["internal"] } }));
+    const ls = memoryStorage(seed);
+    const board = (o: Partial<Board> = {}) => boardOf({ devices: [{ id: first.id, label: "Chrome on Windows" }], ...o });
+    const take = async (id: string) => {
+      if (x.kept.next?.id === id) x.kept = { this: x.kept.next, next: null };
+      return x.kept.this.id === id ? x.kept.this : null;
+    };
+    const next = { load: async () => x.kept.next, add: async (d: StoredDevice) => (x.kept.next ??= d), drop: async () => (x.kept.next = null), take };
+    const store: WebEnv["store"] = { load: async () => x.kept.this, save: async () => {}, clear: async () => {}, next };
+    const env = { credentials: like<CredentialsContainer>({ create, get }), store, ls, ...over };
+    const drawn = Array.from({ length: tabs }, () => live(env, board()));
+    await flush();
+    const at = (tab: number) => within(drawn[tab].container);
+    const show = async (o: Partial<Board>, only = drawn) => {
+      const b = board(o);
+      for (const d of only) {
+        await act(async () => {
+          mockState = { ...mockState, board: b };
+          d.client.setQueryData(BOARD_KEY, b);
+        });
+        // The mocked board tells no one it changed: the screens are drawn again by hand.
+        d.rerender(<QueryClientProvider client={d.client}><AnsweringProvider env={d.env}>{frame(<NeedsYou />)}</AnsweringProvider></QueryClientProvider>);
+        await flush();
+      }
+    };
+    const approve = async (tab = 0) => (fireEvent.click(at(tab).getByTestId(`wait-${card(2)}-choice-0`)), await flush());
+    const go = async () => (fireEvent.click(at(0).getByTestId("answer-move-go")), await flush());
+    const askedFor = () => new TextDecoder().decode(new Uint8Array(get.mock.calls.at(-1)![0].publicKey!.allowCredentials![0].id as ArrayBuffer));
+    const has = (id: string, tab = 0) => !!at(tab).queryByTestId(id);
+    return Object.assign(x, { first, create, ls, drawn, show, approve, go, askedFor, has, now: () => new Date(Date.parse(x.kept.next!.made)) });
+  }
+  const listing = (...ids: string[]) => ({ devices: ids.map((id) => ({ id, label: "Chrome on Windows" })) });
+  const PHONE = { ua: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36", touchPoints: 5 };
+  const TABLET = { ua: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", touchPoints: 5 };
+  const NOT_ADDED = "The new key wasn't added, so nothing changed. You can try again.";
+
+  test.each<[string, string | null | Error, Partial<WebEnv>, boolean]>([
+    ["his phone answered", "cross-platform", {}, true],
+    ["Windows Hello answered", "platform", {}, false],
+    ["the browser doesn't say", null, {}, false],
+    ["a cancelled prompt", new DOMException("no", "NotAllowedError"), {}, false],
+    ["on a phone", "cross-platform", PHONE, false],
+    ["on a tablet asking for the desktop site", "cross-platform", TABLET, false],
+    ["on a computer that can't check him itself", "cross-platform", { builtIn: async () => false }, false],
+  ])("the quiet offer: %s", async (_, used, over, want) => {
+    const x = await computer(used, over);
+    expect(x.has("answer-move")).toBe(false);
+    await x.approve();
+    expect(x.has("answer-move-go")).toBe(want);
+  });
+
+  test("Keep using my phone: not offered again", async () => {
+    const x = await computer("cross-platform");
+    await x.approve();
+    fireEvent.click(screen.getByTestId("answer-move-no"));
+    const { nonce } = JSON.parse(posts()[0][1].body as string).answer;
+    await x.show({ answers: [{ nonce, state: "refused", why: "Not applied" }] });
+    await x.approve();
+    expect([posts().length, x.has("answer-move"), x.ls.getItem(MOVE)]).toEqual([2, false, "no"]);
+  });
+
+  test("a new key: posted as a new device; the old one is used until his list has the new; what he sent stays", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-0`));
+    await flush();
+    const sent = JSON.parse(x.ls.getItem(PENDING_KEY)!);
+    await x.go();
+    const next = x.kept.next!;
+    const { enroll } = JSON.parse(posts()[1][1].body as string);
+    expect([posts()[1][0], enroll.passkey.id, enroll.nonce, x.kept.this, next.id === x.first.id]).toEqual(["/devices", "bmV3LTE", next.nonce, x.first, false]);
+    expect(text("answer-move-line")).toContain("Everything works as before until you tap Add it.");
+    await x.show({ enrolling: { id: next.id, code: "000 000" } });
+    expect(x.has("answer-move-code")).toBe(false); // another's code never shows as his
+    await x.show({ enrolling: { id: next.id, code: next.code } });
+    expect(text("answer-move-code")).toBe(next.code);
+    await x.approve();
+    expect([x.askedFor(), x.kept.this]).toEqual(["cred-1", x.first]);
+    const strong = JSON.parse(posts()[2][1].body as string).answer.nonce;
+    // No result of the set-up is needed: his list is what counts.
+    await x.show({ ...listing(x.first.id, next.id), enrolling: null, answers: [{ nonce: strong, state: "refused", why: "Not applied" }] });
+    expect([x.kept, x.has("answer-move"), x.has("answer-setup"), x.ls.getItem(MOVE)]).toEqual([{ this: next, next: null }, false, false, null]);
+    expect(JSON.parse(x.ls.getItem(PENDING_KEY)!)).toEqual(expect.arrayContaining(sent));
+    await x.approve();
+    expect(x.askedFor()).toBe("new-1");
+  });
+
+  test("a prompt he cancels, or one that goes to his phone: nothing posted, the old one untouched", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    x.create.mockRejectedValueOnce(new DOMException("no", "NotAllowedError"));
+    await x.go();
+    expect(text("answer-move-error")).toBe("Cancelled. Nothing changed.");
+    x.made = "cross-platform";
+    await x.go();
+    expect(text("answer-move-error")).toBe("That key wasn't made on this computer, so it wasn't kept. Try again and choose Windows Hello, not your phone.");
+    expect([posts().length, x.kept]).toEqual([0, { this: x.first, next: null }]);
+  });
+
+  test("how it ends without him adding it", async () => {
+    const later = (d: Date, min: number) => new Date(d.getTime() + min * 60_000).toISOString();
+    for (const [held, end, offered] of [[true, "refused", false], [true, "expired", true], [false, "refused", true], [false, "late", true], [true, "late", false]] as const) {
+      const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+      await x.go();
+      const { id, code, nonce = "" } = x.kept.next!;
+      const made = x.now();
+      if (held) await x.show({ madeAt: later(made, 1), enrolling: { id, code } });
+      await x.show({ madeAt: later(made, 11), enrolling: null }); // home could still take it: nothing is dropped
+      await x.show({ madeAt: later(made, 20), enrolling: { id, code } }); // nor while home names it
+      if (!held) x.ls.setItem(MOVE, "sent");
+      expect(x.kept.next?.id).toBe(id);
+      await x.show(end === "late" ? { madeAt: later(made, 13), enrolling: null } : { enrolling: null, answers: [{ nonce, state: end, why: null }] });
+      expect([held, end, x.kept, x.has("answer-move-go")]).toEqual([held, end, { this: x.first, next: null }, offered]);
+      if (offered) expect(text("answer-move-error")).toBe(NOT_ADDED);
+      cleanup();
+      fetchMock.mockClear();
+    }
+  });
+
+  test("the old one taken off his list while the new one waits: the new one goes on alone", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    await x.go();
+    const next = x.kept.next!;
+    await x.show({ ...listing(), enrolling: { id: next.id, code: next.code } });
+    expect([x.kept, text("answer-code")]).toEqual([{ this: next, next: null }, next.code]);
+  });
+
+  test("another open tab: works on with the old one, then follows by its own board, with no reload", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" }, 2);
+    await x.go();
+    const next = x.kept.next!;
+    act(() => void window.dispatchEvent(new StorageEvent("storage", { key: MOVE, newValue: "sent" })));
+    await flush();
+    expect([x.has("answer-move-go", 1), x.has("answer-move-line", 1)]).toEqual([false, true]);
+    await x.show(listing(x.first.id, next.id), [x.drawn[0]]);
+    await x.approve(1);
+    expect([x.kept.this, x.askedFor()]).toEqual([next, "cred-1"]);
+    const strong = JSON.parse(posts().at(-1)![1].body as string).answer.nonce;
+    await x.show({ ...listing(x.first.id, next.id), answers: [{ nonce: strong, state: "refused", why: null }] }, [x.drawn[1]]);
+    await x.approve(1);
+    expect(x.askedFor()).toBe("new-1");
   });
 
   test("set-up on a computer whose new key went to his phone: nothing kept or posted, and what to choose", async () => {

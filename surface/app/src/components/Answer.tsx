@@ -3,7 +3,7 @@
 // left. Plain words only; every control is at least 44 points tall (Press).
 import { StyleSheet, View } from "react-native";
 import { batchGroups, gone, rowStatus, statusOf, type Enrollment, type Group } from "../answers";
-import { useAnswering, type Answering } from "../answering";
+import { useAnswering, type Answering, type Move } from "../answering";
 import type { AnswerResult, Row } from "../snapshot";
 import { lockNow, useLock } from "../lock";
 import { RADIUS, TAP_MAIN, elevate, useTheme } from "../theme";
@@ -93,6 +93,41 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "
           </T>
         </Press>
       </View>
+    </View>
+  );
+}
+
+// His key for this computer is on his phone, so each approval asks for a scan: a quiet way to make one here, once.
+export function MoveCard({ move: m, id = "answer" }: { move: Move; id?: string }) {
+  const theme = useTheme();
+  const busy = m.step === "busy";
+  return (
+    <View role="group" aria-label="Make a key on this computer" testID={`${id}-move`} style={[styles.card, elevate(theme, 0)]}>
+      <T variant="subhead" role="status" aria-live="polite" accessibilityLiveRegion="polite" testID={`${id}-move-line`}>
+        {m.step !== "waiting"
+          ? `This computer asks for your phone to approve. Make a key here, and ${m.key} is enough.`
+          : `${m.code ? "Check Discord: tap Add it on the card showing this same code." : "Your code shows here in a minute or two, to check against the card in Discord."} Everything works as before until you tap Add it.`}
+      </T>
+      {m.code ? (
+        <T variant="title" style={styles.code} testID={`${id}-move-code`}>
+          {m.code}
+        </T>
+      ) : null}
+      {m.error ? (
+        <T variant="subhead" color={theme.muted} role="alert" testID={`${id}-move-error`}>
+          {m.error}
+        </T>
+      ) : null}
+      {m.step === "waiting" ? null : (
+        <View style={styles.acts}>
+          <Press onPress={m.go} disabled={busy} label="Make a key here" testID={`${id}-move-go`} style={[styles.btn, { backgroundColor: theme.soft }]}>
+            <T variant="subheadStrong">{busy ? "Setting up…" : "Make a key here"}</T>
+          </Press>
+          <Press onPress={m.no} disabled={busy} label="Keep using my phone" testID={`${id}-move-no`} style={styles.btn}>
+            <T variant="subhead" color={theme.muted}>Keep using my phone</T>
+          </Press>
+        </View>
+      )}
     </View>
   );
 }
@@ -257,10 +292,11 @@ export function AnswerBlock({
   const setup = asks && ((a.phase === "waiting" && !!a.enrollment) || ((a.phase === "none" || a.phase === "busy") && (locked || offered(rows))));
   const notes = gone(rows, a.pending, now).length > 0;
   const clearable = !!clear && open && a.phase === "ready" && clearGroups(rows, a.pending, results, now).length > 0;
-  if (!setup && !notes && !clearable) return null;
+  if (!setup && !notes && !clearable && !a.move) return null;
   return (
     <View style={[styles.block, gapBelow ? { marginTop: 18, marginBottom: 10 } : null]} testID="answer-block">
       {setup ? <SetupCard rows={rows} force={locked} noneLine={locked ? to : undefined} /> : null}
+      {a.move ? <MoveCard move={a.move} /> : null}
       {clearable ? <ClearCard rows={rows} results={results} now={now} /> : null}
       <AnsweredCard rows={rows} results={results} now={now} />
     </View>

@@ -19,7 +19,7 @@ import {
   writeSent,
   type Sent,
 } from "../src/conversation";
-import { clearDevice, loadDevice, saveDevice, setUp, SetUpError, withBox, type StoredDevice } from "../src/device";
+import { clearDevice, loadDevice, nextStore, saveDevice, setUp, SetUpError, withBox, type StoredDevice } from "../src/device";
 import { boxEnvelope, messageEnvelope, send } from "../src/talk";
 
 // The fallback: where the real path can't go, Send copies "About <title>: <message>" and opens his Discord link.
@@ -127,6 +127,27 @@ describe("this device's box key", () => {
     expect(b?.box).toBe(a?.box);
     expect((await loadDevice(idb.factory))?.box).toBe(a?.box);
     expect(idb.puts()).toBe(2);
+  });
+
+  test("a second set-up waits beside the device in use, and takes its place once, for every tab", async () => {
+    const { factory } = fakeIdb();
+    const [old, a, b] = await Promise.all([oldDevice(), oldDevice(), oldDevice()]);
+    [a.id, b.id] = ["a".repeat(16), "b".repeat(16)];
+    const next = nextStore(factory);
+    await saveDevice(factory, old);
+    const now = async () => [(await loadDevice(factory))?.id ?? null, (await next.load())?.id ?? null];
+    expect((await Promise.all([next.add(a), next.add(b)])).map((d) => d?.id)).toEqual([a.id, a.id]); // the first stays
+    expect(await now()).toEqual([old.id, a.id]);
+    await next.drop(b.id);
+    expect([await next.take(b.id), await now()]).toEqual([null, [old.id, a.id]]);
+    expect((await Promise.all([next.take(a.id), next.take(a.id)])).map((d) => d?.id)).toEqual([a.id, a.id]);
+    expect(await now()).toEqual([a.id, null]);
+    await next.add(b);
+    await next.drop(b.id);
+    expect(await now()).toEqual([a.id, null]);
+    await next.add(b);
+    await clearDevice(factory);
+    expect(await now()).toEqual([null, null]);
   });
 
   test("withBox writes nothing after clearDevice, or once the device was replaced", async () => {
