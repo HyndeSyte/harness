@@ -7829,7 +7829,7 @@ class CalendarChange:
                         continue
                     cancelled = kind == "gone" or (cur or {}).get("status") == "cancelled"
                     if how == "restore":
-                        got.append("not_done" if cancelled else "done")
+                        got.append("not_done" if cancelled else "done" if self._as_removed(cur, st) else "changed")
                     elif how == "drop":
                         got.append("done" if cancelled else
                                    "not_done" if after and (cur or {}).get("etag") == after else "changed")
@@ -7844,7 +7844,8 @@ class CalendarChange:
                     if out.kind not in ("ok", "gone"):
                         got.append("unread")
                     elif how == "restore":
-                        got.append("not_done" if out.kind == "gone" else "done")
+                        got.append("not_done" if out.kind == "gone" else
+                                   "done" if caldav.reads_as(body, st.get("before") or "") else "changed")
                     elif how == "delete":
                         got.append("done" if out.kind == "gone" else
                                    "not_done" if after and out.etag == after else "changed")
@@ -10097,10 +10098,9 @@ class CalendarChange:
             if kind != "part" or not isinstance(ident, int) or ident >= len(parts):
                 continue
             rec = parts[ident]
-            mine = set(_dates(str((rec.get("change") or {}).get("dates", ""))))
-            if not mine:
-                mine = {self._day_of(b) for b in rec.get("bound") or [] if b.get("start")}
-            days |= mine
+            # Its own event's day first: a removal of several days keeps them all in each part's "dates".
+            days |= {self._day_of(b) for b in rec.get("bound") or [] if b.get("start")} \
+                or set(_dates(str((rec.get("change") or {}).get("dates", ""))))
         return dates_list(days) if days else "one event"
 
     def _undo_ready_each(self, steps: list, groups: list[tuple]) -> tuple[str | None, set, dict]:
@@ -10300,6 +10300,13 @@ class CalendarChange:
             elif now.get(key) != value:
                 return False
         return True
+
+    def _as_removed(self, cur: dict, step: dict) -> bool:
+        """A Gmail event that's there reads as the one a removal took off: its title, start, end, place, notes and how
+        it repeats. An event put back some other way and changed is not what an Undo leaves."""
+        was = step.get("fields") or {}
+        return self._as_written(cur, {k: was.get(k) for k in ("summary", "start", "end", "location", "description",
+                                                              "recurrence") if k in was or k not in ("start", "end")})
 
     def _undo_gmail(self, step: dict, latest: dict[str, str]) -> str:
         address = self.address()
