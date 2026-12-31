@@ -38,9 +38,11 @@ test("room before the next thing is said when it fits, and never over a calendar
   expect(fits(daysOf([ev(at(16), at(17))], { made: momentOf(now.getTime() - 2 * 3_600_000) }), now)).toBeNull();
   expect(fits(daysOf([ev(at(16), at(17))], { read: { me: made, family: made } as DaysAhead["read"] }), now)).toBeNull();
 });
-test("one of a kind not on the list is another session: its day, its minutes and its mark, counted like the rest", () => {
-  const t = toldOf(moves({ did: [{ d: TODAY, n: "other", m: 20 }, { d: "2027-01-04", n: "other", part: true }, { d: "2027-01-04", n: "A" }] }), TODAY);
-  expect(t.week).toBe("As of Tuesday, two workouts this week, Monday and Tuesday.");
-  expect(t.today).toEqual({ d: TODAY, n: "other", m: 20 });
+test("one of a kind not on the list is another session, in the history alone: no workout done, today or this week", () => {
+  const others = [{ d: TODAY, n: "other" as const, m: 20 }, { d: "2027-01-04", n: "other" as const, part: true as const }];
+  const t = toldOf(moves({ did: [...others, { d: "2027-01-04", n: "A" }] }), TODAY);
+  expect(t.week).toBe("As of Tuesday, one workout this week, Monday.");
+  expect(t.today).toBeNull();
   expect(t.all.map(didLine)).toEqual(["Another session, 20 minutes", "Another session, part done", "Squat and pull"]);
+  expect(toldOf(moves({ did: others }), TODAY).week).toBeNull();
 });

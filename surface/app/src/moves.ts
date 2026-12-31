@@ -24,12 +24,14 @@ export interface Told {
   week: string | null; // what he did since Monday, in one line. null: nothing done, or that day isn't known or is before this week
   all: Did[]; // the newest first
 }
+// A workout done: finished, and of a kind known to be one. What another session was isn't known, so it stands in the history alone.
+const counts = (x: Did) => !x.part && x.n !== "other";
 export function toldOf(moves: Moves | undefined, today: string): Told {
   const all = [...(moves?.did ?? [])].filter((x) => x.d <= today).sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0));
   const monday = plusDays(today, -((new Date(`${today}T12:00:00Z`).getUTCDay() + 6) % 7));
   const asOf = moves && moves.whole <= today ? moves.whole : null;
   return {
-    today: all.filter((x) => x.d === today && !x.part).sort((a, b) => (b.m ?? 0) - (a.m ?? 0))[0] ?? null,
+    today: all.filter((x) => x.d === today && counts(x)).sort((a, b) => (b.m ?? 0) - (a.m ?? 0))[0] ?? null,
     asOf,
     week: asOf && asOf >= monday ? weekLine(all.filter((x) => x.d >= monday && x.d <= asOf).reverse(), asOf) : null,
     all,
@@ -37,7 +39,7 @@ export function toldOf(moves: Moves | undefined, today: string): Told {
 }
 // None is not said: by the evening it may be false, and it would only nag.
 function weekLine(since: Did[], asOf: string): string | null {
-  const did = since.filter((x) => !x.part);
+  const did = since.filter(counts);
   if (!did.length) return null;
   const days = [...new Set(did.map((x) => weekday(x.d)))];
   const on = days.length > 1 ? `${days.slice(0, -1).join(", ")} and ${days.at(-1)}` : days[0];
