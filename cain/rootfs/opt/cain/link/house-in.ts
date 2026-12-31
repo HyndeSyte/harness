@@ -72,9 +72,9 @@ export function houseKey(path: string, read: (path: string) => Buffer | string, 
 export interface Heard { kind: HouseKind; val: number | null; state?: HouseRead["state"]; said: boolean; at: number; deg?: "F" | "C" }
 // A value for each five minutes from `from` on, and [start, low, high, mean] for each day (a meter's: [start, total]).
 export interface Before { kind: HouseKind; from: number; m5: (number | null)[]; day: number[][]; deg?: "F" | "C" }
-// past: null when the post brought none. wild: values, now or before, that their kind can't have, or of a time still to come. odd: readings from another
-// sort of device than their kind's.
-export interface Post { at: number; read: Map<string, Heard>; past: Map<string, Before> | null; wild: number; odd: number }
+// past: null when the post brought none. wild: values now that their kind can't have, or of a time still to come; wildPast: those of
+// before, by themselves since most posts bring none. odd: readings from another sort of device than their kind's.
+export interface Post { at: number; read: Map<string, Heard>; past: Map<string, Before> | null; wild: number; wildPast: number; odd: number }
 export type Refusal = "address" | "path" | "secret" | "often" | "size" | "slow" | "shape" | "kind" | "time" | "again" | "error";
 const WORDS: Record<Refusal, string> = {
   address: "from another address", path: "not a post to its path", secret: "without the right secret", often: "under a minute after the last", size: "too long", slow: "too slow",
@@ -118,7 +118,7 @@ export function postOf(text: string, now: number): Post | Refusal {
   const sent = Date.parse(p.at);
   if (now < CLOCK_SET || Math.abs(now - sent) > POST_SKEW_MS) return "time";
   const read = new Map<string, Heard>(), right = new Set<string>();   // right: from their kind's sort of device
-  let wild = 0, odd = 0;
+  let wild = 0, wildPast = 0, odd = 0;
   for (const r of p.read) {
     if (!isObject(r) || !only(r, ["k", "kind", "val", "state", "at", "dom", "cls", "unit"]) || !isHouseKey(r.k) || !isHouseKind(r.kind) || read.has(r.k)) return "shape";
     const { kind, val, state } = r;
@@ -133,7 +133,7 @@ export function postOf(text: string, now: number): Post | Refusal {
     read.set(r.k, !sort || early ? { kind, val: null, said: false, at: 0 } : { kind, val: fits ? tenth(val) : null, ...(word ? { state } : {}), said: fits || word,
       at: Math.min(at, sent), ...(kind === "temp" ? { deg: r.unit === "\u00b0C" ? "C" as const : "F" as const } : {}) });
   }
-  if (p.past === undefined) return { at: sent, read, past: null, wild, odd };
+  if (p.past === undefined) return { at: sent, read, past: null, wild, wildPast, odd };
   if (!isObject(p.past) || !only(p.past, ["from", "of"]) || !isMoment(p.past.from) || Date.parse(p.past.from) % FIVE_MS || !isObject(p.past.of)) return "shape";
   const past = new Map<string, Before>();
   for (const [k, b] of Object.entries(p.past.of)) {
@@ -141,9 +141,9 @@ export function postOf(text: string, now: number): Post | Refusal {
     if (!h || !right.has(k) || h.kind === "unit") continue;   // none for a unit, or without its reading
     const got = beforeOf(b, h, Date.parse(p.past.from), sent);
     if (!got) return "shape";
-    past.set(k, got.past); wild += got.wild;
+    past.set(k, got.past); wildPast += got.wild;
   }
-  return { at: sent, read, past, wild, odd };
+  return { at: sent, read, past, wild, wildPast, odd };
 }
 
 export interface HouseInDeps {
