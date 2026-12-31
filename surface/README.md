@@ -1077,15 +1077,20 @@ is locked." What may hold an amount of money is behind
 the same lock (Amounts of money, below). It asks for the passkey the device already answers with, by its id and
 with verification required, and checks the site, the question, the passkey and the "present" and "verified" marks in what
 comes back. No new key, and nothing is sent anywhere. One yes opens every page until 4:00 AM next comes on the device's clock, 24 hours at
-most, whether the site is reloaded, closed or stopped. Only when the yes was, and the device and passkey it was for, are kept, on the device; anything
-else there is thrown away. With nowhere to keep it, it holds for that visit. A clock set back to more than five seconds before the yes shuts it; set back to after it, an open page counts on
-by the steady clock, and one loaded anew can't tell. It shuts at once when this device is taken off his list or its passkey changes. What he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button; a request the phone never answers ends when he comes back after two minutes. With no passkey on the device it says so and stays shut;
+most, whether the site is reloaded, closed or stopped. Only when the yes was, the latest time the clock has shown since, and the device and passkey it was for, are kept, on the device; anything
+else there opens nothing, and another passkey's is left alone. With nowhere to keep it, it holds for that visit. A clock set back to more than five seconds before the yes, or to before the last 4:00 AM, shuts it; set back to after it, an open page counts on
+by the steady clock, and one loaded anew shuts when the clock is more than ten minutes behind that latest time. An open page looks at both clocks every 15 seconds, at the
+earlier end, and at each tap, key, focus or return, before the page acts on it; being idle shuts nothing. A yes in one tab opens the others. It shuts at once when this device is taken off his list or its passkey changes. What he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button; a request ends after two minutes, and an answer later than that opens nothing. With no passkey on the device it says so and stays shut;
 there is no other way in: such a device can't open the sheets, the messages or the lines above. A locked page is given nothing of what it hides. While the site is out of sight and the lock is open, a
 plain cover hides the page, so the phone's app switcher has only that to picture, if the browser draws it in time.
 
-**A computer that is one of his has no lock**: all of it is there, with no button, question or cover, for as long as the computer is on his list. One that lost what it had stored says nothing of a lock, and opens nothing, until the board says it is his. One that isn't added
-is locked as a phone is. Windows is a computer, with a touch screen or not, and so is a Mac or Linux with none; anything else counts as a phone
+**A computer that is one of his has no lock**: all of it is there, with no button, question or cover, for as long as the computer is on his list. It takes both: the browser looks like a computer now, and
+the list names this device as one ("Chrome on Windows", the name he saw when he tapped Add it; `isComputerLabel`). What the list last said is remembered, so a page that shows before it, or offline, doesn't ask. Until the list
+has said, nothing says locked and nothing private opens. One named anything else, or not added, is locked as a phone is. So a phone or tablet he added as one can't pass as a computer later; one that already hid what it was when he added it can.
+To the browser, Windows is a computer, with a touch screen or not, and so is a Mac or Linux with none; anything else counts as a phone
 (`isComputer` in `app/src/answers.ts`).
+
+When the device's keys take more than five seconds to read, the board shows all the same: what is private stays shut, with one line that says so and a button to try again, and the day's yes is kept.
 
 - **It protects** against someone holding his unlocked phone before he has opened it that day.
 - **It doesn't protect** against someone holding it later that day, or at his signed-in computer: he chose that.
