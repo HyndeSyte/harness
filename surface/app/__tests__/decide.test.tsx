@@ -18,6 +18,7 @@ jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: "open",
 let acts: Acts = ACTS_OFF;
 
 import Decide from "../src/app/decide/[k]";
+import { shut, unlock } from "../src/lock";
 import * as look from "../src/look";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -41,7 +42,7 @@ const show = (t: One) => {
   );
 };
 beforeEach(() => void (acts = ACTS_OFF));
-afterEach(cleanup);
+afterEach(() => (cleanup(), act(shut)));
 
 test("Cain's pick is in the title, marked in the options, with why; no button when none can be sent", () => {
   show(of("Winter hay"));
@@ -110,7 +111,7 @@ test("once he picked, the page leads with that and that Cain has it, with Undo, 
   for (const now of [3000, 10 * 86_400_000]) {
     acts = { ...ACTS_OFF, on: true, held: () => false, all: [pick], now, undo };
     show(t);
-    expect(screen.getByTestId("decide").textContent).toContain(`You picked: ${choice!.opts[1].t}${choice!.q}`);
+    expect(screen.getByTestId("finding").textContent).toBe(`You picked: ${choice!.opts[1].t}`);
     expect(screen.getByTestId("tap-line").textContent).toBe("Cain has it.");
     expect(screen.queryByText(/no question open/)).toBeNull();
     expect(yellow()).toEqual([]);
@@ -188,4 +189,21 @@ test("a cost or a time nobody knows is said, and a blank is nothing", () => {
   const rows = grid({ q: "Which?", opts: [{ t: "One", cost: "  ", good: "." }, { t: "Two" }] });
   expect(rows.map((r) => r.id)).toEqual(["cost", "time"]);
   expect(rows.every((r) => r.cells.every((c) => c === null))).toBe(true);
+});
+
+test("what he answered leads; the question, kept only on this device, isn't said while the lock is shut, though Cain has marked the thing to be shown since", async () => {
+  const was = of("Winter hay"), { choice, ...rest } = was;
+  const at = Date.now(), thing = { ...was, shows: undefined };
+  acts = { ...ACTS_OFF, on: true, now: at, held: () => false, all: [{ id: "1", thing, on: { act: "pick", pick: "1" }, at, heard: at, state: "applied", done: "p", sends: [] } as object as Acts["all"][number]] };
+  const says = () => document.body.innerHTML.includes(choice!.q);
+  show({ ...rest, who: "cain", next: choice!.opts[1].t, shows: "all" });
+  expect([screen.getByTestId("finding").textContent, screen.queryByTestId("finding-sub"), says()]).toEqual([`You picked: ${choice!.opts[1].t}`, null, false]);
+  await act(() => unlock(async () => true));
+  expect(screen.getByTestId("finding-sub").textContent).toBe(choice!.q);
+  act(shut);
+  expect(says()).toBe(false);
+  cleanup();
+  // Its words are others by now: the option isn't said either.
+  show({ ...rest, who: "cain", next: "Ring the farm shop", shows: "all" });
+  expect([says(), document.body.innerHTML.includes(choice!.opts[1].t)]).toEqual([false, false]);
 });

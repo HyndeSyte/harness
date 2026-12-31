@@ -26,7 +26,7 @@ import { FontScale } from "../src/components/Text";
 import { ThingSheet } from "../src/components/Thing";
 import { SampleActs } from "../src/dev/acts";
 import { makeLife } from "../src/dev/fixture";
-import { needLine } from "../src/life";
+import { needLine, type One } from "../src/life";
 import { shut, unlock } from "../src/lock";
 import { hidden, isBlind } from "../src/sums";
 import { SheetProvider } from "../src/sheet";
@@ -84,22 +84,28 @@ describe("what is offered, and how it is said", () => {
   });
   test("never done before home says so; two minutes with no word is said; offline and refused are said", () => {
     const line = (o: Partial<Kept>, now = 2000) => tapLine(kept(o), [], now, TODAY);
-    expect([line({}), line({}, 1000 + 120_000), line({ failed: "offline" })]).toEqual([ACT_SENDING, ACT_TRYING, "You're offline. It goes when you're back."]);
+    expect([line({}), line({}, 1000 + 120_000), line({ failed: "offline" })]).toEqual([ACT_SENDING, ACT_TRYING, "You're offline. It goes once you're online with this site open."]);
     expect(line({ state: "refused", why: "It changed since" })).toBe("Not done. It changed since.");
     expect(line({ state: "applied" })).toBe("Done.");
     expect([isFresh(kept({}), 1e9), isFresh(kept({ state: "applied" }), 1000 + 121_000), isFresh(kept({ state: "refused" }), 1000 + 121_000)]).toEqual([true, false, true]);
   });
-  test("a picked option and the thing itself are named only as its mark allows; on its own page, open, the option is", () => {
+  test("a picked option is named only where the thing as it is now says it, whatever its mark was; on its own page, open, it is; the thing itself by its mark", () => {
     const choice = { q: "Which?", opts: [{ t: "The big barrel" }, { t: "Two" }] };
-    const pick = (over: Partial<Thing>, open?: boolean) => tapLine(kept({ state: "applied", on: { act: "pick", pick: "0" }, thing: thing({ choice, ...over }) }), [], 2000, TODAY, undefined, open);
-    expect([pick({}), pick({ shows: "name" }), pick({ shows: "all" }), pick({}, true)]).toEqual(["You picked one. Cain has it.", "You picked one. Cain has it.", "You picked: The big barrel. Cain has it.", "You picked: The big barrel. Cain has it."]);
+    const NAMED = "You picked: The big barrel. Cain has it.", NOT = "You picked one. Cain has it.";
+    const pick = (now?: One, open?: boolean) => [undefined, "all" as const].map((shows) => tapLine(kept({ state: "applied", on: { act: "pick", pick: "0" }, thing: thing({ choice, shows }) }), [], 2000, TODAY, now, open));
+    const next = "The big barrel";
+    expect([thing({ next }), thing({ choice })].map((t) => pick(t))).toEqual([[NAMED, NAMED], [NAMED, NAMED]]);
+    expect([undefined, thing({ shows: "all" }), thing({ next: "Order it", shows: "all" }), hidden(thing({ next }))].map((t) => pick(t))).toEqual([[NOT, NOT], [NOT, NOT], [NOT, NOT], [NOT, NOT]]);
+    expect(pick(undefined, true)).toEqual([NAMED, NAMED]);
     expect([{}, { shows: "name" }, { shows: "all" }].map((o) => named(kept({ thing: thing(o as Partial<Thing>) })))).toEqual(["Something for the farm", "Fix the gate", "Fix the gate"]);
   });
   test("what he picked is said for as long as the thing is as the pick left it, and Cain's", () => {
     const choice = { q: "Which?", opts: [{ t: "The big barrel" }, { t: "Two" }] };
     const by = kept({ state: "applied", on: { act: "pick", pick: "0" }, thing: thing({ choice }), done: "p" });
     const now = thing({ who: "cain", next: "The big barrel" });
-    expect(picked(now, [by])).toEqual({ by, name: "The big barrel", q: "Which?" });
+    expect(picked(now, [by], true)).toEqual({ by, name: "The big barrel", q: "Which?" });
+    // The question is no longer among its words, so with the lock shut it isn't said, whatever its mark is by now.
+    expect([now, { ...now, shows: "all" as const }].map((t) => picked(t, [by])!.q)).toEqual([undefined, undefined]);
     // A tap that was turned down since changes nothing. Any other change does, and so does an undo.
     expect(picked(now, [kept({ id: "2", state: "refused" }), by])?.by).toBe(by);
     const off = [{ ...now, next: "Order it" }, { ...now, who: "me" as const }, { ...now, choice }, { ...now, end: "done" as const }, { ...now, cut: "shut" as const }, { ...now, k: "b" }];
@@ -329,6 +335,7 @@ describe("on the pages", () => {
       expect([0, 1, 2].map((i) => screen.getByTestId(`tap-${i}`).getAttribute("aria-label"))).toEqual(["Winter hay", "Something about money", farm.t]);
       expect([0, 1, 2].map((i) => [!!screen.queryByTestId(`tap-${i}-undo`), !!screen.queryByTestId(`tap-${i}-open`)])).toEqual([[false, true], [false, true], [true, false]]);
       expect(given()).not.toMatch(/sample bill|64|400|340|bigger bales/i);
+      expect(screen.getByTestId("finding-sub").textContent).toBe("Your taps on this device show here for a while.");
       cleanup();
     }
   });
