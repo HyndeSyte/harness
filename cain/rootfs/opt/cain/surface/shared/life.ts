@@ -315,14 +315,18 @@ export function fitLife(d: Life): Life {
 
 // The words that may grow. One this page doesn't know yet, in the shape of a word, is a newer home's, no fault.
 const GROW: [string, readonly string[]][] = [["a", AREAS], ["who", WHO], ["when", WHEN], ["end", ENDS]];
-const newer = (o: unknown, grow = GROW) => isPlainObject(o) && grow.some(([f, list]) => typeof o[f] === "string" && /^[a-z]{1,16}$/.test(o[f]) && !list.includes(o[f]));
-const GROW_STEP: typeof GROW = [["s", STEP_STATES], ["who", WHO]];
-const newTrack = (t: unknown) => has(t, "steps") && Array.isArray(t.steps) && t.steps.some((s) => newer(s, GROW_STEP));
+const newer = (o: unknown) => isPlainObject(o) && GROW.some(([f, list]) => typeof o[f] === "string" && /^[a-z]{1,16}$/.test(o[f]) && !list.includes(o[f]));
+// A track this page finds unsound, for a newer home's longer one too, goes alone.
 function readable(d: unknown): unknown {
   if (!isPlainObject(d) || !Array.isArray(d.things) || !Array.isArray(d.duties)) return d;
-  const things = d.things.filter((t) => !newer(t)).map((t) => (newTrack(t) ? trackless(t) : t)), duties = d.duties.filter((t) => !newer(t));
+  const day = isMoment(d.made) ? dayAt(d.tz) : null, last = day?.(d.made as string);
+  const things = d.things.filter((t) => !newer(t)).map((t) => (last && has(t, "steps") && stepsProblem(t.steps, last) ? trackless(t) : t)), duties = d.duties.filter((t) => !newer(t));
   return { ...d, things, duties, more: addMore(d.more as number, d.things.length - things.length + d.duties.length - duties.length) };
 }
+// Each opened thing, as home sent it: beside the list and never in it, so nothing here is shown or sealed.
+const came = new WeakMap<object, Thing>();
+/** A thing as home sent it, with whatever this page left out of it. A tap signs this, since home compares the whole. */
+export const asItCame = (t: Thing): Thing => came.get(t) ?? t;
 
 export const LIFE: Road<Life, typeof PURPOSE_LIFE> = {
   purpose: PURPOSE_LIFE,
@@ -335,7 +339,11 @@ export const LIFE: Road<Life, typeof PURPOSE_LIFE> = {
   padStep: LIFE_BYTES_MAX,
   parcelMax: LIFE_PARCEL_MAX,
   problem: (d) => lifeProblem(readable(d)),
-  known: (d) => onlyKnownLife(readable(d) as Life),
+  known: (d) => {
+    const list = onlyKnownLife(readable(d) as Life), sent = d.things.filter((t) => !newer(t));
+    for (const [i, t] of list.things.entries()) came.set(t, sent[i]!);
+    return list;
+  },
   made: (d) => d.made,
 };
 export type LifeParcel = Sealed<typeof PURPOSE_LIFE>;
