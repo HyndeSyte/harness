@@ -44,16 +44,21 @@ const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v
 const topN = (things: Thing[]) => Math.max(0, ...things.map((t) => Number(/^N(\d{1,9})$/.exec(idOf(t))?.[1] ?? 0)));
 export const highestN = (list?: List) => (list ? Math.max(topN(list.things), isCount(list.last) ? list.last : 0) : 0);
 
-// The rows of state/later.md by id, or null when it isn't one table.
-export function laterRows(text: string | null): Rows["later"] {
+// The rows of state/later.md, each under its id, or null when it isn't one table.
+function rowsOf(text: string | null) {
   const found = text === null ? [] : tables(text).filter((t) => LATER_COLUMNS.every((c) => t.header.includes(c)));
   if (found.length !== 1) return null;
-  return new Map(found[0].rows.map((r) => [r.cells.id.trim().toUpperCase(), { area: r.cells.area.trim().toLowerCase(), line: r.line - 1, private: markedPrivate(r.cells, r.raw) }]));
+  return found[0].rows.map((r) => [r.cells.id.trim().toUpperCase(), { area: r.cells.area.trim().toLowerCase(), line: r.line - 1, private: markedPrivate(r.cells, r.raw) }] as const);
+}
+export function laterRows(text: string | null): Rows["later"] {
+  const rows = rowsOf(text);
+  return rows && new Map(rows);
 }
 
-// The rows there that owe a thing but whose Id is no id: by line, since the cell is somebody's words.
+// The rows there that owe a thing but whose Id is no id: by line, since the cell is somebody's words, and every one,
+// since two may have the same.
 export const noIdRows = (text: string | null): string =>
-  [...(laterRows(text) ?? [])].filter(([id, r]) => !ID.test(id) && r.area !== "dock" && !r.private).slice(0, 20).map(([, r]) => r.line + 1).join(", ");
+  (rowsOf(text) ?? []).filter(([id, r]) => !ID.test(id) && r.area !== "dock" && !r.private).slice(0, 20).map(([, r]) => r.line + 1).join(", ");
 
 // What the site's own reading leaves out of these things and duties, first fault first; null when it takes them all.
 // (cleanLife judges nothing when `made` is no moment of its kind: momentOf, not an ISO time with its parts of a second.)
@@ -164,15 +169,16 @@ export function changeThings(was: string, list: List, ops: ThingOp[], closed: (i
       made.push(id);
     } else {
       id = o.item; i = find(id);
-      if (i < 0 && o.base === undefined && o.was === undefined && typeof o.set.end === "string" && Object.keys(o.set).length === 1 && closed(id)) { none.push(id); continue; }
+      if (i < 0 && o.base === undefined && o.was === undefined && typeof o.set.end === "string" && Object.keys(o.set).every((k) => k === "end" || k === "proof") && closed(id)) { none.push(id); continue; }
       if ([id, o.was?.toUpperCase()].some((x) => x && things.filter((t) => idOf(t) === x).length > 1)) return { rejected: `thing ${id}: the list has it twice` };
-      if (o.base !== undefined && (i < 0 || thingHash(things[i]) !== o.base)) return { conflict: `thing ${id}: ${i < 0 ? "it isn't in the list" : "it changed since it was read"}` };
       if (o.was !== undefined) {
         const from = find(o.was.toUpperCase());
         if (from < 0) return { rejected: `thing ${id}: ${o.was.toUpperCase()} has no thing` };
         if (i >= 0) return { rejected: `thing ${id}: it has a thing already, so ${o.was.toUpperCase()}'s can't become it` };
         i = from;
       }
+      // After the move, so with `was` it is the thing as read under the id it had.
+      if (o.base !== undefined && (i < 0 || thingHash(things[i]) !== o.base)) return { conflict: `thing ${id}: ${i < 0 ? "it isn't in the list" : "it changed since it was read"}` };
       if ((i < 0 || o.was !== undefined) && !rows.open.has(id) && !rows.later?.has(id)) return { rejected: `thing ${id}: it is neither an open item nor one put off (for a thing with no item, use new)` };
       before = i < 0 ? { id } : { ...things[i], ...(o.was !== undefined ? { id } : {}) };
     }

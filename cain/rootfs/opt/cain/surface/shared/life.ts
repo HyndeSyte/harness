@@ -286,8 +286,8 @@ const GROW: [string, readonly string[]][] = [["a", AREAS], ["who", WHO], ["when"
 const newer = (o: unknown) => isPlainObject(o) && GROW.some(([f, list]) => typeof o[f] === "string" && /^[a-z]{1,16}$/.test(o[f]) && !list.includes(o[f]));
 function readable(d: unknown): unknown {
   if (!isPlainObject(d) || !Array.isArray(d.things) || !Array.isArray(d.duties)) return d;
-  const things = d.things.filter((t) => !newer(t));
-  return { ...d, things, duties: d.duties.filter((t) => !newer(t)), more: addMore(d.more as number, d.things.length - things.length) };
+  const things = d.things.filter((t) => !newer(t)), duties = d.duties.filter((t) => !newer(t));
+  return { ...d, things, duties, more: addMore(d.more as number, d.things.length - things.length + d.duties.length - duties.length) };
 }
 
 export const LIFE: Road<Life, typeof PURPOSE_LIFE> = {
