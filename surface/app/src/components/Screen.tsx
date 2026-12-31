@@ -186,7 +186,6 @@ function Bar({
                 </T>
               </Animated.View>
             ) : null}
-            <View style={{ width: 60 }} />
           </>
         )}
       </View>
@@ -268,7 +267,7 @@ const styles = StyleSheet.create({
   barRow: { height: BAR, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   fresh: { flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 10 },
   freshDot: { width: 10, height: 10, borderRadius: 5 },
-  mid: { position: "absolute", left: 80, right: 80, alignItems: "center", justifyContent: "center", top: 0, bottom: 0 },
+  mid: { flex: 1, minWidth: 0, alignItems: "flex-end" }, // beside the link back, whose name may be long, never under it
   notice: { flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 12, paddingVertical: 10, paddingLeft: 14, paddingRight: 10, marginTop: 14, flexWrap: "wrap" },
   noticeBtn: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 14, alignItems: "center", justifyContent: "center" },
   skel: { gap: 12, paddingTop: 18 },

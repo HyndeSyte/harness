@@ -118,8 +118,8 @@ export function LockedAsks({ rows, older = 0, more = 0, dm, told }: { told?: boo
       way={<Button name="Open in Discord" onPress={go} testID="locked-discord" />}
     >
       {oops}
-      {told && !shut && !waits && settable(a) ? quiet(a.phase === "busy" ? "Setting up…" : "Or set this device up to answer here", a.setUp, "locked-setup", a.phase === "busy") : null}
-      {told && !shut && a.error ? (
+      {told && !shut && !waits && settable(a) ? quiet(a.phase === "busy" ? "Setting up…" : "Or set this device up for later questions", a.setUp, "locked-setup", a.phase === "busy") : null}
+      {told && !shut && !waits && a.error ? (
         <Say as="quiet" color={look.mute} role="alert">
           {a.error}
         </Say>
