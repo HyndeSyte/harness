@@ -234,12 +234,21 @@ describe("from the page's own code to Cain's, and back", () => {
     expect(await no({ act: "done", newer: "1" } as ActOn, t.thing("N8"))).toBe("Not done. Couldn't be read at home.");
   }, 60_000);
 
-  test("none of these: nothing is written, Cain is told, and the page knows it is his move", async () => {
+  test("none of these: nothing is written, Cain is told, and the page knows it is his move; undone, the options are his again", async () => {
     const t = await world(), page = t.open(), was = t.kept("N7");
-    expect((await t.tap(page, { act: "pick", pick: "none" }, "N7")).state).toBe("applied");
+    const did = await t.tap(page, { act: "pick", pick: "none" }, "N7");
+    expect(did.state).toBe("applied");
     expect(t.kept("N7")).toEqual(was);
     expect(toldNone(t.thing("N7"), page.list(), dayOn(0))).toBe(true);
     expect(t.told()).toEqual([expect.stringContaining("none of the choices for N7")]);
+    // The buttons on his options are there while Cain isn't on it and the shared rules take a pick.
+    const buttons = () => !toldNone(t.thing("N7"), page.list(), dayOn(0)) && t.thing("N7").choice!.opts.every((_, i) => !("no" in actSet(t.thing("N7"), { act: "pick", pick: `${i}` } as ActOn, dayOn(0))));
+    expect([buttons(), canUndo(did, page.list(), t.w.now)]).toEqual([false, "undo"]);
+    expect(await page.undo(did.id, t.thing("N7"))).toBe("kept");
+    await t.sent(page);
+    await t.round(page);
+    expect(page.list()[0]).toMatchObject({ state: "applied", on: { act: "undo" } });
+    expect([buttons(), t.kept("N7")]).toEqual([true, was]);
   }, 60_000);
 
   test("what the page lays over an older list is what home then sends", async () => {
