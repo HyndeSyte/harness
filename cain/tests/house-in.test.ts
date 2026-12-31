@@ -39,7 +39,7 @@ test("a post from Home Assistant with the secret is taken, and answered with a n
 });
 
 // Home Assistant logs the whole text of a post that is refused, his keys and readings in it.
-test("anyone else gets the same empty 404, before a byte of the body is read, and doesn't use the minute up", async () => {
+test("anyone else gets an empty 404, or 204 for a post from its own address to its path whatever the secret, before a byte of the body is read, and doesn't use the minute up", async () => {
   const x = door(), nobody: Parameters<typeof x.ask>[0][] = [
     ...["172.30.32.2", "172.30.33.4", "127.0.0.1", "::1", "::ffff:172.30.32.1", "192.0.2.7", "172.30.32.10", "", undefined].map((ip) => ({ ip })),
     ...["/", "/house/", "/HOUSE", "/house/x", "/health", "/readings", "//house", "/house?k=1", "/house?"].map((path) => ({ path })),
@@ -49,7 +49,7 @@ test("anyone else gets the same empty 404, before a byte of the body is read, an
   for (const o of nobody) {
     const r = await x.ask(o);
     if (o.path === "/house?") continue;                    // an empty query is none: this one is Home Assistant's own path
-    expect([o, r]).toEqual([o, { status: 404, unread: true }]);
+    expect([o, r]).toEqual([o, { status: o.head ? 204 : 404, unread: true }]);
   }
   expect(x.s.posts).toHaveLength(1);
   expect(x.counts()).toBe("readings from his home not taken: 9 from another address, 14 not a post to its path, 7 without the right secret");
@@ -57,7 +57,7 @@ test("anyone else gets the same empty 404, before a byte of the body is read, an
 
 test("with no secret of its own nothing is taken, an empty one sent least of all", async () => {
   const x = door(null);
-  for (const head of [{ [HOUSE_HEADER]: "" }, { [HOUSE_HEADER]: "null" }, {}]) expect(await x.ask({ head })).toEqual({ status: 404, unread: true });
+  for (const head of [{ [HOUSE_HEADER]: "" }, { [HOUSE_HEADER]: "null" }, {}]) expect(await x.ask({ head })).toEqual({ status: 204, unread: true });
   expect(x.s.posts).toEqual([]);
 });
 
@@ -83,9 +83,29 @@ test("the same post again, or an older one, is not taken; a clock set back doesn
 test("a secret that can't be read just now is asked for again, and nothing is taken until it is there", async () => {
   const x = door(null);
   x.s.key = KEY; x.h.report();
-  expect([(await x.ask()).status, x.h.keyed()]).toEqual([404, false]);
+  expect([(await x.ask()).unread, x.h.keyed(), x.s.posts.length]).toEqual([true, false, 0]);
   x.s.t += KEY_AGAIN_MS; x.h.report(); expect(x.h.keyed()).toBe(true);
-  expect((await x.ask()).status).toBe(204);
+  await x.ask(); expect(x.s.posts.length).toBe(1);
+});
+
+test("posts that come and are all refused for 20 minutes, by a clock nobody sets, are told apart from silence; the next one taken ends it", async () => {
+  const x = door(), wrong = { head: { [HOUSE_HEADER]: "x".repeat(43) } }, five = 5 * MIN;
+  // One refused, or others with long silences between, is no stream of them; nor is what comes from elsewhere.
+  for (const gap of [0, 3 * 3600_000, 21 * MIN]) { x.s.t += gap; await x.ask(wrong); expect(x.h.refusing()).toBe(false); }
+  x.s.t += DAY; for (let i = 0; i < 6; i++) { await x.ask({ ip: "192.0.2.7" }); await x.ask({ path: "/" }); x.s.t += five; }
+  expect(x.h.refusing()).toBe(false);
+  // Whatever each is refused for, and whatever the wall clock does.
+  const bad = [wrong, { body: "{" }, { body: body([{ k: "gate", kind: "door", val: 1, at: iso(NOW) }]) }, { body: "x".repeat(POST_MAX + 1) }], is: boolean[] = [];
+  for (const o of [...bad, wrong]) { expect((await x.ask(o)).status).toBe(204); is.push(x.h.refusing()); x.s.t += five; x.s.now -= 3600_000; }
+  expect(is).toEqual([false, false, false, false, true]);
+  x.s.t += DAY; await x.ask(wrong); expect(x.h.refusing()).toBe(true);
+  x.s.now = NOW; await x.ask(); expect([x.s.posts.length, x.h.refusing()]).toEqual([1, false]);
+  x.s.t += five; await x.ask(wrong); expect(x.h.refusing()).toBe(false);
+});
+
+test("a reading stamped well ahead of its own post is silent and counted, one a little ahead is as of the post", () => {
+  const p = postOf(body([{ ...den, at: iso(NOW + POST_SKEW_MS) }, { ...attic, at: iso(NOW + POST_SKEW_MS + 1000) }]), NOW) as Post;
+  expect([p.wild, ...p.read.values()]).toEqual([1, { kind: "temp", val: 71.2, said: true, at: NOW, deg: "F" }, { kind: "unit", val: null, said: false, at: 0 }]);
 });
 
 test("256 KB at most, said or not", async () => {
@@ -178,6 +198,12 @@ test("the secret: made once, for root alone, never said; one that isn't whole is
     expect(next).not.toBe(one);
   }
   expect([logs.length, logs[0]]).toEqual([3, expect.stringContaining("a new one was made")]);
+  // Cain is told each time one is replaced, never for the first, nor when no new one could be kept.
+  const told: string[] = [], tell = (l: string) => void told.push(l), spare = join(dir, "spare");
+  houseKey(spare, file, log, tell); houseKey(spare, file, log, tell); expect(told).toEqual([]);
+  writeFileSync(spare, "short"); const made = houseKey(spare, file, log, tell)!;
+  expect([houseKey(spare, file, log, tell), told]).toEqual([made, [expect.stringMatching(/^The secret Home Assistant sends .* a new one was made\. Home Assistant needs it again/)]]);
+  expect(told.join()).not.toContain(made);
   expect(houseKey(join(dir, "no", "such", "place"), file, log)).toBeNull();
   const held = readFileSync(p, "utf8");
   for (const read of [() => "missing or a link", () => { throw new Error("zebra"); }]) expect([houseKey(p, read, log), readFileSync(p, "utf8")]).toEqual([null, held]);

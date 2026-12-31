@@ -1,8 +1,9 @@
 // The house, one way in: Home Assistant posts its readings here and this only listens (surface/shared/house.ts has the kinds).
 //
 // What always holds:
-// - The App has no address, token or permission for Home Assistant, so nothing here can reach it or change the house. A
-//   stranger gets 404 and who has the secret 204, taken or not: Home Assistant logs a refused post whole.
+// - The App has no address, token or permission for Home Assistant, so nothing here can reach it or change the house.
+// - Home Assistant logs a refused post whole, so each POST to this path from its address gets 204, taken or not, whatever
+//   its secret. All else gets 404.
 // - A post counts only from the internal gateway, where Home Assistant's own calls come from, with the secret, both looked
 //   at before the body. Other Apps on the host's network share that address, so the secret is what proves it.
 // - It is plain HTTP inside the machine: a program that took this App's name there could read a post and the secret, and
@@ -11,7 +12,8 @@
 //   is in memory alone: after a restart, one played again is under POST_SKEW_MS old.
 // - A kind that isn't one of the five (a door, a lock, motion, a camera) refuses the whole post. A reading whose device isn't
 //   its kind's sort (SOURCE) is silent: its value and its past go no further. What came before never says a thing is so now.
-// - Nothing sent is ever logged: refusals are counted by reason, and said once an hour.
+// - Nothing sent is ever logged: refusals are counted by reason, and said once an hour. When all that comes is refused for
+//   REFUSED_MS he is told (house.ts); when nothing comes, the page says so.
 import { randomBytes } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { fitsKind, type HouseKind, isHouseKey, isHouseKind, isUnitState, READS_MAX, tenth, type HouseRead } from "../surface/shared/house";
@@ -31,6 +33,7 @@ export const POST_EVERY_MS = 50_000;               // a minute, less what a busy
 export const KEY_AGAIN_MS = 5 * 60_000;
 export const POST_SKEW_MS = 5 * 60_000;       
 export const COUNTS_MS = 3600_000;
+export const REFUSED_MS = 20 * 60_000;
 export const FIVE_MS = 5 * 60_000;
 export const FIVES_MAX = 600;                      // two days are 576
 export const PAST_DAYS_MAX = 40;                   // 35 are shown, and a meter needs the one before
@@ -41,17 +44,23 @@ const CLOCK_SET = Date.parse("2026-12-01T00:00:00Z");   // before this the machi
 export const isGone = (path: string): boolean => { try { lstatSync(path); return false; } catch (e) { return e instanceof Error && "code" in e && e.code === "ENOENT"; } };
 // The App's own secret for the house: made once, readable by root alone. One that isn't whole is replaced; one that couldn't
 // be read never is. Null then: nothing is taken, and it is asked for again.
-export function houseKey(path: string, read: (path: string) => Buffer | string, log: (line: string) => void): string | null {
+export function houseKey(path: string, read: (path: string) => Buffer | string, log: (line: string) => void, tell?: (line: string) => void): string | null {
   try {
+    let was = false;
     if (!isGone(path)) {
       const b = read(path);
       if (typeof b === "string") throw new Error("unread");
       const key = b.toString("utf8").trim();
       if (/^[A-Za-z0-9_-]{43}$/.test(key)) return key;
-      log("the secret for his home's readings wasn't whole, so a new one was made. Home Assistant needs it again (the App's documentation, Your home's readings)");
+      was = true;
     }
     const key = randomBytes(32).toString("base64url");
     writeSecret(path, `${key}\n`);
+    if (was) {
+      const what = "wasn't whole, so a new one was made. Home Assistant needs it again (the App's documentation, Your home's readings)";
+      log(`the secret for his home's readings ${what}`);
+      tell?.(`The secret Home Assistant sends the readings of his home with ${what}. Until then none are taken.`);
+    }
     return key;
   } catch { log("the secret for his home's readings can't be read or kept, so none are taken. It is tried again"); return null; }
 }
@@ -60,7 +69,7 @@ export function houseKey(path: string, read: (path: string) => Buffer | string, 
 export interface Heard { kind: HouseKind; val: number | null; state?: HouseRead["state"]; said: boolean; at: number; deg?: "F" | "C" }
 // A value for each five minutes from `from` on, and [start, low, high, mean] for each day (a meter's: [start, total]).
 export interface Before { kind: HouseKind; from: number; m5: (number | null)[]; day: number[][]; deg?: "F" | "C" }
-// past: null when the post brought none. wild: values, now or before, that their kind can't have. odd: readings from another
+// past: null when the post brought none. wild: values, now or before, that their kind can't have, or of a time still to come. odd: readings from another
 // sort of device than their kind's.
 export interface Post { at: number; read: Map<string, Heard>; past: Map<string, Before> | null; wild: number; odd: number }
 export type Refusal = "address" | "path" | "secret" | "often" | "size" | "slow" | "shape" | "kind" | "time" | "again" | "error";
@@ -115,9 +124,11 @@ export function postOf(text: string, now: number): Post | Refusal {
     const fits = fitsKind(kind, val), word = typeof state === "string" && isUnitState(state), sort = fitsSource(kind, r.dom, r.cls, r.unit);
     if (val !== null && !fits) wild++;
     if (r.at !== null && !isMoment(r.at) || r.at === null && (fits || word)) return "shape";
+    const at = r.at === null ? 0 : Date.parse(r.at), early = at > sent + POST_SKEW_MS;
+    if (sort && early && (fits || word)) wild++;
     if (sort) right.add(r.k); else if (fits || word) odd++;
-    read.set(r.k, !sort ? { kind, val: null, said: false, at: 0 } : { kind, val: fits ? tenth(val) : null, ...(word ? { state } : {}), said: fits || word,
-      at: r.at === null ? 0 : Math.min(Date.parse(r.at), sent), ...(kind === "temp" ? { deg: r.unit === "\u00b0C" ? "C" as const : "F" as const } : {}) });
+    read.set(r.k, !sort || early ? { kind, val: null, said: false, at: 0 } : { kind, val: fits ? tenth(val) : null, ...(word ? { state } : {}), said: fits || word,
+      at: Math.min(at, sent), ...(kind === "temp" ? { deg: r.unit === "\u00b0C" ? "C" as const : "F" as const } : {}) });
   }
   if (p.past === undefined) return { at: sent, read, past: null, wild, odd };
   if (!isObject(p.past) || !only(p.past, ["from", "of"]) || !isMoment(p.past.from) || Date.parse(p.past.from) % FIVE_MS || !isObject(p.past.of)) return "shape";
@@ -143,6 +154,7 @@ export interface HouseInDeps {
 export class HouseIn {
   private last = -Infinity;                        // when one was last taken, by the steady clock
   private at = -Infinity;                          // that post's own time
+  private no: { from: number; to: number } | null = null;   // since the last one taken: when they began to be refused, and the latest
   private key: string | null = null;
   private asked = -Infinity;
   private counts = new Map<Refusal, number>();
@@ -157,21 +169,28 @@ export class HouseIn {
   // Whether it has a secret to know a post by.
   keyed(): boolean { return this.key !== null; }
 
-  // One request. Never throws. Every stranger gets the same answer, and so does everyone with the secret.
+  // Whether posts came for REFUSED_MS and each was refused; then so until one is taken. A longer silence starts it over.
+  refusing(): boolean { return !!this.no && this.no.to - this.no.from >= REFUSED_MS; }
+  private refused(): void {
+    const t = this.d.steady(), from = this.no && (this.refusing() || t - this.no.to <= REFUSED_MS) ? this.no.from : t;
+    this.no = { from, to: t };
+  }
+
+  // One request. Never throws. A body is read only with the right secret.
   async handle(req: Request, ip: string | undefined): Promise<Response> {
     let no: Refusal | null, status = 404;
     try {
       no = this.stranger(req, ip);
-      if (!no) { status = 204; no = await this.judge(req); }
+      if (!no) { status = 204; no = this.key && sameKey(req.headers.get(HOUSE_HEADER) ?? "", this.key) ? await this.judge(req) : "secret"; }
     } catch { no = "error"; }
+    if (no && status === 204) this.refused();
     if (no) this.counts.set(no, (this.counts.get(no) ?? 0) + 1);
     return new Response(null, { status, headers: { connection: "close" } });
   }
   private stranger(req: Request, ip: string | undefined): Refusal | null {
     if (ip !== CORE) return "address";
     const url = new URL(req.url);
-    if (req.method !== "POST" || url.pathname !== HOUSE_PATH || url.search) return "path";
-    return this.key && sameKey(req.headers.get(HOUSE_HEADER) ?? "", this.key) ? null : "secret";
+    return req.method !== "POST" || url.pathname !== HOUSE_PATH || url.search ? "path" : null;
   }
   private async judge(req: Request): Promise<Refusal | null> {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -186,7 +205,7 @@ export class HouseIn {
     // One sent twice, or late behind a newer one. A last time still to come is from before the clock was set back.
     if (post.at <= this.at && this.at <= now + POST_SKEW_MS) return "again";
     this.d.take(post);
-    this.last = t; this.at = post.at;
+    this.last = t; this.at = post.at; this.no = null;
     return null;
   }
   // What was refused since the last line, by reason and number alone; at most one line an hour.

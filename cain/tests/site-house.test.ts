@@ -8,8 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DAYS_SENT, HOUSE, type HouseParcel, houseProblem, openHouse as unseal, QUARTER_MS, QUARTERS_SENT } from "../rootfs/opt/cain/surface/shared/house";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
-import { FIRST_MS, HOUSE_BROKEN, HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, houseTick, NONE, readHouse, SiteHouse, startHouse } from "../rootfs/opt/cain/link/house";
+import { FIRST_MS, HOUSE_BROKEN, HOUSE_LATE, HOUSE_REMOVED, HOUSE_UNSURE, houseTick, NONE, readHouse, REFUSED, SHUT, SiteHouse, startHouse } from "../rootfs/opt/cain/link/house";
 import { CORE, FIVE_MS, HOUSE_HEADER, HouseIn, type Post, postOf } from "../rootfs/opt/cain/link/house-in";
+import { LATE, SiteCalendar } from "../rootfs/opt/cain/link/calendar";
 import { SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
 import { HOUSE as WORKER_HOUSE } from "../../surface/shared/house";
@@ -38,10 +39,11 @@ async function setup(text: string | null = JSON.stringify(LIST)) {
   const list = [{ id: keyIdOf(pem), raw: new Uint8Array(pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32)), retired: false }];
   const kept = new Map<string, unknown>();
   const state = { storage: { get: async (k: string) => kept.get(k), put: async (k: string, v: unknown) => void kept.set(k, v), delete: async (k: string) => kept.delete(k) }, blockConcurrencyWhile: <T,>(f: () => Promise<T>) => f() };
-  const s = { now: NOW, text, no: NONE, keeps: true, broken: false, key: true, down: 0, hush: false, held: null as HouseParcel | null, sizes: [] as number[], puts: 0 };
+  const s = { now: NOW, text, no: NONE, keeps: true, broken: false, key: true, down: 0, back: 0, cal: 0, hush: false, held: null as HouseParcel | null, sizes: [] as number[], puts: 0 };
   let timers: (() => void)[] = [];
   const fetch = async (url: any, init: any) => {
     const path = new URL(String(url)).pathname;
+    if (path === "/calendar") return s.cal ? Response.json({}, { status: s.cal }) : Response.json({ stored: JSON.parse(init.body).parcel.n });
     if (path !== "/readings") return Response.json([], { headers: { "x-surface-reads": "3,4,5,6,7" } });
     s.puts++;
     if (s.down) return Response.json({ error: "x" }, { status: s.down });
@@ -57,8 +59,12 @@ async function setup(text: string | null = JSON.stringify(LIST)) {
   const make = () => new SiteHouse({ ...base, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
     store: { calendarFor: () => store.houseFor(), saveCalendarFor: (k) => store.saveHouseFor(k) },
     signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }),
-    read: () => { if (s.broken) throw new Error("zebra 70"); return s.text === null ? s.no : Buffer.from(s.text); }, copy: () => readHouse(copy), keep: (t) => { if (!s.keeps) throw new Error("zebra"); writeFileSync(copy, t); }, steady: () => s.now, tell: (l) => void told.push(l), hush: () => s.hush,
+    read: () => { if (s.broken) throw new Error("zebra 70"); return s.text === null ? s.no : Buffer.from(s.text); }, copy: () => readHouse(copy), keep: (t) => { if (!s.keeps) throw new Error("zebra"); writeFileSync(copy, t); }, steady: () => s.now + s.back, tell: (l) => void told.push(l), hush: () => s.hush || calendar.down(),
     alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
+  // His calendar, on the same site.
+  const days = { raised: [] as string[], cleared: 0 }, calendar: SiteCalendar = new SiteCalendar({ ...base, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()), store,
+    signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }), alarm: (c) => void days.raised.push(c), clearAlarm: () => void days.cleared++,
+    later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
   const page = make();
   const answers = (house: SiteHouse) => new SiteAnswers({ ...base, link: r.link as any, load: () => r.state(), store, house });
   const site = answers(page);
@@ -70,14 +76,15 @@ async function setup(text: string | null = JSON.stringify(LIST)) {
     return { id, box };
   };
   // What the house says now, taken by `l`: with a history, unless `past` is null.
-  const say = (r: Say[] = [DEN], l = page, past: Past | null = {}) => l.take(post(s.now, r, past));
+  const say = (r: Say[] = [DEN], l = page, past: Past | null = Object.fromEntries(r.filter(([, kind]) => kind !== "unit").map(([k]) => [k, { m5: [60] }]))) => l.take(post(s.now, r, past));
   const idle = async (l = page) => { for (let i = 0; i < 3; i++) await l.send(); };
   const look = async (l = page, ms = 0) => { s.now += ms; l.look(); await idle(l); };
-  const fire = async (l = page) => { const due = timers; timers = []; for (const run of due) run(); await idle(l); };
+  const fire = async (l = page) => { const due = timers; timers = []; for (const run of due) run(); await calendar.send(); await idle(l); };
   const open = async (d: { id: string; box: CryptoKeyPair }) => { const o = await unseal(d.box.privateKey, (await store.talk.key(false))!.inbox, d.id, s.held!); if (typeof o === "string") throw new Error(o); return o; };
   page.look();                                                // as the link does before its port can take one
-  return { s, dir, copy, say, logs, told, alarms, store, page, site, answers, make, add, idle, look, fire, open };
+  return { calendar, days, s, dir, copy, say, logs, told, alarms, store, page, site, answers, make, add, idle, look, fire, open };
 }
+const DAMP = { k: "hall_h", name: "Zebra hall", kind: "humid" };
 const minutes = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
 
 test("a post like the real one, through the way in, sealed, taken by the site and opened by the page: means, gaps, days and a meter are what was sent", async () => {
@@ -131,9 +138,7 @@ test("a meter that started over: neither its new total nor the drop is shown as 
   const x = await setup(JSON.stringify({ v: 1, tz: "UTC", read: [{ k: "fan_e", name: "Zebra fan", kind: "energy" }] })), d = await x.add(A), t0 = Date.parse("2027-01-05T00:00:00Z");
   x.say([["fan_e", "energy", 5]], x.page, { fan_e: { day: [[t0 - 3 * DAY, 90], [t0 - 2 * DAY, 100], [t0 - DAY, 3], [t0, 5]] } }); await x.look(x.page, 15 * MIN);
   const { days } = (await x.open(d)).reads[0];
-  expect(days.slice(-5)).toEqual([null, null, [90, 100, 100], [3, 3, 3], [3, 5, 5]]);
-  // The page's own rule: a low under the last high says nothing for that day.
-  expect(days[33]![0]).toBeLessThan(days[32]![1]);
+  expect(days.slice(-5)).toEqual([null, null, [90, 100, 100], null, [3, 5, 5]]);
 });
 
 test("a dead sensor with a full history is silent, and so is every one when nothing now comes: the past never makes a reading current", async () => {
@@ -152,23 +157,60 @@ test("a dead sensor with a full history is silent, and so is every one when noth
   expect(y.alarms.raised).toEqual([]);
 });
 
-test("after a restart with no post the site keeps its page for 30 minutes, then hears that nothing is; a history ends the wait, readings alone don't", async () => {
+const restart = (x: Awaited<ReturnType<typeof setup>>) => { const next = x.make(); x.answers(next).refresh(); return next; };
+const GOOD: Past = { den_t: { m5: Array(573).fill(70) } };
+// What Home Assistant sends while its statistics fail, or for readings nobody listed.
+const BLANK: [string, Past | null][] = [["none", null], ["empty", {}], ["all null", { den_t: { m5: Array(573).fill(null) } }], ["of others", { zebra: { m5: Array(573).fill(60) } }]];
+
+test("after a restart a page with a history stays on the site, however long no history or a blank one comes, and one with anything in it ends that", async () => {
+  for (const [what, past] of [["no post", undefined], ...BLANK] as const) {
+    const x = await setup(), d = await x.add(A);
+    x.say([DEN], x.page, GOOD); await x.look(x.page, 15 * MIN);
+    const before = x.s.puts, good = await x.open(d), next = restart(x); await x.look(next);
+    for (let m = 0; m < 2 * FIRST_MS / MIN; m += 5) { if (past !== undefined) next.take(post(x.s.now, [DEN, ["zebra", "temp", 60]], past)); await x.look(next, 5 * MIN); }
+    // The page says itself how old it is: when it was made, and when anything was last heard.
+    expect([what, x.s.puts, await x.open(d), x.alarms.raised]).toEqual([what, before, good, []]);
+    expect(good.reads[0].qs.filter((v) => v === 70).length).toBeGreaterThan(180);
+    next.take(post(x.s.now, [["den_t", "temp", 71]], { den_t: { day: [[Date.parse("2027-01-05T05:00:00Z"), 60, 70, 65]] } })); await x.look(next, MIN);
+    const h = await x.open(d);
+    expect([what, x.s.puts, h.reads[0].val, h.reads[0].days[34]]).toEqual([what, before + 1, 71, [60, 70, 65]]);
+  }
+}, 60_000);
+
+test("a history that is held stays when a blank one follows it, and the readings of now go on", async () => {
+  for (const [what, past] of BLANK) {
+    const x = await setup(), d = await x.add(A);
+    x.say([DEN], x.page, GOOD); await x.look(x.page, 15 * MIN);
+    const was = (await x.open(d)).reads[0].qs;
+    x.page.take(post(x.s.now, [["den_t", "temp", 71], ["zebra", "temp", 60]], past)); await x.look(x.page, 15 * MIN);
+    const [t] = (await x.open(d)).reads;
+    expect([what, t.val, t.qs]).toEqual([what, 71, [...was.slice(1), null]]);
+  }
+});
+
+test("a site that holds no page, or only the one for no device, gets the readings of now without a history after 30 minutes, and each quarter hour from then on", async () => {
   const x = await setup(), d = await x.add(A);
-  x.say(); await x.look(x.page, 15 * MIN);
-  const restart = () => { const next = x.make(); x.answers(next).refresh(); return next; }, before = x.s.puts;
-  let next = restart(); await x.look(next);
-  for (const _ of minutes(29)) await x.look(next, MIN);
-  expect([x.s.puts, (await x.open(d)).reads[0].val]).toEqual([before, 70]);
-  await x.look(next, MIN); await x.look(next, MIN);
+  const run = async (l: SiteHouse, n: number) => { for (let i = 0; i < n; i++) { l.take(post(x.s.now, [DEN], {})); await x.look(l, 5 * MIN); } };
+  await run(x.page, 5); expect(x.s.puts).toBe(0);
+  await run(x.page, 1); expect([x.s.puts, (await x.open(d)).reads[0].val]).toEqual([1, 70]);
+  await run(x.page, 6); expect(x.s.puts).toBe(3);
+  // Everyone is taken off his list after a start: what the site holds then is for nobody, so there is nothing to keep.
+  const next = restart(x); await x.look(next);
+  x.store.saveDevices([]); x.answers(next).refresh(); await x.idle(next); expect(x.s.puts).toBe(4);
+  const box = await makeBoxPair(), now = x.s.now;
+  x.store.saveDevices([{ id: B, label: "Safari b", device_key: "k", passkey: { id: "c", key: "k" }, count: 0, added: now, last_used: now, box: await rawOf(box.publicKey) }]); x.answers(next).refresh();
+  await run(next, 7); expect((await x.open({ id: B, box })).reads[0].val).toBe(70);
+});
+
+test("a clock set back keeps nothing current: 30 minutes without a post is that by a clock nobody sets", async () => {
+  const x = await setup(), d = await x.add(A);
+  x.s.now += 2 * MIN; x.say(BOTH); await x.look(x.page, 13 * MIN);
+  expect((await x.open(d)).reads.map((r) => r.val)).toEqual([70, 68]);
+  x.s.now -= 4 * MIN; x.s.back = 4 * MIN;
+  await x.look(x.page, 19 * MIN);
+  // By the clock on the wall it is 28 minutes since that post, by the other 32.
   const h = await x.open(d);
-  expect([x.s.puts, h.heard, h.reads.map((r) => [r.val, r.at, r.silent])]).toEqual([before + 1, null, [[null, null, true], [null, null, true]]]);
-  next = restart(); await x.look(next); await x.look(next, 16 * MIN);
-  x.say([DEN], next, null); await x.look(next, MIN); expect(x.s.puts).toBe(before + 1);
-  x.say([DEN], next, { den_t: { m5: Array(573).fill(70) } }); await x.look(next, MIN);
-  expect([x.s.puts, (await x.open(d)).reads[0].val]).toEqual([before + 2, 70]);
-  // And with readings and never a history, those alone after the wait.
-  next = restart(); await x.look(next); x.s.now += FIRST_MS; x.say([["den_t", "temp", 71]], next, null); await x.look(next);
-  expect((await x.open(d)).reads[0].val).toBe(71);
+  expect([x.s.puts, h.reads.map((r) => [r.val, r.silent]), h.heard]).toEqual([2, [[null, true], [null, true]], iso(x.s.now - 32 * MIN)]);
 });
 
 test("what was heard goes up sealed for each added device, named by the record, one size whatever it holds, and no name or reading is in the log", async () => {
@@ -197,7 +239,7 @@ test("it goes once in each quarter hour of the clock, whatever happens at home, 
   const when: string[] = [], run = async (l: SiteHouse, minutes: number, each: (m: number) => void) => {
     for (let m = 1; m <= minutes; m++) { x.s.now += MIN; each(m); const n = x.s.puts; await x.look(l); if (x.s.puts > n) when.push(iso(x.s.now).slice(11, 16)); }
   };
-  await run(x.page, 50, (m) => { if (m % 5 === 0) x.say([["den_t", "temp", 70 + (m % 7)]], x.page, m % 15 === 5 ? {} : null); });
+  await run(x.page, 50, (m) => { if (m % 5 === 0) x.say([["den_t", "temp", 70 + (m % 7)]], x.page, m % 15 === 5 ? undefined : null); });
   x.s.text = JSON.stringify({ ...LIST, read: LIST.read.slice(0, 1) });
   await run(x.page, 80, (m) => { if (m < 20) x.say(); });
   const next = x.make();
@@ -235,29 +277,63 @@ test("the site's alarm from before a restart: a look alone never ends it, the ne
 
 test("no port or no secret for 20 minutes is the page's own alarm, and ends when there is one; never set up stays quiet", async () => {
   const x = await setup(); await x.add(A); x.say(); await x.look();
-  const shut = async (minutes: number) => { for (let i = 0; i < minutes; i++) { x.s.now += MIN; x.page.look(true); await x.idle(); } };
+  const shut = async (minutes: number) => { for (let i = 0; i < minutes; i++) { x.s.now += MIN; x.page.look(SHUT); await x.idle(); } };
   await shut(20); expect(x.alarms.raised).toEqual([]);
   await shut(60); expect([x.alarms.raised, x.logs.filter((l) => l.includes("the port or the secret")).length]).toEqual([[HOUSE_BROKEN], 1]);
   const cleared = x.alarms.cleared;
   await x.look(x.page, MIN); expect(x.alarms.cleared).toBe(cleared + 1);
   const y = await setup(null);
-  for (let i = 0; i < 60; i++) { y.s.now += MIN; y.page.look(true); await y.idle(); }
+  for (let i = 0; i < 60; i++) { y.s.now += MIN; y.page.look(SHUT); await y.idle(); }
   expect([y.alarms.raised, y.told]).toEqual([[], []]);
 });
 
+test("20 minutes of posts that are all refused is the page's own alarm, over with the next one taken; no posts at all raises none", async () => {
+  const x = await setup(); await x.add(A); x.say(); await x.look(x.page, 15 * MIN);
+  const door = new HouseIn({ key: () => KEY, now: () => x.s.now, steady: () => x.s.now, log: (l) => void x.logs.push(l), take: (p) => x.page.take(p) });
+  const tick = houseTick(x.page, () => door, () => 0, (l) => void x.logs.push(l));
+  const run = async (n: number, key: string | null) => { for (let i = 0; i < n; i++) {
+    x.s.now += MIN;
+    if (key && i % 5 === 0) await door.handle(new Request("http://app.example:8101/house", { method: "POST", headers: { [HOUSE_HEADER]: key }, body: wire(x.s.now, [DEN], null) }), CORE);
+    tick(); await x.idle();
+  } };
+  await run(120, null); await run(1, "x".repeat(43)); await run(120, null); expect(x.alarms.raised).toEqual([]);
+  await run(20, "x".repeat(43)); expect(x.alarms.raised).toEqual([]);
+  await run(1, "x".repeat(43)); expect([x.alarms.raised, x.logs.filter((l) => l.includes("for 20 minutes was refused")).length]).toEqual([[HOUSE_BROKEN], 1]);
+  await run(60, "x".repeat(43)); await run(60, null); expect(x.alarms.raised).toEqual([HOUSE_BROKEN]);
+  const { cleared } = x.alarms; await run(1, KEY); expect(x.alarms.cleared).toBe(cleared + 1);
+});
+
 test("a temperature in degrees other than the list's goes no further, now or before, and shows once they are right; an odd device is counted once", async () => {
-  const x = await setup(JSON.stringify({ ...LIST, deg: "C" })), d = await x.add(A), past = { den_t: { m5: Array(573).fill(70) } };
-  for (const _ of minutes(3)) x.say(BOTH, x.page, past);
+  const x = await setup(JSON.stringify({ ...LIST, deg: "C", read: [...LIST.read, DAMP] })), d = await x.add(A), past = { den_t: { m5: Array(573).fill(70) }, hall_h: { m5: [40] } }, ALL: Say[] = [...BOTH, ["hall_h", "humid", 41]];
+  for (const _ of minutes(3)) x.say(ALL, x.page, past);
   await x.look(x.page, 15 * MIN);
-  const [t, u] = (await x.open(d)).reads;
-  expect([t.val, t.silent, t.qs.every((v) => v === null), u.val, x.logs]).toEqual([null, true, true, 68, [expect.stringMatching(/: 1 of the readings sent come from another sort of device/)]]);
+  const [t, u, w] = (await x.open(d)).reads;
+  // The unit's number has no degrees of its own, so what a temperature beside it comes in is all there is to know it by.
+  expect([t.val, t.silent, t.qs.every((v) => v === null), u.val, u.silent, w.val, x.logs]).toEqual([null, true, true, null, true, 41, [expect.stringMatching(/: 2 of the readings sent come from another sort of device/)]]);
   x.s.text = JSON.stringify({ ...LIST, deg: "F" }); await x.look(x.page, MIN);
-  x.say(BOTH, x.page, past); await x.look(x.page, 15 * MIN);
-  expect((await x.open(d)).reads[0].val).toBe(70);
+  x.say(ALL, x.page, past); await x.look(x.page, 15 * MIN);
+  expect((await x.open(d)).reads.map((r) => r.val)).toEqual([70, 68]);
   // The list changes after the post it goes by: what is held is in the other degrees now.
   x.s.text = JSON.stringify({ ...LIST, deg: "C" }); await x.look(x.page, 15 * MIN);
-  const [n] = (await x.open(d)).reads;
-  expect([n.val, n.silent, n.qs.every((v) => v === null)]).toEqual([null, true, true]);
+  const [n, m] = (await x.open(d)).reads;
+  expect([n.val, n.silent, n.qs.every((v) => v === null), m.val]).toEqual([null, true, true, null]);
+});
+
+test("a list that names no degrees shows temperatures while all come in the same ones, and neither them nor a unit while they don't", async () => {
+  const x = await setup(JSON.stringify({ ...LIST, read: [...LIST.read, { k: "loft_t", name: "Zebra loft", kind: "temp" }, DAMP] })), d = await x.add(A), past = { den_t: { m5: Array(573).fill(70) }, loft_t: { m5: Array(573).fill(21) }, hall_h: { m5: [40] } };
+  const now = async (loft: string, den = "\u00b0F") => {
+    const p = JSON.parse(wire(x.s.now, [...BOTH, ["loft_t", "temp", 21], ["hall_h", "humid", 41]], past)); p.read[0].unit = den; p.read[2].unit = loft;
+    const got = postOf(JSON.stringify(p), x.s.now); if (typeof got === "string") throw new Error(got);
+    x.page.take(got); await x.look(x.page, 15 * MIN);
+    const h = await x.open(d); return [h.deg, h.reads.map((r) => r.val), h.reads.map((r) => r.qs.some((v) => v !== null))];
+  };
+  expect(await now("\u00b0F")).toEqual([undefined, [70, 68, 21, 41], [true, false, true, false]]);
+  expect(await now("\u00b0C")).toEqual([undefined, [null, null, null, 41], [false, false, false, false]]);
+  expect(await now("\u00b0C", "\u00b0C")).toEqual([undefined, [70, 68, 21, 41], [true, false, true, false]]);
+  // The past held is in the degrees of then, so it is left out once they change.
+  const p = JSON.parse(wire(x.s.now, BOTH, null)), got = postOf(JSON.stringify(p), x.s.now) as Post;
+  x.page.take(got); await x.look(x.page, 15 * MIN);
+  const h = await x.open(d); expect([h.reads[0].val, h.reads[0].qs.every((v) => v === null)]).toEqual([70, true]);
 });
 
 test("no list and nothing ever set up is quiet; once anything is, a list that can't be used is told", async () => {
@@ -306,7 +382,8 @@ test("one bad line costs itself, and Cain is told its place, not its words", asy
 });
 
 test("the copy of the list: one that is broken is replaced, and one that can't be kept is said once and tried again", async () => {
-  const x = await setup(null); x.s.keeps = false; x.s.text = JSON.stringify(LIST);
+  // What it keeps is what was checked: a line left out, and a field nothing reads, stay in the record alone.
+  const x = await setup(null); x.s.keeps = false; x.s.text = JSON.stringify({ ...LIST, note: "zebra note", read: [{ ...LIST.read[0], why: "zebra why" }, { k: "gate", name: "Zebra gate", kind: "door" }, LIST.read[1]] }, null, 1);
   for (let i = 0; i < 5; i++) await x.look(x.page, MIN);
   expect([x.logs.filter((l) => l.includes("can't be kept for a restart")).length, readHouse(x.copy)]).toEqual([1, NONE]);
   x.s.keeps = true; await x.look(x.page, MIN);
@@ -349,15 +426,37 @@ test("a removed device is out at once and said whatever else stands; an update t
   expect(x.alarms.raised).toEqual([HOUSE_LATE, HOUSE_REMOVED]);
 });
 
+test("one outage of the site for his calendar and this page: this one waits while the calendar's alarm says it, in either order each is said once, and a removal never waits", async () => {
+  const x = await setup(); await x.add(A); await x.add(B); x.say(); await x.look(x.page, 15 * MIN);
+  const day = (now: number) => { const made = iso(now), date = made.slice(0, 10); expect(x.calendar.take(JSON.stringify({ v: 1, made, tz: "UTC", from: date, to: date, read: { me: null, family: null, work: null }, events: [], work: [] })).status).toBe(200); return x.calendar.send(); };
+  const boxes = Object.fromEntries(x.store.devices().map((v) => [v.id, v.box as string])); x.calendar.devices(boxes); await day(x.s.now);
+  const wait = async (n: number) => { for (let i = 0; i < n; i += 5) { x.s.now += 5 * MIN; x.say(); await x.look(); await x.fire(); } };
+  const all = () => [x.days.raised.length, x.alarms.raised];
+  // The calendar's first: this page's is held until the site answers for the calendar, then said if it is still so.
+  x.s.cal = x.s.down = 530; await day(x.s.now + MIN);
+  await wait(60); expect([all(), x.days.raised, x.calendar.down()]).toEqual([[1, []], [LATE], true]);
+  x.s.cal = 0; await wait(5); expect([all(), x.calendar.down()]).toEqual([[1, [HOUSE_LATE]], false]);
+  x.s.down = 0; await wait(20); expect([x.page.stands(), x.calendar.stands()]).toEqual([false, false]);
+  // This page's first, with nothing of the calendar's to send; the calendar's comes when it has.
+  x.s.cal = x.s.down = 530; await wait(50); expect(all()).toEqual([1, [HOUSE_LATE, HOUSE_LATE]]);
+  await day(x.s.now); await wait(60); expect(all()).toEqual([2, [HOUSE_LATE, HOUSE_LATE]]);
+  const cleared = [x.days.cleared, x.alarms.cleared];
+  x.s.cal = x.s.down = 0; await wait(5); expect([x.days.cleared, x.alarms.cleared]).toEqual(cleared.map((n) => n + 1));
+  // A device goes while the calendar's alarm says the site is down.
+  x.s.cal = x.s.down = 530; await day(x.s.now); await wait(15); expect([x.calendar.down(), all()]).toEqual([true, [3, [HOUSE_LATE, HOUSE_LATE]]]);
+  x.store.saveDevices(x.store.devices().filter((v) => v.id !== B)); x.site.refresh(); await x.idle();
+  expect(x.alarms.raised).toEqual([HOUSE_LATE, HOUSE_LATE, HOUSE_REMOVED]);
+}, 30_000);
+
 test("a fault at the start takes neither the link nor the page down, and the port is tried again until it opens", () => {
   const failed: string[] = [], fails = (what: string) => () => { failed.push(what); throw new Error("zebra"); };
   expect(startHouse(() => { throw new Error("zebra"); }, fails("log"), fails("alarm"), fails("line"))).toBeUndefined();
   expect(failed).toEqual(["log", "alarm", "line"]);
-  const logs: string[] = [], did: string[] = [], s = { door: false, open: false, key: false };
-  const page = { look: (shut: boolean) => void did.push(shut ? "shut" : "look") } as unknown as SiteHouse, door = { report: () => void did.push("report"), keyed: () => s.key } as unknown as HouseIn;
+  const logs: string[] = [], did: string[] = [], s = { door: false, open: false, key: false, no: false };
+  const page = { look: (shut: string) => void did.push(shut || "look") } as unknown as SiteHouse, door = { report: () => void did.push("report"), keyed: () => s.key, refusing: () => s.no } as unknown as HouseIn;
   const tick = houseTick(page, () => { if (!s.door) throw new Error("zebra"); return door; }, () => { if (!s.open) throw new Error("zebra"); did.push("open"); }, (l) => void logs.push(l));
-  tick(); tick(); s.door = true; tick(); s.open = true; tick(); s.key = true; tick();
-  expect(did).toEqual(["shut", "shut", "shut", "open", "report", "shut", "report", "look"]);
+  tick(); tick(); s.door = true; tick(); s.open = true; tick(); s.key = true; tick(); s.no = true; tick();
+  expect(did).toEqual([SHUT, SHUT, SHUT, "open", "report", SHUT, "report", "look", "report", REFUSED]);
   expect(logs).toEqual(["the port his home's readings come to can't be opened. It is tried again each minute"]);
   houseTick(undefined, () => { throw new Error("zebra"); }, () => 0, () => { throw new Error("zebra"); })();
 });
@@ -369,7 +468,7 @@ test("the post the App's documentation shows is one it takes, each reading from 
 
 test("the App: wired once, no way to the house, no port to the home network, and words that ask nothing of him", () => {
   const main = read("rootfs/opt/cain/link/main.ts"), config = read("config.yaml");
-  for (const line of ["readHouse(`${RECORD}/${HOUSE_FILE}`)", "keep: (text) => writeSecret(`${DIR}/house-list.json`, text)", "= startHouse(() => new SiteHouse(", "house: siteHouse", "const tickHouse = houseTick(siteHouse, () => new HouseIn(", "take: (post) => siteHouse?.take(post) }), openHouse, capLog);", "steady: () => performance.now(), tell:", "setInterval(tickHouse, LOOK_MS)", "hush: () => siteLife.down() || siteCalendar.down()",
+  for (const line of ["readHouse(`${RECORD}/${HOUSE_FILE}`)", "keep: (text) => writeSecret(`${DIR}/house-list.json`, text)", "= startHouse(() => new SiteHouse(", "house: siteHouse", "const tickHouse = houseTick(siteHouse, () => new HouseIn(", "take: (post) => siteHouse?.take(post) }), openHouse, capLog);", "steady: () => performance.now(), tell:", "readNoFollow(p, 256), capLog, (line) => link.relayLine(line))", "setInterval(tickHouse, LOOK_MS)", "hush: () => siteLife.down() || siteCalendar.down()",
     '() => raiseAlarm(HOUSE_BROKEN, capLog, "site-house"), () => link.relayLine(houseLine(HOUSE_BROKEN)));',
     'raiseAlarm(cause, capLog, "site-house")', 'clearAlarm(capLog, "sitehouse")'])
     expect([line, main.split(line).length]).toEqual([line, 2]);

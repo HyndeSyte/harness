@@ -446,7 +446,7 @@ site.start();
 siteLife.look();
 setInterval(() => siteLife.look(), LOOK_MS);
 // The one way in for the house (house-in.ts), on a port of its own so nothing else of the link is behind it.
-const tickHouse = houseTick(siteHouse, () => new HouseIn({ key: () => houseKey(`${DIR}/house-key`, (p) => readNoFollow(p, 256), capLog), now: Date.now, steady: () => performance.now(), log: capLog, take: (post) => siteHouse?.take(post) }), openHouse, capLog);
+const tickHouse = houseTick(siteHouse, () => new HouseIn({ key: () => houseKey(`${DIR}/house-key`, (p) => readNoFollow(p, 256), capLog, (line) => link.relayLine(line)), now: Date.now, steady: () => performance.now(), log: capLog, take: (post) => siteHouse?.take(post) }), openHouse, capLog);
 tickHouse();
 setInterval(tickHouse, LOOK_MS);
 
