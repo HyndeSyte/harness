@@ -641,7 +641,8 @@ const SITE_BUTTON: Record<string, Record<string, string>> = { change: { do: "a",
 function siteOf(v: any, comps: any[]): Offer | undefined {
   if (!v || typeof v !== "object" || !Array.isArray(v.answers)) return undefined;
   const buttons = comps.flatMap((r: any) => r?.components ?? []);
-  const label = (w: string) => String(buttons.find((b: any) => b?.custom_id === `k:${SITE_BUTTON[v.kind]?.[w]}:${v.id}`)?.label ?? "").trim();
+  const card = String(v.id).replace(/-[0-9a-f]{32}$/, "");    // its id ends in the App's mark of the plan (site_change._mark)
+  const label = (w: string) => String(buttons.find((b: any) => b?.custom_id === `k:${SITE_BUTTON[v.kind]?.[w]}:${card}`)?.label ?? "").trim();
   return offerOf({ kind: v.kind, id: v.id, strings: v.strings, answers: Object.fromEntries(v.answers.map((w: unknown) => [String(w), label(String(w))])) }) ?? undefined;
 }
 

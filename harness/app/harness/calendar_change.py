@@ -60,7 +60,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from . import (caldav, choices, commands, effects, family_copy, family_rules, google_cal, ical, ics_edit,
-               net, provenance, render, school_rule, scrub)
+               net, provenance, render, school_rule, scrub, site_change)
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
 from .canonical import canonical_hash
 from .family_add import GAVE_UP_WORDS, _looks_pasted, gave_up, read_due
@@ -1575,6 +1575,7 @@ class Preview:
     # 0.26.2: what settled which event it means, as read for this card (_settle_of): the run plans from it, so the
     # card and the write find the same event.
     settle: dict = field(default_factory=dict)
+    plan: list[dict] = field(default_factory=list)       # every write it would make (site_change.plan_of)
 
 
 @dataclass(frozen=True)
@@ -1751,7 +1752,7 @@ class CalendarChange:
                 lines.append(p.loose)
         summary, dated = self._summary(parts)
         return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose],
-                       summary, dated, self._runs_listed(parts), dict(settle or {}))
+                       summary, dated, self._runs_listed(parts), dict(settle or {}), site_change.plan_of(parts))
 
     def _runs_listed(self, parts: list[Part]) -> list[str]:
         """0.25.0: for each removal of school runs whose dates are too many for the card's line, every block it takes
@@ -2293,6 +2294,8 @@ class CalendarChange:
                     "loose": list(seen.loose)}
             if seen.settle:
                 kept["settle"] = seen.settle      # 0.26.2: the run plans from the card's own read of it (settle_kept)
+            if owner is not None and site_change.typed_on_site(self.ledger, owner["job_id"]):
+                kept["plan"] = seen.plan          # what his device signs with the card's lines (site_change._mark)
             self.ledger.set_meta(f"calendar_change_bound:{proposal_id}", json.dumps(kept), db)
 
     def decline_words(self, proposal_id: str, db) -> str | None:
@@ -2337,6 +2340,9 @@ class CalendarChange:
         # other way round (it's there now) writes nothing, and the receipt names what's there.
         if kept.get("already", 0) > sum(1 for part in parts if part.already):
             return "what's on the calendar in that slot changed since the card."
+        # Typed on his site: no write that wasn't in the plan his card was made from, which his device signed.
+        if "plan" in kept and any(w not in kept["plan"] for w in site_change.plan_of(parts)):
+            return "it would now write something that card didn't say."
         return ""
 
     def _ended_missing(self, proposal_id: str, parts: list[Part]) -> list[str]:

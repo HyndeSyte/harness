@@ -399,16 +399,20 @@ class Runner:
                 seen = cc.preview_quiet(job, {"changes": run}) or seen
             self._offer(job, d, {"changes": run}, receipt, [], seen.lines if seen else None, seen=seen,
                         replaced=False, new_family=True)
-        if decide:
-            sub = {"changes": decide}
-            shown = cc.preview_quiet(card_job, sub)
+        # Typed on his site: one change to a card, each with its own tap, result and Undo (a request of its own).
+        cards = [[c] for i, c in enumerate(decide) if c not in decide[:i]] if site else [decide] if decide else []
+        for on, changes in zip([card_job] + self._part_jobs(job, len(cards) - 1), cards):
+            sub = {"changes": changes}
+            shown = cc.preview_quiet(job if site else on, sub)
+            if len(cards) > 1:
+                loose_labels = ("Add anyway", "Leave it") if shown is not None and shown.loose else None
             why = (match_why if match_why else
                    "an event like it is already at that time, so it's your choice whether to add a second one."
                    if loose_labels else
                    "you typed this on your site, so it waits for your tap on the exact change." if site else
                    "this reaches past the day you named, and your message didn't say so in words like \u201cevery "
                    "week\u201d or \u201cfrom now on\u201d, so it's your choice.")
-            self._offer(card_job, d, sub, dict(receipt, decide=True), [why], shown.lines if shown else None,
+            self._offer(on, d, sub, dict(receipt, decide=True), [why], shown.lines if shown else None,
                         seen=shown, replaced=False, new_family=True, decide=loose_labels or (("Do it", "Not now") if site else ("Apply", "Leave it")))
 
     def cards_for(self, job, text: str) -> list[str]:
@@ -1056,6 +1060,16 @@ class Runner:
                 flags.append(PROVENANCE["split"])
             parts.append((sub, warnings + flags, seen.lines if seen else None, seen))
         log.info("job %s: %d changes, each on its own card", job["id"], len(parts))
+        for (sub, warnings, lines, seen), on in zip(parts, [job] + self._part_jobs(job, len(parts) - 1)):
+            self._offer(self.ledger.job(on["id"]), d, sub, dict(receipt, part=True), warnings, lines,
+                        seen=seen, head=head if on["id"] == job["id"] else (),
+                        replaced=any(_change_key(c) in replaced for c in sub["changes"]) or None)
+
+    def _part_jobs(self, job, n: int) -> list:
+        """`n` requests for the other parts of a message (ledger.part_job), made in one write before any card goes out,
+        so a stop on the way leaves each of them with words of its own (reconcile_after_restart)."""
+        if n < 1:
+            return []
         root = self.ledger.get_meta(f"job_parent:{job['id']}") or job["id"]
         known = json.loads(self.ledger.get_meta(f"job_parts:{root}") or "[]")
         # Parts it already has and that are open again (a rerun) are used before new ones.
@@ -1064,7 +1078,7 @@ class Runner:
                 in ("received", "running", "cancelled")]
         others = []
         with self.ledger.tx() as db:
-            for _ in parts[1:]:
+            for _ in range(n):
                 if free:
                     jid = free.pop(0)
                     st = self.ledger.job(jid)["state"]
@@ -1074,10 +1088,7 @@ class Runner:
                 else:
                     others.append(self.ledger.part_job(job["id"], db=db))
             self.ledger.set_meta(f"job_parts:{root}", json.dumps(list(dict.fromkeys(known + others))), db)
-        for (sub, warnings, lines, seen), jid in zip(parts, [job["id"]] + others):
-            self._offer(self.ledger.job(jid), d, sub, dict(receipt, part=True), warnings, lines,
-                        seen=seen, head=head if jid == job["id"] else (),
-                        replaced=any(_change_key(c) in replaced for c in sub["changes"]) or None)
+        return [self.ledger.job(jid) for jid in others]
 
     # -- where it came from, and what's already done --------------------------------------------
     def _origin(self, job, params) -> tuple[list[str], bool]:
