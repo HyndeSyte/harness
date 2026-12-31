@@ -1943,9 +1943,11 @@ but can't hold anything.
 `site` is a tap you made on your own list, once the link has checked your device's
 signature (`record/site.ts`). It may change one thing, read at a base, and nothing else
 but that item's own row: Done and Let go close it, with "his tap on his site" and the
-time as the evidence, and taking that tap back puts the row where it was. If a session
+time as the evidence, and taking that tap back puts the row where it was, as long as nothing but its mark (what
+may show on a locked page) has changed since. If a session
 holds the row, a commitment on it is still out, or it has moved since, your tap still
-counts, the row stays as it is, and Cain (and the session, by a note) is told. Cain also
+counts, the row stays as it is, and Cain (and the session, by a note) is told. So is
+whoever holds one you put off with Not now until, to stop until then. Cain also
 hears of a Take or a Pick, so he starts, of a step you did, so he writes what comes next
 or ends it (a session that holds the item gets the note instead), and of old things a full list let go, to tell you.
 
