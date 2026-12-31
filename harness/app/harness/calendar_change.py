@@ -4609,7 +4609,7 @@ class CalendarChange:
                      + (" I'll read the calendar for it again, and you'll hear if it shows up."
                         if plan.get("recheck") else "")
                      + (" Undo puts back the part that went through." if undo else ""))
-        buttons, binds = self._undo_button(db, p["id"]) if undo else (None, None)
+        buttons, binds = self._undo_button(db, p["id"], whole=verdict == "done") if undo else (None, None)
         self._say(db, self.chat_id, p["job_id"], words, buttons=buttons, binds=binds)
 
     def in_flight(self, proposal_id: str) -> bool:
@@ -4972,7 +4972,7 @@ class CalendarChange:
                        (now, p["id"]))
             self.ledger.transition(p["job_id"], "executed", db=db, receipt=json.dumps(
                 {"effect": effects.CALENDAR_CHANGE, "outcome": "done_earlier", "steps": len(adopted)}))
-            buttons, binds = self._undo_button(db, p["id"])
+            buttons, binds = self._undo_button(db, p["id"], whole=True)
             self._say(db, self.chat_id, p["job_id"], f"<b>Done after all:</b> {_safe(names)}. Your earlier "
                       "approval's write went through late, so there was nothing left for this one to do. Undo puts "
                       "it back.", buttons=buttons, binds=binds)
@@ -6081,7 +6081,7 @@ class CalendarChange:
                              "correction of this change, not a new request." + (" Undo is here if it "
                                                                                 "should come off." if undo and not quiet
                                                                                 else ""))
-            buttons, binds = self._undo_button(db, p["id"]) if undo else (None, None)
+            buttons, binds = self._undo_button(db, p["id"], whole=ok) if undo else (None, None)
             # Eighth round: one tap that starts the change over from a fresh read, as a new change family:
             # Try again after the calendar refused its own safety check, Start again from now at the cap.
             for wanted, kind_, label in ((retry, "calendar_change_try_again", "Try again"),
@@ -6334,8 +6334,10 @@ class CalendarChange:
                        (row["proposal_id"],))
             db.execute("DELETE FROM meta WHERE key=?", (PROBLEM,))
             self.ledger.event("calendar_change_confirmed_later", {"proposal": row["proposal_id"]}, db=db)
+            buttons, binds = self._undo_button(db, row["proposal_id"], whole=True) if self.taps_off else (None, None)
             self._say(db, self.chat_id, row["job_id"], "<b>Confirmed.</b> A later read of the calendar "
-                      "shows it as asked: " + "; ".join(part["will"] for part in parts) + ".")
+                      "shows it as asked: " + "; ".join(part["will"] for part in parts) + ".", buttons=buttons,
+                      binds=binds)
 
     def _watch(self, row, plan: dict, now: datetime) -> None:
         """A change said as not found, or whose lease ran out, still read for by its event ids, every 30
@@ -9389,10 +9391,12 @@ class CalendarChange:
         return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
     # -- undo ----------------------------------------------------------------------------------
-    def _undo_button(self, db, proposal_id: str, label: str = "Undo", ttl_s: int = UNDO_TTL_S) -> tuple[list, list]:
-        if self.taps_off and label == "Undo":
+    def _undo_button(self, db, proposal_id: str, label: str = "Undo", ttl_s: int = UNDO_TTL_S,
+                     whole: bool = False) -> tuple[list, list]:
+        if self.taps_off and label == "Undo" and not (whole and site_change.undoable(self.ledger, proposal_id, db)):
             # 0.28.0: with Cain in front, a receipt has no Undo: he asks Cain, who hands the undo over. "Undo both"
-            # stays: it is a choice only he can make (undo the later change too, or leave both).
+            # stays: it is a choice only he can make (undo the later change too, or leave both). A change typed on his
+            # site keeps it when all of it went through (`whole`) and can be put back: his site has no other undo.
             return None, None
         nonce = choices.mint(self.ledger, kind="calendar_change_undo", target=proposal_id,
                              chat_id=self.chat_id, ttl_s=ttl_s, db=db)
@@ -9568,8 +9572,8 @@ class CalendarChange:
             self.ledger.event(event, {"proposal": row["proposal_id"]}, db=db)
             self._say(db, self.chat_id, row["job_id"], words)
 
-    def _reopen(self, row, words: str) -> None:
-        """Undo offered again, as a new request: its tries start over (_undo_attempt)."""
+    def _reopen(self, row, words: str, again: bool = True) -> None:
+        """Undo offered again, as a new request: its tries start over (_undo_attempt). `again`: it could work."""
         plan = _plan(row)
         plan.pop("undo", None)                       # its reads are over: a later undo starts afresh
         with self.ledger.tx() as db:
@@ -9581,7 +9585,10 @@ class CalendarChange:
             db.execute("UPDATE calendar_changes SET undo_state='open', undo_json=?, settle_json=?, updated_at=?"
                        " WHERE proposal_id=?", (json.dumps(steps), json.dumps(plan) if plan else "",
                                                 iso(self.ledger.now()), row["proposal_id"]))
-            buttons, binds = self._undo_button(db, row["proposal_id"])
+            # Typed on his site: only where it was offered before, so all of the change had gone through.
+            whole = again and db.execute("SELECT 1 FROM choices WHERE kind='calendar_change_undo' AND target=? LIMIT 1",
+                                         (row["proposal_id"],)).fetchone() is not None
+            buttons, binds = self._undo_button(db, row["proposal_id"], whole=whole)
             self._say(db, self.chat_id, row["job_id"], words, buttons=buttons, binds=binds)
 
     def _undo(self, row, paused: bool) -> None:
@@ -9633,13 +9640,13 @@ class CalendarChange:
             shows = self._now_words(steps)
             self._reopen(row, f"<b>Not undone:</b> {_safe(self._names(_plan(row)))} changed on the calendar after it "
                               "went through late, so I left it as it is." + (f" It reads now: {shows}." if shows else "")
-                              + " Undo here won't work while it stays that way.")
+                              + " Undo here won't work while it stays that way.", again=False)
             return
         if problem is not None:
             again = (" Undo here won't work while it stays that way." if problem == "changed"
                      else " Undo tries again.")
             self._reopen(row, f"<b>Not undone:</b> {_safe(WORDS.get(problem, 'the calendar refused it'))}. "
-                              "Nothing changed." + again)
+                              "Nothing changed." + again, again=problem != "changed")
             return
         left = list(steps)
         passed: list[dict] = []              # 0.26.3: an ended copy left off, its record moved on (_ended_moved_on)

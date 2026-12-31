@@ -20,6 +20,7 @@ def start(s):
 def done(s, *changes, text="a change for today"):
     """Typed on his site, his tap, the write and its receipt. The id of the card he said yes on."""
     s.types(text, *changes)
+    assert site_change.UNDO_FOR in s.card()["site"]["strings"]
     id = nonce_of(s.card()["site"])
     assert s.taps()["status"] == "sending"
     later(s)
@@ -74,7 +75,7 @@ def test_the_outcome_waits_out_a_link_that_is_down_and_a_restart(s, monkeypatch)
         s.turn(300)
         s.m.c.outbox.flush()
     got = ends(s, id)
-    assert got and got[-1][0].startswith("Done."), got
+    assert got and got[-1][0].startswith("Done.") and got[-1][1]["kind"] == "undo", got
     # It is worked out from the message's own row each time it goes, so a second try says the same.
     row = led.db.execute("SELECT * FROM outbox WHERE text LIKE '<b>Done.%' ORDER BY id DESC").fetchone()
     assert site_change.end(led, row) == {"id": id, "n": row["id"], "again": False}
