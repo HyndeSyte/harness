@@ -1,0 +1,87 @@
+// His home's readings have stopped coming: one alarm of its own (kind site-quiet, group sitequiet).
+//
+// What always holds:
+// - It goes by when a post was last taken (house-in.ts) alone. It shares nothing with the page's own alarm (house.ts), so
+//   neither hides or ends the other.
+// - Only a post that was taken ends it. A look, a restart or a refused post never does.
+// - That time is kept on disk, so a restart forgets no silence. The alarm itself is kept by notice.sh, which says one that is
+//   raised again after a restart no second time. The first post taken after a start ends one from before it.
+// - It takes QUIET_ALARM_MS without a post, and LISTEN_MS of them with the App up: while it was down it could take none.
+//   A restart of Home Assistant or its nightly backup, about 25 minutes, is under both.
+// - The time it was up is kept with that time in steps of STEP_MS and goes on over restarts, so restarts close together
+//   hide no silence. A run says nothing in its first STEP_MS: Home Assistant may be starting with it.
+// - No post ever taken: nothing is ever said or kept. With a note that can't be read, an hour with the App up is what counts.
+// - Nothing here holds or says a reading, a name or a key.
+import { isMoment, momentOf } from "../surface/shared/calendar";
+import { NONE } from "./house";
+import { REFUSED_GAP_MS } from "./house-in";
+
+export const QUIET_ALARM_MS = 60 * 60_000;
+export const LISTEN_MS = 30 * 60_000;
+export const STEP_MS = 5 * 60_000;
+export const quietLine = (cause: string) => `The App has taken no readings of his home ${cause}. It tells him that itself, and again when they are back. If he asks, that is why his site shows none as now.`;
+
+export interface QuietDeps {
+  now: () => number;
+  steady: () => number;                            // a clock nobody can set
+  read: () => Uint8Array | string;                 // the note as kept: when a post was last taken, and the minutes the App was up since (house.ts, readHouse)
+  keep: (text: string) => void;
+  tz: string;
+  log: (line: string) => void;
+  alarm: (cause: string) => void;
+  clearAlarm: () => void;
+}
+export class HouseQuiet {
+  private at: number | null = null;                // when one was last taken; null when that isn't known
+  private setUp: boolean;                          // one was, ever
+  private fed = false;                             // and in this run
+  private on: number;                              // since when this run has waited for the next, by the steady clock
+  private before = 0;                              // how long earlier runs had waited for it
+  private kept: number | null = null;              // how much of both the note has; null: the note is still to be written
+  private told = false;                            // raised in this run
+  private ends = false;                            // one was taken, and the alarm's end isn't said yet
+  private said = new Set<string>();
+  constructor(private d: QuietDeps) {
+    this.on = d.steady();
+    const b = d.read(), text = typeof b === "string" ? "" : Buffer.from(b).toString("utf8").trim();
+    this.setUp = b !== NONE;
+    const [, at, up] = text.match(/^(\S+)(?: (\d{1,2}))?$/) ?? [];
+    if (at && isMoment(at)) this.at = Date.parse(at);
+    this.before = this.kept = Math.min(Number(up ?? 0) * 60_000, QUIET_ALARM_MS);
+  }
+  // A post was taken. Never throws, and says nothing yet: Home Assistant waits for its answer.
+  heard(): void {
+    if (!this.fed || this.told) this.ends = true;
+    this.at = this.d.now(); this.on = this.d.steady(); this.fed = this.setUp = true;
+    this.before = 0; this.kept = null; this.keep();
+  }
+  private waited(): number { return this.before + this.d.steady() - this.on; }
+  // Written at each post taken and then once a step, up to the hour; one that fails is tried again at each look.
+  private keep(): void {
+    const up = Math.min(this.waited(), QUIET_ALARM_MS);
+    if (!this.setUp || (this.kept !== null && (up <= this.kept || up - this.kept < STEP_MS))) return;
+    try { this.d.keep(`${this.at === null ? "unknown" : momentOf(this.at)} ${Math.floor(up / 60_000)}\n`); this.kept = up; }
+    catch { this.kept = null; this.once("when his home's readings last came can't be kept for a restart. It is tried again each minute"); }
+  }
+  // Every minute. `ready`: the way in is open and has its secret. `refused`: HouseIn.refusedAt. `strays`: HouseIn.strays. Never throws.
+  look(ready: boolean, refused: number | null, strays: number): void {
+    this.keep();
+    try {
+      if (this.ends) { this.d.clearAlarm(); this.ends = this.told = false; }
+      const now = this.d.now(), t = this.d.steady(), up = this.waited();
+      if (this.told || !this.setUp || t - this.on < STEP_MS || up < LISTEN_MS) return;
+      if (up < QUIET_ALARM_MS && (this.fed || this.at === null || now - this.at < QUIET_ALARM_MS)) return;
+      const is = refused !== null && t - refused <= REFUSED_GAP_MS;
+      const why = [...(is ? ["what your home sends is refused"] : ["Home Assistant is off", "its automation is off"]), ...(strays ? ["they go to a wrong address or path"] : [])];
+      this.d.alarm(`${this.since(now)}. ${ready ? `Possible causes: ${why.join("; ")}` : "Cain's App can't take any right now"}`);
+      this.told = true;
+    } catch { this.once("couldn't say that his home's readings stopped, or are back. It is tried again each minute"); }
+  }
+  private once(line: string): void { if (!this.said.has(line)) { this.said.add(line); this.d.log(line); } }
+  // A time still to come is from before the clock was set back, so it says nothing.
+  private since(now: number): string {
+    if (this.at === null || this.at > now) return "for over an hour";
+    const say = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { ...o, timeZone: this.d.tz }).format(this.at ?? now);
+    return `since ${say({ month: "short", day: "numeric" })}, ${say({ hour: "numeric", minute: "2-digit" }).replace(/\s/g, " ")}`;
+  }
+}
