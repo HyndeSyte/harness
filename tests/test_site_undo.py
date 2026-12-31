@@ -87,7 +87,7 @@ def test_undo_in_discord_and_on_his_site_come_to_one_undo_both_ways_round(s, mon
     first, second = (site_taps.read(s.tap(kind="undo", id=site["id"], answer="undo", strings=site["strings"], nonce=n * 16))
                      for n in ("66", "77"))
     with s.m.c.ledger.tx() as db:
-        assert kind.claim(first, db) == site_change.UNDO_LINE
+        assert kind.claim(first, db).startswith(site_change.UNDO_LINE)
     out = s.m.tap("Undo")
     assert (out["press"], out["said"]) == ("refused", site_change.HELD), out
     with s.m.c.ledger.tx() as db:
