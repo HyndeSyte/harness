@@ -138,6 +138,8 @@ class Invites:
     """invite:<the event's or its series' id> in the ledger's meta is the last tap for it. Taps come in the controller's one
     thread (site_taps.Kind), `look` in the sync's: each write of a row is made only while the row is as it was read."""
 
+    only_answers = True                          # it changes no event of his: any thumbs up for the device will do
+
     def __init__(self, sync, on: Callable[[], bool], mark: Callable[..., str]):
         self.sync, self.ledger, self.google = sync, sync.ledger, sync.google
         self.on, self.mark = on, mark
