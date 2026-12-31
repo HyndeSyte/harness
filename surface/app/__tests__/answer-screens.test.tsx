@@ -22,11 +22,11 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 
 import Home from "../src/app/cain";
 import NeedsYou from "../src/app/needs-you";
-import { LockedPage } from "../src/components/Lock";
+import { LockedPage, LockWatch } from "../src/components/Lock";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 import { countCrypto, settle } from "./fixtures/settle";
-import { shut, unlock } from "../src/lock";
+import { LOCK_KEY, shut, unlock, useLock } from "../src/lock";
 
 // These are about the cards themselves, so the lock is open. What they are while it is shut is in marks.test.tsx.
 beforeEach(async () => void (await unlock(async () => true)));
@@ -262,6 +262,8 @@ beforeAll(countCrypto);
 jest.setTimeout(60_000);
 
 describe("whose lock it is", () => {
+  let onTestDone = () => {};
+  afterEach(() => (onTestDone(), void (onTestDone = () => {})));
   const PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15";
   const Says = () => <i data-testid="lock">{JSON.stringify(useAnswering().lock)}</i>;
   const storeOf = (d: StoredDevice | null) => ({ load: async () => d, save: async () => {}, clear: async () => {} });
@@ -272,29 +274,37 @@ describe("whose lock it is", () => {
     unmount();
     return said;
   };
-  test("free only on a computer that is on his list, or was when last told; a device taken off it has none", async () => {
+  test("free only on a computer his list calls one, or did when last told; a device taken off it has none", async () => {
     const d = await storedDevice();
-    const on = { devices: [{ id: d.id, label: "Sample" }] };
+    const as = (label: string) => ({ devices: [{ id: d.id, label }] });
+    const on = as("Chrome on Windows");
     const off = { devices: [{ id: "fedcba9876543210", label: "Sample" }] };
-    const was = () => memoryStorage({ "cain-answers-enrolled": d.id });
+    const was = (computer = true) => memoryStorage({ "cain-answers-enrolled": d.id, "cain-answers-computer": `${d.id} ${computer}` });
     const lock = (free: boolean) => ({ device: d.id, passkey: d.credential, free });
     expect(await says(d, on)).toEqual(lock(true));
     expect(await says(d, on, { ua: PHONE, touchPoints: 5 })).toEqual(lock(false));
+    // A tablet that says it is a computer now, and a name that only looks like one.
+    for (const label of ["Safari on iPad", "Chrome on Android", "a browser on a device", "Chrome on Windows 2", "on Mac"]) expect([label, await says(d, as(label))]).toEqual([label, lock(false)]);
     // Waiting for his OK, or not known yet to be added: it asks, as before.
     expect(await says(d, off)).toEqual(lock(false));
     expect(await says(d, { devices: undefined })).toEqual(lock(false));
     expect(await says(d, { devices: undefined }, { ls: was() })).toEqual(lock(true));
+    expect(await says(d, { devices: undefined }, { ls: was(false) })).toEqual(lock(false));
+    // What the list says now goes before what it said, and is what is kept.
+    const ls = was(false);
+    expect(await says(d, on, { ls })).toEqual(lock(true));
+    expect(ls.getItem("cain-answers-computer")).toBe(`${d.id} true`);
     expect(await says(d, off, { ls: was() })).toBeNull();
     expect(await says(null, on)).toBeNull();
   });
-  test("a computer that forgot it was added: nothing says locked or opens until the board says whose it is", async () => {
+  test("a computer the list has not named yet, added earlier or not: nothing says locked or opens until the board says whose it is", async () => {
     const d = await storedDevice();
     const page = <LockedPage testID="page" />;
     const door = () => [/lock/i.test(text("page")!), screen.queryByTestId("unlock") !== null];
-    const { client } = live({ store: storeOf(d) }, like<Board>(undefined), <>{page}<Says /></>);
+    const { client } = live({ store: storeOf(d), ls: memoryStorage({ "cain-answers-enrolled": d.id }) }, like<Board>(undefined), <>{page}<Says /></>);
     await flush();
     expect([...door(), text("lock")]).toEqual([false, false, "null"]);
-    act(() => void client.setQueryData(BOARD_KEY, boardOf({ devices: [{ id: d.id, label: "Sample" }] })));
+    act(() => void client.setQueryData(BOARD_KEY, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] })));
     await flush();
     expect(JSON.parse(text("lock")!).free).toBe(true);
     cleanup();
@@ -314,6 +324,32 @@ describe("whose lock it is", () => {
     expect(text("board")).toBe("loading");
     await act(async () => read(null));
     expect(text("board")).toBe("board");
+  });
+  test.each(["never come", "fail"])("keys that %s: after five seconds the board shows, what is private stays shut with a way to try again, and a yes is kept", async (how) => {
+    const real = jest.requireActual<typeof import("../src/data")>("../src/data").useBoard;
+    const Shown = () => <i data-testid="board">{real().board ? "board" : "none"}</i>;
+    const d = await storedDevice();
+    const kept = JSON.stringify({ at: Date.now(), seen: Date.now(), device: d.id, passkey: d.credential });
+    localStorage.setItem(LOCK_KEY, kept);
+    act(shut);
+    // What was still to be told when the clock is given back is told first, or the next test waits for it.
+    onTestDone = () => (cleanup(), jest.runOnlyPendingTimers(), jest.useRealTimers(), localStorage.removeItem(LOCK_KEY));
+    jest.useFakeTimers({ doNotFake: ["queueMicrotask", "nextTick", "setImmediate"], now: Date.now() });
+    const load = jest.fn((): Promise<StoredDevice | null> => (how === "fail" ? Promise.reject(new Error("no")) : new Promise(() => {})));
+    const PAGE = "It is all here";
+    const Private = () => (useLock() === "open" ? <i data-testid="page">{PAGE}</i> : <LockedPage testID="page" />);
+    live({ store: { ...storeOf(null), load }, ua: PHONE, touchPoints: 5 }, boardOf({ devices: [{ id: d.id, label: "Safari on iPhone" }] }), <><LockWatch /><Shown /><Private /></>);
+    if (how === "never come") {
+      await act(async () => void jest.advanceTimersByTime(4999));
+      expect([text("board"), screen.queryByTestId("unlock")]).toEqual(["none", null]);
+    }
+    await act(async () => void jest.advanceTimersByTime(1));
+    expect(text("board")).toBe("board");
+    expect(text("page")).toContain("This device's keys didn't load, so it stays locked.");
+    expect(localStorage.getItem(LOCK_KEY)).toBe(kept);
+    load.mockResolvedValue(d);
+    await act(async () => void fireEvent.click(screen.getByTestId("unlock")));
+    expect(text("page")).toBe(PAGE);
   });
 });
 
@@ -685,6 +721,20 @@ describe("the real provider", () => {
     });
   });
 
+  // What only a browser makes: its word on where a key is, read by a getter that takes nothing else.
+  class BrowsersOwn {
+    #said: string | null;
+    constructor(said: string | null, rest: object) {
+      this.#said = said;
+      Object.assign(this, rest);
+    }
+    get authenticatorAttachment() {
+      return this.#said;
+    }
+  }
+  beforeAll(() => void Object.defineProperty(globalThis, "PublicKeyCredential", { value: BrowsersOwn, configurable: true }));
+  afterAll(() => void Reflect.deleteProperty(globalThis, "PublicKeyCredential"));
+
   // --- a passkey that is on his phone, on a computer --------------------------------------------
   const buf = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
   const MOVE = "cain-answers-move";
@@ -695,9 +745,9 @@ describe("the real provider", () => {
     const x = { kept: { this: first, next: null as StoredDevice | null }, used, made: "platform" };
     const get = jest.fn(async (_: CredentialRequestOptions) => {
       if (x.used instanceof Error) throw x.used;
-      return like<Credential>({ authenticatorAttachment: x.used, rawId: buf("cred-1"), response: { authenticatorData: buf("auth"), clientDataJSON: buf("{}"), signature: buf("sig") } });
+      return like<Credential>(new BrowsersOwn(x.used, { rawId: buf("cred-1"), response: { authenticatorData: buf("auth"), clientDataJSON: buf("{}"), signature: buf("sig") } }));
     });
-    const create = jest.fn(async () => like<Credential>({ authenticatorAttachment: x.made, rawId: buf("new-1"), response: { getPublicKey: () => spki, getTransports: () => ["internal"] } }));
+    const create = jest.fn(async () => like<Credential>(new BrowsersOwn(x.made, { rawId: buf("new-1"), response: { getPublicKey: () => spki, getTransports: () => ["internal"] } })));
     const ls = memoryStorage(seed);
     const board = (o: Partial<Board> = {}) => boardOf({ devices: [{ id: first.id, label: "Chrome on Windows" }], ...o });
     const take = async (id: string) => {
@@ -790,7 +840,7 @@ describe("the real provider", () => {
     expect(text("answer-move-error")).toBe("Cancelled. Nothing changed.");
     x.made = "cross-platform";
     await x.go();
-    expect(text("answer-move-error")).toBe("That key wasn't made on this computer, so it wasn't kept. Try again and choose Windows Hello, not your phone.");
+    expect(text("answer-move-error")).toBe("That key wasn't made on this computer, so it isn't used here. Try again and choose Windows Hello, not your phone.");
     expect([posts().length, x.kept]).toEqual([0, { this: x.first, next: null }]);
   });
 
@@ -838,15 +888,18 @@ describe("the real provider", () => {
     expect(x.askedFor()).toBe("new-1");
   });
 
-  test("set-up on a computer whose new key went to his phone: nothing kept or posted, and what to choose", async () => {
+  test.each([
+    ["Windows", {}, "choose Windows Hello, not your phone."],
+    ["Linux", { ua: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36" }, "save it on this computer, not on your phone."],
+  ])("set-up on a computer (%s) whose new key went to his phone: nothing kept or posted, and what to choose", async (_, over, choose) => {
     const spki = await crypto.subtle.exportKey("spki", ((await crypto.subtle.generateKey(P256, true, ["sign"])) as CryptoKeyPair).publicKey);
-    const create = jest.fn(async () => like<Credential>({ authenticatorAttachment: "cross-platform", rawId: new Uint8Array([9]).buffer, response: { getPublicKey: () => spki } }));
+    const create = jest.fn(async () => like<Credential>(new BrowsersOwn("cross-platform", { rawId: new Uint8Array([9]).buffer, response: { getPublicKey: () => spki } })));
     const save = jest.fn(async () => {});
-    live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} } }, boardOf());
+    live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} }, ...over }, boardOf());
     await flush();
     fireEvent.click(screen.getByTestId("answer-setup-go"));
     await flush();
-    expect(text("answer-setup-error")).toBe("That key wasn't made on this computer, so it wasn't kept. Try again and choose Windows Hello, not your phone.");
+    expect(text("answer-setup-error")).toBe(`That key wasn't made on this computer, so it isn't used here. Try again and ${choose}`);
     expect([posts().length, save.mock.calls.length, !!screen.queryByTestId("answer-setup-go")]).toEqual([0, 0, true]);
   });
 

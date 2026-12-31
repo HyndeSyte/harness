@@ -101,37 +101,54 @@ export function prove(credentials: Pick<CredentialsContainer, "get">, credential
 
 // How long it stays open. A computer that is one of his (free) has no lock: it is open for as long as the device is his.
 // Anywhere else one yes lasts until 4:00 AM next comes on this device's clock, and never more than 24 hours. Kept on the
-// device: when the yes was, and the device and passkey it was for; anything else there is thrown away. Where nothing can be
-// stored, a yes holds for this visit.
+// device: when the yes was, and the device and passkey it was for; anything else there opens nothing. Where nothing can be
+// stored, a yes holds for this visit. seen: the latest time this device's clock has shown since, written at most once a minute.
 // A clock set back: to before the yes, it shuts, but for a moment (JUMP_MS), as a phone puts its clock right. To a time after it, an open page counts on by the browser's steady clock,
-// which a phone may stop while it sleeps; a page loaded anew has only the clock, and can't tell.
+// which a phone may stop while it sleeps; a page loaded anew goes by seen: well before it, the yes is over. Between seen and
+// 4:00 AM it can't tell, so BACK_MS gives nothing away, and a phone that puts its clock right isn't asked again.
 export const LOCK_KEY = "cain-lock-yes";
 export const DAY_MS = 24 * 60 * 60_000;
 const JUMP_MS = 5000;
+const BACK_MS = 10 * 60_000;
+const SEEN_MS = 60_000;
 const LOOK_MS = 15_000; // how often an open lock is looked at, so a wake that says nothing leaves it open no longer than this
 export type Holder = { device: string; passkey: string; free: boolean };
-type Yes = { at: number; device: string; passkey: string };
-export function endOf(at: number): number {
+type Yes = { at: number; seen: number; device: string; passkey: string };
+function nextFour(at: number): number {
   const four = new Date(at);
   four.setHours(4, 0, 0, 0);
   if (four.getTime() <= at) four.setDate(four.getDate() + 1);
-  return Math.min(four.getTime(), at + DAY_MS); // the night the clocks go back has 25 hours
+  return four.getTime();
 }
-const lasts = (at: number, now: number) => at - JUMP_MS <= now && now < endOf(at);
-function keep(yes: Yes | null) {
+export const endOf = (at: number) => Math.min(nextFour(at), at + DAY_MS); // the night the clocks go back has 25 hours
+// A yes a moment ahead of the clock counts only on the same side of 4:00 AM.
+const lasts = (at: number, now: number) => at - JUMP_MS <= now && now < endOf(at) && nextFour(now) === nextFour(at);
+function keep(yes: Yes) {
   try {
-    if (yes) localStorage.setItem(LOCK_KEY, JSON.stringify(yes));
-    else localStorage.removeItem(LOCK_KEY);
+    localStorage.setItem(LOCK_KEY, JSON.stringify(yes));
   } catch {}
 }
-function kept({ device, passkey }: Holder): number | null {
+// What is stored, when it is this holder's. Another's is never read, nor thrown away: it may be a newer tab's.
+function stored(of: Holder | null): Partial<Yes> | null {
   try {
     const yes: Partial<Yes> | null = JSON.parse(localStorage.getItem(LOCK_KEY) ?? "null");
-    if (yes?.device !== device || yes.passkey !== passkey || typeof yes.at !== "number") return null;
-    return Number.isSafeInteger(yes.at) && lasts(yes.at, Date.now()) ? yes.at : null;
+    return of && yes?.device === of.device && yes.passkey === of.passkey ? yes : null;
   } catch {
     return null;
   }
+}
+function drop(of: Holder | null) {
+  if (stored(of)) localStorage.removeItem(LOCK_KEY);
+}
+function kept(of: Holder | null): number | null {
+  const { at, seen } = stored(of) ?? {};
+  if (typeof at !== "number" || typeof seen !== "number" || !Number.isSafeInteger(at)) return null;
+  return lasts(at, Date.now()) && Date.now() >= seen - BACK_MS ? at : null;
+}
+// The clock has shown this time: a yes from before it can't be had back by setting the clock back.
+function saw(every: number) {
+  const was = stored(holder);
+  if (holder && yes && was?.at === yes.at && Date.now() - (was.seen ?? 0) >= every) keep({ at: yes.at, seen: Date.now(), device: holder.device, passkey: holder.passkey });
 }
 
 export type State = "shut" | "asking" | "failed" | "open";
@@ -141,6 +158,7 @@ let yes: { at: number; steady: number } | null = null; // the yes this page goes
 let asked = 0;
 let since = { at: 0, steady: 0 }; // when the passkey was last asked for
 let timer: ReturnType<typeof setTimeout> | undefined;
+let cover = () => {}; // draws the cover, once the page is watched
 const now = (): State => state;
 const hearing = new Set<() => void>();
 const set = (to: State) => {
@@ -156,68 +174,89 @@ export const useLock = (): State => useSyncExternalStore(hear, now, () => "shut"
 export const shut = () => set("shut");
 function opened(at: number) {
   yes = { at, steady: performance.now() - (Date.now() - at) };
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") cover();
   set("open");
   settle();
 }
-// Shuts it once its yes has run out, unless he has said a later one in another tab.
+// How long a request has left, by whichever clock ran on further. None once the clock was set back: its start can't be told.
+function left(from: typeof since): number {
+  const gone = Date.now() - from.at;
+  return gone < -JUMP_MS ? 0 : ASK_MS - Math.max(gone, performance.now() - from.steady);
+}
+// Shuts it once its yes has run out, unless he has said another in another tab, which ends a request here too.
 function settle() {
   clearTimeout(timer);
   if (holder?.free) return;
+  if (state === "open" && yes) {
+    const steady = yes.at + performance.now() - yes.steady;
+    if (lasts(yes.at, Date.now()) && lasts(yes.at, steady)) {
+      timer = setTimeout(settle, Math.min(LOOK_MS, endOf(yes.at) - Math.max(Date.now(), steady)));
+      return saw(SEEN_MS);
+    }
+  }
+  const at = kept(holder);
+  if (at !== null && at !== yes?.at) return opened(at);
   if (state === "asking") {
     // A phone can drop a request and never say so. Past its own time it is over, so he can ask again.
-    if (Math.max(Date.now() - since.at, performance.now() - since.steady) < ASK_MS) return;
+    if (left(since) > 0) return void (timer = setTimeout(settle, left(since)));
     asked++;
-    shut();
+    return shut();
   }
-  if (state === "open" && yes && lasts(yes.at, Date.now()) && lasts(yes.at, yes.at + performance.now() - yes.steady)) {
-    timer = setTimeout(settle, Math.min(LOOK_MS, endOf(yes.at) - Date.now()));
-    return;
-  }
-  const at = holder && kept(holder);
-  if (at !== null && at > (yes?.at ?? 0)) return opened(at);
   if (state !== "open") return;
-  keep(null);
+  drop(holder);
   shut();
 }
 // Asked outside any drawing, as he taps.
 export const lockNow = (): State => (settle(), state);
 // Whose lock it is, once the device is read (null: it has no passkey, or was taken off his list).
 export function hold(to: Holder | null) {
-  if (!to && !holder) return keep(null);
+  if (!to && !holder) return;
+  clearTimeout(timer);
+  if (to?.device !== holder?.device || to?.passkey !== holder?.passkey) drop(holder);
   [holder, yes] = [to, null];
   if (to?.free) return set("open");
-  const at = to && kept(to);
+  const at = kept(to);
   if (at !== null) return opened(at);
-  keep(null);
+  drop(to);
   shut();
 }
 export async function unlock(ask: () => Promise<boolean>): Promise<void> {
   if (lockNow() === "open" || state === "asking") return;
   const mine = ++asked;
-  since = { at: Date.now(), steady: performance.now() };
+  const start = (since = { at: Date.now(), steady: performance.now() });
   set("asking");
+  settle();
   const yes = await ask().catch(() => false);
   // Shut again while it was asking: a late yes opens nothing, not even while a newer question stands.
   if (mine !== asked || now() !== "asking") return;
+  clearTimeout(timer);
+  // The page may have slept since: an answer that late is no yes of now.
+  if (left(start) <= 0) return shut();
   if (!yes) return set("failed");
   const at = Date.now();
-  if (holder) keep({ at, device: holder.device, passkey: holder.passkey });
+  if (holder) keep({ at, seen: at, device: holder.device, passkey: holder.passkey });
   opened(at);
 }
 
 const COVER = "cover";
 // Watches the site going out of sight. While it is, and there is a lock and it is open, a plain sheet covers the page, so the picture the
 // phone keeps for its app switcher shows none of it, as far as the browser draws it in time. Coming back, the lock is
-// settled first and the cover taken off after. The clock is read then, since a phone stops timers in the background.
+// settled first and the cover taken off after. The clock is read then, since a phone stops timers in the background, and at
+// each of WAKES, before the page acts on it: a page can sleep in full view. Being idle shuts nothing. "storage" is another tab's yes.
+const WAKES = ["focus", "resume", "online", "storage", "pointerdown", "touchstart", "keydown"];
 export function watchAway(color: () => string): () => void {
   let away = false;
-  const out = () => {
-    away = true;
-    if (state === "shut" || holder?.free || document.getElementById(COVER)) return;
+  cover = () => {
+    if (holder?.free || document.getElementById(COVER)) return;
     const over = document.createElement("div");
     over.id = COVER;
     over.style.cssText = `position:fixed;inset:0;z-index:2147483647;background:${color()}`;
     document.body.appendChild(over);
+  };
+  const out = () => {
+    away = true;
+    if (state === "open") saw(0);
+    if (state !== "shut") cover();
   };
   const back = () => {
     // A page can be shown again while still out of sight: that isn't him coming back.
@@ -230,7 +269,10 @@ export function watchAway(color: () => string): () => void {
   document.addEventListener("visibilitychange", turn);
   window.addEventListener("pagehide", out);
   window.addEventListener("pageshow", back);
+  for (const w of WAKES) window.addEventListener(w, settle, { capture: true, passive: true });
   return () => {
+    for (const w of WAKES) window.removeEventListener(w, settle, true);
+    cover = () => {};
     document.removeEventListener("visibilitychange", turn);
     window.removeEventListener("pagehide", out);
     window.removeEventListener("pageshow", back);

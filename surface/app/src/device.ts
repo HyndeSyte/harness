@@ -226,6 +226,10 @@ export class SetUpError extends Error {
 // Where a passkey is, from what the browser says as it makes or uses one (WebAuthn Level 3, 5.1 and 5.2.1):
 // - authenticatorAttachment is what was used this time: "platform", part of this device or a password manager on it,
 //   so no phone is needed; "cross-platform", a phone or a security key. It may be null, and one we don't know is null.
+//   The browser works it out from the road it really used (Chromium, authenticator_common_impl.cc), so its own word is
+//   sure. A password manager that answers in the page instead hands over an object of its own making (Bitwarden's
+//   webauthn-utils.ts), with what it likes written on it: "cross-platform" there says nothing, and the key is on this
+//   computer or reached from it. Refused, he would have no way in. So only the browser's own object counts for a phone.
 // - getTransports() is how the passkey can be reached, not how it just was: a phone's says "internal" too, and so does
 //   a synced one, beside "hybrid". So with no attachment it settles only the plain cases.
 // What can't be told: which password manager took it, whether a synced one is on his other devices, or why a request
@@ -245,10 +249,19 @@ const transportsOf = (c: Told): string[] => {
 export function whereIs(cred: unknown): Where {
   const c = (cred ?? {}) as Told;
   if (c.authenticatorAttachment === "platform") return "here";
-  if (c.authenticatorAttachment === "cross-platform") return "elsewhere";
+  if (c.authenticatorAttachment === "cross-platform") return browsersOwn(c) ? "elsewhere" : "unknown";
   const by = transportsOf(c);
   if (!by.length) return "unknown";
-  return by.every((t) => t === "internal") ? "here" : by.every((t) => ROAMS.includes(t)) ? "elsewhere" : "unknown";
+  return by.every((t) => t === "internal") ? "here" : by.every((t) => ROAMS.includes(t)) && browsersOwn(c) ? "elsewhere" : "unknown";
+}
+// The browser's own getter reads only what the browser made, and throws on anything else.
+function browsersOwn(c: Told): boolean {
+  try {
+    const own = Object.getOwnPropertyDescriptor(globalThis.PublicKeyCredential.prototype, "authenticatorAttachment")?.get;
+    return !!own && (own.call(c), true);
+  } catch {
+    return false;
+  }
 }
 
 // A passkey nothing answers to any more: whoever keeps it is told, where the browser can (5.1.10.2), so it isn't

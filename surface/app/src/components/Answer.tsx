@@ -105,7 +105,7 @@ export function MoveCard({ move: m, id = "answer" }: { move: Move; id?: string }
     <View role="group" aria-label="Make a key on this computer" testID={`${id}-move`} style={[styles.card, elevate(theme, 0)]}>
       <T variant="subhead" role="status" aria-live="polite" accessibilityLiveRegion="polite" testID={`${id}-move-line`}>
         {m.step !== "waiting"
-          ? `This computer asks for your phone to approve. Make a key here, and ${m.key} is enough.`
+          ? `This computer asks for your phone to approve. Make a key here, and ${m.key ?? "this computer"} is enough.`
           : `${m.code ? "Check Discord: tap Add it on the card showing this same code." : "Your code shows here in a minute or two, to check against the card in Discord."} Everything works as before until you tap Add it.`}
       </T>
       {m.code ? (

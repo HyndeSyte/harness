@@ -24,8 +24,11 @@ export const LOCKED = "This is locked";
 const pretend = (): Answering["prove"] => (require("../dev/fixture") as typeof import("../dev/fixture")).sampleProve();
 
 // Until it is known whether this device has a lock, nothing says locked.
-const useUnread = () => useAnswering().phase === "loading";
-const who = () => (isComputer(navigator.userAgent, navigator.maxTouchPoints) ? "Your passkey" : "Face ID");
+const useUnread = () => {
+  const { phase, slow } = useAnswering();
+  return phase === "loading" && !slow;
+};
+const who = () => (typeof navigator !== "undefined" && isComputer(navigator.userAgent, navigator.maxTouchPoints) ? "Your passkey" : "Face ID");
 // many: they stand under a name that says more than one ("Cain has two questions").
 export function lockWords(state: State, phase: Answering["phase"], can: boolean, many = false): string | null {
   if (can && many) return state === "failed" ? "They didn't open, so they are still locked." : `${who()} opens them for today.`;
@@ -36,8 +39,9 @@ export function lockWords(state: State, phase: Answering["phase"], can: boolean,
 }
 export function useDoor(many = false): { words: string | null; button: ReactNode; start: () => void } {
   const state = useLock();
-  const { prove, phase } = useAnswering();
+  const { prove, phase, slow } = useAnswering();
   const ask = config.fixture ? pretend() : prove;
+  if (slow) return { words: `This device's keys didn't load, so ${many ? "they stay" : "it stays"} locked.`, start: slow, button: <Button kind="go" name="Try again" onPress={slow} testID="unlock" /> };
   const words = lockWords(state, config.fixture ? "none" : phase, !!ask, many);
   // What a tap on something short does first: ask for the passkey, when there is one and the lock isn't open or asking.
   const start = () => void (ask && (lockNow() === "shut" || lockNow() === "failed") && unlock(ask));
@@ -177,14 +181,15 @@ export function Behind({ held, children }: { held: boolean; children: () => Reac
 // Held once by the app: tells the lock whose it is, before anything is drawn with that, and covers the page while it is out of sight.
 export function LockWatch() {
   const { bg } = useLook();
-  const { lock } = useAnswering();
-  const unread = useUnread();
-  useLayoutEffect(() => (unread ? undefined : hold(lock)), [unread, lock?.device, lock?.passkey, lock?.free]);
+  const { lock, phase } = useAnswering();
   // Watched once for as long as the app is up: a phone turns light and dark while it takes its pictures, and starting the
   // watch again then would drop the cover.
   const color = useRef(bg);
   useEffect(() => void (color.current = bg), [bg]);
-  useEffect(() => (typeof document === "undefined" ? undefined : watchAway(() => color.current)), []);
+  useLayoutEffect(() => (typeof document === "undefined" ? undefined : watchAway(() => color.current)), []);
+  // Not before the keys are read, however long that takes: until then whose it is isn't known, and it stays as it is.
+  const unread = phase === "loading";
+  useLayoutEffect(() => (unread ? undefined : hold(lock)), [unread, lock?.device, lock?.passkey, lock?.free]);
   return null;
 }
 
