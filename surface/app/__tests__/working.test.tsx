@@ -238,8 +238,8 @@ describe("the lock over an item's words", () => {
     expect([text("row-H1"), label("row-H1")]).toEqual([expect.stringContaining("Details locked"), expect.stringContaining("Details locked")]);
   });
   test("what counts as an amount: one table, by what is told of a thing and by whether it is held", () => {
-    const sum = ["Payment of 2027", "Quote 2050", "Deposit 2000", "It costs about 1950", "Owes 2026", "Total: 2040", "Rent 2000", "2000 for the rent", "60 cents", "Two million", "USD60", "60USD", "Five grand", "5 grand", "A couple of grand", "PR 564 at $60", "Issue 12, 4,500 all in", "350 for parts"];
-    const none = ["Grand piano repair", "The grand opening", "PR 564", "PR #564", "#564", "Issue 120", "Error 404", "The 2027 plan", "January 9", "Parent night 2027", "Pay it by phone. The 2027 plan"];
+    const sum = ["Pay the roofer a grand", "A grand to the roofer", "Another grand.", "Several grand", "Half the grand is owed", "Issue 1200 refund", "Issue 1,500 to the contractor", "Issue 120", "PR 1,500", "Error 12 grand", "Pay PR 1200", "Payment of 2027", "Quote 2050", "Deposit 2000", "It costs about 1950", "Owes 2026", "Total: 2040", "Rent 2000", "2000 for the rent", "60 cents", "Two million", "USD60", "60USD", "Five grand", "5 grand", "A couple of grand", "PR 564 at $60", "Issue 12, 4,500 all in", "350 for parts"];
+    const none = ["Grand piano repair", "The grand opening", "PR 564", "PR #564", "#564", "Issue #120", "A grand plan", "A grand piano", "Another grand opening", "Error 404", "The 2027 plan", "January 9", "Parent night 2027", "Pay it by phone. The 2027 plan"];
     for (const [list, held] of [[sum, true], [none, false]] as const)
       for (const words of list)
         for (const at of ["title", "status", "waits", "done"]) {
