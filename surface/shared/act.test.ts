@@ -4,7 +4,7 @@ import EXAMPLES from "../../tests/fixtures/site-acts.json";
 import { ACT_BYTES, ACT_SAID, ACT_TEXT, ACT_WHY, type Act, ACTS, actProblem, actSet, actShown, signAct } from "./act";
 import { deviceIdOf, verifyDeviceSig } from "./answer";
 import { canonical, fromBase64 } from "./canonical";
-import type { Thing } from "./life";
+import { lifeProblem, type Thing } from "./life";
 import { openMessage, rawOf, type Said, saidProblem, sealMessage } from "./talk";
 import { tapProblem } from "./tap";
 
@@ -15,12 +15,13 @@ const ecdh = () => crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256"
 test("the shared examples: every act once at least, its digest of the thing, and a signature over the canonical bytes", async () => {
   expect(new Set<string>(EXAMPLES.acts.map((x) => x.act.act))).toEqual(new Set<string>(ACTS));
   for (const x of EXAMPLES.acts) {
+    const key = "by" in x ? fromBase64(String(x.by)) : KEY; // the step came later, signed by another made-up device
     expect(actProblem({ t: x.act, sig: x.sig })).toBeNull();
     expect(await actShown(x.thing as Thing)).toBe(x.act.shown);
     expect(x.act.k).toBe(x.thing.k);
-    expect(await deviceIdOf(KEY)).toBe(x.act.device);
-    expect(await verifyDeviceSig(KEY, bytes(x.act), x.sig)).toBe(true);
-    expect(await verifyDeviceSig(KEY, bytes({ ...x.act, act: "none" }), x.sig)).toBe(false);
+    expect(await deviceIdOf(key)).toBe(x.act.device);
+    expect(await verifyDeviceSig(key, bytes(x.act), x.sig)).toBe(true);
+    expect(await verifyDeviceSig(key, bytes({ ...x.act, act: "none" }), x.sig)).toBe(false);
   }
 });
 
@@ -33,6 +34,14 @@ test("any field of the thing that changed changes the digest, a choice's options
 test("what an act does to a thing, or why it can't", () => {
   for (const r of EXAMPLES.rules) expect(actSet(r.thing as Thing, r.act as Act, EXAMPLES.today), JSON.stringify(r)).toEqual(r.gives as ReturnType<typeof actSet>);
   expect(new Set<string>(EXAMPLES.rules.flatMap((r) => ("no" in r.gives ? [String(r.gives.no)] : [])))).toEqual(new Set(Object.keys(ACT_WHY)));
+});
+
+test("a thing after any of them, a step or a pick among them, is one the page takes", () => {
+  for (const r of EXAMPLES.rules) {
+    if (!("set" in r.gives)) continue;
+    const { whom: _, ...was } = r.thing as Thing, now = Object.fromEntries(Object.entries({ ...was, ...r.gives.set, ...("end" in r.gives.set && r.gives.set.end ? { ended: EXAMPLES.today } : {}) }).filter(([, v]) => v !== null));
+    expect(lifeProblem({ v: 1, made: "2026-11-11T15:00:00Z", tz: "UTC", things: [now], duties: [], more: 0 }), JSON.stringify(r)).toBeNull();
+  }
 });
 
 test("a field changed, missing, added or gone with the wrong act is refused, and neither tap passes for the other", () => {

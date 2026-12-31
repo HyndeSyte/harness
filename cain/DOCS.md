@@ -1957,7 +1957,8 @@ but that item's own row: Done and Let go close it, with "his tap on his site" an
 time as the evidence, and taking that tap back puts the row where it was. If a session
 holds the row, a commitment on it is still out, or it has moved since, your tap still
 counts, the row stays as it is, and Cain (and the session, by a note) is told. Cain also
-hears of a Take or a Pick, so he starts, and of old things a full list let go, to tell you.
+hears of a Take or a Pick, so he starts, of a step you did, so he writes what comes next
+or ends it (a session that holds the item gets the note instead), and of old things a full list let go, to tell you.
 
 Who a request says it is from is taken as said. Anything that can push to the
 record's inbox could claim to be any laptop session, though never Cain. Holds stop

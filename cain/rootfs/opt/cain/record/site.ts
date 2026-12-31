@@ -9,7 +9,7 @@
 //   - Taking a tap back names that tap's request, and restores only what the record says it moved, while the thing is as it
 //     left it: a Done row goes only when it is the very one the tap wrote.
 //   - What Cain is told names the item and the tap, never the thing's words.
-import { ACTS, type Act } from "../surface/shared/act.ts";
+import { ACTS, type Act, STEP_NEXT } from "../surface/shared/act.ts";
 import { closeRow, inDone, openAnyCase, putBack, shortDate, type Commitments, type Holds } from "./core.ts";
 import { laterRows, type ThingOp } from "./things.ts";
 
@@ -39,6 +39,7 @@ export function siteProblem(j: any): string | null {
   const odd = Object.keys(o.set ?? {}).find((k) => !SITE_SETS.includes(k));
   if (odd !== undefined) return `site can't set ${/^[A-Za-z]{1,20}$/.test(odd) ? odd : "that"}`;
   if (o.act !== "undo" && o.set?.end !== (o.act === "done" || o.act === "gone" ? o.act : o.act === "back" ? null : undefined)) return "site ends a thing by done or gone alone";
+  if (o.act === "step" && (o.set?.who !== "cain" || typeof o.set.next !== "string")) return "a step he did leaves the thing with Cain, and says what's next";
   if (o.row !== undefined || (o.act === "undo" ? typeof o.undoes !== "string" || !SITE_ID.test(o.undoes) : o.undoes !== undefined)) return "site takes back one named tap, and sends no row";
   return null;
 }
@@ -51,12 +52,19 @@ export type SiteRows = {
   note?: string; tell?: string;                     // for the session that holds the item; for Cain
 };
 
-// The row that goes with a tap. row: what the tap it takes back moved. store null: it can't be read.
-export function siteRows(o: SiteOp, row: RowWas | undefined, pending: string | null, later: string | null, holds: Holds, store: Commitments | null, now: Date, tz: string): SiteRows {
+// The row that goes with a tap. req: its request. row: what the tap it takes back moved. store null: it can't be read.
+export function siteRows(o: SiteOp, req: string, row: RowWas | undefined, pending: string | null, later: string | null, holds: Holds, store: Commitments | null, now: Date, tz: string): SiteRows {
   const id = o.item, h = holds[id], held = h ? ` ${id} is held by ${h.holder}.` : "";
   const open = openAnyCase(pending, id), off = laterRows(later)?.get(id);
   if (o.act === "take") return { tell: `Dane gave you ${id} with a tap on his site.${held} Read it in state/life.json and start on it.` };
   if (o.act === "pick") return { tell: `Dane chose an answer for ${id} on his site.${held} Its next step in state/life.json is his choice: start on it.` };
+  if (o.act === "step") {
+    const said = `Dane did the step of ${id} with a tap on his site`;
+    const did = o.set!.next !== STEP_NEXT ? "What he did is in its next step in state/life.json"
+      : `What he did didn't fit in its next step in state/life.json; the record's commit of this tap shows it (git log -1 -p --grep="request ${req}," -- state/life.json)`;
+    const todo = `${did}: write the next step and whose it is there, or end it if that was the last one.`;
+    return h && h.holder !== "cain" ? { note: `${said}. ${todo}`, tell: `${said}.${held} What comes next is theirs to write; they have a note.` } : { tell: `${said}. ${todo}` };
+  }
   if (o.act === "done" || o.act === "gone") {
     // One put off: its line leaves state/later.md with the thing's end (core.ts).
     if (!open.length) return off ? { row: { list: "later", line: later!.split("\n")[off.line].replace(/\r$/, "") } } : {};

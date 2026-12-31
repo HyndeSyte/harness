@@ -1324,7 +1324,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   if (tap) {
     const was = tap.act === "undo" ? ctx.before?.(tap.undoes!)?.tapped : undefined;
     if (tap.act === "undo" && was?.now !== tap.base) return rejected("the tap it takes back left something else");
-    moved = siteRows(tap, was?.row, tree.read(PENDING_PATH), tree.read(LATER_FILE), holds, readStore(), at, tz);
+    moved = siteRows(tap, req.id, was?.row, tree.read(PENDING_PATH), tree.read(LATER_FILE), holds, readStore(), at, tz);
     if (moved.pending !== undefined) writes.set(PENDING_PATH, moved.pending);
     if (moved.later !== undefined) writes.set(LATER_FILE, moved.later);
     const np = notesPath(tap.item);
