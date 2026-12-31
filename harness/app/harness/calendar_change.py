@@ -425,11 +425,14 @@ RULE_WORDS = {"me": "are yours: Busy on Gmail and at work, unless you're already
               "none": "don't tie you up: nothing on Gmail, and I won't ask about them"}
 
 
-def changes_from_options(data_dir: str) -> bool | None:
+SITE_OFF = "Nothing changed: calendar changes typed on your site are off, so say this one in Discord."
+
+
+def changes_from_options(data_dir: str, option: str = "calendar_changes") -> bool | None:
     """True or False as set. None when it can't be read: not on, and not an answer either."""
     try:
         with open(os.path.join(data_dir, "options.json"), encoding="utf-8") as f:
-            value = json.load(f).get("calendar_changes")
+            value = json.load(f).get(option)
     except (OSError, ValueError, AttributeError):
         return None
     return value if isinstance(value, bool) else None
@@ -1589,8 +1592,10 @@ class FamilyRead:
 
 class CalendarChange:
     def __init__(self, ledger: Ledger, client, google, *, enabled: Callable[[], bool],
-                 address: Callable[[], str | None], tz: str, sleep: Callable[[float], None] = time.sleep):
+                 address: Callable[[], str | None], tz: str, sleep: Callable[[float], None] = time.sleep,
+                 from_site: Callable[[], bool | None] = lambda: False):
         self.ledger = ledger
+        self.from_site = from_site         # the option for changes typed on his site: anything but True is off
         self.sleep = sleep                 # the pause before a read back is read once more
         self.client = client               # caldav.FamilyCalDav
         self.google = google               # google_cal.GoogleCalendar, or None
