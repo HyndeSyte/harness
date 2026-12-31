@@ -210,7 +210,7 @@ export class ActKeep {
 
   // The same tap at a new time: its nonce, and so its name at home, stays.
   private async again({ t }: SignedAct, at: number): Promise<SignedAct> {
-    const to = { ...t, at: new Date(at).toISOString() };
+    const to = { ...t, device: this.d.sender.id, at: new Date(at).toISOString() };
     return { t: to, sig: await signWithDevice(this.d.sender.key, enc.encode(canonical(to))) };
   }
   /** His tap. `thing` is the one on his list, untouched: what home checks is a digest of the whole of it, as it came. */
@@ -255,6 +255,16 @@ export class ActKeep {
     const r = this.all.find((x) => x.id === id);
     return r?.done ? this.tap({ act: "undo", undoes: r.done }, thing ?? r.thing) : Promise.resolve("waits");
   }
+
+  /** Every tap here goes on under the device that takes this one's place in this browser, each by the nonce home knows it by:
+   *  what waits still goes, and what was done can still be undone. Gives back what takes this device's own copies away, for
+   *  when the other is in use: until then this one goes on with them. */
+  give = (to: ActKeep): Promise<() => void> =>
+    this.locked(async (all) => {
+      const over: Kept[] = [];
+      for (const r of all) if (await to.write(r.state === "waiting" ? { ...r, act: await to.again(r.act, this.d.now()) } : r).catch(() => false)) over.push(r);
+      return () => over.forEach((r) => this.drop(r));
+    });
 
   /** When something is next due, or null when nothing waits. */
   due = (): number | null => {

@@ -86,11 +86,15 @@ async function world(things: object[] = THINGS) {
   store.markLive(w.now); store.markTalkLive(w.now);
   await up.site.talkRefresh();
   const inbox = store.site().talk!.inbox, ls = browser();
-  const k = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", k.publicKey)), box = await makeBoxPair();
-  const sender = { id: await deviceIdOf(raw), key: k.privateKey, box };
-  store.saveDevices([{ id: sender.id, label: "Safari on iPhone", device_key: toBase64(raw), passkey: { id: "cred", key: "spki" }, count: 0, added: w.now, last_used: w.now, box: await rawOf(box.publicKey) } as any]);
-  up.site.refresh();
+  // A device of his more on the list.
+  const add = async () => {
+    const k = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const raw = new Uint8Array(await crypto.subtle.exportKey("raw", k.publicKey)), box = await makeBoxPair(), id = await deviceIdOf(raw);
+    store.saveDevices([...store.devices(), { id, label: "Safari on iPhone", device_key: toBase64(raw), passkey: { id: "cred", key: "spki" }, count: 0, added: w.now, last_used: w.now, box: await rawOf(box.publicKey) } as any]);
+    up.site.refresh();
+    return { id, key: k.privateKey, box };
+  };
+  const sender = await add(), { box } = sender;
   let list: Life | null = null;
   const read = async () => {
     up.life.look();
@@ -135,7 +139,7 @@ async function world(things: object[] = THINGS) {
   const checked = (id: string): Thing => asSent(listOf(file(), store.key()!, new Date(w.now).toISOString().replace(/\.\d+Z$/, "Z"), true) as Life).list.things.find((x) => x.k === keyOf(store.key()!, id))!;
   // What Cain hears: from the site's side, and from the record keeper.
   const heard = () => [...told, ...r.relayed().split(" / ").filter(Boolean)];
-  return { w, r, ls, sender, told: heard, checked, open, thing, tap, round, sent, home, restart, read, kept, all: () => list!, words: () => store.site().answers };
+  return { w, r, ls, sender, add, told: heard, checked, open, thing, tap, round, sent, home, restart, read, kept, all: () => list!, words: () => store.site().answers };
 }
 
 describe("from the page's own code to Cain's, and back", () => {
@@ -457,6 +461,28 @@ test("offline for an hour: kept, then signed again and taken", async () => {
   await t.round(later);
   expect(later.list()[0].state).toBe("applied");
   expect(t.kept("P11").end).toBe("gone");
+}, 60_000);
+
+test("a new key takes this one's place in the browser: a tap that waits goes from it, and one that was done can be undone from it", async () => {
+  const t = await world(), page = t.open();
+  await t.tap(page, { act: "done" }, "P11");
+  t.w.net = "offline";
+  await page.tap({ act: "done" }, t.thing("N10"));
+  await t.sent(page);
+  t.w.net = "ok";
+  const other = await t.add(), next = t.open(other), drop = await page.give(next);
+  expect([...t.ls.m.keys()].filter((n) => n.startsWith(`${ACT_KEY}${t.sender.id}`))).toHaveLength(2); // the old one goes on until the new is in use
+  drop();
+  expect([...t.ls.m.keys()].every((n) => n.startsWith(`${ACT_KEY}${other.id}:`))).toBe(true);
+  await next.look();
+  expect(next.list().map((x) => x.state)).toEqual(["waiting", "applied"]);
+  await next.work(true);
+  await t.round(next);
+  expect([next.list()[0].state, t.kept("N10").end]).toEqual(["applied", "done"]);
+  await next.undo(next.list()[1].id, t.thing("P11"));
+  await t.sent(next);
+  await t.round(next);
+  expect([next.list()[0].state, t.kept("P11").end]).toEqual(["applied", undefined]);
 }, 60_000);
 
 test("one that changed at home since is refused in home's words, and the list then shows it as it is", async () => {
