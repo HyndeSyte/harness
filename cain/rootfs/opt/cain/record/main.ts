@@ -567,6 +567,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       // (relink) when one isn't there yet: a tap logged after this round's read.
       let link: LinkRecords | undefined;
       const ctx = (at: Date, keyed = false) => ({ at, ...(keyed ? { keyed } : {}), holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null, before: (id: string) => book.get(id),
+        undone: (id: string) => [...book.values(), ...outcomes].some((o) => o?.state === "done" && o.undoes === id),
         get link() { return link === undefined ? (link = linkRecords(cfg)) : link; }, relink: () => (link = linkRecords(cfg)) });
       const outcomeOf = (req: Request, at: Date) => ({ id: req.id, from: clean(req.from, 80), kind: req.kind, summary: clean(req.summary, 200), at: at.toISOString() });
       // A planned change: its files, then its holds. A failed write, the holds' included,
@@ -644,7 +645,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         // or the add-on restarted before letting it go): never apply twice.
         if (it.local && it.req && seen.has(id) && !it.error) { outcomes.push(null); continue; }
         const base = { id, from: clean(it.req?.from ?? "unknown", 80), kind: it.req?.kind ?? "unknown",
-          summary: clean(it.req?.summary ?? "(unreadable request)", 200), at: at.toISOString() };
+          summary: clean(it.req?.summary ?? "(unreadable request)", 200), at: at.toISOString(), ...(it.req?.from === SITE ? { undoes: (it.req.ops?.[0] as any)?.undoes } : {}) };
         let o: Outcome;
         if (it.error) o = { ...base, state: "rejected", reason: clean(it.error) };
         else if (seen.has(id)) o = { ...base, state: "rejected", reason: "an id that was already used" };
