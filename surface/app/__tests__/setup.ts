@@ -68,5 +68,5 @@ jest.mock("react-native-svg", () => {
   const React = require("react");
   const { View } = require("react-native");
   const Svg = ({ children }: { children: unknown }) => React.createElement(View, { "aria-hidden": true }, children);
-  return { __esModule: true, default: Svg, Svg, Path: () => null, Circle: () => null };
+  return { __esModule: true, default: Svg, Svg, Path: () => null, Circle: () => null, Line: () => null, Defs: () => null, LinearGradient: () => null, Stop: () => null, Rect: () => null };
 });

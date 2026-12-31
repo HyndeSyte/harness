@@ -3,6 +3,8 @@
 // The production web build never contains this file: Metro resolves it to an empty module there
 // (metro.config.js), and the dist check fails if FIXTURE_MARK reaches dist (scripts/check-dist.mjs).
 import { momentOf, type CalendarName, type DayEvent, type DaysAhead } from "../../../shared/calendar";
+import { DAYS_SENT, QUARTERS_SENT, QUARTER_MS, type DaySpan, type House, type HouseRead } from "../../../shared/house";
+import type { Life, Thing } from "../../../shared/life";
 import type { Item, SignedV4 } from "../../../shared/v4";
 import type { Ask } from "../snapshot";
 
@@ -110,4 +112,121 @@ export function makeDays(now: Date): DaysAhead {
   add(6, 9, 10, "Bike tune-up", "me");
   const at = momentOf(now.getTime() - 4 * 60_000);
   return { v: 1, made: at, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, from: name(on(0)), to: name(on(41)), read: { me: at, family: at, work: null }, events: events.sort((a, b) => (`${a.s}\n${a.k}` < `${b.s}\n${b.k}` ? -1 : 1)), work: [] };
+}
+
+// What the pages show here: the same days with work's busy times read, Monday to Friday. A calendar put on the page by whoever
+// drives it (`surfaceDays` on the window) is shown instead.
+export function sampleDays(now: Date): DaysAhead {
+  const put = (globalThis as { surfaceDays?: DaysAhead }).surfaceDays;
+  if (put) return put;
+  const days = makeDays(now);
+  const at = (day: number, h: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, h);
+  const work = Array.from({ length: 42 }, (_, n) => n)
+    .filter((n) => ![0, 6].includes(at(n, 12).getDay()))
+    .flatMap((n) => [[9, 11.5], [13, 15]].map(([a, z]): [string, string] => [momentOf(at(n, a).getTime()), momentOf(at(n, 0).getTime() + z * 3_600_000)]));
+  return { ...days, read: { ...days.read, work: days.made }, work };
+}
+
+// Made-up things: farm is the crowded one, money and health have one each, one is late, one is put away, two have ended.
+// A list put on the page by whoever drives it (`surfaceLife` on the window) is shown instead, so a real one can be looked at
+// here without being served or written anywhere.
+export const sampleLife = (now: Date): Life => (globalThis as { surfaceLife?: Life }).surfaceLife ?? makeLife(now);
+// The lock's stand-in: it says yes, or no, or ("none") that this device has no passkey, by `surfaceLock` on the window.
+export function sampleProve(): (() => Promise<boolean>) | null {
+  const how = () => (globalThis as { surfaceLock?: "no" | "none" }).surfaceLock;
+  return how() === "none" ? null : async () => how() !== "no";
+}
+export function makeLife(now: Date): Life {
+  const on = (n: number) => new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + n)).toISOString().slice(0, 10);
+  const things: Thing[] = [];
+  const add = (a: Thing["a"], who: Thing["who"], when: Thing["when"], t: string, over: Partial<Thing> = {}) => things.push({ k: `thing${String(things.length).padStart(17, "0")}`, t, a, who, when, shows: over.cost || over.choice ? "name" : "all", ...over });
+  add("farm", "me", "now", "Fence by the gate", { by: on(2), mine: "Pick the day", about: "Two posts have gone over. The ponies are in the other field until it is mended.", next: "Fix the two posts", time: "about two hours", from: "your message", on: on(-6), ends: "Both posts stand and the wire is tight" });
+  add("farm", "me", "week", "Winter hay", {
+    by: on(6),
+    choice: { q: "Which hay for the winter?", opts: [{ t: "Same as last year", cost: "about $400", good: "The ponies know it" }, { t: "Bigger bales", cost: "about $340", time: "a morning to stack", bad: "Hard to move alone" }], pick: 0, why: "It needs no new kit.", safe: on(4), none: "The barn runs short about the end of the month.", lacks: ["Whether the lane is dry enough for a truck"] },
+    can: "I will ask both sellers for a day. I will not pay.",
+  });
+  add("home", "cain", "month", "Where the shed goes", {
+    next: "Measure the slope", moved: on(-1),
+    choice: { q: "Where should the new shed stand?", opts: [{ t: "By the lane", cost: "about $1,200", good: "Easy to unload" }, { t: "Behind the house", cost: "$1,500 to $2,100", crowds: "The vegetable bed", bad: "The mower can't get past" }, { t: "No shed this year", cost: "$0", bad: "The tools stay in the hall" }], none: "The tools stay in the hall.", lacks: ["How steep the ground is", "Whether the county wants a permit"] },
+  });
+  add("farm", "me", "month", "Barn door rollers", { time: "an hour" });
+  add("farm", "me", "none", "Old trailer", { mine: "Say if it stays", about: "It hasn't been out since spring." });
+  add("farm", "wait", "week", "Farrier's new day", { whom: "Sam the farrier" });
+  add("farm", "cain", "month", "Compare feed prices", { moved: on(-1), next: "Ask the second store" });
+  add("family", "me", "week", "Recital tickets", { by: on(3), mine: "Choose the seats" });
+  add("family", "wait", "month", "Summer camp form", { whom: "the camp office", by: on(20) });
+  add("family", "cain", "week", "Library card renewal", { moved: on(-2) });
+  add("work", "me", "later", "Course sign-up", { by: on(40), guess: true });
+  add("money", "me", "now", "Sample bill", { by: on(5), cost: "$64", shows: undefined });
+  add("money", "cain", "month", "Sort last year's receipts", { moved: on(-3) });
+  add("home", "me", "week", "Hall paint", { by: on(-4), mine: "Pick a colour" });
+  add("home", "wait", "month", "Gutter quote", { whom: "the gutter company" });
+  add("home", "cain", "later", "Filter sizes for the year", { moved: on(-1) });
+  add("health", "me", "month", "Book a check-up", {});
+  add("self", "me", "parked", "Learn to sharpen a saw", { about: "You saved this for a quiet month." });
+  add("farm", "me", "parked", "Seed order", { by: on(26) });
+  add("health", "me", "parked", "New glasses");
+  add("self", "me", "later", "Kayak rack", { back: on(30) });
+  add("cain", "cain", "week", "Quicker calendar reading", { moved: on(0) });
+  add("cain", "cain", "month", "Fewer repeated questions", { moved: on(-2) });
+  add("home", "me", "none", "Porch light", { end: "done", ended: on(-1) });
+  add("farm", "me", "none", "Second water trough", { end: "gone", ended: on(-3) });
+  return {
+    v: 1,
+    made: momentOf(now.getTime() - 4 * 60_000),
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    things,
+    duties: [{ a: "farm", t: "Morning and evening chores", how: "twice a day", sure: true, shows: "all" }, { a: "family", t: "School runs", how: "school days", sure: true, shows: "all" }, { a: "family", t: "Swimming", how: "Tuesdays", shows: "all" }, { a: "work", t: "Work", how: "weekdays", sure: true, shows: "all" }],
+    more: 0,
+  };
+}
+
+// A made-up house, or one put on the page as `surfaceHouse` on the window. One reading is silent, one is out of its range,
+// one has a gap.
+export const sampleHouse = (now: Date): House => (globalThis as { surfaceHouse?: House }).surfaceHouse ?? makeHouse(now);
+export function makeHouse(now: Date): House {
+  const made = now.getTime() - 4 * 60_000;
+  const q0 = (Math.floor(made / QUARTER_MS) - QUARTERS_SENT + 1) * QUARTER_MS;
+  const day = (n: number) => new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + n)).toISOString().slice(0, 10);
+  const tenth = (v: number) => Math.round(v * 10) / 10;
+  // A day's swing round `mid`, warmest in the afternoon, a little different each day.
+  const wave = (ms: number, mid: number, swing: number) => tenth(mid + swing * Math.sin(((new Date(ms).getHours() - 9) / 12) * Math.PI) + (swing / 4) * Math.sin(ms / 7e6));
+  const air = (k: string, kind: Exclude<HouseRead["kind"], "unit">, name: string, mid: number, swing: number, over: Partial<HouseRead> = {}): HouseRead => {
+    const qs = Array.from({ length: QUARTERS_SENT }, (_, i) => wave(q0 + i * QUARTER_MS, mid, swing));
+    const days = Array.from({ length: DAYS_SENT }, (_, i): DaySpan => {
+      const m = mid + Math.sin(i * 1.7) * swing;
+      return [tenth(m - swing), tenth(m + swing), tenth(m)];
+    });
+    return { k, name, kind, val: qs[qs.length - 1], at: momentOf(made), qs, days, ...over };
+  };
+  const unit = (k: string, name: string, room: string, state: HouseRead["state"], val: number | null): HouseRead => ({ ...air(k, "temp", name, 68, 0), kind: "unit", room, state, val });
+  const silent = (r: HouseRead, quarters: number): HouseRead => {
+    const from = QUARTERS_SENT - quarters;
+    return { ...r, val: null, silent: true, at: momentOf(q0 + from * QUARTER_MS), qs: r.qs.map((q, i) => (i < from ? q : null)) };
+  };
+  const gap = (r: HouseRead, from: number, to: number): HouseRead => ({ ...r, qs: r.qs.map((q, i) => (i >= from && i < to ? null : q)), days: r.days.map((d, i) => (i === DAYS_SENT - 4 ? null : d)) });
+  const pump = air("r14", "power", "Water pump", 40, 0);
+  const watts = pump.qs.map((_, i) => (i % 13 < 3 ? 610 : 2.4));
+  const meter = Array.from({ length: DAYS_SENT }, (_, i): DaySpan => [tenth(200 + i * 1.8), tenth(201.6 + i * 1.8), tenth(200.8 + i * 1.8)]);
+  return {
+    v: 1, made: momentOf(made), tz: Intl.DateTimeFormat().resolvedOptions().timeZone, deg: "F", heard: momentOf(made), q0: momentOf(q0), d0: day(1 - DAYS_SENT),
+    reads: [
+      { ...air("r1", "temp", "Front room", 68, 2), room: "Front room" },
+      { ...air("r2", "humid", "Front room", 44, 4), room: "Front room" },
+      unit("r3", "Front room unit", "Front room", "heating", 70),
+      gap({ ...air("r4", "temp", "Study", 66, 3), room: "Study" }, QUARTERS_SENT - 50, QUARTERS_SENT - 32),
+      { ...air("r5", "humid", "Study", 41, 3), room: "Study" },
+      unit("r6", "Study unit", "Study", "idle", 66),
+      silent({ ...air("r7", "temp", "Attic", 58, 4), room: "Attic" }, 30),
+      silent({ ...air("r8", "humid", "Attic", 52, 3), room: "Attic" }, 30),
+      { ...air("r9", "temp", "Seed shelf", 74, 1), room: "Cellar" },
+      { ...air("r10", "humid", "Seed shelf", 66, 2, { low: 45, high: 60 }), room: "Cellar" },
+      { ...air("r11", "humid", "Cellar floor", 49, 2), room: "Cellar" },
+      { ...air("r12", "temp", "Outside", 38, 8), room: "Outside" },
+      unit("r13", "Guest unit", "Guest room", "off", 60),
+      { ...pump, room: "Pump house", qs: watts, val: 2.4, days: pump.days.map((): DaySpan => [2.4, 612, 76]) },
+      { ...air("r15", "energy", "Water pump", 260, 0), room: "Pump house", val: meter[DAYS_SENT - 1][1], qs: pump.qs.map((_, i) => 250 + i / 50), days: meter },
+    ],
+  };
 }

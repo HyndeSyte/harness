@@ -3,13 +3,14 @@
 // opening the app nor its cache being saved again adds a day. src/sealed-live.ts holds a copy to it on the screen and as
 // one comes in; src/data.ts as the app's cache is read back, before anything is drawn and whichever screen he is on.
 import { CALENDAR } from "../../shared/calendar";
+import { HOUSE } from "../../shared/house";
 import { LIFE } from "../../shared/life";
 import { MAIL } from "../../shared/mail";
 import type { Sealed } from "../../shared/sealed";
 
 // Every sealed page's name in the app's cache, by its road. useSealedLive takes no road that isn't here, nor one under
 // another name, and a test holds this to the Worker's own list: a page can't be fetched and then kept past its time.
-export const PAGES = { [CALENDAR.purpose]: "calendar", [MAIL.purpose]: "owed", [LIFE.purpose]: "life" } as const;
+export const PAGES = { [CALENDAR.purpose]: "calendar", [MAIL.purpose]: "owed", [LIFE.purpose]: "life", [HOUSE.purpose]: "house" } as const;
 export type SealedKey<P extends keyof typeof PAGES> = readonly [(typeof PAGES)[P]];
 const NAMES: readonly unknown[] = Object.values(PAGES);
 export const isSealed = (key: readonly unknown[]) => NAMES.includes(key[0]);

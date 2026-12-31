@@ -2,12 +2,12 @@ import { useRouter } from "expo-router";
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { Icon } from "../components/Icon";
-import { Empty, IdeaRow, LinkRow, List, PlanRow, Section, styles as parts, surface } from "../components/Parts";
+import { Empty, IdeaRow, LinkRow, List, NextRow, Section, styles as parts, surface } from "../components/Parts";
 import { Press } from "../components/Press";
 import { Screen } from "../components/Screen";
 import { T } from "../components/Text";
 import { useBoard } from "../data";
-import { ageLine, fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, roadmap, roadmapLine, unwrittenLine } from "../model";
+import { AREA_LIST, fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, roadmap, roadmapLine, unwrittenLine } from "../model";
 import { useSheet } from "../sheet";
 import type { Item } from "../snapshot";
 import { SPACE, useTheme } from "../theme";
@@ -26,9 +26,7 @@ export default function Roadmap() {
       {(board) => {
         const { moving, next } = roadmap(board);
         const at = motionAsOf(board, state.now);
-        const row = (i: Item) => (
-          <PlanRow key={i.id} title={i.title} waits={`Waiting on: ${i.waits ?? "Nothing right now"}`} age={ageLine(i, state.now)} onOpen={() => openItem(i, board)} testID={`row-${i.id}`} />
-        );
+        const row = (i: Item) => <NextRow key={i.id} item={i} onOpen={() => openItem(i, board)} />;
         const needs = needsLine(board);
         const uncounted = [unwrittenLine(board), hiddenLine(board), fixesLine(board)].filter((l): l is string => !!l);
         return (
@@ -38,7 +36,7 @@ export default function Roadmap() {
             {moving.length ? (
               <LinkRow title={`${moving.length} in motion`} line={MOVED} label={`${moving.length} in motion. ${MOVED}`} onPress={() => router.push("/in-motion")} testID="moving-row" />
             ) : (
-              <Empty testID="empty-moving">{motionEmpty(board)}</Empty>
+              <LinkRow title={motionEmpty(board)} label={motionEmpty(board)} onPress={() => router.push("/in-motion")} testID="empty-moving" />
             )}
             <Section title="Next" right={next.length > 1 ? "Oldest first" : undefined} testID="sec-next" />
             {next.length ? (
@@ -69,6 +67,13 @@ export default function Roadmap() {
                 </Empty>
               ))}
             </List>
+            <View style={styles.rest}>
+              <Fold id="areas" name="By part of life" count={AREA_LIST.length} what="pages">
+                {AREA_LIST.map((a) => (
+                  <LinkRow key={a.id} title={a.name} label={a.name} onPress={() => router.push(`/area/${a.id}`)} testID={`area-row-${a.id}`} />
+                ))}
+              </Fold>
+            </View>
             {uncounted.length ? (
               <View style={styles.rest} testID="not-listed">
                 {uncounted.map((l) => (

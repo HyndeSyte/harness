@@ -1,11 +1,12 @@
 // PUT and GET /mail in the Worker: the calendar's route on the same table (src/calendar.ts ROADS), so the same rules
 // hold, and the two pages never stand in for each other. calendar-route.test.ts holds every rule; this holds what a
-// second page adds, and a third (/life). Made-up values only.
+// second page adds, a third (/life) and a fourth (/readings). Made-up values only.
 import { beforeAll, expect, test } from "bun:test";
 import { sign } from "node:crypto";
 import { makeKeyPair, privateKey } from "../export/lib";
 import { CALENDAR, type DaysAhead, sealCalendar } from "../shared/calendar";
 import { toBase64 } from "../shared/canonical";
+import { HOUSE, HOUSE_PARCEL_MAX, type House, openHouse, sealHouse } from "../shared/house";
 import { LIFE, LIFE_PARCEL_MAX, type Life, openLife, sealLife } from "../shared/life";
 import { MAIL, MAIL_PARCEL_MAX, type MailOwed, openMail, sealMail } from "../shared/mail";
 import { DEVICE_HEADER, type Names, NOT_A_DEVICE, type Sealed, uploadBytes } from "../shared/sealed";
@@ -126,4 +127,25 @@ test("his open things go up and come back to an added device; the Worker holds a
   expect((await s.up("/life", "x".repeat(LIFE_PARCEL_MAX + 1))).status).toBe(413);
   expect((await s.up("/life", signed(LIFE, await sealLife(pi.privateKey, life, { [DEV]: boxes[DEV] }, NOW + 1000)))).status).toBe(200);
   expect(await s.read("/life", DEV2)).toEqual({ status: 410, body: { error: NOT_A_DEVICE } });
+});
+
+test("the readings of his home go up and come back to an added device; the Worker holds and logs none of them; another page's parcel or signature is not taken there", async () => {
+  const s = setUp();
+  const house: House = {
+    v: 1, made: "2027-01-07T13:59:00Z", tz: "America/New_York", deg: "F", heard: "2027-01-07T13:58:00Z", q0: "2027-01-07T13:45:00Z", d0: "2027-01-07",
+    reads: [{ k: "zebra_temp", name: "Zebra room", room: "Barn", kind: "temp", val: 68.5, at: "2027-01-07T13:58:00Z", qs: [68.5], days: [[61, 72, 67.5]] }],
+  };
+  expect(await s.read("/readings")).toEqual({ status: 404, body: { error: "no readings of his home yet" } });
+  const h = await sealHouse(pi.privateKey, house, boxes, NOW), m = await mail();
+  expect((await s.up("/readings", signed(MAIL, m))).status).toBe(400);
+  expect((await s.up("/mail", signed(HOUSE, h))).status).toBe(413);
+  expect((await s.up("/readings", { ...signed(HOUSE, h), sig: signed(LIFE, { ...h, purpose: LIFE.purpose }).sig })).status).toBe(403);
+  expect(s.m.size).toBe(0);
+  expect((await s.up("/readings", signed(HOUSE, h))).status).toBe(200);
+  expect([...s.m.keys()]).toEqual(["parcel:readings"]);
+  expect(await openHouse(one.privateKey, await rawOf(pi.publicKey), DEV, (await s.read("/readings")).body)).toEqual(house);
+  expect(/zebra|68\.5|New_York/i.test(JSON.stringify([...s.m, s.logged]))).toBe(false);
+  expect((await s.up("/readings", "x".repeat(HOUSE_PARCEL_MAX + 1))).status).toBe(413);
+  expect((await s.up("/readings", signed(HOUSE, await sealHouse(pi.privateKey, house, { [DEV]: boxes[DEV] }, NOW + 1000)))).status).toBe(200);
+  expect(await s.read("/readings", DEV2)).toEqual({ status: 410, body: { error: NOT_A_DEVICE } });
 });

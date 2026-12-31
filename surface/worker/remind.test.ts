@@ -639,6 +639,7 @@ const TABLET = "https://web.push.apple.com/tablet";
 const named = async (url: string, name: string) => void (await store.fetch(new Request("https://store/alerts", { method: "POST", body: JSON.stringify({ url, on: true, name }) })));
 const shown = async (pairs: unknown, url = PHONE, more = {}) => (await ask(APP + SHOWN_PATH, "POST", await owner(), { url, pairs, ...more })).status;
 const read = async () => (await ask(INGEST + SHOWN_PATH, "GET", await link())).body as { v: number; now: number; open: { at: number; end: number; from: number }[]; ended: number };
+const words = () => (mem.get(REMIND) as { words: Moment[] }).words;
 const open = async () => { const { open, ended } = await read(); return [...open.map((r) => [r.at, r.end, r.from]), ended]; };
 
 test("a pair that went is open until a phone says it showed that very pair; who may say so, and who may read", async () => {
@@ -646,11 +647,11 @@ test("a pair that went is open until a phone says it showed that very pair; who 
   expect(await read()).toEqual({ v: 1, now, open: [], ended: 0 });
   // Two in one minute, one more kept, and one that hasn't gone.
   await put([[m, m + 30], [m, m + 60], [m + 1, m + 40], [m + 9, m + 40]]); expect(await open()).toEqual([[m, m + 30, m], [m, m + 60, m], 0]);
-  expect(await shown([[m, m + 30], [m + 1, m + 40]])).toBe(409);                       // one of them is early: the other counts, and it says both again
+  expect(await shown([[m, m + 30], [m + 2, m + 40]])).toBe(200);                       // the second has no row, and isn't the one that is kept
   expect(await open()).toEqual([[m, m + 60, m], 0]);
   await ring((m + 1) * MIN); now += 7_000; expect(await open()).toEqual([[m, m + 60, m], [m + 1, m + 40, m + 1], 0]);
   for (const name of ["Safari on iPad", "Chrome on Android"]) { await named(TABLET, name); expect(await shown([[m, m + 60]], TABLET)).toBe(200); }   // not an iPhone's: nothing changes
-  expect(await shown([[m, m + 45]])).toBe(409); expect((await open()).length).toBe(3);  // an old copy of his calendar has another start
+  expect(await shown([[m, m + 45]])).toBe(200); expect((await open()).length).toBe(3);  // an old copy of his calendar has another start
   for (const _ of [1, 2]) expect(await shown([[m, m + 30], [m + 1, m + 40]])).toBe(200);
   expect([await open(), logged]).toEqual([[[m, m + 60, m], 0], []]);
   for (const bad of [null, [], [m], [[m]], [[m, m + 60, 1]], [[m, m - 1]], [[0, m]], [[String(m), m + 60]], [[m + 0.5, m + 60]], Array(41).fill([m, m + 60])]) expect(await shown(bad)).toBe(400);
@@ -683,16 +684,42 @@ test("one the alarm never comes for: open from its own minute, then ended, by re
     await after[first](p); expect([first, (await open()).at(-1)]).toEqual([first, was + 1]); await after[then](p); expect([first, then, ...(await open()).slice(-1), JSON.stringify(await open()).includes(`${p}`)]).toEqual([first, then, was + 1, false]);
     await put([]); was = (await read()).ended;
   }
-  // His list still has it when its event has begun; and what his own page says of it.
-  await ring(); now += 60 * MIN; const m = M(), p: Moment = [m + 1, m + 3]; await put([p]); now += 4 * MIN; await put([p]); expect(await open()).toEqual([[...p, m + 1], was]); expect(await shown([p])).toBe(200); now += 6 * MIN; expect(await shown([[m, m + 90]])).toBe(409); expect(await open()).toEqual([was + 1]); await ring(); expect([await open(), logged.at(-1)]).toEqual([[was + 1], "reminders: 1 not sent, the event had begun"]);
+  // His list still has it when its event has begun, and his phone says so within the 8 minutes: confirmed, though none was sent.
+  await ring(); now += 60 * MIN; const m = M(), p: Moment = [m + 1, m + 3]; await put([p]); now += 4 * MIN; await put([p]); expect(await open()).toEqual([[...p, m + 1], was]); expect(await shown([p])).toBe(200); now += 6 * MIN; expect(await shown([[m, m + 90]])).toBe(200); expect(await open()).toEqual([was]); await ring(); expect([await open(), logged.at(-1)]).toEqual([[was], "reminders: 1 not sent, the event had begun"]);
 });
 
-test("a phone that is ahead of home: 409 for a pair that is only counted yet, or that no list has, and its word said again once that went confirms it", async () => {
-  await named(PHONE, "Safari on iPhone");
-  for (const before of ["dry", "off", "lacks it"] as const) {
-    now += 60 * MIN; const m = M(), p: Moment = [m, m + 30]; await put(before === "dry" ? [p] : [], before === "lacks it" ? "on" : before);
-    expect([before, await shown([p])]).toEqual([before, 409]); await put([p]); expect(await open()).toEqual([[...p, m], 0]); expect([before, await shown([p]), await open()]).toEqual([before, 200, [0]]);
+test("a phone that is ahead of home: said once, before the pair goes, it is confirmed when it does", async () => {
+  await named(PHONE, "Safari on iPhone"); await named(TABLET, "Safari on iPad");
+  // Its list is on the way, only counts, is off, or is kept with its minute a moment ahead; by a list, or by the alarm.
+  for (const before of ["lacks it", "dry", "off", "kept"] as const) {
+    now += 60 * MIN; const m = M(), p: Moment = [m + 1, m + 30], q: Moment = [m + 1, m + 31];
+    await put(before === "lacks it" ? [] : [p, q], before === "dry" || before === "off" ? before : "on");
+    expect([before, await shown([q], TABLET), await shown([p]), await shown([p])]).toEqual([before, 200, 200, 200]); expect(words()).toEqual([p]);
+    if (before === "kept") await ring((m + 1) * MIN); else { now += MIN; await put([p, q]); }
+    expect([before, await open()]).toEqual([before, [[...q, m + 1], 0]]); expect(await shown([q])).toBe(200);
   }
+});
+
+test("one said while the alarm is late is no open one, and never counts as ended: not by reading, by a list without it, nor when the alarm comes", async () => {
+  await named(PHONE, "Safari on iPhone");
+  for (const then of ["read", "list", "ring", "word"]) for (const lead of [0, 2, 20]) for (const wait of [4, 21]) {
+    now += 60 * MIN; const m = M(), p: Moment = [m + 1, m + 1 + lead], q: Moment = [m + 1, m + 25]; await put([p, q]); alarm = null; now += MIN + 1;
+    expect(await open()).toEqual([[p[0], lead ? p[1] : p[1] + 8, m + 1], [...q, m + 1], 0]); expect(await shown([p])).toBe(200); expect(await open()).toEqual([[...q, m + 1], 0]);
+    now += wait * MIN; if (then === "word") expect(await shown([[m, m + 40]])).toBe(200); if (then === "list") await put([q]); if (then === "ring") { alarm = now; await ring(); } const from = then === "list" || then === "ring" ? m + 1 + wait : m + 1;
+    for (const at of [now, (m + 22) * MIN + 1]) { now = at; expect([then, lead, wait, await open()]).toEqual([then, lead, wait, [[...q, from], 0]]); }
+    expect(await shown([q])).toBe(200); await put([]); expect(await open()).toEqual([0]);
+  }
+});
+
+test("the words kept are few and short-lived: 80 at once, then 409 until some are over; none for over a day ahead", async () => {
+  await named(PHONE, "Safari on iPhone"); const m = M(), many = (from: number, n: number) => Array.from({ length: n }, (_, i): Moment => [m, m + from + i]);
+  for (const bad of [[m + 1441, m + 1450], [m, m + 1441]]) expect(await shown([[m, m + 9], bad])).toBe(400); expect(mem.has(REMIND) && words()).toBeFalsy();
+  expect([await shown([[m + 1440, m + 1450]]), await shown([[m, m + 1440]]), await shown(many(9, 40)), await shown(many(60, 38))]).toEqual([200, 200, 200, 200]); expect(words().length).toBe(80);
+  // One more than there is room for: not kept, said again. What is kept already, or has a row, needs no room.
+  expect([await shown([[m, m + 99]]), await shown(many(9, 40)), words().length]).toEqual([409, 200, 80]); await put([[m, m + 200]]); expect([await shown([[m, m + 200]]), await open()]).toEqual([200, [0]]);
+  now = (m + 9) * MIN - 1; expect(await shown([[m, m + 99]])).toBe(409); now += 1; expect(await shown([[m, m + 99]])).toBe(200); expect([words().length, words().some((p) => p[1] === m + 9)]).toEqual([80, false]);
+  // Over: gone with the next write, and not kept when it comes that late.
+  now = (m + 1441) * MIN; expect(await shown([[m, m + 99], [m + 1441, m + 1500]])).toBe(200); expect(words()).toEqual([[m + 1440, m + 1450], [m + 1441, m + 1500]]);
 });
 
 test("one the alarm never came for is said not sent, once, though a list without it came first", async () => {
@@ -732,7 +759,7 @@ test("cut off between any two writes: a pair is open or yet to go, never neither
 
 test("a store emptied, or kept by another version, starts its count anew; what was kept before there were rows goes on", async () => {
   await named(PHONE, "Safari on iPhone"); const m = M(), p: Moment = [m, m + 30]; await put([[m, m + 9]]); now += 10 * MIN; expect(await open()).toEqual([1]);
-  const { open: _o, ended: _e, ...old } = mem.get(REMIND) as Record<string, unknown>; mem.set(REMIND, old); expect(await open()).toEqual([0]); await put([[M(), M() + 5]]); expect((await open()).length).toBe(2);
+  const { open: _o, ended: _e, words: _w, ...old } = mem.get(REMIND) as Record<string, unknown>; mem.set(REMIND, old); expect(await open()).toEqual([0]); await put([[M(), M() + 5]]); expect((await open()).length).toBe(2);
   mem.set(REMIND, { ...old, v: 2 }); expect(await open()).toEqual([0]); mem.delete(REMIND); await put([p]); expect(await open()).toEqual([[...p, M()], 0]);
 });
 

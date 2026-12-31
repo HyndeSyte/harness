@@ -1058,7 +1058,7 @@ export interface Deps {
   // off), the usage guard as the link runs it for a part of Cain's that was refused (it decides again
   // from its own readings and logs a refusal), and one line onto the guard's log (the open list's holds).
   capOff?: () => string | null;
-  guardHold?: (label: Label, what: string) => Verdict;
+  guardHold?: (label: Label, what: string, seats?: string[]) => Verdict;
   // 0.20.0: each Build start the link lets through, recorded in root's start counts (../other-cap.ts
   // recordStart; 0.20.3: a count, never a refusal), and both counts for review.sh guard (countStarts).
   recordStart?: (label: Label, what: string) => { ok: boolean; why?: string };
@@ -2981,7 +2981,7 @@ export class Link {
   private holdAlarmAt: number | null = null;
   // 0.20.0: a Build hold (kind "build") that the guard passes is a start, recorded in root's start counts.
   // Cain 0.20.3: the count never holds it; only the guard's floor does.
-  guardHoldFor(b: { label?: unknown; what?: unknown; kind?: unknown }, caller = "cain"): { status: "held"; why: string; repeat?: true } | { status: "passes" } {
+  guardHoldFor(b: { label?: unknown; what?: unknown; kind?: unknown; seats?: unknown }, caller = "cain"): { status: "held"; why: string; repeat?: true } | { status: "passes" } {
     const off = this.capOff();
     if (off) throw new Refusal(`the usage guard's files aren't right (${off}), so the hold can't be logged`);
     const now = this.d.now();
@@ -3009,7 +3009,11 @@ export class Link {
       if (!u.ok) this.log(`couldn't record a ${label} Build start: ${String(u.why ?? "").slice(0, 80)}`);
     }
     if (first.ok) return { status: "passes" };
-    const v = first;
+    // A review names the seats it needs, and the link can't check that against its brief. So a pass comes only from the
+    // look at every seat, above; the names only word the refusal, when those seats refuse too.
+    const seats = b.kind !== "build" && Array.isArray(b.seats) ? b.seats.map(String) : null;
+    const its = seats && this.d.guardHold(label, what, seats);
+    const v = its && !its.ok ? its : first;
     for (const [k, t] of this.holdSeen) if (now - t >= HOLD_DEDUPE_MS) this.holdSeen.delete(k);
     const key = `${label}\t${what}`;
     if (this.holdSeen.has(key)) return { status: "held", why: v.why, repeat: true };

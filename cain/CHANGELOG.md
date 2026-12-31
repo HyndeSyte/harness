@@ -1,12 +1,21 @@
 # Changelog
 
-## 0.35.49
+## 0.35.50
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once no new one has been added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.49
+
+- The pages of your new site are ready at home. Your site itself doesn't change with this update: that waits for your own yes.
+- The App checks your life list by the same rules as the new pages do.
+- This loosens one safeguard: some outside reviews can start that the spending guard refused before. A review is now held only when a reviewer it really needs is low, not when any reviewer is.
+- Work of every other kind is held exactly as before, and no spending limit changes.
+- A review that can't be finished within its own cost limit ends at once and says so. Before, it could wait up to a day for nothing.
+- If the record of what was spent is damaged, the guard now treats that as low and holds the work. Before, it read some damage as nothing spent.
 
 ## 0.35.48
 

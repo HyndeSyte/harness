@@ -30,7 +30,7 @@ the oldest first whenever the inbox passes 200 MB.
 Only one place may run the bot at a time. Stop any other session using the same
 token first, or both will answer.
 
-## What Cain keeps, and for how long (since 0.35.49)
+## What Cain keeps, and for how long (since 0.35.50)
 
 The App's log carries ids, kinds, counts and times, never a calendar event's title, a place, a
 person's name or the words of a message. The Discord plugin's own error lines are logged by their
@@ -629,7 +629,8 @@ updates are shorter than 5 minutes and say nothing.
    so it uses the plan's monthly API credit),
    `openrouter_api_key` (OpenRouter, prepaid, auto top-up off; the trial reviewer below). Save and restart the add-on.
 3. Caps: `review_limit_usd` per review; `gemini_monthly_usd`, `perplexity_monthly_usd`,
-   `anthropic_monthly_usd`, `openrouter_monthly_usd` and `codex_monthly_runs` per month.
+   `anthropic_monthly_usd`, `openrouter_monthly_usd` and `codex_monthly_runs` per month. A consequential review asks a
+   reviewer over its month's cap again hourly. One it has no room left for itself isn't asked again, and it ends incomplete.
 
 A seat with no key or sign-in is simply off; Cain is told once, with the fix. The trial reviewer is off without a word.
 
@@ -1002,6 +1003,8 @@ and your own projects. The guard keeps `other` work from spending what your comm
 review runner asks it for every brief, and Cain's Build hook for every Build job. It refuses `other`
 work while the week's plan allowance left, or any review seat's monthly cap left (the caps the
 runner really uses), is below the reserve floor, the option `usage_reserve_percent` (default 25).
+For a review only the seats it needs count: the ones its round reads with, and Claude, who stands in. The trial
+reviewer, and Gemini stepping in for OpenAI on a fix-only round, hold nothing and aren't called for `other` work while low.
 There's no tap or flag that gets around it. Each refusal is one line in `/data/review-guard.log`
 (time, label, what was refused, which floor), and Cain lists those holds on the open list; the guard
 never sends you a card. The log is root's (root:cain 0640, since the second round of fixes): Cain

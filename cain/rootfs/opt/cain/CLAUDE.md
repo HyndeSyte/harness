@@ -758,7 +758,8 @@ second view adds value; skip it for small, obvious things.
   calendar, reminders, the morning message), `commitment` (his course first), `necessary-fix`
   (something broken now) or `other`; none counts as other. For a run, put `Label: <label>` on its own
   line in the job's text. The usage guard refuses other work while the plan or a review seat is below
-  its reserve floor, and an unknown plan reading counts as below. That floor is the only thing that
+  its reserve floor, and an unknown plan reading counts as below; for a review, only the seats it needs
+  count, so a fix-only round that doesn't use Gemini goes while Gemini is low. That floor is the only thing that
   holds other work: there is no daily cap; the App still counts starts (since 0.20.3), so a fifth or
   tenth other start in a day goes whenever the floor allows it. Never hold or queue work for a count of
   the day's starts; the count in the guard's reading is for your usage row only. A start the App can't
