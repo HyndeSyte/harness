@@ -70,6 +70,14 @@ export function floorOf(ls: Storage | null, road: Pick<Names, "path">, device: s
   };
   return { get, raise };
 }
+// Whether no parcel of this page ever opened on this device. False when its store can't be read: then nothing says so.
+export function neverOpened(ls: Storage | null, road: Pick<Names, "path">, device: string): boolean {
+  try {
+    return !!ls && ls.getItem(floorKey(road, device)) === null;
+  } catch {
+    return false;
+  }
+}
 // The device starts over: its floor on every page goes.
 export function forgetFloors(ls: Storage | null, device: string): void {
   try {

@@ -28,11 +28,11 @@ const SUM = /\d[,.]\d{3}(?!\d)|\d\s?k\b|\b(?!(?:19|20)\d\d\b)\d{3,}|\b(?:hundred
 const GRAND = /(?:\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|half a|(?:few|couple)(?: of)?))[\s-]?grand\b/iu;
 // Any other "grand" is one too, whatever it stands before.
 const A_GRAND = /\bgrands?\b/iu;
-const PAY = "\\b(?:quot(?:e|es|ed|ing)|cost(?:s|ing)?|pay(?:s|ing|ments?)?|paid|ow(?:e|es|ed|ing)|deposit(?:s|ed)?|total(?:s|ed|ing|ling)?|rent(?:s|ed|al)?)\\b";
+const PAY = "\\b(?:quot(?:e|es|ed|ing)|cost(?:s|ing)?|pay(?:s|ing|ments?)?|paid|ow(?:e|es|ed|ing)|deposit(?:s|ed)?|total(?:s|ed|ing|ling)?|rent(?:s|ed|al)?|(?:refund|fee|bill|loan)(?:s|ed|ing)?|(?:invoic|pric|charg)(?:e|es|ed|ing))\\b"; // beside one, no number is only a reference
 const YEAR = "\\b(?:19|20)\\d\\d\\b";
 const NEAR = "(?:[\\s,:=-]+[^\\s,:;.!?=-]+){0,3}[\\s,:=-]+"; // up to three words between, in one sentence
 const PAID = new RegExp(`${PAY}${NEAR}${YEAR}|${YEAR}${NEAR}${PAY}`, "iu");
-const PAYING = new RegExp(`${PAY}|\\b(?:refund|invoice|fee|price|bill|charge|loan)(?:s|d|ed)?\\b`, "iu"); // beside one, no number is only a reference
+const PAYING = new RegExp(PAY, "iu");
 function quotes(words?: string | null): boolean {
   if (!words) return false;
   const rest = PAYING.test(words) ? words : words.replace(NUMBERED, " ");
