@@ -2,9 +2,9 @@
 //
 // What always holds:
 // - A mark is worth something only beside `shows_of`, a short hash of the mark and of every word of its thing or duty as
-//   they were when it was set. Missing or different, whoever wrote it: the mark is off.
+//   they were when it was set. Missing or different: the mark is off.
 // - Every field counts as words unless it is known to hold none, so one added later takes marks off by itself.
-// - `shows_of` stays in the record's file, as `proof` does: the site is sent only the fields of life.ts.
+// - `shows_of` stays home, as `proof` does.
 import { createHash } from "node:crypto";
 import { NO_WORDS } from "../surface/shared/life.ts";
 
@@ -16,6 +16,7 @@ const isObject = (v: unknown): v is Fields => !!v && typeof v === "object" && !A
 // The same words in another order of fields are the same words.
 const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : isObject(v) ? Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, sorted(x)]) : v);
 export const wordsOf = (o: Fields): Fields => Object.fromEntries(Object.entries(o).filter(([k]) => !ASIDE.has(k)));
+export const sameWords = (a: Fields, b: Fields) => JSON.stringify(sorted(wordsOf(a))) === JSON.stringify(sorted(wordsOf(b)));
 const hashOf = (o: Fields) => createHash("sha256").update(JSON.stringify(["heycain-shows v1", o.shows, sorted(wordsOf(o))])).digest("base64url").slice(0, 16);
 
 const bare = <T extends Fields>(o: T): T => { const { shows: _, [SHOWS_OF]: __, ...rest } = o; return rest as T; };
@@ -27,7 +28,7 @@ export function unstale<T>(o: T): T {
   return bare(o) as T;
 }
 // A list of things or duties with every stale mark off, and where each stood.
-export function unstaleAll<T>(list: T[], name: string): { list: T[]; left: string[] } {
+export function unstaleAll<T>(list: T[], name: "things" | "duties"): { list: T[]; left: string[] } {
   const out = list.map(unstale);
-  return { list: out, left: out.flatMap((o, i) => (o === list[i] ? [] : [`${name}[${i}]: shows: not set over the words it has now`])) };
+  return { list: out, left: out.flatMap((o, i) => (o === list[i] ? [] : [`${name === "duties" ? `duty:${i}` : `things[${i}]`}: shows: not set over the words it has now`])) };
 }

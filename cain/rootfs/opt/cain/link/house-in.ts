@@ -5,12 +5,15 @@
 // - Nothing here can reach Home Assistant or change anything in the house. The App has no address, token or permission for
 //   it. The answer is a number with no words: 404 to a stranger, and 204 to whoever has the secret, its post taken or not,
 //   since Home Assistant logs the whole text of a post that is refused. What was refused shows in this App's own log.
+//   While the secret can't be read everyone is a stranger.
 // - A post counts only from the internal gateway, which is where Home Assistant's own calls come from, with the secret.
 //   Both are looked at before a byte of the body. Other Apps on the host's network share that address, so the secret is
 //   what proves it; the address keeps out every other container and this App's own programs.
-// - Nobody can fill the memory or hold a call open: BODY_MAX for anyone, 16 KB and READ_MS for who has the secret, and
-//   the connection closes with the answer.
-// - At most about one a minute, in the one shape, each newer than the last. Only a post that is taken uses the minute up.
+// - A body is bounded: BODY_MAX for anyone (one said to be longer gets Bun's own 413, before anything here), POST_MAX and
+//   READ_MS for who has the secret, and the connection closes with the answer. How slowly the headers come and how many
+//   connections are open at once are not bounded here. Only programs on this machine's own network can reach the port.
+// - At most about one a minute, in the one shape, each newer than the last taken, from before a restart too. Only a post
+//   that is taken uses the minute up.
 // - It is plain HTTP inside the machine. A program that took this App's name or address there could read a post, the secret
 //   in it too. The most it could then do is send made-up readings of the five kinds: the secret opens nothing else.
 //   To replace the secret: delete `house-key` in the App's data, start the App again, and give Home Assistant the new one.
@@ -59,7 +62,7 @@ export function houseKey(path: string, read: (path: string) => Buffer | string, 
   } catch { log("the secret for his home's readings can't be read or kept, so none are taken. It is tried again"); return null; }
 }
 
-export interface Heard { kind: HouseKind; val: number | null; state?: HouseRead["state"]; said: boolean; at: number }   // said: it is there and says something; at: when its device last did
+export interface Heard { kind: HouseKind; val: number | null; state?: HouseRead["state"]; said: boolean; at: number; deg?: "F" | "C" }   // said: it is there and says something; at: when its device last did; deg: a temp's unit
 export interface Post { at: number; read: Map<string, Heard>; wild: number; odd: number }   // taken as silent: wild, numbers its kind can't have; odd, those from another sort of device
 export type Refusal = "address" | "path" | "secret" | "often" | "size" | "slow" | "shape" | "kind" | "time" | "again" | "error";
 const WORDS: Record<Refusal, string> = {
@@ -100,7 +103,7 @@ export function postOf(text: string, now: number): Post | Refusal {
     if (r.at !== null && !isMoment(r.at) || r.at === null && (fits || word)) return "shape";
     if ((fits || word) && !fitsSource(kind, r.dom, r.cls, r.unit)) { odd++; read.set(r.k, { kind, val: null, said: false, at: 0 }); continue; }
     // A unit that says a word this doesn't know is heard, and shows no word.
-    read.set(r.k, { kind, val: fits ? tenth(val) : null, ...(word && isUnitState(state) ? { state } : {}), said: fits || word, at: r.at === null ? 0 : Math.min(Date.parse(r.at), sent) });
+    read.set(r.k, { kind, val: fits ? tenth(val) : null, ...(word && isUnitState(state) ? { state } : {}), said: fits || word, at: r.at === null ? 0 : Math.min(Date.parse(r.at), sent), ...(kind === "temp" && fits ? { deg: r.unit === "\u00b0C" ? "C" as const : "F" as const } : {}) });
   }
   return { at: sent, read, wild, odd };
 }
@@ -111,21 +114,25 @@ export interface HouseInDeps {
   steady: () => number;                            // a clock nobody can set, for the minute
   log: (line: string) => void;
   take: (post: Post) => void;                      // what the house says (link/house.ts)
+  since: number | null;                            // the last post kept before this start (HouseStore.taken): no older one is taken
   readMs?: number;
 }
 export class HouseIn {
   private last = -Infinity;                        // when one was last taken, by the steady clock
-  private at = -Infinity;                          // that post's own time
+  private at: number;                              // that post's own time
   private key: string | null = null;
   private asked = -Infinity;
   private counts = new Map<Refusal, number>();
   private said = -Infinity;
-  constructor(private d: HouseInDeps) { this.askKey(); }
+  constructor(private d: HouseInDeps) { this.at = d.since ?? -Infinity; this.askKey(); }
   private askKey(): void {
     if (this.key || this.d.steady() - this.asked < KEY_AGAIN_MS) return;
     this.asked = this.d.steady();
     this.key = this.d.key();
   }
+
+  // Whether it has a secret to know a post by.
+  keyed(): boolean { return this.key !== null; }
 
   // One request. Never throws. Every stranger gets the same answer, and so does everyone with the secret.
   async handle(req: Request, ip: string | undefined): Promise<Response> {

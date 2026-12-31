@@ -3,12 +3,13 @@
 //
 // What always holds:
 // - The name and the room of a reading come from the record alone, never from what was posted.
-// - It goes once in each quarter hour of the clock, whether or not anything changed: when it goes says nothing of the house.
+// - It goes once in each quarter hour of the clock, whether or not anything changed or came, after a restart too: when it
+//   goes says nothing of the house.
 //   Only a removed device is shut out at once.
 // - A list that was whole once is kept beside the history, and stands until the record has another whole one.
-// - Readings never stop without a word. No reading on the list for 30 minutes, whether nothing comes or only others do: no
-//   reading is as now, and that is one alarm for the house, ended by a reading on the list alone. No list to go by, or an
-//   error of this code's own, for 20 minutes: the page's own alarm. Quiet is only a house that was never set up.
+// - Readings never stop without a word. No reading on the list that says something for 30 minutes, whatever else comes: no
+//   reading is as now, and that is one alarm for the house, ended by such a reading alone. No list to go by, no port or
+//   secret for what comes, or an error of this code's own, for 20 minutes: the page's own alarm. Quiet is only a house that was never set up.
 // - Nothing logged or passed on holds a name, a key or a reading.
 // How a parcel goes, is tried again, and shuts out a removed device is the calendar's own code (calendar.ts, SealedSender).
 import { isMoment, momentOf } from "../surface/shared/calendar";
@@ -25,31 +26,45 @@ export const HOUSE_FILE = "state/house.json";
 export const HOUSE_FILE_MAX = 256 * 1024;
 export const NONE = "there is none";
 const OWN = "an error of its own";
+const SHUT = "nothing can be taken";
+const DAY_MS = 86_400_000;
+const ODD = "don't come from the sort of device their kind says, or are in other degrees than the list's, so they count as silent";
 const BROKEN_MS = 2 * ALARM_AFTER_MS;
 export const HOUSE_REMOVED = "a device that is off your list may still open the last readings sent there";
 export const HOUSE_UNSURE = "it can't be told whether a device that left your list can still open the last readings sent there";
 export const HOUSE_LATE = "an update hasn't gone through for 30 minutes";
 export const HOUSE_BROKEN = "they can't be put together at home";
 export const NO_MATCH = "what it sends isn't on the list of readings";
+export const NO_WORD = "it sends them, but with nothing in them";
+export const NOT_KEPT = "what it sends can't be taken in at home";
+const SENDS: Record<string, string> = {
+  [NO_MATCH]: "It does send: its keys and kinds and the list's no longer agree",
+  [NO_WORD]: "It does send: it has no word from the devices themselves, so what connects them to it may be down",
+  [NOT_KEPT]: "It does send: the App's own code for it fails (link/house-store.ts)",
+};
 export const houseLine = (cause: string) => `The readings of his home on his site aren't updating: ${cause}. Your App tells him that itself. The Cain App's log says why (lines with "his home's readings on his site"); log a Build item with what it says unless one is open.`;
-export const quietLine = (cause: string) => `None of the readings ${HOUSE_FILE} lists has come from his Home Assistant for 30 minutes (${cause}). Your App tells him that itself, and nothing in the App can ask the house why. ${cause === NO_MATCH ? "It does send: its keys and kinds and the list's no longer agree" : "Home Assistant may be down, or what it sends the readings with is off or changed"}.`;
+export const quietLine = (cause: string) => `None of the readings ${HOUSE_FILE} lists has come from his Home Assistant for 30 minutes (${cause}). Your App tells him that itself, and nothing in the App can ask the house why. ${SENDS[cause] ?? "Home Assistant may be down, or what it sends the readings with is off or changed"}.`;
 // The list or its copy, or why it can't be read: NONE only when nothing has its name.
 export const readHouse = (path: string): Uint8Array | string => (isGone(path) ? NONE : readNoFollow(path, HOUSE_FILE_MAX));
-// The page, or nothing when it can't even be set up: that never takes the rest of the link down.
-export function startHouse(make: () => SiteHouse, failed: () => void): SiteHouse | undefined {
-  try { return make(); } catch { failed(); return undefined; }
+// The page, or nothing when it can't even be set up: that never takes the rest of the link down,
+// nor does a way of saying so that fails: the next is tried all the same.
+export function startHouse(make: () => SiteHouse, ...failed: (() => void)[]): SiteHouse | undefined {
+  try { return make(); } catch { for (const say of failed) try { say(); } catch { /* the rest goes on */ } return undefined; }
 }
-// The way in, opened with the first call and tried again each minute until it is. Never throws.
+// The way in, opened with the first call and tried again each minute until it is. While it isn't, or has no secret
+// to know a post by, the page is told so at each look. Never throws.
 export function houseTick(page: SiteHouse | undefined, door: () => HouseIn, open: (door: HouseIn) => unknown, log: (line: string) => void): () => void {
   let at: HouseIn | null = null, is = false, said = false;
   return () => {
     if (!page) return;
+    let ready = false;
     try {
       at ??= door();
       if (!is) { open(at); is = true; }
       at.report();
+      ready = at.keyed();
     } catch { if (!said) { said = true; log("the port his home's readings come to can't be opened. It is tried again each minute"); } }
-    page.look();
+    page.look(!ready);
   };
 }
 
@@ -84,17 +99,18 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
   private errors = 0;                              // looks in a row that ended in an error
   private since: number | null = null;             // since when no page can be made
   private out = false;                             // he was told
-  private ends = false;                            // that alarm ends once a page can be made
+  private ends: boolean | null = null;             // that alarm ends once a page can be made; null at the start: one may stand, from before
   private slot: number;                            // the quarter hour that is done
   private silent: boolean | null = null;           // whether the house's alarm stands; null at the start: one may, from before
-  private stray: { first: number; last: number } | null = null;   // posts with nothing on the list, since the last that had
+  private stray: { first: number; last: number; why: string } | null = null;   // posts that weren't the house heard from, since the last that was
   private notes: Record<string, number> = {};
-  private readonly began: number;                  // a house is silent only once this App has listened for as long
+  private toldOdd = { n: 0, at: -Infinity };       // what Cain was last told of odd devices, and when
+  private began: number;                           // a house is silent only once this App has listened for as long
   constructor(d: HouseDeps) {
     super(d, PAGE);
     this.began = d.now(); this.slot = Math.floor(this.began / QUARTER_MS);
     // While no page can be made, nothing that goes up ends that alarm (life.ts has the same).
-    this.d = { ...d, clearAlarm: () => { if (this.since === null) return d.clearAlarm(); this.ends = true; if (this.out) d.alarm(HOUSE_BROKEN); } };
+    this.d = { ...d, clearAlarm: () => { if (this.since === null) { this.ends = false; return d.clearAlarm(); } this.ends = true; if (this.out) d.alarm(HOUSE_BROKEN); } };
     const b = d.copy();
     this.setUp = b !== NONE;
     const got = typeof b === "string" ? null : listOf(textOf(b));
@@ -103,30 +119,40 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
 
   // A post that was taken. With no list yet there is nothing to know a reading by, so none is kept.
   take(post: Post): void {
-    const now = this.d.now();
-    const { kept, off } = this.list ? this.d.history.take(post, this.list, now) : { kept: 0, off: 0 };
+    const now = this.d.now(), { list } = this;
+    // Noted before anything is done with it: one that can't be taken in is still a house that sends.
+    this.stray = { first: Math.min(this.stray?.first ?? now, now), last: now, why: list ? NOT_KEPT : NO_MATCH };
+    let { odd } = post;
+    // A temperature in other degrees than the list's would show as a wrong one.
+    for (const [k, h] of post.read) if (list?.deg && h.deg && h.deg !== list.deg) { odd++; post.read.set(k, { kind: h.kind, val: null, said: false, at: 0 }); }
+    const { kept, off } = list ? this.d.history.take(post, list, now) : { kept: 0, off: 0 };
+    if (kept) { this.stray = null; this.loud(); }
+    else if (list) this.stray.why = post.read.size > off ? NO_WORD : NO_MATCH;
     this.note(off, "aren't on the record's list, so they are dropped");
-    this.note(post.odd, "don't come from the sort of device their kind says, so they count as silent", true);
     this.note(post.wild, "hold a number their kind can't have, so they count as silent");
-    if (!kept) { this.stray = { first: Math.min(this.stray?.first ?? now, now), last: now }; return; }
-    this.stray = null;
-    this.loud();
+    this.note(odd, ODD);
+    this.tellOdd(odd, now);
   }
-  private note(n: number, what: string, tell = false): void {
-    if ((this.notes[what] ?? 0) !== n && n) {
-      this.log(`${n} of the readings sent ${what}`);
-      if (tell) this.d.tell?.(`${n} of the readings his Home Assistant sends ${what}. The App's documentation has what each kind must come from (Your home's readings).`);
-    }
+  private note(n: number, what: string): void {
+    if ((this.notes[what] ?? 0) !== n && n) this.log(`${n} of the readings sent ${what}`);
     this.notes[what] = n;
   }
+  // To Cain at most once a day, however often the count changes: a change waits for its day, and goes if it still stands.
+  private tellOdd(n: number, now: number): void {
+    if (n === this.toldOdd.n || Math.abs(now - this.toldOdd.at) < DAY_MS) return;
+    this.toldOdd = { n, at: n ? now : this.toldOdd.at };
+    if (n) this.d.tell?.(`${n} of the readings his Home Assistant sends ${ODD}. The App's documentation has what each kind must come from (Your home's readings).`);
+  }
   private loud(): void { if (this.silent !== false) { this.silent = false; this.d.clearQuiet(); } }
-  // At a stop.
+  // At a stop, and at the next start: the time the way in goes on from.
   flush(): void { this.d.history.flush(this.d.now()); }
+  taken(): number | null { return this.d.history.taken(); }
 
-  // Every minute, and at the start. Never throws.
-  look(): void {
+  // Every minute, and at the start. `shut`: nothing his home sends can be taken now. Never throws.
+  look(shut = false): void {
     let why = OWN;
-    try { why = this.step(); } catch { /* counted below; its own words might hold a reading */ }
+    if (shut) this.began = this.d.now();           // nothing was listened for: that is this alarm's to say, not the house's
+    try { why = this.step() || (shut && !this.never() ? SHUT : ""); } catch { /* counted below; its own words might hold a reading */ }
     try { this.stand(why); } catch { this.log("couldn't raise the alarm"); }
   }
   // Why no page can be made now, or "".
@@ -137,14 +163,11 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
     const heard = history.heard(now), quiet = heard === null || now - heard >= QUIET_MS;
     this.watchHouse(list, heard, now);
     if (slot === this.slot) return "";
-    // Just started: what came while the App was down isn't known, so it doesn't say silent yet. The site shows its last
-    // update's time meanwhile.
-    if (!quiet || heard === null || now - Math.min(this.began, now) >= QUIET_MS) {
-      // Never behind the time the site holds: after a clock set back it would take nothing.
-      const held = this.kept().at, soon = momentOf(now);
-      this.days = history.house(list, now, isMoment(held) && held > soon ? held : soon, quiet);
-      void this.send();
-    }
+    // Just started and quiet goes up too: a slot left out would tell the site which it is. Only the alarm waits.
+    // Never behind the time the site holds: after a clock set back it would take nothing.
+    const held = this.kept().at, soon = momentOf(now);
+    this.days = history.house(list, now, isMoment(held) && held > soon ? held : soon, quiet);
+    void this.send();
     this.slot = slot;
     return "";
   }
@@ -159,12 +182,19 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
     }
     if (why) {
       this.since = Math.min(this.since ?? now, now);
-      if (!this.out && now - this.since >= BROKEN_MS) { this.out = this.ends = true; this.d.alarm(HOUSE_BROKEN); }
+      if (!this.out && now - this.since >= BROKEN_MS) {
+        this.out = this.ends = true;
+        if (why === SHUT) this.log("nothing his home sends can be taken: the port or the secret for it isn't there");
+        this.d.alarm(HOUSE_BROKEN);
+      }
       return;
     }
-    const ends = this.ends && !this.stands();      // the sender's own ends when it sends
-    this.since = null; this.out = this.ends = false;
-    if (ends) this.d.clearAlarm();
+    // One from before a restart may be the sender's, for a device still let in: with something on the site, its next
+    // update ends it. With nothing there, that may never go, so this look does, once.
+    const over = this.ends ?? this.kept().none, own = this.stands();   // the sender's own ends when it sends
+    this.since = null; this.out = false;
+    if (over || own) this.ends = false;
+    if (over && !own) this.d.clearAlarm();
   }
   // Only for a house that sent once: before Home Assistant is set to send, nothing has stopped. A list with nothing on it
   // waits for nothing.
@@ -173,9 +203,9 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
     const { stray } = this, from = heard ?? stray?.first ?? null;
     if (this.silent || from === null || now - Math.max(Math.min(from, now), Math.min(this.began, now)) < QUIET_MS) return;
     this.silent = true;
-    const sends = !!stray && now - stray.last < QUIET_MS;
-    this.log(`no reading on the record's list has come for 30 minutes${sends ? ", though the house does send" : ""}`);
-    this.d.quiet(sends ? NO_MATCH : `the last came ${new Intl.DateTimeFormat("en-US", { timeZone: list.tz, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(heard ?? stray?.last).replaceAll("\u202F", " ")}`);
+    const sends = stray && now - stray.last < QUIET_MS ? stray.why : "";
+    this.log(`no reading on the record's list has said anything for 30 minutes${sends ? ", though the house does send" : ""}`);
+    this.d.quiet(sends || `the last came ${new Intl.DateTimeFormat("en-US", { timeZone: list.tz, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(heard ?? stray?.last).replaceAll("\u202F", " ")}`);
   }
   private readList(): void {
     const b = this.d.read();
@@ -184,6 +214,7 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
     if (text !== this.text) {
       const got = listOf(text);
       if (typeof got === "string") return this.wrong(got);
+      if (!this.list) this.stray = null;           // what came before there was a list says nothing of it
       this.text = text; this.list = got.list;
       this.leftOut(got.left);
     }

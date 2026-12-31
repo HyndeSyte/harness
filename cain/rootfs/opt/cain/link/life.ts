@@ -7,8 +7,7 @@
 // - A file that can't be used sends nothing: the site keeps the last list with its time showing (when its file was read).
 //   Cain is told once each time, he after 20 minutes. Only a file that was never there is quiet.
 // - Nothing logged or passed on holds a word of the list: only a field's name and its place.
-// - A mark for what may be seen while his page is locked goes up only over the very words it was set over, whoever wrote
-//   the file (record/marks.ts). Any other is taken off, and named.
+// - A mark (`shows`) goes up only over the words it was set over (record/marks.ts). Any other is taken off, and named.
 // - The record's copy is changed under us now and then, so a fault counts once it is seen twice in a row.
 // How a parcel goes, is tried again, and shuts out a removed device is calendar.ts's SealedSender.
 import { createHmac } from "node:crypto";

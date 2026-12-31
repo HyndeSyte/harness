@@ -328,7 +328,7 @@ const link = new Link({
   capOff: () => capOff,
   // Round 3: the guard decides only; the link appends the line itself (deduplicated, capped in size and
   // rotated root-side, keeping one previous file: cap.ts appendCapped).
-  guardHold: (label, what) => { const p = guardPaths(); return guard(label, what, { settingsFile: SETTINGS_FILE, spendFile: p.spend, tz: p.tz, now: new Date() }); },
+  guardHold: (label, what, seats) => { const p = guardPaths(); return guard(label, what, { settingsFile: SETTINGS_FILE, spendFile: p.spend, tz: p.tz, now: new Date(), seats }); },
   // 0.20.0: root's start counts (../other-cap.ts), in this folder, shared with the review runner. Each
   // Build start the link lets through is recorded (0.20.3: never refused), and both counts are read for review.sh guard.
   recordStart: (label, what) => recordStart(capPaths().otherStarts, "build", label, what),
@@ -440,11 +440,9 @@ const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.no
     raiseAlarm(cause, capLog, "house-list");
     link.relayLine(quietLine(cause));
   },
-  clearQuiet: () => clearAlarm(capLog, "houselist") }), () => {
-  capLog("his home's readings couldn't be set up, so none are taken; the rest of the link goes on");
-  raiseAlarm(HOUSE_BROKEN, capLog, "site-house");
-  link.relayLine(houseLine(HOUSE_BROKEN));
-});
+  clearQuiet: () => clearAlarm(capLog, "houselist") }),
+  () => capLog("his home's readings couldn't be set up, so none are taken; the rest of the link goes on"),
+  () => raiseAlarm(HOUSE_BROKEN, capLog, "site-house"), () => link.relayLine(houseLine(HOUSE_BROKEN)));
 const site: SiteAnswers = new SiteAnswers({ link, handTap, load, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
@@ -454,7 +452,7 @@ site.start();
 siteLife.look();
 setInterval(() => siteLife.look(), LOOK_MS);
 // The one way in for the house (house-in.ts), on a port of its own so nothing else of the link is behind it.
-const tickHouse = houseTick(siteHouse, () => new HouseIn({ key: () => houseKey(`${DIR}/house-key`, (p) => readNoFollow(p, 256), capLog), now: Date.now, steady: () => performance.now(), log: capLog, take: (post) => siteHouse?.take(post) }), openHouse, capLog);
+const tickHouse = houseTick(siteHouse, () => new HouseIn({ key: () => houseKey(`${DIR}/house-key`, (p) => readNoFollow(p, 256), capLog), now: Date.now, steady: () => performance.now(), log: capLog, take: (post) => siteHouse?.take(post), since: siteHouse?.taken() ?? null }), openHouse, capLog);
 tickHouse();
 setInterval(tickHouse, LOOK_MS);
 

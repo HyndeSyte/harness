@@ -5,25 +5,28 @@
 // - A gap is null. Nothing fills one, and a silent reading has no value now.
 // - It is bounded: 768 quarter hours, 400 days, and at most SERIES_MAX readings, those off the list the first to go.
 // - A damaged history loses only what is damaged: each reading's is judged alone, and the file as it was is set aside.
+// - Setting aside is a second name for the same file, and a save replaces the first name whole: at no moment is the
+//   history under neither. The newest set aside is never the one that goes.
+// - A clock that moved, back by more than the way in lets pass (POST_SKEW_MS) or far on, is said once, a copy first.
 // - Nothing is saved over a file that couldn't be read, or couldn't be set aside. Both are tried again at each post.
 // - A device whose last word is too old for its kind is silent, and adds nothing: no quarter hour, no day.
+// - The house is heard from only by a listed reading that isn't silent: a post where every one is adds nothing to that.
 // - No reading or key is logged.
-import { existsSync, readdirSync, renameSync, rmSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { linkSync, readdirSync, rmSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import { type DaySpan, DAYS_SENT, fitsKind, type House, HOUSE_V, type HouseKind, type HouseList, type HouseRead, isHouseKey, isHouseKind, isStale, isUnitState, QUARTER_MS, QUARTERS_SENT, READS_MAX, tenth } from "../surface/shared/house";
 import { momentOf } from "../surface/shared/calendar";
 import { dayAt, dayNumber } from "../surface/shared/sealed";
-import { isGone, type Post } from "./house-in";
+import { isGone, type Post, POST_SKEW_MS } from "./house-in";
 import { writeSecret } from "./site";
 
 export const QUARTERS_KEPT = 8 * 96;
 export const DAYS_KEPT = 400;
 export const SERIES_MAX = 2 * READS_MAX;
 export const HOUSE_STORE_MAX = 8 * 1024 * 1024;
-export const SAVE_MS = QUARTER_MS;                 // a crash loses at most this much; a stop, nothing
+export const SAVE_MS = QUARTER_MS;                 // a crash loses at most this much; a stop too, unless flush() is called at it
 export const ASIDE_MAX = 5;                        // files set aside: the first and the newest four
-const JUMP_BACK_MS = 3600_000;                     // a clock set back this far, or forward past the quarter hours kept
-const JUMP_ON_MS = QUARTERS_KEPT * QUARTER_MS;
+const JUMP_ON_MS = QUARTERS_KEPT * QUARTER_MS;     // a clock set on past the quarter hours kept
 const OFF_LIST_MS = 8 * 86_400_000;                // a reading taken off the list by mistake is whole again within this
 
 type Day = [low: number, high: number, mean: number, n: number];
@@ -34,7 +37,7 @@ interface Series {
   q0: number; q: (number | null)[];                // quarter hours since 1970
   d0: number; d: (Day | null)[];                   // days since 1970, by his clock
 }
-interface Kept { v: 1; heard: number | null; reads: Record<string, Series> }
+interface Kept { v: 1; heard: number | null; taken: number | null; reads: Record<string, Series> }   // heard: the last post with something on the list; taken: the last of any
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const isWhole = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 0;
@@ -61,65 +64,71 @@ const span = <T, U>(row: (T | null)[], from: number, a: number, b: number, to: (
   Array.from({ length: b - a + 1 }, (_, i) => { const v = row[a + i - from]; return v === undefined || v === null ? null : to(v); });
 
 export class HouseStore {
-  private kept: Kept = { v: 1, heard: null, reads: {} };
+  private kept: Kept = { v: 1, heard: null, taken: null, reads: {} };
   private saved = -Infinity;
   private stuck = false;
   private unread = false;                          // the file is there and couldn't be read
   private aside = false;                           // the file is to be set aside before the next save
   private fresh = false;                           // something came since the last save
   constructor(private path: string, private read: (path: string, max: number) => Buffer | string, private log: (line: string) => void) { this.load(); }
-  // What came while it couldn't be read stays a gap.
+  // What came while it couldn't be read stays a gap, and the log says so.
   private load(): void {
     const was = this.unread;
     let b: Buffer | string, k: unknown = null;
     try {
-      if (isGone(this.path)) { this.unread = false; return; }
+      if (isGone(this.path)) {
+        this.unread = false;
+        if (this.asides().length) this.log("the history of his home is gone, though copies of it were set aside before. A new one starts");
+        return;
+      }
       b = this.read(this.path, HOUSE_STORE_MAX);
     } catch { b = "not read"; }
     this.unread = typeof b === "string" && b !== "too large";
-    if (this.unread) { if (!was) this.log("the history of his home can't be read just now. Nothing is saved over it, and it is tried again"); return; }
+    if (this.unread) { if (!was) this.log("the history of his home can't be read just now. Nothing is saved over it, readings meanwhile are not kept, and it is tried again"); return; }
     try { k = typeof b === "string" ? null : JSON.parse(b.toString("utf8")); } catch { /* not whole: below */ }
     const all = isObject(k) && k.v === 1 && isObject(k.reads) ? Object.entries(k.reads) : null, good = (all ?? []).filter(isEntry).slice(0, SERIES_MAX);
-    const whole = isObject(k) && (k.heard === null || isWhole(k.heard));
-    this.kept = { v: 1, heard: isObject(k) && isWhole(k.heard) ? k.heard : good.length ? Math.max(...good.map(([, s]) => s.at)) : null, reads: Object.fromEntries(good) };
+    const whole = isObject(k) && [k.heard, k.taken].every((t) => t === null || isWhole(t));
+    const heard = isObject(k) && isWhole(k.heard) ? k.heard : good.length ? Math.max(...good.map(([, s]) => s.at)) : null;
+    this.kept = { v: 1, heard, taken: isObject(k) && isWhole(k.taken) ? k.taken : heard, reads: Object.fromEntries(good) };
     if (all && whole && good.length === all.length) return;
     this.aside = this.fresh = true;
     this.log(all ? `part of the history of his home couldn't be used (${all.length - good.length} of ${all.length} readings). The rest is kept, and the file as it was is set aside` : "the history of his home couldn't be used. It is set aside, and a new one starts");
   }
-  // When Home Assistant last sent anything on the list. A time still to come is an old clock's, and counts from now on.
-  heard(now: number): number | null {
-    if (this.kept.heard !== null && this.kept.heard > now) this.kept.heard = now;
-    return this.kept.heard;
-  }
+  // When Home Assistant last sent anything on the list. A time still to come is an old clock's, and is now until the next
+  // post puts it right. It changes nothing here: only take() may, or a look would hide that the clock was set back.
+  heard(now: number): number | null { return this.kept.heard === null ? null : Math.min(this.kept.heard, now); }
+  // The last post's time, whatever was in it: what the way in starts from (HouseInDeps.since).
+  taken(): number | null { return this.kept.taken; }
 
-  // One post. Only what is on the list, with the kind the list has, is kept: how many were, and how many were not. A post
-  // with none of them isn't the house heard from.
+  // One post. Only what is on the list, with the kind the list has, is kept. `kept`: how many of those said something now;
+  // a post with none isn't the house heard from. `off`: how many aren't on the list.
   take(post: Post, list: HouseList, clock: number): { kept: number; off: number } {
     if (this.unread) this.load();
-    const now = Math.min(post.at, clock), was = this.kept.heard, day = dayAt(list.tz), today = day ? dayNumber(day(momentOf(now))) : null;
-    if (was !== null && (now < was - JUMP_BACK_MS || now > was + JUMP_ON_MS)) {
+    const now = Math.min(post.at, clock), was = this.kept.taken, day = dayAt(list.tz), today = day ? dayNumber(day(momentOf(now))) : null;
+    if (was !== null && (now < was - POST_SKEW_MS || now > was + JUMP_ON_MS)) {
       this.save(now);
       this.aside = true; this.saved = -Infinity;
       this.log("the time moved a long way since his home's last readings, so a copy of their history is set aside first");
     }
     const { reads } = this.kept, listed = new Set<string>(), slot = Math.floor(now / QUARTER_MS);
-    // A clock set back: what it wrote ahead of now isn't so.
+    // A clock set back: what it wrote ahead of now isn't so. After a step too small for a copy that is the last minutes alone.
     if (was !== null && now < was) for (const s of Object.values(reads)) {
       s.at = Math.min(s.at, now);
       s.q = s.q.slice(0, Math.max(0, slot - s.q0 + 1));
       if (today !== null) s.d = s.d.slice(0, Math.max(0, today - s.d0 + 1));
     }
-    let kept = 0;
+    let kept = 0, on = 0;
     for (const { k, kind } of list.read) {
       listed.add(k);
       const h = post.read.get(k);
       const old = Object.hasOwn(reads, k) && reads[k].kind === kind ? reads[k] : null;
-      if (h?.kind === kind) kept++;
+      if (h?.kind === kind) on++;
       if (h?.kind !== kind || !h.said) { if (old) old.now = null; continue; }
       const s: Series = old ?? { kind, at: h.at, now: null, q0: 0, q: [], d0: 0, d: [] }, v = h.val, dead = isStale(kind, momentOf(h.at), now);
       s.at = Math.min(h.at, now);
       s.now = dead ? null : { val: v, ...(h.state ? { state: h.state } : {}) };
       reads[k] = s;
+      if (!dead) kept++;
       if (dead || v === null || today === null) continue;
       const q = put(s.q, s.q0, slot, v, QUARTERS_KEPT);
       [s.q0, s.q] = [q.from, q.row];
@@ -131,29 +140,32 @@ export class HouseStore {
     let over = Object.keys(reads).length - SERIES_MAX;
     for (const k of off) { reads[k].now = null; if (over-- > 0 || now - reads[k].at > OFF_LIST_MS) delete reads[k]; }
     if (kept) this.kept.heard = now;
-    this.fresh = true;
+    this.kept.taken = now; this.fresh = true;
     if (Math.abs(now - this.saved) >= SAVE_MS) this.save(now);
-    return { kept, off: post.read.size - kept };
+    return { kept, off: post.read.size - on };
   }
   // At a stop: what came since the last save.
   flush(now: number): void { if (this.fresh) this.save(now); }
   private save(now: number): void {
     if (this.unread) return;
     try {
-      if (this.aside) { this.setAside(now); this.aside = false; }
+      if (this.aside) { this.setAside(); this.aside = false; }
       writeSecret(this.path, JSON.stringify(this.kept));
       this.saved = now; this.stuck = this.fresh = false;
     } catch { if (!this.stuck) { this.stuck = true; this.log("the history of his home can't be saved. It is kept in memory and tried again"); } }
   }
-  // Under a name of its own, never over another. Of too many the first stays: it is from before the trouble.
-  private setAside(now: number): void {
+  // The numbers of the files set aside, the first to the newest.
+  private asides(): number[] {
+    const start = `${basename(this.path)}.bad-`;
+    try { return readdirSync(dirname(this.path)).filter((f) => f.startsWith(start)).map((f) => Number(f.slice(start.length))).filter(isWhole).sort((a, b) => a - b); } catch { return []; }
+  }
+  // Under the next number, never over another: the clock may be what is wrong. Of too many the first stays, from before
+  // the trouble, and the newest.
+  private setAside(): void {
     if (isGone(this.path)) return;
-    const dir = dirname(this.path), start = `${basename(this.path)}.bad-`;
-    let to = join(dir, start + momentOf(now).replace(/\D/g, ""));
-    while (existsSync(to)) to += "a";
-    renameSync(this.path, to);
-    const all = readdirSync(dir).filter((f) => f.startsWith(start)).sort();
-    if (all.length > ASIDE_MAX) rmSync(join(dir, all[1]), { force: true });
+    const all = this.asides(), to = (n: number) => `${this.path}.bad-${n}`;
+    for (const n of all.slice(1, 2 - ASIDE_MAX)) rmSync(to(n), { force: true });
+    linkSync(this.path, to((all.at(-1) ?? 0) + 1));
   }
 
   // The house as his devices get it: each reading on the list, in its order. `quiet`: nothing at all has come for a while,

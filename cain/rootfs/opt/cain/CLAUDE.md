@@ -758,7 +758,8 @@ second view adds value; skip it for small, obvious things.
   calendar, reminders, the morning message), `commitment` (his course first), `necessary-fix`
   (something broken now) or `other`; none counts as other. For a run, put `Label: <label>` on its own
   line in the job's text. The usage guard refuses other work while the plan or a review seat is below
-  its reserve floor, and an unknown plan reading counts as below. That floor is the only thing that
+  its reserve floor, and an unknown plan reading counts as below; for a review, only the seats it needs
+  count, so a fix-only round that doesn't use Gemini goes while Gemini is low. That floor is the only thing that
   holds other work: there is no daily cap; the App still counts starts (since 0.20.3), so a fifth or
   tenth other start in a day goes whenever the floor allows it. Never hold or queue work for a count of
   the day's starts; the count in the guard's reading is for your usage row only. A start the App can't
@@ -1138,8 +1139,12 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      `shows` is your mark for what he may see while his page is locked: `all` when no amount of money is anywhere in
      the thing, its cost and choice too, `name` when none is in `t` (only that is seen then), left out when even `t`
      has one. Read the whole thing before you set it: digits, words ("forty a week") and a range are all
-     amounts, and no code checks you. Change any of its words and the mark goes, so send it again; the outcome names
-     each id with no mark, and until it has one he sees only its area and days. Closing the item, or taking it out of state/later.md, ends its thing;
+     amounts, and no code checks you. On a thing already there, send `over` too, every field of words
+     as you read it: `"set": {"shows": "all"}, "over": {"t": "...", "next": "..."}` (for `name`, `t` is enough; after
+     another op on it in the request, as that one leaves it). Without it, or if the words changed since, the rest lands
+     with no mark: read it again and resend. Change any of its words and the mark goes; the outcome names each id with
+     no mark, and until it has one he sees only its area and days. A duty (`duty:0` is the first) has no op: its mark is
+     put back on a laptop, with cain/tools/life-marks.ts. Closing the item, or taking it out of state/later.md, ends its thing;
      let go rather than finished, send `"end": "gone"` with it.
 
    Holds and notes (see Who holds what):

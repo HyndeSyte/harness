@@ -205,7 +205,7 @@ test("a mark goes up only over the words it was set over, a duty's too; any othe
   expect([got.things.map((t) => t.shows), got.duties.map((t) => t.shows), got.more]).toEqual([["all", undefined, undefined, "all"], ["all", undefined], 0]);
   expect(JSON.stringify(got)).not.toContain("shows_of");
   expect(x.told).toHaveLength(1);
-  expect(x.told[0]).toMatch(/things\[1\]: shows: .*things\[2\]: shows: .*duties\[1\]: shows: /);
+  expect(x.told[0]).toMatch(/things\[1\]: shows: .*things\[2\]: shows: .*duty:1: shows: /);
   expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l) || /forty/i.test(l))).toEqual([]);
 });
 

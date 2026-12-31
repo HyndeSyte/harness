@@ -1609,6 +1609,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         for (const id of c.ended) rows.later?.delete(id);
         if (c.text !== undefined) { writes.set(LIFE_PATH, c.text); list = readLife(c.text, at).list!; }
         ({ made, none, unmarked } = c);
+        const lack = unmarked.filter((u) => u.includes("("));   // why, when a mark was all it sent
+        if (lack.length && !writes.size && !explicit && store === undefined && !setAside.length) return rejected(`changes nothing; no mark (shows): ${lack.join(", ")}`);
       }
       const before = was === null ? undefined : readLife(was, at).list, off = new Set(before ? thingsOff(before, rowsWere) : []);
       const row = new Set(changedBetween(origOpen, openRows(current(PENDING_PATH))).map((id) => id.toUpperCase()));
