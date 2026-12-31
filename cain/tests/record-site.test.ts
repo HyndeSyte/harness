@@ -5,7 +5,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { MAX_BYTES, owedThings, parseRequest, plan, type Hold, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { thingHash } from "../rootfs/opt/cain/record/things.ts";
-import { stamped, unstale } from "../rootfs/opt/cain/record/marks.ts";
+import { sameWords, stamped, unstale } from "../rootfs/opt/cain/record/marks.ts";
 import { siteProblem, siteSummary } from "../rootfs/opt/cain/record/site.ts";
 import { blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
 import { ACT_WHY, actSet, STEP_NEXT } from "../rootfs/opt/cain/surface/shared/act.ts";
@@ -35,6 +35,7 @@ const tap = (act: string, item: string, files = FILES, more = {}, holds: Record<
 const TAP = "site-0123456789abcdef-0";
 const undoOf = (item: string, out: any, files: Files, row = out.tapped.row) =>
   send(request("undo", item, out.tapped.now, { undoes: TAP }), files, {}, (id) => (id === TAP ? { ...out, tapped: { ...out.tapped, row } } : undefined));
+const bare = (t: any) => stamped({ ...t, shows: undefined });   // without its mark
 const after = (files: Files, out: any): Files => ({ ...files, ...Object.fromEntries(out.writes) });
 const hold = (holder: string): Hold => ({ holder, for: "a chat", branches: [], taken: AT, renewed: AT });
 const rows = (text: string | undefined, id: string) => text!.split("\n").filter((l) => l.startsWith(`| ${id} `));
@@ -82,7 +83,7 @@ describe("what may be sent as his site", () => {
   test("a thing that changed or left the list since is a conflict for every tap, and its open row stays", () => {
     for (const [now, why] of [[[thing("P11", { next: "Ring them" })], "it changed since it was read"], [THINGS.slice(1), "it isn't in the list"]] as const)
     for (const [act, more] of Object.entries({ done: {}, step: {}, gone: {}, later: { day: "2026-12-01" }, take: {}, pick: { pick: "0" }, back: {}, undo: { undoes: TAP } }))
-      expect(send(request(act, "P11", op.base, more), list(...now), {}, () => ({ tapped: { now: op.base, was: { end: null } } }))).toEqual({ state: "conflict", reason: `thing P11: ${why}` });
+      expect(send(request(act, "P11", op.base, more), list(...now), {}, () => ({ tapped: { now: op.base, was: { end: null } } }))).toEqual({ state: "conflict", reason: `thing P11: ${act === "undo" ? why.replace("it was read", "that tap") : why}` });
   });
   test("what a full list lets go for his tap is named to Cain, with a count of the rest", () => {
     const old = Array.from({ length: 25 }, (_, i) => thing(`N${100 + i}`, { end: "done", ended: "2026-01-05" }));
@@ -98,7 +99,7 @@ describe("done and let go", () => {
     expect(out).toMatchObject({ state: "ok", tapped: { row: { list: "open", line: rows(PENDING, "P11")[0] } } });
     expect(rows(now[P], "P11")).toHaveLength(1);
     expect(rows(now[P], "P11")[0]).toMatch(/: his tap on his site, [A-Z][a-z]{2} \d+, .*\d:\d\d [AP]M \|/);
-    expect(out.tapped.now).toBe(thingHash(thingOf(now, "P11")));
+    expect(out.tapped.now).toBe(thingHash(bare(thingOf(now, "P11"))));
     const undo = undoOf("P11", out, now), back = after(now, undo);
     expect(undo).toMatchObject({ state: "ok" });
     expect(undo.tell).toContain("took back his tap on P11");
@@ -130,7 +131,7 @@ describe("done and let go", () => {
     expect(out.writes.get("state/notes/P11.md")).toContain("you hold it");
     expect(out.tell).toContain("held by laptop:abc");
     expect(out.tapped.row).toBeUndefined();
-    expect(tap("done", "P11", FILES, {}, { P11: hold("cain") })).toMatchObject({ state: "ok", tell: expect.stringContaining("You hold it") });
+    expect(tap("done", "P11", FILES, {}, { P11: hold("cain") })).toMatchObject({ state: "ok", tell: expect.stringContaining("you hold it") });
   });
   test("a row with a commitment still out stays open, and Cain is told", () => {
     const c = { format: 1, next: 2, list: [{ id: "K1", item: "P11", step: { type: "do", text: "ring them" }, due: "2026-12-01", waits: "assistant", class: "assistant", made: AT, by: "cain", state: "outstanding" }] };
@@ -296,7 +297,7 @@ test("the shared examples: the keeper gives each act what his page shows, or say
     for (const [field, v] of Object.entries(a.set)) expect(thingOf(now, "P44")[field] ?? null, why).toEqual(v);
     // Only what changed is kept, and days later that is what comes back.
     if (!out.tapped) { expect(a.set).toEqual({}); continue; }
-    for (const field of Object.keys({ ...thingOf(f, "P44"), ...thingOf(now, "P44") })) expect([field, field in out.tapped.was]).toEqual([field, field !== "shows_of" && JSON.stringify(thingOf(f, "P44")[field]) !== JSON.stringify(thingOf(now, "P44")[field])]);
+    for (const field of Object.keys({ ...thingOf(f, "P44"), ...thingOf(now, "P44") })) expect([field, field in out.tapped.was]).toEqual([field, field === "shows" ? !sameWords(thingOf(f, "P44"), thingOf(now, "P44")) : field !== "shows_of" && JSON.stringify(thingOf(f, "P44")[field]) !== JSON.stringify(thingOf(now, "P44")[field])]);
     const back = send(request("undo", "P44", out.tapped.now, { undoes: TAP }), now, {}, () => out, new Date(at.getTime() + 5 * 86_400_000));
     expect(back.tapped).toBeUndefined();
     same(after(now, back), f);
@@ -337,6 +338,50 @@ test("a tap that takes a mark off says so to Cain; one that takes none, or finds
   expect(thingOf(after(now, back), "P44")).toEqual(thingOf(all, "P44"));
   expect(tap("take", "P44", all).tell).toEndWith(OFF);
   for (const [act, id, more] of [["done", "P44", {}], ["pick", "P11", { pick: "0" }]] as const) expect(tap(act, id, all, more).tell ?? "").not.toContain("mark");
+});
+
+describe("Cain sets the mark again after a tap, as he was told to", () => {
+  const cain = (files: Files, set: object, over?: object) => after(files, plan({ id: "c-1", from: "cain", kind: "change", summary: "x", ops: [{ op: "thing", item: "P44", set, ...(over ? { over } : {}) }] } as any, { read: (p) => files[p] ?? null, sha: (p) => (files[p] !== undefined ? blobSha(files[p]!) : null) }, { at: T0, holds: {} }));
+  const start = (shows?: string) => list(stamped(thing("P44", { ...(shows ? { shows } : {}), ...CHOICE })));
+  const words = (f: Files) => { const { id: _, ...w } = bare(thingOf(f, "P44")); return w; };
+  test("taking a pick back still works, and puts back the mark that was over those words, or none", () => {
+    for (const shows of ["all", "name", undefined]) {
+      const f = start(shows), out = tap("pick", "P44", f, { pick: "0" }), now = after(f, out), again = cain(now, { shows: "all" }, words(now));
+      expect([thingOf(now, "P44").shows, thingOf(again, "P44").shows]).toEqual([undefined, "all"]);
+      same(after(again, undoOf("P44", out, again)), f);
+      // Marked between the page's reading and the keeper's.
+      same(after(again, send(request("undo", "P44", thingHash(thingOf(now, "P44")), { undoes: TAP }), again, {}, () => out)), f);
+    }
+  });
+  test("a mark set over words the tap left alone stays when it is taken back", () => {
+    const f = start("all"), out = tap("later", "P44", f, { day: "2026-12-01" }), again = cain(after(f, out), { shows: "name" }, words(f));
+    expect(thingOf(again, "P44").shows).toBe("name");
+    const back = thingOf(after(again, undoOf("P44", out, again)), "P44");
+    expect([back, unstale(back).shows]).toEqual([{ ...thingOf(f, "P44"), shows: "name", shows_of: back.shows_of }, "name"]);
+  });
+  test("a word, whose it is, its day or its choice changed since: refused, and nothing is written", () => {
+    const f = start("all"), out = tap("pick", "P44", f, { pick: "0" }), now = after(f, out);
+    for (const set of [{ next: "Ring the city" }, { who: "wait", whom: "the city" }, { by: "2026-12-01" }, { when: "later", back: "2026-12-01" }, CHOICE]) {
+      const later = cain(now, set);
+      expect([JSON.stringify(set), later[F] === now[F], undoOf("P44", out, later)]).toEqual([JSON.stringify(set), false, { state: "conflict", reason: "thing P44: it changed since that tap" }]);
+    }
+  });
+});
+
+test("put off while somebody holds it: they are told to stop, no row moves, and with no holder nobody is told", () => {
+  const day = { day: "2026-12-01" }, said = "Dane put P11 off until 2026-12-01 on his site.";
+  const out = tap("later", "P11", FILES, day, { P11: hold("laptop:abc") });
+  expect([...out.writes.keys()].sort()).toEqual([F, "state/notes/P11.md"].sort());
+  expect(out.writes.get("state/notes/P11.md")).toContain(`${said} You hold it: stop until then.`);
+  expect([out.tell, out.tapped.row]).toEqual([`${said} P11 is held by laptop:abc. They have a note.`, undefined]);
+  const his = tap("later", "P11", FILES, day, { P11: hold("cain") });
+  expect([[...his.writes.keys()], his.tell]).toEqual([[F], `${said} You hold it: stop until then.`]);
+  expect([...tap("later", "P11", FILES, day).writes.keys(), tap("later", "P11", FILES, day).tell]).toEqual([F, undefined]);
+});
+
+test("one put off and brought back is to be started, not opened again", () => {
+  const f = { ...list(thing("P50", { when: "later", back: "2026-12-01" })), [L]: LATER.replaceAll("L001", "P50") };
+  expect(tap("back", "P50", f).tell).toStartWith("Dane brought P50 back on his site. It's still among those put off: start it.");
 });
 
 describe("through the keeper", () => {
