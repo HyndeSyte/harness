@@ -115,6 +115,14 @@ test("one he didn't finish isn't a workout done: Start and Short stay, and the h
   expect(screen.queryByTestId("move-week")).toBeNull();
   expect(text("did-0")).toBe("TodayHinge and press, part done, 12 minutes");
 });
+test("signed out, locked too, his page says so with the way back in, over a list it has or none", () => {
+  for (const body of [{ ...makeLife(now), moves: moves() }, null]) {
+    page(body, { state: body ? "open" : "none", reason: "signin" });
+    expect(screen.getByTestId("locked")).toBeTruthy();
+    expect(text("note")).toMatch(/^Your sign-in ran out\..*Sign in again$/);
+    cleanup();
+  }
+});
 test("an aerobic one is a workout by its own name, in the week's line, the history and Today's row", () => {
   const m = moves({ did: [{ d: TODAY, n: "aerobic", m: 30 }] });
   page({ ...makeLife(now), moves: m });

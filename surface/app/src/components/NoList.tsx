@@ -47,6 +47,8 @@ export function NoListBlock(a: Without) {
     </View>
   );
 }
+// Its one line of trouble alone, where the rest of a page stands without the list.
+export const NoListNote = (a: Without) => without(a).note;
 function without({ live, name, words = LIST }: Without) {
   const { state, reason, offline } = live;
   const missed = reason && reason !== "signin" ? words.missed[reason] : null;
