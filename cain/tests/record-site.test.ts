@@ -8,6 +8,8 @@ import { thingHash } from "../rootfs/opt/cain/record/things.ts";
 import { stamped } from "../rootfs/opt/cain/record/marks.ts";
 import { siteSummary } from "../rootfs/opt/cain/record/site.ts";
 import { blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
+import { actSet, STEP_NEXT } from "../rootfs/opt/cain/surface/shared/act.ts";
+import EXAMPLES from "../../tests/fixtures/site-acts.json";
 import { PENDING, T0, cleanEnv, rig, sh } from "./rig.ts";
 
 const P = "state/PENDING.md", L = "state/later.md", F = "state/life.json", C = "state/commitments.json";
@@ -55,6 +57,9 @@ describe("what may be sent as his site", () => {
     "a mark with the words as read": { ...good, ops: [{ ...op, set: { ...op.set, shows: "all" }, over: { t: "Fix the gate" } }] },
     "a mark's hash": { ...good, ops: [{ ...op, set: { ...op.set, shows_of: "x" } }] },
     "its last day": { ...good, ops: [{ ...op, set: { by: null } }] },
+    "a step that leaves the thing with him": { ...good, ops: [{ ...op, act: "step", set: { next: "Ring" } }], summary: siteSummary("step") },
+    "a step with nothing next": { ...good, ops: [{ ...op, act: "step", set: { who: "cain" } }], summary: siteSummary("step") },
+    "a step that ends the thing": { ...good, ops: [{ ...op, act: "step", set: { who: "cain", next: "Ring", end: "done" } }], summary: siteSummary("step") },
     "a tap it doesn't know": { ...good, ops: [{ ...op, act: "burn" }] },
     "an end by another tap": { ...good, ops: [{ ...op, act: "take" }], summary: siteSummary("take") },
     "a done that ends nothing": { ...good, ops: [{ ...op, set: { who: "cain" } }] },
@@ -181,6 +186,47 @@ test("given to Cain, or answered: he hears it in one line that says nothing of t
   }
 });
 
+describe("the step he did", () => {
+  const mine = { who: "me", whom: undefined, next: "Call the maker" }, files = (more = {}) => ({ ...FILES, [F]: life([thing("P11", { ...mine, ...more })]) });
+  const SHORT = { who: "cain", next: STEP_NEXT }, KEPT = { who: "cain", next: "Cain works out what comes after: Call the maker" };
+  test("the thing is Cain's to carry on, its row stays open, and he hears where the words are, not what they say", () => {
+    const f = files(), out = tap("step", "P11", KEPT, f), now = after(f, out);
+    expect(thingOf(now, "P11")).toMatchObject({ ...KEPT, when: "week", proof: "note 12" });
+    expect(thingOf(now, "P11").end).toBeUndefined();
+    expect(out.writes.has(P)).toBe(false);
+    expect(out.tell).toMatch(/did the step of P11 .*its next step in state\/life\.json: write the next step and whose it is there, or end it if that was the last one/);
+    expect(out.tell).not.toMatch(/maker|gate/i);
+  });
+  test("words too long to keep: he is told where the record has them", () => {
+    const f = files({ next: "Measure the gate, then ask both of the makers for a price and a day" });
+    expect(tap("step", "P11", SHORT, f).tell).toContain('git log -1 -p --grep="request site-0123456789abcdef-1," -- state/life.json');
+    expect(tap("step", "P11", KEPT, files()).tell).not.toContain("git log");
+  });
+  test("a session that holds the item gets the note, and Cain hears it has", () => {
+    const f = files(), out = tap("step", "P11", KEPT, f, {}, { P11: hold("laptop:abc") });
+    expect(out.writes.get("state/notes/P11.md")).toContain("write the next step");
+    expect(out.tell).toContain("held by laptop:abc");
+    expect(out.tell).not.toContain("write the next step");
+    const his = tap("step", "P11", KEPT, f, {}, { P11: hold("cain") });
+    expect([his.tell.includes("write the next step"), his.writes.has("state/notes/P11.md")]).toEqual([true, false]);
+  });
+  test("a mark comes off with the new words, and Cain hears that too", () => {
+    const f = { ...FILES, [F]: life([stamped(JSON.parse(JSON.stringify(thing("P11", { ...mine, shows: "all" }))))]) }, out = tap("step", "P11", KEPT, f);
+    expect(thingOf(after(f, out), "P11").shows).toBeUndefined();
+    expect(out.tell).toContain("took off its mark");
+  });
+});
+
+test("the shared examples: what each act sets is what the keeper takes, and the thing it leaves", () => {
+  for (const { thing: { k: _, ...was }, act } of EXAMPLES.rules) {
+    const a = actSet({ ...was, k: "x" } as any, act as any, EXAMPLES.today);
+    if ("no" in a || !Object.keys(a.set).length) continue;
+    const f = { ...FILES, [F]: life([{ id: "P44", ...was }]) }, out = tap(act.act, "P44", a.set, f);
+    expect(out, JSON.stringify(act)).toMatchObject({ state: "ok" });
+    for (const [field, v] of Object.entries(a.set)) expect(thingOf(after(f, out), "P44")[field] ?? null).toEqual(v);
+  }
+});
+
 test("a tap that takes a mark off says so to Cain; one that takes none, or finds it off already, doesn't", () => {
   const OFF = "That took off its mark (shows), as its words changed: read it and set it again.", all = (more = {}) => ({ ...FILES, [F]: life([stamped(thing("P44", { shows: "all" })), { ...thing("P11", { shows: "all" }), shows_of: "x", ...more }]) });
   const out = tap("pick", "P44", { next: "Ring the county" }, all());
@@ -258,6 +304,15 @@ describe("through the keeper", () => {
     r.cain(request("undo", "P11", BACK, r.outcome(id).tapped.now, { undoes: id }, back));
     cycle(r.cfg);
     expect([r.outcome(back)?.state, rows(r.upstream(P)!, "P11"), r.upstream(F)]).toEqual(["done", rows(PENDING, "P11"), FILES[F]!]);
+  }, 30_000);
+  test("a step whose words didn't fit: the record shows them just as Cain is told to look", () => {
+    const did = "Measure the gate, then ask both of the makers for a price and a day", was = { ...THINGS[0], who: "me", whom: undefined, next: did };
+    const r = rig({ ...FILES, [F]: life([was]) } as Record<string, string>), id = "site-0123456789abcdef-9";
+    r.cain(request("step", "P11", { who: "cain", next: STEP_NEXT }, thingHash(JSON.parse(JSON.stringify(was))), {}, id));
+    cycle(r.cfg);
+    const [, grep] = /git log -1 -p --grep="([^"]+)" -- state\/life\.json/.exec(r.relayed())!;
+    expect(sh(["git", "log", "-1", "-p", `--grep=${grep}`, "--", F], r.cfg.dir)).toContain(`"next": "${did}"`);
+    expect(r.relayed()).not.toContain("makers");
   }, 30_000);
   test("never from the inbox, by its name or by its ids", () => {
     const r = rig(FILES as Record<string, string>);
