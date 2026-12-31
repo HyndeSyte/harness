@@ -24,7 +24,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Callable
 
-from . import ical
+from . import ical, site_guard
 from .commands import is_paused
 from .discord_api import escape
 from .google_cal import _when
@@ -137,6 +137,8 @@ def _seen(e: dict) -> tuple[str, ...]:
 class Invites:
     """invite:<the event's or its series' id> in the ledger's meta is the last tap for it. Taps come in the controller's one
     thread (site_taps.Kind), `look` in the sync's: each write of a row is made only while the row is as it was read."""
+
+    only_answers = True                          # it changes no event of his: any thumbs up for the device will do
 
     def __init__(self, sync, on: Callable[[], bool], mark: Callable[..., str]):
         self.sync, self.ledger, self.google = sync, sync.ledger, sync.google
@@ -273,7 +275,8 @@ class Invites:
         row = next((r for r in self._rows().values() if r["id"] == tap.nonce), None)
         if row is None:
             return NOT_WRITTEN
-        said, row = self._mark(tap.shown, row, stands)
+        paused = site_guard.over(self.ledger, tap.device, tap.label)     # each answer can send a mail, so it counts as a change
+        said, row = (Word("refused", paused), row) if paused else self._mark(tap.shown, row, stands)
         if said != GOING and row["state"] == "out":                      # nothing was written: as it was before this tap
             was = row["was"]
             self._swap(row["base"], row, None if said == ALREADY and was and was["state"] in ("failed", "unsure") else was)

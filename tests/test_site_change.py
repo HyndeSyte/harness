@@ -2,7 +2,9 @@
 change does it, once, as a tap in Discord would. Cain's link, Discord, his calendar and his device are fakes. All
 names, keys and ids are invented."""
 import json
+import re
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -364,6 +366,18 @@ def test_the_event_it_is_for_is_told_apart_by_its_calendar_and_place():
     assert [("Oak" in x, "Elm" in x) for x in lines] == [(False, False), (True, False), (False, True)], lines
 
 
+def test_only_that_day_of_a_repeat_changes_is_said_whatever_he_called_it():
+    at_ = lambda h: datetime(2027, 1, 5, h, tzinfo=HOME)   # noqa: E731
+    rest = "Only that day; the rest of the repeat stays."
+    for c in (change("family", "remove", "Swim", dates="2027-01-05"),
+              change("family", "move", "Swim", dates="2027-01-05", start=at_(16).isoformat(), end=at_(17).isoformat())):
+        for called, one_of in (("Swim", 0), ("Swim lesson at the pool", 1)):      # by its name, or in other words
+            day = ev(at_(14), at_(15), title=called, op=c["op"], scope="occurrence")
+            lines = site_change.said([c], [day], HOME, date(2027, 1, 2))
+            assert len(lines) == one_of + 1 and [rest in x for x in lines] == [False] * one_of + [True], lines
+            assert not any(rest in x for x in site_change.said([c], [{**day, "scope": "event"}], HOME, date(2027, 1, 2)))
+
+
 def test_what_comes_off_and_what_cant_be_said_plainly():
     jan = lambda d, h: datetime(2027, 1, d, h, tzinfo=HOME)   # noqa: E731
     today = date(2026, 12, 30)
@@ -503,6 +517,77 @@ def test_a_series_is_answered_in_discord_only_with_every_field_in_its_words(s):
     text = only_in_discord(s, "wide")
     assert 'Add "Swim" every 2 weeks on Wednesday, 5:00 to 6:00 PM, from Wednesday, Nov 11 on, with no end date.' in text, text
     assert f"Its start was written as Nov 11, {at(17).astimezone(away):%H:%M} UTC+0100" in text, text
+
+
+# -- an event with other people in it, and a card too long for his site --------------------------------------------
+
+
+def invites(s, path, to="friend@example.com"):
+    s.m.icloud.human_edit(path, "SUMMARY:", f"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:{to}\r\nSUMMARY:")
+
+
+@pytest.mark.parametrize("op", ["remove", "move"])
+def test_a_family_event_with_other_people_in_it_has_no_button_on_his_site_and_says_why(s, op):
+    from test_plain_commands import FAMILY_PATH
+    path = FAMILY_PATH + "school-1111.ics"
+    invites(s, path)
+    c = change("family", op, "School Day", **({} if op == "remove" else {
+        "start": at(10).isoformat(), "end": at(11).isoformat()}))
+    out = s.types("change the school day", c)
+    assert out["status"] == "waiting for his tap", out
+    newest = s.m.link.cards[max(s.m.link.cards)]
+    text = str(newest["text"]).replace("\\", "")
+    assert "site" not in newest and text.rstrip().endswith(site_change.GUESTS), text
+    assert "Other people are invited to this one. I can help you write to them." == site_change.GUESTS
+    assert [b["label"] for r in newest["rows"] for b in r["components"]][:2] == ["Do it", "Not now"]    # Discord as it was
+    assert "On your site this card can't be answered" not in text
+
+
+def test_people_invited_after_the_card_stop_the_write_and_he_is_told_why(s):
+    from test_plain_commands import FAMILY_PATH
+    path = FAMILY_PATH + "school-1111.ics"
+    s.types("no school day today", change("family", "remove", "School Day"))
+    old = s.card()["site"]
+    invites(s, path)
+    s.taps(site=old)
+    s.turn(5)
+    s.m.c.outbox.flush()
+    assert path in s.m.icloud.events and "ATTENDEE" in s.m.icloud.events[path][1]
+    newest = s.m.link.cards[max(s.m.link.cards)]
+    assert "site" not in newest and "Nothing changed." in newest["text"] and "it has invitees" in newest["text"], newest
+
+
+@pytest.mark.parametrize("edit", ["remove_days", "move_one", "move_day", "end_from"])
+def test_every_family_write_reads_for_people_in_the_very_event_it_is_about_to_change(edit):
+    from harness import ics_edit
+    ics = ("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:u1\r\nDTSTART:20270105T150000Z\r\nDTEND:20270105T160000Z\r\n"
+           "ATTENDEE:mailto:friend@example.com\r\nSUMMARY:Swim\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    a, b, now = datetime(2027, 1, 5, 16, tzinfo=HOME), datetime(2027, 1, 5, 17, tzinfo=HOME), datetime(2027, 1, 2, tzinfo=HOME)
+    args = {"remove_days": (["20270105T150000Z"], TZ, now), "move_one": (a, b, TZ, now),
+            "move_day": ("20270105T150000Z", a, b, TZ, now), "end_from": (date(2027, 1, 5), TZ, now)}[edit]
+    with pytest.raises(ics_edit.Cant, match="invitees"):
+        getattr(ics_edit, edit)(ics, *args)
+
+
+def test_a_card_too_long_for_the_link_says_so_and_has_no_button_on_his_site(s):
+    from test_plain_commands import FAMILY_PATH
+    s.m.icloud.human_edit(FAMILY_PATH + "school-1111.ics", "SUMMARY:School Day", "LOCATION:" + "Oak Street " * 60 + "\r\nSUMMARY:School Day")
+    out = s.types("no school day today", change("family", "remove", "School Day"))
+    assert out["status"] == "waiting for his tap", out
+    only_in_discord(s, "long")
+
+
+def test_what_fits_a_card_on_his_site_is_what_the_link_takes():
+    rule = (Path(__file__).parents[1] / "surface/shared/talk.ts").read_text(encoding="utf-8")
+    offer = rule[rule.index("export function offerOf("):]
+    assert int(re.search(r"strings\.length > (\d+)", offer)[1]) == site_change.LINES_MAX
+    assert int(re.search(r"x\.length > 0 && x\.length <= (\d+)", offer)[1]) == site_change.LINE_MAX
+    fits = [["x" * site_change.LINE_MAX] * site_change.LINES_MAX, ["\U0001f3ca" * (site_change.LINE_MAX // 2)]]
+    assert [site_change._fits(x) for x in fits] == fits
+    for more in (["x"] * (site_change.LINES_MAX + 1), ["x" * (site_change.LINE_MAX + 1)],
+                 ["\U0001f3ca" * (site_change.LINE_MAX // 2 + 1)]):                       # counted as the link counts
+        with pytest.raises(site_change.Unshown):
+            site_change._fits(more)
 
 
 # -- one day, one change, and nothing written that the card didn't say --------------------------------------------
