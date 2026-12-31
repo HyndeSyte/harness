@@ -95,6 +95,11 @@ test("his home's readings failing on his devices leaves the calendar and the ope
   await x.look();
   expect(await x.open(one)).toEqual(await x.open(two));
   expect([x.logs.filter((l) => l.includes("his home's readings couldn't be told his devices")).length, x.logs.join().includes("Zebra")]).toEqual([1, false]);
+  // One that fails only later does too: left alone, a rejection nobody catches would end the link.
+  const lost: unknown[] = [], hear = (e: unknown) => void lost.push(e); process.on("unhandledRejection", hear);
+  x.answers(x.life, undefined, { devices: async () => { throw new Error("Zebra"); } }).refresh();
+  await new Promise((r) => setTimeout(r, 20)); process.off("unhandledRejection", hear);
+  expect([lost, x.logs.filter((l) => l.includes("his home's readings couldn't be told his devices")).length, x.logs.join().includes("Zebra")]).toEqual([[], 2, false]);
 });
 
 test("k is the same for the same id, after a restart too, another for another id, and nothing without the key at home", async () => {

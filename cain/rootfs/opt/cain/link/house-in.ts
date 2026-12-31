@@ -13,7 +13,7 @@
 // - A kind that isn't one of the five (a door, a lock, motion, a camera) refuses the whole post. A reading whose device isn't
 //   its kind's sort (SOURCE) is silent: its value and its past go no further. What came before never says a thing is so now.
 // - Nothing sent is ever logged: refusals are counted by reason, and said once an hour. When all that comes is refused for
-//   REFUSED_MS he is told (house.ts); when nothing comes, the page says so.
+//   REFUSED_MS he is told (house.ts); when nothing comes, the page says so. Only a post to this address and path counts.
 import { randomBytes } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { fitsKind, type HouseKind, isHouseKey, isHouseKind, isUnitState, READS_MAX, tenth, type HouseRead } from "../surface/shared/house";
@@ -25,8 +25,9 @@ export const HOUSE_PORT = 8101;                    // on the internal network on
 export const HOUSE_PATH = "/house";
 export const HOUSE_HEADER = "x-house-key";         // a header, since Home Assistant logs a failed call's address and body
 export const CORE = "172.30.32.1";
-// Measured: 24 readings with their past are about 75 KB, 50 about 170. A template of Home Assistant ends at 256 K characters.
-export const POST_MAX = 256 * 1024;
+// Worked out for 50 readings with two whole days of five minutes: 239 KB with a mix of kinds and numbers like 1234.5, 376 KB
+// if each were power and as wide as can be. Home Assistant sends no text over 256 K characters, so 34 readings always fit; a ° takes two bytes.
+export const POST_MAX = 257 * 1024;
 export const BODY_MAX = 320 * 1024;                // Bun's own, which answers 413: over all Home Assistant can send
 export const READ_MS = 5_000;
 export const POST_EVERY_MS = 50_000;               // a minute, less what a busy machine can shift one by
@@ -34,6 +35,8 @@ export const KEY_AGAIN_MS = 5 * 60_000;
 export const POST_SKEW_MS = 5 * 60_000;       
 export const COUNTS_MS = 3600_000;
 export const REFUSED_MS = 20 * 60_000;
+export const REFUSED_MIN = 5;                      // Home Assistant posts every five minutes, so 20 of them hold no more
+export const REFUSED_GAP_MS = 11 * 60_000;         // one post may be lost between two
 export const FIVE_MS = 5 * 60_000;
 export const FIVES_MAX = 600;                      // two days are 576
 export const PAST_DAYS_MAX = 40;                   // 35 are shown, and a meter needs the one before
@@ -154,7 +157,7 @@ export interface HouseInDeps {
 export class HouseIn {
   private last = -Infinity;                        // when one was last taken, by the steady clock
   private at = -Infinity;                          // that post's own time
-  private no: { from: number; to: number } | null = null;   // since the last one taken: when they began to be refused, and the latest
+  private no: { from: number; to: number; n: number } | null = null;   // since the last one taken: when they began to be refused, and the latest
   private key: string | null = null;
   private asked = -Infinity;
   private counts = new Map<Refusal, number>();
@@ -169,11 +172,12 @@ export class HouseIn {
   // Whether it has a secret to know a post by.
   keyed(): boolean { return this.key !== null; }
 
-  // Whether posts came for REFUSED_MS and each was refused; then so until one is taken. A longer silence starts it over.
-  refusing(): boolean { return !!this.no && this.no.to - this.no.from >= REFUSED_MS; }
+  // When the latest was refused, by the steady clock, once posts came for REFUSED_MS and each was; then so until one is taken.
+  // Before that, a gap over REFUSED_GAP_MS starts it over. How long ago it is tells posts still refused from silence since.
+  refusedAt(): number | null { return this.no && this.no.n >= REFUSED_MIN && this.no.to - this.no.from >= REFUSED_MS ? this.no.to : null; }
   private refused(): void {
-    const t = this.d.steady(), from = this.no && (this.refusing() || t - this.no.to <= REFUSED_MS) ? this.no.from : t;
-    this.no = { from, to: t };
+    const t = this.d.steady(), on = this.no && (this.refusedAt() !== null || t - this.no.to <= REFUSED_GAP_MS) ? this.no : { from: t, n: 0 };
+    this.no = { from: on.from, to: t, n: on.n + 1 };
   }
 
   // One request. Never throws. A body is read only with the right secret.
