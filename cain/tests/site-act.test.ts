@@ -154,12 +154,44 @@ describe("a tap, from his device to the record and back", () => {
     expect(t.thing("N7")).toMatchObject({ when: "now" });
     expect(t.thing("N7").back).toBeUndefined();
     const p = await t.tap(d, { act: "pick", pick: "1" }, "N7");
-    expect([p.said, t.thing("N7").next, t.thing("N7").choice]).toEqual(["applied", "The big one", undefined]);
+    expect([p.said, t.thing("N7").who, t.thing("N7").next, t.thing("N7").choice]).toEqual(["applied", "cain", "The big one", undefined]);
     expect((await t.tap(d, { act: "undo", undoes: p.act.t.nonce }, "N7")).said).toBe("applied");
-    expect(t.thing("N7").choice).toEqual(THINGS[2].choice);
+    expect([t.thing("N7").who, t.thing("N7").next, t.thing("N7").choice]).toEqual(["me", undefined, THINGS[2].choice]);
     expect((await t.tap(d, { act: "take" }, "P11")).said).toBe("applied");
     expect(t.thing("P11").who).toBe("cain");
     expect(tellsCain(t)).toContain("Dane gave you P11");
+  }, 60_000);
+  test("a step he did: the thing goes to Cain with what he did, nothing ends, and undo gives it back", async () => {
+    const was = { ...THINGS[0], next: "Call the maker", mine: "The call", by: "2099-01-01" }, t = await home([was, ...THINGS.slice(1)]), d = await t.pin(), row = t.text(P);
+    const s = await t.tap(d, { act: "step" }, "P11");
+    const { moved: _m, ...now } = t.thing("P11");
+    expect([s.said, now]).toEqual(["applied", { ...was, who: "cain", next: "Cain works out what comes after: Call the maker" }]);
+    expect(t.text(P)).toBe(row);
+    expect(t.seen("P11").who).toBe("cain");
+    expect(tellsCain(t)).toContain("did the step of P11");
+    expect(tellsCain(t)).not.toContain("maker");
+    expect(t.h.logs.join("\n")).toContain("a tap on his list (step): done");
+    expect((await t.tap(d, { act: "step" }, "P11")).said).toBe(ACT_SAID.not); // Cain has it now
+    expect((await t.tap(d, { act: "undo", undoes: s.act.t.nonce }, "P11")).said).toBe("applied");
+    const { moved: _, ...back } = t.thing("P11");
+    expect([back, t.text(P)]).toEqual([was, row]);
+  }, 60_000);
+  test("a step too long to keep whole: none of it is, and undo brings it back", async () => {
+    const next = "Measure the gate, then ask both of the makers for a price and a day", t = await home([{ ...THINGS[0], next } as { id: string }]), d = await t.pin();
+    const s = await t.tap(d, { act: "step" }, "P11");
+    expect([s.said, t.thing("P11").next]).toEqual(["applied", "Cain works out what comes next."]);
+    expect((await t.tap(d, { act: "undo", undoes: s.act.t.nonce }, "P11")).said).toBe("applied");
+    expect([t.thing("P11").who, t.thing("P11").next]).toEqual(["me", next]);
+  }, 60_000);
+  test("no step of his: a question, a thing with none, and one whose words changed since are left as they are", async () => {
+    const t = await home([{ ...THINGS[0], next: "Call the maker" } as { id: string }, THINGS[1], { ...THINGS[2], next: "Choose" } as { id: string }]), d = await t.pin();
+    for (const id of ["N7", "L001"]) expect((await t.tap(d, { act: "step" }, id)).said).toBe(ACT_SAID.not);
+    const late = await t.sign(d, { act: "step" }, "P11");
+    t.cain([{ op: "thing", item: "P11", set: { next: "Call the other maker" } }]);
+    const n = await t.send(d, late);
+    await t.tick();
+    expect([t.said(n), t.thing("P11").who, t.thing("P11").next]).toEqual([ACT_SAID.changed, "me", "Call the other maker"]);
+    expect(tellsCain(t)).not.toContain("did the step");
   }, 60_000);
   test("none of the choices: nothing is written, and Cain hears it without a word of the thing", async () => {
     const t = await home(), d = await t.pin(), was = t.thing("N7");

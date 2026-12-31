@@ -2,7 +2,7 @@
 
 ## 0.35.50
 
-- Home can now take your taps on what is open in your life: done, let go, later, hand it to Cain, pick a choice, bring it back, or undo.
+- Home can now take your taps on what is open in your life: did the step, done, let go, later, hand it to Cain, pick a choice, bring it back, or undo.
 - Your site looks the same after this install: it has no buttons for them yet.
 - Each tap is signed by your device and changes only what you saw. If it changed meanwhile, nothing is written and you're told.
 - When a tap changes a thing's words, they stay hidden while your site is locked until Cain, who is told, marks them again.
