@@ -29,7 +29,7 @@ const WRONG: [string, (t: Loose) => void][] = [
   ["k:", (t) => delete t.k], ["k:", (t) => (t.k = "Z17")], ["k:", (t) => (t.k = "k".repeat(23))],
   ["t:", (t) => delete t.t], ["t:", (t) => (t.t = "z".repeat(29))], ["t:", (t) => (t.t = 7)],
   ["a:", (t) => (t.a = "zebra")], ["who:", (t) => (t.who = "zebra")], ["when:", (t) => delete t.when],
-  ["whom:", (t) => (t.whom = "The zebra office")], ["by:", (t) => (t.by = "Friday, zebra")], ["guess:", (t) => delete t.by], ["guess:", (t) => (t.guess = false)],
+  ["whom:", (t) => (t.whom = "The zebra office")], ["by:", (t) => (t.by = "Friday, zebra")], ["guess:", (t) => delete t.by], ["guess:", (t) => (t.guess = "zebra")], ["cost:", (t) => (t.cost = "about $1\u200B900")], ["k:", (t) => (t.k = `${t.k}\n`)], ["when:", (t) => (t.when = "week\u2060")], ["a:", (t) => (t.a = "farm ")],
   ["back:", (t) => (t.back = "2027-02-30")], ["about:", (t) => (t.about = "z".repeat(161))], ["next:", (t) => (t.next = "z".repeat(91))], ["mine:", (t) => (t.mine = "z".repeat(91))],
   ["about:", (t) => (t.about = "See https://zebra.example")], ["next:", (t) => (t.next = "zebra.example/pay")], ["can:", (t) => (t.can = "Go to www.zebra.example")],
   ["mine:", (t) => (t.mine = "Write to zebra@farm.example")], ["cost:", (t) => (t.cost = "ask zebra\uFF20farm.example")], ["from:", (t) => (t.from = "mailto:zebra")],
@@ -112,11 +112,21 @@ describe("his things", () => {
   });
   test("a break becomes a space and a field with nothing in it is one left out; a line is never cut short", () => {
     const d = loose();
-    d.things[0] = { ...d.things[0], about: " The north\nside\u200B leaks. ", next: "", mine: null, choice: { ...choice(), none: " ", opts: [{ t: "Repair\tit", bad: null }, { t: "Leave it" }] } };
+    d.things[0] = { ...d.things[0], about: " The north\nside  leaks. ", next: "", mine: null, guess: false, cost: undefined, choice: { ...choice(), none: " ", lacks: ["", null, " What a new\tone costs "], opts: [{ t: "Repair\tit", bad: null }, { t: "Leave it" }] } };
     const { list, left } = cleanLife(d);
     expect(left).toEqual([]);
     const t = list.things[0]!;
     expect([t.about, "next" in t, "mine" in t, t.choice!.opts, "none" in t.choice!]).toEqual(["The north side leaks.", false, false, [{ t: "Repair it" }, { t: "Leave it" }], false]);
+    expect(["guess" in t, "cost" in t, t.choice!.lacks]).toEqual([false, false, ["What a new one costs"]]);
+  });
+  test("something nested past any depth costs only its own thing", () => {
+    const deep = (n: number) => { let v: unknown = "zebra"; for (let i = 0; i < n; i++) v = i % 2 ? [v] : { t: v }; return v; };
+    for (const f of ["cost", "choice", "zebra"]) {
+      const d = loose(); d.things[0][f] = deep(200_000);
+      expect(cleanLife(d).left).toEqual(f === "zebra" ? [] : [expect.stringMatching(new RegExp(`^things\\[0\\]: ${f}`))]);
+    }
+    const d = loose(); d.things[0].choice.opts[1] = deep(200_000); d.duties.push({ a: "farm", t: deep(200_000), how: "daily" });
+    expect(cleanLife(d).left).toEqual(["things[0]: choice.opts[1]: not what belongs there", expect.stringMatching(/^duties\[1\]: t: /)]);
   });
   test("the record's own id and proof, and any field nobody decided on, are never sealed at any level", async () => {
     const d = loose();
@@ -151,6 +161,16 @@ describe("the size", () => {
     expect(lifeProblem(out)).toBeNull();
     expect(out.more).toBe(300 - out.things.length);
     expect(lifeProblem({ ...out, things: [...out.things, long(999)] })).toStartWith("things: over");
+  });
+  test("a list exactly as long as fits loses nothing, whatever its count", () => {
+    const d = life({ more: 7, things: Array.from({ length: 100 }, (_, i) => long(i)) }), room = () => LIFE_BYTES_MAX - sealed.bodyBytes(d).length;
+    const fill = (n: number) => { d.things.push({ k: key(1000 + d.things.length), t: "zebra", a: "home", who: "me", when: "now", about: "z".repeat(n) }); };
+    while (room() > 700) fill(160);
+    for (let i = 0; i < 3; i++) fill(1);
+    for (const t of d.things.slice(-3)) t.about = "z".repeat(1 + Math.min(159, room()));
+    expect(sealed.bodyBytes(d).length).toBe(LIFE_BYTES_MAX);
+    expect(fitLife(d)).toEqual(d);
+    expect(lifeProblem(d)).toBeNull();
   });
   test("150 full things in plain letters all go", () => {
     const d = life({ things: Array.from({ length: 150 }, (_, i) => thing({ k: key(i), about: "a".repeat(160), can: "b".repeat(160), next: "c".repeat(90), mine: "d".repeat(90) })) });

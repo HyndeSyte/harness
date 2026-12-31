@@ -6,7 +6,8 @@
 // - Only the fields named here leave the house, at every level. The record's own `id` and `proof` never do.
 // - One bad thing never costs him the list: it is left out and counted in `more`.
 // - A problem names a field and its place, never a word of his, so it can be logged.
-// - No link and no email address in any line. Money and days are fine.
+// - No link, no email address and no hidden character in any line: one in a sum could hide what it says, so its
+//   thing is left out, never mended. Money and days are fine.
 // - `shows` is the writer's word that no amount of money is in what it lets be seen while his page is locked. No code makes
 //   or judges a mark; with none, no word is seen. One that can't be true (over a cost or a currency sign) is dropped and
 //   named, never the thing. That catches slips only: "forty a week" passes, and shows.
@@ -14,7 +15,7 @@
 // A thing says only what the record says. A day is given only when the record has it: `by` is a real last day unless
 // `guess` says it is not. A field with nothing behind it is left out, and the page says so in words, never a stand-in.
 import { isPlainObject } from "./canonical";
-import { isText, read, tidy } from "./plain";
+import { isText, read, spaced } from "./plain";
 import { bodyBytes, dayAt, isDay, isMoment, open, seal, type Road, type Sealed } from "./sealed";
 
 export const LIFE_V = 1;
@@ -89,12 +90,12 @@ export interface Life {
   tz: string;
   things: Thing[]; // in no order the page may lean on
   duties: Duty[];
-  more: number; // things that didn't fit and stayed home
+  more: number; // things left out: too many to fit, or not fit to show
 }
 
-type Rule = readonly [ok: (v: unknown) => boolean, not: string];
+type Rule = readonly [ok: (v: unknown) => boolean, not: string, words?: true];
 type Rules = Readonly<Record<string, Rule>>;
-const line = (max: number): Rule => [(v) => isText(v, max) && !/[^\s@]@[^\s@]/.test(read(v)), `not one plain line of at most ${max} characters with no link or address`];
+const line = (max: number): Rule => [(v) => isText(v, max) && !/[^\s@]@[^\s@]/.test(read(v)), `not one plain line of at most ${max} characters with no link or address`, true];
 const among = (list: readonly string[]): Rule => [(v) => typeof v === "string" && list.includes(v), "not one it knows"];
 const DAY: Rule = [isDay, "not a day"];
 const TRUE: Rule = [(v) => v === true, "not true or left out"];
@@ -206,12 +207,24 @@ const known = (d: object) => {
 // Only the fields named above, at every level: what is sealed. Call it on a list lifeProblem passed.
 export const onlyKnownLife = (d: Life): Life => known(d) as Life;
 
-// A line's breaks and hidden characters go; a field with nothing in it (null or an empty line) is one left out.
-function neat(v: unknown): unknown {
-  if (typeof v === "string") return tidy(v);
-  if (Array.isArray(v)) return v.map(neat);
-  if (!isPlainObject(v)) return v;
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, neat(x)]).filter(([, x]) => x !== "" && x !== null));
+// The fields the rules name, each line's breaks made spaces. One with nothing in it (null, an empty line, a "true or left
+// out" that is false) is left out. It looks no deeper than the rules do, so nothing nested can stop it.
+function neat(o: unknown, rules: Rules): unknown {
+  if (!isPlainObject(o)) return o;
+  const out: Record<string, unknown> = {};
+  for (const [f, rule] of Object.entries(rules)) {
+    const was = Object.hasOwn(o, f) ? o[f] : undefined, v = rule[2] && typeof was === "string" ? spaced(was) : was;
+    if (v !== undefined && v !== null && v !== "" && !(rule === TRUE && v === false)) out[f] = v;
+  }
+  return out;
+}
+function neatThing(v: unknown): unknown {
+  const t = neat(v, THING);
+  if (!isPlainObject(t) || !isPlainObject(t.choice)) return t;
+  const c = neat(t.choice, CHOICE) as Record<string, unknown>;
+  if (Array.isArray(c.opts)) c.opts = c.opts.map((o) => neat(o, OPTION));
+  if (Array.isArray(c.lacks)) c.lacks = c.lacks.map((l) => (typeof l === "string" ? spaced(l) : l)).filter((l) => l !== "" && l !== null);
+  return { ...t, choice: c };
 }
 // How every sender keeps one bad thing from costing the list: what no device would take is left out, and a thing left out
 // is counted in `more`. `left` says which and why, by place and field, for the sender's log. Nothing is ever cut short: half
@@ -230,7 +243,7 @@ export function cleanLife(d: Life): { list: Life; left: string[] } {
   const keys = new Set<string>();
   const things: Thing[] = [];
   for (const [i, raw] of d.things.entries()) {
-    const [t, mark] = unmark(neat(knownThing(raw)) as Thing, THING.shows);
+    const [t, mark] = unmark(neatThing(raw) as Thing, THING.shows);
     const p = thingProblem(t, last) ?? (keys.has(t.k) ? "k: a key twice" : null);
     if (p) { left.push(`things[${i}]: ${p}`); continue; }
     if (mark) left.push(`things[${i}]: ${mark}`);
@@ -239,7 +252,7 @@ export function cleanLife(d: Life): { list: Life; left: string[] } {
   }
   const duties: Duty[] = [];
   for (const [i, raw] of d.duties.entries()) {
-    const [t, mark] = unmark(neat(knownDuty(raw)) as Duty, DUTY.shows);
+    const [t, mark] = unmark(neat(raw, DUTY) as Duty, DUTY.shows);
     const p = dutyProblem(t) ?? (duties.length >= DUTIES_MAX ? "more than fit" : null);
     if (p ?? mark) left.push(`duties[${i}]: ${p ?? mark}`);
     if (!p) duties.push(t);
@@ -254,10 +267,10 @@ const LEAST = ["parked", "none", "later", "month", "week", "now"];
 const press = (t: Thing) => (t.ended ? `0 ${t.ended}` : `1 ${LEAST.indexOf(t.when)} ${t.by ? 99_999_999 - Number(t.by.replaceAll("-", "")) : "0"}`);
 export function fitLife(d: Life): Life {
   const byLeast = d.things.map((t, i) => ({ i, p: press(t), n: bodyBytes(knownThing(t)).length + 1 })).sort((a, b) => (a.p < b.p ? -1 : a.p > b.p ? 1 : b.i - a.i));
-  let size = bodyBytes(known({ ...d, more: LIFE_MORE_MAX })).length;
-  const out = new Set<number>();
+  let size = bodyBytes(known(d)).length;
+  const out = new Set<number>(), longer = () => String(addMore(d.more, out.size)).length - String(d.more).length; // the count itself grows
   for (const { i, n } of byLeast) {
-    if (d.things.length - out.size <= THINGS_MAX && size <= LIFE_BYTES_MAX) break;
+    if (d.things.length - out.size <= THINGS_MAX && size + longer() <= LIFE_BYTES_MAX) break;
     out.add(i);
     size -= n;
   }
