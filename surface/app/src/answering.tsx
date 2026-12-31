@@ -120,9 +120,8 @@ const COMPUTER = "cain-answers-computer"; // the device id, and whether its row 
 const TIP = "cain-answers-home-tip";
 const SENT = "cain-answers-enroll-sent"; // the device whose kept enrollment has gone
 // Whether to offer a key made on this computer: "offer"; "sent", one waits for home; "no", never again: he said no here, or
-// it wasn't added, since home's word can't tell his No from another refusal. The other open tabs hear of each change, so they
-// see the one that waits, and each takes it up by its own board. One that hears nothing goes on with the old key, which home
-// still takes.
+// it wasn't added, since home's word can't tell his No from another refusal. Other open tabs hear of each change and
+// take the new key up by their own boards. One that hears nothing goes on with the old key, which home still takes.
 const MOVE = "cain-answers-move";
 const OLD_FLOOR = "cain-calendar-floor";
 // An earlier version kept one number for the whole browser. Parcels are numbered by home's clock, the same for every device

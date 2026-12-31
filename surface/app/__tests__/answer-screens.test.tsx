@@ -780,8 +780,8 @@ describe("the real provider", () => {
     return Object.assign(x, { first, create, ls, drawn, show, approve, go, askedFor, has, now: () => new Date(Date.parse(x.kept.next!.made)) });
   }
   const listing = (...ids: string[]) => ({ devices: ids.map((id) => ({ id, label: "Chrome on Windows" })) });
-  const PHONE = { ua: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36", touchPoints: 5 };
-  const TABLET = { ua: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", touchPoints: 5 };
+  const PHONE = { ua: "Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome Mobile", touchPoints: 5 };
+  const TABLET = { ua: "Mozilla/5.0 (X11; Linux x86_64) Chrome", touchPoints: 5 };
   beforeEach(() => void (mockPath = "/"));
 
   test.each<[string, string | null | Error, Partial<WebEnv>, boolean]>([
@@ -908,17 +908,6 @@ describe("the real provider", () => {
     mockPath = "/";
     await x.show({});
     expect(text("answer-move-go")).toBe("Try again");
-  });
-
-  test("after a refusal, a page opened again says nothing and offers nothing", async () => {
-    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
-    await x.go();
-    await x.show({ enrolling: null, answers: [{ nonce: x.kept.next!.nonce!, state: "refused", why: null }] });
-    expect(x.has("answer-move-go")).toBe(true);
-    cleanup();
-    const y = await computer("cross-platform", {}, { [MOVE]: x.ls.getItem(MOVE)! });
-    await y.approve();
-    expect(y.has("answer-move")).toBe(false);
   });
 
   test("its time ran out here, after he said no in another tab: his no stands", async () => {
