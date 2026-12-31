@@ -11,7 +11,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { LATER_COLUMNS } from "../surface/export/lib.ts";
 import { LATER_FILE, SURFACE_COLUMNS, SURFACE_FILE, linePrivate, lineProblem, markedPrivate, normalise, openTable, surfaceLines, tables, type SurfaceLine } from "../surface/export/lib.ts";
-import { changeThings, laterRows, LIFE_PATH, NO_LIFE, readLife, thingOpProblem, thingsOff, type Rows, type ThingOp } from "./things.ts";
+import { changeThings, laterRows, LIFE_PATH, NO_LIFE, readLife, thingOpProblem, thingsOff, stepsLeft, type Rows, type ThingOp } from "./things.ts";
 import { highestN, noIdRows, thingHash } from "./things.ts";
 import { unstale } from "./marks.ts";
 import { SITE, siteProblem, siteRows, TAP_EVIDENCE, type RowWas, type SiteOp, type SiteRows, type Tapped, withMark } from "./site.ts";
@@ -530,7 +530,7 @@ export function itemKnown(text: string | null, id: string): boolean {
 // ---- His site's lines (state/surface.md), one per open item. One missing never stops a request: it is owed, and named. ----
 
 export const OWED_MAX = 20;   // the ids named at once; count is all of them
-export type Owed = { count: number; items: string[]; why?: string };
+export type Owed = { count: number; items: string[]; why?: string; steps?: Owed };   // steps: his step is done, and what comes next isn't written
 export const NO_LINES = `${SURFACE_FILE} can't be read as one table of lines`;
 const FULL = `${SURFACE_FILE} is at its ${MAX_BYTES / 1000} KB limit`;
 export const owedOf = (ids: string[]): Owed => ({ count: ids.length, items: ids.slice(0, OWED_MAX) });
@@ -566,12 +566,14 @@ function standing(pending: string | null, surface: string | null, later: string 
   try { for (const r of openTable(pending ?? "").rows) if (markedPrivate(r.cells, r.raw)) hidden.add(r.cells.id.trim().toUpperCase()); } catch { /* no open list */ }
   return { open: ids, sure, private: hidden, later: laterRows(later), areas: areasOf(surface) };
 }
-// Every item whose thing is missing or says otherwise, and what is wrong with the file; null when there is no file, or nothing is.
+// Every item whose thing is missing or says otherwise, those whose next step nobody wrote since he did his, and what is
+// wrong with the file; null when there is no file, or nothing is.
 export function owedThings(life: string | null, pending: string | null, surface: string | null, later: string | null, at: Date): Owed | null {
   if (life === null) return null;
   const { list, fault } = readLife(life, at), ids = list ? thingsOff(list, standing(pending, surface, later)) : [];
   const bad = noIdRows(later), why = [fault, bad && `${LATER_FILE}: no item id on line ${bad}`].filter(Boolean).join("; ");
-  return ids.length || why ? { ...owedOf(ids), ...(why ? { why } : {}) } : null;
+  const steps = list ? stepsLeft(list) : [];
+  return ids.length || why || steps.length ? { ...owedOf(ids), ...(why ? { why } : {}), ...(steps.length ? { steps: owedOf(steps) } : {}) } : null;
 }
 
 // The lines of closed items, to take off: only those of items this request itself closed (one more row in Done than

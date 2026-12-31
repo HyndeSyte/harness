@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { MAX_BYTES, parseRequest, plan, type Hold, type Tree } from "../rootfs/opt/cain/record/core.ts";
+import { MAX_BYTES, owedThings, parseRequest, plan, type Hold, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { thingHash } from "../rootfs/opt/cain/record/things.ts";
 import { stamped, unstale } from "../rootfs/opt/cain/record/marks.ts";
 import { siteSummary } from "../rootfs/opt/cain/record/site.ts";
@@ -235,6 +235,14 @@ describe("the step he did", () => {
     expect(tap("step", "P11", KEPT, files(), {}, { P11: hold("laptop:abc") }).writes.get("state/notes/P11.md")).toContain("bring its row along");
     const f = { ...FILES, [F]: life([thing("N7", mine)]) };
     expect(tap("step", "N7", KEPT, f).tell).not.toContain("row");
+  });
+  test("it is owed until somebody writes what comes next, or it isn't Cain's any more", () => {
+    const owed = (t: object) => owedThings(life([thing("P44"), t]), PENDING, null, null, T0)?.steps;
+    for (const [set, more] of [[KEPT, {}], [SHORT, { next: "Measure the gate, then ask both of the makers for a price and a day" }]] as const)
+      expect(owedThings(after(files(more), tap("step", "P11", set, files(more)))[F]!, PENDING, null, null, T0)!.steps).toEqual({ count: 1, items: ["P11"] });
+    const left = thing("P11", { who: "cain", next: STEP_NEXT });
+    expect(owed(left)).toEqual({ count: 1, items: ["P11"] });
+    for (const t of [{ ...left, next: "Order the gate" }, { ...left, who: "me" }, { ...left, end: "done", ended: "2026-11-01" }, { ...left, next: undefined }]) expect(owed(t)).toBeUndefined();
   });
   test("a session that holds the item gets the note, and Cain hears it has", () => {
     const f = files(), out = tap("step", "P11", KEPT, f, {}, { P11: hold("laptop:abc") });
