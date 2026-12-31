@@ -50,13 +50,14 @@ export function dayNo(t: Thing, day: string, today: string): string | null {
 }
 
 /** What he picked for a question that is closed by it, while the thing is still as that pick left it and Cain has it. Not of
- *  one that is short here, nor once Cain or he has changed it since. */
-export function picked(t: One, all: readonly Kept[]): { by: Kept; name: string; q: string } | null {
+ *  one that is short here, nor once Cain or he has changed it since. `q`, what was asked, is this device's own copy and no
+ *  longer among the thing's words: only with the lock open (`open`), whatever the thing's mark is by now. */
+export function picked(t: One, all: readonly Kept[], open = false): { by: Kept; name: string; q?: string } | null {
   if (t.cut || t.end || t.choice || t.who !== "cain") return null;
   const by = all.find((r) => r.thing.k === t.k && r.state === "applied" && r.on.act !== "undo" && !undone(r, all));
   const c = by?.on.act === "pick" && by.on.pick !== "none" ? by.thing.choice : undefined;
   const name = by?.on.act === "pick" ? c?.opts[Number(by.on.pick)]?.t : undefined;
-  return by && c && name && name === t.next ? { by, name, q: c.q } : null;
+  return by && c && name && name === t.next ? { by, name, q: open ? c.q : undefined } : null;
 }
 
 const OWN: readonly string[] = [NO_WORD, NOT_SENT, ACT_SAID.lost];
@@ -69,11 +70,12 @@ export const FAILED = { tap: NOT_KEPT, back: NOT_BACK, undo: NOT_UNDONE };
 // A kept tap holds its thing as it came. Where its own page isn't, it is named only as far as its mark lets it be, open or
 // shut, as on any page that stays short.
 export const named = (r: Kept): string => hidden(r.thing).t;
-/** Where a tap stands, in words. Nothing is said to be done until home has said so. `t`: the thing as it is now. `open`: this
- *  is its own page with the lock open, so what he picked is named whatever its mark. */
+/** Where a tap stands, in words. Nothing is said to be done until home has said so. `t`: the thing as it is now, as
+ *  far as this page may show it: what he picked is named only where that still says it. `open`: this is its own page with the
+ *  lock open, so it is named anyway. */
 export function tapLine(r: Kept, all: readonly Kept[], now: number, today: string, t?: One, open = false): string {
   if (r.state === "waiting") {
-    if (r.failed === "offline") return "You're offline. It goes when you're back.";
+    if (r.failed === "offline") return "You're offline. It goes once you're online with this site open.";
     if (r.failed === "signin") return "Your sign-in ran out. Reload the page to send it.";
     if (atCap(r)) return "No word from Cain after many tries. It is kept here.";
     return now - r.at < 2 * MIN ? ACT_SENDING : ACT_TRYING;
@@ -103,7 +105,8 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
       return "Undone. It is as it was.";
     case "pick": {
       if (on.pick === "none") return "You said none of these. Cain has been told.";
-      const o = (open ? r.thing : hidden(r.thing)).choice?.opts[Number(on.pick)]?.t;
+      const was = r.thing.choice?.opts[Number(on.pick)]?.t;
+      const o = open || (was && (t?.next === was || t?.choice?.opts.some((x) => x.t === was))) ? was : undefined;
       return `${o ? `You picked: ${stop(o)}` : "You picked one."} Cain has it.`;
     }
   }
@@ -111,6 +114,6 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
 /** The same where its thing is held back since that tap and the lock is shut: how the tap stands and where the thing is now,
  *  and nothing of it is named. */
 export const wentLine = (r: Kept, all: readonly Kept[], now: number, today: string): string =>
-  `${tapLine({ ...r, thing: { ...r.thing, shows: undefined } }, all, now, today)}${r.state === "waiting" ? "" : " Open the lock to see it."}`;
+  `${tapLine(r, all, now, today)}${r.state === "waiting" ? "" : " Open the lock to see it."}`;
 // How long a tap's line stays in sight: while it waits, two minutes once it went through, ten when it didn't.
 export const isFresh = (r: Kept, now: number): boolean => r.state === "waiting" || now - (r.heard ?? r.at) < (r.state === "refused" ? 10 : 2) * MIN;

@@ -10,6 +10,7 @@ import { ALL_DONE, dayNo, DID, FAILED, hasStep, isFresh, named, OFFER, type Offe
 import { type Acts, useActs } from "../acts";
 import { plusDays } from "../calendar";
 import { onDay, type One } from "../life";
+import { useThings } from "../life-now";
 import { useLock, type State } from "../lock";
 import { useLook } from "../look";
 import { useSheet } from "../sheet";
@@ -243,6 +244,7 @@ export function TapBar() {
   const path = usePathname();
   const router = useRouter();
   const { open } = useSheet();
+  const { things } = useThings();
   const dark = wentDark(acts, lock);
   const last = dark ?? inSight(acts, lock).find((r) => isFresh(r, acts.now));
   // A sheet, the question's own page and the list of taps each say it themselves; that list not that one failed.
@@ -253,7 +255,7 @@ export function TapBar() {
   return (
     <View style={shown ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }] : null} testID={shown ? "tap-bar" : undefined}>
       <Say as="quiet" role="status" aria-live="polite" accessibilityLiveRegion="polite" style={shown ? styles.brief : null} testID="tap-bar-line">
-        {!shown ? "" : fail ? FAILED[fail.kind] : dark ? wentLine(dark, acts.all, acts.now, acts.today) : `${name}: ${tapLine(last!, acts.all, acts.now, acts.today)}`}
+        {!shown ? "" : fail ? FAILED[fail.kind] : dark ? wentLine(dark, acts.all, acts.now, acts.today) : `${name}: ${tapLine(last!, acts.all, acts.now, acts.today, things?.find((t) => t.k === last!.thing.k))}`}
       </Say>
       {shown && last && !acts.short(last) && (!fail || (fail.kind !== "tap" && fail.thing.k === last.thing.k)) ? undoOf(acts, last, name, "tap-bar-undo") : null}
       {shown && !fail ? <Button name="Last taps" label="Your last taps" onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
