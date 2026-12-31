@@ -1001,9 +1001,11 @@ Its settings, all from `EXPO_PUBLIC_` variables (see `app/src/config.ts`):
 - `EXPO_PUBLIC_SURFACE_PUBLIC_KEY`: the key list (The signature, Key lists): the exporter's entry,
   and during a rotation the new one beside it, the old marked `:retired` after. Without it nothing verifies, and the app shows one line saying so and nothing else.
 - `EXPO_PUBLIC_SURFACE_TALK_URL`: the Discord DM link behind "Talk to Cain". A placeholder until set.
-- `EXPO_PUBLIC_SURFACE_TRAIN_URL`: the training app Start and Short open (`https://`). Without it
-  neither button is shown, and Today has a workout row only on a day one is done. **Never set it on the live site until the
-  phone's training app and this address share one history**: a workout done through the link would be missing from the other.
+- `EXPO_PUBLIC_SURFACE_TRAIN_URL`: the iPhone training app's own link, exactly `<scheme>://open`. Start and Short
+  add `?start=next` or `?start=MVS` to it. They are shown on an iPhone only; any other device says the workout is on the iPhone.
+  Empty, or anything else (a web address too), and neither button is shown anywhere, and Today has a workout row only on a day
+  one is done. The real link is never written in this repository. The content policy needs no change for it: it has no rule
+  over where the page itself may go, only over what loads inside it, so the link is opened from the page and never in a frame.
 
 What it shows when the read fails, each as one line: an opaque redirect, a 3xx, a 401 or a
 redirect flag (an expired Access session) is "Sign in again", whose control reloads the whole page
@@ -2184,7 +2186,7 @@ revision).
 
    ```sh
    (cd surface/app && EXPO_OFFLINE=1 EXPO_PUBLIC_SURFACE_TALK_URL=<talk link> \
-     EXPO_PUBLIC_SURFACE_TRAIN_URL= \
+     EXPO_PUBLIC_SURFACE_TRAIN_URL=<training app link, or empty for no buttons> \
      EXPO_PUBLIC_SURFACE_PUBLIC_KEY="$(bun ../check-keys.ts --line --require-active)" bunx expo export --platform web \
      && bun scripts/make-sw.mjs && echo "$SHA" > dist/build-id.txt && bun scripts/check-dist.mjs)
    "$W" pages deploy surface/app/dist --branch main --project-name surface --commit-hash "$SHA"

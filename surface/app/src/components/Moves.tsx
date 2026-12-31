@@ -1,31 +1,63 @@
 // His workouts, on Today and on top of Health and fitness (src/moves.ts).
-import { useState } from "react";
-import { Linking, StyleSheet, View } from "react-native";
+import { useEffect, useState } from "react";
+import { StyleSheet, View } from "react-native";
 import type { DaysAhead } from "../../../shared/calendar";
 import type { Moves } from "../../../shared/life";
 import { useLook } from "../look";
-import { dayAlone, didDay, didLine, fits, MOVE_NAMES, toldOf, trainLink } from "../moves";
+import { dayAlone, didDay, didLine, fits, MOVE_NAMES, onIphone, toldOf, trainLink } from "../moves";
 import { Button, Head, OpenRow, useContent } from "./Page";
 import { Press } from "./Press";
 import { Say } from "./Say";
 
-// band: in the page's sky, where Start is the one button.
+// Whether the app opened is never told to a page. One still in front after WAIT means it didn't; once the page has been left,
+// or slept past its time, it did, and nothing is said then or when he comes back.
+const WAIT = 2000, LATE = 1000, STAYS = 6000;
+function useOpen() {
+  const [tap, setTap] = useState(0);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!tap) return;
+    const end = () => (setTap(0), setFailed(false));
+    const at = Date.now();
+    const said = setTimeout(() => (Date.now() - at > WAIT + LATE ? end() : setFailed(true)), WAIT);
+    const gone = setTimeout(end, WAIT + STAYS);
+    document.addEventListener("visibilitychange", end);
+    return () => {
+      clearTimeout(said);
+      clearTimeout(gone);
+      document.removeEventListener("visibilitychange", end);
+    };
+  }, [tap]);
+  // In this same page: a new one would stay behind, empty.
+  const open = (url: string) => () => (setFailed(false), setTap((n) => n + 1), void window.open(url, "_self"));
+  return { failed, open };
+}
+
+// Start and Short, where they can work: on his iPhone. band: in the page's sky, where Start is the one button.
 export function MoveButtons({ band }: { band?: boolean }) {
+  const look = useLook();
+  const { failed, open } = useOpen();
   const [start, short] = [trainLink("next"), trainLink("MVS")];
-  if (!start || !short) return null;
-  const go = (url: string) => () => void Linking.openURL(url).catch(() => undefined);
+  if (!start || !short || !onIphone()) return null;
   return (
     <View style={band ? styles.band : null}>
       <View style={styles.acts}>
-        <Button name="Start" label="Start a workout" kind={band ? "sun" : "soft"} onPress={go(start)} testID="move-start" />
-        <Button name="Short" label="Short workout" kind={band ? "sky" : "soft"} onPress={go(short)} testID="move-short" />
+        <Button name="Start" label="Start a workout" kind={band ? "sun" : "soft"} onPress={open(start)} testID="move-start" />
+        <Button name="Short" label="Short workout" kind={band ? "sky" : "soft"} onPress={open(short)} testID="move-short" />
+      </View>
+      <View role="status" aria-live="polite" accessibilityLiveRegion="polite" testID="move-shut">
+        {failed ? (
+          <Say as="quiet" color={band ? look.muteSky : look.mute} style={styles.shut}>
+            The app didn't open.
+          </Say>
+        ) : null}
       </View>
     </View>
   );
 }
 
-// One quiet row: Start and Short, or that one is done. While this site has no address for his training app there is
-// nothing to start, so the row is there only once one is done.
+// One quiet row: Start and Short, or that one is done. Off his iPhone it keeps its place and says where workouts are, with what
+// fits today, and opens his page. While this site has no link to his training app the row is there only once one is done.
 export const rowShown = (moves: Moves | undefined, today: string) => !!(toldOf(moves, today).today || trainLink("next"));
 export function MoveRow({ moves, days, today, now, onPress }: { moves?: Moves; days: DaysAhead | null; today: string; now: Date; onPress: () => void }) {
   const look = useLook();
@@ -33,6 +65,7 @@ export function MoveRow({ moves, days, today, now, onPress }: { moves?: Moves; d
   if (told.today) return <OpenRow name="Workout done" under={didLine(told.today)} last onPress={onPress} testID="move" />;
   if (!trainLink("next")) return null;
   const under = fits(days, now);
+  if (!onIphone()) return <OpenRow name="Workout" under={under ? `${under}, on your iPhone` : "On your iPhone"} last onPress={onPress} testID="move" />;
   return (
     <View style={styles.row} testID="move">
       <Press onPress={onPress} label={["Workout", under].filter(Boolean).join(", ")} testID="move-open" containerStyle={styles.words} style={styles.tall}>
@@ -51,7 +84,8 @@ export function MoveRow({ moves, days, today, now, onPress }: { moves?: Moves; d
 const FEW = 5;
 export function moveSub(moves: Moves | undefined, today: string): string | null {
   const { today: done } = toldOf(moves, today);
-  return done ? `Done today: ${MOVE_NAMES[done.n]}.` : trainLink("next") && "Start opens your training app.";
+  if (done) return `Done today: ${MOVE_NAMES[done.n]}.`;
+  return trainLink("next") && (onIphone() ? "Start opens your training app." : "Workouts start on your iPhone.");
 }
 // This week in one line, and what the log holds. gone: with none here, none is on its way.
 export function MoveLog({ moves, gone, today }: { moves?: Moves; gone: boolean; today: string }) {
@@ -94,6 +128,7 @@ export function MoveLog({ moves, gone, today }: { moves?: Moves; gone: boolean; 
 const styles = StyleSheet.create({
   band: { marginTop: 16 },
   acts: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  shut: { marginTop: 6, width: 0, minWidth: "100%" }, // as wide as the buttons and no wider, so they stay where they are
   row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 14, rowGap: 6, marginTop: 16 },
   words: { flexGrow: 1, flexShrink: 1, flexBasis: 150 },
   tall: { minHeight: 46, justifyContent: "center" },
