@@ -1,7 +1,7 @@
 // The buttons a thing has and the words for how a tap stands. What can be done is asked of the shared rules
 // (shared/act.ts), so nothing is offered here that home would turn down.
 import { ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn } from "../../shared/act";
-import { type Kept, undone } from "./act-keep";
+import { atCap, type Kept, undone } from "./act-keep";
 import { plusDays } from "./calendar";
 import { isAside, isHis, onDay, type One } from "./life";
 import { hidden, isBlind } from "./sums";
@@ -42,6 +42,11 @@ export function dayNo(t: Thing, day: string, today: string): string | null {
 }
 
 const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
+// What this device couldn't write down (src/acts.tsx, Fail), said beside its thing.
+export const NOT_KEPT = "This device couldn't save a copy, so nothing was sent.";
+export const NOT_BACK = "This device couldn't take it back, so it may still go.";
+export const NOT_UNDONE = "This device couldn't save the undo, so nothing changed.";
+export const FAILED = { tap: NOT_KEPT, back: NOT_BACK, undo: NOT_UNDONE };
 // A kept tap holds its thing as it came. Where its own page isn't, it is named only as far as its mark lets it be, open or
 // shut, as on any page that stays short.
 export const named = (r: Kept): string => hidden(r.thing).t;
@@ -51,6 +56,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
   if (r.state === "waiting") {
     if (r.failed === "offline") return "You're offline. It is kept here and goes when you're back.";
     if (r.failed === "signin") return "Your sign-in ran out. It is kept here. Reload the page to send it.";
+    if (atCap(r)) return "Sent many times with no word from Cain yet. It is kept here, and no more copies go.";
     return now - r.at < 2 * MIN ? ACT_SENDING : ACT_TRYING;
   }
   if (r.state === "refused") {

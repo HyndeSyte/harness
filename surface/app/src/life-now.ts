@@ -41,7 +41,7 @@ export function useThings(all = false): Things {
   // Laid over and compared on the things as they came: a short one is no longer what home knows.
   const body = useMemo((): Shown | null => {
     if (!list.body || !today) return null;
-    const things: readonly One[] = overlaid(list.body.things, taps, list.body.made, today).map((t) => (toldNone(t, taps) ? { ...t, told: true as const } : t));
+    const things: readonly One[] = overlaid(list.body.things, taps, list.body).map((t) => (toldNone(t, taps, today) ? { ...t, told: true as const } : t));
     return clear ? { ...list.body, things: [...things] } : { ...list.body, things: things.map((t) => hidden(t, cut)), duties: list.body.duties.map((d) => hiddenDuty(d, cut)) };
   }, [list.body, clear, cut, taps, today]);
   return useMemo(() => ({ live: { ...list, body }, things: body && body.things }), [list, body]);

@@ -79,7 +79,7 @@ export function moveLine(t: One, today: string): string {
   const back = backLine(t, today);
   if (back) return back;
   if (t.who === "wait") return `Waiting on ${t.whom ?? "someone else"}`;
-  if (t.told) return "You said none of these. Cain has been told.";
+  if (t.told && t.cut !== "shut") return "You said none of these. Cain has been told.";
   return t.who === "cain" ? "Cain is on it" : (t.mine ?? t.next ?? "Yours");
 }
 
@@ -185,7 +185,7 @@ export function laneSpoken(l: Lane, today: string): string {
 
 // A thing in its row: the move, when it says more than whose it is, then its last day.
 export const thingLine = (t: One, today: string, moveSaid = false): string | null => {
-  const move = moveSaid ? null : t.end || isAside(t, today) || t.who === "wait" ? moveLine(t, today) : t.told ? "You said none of these" : (t.mine ?? t.next ?? (t.choice ? "Yours to choose" : null));
+  const move = moveSaid ? null : t.end || isAside(t, today) || t.who === "wait" ? moveLine(t, today) : t.told && t.cut !== "shut" ? "You said none of these" : (t.mine ?? t.next ?? (t.choice ? "Yours to choose" : null));
   return [move, t.end ? null : t.cut === "shut" && bindDay(t) && bindDay(t) === safeDay(t) ? bareLine(nextDay(t, today)!, today) : bindLine(t, today), restLine(t)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
 };
 // Set aside, with a day to come back first and the ones without under one heading that says so.

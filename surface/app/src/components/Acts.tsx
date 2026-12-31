@@ -6,11 +6,11 @@ import { createElement, useRef, useState, type ReactNode, type Ref } from "react
 import { Platform, StyleSheet, View, type HostInstance } from "react-native";
 import type { ActOn } from "../../../shared/act";
 import { canUndo, type Kept } from "../act-keep";
-import { dayNo, isFresh, named, OFFER, offered, rowOffer, soon, tapLine } from "../act-say";
+import { dayNo, FAILED, isFresh, named, OFFER, offered, rowOffer, soon, tapLine } from "../act-say";
 import { type Acts, useActs } from "../acts";
 import { plusDays } from "../calendar";
 import { onDay, type One } from "../life";
-import { isLocked, useLock, type State } from "../lock";
+import { useLock, type State } from "../lock";
 import { useLook } from "../look";
 import { useSheet } from "../sheet";
 import { isBlind } from "../sums";
@@ -18,12 +18,9 @@ import { LockedSums } from "./Lock";
 import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
 
-export const NOT_KEPT = "This device couldn't save a copy, so nothing was sent.";
-export const NOT_BACK = "This device couldn't take it back, so it may still go.";
-const failed = (acts: Acts) => (acts.stays ? NOT_BACK : NOT_KEPT);
 const DAY = 86_400_000;
-/** The taps that may be on a screen now: one on health only while the lock is open. */
-export const inSight = (all: readonly Kept[], lock: State): Kept[] => all.filter((r) => !isLocked(r.thing.a) || lock === "open");
+/** The taps that may be on a screen now: while the lock isn't open, none on a thing that is held back, not even that there is one. */
+export const inSight = (acts: Acts, lock: State): readonly Kept[] => (lock === "open" ? acts.all : acts.all.filter((r) => !acts.shut(r.thing)));
 
 // Kept on the page from the start, so a screen reader hears each change of it, and takes the focus of a button that went.
 function Line({ children, under, boxRef, testID }: { children?: string | null; under?: ReactNode; boxRef?: Ref<HostInstance>; testID: string }) {
@@ -37,7 +34,7 @@ function Line({ children, under, boxRef, testID }: { children?: string | null; u
   );
 }
 const undoOf = (acts: Acts, r: Kept, name: string, testID: string, then?: () => void) =>
-  canUndo(r, acts.all, acts.now) ? (
+  acts.on && canUndo(r, acts.all, acts.now) ? (
     <Button
       name="Undo"
       label={`Undo: ${name}`}
@@ -49,7 +46,7 @@ const undoOf = (acts: Acts, r: Kept, name: string, testID: string, then?: () => 
     />
   ) : null;
 
-// The whole set, with how the last tap on it stands. `choose` is the question's own page: its options are buttons there,
+// The whole set, with how the last tap on it stands. Of a thing that isn't whole here: only the way to open it. `choose` is the question's own page: its options are buttons there,
 // and what else he may say to it follows them.
 export function ThingActs({ t, today, choose = false }: { t: One; today: string; choose?: boolean }) {
   const acts = useActs();
@@ -57,10 +54,11 @@ export function ThingActs({ t, today, choose = false }: { t: One; today: string;
   const line = useRef<HostInstance>(null);
   const [days, setDays] = useState(false);
   const open = useLock() === "open";
-  const locked = isBlind(t) ? <LockedSums of={[t]} /> : null;
-  if (!acts.on) return locked;
+  if (isBlind(t)) return <LockedSums of={[t]} />;
   const last = acts.all.find((r) => r.thing.k === t.k);
   const show = last && (isFresh(last, acts.now) || (last.state === "applied" && acts.now - last.at < DAY && canUndo(last, acts.all, acts.now))) ? last : null;
+  const fail = acts.fail?.thing.k === t.k ? acts.fail : null;
+  if (!acts.on && !show && !fail) return null;
   const settle = () => {
     setDays(false);
     if (Platform.OS === "web") line.current?.focus();
@@ -69,25 +67,26 @@ export function ThingActs({ t, today, choose = false }: { t: One; today: string;
     settle();
     void acts.tap(on, t.k);
   };
-  const held = acts.held(t.k);
+  const held = !acts.on || acts.held(t.k);
   const name = t.t;
   // Two that read the same are told apart by their place in the row of them.
   const called = (i: number) => (picks.some((o, j) => j !== i && o.t === picks[i].t) ? `Choice ${i + 1}: ${picks[i].t}` : picks[i].t);
-  const picks = choose && !t.end ? (t.choice?.opts ?? []) : [];
+  // Once he said none of these, they are Cain's to change: they stay to read, and Undo brings their buttons back.
+  const picks = choose && !t.end && !t.told ? (t.choice?.opts ?? []) : [];
   const rest = offered(t, today).filter((o) => !picks.length || o !== "done");
   return (
     <View testID="thing-acts">
-      <Line boxRef={line} testID="tap-line" under={show && !locked ? undoOf(acts, show, name, "tap-undo", settle) : null}>
-        {acts.full === t.k ? failed(acts) : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
+      <Line boxRef={line} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
+        {fail ? FAILED[fail.kind] : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
       </Line>
-      {locked ?? (held ? null : (
+      {held ? null : (
         <>
           {picks.length ? (
             <View style={styles.picks} testID="picks">
               {picks.map((_, i) => (
                 <Button key={i} name={called(i)} label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? "go" : "soft"} onPress={() => go({ act: "pick", pick: String(i) })} testID={`pick-${i}`} />
               ))}
-              {t.told ? null : <Button name="None of these" label="None of these: Cain looks again" onPress={() => go({ act: "pick", pick: "none" })} testID="pick-none" />}
+              <Button name="None of these" label="None of these: Cain looks again" onPress={() => go({ act: "pick", pick: "none" })} testID="pick-none" />
             </View>
           ) : null}
           <View style={styles.acts}>
@@ -106,7 +105,7 @@ export function ThingActs({ t, today, choose = false }: { t: One; today: string;
           ) : null}
           {days ? <Days t={t} today={today} onDay={(day) => go({ act: "later", day })} /> : null}
         </>
-      ))}
+      )}
     </View>
   );
 }
@@ -162,7 +161,7 @@ export function ActRow({ t, today, last, gone = false, children }: { t: One; tod
   const acts = useActs();
   const look = useLook();
   const spot = useRef<HostInstance>(null);
-  const waiting = acts.on ? acts.all.find((r) => r.thing.k === t.k && r.state === "waiting") : undefined;
+  const waiting = t.cut === "shut" ? undefined : acts.all.find((r) => r.thing.k === t.k && r.state === "waiting");
   const o = acts.on && !waiting && !acts.held(t.k) && !isBlind(t) ? rowOffer(t, today) : null;
   const go = (act: "done" | "back" | "gone") => {
     void acts.tap({ act }, t.k);
@@ -195,18 +194,19 @@ export function TapBar() {
   const path = usePathname();
   const router = useRouter();
   const { open } = useSheet();
-  const last = inSight(acts.all, lock).find((r) => isFresh(r, acts.now));
+  const last = inSight(acts, lock).find((r) => isFresh(r, acts.now));
   // A sheet, the question's own page and the list of taps each say it themselves; that list not that one failed.
-  const own = open || (path === "/taps" && !acts.full) || (!!last && path === `/decide/${last.thing.k}`);
-  const shown = acts.on && !own && (last || acts.full);
+  const fail = acts.fail && (lock === "open" || !acts.shut(acts.fail.thing)) ? acts.fail : null;
+  const own = open || (path === "/taps" && !fail) || (!!last && path === `/decide/${last.thing.k}`);
+  const shown = !own && (last || fail);
   const name = last ? named(last) : "";
   return (
     <View style={shown ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }] : null} testID={shown ? "tap-bar" : undefined}>
       <Say as="quiet" role="status" aria-live="polite" accessibilityLiveRegion="polite" style={shown ? styles.brief : null} testID="tap-bar-line">
-        {!shown ? "" : acts.full ? failed(acts) : `${name}: ${tapLine(last!, acts.all, acts.now, acts.today)}`}
+        {!shown ? "" : fail ? FAILED[fail.kind] : `${name}: ${tapLine(last!, acts.all, acts.now, acts.today)}`}
       </Say>
-      {shown && last && !acts.short(last) && (acts.stays ? last.thing.k === acts.full : !acts.full) ? undoOf(acts, last, name, "tap-bar-undo") : null}
-      {shown && !acts.full ? <Button name="Last taps" label="Your last taps" onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
+      {shown && last && !acts.short(last) && (!fail || (fail.kind !== "tap" && fail.thing.k === last.thing.k)) ? undoOf(acts, last, name, "tap-bar-undo") : null}
+      {shown && !fail ? <Button name="Last taps" label="Your last taps" onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
     </View>
   );
 }
@@ -216,7 +216,7 @@ export function TapsRow() {
   const acts = useActs();
   const lock = useLock();
   const router = useRouter();
-  if (!acts.on || !inSight(acts.all, lock).length) return null;
+  if (!inSight(acts, lock).length) return null;
   return <OpenRow name="Your last taps" last onPress={() => router.push("/taps")} testID="taps" />;
 }
 

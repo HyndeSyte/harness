@@ -15,6 +15,8 @@
 // - A record is its device's own, by its name. Another device's is never opened or changed. One that can't be read is left
 //   as it is, and one of this device's is counted (`trouble`). Any of them goes only once it was written so long ago that
 //   its own device would have let go of it (DEAD_MS).
+// - Every send home could still answer is listed. At SENDS_MAX of them no more copies are made: the tap waits (atCap).
+// - One tap that can't be read, written or sent stops no other, and what went wrong with it is its own.
 // - Once the device is removed here (forgetActs), no tab writes or sends for it.
 // - What is written is sealed with this device's own key: which thing and what he did are not readable in the browser's
 //   store. Only how many there are and when each was written shows. (A message waiting to be sent is kept in plain words:
@@ -26,9 +28,10 @@ import { canonical, hex, isPlainObject } from "../../shared/canonical";
 import { type Life, NO_WORDS, type Thing } from "../../shared/life";
 import { agreed, enc, jsonOf, messageBytes, openWith, randomBytes, rawOf, sealMessage, sealWith } from "../../shared/talk";
 import type { AnswerResult } from "../../shared/v6";
+import { plusDays } from "./calendar";
 
 export const ACT_KEY = "cain-act:"; // then the device, then the tap
-const GONE_KEY = "cain-acts-gone:"; // then a device removed in this browser
+export const GONE_KEY = "cain-acts-gone:"; // then a device removed in this browser
 const LOCK = "cain-acts";
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const FRESH_MS = 9 * MIN; // a signed tap older than this is signed again: home takes none over ten minutes old
@@ -39,7 +42,8 @@ const REFUSED_FOR_MS = DAY; // how long a refused tap is listed
 const LATE_MAX = 3; // this many times too late to reach home: something is wrong that sending again won't mend
 export const WAIT_MS = 7 * DAY; // a tap with no word by now is given up. Far less than UNDO_DAYS, for which home knows its nonce
 const DEAD_MS = 60 * DAY; // over WAIT_MS and UNDO_DAYS together: no live record was last written this long ago
-const SENDS_MAX = 20;
+export const SENDS_MAX = 20;
+const MANY = 10; // from this many on the wait doubles each time, so all of them together span the week a tap is kept
 const NOT_GONE = ["offline", "signin", "full", "busy", "other"]; // what src/answers.ts says only when the site didn't take it
 export const NOT_SENT = "It couldn't be sent for 7 days, so it was given up. Nothing changed";
 export const NO_WORD = "Cain may have done this, but no word of it came back. Your list shows how it stands";
@@ -54,7 +58,6 @@ export interface Kept {
   at: number; // when he tapped
   act: SignedAct; // as last signed: always the same nonce, the name home knows it by
   sends: { m: string; at: number; t: string }[]; // each that may have gone and wasn't too late: its message's nonce, when, and the time signed in it
-  lost?: true; // more may have gone than are listed
   state: "waiting" | "applied" | "refused";
   next: number; // when to try next
   set: number; // when this was written: a clock that reads less has been set back
@@ -64,7 +67,8 @@ export interface Kept {
   why?: string; // refused: home's word
   done?: string; // applied: its nonce, for undo
   heard?: number; // when home's word was read here
-  made?: string; // how new the list was then
+  made?: string; // how new the list was then, or the first one since when there was none
+  did?: number; // applied: when home did it, within the ten minutes it allows: the time signed in the copy it took
 }
 export interface ActDeps {
   ls: Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length"> | null;
@@ -79,8 +83,9 @@ export interface ActDeps {
 // kept: on its way. waits: one for this thing is already on its way, or its word isn't on the list yet. full: this device
 // couldn't write it down, so nothing was sent.
 export type Tapped = "kept" | "waits" | "full";
-// unread: this device's taps that are here and can't be read, by the name each is stored under. unsaved: the last thing to write down wouldn't go.
-export interface Trouble { unread: readonly string[]; unsaved: boolean }
+// unread: this device's taps that are here and can't be read, by the name each is stored under. unsaved: the ids of those
+// whose own last change couldn't be written down.
+export interface Trouble { unread: readonly string[]; unsaved: readonly string[] }
 export const TOLD_KEY = "heycain-taps-unread"; // the ones he was told of and closed (src/components/TapTrouble.tsx)
 
 const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
@@ -95,8 +100,8 @@ export class ActKeep {
   private turn: Promise<unknown> = Promise.resolve();
   private keyed: Promise<CryptoKey> | null = null;
   private hearing = new Set<() => void>();
-  private bad: Trouble = { unread: [], unsaved: false };
-  private failedAt = 0; // when a write last failed
+  private bad: Trouble = { unread: [], unsaved: [] };
+  private failed = new Map<string, number>(); // when a tap's own write last failed
   constructor(private d: ActDeps) {}
 
   /** Newest first. The same array until something changes. */
@@ -109,9 +114,14 @@ export class ActKeep {
   trouble = (): Trouble => this.bad;
   private tell(more: Partial<Trouble>) {
     const to = { ...this.bad, ...more };
-    if (same(to.unread, this.bad.unread) && to.unsaved === this.bad.unsaved) return;
+    if (same(to.unread, this.bad.unread) && same(to.unsaved, this.bad.unsaved)) return;
     this.bad = to;
     this.hearing.forEach((f) => f());
+  }
+  private mark(id: string, at: number | null) {
+    if (at === null) this.failed.delete(id);
+    else this.failed.set(id, at);
+    this.tell({ unsaved: [...this.failed.keys()].sort() });
   }
   private set(all: Kept[]) {
     all.sort((a, b) => b.n - a.n || (a.id < b.id ? 1 : -1));
@@ -149,6 +159,7 @@ export class ActKeep {
           else if (own) unread.push(name);
           continue;
         }
+        this.mark(id, null); // written since, by another tab
       }
       // Past the time it can be undone.
       if (rec.state !== "waiting" && now() - (rec.heard ?? rec.at) > (rec.state === "refused" ? REFUSED_FOR_MS : UNDO_DAYS * DAY)) {
@@ -158,6 +169,7 @@ export class ActKeep {
       this.seen.set(id, { raw, rec });
       out.push(rec);
     }
+    for (const id of [...this.failed.keys()]) if (!out.some((r) => r.id === id)) this.mark(id, null);
     this.tell({ unread });
     return out;
   }
@@ -173,14 +185,14 @@ export class ActKeep {
     } catch {
       // Full, or not allowed: told below.
     }
-    this.failedAt = ok ? 0 : w;
-    this.tell({ unsaved: !ok });
+    this.mark(rec.id, ok ? null : w);
     if (ok) this.seen.set(rec.id, { raw, rec });
     return ok;
   }
   private drop(rec: Kept) {
     this.d.ls?.removeItem(this.name(rec.id));
     this.seen.delete(rec.id);
+    this.mark(rec.id, null);
   }
   // One at a time over every tab, each over what is written now. A browser without the lock still has one page's turns, and
   // home, which takes a thing only as it was shown.
@@ -211,7 +223,9 @@ export class ActKeep {
         const now = this.d.now();
         const act = await signAct(this.d.sender.key, this.d.sender.id, on, thing, new Date(now));
         const rec: Kept = { id: hex(randomBytes(12)), n: (all.length ? Math.max(...all.map((r) => r.n)) : 0) + 1, on, thing, at: now, act, sends: [], state: "waiting", next: now, set: now, tries: 0, late: 0 };
-        return (await this.write(rec)) ? "kept" : this.gone() ? "waits" : "full";
+        if (await this.write(rec)) return "kept";
+        this.mark(rec.id, null); // it isn't kept, so there is nothing to try again
+        return this.gone() ? "waits" : "full";
       });
       if (got === "kept") void this.work().catch(() => undefined); // kept: it goes when next due
       return got;
@@ -225,14 +239,16 @@ export class ActKeep {
     if (on.act === "undo") return of.some((r) => r.state === "applied" && undoes(r) === on.undoes);
     // A page still showing the thing as it was before a tap that went through: another tab, or a list on its way.
     const list = this.d.list();
-    return !!list && isOlder(thing, all, list, this.d.now());
+    return !!list && isOlder(thing, all, list);
   }
-  /** Takes back one that hasn't left this device. False when it may have gone: then it is undone once home has it. */
+  /** Takes back one that hasn't left this device. False when it may have gone: then it is undone once home has it. Throws when
+   *  it is still written here afterwards. */
   back = (id: string): Promise<boolean> =>
     this.locked(async (all) => {
       const r = all.find((x) => x.id === id);
       if (!r || r.state !== "waiting" || mayHaveGone(r)) return false;
       this.drop(r);
+      if (this.d.ls && this.d.ls.getItem(this.name(id)) !== null) throw new Error("still here");
       return true;
     });
   undo(id: string, thing?: Thing): Promise<Tapped> {
@@ -242,35 +258,39 @@ export class ActKeep {
 
   /** When something is next due, or null when nothing waits. */
   due = (): number | null => {
-    const n = this.d.now(), all = this.all.filter((r) => r.state === "waiting").map((r) => dueAt(r, n));
-    // A store that takes nothing is asked again in a minute, not at once.
-    return all.length ? Math.max(Math.min(...all), this.paused(n) ? this.failedAt + MIN : 0) : null;
+    const n = this.d.now();
+    // One the store wouldn't take is tried again in a minute, not at once.
+    const all = this.all.filter((r) => r.state === "waiting").map((r) => Math.max(dueAt(r, n), this.paused(r.id, n) ? this.failed.get(r.id)! + MIN : 0));
+    return all.length ? Math.min(...all) : null;
   };
-  private paused = (n: number) => this.failedAt > 0 && n >= this.failedAt && n < this.failedAt + MIN;
+  private paused(id: string, n: number): boolean {
+    const at = this.failed.get(id);
+    return at !== undefined && n >= at && n < at + MIN;
+  }
   /** Sends what is due. `all`: the signal is back, so what a failed post put off goes now. */
   async work(all = false): Promise<void> {
     const n = this.d.now();
-    if (this.paused(n)) return;
-    if (this.all.some((r) => isOver(r, n)))
+    const over = (r: Kept) => isOver(r, n) && !this.paused(r.id, n);
+    if (this.all.some(over))
       await this.locked(async (now) => {
-        for (const r of now) if (isOver(r, n)) await this.write({ ...r, state: "refused", why: mayHaveGone(r) ? NO_WORD : NOT_SENT, heard: n, made: this.d.list()?.made ?? "" });
+        for (const r of now) if (over(r)) await this.write({ ...r, state: "refused", why: mayHaveGone(r) ? NO_WORD : NOT_SENT, heard: n, made: this.d.list()?.made ?? "" }).catch(() => false);
       });
     const inbox = this.d.inbox();
     if (!inbox) return;
-    for (const r of this.all.filter((x) => x.state === "waiting" && (dueAt(x, n) <= n || (all && x.failed)))) await this.send(r.id, inbox, all);
+    for (const r of this.all.filter((x) => x.state === "waiting" && !this.paused(x.id, n) && (dueAt(x, n) <= n || (all && x.failed)))) await this.send(r.id, inbox, all).catch(() => undefined); // still due: the minute tries it again
   }
   private async send(id: string, inbox: string, now: boolean): Promise<void> {
     const at = this.d.now(), m = hex(randomBytes(16));
     // Written as sent before it goes: a page closed in the middle knows it may have.
     const r = await this.locked(async (all) => {
       const was = all.find((x) => x.id === id);
-      if (!was || was.state !== "waiting" || isOver(was, at) || (dueAt(was, at) > at && !(now && was.failed))) return null;
+      if (!was || was.state !== "waiting" || isOver(was, at) || atCap(was) || (dueAt(was, at) > at && !(now && was.failed))) return null;
       const age = at - Date.parse(was.act.t.at);
       const act = age >= 0 && age < FRESH_MS ? was.act : await this.again(was.act, at);
       const { failed: _f, ...rest } = was;
       const sends = [...was.sends, { m, at, t: act.t.at }];
       // A clock that was ahead when he tapped would put off the time it is given up.
-      const rec: Kept = { ...rest, act, at: Math.min(was.at, at), sends: sends.slice(-SENDS_MAX), ...(sends.length > SENDS_MAX ? { lost: true as const } : null), next: at + POSTING_MS };
+      const rec: Kept = { ...rest, act, at: Math.min(was.at, at), sends, next: at + POSTING_MS };
       return (await this.write(rec)) ? rec : null;
     });
     if (!r) return;
@@ -288,12 +308,12 @@ export class ActKeep {
     await this.locked(async (all) => {
       const was = all.find((x) => x.id === id);
       if (!was || was.state !== "waiting") return;
-      const wait = (this.d.wait ?? backoff)(was.tries), n = this.d.now();
+      const wait = (this.d.wait ?? backoff)(was.tries), n = this.d.now(), many = was.sends.length < MANY ? 0 : 10 * MIN * 2 ** (was.sends.length - MANY);
       // Taken: home's word comes with the board. None in an hour, and it is sent again.
-      if (sent.ok) return void (await this.write({ ...was, tries: 0, next: n + HOUR }));
+      if (sent.ok) return void (await this.write({ ...was, tries: 0, next: n + Math.max(HOUR, many) }));
       const not = NOT_GONE.includes(sent.failure);
       const failed: Failed = sent.failure === "offline" || sent.failure === "signin" ? sent.failure : "other";
-      await this.write({ ...was, failed, tries: was.tries + 1, next: n + wait, sends: not ? was.sends.filter((s) => s.m !== m) : was.sends });
+      await this.write({ ...was, failed, tries: was.tries + 1, next: n + (not ? wait : Math.max(wait, many)), sends: not ? was.sends.filter((s) => s.m !== m) : was.sends });
     });
   }
 
@@ -307,18 +327,29 @@ export class ActKeep {
       let ended = false;
       for (const r of all) {
         const to = r.state === "applied" ? r : this.settle(r, of);
-        if (to === r || !(await this.write(to))) continue;
+        if (to === r || !(await this.write(to).catch(() => false))) continue;
         ended ||= to.state !== "waiting";
       }
       return ended;
     });
   }
+  /** Home's word came with no list here to set it against. The first one since says how new the list was, unless it was made
+   *  after that word: then it has the change in it. Ten minutes over, for two clocks that differ. */
+  async listed(): Promise<void> {
+    const made = this.d.list()?.made;
+    const of = (r: Kept) => r.state === "applied" && r.made === "" && !!made && Date.parse(made) <= (r.heard ?? 0) + 10 * MIN;
+    if (!this.all.some(of)) return;
+    await this.locked(async (all) => {
+      for (const r of all) if (of(r)) await this.write({ ...r, made }).catch(() => false);
+    });
+  }
   private settle(r: Kept, of: ReadonlyMap<string, AnswerResult>): Kept {
     const n = this.d.now(), made = this.d.list()?.made ?? "";
     // Any one of them that went through is the tap, even after another was refused.
-    if (r.sends.some((s) => of.get(s.m)?.state === "applied")) {
+    const took = r.sends.find((s) => of.get(s.m)?.state === "applied");
+    if (took) {
       const { why: _w, failed: _f, ...rest } = r;
-      return { ...rest, state: "applied", done: r.act.t.nonce, heard: n, made };
+      return { ...rest, state: "applied", done: r.act.t.nonce, heard: n, made, did: Math.min(Date.parse(took.t), n) };
     }
     if (r.state === "refused") return r;
     const end = (why: string): Kept => ({ ...r, state: "refused", why, heard: n, made });
@@ -328,12 +359,12 @@ export class ActKeep {
     if (no.length) {
       const why = of.get(no[no.length - 1].m)!.why ?? "";
       const open = sends.filter((s) => !of.has(s.m) && !no.some((x) => speaksFor(of.get(x.m)!.why, x, s)));
-      if (!open.length && (!r.lost || no.some((x) => JUDGED.includes(of.get(x.m)!.why ?? "")))) return end(why);
+      if (!open.length) return end(why);
       // One of the others may still get its word.
       return open.some((s) => n - s.at >= 0 && n - s.at < OLD_SEND_MS) ? r : end(NO_WORD);
     }
     if (sends.length === r.sends.length) return r;
-    if (late >= LATE_MAX && !sends.length) return end(r.lost ? NO_WORD : (of.get(r.sends[r.sends.length - 1].m)?.why ?? ""));
+    if (late >= LATE_MAX && !sends.length) return end(of.get(r.sends[r.sends.length - 1].m)?.why ?? "");
     return { ...r, sends, late, next: sends.length ? r.next : n };
   }
 }
@@ -342,28 +373,47 @@ export class ActKeep {
 // Any other no is of the one message.
 const JUDGED: readonly string[] = [ACT_SAID.changed, ACT_SAID.gone];
 const speaksFor = (why: string | null, x: Kept["sends"][number], s: Kept["sends"][number]) => JUDGED.includes(why ?? "") || (why === ACT_SAID.not && x.t === s.t);
-const mayHaveGone = (r: Kept) => r.sends.length > 0 || !!r.lost;
+const mayHaveGone = (r: Kept) => r.sends.length > 0;
+/** It was sent as often as can be followed, and none has its word yet: it waits, and nothing more goes. */
+export const atCap = (r: Kept) => r.state === "waiting" && r.sends.length >= SENDS_MAX;
 const isOver = (r: Kept, now: number) => r.state === "waiting" && now - r.at >= WAIT_MS;
 // A clock set back would leave it waiting for a time that is hours off: it is due.
-const dueAt = (r: Kept, now: number) => (now < r.set - 5_000 ? now : Math.min(r.next, r.at + WAIT_MS));
+const dueAt = (r: Kept, now: number) => (atCap(r) ? r.at + WAIT_MS : now < r.set - 5_000 ? now : Math.min(r.next, r.at + WAIT_MS));
 const backoff = (tries: number) => Math.min(15_000 * 2 ** tries, 10 * MIN);
 const namesOf = (ls: NonNullable<ActDeps["ls"]>) => Array.from({ length: ls.length }, (_, i) => ls.key(i)).filter((n): n is string => !!n?.startsWith(ACT_KEY));
-// Every kept tap of this device, gone: it starts over, and its key with it. The mark stops a tab that still has the key.
-export function forgetActs(ls: ActDeps["ls"], device: string) {
+/** This browser's locks, where it has them: one tab at a time writes. */
+export function webLocks(): ActDeps["locks"] {
+  const locks = typeof navigator === "undefined" ? undefined : (navigator as Navigator & { locks?: LockManager }).locks;
+  return locks && { request: (name, run) => locks.request(name, run) as ReturnType<typeof run> };
+}
+// Every kept tap of this device, gone: it starts over, and its key with it. The mark comes first, so a tab that still has the
+// key writes nothing more; then they go, under the lock, so what a tab was writing just then goes too.
+export async function forgetActs(ls: ActDeps["ls"], device: string, locks?: ActDeps["locks"]): Promise<void> {
   if (!ls) return;
-  for (const n of namesOf(ls)) if (n.startsWith(`${ACT_KEY}${device}:`)) ls.removeItem(n);
-  try {
-    ls.setItem(GONE_KEY + device, "1");
-  } catch {
-    // Full: this tab has let go of the key anyway, and home takes nothing from a removed device.
-  }
+  const mark = () => {
+    try {
+      ls.setItem(GONE_KEY + device, "1");
+      return true;
+    } catch {
+      return false; // full
+    }
+  };
+  const marked = mark();
+  const wipe = async () => {
+    for (const n of namesOf(ls)) if (n.startsWith(`${ACT_KEY}${device}:`)) ls.removeItem(n);
+    // There is room now. If not: this tab has let go of the key anyway, and home takes nothing from a removed device.
+    if (!marked) mark();
+  };
+  await (locks ? locks.request(LOCK, wipe) : wipe());
 }
 
 // --- what the pages draw -------------------------------------------------------------------------------------
 
 // Those home has taken that the list here is too old to show: no newer one has come since the word did. Oldest first.
 const inForce = (all: readonly Kept[], made: string | undefined) => all.filter((r) => r.state === "applied" && !!made && !!r.made && made <= r.made).reverse();
-/** A thing with the change laid over it, by the shared rule for what a tap changes. */
+// The day home did it, where home is: what it wrote down, whenever this is drawn.
+const dayOf = (r: Kept, tz: string) => new Date(r.did ?? r.heard ?? r.at).toLocaleDateString("en-CA", { timeZone: tz });
+/** A thing with the change laid over it, by the shared rule for what a tap changes. `today`: the day it was done. */
 export function changed(t: Thing, on: ActOn, today: string): Thing {
   if (on.act === "undo") return t;
   const got = actSet(t, on, today);
@@ -375,7 +425,7 @@ export function changed(t: Thing, on: ActOn, today: string): Thing {
   return kept as object as Thing;
 }
 /** The list as it stands once what home has taken is laid over it. A tap home hasn't taken changes nothing here. */
-export function overlaid<T extends Thing>(things: readonly T[], all: readonly Kept[], made: string, today: string): readonly T[] {
+export function overlaid<T extends Thing>(things: readonly T[], all: readonly Kept[], { made, tz }: Pick<Life, "made" | "tz">): readonly T[] {
   const on = inForce(all, made);
   if (!on.length) return things;
   return things.map((t) => {
@@ -384,17 +434,20 @@ export function overlaid<T extends Thing>(things: readonly T[], all: readonly Ke
       if (r.thing.k !== t.k) continue;
       const was = r.on.act === "undo" ? all.find((x) => x.done === undoes(r)) : undefined;
       // Undone before a newer list came: the undo was made on the list as it still was, not as the first tap left it.
-      if (was && (same(now, r.thing) || same(now, changed(was.thing, was.on, today)))) now = was.thing;
-      else if (!was && same(now, r.thing)) now = changed(now, r.on, today);
+      if (was && (same(now, r.thing) || same(now, changed(was.thing, was.on, dayOf(was, tz))))) now = was.thing;
+      else if (!was && same(now, r.thing)) now = changed(now, r.on, dayOf(r, tz));
     }
     return now as T;
   });
 }
-/** Whether this copy of a thing is from before a tap home has already taken. The day is the one where home is. */
-export const isOlder = (t: Thing, all: readonly Kept[], { made, tz }: Pick<Life, "made" | "tz">, now: number): boolean =>
-  !same(overlaid([t], all, made, new Date(now).toLocaleDateString("en-CA", { timeZone: tz }))[0], t);
-/** Whether he said none of its options would do and Cain hasn't changed it since: it is Cain's move, though the list can't say so. */
-export const toldNone = (t: Thing, all: readonly Kept[]): boolean => all.some((r) => r.state === "applied" && r.on.act === "pick" && r.on.pick === "none" && r.thing.k === t.k && !undone(r, all) && same(r.thing, t));
+/** Whether this copy of a thing is from before a tap home has already taken. */
+export const isOlder = (t: Thing, all: readonly Kept[], list: Pick<Life, "made" | "tz">): boolean => !same(overlaid([t], all, list)[0], t);
+/** Whether he said none of its options would do, home has that, and Cain hasn't changed it since: it is Cain's move, though the
+ *  list can't say so. It is his again two days before a last day of it, so nothing runs out unseen. */
+export function toldNone(t: Thing, all: readonly Kept[], today: string): boolean {
+  if (!all.some((r) => r.state === "applied" && r.on.act === "pick" && r.on.pick === "none" && r.thing.k === t.k && !undone(r, all) && same(r.thing, t))) return false;
+  return ![t.choice?.safe, t.guess ? undefined : t.by].some((d) => !!d && d <= plusDays(today, 2));
+}
 export const undone = (r: Kept, all: readonly Kept[]) => all.some((x) => x.state === "applied" && !!r.done && undoes(x) === r.done);
 /** back: it hasn't left this device, so it is just taken back. undo: home has it and it is the last thing done here. */
 export function canUndo(r: Kept, all: readonly Kept[], now: number): "back" | "undo" | null {

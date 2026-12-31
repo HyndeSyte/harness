@@ -4,6 +4,7 @@ import { named, tapLine } from "../act-say";
 import { useActs } from "../acts";
 import { todayAt } from "../calendar";
 import { inSight } from "../components/Acts";
+import { LockedRest } from "../components/Lock";
 import { NoList } from "../components/NoList";
 import { Button, Page } from "../components/Page";
 import { Say } from "../components/Say";
@@ -14,8 +15,8 @@ import { useThings } from "../life-now";
 import { useLock } from "../lock";
 import { useLook } from "../look";
 
-// What he tapped here in the last month, newest first, each with its way back for as long as there is one. One on health
-// is here only while the lock is open; that there may be some is said the same way whether there are any or not. Each is named
+// What he tapped here in the last month, newest first, each with its way back for as long as there is one. One on a
+// thing that is held back is here only while the lock is open; that there may be some is said the same way whether there are any or not. Each is named
 // only as its mark allows, open or not, and one that is short here is undone on its own sheet.
 export default function Taps() {
   const acts = useActs();
@@ -28,7 +29,7 @@ export default function Taps() {
   const { tz } = live.body;
   const today = todayAt(live.body, now);
   // One that was undone says so in its own place, so the undo itself isn't a second row.
-  const list = inSight(acts.all, lock).filter((r) => r.on.act !== "undo" || r.state !== "applied");
+  const list = inSight(acts, lock).filter((r) => r.on.act !== "undo" || r.state !== "applied");
   const when = (at: number) => {
     const day = new Date(at).toLocaleDateString("en-CA", { timeZone: tz });
     const time = new Date(at).toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
@@ -48,7 +49,7 @@ export default function Taps() {
                   {`Tapped ${when(r.at)}`}
                 </Say>
               </View>
-              {!canUndo(r, acts.all, acts.now) ? null : !acts.short(r) ? (
+              {!acts.on || !canUndo(r, acts.all, acts.now) ? null : !acts.short(r) ? (
                 <Button name="Undo" label={`Undo: ${name}`} onPress={() => void acts.undo(r)} testID={`tap-${i}-undo`} />
               ) : thing ? (
                 <Button name="Open it" label={`Open it: ${name}`} onPress={() => goThing(thing)} testID={`tap-${i}-open`} />
@@ -57,11 +58,7 @@ export default function Taps() {
           );
         })}
       </View>
-      {lock === "open" ? null : (
-        <Say as="quiet" color={look.mute} style={styles.note} testID="taps-health">
-          Taps on health show once you open Health.
-        </Say>
-      )}
+      {lock === "open" ? null : <LockedRest name="Some taps may be locked" />}
     </Page>
   );
 }
@@ -70,5 +67,4 @@ const styles = StyleSheet.create({
   list: { marginTop: 8 },
   row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 14, paddingVertical: 14 },
   words: { flexGrow: 1, flexShrink: 1, flexBasis: 200, gap: 2 },
-  note: { marginTop: 16 },
 });

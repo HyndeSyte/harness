@@ -37,7 +37,7 @@ import { BOARD_KEY, fetchBoard, useNow } from "./data";
 import { clearDevice, dropCalendar, getOptions, keepCalendar, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
 import { HouseContext, useHouseLive } from "./house-live";
 import { ActsContext, useActsLive } from "./acts";
-import { forgetActs, TOLD_KEY } from "./act-keep";
+import { forgetActs, TOLD_KEY, webLocks } from "./act-keep";
 import { LifeContext, useLifeLive } from "./life-live";
 import { prove } from "./lock";
 import { forgetSeen, OwedContext, useOwedLive } from "./owed-live";
@@ -293,7 +293,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const startOver = useCallback(() => {
     if (deviceRef.current) {
       forgetFloors(env.ls, deviceRef.current.id);
-      forgetActs(env.ls, deviceRef.current.id);
+      void forgetActs(env.ls, deviceRef.current.id, webLocks()).catch(() => undefined); // marked already, so none is written or sent
     }
     put(env.ls, OLD_FLOOR, null);
     put(env.ls, TOLD_KEY, null);
