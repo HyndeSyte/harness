@@ -4671,8 +4671,8 @@ class CalendarChange:
         if not self.on():
             self._refused(p, "off", "Changing calendar events is off, so nothing changed.")
             return
-        no = site_guard.before(self.ledger, p["id"])
-        if no:                                       # the device on his site it came from was removed, or is paused
+        no = site_guard.why(self.ledger, p["id"])
+        if no:                                       # the device on his site it came from was removed
             self._refused(p, "device", f"Nothing changed, because {no}.")
             return
         try:
@@ -5008,7 +5008,7 @@ class CalendarChange:
             return
         pid, plan, rec, guard = self._recording
         no = site_guard.why(self.ledger, pid)
-        if no:                                 # its device was removed or paused since it started: no more is written
+        if no:                                 # its device was removed since it started: no more is written
             raise Stopped("failed", words=no)
         if guard is not None and entry.get("was") != guard:
             # The version moved on since the read that found nothing landed. Not called someone's
