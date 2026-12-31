@@ -92,9 +92,10 @@ export interface Life {
   more: number; // things that didn't fit and stayed home
   moves?: Moves; // left out while home has no training log to read
 }
-// The workouts his training log at home holds, so far: which, on what day, how long. Which one is a choice from a list, never
-// words, so nothing else the log says can travel in it.
-export const MOVES = ["A", "B", "C", "MVS", "aerobic", "old"] as const; // the three he goes round, the short one, an aerobic one, and any from before those
+// The finished sessions his training log at home holds, so far: which, on what day, how long. Which one is a choice from a
+// list, never words, so nothing else the log says can travel in it. "other" is any kind not on this list. It is what both
+// sides make of a kind they don't know, so none is dropped without a word, and the word for it never leaves home.
+export const MOVES = ["A", "B", "C", "MVS", "aerobic", "old", "other"] as const; // the three he goes round, the short one, an aerobic one, any from before those, any other
 export const ROUND = ["A", "B", "C"] as const;
 export const DID_MAX = 200;
 export interface Did {
@@ -105,7 +106,7 @@ export interface Did {
 }
 export interface Moves {
   whole: string; // the day the log was copied. Not its hour, so what he did later that same day may not be here
-  next: (typeof ROUND)[number]; // what follows in the round, by that log. No page says it: a day alone can't show it is still so
+  next?: (typeof ROUND)[number]; // what follows in the round, by that log. No page says it: a day alone can't show it is still so
   did: Did[]; // the newest first
 }
 
@@ -143,8 +144,9 @@ export const NO_WORDS: readonly string[] = ["k", "a", "who", "when", "by", "gues
 const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE, shows: among(["all"]) } satisfies Record<keyof Duty, Rule>;
 export const DUTY_FIELDS: readonly string[] = Object.keys(DUTY);
 const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more"] as const;
-const DID = { d: DAY, n: among(MOVES), m: [(v) => Number.isSafeInteger(v) && (v as number) > 0 && (v as number) <= 300, "not a count of minutes up to 300"], part: TRUE } satisfies Record<keyof Did, Rule>;
-const MOVE = { whole: DAY, next: among(ROUND), did: [(v) => Array.isArray(v) && v.length <= DID_MAX, `not at most ${DID_MAX}`] } satisfies Record<keyof Moves, Rule>;
+const NAME: Rule = [(v) => typeof v === "string", "not a name"]; // one it doesn't know is no fault: see knownMoves
+const DID = { d: DAY, n: NAME, m: [(v) => Number.isSafeInteger(v) && (v as number) > 0 && (v as number) <= 300, "not a count of minutes up to 300"], part: TRUE } satisfies Record<keyof Did, Rule>;
+const MOVE = { whole: DAY, next: NAME, did: [(v) => Array.isArray(v) && v.length <= DID_MAX, `not at most ${DID_MAX}`] } satisfies Record<keyof Moves, Rule>;
 
 function fieldsProblem(o: unknown, rules: Rules, needs: readonly string[]): string | null {
   if (!isPlainObject(o)) return "not what belongs there";
@@ -186,7 +188,7 @@ const knownDuty = (d: unknown) => pick(d, Object.keys(DUTY));
 const dutyProblem = (d: unknown) => fieldsProblem(d, DUTY, ["a", "t", "how"]) ?? markProblem(knownDuty(d), DUTY.shows);
 
 export function movesProblem(m: unknown): string | null {
-  const p = fieldsProblem(m, MOVE, Object.keys(MOVE));
+  const p = fieldsProblem(m, MOVE, ["whole", "did"]);
   if (p) return p;
   for (const [i, x] of (m as Moves).did.entries()) {
     const wrong = fieldsProblem(x, DID, ["d", "n"]);
@@ -228,11 +230,17 @@ function knownThing(v: unknown): unknown {
   const c = pick(t.choice, Object.keys(CHOICE));
   return { ...t, choice: has(c, "opts") ? { ...c, opts: each(c.opts, (o) => pick(o, Object.keys(OPTION))) } : c };
 }
+// A kind this side doesn't know is "other", and a next one it doesn't know isn't said. Both when it is sealed and when it is opened.
+function knownMoves(v: Moves): Moves {
+  const { next, ...m } = pick(v, Object.keys(MOVE)) as Moves;
+  const did = m.did.map((x) => ({ ...(pick(x, Object.keys(DID)) as Did), n: MOVES.includes(x.n) ? x.n : ("other" as const) }));
+  return { ...m, ...(next && ROUND.includes(next) && { next }), did };
+}
 const known = (d: object) => {
   const o = pick(d, LIFE_FIELDS) as Record<string, unknown>;
   // Workouts this side can't take are left out, on either side: they never cost him his list.
-  const m = has(d, "moves") && !movesProblem(d.moves) ? (pick(d.moves, Object.keys(MOVE)) as Moves) : null;
-  return { ...o, things: each(o.things, knownThing), duties: each(o.duties, knownDuty), ...(m && { moves: { ...m, did: each(m.did, (x) => pick(x, Object.keys(DID))) } }) };
+  const m = has(d, "moves") && !movesProblem(d.moves) ? knownMoves(d.moves as Moves) : null;
+  return { ...o, things: each(o.things, knownThing), duties: each(o.duties, knownDuty), ...(m && { moves: m }) };
 };
 // Only the fields named above, at every level: what is sealed. Call it on a list lifeProblem passed.
 export const onlyKnownLife = (d: Life): Life => known(d) as Life;
