@@ -7,12 +7,15 @@
 // - `shown` is a digest of the whole thing as the page had it. A thing that has changed since is left as it is.
 // - It changes the one thing it names. It never spends, books, writes to anyone or deletes.
 // - An ended thing takes only `back` and `undo`. `step` ends nothing: he did his part, and what comes next is Cain's.
+// - What goes to Cain leaves nothing of its old state behind: nobody it waited on, and after a step or a pick nothing
+//   of what Cain could have done before.
+// - A thing put off or parked can be stepped, picked and taken, and stays put off: only `back` brings it back, or its day.
 // - Its shape is its own, never a calendar tap's (tap.ts): neither can be read as the other.
 // - The host may read only ACT_SAID of how it ended, which names neither. The fuller words (ACT_WHY) are the page's own.
 import { signWithDevice } from "./answer";
 import { canonical, hex, isPlainObject } from "./canonical";
 import { dayNumber, isDay } from "./sealed";
-import { markFits, type Thing } from "./life";
+import { markFits, NEXT_MAX, type Thing } from "./life";
 import { isText } from "./plain";
 import { shownOf } from "./tap";
 
@@ -90,7 +93,6 @@ export const ACT_WHY = {
 export type ActNo = keyof typeof ACT_WHY;
 
 // The next step once he did his: what he did stays in it where that fits, and is never cut.
-const NEXT_MAX = 90; // life.ts
 export const STEP_NEXT = "Cain works out what comes next.";
 const AFTER = "Cain works out what comes after: ";
 const afterStep = (did: string) => { const w = AFTER + did; return isText(w, NEXT_MAX) ? w : STEP_NEXT; };
@@ -99,7 +101,8 @@ export const unwritten = (next: unknown) => typeof next === "string" && (next ==
 
 // What the act changes: the fields to set, null for one that goes. `today` is the day in the list's time zone. An undo is
 // not judged here: only home knows what the thing was before. No fields: nothing to write, Cain only hears of it.
-export type ActSet = { [F in "who" | "when" | "back" | "next" | "mine" | "choice" | "end" | "ended"]?: string | null };
+export type ActSet = { [F in "who" | "whom" | "can" | "when" | "back" | "next" | "mine" | "choice" | "end" | "ended"]?: string | null };
+const CAINS = { who: "cain", whom: null } as const; // a thing that waits on nobody now
 export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: string): { no: ActNo } | { set: ActSet } {
   if (a.act === "back") return t.end === undefined && t.back === undefined && t.when !== "later" && t.when !== "parked" ? { no: "open" } : { set: { end: null, ended: null, back: null, when: "now" } };
   if (t.end !== undefined) return { no: "ended" };
@@ -107,9 +110,9 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (a.act === "step") {
     if (t.who === "cain") return { no: "his" };
     if (t.choice) return { no: "choose" };
-    return t.who !== "me" || t.next === undefined ? { no: "step" } : { set: { who: "cain", next: afterStep(t.next), mine: null } };
+    return t.who !== "me" || t.next === undefined || unwritten(t.next) ? { no: "step" } : { set: { ...CAINS, next: afterStep(t.next), mine: null, can: null } };
   }
-  if (a.act === "take") return t.who === "cain" ? { no: "his" } : t.can === undefined ? { no: "cant" } : { set: { who: "cain" } };
+  if (a.act === "take") return t.who === "cain" ? { no: "his" } : t.can === undefined ? { no: "cant" } : { set: CAINS };
   if (a.act === "later") {
     const day = a.day ?? "";
     if (!isDay(day) || day < today) return { no: "past" };
@@ -119,7 +122,7 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (a.act !== "pick" || !t.choice) return { no: "option" };
   if (a.pick === "none") return { set: {} };
   const o = t.choice.opts[Number(a.pick)];
-  return o ? { set: { who: "cain", next: o.t, choice: null, mine: null } } : { no: "option" };
+  return o ? { set: { ...CAINS, next: o.t, choice: null, mine: null, can: null } } : { no: "option" };
 }
 
 /**
