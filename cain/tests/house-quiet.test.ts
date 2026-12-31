@@ -1,0 +1,118 @@
+// His home's readings have stopped coming (link/house-quiet.ts), through the way in itself (house-in.ts). Made-up values only.
+import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { houseTick, readHouse, type SiteHouse } from "../rootfs/opt/cain/link/house";
+import { CORE, HOUSE_HEADER, HouseIn } from "../rootfs/opt/cain/link/house-in";
+import { HouseQuiet, LISTEN_MS, QUIET_ALARM_MS, quietLine, STEP_MS } from "../rootfs/opt/cain/link/house-quiet";
+
+const NOW = Date.parse("2027-01-05T19:05:00Z"), MIN = 60_000, KEY = "k".repeat(43), SINCE = "since Jan 5, 2:05\u202fPM".replace(/\s/g, " ");
+const iso = (t: number) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
+const OFF = "Home Assistant is off; its automation is off";
+
+// One App after another over the same note on disk. `up` moves time while it runs, `down` while it doesn't.
+function home(note?: string) {
+  const file = join(mkdtempSync(join(tmpdir(), "house-quiet-")), "heard"), s = { wall: NOW, t: 5e6, full: false, open: true, said: [] as string[], logs: [] as string[] };
+  if (note !== undefined) writeFileSync(file, note);
+  const start = () => {
+    const log = (l: string) => void s.logs.push(l), clock = { now: () => s.wall, steady: () => s.t, log };
+    const quiet = new HouseQuiet({ ...clock, tz: "America/New_York", read: () => readHouse(file), keep: (text) => { if (s.full) throw new Error("zebra"); writeFileSync(file, text); },
+      alarm: (c) => void s.said.push(c), clearAlarm: () => void s.said.push("back") });
+    const door = new HouseIn({ ...clock, key: () => KEY, take: () => quiet.heard() });
+    return { door, tick: houseTick({ look: () => {} } as unknown as SiteHouse, () => door, () => { if (!s.open) throw new Error("zebra"); }, log, quiet) };
+  };
+  let app = start();
+  const post = (o: { key?: string; path?: string } = {}) => app.door.handle(new Request(`http://app.example:8101${o.path ?? "/house"}`, { method: "POST", headers: { [HOUSE_HEADER]: o.key ?? KEY }, body: JSON.stringify({ v: 2, at: iso(s.wall), read: [] }) }), CORE);
+  const up = async (min: number, send?: { key?: string; path?: string }) => { for (let i = 0; i < min; i++) { if (send && i % 5 === 0) await post(send); app.tick(); s.wall += MIN; s.t += MIN; } app.tick(); };
+  return { s, file, post, up, down: (min: number) => { s.wall += min * MIN; s.t = 1000; app = start(); }, news: () => s.said.splice(0) };
+}
+
+test("an hour with no post taken is told once, with since when, and only the next one taken ends it, once", async () => {
+  const x = home(); await x.post(); await x.up(59); expect(x.news()).toEqual(["back"]);   // one from before a start would end here
+  await x.up(1); expect(x.news()).toEqual([`${SINCE}. Possible causes: ${OFF}`]);
+  await x.up(3 * 24 * 60); expect(x.news()).toEqual([]);
+  await x.up(60, { key: "x".repeat(43) }); await x.up(60, { path: "/" }); expect(x.news()).toEqual([]);
+  await x.post(); await x.up(1); expect(x.news()).toEqual(["back"]);
+  await x.up(60, {}); expect(x.news()).toEqual([]);
+});
+
+test("a house never set up is quiet, over restarts, wrong posts and a way in that is shut", async () => {
+  const x = home(); await x.up(300); x.down(600); await x.up(300, { key: "x".repeat(43) }); x.s.open = false; x.down(1); await x.up(300);
+  expect([x.news(), readHouse(x.file)]).toEqual([[], "there is none"]);
+});
+
+test("a restart of Home Assistant or its backup is no outage, with the App restarted in it or not", async () => {
+  const x = home(); await x.up(60, {}); x.news();
+  await x.up(25); await x.up(30, {}); await x.up(10); x.down(2); await x.up(25); await x.up(30, {});
+  expect(x.news()).toEqual(["back"]);   // the first taken after a start, which says nothing when none stands
+});
+
+test("a restart forgets no silence: it goes on from the last post, 5 minutes after a start at the earliest", async () => {
+  const x = home(); await x.post(); await x.up(40); x.news(); x.down(1); await x.up(18); expect(x.news()).toEqual([]);
+  await x.up(1); expect(x.news()).toEqual([`${SINCE}. Possible causes: ${OFF}`]);
+  // Told before a restart: it isn't over by one, nor by a look. It is raised again, which notice.sh says no second time.
+  x.down(1); await x.up(4); expect(x.news()).toEqual([]); await x.up(1); expect(x.news()).toEqual([`${SINCE}. Possible causes: ${OFF}`]);
+  x.down(1); await x.up(4); await x.post(); await x.up(1); expect(x.news()).toEqual(["back"]);
+  // The App itself down for a day took nothing: a home that sends again within 30 minutes was never silent.
+  x.down(24 * 60); await x.up(29); await x.post(); await x.up(1); expect(x.news()).toEqual(["back"]);
+});
+
+test("restarts every 20 minutes, or every 6, still raise it, and with a note that can't be read too", async () => {
+  for (const each of [20, 6]) for (const note of [undefined, "zebra"]) {
+    const x = home(note); if (!note) await x.post();
+    let n = 0; for (; n < 30 && !x.s.said.some((l) => l !== "back"); n++) { await x.up(each); x.down(2); }
+    expect(x.news().at(-1)).toBe(`${note ? "for over an hour" : SINCE}. Possible causes: ${OFF}`);
+    expect(n * (each + 2)).toBeLessThanOrEqual(120);
+  }
+});
+
+test("a nightly backup of 25 minutes raises nothing, night after night, with the App restarted in it at any minute", async () => {
+  for (let at = 0; at <= 25; at++) {
+    const x = home(); await x.up(30, {}); x.news();
+    for (let night = 0; night < 3; night++) { await x.up(at); x.down(2); await x.up(25 - at); await x.up(60, {}); }
+    expect(x.news().filter((l) => l !== "back")).toEqual([]);
+  }
+});
+
+test("the note is written with each post and at most twelve times more in a silence; one that fails is tried again each minute", async () => {
+  const x = home(), heard = () => readFileSync(x.file, "utf8"); await x.post(); expect(heard()).toBe("2027-01-05T19:05:00Z 0\n");
+  const seen = new Set<string>(); for (let i = 0; i < 300; i++) { await x.up(1); seen.add(heard()); }
+  expect([seen.size, heard()]).toEqual([13, "2027-01-05T19:05:00Z 60\n"]);
+  x.s.full = true; await x.post(); await x.up(3); expect(heard()).toContain("19:05:00Z 60"); x.s.full = false; await x.up(1);
+  expect(heard()).toBe(`${iso(NOW + 300 * MIN)} 3\n`);
+});
+
+test("the causes: refused while it still is, a wrong path or address only when one came since the last taken, or the App's own way in", async () => {
+  const x = home(), causes = () => x.news().at(-1)?.split(". ")[1];
+  await x.post({ path: "/" }); await x.post(); await x.up(60); expect(causes()).toBe(`Possible causes: ${OFF}`);
+  await x.post(); await x.up(60, { path: "/other" }); expect(causes()).toBe(`Possible causes: ${OFF}; they go to a wrong address or path`);
+  await x.post(); await x.up(5); await x.up(55, { key: "x".repeat(43) }); expect(causes()).toBe("Possible causes: what your home sends is refused");
+  // Refused, then a silence, then one stray refused post: that is silence, not a stream of refused ones.
+  await x.post(); await x.up(5); await x.up(25, { key: "x".repeat(43) }); await x.up(29); await x.post({ key: "x".repeat(43) }); await x.up(1); expect(causes()).toBe(`Possible causes: ${OFF}`);
+  await x.post(); await x.up(1); x.s.open = false; x.down(60); await x.up(30); expect(causes()).toBe("Cain's App can't take any right now");
+});
+
+test("a note that can't be read counts from this start; a clock set back neither hides a silence nor makes one", async () => {
+  const x = home("zebra"); await x.up(59); expect(x.news()).toEqual([]); await x.up(1); expect(x.news()).toEqual([`for over an hour. Possible causes: ${OFF}`]);
+  const y = home(iso(NOW + 9 * 3600_000)); await y.up(59); expect(y.news()).toEqual([]); await y.up(1); expect(y.news()).toEqual([`for over an hour. Possible causes: ${OFF}`]);
+  const z = home(); await z.post(); await z.up(5); z.news(); z.s.wall += 24 * 3600_000; await z.up(50); expect(z.news()).toEqual([]);
+});
+
+test("a note that can't be kept costs no post and is said once; nothing said holds an error's own words", async () => {
+  const x = home(); x.s.full = true; await x.post(); await x.up(5); await x.post(); await x.up(60);
+  expect([x.news().length, x.s.logs.length, x.s.logs.join().includes("zebra")]).toEqual([2, 1, false]);
+});
+
+test("the App: wired once, looked at even when the page couldn't be set up, and no word of it is cut", () => {
+  const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
+  for (const line of ["read: () => readHouse(`${DIR}/house-heard`)", "writeSecret(`${DIR}/house-heard`, text)", 'raiseAlarm(cause, capLog, "site-quiet")', 'clearAlarm(capLog, "sitequiet")'])
+    expect([line, main.split(line).length]).toEqual([line, 2]);
+  const did: unknown[] = []; houseTick(undefined, () => { throw new Error("zebra"); }, () => 0, () => {}, { look: (...a) => void did.push(a) })(); expect(did).toEqual([[false, null, 0]]);
+  expect([QUIET_ALARM_MS, LISTEN_MS, STEP_MS]).toEqual([60 * MIN, 30 * MIN, 5 * MIN]);
+  // notice.sh keeps 160 letters of a cause.
+  const longest = `since Dec 25, 12:05 PM. Possible causes: ${OFF}; they go to a wrong address or path`; expect(longest.length).toBeLessThan(160);
+  const text = Bun.spawnSync(["bash", join(import.meta.dir, "../rootfs/opt/cain/notice.sh"), "text", "site-quiet", longest]).stdout.toString();
+  expect(text).toBe(`Your home's readings have stopped coming\nYour site has had none ${longest}. Only the readings stop: the rest of your site goes on, and the earlier ones stay on it. You hear when they are back.\n`);
+  expect(quietLine("since then")).toStartWith("The App has taken no readings of his home since then.");
+});
