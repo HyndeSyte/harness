@@ -8,8 +8,9 @@ import { useAnswering } from "../answering";
 import { TEXT_MAX } from "../../../shared/talk";
 import { aged, directions, entries, eventAway, eventDrive, eventWhen, isStreet, late, opens, over } from "../calendar";
 import { useCalendar } from "../calendar-live";
-import { useNow } from "../data";
+import { useBoard, useNow } from "../data";
 import { gotLine, textProblem, type Line } from "../conversation";
+import { isTold, useLock } from "../lock";
 import { movedLine, whenLine } from "../model";
 import type { Board, Item } from "../snapshot";
 import { TapOffer } from "./TapOffer";
@@ -20,9 +21,10 @@ import { SetupCard } from "./Answer";
 import { Icon } from "./Icon";
 import { Chip } from "./Parts";
 import { Press } from "./Press";
+import { LockedRest } from "./Lock";
+import { SHEET_TITLE_ID } from "./Say";
 import { FontScale, T } from "./Text";
 
-export const SHEET_TITLE_ID = "sheet-title";
 
 export const CloseButton = forwardRef<HostInstance, { onClose: () => void }>(function CloseButton({ onClose }, ref) {
   const theme = useTheme();
@@ -153,12 +155,14 @@ export function ItemSheet({ item, board, now, onTalk }: { item: Item; board: Boa
 // loading, has no box key (nobox), or home hasn't confirmed its box key (registering), his words stay in the box,
 // the sheet says why, and Open Discord instead is its own tap. Only with no talk at all (copy: a snapshot with no
 // talk yet, or a browser that can't hold the keys) does Send copy and open Discord as before (onSend).
-export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefill?: string; onSend: (title: string | null, message: string) => void }) {
+export function TalkSheet({ item, prefill, onText, onSend }: { item: Item | null; prefill?: string; onText?: (text: string) => void; onSend: (title: string | null, message: string) => void }) {
   const theme = useTheme();
   const scale = useContext(FontScale);
   const talking = useTalking();
   const { id } = useAnswering();
+  const [lock, { board }] = [useLock(), useBoard()];
   const [text, setText] = useState(prefill ?? "");
+  useEffect(() => onText?.(text), [onText, text]);
   const [offer, setOffer] = useState(false);
   const [told, setTold] = useState<string | null>(null);
   const Input = Platform.OS === "web" ? TextInput : BottomSheetTextInput;
@@ -213,7 +217,7 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
         </T>
       )}
       {(mode === "ready" || mode === "registering") && talking.lines.length ? (
-        <Thread lines={talking.lines} onAgain={again} canAgain={mode === "ready" && !talking.busy} />
+        <Thread lines={talking.lines} items={lock === "open" ? null : (board?.items ?? [])} onAgain={again} canAgain={mode === "ready" && !talking.busy} />
       ) : null}
       <T variant="subhead" color={theme.muted} nativeID="talk-label" style={{ marginBottom: 6 }}>
         Your message
@@ -320,17 +324,23 @@ export function unavailableLine(mode: TalkMode, box: BoxState | null): string {
 // The conversation, oldest first: his lines on the right, Cain's on the left, each named for a screen reader;
 // a line this device can't open says so; a message on its way says where it stands, with Send again when it
 // didn't arrive.
-function Thread({ lines, onAgain, canAgain }: { lines: Line[]; onAgain: (nonce: string) => void; canAgain: boolean }) {
+// `items`: the board's, while the lock is shut. A line about anything but what they tell of openly has no name and no words.
+function Thread({ lines, items, onAgain, canAgain }: { lines: Line[]; items: readonly Item[] | null; onAgain: (nonce: string) => void; canAgain: boolean }) {
+  const kept = lines.map((l) => {
+    const about = l.kind === "closed" ? null : l.kind === "sent" ? l.sent.about : l.about;
+    return !!items && !!about && !isTold(about, items);
+  });
   return (
     <View role="list" aria-label="Your conversation with Cain" testID="talk-thread" style={styles.thread}>
-      {lines.map((l) => (
-        <ThreadLine key={l.kind === "sent" ? `sent-${l.sent.nonce}` : l.id} line={l} onAgain={onAgain} canAgain={canAgain} />
+      {lines.map((l, i) => (
+        <ThreadLine kept={kept[i]} key={l.kind === "sent" ? `sent-${l.sent.nonce}` : l.id} line={l} onAgain={onAgain} canAgain={canAgain} />
       ))}
+      {kept.includes(true) ? <LockedRest /> : null}
     </View>
   );
 }
 
-function ThreadLine({ line, onAgain, canAgain }: { line: Line; onAgain: (nonce: string) => void; canAgain: boolean }) {
+function ThreadLine({ line, kept, onAgain, canAgain }: { line: Line; kept: boolean; onAgain: (nonce: string) => void; canAgain: boolean }) {
   const theme = useTheme();
   if (line.kind === "closed") {
     return (
@@ -342,8 +352,8 @@ function ThreadLine({ line, onAgain, canAgain }: { line: Line; onAgain: (nonce: 
     );
   }
   const yours = line.kind === "sent" || line.from === "you";
-  const about = line.kind === "sent" ? line.sent.about : line.about;
-  const words = line.kind === "sent" ? line.sent.text : line.text;
+  const about = kept ? null : line.kind === "sent" ? line.sent.about : line.about;
+  const words = kept ? "About something that is locked." : line.kind === "sent" ? line.sent.text : line.text;
   const at = line.kind === "sent" ? line.sent.sent : line.at;
   const status = line.kind === "sent" ? line.status.text : line.got === null ? null : gotLine(line.got, line.late === true);
   const who = yours ? "You" : "Cain";
@@ -375,8 +385,8 @@ function ThreadLine({ line, onAgain, canAgain }: { line: Line; onAgain: (nonce: 
           {status}
         </T>
       ) : null}
-      {line.kind === "entry" && line.offer ? <TapOffer offer={line.offer} out={line.tapped} disabled={!canAgain} testID={`${id}-offer`} /> : null}
-      {line.kind === "sent" && line.status.again ? (
+      {line.kind === "entry" && line.offer && !kept ? <TapOffer offer={line.offer} out={line.tapped} disabled={!canAgain} testID={`${id}-offer`} /> : null}
+      {line.kind === "sent" && line.status.again && !kept ? (
         <Press onPress={() => onAgain(line.sent.nonce)} disabled={!canAgain} label="Send again" hint="Sends this message to Cain again" testID={`${id}-again`} style={[styles.again, { backgroundColor: theme.soft }]}>
           <T variant="subheadStrong">Send again</T>
         </Press>

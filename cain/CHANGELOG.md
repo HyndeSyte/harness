@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.49
+## 0.35.50
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,15 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.49
+
+- The pages of your new site are ready at home. Your site itself doesn't change with this update: that waits for your own yes.
+- The App checks your life list by the same rules as the new pages do.
+- This loosens one safeguard: some outside reviews can start that the spending guard refused before. A review is now held only when a reviewer it really needs is low, not when any reviewer is.
+- Work of every other kind is held exactly as before, and no spending limit changes.
+- A review that can't be finished within its own cost limit ends at once and says so. Before, it could wait up to a day for nothing.
+- If the record of what was spent is damaged, the guard now treats that as low and holds the work. Before, it read some damage as nothing spent.
 
 ## 0.35.48
 

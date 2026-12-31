@@ -7,8 +7,6 @@
 //
 // Every opening asks the network first, so a sign-in, a new version and the off switch
 // (scripts/make-sw.mjs --off) always reach him; the kept page answers only when the network doesn't.
-//
-// Alerts, when they are built, add their own "push" and "notificationclick" listeners here.
 
 // scripts/make-sw.mjs fills this line in dist after the web export.
 const SHELL = { version: "", scripts: [], files: {} };
@@ -110,6 +108,55 @@ async function open(e, signingIn) {
 
 // These names carry their content's hash: this build's own copy first, then the one before's.
 const file = async (req) => (await kept(req.url, CACHE)) ?? (await kept(req.url)) ?? (await within(LONG_MS, fetch(req))) ?? Response.error();
+
+// Alerts (surface/README.md, Alerts and Reminders). A push carries nothing. What it shows is worked out on this phone
+// (src/remind.ts, built in by scripts/make-sw.mjs between the two lines below): a question's fixed words, or a reminder
+// worded from the phone's own sealed copy of his calendar. Safari takes the permission back from a worker that shows
+// nothing for a push, so when that code fails or is slow, or its words can't be shown, the plain ones here are.
+// REMIND-BEGIN
+// REMIND-END
+const PLAIN = { title: "Something on your calendar is coming up. Open to see.", tag: "reminder", url: "/days" };
+const DECIDE_MS = 6000;
+const reminding = (what, ...a) => Promise.resolve().then(() => self.remind[what](...a)).catch(() => undefined);
+const show = (n) =>
+  Promise.resolve()
+    .then(() => self.registration.showNotification(n.title, { tag: n.tag, renotify: !n.quiet, icon: "/icons/icon-192.png", data: { url: n.url }, body: n.body, ...(n.quiet ? { silent: true } : null) }))
+    .then(() => true, () => false);
+async function pushed() {
+  const notes = (await within(DECIDE_MS, reminding("decide"))) ?? [];
+  const shown = [];
+  for (const n of notes) if (await show(n)) shown.push(n);
+  if (!shown.length) await show(PLAIN);
+  await within(STUCK_MS, reminding("noted", shown));
+}
+// One push at a time, so the second knows what the first showed. What was shown is said to the site after, by itself.
+let line = Promise.resolve();
+self.addEventListener("push", (e) => e.waitUntil((line = line.then(pushed, pushed)).then(() => reminding("say"))));
+// A tap opens the question, or the reminder's event: in the page already open, so nothing typed there is lost, or in a
+// new one.
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  e.waitUntil(toPage(e.notification.data?.url));
+});
+async function toPage(to = "/question") {
+  // Any page of the site, one this worker doesn't control yet included; never Access's own.
+  const open = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const page = open.find((c) => !new URL(c.url).pathname.startsWith("/cdn-cgi/"));
+  if (!page) return self.clients.openWindow(to);
+  const { port1, port2 } = new MessageChannel();
+  const taken = new Promise((done) => (port1.onmessage = () => done(true)));
+  page.postMessage(to === "/question" ? { question: true } : { go: to }, [port2]);
+  await page.focus().catch(() => {});
+  // A page that is still loading, or stuck, doesn't answer: it is sent there, or a new one opens when it can't be (a
+  // browser may have no navigate at all).
+  if (!(await within(STUCK_MS, taken))) await Promise.resolve().then(() => page.navigate(to)).catch(() => self.clients.openWindow(to));
+}
+// The page asks at each visit, and before it turns alerts on: the off switch and a worker from before alerts don't answer.
+self.addEventListener("message", (e) => {
+  if (e.data !== "alerts?") return;
+  e.ports[0]?.postMessage(true);
+  e.waitUntil(reminding("say"));
+});
 
 self.addEventListener("fetch", (e) => {
   const { method, mode, url } = e.request;

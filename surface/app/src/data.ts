@@ -186,6 +186,8 @@ export interface BoardState {
   condition: Condition;
   reason: Reason | null;
   refreshing: boolean;
+  // When this device last got a view from the site; a refresh that fails leaves it. Not known: none counts as fresh.
+  loadedAt?: number;
   now: Date;
   refresh: () => Promise<void>;
 }
@@ -206,7 +208,7 @@ export function useBoard(): BoardState {
   }, [refetch]);
   const board = q.data ?? null;
   const reason = q.error instanceof LoadError ? q.error.reason : q.error ? "unreadable" : null;
-  return { board, condition: conditionOf(board, reason, q.isPending && !q.error, lost, now), reason, refreshing: pulling, now, refresh };
+  return { board, condition: conditionOf(board, reason, q.isPending && !q.error, lost, now), reason, refreshing: pulling, loadedAt: q.dataUpdatedAt, now, refresh };
 }
 
 export function conditionOf(board: Board | null, reason: Reason | null, pending: boolean, deviceOffline: boolean, now: Date): Condition {

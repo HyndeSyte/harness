@@ -3,7 +3,7 @@
 // words exactly as he will.
 import type { Area, Move, Theme } from "../../shared/v4";
 import type { Board, Item, Reason } from "./snapshot";
-import { BIG_TEXT, WIDE_AT } from "./theme";
+import { isLocked, told } from "./lock";
 import { asOf, daysAgo, elapsedAgo, instant, madeWhen, word } from "./time";
 
 // The nine areas, in the fixed order of the tiles. Their places never move.
@@ -43,14 +43,6 @@ export const THEME_LABEL: Record<Theme, { title: string; about: string }> = {
   other: { title: "Other fixes", about: "Smaller fixes that don't fit the others." },
 };
 
-// Area tiles: three columns; two when text is large or the screen is narrow.
-export function tileColumns(width: number, fontScale: number): number {
-  return fontScale >= BIG_TEXT || Math.min(width, 440) < 360 ? 2 : 3;
-}
-
-// How many Next from Cain rows Home shows.
-export const NEXT_ON_HOME = 3;
-
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 // "one thing", "two things", "13 things".
 export const things = (n: number) => `${word(n)} thing${n === 1 ? "" : "s"}`;
@@ -59,6 +51,8 @@ export const things = (n: number) => `${word(n)} thing${n === 1 ? "" : "s"}`;
 // the hand-kept lines whose Move is "you", things to do rather than taps (needsYou). An item that also has a
 // live ask shows once, as the ask.
 export const liveAsks = (b: Board) => b.waiting ?? [];
+// A live ask's id: its Discord message's, the last part of its link.
+export const askId = (w: { link: string }) => w.link.split("/").pop()!;
 const asked = (b: Board) => new Set(liveAsks(b).map((w) => w.item).filter((x): x is string => !!x));
 export const needsYou = (b: Board) => {
   const live = asked(b);
@@ -66,7 +60,9 @@ export const needsYou = (b: Board) => {
 };
 // Rows past the ones sent (round 1 of review: waiting_more), shown as one line with a link to his DM.
 export const moreAsks = (b: Board) => (b.dmLink ? (b.waitingMore ?? 0) : 0);
-export const moreLine = (n: number) => `${cap(things(n))} more ${n === 1 ? "waits" : "wait"} on your tap in Discord.`;
+// Those as a share of all that need him, said after how many that is, so they are never heard as more on top.
+export const shareLine = (n: number, all: number) =>
+  n < all ? `${cap(word(n))} of them ${n === 1 ? "waits" : "wait"} in Discord.` : n === 1 ? "It is in Discord." : `${n === 2 ? "Both" : `All ${word(n)}`} are in Discord.`;
 // How many things need him: the live asks (those past the rows sent too) and the things to do.
 export const needCount = (b: Board) => liveAsks(b).length + moreAsks(b) + needsYou(b).length;
 // Dec 18 ("I cannot prove the status"): an item is moving only with proof, a recorded step (a note, a
@@ -120,11 +116,16 @@ export function movedLine(b: Board, i: Item, now?: Date): string {
 }
 // Moving: doesn't need him and moved in the last three days, in the order shown.
 export const inMotion = (b: Board) => b.items.filter((i) => isMoving(b, i));
+// The same in few words, for a row of one line: when it last moved, and only for one that has stood still for three days.
+export const agoOf = (b: Board, i: Item) => {
+  const ms = movedAgoMs(b, i);
+  return ms === null ? null : elapsedAgo(ms);
+};
+export const idleFor = (b: Board, i: Item) => (proofOf(b, i) === "idle" ? (agoOf(b, i)?.replace(/ ago$/, "") ?? null) : null);
 // Whether an item's last step can't be told: none, unreadable, or dated past the allowance.
 const unproven = (b: Board, i: Item) => ["future", "unknown"].includes(proofOf(b, i));
-// Can't be checked: doesn't need him and its last step can't be told, parked ones included (a parked one
-// keeps its Parked chip, listed here). Home counts the same items as unknown (unknownCount), so Home and
-// In motion agree on one board.
+// Doesn't need him and its last step can't be told, parked ones included (a parked one keeps its Parked chip). In motion
+// lists Cain's own of these (workingOn's unknown, the ones Cain's page counts) as can't be checked, and the rest apart.
 export const isUnchecked = (b: Board, i: Item) => i.move !== "you" && unproven(b, i);
 export const unchecked = (b: Board) => b.items.filter((i) => isUnchecked(b, i));
 // Not moving: doesn't need him, and is parked with its last step known, or known to have sat over three
@@ -134,11 +135,10 @@ export const notMoving = (b: Board) => b.items.filter((i) => i.move !== "you" &&
 // sit; it is still listed under Not moving with its proof line, but it raises no alarm.
 export const stalled = (b: Board) => notMoving(b).filter((i) => i.move !== "parked");
 // Dec 20: a parked item whose last step can't be told keeps its Parked chip (with "Last move can't be
-// checked"), but it is counted with the unknown ones and listed under Can't be checked, never as parked:
+// checked"), but it is counted with the unknown ones and listed with them, never as parked:
 // its history is not known.
 const parkedCount = (b: Board) => b.items.filter((i) => i.move === "parked" && !unproven(b, i)).length;
-// Every item that isn't his move and whose last step can't be told, parked ones included: exactly the rows
-// In motion lists under Can't be checked.
+// Every item that isn't his move and whose last step can't be told, parked ones included.
 export const unknownCount = (b: Board) => unchecked(b).length;
 // A count said in a word up to twelve, past that "many", as the asks line never counts a long list out.
 const countWord = (n: number) => (n > 12 ? "many" : word(n));
@@ -165,12 +165,21 @@ export const motionEmpty = (b: Board) => {
   const parkedMoved = b.items.some((i) => i.move === "parked" && proofOf(b, i) === "moved");
   return `Nothing ${parkedMoved ? "that isn't parked " : ""}${unknownCount(b) ? "is known to have" : "has"} moved in the three days before this update.`;
 };
-// What Cain will bring him next: his own items, outside Dry dock (Cain's own work), the moving ones
-// first; an idle one is drawn as Not moving, never as "Cain's on it".
-export const nextFromCain = (b: Board) => {
-  const his = b.items.filter((i) => i.move === "cain" && i.area !== "dock");
-  return [...his.filter((i) => isMoving(b, i)), ...his.filter((i) => !isMoving(b, i))].slice(0, NEXT_ON_HOME);
+// What Cain is really working on (his by its Move, with a step in the last three days) and what waits: the rest that
+// isn't parked, Cain's own that stand still first, then the longest unmoved. One of Cain's whose last step can't be told
+// is in neither, and said to be so. His own move, or one with a live ask, is under his questions and in none.
+export const workingOn = (b: Board) => {
+  const live = asked(b);
+  const rest = b.items.filter((i) => i.move !== "you" && i.move !== "parked" && !live.has(i.id));
+  const on = (i: Item) => i.move === "cain" && isMoving(b, i);
+  const unknown = (i: Item) => i.move === "cain" && unproven(b, i);
+  const moved = (i: Item) => (unproven(b, i) ? Infinity : instant(i.last_moved));
+  const waiting = rest.filter((i) => !on(i) && !unknown(i)).sort((x, y) => +(y.move === "cain") - +(x.move === "cain") || (moved(x) === moved(y) ? 0 : moved(x) - moved(y)));
+  return { working: rest.filter(on), waiting, unknown: rest.filter(unknown) };
 };
+// Whether what the board says a waiting one waits for holds: it is known to wait (queued, or idle for three days) and the
+// words were written since it last moved. The words come only from lock.ts (told).
+export const waitKnown = (b: Board, i: Item) => i.fresh && (i.move === "queued" || proofOf(b, i) === "idle");
 // The Roadmap: every item that isn't his move, each in exactly one of three. Next and Later run oldest first
 // by the age each row shows (ageLine: the day he asked, else since), a tie by code number, one with neither last.
 export function roadmap(b: Board): { moving: Item[]; next: Item[]; later: Item[] } {
@@ -208,7 +217,7 @@ export function roadmapLine(b: Board, now: Date): string {
 // What the Roadmap counts but doesn't list.
 export const needsLine = (b: Board) => {
   const n = needCount(b);
-  return n ? `${cap(things(n))} ${n === 1 ? "needs" : "need"} you, up top on Home.` : null;
+  return n ? `${cap(things(n))} ${n === 1 ? "needs you. It is" : "need you. They are"} on Today.` : null;
 };
 export const fixesLine = (b: Board) => {
   const n = fixesTotal(b);
@@ -280,17 +289,6 @@ export function stateLine(b: Board, now?: Date): string {
 
 // How many Needs you cards Home shows in full; past that, one "Show all N" row.
 export const CARDS_ON_HOME = 3;
-
-// Home's layout from the content width Screen gives it (contentWidth): on a desktop (WIDE_AT and up) two
-// columns, what needs him on the left and the rest on the right, SPLIT_GAP apart; the tiles fill their column.
-export const SPLIT_GAP = 40;
-export function homeLayout(window: number, content: number, fontScale: number) {
-  const twoUp = window >= WIDE_AT;
-  const side = twoUp ? Math.floor((content - SPLIT_GAP) * 0.44) : content;
-  const main = twoUp ? content - SPLIT_GAP - side : content;
-  const cols = tileColumns(side, fontScale);
-  return { twoUp, main, side, cols, tileW: Math.floor((side - 8 * (cols - 1)) / cols) };
-}
 
 // The In motion row on Home: how many are moving, how many stand still ("more" only beside some that
 // move), how many can't be checked, how many are parked, and rows still being written up in neutral words.
@@ -372,7 +370,8 @@ export const fixesTotal = (b: Board) => b.themes.reduce((n, t) => n + t.count, 0
 
 // One area tile: its one line, how a screen reader says it, whether it needs him (the dot), and whether
 // it is quiet (nothing in it).
-export function tile(b: Board, area: Area): { line: string; spoken: string; needsYou: boolean; quiet: boolean } {
+export function tile(b: Board, area: Area, open = false): { line: string; spoken: string; needsYou: boolean; quiet: boolean } {
+  if (isLocked(area) && !open) return { line: "Locked", spoken: "locked", needsYou: false, quiet: true };
   const its = inArea(b, area);
   const you = its.some((i) => i.move === "you");
   if (area === "dock") {
@@ -386,11 +385,14 @@ export function tile(b: Board, area: Area): { line: string; spoken: string; need
   }
   if (you) return { line: "Needs you", spoken: "needs you", needsYou: true, quiet: false };
   if (!its.length) return { line: "Nothing open", spoken: "nothing open", needsYou: false, quiet: true };
-  if (its.length === 1) return { line: its[0].title, spoken: its[0].title, needsYou: false, quiet: false };
+  if (its.length === 1) {
+    const { title } = told(its[0], open);
+    return { line: title, spoken: title, needsYou: false, quiet: false };
+  }
   return { line: `${its.length} things`, spoken: `${its.length} things`, needsYou: false, quiet: false };
 }
 
-export const tileLabel = (b: Board, area: Area) => `${areaName(area)}, ${tile(b, area).spoken}`;
+export const tileLabel = (b: Board, area: Area, open = false) => `${areaName(area)}, ${tile(b, area, open).spoken}`;
 
 // The line under an area's title.
 export function areaSub(b: Board, area: Area): string {

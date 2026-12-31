@@ -1,9 +1,11 @@
 import { useLocalSearchParams } from "expo-router";
 import { StyleSheet, View } from "react-native";
+import { LockedPage } from "../../components/Lock";
 import { Card, Empty, IdeaRow, ItemRow, List, Section } from "../../components/Parts";
 import { Screen } from "../../components/Screen";
 import { T } from "../../components/Text";
 import { useBoard } from "../../data";
+import { isLocked, useLock } from "../../lock";
 import { areaName, areaSub, dockSub, fixesTotal, inArea, isArea, laterNotes, THEME_LABEL, themeCount, themeCountSpoken } from "../../model";
 import type { Area, Board } from "../../snapshot";
 import { useSheet } from "../../sheet";
@@ -15,6 +17,8 @@ export default function AreaScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const state = useBoard();
   const { openItem } = useSheet();
+  const lock = useLock();
+  if (isLocked(id) && lock !== "open") return <LockedPage testID={`area-${id}`} />;
   if (!isArea(id)) {
     return (
       <Screen state={state} barTitle="Areas" heading={() => "There is no area by that name."} testID="no-area">

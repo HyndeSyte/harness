@@ -1,0 +1,179 @@
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useState, type ReactNode } from "react";
+import { StyleSheet, View } from "react-native";
+import { todayAt } from "../../calendar";
+import { Block, Dot, Jobs, Key, Row } from "../../components/Lane";
+import { LockedPage, LockedSums } from "../../components/Lock";
+import { NoList, OldList } from "../../components/NoList";
+import { Head, OpenRow, Page, useContent } from "../../components/Page";
+import { Say } from "../../components/Say";
+import { useNow } from "../../data";
+import { useGoThing } from "../../go";
+import { AREA_NAMES, dutiesLine, lanes, thingLine, type Lane, type One } from "../../life";
+import { useThings } from "../../life-now";
+import { isLocked, useLock } from "../../lock";
+import { useLook } from "../../look";
+import { costLine, moneyOf, type Job, type Money } from "../../sums";
+import { asideOf, PART_NOTE, columns, columnsSpoken, isPart, partHead } from "../../part";
+
+// One part of his life: how much is his, when it is for, the next thing, and the rest a tap down. All eight have this one
+// shape. Health is named here and nowhere before it, and only once the lock is open (src/lock.ts).
+export default function Part() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const now = useNow();
+  const { live, things } = useThings(true);
+  const lock = useLock();
+  if (isLocked(id) && lock !== "open") return <LockedPage testID="part" />;
+  if (!live.body || !things) return <NoList live={live} name="Opening" testID="part" />;
+  const today = todayAt(live.body, now);
+  const lane = isPart(id, lanes(things, live.body.duties, today));
+  if (!lane) return <Page finding="There is no part by that name" testID="part">{null}</Page>;
+  const head = partHead(lane);
+  return (
+    <Page finding={head.finding} sub={head.sub} testID="part">
+      <OldList live={live} body={live.body} now={now} />
+      <Whole key={lane.a} lane={lane} money={lane.a === "money" ? moneyOf(things, today) : null} short={[...(lane.a === "money" ? things.filter((t) => t.a !== "health") : things.filter((t) => t.a === lane.a)), ...lane.duties]} today={today} />
+    </Page>
+  );
+}
+
+export const FEW = 5; // how many of his show before the rest is a tap away
+// short: what may be here without the rest of it. On the money page that is every part but health, since a cost can stand in any.
+function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null; short: readonly (One | Job)[]; today: string }) {
+  const look = useLook();
+  const router = useRouter();
+  const goThing = useGoThing();
+  const { two } = useContent();
+  const [all, setAll] = useState(false);
+  const [shown, setShown] = useState<readonly string[]>(lane.his.length ? [] : ["cain", "jobs"]);
+  // What stands under a name of its own on the money page isn't said again below.
+  const told = new Set(money ? [...money.choose, ...money.dated, ...money.costs] : []);
+  const [his, waits, cain] = [lane.his, lane.waits, lane.cain].map((l) => l.filter((t) => !told.has(t)));
+  const [next, rest] = money ? [undefined, his] : [his[0], his.slice(1)];
+  const some = all || rest.length <= FEW + 1 ? rest : rest.slice(0, FEW);
+  const rows = (list: readonly One[], more = false) => list.map((t, i) => <Row key={t.k} t={t} today={today} onThing={goThing} last={!more && i === list.length - 1} />);
+  // With nothing of his to show, what Cain has and what stands every week are the page, so they start open.
+  const fold = (id: string, name: string, inside: ReactNode, under?: string | null) => {
+    const on = shown.includes(id);
+    return (
+      <View key={id}>
+        <OpenRow name={name} under={under} line={on ? "Hide" : "Show"} label={[name, under].filter(Boolean).join(", ")} expanded={on} last onPress={() => setShown(on ? shown.filter((x) => x !== id) : [...shown, id])} testID={`fold-${id}`} />
+        {on ? <View style={styles.inner}>{inside}</View> : null}
+      </View>
+    );
+  };
+  const note = PART_NOTE[lane.a];
+  const open = lane.his.length + lane.cain.length + lane.waits.length > 0;
+  const kept: ReactNode[] = [
+    lane.aside.length ? <OpenRow key="aside" name={`Set aside: ${lane.aside.length}`} under={asideOf([lane], lane.a, today).look} last onPress={() => router.push(`/aside/${lane.a}`)} testID="aside" /> : null,
+    lane.ended.length ? fold("ended", `Done or let go: ${lane.ended.length}`, rows(lane.ended)) : null,
+  ].filter(Boolean);
+  const priced = (name: string, list: readonly One[], id: string, dot = false) =>
+    list.length ? (
+      <View testID={id}>
+        <Head>{name}</Head>
+        {list.map((t, i) => (
+          <OpenRow key={t.k} name={t.t} under={[id === "costs" && t.a !== lane.a ? AREA_NAMES[t.a] : thingLine(t, today), costLine(t)].filter(Boolean).join(". ").replace(/\.\. /g, ". ")} mark={dot ? <Dot a={t.a} /> : null} last={i === list.length - 1} onPress={() => goThing(t)} testID={`${id}-${i}`} />
+        ))}
+      </View>
+    ) : null;
+  const picture = open ? <When lane={lane} today={today} /> : null;
+  const asks = (
+    <View>
+      {money ? priced("To decide", money.choose, "choose") : null}
+      {money ? priced("Bills and other days", money.dated, "dated") : null}
+      {next ? (
+        <View testID="next">
+          <Head>Next</Head>
+          {rows([next])}
+        </View>
+      ) : null}
+      {rest.length ? (
+        <View testID="also">
+          <Head>Also yours</Head>
+          {rows(some, some.length < rest.length)}
+          {some.length < rest.length ? <OpenRow name={`${rest.length - some.length} more of yours`} last onPress={() => setAll(true)} testID="more" /> : null}
+        </View>
+      ) : null}
+      {waits.length ? (
+        <View testID="waits">
+          <Head>Waiting on someone</Head>
+          {rows(waits)}
+        </View>
+      ) : null}
+      {cain.length ? <View style={styles.gap}>{fold("cain", !money ? `Cain is moving ${cain.length}` : cain.length < lane.cain.length ? "The rest of what Cain is moving" : "What Cain is moving", rows(cain))}</View> : null}
+      {money ? priced("What else has a cost", money.costs, "costs", true) : null}
+      <LockedSums of={short} />
+    </View>
+  );
+  const stands = (
+    <View>
+      {lane.duties.length ? <View style={styles.gap}>{fold("jobs", dutiesLine(lane)!, <Jobs duties={lane.duties} />, lane.duties.some((d) => d.sure) ? null : `${lane.duties.length === 1 ? "Not" : "None"} confirmed yet`)}</View> : null}
+      {kept.length ? (
+        <View testID="kept">
+          <Head>Set aside or done</Head>
+          {kept}
+        </View>
+      ) : null}
+      {note ? (
+        <Say as="quiet" color={look.mute} style={styles.gap} testID="part-note">
+          {note}
+        </Say>
+      ) : null}
+    </View>
+  );
+  if (!two)
+    return (
+      <View>
+        {picture}
+        {asks}
+        {stands}
+      </View>
+    );
+  // Nothing open: what stands every week and what is kept is all there is, so it takes the left alone.
+  return (
+    <View style={styles.split}>
+      <View style={styles.col}>
+        {picture}
+        {stands}
+      </View>
+      <View style={styles.col}>{asks}</View>
+    </View>
+  );
+}
+
+function When({ lane, today }: { lane: Lane; today: string }) {
+  const look = useLook();
+  const cols = columns(lane, today);
+  return (
+    <View testID="when">
+      <Key />
+      <View role="img" aria-label={columnsSpoken(cols)} style={styles.when}>
+        {cols.map((c) => (
+          <View key={c.id} style={styles.time} testID={`when-${c.id}`}>
+            <View style={[styles.stack, { borderColor: look.edge }]}>
+              {c.marks.map((m, i) => (
+                <Block key={i} mark={m} color={look.area[lane.a]} />
+              ))}
+            </View>
+            <Say as="small" color={look.mute} style={styles.under}>
+              {c.under}
+            </Say>
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  split: { flexDirection: "row", alignItems: "flex-start", gap: 56 },
+  col: { flex: 1 },
+  gap: { marginTop: 14 },
+  inner: { paddingLeft: 14 },
+  when: { flexDirection: "row", gap: 8, minHeight: 96 },
+  time: { flex: 1, justifyContent: "flex-end" },
+  // Blocks stand on the line, the first at the bottom.
+  stack: { flexGrow: 1, flexDirection: "row", flexWrap: "wrap-reverse", alignContent: "flex-start", justifyContent: "center", gap: 4, borderBottomWidth: 1.5, paddingBottom: 6 },
+  under: { textAlign: "center", marginTop: 5 },
+});
