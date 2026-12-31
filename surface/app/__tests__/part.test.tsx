@@ -73,7 +73,7 @@ test("all eight have the page, and one with nothing of his opens on what Cain ha
   await act(async () => unlock(async () => true));
   for (const l of rows) {
     show("part", l.a);
-    expect(text("finding").startsWith(`${l.name}: `)).toBe(true);
+    expect(text("finding").startsWith(l.a === "health" ? l.name : `${l.name}: `)).toBe(true);
     cleanup();
   }
   show("part", "cain");
@@ -113,7 +113,7 @@ test("what is set aside: a last day that comes first, then what comes back, then
   cleanup();
   await act(async () => unlock(async () => true));
   show("aside", "health");
-  expect(text("finding")).toBe("Health: one set aside");
+  expect(text("finding")).toBe("Health and fitness: one set aside");
   expect(screen.getByText("New glasses")).toBeTruthy();
   expect(screen.queryByTestId("chips")).toBeNull();
 });

@@ -21,16 +21,41 @@ export function Note({ text, name, busy, onPress }: { text: string; name: string
   );
 }
 // name: what the page is called while its list opens. words: what the list is, when it isn't his open things.
-export function NoList({ live, name, words = LIST, testID, children }: { live: Live<unknown>; words?: typeof LIST; name: string; testID: string; children?: ReactNode }) {
-  const { state, reason, offline } = live;
-  const missed = reason && reason !== "signin" ? words.missed[reason] : null;
-  const why = state === "none" ? `${offline ? FAILED.offline : (missed ?? words.late)} ${AGAIN}` : null;
+type Without = { live: Live<unknown>; words?: typeof LIST; name: string };
+export function NoList({ testID, children, ...a }: Without & { testID: string; children?: ReactNode }) {
+  const { finding, sub, note } = without(a);
   return (
-    <Page finding={state === "opening" ? name : state === "clock" ? CLOCK_WRONG : words.none} sub={state === "off" || state === "none" ? null : words.why[state]} testID={testID}>
-      {reason === "signin" ? <Note text="Your sign-in ran out." name="Sign in again" onPress={reloadPage} /> : why ? <Note text={why} name="Try again" busy={live.busy} onPress={() => void live.refresh()} /> : null}
+    <Page finding={finding} sub={sub} testID={testID}>
+      {note}
       {children}
     </Page>
   );
+}
+// The same under what a page shows without the list.
+export function NoListBlock(a: Without) {
+  const look = useLook();
+  const { finding, sub, note } = without(a);
+  return (
+    <View testID="no-list">
+      <Say as="strong">{finding}</Say>
+      {sub ? (
+        <Say as="quiet" color={look.mute}>
+          {sub}
+        </Say>
+      ) : null}
+      {note}
+    </View>
+  );
+}
+function without({ live, name, words = LIST }: Without) {
+  const { state, reason, offline } = live;
+  const missed = reason && reason !== "signin" ? words.missed[reason] : null;
+  const why = state === "none" ? `${offline ? FAILED.offline : (missed ?? words.late)} ${AGAIN}` : null;
+  return {
+    finding: state === "opening" ? name : state === "clock" ? CLOCK_WRONG : words.none,
+    sub: state === "off" || state === "none" ? null : words.why[state],
+    note: reason === "signin" ? <Note text="Your sign-in ran out." name="Sign in again" onPress={reloadPage} /> : why ? <Note text={why} name="Try again" busy={live.busy} onPress={() => void live.refresh()} /> : null,
+  };
 }
 // A list on the device that is old, or whose newer one couldn't be had.
 export function OldList({ live, body, now, words = LIST }: { live: Live<unknown>; body: { made: string }; now: Date; words?: typeof LIST }) {

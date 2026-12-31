@@ -130,7 +130,7 @@ describe("Load", () => {
   test("the day beside a row is his, never Cain's, and health's is never in what its row says", () => {
     const [, , farm, , , health] = lanes([thing("a", { who: "cain", by: "2027-03-12" }), thing("b", { a: "health", t: "Blood test", by: "2027-03-12" })], [{ a: "health", t: "Refill", how: "monthly" }], TODAY);
     expect(farm.near).toBeNull();
-    expect(laneSpoken(health, TODAY)).toBe("Health. One yours. One regular job");
+    expect(laneSpoken(health, TODAY)).toBe("Health and fitness. One yours. One regular job");
   });
   test("counts beside each other are all words, or all figures once one is past twelve", () => {
     const many = Array.from({ length: 13 }, (_, i) => thing(`c${i}`, { who: "cain" }));

@@ -283,7 +283,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
             </Fold>
           ) : null}
           {odd.list.length ? null : unknown}
-          <OpenRow name="Health" line="On its own page" onPress={() => router.push("/part/health")} testID="health" />
+          <OpenRow name="Health and fitness" line="On its own page" onPress={() => router.push("/part/health")} testID="health" />
           {all.length ? (
             <Fold id="backs" name={`${Cap(nBack)} set aside, ${all.length === 1 ? "back" : "first back"} ${onDay(all[0].back!, today)}`} open={open} flip={flip}>
               {backs.map((t, i) => row(`back-${i}`, t, onDay(t.back!, today), restLine(t)))}
