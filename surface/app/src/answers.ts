@@ -9,6 +9,7 @@ import {
   BATCH_MAX,
   BODY_MAX,
   BROWSERS,
+  deviceLabel,
   bytesOf,
   CLOCK_SKEW_MS,
   NONCE_KEEP_MS,
@@ -59,6 +60,11 @@ export function isComputer(ua: string, touchPoints = 0): boolean {
   const s = systemOf(ua, touchPoints);
   return s === "Windows" || ((s === "Mac" || s === "Linux") && touchPoints === 0);
 }
+
+// Whether his own list calls this device a computer: the label home built in the shared words, which he saw when he tapped Add
+// it. It proves he added a device by that name, so a phone or tablet he added as one doesn't pass later by calling itself a
+// computer. It doesn't prove what the machine is: one that already hid what it was when he set it up has that name too.
+export const isComputerLabel = (label: string) => BROWSERS.some((b) => (["Windows", "Mac", "Linux"] satisfies System[]).some((s) => label === deviceLabel(b, s)));
 
 // The browser, from the user agent. Chrome, Edge and Firefox on iPhone carry their own marks (CriOS, EdgiOS,
 // FxiOS); Safari's site on the Home Screen drops "Safari/" from its agent, so on iPhone or iPad a plain

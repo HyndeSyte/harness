@@ -23,7 +23,7 @@ import Area from "../src/app/area/[id]";
 import AsidePage from "../src/app/aside/[id]";
 import Decide from "../src/app/decide/[k]";
 import Part from "../src/app/part/[id]";
-import { LockWatch } from "../src/components/Lock";
+import { LockWatch, lockWords } from "../src/components/Lock";
 import { ThingSheet } from "../src/components/Thing";
 import { SheetProvider, useSheet } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -276,7 +276,7 @@ describe("a phone: one yes until 4:00 AM", () => {
     wait(3 * 3600_000);
     turn("visible");
     expect(locked()).toBe(false);
-    expect(JSON.parse(localStorage.getItem(LOCK_KEY)!)).toEqual({ at: NINE.getTime(), device: "one", passkey: "pass" });
+    expect(JSON.parse(localStorage.getItem(LOCK_KEY)!)).toEqual({ at: NINE.getTime(), seen: Date.now(), device: "one", passkey: "pass" });
     mockDoor.prove = jest.fn(async () => true);
     reload();
     expect(locked()).toBe(false);
@@ -358,7 +358,7 @@ describe("a phone: one yes until 4:00 AM", () => {
     expect(locked()).toBe(true);
   });
   const at = NINE.getTime();
-  const said = (o: object) => JSON.stringify({ at, device: "one", passkey: "pass", ...o });
+  const said = (o: object) => JSON.stringify({ at, seen: at, device: "one", passkey: "pass", ...o });
   test.each<[string, string]>([
     ["not JSON", "{"],
     ["nothing", "null"],
@@ -369,14 +369,17 @@ describe("a phone: one yes until 4:00 AM", () => {
     ["no passkey", said({ passkey: undefined })],
     ["a time to come", said({ at: at + 65_001 })],
     ["the day before", said({ at: at - DAY_MS })],
-  ])("what is stored is %s: shut, and it is thrown away", (_, stored) => {
+    ["never seen", said({ seen: undefined })],
+  ])("what is stored is %s: shut, and it is thrown away when it was this device's", (_, stored) => {
     clock(at + 60_000);
     mockDoor = { phase: "ready", lock: PHONE, prove: async () => true };
     localStorage.setItem(LOCK_KEY, stored);
     show("area");
     expect(locked()).toBe(true);
     nothing();
-    expect(localStorage.getItem(LOCK_KEY)).toBeNull();
+    // Another tab's, with a newer passkey, isn't this one's to throw away.
+    const own = /"one","passkey":"pass"/.test(stored);
+    expect(localStorage.getItem(LOCK_KEY)).toBe(own ? null : stored);
   });
   test("a store that can't be read or written: open for this visit after a yes, and shut at 4:00 AM all the same", async () => {
     const no = () => {
@@ -429,12 +432,13 @@ describe("a phone: one yes until 4:00 AM", () => {
     expect(locked()).toBe(false);
   });
 });
-test("a device already off his list when the site is opened: what is kept is thrown away", () => {
+test("no passkey here when the site is opened: what is kept opens nothing, and is left for whose it is", () => {
   clock(NINE);
-  localStorage.setItem(LOCK_KEY, JSON.stringify({ at: NINE.getTime(), device: "one", passkey: "pass" }));
+  const kept = JSON.stringify({ at: NINE.getTime(), seen: NINE.getTime(), device: "one", passkey: "pass" });
+  localStorage.setItem(LOCK_KEY, kept);
   mockDoor = { phase: "none", lock: null, prove: null };
   show("area");
-  expect([locked(), localStorage.getItem(LOCK_KEY)]).toEqual([true, null]);
+  expect([locked(), localStorage.getItem(LOCK_KEY)]).toEqual([true, kept]);
 });
 test("a request the phone dropped without an answer ends on the way back, once past its own time; its late yes opens nothing", async () => {
   clock(NINE);
@@ -454,6 +458,115 @@ test("a request the phone dropped without an answer ends on the way back, once p
   await press();
   await act(async () => say(true));
   expect(locked()).toBe(false);
+});
+describe("an answer that comes late", () => {
+  const T = NINE.getTime();
+  const off = () => (screen.getByTestId("unlock") as HTMLButtonElement).disabled;
+  let say = (_: boolean) => {};
+  beforeEach(async () => {
+    clock(NINE);
+    mockDoor = { phase: "ready", lock: PHONE, prove: () => new Promise((r) => (say = r)) };
+    show("area");
+    await press();
+  });
+  // The page was frozen: no timer ran and nothing told it so.
+  test.each([["just in time", 119_999, false], ["two minutes on", 120_000, true], ["the clock put right", -5000, false], ["the clock set back", -5001, true]])("%s", async (_, by, shuts) => {
+    jest.setSystemTime(T + by);
+    await act(async () => say(true));
+    expect([locked(), localStorage.getItem(LOCK_KEY) === null]).toEqual([shuts, shuts]);
+  });
+  test("by the steady clock alone it is late too", async () => {
+    jest.spyOn(performance, "now").mockReturnValue(performance.now() + 120_000);
+    await act(async () => say(true));
+    jest.restoreAllMocks();
+    expect([locked(), localStorage.getItem(LOCK_KEY)]).toEqual([true, null]);
+  });
+  test("in view, one never answered ends by itself after two minutes; a no or another device ends its timer", async () => {
+    wait(119_999);
+    expect(off()).toBe(true);
+    wait(1);
+    expect(off()).toBe(false);
+    for (const end of [() => say(false), () => hold({ ...PHONE, device: "two" })]) {
+      await press();
+      const n = jest.getTimerCount();
+      await act(async () => end());
+      expect(jest.getTimerCount()).toBe(n - 1);
+    }
+  });
+});
+describe("a page that slept in full view", () => {
+  // None of these bubbles here, so only a listener that comes before the page's own hears those on the body.
+  test.each([["focus", window], ["pageshow", window], ["online", window], ["resume", document], ["pointerdown", document.body], ["touchstart", document.body], ["keydown", document.body]] as [string, EventTarget][])("%s after 4:00 AM shuts it, and before then doesn't", async (name, at) => {
+    await phone();
+    const wake = () => act(() => void at.dispatchEvent(name === "keydown" ? new KeyboardEvent(name, { key: "a" }) : new Event(name)));
+    jest.setSystemTime(FOUR - 1);
+    wake();
+    expect(locked()).toBe(false);
+    jest.setSystemTime(FOUR);
+    wake();
+    expect(locked()).toBe(true);
+  });
+  test("it shuts at the end of whichever clock comes first, to the moment", async () => {
+    await phone(new Date(NINE.getTime() + 7000));
+    wait(3600_000);
+    jest.setSystemTime(NINE.getTime() + 60_000);
+    wait(18 * 3600_000 - 7001);
+    expect(locked()).toBe(false);
+    wait(1);
+    expect(locked()).toBe(true);
+  });
+});
+test("a yes a moment ahead of the clock doesn't cross 4:00 AM, stored or in the page", async () => {
+  await phone(new Date(FOUR + 1000));
+  const kept = localStorage.getItem(LOCK_KEY)!;
+  jest.setSystemTime(FOUR);
+  turn("visible");
+  expect(locked()).toBe(false);
+  jest.setSystemTime(FOUR - 1);
+  turn("visible");
+  expect(locked()).toBe(true);
+  localStorage.setItem(LOCK_KEY, kept);
+  reload();
+  expect(locked()).toBe(true);
+});
+describe("the latest time the clock has shown", () => {
+  test.each([["hours", 3600_000, true], ["a few minutes, as a phone puts it right", 600_000, false]])("set back by %s and loaded again", async (_, by, shuts) => {
+    await phone();
+    jest.setSystemTime(NINE.getTime() + 13 * 3600_000);
+    turn("hidden");
+    jest.setSystemTime(Date.now() - by);
+    seen = "visible";
+    reload();
+    expect(locked()).toBe(shuts);
+  });
+  test("it is written once a minute at most", async () => {
+    await phone();
+    const set = jest.spyOn(Storage.prototype, "setItem");
+    wait(10 * 60_000);
+    expect(set).toHaveBeenCalledTimes(10);
+    set.mockRestore();
+  });
+});
+test("a yes in another tab opens this one at once, asking or not, even one earlier than this tab's that ran out", async () => {
+  clock(NINE);
+  let say = (_: boolean) => {};
+  mockDoor = { phase: "ready", lock: PHONE, prove: () => new Promise((r) => (say = r)) };
+  show("area");
+  const other = (at: number) => (localStorage.setItem(LOCK_KEY, JSON.stringify({ at, seen: at, device: "one", passkey: "pass" })), act(() => void window.dispatchEvent(new Event("storage"))));
+  await press();
+  other(NINE.getTime() - 1000);
+  expect(locked()).toBe(false);
+  await act(async () => say(false));
+  expect(locked()).toBe(false);
+  jest.setSystemTime(NINE.getTime() - 3600_000);
+  other(Date.now());
+  expect([locked(), localStorage.getItem(LOCK_KEY) !== null]).toEqual([false, true]);
+});
+test("with no browser, what opens it still has a name", () => {
+  const no = jest.spyOn(globalThis, "navigator", "get").mockReturnValue(like<Navigator>(undefined));
+  const words = lockWords("shut", "ready", true);
+  no.mockRestore();
+  expect(words).toBe("Face ID opens it for today.");
 });
 describe("a computer that is one of his has no lock", () => {
   const FREE = { ...PHONE, free: true };
@@ -486,6 +599,15 @@ describe("the cover", () => {
     turn("visible");
     wait(100);
     expect([locked(), cover()]).toEqual([false, null]);
+  });
+  test("a yes read back while the page is out of sight is covered before it is drawn", async () => {
+    await phone();
+    seen = "hidden";
+    reload();
+    expect([locked(), cover() !== null]).toEqual([false, true]);
+    turn("visible");
+    wait(100);
+    expect(cover()).toBeNull();
   });
   test("a locked page needs no cover", () => {
     show("area");
