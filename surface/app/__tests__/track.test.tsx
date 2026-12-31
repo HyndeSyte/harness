@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useEffect } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterStep } from "../../shared/act";
-import { AREAS, type Step, type Thing } from "../../shared/life";
+import { AREAS, cleanLife, type Step, type Thing } from "../../shared/life";
 import { bigOnes, stepSay } from "../src/life";
 import { day, night } from "../src/look";
 import { hidden } from "../src/sums";
@@ -77,15 +77,28 @@ test("no step word is on a page while its thing is held back, and none is kept b
 });
 test("whose move it is, the next step, and when it last moved: only what is known, and no number that scores it", () => {
   big(thing(), thing({ k: "c", who: "cain", moved: "2027-01-08" }), thing({ k: "w", who: "wait", whom: "the mill", moved: "2027-01-08" }), thing({ k: "x", who: "wait" }), thing({ k: "d", steps: ALL_DONE }), thing({ k: "f", who: "cain", steps: ALL_DONE }));
-  expect(text("big-a")).toBe("The shedYour moveNext: Choose the wood");
-  expect(text("big-c")).toBe("The shedCain has itNext: Choose the wood");
-  expect(text("big-w")).toMatch(/^The shedWaiting on the millNext: Choose the woodLast moved .*January 8/);
-  expect(text("big-x")).toBe("The shedWaiting on someone elseNext: Choose the wood");
+  expect(text("big-a")).toBe("The shedYour moveStep 2 of 3Next: Choose the wood");
+  expect(text("big-c")).toBe("The shedCain has itStep 2 of 3Next: Choose the wood");
+  expect(text("big-w")).toMatch(/^The shedWaiting on the millStep 2 of 3Next: Choose the woodLast moved .*January 8/);
+  expect(text("big-x")).toBe("The shedWaiting on someone elseStep 2 of 3Next: Choose the wood");
   expect([text("big-d"), text("big-f")]).toEqual(["The shedYour moveEvery step is done", "The shedCain has itEvery step is done"]); // which of them is his is said there too
   expect(screen.getByTestId("big-a").getAttribute("aria-label")).toBe("The shed. Step 2 of 3, needs you. Next: Choose the wood");
   expect(screen.getByTestId("big-d").getAttribute("aria-label")).toBe("The shed. Every step is done, needs you");
   expect(stepSay(thing({ who: "wait", whom: "the mill" }), TODAY)).toBe("Step 2 of 3, waiting on the mill");
-  expect(text("big")).not.toMatch(/%|\d of \d|…|\.\.\./);
+  expect(text("big")).not.toMatch(/%|…|\.\.\./);
+});
+test("when his next step says something else, that is what is said to come next, and only while it is his", () => {
+  big(thing({ next: "Ask for two samples" }), thing({ k: "s", next: "choose the wood." }), thing({ k: "d", next: "Sweep up", steps: ALL_DONE }), thing({ k: "c", who: "cain", next: "Order the wood" }));
+  expect(["a", "s", "d", "c"].map((k) => text(`big-${k}`).match(/(Step 2 of 3|Every step is done).*/)![0])).toEqual(["Step 2 of 3Next: Ask for two samples", "Step 2 of 3Next: Choose the wood", "Every step is doneNext: Sweep up", "Step 2 of 3Next: Choose the wood"]);
+  expect(screen.getByTestId("big-a").getAttribute("aria-label")).toBe("The shed. Step 2 of 3, needs you. Next: Ask for two samples");
+});
+test("a thing that says me while its step waits on someone else, or is with Cain, is nowhere his, as home sends it", () => {
+  const steps = (who: Thing["who"]) => STEPS.map((s) => (s.s === "now" ? { ...s, who } : s));
+  const [a, c, n] = life.things.map((t) => t.k); // keys as home mints them
+  const { list } = cleanLife({ ...life, made: "2027-03-10T12:00:00Z", things: [thing({ k: a, steps: steps("wait") }), thing({ k: c, steps: steps("cain") }), thing({ k: n, next: "Ask for two samples", steps: steps("wait") })] });
+  big(...list.things);
+  expect(list.things.map((t) => t.who)).toEqual(["wait", "cain", "me"]);
+  expect([a, c, n].map((k) => within(screen.getByTestId(`big-${k}`)).getByTestId("turn").textContent)).toEqual(["Waiting on someone else", "Cain has it", "Your move"]);
 });
 test.each([["light", day], ["dark", night]] as const)("%s: filled is done, yellow is his alone, dotted is someone else's, an outline is to come", (name, look) => {
   mockDark = name === "dark";
@@ -142,7 +155,7 @@ test("over or put off, no step of it asks for him, in colour or in words", () =>
 });
 test("after his tap nothing says Cain has it until he wrote what comes next", () => {
   big(thing({ who: "cain", next: afterStep("Measure") }), { ...thing({ k: "t" }), told: true } as Thing, thing({ k: "c", who: "cain", next: "Order the wood" }));
-  expect(["a", "t", "c"].map((k) => text(`big-${k}`))).toEqual(["The shedWaiting on CainNext: Choose the wood", "The shedWaiting on CainNext: Choose the wood", "The shedCain has itNext: Choose the wood"]);
+  expect(["a", "t", "c"].map((k) => text(`big-${k}`))).toEqual(["The shedWaiting on Cain", "The shedWaiting on Cain", "The shedCain has it"].map((w) => `${w}Step 2 of 3Next: Choose the wood`));
 });
 test.each([[375, "light"], [375, "dark"], [1280, "light"], [1280, "dark"]] as const)("on Load at %i, %s: the big ones stand first, each a button, and no word of them is cut", (width, name) => {
   mockDark = name === "dark";

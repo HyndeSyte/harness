@@ -1,10 +1,11 @@
 // A big thing's steps: as one bar in a list, and one under the other on its own sheet. Filled is done, yellow is his move,
-// dotted is someone else's, and an outline is still to come, or no one's now. Whose move it is comes from the thing, so no two places differ.
+// dotted is someone else's, and an outline is still to come, or no one's now. Whose move it is comes from the thing, so no two places differ;
+// home has settled it by then (whoOf in surface/shared/life.ts).
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import type { Step } from "../../../shared/life";
 import { day, type Look, useLook } from "../look";
-import { bigOnes, movedLine, nowStep, type One, stepNote, stepSay, turnLine, turnOf } from "../life";
+import { bigOnes, movedLine, nextSay, type One, placeSay, stepNote, stepSay, turnLine, turnOf } from "../life";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { Say } from "./Say";
@@ -32,31 +33,37 @@ function Turn({ t, today }: { t: One; today: string }) {
   );
 }
 
-export function BigOnes({ things, today, two, onThing }: { things: readonly One[]; today: string; two?: boolean; onThing: (t: One) => void }) {
+export function BigOnes({ things, today, two, onThing, locked }: { things: readonly One[]; today: string; two?: boolean; onThing: (t: One) => void; locked?: ReactNode }) {
   const look = useLook();
   const big = bigOnes(things, today);
-  if (!big.length) return null;
+  if (!big.length && !locked) return null;
   const half = two ? Math.ceil(big.length / 2) : big.length;
   const one = (t: One, i: number) => {
-    const now = nowStep(t);
-    const next = now ? `Next: ${now.t}` : "Every step is done";
+    const next = nextSay(t, today);
     const moved = turnOf(t, today) === "waits" ? movedLine(t, today) : null;
     return (
-      <Press key={t.k} onPress={() => onThing(t)} label={[t.t, stepSay(t, today), now && next, moved].filter(Boolean).join(". ")} style={[styles.one, i ? { borderTopWidth: 1, borderColor: look.line } : null]} testID={`big-${t.k}`}>
+      <Press key={t.k} onPress={() => onThing(t)} label={[t.t, stepSay(t, today), next, moved].filter(Boolean).join(". ")} style={[styles.one, i ? { borderTopWidth: 1, borderColor: look.line } : null]} testID={`big-${t.k}`}>
         <View style={styles.name}>
           <Say as="ask" style={styles.title}>
             {t.t}
           </Say>
           <Turn t={t} today={today} />
         </View>
-        <View style={styles.bar} testID="bar">
-          {t.steps!.map((s, n) => (
-            <View key={n} style={[styles.part, paint(t, s, look, today)]} testID={`part-${s.s}`} />
-          ))}
+        <View style={styles.where}>
+          <View style={styles.bar} testID="bar">
+            {t.steps!.map((s, n) => (
+              <View key={n} style={[styles.part, paint(t, s, look, today)]} testID={`part-${s.s}`} />
+            ))}
+          </View>
+          <Say as="small" color={look.mute} testID="place">
+            {placeSay(t)}
+          </Say>
         </View>
-        <Say as="quiet" color={look.mute}>
-          {next}
-        </Say>
+        {next ? (
+          <Say as="quiet" color={look.mute}>
+            {next}
+          </Say>
+        ) : null}
         {moved ? (
           <Say as="quiet" color={look.mute}>
             {moved}
@@ -73,6 +80,7 @@ export function BigOnes({ things, today, two, onThing }: { things: readonly One[
       <View style={styles.cols}>
         {[big.slice(0, half), big.slice(half)].map((some, c) => some.length ? <View key={c} style={styles.col}>{some.map(one)}</View> : null)}
       </View>
+      {locked}
     </View>
   );
 }
@@ -130,7 +138,8 @@ const styles = StyleSheet.create({
   title: { flexGrow: 1, flexShrink: 1 }, // the label goes under a name it doesn't fit beside
   words: { flex: 1, minWidth: 0 },
   pill: { borderWidth: 1.5, borderRadius: 10, paddingHorizontal: 9, paddingVertical: 1, maxWidth: "100%" },
-  bar: { flexDirection: "row", gap: 4 },
+  where: { flexDirection: "row", alignItems: "center", gap: 12 },
+  bar: { flex: 1, flexDirection: "row", gap: 4 },
   part: { flex: 1, height: 9, borderRadius: 5, borderWidth: 1.5 },
   steps: { marginTop: 18 },
   row: { flexDirection: "row", gap: 12 },

@@ -3,7 +3,8 @@
 import { usePathname, useRouter } from "expo-router";
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
-import { afterStep, saysSame, worksItOut } from "../../../shared/act";
+import { afterStep, worksItOut } from "../../../shared/act";
+import { saysSame } from "../../../shared/life";
 import { todayAt } from "../calendar";
 import { useNow } from "../data";
 import { hasStep } from "../act-say";
