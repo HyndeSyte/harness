@@ -189,10 +189,25 @@ test("given to Cain, or answered: he hears it in one line that says nothing of t
   }
 });
 
-test("none of the choices: nothing is written, nothing can be put back, and Cain hears that the question is open", () => {
-  const out = tap("pick", "P44", list(thing("P44", CHOICE)), { pick: "none" });
-  expect([out.state, out.writes.size, out.tapped]).toEqual(["ok", 0, undefined]);
-  expect(out.tell).toBe("Dane wants none of the choices for P44 on his site. Its question stays open: find him others, or ask him what is missing.");
+test("none of the choices: nothing is written, and Cain hears that the question is open; taken back, that he can stop looking", () => {
+  const ASK = "Dane wants none of the choices for P44 on his site. Its question stays open: find him others, or ask him what is missing.";
+  const BACK = 'Dane took back "none of the choices" for P44 on his site. Its question is open again as it was: stop looking for others, it is his to answer.';
+  for (const t of [thing("P44", CHOICE), stamped(thing("P44", { shows: "all", ...CHOICE })), { shows_of: "x", shows: "all", ...thing("P44", CHOICE) }]) {
+    const f = list(t), out = tap("pick", "P44", f, { pick: "none" }), now = after(f, out), back = undoOf("P44", { ...out, summary: siteSummary("pick") }, now);
+    expect([out.state, out.tell, out.tapped]).toEqual(["ok", ASK, { now: thingHash(bare(thingOf(now, "P44"))), was: {} }]);
+    expect([back.state, back.writes.size, back.tell, back.tapped]).toEqual(["ok", 0, BACK, undefined]);
+  }
+  const f = list(thing("P44", CHOICE));
+  expect(tap("pick", "P44", f, { pick: "none" }).writes.size).toBe(0);
+  const held = send(request("undo", "P44", thingHash(thingOf(f, "P44")), { undoes: TAP }), f, { P44: hold("laptop:abc") }, () => ({ ...tap("pick", "P44", f, { pick: "none" }), summary: siteSummary("pick") }));
+  expect([held.writes.size, held.tell]).toEqual([0, BACK.replace("site.", "site. P44 is held by laptop:abc.")]);   // whoever holds it never heard of the tap
+});
+
+test("put off again to the day it had: nothing changes, and it can be taken back all the same", () => {
+  const f = list(thing("P44", { when: "later", back: "2026-12-01", ...CHOICE })), out = tap("later", "P44", f, { day: "2026-12-01" });
+  const back = undoOf("P44", { ...out, summary: siteSummary("later") }, after(f, out));
+  expect([out.state, out.writes.size, out.tapped.was, back.state, back.writes.size]).toEqual(["ok", 0, {}, "ok", 0]);
+  expect(back.tell).toBe("Dane took back his tap on P44 on his site: it is as it was before. Read it again before your next step on it.");
 });
 
 const GONE = 'His own part (mine) was there too and was cleared; the record\'s commit of this tap shows it (git log -1 -p --grep="request site-0123456789abcdef-1," -- state/life.json).';
@@ -284,7 +299,6 @@ test("the shared examples: the keeper gives each act what his page shows, or say
     const now = after(f, out);
     for (const [field, v] of Object.entries(a.set)) expect(thingOf(now, "P44")[field] ?? null, why).toEqual(v);
     // Only what changed is kept, and days later that is what comes back.
-    if (!out.tapped) { expect(a.set).toEqual({}); continue; }
     for (const field of Object.keys({ ...thingOf(f, "P44"), ...thingOf(now, "P44") })) expect([field, field in out.tapped.was]).toEqual([field, field === "shows" ? !sameWords(thingOf(f, "P44"), thingOf(now, "P44")) : field !== "shows_of" && JSON.stringify(thingOf(f, "P44")[field]) !== JSON.stringify(thingOf(now, "P44")[field])]);
     const back = send(request("undo", "P44", out.tapped.now, { undoes: TAP }), now, {}, () => out, new Date(at.getTime() + 5 * 86_400_000));
     expect(back.tapped).toBeUndefined();
@@ -450,6 +464,28 @@ describe("through the keeper", () => {
     cycle(r.cfg);
     expect(r.outcome("site-0123456789abcdef-6")).toMatchObject({ state: "rejected" });
   }, 30_000);
+  test("none of the choices, taken back once: a second time, in the same round or later, is a conflict, and Cain hears one line", () => {
+    const f = list(thing("P11", CHOICE)), r = rig(f as Record<string, string>), id = (n: number) => `site-0123456789abcdef-${n}`, base = thingHash(thingOf(f, "P11"));
+    const send = (...xs: object[]) => { for (const x of xs) r.cain(x); expect(cycle(r.cfg).ok).toBe(true); };
+    const none = (n: number) => request("pick", "P11", base, { pick: "none" }, id(n)), undo = (n: number, of: number, b = base) => request("undo", "P11", b, { undoes: id(of) }, id(n));
+    const states = (...ns: number[]) => ns.map((n) => r.outcome(id(n))?.state), told = () => r.relayed().match(/stop looking for others/g)?.length ?? 0;
+    send(none(1));
+    expect([kept(r, id(1)).tapped, r.upstream(F)]).toEqual([{ now: base, was: {} }, f[F]!]);
+    send(undo(2, 1), undo(3, 1));
+    send(undo(4, 1));
+    expect([states(1, 2, 3, 4), told(), r.upstream(F)]).toEqual([["done", "done", "conflict", "conflict"], 1, f[F]!]);
+    // The buttons are his again: the same answer, and taking that one back, go the same way.
+    send(none(5));
+    send(undo(6, 5));
+    expect([states(5, 6), told()]).toEqual([["done", "done"], 2]);
+    // Once Cain changed the question there is nothing to go back to.
+    send(none(7));
+    send({ id: "cain-0001", from: "cain", kind: "change", summary: "x", ops: [{ op: "thing", item: "P11", set: { choice: { q: "Which one?", opts: [{ t: "Ring the city" }, { t: "Leave it" }] } } }] });
+    const now = r.upstream(F)!;
+    expect([r.outcome("cain-0001")?.state, now === f[F]]).toEqual(["done", false]);
+    send(undo(8, 7, thingHash(JSON.parse(now).things[0])));
+    expect([states(8), r.outcome(id(8))?.reason, told(), r.upstream(F)]).toEqual([["conflict"], "thing P11: it changed since that tap", 2, now]);
+  }, 60_000);
   test("a step whose words didn't fit: the record shows them just as Cain is told to look", () => {
     const did = LONG, was = { ...THINGS[0], ...MINE, next: did };
     const r = rig({ ...FILES, [F]: life([was]) } as Record<string, string>), id = "site-0123456789abcdef-9";
