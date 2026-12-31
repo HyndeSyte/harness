@@ -465,10 +465,10 @@ describe("Cain's questions while it is shut", () => {
   test("several are said to open, and one thing or one question does", async () => {
     for (const n of [1, 2]) {
       await show(<LockedAsks rows={bad.slice(0, n)} />, "/cain");
-      expect([n, /opens them\./.test(text("private-ask")!), /opens it\./.test(text("private-ask")!)]).toEqual([n, n > 1, n === 1]);
+      expect([n, /opens them for today\./.test(text("private-ask")!), /opens it for today\./.test(text("private-ask")!)]).toEqual([n, n > 1, n === 1]);
     }
     await show(<LockedRest />, "/");
-    expect(text("locked-sums")).toContain("opens it.");
+    expect(text("locked-sums")).toContain("opens it for today.");
     // The other two ways it can stand.
     for (const [many, it] of [[true, /^They didn't|they stay locked/], [false, /^It didn't|it stays locked/]] as const)
       for (const w of [lockWords("failed", "ready", true, many), lockWords("shut", "off", false, many), lockWords("shut", "none", false, many)]) expect(w).toMatch(it);
@@ -733,7 +733,9 @@ describe("Cain's questions while it is shut", () => {
       for (const [path, page] of ASKED) {
         [mockPhase, mockProve] = [phase, phase === "ready" ? jest.fn(async () => true) : null];
         await show(page, path);
-        expect([phase, path, text("private-ask")]).toEqual([phase, path, expect.stringMatching(/One is locked.*One is only in Discord/)]);
+        // Before this device's keys are read nothing says locked.
+        if (phase === "loading") expect([path, /locked/i.test(document.body.textContent!), screen.queryByTestId("private-ask")]).toEqual([path, false, null]);
+        else expect([phase, path, text("private-ask")]).toEqual([phase, path, expect.stringMatching(/One is locked.*One is only in Discord/)]);
       }
   });
   test("with nothing locked, setting the device up is said to be for answering", async () => {

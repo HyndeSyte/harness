@@ -4,7 +4,7 @@
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { useNow } from "../data";
-import { HELD, useTold } from "../lock";
+import { useTold } from "../lock";
 import { useLook } from "../look";
 import { MOVE_LABEL, NOT_MOVING, UNKNOWN, ageLine, askedLine, isMoving, isUnchecked, lateNote, movedLine, shareLine, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, LaterRow, Move, Row } from "../snapshot";
@@ -12,6 +12,7 @@ import { RADII, SPACE, elevate, tone, useTheme, type Theme, type Tone } from "..
 import { RowAnswer, useAnswerable } from "./Answer";
 import { useDiscord } from "./Discord";
 import { Icon } from "./Icon";
+import { useHeld } from "./Lock";
 import { Button } from "./Page";
 import { Press } from "./Press";
 import { Say } from "./Say";
@@ -112,7 +113,8 @@ export function ItemRow({ item, board, onOpen, late }: { item: Item; board: Boar
   const moved = (late && lateNote(board, item, now)) || (item.move === "you" ? null : movedLine(board, item, now));
   const live = item.move === "you" || isMoving(board, item);
   const { title, status, held } = useTold(item);
-  const line = held ? HELD : status;
+  const heldLine = useHeld();
+  const line = held ? heldLine : status;
   return (
     <Press
       onPress={() => onOpen(item, board)}
@@ -145,7 +147,8 @@ export function ItemRow({ item, board, onOpen, late }: { item: Item; board: Boar
 export function NextRow({ item, onOpen }: { item: Item; onOpen: () => void }) {
   const now = useNow();
   const { title, waits, held } = useTold(item);
-  return <PlanRow title={title} waits={held ? HELD : waits ? `Waiting on: ${waits}` : "Waiting on: Nothing right now"} age={ageLine(item, now)} onOpen={onOpen} testID={`row-${item.id}`} />;
+  const heldLine = useHeld();
+  return <PlanRow title={title} waits={held ? heldLine : waits ? `Waiting on: ${waits}` : "Waiting on: Nothing right now"} age={ageLine(item, now)} onOpen={onOpen} testID={`row-${item.id}`} />;
 }
 // One thing not moving yet: what it waits on and its age. A saved idea has no more to open, so it is no button.
 export function PlanRow({ title, waits = null, age, onOpen, testID }: { title: string; waits?: string | null; age: string | null; onOpen?: () => void; testID: string }) {

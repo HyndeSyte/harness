@@ -37,6 +37,7 @@ import {
   rowStatus,
   statusOf,
   strongEnvelope,
+  isComputer,
   systemOf,
   WRITE_HEADER,
   writePending,
@@ -196,6 +197,13 @@ describe("the device's label, in the fixed words only", () => {
     expect(systemOf(ua, touch)).toBe(system);
     expect(BROWSERS as readonly string[]).toContain(browserOf(ua, touch, standalone));
     expect(SYSTEMS as readonly string[]).toContain(systemOf(ua, touch));
+  });
+  test("a computer is Windows, touch or not, or a Mac or Linux with none; anything else counts as a phone", () => {
+    const [win, mac, linux] = ["(Windows NT 10.0; Win64; x64)", "(Macintosh; Intel Mac OS X 10_15_7)", "(X11; Linux x86_64)"].map((s) => `Mozilla/5.0 ${s} AppleWebKit/537.36`);
+    expect([isComputer(win, 0), isComputer(win, 10), isComputer(mac, 0), isComputer(linux, 0)]).toEqual([true, true, true, true]);
+    // An iPad says it is a Mac, and an Android tablet asked for the desktop site says it is Linux.
+    for (const [ua, touch] of [[mac, 5], [mac, 1], [linux, 5], ["(iPhone; CPU iPhone OS 19_0 like Mac OS X)", 0], ["(iPad; CPU OS 12_0 like Mac OS X)", 0], ["(Linux; Android 15)", 0], ["(X11; CrOS x86_64)", 0], ["(Windows Phone 10.0; Android 6.0)", 0], ["", 0]] as const)
+      expect([ua, touch, isComputer(ua, touch)]).toEqual([ua, touch, false]);
   });
 });
 

@@ -1,12 +1,13 @@
 // What stands in place of anything behind the lock (src/lock.ts): that it is locked, and the one button. It is given nothing
 // about what it hides, so nothing of it can be on the page.
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { useAnswering, type Answering } from "../answering";
+import { isComputer } from "../answers";
 import { asksLine, inDiscord } from "../asks";
 import { cap } from "../calendar";
 import { config } from "../config";
-import { lockNow, shut, unlock, useLock, watchAway, watchQuiet, type State } from "../lock";
+import { HELD, hold, lockNow, unlock, useLock, watchAway, type State } from "../lock";
 import type { One } from "../life";
 import { useLook } from "../look";
 import type { Row } from "../snapshot";
@@ -22,10 +23,14 @@ export const LOCKED = "This is locked";
 // Dev only: a stand-in for the passkey, which only works on the real site.
 const pretend = (): Answering["prove"] => (require("../dev/fixture") as typeof import("../dev/fixture")).sampleProve();
 
+// Until this device's keys are read nothing is known to be locked, so nothing says it is.
+const useUnread = () => useAnswering().phase === "loading";
+export const useHeld = () => (useUnread() ? null : HELD);
+const who = () => (isComputer(navigator.userAgent, navigator.maxTouchPoints) ? "Your passkey" : "Face ID");
 // many: they stand under a name that says more than one ("Cain has two questions").
 export function lockWords(state: State, phase: Answering["phase"], can: boolean, many = false): string | null {
-  if (can && many) return state === "failed" ? "They didn't open, so they are still locked." : "Face ID or Windows Hello opens them.";
-  if (can) return state === "failed" ? "It didn't open, so it is still locked." : "Face ID or Windows Hello opens it.";
+  if (can && many) return state === "failed" ? "They didn't open, so they are still locked." : `${who()} opens them for today.`;
+  if (can) return state === "failed" ? "It didn't open, so it is still locked." : `${who()} opens it for today.`;
   if (phase === "loading" || phase === "busy") return null;
   if (phase === "off") return `This browser can't use a passkey here, so ${many ? "they stay" : "it stays"} locked.`;
   return `This device has no passkey for the site, so ${many ? "they stay" : "it stays"} locked here. To add one, tap Set up this device on Cain's page.`;
@@ -42,8 +47,9 @@ export function useDoor(many = false): { words: string | null; button: ReactNode
 
 export function LockedPage({ testID }: { testID: string }) {
   const { words, button } = useDoor();
+  const unread = useUnread();
   return (
-    <Page finding={LOCKED} sub={words} testID={testID}>
+    <Page finding={unread ? "" : LOCKED} sub={words} testID={testID}>
       <View style={styles.act}>{button}</View>
     </Page>
   );
@@ -52,6 +58,7 @@ export function LockedPage({ testID }: { testID: string }) {
 export function LockedBlock({ sheet }: { sheet?: boolean }) {
   const look = useLook();
   const { words, button } = useDoor();
+  if (useUnread()) return null;
   return (
     <View testID="locked">
       <Say as="head" nativeID={sheet ? SHEET_TITLE_ID : undefined} role="heading" aria-level={2} style={sheet ? styles.title : null}>
@@ -143,6 +150,7 @@ function Shut({ name, many, testID, way = null, there = null, only, children }: 
   const door = useDoor(many);
   const button = only ? null : door.button;
   const words = [only ? null : door.words, there].filter(Boolean).join(" ") || null;
+  if (useUnread()) return null;
   return (
     <View testID={testID} style={[styles.sums, { backgroundColor: look.soft }]}>
       <View style={styles.beside}>
@@ -168,18 +176,17 @@ export function Behind({ held, children }: { held: boolean; children: () => Reac
   return held && lock !== "open" ? <LockedBlock sheet /> : <>{children()}</>;
 }
 
-// Held once by the app: shuts the lock after two minutes away, after five in view with nothing touched, or when this device's passkey goes or changes, and covers the page while it is out of sight.
+// Held once by the app: tells the lock whose it is as soon as that is known and when it changes, before anything is drawn
+// with it, and covers the page while it is out of sight.
 export function LockWatch() {
   const { bg } = useLook();
-  const { id, prove } = useAnswering();
-  const has = !!prove;
-  useEffect(() => shut, [id, has]);
+  const { lock } = useAnswering();
+  useLayoutEffect(() => hold(lock), [lock?.device, lock?.passkey, lock?.free]);
   // Watched once for as long as the app is up: a phone turns light and dark while it takes its pictures, and starting the
-  // watch again then would drop the cover and forget when he left.
+  // watch again then would drop the cover.
   const color = useRef(bg);
   useEffect(() => void (color.current = bg), [bg]);
   useEffect(() => (typeof document === "undefined" ? undefined : watchAway(() => color.current)), []);
-  useEffect(() => (typeof document === "undefined" ? undefined : watchQuiet()), []);
   return null;
 }
 

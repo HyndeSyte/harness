@@ -53,6 +53,13 @@ export function systemOf(ua: string, touchPoints = 0): System {
   return "a device";
 }
 
+// Whether it is clearly a computer (src/lock.ts). Windows is, with a touch screen or not. A Mac or Linux with one may be a
+// tablet that asked for the desktop site, so it isn't, and nor is anything unknown.
+export function isComputer(ua: string, touchPoints = 0): boolean {
+  const s = systemOf(ua, touchPoints);
+  return s === "Windows" || ((s === "Mac" || s === "Linux") && touchPoints === 0);
+}
+
 // The browser, from the user agent. Chrome, Edge and Firefox on iPhone carry their own marks (CriOS, EdgiOS,
 // FxiOS); Safari's site on the Home Screen drops "Safari/" from its agent, so on iPhone or iPad a plain
 // WebKit agent is Safari only when running as that Home Screen app. Anything else is "a browser".

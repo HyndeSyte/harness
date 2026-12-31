@@ -5,7 +5,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { bytesOf, challengeOf, deviceIdOf, verifyDeviceSig } from "../../shared/answer";
 import type { Offer } from "../../shared/v6";
 import { ENROLL_AGAIN_MS, PENDING_KEY, WRITE_HEADER, type Pending } from "../src/answers";
-import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, type Answering, type WebEnv } from "../src/answering";
+import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, useAnswering, type Answering, type WebEnv } from "../src/answering";
 import type { BoardState } from "../src/data";
 import { BOARD_KEY } from "../src/data";
 import type { StoredDevice } from "../src/device";
@@ -259,6 +259,33 @@ const flush = () => settle(last);
 beforeAll(countCrypto);
 // Far above any wait in here, as in calendar.test.tsx.
 jest.setTimeout(60_000);
+
+describe("whose lock it is", () => {
+  const PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15";
+  const Says = () => <i data-testid="lock">{JSON.stringify(useAnswering().lock)}</i>;
+  const says = async (d: StoredDevice | null, over: object, env: Partial<WebEnv> = {}) => {
+    const { unmount } = live({ store: { load: async () => d, save: async () => {}, clear: async () => {} }, ...env }, boardOf(over), <Says />);
+    await flush();
+    const said = JSON.parse(text("lock")!);
+    unmount();
+    return said;
+  };
+  test("free only on a computer that is on his list, or was when last told; a device taken off it has none", async () => {
+    const d = await storedDevice();
+    const on = { devices: [{ id: d.id, label: "Sample" }] };
+    const off = { devices: [{ id: "fedcba9876543210", label: "Sample" }] };
+    const was = () => memoryStorage({ "cain-answers-enrolled": d.id });
+    const lock = (free: boolean) => ({ device: d.id, passkey: d.credential, free });
+    expect(await says(d, on)).toEqual(lock(true));
+    expect(await says(d, on, { ua: PHONE, touchPoints: 5 })).toEqual(lock(false));
+    // Waiting for his OK, or not known yet to be added: it asks, as before.
+    expect(await says(d, off)).toEqual(lock(false));
+    expect(await says(d, { devices: undefined })).toEqual(lock(false));
+    expect(await says(d, { devices: undefined }, { ls: was() })).toEqual(lock(true));
+    expect(await says(d, off, { ls: was() })).toBeNull();
+    expect(await says(null, on)).toBeNull();
+  });
+});
 
 describe("the real provider", () => {
   const fetchMock = jest.fn();
