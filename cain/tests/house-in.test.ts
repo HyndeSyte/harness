@@ -252,7 +252,7 @@ const before = (of: unknown, reads: unknown[] = [denP, attic, meter], more: obje
 
 test("the past comes with its gaps as gaps; a value its kind can't have is null and counted, a day with one is left out", () => {
   const p = before({ den_t: { m5: [70.04, null, 900, 71], day: [[sec(from), 60, 72, 66.66], [sec(from) + 60, 60, 900, 66], [sec(from) + 120, 72, 60, 66]] }, fan_e: { m5: [40, null], day: [[sec(from), 40.44]] } }) as Post;
-  expect([p.wild, p.odd, [...p.past!]]).toEqual([3, 0, [["den_t", { kind: "temp", from, m5: [70.04, null, null, 71], day: [[from, 60, 72, 66.7]], deg: "F" }], ["fan_e", { kind: "energy", from, m5: [40, null], day: [[from, 40.4]], deg: undefined }]]]);
+  expect([p.wild, p.wildPast, p.odd, [...p.past!]]).toEqual([0, 3, 0, [["den_t", { kind: "temp", from, m5: [70.04, null, null, 71], day: [[from, 60, 72, 66.7]], deg: "F" }], ["fan_e", { kind: "energy", from, m5: [40, null], day: [[from, 40.4]], deg: undefined }]]]);
   expect((postOf(body(), NOW) as Post).past).toBeNull();
 });
 
