@@ -569,14 +569,14 @@ describe("the real provider", () => {
     const pk = (await crypto.subtle.generateKey(P256, true, ["sign"])) as CryptoKeyPair;
     const spki = await crypto.subtle.exportKey("spki", pk.publicKey);
     const create = jest.fn(async () => like<Credential>({ rawId: new Uint8Array([7]).buffer, response: { getPublicKey: () => spki } }));
-    const save = jest.fn(async () => {});
-    live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} } }, boardOf());
+    let kept: StoredDevice | null = null;
+    live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => kept, save: async (d) => void (kept = d), clear: async () => void (kept = null) } }, boardOf());
     await flush();
     fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     fireEvent.click(screen.getByTestId("answer-setup-go"));
     await flush();
     expect(text("answer-setup-error")).toBe("An earlier set-up is still waiting for home, or for your OK in Discord. Try again in a few minutes.");
-    expect(save).not.toHaveBeenCalled();
+    expect(kept).toBeNull();
     expect(screen.queryByTestId("answer-code")).toBeNull();
   });
 
@@ -952,6 +952,32 @@ describe("the real provider", () => {
         await x.reopen();
         expect([x.repeating(), x.sent().length]).toEqual([0, 2]);
       } finally {
+        x.done();
+      }
+    });
+
+    test("one the site took is not sent again when the page opens again", async () => {
+      const x = await adding(taken);
+      try {
+        await x.reopen();
+        expect([await x.show({}), x.repeating()]).toEqual([expect.stringMatching(/^Your code shows here/), 0]);
+      } finally {
+        x.done();
+      }
+    });
+
+    test("the page closes after the post and before its answer: opened again, it goes on with the same key and code", async () => {
+      let answer = (_: unknown) => {};
+      const x = await adding(() => new Promise((r) => (answer = r)));
+      try {
+        const { id, code } = x.device();
+        await x.reopen();
+        expect([await x.show({}), x.repeating()]).toEqual([expect.stringMatching(/^Not confirmed yet/), 1]);
+        await x.again(taken);
+        expect([x.sent()[1], x.repeating()]).toEqual([x.sent()[0], 0]);
+        expect([await x.show({ enrolling: { id, code } }), text("answer-code"), x.device().id]).toEqual(["code", expect.stringContaining(code), id]);
+      } finally {
+        answer(await taken());
         x.done();
       }
     });
