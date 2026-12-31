@@ -1037,6 +1037,7 @@ export interface Deps {
   factsMs?: number;                                                // how long a Ship card waits for them (tests)
   onlyMainMs?: number;                                             // how long it waits for onlyMain (tests)
   reviewed?: () => Reviewed[] | null;                              // the review service's lines (../reviewed.ts); null: can't be read
+  gate?: typeof gateCheck;                                         // the gate's rules (../gate/rules.ts); a test's stand-in only
   // The review-round cap (0.16.0, cap.ts): where a pull request stands at it, the probe's record of the
   // rollback (its text; null: none), his tap on a decision card kept, the cap and the rounds now.
   capState?: (pr: string) => CapState;
@@ -1057,7 +1058,7 @@ export interface Deps {
   // off), the usage guard as the link runs it for a part of Cain's that was refused (it decides again
   // from its own readings and logs a refusal), and one line onto the guard's log (the open list's holds).
   capOff?: () => string | null;
-  guardHold?: (label: Label, what: string) => Verdict;
+  guardHold?: (label: Label, what: string, seats?: string[]) => Verdict;
   // 0.20.0: each Build start the link lets through, recorded in root's start counts (../other-cap.ts
   // recordStart; 0.20.3: a count, never a refusal), and both counts for review.sh guard (countStarts).
   recordStart?: (label: Label, what: string) => { ok: boolean; why?: string };
@@ -1314,6 +1315,9 @@ export function splitLinkLine(text: string): [string, string] {
 type Put = { message: string; first: boolean; fromLink?: boolean };
 
 interface Batch { keep: (id: string, e: PausedCard) => Promise<boolean>; settle: (id: string, token: string, greyed: boolean) => void }
+// Told once when Cain's words keep failing the gate's rules (cainWords): fixed words, the link's own.
+export const GATE_BROKEN = "Some of Cain's messages are being refused because the message check is failing. The App needs a fix.";
+
 export class Link {
   private chain: Promise<unknown> = Promise.resolve();
   private keyLocks = new Map<string, Promise<void>>();   // one operation at a time for each grant change key (underKey)
@@ -1416,17 +1420,18 @@ export class Link {
   // -- the gate (../gate/rules.ts) -----------------------------------------------------
   // The rules for a send point, on words about to go out: every hit is logged, dash and
   // app hits come back fixed, and the refusals come back for the caller to act on. A rule
-  // that fails lets the words go as they are.
+  // that fails lets the link's own words and a specialist's go as they are (failed: true);
+  // Cain's are refused then (cainWords): his key's sends are gated fail-closed.
   private words(point: string, writer: Writer, text: string, ctx: Context, message?: string):
-      { text: string; refused: Hit[]; fixed: Hit[]; hits: Hit[] } {
+      { text: string; refused: Hit[]; fixed: Hit[]; hits: Hit[]; failed?: boolean } {
     const t = String(text ?? "");
     try {
-      const r = gateCheck(t, ctx);
+      const r = (this.d.gate ?? gateCheck)(t, ctx);
       return { text: r.fixed, hits: r.hits, fixed: r.hits.filter((h) => h.result === "fix"),
         refused: r.hits.filter((h) => h.result === "refuse" || h.result === "unsure") };
     } catch (e) {
       this.log(`the gate failed on a ${point}: ${String(e).slice(0, 80)}`);
-      return { text: t, hits: [], fixed: [], refused: [] };
+      return { text: t, hits: [], fixed: [], refused: [], failed: true };
     }
   }
   private report(point: string, writer: Writer, hits: Hit[], did: string, message?: string): void {
@@ -1438,6 +1443,28 @@ export class Link {
   // gate refuses, so every em dash of his is refused, none fixed. His own rules too
   // (../gate/cain.ts): a Reviewed line only as the review service gave it (reviewed), on a
   // Ship card no checks or review claimed (shipWords), and never a record code (always).
+  // Fail-closed (own-user review, point 2): a rule that throws refuses his words, nothing goes out.
+  private gateFails = 0;          // the gate's rules failing on Cain's words, in a row
+  private gateTold = false;       // the notice reached him, and none of Cain's has passed since
+  private gateSending = false;    // the notice is on its way: one at a time
+  private gateWait = 0;           // after a failed send, the timer's next try waits this long (doubling, to 30 minutes)
+  private gateNext = 0;           // and not before this time
+  // The notice that the gate is broken: marked told only once delivered; a failed send leaves it for the next try.
+  private tellGate(): void {
+    if (this.gateTold || this.gateSending || this.gateFails < 3) return;
+    this.gateSending = true;
+    this.notice(GATE_BROKEN).then(() => {
+      this.gateSending = false; this.gateWait = 0;
+      this.gateTold = this.gateFails >= 3;
+    }, (e) => {
+      this.gateSending = false;
+      this.gateWait = Math.min(Math.max(this.gateWait * 2, 60_000), 30 * 60_000);
+      this.gateNext = this.d.now() + this.gateWait;
+      this.log(`couldn't tell him the gate is broken: ${String(e).slice(0, 80)}`);
+    });
+  }
+  // The link's minute timer (main.ts): while the gate stays broken and the notice hasn't reached him, try again.
+  gateRetry(): void { if (this.d.now() >= this.gateNext) this.tellGate(); }
   private cainWords(point: string, what: string, text: string, ctx: Context,
                     also: { reviewed?: boolean; shipWords?: boolean; published?: Reviewed[] | null } = {}): { text: string; fixed: Hit[] } {
     const w = this.words(point, "cain", text, { ...ctx, refusable: true });
@@ -1452,12 +1479,23 @@ export class Link {
         cain.push(...reviewedHits(text, published));
       }
       if (mayHaveCode(text)) cain.push(...codesHits(text, this.itemIds()));
-    } catch (e) { this.log(`the gate's own rules for Cain failed on a ${point}: ${String(e).slice(0, 80)}`); }
+    } catch (e) {
+      this.log(`the gate's own rules for Cain failed on a ${point}: ${String(e).slice(0, 80)}`);
+      w.failed = true;
+    }
+    if (w.failed) {
+      // The third failure in a row tells him once, in the link's own words, until one of Cain's passes again.
+      ++this.gateFails;
+      this.tellGate();
+      throw new Refusal(`the message gate couldn't check ${what}, so nothing was sent: send it again in a minute`);
+    }
+    this.gateFails = 0;
     if (w.refused.length || cain.length) {
       this.report(point, "cain", [...w.hits, ...cain], "refused");
       throw new Refusal(heldLine(what, w.refused, ctx.buttons ?? undefined, cain, published));
     }
     this.report(point, "cain", w.hits, "fixed");
+    this.gateTold = false; this.gateWait = 0; this.gateNext = 0;
     return w;
   }
   // The item ids his record has (open or done), for the codes rule; null when it can't be read.
@@ -2943,7 +2981,7 @@ export class Link {
   private holdAlarmAt: number | null = null;
   // 0.20.0: a Build hold (kind "build") that the guard passes is a start, recorded in root's start counts.
   // Cain 0.20.3: the count never holds it; only the guard's floor does.
-  guardHoldFor(b: { label?: unknown; what?: unknown; kind?: unknown }, caller = "cain"): { status: "held"; why: string; repeat?: true } | { status: "passes" } {
+  guardHoldFor(b: { label?: unknown; what?: unknown; kind?: unknown; seats?: unknown }, caller = "cain"): { status: "held"; why: string; repeat?: true } | { status: "passes" } {
     const off = this.capOff();
     if (off) throw new Refusal(`the usage guard's files aren't right (${off}), so the hold can't be logged`);
     const now = this.d.now();
@@ -2971,7 +3009,11 @@ export class Link {
       if (!u.ok) this.log(`couldn't record a ${label} Build start: ${String(u.why ?? "").slice(0, 80)}`);
     }
     if (first.ok) return { status: "passes" };
-    const v = first;
+    // A review names the seats it needs, and the link can't check that against its brief. So a pass comes only from the
+    // look at every seat, above; the names only word the refusal, when those seats refuse too.
+    const seats = b.kind !== "build" && Array.isArray(b.seats) ? b.seats.map(String) : null;
+    const its = seats && this.d.guardHold(label, what, seats);
+    const v = its && !its.ok ? its : first;
     for (const [k, t] of this.holdSeen) if (now - t >= HOLD_DEDUPE_MS) this.holdSeen.delete(k);
     const key = `${label}\t${what}`;
     if (this.holdSeen.has(key)) return { status: "held", why: v.why, repeat: true };

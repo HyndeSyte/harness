@@ -7,12 +7,14 @@
 // - A file that can't be used sends nothing: the site keeps the last list with its time showing (when its file was read).
 //   Cain is told once each time, he after 20 minutes. Only a file that was never there is quiet.
 // - Nothing logged or passed on holds a word of the list: only a field's name and its place.
+// - A mark (`shows`) goes up only over the words it was set over (record/marks.ts). Any other is taken off, and named.
 // - The record's copy is changed under us now and then, so a fault counts once it is seen twice in a row.
 // How a parcel goes, is tried again, and shuts out a removed device is calendar.ts's SealedSender.
 import { createHmac } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { readNoFollow } from "../feed/side";
 import { isMoment, momentOf } from "../surface/shared/calendar";
+import { unstaleAll } from "../record/marks";
 import { cleanLife, LIFE, LIFE_MORE_MAX, LIFE_V, type Life, type LifeParcel, sealLife } from "../surface/shared/life";
 import { dayAt, uploadBytes } from "../surface/shared/sealed";
 import { AHEAD_MS, type Page, SealedSender, type SenderDeps } from "./calendar";
@@ -51,9 +53,16 @@ export function readLife(path: string): Uint8Array | string {
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+// The list as the site gets it, every mark that is off taken off first (off), then what can't go (left). A tap is held
+// against this same list (act.ts): made another way, one mark would turn every tap on its thing away.
+export function asSent(list: Life): { list: Life; left: string[]; off: string[] } {
+  const t = unstaleAll(list.things, "things"), u = unstaleAll(list.duties, "duties");
+  return { ...cleanLife({ ...list, things: t.list, duties: u.list }), off: [...t.left, ...u.left] };
+}
+
 // The file as a list, or what is wrong with the whole of it. A bad thing in it costs only itself (cleanLife), and so
 // does one with no id: it has no `k`.
-export function listOf(text: string, key: Uint8Array, made: string): Life | string {
+export function listOf(text: string, key: Uint8Array, made: string, acts = false): Life | string {
   let f: unknown;
   try { f = JSON.parse(text); } catch { return "not JSON"; }
   if (!isObject(f)) return "not an object";
@@ -64,13 +73,14 @@ export function listOf(text: string, key: Uint8Array, made: string): Life | stri
   if (f.more !== undefined && !(Number.isSafeInteger(f.more) && (f.more as number) >= 0 && (f.more as number) <= LIFE_MORE_MAX)) return "more: not a count";
   // 7 and "7" are one id.
   const things = f.things.map((t: unknown) => (isObject(t) && ((typeof t.id === "string" && t.id) || Number.isSafeInteger(t.id)) ? { ...t, k: keyOf(key, String(t.id)) } : isObject(t) ? { ...t, k: undefined } : t));
-  return { v: LIFE_V, made, tz: f.tz, things, duties: f.duties ?? [], more: f.more ?? 0 } as Life;
+  return { v: LIFE_V, made, tz: f.tz, things, duties: f.duties ?? [], more: f.more ?? 0, ...(acts ? { acts } : {}) } as Life;
 }
 
 export interface LifeDeps extends SenderDeps {
   read: () => Uint8Array | string;    // readLife
   keep: () => Uint8Array | null;      // the Pi-only key `k` is made with
   tell?: (line: string) => void;      // to Cain, who writes the file
+  acts?: () => boolean;               // whether his taps on these are taken (site.ts takesActs): the list says so
 }
 
 export class SiteLife extends SealedSender<Life, LifeDeps> {
@@ -80,6 +90,8 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   private since: number | null = null;   // since when it can't be used
   private out = false;    // he was told
   private ends = false;   // an alarm ends once it can
+  private first = true;   // nothing has been in order since the start: one may stand from before it
+  private short = "";     // a list much shorter than the last, read once
   constructor(d: LifeDeps) {
     super(d, PAGE);
     // While the file can't be used, nothing that goes up ends the alarm.
@@ -89,20 +101,24 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   // Every minute: the file read, and sent when it changed or its last list is near an hour old. Never throws.
   look(): void {
     try {
-      const now = this.d.now(), file = this.d.read(), key = this.d.keep(), held = this.days;
+      const now = this.d.now(), file = this.d.read(), key = this.d.keep(), held = this.days, short = this.short, acts = !!this.d.acts?.();
+      this.short = "";
       // Never behind the time the site holds: after a clock set back it would take nothing.
       const at = this.kept().at, soon = momentOf(now), made = isMoment(at) && at > soon ? at : soon;
       if (typeof file === "string") return this.wrong(file);
       if (!key) return this.wrong("the key at home can't be read");
       const text = Buffer.from(file).toString("utf8"), age = held ? now - Date.parse(held.made) : Infinity;
-      if (text === this.text && held && held.made >= at && age < AGAIN_MS && age >= -AHEAD_MS) return this.well();
-      const list = listOf(text, key, made);
+      if (text === this.text && held && held.made >= at && age < AGAIN_MS && age >= -AHEAD_MS && !!held.acts === acts) return this.well();
+      const list = listOf(text, key, made, acts);
       if (typeof list === "string") return this.wrong(list);
-      const c = cleanLife(list);
+      const c = asSent(list);
       // The site is never told his list is empty when all of it is wrong.
       if (list.things.length && !c.list.things.length) return this.wrong(`nothing in it can be used: ${c.left[0]}`);
+      // Suddenly empty, or less than half of what it was: the same twice running before it goes. After a start only empty shows.
+      const had = held ? held.things.length : this.kept().none ? 0 : 1;
+      if (c.list.things.length * 2 < had && text !== short) { this.short = text; this.log("the record's list is much shorter: it goes if the next look finds the same"); return; }
       this.well();
-      this.leftOut(c.left);
+      this.leftOut([...c.off, ...c.left]);
       this.text = text; this.days = c.list;
       void this.send();
     } catch { this.wrong("an error of its own"); }
@@ -114,8 +130,9 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
     this.over();
   }
   private over(): void {
-    const ends = this.ends && !this.stands();      // the sender's own ends when it sends
-    this.since = null; this.out = this.ends = false;
+    // The sender's own ends when it sends, and so does one from before a start, but where the site holds nothing to replace.
+    const ends = (this.ends || (this.first && this.kept().none)) && !this.stands();
+    this.since = null; this.out = this.ends = this.first = false;
     if (ends) this.d.clearAlarm();
   }
   private wrong(what: string): void {
@@ -123,7 +140,8 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
     if (what === NONE && this.kept().none) { what += " yet"; this.over(); }
     else {
       this.since = Math.min(this.since ?? now, now);
-      if (!this.out && now - this.since >= LATE_MS) { this.out = this.ends = true; this.d.alarm(LIFE_BROKEN); }
+      // The sender's own alarm (a removed device may still look) keeps its place, and this one follows it.
+      if (!this.out && now - this.since >= LATE_MS) { this.out = this.ends = true; if (!this.stands()) this.d.alarm(LIFE_BROKEN); }
     }
     if (this.fault !== what) { this.fault = what; return; }
     if (this.told === `!${what}`) return;
@@ -138,6 +156,6 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
     this.told = what;
     if (!what) return;
     this.log(what);
-    this.d.tell?.(`His site shows his open things without some that ${LIFE_FILE} in the record has wrong (${what}). ${RIGHT}`);
+    this.d.tell?.(`His site shows his open things without some parts that ${LIFE_FILE} in the record has wrong (${what}). ${RIGHT}`);
   }
 }

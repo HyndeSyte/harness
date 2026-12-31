@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.35.49
+
+- The pages of your new site are ready at home. Your site itself doesn't change with this update: that waits for your own yes.
+- The App checks your life list by the same rules as the new pages do.
+- This loosens one safeguard: some outside reviews can start that the spending guard refused before. A review is now held only when a reviewer it really needs is low, not when any reviewer is.
+- Work of every other kind is held exactly as before, and no spending limit changes.
+- A review that can't be finished within its own cost limit ends at once and says so. Before, it could wait up to a day for nothing.
+- If the record of what was spent is damaged, the guard now treats that as low and holds the work. Before, it read some damage as nothing spent.
+
+## 0.35.48
+
+- What shows on your site while it is locked is now marked by whoever writes it, not guessed from the words. A thing with no mark shows no words of its own until you unlock.
+- When the words of a thing change, its mark comes off, so new words stay hidden until someone marks them again.
+- A mark lands only when its writer read the words as they are now. If they changed in between, the rest of the change is kept and the thing stays hidden.
+- Nothing you see changes yet. This starts with your new site.
+
+## 0.35.47
+
+- **A clock that jumps no longer ends a wait early.** The Pi has no clock chip, so its time can be wrong until it syncs. What the App keeps for a while (its record of the calendar App's requests, a damaged-records pause, the 6 hours after three failed moves to Cain's own user) now counts the time the App has actually run.
+- **If Cain's managed settings in an update aren't the ones it was built with, Cain isn't started as his own user and you're told**, through Home Assistant and your bot. On the first move to his own user, the move fails instead and is undone, and he runs the old way meanwhile.
+- **Cain's cards and messages through his App are never sent unchecked.** If the message check itself fails, nothing goes out and Cain sends again.
+- **If the message check keeps failing, the notice that says so is tried again until it reaches you**, not just once.
+- **During the move to Cain's own user, his session and his Discord channel wait until the move is done or undone.**
+
+## 0.35.46
+
+- **A change whose tests write a date as eight digits, year, month and day, can now be checked in full by an outside review**: such a date in the code is shown as a date mark, as a dashed date already is, instead of the whole line being hidden. Until now a check of a cut could end with "can't check" over those lines alone.
+- Account and card numbers are still hidden as before: spaced digits, nine or more digits, numbers that look like a card, eight digits that aren't a real date, and a date's digits that sit next to other numbers or a plus sign, or are part of a phone number.
+
+## 0.35.45
+
+- **A finished change that was joined with main in an unusual order no longer needs another review**: what counts is that it holds exactly the reviewed change and main, not which was joined to which.
+- Every join on the way is checked as well. Its files must be what git makes of the two sides by itself, or what the release step makes of the version files. If not, the change is refused, even when a later join puts it right again. The messages on the joins are not checked.
+
 ## 0.35.44
 
 - **The list of what is open in your life keeps up by itself**: when something is closed in your record, or a put-off thing is taken out, its entry on the list ends in the same step.

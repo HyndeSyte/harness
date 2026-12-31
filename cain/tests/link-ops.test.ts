@@ -10,6 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boundedText, KEEP_MS, RERUN_SAFE, RequestLog, SignedOps, writeSynced } from "../rootfs/opt/cain/link/auth";
+import { fakeClock } from "./fake-clock";
 
 const ID = "a".repeat(32);
 const dir = () => mkdtempSync(join(tmpdir(), "link-ops-"));
@@ -215,20 +216,21 @@ describe("the request history", () => {
     writeFileSync(f, "{not json"); writeFileSync(`${f}.2`, '{"x": 1}');
     const t0 = 1_800_000_000_000;
     let now = t0;
-    const first = new RequestLog(f, t0);
+    const c = fakeClock();
+    const first = new RequestLog(f, t0, undefined, c);
     expect(first.damagedNow).toBe(true);                      // told once, at the load that found it
     const ops = new SignedOps(first, () => now);
     let runs = 0;
     const act = async () => { runs++; return { status: 200, body: "{}" }; };
     expect((await ops.run(ID, "/relay", act)).status).toBe(503);
     expect(runs).toBe(0);
-    expect(readFileSync(`${f}.damaged`, "utf8")).toBe(String(t0));
-    now = t0 + KEEP_MS - 1;
-    const restarted = new RequestLog(f, now);
+    expect(readFileSync(`${f}.damaged`, "utf8")).toStartWith(`${t0} boot-a `);
+    now = t0 + KEEP_MS - 1; c.pass(KEEP_MS - 1);
+    const restarted = new RequestLog(f, now, undefined, c);
     expect([restarted.damagedSince, restarted.damagedNow]).toEqual([t0, false]);   // a restart remembers, and isn't told again
     expect((await new SignedOps(restarted, () => now).run(ID, "/relay", act)).status).toBe(503);
-    now = t0 + KEEP_MS + 1;
-    expect((await new SignedOps(new RequestLog(f, now), () => now).run(ID, "/relay", act)).status).toBe(200);
+    now = t0 + KEEP_MS + 1; c.pass(2);
+    expect((await new SignedOps(new RequestLog(f, now, undefined, c), () => now).run(ID, "/relay", act)).status).toBe(200);
     expect(runs).toBe(1);
   });
 
@@ -236,11 +238,13 @@ describe("the request history", () => {
     const d = dir(), f = join(d, "requests.json");
     writeFileSync(f, "{not json"); writeFileSync(`${f}.2`, "{not json");
     const t0 = 1_800_000_000_000;
-    const log = new RequestLog(f, t0);
-    expect(log.damaged(t0 + KEEP_MS + 1)).toBe(false);
+    const c = fakeClock();
+    const log = new RequestLog(f, t0, undefined, c);
+    c.pass(KEEP_MS + 1);
+    expect(log.damaged()).toBe(false);
     expect(existsSync(`${f}.damaged`)).toBe(false);
-    const after = new RequestLog(f, t0 + KEEP_MS + 2);
-    expect([after.damagedSince, after.damaged(t0 + KEEP_MS + 2)]).toEqual([0, false]);
+    const after = new RequestLog(f, t0 + KEEP_MS + 2, undefined, c);
+    expect([after.damagedSince, after.damaged()]).toEqual([0, false]);
   });
 
   test("an operation is remembered longer than the specialist ever retries one (7 days)", () => {

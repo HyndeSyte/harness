@@ -327,7 +327,8 @@ takes the message down and leaves the note. The log says each reason once. (surf
 **Your open things on your site.** The App reads `state/life.json` in its copy of your record every minute, seals the list for
 the devices you added, and sends it to the site when it changes and about once an hour. The record's own numbers and proofs
 stay home. A file that is gone, broken or can't be read sends nothing: the site keeps the last list with its time showing,
-the log says why once, Cain, who writes the file, is told, and after 20 minutes so are you. Only a file that was never there is quiet. A thing the site wouldn't take is left out
+the log says why once, Cain, who writes the file, is told, and after 20 minutes so are you. Only a file that was never there is quiet. A list that is suddenly empty, or less than half as long, goes only when the next look, a minute
+later, finds the same. A thing the site wouldn't take is left out
 and counted, and Cain is told its place and field, never its words. All that is said above of the calendar's sending, its
 alarm and a removed device holds here too, with three differences: the note is `/data/link/life-for.json`, the alarm is
 `sitelist` (`/opt/cain/notice.sh clear sitelist`), and a late update is told after 20 minutes, not 10, and only while the
@@ -609,7 +610,8 @@ updates are shorter than 5 minutes and say nothing.
    so it uses the plan's monthly API credit),
    `openrouter_api_key` (OpenRouter, prepaid, auto top-up off; the trial reviewer below). Save and restart the add-on.
 3. Caps: `review_limit_usd` per review; `gemini_monthly_usd`, `perplexity_monthly_usd`,
-   `anthropic_monthly_usd`, `openrouter_monthly_usd` and `codex_monthly_runs` per month.
+   `anthropic_monthly_usd`, `openrouter_monthly_usd` and `codex_monthly_runs` per month. A consequential review asks a
+   reviewer over its month's cap again hourly. One it has no room left for itself isn't asked again, and it ends incomplete.
 
 A seat with no key or sign-in is simply off; Cain is told once, with the fix. The trial reviewer is off without a word.
 
@@ -982,6 +984,8 @@ and your own projects. The guard keeps `other` work from spending what your comm
 review runner asks it for every brief, and Cain's Build hook for every Build job. It refuses `other`
 work while the week's plan allowance left, or any review seat's monthly cap left (the caps the
 runner really uses), is below the reserve floor, the option `usage_reserve_percent` (default 25).
+For a review only the seats it needs count: the ones its round reads with, and Claude, who stands in. The trial
+reviewer, and Gemini stepping in for OpenAI on a fix-only round, hold nothing and aren't called for `other` work while low.
 There's no tap or flag that gets around it. Each refusal is one line in `/data/review-guard.log`
 (time, label, what was refused, which floor), and Cain lists those holds on the open list; the guard
 never sends you a card. The log is root's (root:cain 0640, since the second round of fixes): Cain
@@ -1125,8 +1129,11 @@ the update. `/data/trust/c1check.json` holds the check that runs as `cain` at ev
 
 Nothing of Cain's runs unchecked, and no stop is silent. The App stops him when a check of
 his own user finds a breach, when the move stops part way, when his start state is damaged,
-or when its safety setup doesn't check out at start; it pauses him (not a breach) when that
-check can't finish, and tries it again every 10 minutes until it does. If his session keeps
+when its safety setup doesn't check out at start, or, at a start as his own user, when his managed settings in the
+update aren't the ones it was built with (their hash is made when the image is built). The old way's starts don't check
+that hash. On the first switch to his own user, a mismatch fails the switch before it installs his rules: the switch is
+undone, he runs the old way, and you are told of the failed switch. It pauses him (not a breach) when the check of
+his own user can't finish, and tries it again every 10 minutes until it does. If his session keeps
 ending soon after it starts, the App keeps starting it again, and says so at the third time.
 If a question waits on his screen, where no one answers it (one of Claude Code's own, or his
 own asked there by mistake), he can't take a message until it's answered: the App presses Esc
@@ -1810,7 +1817,7 @@ and `remove`:
 | `row-add` | `item`, `cells` | Adds a row at the end of the open table, `Since` today. Needs `Item`. Refuses an ID in use, or one used before in Done. Anyone may add a row. |
 | `row-close` | `item`, `evidence` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. |
 | `line` | `item`, `set`, `base?` | Writes the item's line in `state/surface.md`, what he reads on his site, and stamps its Written with the keeper's time. `set` covers `Area`, `Theme`, `Title`, `Status`, `Waits`, `Done`, `Move`, `Asked`; the columns it leaves out stay, and an item with no line gets one. An empty `set` says the line was read again and is still true. `base` is the row's hash as read, needed when the row was open before the request. Every other line stays as it is, so two requests on different lines both land. Refused, with the reason: a line the site's own check won't take, one naming an item id, a file, a pull request or a commit, or one for an item that isn't open. It needs no hold. |
-| `thing` | `item`, `set`, `was?`, `base?`, or `new` | Changes one of his open things in `state/life.json`, the list his site shows. `set` names only the fields that change (the fields of `Thing` in `surface/shared/life.ts`, and `proof`, which stays home); null takes one out. An item with no thing gets one. `was` is the id the thing had before, when an item goes on under a new one; `new` makes a thing with no item, under the next N id, named in the outcome (an N id is never given twice: `last` in the file keeps the highest once no thing shows it). With `base` (`thingHash` of the thing as read, in `record/things.ts`) it is a conflict when the thing has changed since, and refused when the file can't take it, never set aside. A change of who, when, by, back, next or end stamps `moved`; `end` stamps `ended`. Ending the thing of an item in `state/later.md` takes that row out. No hold needed. |
+| `thing` | `item`, `set`, `was?`, `base?`, `over?`, or `new` | Changes one of his open things in `state/life.json`, the list his site shows. `set` names only the fields that change (the fields of `Thing` in `surface/shared/life.ts`, and `proof`, which stays home); null takes one out. An item with no thing gets one. `was` is the id the thing had before, when an item goes on under a new one; `new` makes a thing with no item, under the next N id, named in the outcome (an N id is never given twice: `last` in the file keeps the highest once no thing shows it). With `base` (`thingHash` of the thing as read, its mark included, in `record/things.ts`) it is a conflict when the thing has changed since, and refused when the file can't take it, never set aside. A change of who, when, by, back, next or end stamps `moved`; `end` stamps `ended`. `shows` is the writer's mark for what may be seen while his page is locked (`all`, `name`, or none); the keeper stores a short hash of the words it was set over beside it (`shows_of`, stays home), so a change to any of them, by whatever way, takes it off unless the op sets it again, one that can't be true (over a cost or a currency sign) refuses the op, and the outcome names the ids that have none. To mark a thing already there the op brings `over`, its fields of words as the writer read them: with `set` laid over them they must be the thing's words now (for `name`, only `t`), or the rest lands without the mark and the outcome says why. On a laptop `bun cain/tools/life-marks.ts <file> [P33=all duty:0=all ...]` sets marks in a copy of the file and prints what is seen while locked; a duty's mark, which no op sets, is put back that way. Ending the thing of an item in `state/later.md` takes that row out. No hold needed. |
 | `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`; upper-case hex is read in lower case), `state` is `open` (an open row) or `done` (a row in Done, and not open). IDs are matched in any case here: two open rows that differ only in case are a conflict for `hash` and `open`, and one still open in another case is not `done`. Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. A note in a request whose `expect` fails is dropped with the request, so a writer sends his words in a request of their own. |
 

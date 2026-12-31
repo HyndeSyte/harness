@@ -13,6 +13,7 @@ import { LATER_COLUMNS } from "../surface/export/lib.ts";
 import { LATER_FILE, SURFACE_COLUMNS, SURFACE_FILE, linePrivate, lineProblem, markedPrivate, normalise, openTable, surfaceLines, tables, type SurfaceLine } from "../surface/export/lib.ts";
 import { changeThings, laterRows, LIFE_PATH, NO_LIFE, readLife, thingOpProblem, thingsOff, type Rows, type ThingOp } from "./things.ts";
 import { highestN, noIdRows, thingHash } from "./things.ts";
+import { unstale } from "./marks.ts";
 import { SITE, siteProblem, siteRows, TAP_EVIDENCE, type RowWas, type SiteOp, type SiteRows, type Tapped } from "./site.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
@@ -1248,7 +1249,7 @@ function lendProblem(o: { item: string; base: string; set: Record<string, string
 
 // lent: held rows the stall check changed under the rule above, each with its holder (main.ts tells Cain of his).
 export type Plan =
-  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; things?: Owed; made?: string[]; note?: string; tapped?: Tapped; tell?: string }
+  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; things?: Owed; made?: string[]; unmarked?: string[]; note?: string; tapped?: Tapped; tell?: string }
   | { state: "conflict" | "rejected" | "refused" | "waiting"; reason: string };
 
 // Checks a change against the record and returns the files to write, or why not.
@@ -1633,8 +1634,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   // state/later.md. A thing op that ends one put off takes its row out too. No file, or none that can be read or has room,
   // stops nothing: the thing ops are set aside. What the request itself writes must be a file his site takes whole.
   const thingOps = (req.ops ?? []).filter((o): o is ThingOp => o.op === "thing"), asked = thingOps.map((o) => ("item" in o ? o.item : "a new one"));
-  let things: Owed | undefined, thingsLeft: string[] = [], lifeAside = "", made: string[] = [], none: string[] = [];
-  let tapped: Tapped | undefined, dropped: string[] = [];
+  let things: Owed | undefined, thingsLeft: string[] = [], lifeAside = "", made: string[] = [], none: string[] = [], unmarked: string[] = [];
+  let tapped: Tapped | undefined, unmarks = false, dropped: string[] = [];
   if (thingOps.length || [PENDING_PATH, SURFACE_FILE, LATER_FILE, LIFE_PATH].some((p) => writes.has(p))) {
     const was = safe(tree.read, LIFE_PATH), text = safe(current, LIFE_PATH), f = text === null ? { fault: NO_LIFE } : readLife(text, at);
     if (text !== null && writes.has(LIFE_PATH) && f.fault) return rejected(`${LIFE_PATH}: ${f.fault}`);
@@ -1646,6 +1647,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       const wasDone = doneCount(tree.read(PENDING_PATH)), done = doneCount(current(PENDING_PATH));
       const closed = (id: string) => !rows.open.has(id) && !rows.later?.has(id)
         && ((done.get(id) ?? 0) > (wasDone.get(id) ?? 0) || (rows.later !== null && !!rowsWere.later?.has(id)));
+      const mine = () => list!.things.find((x) => String(x.id).trim().toUpperCase() === tap?.item), marked = unstale(mine())?.shows;
       const c = changeThings(text, list, thingOps, closed, rows, at, MAX_BYTES, was === null ? 0 : highestN(readLife(was, at).list));
       if ("rejected" in c) return rejected(c.rejected);
       if ("conflict" in c) return conflict(c.conflict);
@@ -1657,8 +1659,11 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         const now = c.text === undefined ? f : readLife(c.text, at);
         if (now.fault && !f.fault && thingOps.length) return rejected(`${LIFE_PATH}: ${now.fault}`);
         if (c.text !== undefined) { writes.set(LIFE_PATH, c.text); list = now.list!; }
-        ({ made, none, dropped } = c);
-        const t = tap && list.things.find((x) => String(x.id).trim().toUpperCase() === tap.item);
+        ({ made, none, dropped, unmarked } = c);
+        const lack = unmarked.filter((u) => u.includes("("));   // why, when a mark was all it sent
+        if (lack.length && !writes.size && !explicit && store === undefined && !setAside.length) return rejected(`changes nothing; no mark (shows): ${lack.join(", ")}`);
+        const t = tap && mine();
+        unmarks = !!marked && !t?.shows;
         if (t) tapped = { now: thingHash(t), ...(moved.row ? { row: moved.row } : {}) };
       }
       const before = was === null ? undefined : readLife(was, at).list, off = new Set(before ? thingsOff(before, rowsWere) : []);
@@ -1733,9 +1738,9 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   // What Cain hears of a tap: its own line, what went, and what it leaves out of step.
   const lack = tap && [owed && owedText(owed), things && thingsText(things)].filter(Boolean).join("; ");
   const room = dropped.length && `let go to make room, ended long ago: ${dropped.slice(0, OWED_MAX).join(", ")}${dropped.length > OWED_MAX ? ` and ${dropped.length - OWED_MAX} more` : ""}`;
-  const tell = [moved.tell, tap && room && `His list was full. Tell him what his tap on ${tap.item} ${room}.`, lack && `After his tap on ${tap.item} the record still needs ${lack}.`].filter(Boolean).join(" ");
+  const tell = [moved.tell, tap && unmarks && `That took off its mark (shows), as its words changed: read it and set it again.`, tap && room && `His list was full. Tell him what his tap on ${tap.item} ${room}.`, lack && `After his tap on ${tap.item} the record still needs ${lack}.`].filter(Boolean).join(" ");
   const note = [off.note, none.length ? `${none.join(", ")}: no thing to end` : "", room].filter(Boolean).join("; ");
-  return { state: "ok", ...(tapped ? { tapped } : {}), ...(tell ? { tell } : {}), writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(things ? { things } : {}), ...(made.length ? { made } : {}), ...(note ? { note } : {}) };
+  return { state: "ok", ...(tapped ? { tapped } : {}), ...(tell ? { tell } : {}), writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(things ? { things } : {}), ...(made.length ? { made } : {}), ...(unmarked.length ? { unmarked } : {}), ...(note ? { note } : {}) };
 }
 
 export function frontMatter(text: string): { id?: string; title?: string; sources: string[]; replaces: string[]; aliases: string[] } {

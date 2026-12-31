@@ -11,7 +11,7 @@ import { asOf, clock, madeWhen, word } from "./time";
 
 const HOUR = 3_600_000;
 // The sender's title for an event it couldn't show, sent as all day: its time isn't known.
-const UNSHOWN = "Something here couldn't be shown";
+export const UNSHOWN = "Something here couldn't be shown";
 
 // One line of a day: an event with the drive to it folded in, or a stretch when work is busy.
 export interface Entry {
@@ -42,7 +42,7 @@ function wall(ms: number, tz: string): number {
 }
 const nameOf = (utc: number) => new Date(utc).toISOString().slice(0, 10);
 const utcOf = (day: string) => Date.parse(`${day}T00:00:00Z`);
-function midnight(day: string, tz: string): number {
+export function midnight(day: string, tz: string): number {
   const t = utcOf(day);
   const near = 2 * t - wall(t, tz);
   return t - (wall(near, tz) - near);
@@ -110,10 +110,12 @@ export interface Day {
   read: Read;
   blocked?: string; // day off?
 }
+// Where a day begins and ends at home.
+export const boundsOf = (day: string, tz: string): Pick<Day, "from" | "to"> => ({ from: midnight(day, tz), to: midnight(plusDays(day, 1), tz) });
 // Null for a day the parcel doesn't hold: such a day is never drawn, so it never looks empty.
 export function dayOf(days: DaysAhead, all: Entry[], day: string, now: Date | null = null): Day | null {
   if (day < days.from || day > days.to) return null;
-  const d: Day = { day, from: midnight(day, days.tz), to: midnight(plusDays(day, 1), days.tz), list: [], read: readOf(days, now) };
+  const d: Day = { day, ...boundsOf(day, days.tz), list: [], read: readOf(days, now) };
   // All day first, then by time. One that began on an earlier day still counts, and one he leaves for on this day; one that
   // ends at midnight doesn't.
   const [a, z] = [-1, 2].map((n) => midnight(plusDays(day, n), days.tz));
@@ -124,18 +126,19 @@ export function dayOf(days: DaysAhead, all: Entry[], day: string, now: Date | nu
 }
 // Today and the six days after it, those the copy holds.
 export const weekOf = (days: DaysAhead, all: Entry[], day: string, now: Date | null) => [0, 1, 2, 3, 4, 5, 6].map((n) => dayOf(days, all, plusDays(day, n), now)).filter((d): d is Day => !!d);
-export const whole = (e: Entry, d: Day) => !!e.allDay || (e.from <= d.from && e.to >= d.to);
+// The one rule for what fills a day. Plan leaves the same days out of the hours of work (hoursOf).
+export const whole = (e: Pick<Entry, "from" | "to" | "allDay">, d: Pick<Day, "from" | "to">) => !!e.allDay || (e.from <= d.from && e.to >= d.to);
 export const over = (e: Entry, now: Date) => e.to <= now.getTime();
 
 const full = (ms: number) => clock(new Date(ms).toISOString());
 const dated = (ms: number) => `${full(ms)}, ${new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
 // The date it is then on this device.
-function dayHere(ms: number): string {
+export function dayHere(ms: number): string {
   const t = new Date(ms);
   return new Date(Date.UTC(t.getFullYear(), t.getMonth(), t.getDate())).toISOString().slice(0, 10);
 }
 // A time under a day's name, with its own date when that is another one on this device's clock.
-const stamp = (ms: number, d: Pick<Day, "day">) => (dayHere(ms) === d.day ? full(ms) : dated(ms));
+export const stamp = (ms: number, d: Pick<Day, "day">) => (dayHere(ms) === d.day ? full(ms) : dated(ms));
 const from = (e: Entry, d: Day) => (e.title === UNSHOWN ? "Time not known" : whole(e, d) ? "All day" : e.from < d.from ? `Until ${stamp(e.to, d)}` : stamp(e.from, d));
 // A time and an end, "10:30 AM" and "to 11:15": the half of the day is said again only when it changes.
 export function times(e: Entry, d: Day): [string, string | null] {
@@ -220,7 +223,7 @@ export function nextOf(day: Day, now: Date): Entry | null {
   return left.find((e) => e.from > t && e.leave !== null && e.leave <= t) ?? left.find((e) => e.from <= t && !e.work) ?? left.find((e) => e.from > t) ?? left[0] ?? null;
 }
 
-const cut = (s: string) => (Array.from(s).length > 44 ? `${Array.from(s).slice(0, 43).join("").trimEnd()}…` : s);
+export const cut = (s: string) => (Array.from(s).length > 44 ? `${Array.from(s).slice(0, 43).join("").trimEnd()}…` : s);
 export const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 export const things = (n: number) => (n === 1 ? "one thing" : `${word(n)} things`);
 

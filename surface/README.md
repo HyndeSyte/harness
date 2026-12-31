@@ -5,7 +5,7 @@ it, the step it is on, what it waits for, and when it last moved. Nothing on it 
 an agent at display time: agents write typed data in the record, the exporter copies it into a
 signed snapshot, and only code draws it.
 
-The **Roadmap** is one tap from Home (its own row under In motion): how many are in motion, then Next, then Later
+The **Roadmap** is one tap from Cain's page: how many are in motion, then Next, then Later
 grouped by area and folded, so where anything stands is never a question. Home keeps its order. Which
 item goes where is decided by the app's code (The Roadmap screen, below).
 
@@ -434,6 +434,8 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   with how many more wait past the rows sent and Open in Discord for the conversation, then the hand-kept
   `you` items, each marked "To do". An item that also has a live row shows once, as the row. The count in
   the state line and on Needs you is all of them together.
+  While the lock is shut Needs you says how many there are, over one box with the one next step: open them, set this
+  device up, or go to Discord.
 - **Without `--waiting`** the exporter builds version 4 as before; the Worker and the app read 3, 4 and 5.
 
 ### Answering from the site: the exporter and the feed (snapshot version 6)
@@ -487,7 +489,7 @@ offer (its buttons), and the snapshot lists the answers the Pi has settled and t
 row with no offer, and every row in a version 5 snapshot, stays a link to Discord as before.
 
 - **Set-up, once per device.** When a row offers buttons and this device is not in the snapshot's devices,
-  Needs you shows Answer from here. One tap asks for a passkey (Face ID or Windows Hello, on `RP_ID`, ES256
+  Needs you shows Set up this device. One tap asks for a passkey (Face ID or Windows Hello, on `RP_ID`, ES256
   only, no attestation), makes the device key (WebCrypto P-256, not extractable, kept in IndexedDB), signs the
   enrollment with it and posts it to `POST /devices`. What it shows next comes only from the signed snapshot's
   `pending` (`app/src/answers.ts` `enrollmentOf`): while it is null, "Your code shows here within a minute or
@@ -922,7 +924,7 @@ The app counts an item as **moving** only when it has a recorded step (its `last
 a change to its row) no more than three days before the snapshot's `made_at`. Its Move (`cain`, `queued`,
 `parked`) or who has it is not proof: before this, every item that didn't need the owner was drawn as
 moving, and most had sat for weeks. The rule lives in one place, `isMoving(board, item)` in `model.ts`,
-and every count, row, chip and sheet uses it (`inMotion`, `notMoving`, `stalled`, `nextFromCain`,
+and every count, row, chip and sheet uses it (`inMotion`, `notMoving`, `stalled`, `workingOn`,
 `stateLine`, `motionSummary`, `ItemRow`, `Chip`, `ItemSheet`); `inMotion`, `notMoving` and `unchecked` hold
 every item that isn't the owner's move exactly once. Area tiles, badges and `hiddenLine` count items or
 rows, never motion.
@@ -930,8 +932,8 @@ rows, never motion.
 - **One clock.** Everything is measured against `made_at`, never the phone's clock: the section an item
   sits in and its proof line ("Last moved 2 days ago") come from the same difference, so an old snapshot
   can't push a moving row's line past three days. When the phone's clock is more than three hours past
-  `made_at` (`AS_OF_AFTER`), the In motion section titles and Home's In motion row say when they were true,
-  in the bar's words: "Moving as of Thursday", "2 moving as of yesterday at 2:02 PM".
+  `made_at` (`AS_OF_AFTER`), the In motion section titles and Cain's page's headings say when they were true:
+  "Moving as of Thursday".
 - **Real proof.** Both times must be ISO instants with an offset (`Z` or `+hh:mm`; one without an offset
   reads differently on each phone), and `0 <= made_at - last_moved <= MOVING_WITHIN_MS` (three days), with
   `CLOCK_SKEW_MS` (5 minutes) allowed for a `last_moved` just after `made_at` (said as "within the hour").
@@ -952,8 +954,8 @@ rows, never motion.
   offset itself.
 - **Third follow-ups (Dec 20).** With more than five asks the state line still says the unknown count when
   nothing is known to stand still. A close counts only for the opening it names (`sheet.tsx`), so a late one
-  leaves a sheet opened since, and a closed one is always taken off the screen, whatever the library does. A parked item whose step can't be told is listed under "Can't be
-  checked" on In motion (its chip still Parked), as Home counts it with the unknown ones. A row reads only
+  leaves a sheet opened since, and a closed one is always taken off the screen, whatever the library does. A parked item whose step can't be told is listed under "Waiting
+  or parked, last step unknown" on In motion (its chip still Parked); "Can't be checked" there is Cain's own, the ones Cain's page counts. A row reads only
   the shared clock (`useNow`), never `useBoard`, so a list of rows opens no board query each. `toBoard` never
   drops an item for its last move: one with no offset, an impossible date or no time at all stays on the board as
   can't be checked, and a waiting row whose posted time has no offset still shows. Only the proof reads times with
@@ -964,8 +966,8 @@ rows, never motion.
   three days but short of four reads "over 3 days ago", so nothing under Moving reads more than three days
   and nothing under Not moving reads three or less.
 - **Chips.** An item with its proof shows its Move's word; one without shows "Not moving" (a parked one
-  keeps "Parked": it is meant to sit). So an idle item never says "Cain's on it", on Home's Next from Cain
-  (which lists moving items first), an area screen, the In motion screen or the item sheet. The sheet of
+  keeps "Parked": it is meant to sit). So an idle item never says "Cain's on it", on Cain's page
+  (which lists it under Waiting), an area screen, the In motion screen or the item sheet. The sheet of
   an item that isn't the owner's move shows the same proof line as its row, in place of "moved N days ago".
 - **Words.** The state line says "Cain has it in hand" or "Cain has the rest" only when every item that
   isn't the owner's move is moving and no rows are still being written up (those carry no proof). Otherwise
@@ -1009,22 +1011,203 @@ is "No snapshot could be read". A snapshot dated ahead of the device's
 clock says so, never a negative age. A who or state the app doesn't know is a plain "other"
 label, never dropped.
 
+### The frame and the new look
+
+Four places stand along the bottom, or down the left from 860 points wide: Today, Load, Plan, and Money and home
+(`app/src/frame.ts`, `app/src/components/Frame.tsx`). What Cain is doing sits behind a small mark in the corner, at
+`/cain`. A place with no new page yet opens the page the site already had, and every old page keeps its address.
+
+A page made new uses `app/src/look.ts` and `app/src/components/Page.tsx`: white or deep blue, a sky band with one finding
+in it, yellow for what is live, and one colour for each part of his life, always with its name beside it. Its text is
+measured at 4.5:1 and its marks at 3:1 (`__tests__/look.test.ts`). The older pages keep the tokens below until their turn.
+
+Every page under the four places opens with a link back, since the site opened from the Home Screen has no browser bar
+(`app/src/components/Back.tsx`). It names the page he came from, never a private part. A page opened cold gets the pages
+above it as the entries behind it before the router starts, so the link and the phone's own back do the same.
+
+### One store of things
+
+`app/src/life.ts` turns his open things (`shared/life.ts`), what waits on his tap and the mail he owes into the sentences and
+lists the new pages draw, so no two pages can disagree. What he answered on the device is laid over the record first. What
+it holds to: a last day never moves, a guess is said to be one, a part of his life is crowded only by things that are his,
+on Today money is only "needs a look" and health isn't named at all, and nothing of either is read aloud. Pages read it by
+`app/src/life-now.ts`: the sealed copy on the device, or made-up things in the developer build.
+
+### Today
+
+The page the site opens on (`app/src/app/index.tsx`), worked out in `app/src/today.ts`: when to leave, or plainly that there
+is no drive, his day as a strip, then three things that need him and the rest behind one line. Each part stands without
+the others, and one line says what is wrong, built from the calendar and Cain's updates both, with the older one's age.
+While the lock is shut Cain's questions are one line that says how many there are and opens it (Cain's questions, below). That line
+counts for as many as it stands for, so the count at the top is the same shut and open. Under the rows one block says how many of them are locked, with
+the one button that opens them. "Nothing needs you" is said only when Cain's questions, his list and his mail were all checked
+and none is over a day old; otherwise the page names the ones that weren't. A copy of the calendar over a day old says nothing about today. An
+empty day is said only when every calendar was read. Read out uses only a voice kept on the device, has no button where there is none, and leaves out money, health
+and every event's name, since a name may be a doctor's. The page that was here is now what Cain is doing, at `/cain`.
+
+### Load
+
+A row for each part of his life (`app/src/app/load.tsx`, `app/src/components/Lane.tsx`): how many jobs stand every week as a
+thin strip, a solid block for each thing that is his, an outlined one for Cain's, a dotted one for what waits on someone. Tapped,
+it lists his by time, then who he waits on, then those standing jobs by name,
+with Cain's and what is set aside each folded into one line. A row with four or more of his shows its first
+two by itself. The day at a row's right is his own nearest one, never Cain's.
+While health is locked its row is its name and a lock: no count, no blocks, not even "nothing open", and it is said as "Health,
+locked". Unlocked it is a row like the others on the screen. Locked or not, health is left out of the headline, the line under it
+and Read out, whose words are about the parts counted "here". An opened row ends in "All of" that part. A thing opens its own sheet (`app/src/components/Thing.tsx`), from here and from Today, which leaves out what
+the record doesn't say and keeps the background behind "More about it". `app/src/acts.ts` is the one place a thing's buttons come from; it gives none until they can be
+sent, so none are drawn. With no list on the device the page says why. The roadmap keeps its page, one tap down.
+
+### The decision page
+
+A thing with a question open leads to `/decide/<k>` (`app/src/app/decide/[k].tsx`, worked out in `app/src/decide.ts`), from Today
+and Load (`app/src/go.ts`). Cain's pick is the title, or that there is none and how many things aren't known. The
+options stand side by side, two by two where a column would be too narrow for a word, so none is out of sight. A bar is
+drawn over a cost or a time only when every option gives one plain sum or length of time of the same kind ("$400 or more"
+and a clock time get none); the words always stay, and a cost or a time nobody knows is said. A
+question Cain is still preparing says the choice is his, and what Cain is finding out. Its buttons come from `acts.ts` too.
+
+### The lock
+
+Health opens with Face ID or Windows Hello (`app/src/lock.ts`, `app/src/components/Lock.tsx`): its page, its set-aside list, a
+health thing's decision and sheet, and the older `/area/health` and an item's sheet. So does the sheet of any item that waits on
+him (an item has no mark of its own), and the message to Cain about a health item or one of those, which once locked stays so while
+it is up. In the conversation with Cain, a line about anything but an item the board has as neither says only "About something that
+is locked." What may hold an amount of money is behind
+the same lock (Amounts of money, below). It asks for the passkey the device already answers with, by its id and
+with verification required, and checks the site, the question, the passkey and the "present" and "verified" marks in what
+comes back. No new key, nothing stored, and nothing is sent anywhere. Open is held in memory: closing the site shuts it, and so do
+two minutes away, five minutes in view with no touch, key or pointer move (a scroll or a move of the focus counts only just after one: a page
+moves itself too), and this device's passkey going or changing. What he had typed is still there when it opens again. Cancelled or failed, it stays shut with one button. With no passkey on the device it says so and stays shut;
+there is no other way in: such a device can't open the sheets, the messages or the lines above. A locked page is given nothing of what it hides. While the site is out of sight and the lock is open, a
+plain cover hides the page, so the phone's app switcher has only that to picture, if the browser draws it in time.
+
+- **It protects** against someone holding his phone while it is unlocked.
+- **It doesn't protect** the list itself. The device opens the sealed list with its own key before the lock is asked, so
+  someone who can run code in his browser or take its unlocked key store gets past it. The passkey's signature isn't checked
+  (its public key is kept at home, and only this page asked), so it is a door on the page, not a second key on the data.
+- **Outside it:** a health matter that shows on the older pages (the board's lists and cards, the calendar, his mail), which have
+  their own rules; a screenshot; and the word "health" in the address of the page itself.
+
+#### Amounts of money
+
+Whoever writes a thing on his list marks what may be seen of it while the lock is shut (`shows` in `shared/life.ts`), and the app
+goes by the mark alone. No code reads his words to look for an amount.
+
+- **Marked `all`**: nothing in it is an amount, so it is there whole and can be answered. **Marked `name`**: its name, its days and
+  who has it. **No mark**: only its part of life ("Something for the house"), its days and who has it. The row says no more
+  than that. Each page with such a row says once, over one button, that some of it is locked, counting only the rows in view
+  where it counts (one row for five questions is one), and a tap on the row opens the thing and asks for Face ID. A regular job is seen only with the mark `all`.
+- **A choice's last safe day** is one of those days, so what is short still comes up in time. It passes only as a checked date
+  (`decideBy`), never as words. Every page, order and line goes by the earliest day that binds (`bindDay` in `app/src/life.ts`): the
+  firm last day, or "Decide by" the safe day of a choice still open. A thing put off is back on that day too. A safe day gone by
+  never hides a last day still ahead, nor the other way round: Load's nearest day and Today go by the soonest one still to come
+  (`nextDay`), and the line and what is read out name that same thing and day. On Load and a part's page a row that is shut has
+  the day alone, with no "Decide by".
+- **What is short takes no tap** but the one that opens it. That is asked where the button is drawn and again as he taps.
+- **Today, Load and the house page stay short after it opened**, and so does what is read aloud. A row there opens the thing's own
+  sheet, which has the rest. The money page, a part's page, what is set aside, a decision and a sheet have all of it while it is open.
+- **On Today a mail says who it is from and what it waits for**. Its words are on the Mail page.
+
+**An item on the board has no mark**, so `told` in `app/src/lock.ts` decides what of it is drawn or read out while the lock is shut, for its rows
+and its sheet alike. One of health's, or one that waits on him, is only its part of life. One filed under Money keeps its
+name and no other words, whatever they are: where it is filed holds it, not what it says. Its name goes too if it has a number in it
+that isn't a year. In the other parts one that quotes an amount keeps its name, unless the amount is in it, and no other words. A currency is an amount,
+and so is a number of hundreds or more, "five grand" and "two million". A number like a year is one only within three words of a word for
+paying, and the number of a PR, an issue or an error is none. A row that holds something back says "Details locked" where its reason would be.
+
+What this doesn't do: **a wrong mark shows an amount**, and nothing here can tell (home refuses a mark beside a cost or a currency
+sign, and takes it off when the words change). **Calendar titles aren't covered**: an event shows as his calendar has it. Neither is
+the Mail page. **A small number with no currency** ("60") on an item filed anywhere but Money isn't seen as an amount, so it shows; nor
+is a sum like a year with no word for paying near it, a small one spelled out, "2m", slang, or a currency code past the usual three.
+
+#### Cain's questions
+
+A question comes with no mark. It is never tied to a thing by its words, so while the lock is shut none is read or answered: all of
+them are one row, "Cain has a question" or how many, with the way to open the lock. Those held only in Discord are in that number:
+the box says how many ("Three of them wait in Discord", as does every page), and Open in Discord stands there whatever Face ID did. With only those, neither the box nor Today offers Face ID,
+and setting the device up is a quiet second way. The counts stand while a set-up waits, and its code is always in sight. An answer he gave whose question has left
+says only how it went, in the page's own words. A tap is asked about again as it is made. A thing on his list stands on its own
+mark, and the same matter as a thing and as a question is two rows.
+
+**An open lock shows a question's words, on Today too, and so one about his health.** Nothing says which question that is, and
+opening it is the proof that it is him. Read out never says a question's words, lock open or not.
+
+### A part's page, and what is set aside
+
+`/part/<id>` (`app/src/app/part/[id].tsx`, worked out in `app/src/part.ts`) is one shape for all eight parts: how much is his,
+a small picture of when it is for, the next thing, the rest of his, who he waits on, then what Cain has, the standing jobs and what
+is done, each folded. With nothing of his those folds start open. The money page leads with what is to decide, what has a day and,
+while the lock is open, what else has a cost, each once. Health is named only on its own page, behind the lock below.
+
+The Set aside row says when one of them needs a look before its last day. `/aside/all` counts what is "here": a private one
+is only on its own page. `/aside/all` and `/aside/<id>` hold what is set aside: a thing whose last day comes before it does is first, then what comes
+back on a day, then the rest by part. Health's are left out of the list of all and found from its own page. The site's
+older `/area/<id>` pages stay, reached from the Roadmap ("By part of life").
+
+### Plan
+
+`/plan` (`app/src/app/plan.tsx`) is the bar's third place; `/days`, the page of days, opens from it. Its words are worked out in
+`app/src/plan.ts` from the two sealed parcels, the calendar and the life list, and from nothing else.
+
+- **Where could three hours go?** Seven days from 6 AM to 10 PM, and only the sure places are counted in the title. Sure is a
+  weekend day between 8 AM and 6 PM, with the calendar, Family and work all read lately, nothing on all day (Family's counts,
+  marked his or not), and nothing beside it
+  that is somewhere to be with no drive on the calendar. Every other place is hatched and says why: a workday, an evening, a Family
+  thing not marked his, an old copy. The picture is there at first; "Exact times" opens the hours of each place, why one isn't
+  sure, and how many regular jobs the list gives no hours.
+- **The weeks ahead** counts hours the calendar has, his and work, each hour once. A day that is all day on the work calendar is in no sum, and is said beside it. What is due with no hours given is said as that.
+  The picture has every week, and "Week by week" opens the words, with the way to `/days`; its row says how many days are blocked all day and not counted. Hours on the work calendar are called
+  busy there, never his week at work. In words only a week with something in it stands alone; quiet ones next to each other share a line.
+- **What doesn't fit** is two of his own things at one time, one due before it comes back, and what is past its day. A clash with
+  work isn't one: work shares only its busy times, and his own things are often held there too.
+- **Last days** are real ones only: three rows, then one that says how many more, names the nearest day among them, a guess said as one, and opens them, guesses last and called that. What is due in seven days with no hours is said outside it. A thing put off past its real last day isn't put off.
+- **What is set aside** is two rows: how many have a day, which opens the next five and then leads to `/aside/all`, and how many
+  have none, which leads there. A fold's number is always what is under it, and what it holds back about the
+  page's own numbers is on its row. A second press within 300 ms is the same one. A locked row is its name and its day.
+- With a calendar unread, or an old copy, no week is said to be all there is: "but some may be missing".
+- **Health** is one row that leads to its own page, always there, whatever it holds. Nothing here says it has a day, a count or a
+  regular job, locked or open. A thing not marked `all` is short, as on Load. An event shows as his calendar names it, but
+  one with a Health thing's name anywhere in its title is only "Something private" there, and so is a drive to it. While his
+  list isn't there (still opening, missing or failed) nothing says which those are, so no title shows: each is "Something of yours",
+  "Something on Family", "A drive" or "A school run", with its hours. A tap opens the event whole.
+- It holds no place and books nothing yet, so it has no button for that.
+
+### Money and home, and one room
+
+`/house` (`app/src/app/house.tsx`) leads with one finding about the home, then what is off, a tile for each room, unit and tent, the
+measured plugs, and what is open at home. `/room/<n>` is one room: each reading's last day or week as a line, and what a plug used.
+A plug that has measured nothing, no watts in all its readings and nothing on its meter, says that no power was measured, in the last week or
+yet, and that whether it is on isn't known, since a switch's own state doesn't come here yet.
+The words and the lines are worked out in `app/src/house.ts` from the sealed readings (`shared/house.ts`, opened by
+`app/src/house-live.ts` the way the life list is). They show and never control.
+
+- `<n>` is the room's place in the list, because the address reaches the site's host and a room's name must not.
+- A silent reading shows since when and no number. When the whole copy is old, the page's title says when it is from.
+- A meter's day is what went through it, never its totals. A total with a part missing says "at least". A silent meter has no today.
+- A unit isn't working only when it says so. A mode is told as what it is set to, and a silent unit as unknown.
+- A gap in the history is left open in the line, and the sentence under it says when nothing came.
+- "Every room is in its usual range" is said only when every temperature and humidity has a range. Else it is only that they come in.
+- "Too warm", "too damp" and the like come only from a reading's own `low` and `high`. With none set anywhere, the page says
+  nothing is judged.
+- Each line has its sentence for a screen reader and a fold with every hour or day, so no value needs a touch on the line.
+- With no readings the page says why and still shows what is open at home.
+
 ### The look
 
 One set of tokens in `app/src/theme.ts`, and every screen is built from the pieces in
 `app/src/components/Parts.tsx`:
 
-- **Colour**: warm paper in light, the same paper at night in dark (the system setting picks). One
-  accent, Needs you's alone. Every text pair is measured at 4.5:1 or better (`__tests__/theme.test.ts`).
+- **Colour**: the look's own (`app/src/look.ts`), light and dark by the system setting. `theme.ts` holds the names the
+  older pages use, each with the look's value or one thinned from it. One accent. Every text pair is
+  measured at 4.5:1 or better (`__tests__/theme.test.ts`).
 - **Surfaces** (`elevate`): three steps. Flat lies on the page with a hairline and no fill; a resting
   card; raised, for what is live. In light the shadow carries the step; in dark each step is a lighter
   fill with a lighter hairline, since a shadow can't show there. A sheet sits at card height.
-- **Needs you** is the one tinted surface on any screen: the accent's soft fill, the question large in
-  the serif, and its answer a full-width button 54 points tall (side by side with Ask Cain only where
-  the card is wide enough).
-- **Type** (`RAMP`): the serif is the site's voice: the wordmark, the state line, every section's name
-  (with a hairline running on from it), the question on a Needs you card, a link row's title and sheet
-  titles. What he reads at length stays the system font. Nothing he reads is under 14 points.
+- **Needs you** is a list of plain rows with a line under each: the question, when it was asked, and its answers as
+  buttons that wrap. Its first answer is the one filled button.
+- **Type** (`RAMP`): the look's sizes (`SAY`), in the system's own letters; the site ships no font. Nothing he reads is
+  under 14 points.
 - **Space and corners**: `SPACE` (4, 8, 12, 16, 24, 32) and `RADII` (control, row, card, need, pill).
 - **Taps**: every control is at least 44 points tall (`TAP`); a card's or a sheet's own answer is 54
   (`TAP_MAIN`).
@@ -1032,18 +1215,23 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   ring), not moving or parked (a short bar): four shapes, so a state never rests on colour alone, and
   the word beside the mark says it too. What is his move or moving sits raised; what is not lies flat
   on the page.
-- **Home** reads top to bottom as what needs him, what Cain is doing (Next from Cain, In motion) and his
-  life. On a desktop the first two run down the left column and his life down the right; with more cards than
-  Home shows on a phone (3), what Cain is doing goes under his life instead, so the columns stay even.
+- **Only a question of Cain's is called one, and only it has answers.** A thing to do is a plain row that opens its sheet, where he can
+  talk to Cain about it; with any of those in it a count says "things need you" (`needLine`). Cain's page never
+  names them: one row there, "Your to-dos with Cain" and how many, leads to Needs you, which names them all.
+- **Cain's page** (`/cain`) is short on purpose: Cain's questions, then what Cain is working on (five at most) and what
+  waits (three), a short row each whose words wrap and are never cut, then one row each to the Roadmap, what is overdue, Cain's own fixes and the mail he owes,
+  and Alerts. Working on is only what the board gives Cain with a step in the last three days, by its name and that step's
+  age. Waiting is the rest that isn't parked: Cain's own that stand still, then the longest unmoved, each with what it
+  waits for in the board's own words (`waitKnown`, `told`) and its time once that is over three days. One of Cain's whose
+  last step can't be told is in neither: one row counts those. No row says where a thing stands; that is on its sheet.
+  The rest of either list opens where it is. Once the board is over three hours old both headings say when it was true
+  ("as of yesterday at 2:02 PM", `motionAsOf`), and so does the row of fixes; the rows then give no times. While the lock is shut, one it holds is only in that count, and in the open
+  list by its part of life. From 860 points the questions are on the left and the rest on the right.
 - **One order in every piece**: what it is, where it stands, then its state and proof on the last line.
   The text always has the full width.
-- When it was updated, at the top of Home, is also the control that updates it (a desktop has no pull).
-  Its mark is a filled green dot when the read is good and a grey ring when it isn't, and the line keeps
-  its full strength. While it updates it adds "Updating…" beside the age of what is on screen; with no whole
-  answer in 20 seconds it stops, and one line says the site is taking too long to answer, with Retry.
 - **Control edges** (`edge`): the message box, the talk bar and a notice's button are set off by their outline
   alone, so it is 3:1 or better on every surface. Hairlines round rows and cards are decoration and fainter.
-- **Large text** (`BIG_TEXT`, from 1.2 times): a card's two answers stack at every width.
+- **Large text** (`BIG_TEXT`, from 1.2 times): the older pages' side-by-side buttons stack at every width.
 
 ### The Roadmap screen
 
@@ -1051,7 +1239,7 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
 `later`. `roadmap` in `app/src/model.ts` puts every item that isn't his move in exactly one of three:
 
 - **In motion**: what has its proof (`isMoving`), as one row with the count. It opens In motion's own screen, which
-  lists the same items.
+  lists the same items, and is there with nothing moving too.
 - **Next**: the rest that aren't parked, each with what it waits on and its age. Oldest first by that age
   (`asked`, else `since`, then the number in its code): the snapshot sorts its items
   by move and last step, so the app sorts them again. Past eight, the rest fold under them with their count.
@@ -1074,8 +1262,7 @@ carries any.
 
 ### The calendar page
 
-`/days` shows the owner's calendar: today, then tomorrow, the seven days from today (Week), or five weeks as a grid, each day opening on its own. Home has one row for it, under Needs you, by the
-page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hostname the Worker answers that path with the sealed parcel (`src/calendar-live.ts` fetches it, `src/calendar.ts` turns it into lines).
+`/days` shows the owner's calendar: today, then tomorrow, the seven days from today (Week), or five weeks as a grid, each day opening on its own. Today and Plan lead to it. The page can't be at `/calendar`: on the app's hostname the Worker answers that path with the sealed parcel (`src/calendar-live.ts` fetches it, `src/calendar.ts` turns it into lines).
 
 - The app's cache keeps the parcel **sealed**. It is opened in memory only, with this device's box key.
 - A newer parcel replaces an older one, never the other way (`replaces`), and one that doesn't open replaces nothing.
@@ -1125,6 +1312,7 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
   A whole day at home that it covers says "Work calendar blocked" and no more, since a holiday reads the same: it isn't in the
   day's list or any count, and a day with nothing else says so over that line. The hours either side of such days stay work.
+  Plan does the same: such a day adds no hours of work, and no place in it is called sure.
 - "Next" is what is his to be at: his own, a school run, work, or a Family event he goes to (`h`, or a drive of his). Two such things that
   overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
   One of his own marked free (`f`, read on no other calendar) is listed and nothing more: never the title, next, Home's line or a clash, unless he drives to it.
@@ -1150,7 +1338,7 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
 - **It keeps one build's files and nothing else.** `app/scripts/make-sw.mjs` writes their names and SHA-256
   hashes into `dist/sw.js` after the export. The worker fetches exactly those, refusing a redirect, and keeps
   the build only if every hash matches and the page names that build's scripts. So a sign-in page, an error, or
-  half of a deploy is never kept. Nothing he opens is added to it: `/snapshot`, `/answers`, `/devices` and every
+  half of a deploy is never kept. Nothing he opens is added to it: `/snapshot`, `/answers`, `/alerts` and every
   other data address go to the network untouched, and so do posts and Access's `/cdn-cgi/` addresses.
 - **The network comes first.** Every opening asks it, so an expired sign-in goes to Access's page and a new
   version shows at once. The kept page answers only when the network fails, or takes over 4 seconds. "Sign in
@@ -1181,7 +1369,8 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
 
 **If the worker goes wrong**, turn it off with a deploy; he does nothing but open the app. Browsers look for a
 new `sw.js` on every opening, past the worker itself. Build as in Deploy, but run `bun scripts/make-sw.mjs
---off`: that worker removes everything kept, then itself, and the next normal deploy turns it on again.
+--off`: that worker removes everything kept, ends this device's alerts, then removes itself, and the next normal
+deploy turns it on again (alerts he had on come back by themselves where the browser still allows them).
 **Never remove `sw.js` to turn it off**, and don't rely on the dashboard's Rollback to a build from before it:
 Pages answers a missing `/sw.js` with the app's page, which browsers refuse as a worker, so the old one stays
 (offline he gets the newer app). `check-dist.mjs` fails a dist whose `sw.js` is missing or doesn't list its
@@ -1191,8 +1380,23 @@ in Edge), so every wait in both has a limit and a change must keep it (`app/scri
 ### Alerts
 
 A new question from Cain sends one alert to each device he turned on: "Cain has a question for you", and nothing
-else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its sending key is set.
+else. (A reminder comes by the same push: Reminders, below.) The Worker's part (`worker/src/alerts.ts`) does nothing at all until its sending key is set. The switch is the
+last thing on Home (`app/src/components/Alerts.tsx`, `app/src/alerts.ts`).
 
+- **On and off are one tap, per device**, and the line says which this device is. Where alerts can't be on it says
+  why and shows no button: not set up, blocked in the device's settings, a browser without them, or an iPhone
+  or iPad outside the Home Screen app (Apple allows them nowhere else). Alerts the browser or its push service ended
+  are turned back on the next time he opens the site there, at a new push address, and the site says they had stopped.
+  Refused in the device's settings after he turned them on, the Worker lets go of that device the next time the site is
+  opened there, and allowing them again puts them back the same way.
+  Where the browser doesn't allow that, or the sending key is gone, it says they stopped. His own tap is always the last
+  word: a check still running then changes nothing.
+- **A device remembers the address it last gave the Worker** and has it dropped before it gives another. A browser can
+  lose its address by itself while its push service goes on taking pushes for it, so nothing else would ever say it is dead.
+- **When a device's alerts stop** (its push service answers 404 or 410), Home says so at the top the next time he opens
+  it there, and on each other device he opens, once each; the Alerts line goes on saying it on the others until alerts
+  are turned on or off there, for 30 days at most. When they aren't getting through to a device, Home says so on that
+  device until one does.
 - **What sends one**: an upload whose Needs you holds a question posted in Discord after
   the newest one seen before, known by its message's id. So a repeat upload, a new export or new words for the same
   question send none, and nor does a question already waiting when the key was set. Several at once are one
@@ -1202,12 +1406,18 @@ else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its s
 - **From 10 PM to 7 AM, home's time, it waits** (the App's quiet hours, `link/core.ts`), and goes once at 7
   if a question is still open. One sent before 10 PM is held for a phone out of reach only until 10 PM, so nothing goes
   out in the last minute before it: a push is always held for at least 60 seconds. On a trip these stay home's hours.
-- **Told again once, at the next 7 AM**, when the question is still open and he neither opened it from its alert nor saw
-  it on the site. A push service says only that it took a push, not that the phone showed it, so one he saw only as an
-  alert comes again too.
-- **A push carries no payload**, so neither the push service nor a lock screen
-  is told what he was asked. What a push service (Apple, Google, Mozilla or Microsoft) learns is that something was
+- **Told again once, at the next 7 AM**, when the question is still open and he hasn't had it on screen on the site,
+  from its alert or otherwise. A push service says only that it took a push, not that the phone showed it, so one he saw only as an
+  alert comes again too. On screen means on Home, Needs you or the alert's own page, within a minute of his opening it,
+  coming back to it, an alert's tap, a touch or a key; a page left open says nothing.
+- **A push carries no payload**: the words are made on the device (`app/src/remind.ts`), so the push service is told
+  nothing of what it is for, and a lock screen not what he was asked. What a push service (Apple, Google, Mozilla or Microsoft) learns is that something was
   sent to that device, when, and the site's address, which the standard asks for as the sender's contact.
+- **A tap** opens `/question`: the question alone. Already answered, it is Home, saying so, but only when a
+  whole view that came since the tap no longer holds it. With none (no signal, a weak one, an old view), it is
+  everything that needs him, and the question is still told again in the morning. A page already open is asked to go there, so
+  nothing typed in it is lost; one that doesn't answer in two seconds is sent there, or a new one opens.
+- **An alert still showing goes** once he has seen, opened or answered on that device everything it was about.
 - **What is stored:** at most 10 push addresses, each with its device's name, and the ids of the questions seen, in the same Durable Object,
   never in a snapshot, an answer or a log. A 404 or 410 from the push service drops that device, and its name is given as
   one whose alerts stopped for 30 days, or until they are turned on or off there; not when that device is on at a newer
@@ -1217,7 +1427,7 @@ else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its s
   Each device is crossed off as its push is taken, so a send that is cut off is finished for the
   others, not started again.
 - **An address works only with the key it was made for.** With another key in place the ones before it count for nothing
-  and are sent nothing.
+  and are sent nothing; each device turns itself back on the next time he opens the site there.
 
 To stop all alerts: `"$W" secret delete PUSH_KEY`. Cain's next upload then deletes every push address and what was
 kept about the questions, and keeps only how many devices were on. `worker/push-key.ts` can only make a new key, never bring one back.
@@ -1226,6 +1436,38 @@ kept about the questions, and keeps only how many devices were on. `worker/push-
 site shows a view newer than that, and only then roll anything back. The older Worker knows nothing of the addresses and
 would leave them stored. Never go back past the version that brought the key with the key still set: assume that
 loses the key.
+
+**Going back on the site:** delete the key first, then deploy the off switch (`make-sw.mjs --off`, above). **Never put back
+a build from before alerts while the key is set.** Its service worker shows nothing for a push that still comes, and a
+browser ends the alerts of a site that does that a few times.
+
+### Reminders: the phone's part
+
+A push carries nothing, so the phone works out what it is for and words it, with no page open: `app/src/remind.ts`, which
+`scripts/make-sw.mjs` builds into `dist/sw.js` (`check-dist.mjs` fails one without it).
+
+- **Every push shows something**, or the iPhone ends the site's alerts. The worker takes one push at a time, gives the work
+  6 seconds, and when that fails, is late, finds nothing or its words can't be shown, says "Something on your calendar is
+  coming up. Open to see."
+- **Where the words come from.** This device's own sealed calendar, fetched at the push (2 seconds). When that fails, the
+  copy the calendar page keeps, if home made it in the last 20 minutes: in an older one the event may have moved, so the
+  words are the vague ones. An event is named only when those days have it due at this minute, by the rule home counts by
+  (`shared/due.ts`): "Dentist, 2:30 PM", "Leave at 2:05 PM." and the place; then "Leave now."; then that it started.
+  They show on a locked phone unless its own settings hide them.
+- **A question's or a reminder's?** GET `/alerts` gives `asked`, how many question alerts were sent (tries again apart).
+  Higher than at the last push: a question's, whose words show beside any reminder that is due. When nothing tells, the
+  vague words show while reminders are on: a look for nothing costs less than a missed appointment.
+- **Once with sound.** A push for one this phone showed already puts it in its place with no sound, in the words of now,
+  never the old ones. An event moved, in its start or its alert, is told again.
+- **The kept copy keeps the page's rules**: over three days old it is emptied, unopened; a device the site no longer counts
+  loses it; one wiped while the worker fetched stays wiped; an older parcel never replaces a newer.
+- **The word back.** What really showed is said to POST `/alerts/shown` as its pairs. Taken or refused as wrong (400): said
+  no more. 409: six times at most. No answer or no sign-in: again at each push and each visit, until 8 minutes past the
+  event's start.
+- **What the worker remembers** (`reminded`, beside the device's keys, for that device alone): which reminders it showed, by
+  the event's id and minutes, the words it still owes, `asked`, and whether reminders are on. No title and no place.
+- **A tap** opens the event's sheet over whatever page is open. With a sheet up already, which may hold typed words, the
+  calendar opens behind it.
 
 ### Reminders: the Worker's part
 
@@ -1282,8 +1524,11 @@ clock, whether it keeps lists, and the pairs that fired and are still of use. Th
 POST `/alerts/shown` on the app hostname, the owner, with the reset's checks (exact `Origin`, `X-Surface-Reset:
 alerts/shown`): `{"url","pairs":[[at,start],...]}`, a device's word that it showed these pairs, at most 40, as its own
 copy of his calendar has them. `url` is its own push address, as for POST `/alerts`. 400: wrong, or alerts aren't on
-there. 409: one of them hasn't gone yet; the others are noted, and the device says it all again later. Only a phone's word
-counts, by the name the site has for the address (one ending in "on iPhone").
+there, or a pair more than a day ahead. Only a phone's word counts, by the name the site has for the address (one ending in
+"on iPhone"). One said before its pair has gone, or of a pair no list here has, is kept as said, by that exact pair, until the
+time a row for it would end: a phone goes by its own copy, and the list may be on the way, reminders off or dry here, or the
+alarm late. When the pair does go, or its event begins with no alarm, it is confirmed at once. At most 80 are kept. 409: one
+that hasn't gone found no room; the others are noted, and the device says it all again later, a bounded number of times.
 GET `/alerts/shown` on the ingest hostname, for the link: `{"v":1,"now","open":[{"at","end","from"}],"ended"}`, `now` in
 milliseconds, as in the answer to a list, the rest in minutes. `open` is each pair that no phone has confirmed: its
 minute, its last, and when its push went (its own minute, while the alarm is late for a kept one).
@@ -1295,7 +1540,7 @@ events with the same minute and the same start are one pair, so one reminder.
 
 ### Areas
 
-Home ends with **Your life**, after Needs you, Next and In motion, so their places don't move: one
+Home's tiles (`tile`) are drawn on no page now. Their rule: one
 tile per area named in the snapshot, sorted by name, then **Everything else** last. At most nine area
 tiles: with more, the areas holding a Needs you item come first, then the most items (ties by name),
 and the rest are in Everything else. Everything else also holds the area `other` and a **No area** group for any item
@@ -1319,9 +1564,9 @@ or percent-encoded, is no name. Everything else has its own fixed address, `/eve
 its own page; there each list is grouped by area, and each named group's heading links to that area's
 page. The page keeps the shared skeleton: the state line and its control, Needs you (that area's),
 then the area's In motion (newest move first), Next and Later (the record's order; Later folded, each
-line with its age), and the talk bar. The control is Back, to Home or the Roadmap, wherever the owner
-came from; opened directly (a reload or a link) it is Home, and the tap asks the router again: back
-if it can go back, else Home by replace. The name is looked up exactly (no case folding) in a `Map`
+line with its age), and the talk bar. The control is the new pages' own link back (`components/Back.tsx`):
+it names the page he came from, and opened directly (a reload or a link) the page above, here the Roadmap,
+which it leads to by replace. The name is looked up exactly (no case folding) in a `Map`
 keyed by the snapshot's own strings, so `__proto__` or `constructor` is no area unless the snapshot
 names one so, and it is never drawn from the address: an unknown or empty one is the line "There is
 no area by that name." and the way Home. Every snapshot field reaches the screen only as a text node
@@ -1618,17 +1863,17 @@ application on his own hostname.
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
   served by Pages, and the Worker's routes, exactly `<app hostname>/snapshot`, `<app
   hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices`, `<app
-  hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/alerts/shown`, `<app hostname>/calendar`, `<app hostname>/mail` and `<app hostname>/life`, so the app reads
+  hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/alerts/shown`, `<app hostname>/calendar`, `<app hostname>/mail`, `<app hostname>/life` and `<app hostname>/readings`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
   application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
   (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, the site's POST `/answers`
-  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET and POST `/alerts` and POST `/alerts/shown`: Alerts and Reminders, above, GET `/calendar`: His calendar, below, GET `/mail`: The mail he owes, below, and GET `/life`: His open things, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET and POST `/alerts` and POST `/alerts/shown`: Alerts and Reminders, above, GET `/calendar`: His calendar, below, GET `/mail`: The mail he owes, below, GET `/life`: His open things, below, and GET `/readings`: The house, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
   here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
   the exporter's service token only. The Worker takes the exporter's routes here (PUT `/snapshot`, its
   digest-only read-back, GET `/snapshot/digest`: the stored snapshot's hash, revision and key id, no text,
-  the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`, PUT `/calendar`, PUT `/mail` and PUT `/life`) and **refuses reads**: GET
+  the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`, PUT `/calendar`, PUT `/mail`, PUT `/life` and PUT `/readings`) and **refuses reads**: GET
   `/snapshot` is 405 here, and so is the owner's reset.
 - **Any other hostname** is refused, default deny (round 1 of pull request 109, item 1): the Worker serves
   only the two hostnames on its allowlist, read from its settings `APP_ORIGIN` (`https://<app hostname>`)
@@ -1639,15 +1884,15 @@ application on his own hostname.
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
 `surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
-`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/alerts/shown`, `<app hostname>/calendar`, `<app hostname>/mail`, `<app hostname>/life` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/alerts/shown`, `<app hostname>/calendar`, `<app hostname>/mail`, `<app hostname>/life`, `<app hostname>/readings` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
-`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, GET and POST `/alerts`, POST `/alerts/shown`, GET `/calendar`, GET `/mail` and GET `/life`; the ingest hostname takes PUT `/snapshot`, GET
-`/snapshot/digest`, GET `/answers`, POST `/answers/ack`, PUT `/calendar`, PUT `/calendar/moments`, GET `/alerts/shown`, PUT `/mail` and PUT `/life`. Any other path is 404 and any other method 405
+`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, GET and POST `/alerts`, POST `/alerts/shown`, GET `/calendar`, GET `/mail`, GET `/life` and GET `/readings`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, GET `/answers`, POST `/answers/ack`, PUT `/calendar`, PUT `/calendar/moments`, GET `/alerts/shown`, PUT `/mail`, PUT `/life` and PUT `/readings`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
 **The answer queue** (site answers, `org/projects/surface/answer-on-site-spec.md`). The site posts the
@@ -1772,6 +2017,11 @@ its own. What always holds:
 - A list too long leaves the least pressing home, counted (`fitLife`): what has ended, then put away, then the farthest off.
 - Text may hold money and days. A link, an email address or a hidden character is refused. A street address isn't
   something a check can tell from other words, so whoever writes a thing leaves it out.
+- `shows` is the writer's mark for what may be seen while the page is locked: `all` says no amount of money is anywhere in
+  the thing, `name` says none is in its name, and with no mark no word of it is to be seen. A duty has `all` or none. No
+  code sets a mark or reads words to decide one. The record keeps a short hash of the words it was set over (`shows_of`, which
+  stays home), and a mark over any other words is taken off before the list is sealed. One that plainly can't be true (over a cost or a currency sign) is dropped, never the thing,
+  and named as a bad field is; that catches slips only, and a wrong mark shows an amount.
 
 In the app `src/life-live.ts` (`useLife`) holds it, sealed at rest and dropped as the other two are. No page of the app may
 be at `/life`: the Worker answers there.
@@ -1783,6 +2033,23 @@ for an id and tells nothing of it. The list goes up when the file changes, and a
 the App read the file, not when the record was last brought up to date. A file that is missing or broken at two looks in a row
 sends nothing: the site keeps the last list with its time, Cain is told why, and after 20 minutes an alarm says so. How it is sent, tried again and closed to
 a removed device is the calendar's own code (`SealedSender` in `link/calendar.ts`).
+
+**The house** (`shared/house.ts`). Each room's temperature and humidity, each heating and cooling unit and each plug that
+measures go up as a fourth sealed parcel, at `/readings`, on the same road and under the same rules. The path isn't `/house`,
+because the app has a page there. What always holds:
+
+- Whoever runs the host sees no name and no number. Every parcel holds the same 192 KB (an upload is at most 288 KB). They
+  come once each quarter hour, whether the house is heard from or not, so when they come shows only that Cain's App runs.
+- Five kinds: `temp`, `humid`, `power`, `energy`, `unit`. A door, a lock, motion, who is home, a camera and a light have no
+  kind. This file checks the kind's label and that the number fits it. It can't tell which device a number came from; the App's
+  way in will check what Home Assistant has it down as. That way in isn't in the App yet, so nothing is sent.
+- A gap is null, in the quarter hours (`qs`, two days) and in the days (`days`, five weeks of low, high and mean). `q0` and
+  `d0` say where each starts. Longer histories stay at home.
+- `silent` is set when a reading says nothing now, and `at` is its last real word. `silentAt` is the one a page asks: it also
+  counts a house nobody has heard from for 30 minutes, on a page left open too. A unit's `val` is the temperature it is set to.
+- One dead sensor in a live house goes silent by its own `at`: after 12 hours for temperature and humidity, 24 for a plug or
+  a unit (`STALE_MS`). `at` moves with each report, the number changed or not, so that outlasts a sensor that only speaks
+  when something changes. A parcel that shows an older one as now is refused, and so is a time later than its `made`.
 
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
 times the home system was down in the last 30 days. The Worker counts it from what an outside watching
@@ -1816,7 +2083,7 @@ nothing of it. It answers `{"v":1,"state":"off"}`, `{"v":1,"state":"unknown"}` o
 send that failed>,"stopped":{<a device's name>:<when>}}`, a
 status of 0 being no answer. POST `/alerts` `{"url":<push address>,"on":true|false,"name":<the device's>}` turns a device on
 or off, and with no `on` says whether that address is on; `failed` is then its own. `{"opened":true}` says he opened the
-last alert, and `{"opened":[<ids>]}` that he saw those questions on the site. It has the reset's checks (exact `Origin`,
+last alert (the site doesn't send it), and `{"opened":[<ids>]}` that he had those questions on screen on the site. It has the reset's checks (exact `Origin`,
 `X-Surface-Reset: alerts`), takes JSON up to 2 KB and only the four push services' own addresses. 503 with no
 key, 507 with 10 devices already on.
 
@@ -1953,7 +2220,7 @@ It prints one plain line per check:
    Worker's answer (its JSON, `private, no-store`: the digest, or "no snapshot yet"), not Pages' and not
    the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4); and
    GET `/outages` there is one of the Worker's three answers (the line prints which); the Worker, not Pages, answers
-   GET `/calendar`, GET `/mail` and GET `/life` there;
+   GET `/calendar`, GET `/mail`, GET `/life` and GET `/readings` there;
 2. each data route on both hostnames (`/snapshot`, `/snapshot?x` and `/snapshot/digest` on the app
    hostname, `/snapshot` and `/snapshot/digest` on the ingest hostname), asked anonymously, is refused by
    Access and carries `Cache-Control` `no-store`; on the ingest hostname the refusal must be Access's own
@@ -2128,7 +2395,7 @@ repository or GitHub.
 - `OUTAGES_READ_KEY` (optional): the outside watching service's **read-only** API key, for GET `/outages`
   (Outages, above). Without it the answer is `off`.
 - `PUSH_KEY` (optional): the key alerts are signed with, made and piped in by `worker/push-key.ts` (Alerts,
-  above). Without it nothing is noted or sent, and `/alerts` says alerts aren't set up.
+  above). Without it nothing is noted or sent, and the site says alerts aren't set up.
 - `REMIND_HOLD` (variable, in `wrangler.toml`, blank): `on` keeps the whole list of reminder minutes at Cloudflare
   (Reminders: the Worker's part, above). Anything else keeps no list.
 - `APP_ORIGIN` (variable, in the deploy file): `https://<app hostname>`: the hostname the owner's routes

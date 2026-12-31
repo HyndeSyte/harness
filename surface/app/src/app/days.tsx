@@ -1,6 +1,7 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useReducer, useRef, useState } from "react";
-import { Platform, StyleSheet, View, useWindowDimensions } from "react-native";
+import { Platform, StyleSheet, View } from "react-native";
+import { usePageWidth } from "../frame";
 import { useAnswering } from "../answering";
 import { CLOCK_WRONG, TOO_OLD, WHY, awayLine, calendarNotice, cap, dayHeading, dayName, dayOf, daySpan, emptyDay, entries, eventsOf, eventAt, failed, fiveHeading, fiveWeeks, late, missing, nextOf, noCard, nothing, plusDays, things, todayAt, weekHeading, weekOf, weekday, type Day } from "../calendar";
 import { useCalendar } from "../calendar-live";
@@ -27,7 +28,7 @@ export default function Days() {
   const [view, setView] = useState<View_>("today");
   const [picked, setPicked] = useState<string | null>(null); // a day opened from the week or the five
   const [from, setFrom] = useState<string | null>(null); // the one he came back from
-  const twoUp = useWindowDimensions().width >= WIDE_AT;
+  const twoUp = usePageWidth() >= WIDE_AT;
   // Its address can name one event (/days#event=<its k>): its sheet opens once there are days, once; the same address opens
   // it again. On the web the page's own # is read, and taken off once it is handled. The one handled is remembered while it
   // is still there, so a closed sheet never comes back by itself.

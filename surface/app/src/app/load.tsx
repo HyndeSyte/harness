@@ -1,0 +1,62 @@
+import { useRouter } from "expo-router";
+import { StyleSheet, View } from "react-native";
+import { todayAt } from "../calendar";
+import { Key, LaneRow } from "../components/Lane";
+import { LockedRest } from "../components/Lock";
+import { NoList, OldList } from "../components/NoList";
+import { OpenRow, Page, useContent } from "../components/Page";
+import { useNow } from "../data";
+import { useGoThing } from "../go";
+import { lanes, loadHead } from "../life";
+import { useThings } from "../life-now";
+import { useLook } from "../look";
+
+// Load: every part of his life at once, his own share first in each. It counts only what the record holds, and says so
+// where that is less than all of it.
+export default function Load() {
+  const look = useLook();
+  const router = useRouter();
+  const now = useNow();
+  const { live, things } = useThings();
+  const goThing = useGoThing();
+  const { two } = useContent();
+  const { body } = live;
+  const older = <OpenRow name="The roadmap" under="Cain's own list of projects and what they wait on" last onPress={() => router.push("/roadmap")} testID="older" />;
+
+  if (!body || !things)
+    return (
+      <NoList live={live} name="Load" testID="load">
+        {older}
+      </NoList>
+    );
+
+  const today = todayAt(body, now);
+  const rows = lanes(things, body.duties, today);
+  const head = loadHead(rows, body.more);
+  const draw = (some: typeof rows) => some.map((l) => <LaneRow key={l.a} lane={l} today={today} onThing={goThing} onPart={() => router.push(`/part/${l.a}`)} />);
+  const half = Math.ceil(rows.length / 2);
+  return (
+    <Page finding={head.finding} sub={head.sub} testID="load">
+      <OldList live={live} body={body} now={now} />
+      <Key />
+      {two ? (
+        <View style={styles.split}>
+          <View style={styles.col}>{draw(rows.slice(0, half))}</View>
+          <View style={styles.col}>{draw(rows.slice(half))}</View>
+        </View>
+      ) : (
+        draw(rows)
+      )}
+      {rows.some((l) => l.a !== "health" && [...l.his, ...l.waits, ...l.cain, ...l.aside, ...l.duties].some((t) => "cut" in t && t.cut === "shut")) ? <LockedRest name="Some of this is locked" /> : null}
+      <View style={{ borderTopWidth: 1, borderColor: look.line, marginTop: 18 }}>
+        {rows.some((l) => l.a !== "health" && l.aside.length) ? <OpenRow name="Everything set aside" onPress={() => router.push("/aside/all")} testID="aside-all" /> : null}
+        {older}
+      </View>
+    </Page>
+  );
+}
+
+const styles = StyleSheet.create({
+  split: { flexDirection: "row", alignItems: "flex-start", gap: 56 },
+  col: { flex: 1 },
+});

@@ -13,6 +13,9 @@
 //     shows the counts; since 0.20.3 no daily count holds "other" work, only this floor and the seat caps;
 //   - each review seat: its month-to-date spend against its monthly cap (the runner's caps, from
 //     /data/review-settings.json; Codex in runs). Caps or spend that can't be read count as below.
+//     For a review, only the seats it is sure to need are looked at (review/core.ts seatsToGuard); for a
+//     Build, or when they aren't known, all of them. A seat a review may do without (the trial reviewer,
+//     Gemini stepping in on a fix-only round) is left out of it while it is low (seatSpare).
 // There is no tap or flag that bypasses it. Every refusal is one line appended to
 // /data/review-guard.log (time, label, what was refused, which floor), which Cain reads to list holds;
 // the guard never posts a card. The log is root:cain 0640 (round 2): root writes it, Cain only reads.
@@ -74,19 +77,43 @@ export type Readings = { plan: PlanReading; seats: SeatLeft[] | null; seatsWhy?:
 export type Verdict = { ok: true } | { ok: false; floor: string; why: string; logged?: boolean; linkPasses?: boolean };
 
 // Each seat's share of its monthly cap left, from the spend file and the runner's caps. A seat whose
-// cap is 0 is off and spends nothing, so it isn't counted.
+// cap is 0 is off and spends nothing, so it isn't counted. A month or seat not in the file yet has spent nothing; one that
+// is there and isn't as the runner writes it (null, a list, text for a number) is an unknown share, null.
+const isRow = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+function shareLeft(ledger: any, month: string, seat: string, cap: number): number | null {
+  const m = ledger[month] === undefined ? {} : ledger[month], row = isRow(m) && m[seat] === undefined ? { usd: 0, runs: 0 } : m?.[seat];
+  const used = isRow(row) ? row[seat === "openai" ? "runs" : "usd"] : null;
+  return typeof used === "number" && Number.isFinite(used) ? Math.max(0, 1 - used / cap) : null;
+}
 export function seatsLeft(ledger: any, settings: Settings | null, month: string): { seats: SeatLeft[] | null; why?: string } {
   if (!settings) return { seats: null, why: "the review runner's caps can't be read (/data/review-settings.json)" };
-  if (ledger === null) return { seats: null, why: "the review spend file can't be read" };
+  if (!isRow(ledger)) return { seats: null, why: "the review spend file can't be read" };
   const out: SeatLeft[] = [];
   for (const s of SEAT_NAMES) {
     const cap = s === "openai" ? settings.caps.openaiRuns : settings.caps[s];
     if (!(cap > 0)) continue;
-    const row = ledger?.[month]?.[s] ?? {};
-    const used = s === "openai" ? Number(row.runs ?? 0) : Number(row.usd ?? 0);
-    out.push({ seat: s, left: Math.max(0, 1 - used / cap) });
+    out.push({ seat: s, left: shareLeft(ledger, month, s, cap) });
   }
   return { seats: out };
+}
+// Whether a seat an "other" review may do without (paid in dollars) has its reserve and more: a share that can't be read is no.
+export function seatSpare(seat: "gemini" | "router", o: { settingsFile: string; spendFile: string; tz: string; now: Date }): boolean {
+  const settings = readSettings(o.settingsFile), cap = settings?.caps[seat] ?? 0;
+  if (!settings || !(cap > 0)) return false;
+  try {
+    const ledger = readLedger(o.spendFile), left = isRow(ledger) ? shareLeft(ledger, monthOf(o.now, o.tz), seat, cap) : null;
+    return left !== null && left >= settings.reserve_percent / 100;
+  } catch { return false; }
+}
+// No file yet is no spend; any other failure throws.
+function readLedger(path: string): any {
+  try { return JSON.parse(readFileSync(path, "utf8")); } catch (e: any) { if (e?.code === "ENOENT") return {}; throw e; }
+}
+
+// The readings of the seats a review needs; none named, or one the guard doesn't know, is all of them.
+export function onlySeats(r: Readings, named?: readonly string[]): Readings {
+  if (!r.seats || !named?.length || !named.every((n) => (SEAT_NAMES as readonly string[]).includes(n))) return r;
+  return { ...r, seats: r.seats.filter((s) => named.includes(s.seat)) };
 }
 
 // The rule itself, with no I/O.
@@ -111,8 +138,7 @@ export function monthOf(now: Date, tz: string): string { return now.toLocaleDate
 export function readings(o: { settingsFile: string; spendFile: string; tz: string; now: Date; plan?: () => PlanReading }): Readings {
   const settings = readSettings(o.settingsFile);
   let ledger: any = null;
-  try { ledger = JSON.parse(readFileSync(o.spendFile, "utf8")); }
-  catch (e: any) { ledger = e?.code === "ENOENT" ? {} : null; }
+  try { ledger = readLedger(o.spendFile); } catch { /* unread: counts as below */ }
   const s = seatsLeft(ledger, settings, monthOf(o.now, o.tz));
   let plan: PlanReading;
   try { plan = (o.plan ?? (() => readPlanUsage({ now: o.now })))(); }
@@ -131,11 +157,11 @@ export function logLine(now: Date, label: Label, what: string, v: Extract<Verdic
 
 // The guard as the runner and the link call it: a refusal is logged (logFile, or the log sink), and the
 // reason comes back, with whether it was logged. With neither, nothing is logged (review.sh's own first
-// look, which sends the hold to the link instead).
+// look, which sends the hold to the link instead). seats: as onlySeats.
 export function guard(label: Label, what: string, o: { settingsFile: string; spendFile: string; logFile?: string; log?: (line: string) => void;
-    tz: string; now: Date; plan?: () => PlanReading }): Verdict {
+    tz: string; now: Date; plan?: () => PlanReading; seats?: readonly string[] }): Verdict {
   if (label !== "other") return { ok: true };
-  const v = decide(label, readings(o), o.now);
+  const v = decide(label, onlySeats(readings(o), o.seats), o.now);
   if (!v.ok && (o.log || o.logFile)) {
     try { const line = logLine(o.now, label, what, v); if (o.log) o.log(line); else appendFileSync(o.logFile!, line); v.logged = true; }
     catch { v.logged = false; /* the refusal stands either way */ }
@@ -152,12 +178,13 @@ export const LINK_URL = "http://127.0.0.1:8097";
 export const CAIN_KEY_FILE = "/run/cain/keys/cain.key";
 // kind (0.20.0): "build" from the Build hook, whose "passes" starts the run, so the link takes a start
 // from the cap for it; a hold from review.sh is only reported (the runner takes the review's start).
+// seats: the ones a review was refused for, so the link words the same reason; they never make it pass (link/core.ts).
 export async function postHold(label: Label, what: string, o: { url?: string; key?: string; keyFile?: string; ms?: number;
-    fetch?: typeof fetch; kind?: "build" } = {}): Promise<{ logged: true; why: string } | { logged: false; why: string; passes?: boolean }> {
+    fetch?: typeof fetch; kind?: "build"; seats?: readonly string[] } = {}): Promise<{ logged: true; why: string } | { logged: false; why: string; passes?: boolean }> {
   let key = o.key ?? "";
   if (!key) { try { key = readFileSync(o.keyFile ?? CAIN_KEY_FILE, "utf8").trim(); } catch { return { logged: false, why: "this start has no key for the link" }; } }
   try {
-    const r = await (o.fetch ?? fetch)(`${o.url ?? LINK_URL}/guard-hold`, { method: "POST", body: JSON.stringify({ label, what: String(what).slice(0, 200), ...(o.kind ? { kind: o.kind } : {}) }),
+    const r = await (o.fetch ?? fetch)(`${o.url ?? LINK_URL}/guard-hold`, { method: "POST", body: JSON.stringify({ label, what: String(what).slice(0, 200), ...(o.kind ? { kind: o.kind } : {}), ...(o.seats ? { seats: o.seats } : {}) }),
       headers: { "content-type": "application/json", "x-harness-key": key }, signal: AbortSignal.timeout(o.ms ?? 5_000) });
     const j: any = await r.json().catch(() => ({}));
     if (r.ok && j?.status === "held") return { logged: true, why: String(j.why ?? "") };
@@ -196,5 +223,5 @@ export function guardLines(r: Readings, now: Date, counts?: Counts): [string, st
   const seats = r.seats
     ? `Seats: ${r.seats.map((s) => `${SEAT_LABEL[s.seat as Seat] ?? s.seat} ${s.left === null ? "?" : `${Math.round(s.left * 100)}%`} left`).join(", ") || "none capped"}`
     : `Seats: unknown (${r.seatsWhy ?? "can't be read"})`;
-  return [`${plan}.`, `${seats}. Floor ${r.floor}%: ${v.ok ? "other work may run" : `other work is held (${v.floor})`}; core, commitment and necessary-fix work always may.${counts ? ` ${countsLine(counts)}.` : ""}`];
+  return [`${plan}.`, `${seats}. Floor ${r.floor}%: ${v.ok ? "other work may run" : `other work is held (${v.floor})${v.floor.startsWith("seat ") ? ", except a review that doesn't need a seat named here" : ""}`}; core, commitment and necessary-fix work always may.${counts ? ` ${countsLine(counts)}.` : ""}`];
 }
