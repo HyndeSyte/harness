@@ -6,7 +6,7 @@ import type { Envelope } from "../../../shared/answer";
 import { ACT_SAID, actSet, type SignedAct } from "../../../shared/act";
 import type { Life, Thing } from "../../../shared/life";
 import { makeBoxPair, openMessage, rawOf } from "../../../shared/talk";
-import { type ActDeps, backTo, changed } from "../act-keep";
+import { type ActDeps, changed } from "../act-keep";
 import { ActsContext, useActsLive } from "../acts";
 import { useSample } from "../life-now";
 import type { AnswerResult } from "../snapshot";
@@ -27,7 +27,7 @@ function take(life: Life, { t }: SignedAct): AnswerResult["why"] {
   if (t.act === "undo") {
     const old = was.get(t.undoes ?? "");
     if (!old) return ACT_SAID.not;
-    now.set(t.k, backTo(old, thing));
+    now.set(t.k, old);
   } else {
     if ("no" in actSet(thing, t, day)) return ACT_SAID.not;
     was.set(t.nonce, thing);

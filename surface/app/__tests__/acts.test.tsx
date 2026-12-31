@@ -84,8 +84,8 @@ describe("what is offered, and how it is said", () => {
   });
   test("never done before home says so; two minutes with no word is said; offline and refused are said", () => {
     const line = (o: Partial<Kept>, now = 2000) => tapLine(kept(o), [], now, TODAY);
-    expect([line({}), line({}, 1000 + 120_000), line({ failed: "offline" })]).toEqual([ACT_SENDING, ACT_TRYING, "You're offline. It is kept here and goes when you're back."]);
-    expect(line({ state: "refused", why: "It changed since" })).toBe("It changed since.");
+    expect([line({}), line({}, 1000 + 120_000), line({ failed: "offline" })]).toEqual([ACT_SENDING, ACT_TRYING, "You're offline. It goes when you're back."]);
+    expect(line({ state: "refused", why: "It changed since" })).toBe("Not done. It changed since.");
     expect(line({ state: "applied" })).toBe("Done.");
     expect([isFresh(kept({}), 1e9), isFresh(kept({ state: "applied" }), 1000 + 121_000), isFresh(kept({ state: "refused" }), 1000 + 121_000)]).toEqual([true, false, true]);
   });
@@ -110,8 +110,8 @@ describe("what is offered, and how it is said", () => {
   });
   test("why home said no is worked out from the whole thing, never from a short one", () => {
     const no = kept({ state: "refused", why: "That can't be done now", on: { act: "take" } });
-    expect(tapLine(no, [], 2000, TODAY, thing())).toBe("There is no part of this Cain can do.");
-    expect(tapLine(no, [], 2000, TODAY, hidden(thing()))).toBe("That can't be done now.");
+    expect(tapLine(no, [], 2000, TODAY, thing())).toBe("Not done. There is no part of this Cain can do.");
+    expect(tapLine(no, [], 2000, TODAY, hidden(thing()))).toBe("Not done. That can't be done now.");
   });
 });
 
@@ -135,7 +135,6 @@ const wrap = (page: React.ReactNode, acts?: Acts) => (
   </SafeAreaProvider>
 );
 const ActsLine = ({ t }: { t: Thing }) => <ThingActs t={t} today={new Date().toISOString().slice(0, 10)} />;
-const GONE_DARK = /^Undone\. It is as it was\. Open the lock to see it\.$/;
 const click = (id: string) => act(() => void fireEvent.click(screen.getByTestId(id)));
 const said = (id: string, text: string | RegExp) => waitFor(() => expect(screen.getByTestId(id).textContent).toMatch(text), { timeout: 5000 });
 const ready = () => waitFor(() => expect(live.on).toBe(true), { timeout: 5000 });
@@ -224,16 +223,13 @@ describe("on the pages", () => {
     await said("tap-bar-line", `${t.t}: You did that. Cain works out what comes next.`);
     expect(screen.queryByTestId(`thing-${t.k}`)).toBeNull();
     expect(screen.getByTestId("taps")).toBeTruthy();
-    // Undone, its mark is off, so with the lock shut it is held back: the page says so and names nothing of it.
+    // Undone it is all as it was, its mark too, so it is whole again with the lock still shut.
     click("tap-bar-undo");
-    await said("tap-bar-line", GONE_DARK);
-    const row = () => screen.getByTestId(`thing-${t.k}`).textContent!;
-    expect([row().includes("Something for the farm"), [t.t, t.next!, t.mine!].some((w) => document.body.textContent!.includes(w))]).toEqual([true, false]);
-    expect([screen.queryByTestId("tap-bar-undo"), screen.queryByTestId(`act-${t.k}`)]).toEqual([null, null]);
-    await act(() => unlock(async () => true));
-    expect(screen.getByTestId("tap-bar-line").textContent).toBe(`${t.t}: Undone. It is as it was.`);
+    await said("tap-bar-line", `${t.t}: Undone. It is as it was.`);
+    expect(screen.getByTestId(`thing-${t.k}`).textContent).toContain(t.next!);
+    expect([screen.queryByTestId("tap-bar-undo"), screen.getByTestId(`act-${t.k}`).textContent]).toEqual([null, "Did it"]);
   }, 20_000);
-  test("a step undone on its own sheet with the lock shut: that it is undone and where it is, in the same line, and all of it once open", async () => {
+  test("a step undone on its own sheet with the lock shut: said in the same line, and the step is there again", async () => {
     const t = of("Fence by the gate");
     render(wrap(<ThingSheet k={t.k} />));
     await ready();
@@ -241,13 +237,10 @@ describe("on the pages", () => {
     await said("tap-line", "You did that. Cain works out what comes next.");
     const line = screen.getByTestId("tap-line");
     click("tap-undo");
-    await said("tap-line", GONE_DARK);
+    await said("tap-line", "Undone. It is as it was.");
     // The line a reader listens to, and that has the focus, is the one that was there.
     expect(screen.getByTestId("tap-line")).toBe(line);
     expect(line.parentElement!.contains(document.activeElement)).toBe(true);
-    expect([screen.getAllByTestId("unlock").length, screen.queryAllByTestId(/^act-/), document.body.textContent!.includes(t.t)]).toEqual([1, [], false]);
-    await act(() => unlock(async () => true));
-    expect(screen.getByTestId("tap-line").textContent).toBe("Undone. It is as it was.");
     expect([screen.getByTestId("step").textContent, !!screen.getByTestId("act-step")]).toEqual([`Next step${t.next}`, true]);
   }, 20_000);
   test("set aside: bring back and let go in the row", async () => {
@@ -434,8 +427,8 @@ describe("on the pages", () => {
       cleanup();
       return words;
     };
-    expect(no({ choice: { q: "Which?", opts: [{ t: "One" }, { t: "Two" }] } })).toBe(ACT_WHY.choose);
-    expect([no({ who: "wait", whom: "The maker" }), no({ next: undefined })]).toEqual([ACT_WHY.step, ACT_WHY.step]);
+    expect(no({ choice: { q: "Which?", opts: [{ t: "One" }, { t: "Two" }] } })).toBe(`Not done. ${ACT_WHY.choose}`);
+    expect([no({ who: "wait", whom: "The maker" }), no({ next: undefined })]).toEqual(Array(2).fill(`Not done. ${ACT_WHY.step}`));
   });
   test("a question that isn't whole: its picks are there only while it is, and one way to open it", async () => {
     mockK = of("Winter hay").k;

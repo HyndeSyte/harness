@@ -7,7 +7,7 @@
 // is only "needs a look" and health isn't named at all; neither is ever read aloud. On Load health is counted, and none of
 // it is named.
 import { AREAS, saysSame, type Duty, type Life, type Step, type Thing } from "../../shared/life";
-import { worksItOut } from "../../shared/act";
+import { unwritten } from "../../shared/act";
 import type { MailOwed, Matter } from "../../shared/mail";
 import { plusDays } from "./calendar";
 import type { AreaId } from "./look";
@@ -84,7 +84,7 @@ export function moveLine(t: One, today: string): string {
   if (back) return back;
   if (t.who === "wait") return `Waiting on ${t.whom ?? "someone else"}`;
   if (t.told && t.cut !== "shut") return "You said none of these. Cain has been told.";
-  return t.who === "cain" ? (worksItOut(t) ? ON_CAIN : "Cain is on it") : (t.mine ?? t.next ?? "Yours");
+  return t.who === "cain" ? (unwritten(t.next) ? ON_CAIN : "Cain is on it") : (t.mine ?? t.next ?? "Yours");
 }
 
 // --- A thing with steps ---------------------------------------------------------------------------------------
@@ -93,7 +93,7 @@ export const nowStep = (t: One) => (t.cut ? undefined : t.steps?.find((s) => s.s
 // "still" is no one's: the thing is over, or put off.
 export type Turn = "his" | "cain" | "waits" | "still";
 export const turnOf = (t: One, today: string): Turn => (t.end || isAside(t, today) ? "still" : t.who === "wait" ? "waits" : t.who === "cain" || t.told ? "cain" : "his");
-export const turnLine = (t: One, today: string) => ({ his: "Your move", cain: t.told || worksItOut(t) ? ON_CAIN : "Cain has it", waits: `Waiting on ${t.whom ?? "someone else"}`, still: moveLine(t, today) })[turnOf(t, today)];
+export const turnLine = (t: One, today: string) => ({ his: "Your move", cain: t.told || unwritten(t.next) ? ON_CAIN : "Cain has it", waits: `Waiting on ${t.whom ?? "someone else"}`, still: moveLine(t, today) })[turnOf(t, today)];
 export const movedLine = (t: One, today: string) => (t.moved ? `Last moved ${onDay(t.moved, today)}` : null);
 export const stepNote = (s: Step, today: string) => [s.on && Cap(onDay(s.on, today)), s.note].filter(Boolean).join(". ") || null;
 // Where it stands in its steps, in words: seen beside the bar, and heard.

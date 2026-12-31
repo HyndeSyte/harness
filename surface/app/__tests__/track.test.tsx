@@ -181,6 +181,9 @@ test("opened: each step with its day, his buttons right under the one that is on
   // Done: that step is filled with today's day, the next one is on, and it is Cain's until he says what it takes.
   const acts = screen.getByTestId("thing-acts");
   act(() => void fireEvent.click(screen.getByTestId("act-step")));
+  // On its way: how it stands is under the step, in place of the buttons, and no step moves before home has it.
+  await waitFor(() => expect(text("tap-line")).toMatch(/^Sending/), { timeout: 5000 });
+  expect([screen.queryByTestId("act-step"), text("thing-move"), within(screen.getByTestId("step-3")).getByRole("img").getAttribute("aria-label"), kids[3].contains(screen.getByTestId("tap-line"))]).toEqual([null, "Your move", "Step 3 of 5, needs you", true]);
   await waitFor(() => expect(within(screen.getByTestId("step-4")).getByRole("img").getAttribute("aria-label")).toBe("Step 4 of 5, waiting on Cain"), { timeout: 5000 });
   expect(text("thing-move")).toBe("Waiting on Cain");
   expect(text("thing-sheet").split("Choose the seats")).toHaveLength(2); // the step says it, so what the tap left as next doesn't

@@ -529,6 +529,22 @@ describe("Cain 0.28.0: adding a device", () => {
     expect(t.store.devices()).toEqual([]);
     expect(t.store.site().devices).toEqual([]);
   });
+  test("with the list of his devices lost, a set-up behind a held answer still gets its card, once, and adding it ends the hold", async () => {
+    const t = await setup(), s = await t.ship(), d = await device();
+    t.pin(d);
+    writeFileSync(join(t.dir, "devices.json"), "{ half");
+    t.q.push(await t.plain(d, t.ans(d, s, 1, "Not yet")));
+    const e = await enroll(await device(), t.r.t.now);
+    t.q.push(e.body);
+    await t.site.tick();
+    const card = t.r.last(), cards = Object.keys(t.r.state().messages).length;
+    expect(card.content).toContain(await enrollCode(e.e));
+    await t.site.tick();
+    expect([Object.keys(t.r.state().messages).length, t.store.state().cursor]).toEqual([cards, 0]);
+    await t.r.tap(snap(card), t.r.ids(card.id)[0]);
+    await t.site.tick();
+    expect([t.store.devices().length, t.store.state().cursor > 0]).toEqual([1, true]);
+  });
   test("an enrollment signed by another key is dropped", async () => {
     const t = await setup();
     const d = await device(), other = await device();

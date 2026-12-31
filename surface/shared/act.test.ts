@@ -1,7 +1,7 @@
 // A tap on his list (act.ts), against the examples in tests/fixtures/site-acts.json.
 import { describe, expect, test } from "bun:test";
 import EXAMPLES from "../../tests/fixtures/site-acts.json";
-import { ACT_BYTES, ACT_SAID, ACT_TEXT, ACT_WHY, type Act, ACTS, actProblem, type ActSet, actSet, actShown, worksItOut, signAct, STEP_NEXT, stepMark } from "./act";
+import { ACT_BYTES, ACT_SAID, ACT_TEXT, ACT_WHY, type Act, ACTS, actProblem, type ActSet, actSet, actShown, signAct, STEP_NEXT, unwritten } from "./act";
 import { deviceIdOf, verifyDeviceSig } from "./answer";
 import { canonical, fromBase64 } from "./canonical";
 import { lifeProblem, saysSame, type Thing, whoOf } from "./life";
@@ -41,61 +41,50 @@ test("two lines say the same only word for word: case, punctuation and spaces as
   for (const [a, b] of [["Choose a day", "Choose a day and book it"], ["Call the maker", "Call a maker"], ["Pay 4", "Pay 40"], ["Pay $4", "Pay 4"], ["", ""], ["?", "!"], [undefined, undefined], ["Call", undefined]]) expect(saysSame(a, b)).toBe(false);
 });
 
-test("a thing he just did the step of is being worked out until Cain wrote its next one", () => {
-  for (const next of ["Call a maker", "Measure the gate, then send both its sizes to both makers."]) {
-    const t: Thing = { k: "A".repeat(22), t: "Fix the gate", a: "home", who: "me", when: "week", next }, got = actSet(t, { act: "step" }, "2026-11-11");
-    if ("no" in got) throw new Error(got.no);
-    expect([worksItOut(t), worksItOut({ who: "cain", next: got.set.next! }), worksItOut({ who: "me", next: got.set.next! })]).toEqual([false, true, false]);
-  }
-  expect([worksItOut({ who: "cain", next: STEP_NEXT }), worksItOut({ who: "cain", next: "Ask for a price" }), worksItOut({ who: "cain" })]).toEqual([true, false, false]);
-});
-
 test("a thing after any of them, a step or a pick among them, is one the page takes", () => {
   for (const r of EXAMPLES.rules) {
     if (!("set" in r.gives)) continue;
-    const { whom: _, ...was } = r.thing as Thing, now = Object.fromEntries(Object.entries({ ...was, ...r.gives.set, ...("end" in r.gives.set && r.gives.set.end ? { ended: EXAMPLES.today } : {}) }).filter(([, v]) => v !== null));
+    const now = Object.fromEntries(Object.entries({ ...r.thing, ...r.gives.set, ...("end" in r.gives.set && r.gives.set.end ? { ended: EXAMPLES.today } : {}) }).filter(([, v]) => v !== null));
     expect(lifeProblem({ v: 1, made: "2026-11-11T15:00:00Z", tz: "UTC", things: [now], duties: [], more: 0 }), JSON.stringify(r)).toBeNull();
   }
 });
 
+test("the words a step leaves are told from a next step somebody wrote, those that fit and those that don't", () => {
+  const steps = EXAMPLES.rules.filter((r) => r.act.act === "step" && "set" in r.gives).map((r) => (r.gives as { set: ActSet }).set.next);
+  expect(new Set(steps.map((n) => n === STEP_NEXT))).toEqual(new Set([true, false]));
+  for (const next of steps) expect(unwritten(next), String(next)).toBe(true);
+  for (const next of ["Call a maker", "The big one", "Cain works out what comes after", "", undefined, null]) expect(unwritten(next), String(next)).toBe(false);
+});
+
 describe("the mark a step he did keeps", () => {
   const open: Thing = { k: ON.k, t: "Fix the gate", a: "home", who: "me", when: "week", next: "Call a maker", mine: "The call" };
-  const mark = (t: Thing, act: Act["act"] = "step") => { const a = actSet(t, { act, day: EXAMPLES.today, pick: "0" }, EXAMPLES.today); return "no" in a ? a.no : stepMark(t, act, a.set); };
+  const mark = (t: Thing, act: Act["act"] = "step") => { const a = actSet(t, { act, day: EXAMPLES.today, pick: "0" }, EXAMPLES.today); return "no" in a ? a.no : a.set.shows; };
   test("the one it had, for words that fit and for words that don't", () => {
     for (const next of ["Call a maker", "Call a maker ".repeat(6).trim()]) for (const shows of ["all", "name"] as const) expect(mark({ ...open, next, shows })).toBe(shows);
     expect(mark({ ...open, shows: "name", cost: "40 zebras" })).toBe("name");
   });
-  test("over a track that moved, whatever the day, and none over one that moved otherwise", () => {
-    const steps: Thing["steps"] = [{ t: "Measure it", s: "done" }, { t: "Call a maker", s: "now", who: "me" }, { t: "Hang it", s: "later" }], all: Thing = { ...open, steps, shows: "all" };
-    expect([mark(all), mark({ ...all, shows: "name" })]).toEqual(["all", "name"]);
-    const { set } = actSet(all, { act: "step" }, "2026-11-11") as { set: ActSet }, [a, b, c] = set.steps!;
-    for (const wrong of [[a, { ...b, on: "Pay the maker" }, c], [a, b, { ...c, t: "Pay the maker" }], [a, b], steps]) expect(stepMark(all, "step", { ...set, steps: wrong })).toBeUndefined();
-    expect(stepMark(all, "step", { ...set, steps: undefined })).toBeUndefined();
-  });
-  test("a step given to Cain keeps it too, and he has the thing then", () => {
+  test("over a track that moved with a step he did or gave Cain, who has the thing then", () => {
     const steps: Thing["steps"] = [{ t: "Measure it", s: "done" }, { t: "Call a maker", s: "now", who: "me" }, { t: "Hang it", s: "later" }], all: Thing = { ...open, steps, can: "Call them", shows: "all" };
-    const { set } = actSet(all, { act: "take" }, "2026-11-11") as { set: ActSet };
-    expect([stepMark(all, "take", set), whoOf({ ...all, ...set } as Thing)]).toEqual(["all", "cain"]);
-    expect(stepMark(all, "take", { ...set, steps: [steps[0]!, { ...set.steps![1]!, t: "Pay the maker" }, steps[2]!] })).toBeUndefined();
+    for (const act of ["step", "take"] as const) {
+      expect([mark(all, act), mark({ ...all, shows: "name" }, act), mark({ ...all, shows: undefined }, act)]).toEqual(["all", "name", undefined]);
+      expect(mark({ ...all, cost: "40 zebras" }, act)).toBeUndefined();
+      expect(whoOf({ ...all, ...(actSet(all, { act }, EXAMPLES.today) as { set: object }).set } as Thing)).toBe("cain");
+    }
   });
   test("a track that is no list is none: nothing throws, and nothing of it moves", () => {
     for (const steps of ["zebra", {}, 7, null, [null, 3]]) {
-      const t = { ...open, shows: "name", steps } as object as Thing, { set } = actSet(t, { act: "step" }, "2026-11-11") as { set: ActSet };
-      expect(set).toEqual({ who: "cain", next: "Cain works out what comes after: Call a maker", mine: null });
-      expect(() => stepMark(t, "step", set)).not.toThrow();
-      expect(stepMark(t, "step", { ...set, steps: steps as object as Thing["steps"] })).toBeUndefined();
+      const t = { ...open, steps } as object as Thing;
+      expect(actSet(t, { act: "step" }, EXAMPLES.today)).toEqual({ set: { who: "cain", whom: null, next: "Cain works out what comes after: Call a maker", mine: null, can: null } });
     }
   });
   test("none where there was none, or none that could be true", () => {
     expect(mark(open)).toBeUndefined();
     for (const bad of [{ shows: "yes" as "all" }, { shows: "all", cost: "40 zebras" }, { shows: "all", about: "It is \u20ac40" }, { shows: "name", t: "The \u20ac40 gate" }] as Partial<Thing>[]) expect(mark({ ...open, ...bad }), JSON.stringify(bad)).toBeUndefined();
   });
-  test("by a step alone, and for its own words alone", () => {
-    const all: Thing = { ...open, shows: "all", can: "Call them" }, { set } = actSet(all, { act: "step" }, "") as { set: ActSet };
+  test("by a step alone", () => {
+    const all: Thing = { ...open, shows: "all", can: "Call them" };
     for (const act of ["done", "gone", "later", "take", "back"] as const) expect(mark(all, act)).not.toBe("all");
     expect(mark({ ...all, choice: { q: "Which?", opts: [{ t: "One" }, { t: "Two" }] } }, "pick")).toBeUndefined();
-    for (const other of [{ ...set, next: "Pay the maker" }, { ...set, mine: "The bill" }, { who: "cain" }]) expect(stepMark(all, "step", other)).toBeUndefined();
-    for (const act of ["undo", "take"] as const) expect(stepMark(all, act, set)).toBeUndefined();
   });
 });
 

@@ -337,11 +337,65 @@ calendar's alarm isn't already up, so a site that is down is one message. (surfa
 **Your taps on your open things.** This half is at home: the list says home takes taps (`acts`), and a page shows the buttons only then. A tap (I did this step, Done, Let go, Later, Cain take it, a choice, Bring it back, Undo) comes sealed, as
 a message of yours does, and signed once more by the device itself. The App reads `state/life.json` again, checks that the
 thing is still as you saw it, and files the change with the record keeper; your site says it is done only once the record
-has it, and its list goes there at once. A thing that changed meanwhile is left alone and you are told so. A step you did ends nothing: like a choice you made, it leaves the thing with Cain, who works out what comes after. If it has a track of steps and what you tapped under is its step now, word for word, that step is done and the next one is on; anything else leaves the track to Cain. Your part of it is cleared, and what showed while your site is locked still shows. What each tap
-changed is kept in `/data/link/acts.json` for 30 days, so you can take it back as long as the thing is as that tap left it.
+has it, and its list goes there at once. A thing that changed meanwhile is left alone and you are told so. A step you did ends nothing: like a choice you made, it leaves the thing with Cain, who works out what comes after. If it has a track of steps and what you tapped under is its step now, word for word, that step is done and the next one is on; anything else leaves the track to Cain. Your part of it is cleared, and what showed while your site is locked still shows. How each tap
+ended is kept in `/data/link/acts.json` for 30 days, and what it changed with its request in the record, so for those days you can take it back as long as the thing is as that tap left it.
 A tap the keeper hasn't taken in a day is withdrawn and shown as not saved. One whose device you remove first is withdrawn
 too; if the keeper has taken it by then it goes in, your site says so, and Cain tells you and can put it back. Nothing about a tap is posted in Discord, and
 the log names the act and how it ended, never the thing. ("Who a request is from" below; `link/act.ts`.)
+
+**Your home's readings.** Home Assistant can send the App your rooms' temperature and humidity, what each heating and
+cooling unit is doing, and what the few plugs that measure say, with what it has of each from the last 2 days and 5 weeks.
+The App only listens. It has no address, token or permission for Home Assistant, so it can't ask the house anything or
+change anything in it, and `homeassistant_api` and `hassio_api` stay off. It listens on port 8101 inside Home Assistant's own
+network; no port is opened to your home network. It takes a post only from Home Assistant's own address there, with the App's
+secret, at most one a minute and 257 KB, in one fixed shape. Doors, locks, motion, who is home, cameras and lights are refused
+in the code, whatever the list says, and a reading counts, now and before, only if Home Assistant has its device down as what
+its kind says: a temperature sensor in °F or °C, a humidity sensor in %, a power sensor in W, an energy sensor in kWh, or a
+heating and cooling unit. A temperature in other degrees than the list's (`deg`) counts as silent, and only that one. A unit's
+own number comes with no degrees, so it shows only when a temperature on the list, in the same post, is in the list's and none
+is in the other. What the unit is doing shows either way. Temperatures in the wrong degrees are
+left out of your site, and only the App's log says why.
+Any post from that address gets an empty 204, taken or not and whatever its secret, since Home Assistant would log a refused one
+whole; one with a wrong secret is counted and never read. Everything else gets an empty 404. So what was refused shows only in the
+App's own log, by number and reason, never what it held.
+A post to a wrong address or path never counts as one, so it never counts as refused: it shows as no readings coming, below. One to a wrong path
+is in the App's log, in the hourly line that starts "readings from his home not taken". One to a wrong address or port never gets
+here, and one Home Assistant couldn't write is never sent: both are only in Home Assistant's own log.
+- A post is JSON like this, every time in it included. `val` or `at` is null for what isn't there, and only a unit has a `state`:
+  `{"v": 2, "at": "2027-01-05T14:00:00Z", "read": [{"k": "den_t", "kind": "temp", "dom": "sensor", "cls": "temperature", "unit": "°F", "at": "2027-01-05T13:58:00Z", "val": 70.9}, {"k": "attic_u", "kind": "unit", "dom": "climate", "cls": null, "unit": null, "at": "2027-01-05T13:59:00Z", "val": 68.0, "state": "heating"}], "past": {"from": "2027-01-05T13:45:00Z", "of": {"den_t": {"m5": [70.2, null, 70.4], "day": [[1799038800, 66.1, 72.3, 69.8]]}}}}`
+- `past` is what Home Assistant's own statistics have, and may be left out. `m5` is a value for each 5 minutes from `from` on,
+  null for a gap: the mean, or where a meter stood. `day` is a row for each day: when it began, in seconds since 1970, then its
+  low, high and mean, or where the meter stood at its end. A unit has none. A day on which a meter fell shows no number.
+- The list of readings, with their names and rooms, is `state/house.json` in your record. What isn't on it is dropped. A list
+  with a temperature or a unit must have `deg`, `"F"` or `"C"`: without it the list is not whole. The last whole one is kept as `/data/link/house-list.json`, only what was checked of it, and stands while the record's can't be
+  used; Cain is told.
+- An `energy` reading must be a meter that only counts up, never one for today's or this month's energy. The App takes a day as
+  the meter's rise since the day before, so one that starts again each day shows wrong days, and nothing in a post tells them apart.
+- After Home Assistant restarts, a dead sensor's old number can look current for up to the hours below, since some devices'
+  last value is put back with the restart's time on it.
+- Each reading comes with the time its device last reported. One past 12 hours old (temperature, humidity) or a day old
+  (the rest) shows as not heard from, whatever its past says. So does one stamped over 5 minutes later than its post.
+- The secret is `/data/link/house-key`. The App makes it, shows it nowhere, and only root can read it. It goes into Home
+  Assistant's `secrets.yaml` as `cain_house_key` by one command on the machine itself that prints nothing of it. To change
+  it, pause the automation that sends the readings, delete the file, restart the App, run that command again, then turn the
+  automation back on. If the file is damaged the App makes a new secret at its start and Cain is told: run the command again. Like the App's other data it is in your backups; all it
+  can do is send readings.
+- The history is Home Assistant's. The App keeps no file of it: it holds the last of each reading in memory. A post without a
+  reading's history, or with nothing in it that can be shown, leaves the one that reading had; one whose kind or degrees
+  changed, or that left the list, starts again.
+- Your site gets the last 2 days and 5 weeks, sealed for the devices you added, once each quarter hour. After a start the
+  page your site has stays, and shows its age, until every reading on the list but the units has a history with something in it.
+  After 30 minutes one is enough, so a sensor Home Assistant keeps no history of doesn't hold up the rest. A blank page never
+  replaces one that isn't: with no history at all it stays, and that is an alarm if readings do come. A list of units alone
+  waits for the first post only. A site with no page yet gets one without a history after 30 minutes. The note of what was sent is
+  `/data/link/house-for.json`.
+- If an update hasn't gone through for 30 minutes, or for 20 none can be made, nothing your home sends could be taken, or all it
+  did send was refused, the alarm is `sitehouse`. It ends by itself; by hand, `/opt/cain/notice.sh clear sitehouse`. If no reading on the list
+  has said anything for 30 minutes, the page shows none as now and says since when.
+- If the App has taken no post at all for an hour, the alarm is `sitequiet`. It is apart from the one above, so both can stand. When
+  a post was last taken is kept in `/data/link/house-heard`, so a restart doesn't forget it, with the
+  minutes the App was up since: 30 of them are needed, and 5 after each start. Only a post that is taken ends it. To stop sending for good, delete that file once the alarm came and restart the App: with no such file and no post, nothing is said. By hand, `/opt/cain/notice.sh clear sitequiet`.
+  (surface/README.md, The house.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
 your site is to remind you and sends it those minutes, and your site reminds you on your iPhone. That works only once your site
@@ -1893,7 +1947,7 @@ and `remove`:
 - **His open things.** An item a request closes, or takes out of `state/later.md`, ends its thing (done, that day) in the same
   request. An open item or a put-off one outside Dry dock with no thing, or with one that says otherwise (ended while its row is open,
   shown as work of now while it is put off, open while its row is gone), stops nothing: the outcome names it under `things`, and
-  the check-in lists every one. A request that would leave `state/life.json` as something his site would not take whole is refused
+  the check-in lists every one, and those he did the step of until what comes next is written. A request that would leave `state/life.json` as something his site would not take whole is refused
   with the field and its place. With no file nothing changes; with one that can't be read, `thing` ops are set aside and the rest lands.
   An op on an id the list has twice is refused. At 200 KB the things that ended over 90 days ago go first, and the outcome names
   them. The check-in also names, by its line, a put-off row whose Id is no id.
@@ -1954,9 +2008,11 @@ but can't hold anything.
 `site` is a tap you made on your own list, once the link has checked your device's
 signature (`record/site.ts`). It may change one thing, read at a base, and nothing else
 but that item's own row: Done and Let go close it, with "his tap on his site" and the
-time as the evidence, and taking that tap back puts the row where it was. If a session
+time as the evidence, and taking that tap back puts the row where it was, as long as nothing but its mark (what
+may show on a locked page) has changed since. If a session
 holds the row, a commitment on it is still out, or it has moved since, your tap still
-counts, the row stays as it is, and Cain (and the session, by a note) is told. Cain also
+counts, the row stays as it is, and Cain (and the session, by a note) is told. So is
+whoever holds one you put off with Not now until, to stop until then. Cain also
 hears of a Take or a Pick, so he starts, of a step you did, so he writes what comes next
 or ends it (a session that holds the item gets the note instead), and of old things a full list let go, to tell you.
 

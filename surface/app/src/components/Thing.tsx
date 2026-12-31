@@ -3,7 +3,7 @@
 import { usePathname, useRouter } from "expo-router";
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
-import { afterStep, worksItOut } from "../../../shared/act";
+import { afterStep, unwritten } from "../../../shared/act";
 import { saysSame } from "../../../shared/life";
 import { todayAt } from "../calendar";
 import { useNow } from "../data";
@@ -53,7 +53,7 @@ export function ThingSheet({ k }: { k: string }) {
   // thing his tap is about, so it stays in sight.
   const steps = !isBlind(t) && !!t.steps, on = nowStep(t)?.t;
   const line = moveLine(t, today);
-  const inSteps = (says?: string) => saysSame(says, on) || (steps && worksItOut(t) && t.steps!.some((s) => s.s === "done" && saysSame(says, afterStep(s.t))));
+  const inSteps = (says?: string) => saysSame(says, on) || (steps && t.who === "cain" && unwritten(t.next) && t.steps!.some((s) => s.s === "done" && saysSame(says, afterStep(s.t))));
   const move = steps && turnOf(t, today) === "his" && (on || !(t.mine ?? t.next)) ? turnLine(t, today) : line;
   // Said in sight where he would ask it: of a thing with steps, and of one that waits on someone else.
   const moved = !isBlind(t) && !t.end && (steps || t.who === "wait") ? movedLine(t, today) : null;
