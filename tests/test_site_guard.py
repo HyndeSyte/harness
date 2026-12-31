@@ -3,6 +3,7 @@ Discord, and the pause after many changes within an hour. Cain's link, Discord, 
 All names, keys and ids are invented."""
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -109,8 +110,8 @@ def test_the_button_stops_the_device_at_once_and_says_what_it_did(g):
     name = f"Chrome on Windows (ID {site_words.code(g.dev.id)})"
     assert g.seen_last() == (
         f"Removed. {name} can't change your calendar or answer invitations any more. The change still waiting for your tap is "
-        "closed too. Your other devices work as before. If you see a message asking for a thumbs up for this ID, leave it alone "
-        "unless you want it back. It can still open your site: to end that too, ask me here to forget it.")
+        "closed too. Your other devices work as before. It can't ask for your thumbs up again. It can still open your site: to end "
+        "that too, ask me here to forget it. After that you can add it again, as a new device.")
     assert g.taps(site=site)["status"] != "sending"
     g.turn(5)
     assert not g.events("Lunch") and len(g.events()) == 1        # what was done before stays
@@ -195,17 +196,64 @@ def test_only_a_tap_in_discord_removes_or_goes_on(g):
     assert g.does(LUNCH)["status"] == "sending"
 
 
-def test_back_in_only_by_a_new_thumbs_up(g):
+def signed(dev):
+    return SimpleNamespace(device=dev.id, key=dev.key, label="Chrome on Windows")
+
+
+def test_a_removed_device_is_refused_in_words_and_never_asks_him_again(g):
     g.does(DENTIST)
     g.removes()
-    asks = len(g.asked())
-    g.types("add lunch 12 to 1 today", LUNCH)
-    assert g.taps()["status"] == "refused" and len(g.asked()) == asks + 1
-    assert g.taps()["status"] == "refused" and len(g.asked()) == asks + 1
+    said, asks = g.seen_last(), len(g.asked())
+    assert "It can't ask for your thumbs up again." in said and said.endswith("you can add it again, as a new device.")
+    g.lets_in(g.other)                                           # added again it has a new key: asked about like any new one
+    assert len(g.asked()) == asks + 1 and g.does(LUNCH, dev=g.other)["status"] == "sending" and g.events("Lunch")
+    g.types("add game", *adds(1, 1))
+    assert g.taps()["him"] == site_taps.REMOVED                  # its old thumbs up is still there, and counts for nothing
+    devices = g.m.c.site_taps.devices()
+    for _ in range(3):
+        devices.removed(g.dev.id)                                # nor does the link's word that it went and came back
+        g.m.clock.advance(days=2)
+        assert not devices.cleared(signed(g.dev))
+    assert len(g.asked()) == asks + 1 and not g.events("Game 1")
+
+
+def test_a_device_waiting_for_his_thumbs_up_can_be_removed_for_good_too(g):
+    g.m.clock.advance(minutes=20)
+    assert g.hands(dev=g.other)["him"] == site_taps.NOT_CLEARED
+    g.m.c.site_guard._remove(g.other.id)
+    g.d.thumbs_up(OWNER)                                         # a slip on the message it left behind
+    assert g.hands(dev=g.other)["him"] == site_taps.REMOVED
+
+
+OLD = ("This device's ID: {}. A device wants its taps on your site to count as yours (your site says it is {}). Give this a "
+       "thumbs up only if \"This device's ID\" under the message box on your screen now shows exactly these characters: it lets "
+       "what is tapped on that device act for you, on your own calendar too. A different ID, or not you: leave this alone.")
+
+
+def test_a_thumbs_up_on_the_older_words_gives_no_changes_and_he_is_asked_once_in_the_new_ones(g, monkeypatch):
+    g.m.clock.advance(minutes=20)
+    with monkeypatch.context() as was:
+        was.setattr(site_words, "ask_text", lambda s: OLD.format(site_words.code(s.device), s.label))
+        assert g.hands(dev=g.other)["him"] == site_taps.NOT_CLEARED
+        g.d.thumbs_up(OWNER)
+    devices, asks = g.m.c.site_taps.devices(), len(g.asked())
+    assert devices.cleared(signed(g.other)) and len(g.asked()) == asks    # answering an invitation: as before
+    g.m.clock.advance(minutes=20)
+    g.types("add the dentist 3 to 4 today", DENTIST, dev=g.other)
+    for _ in range(3):
+        assert g.taps(dev=g.other)["him"] == site_taps.NOT_CLEARED
+        g.m.clock.advance(minutes=20)
+        g.types("add the dentist 3 to 4 today", DENTIST, dev=g.other)
+    assert len(g.asked()) == asks + 1 and site_words.GIVES in g.asked()[-1] and not g.events()
     g.d.thumbs_up(OWNER)
-    assert g.taps()["status"] == "sending"
+    assert g.taps(dev=g.other)["status"] == "sending"
     g.turn(5)
-    assert g.events("Lunch")
+    assert g.events()
+    L = g.m.c.ledger
+    pid = L.db.execute("SELECT id FROM proposals WHERE state!='proposed' ORDER BY created_at DESC").fetchone()[0]
+    assert site_guard.why(L, pid) == ""
+    L.set_meta(f"site_device:{g.other.id}", json.dumps({**devices._row(g.other.id), "text": OLD}))
+    assert site_guard.why(L, pid) == site_guard.REMOVED          # and the same right before a write
 
 
 def full(g, monkeypatch=None, limit=3):

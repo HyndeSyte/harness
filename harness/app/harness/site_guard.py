@@ -80,7 +80,7 @@ def why(ledger, proposal: str) -> str:
     by = _by(ledger, proposal)
     if not by:
         return ""
-    if not _devices(ledger)._held(str(by.get("device"))):
+    if not _devices(ledger)._held(str(by.get("device")), changes=True):
         return REMOVED
     return PAUSED if ledger.get_meta(f"site_pause:{by['device']}") is not None else ""
 
@@ -189,8 +189,8 @@ class Guard:
     def _remove(self, device: str) -> None:
         devices = _devices(self.ledger)
         row, paused = devices._row(device), _json(self.ledger, f"site_pause:{device}") or {}
-        had = row.get("state") in ("asked", "listed")
-        devices.removed(device)                              # first, and by itself: from here nothing of it is written
+        had = row.get("state") != "off"
+        devices.turn_off(device)                             # first, and by itself: from here nothing of it is written
         with self.ledger.tx() as db:
             db.execute("DELETE FROM meta WHERE key=?", (f"site_pause:{device}",))
         n = self._close(device)
@@ -201,8 +201,8 @@ class Guard:
             self._say(f"{name} was already off: it can't change your calendar.{cards}")
             return
         self._say(f"Removed. {name} can't change your calendar or answer invitations any more.{cards} Your other devices "
-                  "work as before. If you see a message asking for a thumbs up for this ID, leave it alone unless you want "
-                  "it back. It can still open your site: to end that too, ask me here to forget it.")
+                  "work as before. It can't ask for your thumbs up again. It can still open your site: to end that too, ask "
+                  "me here to forget it. After that you can add it again, as a new device.")
 
     def _go_on(self, device: str, id: str) -> None:
         pause = _json(self.ledger, f"site_pause:{device}")
