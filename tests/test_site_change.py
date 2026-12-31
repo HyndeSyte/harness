@@ -514,7 +514,7 @@ def test_both_copies_of_an_event_are_in_its_line_and_go_with_one_tap(s):
     assert strings[0] == ('Change your calendar? Move "PT" on Wednesday, Nov 11 to 11:30 AM. Gmail calendar. One hour.')
     # The titles there are others, so the event it means has its line, and so has the copy that goes along.
     assert strings[1] == 'The event as it is now: "PT - Example Clinic", Wednesday, Nov 11, 12:00 to 1:00 PM. Gmail calendar.'
-    assert strings[2].startswith("The event as it is now: ") and strings[2].endswith("12:00 PM. Family calendar."), strings
+    assert strings[2].startswith("The event as it is now: ") and strings[2].endswith("12:00 to 1:00 PM. Family calendar."), strings
     assert "Its block on your work calendar follows in a few minutes, where there is one." in strings
     assert s.taps()["status"] == "sending"
     s.turn(5)
