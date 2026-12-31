@@ -333,6 +333,39 @@ alarm and a removed device holds here too, with three differences: the note is `
 `sitelist` (`/opt/cain/notice.sh clear sitelist`), and a late update is told after 20 minutes, not 10, and only while the
 calendar's alarm isn't already up, so a site that is down is one message. (surface/README.md, His open things.)
 
+**Your home's readings.** Home Assistant can send the App your rooms' temperature and humidity, what each heating and
+cooling unit is doing, and what the few plugs that measure say, with what it has of each from the last 2 days and 5 weeks.
+The App only listens. It has no address, token or permission for Home Assistant, so it can't ask the house anything or
+change anything in it, and `homeassistant_api` and `hassio_api` stay off. It listens on port 8101 inside Home Assistant's own
+network; no port is opened to your home network. It takes a post only from Home Assistant's own address there, with the App's
+secret, at most one a minute and 256 KB, in one fixed shape. Doors, locks, motion, who is home, cameras and lights are refused
+in the code, whatever the list says, and a reading counts, now and before, only if Home Assistant has its device down as what
+its kind says: a temperature sensor in °F or °C, a humidity sensor in %, a power sensor in W, an energy sensor in kWh, or a
+heating and cooling unit. If the list says which degrees (`deg`), a temperature in the other counts as silent. A stranger gets
+an empty 404. Whoever has the secret gets an empty 204, taken or not, since Home Assistant would log a refused post whole. So
+what was refused shows only in the App's own log, by number and reason, never what it held.
+- A post is JSON like this, every time in it included. `val` or `at` is null for what isn't there, and only a unit has a `state`:
+  `{"v": 2, "at": "2027-01-05T14:00:00Z", "read": [{"k": "den_t", "kind": "temp", "dom": "sensor", "cls": "temperature", "unit": "°F", "at": "2027-01-05T13:58:00Z", "val": 70.9}, {"k": "attic_u", "kind": "unit", "dom": "climate", "cls": null, "unit": null, "at": "2027-01-05T13:59:00Z", "val": 68.0, "state": "heating"}], "past": {"from": "2027-01-05T13:45:00Z", "of": {"den_t": {"m5": [70.2, null, 70.4], "day": [[1799038800, 66.1, 72.3, 69.8]]}}}}`
+- `past` is what Home Assistant's own statistics have, and may be left out. `m5` is a value for each 5 minutes from `from` on,
+  null for a gap: the mean, or where a meter stood. `day` is a row for each day: when it began, in seconds since 1970, then its
+  low, high and mean, or where the meter stood at its end. A unit has none.
+- The list of readings, with their names and rooms, is `state/house.json` in your record. What isn't on it is dropped. The
+  last whole one is kept as `/data/link/house-list.json` and stands while the record's can't be used; Cain is told.
+- Each reading comes with the time its device last reported. One past 12 hours old (temperature, humidity) or a day old
+  (the rest) shows as not heard from, whatever its past says.
+- The secret is `/data/link/house-key`. The App makes it, shows it nowhere, and only root can read it. It goes into Home
+  Assistant's `secrets.yaml` as `cain_house_key` by one command on the machine itself that prints nothing of it. To change
+  it, delete the file, restart the App and run that command again. Like the App's other data it is in your backups; all it
+  can do is send readings.
+- The history is Home Assistant's. The App keeps none: it holds the last post in memory and writes no reading to a file.
+- Your site gets the last 2 days and 5 weeks, sealed for the devices you added, once each quarter hour. After a start the App
+  sends nothing until a history has come, for 30 minutes at most, so your site keeps what it had. The note of what was sent
+  is `/data/link/house-for.json`.
+- If an update hasn't gone through for 30 minutes, or for 20 none can be made or nothing your home sends could be taken,
+  the alarm is `sitehouse`. It ends by itself; by hand, `/opt/cain/notice.sh clear sitehouse`. If no reading on the list
+  has said anything for 30 minutes, the page shows none as now and says since when; no alarm is sent for that.
+  (surface/README.md, The house.)
+
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
 your site is to remind you and sends it those minutes, and your site reminds you on your iPhone. That works only once your site
 accepts reminders: until then none come, and you are told. With `dry` it sends them marked

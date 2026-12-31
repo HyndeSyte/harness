@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.51
+
+- Cain can now take your home's readings from Home Assistant: temperature, humidity, the heating and cooling units, and the plugs that measure. They come with the last 2 days and 5 weeks.
+- Nothing comes until Home Assistant is set up to send it, which waits for your own yes.
+- It only listens. It can't ask your home anything or change anything in it, and it refuses doors, locks, motion and who is home.
+- The history stays in Home Assistant. Cain keeps none of it, and only your own devices can open what your site holds.
+
 ## 0.35.49
 
 - The pages of your new site are ready at home. Your site itself doesn't change with this update: that waits for your own yes.

@@ -226,11 +226,7 @@ test("his site's open things: by day but for a removal, once each, beside the ca
 }, 60_000);
 
 // His home's readings (link/house.ts): his site's page of them, by the same rules.
-const house = {
-  HOUSE_LATE: "an update hasn't gone through for 30 minutes",
-  HOUSE_REMOVED: "a device that is off your list may still open the last readings sent there",
-  HOUSE_UNSURE: "it can't be told whether a device that left your list can still open the last readings sent there",
-};
+const house = await import("../rootfs/opt/cain/link/house");
 test("his home's readings: the page's alarm waits for day, a removal doesn't, and its end is said once", () => {
   const w = world({ ha: false });
   const at = (h: string, ...a: string[]) => { w.env.NOTICE_HOUR = h; expect(w.run(...a).exitCode).toBe(0); return w.lines("bot").length; };
