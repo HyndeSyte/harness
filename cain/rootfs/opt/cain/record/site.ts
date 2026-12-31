@@ -70,7 +70,7 @@ export function siteChange(o: SiteOp, list: List, tapped: Tapped | undefined, at
     if (tapped.now !== o.base) return { conflict: `thing ${id}: it changed since that tap` };
     // Every field it has now is named, so none is filled in or dated anew (things.ts setFields).
     const { id: _, [SHOWS_OF]: __, ...now } = was;
-    return op({ whom: null, guess: null, ended: null, moved: null, ...now, ...tapped.was });
+    return op({ ...now, ...tapped.was });
   }
   const shown = asShown(t, list.tz, at), r = shown && actSet(shown, o, dayAt(list.tz)!(at.toISOString()));
   return !r ? { rejected: `thing ${id}: his site can't show it as it is` } : "no" in r ? { rejected: `thing ${id}: ${ACT_WHY[r.no]}` } : op(r.set);
