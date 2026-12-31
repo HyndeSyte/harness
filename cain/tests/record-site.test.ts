@@ -192,7 +192,7 @@ test("given to Cain, or answered: he hears it in one line that says nothing of t
 test("none of the choices: nothing is written, and Cain hears that the question is open; taken back, that he can stop looking", () => {
   const ASK = "Dane wants none of the choices for P44 on his site. Its question stays open: find him others, or ask him what is missing.";
   const BACK = 'Dane took back "none of the choices" for P44 on his site. Its question is open again as it was: stop looking for others, it is his to answer.';
-  const { choice, ...first } = stamped(thing("P44", { shows: "all", ...CHOICE }));   // its mark is not its last field
+  const { choice, ...first }: any = stamped(thing("P44", { shows: "all", ...CHOICE }));   // its mark is not its last field
   for (const t of [thing("P44", CHOICE), { ...first, choice }, { shows_of: "x", shows: "all", ...thing("P44", CHOICE) }]) {
     const f = list(t), out = tap("pick", "P44", f, { pick: "none" }), now = after(f, out), back = undoOf("P44", { ...out, summary: siteSummary("pick") }, now);
     expect([out.state, out.tell, out.tapped]).toEqual(["ok", ASK, { now: thingHash(bare(thingOf(now, "P44"))), was: {} }]);
