@@ -75,7 +75,7 @@ import { appendGate, GATE_LOG, GATE_LOG_MAX } from "../gate/log";
 import { discordError, Link, Protocol, PULL, type Pull, type State } from "./core";
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
-import { facts, headChecks, inMain, land, landingLog, onlyMainAt, type MergeDeps } from "./merge";
+import { facts, headChecks, inMain, land, landingLog, limitWatch, onlyMainAt, type MergeDeps } from "./merge";
 import { gateHeadRead, gateState, WATCH_DIR } from "./shipgate";
 import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, seedReplies, stateFile, TRANSCRIPTS, writeReplayReport } from "./publish";
 import { loadShipKey } from "./shipkey";
@@ -229,15 +229,15 @@ const deployKey = loadDeployKey(DEPLOY_KEY, (line) => console.log(`[cain] link: 
 // GitHub, for landing his Ship taps: its API without a key (a public repository; 60 asks
 // an hour), and git in the link's own copy, over SSH with the deploy key and GitHub's
 // pinned host keys. Nothing else's config or credentials take part.
-async function githubApi(path: string): Promise<{ status: number; body: any }> {
+async function githubApi(path: string): Promise<{ status: number; body: any; headers: Record<string, string> }> {
   const r = await fetch(`https://api.github.com${path}`, { redirect: "error", signal: AbortSignal.timeout(15000),
     headers: { accept: "application/vnd.github+json", "user-agent": "cain-link", "x-github-api-version": "2022-11-28" } });
-  return { status: r.status, body: await r.json().catch(() => null) };
+  return { status: r.status, body: await r.json().catch(() => null), headers: Object.fromEntries(r.headers as any) };
 }
 const SSH = sshArgs(DEPLOY_KEY, KNOWN_HOSTS);
 const gitRun = makeGit({ repoDir: REPO_DIR, ssh: SSH.join(" "), home: DIR, timeoutBin: timeoutBin() });
 // Cain 0.20.2: the main each landing went onto, kept here (root's, 0600 in the 0700 folder) before main is changed.
-const github: MergeDeps = { api: githubApi, git: gitRun, stopped: () => readStop().stopped, landings: landingLog(`${DIR}/landings.jsonl`) };
+const github: MergeDeps = { ...limitWatch(githubApi, process.env.CHECKIN_TZ), git: gitRun, stopped: () => readStop().stopped, landings: landingLog(`${DIR}/landings.jsonl`) };
 const SHIP_REPO = "HyndeSyte/harness";
 const pullOf = (pr: string) => { const m = PULL.exec(pr); return m ? { repo: `${m[1]}/${m[2]}`, pr: Number(m[3]) } : null; };
 
