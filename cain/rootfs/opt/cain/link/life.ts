@@ -55,7 +55,7 @@ export function readLife(path: string): Uint8Array | string {
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 // The list as the site gets it, every mark that is off taken off first (off), then what can't go (left). A tap is held
 // against this same list (act.ts): made another way, one mark would turn every tap on its thing away.
-export function asSent(list: Life): { list: Life; left: string[]; off: string[] } {
+export function asSent(list: Life): { list: Life; left: string[]; odd: string[]; off: string[] } {
   const t = unstaleAll(list.things, "things"), u = unstaleAll(list.duties, "duties");
   return { ...cleanLife({ ...list, things: t.list, duties: u.list }), off: [...t.left, ...u.left] };
 }
@@ -128,12 +128,12 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       if (less && which !== short) {
         if (!short) this.log("the record's list is much shorter: it goes if the next look finds the same");
         this.short = which;
-        if (left.length) this.leftOut(left);
+        if (left.length) this.leftOut(left, c.odd);
         return this.unusable(now);
       }
       this.over();
       if (less) this.d.tell?.(`The list of his open things on his site is much shorter now: ${things.length} things and ${duties.length} duties, from ${t} and ${d}. ${LIFE_FILE} in the record said so twice running. If that isn't meant, put back what is gone.`);
-      this.leftOut(left);
+      this.leftOut(left, c.odd);
       this.text = text; this.days = c.list;
       void this.send();
     } catch { this.wrong("an error of its own"); }
@@ -167,12 +167,14 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
     if (this.since !== null) this.d.tell?.(`His open things on his site stay as they were: no list can be made from ${LIFE_FILE} in the record (${what}). ${RIGHT}`);
   }
   // Said once for each set of them.
-  private leftOut(left: string[]): void {
-    const what = left.length ? `${left.length} left out: ${left.slice(0, 5).join("; ")}${left.length > 5 ? "; and more" : ""}` : "";
+  private leftOut(left: string[], odd: string[]): void {
+    const few = (l: string[], how: string) => (l.length ? `${l.length} ${how}: ${l.slice(0, 5).join("; ")}${l.length > 5 ? "; and more" : ""}` : "");
+    const gone = few(left, "left out"), two = few(odd, "at odds with its own step"), what = [gone, two].filter(Boolean).join(". ");
     if (what === this.told) return;
     this.told = what;
     if (!what) return;
     this.log(what);
-    this.d.tell?.(`His site shows his open things without some parts that ${LIFE_FILE} in the record has wrong (${what}). ${RIGHT}`);
+    this.d.tell?.([gone && `His site shows his open things without some parts that ${LIFE_FILE} in the record has wrong (${gone}).`,
+      two && `Whose move it is goes by the step that is on, and ${LIFE_FILE} in the record says someone else on the thing itself (${two}).`, RIGHT].filter(Boolean).join(" "));
   }
 }

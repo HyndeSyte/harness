@@ -287,6 +287,16 @@ test("a bad thing stays home, counted, and its place and field are said once to 
   expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l))).toEqual([]);
 });
 
+test("a thing whose step says another has the move goes up with the step's word, and Cain hears which", async () => {
+  const steps = [{ t: "Ask the maker", s: "done" }, { t: "Await zebra paint", s: "now", who: "wait" }, { t: "Hang it", s: "later" }];
+  const x = await setup(file([thing(1), thing(2, "Zebra gate", { steps, next: "Await zebra paint" }), thing(3, "Zebra barn", { steps, next: "Ring them" })])), d = await x.add(A);
+  for (let i = 0; i < 3; i++) await x.look(x.life, 60 * MIN);
+  const got = await x.open(d);
+  expect([got.things.map((t) => t.who), got.more]).toEqual([["me", "wait", "me"], 0]);
+  expect(x.told).toEqual([expect.stringMatching(/^Whose move it is goes by .*1 at odds with its own step: things\[1\]: who: me, and its step that is on says wait\)\. Put that right/)]);
+  expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l))).toEqual([]);
+});
+
 test("a mark goes up only over the words it was set over, a duty's too; any other is off, said once, and its hash stays home", async () => {
   const good = stamped(thing(1, "Zebra", { shows: "all" })), duty = stamped({ a: "farm", t: "Feeds the zebra", how: "daily", shows: "all" });
   const stale = [{ ...good, id: 2, about: "Forty a week" }, thing(3, "Quagga", { shows: "name" }), { ...good, id: 4, when: "now" }];
