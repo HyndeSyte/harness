@@ -22,6 +22,8 @@ import {
   FAST_FOR_MS,
   hurry,
   isAppleTouch,
+  isComputer,
+  isComputerLabel,
   postEnvelope,
   readPending,
   strongEnvelope,
@@ -33,13 +35,13 @@ import {
   type Posted,
 } from "./answers";
 import { CalendarContext, useCalendarLive } from "./calendar-live";
-import { BOARD_KEY, fetchBoard, useNow } from "./data";
+import { BOARD_KEY, fetchBoard, Unread, useNow } from "./data";
 import { clearDevice, dropCalendar, getOptions, keepCalendar, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
 import { HouseContext, useHouseLive } from "./house-live";
 import { ActsContext, useActsLive } from "./acts";
 import { forgetActs, TOLD_KEY, webLocks } from "./act-keep";
 import { LifeContext, useLifeLive } from "./life-live";
-import { prove } from "./lock";
+import { prove, type Holder } from "./lock";
 import { forgetSeen, OwedContext, useOwedLive } from "./owed-live";
 import { floorOf, forgetFloors } from "./sealed-live";
 import type { Board, Row } from "./snapshot";
@@ -69,6 +71,8 @@ export interface Answering {
   choose: (row: Row, index: number) => void;
   clear: (group: Group) => void;
   prove: (() => Promise<boolean>) | null; // asks for this device's passkey, to open the lock (lock.ts). null: it has none
+  slow: (() => void) | null; // this device's keys didn't come in time: what is private stays shut, and this reads them again
+  lock: Holder | null; // whose lock it is, and whether this device has one at all. null: no passkey here, or taken off his list
 }
 
 const noop = () => {};
@@ -86,18 +90,22 @@ export const ANSWERING_OFF: Answering = {
   choose: noop,
   clear: noop,
   prove: null,
+  slow: null,
+  lock: null,
 };
 export const AnsweringContext = createContext<Answering>(ANSWERING_OFF);
 export const useAnswering = () => useContext(AnsweringContext);
 
 // The snapshot is read this often while an answer or a set-up waits on home (else the app's own pace).
 export const FAST_READ_MS = 10_000;
+const KEYS_MS = 5000; // the board waits no longer than this for the device's keys
 
 // What localStorage remembers beside the pending answers: the device id this browser last kept (so a key
 // Safari evicted is told apart from never set up), the id once seen in the snapshot (so a removed device is
 // told apart from one still waiting), and that the Home Screen tip was shown.
 const HAD = "cain-answers-device";
 const SEEN = "cain-answers-enrolled";
+const COMPUTER = "cain-answers-computer"; // the device id, and whether its row there says a computer
 const TIP = "cain-answers-home-tip";
 const SENT = "cain-answers-enroll-sent"; // the device whose kept enrollment has gone
 const OLD_FLOOR = "cain-calendar-floor";
@@ -185,10 +193,12 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const now = useNow();
   const [device, setDevice] = useState<StoredDevice | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [slow, setSlow] = useState(false);
+  const [tries, setTries] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending[]>(() => readPending(env.ls, new Date()));
-  const [flags, setFlags] = useState(() => ({ had: get(env.ls, HAD), seen: get(env.ls, SEEN), tip: get(env.ls, TIP) }));
+  const [flags, setFlags] = useState(() => ({ had: get(env.ls, HAD), seen: get(env.ls, SEEN), computer: get(env.ls, COMPUTER), tip: get(env.ls, TIP) }));
   // The device id whose own enrollment the signed snapshot has shown as waiting, so its going (his No, or its
   // time running out) reads as ended, not as not sent yet.
   const [ownSeen, setOwnSeen] = useState<string | null>(null);
@@ -198,6 +208,8 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
 
   useEffect(() => {
     let live = true;
+    const late = () => live && setSlow(true);
+    const limit = setTimeout(late, KEYS_MS);
     void env.store.load().then(async (d) => {
       // A device set up before talking on the site gets its box key now, once, kept beside its device key: no new
       // enrollment (device.ts withBox, one transaction). If it can't be made or kept, the device answers as before
@@ -207,17 +219,18 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       if (full) moveFloor(env.ls, full.id);
       setDevice(full);
       setLoaded(true);
-    });
+    }).catch(late);
     return () => {
       live = false;
+      clearTimeout(limit);
     };
-  }, [env]);
+  }, [env, tries]);
   useEffect(() => writePending(env.ls, pending), [env, pending]);
 
   const flag = useCallback(
-    (k: typeof HAD | typeof SEEN | typeof TIP, v: string | null) => {
+    (k: typeof HAD | typeof SEEN | typeof COMPUTER | typeof TIP, v: string | null) => {
       put(env.ls, k, v);
-      setFlags((f) => ({ ...f, [k === HAD ? "had" : k === SEEN ? "seen" : "tip"]: v }));
+      setFlags((f) => ({ ...f, [k === HAD ? "had" : k === SEEN ? "seen" : k === COMPUTER ? "computer" : "tip"]: v }));
     },
     [env],
   );
@@ -226,10 +239,14 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const q = useQuery<Board>({ queryKey: BOARD_KEY, queryFn: fetchBoard, enabled: false });
   const board = q.data;
   const devices = board?.devices;
-  const enrolled = !!device && !!devices?.some((d) => d.id === device.id);
+  const row = device && devices?.find((d) => d.id === device.id);
+  const enrolled = !!row;
+  // Whether his list calls this device a computer, as it says now or, before the board is here, as it last said.
+  const called = row ? `${row.id} ${isComputerLabel(row.label)}` : flags.computer;
   useEffect(() => {
     if (enrolled && device && flags.seen !== device.id) flag(SEEN, device.id);
-  }, [enrolled, device, flags.seen, flag]);
+    if (enrolled && flags.computer !== called) flag(COMPUTER, called);
+  }, [enrolled, device, flags.seen, flags.computer, called, flag]);
 
   const removed = !!device && !enrolled && !!devices && flags.seen === device.id;
   const phase: Phase = !loaded ? "loading" : busy ? "busy" : !device || removed ? "none" : enrolled ? "ready" : "waiting";
@@ -368,7 +385,12 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
 
   const homeTip = phase !== "ready" && isAppleTouch(env.ua, env.touchPoints) && !env.standalone && flags.tip !== "shown";
   const code = device && enrollment === "yours" ? device.code : null;
-  const value: Answering = { phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp, startOver, choose, clear, prove: device && !removed ? () => prove(env.credentials, device.credential) : null };
+  // No lock only where the browser looks like a computer now and his list calls it one. Taken off the list, it is removed.
+  const looks = isComputer(env.ua, env.touchPoints);
+  const lock = device && !removed ? { device: device.id, passkey: device.credential, free: looks && called === `${device.id} true` } : null;
+  // A computer the list hasn't been read for yet: only the board says whether it is one of his. Until then it is as unread.
+  const unknown = phase === "waiting" && !board && looks && !called?.startsWith(`${device?.id} `);
+  const value: Answering = { phase: unknown ? "loading" : phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp, startOver, choose, clear, prove: device && !removed && !unknown ? () => prove(env.credentials, device.credential) : null, slow: slow && !loaded ? () => setTries((n) => n + 1) : null, lock: unknown ? null : lock };
   const talking = useTalkingLive({ ls: env.ls, device, phase, talk: board?.talk, results: board?.answers, refetch: q.refetch, now });
   const sealed = { device, phase, removed, ls: env.ls, board: !!board, inbox: board?.talk?.inbox, now };
   const calendar = useCalendarLive({ ...sealed, copy: env.store });
@@ -384,7 +406,9 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
           <OwedContext.Provider value={owed}>
             <LifeContext.Provider value={life}>
               <HouseContext.Provider value={house}>
-                <ActsContext.Provider value={acts}>{children}</ActsContext.Provider>
+                <ActsContext.Provider value={acts}>
+                  <Unread.Provider value={value.phase === "loading" && !value.slow}>{children}</Unread.Provider>
+                </ActsContext.Provider>
               </HouseContext.Provider>
             </LifeContext.Provider>
           </OwedContext.Provider>

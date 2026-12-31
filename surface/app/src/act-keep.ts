@@ -22,7 +22,7 @@
 //   store. Only how many there are and when each was written shows. (A message waiting to be sent is kept in plain words:
 //   src/outbox.ts.)
 // - One thing has at most one tap on its way. Every tab reads and writes under one lock, so two tabs are one page here.
-import { ACT_SAID, ACT_TEXT, type ActOn, actProblem, actSet, signAct, type SignedAct, stepMark, UNDO_DAYS } from "../../shared/act";
+import { ACT_SAID, ACT_TEXT, type ActOn, actProblem, actSet, signAct, type SignedAct, UNDO_DAYS } from "../../shared/act";
 import { type Envelope, signWithDevice } from "../../shared/answer";
 import { canonical, hex, isPlainObject } from "../../shared/canonical";
 import { asItCame, type Life, NO_WORDS, type Thing } from "../../shared/life";
@@ -413,22 +413,16 @@ export async function forgetActs(ls: ActDeps["ls"], device: string, locks?: ActD
 const inForce = (all: readonly Kept[], made: string | undefined) => all.filter((r) => r.state === "applied" && !!made && !!r.made && made <= r.made).reverse();
 // The day home did it, where home is: what it wrote down, whenever this is drawn.
 const dayOf = (r: Kept, tz: string) => new Date(r.did ?? r.heard ?? r.at).toLocaleDateString("en-CA", { timeZone: tz });
-/** A thing with the change laid over it, by the shared rule for what a tap changes. `today`: the day it was done. */
+/** A thing with the change laid over it: what the shared actSet says, as home writes it. `today`: the day it was done. */
 export function changed(t: Thing, on: ActOn, today: string): Thing {
   if (on.act === "undo") return t;
   const got = actSet(t, on, today);
   if ("no" in got) return t;
   const { set } = got;
-  const kept = Object.fromEntries(Object.entries({ ...t, ...set, ...(set.end ? { ended: today } : null) }).filter(([, v]) => v !== null));
-  // As at home: a mark is over the words it was set on, so with other words there is none, but for a step he did.
-  if (Object.keys(set).some((f) => !NO_WORDS.includes(f)) && !stepMark(t, on.act, set)) delete kept.shows;
-  return kept as object as Thing;
-}
-/** A thing as an undo leaves it. was: before the tap. then: after it. As at home, no mark is set again over words the undo changes. */
-export function backTo(was: Thing, then: Thing): Thing {
-  const { shows: _, ...bare } = was;
-  const words = ([...new Set([...Object.keys(was), ...Object.keys(then)])] as (keyof Thing)[]).filter((f) => !NO_WORDS.includes(f));
-  return words.every((f) => same(then[f] ?? null, was[f] ?? null)) ? was : bare;
+  // A mark is over the words it was set on: with any of them changed there is none but the one the change itself carries.
+  const other = Object.entries(set).some(([f, v]) => !NO_WORDS.includes(f) && !same(v, t[f as keyof Thing] ?? null));
+  const all = { ...t, ...(other ? { shows: null } : null), ...set, ...(set.end ? { ended: today } : null) };
+  return Object.fromEntries(Object.entries(all).filter(([, v]) => v !== null)) as object as Thing;
 }
 /** The list as it stands once what home has taken is laid over it. A tap home hasn't taken changes nothing here. */
 export function overlaid<T extends Thing>(things: readonly T[], all: readonly Kept[], { made, tz }: Pick<Life, "made" | "tz">): readonly T[] {
@@ -441,7 +435,7 @@ export function overlaid<T extends Thing>(things: readonly T[], all: readonly Ke
       const was = r.on.act === "undo" ? all.find((x) => x.done === undoes(r)) : undefined;
       // Undone before a newer list came: the undo was made on the list as it still was, not as the first tap left it.
       const then = was && changed(was.thing, was.on, dayOf(was, tz));
-      if (was && then && (same(now, r.thing) || same(now, then))) now = backTo(was.thing, then);
+      if (was && then && (same(now, r.thing) || same(now, then))) now = was.thing; // as home does it: all of it, its mark too
       else if (!was && same(now, r.thing)) now = changed(now, r.on, dayOf(r, tz));
     }
     return now as T;

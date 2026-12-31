@@ -1,7 +1,7 @@
 // The buttons a thing has and the words for how a tap stands. What can be done is asked of the shared rules
 // (shared/act.ts), so nothing is offered here that home would turn down.
-import { ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn } from "../../shared/act";
-import { atCap, type Kept, undone } from "./act-keep";
+import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn } from "../../shared/act";
+import { atCap, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
 import { plusDays } from "./calendar";
 import { isAside, isHis, onDay, type One } from "./life";
 import { hidden, isBlind } from "./sums";
@@ -59,6 +59,7 @@ export function picked(t: One, all: readonly Kept[]): { by: Kept; name: string; 
   return by && c && name && name === t.next ? { by, name, q: c.q } : null;
 }
 
+const OWN: readonly string[] = [NO_WORD, NOT_SENT, ACT_SAID.lost];
 const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
 // What this device couldn't write down (src/acts.tsx, Fail), said beside its thing.
 export const NOT_KEPT = "This device couldn't save a copy, so nothing was sent.";
@@ -72,15 +73,16 @@ export const named = (r: Kept): string => hidden(r.thing).t;
  *  is its own page with the lock open, so what he picked is named whatever its mark. */
 export function tapLine(r: Kept, all: readonly Kept[], now: number, today: string, t?: One, open = false): string {
   if (r.state === "waiting") {
-    if (r.failed === "offline") return "You're offline. It is kept here and goes when you're back.";
-    if (r.failed === "signin") return "Your sign-in ran out. It is kept here. Reload the page to send it.";
-    if (atCap(r)) return "Sent many times with no word from Cain yet. It is kept here, and no more copies go.";
+    if (r.failed === "offline") return "You're offline. It goes when you're back.";
+    if (r.failed === "signin") return "Your sign-in ran out. Reload the page to send it.";
+    if (atCap(r)) return "No word from Cain after many tries. It is kept here.";
     return now - r.at < 2 * MIN ? ACT_SENDING : ACT_TRYING;
   }
   if (r.state === "refused") {
     const got = t && !isBlind(t) && r.on.act !== "undo" ? actSet(t, r.on, today) : null;
-    if (got && "no" in got) return ACT_WHY[got.no];
-    return r.why ? stop(r.why) : "It didn't reach Cain. Nothing changed.";
+    const why = got && "no" in got ? ACT_WHY[got.no] : r.why ? stop(r.why) : "It didn't reach Cain.";
+    // These say for themselves what is known. Any other is a no, in whatever words a home older or newer than this page has.
+    return OWN.includes(r.why ?? "") ? stop(r.why!) : `${r.on.act === "undo" ? "Not undone" : "Not done"}. ${why}`;
   }
   if (undone(r, all)) return "Undone.";
   const on = r.on;
