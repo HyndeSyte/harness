@@ -11,7 +11,7 @@ import { BOARD_KEY, persistOptions, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
 import { makeFixture } from "../src/dev/fixture";
 import { OPEN_MAIL, SHOWN, byLine, dayWord, findLine, heading, homeRow, mark, readLines, sorted, sub, spoken, whoLine } from "../src/owed";
-import { OWED_OFF, OwedContext, type Owed } from "../src/owed-live";
+import { OWED_OFF, OwedContext, useOwed, type Owed } from "../src/owed-live";
 import { toBoard, type Board } from "../src/snapshot";
 import { countCrypto, settle } from "./fixtures/settle";
 
@@ -385,6 +385,26 @@ describe("this device's copy", () => {
     await act(async () => void (await last.refetchQueries({ queryKey: ["owed"] })));
     await flush();
   };
+  test("it says the list was never turned on only when the site has none for it and nothing went wrong", async () => {
+    const Never = () => <p data-testid="never">{String(useOwed().never)}</p>;
+    const none = { status: 404 };
+    const at = async (first: unknown, then?: unknown, had = false, broken = false) => {
+      const x = await rig();
+      if (broken) x.kv.get = (k: string) => { if (k.includes("mail-floor")) throw new Error("no"); return Map.prototype.get.call(x.kv, k) as string | undefined; };
+      if (had) await x.start(<Never />); // one opens first
+      x.answer.now = first;
+      await (had ? again() : x.start(<Never />));
+      if (then) { x.answer.now = then; await again(); }
+      return text("never");
+    };
+    expect(await at(none)).toBe("true");
+    for (const bad of [{ status: 500 }, { status: 403 }, { not: "a parcel" }]) {
+      expect(await at(bad)).toBe("false"); // the first look failed: his mail may well be on
+      expect(await at(none, bad)).toBe("false");
+    }
+    expect(await at(none, undefined, true)).toBe("false"); // one was here
+    expect(await at(none, undefined, false, true)).toBe("false"); // nothing can say none was
+  });
   test("it asks /mail by its own name, opens the list in memory, keeps only the sealed one, and drops it when told it isn't a device", async () => {
     const x = await rig();
     await x.start(<OwedMail />);
