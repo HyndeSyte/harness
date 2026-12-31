@@ -2,9 +2,9 @@
 // page uses it: the older ones through theme.ts, whose values are these. Every text pair is measured at 4.5:1
 // or better and every mark at 3:1 (__tests__/look.test.ts).
 import { useColorScheme } from "react-native";
-import type { AREAS } from "../../shared/life";
+import type { AreaId } from "./shapes";
 
-export type AreaId = (typeof AREAS)[number];
+export type { AreaId };
 export interface Look {
   dark: boolean;
   bg: string;

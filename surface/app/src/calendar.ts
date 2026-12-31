@@ -4,9 +4,7 @@
 // differ. A line that says nothing, only or next speaks just for the calendars read whole and lately (Read), and nothing
 // here ever says he is free.
 import type { DayEvent, DaysAhead } from "../../shared/calendar";
-import type { Phase } from "./answering";
-import type { Calendar, Trouble } from "./calendar-live";
-import type { NoticeAction } from "./model";
+import type { Calendar, NoticeAction, Phase, Trouble } from "./shapes";
 import { asOf, clock, madeWhen, word } from "./time";
 
 const HOUR = 3_600_000;

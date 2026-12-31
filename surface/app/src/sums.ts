@@ -16,7 +16,7 @@
 import type { Duty, Thing } from "../../shared/life";
 import { isDay } from "../../shared/sealed";
 import { bindDay, byDay, isAside, isOpen, restLine, type Cut, type One } from "./life";
-import type { AreaId } from "./look";
+import type { AreaId } from "./shapes";
 
 // All that is said of a thing without a mark, from its part of life alone.
 export const NO_NAME: Record<AreaId, string> = {
@@ -30,11 +30,11 @@ export const NO_NAME: Record<AreaId, string> = {
   cain: "Something about Cain",
 };
 
-export function hidden(t: Thing, cut: Cut = "shut"): One {
+export function hidden(t: One, cut: Cut = "shut"): One {
   if (t.shows === "all") return t;
-  const { k, a, who, when, by, guess, back, moved, on, end, ended } = t;
+  const { k, a, who, when, by, guess, back, moved, on, end, ended, told } = t;
   const decideBy = isDay(t.choice?.safe) ? t.choice.safe : undefined;
-  return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who, when, by, guess, back, moved, on, end, ended, decideBy, cut };
+  return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who, when, by, guess, back, moved, on, end, ended, told: told === true || undefined, decideBy, cut };
 }
 // `sure` is a yes or no, and the page says "none confirmed yet" without it.
 export type Job = Duty & { cut?: Cut };
@@ -55,7 +55,7 @@ const inOrder = (a: One, b: One) => byDay(a, b) || a.t.localeCompare(b.t);
 export function moneyOf(things: readonly One[], today: string): Money {
   const open = things.filter((t) => isOpen(t) && !isAside(t, today));
   const mine = open.filter((t) => t.a === "money");
-  const choose = mine.filter((t) => t.choice && t.said?.act !== "pick").sort(inOrder);
+  const choose = mine.filter((t) => t.choice && !t.told).sort(inOrder);
   const dated = mine.filter((t) => (bindDay(t) ?? t.by) && !choose.includes(t)).sort(inOrder);
   const said = new Set([...choose, ...dated]);
   return { choose, dated, costs: open.filter((t) => t.a !== "health" && costLine(t) && !said.has(t)).sort(inOrder) };

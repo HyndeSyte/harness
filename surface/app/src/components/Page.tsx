@@ -112,12 +112,12 @@ export function OpenRow({ name, line, under, mark, onPress, label, last, expande
   );
 }
 
-// A button. go: the one Cain would press. sun: the one in the band. sky: a quiet one there.
-export function Button({ name, onPress, kind = "soft", label, testID, disabled }: { name: string; onPress: () => void; kind?: "soft" | "go" | "sun" | "sky"; label?: string; testID?: string; disabled?: boolean }) {
+// A button. go: the one Cain would press. sun: the one in the band. sky: a quiet one there. quiet: an outline, for one set apart from the rest.
+export function Button({ name, onPress, kind = "soft", label, testID, disabled, expanded }: { name: string; onPress: () => void; kind?: "soft" | "go" | "sun" | "sky" | "quiet"; label?: string; testID?: string; disabled?: boolean; expanded?: boolean }) {
   const look = useLook();
-  const [fill, ink] = kind === "go" ? [look.act, look.onAct] : kind === "sun" ? [look.sun, look.onSun] : kind === "sky" ? ["rgba(255,255,255,0.12)", look.onSky] : [look.soft, look.ink];
+  const [fill, ink] = kind === "go" ? [look.act, look.onAct] : kind === "sun" ? [look.sun, look.onSun] : kind === "sky" ? ["rgba(255,255,255,0.12)", look.onSky] : kind === "quiet" ? ["transparent", look.mute] : [look.soft, look.ink];
   return (
-    <Press onPress={onPress} label={label ?? name} testID={testID} disabled={disabled} containerStyle={{ borderRadius: 12, maxWidth: "100%" }} style={[styles.button, { backgroundColor: fill }]}>
+    <Press onPress={onPress} label={label ?? name} testID={testID} disabled={disabled} expanded={expanded} containerStyle={{ borderRadius: 12, maxWidth: "100%" }} style={[styles.button, { backgroundColor: fill, borderWidth: kind === "quiet" ? 1 : 0, borderColor: look.edge }]}>
       <Say as="strong" color={ink}>
         {name}
       </Say>

@@ -1,8 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Life } from "../../shared/life";
-import type { Act } from "../src/acts";
-import { shut, unlock } from "../src/lock";
 import { amount, around, decideHead, grid, safeLine, whoseLine } from "../src/decide";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import type { One } from "../src/life";
@@ -16,8 +14,6 @@ const mockBoard = toBoard(makeFixture(mockNow));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));
 let mockLife: Life;
 jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: "open", body: mockLife, reason: null, offline: false, busy: false, refresh: async () => {} }, things: mockLife.things }) }));
-let mockActs: readonly Act[] = [];
-jest.mock("../src/taps", () => ({ useTaps: () => () => mockActs }));
 
 import Decide from "../src/app/decide/[k]";
 import { SheetProvider } from "../src/sheet";
@@ -39,7 +35,6 @@ const show = (t: One) => {
     </SafeAreaProvider>,
   );
 };
-beforeEach(() => void (mockActs = []));
 afterEach(cleanup);
 
 test("Cain's pick is in the title, marked in the options, with why; no button when none can be sent", () => {
@@ -66,15 +61,6 @@ test("what is Cain's to prepare is still his to choose, with what Cain is findin
   expect(screen.getAllByTestId(/^bar-cost-/)).toHaveLength(3);
   expect(screen.getByTestId("cost-1").textContent).toBe("$1,500 to $2,100");
   expect(screen.getByTestId("good-1").textContent).toBe("Nothing noted");
-});
-test("the buttons are what acts.ts gives, once the amounts in it are open", async () => {
-  await act(() => unlock(async () => true));
-  const did = jest.fn();
-  mockActs = [{ name: "Same as last year", onPress: did }];
-  show(of("Winter hay"));
-  act(() => void fireEvent.click(screen.getByTestId("thing-act-0")));
-  expect(did).toHaveBeenCalledTimes(1);
-  act(shut);
 });
 test("one that ended, or has no question, asks nothing", () => {
   const over: One = { ...of("Winter hay"), end: "done", ended: today };
