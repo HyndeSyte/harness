@@ -2,6 +2,7 @@
 once, or none where all of it can't be shown to go back. Cain's link, Discord, his calendar and his device are fakes. All
 names, keys and ids are invented."""
 import json
+from datetime import date
 
 import pytest
 
@@ -12,7 +13,7 @@ from test_discord_keeper import OWNER
 from test_handover_round6 import HAIRCUT, MOVE_HAIRCUT, correct_haircut, seed_haircut
 from test_handover_round17_taps import restart
 from test_plain_commands import PT_ID
-from test_site_change import DENTIST, LUNCH, PT, at, change, nonce_of, s  # noqa: F401  (s: the fixture)
+from test_site_change import DENTIST, HOME, LUNCH, PT, at, change, nonce_of, s  # noqa: F401  (s: the fixture)
 from test_site_end import done, ends, later, start
 from test_site_press import SITE_ID, site_press
 from test_site_words import Device
@@ -166,6 +167,108 @@ def test_an_event_taken_off_goes_back_and_the_line_says_where(s):
     undo(s, id)
     later(s, 2)
     assert s.m.gmail.events[HAIRCUT]["status"] == "confirmed" and start(s) == "10:00"
+
+
+def test_undo_says_all_of_what_it_puts_back_or_takes_off():
+    off, add = change("family", "remove", "Trip", dates="2027-01-05"), {
+        "op": "add", "calendar": "family", "title": "Trip", "start": "2027-01-05", "end": "2027-01-09"}
+    b = {"calendar": "family", "title": "Trip", "start": "2027-01-05", "op": "remove", "scope": "event",
+         "print": {"start": "2027-01-05", "end": "2027-01-10"}}
+    say = lambda c, *bound: site_change._put_back(c, list(bound), HOME, date(2027, 1, 2))   # noqa: E731
+    assert say(off, b) == ['Put "Trip" back to Tuesday, Jan 5 to Saturday, Jan 9, all day. Family calendar.']
+    assert say(add) == ['Take "Trip" off Tuesday, Jan 5 to Saturday, Jan 9, all day. Family calendar.']
+    assert say({**add, "end": "2027-01-05"}) == ['Take "Trip" off Tuesday, Jan 5, all day. Family calendar.']
+    with pytest.raises(site_change.Unshown):                                       # no end known: no button
+        say(off, {**b, "print": {"start": "2027-01-05"}})
+
+
+def back_otherwise(s, uid, **fields):
+    """Put back from another app since, and changed there."""
+    s.m.gmail.events[uid].update({"status": "confirmed", **fields})
+    s.m.gmail._bump(uid)
+
+
+OTHERWISE = [{"summary": "Haircut and color", "end": {"dateTime": at(12, 30).isoformat()}},
+             {"end": {"dateTime": at(12, 30).isoformat()}}, {"summary": "Trim"}, {"location": "Elm Street"},
+             {"description": "Bring a photo"}, {"start": {"dateTime": at(9, 30).isoformat()}}]
+
+
+@pytest.mark.parametrize("fields", OTHERWISE)
+def test_an_event_put_back_elsewhere_and_changed_is_never_called_undone(s, monkeypatch, fields):
+    seed_haircut(s.m)
+    id = done(s, change("gmail", "remove", "Haircut"))
+    back_otherwise(s, HAIRCUT, **fields)
+    sent, was = writes(s, monkeypatch), dict(s.m.gmail.events[HAIRCUT])
+    undo(s, id)
+    later(s, 2)
+    text, offer = ends(s, id)[-1]
+    assert not sent and s.m.gmail.events[HAIRCUT] == was and offer is None
+    assert text.startswith("Not undone:") and "Nothing changed." in text, text
+    assert s.m.c.ledger.db.execute("SELECT undo_state FROM calendar_changes").fetchone()[0] == "open"
+
+
+def test_an_event_put_back_elsewhere_just_as_it_was_is_undone_with_nothing_written(s, monkeypatch):
+    seed_haircut(s.m)
+    id = done(s, change("gmail", "remove", "Haircut"))
+    back_otherwise(s, HAIRCUT)
+    sent = writes(s, monkeypatch)
+    undo(s, id)
+    later(s, 2)
+    assert not sent and ends(s, id)[-1][0].startswith("Undone.")
+
+
+@pytest.mark.parametrize("which", ["gmail", "family"])
+def test_a_copy_never_goes_back_beside_an_event_that_was_changed(s, monkeypatch, which):
+    body = s.m.icloud.events[s.m.copy_path][1]
+    done(s, change("gmail", "remove", "PT"))
+    assert s.m.gmail.events[PT_ID]["status"] == "cancelled" and s.m.copy_path not in s.m.icloud.events
+    if which == "gmail":
+        back_otherwise(s, PT_ID, summary="PT and massage", end={"dateTime": at(15).isoformat()})
+    else:
+        s.m.icloud.seed(s.m.copy_path, body.replace("SUMMARY:", "SUMMARY:New "))
+    sent = writes(s, monkeypatch)
+    s.m.tap("Undo")
+    later(s)
+    assert not sent and (s.m.copy_path in s.m.icloud.events) == (which == "family")
+    assert (s.m.gmail.events[PT_ID]["status"] == "cancelled") == (which == "family")
+    assert s.m.seen()[-1].startswith("Not undone:"), s.m.seen()[-1]
+
+
+def test_a_family_event_is_the_same_by_what_he_sees_of_it_however_the_server_wrote_it():
+    was = caldav.build_copy_ics("u1", "Trip", at(12), at(13), at(8))
+    same = was.replace("SUMMARY:Trip", "SUMMARY:Trip\r\nLOCATION:\r\nX-SERVER:1")
+    assert caldav.reads_as(same, was) and not caldav.reads_as("", "") and not caldav.reads_as("", was)
+    for old, new in (("SUMMARY:Trip", "SUMMARY:Trip two"), ("SUMMARY:Trip", "SUMMARY:Trip\r\nLOCATION:Elm Street"),
+                     ("SUMMARY:Trip", "SUMMARY:Trip\r\nDESCRIPTION:Bring a coat"), ("DTEND", "DTSTAMP"),
+                     ("SUMMARY:Trip", "SUMMARY:Trip\r\nRRULE:FREQ=DAILY")):
+        assert old in was and not caldav.reads_as(was.replace(old, new), was), new
+
+
+def test_an_undo_that_reads_back_otherwise_is_not_kept_as_undone_and_undo_reads_it_again(s, monkeypatch):
+    seed_haircut(s.m)
+    id = done(s, change("gmail", "remove", "Haircut"))
+    real = s.m.gmail.change
+
+    def slow(address, uid, *a, **kw):                                              # it shows another end at first
+        out = real(address, uid, *a, **kw)
+        s.m.gmail.events[uid]["end"] = {"dateTime": at(12, 30).isoformat()}
+        return out
+    monkeypatch.setattr(s.m.gmail, "change", slow)
+    undo(s, id)
+    later(s, 2)
+    text, offer = ends(s, id)[-1]
+    row = s.m.c.ledger.db.execute("SELECT undo_state, undo_json FROM calendar_changes").fetchone()
+    assert text.startswith("Not confirmed:") and offer["answers"] == ["undo"], text
+    assert row["undo_state"] == "open" and [st["id"] for st in json.loads(row["undo_json"])] == [HAIRCUT]
+    sent = writes(s, monkeypatch)
+    undo(s, id)
+    later(s, 2)
+    text, offer = ends(s, id)[-1]
+    assert not sent and text.startswith("Not undone:") and offer is None, text     # still otherwise: left as it is
+    s.m.gmail.events[HAIRCUT]["end"] = {"dateTime": at(10, 30).isoformat()}
+    s.m.undo()                                                                     # by his words to Cain
+    later(s)
+    assert not sent and ends(s, id)[-1][0].startswith("Undone.")
 
 
 def test_an_undo_that_worked_with_its_answer_lost_is_told_to_the_same_tap_and_not_written_again(s, monkeypatch):

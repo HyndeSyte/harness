@@ -149,6 +149,11 @@ def test_an_undo_whose_read_back_disagrees_says_so(m, monkeypatch):
     monkeypatch.setattr(CalendarChange, "_undone_reads", lambda self, step: "differs")
     m.tap("Undo")
     assert m.seen()[-1].startswith("Not confirmed: I put Dentist back, but a read of the calendar doesn't show it")
+    # Not kept as undone: Undo is still open, and reads the calendar again.
+    assert m.ledger.db.execute("SELECT undo_state FROM calendar_changes").fetchone()[0] == "open"
+    monkeypatch.undo()
+    m.tap("Undo")
+    assert m.seen()[-1].startswith("Undone.")
 
 
 # -- 2. no apply without a card, but for his fresh clear words ----------------------------------

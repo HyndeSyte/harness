@@ -7,6 +7,7 @@ one Approve and one Decline, one notice, and one receipt with one Undo, plus one
 that failed. Every change card is the change in one line plus at most one warning line. All names and
 ids invented.
 """
+import json
 from datetime import datetime, timedelta
 
 import pytest
@@ -411,6 +412,22 @@ def test_undo_after_a_date_went_through_only_in_part_puts_back_what_landed(m):
     assert PT_TITLE  # the rig's title, unchanged
 
 
+def test_the_undo_of_a_removal_of_several_days_reads_and_names_each_by_its_own_day(m, monkeypatch):
+    ids = _lab(m, FRIDAYS[:3])
+    off = change("gmail", "remove", TITLE, dates=",".join(d.isoformat() for d in FRIDAYS[:3]))
+    _handed_over_late(m, "no lab elective the next three fridays", [off])
+    m.tap("Approve")
+    steps = {"steps": json.loads(m.ledger.db.execute("SELECT undo_json FROM calendar_changes").fetchone()[0])}
+    assert m.cc.undo_parts(steps) == ["not_done"] * 3
+    m.gmail.events[ids[0]]["status"] = "confirmed"
+    m.gmail.events[ids[1]].update(status="confirmed", location="Room 4")      # back, but somewhere else
+    assert sorted(m.cc.undo_parts(steps)) == ["changed", "done", "not_done"]
+    m.gmail.events[ids[1]].update(status="cancelled", location="")
+    monkeypatch.setattr(m.cc, "_undone_reads", lambda step: "differs" if step["id"] == ids[2] else "ok")
+    m.tap("Undo")
+    assert "back: Fri Nov 27:" in m.seen()[-1] and "Back the way it was: Fri Nov 13, 20." in m.seen()[-1], m.seen()[-1]
+
+
 def test_undo_skips_a_date_edited_since_and_names_it(m):
     ids = _lab(m, FRIDAYS[:3])
     _handed_over_late(m, "lab elective at 1:15 on the next three fridays", _moves(FRIDAYS[:3]))
@@ -424,6 +441,23 @@ def test_undo_skips_a_date_edited_since_and_names_it(m):
     said = m.seen()[-1]
     assert said.startswith("Undone, except Fri Nov 20: that date was changed on the calendar since")
     assert "Back the way it was: Fri Nov 13, 27." in said                # round 2: each date's outcome
+
+
+def test_a_date_put_back_elsewhere_and_changed_or_that_reads_back_otherwise_is_never_kept_as_undone(m, monkeypatch):
+    ids = _lab(m, FRIDAYS[:3])
+    off = change("gmail", "remove", TITLE, dates=",".join(d.isoformat() for d in FRIDAYS[:3]))
+    _handed_over_late(m, "no lab elective the next three fridays", [off])
+    m.tap("Approve")
+    m.gmail.events[ids[1]].update(status="confirmed", summary="Another lab", etag='"his"')
+    real = m.cc._undone_reads
+    monkeypatch.setattr(m.cc, "_undone_reads", lambda step: "differs" if step["id"] == ids[2] else real(step))
+    m.tap("Undo")
+    said = m.seen()[-1]
+    assert [m.gmail.events[i]["summary"] for i in ids] == [TITLE, "Another lab", TITLE]
+    assert said.startswith("Not fully undone. Back the way it was: Fri Nov 13. ") and "back: Fri Nov 27:" in said, said
+    assert "Left as it is: Fri Nov 20, changed on the calendar since." in said, said
+    row = m.ledger.db.execute("SELECT undo_state, undo_json FROM calendar_changes").fetchone()
+    assert row["undo_state"] == "open" and sorted(st["id"] for st in json.loads(row["undo_json"])) == sorted(ids[1:])
 
 
 # -- round 2: the rest of the series, days kept out, every field, the clock change, Undo by date ------------

@@ -7838,7 +7838,7 @@ class CalendarChange:
                         continue
                     cancelled = kind == "gone" or (cur or {}).get("status") == "cancelled"
                     if how == "restore":
-                        got.append("not_done" if cancelled else "done")
+                        got.append("not_done" if cancelled else "done" if self._as_removed(cur, st) else "changed")
                     elif how == "drop":
                         got.append("done" if cancelled else
                                    "not_done" if after and (cur or {}).get("etag") == after else "changed")
@@ -7853,7 +7853,8 @@ class CalendarChange:
                     if out.kind not in ("ok", "gone"):
                         got.append("unread")
                     elif how == "restore":
-                        got.append("not_done" if out.kind == "gone" else "done")
+                        got.append("not_done" if out.kind == "gone" else
+                                   "done" if caldav.reads_as(body, st.get("before") or "") else "changed")
                     elif how == "delete":
                         got.append("done" if out.kind == "gone" else
                                    "not_done" if after and out.etag == after else "changed")
@@ -9579,14 +9580,16 @@ class CalendarChange:
             self.ledger.event(event, {"proposal": row["proposal_id"]}, db=db)
             self._say(db, self.chat_id, row["job_id"], words)
 
-    def _reopen(self, row, words: str, again: bool = True) -> None:
-        """Undo offered again, as a new request: its tries start over (_undo_attempt). `again`: it could work."""
+    def _reopen(self, row, words: str, again: bool = True, more: list = ()) -> None:
+        """Undo offered again, as a new request: its tries start over (_undo_attempt). `again`: it could work. `more`:
+        steps written that didn't read back, kept with the rest; what they changed in the records is changed already."""
         plan = _plan(row)
         plan.pop("undo", None)                       # its reads are over: a later undo starts afresh
         with self.ledger.tx() as db:
             cur = db.execute("SELECT undo_json FROM calendar_changes WHERE proposal_id=?",
                              (row["proposal_id"],)).fetchone()
             steps = json.loads((cur["undo_json"] if cur else "") or "[]")
+            steps += [{k: v for k, v in step.items() if k not in ("rows", "removed")} for step in more]
             for step in steps:
                 step.pop("undo_tries", None)
             db.execute("UPDATE calendar_changes SET undo_state='open', undo_json=?, settle_json=?, updated_at=?"
@@ -9736,6 +9739,7 @@ class CalendarChange:
                 back = [self._undone_reads(step) for step in first.values()]
             log.info("undo of %s read back: %s", render.short(row["proposal_id"]), ",".join(back))
             owners = {(st["cal"], st.get("href") or st.get("id") or st.get("said")): g for st, g in zip(steps, groups)}
+            amiss = [step for step, b in zip(first.values(), back) if b == "differs"]     # never kept as undone
             if groups and groups[0][0] == "part" and (edited or failed or any(b != "ok" for b in back)):
                 # Round 2: a set's Undo says each date's outcome: put back, left because it was edited since, or
                 # not put back (or not confirmed back) and why. A date that failed is never said as done.
@@ -9750,19 +9754,26 @@ class CalendarChange:
                     if failed or unsure:
                         self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't finish for every date", db)
                     self._carry_versions(db, row, latest)
-                    if not failed:
+                    if not failed and not amiss:
                         db.execute("UPDATE calendar_changes SET undo_state='undone', settle_json=?, updated_at=?"
                                    " WHERE proposal_id=?", (json.dumps(plan) if plan else "", iso(self.ledger.now()),
                                                             row["proposal_id"]))
                         self._say(db, self.chat_id, row["job_id"], words + self._ended_undo_words(family_left, kept_rows)
                                   + self._rcw_words())
-                if failed:
-                    self._reopen(row, words + " Undo tries the dates not put back again." + self._rcw_words())
+                if failed or amiss:
+                    self._reopen(row, words + " Undo tries the dates not put back again." + self._rcw_words(),
+                                 more=amiss)
                 return
-            if "differs" in back:
-                words = (f"<b>Not confirmed:</b> I put {self._names(plan)} back, but a read of the calendar "
-                         "doesn't show it the way it was.")
-            elif "unread" in back:
+            if amiss:
+                with self.ledger.tx() as db:
+                    self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't read back", db)
+                    self._carry_versions(db, row, latest)
+                self._reopen(row, f"<b>Not confirmed:</b> I put {self._names(plan)} back, but a read of the calendar "
+                                  "doesn't show it the way it was. Undo reads it again, and leaves it as it is if it "
+                                  "was changed." + self._runs_rule_words(steps)
+                             + self._ended_undo_words(family_left, kept_rows) + self._rcw_words(), more=amiss)
+                return
+            if "unread" in back:
                 words = (f"<b>Undone, not confirmed:</b> I put {self._names(plan)} back, but a read of "
                          "the calendar afterward didn't answer.")
             else:
@@ -9934,13 +9945,8 @@ class CalendarChange:
                     return "ok" if gone else "differs"
                 if how == "restore":
                     # The very occurrence or event it took off, back at its own time (a day of a
-                    # series by its own id, 0.24.0, third round).
-                    was = (step.get("fields") or {}).get("start")
-                    if gone:
-                        return "differs"
-                    if was and not _same_start(self._gmail_when(cur.get("start")), self._gmail_when(was)):
-                        return "differs"
-                    return "ok"
+                    # series by its own id, 0.24.0, third round), as it was removed.
+                    return "ok" if not gone and self._as_removed(cur, step) else "differs"
                 return "ok" if not gone and self._as_written(cur, step.get("fields") or {}) else "differs"
             out, body = self.client.fetch(step["href"])
             if out.kind not in ("ok", "gone"):
@@ -9948,7 +9954,7 @@ class CalendarChange:
             if how == "delete":
                 return "ok" if out.kind == "gone" else "differs"
             if how == "restore":
-                return "ok" if out.kind == "ok" else "differs"
+                return "ok" if out.kind == "ok" and caldav.reads_as(body, step["before"]) else "differs"
             if out.kind != "ok":
                 return "differs"
             if caldav._unchanged(body, step.get("before", "")):
@@ -10111,10 +10117,9 @@ class CalendarChange:
             if kind != "part" or not isinstance(ident, int) or ident >= len(parts):
                 continue
             rec = parts[ident]
-            mine = set(_dates(str((rec.get("change") or {}).get("dates", ""))))
-            if not mine:
-                mine = {self._day_of(b) for b in rec.get("bound") or [] if b.get("start")}
-            days |= mine
+            # Its own event's day first: a removal of several days keeps them all in each part's "dates".
+            days |= {self._day_of(b) for b in rec.get("bound") or [] if b.get("start")} \
+                or set(_dates(str((rec.get("change") or {}).get("dates", ""))))
         return dates_list(days) if days else "one event"
 
     def _undo_ready_each(self, steps: list, groups: list[tuple]) -> tuple[str | None, set, dict]:
@@ -10148,7 +10153,7 @@ class CalendarChange:
         out, body = self.client.fetch(step["href"])
         if step["how"] == "restore":
             if out.kind == "ok":
-                return "ok" if caldav._unchanged(body, step["before"]) else "changed"
+                return "ok" if caldav.reads_as(body, step["before"]) else "changed"
             return "ok" if out.kind == "gone" else _read_kind(out.kind)
         if out.kind == "gone" and step["how"] == "delete":
             return "ok"
@@ -10171,7 +10176,9 @@ class CalendarChange:
             return "unknown"
         cancelled = kind == "gone" or (cur or {}).get("status") == "cancelled"
         if step["how"] == "restore":
-            return self._series_there(address, step) if cancelled else "ok"
+            if cancelled:
+                return self._series_there(address, step)
+            return "ok" if self._as_removed(cur, step) else "changed"
         if cancelled:
             return "ok" if step["how"] == "drop" else "gone"
         if step["how"] == "change" and self._as_written(cur, step.get("fields") or {}):
@@ -10259,8 +10266,8 @@ class CalendarChange:
         href = step["href"]
         if step["how"] == "restore":
             out, body = self.client.fetch(href)
-            if out.kind == "ok" and caldav._unchanged(body, step["before"]):
-                return "ok"                  # something already put it back
+            if out.kind == "ok":             # there again already: as it was removed, or someone's own since
+                return "ok" if caldav.reads_as(body, step["before"]) else "changed"
             if not self._undo_attempt(step):
                 return "not_landed"
             return self._after_undo(self._bounded("family", self.client.put_new, href, step["before"]), href, latest)
@@ -10315,6 +10322,13 @@ class CalendarChange:
                 return False
         return True
 
+    def _as_removed(self, cur: dict, step: dict) -> bool:
+        """A Gmail event that's there reads as the one a removal took off: its title, start, end, place, notes and how
+        it repeats. An event put back some other way and changed is not what an Undo leaves."""
+        was = step.get("fields") or {}
+        return self._as_written(cur, {k: was.get(k) for k in ("summary", "start", "end", "location", "description",
+                                                              "recurrence") if k in was or k not in ("start", "end")})
+
     def _undo_gmail(self, step: dict, latest: dict[str, str]) -> str:
         address = self.address()
         if not address or self.google is None:
@@ -10325,8 +10339,8 @@ class CalendarChange:
             return "unknown"                 # no answer says nothing about whether it's there
         cancelled = kind == "gone" or (cur or {}).get("status") == "cancelled"
         if step["how"] == "restore":
-            if not cancelled:
-                return "ok"                  # someone already put it back
+            if not cancelled:                # there again already: as it was removed, or someone's own since
+                return "ok" if self._as_removed(cur, step) else "changed"
             there = self._series_there(address, step)
             if there != "ok":
                 return there
