@@ -157,6 +157,19 @@ describe("RELEASING.md: the Ship job's instructions for Cain's install since 0.1
     expect(ship.indexOf("4b. Cain's own install")).toBeLessThan(ship.indexOf("In Home Assistant: check for App updates"));
   });
 
+  test("a backup already running is waited for, so his tap isn't lost; any other failed backup still stops the job", () => {
+    for (const must of [
+      "A backup already running is waited for, for every App this job installs.",
+      "Right before each install, read `sensor.backup_backup_manager_state`",
+      "for up to 45 minutes in all",
+      "An install answered `Backup manager busy` started nothing",
+      "then send that same install again, with its backup",
+      "another backup was still running after 45 minutes, nothing installed",
+      "Any other failed backup is the next rule's: stop, no second try.",
+    ]) expect(ship).toContain(must);
+    expect(ship.indexOf("A backup already running is waited for")).toBeLessThan(ship.indexOf("If the backup fails, or the update's answer"));
+  });
+
   test("the one-time install of 0.19.4 itself, as exact steps, on his one tap", () => {
     for (const must of [
       "### The one-time install of Cain 0.19.4",
