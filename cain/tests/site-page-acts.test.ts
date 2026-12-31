@@ -7,7 +7,7 @@ import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ActKeep, canUndo, type Kept, NO_WORD, overlaid, toldNone } from "../../surface/app/src/act-keep";
+import { ACT_KEY, ActKeep, canUndo, type Kept, NO_WORD, overlaid, toldNone } from "../../surface/app/src/act-keep";
 import { tapLine } from "../../surface/app/src/act-say";
 import { ACT_SAID, type ActOn, actSet, actShown } from "../../surface/shared/act";
 import { type Envelope, envelopeProblem } from "../../surface/shared/answer";
@@ -19,7 +19,7 @@ import { SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
 import { cycle } from "../rootfs/opt/cain/record/main";
 import { stamped } from "../rootfs/opt/cain/record/marks";
 import { deviceIdOf } from "../rootfs/opt/cain/surface/shared/answer";
-import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
+import { fromBase64, toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
 import { PENDING, T0, rig } from "./rig";
 
@@ -111,7 +111,7 @@ async function world(things: object[] = THINGS) {
   // One lock for every page of the browser, as navigator.locks gives them.
   let held: Promise<unknown> = Promise.resolve();
   const locks = { request: <T,>(_: string, run: () => Promise<T>): Promise<T> => { const mine = held.then(run, run); held = mine.catch(() => {}); return mine; } };
-  const open = () => new ActKeep({ ls, sender, inbox: () => inbox, post, list: () => list, now: () => w.now, locks });
+  const open = (as = sender) => new ActKeep({ ls, sender: as, inbox: () => inbox, post, list: () => list, now: () => w.now, locks });
   const thing = (id: string): Thing => list!.things.find((x) => x.k === keyOf(store.key()!, id))!;
   const home = async () => { w.now += 1000; await up.site.tick(); await up.site.tick(); };
   // Cain started again: only what is on disk is known.
@@ -134,7 +134,7 @@ async function world(things: object[] = THINGS) {
   const checked = (id: string): Thing => asSent(listOf(file(), store.key()!, new Date(w.now).toISOString().replace(/\.\d+Z$/, "Z"), true) as Life).list.things.find((x) => x.k === keyOf(store.key()!, id))!;
   // What Cain hears: from the site's side, and from the record keeper.
   const heard = () => [...told, ...r.relayed().split(" / ").filter(Boolean)];
-  return { w, r, ls, told: heard, checked, open, thing, tap, round, sent, home, restart, read, kept, all: () => list!, words: () => store.site().answers };
+  return { w, r, ls, sender, told: heard, checked, open, thing, tap, round, sent, home, restart, read, kept, all: () => list!, words: () => store.site().answers };
 }
 
 describe("from the page's own code to Cain's, and back", () => {
@@ -417,7 +417,18 @@ test("one that changed at home since is refused in home's words, and the list th
 test("what a page keeps says nothing of the thing or the tap, and another device's is not read", async () => {
   const t = await world(), page = t.open();
   await t.tap(page, { act: "done" }, "P11");
-  const text = [...t.ls.m].flat().join(" ");
-  expect(text).not.toContain(t.thing("P11").k);
-  expect(text).not.toMatch(/gate|done|P11|home/i);
+  // All there is beside the sealed part: whose tap it is and its number, both made at random, and when it was written.
+  const [[name, raw], ...more] = [...t.ls.m], { iv, ct, ...rest } = JSON.parse(raw);
+  expect(more).toEqual([]);
+  expect(name).toBe(`${ACT_KEY}${t.sender.id}:${page.list()[0].id}`);
+  expect(page.list()[0].id).toMatch(/^[0-9a-f]{24}$/);
+  expect(rest).toEqual({ w: expect.any(Number) });
+  // The sealed part isn't the plain words in base64, and opens with this device's key and no other.
+  expect(fromBase64(iv)).toHaveLength(12);
+  expect(() => JSON.parse(new TextDecoder().decode(fromBase64(ct)))).toThrow();
+  const again = t.open(), other = t.open({ ...t.sender, box: await makeBoxPair() });
+  await again.look();
+  await other.look();
+  expect(again.list()).toMatchObject([{ on: { act: "done" } }]);
+  expect(other.list()).toEqual([]);
 }, 60_000);
