@@ -292,8 +292,8 @@ def test_an_undo_too_long_for_the_link_is_left_to_discord_and_his_site_says_so(s
     seed_haircut(s.m)
     s.types("a change for today", MOVE_HAIRCUT)
     id = nonce_of(s.card()["site"])
-    s.taps()
     monkeypatch.setattr(site_change, "LINES_MAX", 3)                               # its card fitted, its Undo doesn't
+    s.taps()
     later(s)
     text, offer = ends(s, id)[-1]
     assert text.startswith("Done.") and offer is None and text.endswith(site_change.IN_DISCORD), text
