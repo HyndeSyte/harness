@@ -310,6 +310,8 @@ test("taking a tap back puts the day it last moved back too, whether the tap cha
 
 test("one his site can't show, and a list that can't be read, take no tap", () => {
   expect(tap("done", "P11", list(thing("P11", { t: "x".repeat(5000) })))).toEqual({ state: "rejected", reason: "thing P11: his site can't show it as it is" });
+  // An entry that is no thing costs only itself.
+  expect(send(request("done", "P11", thingHash(THINGS[0])), list(null, THINGS[0])).state).toBe("ok");
   expect(send(request("done", "P11", thingHash(THINGS[0])), { ...FILES, [F]: "{" })).toEqual({ state: "rejected", reason: "state/life.json: not JSON" });
   expect(send(request("done", "P11", thingHash(THINGS[0])), { ...FILES, [F]: undefined })).toMatchObject({ state: "rejected" });
 });

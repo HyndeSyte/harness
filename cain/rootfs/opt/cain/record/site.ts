@@ -54,7 +54,7 @@ export function siteProblem(j: any): string | null {
   return null;
 }
 
-export const thingOf = (list: List, id: string) => list.things.find((t) => String(t.id).trim().toUpperCase() === id);
+export const thingOf = (list: List, id: string) => list.things.find((t) => String(t?.id).trim().toUpperCase() === id);
 // One thing as his site has it: what he saw when he tapped it (link/act.ts), and what his tap is judged on here.
 // None: no device would take it, so he never saw it.
 export const asShown = (t: Fields, tz: string, at: Date, k = "0".repeat(22)) =>
