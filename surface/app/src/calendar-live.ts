@@ -7,6 +7,7 @@ import { config } from "./config";
 import { useNow } from "./data";
 import type { Kept as Held } from "./sealed-keep";
 import { fetchSealed, useSealedLive, type Copy, type Floor, type Live, type LiveArgs } from "./sealed-live";
+import type { Calendar } from "./shapes";
 import type { loadJson } from "./snapshot";
 
 export { SOON_MS, type Floor, type Trouble } from "./sealed-live";
@@ -14,9 +15,7 @@ export { SOON_MS, type Floor, type Trouble } from "./sealed-live";
 export const CALENDAR_KEY = ["calendar"] as const;
 export const CALENDAR_PATH = CALENDAR.path;
 
-export interface Calendar extends Omit<Live<DaysAhead>, "body"> {
-  days: DaysAhead | null;
-}
+export type { Calendar };
 export const CALENDAR_OFF: Calendar = { state: "off", days: null, reason: null, offline: false, busy: false, refresh: async () => {} };
 export const CalendarContext = createContext<Calendar>(CALENDAR_OFF);
 

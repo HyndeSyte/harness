@@ -7,10 +7,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Platform } from "react-native";
 import { DEVICE_HEADER, open, parcelProblem, replaces, type Names, type Road, type Sealed } from "../../shared/sealed";
-import type { Phase } from "./answering";
 import { BOARD_KEY, LoadError, useNoSignal } from "./data";
 import type { StoredDevice } from "./device";
 import { clockWrong, dropSpent, goneWhy, spent, type Kept, type PAGES, type SealedKey } from "./sealed-keep";
+import type { Live, Phase, Trouble } from "./shapes";
 import { loadJson, type Reason } from "./snapshot";
 
 export const SOON_MS = 30_000;
@@ -22,15 +22,7 @@ const JOIN_MS = 3 * 60_000; // how long a device counts as just added
 // just made looks too old or not made yet. joining: just added, and home hasn't sealed one for it yet. stopped: the Worker says it isn't one of the devices. none: it couldn't be fetched
 // or opened. open: the page's body.
 // fault: the site answered with an error, or something failed that has no name of its own.
-export type Trouble = Reason | "fault";
-export interface Live<B> {
-  state: "off" | "add" | "removed" | "nokey" | "nohome" | "noboard" | "opening" | "none" | "waiting" | "old" | "clock" | "joining" | "stopped" | "open";
-  body: B | null;
-  reason: Trouble | null;
-  offline: boolean;
-  busy: boolean;
-  refresh: () => Promise<void>;
-}
+export type { Live, Trouble };
 export interface LiveArgs {
   device: StoredDevice | null;
   phase: Phase;

@@ -41,6 +41,7 @@ import { LifeContext, useLifeLive } from "./life-live";
 import { prove, type Holder } from "./lock";
 import { forgetSeen, OwedContext, useOwedLive } from "./owed-live";
 import { floorOf, forgetFloors } from "./sealed-live";
+import type { Phase } from "./shapes";
 import type { Board, Row } from "./snapshot";
 import { TalkingContext, useTalkingLive } from "./talking";
 
@@ -48,7 +49,7 @@ import { TalkingContext, useTalkingLive } from "./talking";
 // set up (note says why it is offered again). busy: set-up running. waiting: set up here, waiting for his
 // Add it tap in Discord (enrollment says whose enrollment the Pi holds). ready: this device is in the signed
 // snapshot's devices.
-export type Phase = "off" | "loading" | "none" | "busy" | "waiting" | "ready";
+export type { Phase };
 
 export interface Answering {
   phase: Phase;
