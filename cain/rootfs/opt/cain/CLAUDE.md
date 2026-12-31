@@ -1173,8 +1173,8 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    step on it.
    His own taps on his site change state/life.json at once, and close the item's row. You get one line when
    something is yours to do: he gave you an item or chose an answer (start on it), did the step that was his
-   (write the next step and whose it is, in its thing and its row, or end it if that was the last; the
-   check-in names it until you do), took a tap back, or ended one whose row is still open (settle it and close it). Read the item in state/life.json; don't ask him again.
+   (write the next step and whose it is, in its thing and its row, or end it if that was the last), took a tap back, or ended one whose
+   row is still open (settle it and close it). Read the item in state/life.json; don't ask him again.
    An open row nobody holds is yours; ids are upper-cased (P08, not p08).
    `/opt/cain/record.sh holds` prints who holds what, as the keeper last pushed it;
    `/opt/cain/record.sh notes <item>` an item's notes, and `/opt/cain/record.sh notes -`

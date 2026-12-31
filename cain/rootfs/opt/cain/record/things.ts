@@ -17,7 +17,6 @@
 import { createHash } from "node:crypto";
 import { LATER_COLUMNS, markedPrivate, tables } from "../surface/export/lib.ts";
 import { canonical } from "../surface/shared/canonical.ts";
-import { unwritten } from "../surface/shared/act.ts";
 import { cleanLife, LIFE_MORE_MAX, LIFE_V, THING_FIELDS, type Life } from "../surface/shared/life.ts";
 import { momentOf } from "../surface/shared/calendar.ts";
 import { dayAt } from "../surface/shared/sealed.ts";
@@ -109,11 +108,6 @@ export function thingsOff(list: List, rows: Rows): string[] {
     if (t.end === undefined && !/^N\d+$/.test(id) && !rows.open.has(id) && !rows.later.has(id)) off.add(id);
   return [...off].filter((id) => ID.test(id));   // a cell that is no id is somebody's words
 }
-
-// The ids of Cain's open things that still hold the words a step he did left (surface/shared/act.ts).
-// None he put off, until its day.
-const asleep = (t: Thing, at: Date) => (t.when === "later" || t.when === "parked") && !(typeof t.back === "string" && t.back <= at.toISOString().slice(0, 10));
-export const stepsLeft = (list: List, at: Date): string[] => list.things.filter((t) => t.end === undefined && t.who === "cain" && unwritten(t.next) && !asleep(t, at)).map(idOf).filter((id) => ID.test(id));
 
 // What is wrong with a thing op as sent, before the record is read.
 export function thingOpProblem(o: Fields): string | null {

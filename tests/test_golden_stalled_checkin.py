@@ -47,26 +47,6 @@ def test_the_morning_check_in_names_the_overdue_item(tmp_path):
     assert "stale" not in typed[0], typed[0]
 
 
-def test_a_check_in_names_the_steps_he_did_until_what_comes_next_is_written(tmp_path):
-    if not shutil.which("jq"):
-        pytest.skip("no jq")
-    holds = tmp_path / "record-holds.json"
-    os.environ["HOLDS_FILE"] = str(holds)
-    steps, said = {"count": 2, "items": ["P60", "N7"]}, {}
-    try:
-        for name, things in {"steps": {"count": 0, "items": [], "steps": steps}, "both": {"count": 1, "items": ["P61"], "steps": steps},
-                             "without": {"count": 1, "items": ["P61"]}, "odd": {"count": 1, "items": ["P61"], "steps": "x"}}.items():
-            holds.write_text(json.dumps({**STATUS, "things": things}), encoding="utf-8")
-            (tmp_path / name).mkdir()
-            out = _checkin(tmp_path / name, "0712", IDLE, day="2026-12-19")
-            said[name] = " ".join(_said(tmp_path / name, l) for l in out.splitlines() if " -l " in l)
-    finally:
-        del os.environ["HOLDS_FILE"]
-    step, other = "Items where he did his step and what comes next is not written yet: 2 (P60, N7). Write", "otherwise than the record: 1 (P61). Put"
-    assert {k: (step in v, other in v) for k, v in said.items()} == {
-        "steps": (True, False), "both": (True, True), "without": (False, True), "odd": (False, True)}, said
-
-
 def test_a_check_in_names_the_open_items_without_a_line_on_his_site(tmp_path):
     if not shutil.which("jq"):
         pytest.skip("no jq")
