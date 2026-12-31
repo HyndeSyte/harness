@@ -1202,6 +1202,7 @@ export const CUT_EARLIER = "The cut check was of the cut head, and this head onl
 // a failed check is named as failed, never as still running.
 export function cutChecksRefusal(review: string, head: string, runs: HeadChecks | "missing" | null, merged: boolean): string | null {
   if (merged) return `cut check ${review} stands only for an unmerged cut head whose checks passed: this head is merged already`;
+  if (runs && runs !== "missing" && runs.limit) return `${runs.limit}, and a cut check counts only once every required check on it has passed: show the card again once the limit is back`;
   if (!runs || runs === "missing" || !Array.isArray(runs.runs))
     return "the checks on the cut head can't be read from GitHub just now, and a cut check counts only once every required check on it has passed: show the card again in a minute";
   // A run that names another commit isn't the cut head's.
