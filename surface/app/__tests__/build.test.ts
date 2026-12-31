@@ -21,14 +21,6 @@ describe("what the web build ships", () => {
     }
   });
 
-  test("the serif loads from the app's own assets, never a package", () => {
-    const layout = read("src/app/_layout.tsx");
-    expect(layout).toContain('require("../../assets/fonts/InstrumentSerif_400Regular.ttf")');
-    expect(layout).toContain('require("../../assets/fonts/InstrumentSerif_400Regular_Italic.ttf")');
-    expect(layout).not.toMatch(/expo-google-fonts/);
-    for (const f of ["InstrumentSerif_400Regular.ttf", "InstrumentSerif_400Regular_Italic.ttf", "OFL.txt"]) expect(readFileSync(join(app, "assets/fonts", f)).length).toBeGreaterThan(1000);
-  });
-
   test("a package's asset exports under assets/vendor; dev addresses are left alone", () => {
     const plugin = require("../scripts/asset-path.js");
     const at = (httpServerLocation: string) => plugin({ httpServerLocation }).httpServerLocation;

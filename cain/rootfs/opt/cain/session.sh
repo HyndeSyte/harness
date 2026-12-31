@@ -7,6 +7,11 @@
 #   CAIN_MODE=own   the new way (C1): run as his own user by as-cain, his home /data/cain, the
 #                   pinned plugin from the image's seed, whose channel runs through the broker.
 #   CAIN_MODE=old   the old way, as root, as 0.11.0 ran.
+# Maintenance mode (own-user review, point 5): no session while the switch's mark stands (c1/cutover.sh).
+if [ -e "${CAIN_MAINTENANCE:-/run/cain/maintenance}" ]; then
+  echo "$(date -Is) session.sh refused: the switch to his own user is under way" >&2
+  exit 75
+fi
 if [ "${CAIN_MODE:-}" = own ]; then
   export HOME=/data/cain CLAUDE_CODE_PLUGIN_SEED_DIR=/opt/cain/plugin-seed DISABLE_AUTOUPDATER=1
 else

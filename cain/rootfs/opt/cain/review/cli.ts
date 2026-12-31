@@ -17,7 +17,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readStop, stoppedWhy } from "../stop.ts";
-import { FINAL, LABEL, SEATS, newReview, parseBrief, privacyCheck, resultJson, safeId, shownId, type Brief, type SeatName } from "./core.ts";
+import { FINAL, JUDGES, LABEL, SEATS, newReview, parseBrief, privacyCheck, resultJson, safeId, seatsToGuard, shownId, type Brief, type SeatName } from "./core.ts";
 import { configFromEnv } from "./config.ts";
 import { DIFF_ROOM, MAX_ROOM, diffBody, readDiff } from "./diff.ts";
 import { CUT_KIND, admitCut, parseCutBrief, type CutBrief } from "./cut.ts";
@@ -89,9 +89,10 @@ switch (cmd) {
     // Round 2: the guard's log is root's (0640); a refusal here goes to the link, which decides again and
     // logs it. Not reached: still refused, and said so.
     const what = `review ${b.id} (${(a as any).key}, round ${(a as any).round})`;
-    const gv = guard(label, what, { settingsFile: cfg.settingsFile!, spendFile: cfg.spendFile, tz: cfg.tz, now: new Date() });
+    const looked = seatsToGuard(b, (a as any).kind);
+    const gv = guard(label, what, { settingsFile: cfg.settingsFile!, spendFile: cfg.spendFile, tz: cfg.tz, now: new Date(), seats: looked });
     if (!gv.ok) {
-      const h = await postHold(label, what);
+      const h = await postHold(label, what, { seats: looked });
       fail(`held by the usage guard: it's labelled ${label}, and ${gv.why}. Core, commitment and necessary-fix work still run; ${h.logged
         ? "this is on the guard's log (review.sh guard)" : `the hold could not be logged (${h.why})`}. Nothing was queued.`, 3);
     }
@@ -124,9 +125,9 @@ switch (cmd) {
     if (!a.ok) fail(a.why, 3);
     const label = labelOf(b.label)!;
     const what = `cut check ${b.id} (${(a as any).key})`;
-    const gv = guard(label, what, { settingsFile: cfg.settingsFile!, spendFile: cfg.spendFile, tz: cfg.tz, now: new Date() });
+    const gv = guard(label, what, { settingsFile: cfg.settingsFile!, spendFile: cfg.spendFile, tz: cfg.tz, now: new Date(), seats: JUDGES });
     if (!gv.ok) {
-      const h = await postHold(label, what);
+      const h = await postHold(label, what, { seats: JUDGES });
       fail(`held by the usage guard: it's labelled ${label}, and ${gv.why}. Core, commitment and necessary-fix work still run; ${h.logged
         ? "this is on the guard's log (review.sh guard)" : `the hold could not be logged (${h.why})`}. Nothing was queued.`, 3);
     }

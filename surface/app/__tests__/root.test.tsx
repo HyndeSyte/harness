@@ -11,8 +11,6 @@ const made = new Date(Date.now() - 5 * DAY);
 const mockBoard: Board = { ...toBoard(makeFixture(made)), asks: FIXTURE_ASKS };
 let mockClock: { shared: boolean } = { shared: false };
 
-let mockFonts = true;
-jest.mock("expo-font", () => ({ ...jest.requireActual("expo-font"), useFonts: () => [mockFonts, null] }));
 jest.mock("expo-router", () => {
   const { useNow, useBoard } = jest.requireActual("../src/data");
   const InMotion = jest.requireActual("../src/app/in-motion").default;
@@ -21,7 +19,7 @@ jest.mock("expo-router", () => {
     mockClock.shared = useNow() === useBoard().now;
     return <InMotion />;
   };
-  return { Stack, useRouter: () => ({ push: jest.fn(), back: jest.fn(), canGoBack: () => true }), usePathname: () => "/in-motion", Redirect: () => null };
+  return { Stack, useRouter: () => ({ push: jest.fn(), back: jest.fn(), canGoBack: () => true }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), usePathname: () => "/in-motion", Redirect: () => null };
 });
 // The cache starts with the snapshot (as a persisted one would), and the network never answers.
 jest.mock("../src/data", () => {
@@ -42,16 +40,9 @@ beforeAll(() => {
   globalThis.fetch = jest.fn(() => new Promise<Response>(() => {}));
 });
 
-test("while the page's fonts are on their way nothing shows but the page's own first line, however long they take", async () => {
-  mockFonts = false;
-  const { container, unmount } = render(<Layout />);
-  await act(async () => {});
-  expect([container.textContent, container.querySelector("#app")]).toEqual(["", null]);
-  unmount();
-  mockFonts = true;
-  // Once drawn it carries the mark the first line goes by (public/index.html).
+test("the first draw carries the mark the page's own first line goes by, with nothing to wait for", () => {
+  // public/index.html hides its line once #app is there.
   const drawn = render(<Layout />);
-  await act(async () => {});
   expect(drawn.container.querySelector("#app")?.textContent).toMatch(/./);
   drawn.unmount();
 });

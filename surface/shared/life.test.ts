@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { CALENDAR } from "./calendar";
 import { fromBase64 } from "./canonical";
-import { cleanLife, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, onlyKnownLife, openLife, sealLife, type Thing, THINGS_MAX } from "./life";
+import { cleanLife, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, NO_WORDS, onlyKnownLife, openLife, sealLife, type Thing, THINGS_MAX } from "./life";
 import { MAIL } from "./mail";
 import * as sealed from "./sealed";
 import { KEYS_MAX, makeBoxPair, rawOf } from "./talk";
@@ -68,6 +68,40 @@ describe("his things", () => {
       expect(lifeProblem(list)).toBeNull();
     }
   });
+  test("the writer's mark goes with the thing; one that can't be true goes alone, named by its place, and the thing stays whole", async () => {
+    const bare = { ...thing(), cost: undefined, choice: { q: "Which zebra plan?", opts: [{ t: "Repair it" }, { t: "Leave it" }] } };
+    const put = (over: object) => ({ ...loose(), things: [{ ...bare, ...over }] });
+    const opts = (o: object) => ({ choice: { ...bare.choice, opts: [{ t: "Repair it" }, { t: "Leave it", ...o }] } });
+    // True as far as a check can tell: "forty a week" is the writer's to see.
+    for (const over of [{ shows: "all" }, { shows: "all", about: "The zebra costs forty a week." }, { shows: "name" }, { shows: "name", cost: "zebra", about: "Over $40, zebra", choice: { q: "Pay the zebra $5?", opts: [{ t: "Yes", cost: "$5", bad: "$9" }, { t: "No" }] } }, { shows: null }]) {
+      const { list, left } = cleanLife(put(over) as Loose);
+      expect(left).toEqual([]);
+      expect(list.things[0]!.shows).toBe((over.shows ?? undefined) as Thing["shows"]);
+    }
+    const wrong: object[] = [{ shows: "zebra" }, { shows: true }, { shows: ["all"] }, { shows: "all", cost: "zebra" }, { shows: "all", ...opts({ cost: "zebra" }) },
+      ...["$", "\u20AC", "\u00A3"].flatMap((s) => [{ t: `Zebra ${s}4`, shows: "name" }, { choice: { ...bare.choice, q: `Zebra ${s}4?` }, shows: "all" }, { t: `Zebra ${s}4`, shows: "all" },
+        ...["whom", "about", "next", "mine", "can", "time", "ends", "from"].map((f) => ({ shows: "all", who: "wait", [f]: `Zebra ${s}4` })), { shows: "all", ...opts({ bad: `Zebra ${s}4` }) }, { shows: "all", choice: { ...bare.choice, lacks: [`Zebra ${s}4`] } }])];
+    for (const over of wrong) {
+      expect(lifeProblem(put(over))).toStartWith("things[0]: shows: ");
+      const { list, left } = cleanLife(put(over) as Loose);
+      expect(left).toEqual([expect.stringMatching(/^things\[0\]: shows: /)]);
+      expect(left[0]).not.toMatch(/ebra/);
+      expect(list).toEqual(cleanLife(put({ ...over, shows: undefined }) as Loose).list);
+      expect([list.things.length, list.more, lifeProblem(list)]).toEqual([1, 0, null]);
+    }
+    const d = { ...loose(), duties: [duty({ shows: "all" }), { ...duty(), shows: "name" }, duty({ how: "$4 a zebra", shows: "all" }), duty()] };
+    expect(lifeProblem(d)).toStartWith("duties[1]: shows: ");
+    expect(cleanLife(d).left).toEqual([expect.stringMatching(/^duties\[1\]: shows: /), expect.stringMatching(/^duties\[2\]: shows: /)]);
+    expect(cleanLife(d).list.duties.map((x) => x.shows)).toEqual(["all", undefined, undefined, undefined]);
+    // What it needs to be judged is only what is sealed: the record's own proof may hold a sum.
+    expect(lifeProblem(put({ shows: "all", proof: "$4" }))).toBeNull();
+    const { pi, one, inbox, boxes } = await set();
+    const at = await openLife(one.privateKey, inbox, DEV, await sealLife(pi.privateKey, { ...loose(), things: [{ ...bare, shows: "all" }, { ...bare, k: key(2), shows: "all", cost: "zebra" }], duties: [duty({ shows: "all" })] }, boxes, N)) as Life;
+    expect([at.things.map((t) => t.shows), at.duties[0]!.shows]).toEqual([["all", undefined], "all"]);
+  });
+  test("the fields said to hold no words hold none", () => {
+    for (const f of NO_WORDS) expect(lifeProblem({ ...loose(), things: [{ ...loose().things[0], [f]: "Forty zebras a week" }] })).toStartWith(`things[0]: ${f}`);
+  });
   test("of two with one key the first stays; a bad duty is left out and isn't counted as a thing; what isn't a list is not mended", () => {
     const d = loose();
     d.things[2].k = d.things[0].k; d.things.push(null); d.duties.unshift({ a: "farm" });
@@ -93,17 +127,6 @@ describe("his things", () => {
     }
     const d = loose(); d.things[0].choice.opts[1] = deep(200_000); d.duties.push({ a: "farm", t: deep(200_000), how: "daily" });
     expect(cleanLife(d).left).toEqual(["things[0]: choice.opts[1]: not what belongs there", expect.stringMatching(/^duties\[1\]: t: /)]);
-  });
-  test("a list from a newer home opens without the things this page has no word for, and counts them", async () => {
-    const { pi, one, inbox, boxes } = await set(), d = loose();
-    d.things[0].a = "boats"; d.things[1].who = "robot"; d.duties.push({ ...duty(), a: "boats" });
-    const road = { ...LIFE, problem: () => null, known: (x: Life) => x };   // a home that knows those words
-    const read = await openLife(one.privateKey, inbox, DEV, await sealed.seal(road, pi.privateKey, d, boxes, N));
-    expect(read).toEqual(life({ things: life().things.slice(2), more: 2 }));
-    // What is no word at all is still a fault, and home itself takes only the words it knows.
-    d.things[2].when = "Zebra time";
-    expect(await openLife(one.privateKey, inbox, DEV, await sealed.seal(road, pi.privateKey, d, boxes, N))).toBe("unreadable");
-    expect(cleanLife(d).left).toHaveLength(4);
   });
   test("the record's own id and proof, and any field nobody decided on, are never sealed at any level", async () => {
     const d = loose();
