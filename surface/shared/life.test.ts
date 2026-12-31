@@ -210,9 +210,19 @@ describe("his workouts, beside the list", () => {
     const got = await openLife(one.privateKey, inbox, DEV, await sealLife(pi.privateKey, life({ moves: sent }), boxes, N));
     expect((got as Life).moves).toEqual(moves({ did: [{ d: "2027-01-06", n: "A", m: 41 }] }));
   });
+  test("a kind it doesn't know is another one: its word never leaves home, and one from a newer home costs this page nothing", async () => {
+    const { pi, one, inbox, boxes } = await set();
+    const sent = life({ moves: moves({ next: "zebra", did: [{ d: "2027-01-06", n: "zebra", m: 20, part: true }, { d: "2027-01-05", n: "A" }] }) });
+    const read = { whole: "2027-01-07", did: [{ d: "2027-01-06", n: "other", m: 20, part: true }, { d: "2027-01-05", n: "A" }] } as Moves;
+    expect(onlyKnownLife(sent).moves).toEqual(read); // what is sealed
+    const newer = await sealed.seal({ ...LIFE, known: (d: Life) => d }, pi.privateKey, sent, boxes, N); // a home that knows it
+    const got = (await openLife(one.privateKey, inbox, DEV, newer)) as Life;
+    expect(got.moves).toEqual(read);
+    expect(movesProblem(got.moves)).toBeNull();
+  });
   test("bad ones are named by place, left out, and never cost him the list", async () => {
     const { pi, one, inbox, boxes } = await set();
-    const bad: [string, unknown][] = [["not what", "zebra"], ["whole:", moves({ whole: "zebra" })], ["next:", moves({ next: "MVS" })], ["next:", moves({ next: undefined })], ["did:", moves({ did: Array(201).fill({ d: "2027-01-06", n: "A" }) })], ["did[0]: n:", did({ n: "zebra" })], ["did[0]: d:", did({ d: "zebra" })], ["did[0]: m:", did({ m: 4256 })], ["did[0]: m:", did({ m: 0 })], ["did[0]: part:", did({ part: false })]];
+    const bad: [string, unknown][] = [["not what", "zebra"], ["whole:", moves({ whole: "zebra" })], ["next:", moves({ next: 7 })], ["did:", moves({ did: Array(201).fill({ d: "2027-01-06", n: "A" }) })], ["did[0]: n:", did({ n: 7 })], ["did[0]: n:", did({ n: undefined })], ["did[0]: d:", did({ d: "zebra" })], ["did[0]: m:", did({ m: 4256 })], ["did[0]: m:", did({ m: 0 })], ["did[0]: part:", did({ part: false })]];
     for (const [where, m] of bad) {
       expect(movesProblem(m)).toStartWith(where);
       let left: string[] = [];

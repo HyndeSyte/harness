@@ -37,7 +37,7 @@ export default function Part() {
       <Page finding={AREA_NAMES.health} sub={moveSub(moves, day)} act={<MoveButtons band />} testID="part">
         {/* What is wrong with the list is wrong with his workouts too, locked or open. */}
         {live.body ? <OldList live={live} body={live.body} now={now} /> : lock !== "open" ? <NoListNote live={live} name="Opening" /> : null}
-        <MoveLog moves={moves} today={day} />
+        <MoveLog moves={moves} gone={!!live.body || ["off", "add", "removed"].includes(live.state)} today={day} />
         {/* Nothing under this name can be said until this device's keys are read. */}
         {unread ? null : (
           <View testID="medical">

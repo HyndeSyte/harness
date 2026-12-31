@@ -7,7 +7,7 @@ import { dayOf, entries, late, longDay, missing, over, plusDays, stamp, todayAt,
 import { config } from "./config";
 import { word } from "./time";
 
-export const MOVE_NAMES: Record<Did["n"], string> = { A: "Squat and pull", B: "Hinge and press", C: "Lateral and push", MVS: "Short workout", aerobic: "Aerobic", old: "Earlier workout" };
+export const MOVE_NAMES: Record<Did["n"], string> = { A: "Squat and pull", B: "Hinge and press", C: "Lateral and push", MVS: "Short workout", aerobic: "Aerobic", old: "Earlier workout", other: "Another session" };
 
 // The one place that says where a workout opens. The training app shows the asked one, or the one he is in the middle of, and
 // begins nothing by itself. A phone app's own link goes here when there is one.
