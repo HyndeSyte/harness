@@ -88,6 +88,7 @@ interface State {
   left: string[] | null; // while sending and after a failed send, the devices still owed; null is every device
   tries: number;
   sent: string[]; // what the last alert was about: a tap on it opens these
+  n?: number; // how many alerts for questions went out, tries again apart: a device tells a push for one from a reminder's by it
   again: Record<string, number>; // by question told about: when it is told again, 0 once it was or he opened it
   tokens: Record<string, Token>;
   bad: Record<string, Failed>; // by device: how its last send failed, until one goes through
@@ -178,14 +179,14 @@ export async function forget(storage: DOStorage): Promise<void> {
 // What the last alert was about, how many devices alerts are on for, how sending last failed (to this device, or with
 // none named to any device on), and the names of the devices whose alerts stopped, each with when. `had`: with none on
 // for this key, how many were on for the one before it, so a lost key is told from alerts nobody turned on yet.
-export async function lastAlert(storage: DOStorage, pub: string | undefined, now: number, url?: string): Promise<{ last: string[]; devices: number; had: number; failed: Failed | null; stopped: Record<string, string> }> {
+export async function lastAlert(storage: DOStorage, pub: string | undefined, now: number, url?: string): Promise<{ last: string[]; asked: number; devices: number; had: number; failed: Failed | null; stopped: Record<string, string> }> {
   const s = await stateOf(storage);
   const on = Object.keys(await devicesOf(storage, pub));
   const held = (await storage.get(DEVICES)) as Devices | undefined;
   const had = held && (!pub || held.pub !== pub) ? held.had || Object.keys(held.on).length : 0;
   const bad = on.filter((d) => !url || d === url).flatMap((d) => s?.bad?.[d] ?? []);
   const stopped = Object.fromEntries(Object.entries(s?.stopped ?? {}).filter(([, at]) => now - Date.parse(at) < STOPPED_MS));
-  return { last: s?.sent ?? [], devices: on.length, had, failed: bad.sort((a, b) => (a.at < b.at ? 1 : -1))[0] ?? null, stopped };
+  return { last: s?.sent ?? [], asked: s?.n ?? 0, devices: on.length, had, failed: bad.sort((a, b) => (a.at < b.at ? 1 : -1))[0] ?? null, stopped };
 }
 
 // How a push that wasn't a question's (./remind.ts) went for each device, noted the way sendAlerts notes its own: one
@@ -257,6 +258,7 @@ export async function sendAlerts(state: DOState, key: PushKey | null, site: stri
     }
     // Before the send, so a quick tap already finds it, and a run cut off knows whom it still owes.
     s.sent = s.due;
+    if (!s.left) s.n = (s.n ?? 0) + 1;
     s.left = to;
     s.tries++;
     for (const id of s.due) s.again[id] ??= againAt(now);

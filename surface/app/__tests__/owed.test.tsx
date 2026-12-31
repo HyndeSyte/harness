@@ -19,11 +19,11 @@ import { countCrypto, settle } from "./fixtures/settle";
 // unless the mail was read lately, and that this device takes it from /mail as it takes his calendar. Made-up people.
 const mockPush = jest.fn();
 let mockPath = "/owed";
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), usePathname: () => mockPath, Redirect: () => null }));
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), usePathname: () => mockPath, Redirect: () => null }));
 let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 
-import Home from "../src/app/index";
+import Home from "../src/app/cain";
 import OwedMail from "../src/app/owed";
 import { Matters } from "../src/components/Owed";
 import { SheetProvider } from "../src/sheet";
@@ -184,7 +184,7 @@ describe("Home's one row", () => {
     expect(screen.queryByTestId("mail-row")).toBeNull();
     cleanup();
     home(null, null, true);
-    expect([label("mail-row"), screen.getByTestId("mail-row").getAttribute("role")]).toEqual(["The list of your mail isn't here right now.", "link"]);
+    expect([label("mail-row"), screen.getByTestId("mail-row").getAttribute("role")]).toEqual(["The list of your mail isn't here right now.", "button"]);
     cleanup();
     const l = listOf([school, dana]);
     home(l);

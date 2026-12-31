@@ -1,169 +1,211 @@
 import { useRouter } from "expo-router";
-import { useContext } from "react";
-import { StyleSheet, View, useWindowDimensions } from "react-native";
+import { useState } from "react";
+import { Linking, StyleSheet, View } from "react-native";
+import { useAloud } from "../aloud";
 import { useAnswering } from "../answering";
-import { homeRow } from "../calendar";
+import { asksLine, inDiscord } from "../asks";
+import { cap, directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
 import { useCalendar } from "../calendar-live";
+import { AlertNotes, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
-import { QuietRow } from "../components/Owed";
-import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile, WaitCard } from "../components/Parts";
-import { Screen } from "../components/Screen";
-import { FontScale } from "../components/Text";
+import { LockedRows, useDoor } from "../components/Lock";
+import { NeedRow } from "../components/Need";
+import { Button, Head, OpenRow, Page, useContent } from "../components/Page";
+import { Say } from "../components/Say";
+import { reloadPage } from "../components/Screen";
+import { DayStrip } from "../components/Strip";
 import { useBoard } from "../data";
-import { AWAY, homeRow as mailRow } from "../owed";
+import { useGoThing } from "../go";
+import { FIRST, counted, goodFor, moreLine, needs, restful, dueLine, type Need, type Waiting } from "../life";
+import { useThings } from "../life-now";
+import { useLock } from "../lock";
+import { useLook } from "../look";
+import { askId, liveAsks, moreAsks, needsYou, shareLine } from "../model";
+import { word } from "../time";
 import { useOwed } from "../owed-live";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, homeLayout, liveAsks, motionSummary, needCount, needsYou, nextFromCain, overdueKnown, overdueLine, overdueOldest, roadmapLine, stateLine } from "../model";
 import { useSheet } from "../sheet";
-import { contentWidth } from "../theme";
-import { longDate } from "../time";
+import { needsHead, skyOf, spoken, troubleOf, uncheckedLine } from "../today";
 
-// Home reads top to bottom as three things: what needs him (the one tinted card), what Cain is doing
-// (Next from Cain, then In motion) and his life (the nine areas). Always in that order, each section
-// present even when empty.
-export default function Home() {
-  const state = useBoard();
+const LOCKED = "locked"; // no question's id: those are all digits or an item's own
+// Today: when to leave and for what, his day as a strip, and what needs him. Each part stands without the others: with no
+// calendar it opens on what needs him, and with no list it still says when to leave. What it says can be read aloud, so what
+// is locked stays so here, lock open or not.
+export default function Today() {
+  const look = useLook();
   const router = useRouter();
-  const { openItem, openTalk } = useSheet();
+  const state = useBoard();
   const calendar = useCalendar();
   const answering = useAnswering();
-  const mail = useOwed();
-  const { width } = useWindowDimensions();
-  // On a desktop, two columns: what needs him and what Cain is doing down the left, his life on the right, so
-  // neither column is left empty under one card. With more cards than a phone shows, the left is long enough
-  // without what Cain is doing, which then goes under the tiles (they keep their place).
-  // Sized from the width Screen gives its content (less its hairlines and the safe-area insets).
-  const { twoUp, main, side: sideW, tileW } = homeLayout(width, contentWidth(width, true, useSafeAreaInsets()), useContext(FontScale));
-  const cardsShown = twoUp ? CARDS_ON_DESKTOP : CARDS_ON_HOME;
-  return (
-    <Screen state={state} home heading={(b) => stateLine(b, state.now)} sub={() => longDate(state.now)} testID="home">
-      {(board) => {
-        // Live asks first (what waits on his tap in Discord), then the things to do; one count for both.
-        const live = liveAsks(board);
-        const asks = needsYou(board);
-        const total = needCount(board);
-        const liveShown = live.slice(0, cardsShown);
-        const next = nextFromCain(board);
-        const motion = motionSummary(board, state.now);
-        const lateLine = overdueLine(board, state.now);
-        const oldest = overdueOldest(board, state.now);
-        const plan = roadmapLine(board, state.now);
-        const day = homeRow(calendar, state.now, answering.phase, settable(answering));
-        // The mail he owes: one row under what needs him, only on a device that holds the list or once did.
-        const owes = mail.body ? mailRow(mail.body, state.now, mail.seen) : mail.lost ? AWAY : null;
-        const cainAside = twoUp && total > CARDS_ON_HOME;
-        const needs = (
-          <>
-            <Section title="Needs you" need={total > 0} testID="sec-needs" />
-            <AnswerBlock rows={live} results={board.answers} now={state.now} gapBelow />
-            {total ? (
-              <View style={styles.cards}>
-                {liveShown.map((w) => (
-                  <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
-                ))}
-                {asks.slice(0, cardsShown - liveShown.length).map((i) => (
-                  <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
-                ))}
-                {total > cardsShown ? (
-                  <LinkRow
-                    title={`Show all ${total}`}
-                    line={`${total - cardsShown} more need you.`}
-                    label={`Show all ${total} that need you`}
-                    onPress={() => router.push("/needs-you")}
-                    testID="show-all"
-                  />
-                ) : null}
-              </View>
-            ) : (
-              <Empty testID="empty-needs">Nothing needs you right now.</Empty>
-            )}
-            {day ? (
-              <View style={styles.calendar}>
-                <LinkRow {...day} label={`Calendar. ${[day.title, day.strong].filter(Boolean).join(". ")}. ${day.line}`} onPress={() => router.push("/days")} testID="calendar-row" />
-              </View>
-            ) : null}
-            {owes ? (
-              <View style={styles.mail}>
-                {owes.card ? (
-                  <LinkRow title={owes.title} line={owes.line} label={`${owes.title}. ${owes.line ?? ""}`} onPress={() => router.push("/owed")} testID="mail-row" />
-                ) : owes.link ? (
-                  <QuietRow title={owes.title} onPress={() => router.push("/owed")} />
-                ) : (
-                  <Empty testID="mail-row">{owes.title}</Empty>
-                )}
-              </View>
-            ) : null}
-          </>
-        );
-        const cain = (
-          <>
-            <Section title="Next from Cain" testID="sec-next" />
-            {next.length ? (
-              <List>
-                {next.map((i) => (
-                  <ItemRow key={i.id} item={i} board={board} onOpen={openItem} />
-                ))}
-              </List>
-            ) : (
-              <Empty testID="empty-next">Nothing new from Cain yet.</Empty>
-            )}
+  const owed = useOwed();
+  const { live, things } = useThings();
+  const { openEvent } = useSheet();
+  const unlocked = useLock() === "open";
+  const { start } = useDoor();
+  const goThing = useGoThing();
+  const { two } = useContent();
+  const aloud = useAloud();
+  const [all, setAll] = useState(false);
+  const { board, now } = state;
+  const days = calendar.days;
+  const today = todayAt(days ?? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, now);
 
-            <Section title="In motion" testID="sec-motion" />
-            {motion.line ? (
-              <LinkRow title={motion.title} line={motion.line} label={`In motion: ${motion.title}. ${motion.line}`} onPress={() => router.push("/in-motion")} testID="motion-row" />
-            ) : (
-              <Empty testID="empty-motion">Nothing is moving right now.</Empty>
-            )}
-            <View style={{ marginTop: 8, gap: 8 }}>
-              <LinkRow title="Roadmap" line={plan} label={`Roadmap. ${plan}`} onPress={() => router.push("/roadmap")} testID="roadmap-row" />
-              {!overdueKnown(board) ? null : oldest ? (
-                <LinkRow title={lateLine} line={oldest} label={`${lateLine}. ${oldest}`} onPress={() => router.push("/overdue")} testID="overdue-row" />
-              ) : (
-                <Empty testID="overdue-none">{lateLine}</Empty>
-              )}
-            </View>
-          </>
-        );
-        const life = (
-          <>
-            <Section title="Your life" testID="sec-areas" />
-            <View style={styles.grid} testID="tiles">
-              {AREA_LIST.map((a) => (
-                <Tile key={a.id} board={board} area={a.id} width={tileW} onOpen={(id) => router.push(`/area/${id}`)} />
-              ))}
-            </View>
-          </>
-        );
-        return twoUp ? (
-          <View style={styles.split} testID="split">
-            <View style={{ width: main }} testID="split-main">
-              {needs}
-              {cainAside ? null : cain}
-            </View>
-            <View style={{ width: sideW }} testID="split-side">
-              {life}
-              {cainAside ? cain : null}
-            </View>
+  // What waits on him, from everywhere it can. His own list, when this device has it, is what the older list was.
+  const rows = board ? liveAsks(board) : [];
+  const plain = unlocked ? rows : [];
+  const more = board ? moreAsks(board) : 0; // these are only in Discord
+  const old = board && !things ? needsYou(board) : []; // these can't be read here, open or not
+  const older = old.length;
+  const todo = old.filter((i) => !board?.asks?.[i.id]).length; // no question of Cain's
+  const locked = (unlocked ? 0 : rows.length + more) + older;
+  const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text }));
+  // Those that can't be read here are one line, which leads to where they can.
+  const afar = !unlocked && more > 0 && more === locked; // all of them are only in Discord, so opening the lock shows none. Open, those have their own row
+  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), line: afar ? inDiscord(more, locked) : null, bare: true, many: locked });
+  // Mail he may have answered since is not said to need him.
+  const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
+  const listed = needs({ things: things ?? [], asks, mail, today });
+  const count = counted(listed) + (unlocked ? more : 0);
+  // With a thing to do among those it says where they open, and how many only when the heading above has more.
+  const where = `${locked < count ? `${cap(word(locked))} to open` : `Open ${locked > 1 ? "them" : "it"}`} on Needs you`;
+  const list = todo ? listed.map((n) => (n.ref === LOCKED ? { ...n, title: where } : n)) : listed;
+  // What could hold something for him and wasn't looked at, or is more than a day old. A part this site doesn't have is none.
+  const missed = [
+    (!board || (state.condition !== "ready" && state.condition !== "stale") || stale({ made: board.madeAt }, now)) && "Cain's questions",
+    live && live.state !== "off" && (!live.body || stale(live.body, now)) && "your list",
+    owed.state !== "off" && !mail && "your mail",
+  ].filter((m): m is string => !!m);
+  const unchecked = uncheckedLine(missed);
+  const known = !!board || !!things;
+  const shown = all ? list : list.slice(0, FIRST);
+  const seen = new Set(shown.map((n) => n.ref));
+  useSaw(plain.map(askId).filter((id) => seen.has(id)));
+
+  const none = days ? null : homeRow(calendar, now, answering.phase, settable(answering));
+  const why = none && [none.title === "Your calendar" ? null : `${none.title}.`, none.line].filter(Boolean).join(" ");
+  const sky = skyOf(days, list, known, now, why, !unchecked, count);
+  const note = troubleOf({ condition: state.condition, reason: state.reason, made: board?.madeAt ?? null }, days && { days, reason: calendar.reason, offline: calendar.offline }, now);
+  const again = () => void Promise.all([state.refresh(), calendar.refresh()]).catch(() => undefined);
+  const waiting = state.condition === "loading" && !board;
+
+  const isShut = (n: Need) => n.from === "private" || n.ref === LOCKED || (n.from === "thing" && !!things?.find((x) => x.k === n.ref)?.cut);
+  const open = (n: Need): (() => void) | undefined => {
+    if (n.from === "mail") return () => router.push("/owed");
+    if (n.from === "private") return () => router.push(`/part/${n.ref}`);
+    if (n.ref === LOCKED)
+      return () => {
+        router.push("/needs-you");
+        if (!afar) start();
+      };
+    const t = n.from === "thing" ? things?.find((x) => x.k === n.ref) : undefined;
+    return t && (() => goThing(t));
+  };
+  const rest = list.slice(FIRST);
+  const good = sky.empty && things ? goodFor(things, list, today) : [];
+  const left = sky.day ? sky.day.list.filter((e) => !over(e, now) && !whole(e, sky.day!)) : [];
+
+  const asking = (
+    <View testID="needs">
+      {sky.asks || waiting ? null : <Head testID="needs-head">{needsHead(count, known, !unchecked)}</Head>}
+      {known && unchecked && !waiting ? (
+        <Say as="quiet" color={look.mute} testID="unchecked">
+          {unchecked}
+        </Say>
+      ) : null}
+      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow locked={!!locked} /> : null}
+      {shown.map((n, i) => (
+        <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} last={i === shown.length - 1 && !rest.length} />
+      ))}
+      {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
+      {/* What is only in Discord or on the older list can't be read here, open or not: a row of nothing else is none that opens. */}
+      {unlocked ? null : <LockedRows n={shown.filter((n) => isShut(n) && (n.ref !== LOCKED || rows.length)).length} />}
+      {unlocked && more && board?.dmLink ? <OpenRow name={shareLine(more, count)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
+      {waiting ? (
+        <Say color={look.mute} style={styles.gap} testID="waiting">
+          Getting what needs you…
+        </Say>
+      ) : null}
+    </View>
+  );
+  const free = sky.empty ? (
+    <View testID="free">
+      {good.length ? (
+        <>
+          <Head>Good for today</Head>
+          {good.map((t, i) => (
+            <OpenRow key={t.k} name={t.t} under={dueLine(t, today)} last={i === good.length - 1} onPress={() => goThing(t)} testID={`good-${t.k}`} />
+          ))}
+        </>
+      ) : null}
+      {things && !unchecked && restful(list, today) ? (
+        <Say color={look.mute} style={styles.gap} testID="rest">
+          {good.length ? "Or nothing. Nothing is late if you rest." : "Nothing is late if you rest."}
+        </Say>
+      ) : null}
+    </View>
+  ) : null;
+  // Beside what needs him where there is room; on the phone the strip opens the same day.
+  const day =
+    two && sky.day && left.length ? (
+      <View testID="rest-of-day">
+        <Head>The rest of today</Head>
+        {left.map((e, i) => (
+          <OpenRow key={e.k} name={e.title} line={times(e, sky.day!).filter(Boolean).join(" ")} last={i === left.length - 1} onPress={() => (e.work ? router.push("/days") : openEvent(e))} testID={`left-${e.k}`} />
+        ))}
+      </View>
+    ) : null;
+  const gaps = sky.gaps.length ? (
+    <Say as="quiet" color={look.mute} style={styles.gap} testID="gaps">
+      {sky.gaps.join(" ")}
+    </Say>
+  ) : null;
+  const words = () => spoken(sky, list, FIRST, known, note?.text ?? null, known ? unchecked : null, count, unlocked ? more : 0);
+  const side = day || free;
+
+  return (
+    <Page
+      testID="today"
+      finding={waiting && !sky.day ? longDay(today) : sky.finding}
+      sub={waiting && !sky.day ? why : sky.sub}
+      act={
+        <View style={styles.acts}>
+          {sky.place ? <Button name="Directions" kind="sun" label={`Directions to ${sky.place}`} onPress={() => void Linking.openURL(directions(sky.place!)).catch(() => undefined)} testID="directions" /> : null}
+          {aloud && !waiting ? <Button name={aloud.on ? "Stop" : "Read out"} kind="sky" label={aloud.on ? "Stop reading" : "Read this page out"} onPress={() => aloud.toggle(words())} testID="read-out" /> : null}
+        </View>
+      }
+      picture={sky.day ? <DayStrip day={sky.day} now={now} onPress={() => router.push("/days")} /> : null}
+    >
+      {note ? (
+        <View style={[styles.note, { backgroundColor: look.soft }]} testID="note">
+          <Say as="quiet" role="status" aria-live="polite" accessibilityLiveRegion="polite" style={{ flexGrow: 1, flexShrink: 1, flexBasis: 200 }} testID="note-text">
+            {note.text}
+          </Say>
+          {note.action ? <Button name={note.action === "signin" ? "Sign in again" : "Try again"} disabled={state.refreshing || calendar.busy} onPress={note.action === "signin" ? reloadPage : again} testID={note.action === "signin" ? "sign-in" : "retry"} /> : null}
+        </View>
+      ) : null}
+      <AlertNotes />
+      {two && side ? (
+        <View style={styles.split}>
+          <View style={{ flex: 3 }}>{asking}</View>
+          <View style={{ flex: 2 }}>
+            {free}
+            {day}
+            {gaps}
           </View>
-        ) : (
-          <>
-            {needs}
-            {cain}
-            {life}
-          </>
-        );
-      }}
-    </Screen>
+        </View>
+      ) : (
+        <>
+          {asking}
+          {free}
+          {gaps}
+        </>
+      )}
+    </Page>
   );
 }
 
-// On a desktop Home shows this many Needs you cards before Show all, and this gap between its columns.
-const CARDS_ON_DESKTOP = 8;
-
 const styles = StyleSheet.create({
-  split: { flexDirection: "row", alignItems: "flex-start", gap: SPLIT_GAP },
-  cards: { gap: 12 },
-  calendar: { marginTop: 12 },
-  mail: { marginTop: 12 },
-  grid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  acts: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 16 },
+  note: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12, marginTop: 16, padding: 14, borderRadius: 14 },
+  split: { flexDirection: "row", alignItems: "flex-start", gap: 56 },
+  gap: { marginTop: 16 },
 });
