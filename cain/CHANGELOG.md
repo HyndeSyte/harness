@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.51
+## 0.35.50
 
 - Cain can now take your home's readings from Home Assistant: temperature, humidity, the heating and cooling units, and the plugs that measure. They come with the last 2 days and 5 weeks.
 - Nothing comes until Home Assistant is set up to send it, which waits for your own yes.
