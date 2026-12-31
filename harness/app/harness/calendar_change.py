@@ -1436,7 +1436,7 @@ _BARE_WORDS = frozenset({
     "repeating", "repeat", "repeats", "anymore", "any", "more", "happening"})
 
 
-def _bare(clause: str, phrase: str) -> bool:
+def _bare_clause(clause: str, phrase: str) -> bool:
     """0.29.19: a clause whose only words besides its standing phrase are _BARE_WORDS: it names no event at all."""
     rest = clause.replace(phrase, " ", 1)
     return all(w in _BARE_WORDS for w in re.findall(r"[a-z']+", rest))
@@ -1458,7 +1458,7 @@ def standing_for(c: dict, his: str, alone: bool = False) -> bool:
             continue
         if title and _names_it(title, _scope_words(clause)):
             return True
-        if alone and _bare(clause, hit.group(0)):
+        if alone and _bare_clause(clause, hit.group(0)):
             return True
     return False
 
