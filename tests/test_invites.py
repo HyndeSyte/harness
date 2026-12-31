@@ -86,7 +86,8 @@ class Door:
 
     def __init__(self, w, into):
         self.w, self.counts, self.n = w, True, 0
-        devices = SimpleNamespace(cleared=lambda tap: True, stands=lambda device, key: self.counts)
+        devices = SimpleNamespace(cleared=lambda tap, changes: not changes, is_off=lambda device: False,
+                                  stands=lambda device, key, changes: not changes and self.counts)
         self.taps = site_taps.Taps(w.ledger, lambda: devices)
         self.taps.kinds["invitation"] = into
 
