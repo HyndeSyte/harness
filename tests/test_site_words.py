@@ -318,3 +318,51 @@ def test_keys_a_link_makes_up_cant_use_up_the_turn_of_a_device_he_listed(rig):
     assert not devices.cleared(Device(0x3333).signed()) and len(d.sent) == 2   # the next waits
     assert not devices.cleared(s) and len(d.sent) == 3                  # his own device is asked all the same
     assert not devices.cleared(s) and len(d.sent) == 3                  # and once only within the ten minutes
+
+
+def test_a_thumbs_up_on_words_that_named_no_changes_gives_none_and_he_is_asked_once_more(rig, monkeypatch):
+    ledger, d, devices = rig
+    s = Device(0x51).signed()
+    with monkeypatch.context() as was:
+        was.setattr(site_words, "ask_text", lambda s: "It lets what is tapped on that device act for you, on your own calendar too.")
+        assert not devices.cleared(s)
+        d.thumbs_up()
+    assert devices.cleared(s) and devices.stands(s.device, s.key) and len(d.sent) == 1       # an answer to an invitation: as before
+    assert not devices.stands(s.device, s.key, changes=True)
+    for _ in range(3):
+        ledger.at += timedelta(minutes=20)
+        assert not devices.cleared(s, changes=True) and len(d.sent) == 2
+    assert site_words.GIVES in d.sent[1]["content"]
+    d.thumbs_up()
+    assert devices.cleared(s, changes=True) and devices.stands(s.device, s.key, changes=True) and len(d.sent) == 2
+
+
+def test_a_device_waiting_on_the_older_words_is_asked_in_the_new_ones_at_its_first_change(rig, monkeypatch):
+    ledger, d, devices = rig
+    s = Device(0x52).signed()
+    with monkeypatch.context() as was:
+        was.setattr(site_words, "ask_text", lambda s: "The older words.")
+        devices.cleared(s)
+        d.thumbs_up()
+    ledger.at += timedelta(minutes=20)
+    assert not devices.cleared(s, changes=True) and len(d.sent) == 2
+
+
+def test_a_device_he_removed_himself_counts_for_nothing_and_no_message_asks_about_it(rig):
+    ledger, d, devices = rig
+    s, waiting = Device(0x53).signed(), Device(0x54).signed()
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s, changes=True)
+    ledger.at += timedelta(minutes=20)
+    devices.cleared(waiting)                                     # one he hasn't answered about yet
+    for x in (s, waiting):
+        devices.turn_off(x.device)
+    d.thumbs_up()                                                # a slip on the message it left behind
+    for x in (s, waiting):
+        for _ in range(3):
+            assert not devices.cleared(x) and not devices.cleared(x, changes=True) and not devices.stands(x.device, x.key)
+            devices.removed(x.device)                            # nor does the link's word that it went and came back
+            ledger.at += timedelta(days=2)
+        assert devices.is_off(x.device)
+    assert len(d.sent) == 2
