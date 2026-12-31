@@ -17,7 +17,7 @@
 import { createHash } from "node:crypto";
 import { LATER_COLUMNS, markedPrivate, tables } from "../surface/export/lib.ts";
 import { canonical } from "../surface/shared/canonical.ts";
-import { cleanLife, LIFE_MORE_MAX, LIFE_V, THING_FIELDS, type Life } from "../surface/shared/life.ts";
+import { cleanLife, LIFE_MORE_MAX, LIFE_V, THING_FIELDS, type Life, type Thing as Shown } from "../surface/shared/life.ts";
 import { momentOf } from "../surface/shared/calendar.ts";
 import { dayAt } from "../surface/shared/sealed.ts";
 import { sameWords, stamped, unstale } from "./marks.ts";
@@ -27,9 +27,9 @@ export const NO_LIFE = `${LIFE_PATH} isn't in the record yet`;
 const KEEP_ENDED_DAYS = 90;                         // an ended thing older than this goes first when the file is full
 const MOVES = ["who", "when", "by", "back", "next", "end"];   // a change to one of these is a move, and dates it
 
-type Fields = Record<string, unknown>;
+export type Fields = Record<string, unknown>;
 type Thing = Fields & { id: string | number };
-type List = Fields & { tz: string; things: Thing[] };
+export type List = Fields & { tz: string; things: Thing[] };
 export type ThingOp = { op: "thing"; item: string; was?: string; base?: string; set: Fields; over?: Fields } | { op: "thing"; new: Fields };
 // Where the items stand. sure: the open list could be read, so an id not in it really isn't open. later: null when
 // state/later.md can't be read as one table.
@@ -40,6 +40,10 @@ const idOf = (t: unknown) => (isObject(t) && (typeof t.id === "string" || Number
 const ID = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 // A thing as it stands, every field, its mark too: the `base` an op was read at. A mark that is off is worth none.
 export const thingHash = (t: Fields): string => createHash("sha1").update(canonical(unstale(t))).digest("hex");
+// The thing of an item, and why a change read at `base` can't be made to it.
+export const thingOf = (list: List, id: string) => list.things.find((t) => idOf(t) === id);
+export const movedOn = (id: string, t: Fields | undefined, base: string): string | null =>
+  t && thingHash(t) === base ? null : `thing ${id}: ${t ? "it changed since it was read" : "it isn't in the list"}`;
 const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 0;
 const topN = (things: Thing[]) => Math.max(0, ...things.map((t) => Number(/^N(\d{1,9})$/.exec(idOf(t))?.[1] ?? 0)));
 export const highestN = (list?: List) => (list ? Math.max(topN(list.things), isCount(list.last) ? list.last : 0) : 0);
@@ -66,6 +70,11 @@ function siteFault(tz: string, things: unknown[], duties: unknown[], at: Date): 
   const life = { v: LIFE_V, made: momentOf(at.getTime()), tz, duties, more: 0, things: things.map((t, i) => (isObject(t) ? { ...t, k: String(i).padStart(22, "0") } : t)) };
   return cleanLife(life as Life).left[0] ?? null;
 }
+
+// One thing as his site has it: what he saw when he tapped it (link/act.ts), and what his tap is judged on (site.ts).
+// None: no device would take it, so he never saw it.
+export const asShown = (t: Fields, tz: string, at: Date, k = "0".repeat(22)): Shown | undefined =>
+  cleanLife({ v: LIFE_V, made: momentOf(at.getTime()), tz, things: [{ ...unstale(t), k }], duties: [], more: 0 } as unknown as Life).list.things[0];
 
 // The file, and what is wrong with it: no list when it can't be read at all.
 export function readLife(text: string, at: Date): { list?: List; fault?: string } {
@@ -178,7 +187,8 @@ export function changeThings(was: string, list: List, ops: ThingOp[], closed: (i
         i = from;
       }
       // After the move, so with `was` it is the thing as read under the id it had.
-      if (o.base !== undefined && (i < 0 || thingHash(things[i]) !== o.base)) return { conflict: `thing ${id}: ${i < 0 ? "it isn't in the list" : "it changed since it was read"}` };
+      const off = o.base === undefined ? null : movedOn(id, things[i], o.base);
+      if (off) return { conflict: off };
       if ((i < 0 || o.was !== undefined) && !rows.open.has(id) && !rows.later?.has(id)) return { rejected: `thing ${id}: it is neither an open item nor one put off (for a thing with no item, use new)` };
       before = i < 0 ? { id } : { ...things[i], ...(o.was !== undefined ? { id } : {}) };
     }

@@ -343,6 +343,8 @@ function seenOf(text: string | null, was?: StoreSeen): StoreSeen | undefined {
   return { next: Math.max(s.next, was?.next ?? 0), count: Math.max(s.list.length, was?.count ?? 0) };
 }
 
+// What the link reads of his tap holds nothing of the thing: what it was stays in the record.
+const outcomeText = ({ tapped: _, tell: __, ...o }: Outcome) => JSON.stringify(o);
 const outcomeFile = (cfg: Config, id: string) => join(cfg.outcomes, `${id.replace(/[^A-Za-z0-9._:-]/g, "_")}.json`);
 
 // ---- The keeper's own state, in /data: the holds, takes waiting behind Cain's
@@ -505,7 +507,7 @@ function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefine
   if (local && o.from === SITE) {
     log(`${o.summary}: ${o.state}`);
     if (o.state === "done" && o.tell) relay(cfg, o.tell);
-    writeAtomic(outcomeFile(cfg, o.id), JSON.stringify(o));
+    writeAtomic(outcomeFile(cfg, o.id), outcomeText(o));
     return;
   }
   // Status files are for Cain's own requests, so an inbox file can't overwrite one.
@@ -734,7 +736,7 @@ function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | n
     const file = before && outcomeFile(cfg, before.id);
     if (file && !answers(file, before.id)) {
       if (before.from === SITE && before.state === "done" && before.tell && !existsSync(file)) relay(cfg, before.tell);   // it is told before the file is there
-      writeAtomic(file, JSON.stringify(before));
+      writeAtomic(file, outcomeText(before));
     }
     rmSync(it.local, { force: true });
   });
