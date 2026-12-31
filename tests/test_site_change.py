@@ -542,6 +542,13 @@ def test_a_family_event_with_other_people_in_it_has_no_button_on_his_site_and_sa
     assert "On your site this card can't be answered" not in text
 
 
+def test_people_on_the_family_copy_of_an_event_keep_the_button_off_his_site_too(s):
+    invites(s, s.m.copy_path)
+    s.types("PT moved to 11:30 today", PT)
+    newest = s.m.link.cards[max(s.m.link.cards)]
+    assert "site" not in newest and str(newest["text"]).replace("\\", "").rstrip().endswith(site_change.GUESTS), newest
+
+
 def test_people_invited_after_the_card_stop_the_write_and_he_is_told_why(s):
     from test_plain_commands import FAMILY_PATH
     path = FAMILY_PATH + "school-1111.ics"
