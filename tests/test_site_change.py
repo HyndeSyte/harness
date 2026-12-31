@@ -363,6 +363,18 @@ def test_the_event_it_is_for_is_told_apart_by_its_calendar_and_place():
     assert [("Oak" in x, "Elm" in x) for x in lines] == [(False, False), (True, False), (False, True)], lines
 
 
+def test_only_that_day_of_a_repeat_changes_is_said_whatever_he_called_it():
+    at_ = lambda h: datetime(2027, 1, 5, h, tzinfo=HOME)   # noqa: E731
+    rest = "Only that day; the rest of the repeat stays."
+    for c in (change("family", "remove", "Swim", dates="2027-01-05"),
+              change("family", "move", "Swim", dates="2027-01-05", start=at_(16).isoformat(), end=at_(17).isoformat())):
+        for called, one_of in (("Swim", 0), ("Swim lesson at the pool", 1)):      # by its name, or in other words
+            day = ev(at_(14), at_(15), title=called, op=c["op"], scope="occurrence")
+            lines = site_change.said([c], [day], HOME, date(2027, 1, 2))
+            assert len(lines) == one_of + 1 and [rest in x for x in lines] == [False] * one_of + [True], lines
+            assert not any(rest in x for x in site_change.said([c], [{**day, "scope": "event"}], HOME, date(2027, 1, 2)))
+
+
 def test_what_comes_off_and_what_cant_be_said_plainly():
     jan = lambda d, h: datetime(2027, 1, d, h, tzinfo=HOME)   # noqa: E731
     today = date(2026, 12, 30)

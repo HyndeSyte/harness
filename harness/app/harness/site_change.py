@@ -274,8 +274,7 @@ def _one(c: dict, tz, today: date, bound: list[dict] = ()) -> tuple[str, list[di
                 f"{_and([_DAYS.get(d, d) for d in c['days'].split(',')])}, {hours}, from {_day(start, today)} on, "
                 "with no end date.")
         more += [] if same_day else [f"{long.capitalize()} each time."]
-    if any(b.get("scope") == "occurrence" for b in mine):
-        more.append(f"Only {'that day' if len(days) == 1 else 'those days'}; the rest of the repeat stays.")
+    more += [_REST.format("that day" if len(days) == 1 else "those days")] if _of_repeat(mine) else []
     more += [f"At {c['location']}."] if c.get("location") else []
     more += [f"It is at {x}." for x in sorted({_place(b) for b in mine} - {""})]
     more += _written(c, tz)
@@ -285,9 +284,17 @@ def _one(c: dict, tz, today: date, bound: list[dict] = ()) -> tuple[str, list[di
     return " ".join([text, _on(calendars), *more]), mine
 
 
+_REST = "Only {}; the rest of the repeat stays."
+
+
+def _of_repeat(bound: list[dict]) -> bool:
+    """Whether any is one day of a repeat, whatever he called it."""
+    return any(b.get("scope") == "occurrence" for b in bound)
+
+
 def _event(b: dict, calendars: list[str], tz, today: date) -> str:
     return (f'The event as it is now: "{b.get("title")}", {_at(*_times(b, tz), today)}. {_on(calendars)}'
-            + (f" It is at {_place(b)}." if _place(b) else ""))
+            + (f" {_REST.format('that day')}" if _of_repeat([b]) else "") + (f" It is at {_place(b)}." if _place(b) else ""))
 
 
 def said(changes: list[dict], bound: list[dict], tz, today: date) -> list[str]:
