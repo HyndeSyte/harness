@@ -1,12 +1,21 @@
 # Changelog
 
-## 0.35.50
+## 0.35.51
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once no new one has been added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.50
+
+- Cain can now take your home's readings from Home Assistant: temperature, humidity, the heating and cooling units, and the plugs that measure.
+- Nothing comes until Home Assistant is set up to send it, which waits for your own yes.
+- It only listens. It can't ask your home anything or change anything in it, and it refuses doors, locks, motion and who is home.
+- The history stays in Home Assistant. Only your own devices can open what your site holds.
+- If the readings then stop for an hour, you're told once: since when, what may be wrong, and what still works. From 9 PM to 9 AM it waits for the morning. You hear when they are back.
+- A Ship card needs fewer reads of GitHub, and says so when GitHub's own limit is what it waits for.
 
 ## 0.35.49
 

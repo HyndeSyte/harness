@@ -225,6 +225,75 @@ test("his site's open things: by day but for a removal, once each, beside the ca
   expect(w.lines("bot").at(-1)).toBe("quiet|Cain's App can update the open things on your site again.");
 }, 60_000);
 
+// His home's readings (link/house.ts): his site's page of them, by the same rules.
+const house = await import("../rootfs/opt/cain/link/house");
+test("his home's readings: the page's alarm waits for day, a removal doesn't, and its end is said once", () => {
+  const w = world({ ha: false });
+  const at = (h: string, ...a: string[]) => { w.env.NOTICE_HOUR = h; expect(w.run(...a).exitCode).toBe(0); return w.lines("bot").length; };
+  expect([at("22", "tell", "site-house", house.HOUSE_LATE), at("9", "tick"), at("23", "tell", "site-house", house.HOUSE_REMOVED), at("23", "tell", "site-house", house.HOUSE_UNSURE)]).toEqual([0, 1, 2, 2]);
+  expect([at("10", "clear", "sitehouse"), at("10", "clear", "sitehouse")]).toEqual([3, 3]);
+  expect(w.lines("bot").at(-1)).toBe("quiet|Cain's App can update your home's readings on your site again.");
+}, 60_000);
+test("his home's readings: not being sure who can open them is said at once at night, as the first alarm of all", () => {
+  const w = world({ ha: false });
+  w.env.NOTICE_HOUR = "23"; expect(w.run("tell", "site-house", house.HOUSE_UNSURE).exitCode).toBe(0);
+  expect(w.lines("bot")).toEqual([expect.stringContaining(house.HOUSE_UNSURE)]);
+}, 60_000);
+test("his home's readings: a removal gives way to a list that can't be read with no new message, and the next removal is told again", () => {
+  const w = world({ ha: false }), state = join(w.d, "c1", "notice.d", "sitehouse");
+  const at = (h: string, ...a: string[]) => { w.env.NOTICE_HOUR = h; expect(w.run(...a).exitCode).toBe(0); return [w.lines("bot").length, readFileSync(state, "utf8").includes(house.HOUSE_REMOVED)]; };
+  expect([at("10", "tell", "site-house", house.HOUSE_REMOVED), at("10", "tell", "site-house", UNREAD), at("10", "tick"), at("23", "tell", "site-house", house.HOUSE_REMOVED), at("23", "tick")])
+    .toEqual([[1, true], [1, false], [1, false], [2, true], [2, true]]);
+}, 60_000);
+test("his home's readings: 20 minutes of wrong secrets, at the App's own door, is one message to him, and one post taken ends it", async () => {
+  const { HOUSE_HEADER, HouseIn } = await import("../rootfs/opt/cain/link/house-in"), CORE = "172.30.32.1", KEY = "k".repeat(43), MIN = 60_000;
+  const w = world({ ha: false }); w.env.NOTICE_HOUR = "10";
+  const clock = { at: Date.parse("2027-01-05T14:00:00Z") }, now = () => clock.at, iso = () => new Date(clock.at).toISOString().replace(".000Z", "Z");
+  const read = [{ k: "den_t", name: "Zebra den", kind: "temp" }], list = Buffer.from(JSON.stringify({ v: 1, tz: "America/New_York", deg: "F", read }));
+  // No device is let in, so nothing is sent: what is left of the page is its alarm, said as main.ts says it.
+  const page = new house.SiteHouse({ host: "ingest.example.com", now, steady: now, fetch, tokens: () => null, key: async () => null, signer: () => null, log: () => {},
+    store: { calendarFor: () => null, saveCalendarFor: () => {} }, read: () => list, copy: () => list, keep: () => {}, tell: () => {},
+    alarm: (cause) => void w.run("tell", "site-house", cause), clearAlarm: () => void w.run("clear", "sitehouse") });
+  const door = new HouseIn({ key: () => KEY, now, steady: now, log: () => {}, take: (p) => page.take(p) }), tick = house.houseTick(page, () => door, () => 0, () => {});
+  const body = () => JSON.stringify({ v: 2, at: iso(), read: [{ k: "den_t", kind: "temp", dom: "sensor", cls: "temperature", unit: "\u00b0F", at: iso(), val: 70 }],
+    past: { from: new Date(Math.floor(clock.at / (15 * MIN)) * 15 * MIN - 15 * MIN).toISOString().replace(".000Z", "Z"), of: { den_t: { m5: [70], day: [] } } } });
+  const run = async (n: number, key: string) => { for (let i = 0; i < n; i++, clock.at += MIN) {
+    if (i % 5 === 0) await door.handle(new Request("http://app.example:8101/house", { method: "POST", headers: { [HOUSE_HEADER]: key }, body: body() }), CORE);
+    tick();
+  } };
+  await run(20, "x".repeat(43)); expect(w.lines("bot")).toEqual([]);
+  await run(15, "x".repeat(43)); expect(w.lines("bot")).toEqual([expect.stringContaining(house.HOUSE_BROKEN)]);
+  await run(6, KEY); expect(w.lines("bot").slice(1)).toEqual(["quiet|Cain's App can update your home's readings on your site again."]);
+}, 120_000);
+test("his home's readings stop: from nothing set up, through the App's own door and restarts, one message by day and one when they are back, whatever the page's alarm does", async () => {
+  const { HOUSE_HEADER, HouseIn } = await import("../rootfs/opt/cain/link/house-in"), { HouseQuiet } = await import("../rootfs/opt/cain/link/house-quiet"), KEY = "k".repeat(43), MIN = 60_000;
+  const w = world({ ha: false }), note = join(w.d, "heard"), clock = { at: Date.parse("2027-01-05T14:00:00Z") }, now = () => clock.at;
+  const page = { look: () => {} } as unknown as InstanceType<typeof house.SiteHouse>;
+  const start = () => {
+    const quiet = new HouseQuiet({ now, steady: now, tz: "America/New_York", log: () => {}, read: () => house.readHouse(note), keep: (t) => writeFileSync(note, t),
+      alarm: (cause) => void w.run("tell", "site-quiet", cause), clearAlarm: () => void w.run("clear", "sitequiet") });
+    const door = new HouseIn({ key: () => KEY, now, steady: now, log: () => {}, take: () => quiet.heard() });
+    return { door, tick: house.houseTick(page, () => door, () => 0, () => {}, quiet) };
+  };
+  let app = start();
+  const run = (n: number) => { for (let i = 0; i < n; i++, clock.at += MIN) app.tick(); };
+  const post = (key = KEY) => app.door.handle(new Request("http://app.example:8101/house", { method: "POST", headers: { [HOUSE_HEADER]: key },
+    body: JSON.stringify({ v: 2, at: new Date(clock.at).toISOString().replace(".000Z", "Z"), read: [] }) }), "172.30.32.1");
+  run(200); await post(); run(5); expect(w.lines("bot")).toEqual([]);
+  // The page's own alarm comes and goes beside it, and it waits for the morning.
+  w.run("tell", "site-house", house.HOUSE_BROKEN); w.env.NOTICE_HOUR = "23"; run(60); expect(w.lines("bot").length).toBe(1);
+  w.env.NOTICE_HOUR = "10"; w.run("tick"); w.run("clear", "sitehouse"); expect(w.lines("bot").length).toBe(3);
+  expect(w.lines("bot")[1]).toContain("Your site has had none since Jan 5, 12:20 PM. Possible causes: Home Assistant is off; its automation is off. Only the readings stop");
+  app = start(); run(90); await post("x".repeat(43)); run(5); w.run("tick"); expect(w.lines("bot").length).toBe(3);
+  app = start(); run(2); await post(); run(2); expect(w.lines("bot").slice(3)).toEqual(["quiet|Your home's readings are coming to your site again."]);
+}, 120_000);
+test("each page's alarm knows a removal by its own words alone", () => {
+  const sh = readFileSync(NOTICE, "utf8"), fn = (name: string) => sh.slice(sh.indexOf(`\n${name}() {`), sh.indexOf("\n}\n", sh.indexOf(`\n${name}() {`)) + 3);
+  const kinds = ["site-calendar", "site-list", "site-house", "site-answers"], what = ["calendar", "list", "readings"];
+  const p = Bun.spawnSync(["bash", "-c", `${fn("let_in")}\nfor k in ${kinds.join(" ")}; do for w in ${what.join(" ")}; do let_in "$k" "it may still open the last $w sent there" && echo "$k $w"; done; done; true`]);
+  expect(p.stdout.toString().trim().split("\n")).toEqual(["site-calendar calendar", "site-list list", "site-house readings"]);
+});
+
 // Cain 0.35.22, from the second review of the link's half.
 test("his site's calendar: held at night and over before morning, neither its start nor its end is said anywhere", () => {
   const w = world();
