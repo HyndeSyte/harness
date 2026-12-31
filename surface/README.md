@@ -2030,6 +2030,7 @@ its own. What always holds:
   isn't sound, at home or by the page's own rules, is left out alone and its thing stays. What a page left out of a thing it
   still has as it came (`asItCame`), to sign his taps over. Whose move the thing is, the step that is on says, unless the thing's next step is another one
   (`whoOf`): home sends it that way, and names one that says otherwise to whoever writes the list.
+  Its buttons are drawn under the step that is on, so what ends all of it always stands apart under "The whole thing", whoever has it, and no row says Done of it.
 - A list too long leaves the least pressing home, counted (`fitLife`): what has ended, then put away, then the farthest off.
 - Text may hold money and days. A link, an email address or a hidden character is refused. A street address isn't
   something a check can tell from other words, so whoever writes a thing leaves it out.

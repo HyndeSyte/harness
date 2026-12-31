@@ -222,6 +222,31 @@ test("a next step in other words than the step stands in sight over his button, 
     expect(marks).toEqual(["Step 3 of 5, waiting on Cain", "Step 4 of 5, later"]);
     expect(times("Pick the day")).toBe(1); // what he did is still said, as no step says it
   }), 20_000);
+const apart = () => ["Later", "All finished", "Let go"].map((n) => within(screen.getByTestId("apart")).queryByRole("button", { name: new RegExp(`^${n}:`) }) !== null);
+test.each<[string, Partial<Thing>]>([
+  ["with Cain", { who: "cain", mine: undefined, steps: STEPS.map((s) => (s.s === "now" ? { ...s, who: "cain" } : s)) }],
+  ["waiting on someone", { who: "wait", whom: "The mill", mine: undefined, steps: STEPS.map((s) => (s.s === "now" ? { ...s, who: "wait" } : s)) }],
+  ["his, with nothing written next", { mine: undefined, next: undefined, steps: STEPS }],
+  ["put away", { when: "parked", back: undefined, by: undefined, choice: undefined, steps: STEPS }],
+  ["on its last step", { who: "cain", mine: undefined, steps: [STEPS[0], { t: "Build it", s: "now", who: "cain" }] }],
+  ["every step done", { mine: undefined, next: undefined, steps: ALL_DONE }],
+])("no Done under a step: %s, what ends the whole thing stands under those words", (_, over) =>
+  opened(over, () => {
+    expect(screen.queryByRole("button", { name: /^Done/ })).toBeNull();
+    expect(text("apart")).toBe("The whole thingAll finishedLet go");
+    expect([apart(), screen.getByTestId("steps").contains(screen.getByTestId("act-later"))]).toEqual([[false, true, true], true]);
+  }), 20_000);
+test("after I did this the two that end it stay apart, and All finished then says so", () =>
+  opened({ next: "Choose the seats" }, async () => {
+    act(() => void fireEvent.click(screen.getByTestId("act-step")));
+    await waitFor(() => expect(text("tap-line")).toMatch(/^Sending/), { timeout: 5000 });
+    expect(screen.queryByTestId("act-done")).toBeNull();
+    await waitFor(() => expect(text("thing-move")).toBe("Waiting on Cain"), { timeout: 5000 });
+    await waitFor(() => expect(apart()).toEqual([false, true, true]), { timeout: 5000 });
+    act(() => void fireEvent.click(screen.getByTestId("act-done")));
+    await waitFor(() => expect(text("tap-line")).toBe("All finished."), { timeout: 5000 });
+    expect([screen.queryByTestId("apart"), screen.queryByTestId("act-back") !== null]).toEqual([null, true]);
+  }), 20_000);
 test("the same words but for case and stops are said once", () =>
   opened({ mine: "Choose the seats!", next: "choose the seats." }, () => {
     expect(text("thing-sheet").match(/choose the seats/gi)).toHaveLength(1);

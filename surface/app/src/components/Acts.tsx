@@ -94,12 +94,12 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   const called = (i: number) => (picks.some((o, j) => j !== i && o.t === picks[i].t) ? `Choice ${i + 1}: ${picks[i].t}` : picks[i].t);
   // Once he said none of these, they are Cain's to change: they stay to read, and Undo brings their buttons back.
   const picks = choose && !t.end && !t.told ? (t.choice?.opts ?? []) : [];
-  const { first: all, apart } = offered(t, today);
-  const rest = all.filter((o) => !picks.length || o !== "done");
+  const set = offered(t, today);
+  const [rest, apart] = [set.first, set.apart].map((some) => some.filter((o) => !picks.length || o !== "done"));
   // The words "I did this" is about, right over it. They stay while a tap waits, so nothing moves.
   const step = acts.on && hasStep(t, today) ? t.next : null;
   const button = (o: Exclude<Offer, "later">, kind: "go" | "soft" | "quiet") => {
-    const says = o === "done" && step ? ALL_DONE : OFFER[o];
+    const says = o === "done" && apart.length ? ALL_DONE : OFFER[o];
     return <Button key={o} name={says} label={`${says}: ${o === "step" ? t.next : name}`} kind={kind} onPress={() => go({ act: o })} testID={`act-${o}`} />;
   };
   return (
@@ -130,7 +130,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
               o === "later" ? (
                 <Button key={o} name={picks.length ? "Ask me on a day" : OFFER.later} label={`${picks.length ? "Ask me on a day" : OFFER.later}: ${name}`} expanded={days} onPress={() => setDays(!days)} testID="act-later" />
               ) : (
-                button(o, i === 0 && !picks.length ? first : "soft")
+                button(o, i === 0 && !picks.length && o !== "take" ? first : "soft")
               ),
             )}
           </View>
