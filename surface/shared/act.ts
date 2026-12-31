@@ -12,7 +12,7 @@
 import { signWithDevice } from "./answer";
 import { canonical, hex, isPlainObject } from "./canonical";
 import { dayNumber, isDay } from "./sealed";
-import type { Thing } from "./life";
+import { markFits, type Thing } from "./life";
 import { isText } from "./plain";
 import { shownOf } from "./tap";
 
@@ -96,7 +96,7 @@ const afterStep = (did: string) => { const w = `Cain works out what comes after:
 
 // What the act changes: the fields to set, null for one that goes. `today` is the day in the list's time zone. An undo is
 // not judged here: only home knows what the thing was before. No fields: nothing to write, Cain only hears of it.
-export type ActSet = { [F in "who" | "when" | "back" | "next" | "choice" | "end" | "ended"]?: string | null };
+export type ActSet = { [F in "who" | "when" | "back" | "next" | "mine" | "choice" | "end" | "ended"]?: string | null };
 export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: string): { no: ActNo } | { set: ActSet } {
   if (a.act === "back") return t.end === undefined && t.back === undefined && t.when !== "later" && t.when !== "parked" ? { no: "open" } : { set: { end: null, ended: null, back: null, when: "now" } };
   if (t.end !== undefined) return { no: "ended" };
@@ -104,7 +104,7 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (a.act === "step") {
     if (t.who === "cain") return { no: "his" };
     if (t.choice) return { no: "choose" };
-    return t.who !== "me" || t.next === undefined ? { no: "step" } : { set: { who: "cain", next: afterStep(t.next) } };
+    return t.who !== "me" || t.next === undefined ? { no: "step" } : { set: { who: "cain", next: afterStep(t.next), mine: null } };
   }
   if (a.act === "take") return t.who === "cain" ? { no: "his" } : t.can === undefined ? { no: "cant" } : { set: { who: "cain" } };
   if (a.act === "later") {
@@ -117,6 +117,16 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (a.pick === "none") return { set: {} };
   const o = t.choice.opts[Number(a.pick)];
   return o ? { set: { who: "cain", next: o.t, choice: null } } : { no: "option" };
+}
+
+/**
+ * The mark (`shows`) a step he did keeps, for the page and home alike; undefined for none, and then the usual rule stands.
+ * `t`: the thing just before, with no mark that wasn't in force. `set`: what the act sets, which must be what a step of `t`
+ * gives: its old words with ours around them, or ours alone. So the mark is as true of the new words. Home sets it over them.
+ */
+export function stepMark(t: Thing, act: Act["act"], set: ActSet): Thing["shows"] {
+  const step = act === "step" && markFits(t) ? actSet(t, { act }, "") : { no: "step" };
+  return "set" in step && canonical(step.set) === canonical(set) ? t.shows : undefined;
 }
 
 // How it ended, as the host may read it. A tap with no word yet is still on its way (ACT_SENDING, then ACT_TRYING).
