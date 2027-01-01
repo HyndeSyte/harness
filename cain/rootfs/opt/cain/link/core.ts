@@ -995,7 +995,7 @@ export interface Deps {
   // the HTTP status and body; null when it didn't answer). Absent: such an answer is refused, never pressed blind.
   press?: (body: unknown) => Promise<{ status: number; body: any } | null>;
   // 0.28.0: his Add it or No on the card asking whether a device may answer from his site (site.ts enrollAnswer).
-  siteEnroll?: (id: string, yes: boolean, since?: number) => { ok: boolean; label?: string; why?: string; added?: boolean };
+  siteEnroll?: (id: string, yes: boolean, nonce?: string) => { ok: boolean; label?: string; why?: string; added?: boolean };
   // Review round 4: his Remove it on the card asking whether to remove a device (site.ts forgetAnswer).
   siteForget?: (id: string) => { ok: boolean; label?: string; why?: string };
   siteHoldMs?: number;                                             // a Ship from his site waits this long before it lands (tests)
@@ -4897,7 +4897,7 @@ export class Link {
     let yes = cid === `${ENROLL_PREFIX}add:${id}`;
     if (it?.site || !rec || (!yes && cid !== `${ENROLL_PREFIX}no:${id}`)) { await this.answer(it, ACK); return "refused: not this card's button"; }
     let r: { ok: boolean; label?: string; why?: string; added?: boolean };
-    try { r = this.d.siteEnroll ? this.d.siteEnroll(id, yes, rec.posted) : { ok: false, why: "home can't keep devices right now" }; }
+    try { r = this.d.siteEnroll ? this.d.siteEnroll(id, yes, rec.enroll?.nonce) : { ok: false, why: "home can't keep devices right now" }; }
     catch (e) {                                      // nothing was decided, so the card stays up while the set-up waits
       this.log(`couldn't keep his answer on a device for his site: ${reason(e)}`);
       await this.answer(it, ACK);

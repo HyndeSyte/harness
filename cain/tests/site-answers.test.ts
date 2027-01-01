@@ -88,7 +88,7 @@ function worker() {
 
 async function setup(o: { extra?: Record<string, unknown>; facts?: boolean; noTokens?: boolean } = {}) {
   const hold: { site: SiteAnswers | null } = { site: null };
-  const r = rig({ extra: { siteEnroll: (id: string, yes: boolean, since?: number) => hold.site!.enrollAnswer(id, yes, since),
+  const r = rig({ extra: { siteEnroll: (id: string, yes: boolean, nonce?: string) => hold.site!.enrollAnswer(id, yes, nonce),
     siteForget: (id: string) => hold.site!.forgetAnswer(id),
     siteSettled: (x: any) => hold.site!.settled(x), siteRetryMs: 1, ...(o.extra ?? {}) } });
   const dir = mkdtempSync(join(tmpdir(), "cain-site-"));
@@ -579,7 +579,8 @@ describe("Cain 0.28.0: adding a device", () => {
       t.q.push((await enroll(await device(), t.r.t.now)).body);
       await t.site.tick();
       const card = t.r.last(), add = t.r.ids(card.id)[0];
-      if (first) expect(t.site.enrollAnswer(t.r.state().messages[card.id].enroll!.id, true).ok).toBe(true);   // and its line was never saved
+      const on = t.r.state().messages[card.id].enroll!;
+      if (first) expect(t.site.enrollAnswer(on.id, true, on.nonce).ok).toBe(true);   // and its line was never saved
       t.r.t.now += 31 * 60_000;
       const out = await t.r.tap(snap(card), add);
       expect([t.store.devices().length, out]).toEqual(first ? [1, "device added"] : [0, "device not added"]);
