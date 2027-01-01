@@ -76,8 +76,9 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
   const held = busyOf(days, all);
   // Work's hours come from its own calendar. Of what else stands every week, what has hours takes them, and the rest is said.
   const duties = (mine.live.body?.duties ?? []).filter((d) => d.a !== "work" && d.a !== "health");
-  const loose = duties.filter((d) => !d.hours && !d.day).length;
   const week = weekPlaces(days, all, held, need, live, now, duties);
+  const loose = mine.live.body ? duties.filter((d) => !d.hours && !d.day).length : null;
+  const firm = loose === 0;
   const head = placesHead(week, need, loose);
   const { sure, may } = placeLines(week);
   const day = week.find((d) => d.day.day === shown);
@@ -100,7 +101,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
           </Press>
         ))}
       </View>
-      <WeekPlaces week={week} loose={loose > 0} width={wide} shown={shown} onDay={(d) => setShown(shown === d ? null : d)} />
+      <WeekPlaces week={week} loose={!firm} width={wide} shown={shown} onDay={(d) => setShown(shown === d ? null : d)} />
       {day ? (
         <View testID="day" style={[styles.card, { backgroundColor: look.soft }]}>
           <Say as="strong" role="heading" aria-level={3}>
@@ -111,7 +112,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
           ))}
           {day.busy.map((b) => (b.job ? quiet(`${b.job}, ${span(b)}`) : null))}
           {[day.day.blocked, workLine(day.day)].map((l) => (l ? quiet(l) : null))}
-          {day.slots.map((s) => quiet(`${span(s)}: ${s.why ? `might work. ${s.why}` : loose ? "clear on your calendar" : "sure"}`))}
+          {day.slots.map((s) => quiet(`${span(s)}: ${s.why ? `might work. ${s.why}` : firm ? "sure" : "looks free"}`))}
           {day.slots.length ? null : quiet("No place that long is left.")}
         </View>
       ) : null}
@@ -119,7 +120,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
         <Fold id="times" name="Exact times" open={open} flip={flip}>
           {sure.length ? (
             <View testID="sure" style={styles.why}>
-              <Say as="strong">{loose ? "Clear on your calendar" : "Sure"}</Say>
+              <Say as="strong">{firm ? "Sure" : "Looks free"}</Say>
               {sure.map((l) => (
                 <Say key={l}>{l}</Say>
               ))}
@@ -244,7 +245,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   const who = (t: One) => (t.cut === "shut" ? null : [t.who === "me" ? "Yours" : t.who === "cain" ? "Cain has it" : `With ${t.whom ?? "someone else"}`, restLine(t)].filter(Boolean).join(". "));
   const lastRow = (l: LastDay, i: number) => {
     const [day, shut] = [onDay(l.day, today), l.t.cut === "shut"];
-    return row(`last-${i}`, l.t, day, l.choose && !shut ? `To choose by then${l.end ? `, and done by ${onDay(l.end, today)}` : ""}` : who(l.t));
+    return row(`last-${i}`, l.t, day, l.choose && !shut ? `To decide by then${l.end ? `, and done by ${onDay(l.end, today)}` : ""}` : who(l.t));
   };
   const seen: One[] = [...odd.list.flatMap((m) => m.t ?? []), ...some.map((l) => l.t), ...(open.includes("later") ? lasts.slice(FEW).map((l) => l.t) : []), ...(open.includes("around") ? around : []), ...(open.includes("backs") ? backs : [])];
   const unknown = odd.unknown ? (

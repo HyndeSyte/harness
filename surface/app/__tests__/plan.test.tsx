@@ -44,14 +44,14 @@ afterEach(cleanup);
 
 test("the first picture is where three hours could go, and only the sure ones are counted", () => {
   show();
-  expect(text("finding")).toBe("Two places clear for three hours, three regular jobs not counted");
-  expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["Two places clear for three hours, three regular jobs not counted", "Where could three hours go?", "The weeks ahead", "What doesn't fit", "Last days that don't move"]);
+  expect(text("finding")).toBe("Two places look free for three hours, but three regular jobs have no hours yet");
+  expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["Two places look free for three hours, but three regular jobs have no hours yet", "Where could three hours go?", "The weeks ahead", "What doesn't fit", "Last days that don't move"]);
   expect(["sure", "may", "said", "later", "backs"].filter((id) => screen.queryByTestId(id))).toEqual([]);
   // What a fold holds back about its own numbers is on its row.
   expect([text("fold-times"), text("fold-said")]).toEqual(["Exact timesShow", "Week by weekShow"]);
-  expect(text("finding-sub")).toMatch(/^They have no hours on your list\. \w+ more might work\.$/);
+  expect(text("finding-sub")).toMatch(/^\w+ more might work\.$/);
   tap("fold-times");
-  expect(text("sure")).toBe("Clear on your calendarSaturday, 8 AM to 6 PMSunday, 8 AM to 6 PMNothing is on your calendar, Family or work then.");
+  expect(text("sure")).toBe("Looks freeSaturday, 8 AM to 6 PMSunday, 8 AM to 6 PMNothing is on your calendar, Family or work then.");
   expect(text("may")).toMatch(/^Might work.*it is a workday/);
   tap("fold-times");
   expect(screen.queryByTestId("may")).toBeNull();
@@ -68,6 +68,16 @@ test("once every regular job has hours, a place is sure, and the day lists the j
   expect(text("finding")).toBe("Two good places for three hours this week");
   tap("day-2027-01-09");
   expect(text("day")).toMatch(/, 6 AM to 9 AM.*9 AM to 6 PM: sure/);
+});
+test("with no list here, whatever the reason, no place is called good or sure, and the headline says why", () => {
+  for (const state of ["none", "opening"] as const) {
+    show({}, { state, body: null });
+    expect(text("finding")).toBe("Two places look free for three hours, but your regular jobs aren't known yet");
+    tap("fold-times");
+    tap("day-2027-01-09");
+    expect([text("sure"), text("day"), text("key")].join()).not.toMatch(/sure/i);
+    cleanup();
+  }
 });
 test("a day opens under the picture with what is on it and why a place isn't sure", () => {
   show();
@@ -169,10 +179,10 @@ test("a day that is in no sum is said with the fold shut: in the picture it look
   const day = (n: number): [string, string] => [new Date(2027, 0, n).toISOString(), new Date(2027, 0, n + 1).toISOString()];
   const over = (n: number[], read = days.read) => ({ days: { ...days, events: [], work: n.map(day), read } });
   show(over([12]));
-  expect(text("fold-said")).toBe("Week by weekOne day blocked all day, not countedShow");
+  expect(text("fold-said")).toBe("Week by weekOne day blocked all day, left out of the hoursShow");
   cleanup();
   show(over([12, 20], { ...days.read, family: null }));
-  expect(text("fold-said")).toBe("Week by weekTwo days blocked all day, not counted. Some may be missingShow");
+  expect(text("fold-said")).toBe("Week by weekTwo days blocked all day, left out of the hours. Some may be missingShow");
 });
 test("a quick second press on a fold is the same one, and a later one shuts it", () => {
   show();
@@ -229,7 +239,7 @@ test.each(["opening", "none", "stopped", "nokey", "off"] as const)("while his li
   expect(document.documentElement.outerHTML).not.toMatch(/zebra|knee/i);
   expect(text("day")).toMatch(/Something of yours|Something on Family/);
   expect(text("day")).toMatch(/\d (AM|PM)/);
-  expect(text("finding")).toMatch(/places? for three hours/);
+  expect(text("finding")).toMatch(/places? looks? free for three hours, but your regular/);
   expect(screen.getByTestId("weeks")).toBeTruthy();
 });
 test("two things at one time are still said to be when neither can be named, and one held on both calendars is still one", () => {

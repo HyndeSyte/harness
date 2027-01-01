@@ -114,13 +114,13 @@ describe("where hours could go", () => {
       const week = weeksAhead(d, entries(d), busyOf(d, entries(d)), [], now);
       return [weekLine(week[0]), weeksSaid(week)[0].line];
     };
-    expect(line([[at(10, 23), at(13, 10)], [at(14, 9), at(14, 17)]])[0]).toBe("No hours of yours, 19 hours busy on your work calendar, not counting two days blocked all day");
-    expect(line([[at(11, 23), at(13, 1)]])[0]).toBe("No hours of yours, 2 hours busy on your work calendar, not counting one day blocked all day");
-    expect(line([[at(11, 0), at(12, 0)]])[0]).toBe("Nothing at a set time, one day blocked all day");
+    expect(line([[at(10, 23), at(13, 10)], [at(14, 9), at(14, 17)]])[0]).toBe("No hours of yours, 19 hours busy on your work calendar, plus two days blocked all day");
+    expect(line([[at(11, 23), at(13, 1)]])[0]).toBe("No hours of yours, 2 hours busy on your work calendar, plus one day blocked all day");
+    expect(line([[at(11, 0), at(12, 0)]])[0]).toBe("Nothing with a time, one day blocked all day");
     expect(line([[at(11, 0), at(12, 0)]], [event(12, 9, 11, "Vet")])).toEqual(["2 hours yours, one day blocked all day", "2 hours yours, one day blocked all day"]);
     // Weeks that share a line say it too.
     expect(line([[at(11, 0), at(12, 0)], [at(18, 0), at(19, 0)]])[1]).toBe("Two days blocked all day, nothing of yours yet");
-    expect(line([[at(11, 23), at(13, 1)]])[1]).toBe("Up to 2 hours a week busy on your work calendar, not counting one day blocked all day, nothing of yours yet");
+    expect(line([[at(11, 23), at(13, 1)]])[1]).toBe("Up to 2 hours a week busy on your work calendar, plus one day blocked all day, nothing of yours yet");
   });
   test("only the length asked for, and nothing already gone", () => {
     const d = cal([event(9, 10, 16, "Fair")]);
@@ -144,8 +144,10 @@ describe("where hours could go", () => {
   });
   test("while a regular job has no hours no place is called good or sure, and the headline says what isn't counted", () => {
     const week = places(cal());
-    expect(placesHead(week, 3, 21)).toEqual({ finding: "Two places clear for three hours, 21 regular jobs not counted", sub: expect.stringMatching(/^They have no hours on your list\. \w+ more might work\.$/) });
-    expect(placesHead(places(cal(), 3, null), 3, 1)).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^One regular job not counted: no hours on your list\. \w+ might work\.$/) });
+    expect(placesHead(week, 3, 21)).toEqual({ finding: "Two places look free for three hours, but 21 regular jobs have no hours yet", sub: expect.stringMatching(/^\w+ more might work\.$/) });
+    expect(placesHead(places(cal(), 3, null), 3, 1)).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^One regular job has no hours yet\. \w+ might work\.$/) });
+    // Without his list it is never more than that either.
+    expect(placesHead(week, 3, null).finding).toBe("Two places look free for three hours, but your regular jobs aren't known yet");
   });
   test("only sure places are in the headline", () => {
     const week = places(cal());
@@ -167,11 +169,11 @@ describe("the weeks ahead", () => {
     expect(weeks).toHaveLength(6);
     expect(weekLine(weeks[0])).toBe("3 hours yours, 1 hour busy on your work calendar");
     expect(weeks[0].why).toEqual(["Monday is the fullest, 3 hours: Vet."]);
-    expect(weekLine(weeks[1])).toBe("Nothing at a set time");
+    expect(weekLine(weeks[1])).toBe("Nothing with a time");
     // With any calendar unread, or an old copy, no week is said to be all there is.
     for (const over of [{ read: { ...d.read, family: null } }, { read: { ...d.read, work: null } }, { made: "2027-01-08T09:00:00Z" }]) {
       const part = { ...d, ...over };
-      expect(weeksAhead(part, entries(part), busy, [], now).slice(0, 2).map(weekLine)).toEqual(["3 hours yours, 1 hour busy on your work calendar, but some may be missing", "Nothing at a set time, but some may be missing"]);
+      expect(weeksAhead(part, entries(part), busy, [], now).slice(0, 2).map(weekLine)).toEqual(["3 hours yours, 1 hour busy on your work calendar, but some may be missing", "Nothing with a time, but some may be missing"]);
     }
   });
   test("what has no hours is named as not known", () => {
@@ -187,7 +189,7 @@ describe("the weeks ahead", () => {
     expect(said(d)).toEqual([
       ["January 8 to 14", "2 hours yours", 1],
       ["January 15 to 28", "About 3 hours a week busy on your work calendar, nothing of yours yet", 0],
-      ["January 29 to February 4", "Nothing at a set time", 1],
+      ["January 29 to February 4", "Nothing with a time", 1],
       ["February 5 to 18", "Nothing of yours yet", 0],
     ]);
     expect(said({ ...d, work: [work(18, 12), work(26, 14)] })[1][1]).toBe("About 3 to 5 hours a week busy on your work calendar, nothing of yours yet");
