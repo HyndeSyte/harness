@@ -41,7 +41,7 @@ export function hidden(t: One, cut: Cut = "shut"): One {
 // `sure` is a yes or no, and the page says "none confirmed yet" without it.
 export type Job = Duty & { cut?: Cut };
 export function hiddenDuty(d: Duty, cut: Cut = "shut"): Job {
-  return d.shows === "all" ? d : { a: d.a, t: NO_NAME[d.a], how: restLine({ cut }) ?? "", sure: d.sure, cut };
+  return d.shows === "all" ? d : { a: d.a, t: NO_NAME[d.a], how: restLine({ cut }) ?? "", sure: d.sure, cut, ...(d.a === "health" && cut === "shut" ? {} : { day: d.day }) };
 }
 // Whether some of it isn't here. Nothing on it can be tapped then but what opens it.
 export const isBlind = (t: One | Job): boolean => !!t.cut;

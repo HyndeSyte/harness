@@ -51,7 +51,7 @@ function Glance({ h, now }: { h: Readings; now: Date }) {
   const measured = plugs(all);
   const across = Math.max(2, Math.floor((width + GAP) / (210 + GAP)));
   const each = Math.floor((width - GAP * (across - 1)) / across);
-  // A thing further down its room's page opens the page there. Its name goes too: the list may have changed by then.
+  // A thing further down its room's page opens the page there. The address never has its name.
   const go = (room: Room, spot: Spot) => {
     const i = room.spots.indexOf(spot);
     router.push(i > 0 ? `/room/${room.n}?spot=${i}` : `/room/${room.n}`);
@@ -148,8 +148,8 @@ function Open() {
       {today ? some.map((t) => <Row key={t.k} t={t} today={today} onThing={goThing} />) : null}
       <OpenRow name="All of home" under={more ? `${more} more of yours, and what is set aside` : "What is open and what is set aside, cars and gear too"} onPress={() => router.push("/part/home")} testID="has-home" />
       <OpenRow name="Money" under="Bills, days and choices. No balances yet." last onPress={() => router.push("/part/money")} testID="has-money" />
-      <LockedRows n={some.filter((t) => t.cut === "shut").length} />
       <Soon name="Once a year" list={upkeep} testID="upkeep" />
+      <LockedRows n={[...some, ...(home?.duties ?? []).filter((d) => d.day)].filter((t) => "cut" in t && t.cut === "shut").length} />
     </View>
   );
 }

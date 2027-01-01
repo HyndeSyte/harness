@@ -6,7 +6,7 @@ import { cap, entries, todayAt } from "../../calendar";
 import { useCalendar } from "../../calendar-live";
 import { Soon } from "../../components/Coming";
 import { Block, Dot, Jobs, Key, Row } from "../../components/Lane";
-import { LockedBlock, LockedPage, LockedSums } from "../../components/Lock";
+import { LockedBlock, LockedPage, LockedRest, LockedSums } from "../../components/Lock";
 import { MoveButtons, MoveLog, moveSub } from "../../components/Moves";
 import { NoList, NoListBlock, NoListNote, OldList } from "../../components/NoList";
 import { Head, OpenRow, Page, useContent } from "../../components/Page";
@@ -20,6 +20,7 @@ import { useLook } from "../../look";
 import { costLine, moneyOf, type Job, type Money } from "../../sums";
 import { told as masked } from "../plan";
 import { asideOf, PART_NOTE, columns, columnsSpoken, comingNote, comingUp, isPart, partHead } from "../../part";
+import { word } from "../../time";
 
 // One part of his life: how much is his, when it is for, the next thing, and the rest a tap down. All eight have this one
 // shape. Health and fitness has his workouts on top, open without the lock; what is medical is under them, and nothing of it
@@ -96,6 +97,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
   const some = all || rest.length <= FEW + 1 ? rest : rest.slice(0, FEW);
   // What the page shows by now, so that none of it is said again.
   const seen = new Set([...told, ...(next ? [next] : []), ...some, ...waits, ...(shown.includes("cain") ? cain : [])]);
+  const shut = short.filter((t) => "day" in t && t.day && t.cut === "shut").length; // these have no row
   const rows = (list: readonly One[], more = false) => list.map((t, i) => <Row key={t.k} t={t} today={today} onThing={goThing} last={!more && i === list.length - 1} />);
   // With nothing of his to show, what Cain has and what stands every week are the page, so they start open.
   const fold = (id: string, name: string, inside: ReactNode, under?: string | null) => {
@@ -149,7 +151,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
       {cain.length ? <View style={styles.gap}>{fold("cain", !money ? `Cain is moving ${cain.length}` : cain.length < lane.cain.length ? "The rest of what Cain is moving" : "What Cain is moving", rows(cain))}</View> : null}
       {money ? priced("What else has a cost", money.costs, "costs", true) : null}
       <Soon name="The next two weeks" note={lane.a === "family" ? comingNote(calendar, now) : null} list={comingUp({ lane, all: days ? entries(days) : [], named: new Map(days && masked(days, names).events.map((e) => [e.k, e.t])), told: seen, today, now })} testID="coming" />
-      <LockedSums of={short} />
+      {shut ? <LockedRest name={`The rest is locked, ${word(shut)} yearly ${shut > 1 ? "jobs" : "job"} too`} /> : <LockedSums of={short} />}
     </View>
   );
   const stands = (
