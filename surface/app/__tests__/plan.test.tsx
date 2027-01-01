@@ -5,7 +5,7 @@ import { CALENDAR_OFF, type Calendar } from "../src/calendar-live";
 import { makeLife, sampleDays } from "../src/dev/fixture";
 import type { Live } from "../src/sealed-live";
 import { shut, unlock } from "../src/lock";
-import { hidden, hiddenDuty, NO_NAME } from "../src/sums";
+import { hidden, hiddenDuty, NO_NAME, type Job } from "../src/sums";
 
 // The Plan page over a made-up week and list: the places first, no button that does nothing, and nothing of Health's.
 const mockPush = jest.fn();
@@ -141,10 +141,22 @@ test("a job his lock hides has hours under a plain name once it is open, and unt
     expect(text("finding")).toBe("No sure place for three hours this week");
     tap("day-2027-01-09");
     if (cut === "open") expect(text("day")).toContain(`${NO_NAME.farm}, 8 AM to 5 PM`);
-    else expect(text("day")).toMatch(/8 AM to 6 PM: might work\. A locked thing may be in the way\./), expect(text("finding-sub")).toContain("A locked thing may be in the way.");
+    else expect(text("day")).toMatch(/8 AM to 6 PM: might work\. A locked thing may be in the way\./);
     expect(text("plan")).not.toMatch(cut === "open" ? /rounds/ : /rounds|farm|5 PM/);
     cleanup();
   }
+});
+test("a locked job is in the way only where it is: the other places stay as good as they are", async () => {
+  await open();
+  const body = makeLife(mockAt);
+  const said = (duties: Job[]) => {
+    show({}, { body: { ...body, duties } });
+    const out = [text("finding"), text("finding-sub")];
+    cleanup();
+    return out;
+  };
+  expect(said([])[0]).toBe("Two good places for three hours this week");
+  expect(said([hiddenDuty({ a: "farm", t: "Made-up rounds", how: "once a year", day: "01-09", hours: [{ from: "09:20", to: "10:10" }] })])).toEqual(["One good place for three hours this week", expect.stringMatching(/more might work/)]);
 });
 test("two jobs of one name at one time are two lines of their day", () => {
   const said = jest.spyOn(console, "error").mockImplementation(() => undefined);
