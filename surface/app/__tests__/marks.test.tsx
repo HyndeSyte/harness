@@ -406,7 +406,7 @@ test("the last safe day of a choice is the day said, sorted and counted by on ev
           await show(<Load />, "/load");
           expect([at, text(`lane-${a}`).replace(/\u00a0/g, " ")]).toEqual([at, expect.stringMatching(whole ? /decide by tomorrow/i : plain)]);
           await show(<Plan />, "/plan");
-          expect([at, text("last-0")]).toEqual([at, whole ? expect.stringMatching(/tomorrow.*To choose|To choose.*tomorrow/i) : expect.stringMatching(/^(?!.*(Decide|choose)).*tomorrow$/i)]);
+          expect([at, text("last-0")]).toEqual([at, whole ? expect.stringMatching(/tomorrow.*To decide|To decide.*tomorrow/i) : expect.stringMatching(/^(?!.*(Decide|choose)).*tomorrow$/i)]);
           await show(<Part />, `/part/${a}`, a);
           // The bill of the 8th is after it, wherever its own day is.
           const rows = screen.getAllByTestId(/^(thing|choose|dated)-/).map((e) => e.textContent!).filter((s) => /Decide by|Due|Tomorrow/.test(s));
