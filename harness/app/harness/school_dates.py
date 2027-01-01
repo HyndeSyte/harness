@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 MAX_ITEMS, MAIL_CAP, DAY_CAP = 15, 10, 15      # read from an email, added from it, added in a day
 MAX_ASKED = 40                        # sentences of one email, for the second reader to answer for each
 FAR = timedelta(days=180)             # for a date with no year
+SENT = "mail_school_sent:"            # + a row's key: it was sent to Family, so only a read says whether it's there
 TAPPED = "mail_school_tapped:"        # + a row's key: his tap put it on, so no recheck (round 1)
 UNREAD = "mail_unread"                # [{"why", "sender", "subject", "days"}]: see _unread
 _WHY = {"private": "Not read, as it has something private in it", "failed": "I couldn't read this email",
@@ -108,6 +109,7 @@ _HEAD = {"added": "From school mail, now on Family",
          "unsure": "Not confirmed on Family, so don't count on it",
          "passed": "Its day went by and I never saw it on Family",
          "stuck": "Couldn't take this off Family; it may still be there",
+         "kept": f"Not taken off Family: {site_guard.REMOVED}",
          "unchecked": "Its day went by while Family couldn't be read, so don't count on it"}
 
 
@@ -823,18 +825,24 @@ class SchoolDates:
             return
         after = {"done": DONE[state], "there": "known"}.get(
             got, "fam_live" if state == "fam_add" else "fam_theirs")
-        if state == "fam_undo" and got == "unsure":             # still live, for a later Undo
-            after, got = "fam_live", "stuck"
+        if state == "fam_undo" and got in ("unsure", "kept"):   # still live, for a later Undo
+            after, got = "fam_live", "stuck" if got == "unsure" else got
         self._set(key, state=after, told=row["told"] if got == "done" else "school_" + got if got in _HEAD else "")
 
     def _back(self, row: dict) -> None:
-        """His Apply came from a device removed or paused since: what it hasn't put on yet is asked again, on one card."""
-        batch, rows = row["told_batch"], self._rows("told_batch=? AND state='fam_add'", row["told_batch"])
-        if not rows:                                              # back already, with another of its dates
+        """His Apply came from a device removed or paused since: what it hasn't put on yet is asked again, on one card. One
+        sent before is left for its own turn (_step), which reads it first. Nothing is written while there is no chat."""
+        batch = row["told_batch"]
+        rows = [r for r in self._rows("told_batch=? AND state='fam_add'", batch)
+                if r["key"] == row["key"] or not self.ledger.get_meta(SENT + r["key"])]
+        if not rows or self.md.chat_id is None:
             return
+        back, rows = rows, self._rows("told_batch=? AND state='fam_ask'", batch) + rows
         with self.ledger.tx() as db:
-            for r in rows:
+            self.md._retire_card(batch, db)                       # one card for all that is asked again
+            for r in back:
                 self._set(r["key"], db, state="fam_ask", told="", wrote_at="")
+                db.execute("DELETE FROM meta WHERE key=?", (SENT + r["key"],))
             self.md._post_card({"key": batch}, "<b>From school mail, for the Family calendar?</b>\n"
                                + "\n".join(map(self._line, rows)) + "\nThe email says it's from: "
                                f"{render.escape(row['sender'])}\n{site_guard.BACK} Leave it puts it on no calendar.",
@@ -843,7 +851,7 @@ class SchoolDates:
     def _step(self, row: dict) -> str:
         """Put on or taken off, read before and after: "done", "there" (already), "theirs" (edited), "unsure", "ask"
         when one no tap approved may no longer go on by itself (the option, the sender's trust, or a conflict), or
-        "device" when his tap's device may not write any more."""
+        "device" when his tap's device may not write any more, "kept" when that stops an Undo."""
         # One address each, so a lost answer makes no second event.
         uid, day = "hm-" + row["key"], date.fromisoformat(row["day"])
         start = self.md._start_at(row, day)
@@ -870,9 +878,12 @@ class SchoolDates:
                     return "ask"
                 if not auto and site_guard.why_button(self.ledger, "mail_dates_family", row["told_batch"]):
                     return "device"
+                self.ledger.set_meta(SENT + row["key"], "1")
                 client.put_new(href, ics)
             elif not caldav._as_sent(body, ics):
                 return "theirs"
+            elif site_guard.undo_gone(self.ledger, row["key"]):
+                return "kept"
             elif out.etag:
                 client.remove_at(href, out.etag)
         return "unsure"
@@ -918,6 +929,7 @@ class SchoolDates:
             if kind == "mail_dates_undo":
                 gone = self._rows("state='fam_live' AND batch=?", batch)
                 for row in gone:
+                    site_guard.undoing(self.ledger, row["key"], db)
                     self._set(row["key"], db, state="fam_undo", told="", wrote_at=now)
                 self.tried.clear()
                 return "Undoing that on Family now." if gone else "That's already undone."

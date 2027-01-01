@@ -155,7 +155,9 @@ def test_a_change_of_two_stops_before_the_next_write(g):
     g.does(MOVE_PT)                                              # one card, two writes: in Gmail and on its Family copy
     assert done == ["landed", "failed"]
     assert repr(g.m.icloud.events[g.m.copy_path]) == copy        # the second write never went out
-    assert f"not on the Family copy, because {site_guard.REMOVED}." in g.seen_last()
+    g.turn(70)
+    g.m.c.outbox.flush()
+    assert "Not done" in g.seen_last() and site_guard.REMOVED in g.seen_last() and "put it back" in g.seen_last()
 
 
 def test_removing_one_device_leaves_the_others_and_closes_only_its_own_waiting_cards(g):

@@ -1338,6 +1338,7 @@ class Stopped(Exception):
         super().__init__(kind)
         self.kind, self.status, self.words, self.undo = kind, status, words, undo
         self.unsent = False              # eighth round: stale before any write went out (_card_etag)
+        self.removed = False             # put back because its device was removed between two writes
 
 
 NOTE_HEAD = "\n\n[A suggestion from Cain"        # how a note of Cain's is fenced in a request's text (controller)
@@ -4954,11 +4955,13 @@ class CalendarChange:
                 unsure = unsure or outcome == "unsure"
                 break                                # the rest of this part needs this step; other parts go on
             results.append((part, landed, stopped, at))
+            # Its device was removed between two writes of one part: what landed of it goes back (_put_back_half).
+            unsure = unsure or bool(landed and stopped is not None and stopped.words == site_guard.REMOVED)
         self.touched = self.touched or bool(undo) or unsure
         self._late_probe = False
         notes = list(plan["notes"])                  # 0.26.3: the plan's notes are the receipt's, each said once
         if unsure:
-            self._wait_for_read(p["id"], plan)       # he hears once a read settles it (_settle)
+            self._wait_for_read(p["id"], plan)       # he hears once a read settles it, or it is put back (_settle)
             return
         self._late_probe = False
         adopted = self._adopt_late(p, parts, plan)
@@ -5134,13 +5137,13 @@ class CalendarChange:
         if self._recording is None:
             return
         pid, plan, rec, guard = self._recording
-        no = site_guard.why(self.ledger, pid)
-        if no:                                 # its device was removed or paused since it started: no more is written
-            raise Stopped("failed", words=no)
         if guard is not None and entry.get("was") != guard:
             # The version moved on since the read that found nothing landed. Not called someone's
             # edit yet: nothing is written, and a read says whose change it is (_settle).
             raise Stopped("changed", undo=rec.get("entry"))
+        no = site_guard.gone(self.ledger, pid)
+        if no:                                 # its device was removed since it started: no more is written
+            raise Stopped("failed", words=no)
         plan["seq"] = plan.get("seq", 0) + 1           # the order writes were sent in, for Undo
         # Its fencing token, kept in the ledger before the write goes out (0.24.0, fourth round): a
         # write that answers after its change lapsed carries a token that isn't current any more.
@@ -6188,11 +6191,13 @@ class CalendarChange:
                         if landed else "Reads couldn't tell whether it went through")
                         + f", and {why}, so I've stopped reading it.")
                 elif s.kind == "put_back" and s.words == at.what:    # part of it landed, and was put back
-                    lines.append(f"Not done: {part.will}. Only part of it went through on {at.what}, so I "
-                                 "put that part back as it was.")
+                    lines.append(f"Not done: {part.will}. Only part of it went through on {at.what}"
+                                 + (f", because {site_guard.REMOVED}" if s.removed else "")
+                                 + ", so I put that part back as it was.")
                 elif s.kind == "put_back":
-                    lines.append(f"Not done: {part.will}. It went through on {s.words}, not on "
-                                 f"{at.what}, so I put it back as it was on {s.words}.")
+                    lines.append(f"Not done: {part.will}. It went through on {s.words}, not on {at.what}"
+                                 + (f", because {site_guard.REMOVED}" if s.removed else "")
+                                 + f", so I put it back as it was on {s.words}.")
                 elif landed and went == at.what:
                     lines.append(f"Partly done: {part.will}. Only part of it went through on {at.what}, "
                                  f"because {why}.")
@@ -9387,6 +9392,7 @@ class CalendarChange:
             i = next(n for n, r in enumerate(recs) if r["status"] not in ("landed", "undone"))
             if part.get("put_back"):
                 stopped = Stopped("put_back", words=part["put_back"])
+                stopped.removed = recs[i]["words"] == site_guard.REMOVED     # why the rest never went out
             else:
                 stopped = Stopped(recs[i]["kind"] or "not_landed", words=recs[i]["words"])
             results.append((whole, landed, stopped, steps[i]))
@@ -9687,6 +9693,7 @@ class CalendarChange:
         with self.ledger.tx() as db:
             done = 0
             for pid in pids:
+                site_guard.undoing(self.ledger, pid, db)
                 done += db.execute("UPDATE calendar_changes SET undo_state='requested', updated_at=?"
                                    " WHERE proposal_id=? AND undo_state='open'",
                                    (iso(self.ledger.now()), pid)).rowcount
@@ -9736,6 +9743,7 @@ class CalendarChange:
             took = db.execute("UPDATE calendar_changes SET undo_state='requested', updated_at=? WHERE proposal_id=?"
                               " AND undo_state='open'", (iso(self.ledger.now()), row["proposal_id"])).rowcount
             if took:
+                site_guard.undoing(self.ledger, row["proposal_id"], db)
                 self.ledger.event("calendar_change_undo_by_words", {"proposal": row["proposal_id"]}, db=db)
         if not took:
             return "nothing", "There's nothing to undo there.", None
@@ -9890,7 +9898,7 @@ class CalendarChange:
         held: list[dict] = []                # 0.26.3: an ended copy whose Gmail event isn't back: kept for Undo again
         latest: dict[str, str] = {}          # an event undone a step ago has a new version
         self._rcw_seen = set()               # twelfth round: an undo sent without If-Match says so too
-        self._undoing = (row["proposal_id"], left)
+        self._undoing, self._undo_stopped = (row["proposal_id"], left), ""
         try:
             for step, group in self._undo_order(list(reversed(list(zip(steps, groups))))):
                 if group in skip:
@@ -9914,6 +9922,8 @@ class CalendarChange:
                                    (json.dumps(left), iso(self.ledger.now()), row["proposal_id"]))
                     continue
                 problem = self._undo_step(step, latest)
+                if problem != "ok" and self._undo_stopped:
+                    break                    # its device was removed: nothing more is written, and he is told
                 if problem == "changed" and len(set(groups) - skip) > 1:
                     skip.add(group)          # edited between the check and this write: that date is left too
                     edited.add(group)
@@ -9930,6 +9940,8 @@ class CalendarChange:
                     break
                 problem = None
                 left.remove(step)
+                for st in left:
+                    st["some_back"] = True
                 self.touched = True
                 with self.ledger.tx() as db:
                     for calendar, uid, instance in step.get("removed", []):
@@ -9943,6 +9955,12 @@ class CalendarChange:
                                (json.dumps(left), iso(self.ledger.now()), row["proposal_id"]))
         finally:
             self._undoing = None
+        if problem is not None and self._undo_stopped:
+            some = any(st.get("some_back") for st in left)
+            self._reopen(row, f"<b>Not {'fully ' if some else ''}undone:</b> {self._undo_stopped}."
+                         + ("" if some else " Nothing changed."), "tries what's left again" if some else "tries again",
+                         left=left, tail=self._rcw_words())
+            return
         if problem is None and held:
             # 0.26.3, round 2: an ended copy still waiting for its Gmail event (_gmail_not_back) is never undone:
             # the Undo is offered again, and the copy goes back only after the Gmail event.
@@ -10225,6 +10243,11 @@ class CalendarChange:
                 self._say(db, self.chat_id, row["job_id"], f"I couldn't confirm yet whether {self._names(plan)} "
                                                             "went back; I'm still checking.")
 
+    def _undo_gone(self) -> str:
+        """Whether the device this Undo was asked for on has been removed since: then it writes nothing more (_undo)."""
+        self._undo_stopped = site_guard.undo_gone(self.ledger, self._undoing[0]) if self._undoing else ""
+        return self._undo_stopped
+
     def _undo_attempt(self, step: dict) -> bool:
         """Just before an undo's write: the first, and at most one more. Kept with the step, so a
         restart doesn't make it a third. A put-back of half a part counts its own the same way."""
@@ -10239,6 +10262,8 @@ class CalendarChange:
         if self._undoing is None:
             return True
         pid, left = self._undoing
+        if self._undo_gone():
+            return False
         tries = step.get("undo_tries", 0)
         if tries >= 2:
             return False
@@ -10470,6 +10495,8 @@ class CalendarChange:
         if step["cal"] in ("gmail", "family") and step.get("how") in ("drop", "delete") \
                 and not self._made_here(step):
             return "not_made"
+        if step["cal"] == "rule" and self._undo_gone():
+            return "not_landed"
         if step["cal"] == "rule" and step.get("how") == "runs":
             # 0.26.0: the school-runs rule stored before, or none; fix round of #155: only while this change's own
             # write is still the current one, checked and written in one transaction.

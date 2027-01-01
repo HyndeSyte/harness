@@ -11,7 +11,7 @@ from datetime import date, datetime
 
 import pytest
 
-from harness import choices, mail_dates, mail_gate, school_dates, site_guard
+from harness import caldav, choices, mail_dates, mail_gate, school_dates, site_guard
 from harness.mail_dates import MailDates, Mailbox
 from harness.engines import EngineError
 from harness.school_dates import listed
@@ -184,6 +184,21 @@ def test_a_school_date_goes_on_family_with_one_line_and_an_undo_that_is_remember
     assert tap(s, "Undo").startswith("Undoing that on Family now.") and family(s) == []
     get(s, "A reminder", CONCERT_TEXT, CONCERT)                     # a later mail says it again
     assert family(s) == [] and told(s) == []
+
+
+def test_an_undo_leaves_it_on_family_once_its_device_is_removed_and_says_so(s):
+    """Nobody tapped on a device kept here under that id, as after he removed it."""
+    get(s, "Winter concert", CONCERT_TEXT, CONCERT)
+    told(s)
+    s.ledger.pressing = "ab" * 8
+    tap(s, "Undo")
+    s.ledger.pressing = None
+    assert family(s) == PUT
+    [(text, buttons)] = told(s)
+    assert "Not taken off Family: it came from a device that may not change your calendar any more" in text
+    assert buttons == ["Undo"]
+    tap(s, "Undo")
+    assert family(s) == []
 
 
 def whole(day, title):
@@ -978,3 +993,38 @@ def test_apply_from_a_device_taken_off_his_site_since_puts_nothing_on_family_and
         (s.ledger.now().isoformat(), kind, target)))[0]
     tap(s, "Apply")                             # his tap in Discord
     assert len(family(s)) == 2 and any("now on Family" in text for text, _ in told(s))
+
+
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_school_date_whose_answer_was_lost_is_read_before_it_is_asked_again(s, monkeypatch, landed):
+    """Two dates from one Apply; the first was sent and its answer lost, then the device was taken off."""
+    get(s, "Oak School news", "Art show Nov 9. Play Nov 10.", item("Art show", "2026-11-09"), item("Play", "2026-11-10"),
+        frm="m.reed@oak.example")
+    only_a_card(s)
+    client, fate = s.md.family, {"lost": True, "sent": []}
+    put, fetch = client.put_new, client.fetch
+
+    def put_new(href, ics):
+        fate["sent"].append(href)
+        if landed:
+            put(href, ics)
+        fate["down"] = True
+        monkeypatch.setattr(site_guard, "why_button", lambda *a: site_guard.REMOVED)
+        return caldav.Outcome("unknown", "")
+    monkeypatch.setattr(client, "put_new", put_new)
+    monkeypatch.setattr(client, "fetch", lambda href: (caldav.Outcome("unknown", ""), "")
+                        if fate.get("down") and href in fate["sent"] else fetch(href))
+    tap(s, "Apply")
+    tick(s, minutes=2)
+    assert len(fate["sent"]) == 1                                      # the other one was never sent
+    first = told(s)
+    assert any(site_guard.BACK in t and ("Art show" in t) != ("Play" in t) for t, _ in first)   # only the one not sent
+    fate["down"] = False
+    tick(s, minutes=4)
+    tick(s, minutes=6)
+    assert len(family(s)) == (1 if landed else 0) and len(fate["sent"]) == 1
+    now = told(s)
+    if landed:
+        assert any("now on Family" in t and "Undo" in b for t, b in now)
+    else:                                                              # not there: one card for both
+        assert any(site_guard.BACK in t and "Art show" in t and "Play" in t for t, _ in now)

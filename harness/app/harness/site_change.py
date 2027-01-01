@@ -819,7 +819,8 @@ class Change:
             if paused:
                 return Word("refused", paused)
             got, said = self.press({"id": str(self._press_id(tap)), "token": "", "app": handover.SITE_APP,
-                                    "custom_id": self._button(tap), "message_id": str(a["message_id"])})
+                                    "custom_id": self._button(tap), "message_id": str(a["message_id"]),
+                                    "by": tap.device})
         finally:
             self._acting.discard(tap.nonce)
             self._give_back(tap)

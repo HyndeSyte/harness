@@ -7,7 +7,7 @@ import pytest
 from harness import choices, google_cal, site_guard
 from harness.engines import EngineResult
 from harness.ledger import iso
-from harness.mail_dates import (MAX_TO_ENGINE, MailDates, Message, clean, parse_items, picked,
+from harness.mail_dates import (MAX_TO_ENGINE, WAITS, MailDates, Message, clean, parse_items, picked,
                                 text_of, title, Found)
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from fakes import own, SyncExecutor, used
@@ -214,6 +214,33 @@ def test_a_date_lands_free_all_day_with_no_reminder_and_one_undo(g):
     kind = choices.kind_of(g.ledger, nonce)
     batch = g.ledger.db.execute("SELECT target FROM choices WHERE nonce=?", (nonce,)).fetchone()[0]
     assert g.md.on_choice(kind, batch).startswith("Taking those off")
+    g.md.run(paused=False)
+    assert g.google.live() == {}
+
+
+def test_an_undo_takes_nothing_off_once_its_device_is_removed_and_is_offered_again(g):
+    """Nobody tapped on a device kept here under that id, as after he removed it."""
+    def tap():
+        g.c.outbox.flush()
+        nonce = choices.parse(g.bot.sent[-1][2][0][0][1])
+        row = g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (nonce,)).fetchone()
+        assert g.md.on_choice(*row).startswith("Taking those off")
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    read(g)
+    g.ledger.pressing = "ab" * 8
+    tap()
+    g.ledger.pressing, chat, g.md.chat_id = None, g.md.chat_id, None
+    g.md.run(paused=False)
+    g.c.outbox.flush()
+    n = len(g.bot.sent)
+    assert len(g.google.live()) == 1               # no chat to say it in: kept, and it waits
+    g.md.chat_id = chat
+    for _ in range(3):
+        g.md.run(paused=False)
+        g.c.outbox.flush()
+    [said] = g.bot.sent[n:]
+    assert "Not undone:" in said[1] and "Amazon return: PC parts" in said[1] and len(g.google.live()) == 1
+    tap()
     g.md.run(paused=False)
     assert g.google.live() == {}
 
@@ -1304,3 +1331,48 @@ def test_an_apply_to_move_from_a_device_taken_off_since_moves_nothing_and_its_ca
                         (iso(g.ledger.now()), c["nonce"]))
     assert g.md.on_choice(*used(g.ledger, c["kind"], c["target"])).startswith("Moving ")
     assert _move_now(g, key, day) is True and g.google.events != before
+
+
+@pytest.mark.parametrize("no", [site_guard.REMOVED, site_guard.PAUSED])
+def test_an_apply_to_move_from_such_a_device_waits_unwritten_while_there_is_no_chat(g, monkeypatch, no):
+    _, key, day = _asked_move(g, monkeypatch)
+    before = {uid: dict(e) for uid, e in g.google.events.items()}
+    monkeypatch.setattr(site_guard, "why_button", lambda ledger, kind, target: no)
+    chat, g.md.chat_id = g.md.chat_id, None
+    assert _move_now(g, key, day) == WAITS
+    for _ in range(2):
+        g.md.run(paused=False)
+    assert g.google.events == before
+    assert g.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()[0] == "found"
+    g.md.chat_id = chat                                                # asked again once he can be told
+    assert _move_now(g, key, day) is True and g.google.events == before
+    g.c.outbox.flush()
+    assert g.bot.sent[-1][1].endswith(site_guard.BACK)
+
+
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_move_whose_answer_was_lost_is_read_before_he_is_asked_again(g, monkeypatch, landed):
+    notes, key, day = _asked_move(g, monkeypatch)
+    uid, real = notes["2026-11-13"], g.client.change
+
+    def lost(*a):
+        if landed:
+            real(*a)
+        return google_cal.Outcome("unknown", "")
+    monkeypatch.setattr(g.client, "change", lost)
+    assert _move_now(g, key, day) is None
+    _from_the_site(g, "mail_dates_move")
+    look = g.client.look
+    monkeypatch.setattr(g.client, "look", lambda *a: ("unknown", None))
+    assert _move_now(g, key, day) is None                              # can't be read: it waits
+    monkeypatch.setattr(g.client, "look", look)
+    assert _move_now(g, key, day) is True
+    row = g.ledger.db.execute("SELECT * FROM mail_dates WHERE event_id=?", (uid,)).fetchone()
+    g.c.outbox.flush()
+    asked = g.bot.sent[-1][1].endswith(site_guard.BACK)
+    assert (row["day"], row["told"], asked) == (("2026-11-20", "moved", False) if landed else ("2026-11-13", row["told"], True))
+    if landed:                                                         # with its Undo, as any move
+        g.md.on_choice("mail_dates_undo", row["batch"])
+        monkeypatch.setattr(g.client, "change", real)
+        g.md.run(paused=False)
+        assert uid not in g.google.live()

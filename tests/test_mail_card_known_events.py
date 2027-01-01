@@ -17,7 +17,7 @@ import pytest
 
 import json
 
-from harness import caldav, family_gmail, family_rules, google_cal, ical, mail_dates
+from harness import caldav, family_gmail, family_rules, google_cal, ical, mail_dates, site_guard
 from harness.handover import Handover
 from harness.ledger import iso
 from harness.mail_dates import (CANT_COMPARE, CLARIFY, LEFT_OFF, NOT_CURRENT, UNCHECKED, MailDates, says_apply,
@@ -452,6 +452,27 @@ def test_his_words_in_discord_count_as_his_whatever_device_tapped_before(m):
     assert out["status"] == "ok", out
     m.c.tick()
     assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) == "family"
+
+
+@pytest.mark.parametrize("moved_on", [False, True])
+@pytest.mark.parametrize("said", ["Add it", "it's mine"])
+def test_his_words_after_his_own_tap_are_the_latest_even_when_a_restart_fell_between(m, said, moved_on):
+    """His site tap used the button up; the App stopped right there, or right after the date went on its way. What he then
+    says in Discord is what counts, whatever becomes of the device."""
+    key = found(m, what="Bake sale")
+    card_out(m)
+    with m.ledger.tx() as db:
+        db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE kind='mail_dates_family'",
+                   (iso(m.ledger.now()), 2 ** 52 + 5))
+        if moved_on:
+            db.execute("UPDATE mail_dates SET state='to_family' WHERE key=?", (key,))
+    out = he_replies(m, mail_cards(m)[-1], said)
+    assert "no longer" not in out.get("said", "") and NOT_CURRENT not in out.get("said", ""), out
+    m.c.tick()
+    m.c.outbox.flush()
+    assert family_titles(m).count("Appt: Bake sale") == (said == "Add it")
+    assert state(m, key) == ("family" if said == "Add it" else "skipped")
+    assert not any(site_guard.BACK in t for t in m.seen())
 
 
 # -- 4. checked again when it's applied ----------------------------------------------------------------

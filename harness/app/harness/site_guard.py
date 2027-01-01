@@ -11,12 +11,15 @@ Always true:
 - A removal holds from the moment his tap is in (Guard.tapped), is never undone by anything else (site_words.Devices._move),
   and is finished after a stop ("closing").
 - A change that began is never stopped by a pause. A removal between two of its writes puts the first back, and he is told.
+- A pause never stops an Undo, and his tap in Discord always undoes. One asked for on a device he has removed since stops
+  before its next write (undo_gone), and he hears what was put back and gets its Undo button again.
 - A button whose tap can't be found is never taken for his tap in Discord.
 
 In the ledger's meta, so a restart forgets nothing:
 - site_change_by:<proposal> = {"device", "press", "label", "counts"}: the site tap that took a card, kept in the write
   that claims it. It holds only when that very tap used the card up: a card answered in Discord is nobody's device.
 - site_pause:<device> = {"id", "n", "label", "told"}. No time ends it, so no clock does. An unreadable one is a pause.
+- site_undo:<change, or other row's key> = the device its Undo was asked for on; none for his tap or words in Discord.
 - site_from:<job> = the device a request was typed on, "" when Cain's link couldn't say."""
 from __future__ import annotations
 
@@ -178,6 +181,21 @@ def _why(ledger, by: dict, paused: bool = True) -> str:
     if not _devices(ledger)._held(str(by.get("device")), changes=True):
         return REMOVED
     return PAUSED if paused and ledger.get_meta(f"site_pause:{by['device']}") is not None else ""
+
+
+def undoing(ledger, what: str, db) -> None:
+    """His Undo of this is asked for now: kept with the device it was tapped on (Controller._press_inner says)."""
+    device = ledger.pressing
+    if device is None:
+        db.execute("DELETE FROM meta WHERE key=?", (f"site_undo:{what}",))
+    else:
+        ledger.set_meta(f"site_undo:{what}", device, db)
+
+
+def undo_gone(ledger, what: str) -> str:
+    """Right before each write of that Undo: REMOVED once its device is, or "". A pause never stops it."""
+    device = ledger.get_meta(f"site_undo:{what}")
+    return "" if device is None else _why(ledger, {"device": device}, paused=False)
 
 
 def before(ledger, proposal: str) -> str:

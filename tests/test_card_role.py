@@ -202,7 +202,7 @@ RECEIPT_BUILDERS = {
     "callbacks.py": {"Undo"},
     "drive_cards.py": {"Undo"},
     "family_add.py": {"Undo"},
-    "mail_dates.py": {"Undo these"},
+    "mail_dates.py": {"Undo", "Undo these"},             # Undo alone: offered again when its device was removed
     "school_dates.py": {"Undo", "Undo these"},           # the line for school mail that went on Family: takes it off again
 }
 
