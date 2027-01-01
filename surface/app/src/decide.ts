@@ -26,7 +26,7 @@ export function whoseLine(t: One): string | null {
 }
 export function safeLine(t: One, today: string): string | null {
   const safe = t.choice?.safe;
-  return safe ? safeDayLine(t, safe, today) : null;
+  return safe && !t.told ? safeDayLine(t, safe, today) : null; // answered, it binds nothing (bindDay)
 }
 // The next step is said only when nothing is listed as unknown; it is always in the thing's own sheet.
 export function around(t: One): { name: string; lines: string[]; testID: string }[] {

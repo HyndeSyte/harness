@@ -1,5 +1,6 @@
 // What a list says of days gone by, of a danger, and of what Cain may take. Made-up things only.
 import { offered } from "../src/act-say";
+import { safeLine, whoseLine } from "../src/decide";
 import { bindLine, firstFew, firstNeeds, needs, type One, stepNote, thingLine } from "../src/life";
 import { hidden, isShut, risks } from "../src/sums";
 
@@ -10,7 +11,7 @@ const choice = { q: "Which gate?", opts: [{ t: "Wood" }, { t: "Steel" }], safe: 
 test("Take it, Cain is offered only where Cain can do the whole of it", () => {
   const takes = (o: Partial<One>) => offered(of(o), today).first.includes("take");
   expect([takes({ can: "Ring two makers" }), takes({ can: "Ring them", who: "wait", whom: "The maker" })]).toEqual([true, true]);
-  for (const no of [{}, { can: "Ring", mine: "Sign it" }, { who: "wait", whom: "The maker" }, { can: "Ring", who: "cain" }] as Partial<One>[]) expect([no, takes(no)]).toEqual([no, false]);
+  for (const no of [{}, { can: "Ring", mine: "Sign it" }, { can: "Ring", choice }, { can: "Ring", choice, who: "wait", whom: "The maker" }, { who: "wait", whom: "The maker" }, { can: "Ring", who: "cain" }] as Partial<One>[]) expect([no, takes(no)]).toEqual([no, false]);
 });
 
 test("a day that has passed says so: his step, his answer, and what Cain was to ask", () => {
@@ -80,6 +81,18 @@ test("a last day to answer that has gone is said as his only where the move is h
   const choice = { q: "Which?", opts: [{ t: "One" }, { t: "Two" }], safe: "2027-01-01" };
   const said = (over: Partial<One>) => bindLine(of({ choice, ...over }), "2027-01-05");
   expect([said({}), said({ who: "cain" }), said({ who: "wait", whom: "the shop" }), said({ who: "wait" })]).toEqual(["Your answer was due Friday", "Cain was to ask you by Friday", "An answer from the shop was due Friday", "Someone else's answer was due Friday"]);
+});
+test("a choice's page says whose the day to choose by is, before it and after, and nothing of it once he answered", () => {
+  const said = (day: string, over: Partial<One>) => { const t = of({ choice: { ...choice, safe: day }, ...over }); return [whoseLine(t), safeLine(t, today), bindLine(t, today)]; };
+  const sam = { who: "wait", whom: "Sam" } as const, cains = "The choice is yours. Cain is getting it ready.", sams = "The choice is yours. It waits on Sam first.";
+  const [to, was] = ["2027-01-08", "2027-01-04"];
+  expect([said(to, {}), said(was, {})]).toEqual([[null, "Decide by Friday", "Decide by Friday"], [null, "Your answer was due Monday", "Your answer was due Monday"]]);
+  expect([said(to, { who: "cain" }), said(was, { who: "cain" })]).toEqual([[cains, "Cain is to ask you by Friday", "Cain is to ask you by Friday"], [cains, "Cain was to ask you by Monday", "Cain was to ask you by Monday"]]);
+  expect([said(to, sam), said(was, sam)]).toEqual([[sams, "Decide by Friday", "Decide by Friday"], [sams, "An answer from Sam was due Monday", "An answer from Sam was due Monday"]]);
+  for (const day of [to, was]) expect(said(day, { told: true }).slice(1)).toEqual([null, null]);
+});
+test("a danger is read out beside the question of a choice too", () => {
+  expect(needs({ things: [of({ choice, danger: true })], today })[0].aloud).toBe("Which gate?, Someone could get hurt");
 });
 
 test("only what has something behind it counts as locked", () => {

@@ -255,6 +255,18 @@ describe("the page", () => {
     show(daysOf([]));
     expect(has("rest")).toBe(false);
   });
+  test("on an empty day a thing one of Cain's questions stands for is there once, and not among what is good for today", async () => {
+    const waiting = [{ text: "Which paint?", link: "https://discord.com/channels/1/2/345", posted: now.toISOString(), item: "F1" }];
+    const board = { board: { ...toBoard(makeFixture(now)), waiting } as BoardState["board"] };
+    const mk = (k: string, over: object = {}) => ({ k, t: `Thing ${k}`, a: "farm" as const, who: "me" as const, when: "later" as const, shows: "all" as const, ...over });
+    for (const open of [false, true]) {
+      if (open) await act(async () => void (await unlock(async () => true)));
+      show(daysOf([]), { life: { ...makeLife(now), things: [mk("tied", { row: "F1" }), mk("free")] }, board });
+      expect([open, has("good-tied"), has("good-free")]).toEqual([open, false, true]);
+      expect([open, screen.queryAllByText(open ? "Which paint?" : /^Cain has (a|one) question/).length, screen.queryAllByText("Thing tied").length]).toEqual([open, 1, 0]);
+    }
+    act(shut);
+  });
   test("no signal: still today, with its age; one line of trouble, not two", () => {
     show(daysOf(withDrive), { cal: { offline: true }, board: { condition: "offline" } });
     expect(text("finding")).toBe("Leave by 10:00 AM for Thing a");

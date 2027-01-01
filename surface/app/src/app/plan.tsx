@@ -14,8 +14,8 @@ import { Say } from "../components/Say";
 import { reloadPage } from "../components/Screen";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
-import { dangerLine, firstFew, hurtsIn, isAside, onDay, turnLine, type One } from "../life";
-import { isShut } from "../sums";
+import { dangerLine, firstFew, holder, hurtsIn, isAside, onDay, turnLine, type One } from "../life";
+import { isHeld, isShut } from "../sums";
 import { useHealthNames, useThings, type Things } from "../life-now";
 import { useLook } from "../look";
 import { LENGTHS, busyOf, comesBack, guesses, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksHold, weeksSaid, type LastDay } from "../plan";
@@ -246,7 +246,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   const row = (key: string, t: One, line: string, under?: string | null) => <OpenRow key={key} name={t.t} line={line} under={[dangerLine(t), under].filter(Boolean).join(". ")} onPress={() => goThing(t)} testID={key} />;
   // One that is locked is its name and its day. That it is locked is said once, under them all, with the button.
   const who = (t: One) => (t.cut === "shut" ? null : turnLine(t, today));
-  const lastRow = (l: LastDay, i: number) => row(`last-${i}`, l.t, onDay(l.day, today), l.choose ? "To choose by then" : who(l.t));
+  const lastRow = (l: LastDay, i: number) => row(`last-${i}`, l.t, onDay(l.day, today), l.choose ? (holder(l.t) === "cain" ? "Cain is to ask you by then" : "To choose by then") : who(l.t));
   // What is under the row for more: the nearest day in it, so none that is near is out of sight, and how many are guesses.
   const [firm, guess] = [later[0]?.day, around[0]?.by];
   const guessed = !!guess && (!firm || guess < firm);
@@ -292,7 +292,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
           ) : null}
           {still ? <OpenRow name={`${Cap(nStill)} set aside with no date`} under={hurtsIn(list.filter((t) => isAside(t, today) && !t.back))} last onPress={() => router.push("/aside/all")} testID="aside" /> : null}
           {all.length || still ? null : <Say color={look.mute}>Nothing here is set aside.</Say>}
-          <LockedRows n={new Set(seen.filter(isShut).map((t) => t.k)).size} />
+          <LockedRows n={new Set(seen.filter(isShut).map((t) => t.k)).size} acts={new Set(seen.filter(isHeld).map((t) => t.k)).size} />
         </>
       ) : live.state === "opening" ? null : (
         <Say as="quiet" color={look.mute} style={styles.gap} testID="no-list">

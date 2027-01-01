@@ -16,7 +16,7 @@ import { reloadPage } from "../components/Screen";
 import { DayStrip } from "../components/Strip";
 import { useGoNeed, useGoThing } from "../go";
 import { firstNeeds, goodFor, moreLine, restful, dueLine, needLine, type Need } from "../life";
-import { isShut, risks } from "../sums";
+import { isHeld, isShut, risks } from "../sums";
 import { useLook } from "../look";
 import { askId, shareLine } from "../model";
 import { LOCKED, useNeeds } from "../needs-live";
@@ -56,7 +56,8 @@ export default function Today() {
   const again = () => void Promise.all([state.refresh(), calendar.refresh()]).catch(() => undefined);
   const waiting = state.condition === "loading" && !board;
 
-  const shutHere = (n: Need) => n.from === "private" || n.ref === LOCKED || (n.from === "thing" && !!things?.some((x) => x.k === n.ref && isShut(x)));
+  const thingOf = (n: Need) => (n.from === "thing" ? things?.find((t) => t.k === n.ref) : undefined);
+  const shutHere = (n: Need) => n.from === "private" || n.ref === LOCKED || (!!thingOf(n) && isShut(thingOf(n)!));
   const open = (n: Need): (() => void) | undefined =>
     n.ref !== LOCKED
       ? goNeed(n)
@@ -80,7 +81,7 @@ export default function Today() {
       {/* The older list is read on Needs you, so a device set up here would open none of it. */}
       {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow locked={locked > old.length} /> : null}
       {shown.map((n, i) => (
-        <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} thing={n.from === "thing" ? things?.find((t) => t.k === n.ref) : undefined} today={today} last={i === shown.length - 1 && !rest.length} />
+        <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} thing={thingOf(n)} today={today} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
       {risky.length ? <Head testID="risks">Someone could get hurt</Head> : null}
@@ -88,7 +89,7 @@ export default function Today() {
         <OpenRow key={r.t?.k ?? "health"} name={r.title} under={r.line} last={i === risky.length - 1} onPress={() => (r.t ? goThing(r.t) : router.push("/part/health"))} testID={`risk-${r.t?.k ?? "health"}`} />
       ))}
       {/* What is only in Discord or on the older list can't be read here, open or not: a row of nothing else is none that opens. */}
-      {unlocked ? null : <LockedRows n={shown.filter((n) => shutHere(n) && (n.ref !== LOCKED || rows.length)).length + risky.filter((r) => r.shut).length} />}
+      {unlocked ? null : <LockedRows n={shown.filter((n) => shutHere(n) && (n.ref !== LOCKED || rows.length)).length + risky.filter((r) => r.shut).length} acts={[...shown.map(thingOf), ...risky.map((r) => r.t)].filter((t) => t && isHeld(t)).length} />}
       {unlocked && more && board?.dmLink ? <OpenRow name={shareLine(more, count)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
       {waiting ? (
         <Say color={look.mute} style={styles.gap} testID="waiting">

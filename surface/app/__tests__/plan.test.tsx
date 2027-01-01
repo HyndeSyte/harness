@@ -151,6 +151,16 @@ test("a locked row is its name and its day, and one block under them counts the 
   // The first has two days, and stands on one row with the one that binds, as any other does.
   expect(text("locked-rows")).toMatch(/^Four of these/);
 });
+test("a day to choose by says whose it is while it is to come, and one gone by is never one to choose by then", () => {
+  const made = (k: string, over: Partial<Thing>, safe: string): Thing => ({ k, t: `Row ${k}`, a: "farm", who: "me", when: "week", choice: { q: "Which fence?", opts: [{ t: "One" }, { t: "Two" }], safe }, ...over });
+  const things = [made("his", {}, "2027-01-18"), made("cains", { who: "cain" }, "2027-01-19"), made("gone", {}, "2027-01-02"), made("late", { who: "cain" }, "2027-01-02")];
+  show({}, { body: { ...makeLife(mockAt), things } });
+  expect([text("last-0"), text("last-1")]).toEqual(["Row hisTo choose by thenJanuary 18", "Row cainsCain is to ask you by thenJanuary 19"]);
+  expect([screen.queryByTestId("last-2"), text("odd-0")]).toEqual([null, expect.stringMatching(/^Row goneYour answer was due /)]);
+  cleanup();
+  show({}, { body: { ...makeLife(mockAt), things: things.map((t) => hidden(t)) } });
+  expect([screen.queryByTestId("last-2"), text("odd-0")]).toEqual([null, expect.stringMatching(/^Something for the farmWas due /)]);
+});
 test("what is due this week with no hours is said with the folds shut, and so is a calendar that wasn't read", () => {
   const life = makeLife(mockAt);
   const things = [6, 7, 8, 9].map((n): Thing => ({ k: `row-${n}`, t: `Row ${n}`, a: "farm", who: "me", when: "week", by: `2027-01-0${n}` }));
