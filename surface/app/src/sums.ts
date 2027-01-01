@@ -18,7 +18,7 @@
 // A wrong mark shows an amount. Nothing here can tell.
 import { whoOf, type Duty, type Thing } from "../../shared/life";
 import { isDay } from "../../shared/sealed";
-import { bindDay, byDay, dangerLine, isAside, isOpen, isPrivate, pressing, turnLine, type Cut, type Need, type One } from "./life";
+import { bindDay, byDay, dangerLine, isAside, isOpen, isPrivate, turnLine, type Cut, type Need, type One } from "./life";
 import type { AreaId } from "./shapes";
 
 // All that is said of a thing without a mark, from its part of life alone.
@@ -50,7 +50,7 @@ export function hidden(t: One, cut: Cut = "shut"): One {
 // What could hurt someone and isn't asked of him above: who has it now. It is said and never counted, since it isn't his move.
 // Of health and money it says only what `hidden` leaves, open or not and whatever the mark.
 export const risks = (things: readonly One[], asked: readonly Need[], today: string): { k: string; title: string; line: string }[] =>
-  things.filter((t) => dangerLine(t) && !asked.some((n) => n.ref === (n.from === "private" ? t.a : t.k) && pressing(t, today))).map((t) => (isPrivate(t.a) ? hidden(t) : t)).map((t) => ({ k: t.k, title: t.t, line: turnLine(t, today) }));
+  things.filter((t) => dangerLine(t) && !asked.some((n) => n.hurts?.includes(t.k))).map((t) => (isPrivate(t.a) ? hidden(t) : t)).map((t) => ({ k: t.k, title: t.t, line: turnLine(t, today) }));
 // `sure` is a yes or no, and the page says "none confirmed yet" without it.
 export type Job = Duty & { cut?: Cut };
 export function hiddenDuty(d: Duty, cut: Cut = "shut"): Job {

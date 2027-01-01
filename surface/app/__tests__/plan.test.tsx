@@ -96,7 +96,7 @@ test("a long list is three rows and one that says how many more, and each fold o
   expect(text("fold-later")).toBe("Six moreNext is Saturday. Two are only guessesShow");
   tap("fold-later");
   expect(seen()).toBe(9);
-  expect(text("around-0")).toBe("Row 22Only a guess. YoursAround January 15");
+  expect(text("around-0")).toBe("Row 22Only a guess. Your moveAround January 15");
   expect(text("fold-backs")).toBe("Six set aside, first back SaturdayShow");
   tap("fold-backs");
   expect(seen()).toBe(14);
@@ -128,7 +128,7 @@ test("a locked row is its name and its day, and one block under them counts the 
   const made = (i: number, over: Partial<Thing>): Thing => ({ k: `row-${i}`, t: `Row ${i}`, a: "farm", who: "me", when: "week", by: `2027-01-${20 + i}`, ...over });
   const health = made(9, { a: "health", by: "2027-01-19" });
   show({}, { body: { ...life, things: [made(0, { shows: "all" }), made(1, { shows: "name", next: "Call" }), made(2, {}), made(3, {}), made(4, { shows: "name", next: "Call", by: undefined, when: "parked", back: "2027-01-25" }), health].map((t) => hidden(t)) } });
-  expect(text("last-0")).toMatch(/^Row 0Yours/);
+  expect(text("last-0")).toMatch(/^Row 0Your move/);
   expect(text("last-1")).toMatch(/^Row 1January 21$/);
   expect(text("last-2")).toMatch(/^Something for the farmJanuary 22$/);
   expect(text("locked-rows")).toMatch(/^Two of these are locked/);
