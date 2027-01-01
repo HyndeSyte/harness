@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.23
+
+- **School mail kept on the Pi that gives a day in words is said.** One that names a child or isn't plainly to all families now gets its usual line also when it says "next Friday", "tomorrow", "this weekend" or "on the 12th", a day Harness can't place on the calendar. Before, it was only logged.
+- Mail already waiting when you update is judged as before.
+
 ## 0.29.22
 
 - **Fewer messages about your mail.** You no longer get "I couldn't read this email" and the like for mail that isn't from school or about a child, such as a store card statement, an advertisement or a payment receipt.

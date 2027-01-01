@@ -171,6 +171,13 @@ def off(subject: str, text: str) -> bool:
     return bool(_OFF.search(" ".join(f"{subject}\n{text}".split())))
 
 
+def soon(subject: str, text: str) -> bool:
+    """Whether an email gives a day in words that no date writes, such as "next Friday", "tomorrow", "this weekend" or "on the
+    12th" (0.29.23): it may change his plans though code can't place the day."""
+    words = _undotted(f"{subject}\n{text}")
+    return bool(_SPOKEN.search(words) or _VAGUE.search(words))
+
+
 def undated(subject: str, text: str, sent: datetime) -> bool:
     """Whether an email that gives no day to come says something is off or moved, or is about today or a week. Today may
     be a date in a sentence; alone, it's the day of a newsletter."""
