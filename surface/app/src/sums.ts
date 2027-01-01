@@ -38,10 +38,11 @@ export function hidden(t: One, cut: Cut = "shut"): One {
   const decideBy = isDay(t.choice?.safe) ? t.choice.safe : undefined;
   return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who, when, by, guess, back, moved, on, end, ended, told: told === true || undefined, big: (!!t.steps && a !== "health") || undefined, decideBy, cut };
 }
-// `sure` is a yes or no, and the page says "none confirmed yet" without it.
+// `sure` is a yes or no, and the page says "none confirmed yet" without it. When it is done
+// passes too, as a thing's days do: Plan would call those hours free. Not Health's while it is shut.
 export type Job = Duty & { cut?: Cut };
 export function hiddenDuty(d: Duty, cut: Cut = "shut"): Job {
-  return d.shows === "all" ? d : { a: d.a, t: NO_NAME[d.a], how: restLine({ cut }) ?? "", sure: d.sure, cut };
+  return d.shows === "all" ? d : { a: d.a, t: NO_NAME[d.a], how: restLine({ cut }) ?? "", sure: d.sure, cut, ...(d.a === "health" && cut === "shut" ? {} : { hours: d.hours, day: d.day }) };
 }
 // Whether some of it isn't here. Nothing on it can be tapped then but what opens it.
 export const isBlind = (t: One | Job): boolean => !!t.cut;

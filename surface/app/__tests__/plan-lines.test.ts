@@ -1,7 +1,7 @@
 import type { DayEvent, DaysAhead } from "../../shared/calendar";
 import { entries, plusDays } from "../src/calendar";
 import type { One } from "../src/life";
-import { few, busyOf, comesBack, guesses, lastDays, misfits, noDayBack, placeLines, placesHead, planned, span, taken, weekLine, weekPlaces, weeksAhead, weeksSaid } from "../src/plan";
+import { few, busyOf, comesBack, guesses, jobsOn, lastDays, looseJobs, misfits, noDayBack, placeLines, placesHead, planned, span, taken, weekLine, weekPlaces, weeksAhead, weeksSaid } from "../src/plan";
 import { hidden } from "../src/sums";
 
 // Plan's words over a made-up calendar and list. Home is in New York, the device in UTC, and it is Friday January 8, 7 AM there.
@@ -146,8 +146,21 @@ describe("where hours could go", () => {
     const week = places(cal());
     expect(placesHead(week, 3, 21)).toEqual({ finding: "Two places look free for three hours, but 21 regular jobs have no hours yet", sub: expect.stringMatching(/^\w+ more might work\.$/) });
     expect(placesHead(places(cal(), 3, null), 3, 1)).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^One regular job has no hours yet\. \w+ might work\.$/) });
-    // Without his list it is never more than that either.
-    expect(placesHead(week, 3, null).finding).toBe("Two places look free for three hours, but your regular jobs aren't known yet");
+    // Without his list, or with something locked, it is never more than that either.
+    expect([placesHead(week, 3, null).finding, placesHead(week, 3, 0, true).finding]).toEqual(["Two places look free for three hours, but your regular jobs aren't known yet", "Two places look free for three hours this week"]);
+  });
+  test("a job done once a year takes its hours on that day alone, and with none is only missing in its own week", () => {
+    const job = (day: string, hours?: { from: string; to: string }[]) => ({ a: "farm" as const, t: "Shearing", how: "once a year", day, hours });
+    const week = (j: ReturnType<typeof job>, d = cal(), at = now) => weekPlaces(d, [], [], 3, at, at, [j]);
+    expect(week(job("01-10", [{ from: "09:00", to: "12:00" }])).map((d) => d.busy.length)).toEqual([0, 0, 1, 0, 0, 0, 0]);
+    expect(["01-10", "11-15"].map((d) => looseJobs([job(d)], week(job(d))))).toEqual([1, 0]);
+    const late = new Date("2027-02-25T13:00:00Z");
+    expect(week(job("02-29", [{ from: "09:00", to: "12:00" }]), cal([], { from: "2027-02-25", to: "2027-04-07" }), late).filter((d) => d.busy.length).map((d) => d.day.day)).toEqual(["2027-02-28"]);
+  });
+  test("on a day the clocks change, a job before the change is at its own hour too", () => {
+    const jobs = [{ a: "farm" as const, t: "Lambs", how: "nightly", hours: [{ from: "01:00", to: "01:30" }, { from: "06:00", to: "07:00" }] }];
+    for (const [day, want] of [["2027-03-14", ["06:00", "10:00"]], ["2027-11-07", ["05:00", "11:00"]], ["2027-07-04", ["05:00", "10:00"]]] as const)
+      expect(jobsOn(jobs, day, "America/New_York").map((b) => new Date(b.from).toISOString().slice(11, 16))).toEqual(want);
   });
   test("only sure places are in the headline", () => {
     const week = places(cal());

@@ -4,6 +4,7 @@ import type { Life, Thing } from "../../shared/life";
 import { CALENDAR_OFF, type Calendar } from "../src/calendar-live";
 import { makeLife, sampleDays } from "../src/dev/fixture";
 import type { Live } from "../src/sealed-live";
+import { shut, unlock } from "../src/lock";
 import { hidden } from "../src/sums";
 
 // The Plan page over a made-up week and list: the places first, no button that does nothing, and nothing of Health's.
@@ -40,7 +41,10 @@ beforeEach(() => {
   [mockPush, mockEvent, mockThing].forEach((f) => f.mockReset());
   jest.spyOn(Date, "now").mockImplementation(() => began + ahead);
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  shut();
+});
 
 test("the first picture is where three hours could go, and only the sure ones are counted", () => {
   show();
@@ -62,14 +66,17 @@ test("the first picture is where three hours could go, and only the sure ones ar
   tap("need-1");
   expect(screen.getByText("Where could an hour go?")).toBeTruthy();
 });
-test("once every regular job has hours, a place is sure, and the day lists the jobs on it", () => {
+const open = () => act(async () => unlock(async () => true));
+test("once every regular job has hours and the lock is open, a place is sure, and the day lists the jobs on it", async () => {
+  await open();
   const life = makeLife(mockAt);
   show({}, { body: { ...life, duties: life.duties.map((d) => ({ ...d, hours: [{ from: "06:00", to: "09:00" }] })) } });
   expect(text("finding")).toBe("Two good places for three hours this week");
   tap("day-2027-01-09");
   expect(text("day")).toMatch(/, 6 AM to 9 AM.*9 AM to 6 PM: sure/);
 });
-test("with no list here, whatever the reason, no place is called good or sure, and the headline says why", () => {
+test("with no list here, whatever the reason, no place is called good or sure, and the headline says why", async () => {
+  await open();
   for (const state of ["none", "opening"] as const) {
     show({}, { state, body: null });
     expect(text("finding")).toBe("Two places look free for three hours, but your regular jobs aren't known yet");
@@ -78,6 +85,28 @@ test("with no list here, whatever the reason, no place is called good or sure, a
     expect([text("sure"), text("day"), text("key")].join()).not.toMatch(/sure/i);
     cleanup();
   }
+});
+test("a health job counts like any other once the lock is open, without its name, and until then one line says it can't", async () => {
+  const life = makeLife(mockAt);
+  const all = (a: Thing["a"], hours?: { from: string; to: string }[]) => ({ body: { ...life, duties: [{ a, t: "Made-up exercises", how: "daily", hours }] } });
+  const hours = [{ from: "08:00", to: "17:00" }];
+  // The same words with one behind it and with none.
+  for (const a of ["health", "farm"] as const) {
+    show({}, all(a, [{ from: "05:00", to: "06:00" }]));
+    expect([text("finding"), text("shut")]).toEqual(["Two places look free for three hours this week", "Health is locked, so any jobs under it aren't in this picture."]);
+    tap("day-2027-01-09");
+    expect(text("day")).toMatch(/looks free/);
+    cleanup();
+  }
+  await open();
+  show({}, all("health", hours));
+  expect([text("finding"), screen.queryByTestId("shut")]).toEqual(["No sure place for three hours this week", null]);
+  tap("day-2027-01-09");
+  expect(text("day")).toMatch(/Something private, 8 AM to 5 PM/);
+  expect(text("plan")).not.toMatch(/exercises/);
+  cleanup();
+  show({}, all("health"));
+  expect(text("finding")).toBe("Two places look free for three hours, but one regular job has no hours yet");
 });
 test("a day opens under the picture with what is on it and why a place isn't sure", () => {
   show();

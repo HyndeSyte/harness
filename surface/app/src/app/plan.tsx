@@ -16,9 +16,11 @@ import { useNow } from "../data";
 import { useGoThing } from "../go";
 import { onDay, restLine, type One } from "../life";
 import { useHealthNames, useThings, type Things } from "../life-now";
+import { useLock } from "../lock";
 import { useLook } from "../look";
-import { LENGTHS, busyOf, comesBack, guesses, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksHold, weeksSaid, type LastDay } from "../plan";
+import { LENGTHS, busyOf, comesBack, guesses, isFirm, lastDays, looseJobs, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksHold, weeksSaid, type LastDay } from "../plan";
 import { useSheet } from "../sheet";
+import { NO_NAME } from "../sums";
 import { word, words } from "../time";
 
 const Cap = (s: string) => s.replace(/^./, (c) => c.toUpperCase());
@@ -28,6 +30,7 @@ const cap = (n: number) => Cap(word(n));
 // stands. Without his list nothing says which titles are Health's, so none is shown: each is only which calendar it
 // is on. Its hours, and so every count and place on the page, stay; a tap opens the event, whole.
 const NAMELESS: Record<CalendarName, string> = { me: "Something of yours", family: "Something on Family", drive: "A drive", school: "A school run" };
+const PRIVATE = NO_NAME.health;
 // Words side by side: no case, accents, marks or spacing, with an edge at both ends.
 const plain = (s: string) => ` ${s.normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 // A number may be in one and not in the other, so each is held as written and without its numbers, a date's too.
@@ -38,7 +41,7 @@ export function told(days: DaysAhead, things: readonly Pick<Thing, "a" | "t" | "
   const names = things.filter((t) => t.a === "health").flatMap((t) => [t.t, t.choice?.q ?? ""]).flatMap(forms);
   const found = new Set(days.events.filter((e) => forms(e.t).some((w) => names.some((n) => w.includes(n)))).map((e) => e.k));
   // A drive or a school run to one of them is one too.
-  return { ...days, events: days.events.map((e) => (found.has(e.k) || found.has(e.o ?? "") ? { ...e, t: "Something private" } : e)) };
+  return { ...days, events: days.events.map((e) => (found.has(e.k) || found.has(e.o ?? "") ? { ...e, t: PRIVATE } : e)) };
 }
 
 // Plan: where a stretch of hours could go this week, how full each week ahead is and why, the last days that don't move, what
@@ -75,11 +78,13 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
   const all = entries(days);
   const held = busyOf(days, all);
   // Work's hours come from its own calendar. Of what else stands every week, what has hours takes them, and the rest is said.
-  const duties = (mine.live.body?.duties ?? []).filter((d) => d.a !== "work" && d.a !== "health");
+  // Health's are in it only while the lock is open, and never by name.
+  const shut = useLock() !== "open";
+  const duties = (mine.live.body?.duties ?? []).filter((d) => d.a !== "work" && !(shut && d.a === "health")).map((d) => (d.a === "health" ? { ...d, t: PRIVATE } : d));
   const week = weekPlaces(days, all, held, need, live, now, duties);
-  const loose = mine.live.body ? duties.filter((d) => !d.hours && !d.day).length : null;
-  const firm = loose === 0;
-  const head = placesHead(week, need, loose);
+  const loose = mine.live.body ? looseJobs(duties, week) : null;
+  const firm = isFirm(loose, shut);
+  const head = placesHead(week, need, loose, shut);
   const { sure, may } = placeLines(week);
   const day = week.find((d) => d.day.day === shown);
   const weeks = weeksAhead(days, all, held, planned(mine.things ?? []), now);
@@ -102,6 +107,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
         ))}
       </View>
       <WeekPlaces week={week} loose={!firm} width={wide} shown={shown} onDay={(d) => setShown(shown === d ? null : d)} />
+      {shut ? quiet("Health is locked, so any jobs under it aren't in this picture.", "shut") : null}
       {day ? (
         <View testID="day" style={[styles.card, { backgroundColor: look.soft }]}>
           <Say as="strong" role="heading" aria-level={3}>

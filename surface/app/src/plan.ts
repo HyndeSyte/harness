@@ -5,7 +5,7 @@
 // everything that has hours was read and stays clear of it; any other is drawn hatched, says why, and is never counted.
 import type { DaysAhead } from "../../shared/calendar";
 import type { Duty } from "../../shared/life";
-import { UNSHOWN, boundsOf, daySpan, dayOf, late, plusDays, todayAt, weekday, whole, type Day, type Entry } from "./calendar";
+import { UNSHOWN, boundsOf, clockAt, daySpan, dayOf, late, plusDays, todayAt, weekday, whole, type Day, type Entry } from "./calendar";
 import { bindDay, bindLine, isAside, isOpen, nextDay, onDay, type One } from "./life";
 import { clock, word } from "./time";
 
@@ -43,11 +43,15 @@ function hoursOf(days: DaysAhead, e: Entry): [number, number][] {
   return out;
 }
 // The regular jobs his list gives hours to, on that day. Only the week's places ask: the weeks ahead are what the calendar holds.
-export function jobsOn(jobs: readonly Duty[], d: Pick<Day, "day" | "from" | "to">): Busy[] {
-  const at = (c: string) => hourOf(d, Number(c.slice(0, 2)) + Number(c.slice(3)) / 60);
-  const n = String(new Date(`${d.day}T00:00:00Z`).getUTCDay());
-  return jobs.flatMap((j) => (j.hours ?? []).filter((h) => h.on?.includes(n) ?? true).map((h) => ({ from: at(h.from), to: at(h.to), work: false, e: null, job: j.t })));
+export function jobsOn(jobs: readonly Duty[], day: string, tz: string): Busy[] {
+  const at = (c: string) => clockAt(day, Number(c.slice(0, 2)) + Number(c.slice(3)) / 60, tz);
+  const n = String(new Date(`${day}T00:00:00Z`).getUTCDay());
+  return jobs.flatMap((j) => (j.hours ?? []).filter((h) => (j.day ? falls(j.day, day) : (h.on?.includes(n) ?? true))).map((h) => ({ from: at(h.from), to: at(h.to), work: false, e: null, job: j.t })));
 }
+// A day of the year: a 29th of February is the 28th in a year without one.
+const falls = (yearly: string, day: string) => day.slice(5) === yearly || (yearly === "02-29" && day.slice(5) === "02-28" && plusDays(day, 1).slice(5) !== "02-29");
+// The jobs that may be in the way with no hours given: one done once a year only in its own week.
+export const looseJobs = (jobs: readonly Duty[], week: readonly PlanDay[]) => jobs.filter((j) => !j.hours && (!j.day || week.some((d) => falls(j.day!, d.day.day)))).length;
 // How much of from..to is taken, an hour under two things counted once.
 export function taken(busy: readonly Busy[], from: number, to: number): number {
   let [sum, at] = [0, from];
@@ -137,7 +141,7 @@ export function weekPlaces(days: DaysAhead, all: Entry[], busy: readonly Busy[],
   return [0, 1, 2, 3, 4, 5, 6].flatMap((n) => {
     const day = dayOf(days, all, plusDays(today, n), live);
     if (!day) return [];
-    const on = [...busy.filter((b) => b.to > day.from && b.from < day.to), ...jobsOn(jobs, day)].sort((a, b) => a.from - b.from || a.to - b.to);
+    const on = [...busy.filter((b) => b.to > day.from && b.from < day.to), ...jobsOn(jobs, day.day, days.tz)].sort((a, b) => a.from - b.from || a.to - b.to);
     return [{ day, busy: on, slots: placesOn(day, on, need, !live, now.getTime(), drove), known: !!live && isRead(day) }];
   });
 }
@@ -145,9 +149,10 @@ export function weekPlaces(days: DaysAhead, all: Entry[], busy: readonly Busy[],
 const isRead = ({ read, list }: Day) => read.me && read.family && read.work && !list.some((e) => e.title === UNSHOWN);
 const Cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const count = (n: number, one: string, many = `${one}s`) => `${word(n)} ${n === 1 ? one : many}`;
-// loose: how many regular jobs have no hours, null while his list isn't here. With either a place only looks
-// free, and the headline itself says why.
-export function placesHead(week: readonly PlanDay[], need: number, loose: number | null = 0): { finding: string; sub: string } {
+// loose: how many regular jobs have no hours, null while his list isn't here. shut: what is under Health is locked, so it isn't
+// in this. With any of these a place only looks free, and the headline itself says why.
+export const isFirm = (loose: number | null, shut: boolean) => loose === 0 && !shut;
+export function placesHead(week: readonly PlanDay[], need: number, loose: number | null = 0, shut = false): { finding: string; sub: string } {
   const slots = week.flatMap((d) => d.slots);
   const sure = slots.filter((s) => !s.why).length;
   const may = slots.length - sure;
@@ -156,9 +161,9 @@ export function placesHead(week: readonly PlanDay[], need: number, loose: number
   return {
     finding: !sure
       ? `No sure place for ${span} this week`
-      : loose === 0
+      : isFirm(loose, shut)
         ? `${Cap(count(sure, "good place"))} for ${span} this week`
-        : `${Cap(count(sure, "place"))} ${sure === 1 ? "looks" : "look"} free for ${span}, but ${not}`,
+        : `${Cap(count(sure, "place"))} ${sure === 1 ? "looks" : "look"} free for ${span}${not ? `, but ${not}` : " this week"}`,
     sub: [not && !sure && `${Cap(not)}.`, may
       ? `${Cap(word(may))} ${sure ? "more might" : "might"} work.`
       : sure

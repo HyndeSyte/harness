@@ -41,8 +41,10 @@ function wall(ms: number, tz: string): number {
 }
 const nameOf = (utc: number) => new Date(utc).toISOString().slice(0, 10);
 const utcOf = (day: string) => Date.parse(`${day}T00:00:00Z`);
-export function midnight(day: string, tz: string): number {
-  const t = utcOf(day);
+export const midnight = (day: string, tz: string) => clockAt(day, 0, tz);
+// When a clock at home says so many hours on that day, before the clocks change as after it.
+export function clockAt(day: string, h: number, tz: string): number {
+  const t = utcOf(day) + h * HOUR;
   const near = 2 * t - wall(t, tz);
   return t - (wall(near, tz) - near);
 }
