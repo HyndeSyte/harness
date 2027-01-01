@@ -134,7 +134,7 @@ describe("his things", () => {
       for (const who of ["me", "cain", "wait"]) for (const end of [undefined, null, "done"]) for (const next of [undefined, null, ...WORDS]) for (const mine of [undefined, null, ...WORDS])
         for (const on of [null, ...[undefined, null, "me", "cain", "wait"].flatMap((w) => WORDS.map((t) => ({ t, ...put("who", w) })))] as ({ who?: string; t: string } | null)[])
           for (const steps of on ? [[{ t: "Look", s: "done" }, { ...on, s: "now" }, { t: "Pay", s: "later" }]] : [undefined, null, []]) {
-            const t = { who, ...put("end", end), ...put("next", next), ...put("mine", mine), ...put("steps", steps) } as unknown as Thing, want = reckoned(who, end, on, next, mine);
+            const t = { who, ...put("end", end), ...put("next", next), ...put("mine", mine), ...put("steps", steps) } as object as Thing, want = reckoned(who, end, on, next, mine);
             n++;
             if (whoOf(t) !== want) wrong.push([t, want, whoOf(t)]);
           }

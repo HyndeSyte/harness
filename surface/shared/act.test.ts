@@ -81,7 +81,7 @@ describe("the mark a step he did keeps", () => {
   test("over a track that moved with a step he did or gave Cain, who has the thing then", () => {
     const steps: Thing["steps"] = [{ t: "Measure it", s: "done" }, { t: "Call a maker", s: "now", who: "me" }, { t: "Hang it", s: "later" }], all: Thing = { ...open, steps, can: "Call them", shows: "all" };
     delete all.mine;   // one with a part of his is never given whole: the next test
-    const after = (t: Thing, act: Act["act"]) => Object.fromEntries(Object.entries({ ...t, ...(actSet(t, { act }, EXAMPLES.today) as { set: object }).set }).filter(([, v]) => v !== null)) as unknown as Thing;
+    const after = (t: Thing, act: Act["act"]) => Object.fromEntries(Object.entries({ ...t, ...(actSet(t, { act }, EXAMPLES.today) as { set: object }).set }).filter(([, v]) => v !== null)) as object as Thing;
     expect("mine" in after({ ...all, mine: "The call" }, "step")).toBe(false);
     expect(whoOf(after({ ...all, mine: "The call" }, "step"))).toBe("cain");
     for (const act of ["step", "take"] as const) {
