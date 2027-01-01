@@ -252,7 +252,8 @@ test("reminders not on at home: a due event is never named", async () => {
   const p = phone();
   p.calendar = await seal(days(AT - MIN, visit(), false), 6);
   await p.keep(days(AT - 2 * MIN));
-  expect([await p.push(), p.memory().on]).toEqual([[EITHER], false]);
+  // No question was asked since, so it was a reminder's: a tap opens his calendar.
+  expect([await p.push(), p.memory().on]).toEqual([[{ ...EITHER, url: "/days" }], false]);
   p.calendar = 503;
   p.asked = null;
   expect(await p.push()).toEqual([EITHER]);

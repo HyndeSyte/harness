@@ -125,12 +125,16 @@ test("what goes up is as the reminders tell it once they have the days, again wh
   const full = { ...last, tz: "" }; full.tz = "x".repeat(DAYS_BYTES_MAX - canonical(full).length); const as = (s.calendar as any).asSealed.bind(s.calendar); w.took = full.made; expect([as(full) === full, as({ ...full, tz: full.tz.slice(14) }).remind]).toEqual([true, true]);
 });
 
-test("asked for now, one that failed goes again at once, and it says whether the site has the newest", async () => {
+test("asked for now, it says whether the site has the newest; one that failed waits for its time, a newer one goes at once", async () => {
   const s = await setup(), one = await s.add(A), real = (s.calendar as any).d.fetch, w = { down: true }; (s.calendar as any).d.fetch = async (...a: unknown[]) => { if (w.down) throw new Error("no answer"); return real(...a); };
-  expect(await s.calendar.now()).toBe(false); s.take(days()); await idle(s.calendar); expect(await s.calendar.now()).toBe(false);
-  w.down = false; await s.calendar.send(); expect(s.w.puts).toHaveLength(0);       // that one waits for its time
-  expect([await s.calendar.now(), await s.open(one), await s.calendar.now(), s.w.puts.length]).toEqual([true, days(), true, 1]);
-  s.calendar.devices(null, []); expect(await s.calendar.now()).toBe(false);
+  expect(await s.calendar.now()).toBe("unknown"); s.take(days()); expect(await s.calendar.now()).toBe("failed");
+  w.down = false; expect([await s.calendar.now(), s.w.puts.length]).toEqual(["failed", 0]);       // that one waits for its time
+  await s.fire(s.calendar); expect([await s.calendar.now(), await s.open(one), await s.calendar.now(), s.w.puts.length]).toEqual(["up", days(), "up", 1]);
+  // Newer days come while one is on its way, and that one fails: they are tried at once, in the same asking.
+  let fail!: () => void; (s.calendar as any).d.fetch = () => new Promise((_, no) => { fail = () => no(new Error("no answer")); });
+  s.take(days("2027-01-05T14:01:00Z")); while (!fail) await Bun.sleep(1); (s.calendar as any).d.fetch = real; s.take(days("2027-01-05T14:02:00Z")); const asked = s.calendar.now(); fail();
+  expect([await asked, await s.open(one)]).toEqual(["up", days("2027-01-05T14:02:00Z")]);
+  s.calendar.devices(null, []); expect(await s.calendar.now()).toBe("unknown");
 });
 
 test("a device he removes drops out at once, with no new post; the last one gone leaves a parcel for none", async () => {

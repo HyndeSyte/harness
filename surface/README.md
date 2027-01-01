@@ -1459,7 +1459,7 @@ A push carries nothing, so the phone works out what it is for and words it, with
   When nothing tells, the vague words show while reminders are on: a look for nothing costs less than a missed
   appointment. With reminders not on as far as this device knows, or none due in days it just fetched: "Cain has something
   for you. Open to see." Words that name no event confirm no reminder, and what he is told of one that no device confirmed
-  says so.
+  says so. A tap on one known to be a reminder's opens the calendar; on any other of these, the question if there is one.
 - **Once with sound.** A push for one this phone showed already puts it in its place with no sound, in the words of now,
   never the old ones. An event moved, in its start or its alert, is told again.
 - **The kept copy keeps the page's rules**: over three days old it is emptied, unopened; a device the site no longer counts

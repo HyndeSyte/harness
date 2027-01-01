@@ -90,7 +90,9 @@ export interface CalendarDeps extends SenderDeps {
   took?: (days: DaysAhead, usual?: number | null) => void; // each set of days taken, for the reminders (reminders.ts), with his usual minutes when they came
   told?: (days: DaysAhead) => DaysAhead;           // these days as his phone words a reminder by; send() when that changes
 }
-const timer = (run: () => void, ms: number) => { const t = setTimeout(run, ms); t.unref(); return () => clearTimeout(t); };
+export const timer = (run: () => void, ms: number) => { const t = setTimeout(run, ms); t.unref(); return () => clearTimeout(t); };
+
+export type Went = "up" | "failed" | "unknown";       // unknown: nobody can tell, as while his devices can't be read
 
 export class SealedSender<B extends { made: string }, D extends SenderDeps = SenderDeps> {
   protected days: B | null = null;                 // what the site should hold: his days ahead, or his open things (life.ts)
@@ -159,10 +161,10 @@ export class SealedSender<B extends { made: string }, D extends SenderDeps = Sen
     if (!this.busy) { this.busy = true; this.last = this.loop(); }
     return this.last;
   }
-  // The same without the wait after a failure. Whether the site holds what it should now; false too when that isn't known.
-  async now(): Promise<boolean> {
-    this.waits = ""; await this.send();
-    try { const w = this.wanted(); return !!this.boxes && w?.key === this.sent; } catch { return false; }
+  // The same, and whether the site holds what it should now. One that failed isn't tried before its time: then it says so at once.
+  async now(): Promise<Went> {
+    await this.send();
+    try { const w = this.boxes && this.wanted(); return !w ? "unknown" : w.key === this.sent ? "up" : "failed"; } catch { return "unknown"; }
   }
   // `busy` ends in the same step as the last look at what is wanted, so no change falls between the two.
   private async loop(): Promise<void> {

@@ -54,7 +54,7 @@ export interface DaysAhead {
   from: string; // the first day in it
   to: string; // the last day in it (included), so the page never calls a day it doesn't hold free
   // When each was last read whole: a moment. null: not read (yet), so the page says that part is missing.
-  // alerts: when his reminder settings were (every `a`). null or left out: they aren't there, and the page says so.
+  // alerts: when his reminder settings were (every `a`). null or left out: they aren't there.
   read: { me: string | null; family: string | null; work: string | null; alerts?: string | null };
   events: DayEvent[]; // by s, then k
   work: [string, string][]; // when work is busy, moments only, oldest first; empty while read.work is null

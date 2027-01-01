@@ -397,7 +397,9 @@ Each event has the minutes your own calendar has for it, of several, the one nea
 count back from when you leave, the event's start less the length of the drive, so 0 minutes means "leave now". A drive
 that begins at another time, as for a flight you are early for, brings one more, your minutes before that drive. An event
 you set to no reminder, an all-day one, and the drives themselves get none. One you changed just now keeps the minutes it had until they
-are read again, and a new one goes by your usual ones until its own are read. Two with the same reminder minute and the same start are
+are read again, and a new one goes by your usual ones until its own are read.
+So a new one can alert you twice, at your usual minutes and again at its own, or once though you set it to none. If its own minute is past when it is read, that alert comes at once.
+Two with the same reminder minute and the same start are
 one reminder. A calendar that Harness couldn't read whole changes nothing: the last whole one stands, and Cain hears after 10 minutes.
 The same goes once one was last read whole over 45 minutes ago, whether or not days still come. If your reminder times can't be read, each
 event keeps the ones it had, on your devices too, and one that is gone has none. With reminders on, a restart of the App loses none: the last read are in
@@ -419,7 +421,8 @@ hasn't been said sent, from half a minute after its time.
 Two alerts come to your phone. "Reminders may still be on": you turned them off, the word above says they were on at your site, and it hasn't
 said otherwise in 2 minutes; another says when it's done. "Your reminders can't be relied on right now": they are on, and the word above
 can't be read or written, so no list goes (after 2 minutes); or for 10 minutes no list was taken and a reminder came due meanwhile, a
-calendar of yours wasn't read whole, an event is new and your reminder times can't be read, or its own aren't read and your usual ones never were (or, 15 minutes after a start, none were read since
+calendar of yours wasn't read whole, an event is new and your reminder times can't be read, or its own aren't read and your usual ones never were, or its own aren't read for 20 minutes
+(the script that reads them may have stopped), or, at once, one that starts within the hour has no minutes at all to go by (or, 15 minutes after a start, none were read since
 and those on disk are missing or over a day old), your choice in the options can't be read, or the site keeps no list. Another says when your site has them again. If the script that sends them fails, it is run again, within minutes and then each hour.
 An error in this part of the App, or a try that hangs, for 10 minutes gets you the same alert, and Cain a line, that one with any choice.
 You get it too after 7 minutes in which your site hasn't said what your phone showed, if a reminder came due in them. A restart of the App
@@ -439,7 +442,7 @@ it can come again. It can also come for one you did see, when a device's word di
 
 Cain gets a line when what should be at your site hasn't been taken for 10 minutes, whatever the reason, with the latest one, and another
 when the site has it as you chose it (not if the App restarted in between). With reminders on he gets it for two more: a new event while your
-reminder times can't be read or your usual ones never were, so that its reminder may be missing or at the wrong time, and, 15 minutes after a start, no calendar with them yet. A line that can't reach him waits and
+reminder times can't be read, your usual ones never were or its own aren't for 20 minutes, so that its reminder may be missing or at the wrong time, and, 15 minutes after a start, no calendar with them yet. A line that can't reach him waits and
 goes again, after a minute and then slower, so one may reach him twice. Past 50 the oldest goes, an outage's beginning only with its
 end, and neither if he may have the beginning already; the log has each. He gets one too, once each time it begins, when the Pi's clock is over
 2 minutes off the site's, when an error of the App's own stops a part of this, and when your own reminder times (your calendar App's page, Your reminder times) come no more: each

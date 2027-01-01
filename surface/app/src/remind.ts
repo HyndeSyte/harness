@@ -110,7 +110,8 @@ const askedNow = async (d: Deps): Promise<number | null> => {
 // - A reminder's push again, all of them shown here already: the last one in its place, in the words of now, with no sound.
 // - The vague words for a reminder that can't be named, and when nothing tells which it is while reminders are on: to miss
 //   an appointment is worse than to look once for nothing. These mark no reminder as shown: which one it was isn't known.
-// - Else words that are true of either: reminders aren't on as far as is known here, or none is due in days fetched now.
+// - Else words that are true of either: reminders aren't on as far as is known here, or none is due in days fetched now. A
+//   push known to be a reminder's opens his calendar all the same.
 export async function decide(d: Deps): Promise<Note[]> {
   const now = d.now(), [dev, was] = await Promise.all([read(d, "this"), read(d, MEMORY)]);
   const id = idOf(dev), box = (dev as Device | null)?.box?.privateKey, mem = memoryOf(was, id);
@@ -134,7 +135,7 @@ export async function decide(d: Deps): Promise<Note[]> {
     const last = open.sort((x, y) => seenAt(y) - seenAt(x)).slice(0, 1).flatMap((x) => word(x, [x]));
     return last.length ? last.map((n) => ({ ...n, quiet: true })) : [VAGUE];
   }
-  return [on && !got?.came ? VAGUE : EITHER];
+  return [kind === "reminder" ? { ...EITHER, url: VAGUE.url } : on && !got?.came ? VAGUE : EITHER];
 }
 
 // Once they are on the screen: each by its name is remembered, so it sounds once, and is owed to the site.
