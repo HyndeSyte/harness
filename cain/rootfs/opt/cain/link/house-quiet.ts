@@ -16,14 +16,14 @@
 // - Nothing here holds or says a reading, a name or a key.
 import { isMoment, momentOf } from "../surface/shared/calendar";
 import { NONE } from "./house";
-import { REFUSED_GAP_MS, REFUSED_MS, type Stray } from "./house-in";
+import { REFUSED_GAP_MS, type Stray } from "./house-in";
 
 export const QUIET_ALARM_MS = 60 * 60_000;
 export const LISTEN_MS = 30 * 60_000;
 export const STEP_MS = 5 * 60_000;
 const MOST_MS = QUIET_ALARM_MS + STEP_MS;
 const WRONG: Record<Stray["what"], string> = { refused: "what your home sends is refused", path: "they go to a wrong path", address: "they come from a wrong address" };
-const SHUT = "Cain's App can't take any right now";
+const SHUT = "Cain's App can't take any";
 export const quietLine = (cause: string) => `The App has taken no readings of his home ${cause}. It tells him that itself, and again when they are back. If he asks, that is why his site shows none as now.`;
 
 export interface QuietDeps {
@@ -46,7 +46,6 @@ export class HouseQuiet {
   private kept: number | null = null;              // how much of both the note has; null: the note is still to be written
   private told = false;                            // raised in this run
   private sure = false;                            // and with an established cause: one raised with a guess is told once more when there is one (notice.sh sends no push then)
-  private shut: number | null = null;              // since when the way in isn't open, by the steady clock
   private ends = false;                            // one was taken, and the alarm's end isn't said yet
   private said = new Set<string>();
   constructor(private d: QuietDeps) {
@@ -61,6 +60,7 @@ export class HouseQuiet {
     const [, at, up] = text.match(/^(\S+)(?: (\d{1,2}))?$/) ?? [];
     if (at && isMoment(at)) this.at = Date.parse(at);
     this.before = this.kept = Math.min(Number(up ?? 0) * 60_000, MOST_MS);
+    if (this.at !== null && up === "0" && !this.told) this.ends = true;   // written as one was taken: the run before may have ended first
   }
   // A post was taken. Never throws, and says nothing yet: Home Assistant waits for its answer.
   heard(): void {
@@ -85,17 +85,17 @@ export class HouseQuiet {
     try {
       if (this.ends) { this.d.clearAlarm(); this.ends = this.told = this.sure = false; }
       const now = this.d.now(), t = this.d.steady(), up = this.waited();
-      this.shut = ready ? null : this.shut ?? t;
       if (this.sure || !this.setUp || (t - this.on < STEP_MS && up < MOST_MS) || up < LISTEN_MS) return;
       if (up < QUIET_ALARM_MS && (this.fed || this.at === null || now - this.at < QUIET_ALARM_MS)) return;
-      // Established is only what goes on steadily: what Home Assistant itself sends and is not taken, or a way in that was shut all along.
-      // All else is a guess, whatever the time: what was seen, two at most (notice.sh cuts at 160), and what sends nothing.
+      // Established is only what Home Assistant itself sends steadily and isn't taken, with the way in open. It can end while the silence goes on,
+      // and is said once, so it says as of when. All else is a guess, a way in that is shut too: what was seen, two at most (notice.sh
+      // cuts at 160), and what sends nothing.
       // notice.sh tells the two apart by their first words, and lets an established cause take a guess's place once.
-      const words = (l: readonly Stray[]) => l.map((s) => WRONG[s.what]), all = this.shut !== null && t - this.shut >= REFUSED_MS && this.shut - this.on <= REFUSED_GAP_MS;
-      const sure = all ? [SHUT] : words(strays.filter((s) => s.what !== "address" && s.steady !== null && t - s.steady <= REFUSED_GAP_MS));
+      const words = (l: readonly Stray[]) => l.map((s) => WRONG[s.what]);
+      const sure = words(strays.filter((s) => ready && s.what !== "address" && s.steady !== null && t - s.steady <= REFUSED_GAP_MS));
       if (this.told && !sure.length) return;
       const seen = [...(ready ? [] : [SHUT]), ...words(strays)].slice(0, 2), first = seen.filter((w) => w === SHUT || w === WRONG.refused);
-      this.d.alarm(`${this.since(now)}. ${sure.length ? `The cause: ${sure.join("; ")}` : `Possible causes: ${[...first, "Home Assistant is off", "its automation is off", ...seen.filter((w) => !first.includes(w))].join("; ")}`}`);
+      this.d.alarm(`${this.since(now)}. ${sure.length ? `The cause as of ${this.say(now)}: ${sure.join("; ")}` : `Possible causes: ${[...first, "Home Assistant is off", "its automation is off", ...seen.filter((w) => !first.includes(w))].join("; ")}`}`);
       this.told = true; this.sure = sure.length > 0;
       if (up > QUIET_ALARM_MS) { this.before -= up - QUIET_ALARM_MS; this.kept = null; this.keep(); }   // the next run has its own first minutes again
     } catch { this.once("couldn't say that his home's readings stopped, or are back. It is tried again each minute"); }
@@ -104,7 +104,10 @@ export class HouseQuiet {
   // A time still to come is from before the clock was set back, so it says nothing.
   private since(now: number): string {
     if (this.at === null || this.at > now) return "for over an hour";
-    const say = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { ...o, timeZone: this.d.tz }).format(this.at ?? now);
-    return `since ${say({ month: "short", day: "numeric" })}, ${say({ hour: "numeric", minute: "2-digit" }).replace(/\s/g, " ")}`;
+    return `since ${this.say(this.at)}`;
+  }
+  private say(at: number): string {
+    const say = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { ...o, timeZone: this.d.tz }).format(at);
+    return `${say({ month: "short", day: "numeric" })}, ${say({ hour: "numeric", minute: "2-digit" }).replace(/\s/g, " ")}`;
   }
 }

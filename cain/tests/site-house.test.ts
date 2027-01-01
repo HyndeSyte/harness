@@ -229,13 +229,14 @@ test("times that go back add nothing, and a silence older than the page goes bac
 });
 
 // The nightly stop of 25 minutes at 3, ten days on end. Home Assistant carries each one's value on, everywhere. Two are dead, one is
-// dead and from the first night on unavailable too, one is live, and four speak once in 13 to 50 hours, or twice in a row. The clock is set back now and then, by up to five
+// dead and from the first night on unavailable too, one is live, four speak once in 13 to 50 hours, or twice in a row,
+// and two that speak each hour or each 20 are unavailable in the stop and a while after. The clock is set back now and then, by up to five
 // hours, in the stop too. What is so is kept beside it: `told`, each time one spoke; `mute`, each silence between two posts that heard it.
 test("ten days with a nightly stop, slow sensors and a clock set back at random: a silence is never drawn as heard, nor what was heard as a silence, over a restart of the App too", async () => {
   for (const seed of [1, 2, 3, 4, 5]) {
     let r = seed * 7919; const rnd = (n: number) => { r = (r * 48271) % 2147483647; return r % n; };
-    const names = ["den_t", "hall_t", "live_t", "gone_t", "slow_a", "slow_b", "slow_c", "slow_d"], x = await setup(JSON.stringify({ v: 1, tz: "UTC", deg: "F", read: names.map((k) => ({ k, name: `Zebra ${k}`, kind: "temp" })) })), d = await x.add(A);
-    const t0 = Math.floor(x.s.now / DAY) * DAY + DAY, died = [t0 + 10 * HOUR, t0 + 20 * HOUR, Infinity, t0 + 6 * HOUR], first = t0 + DAY + 3 * HOUR; let page = x.page, again = false, top = 0, until = 0, backs = 0, posted = 0, checks = 0;
+    const names = ["den_t", "hall_t", "live_t", "gone_t", "slow_a", "slow_b", "slow_c", "slow_d", "away_t", "away_p"], kinds = names.map((k) => (k === "away_p" ? "power" : "temp")), x = await setup(JSON.stringify({ v: 1, tz: "UTC", deg: "F", read: names.map((k, i) => ({ k, name: `Zebra ${k}`, kind: kinds[i] })) })), d = await x.add(A);
+    const t0 = Math.floor(x.s.now / DAY) * DAY + DAY, died = [t0 + 10 * HOUR, t0 + 20 * HOUR, Infinity, t0 + 6 * HOUR], first = t0 + DAY + 3 * HOUR; let page = x.page, again = false, top = 0, until = 0, backs = 0, posted = 0, checks = 0, lag = 0, away = false;
     const told = names.map((): number[] => []), heard = names.map(() => 0), next = names.map((_, i) => (i < 4 ? 0 : t0 + (i - 3) * HOUR)), mute = names.map((): [number, number][] => []), cut = names.map(() => false);
     x.s.now = t0;
     const check = async () => {
@@ -249,8 +250,10 @@ test("ten days with a nightly stop, slow sensors and a clock set back at random:
         if (i === 3 && again) return;                       // its silence is known from the restart on alone
         if (i !== 2 && i < 4) expect([where, v.k, v.silent, v.at, late]).toEqual([where, v.k, true, iso(died[i]), []]);
         if (i === 2) expect([where, !!v.silent, v.qs.filter((w) => w === null).length < 3]).toEqual([where, false, true]);
-        if (i !== 3) expect([where, v.k, v.at]).toEqual([where, v.k, iso(told[i].at(-1)!)]);
+        if (i !== 3 && !(i > 7 && away)) expect([where, v.k, v.at]).toEqual([where, v.k, iso(told[i].at(-1)!)]);
         expect([where, v.k, told[i].filter((at) => at < x.s.now - HOUR && at >= d0 && (day(at) === null || (at >= q0 + QUARTER_MS && q(at) === null))).map(iso)]).toEqual([where, v.k, []]);
+        // Never silent for long, and unavailable for up to 20 minutes after a stop: nothing of it is a gap an hour later.
+        if (i > 7) expect([where, v.k, v.qs.flatMap((w, n) => { const at = q0 + n * QUARTER_MS; return w === null && n && at > t0 + 7 * HOUR && at < x.s.now - HOUR ? [iso(at)] : []; }), v.days.flatMap((w, n) => (w === null && d0 + n * DAY > t0 && d0 + (n + 1) * DAY <= x.s.now ? [n] : []))]).toEqual([where, v.k, [], []]);
         for (const [from, to] of mute[i]) for (let n = Math.floor(from / DAY) * DAY + DAY; n + DAY <= to; n += DAY) expect([where, v.k, iso(n), day(n)]).toEqual([where, v.k, iso(n), null]);
         expect([where, v.k, v.qs.flatMap((w, n) => { const at = q0 + n * QUARTER_MS; return w !== null && mute[i].some(([from, to]) => to - from > 12 * HOUR && at >= from + QUARTER_MS && at + 2 * QUARTER_MS <= to) ? [iso(at)] : []; })]).toEqual([where, v.k, []]);
       });
@@ -258,12 +261,14 @@ test("ten days with a nightly stop, slow sensors and a clock set back at random:
     for (; x.s.now < t0 + 10 * DAY; x.s.now += 5 * MIN) {
       const now = x.s.now, m = (now - t0) % DAY / MIN, stop = now + x.s.back < until || (m >= 180 && m < 205), day = Math.floor((now - t0) / DAY); top = Math.max(top, now);
       if (day === 5 && m === 720 && !again) { again = true; page = restart({ ...x, page }); mute.forEach((l) => l.splice(0)); cut.fill(true); }
-      names.forEach((_, i) => { if (i < 4 ? now <= died[i] : now >= next[i]) { told[i].push(now); if (i > 3) next[i] = now + (rnd(4) ? 13 * 12 + rnd(37 * 12) : 3 + rnd(9)) * 5 * MIN; } });
+      if (m === 180) lag = 205 + rnd(5) * 5;
+      const gone = away; away = m >= 180 && m < lag;
+      names.forEach((_, i) => { if (i < 4 ? now <= died[i] : i < 8 ? now >= next[i] : !away && (gone || now >= next[i])) { told[i].push(now); if (i > 7) next[i] = now + (i === 8 ? 1 : 20) * HOUR; else if (i > 3) next[i] = now + (rnd(4) ? 13 * 12 + rnd(37 * 12) : 3 + rnd(9)) * 5 * MIN; } });
       if (!stop) {
         const asks = day > 1 && now === top && [205, 210, 725, 1430].includes(m), full = { m5: Array(Math.floor((now - pastFrom(now)) / FIVE_MS)).fill(70), day: Array.from({ length: 35 }, (_, i) => [t0 + (day - 34 + i) * DAY, 70, 70, 70]) };
-        x.say(names.flatMap((k, i): Say[] => { const at = told[i].at(-1); return at === undefined ? [] : [[k, "temp", i === 3 && now > first ? null : 70, undefined, at]]; }), page, asks ? Object.fromEntries(names.map((k) => [k, full])) : null);
+        x.say(names.flatMap((k, i): Say[] => { const at = told[i].at(-1); return at === undefined ? [] : [[k, kinds[i], (i === 3 && now > first) || (i > 7 && away) ? null : 70, undefined, at]]; }), page, asks ? Object.fromEntries(names.map((k) => [k, full])) : null);
         const on = now + x.s.back - posted <= 11 * MIN; posted = now + x.s.back;
-        names.forEach((_, i) => { const at = told[i].at(-1) ?? 0; if (i > 3 && at !== heard[i]) { if (on && heard[i] && !cut[i]) mute[i].push([heard[i], at]); heard[i] = at; cut[i] = false; } });
+        names.forEach((_, i) => { const at = told[i].at(-1) ?? 0; if (i > 3 && i < 8 && at !== heard[i]) { if (on && heard[i] && !cut[i]) mute[i].push([heard[i], at]); heard[i] = at; cut[i] = false; } });
         if (asks) await check();
       }
       // Set back: what was said later than it now is, is from no time yet.

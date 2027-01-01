@@ -288,11 +288,11 @@ test("his home's readings stop: from nothing set up, through the App's own door 
   app = start(); run(2); await post(); run(2); expect(w.lines("bot").slice(3)).toEqual(["quiet|Your home's readings are coming to your site again."]);
 }, 120_000);
 test("his home's readings, raised with a guess: an established cause follows once, to his bot alone and with no push", () => {
-  const SEEN = "since Jan 5, 12:20 PM. ", GUESS = `${SEEN}Possible causes: Home Assistant is off; its automation is off`, CAUSE = `${SEEN}The cause: what your home sends is refused`, tell = (w: ReturnType<typeof world>, c: string) => w.run("tell", "site-quiet", c);
+  const SEEN = "since Jan 5, 12:20 PM. ", GUESS = `${SEEN}Possible causes: Home Assistant is off; its automation is off`, CAUSE = `${SEEN}The cause as of Jan 5, 3:05 PM: what your home sends is refused`, tell = (w: ReturnType<typeof world>, c: string) => w.run("tell", "site-quiet", c);
   const w = world(); w.env.NOTICE_HOUR = "12";
   tell(w, GUESS); tell(w, `${GUESS}; they go to a wrong path`);
   const phone = w.lines("ha").length; expect([w.lines("bot").length, w.lines("bot")[0].startsWith("push|"), phone > 0]).toEqual([1, true, true]);
-  tell(w, CAUSE); tell(w, GUESS); tell(w, `${SEEN}The cause: they go to a wrong path`); w.run("tick");
+  tell(w, CAUSE); tell(w, GUESS); tell(w, `${SEEN}The cause as of Jan 5, 3:05 PM: they go to a wrong path`); w.run("tick");
   expect([w.lines("bot").length, w.lines("bot")[1].startsWith("quiet|"), w.lines("bot")[1].includes(CAUSE), w.lines("ha").length]).toEqual([2, true, true, phone]);
   // Held overnight, the one message in the morning has the cause.
   const n = world(); n.env.NOTICE_HOUR = "23"; tell(n, GUESS); tell(n, CAUSE); expect(n.lines("bot")).toEqual([]);
@@ -301,20 +301,21 @@ test("his home's readings, raised with a guess: an established cause follows onc
   const e = world(); e.env.NOTICE_HOUR = "20"; tell(e, GUESS); e.env.NOTICE_HOUR = "23"; tell(e, CAUSE); e.run("clear", "sitequiet"); e.env.NOTICE_HOUR = "10"; e.run("tick");
   expect(e.lines("bot").slice(1)).toEqual(["quiet|Your home's readings are coming to your site again."]);
 }, 120_000);
-test("his home's readings, every order of silence, steady refusals and a restart of the App: two messages at most, and the last names the true cause", async () => {
-  const { HouseQuiet } = await import("../rootfs/opt/cain/link/house-quiet"), MIN = 60_000, what = ["silence", "refused", "restart"] as const;
+test("his home's readings, every order of silence, steady refusals, a way in that is shut and a restart of the App: two messages at most, and the last names the true cause", async () => {
+  const { HouseQuiet } = await import("../rootfs/opt/cain/link/house-quiet"), MIN = 60_000, what = ["silence", "refused", "restart", "shut"] as const;
   for (const a of what) for (const b of what) for (const c of what) for (const hour of ["silence", "odd"] as const) {
+    if (hour === "odd" && [a, b, c].includes("shut")) continue;   // house-quiet.test.ts has more orders
     const w = world({ ha: false }), note = join(w.d, "heard"), s = { at: Date.parse("2027-01-05T14:00:00Z") }; w.env.NOTICE_HOUR = "12";
     const start = () => new HouseQuiet({ now: () => s.at, steady: () => s.at, tz: "America/New_York", log: () => {}, read: () => house.readHouse(note), keep: (t) => writeFileSync(note, t),
       alarm: (cause) => void w.run("tell", "site-quiet", cause), clearAlarm: () => {} });
     // `held`: refused posts that came steadily, as house-in.ts says it; null for some that didn't.
     let app = start(), held: number | null | undefined; app.heard();
-    const run = (n: number, steady = false) => { for (let i = 0; i < n; i++, s.at += MIN) { if (steady && i >= 20) held = s.at; else if (steady) held ??= null; app.look(true, held === undefined ? [] : [{ what: "refused", steady: held }]); } };
+    const run = (n: number, steady = false, open = true) => { for (let i = 0; i < n; i++, s.at += MIN) { if (steady && i >= 20) held = s.at; else if (steady) held ??= null; app.look(open, held === undefined ? [] : [{ what: "refused", steady: held }]); } };
     if (hour === "odd") held = null;
     run(62);
-    for (const e of [a, b, c]) { if (e === "restart") { app = start(); held = undefined; run(7); } else run(25, e === "refused"); }
+    for (const e of [a, b, c]) { if (e === "restart") { app = start(); held = undefined; run(7); } else run(25, e === "refused", e !== "shut"); }
     const said = w.lines("bot"), sure = [a, b, c].includes("refused"), name = [hour, a, b, c].join();
-    expect([name, said.length, said.at(-1)!.includes(sure ? "The cause: what your home sends is refused." : hour === "odd" ? "Possible causes: what your home sends is refused; Home Assistant is off" : "Possible causes: Home Assistant is off")]).toEqual([name, sure ? 2 : 1, true]);
+    expect([name, said.length, said.at(-1)!.replace(/ as of Jan 5, \d+:\d\d [AP]M:/, ":").includes(sure ? "The cause: what your home sends is refused." : hour === "odd" ? "Possible causes: what your home sends is refused; Home Assistant is off" : "Possible causes: Home Assistant is off")]).toEqual([name, sure ? 2 : 1, true]);
   }
 }, 600_000);
 test("each page's alarm knows a removal by its own words alone", () => {

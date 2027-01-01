@@ -215,7 +215,9 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
       const holes = (mine?.holes ?? []).filter(([, end]) => end > post.at - DAYS_SENT * DAY_MS && end <= late), at = mine && mine.at !== null && mine.at <= late ? mine.at : null;
       const s: Spoke = mine && at === mine.at && mine.from <= late ? { ...mine, seen, holes } : { kind, at, from: post.at, seen: post.at, t, gone: false, holes };
       const gone = h?.kind !== kind || !h.said, on = (post.at - s.seen <= REFUSED_GAP_MS && t - s.t <= REFUSED_GAP_MS) || (gone && s.gone);   // posts went on since, or it is gone as before
-      if (gone) { if (!on) { holes.push([s.from, s.seen]); s.from = post.at; } Object.assign(s, { seen: post.at, t, gone }); }
+      // The one place a silence becomes a gap, however it ended: only one long enough that the page said so.
+      const ended = (to: number) => { if (to > s.from && isStale(kind, momentOf(s.from), to)) holes.push([s.from, to]); };
+      if (gone) { if (!on) { ended(s.seen); s.from = post.at; } Object.assign(s, { seen: post.at, t, gone }); }
       spoke.set(k, s);
       if (h?.kind !== kind) continue;
       off--;
@@ -226,9 +228,8 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
       // Each half of its history by itself: one with nothing to show, as when Home Assistant's statistics fail, leaves what is held.
       if (b) past.set(k, { ...(!old || some(quarters(b, frame.q0)) ? b : old), day: (some(daysOf(b, frame.d0, frame.dayOf)) || !old ? b : old).day });
       if (!h.said) continue;
-      // It spoke again. Only a silence long enough that the page said so leaves a gap.
-      const to = h.at > (s.at ?? 0) ? (on ? h.at : Math.min(h.at, s.seen)) : 0, last = Math.max(s.at ?? 0, h.at);
-      if (to > s.from && isStale(kind, momentOf(s.from), to)) holes.push([s.from, to]);
+      if (h.at > (s.at ?? 0)) ended(on ? h.at : Math.min(h.at, s.seen));   // it spoke again
+      const last = Math.max(s.at ?? 0, h.at);
       spoke.set(k, { kind, at: last, from: last, seen: post.at, t, gone, holes });
       if (!isStale(kind, momentOf(h.at), now)) { said.heard = post.at; said.on = this.d.steady(); }
     }

@@ -785,7 +785,7 @@ tell() {   # tell <kind> [cause] [ref]
       if let_in "$1" "$cause" && list_unread "$1" "$c"; then cause="$c"; fi
       # His home's readings, raised with a guess: an established cause takes its place once, to his bot alone and without a
       # push when that had the first (told). No guess takes a place, and nothing takes an established one's.
-      if [ "$1" = site-quiet ] && [[ "$cause" != *". The cause: "* && "$c" = *". The cause: "* ]]; then cause="$c"; discord=0; fi
+      if [ "$1" = site-quiet ] && [[ "$cause" != *". The cause as of "* && "$c" = *". The cause as of "* ]]; then cause="$c"; discord=0; fi
       # The tamper alarm, told again (the probe does so daily while it lasts): his bot hears it again
       # once a day has passed since it last did, as Home Assistant does.
       if [ "$1" = tampered ] && [ "$discord" = 1 ] && [ $(( $(date +%s) - told )) -ge "$DAY" ]; then discord=0; fi
