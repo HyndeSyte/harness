@@ -373,9 +373,36 @@ describe("his workouts, beside the list", () => {
     expect(got.moves).toEqual(read);
     expect(movesProblem(got.moves)).toBeNull();
   });
+  test("one with no minutes, or too many to be true, keeps its day and loses only its minutes", async () => {
+    const { pi, one, inbox, boxes } = await set();
+    const days = ["2027-01-06", "2027-01-05", "2027-01-04", "2027-01-03", "2027-01-02"];
+    const sent = moves({ did: [0, 301, 300, -5, 12.5].map((m, i) => ({ d: days[i], n: "A", m })) });
+    const got = (await openLife(one.privateKey, inbox, DEV, await sealLife(pi.privateKey, life({ moves: sent }), boxes, N))) as Life;
+    expect(got.moves).toEqual(moves({ did: days.map((d, i) => ({ d, n: "A", ...(i === 2 && { m: 300 }) })) }));
+  });
+  test("a list too long loses his oldest workouts first, and a thing of his only once none is left", () => {
+    const many = moves({ did: Array.from({ length: 200 }, (_, i) => ({ d: new Date(Date.UTC(2027, 0, 7 - i)).toISOString().slice(0, 10), n: "A", m: 41 })) });
+    const full = (i: number) => thing({ k: key(i), about: "\u{1F993}".repeat(160), can: "\u{1F993}".repeat(160) });
+    const bare = fitLife(life({ things: Array.from({ length: 300 }, (_, i) => full(i)) }));
+    const fits = { ...bare, things: bare.things.slice(1) }; // room for some of them, not all
+    const out = fitLife({ ...fits, moves: many });
+    expect([lifeProblem(out), out.things, out.more]).toEqual([null, fits.things, fits.more]);
+    const kept = out.moves!.did;
+    expect(kept.length).toBeGreaterThan(0);
+    expect(kept.length).toBeLessThan(200);
+    expect(kept).toEqual(many.did.slice(0, kept.length));
+    expect(lifeProblem({ ...out, moves: { ...many, did: many.did.slice(0, kept.length + 1) } })).toStartWith("things: over");
+    // No room for one: no history, which isn't an empty one.
+    const none = fitLife({ ...bare, things: [...bare.things, full(999)], moves: many });
+    expect([lifeProblem(none), "moves" in none, none.things.length]).toEqual([null, false, bare.things.length]);
+    // Too many things, with room in bytes: they take no workout with them.
+    const short = Array.from({ length: THINGS_MAX + 1 }, (_, i) => ({ k: key(i), t: "Zebra", a: "farm", who: "me", when: "month" }) as Thing);
+    const count = fitLife(life({ things: short, moves: many }));
+    expect([count.things.length, count.moves]).toEqual([THINGS_MAX, many]);
+  });
   test("bad ones are named by place, left out, and never cost him the list", async () => {
     const { pi, one, inbox, boxes } = await set();
-    const bad: [string, unknown][] = [["not what", "zebra"], ["whole:", moves({ whole: "zebra" })], ["next:", moves({ next: 7 })], ["did:", moves({ did: Array(201).fill({ d: "2027-01-06", n: "A" }) })], ["did[0]: n:", did({ n: 7 })], ["did[0]: n:", did({ n: undefined })], ["did[0]: d:", did({ d: "zebra" })], ["did[0]: m:", did({ m: 4256 })], ["did[0]: m:", did({ m: 0 })], ["did[0]: part:", did({ part: false })]];
+    const bad: [string, unknown][] = [["not what", "zebra"], ["whole:", moves({ whole: "zebra" })], ["next:", moves({ next: 7 })], ["did:", moves({ did: Array(201).fill({ d: "2027-01-06", n: "A" }) })], ["did[0]: n:", did({ n: 7 })], ["did[0]: n:", did({ n: undefined })], ["did[0]: d:", did({ d: "zebra" })], ["did[0]: m:", did({ m: "41" })], ["did[0]: part:", did({ part: false })]];
     for (const [where, m] of bad) {
       expect(movesProblem(m)).toStartWith(where);
       let left: string[] = [];

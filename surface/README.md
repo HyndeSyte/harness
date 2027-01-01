@@ -1990,7 +1990,8 @@ its own. What always holds:
   (`whoOf`): home sends it that way, and names one that says otherwise to whoever writes the list. When it is his and no
   next step is written, home sends that step's words as `next`, so he can say he did it. The record itself stays as it was.
   Its buttons are drawn under the step that is on, so what ends all of it always stands apart under "The whole thing", whoever has it, and no row says Done of it.
-- A list too long leaves the least pressing home, counted (`fitLife`): what has ended, then put away, then the farthest off.
+- A list too long leaves the least pressing home (`fitLife`): his oldest workouts first, then, counted, what has ended, then
+  put away, then the farthest off.
 - Text may hold money and days. A link, an email address or a hidden character is refused. A street address isn't
   something a check can tell from other words, so whoever writes a thing leaves it out.
 - `shows` is the writer's mark for what may be seen while the page is locked: `all` says no amount of money is anywhere in

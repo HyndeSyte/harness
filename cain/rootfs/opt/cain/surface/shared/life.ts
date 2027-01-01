@@ -163,7 +163,7 @@ const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE, shows:
 export const DUTY_FIELDS: readonly string[] = Object.keys(DUTY);
 const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more", "acts"] as const;
 const NAME: Rule = [(v) => typeof v === "string", "not a name"]; // one it doesn't know is no fault: see knownMoves
-const DID = { d: DAY, n: NAME, m: [(v) => Number.isSafeInteger(v) && (v as number) > 0 && (v as number) <= 300, "not a count of minutes up to 300"], part: TRUE } satisfies Record<keyof Did, Rule>;
+const DID = { d: DAY, n: NAME, m: [(v) => typeof v === "number", "not a number"], part: TRUE } satisfies Record<keyof Did, Rule>;
 const MOVE = { whole: DAY, next: NAME, did: [(v) => Array.isArray(v) && v.length <= DID_MAX, `not at most ${DID_MAX}`] } satisfies Record<keyof Moves, Rule>;
 
 function fieldsProblem(o: unknown, rules: Rules, needs: readonly string[]): string | null {
@@ -275,10 +275,13 @@ function knownThing(v: unknown): unknown {
   const c = pick(t.choice, Object.keys(CHOICE));
   return { ...t, choice: has(c, "opts") ? { ...c, opts: each(c.opts, (o) => pick(o, Object.keys(OPTION))) } : c };
 }
-// A kind this side doesn't know is "other", and a next one it doesn't know isn't said. Both when it is sealed and when it is opened.
+// A kind this side doesn't know is "other", minutes that can't be true are left out, and a next one it doesn't know isn't said. All when it is sealed and when it is opened.
 function knownMoves(v: Moves): Moves {
   const { next, ...m } = pick(v, Object.keys(MOVE)) as Moves;
-  const did = m.did.map((x) => ({ ...(pick(x, Object.keys(DID)) as Did), n: MOVES.includes(x.n) ? x.n : ("other" as const) }));
+  const did = m.did.map((x) => {
+    const { m: min, ...y } = pick(x, Object.keys(DID)) as Did;
+    return { ...y, n: MOVES.includes(x.n) ? x.n : ("other" as const), ...(Number.isSafeInteger(min) && min! > 0 && min! <= 300 && { m: min }) };
+  });
   return { ...m, ...(next && ROUND.includes(next) && { next }), did };
 }
 const known = (d: object) => {
@@ -353,7 +356,7 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
 }
 const addMore = (more: number, n: number) => (Number.isSafeInteger(more) && more >= 0 ? Math.min(LIFE_MORE_MAX, more + n) : more);
 
-// What stays home first when the list is too long: what has ended, the oldest first, then by when it is for, the farthest
+// What stays home first when the list is too long: his workouts, the oldest first, then what has ended, the oldest first, then by when it is for, the farthest
 // first, and at one `when` those with no last day before those with one.
 const LEAST = ["parked", "none", "later", "month", "week", "now"];
 const press = (t: Thing) => (t.ended ? `0 ${t.ended}` : `1 ${LEAST.indexOf(t.when)} ${t.by ? 99_999_999 - Number(t.by.replaceAll("-", "")) : "0"}`);
@@ -361,12 +364,19 @@ export function fitLife(d: Life): Life {
   const byLeast = d.things.map((t, i) => ({ i, p: press(t), n: bodyBytes(knownThing(t)).length + 1 })).sort((a, b) => (a.p < b.p ? -1 : a.p > b.p ? 1 : b.i - a.i));
   let size = bodyBytes(known(d)).length;
   const out = new Set<number>(), longer = () => String(addMore(d.more, out.size)).length - String(d.more).length; // the count itself grows
+  const { moves, ...rest } = d;
+  const did = moves && !movesProblem(moves) ? [...knownMoves(moves).did] : [], had = did.length;
   for (const { i, n } of byLeast) {
-    if (d.things.length - out.size <= THINGS_MAX && size + longer() <= LIFE_BYTES_MAX) break;
+    if (d.things.length - out.size <= THINGS_MAX) {
+      while (did.length && size + longer() > LIFE_BYTES_MAX) size -= bodyBytes(did.pop()!).length + 1;
+      if (size + longer() <= LIFE_BYTES_MAX) break;
+    }
     out.add(i);
     size -= n;
   }
-  return out.size ? { ...d, things: d.things.filter((_, i) => !out.has(i)), more: addMore(d.more, out.size) } : d;
+  // With none left there is no history here, which isn't an empty one.
+  const fit: Life = did.length === had ? d : did.length ? { ...d, moves: { ...moves!, did } } : rest;
+  return out.size ? { ...fit, things: d.things.filter((_, i) => !out.has(i)), more: addMore(d.more, out.size) } : fit;
 }
 
 // The words that may grow. One this page doesn't know yet, in the shape of a word, is a newer home's, no fault.
