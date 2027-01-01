@@ -18,7 +18,7 @@
 // A thing says only what the record says. A day is given only when the record has it: `by` is a real last day unless
 // `guess` says it is not. A field with nothing behind it is left out, and the page says so in words, never a stand-in.
 import { isPlainObject } from "./canonical";
-import { knownMoney, type Money, moneyProblem } from "./money";
+import { knownMoney, type Money, moneyProblem, unplaced } from "./money";
 import { isText, read, spaced } from "./plain";
 import { bodyBytes, dayAt, isDay, isMoment, open, seal, type Road, type Sealed } from "./sealed";
 
@@ -438,8 +438,9 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
   const { money, ...bare } = d, list: Life = { ...bare, things, duties, more: addMore(d.more, d.things.length - things.length + d.duties.length - duties.length) };
   if ((money ?? null) === null) return { list, left, odd };
   // His money takes only the room that all else leaves, and goes whole or not at all: half of it would be a wrong sum.
+  // A coming charge alone is in no sum: one that can't be placed is told here, and knownMoney leaves it out and counts it.
   const off = moneyProblem(money) ?? (bodyBytes(known({ ...fitLife(list), money })).length > LIFE_BYTES_MAX ? "no room for it beside his things" : null);
-  if (off) left.push(`money: ${off}`);
+  left.push(...(off ? [off] : unplaced(money!)).map((w) => `money: ${w}`));
   return { list: { ...list, ...(off ? { moneyOff: true } : { money }) }, left, odd };
 }
 const addMore = (more: number, n: number) => (Number.isSafeInteger(more) && more >= 0 ? Math.min(LIFE_MORE_MAX, more + n) : more);

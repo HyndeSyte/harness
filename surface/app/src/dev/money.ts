@@ -20,7 +20,7 @@ export function makeMoney(on: (n: number) => string): Money {
       { t: "Sample car loan", balance: 7400, on: on(-15), rate: 5, pays: 310.55, sure: "seen", history: [{ on: on(-75), balance: 7950 }, { on: on(-15), balance: 7400 }] },
       { t: "Sample card", balance: 2100, on: on(-80), pays: 90, sure: "seen" }, { t: "Sample fence loan", balance: 900, on: on(-30), sure: "guess" },
     ],
-    coming: [{ t: "Sample car cover, half a year", amount: 612.4, on: on(24), of: "Sample car cover" }, { t: "Sample card, this month", amount: 260, on: on(19), of: "Sample card payment", holds: true }],
+    coming: [{ t: "Sample car cover, half a year", amount: 612.4, on: on(24), of: "Sample car cover", turn: on(25) }, { t: "Sample card, this month", amount: 260, on: on(19), of: "Sample card payment", turn: on(19), holds: true }],
     missing: ["No paper shows what groceries cost.", "The sample card's rate isn't on its mail."],
   };
 }

@@ -216,15 +216,20 @@ function Ahead({ m, today }: { m: Money; today: string }) {
           {none === 1 ? "One bill isn't in this, since no paper shows when it is next due." : `${none} bills aren't in this, since no paper shows when they are next due.`}
         </Say>
       ) : null}
+      {m.unplaced ? (
+        <Say as="quiet" color={look.mute} style={styles.under} testID="unplaced">
+          {m.unplaced === 1 ? "One charge can't be placed, so it isn't in this. If it paid a bill, that bill may still show here as due." : `${m.unplaced} charges can't be placed, so they aren't in this. A bill one of them paid may still show here as due.`}
+        </Say>
+      ) : null}
     </View>
   );
 }
 
-// His balance over its days, from its lowest to its highest: the words beside it say by how much.
+// His balance over its days, from its lowest to its highest, and flat when those are less than a dollar apart: the words beside it say by how much.
 function Going({ history, width }: { history: readonly Point[]; width: number }) {
   const look = useLook(), points = [...history].sort((x, y) => x.on.localeCompare(y.on));
   const H = 34, t = points.map((p) => Date.parse(p.on)), v = points.map((p) => p.balance), low = Math.min(...v), span = Math.max(...v) - low;
-  const xy = points.map((_, i) => [4 + ((t[i]! - t[0]!) / (t.at(-1)! - t[0]! || 1)) * (width - 8), span ? 4 + (1 - (v[i]! - low) / span) * (H - 8) : H / 2] as const);
+  const xy = points.map((_, i) => [4 + ((t[i]! - t[0]!) / (t.at(-1)! - t[0]! || 1)) * (width - 8), span > 0.995 ? 4 + (1 - (v[i]! - low) / span) * (H - 8) : H / 2] as const);
   return (
     <View {...quiet} style={styles.trace} testID="trace">
       <Svg width={width} height={H}>
