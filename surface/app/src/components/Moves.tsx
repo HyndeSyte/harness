@@ -26,6 +26,7 @@ export function MoveButtons({ band }: { band?: boolean }) {
 
 // One quiet row: Start and Short, or that one is done. While this site has no address for his training app there is
 // nothing to start, so the row is there only once one is done.
+export const rowShown = (moves: Moves | undefined, today: string) => !!(toldOf(moves, today).today || trainLink("next"));
 export function MoveRow({ moves, days, today, now, onPress }: { moves?: Moves; days: DaysAhead | null; today: string; now: Date; onPress: () => void }) {
   const look = useLook();
   const told = toldOf(moves, today);

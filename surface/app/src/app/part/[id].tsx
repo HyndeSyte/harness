@@ -6,7 +6,7 @@ import { cap, todayAt } from "../../calendar";
 import { Block, Dot, Jobs, Key, Row } from "../../components/Lane";
 import { LockedBlock, LockedPage, LockedSums } from "../../components/Lock";
 import { MoveButtons, MoveLog, moveSub } from "../../components/Moves";
-import { NoList, NoListBlock, OldList } from "../../components/NoList";
+import { NoList, NoListBlock, NoListNote, OldList } from "../../components/NoList";
 import { Head, OpenRow, Page, useContent } from "../../components/Page";
 import { Say } from "../../components/Say";
 import { useNow } from "../../data";
@@ -35,6 +35,8 @@ export default function Part() {
     const medical = lane && partHead(lane);
     return (
       <Page finding={AREA_NAMES.health} sub={moveSub(moves, day)} act={<MoveButtons band />} testID="part">
+        {/* What is wrong with the list is wrong with his workouts too, locked or open. */}
+        {live.body ? <OldList live={live} body={live.body} now={now} /> : lock !== "open" ? <NoListNote live={live} name="Opening" /> : null}
         <MoveLog moves={moves} gone={live.state !== "opening"} today={day} />
         {/* Nothing under this name can be said until this device's keys are read. */}
         {unread ? null : (
@@ -49,7 +51,6 @@ export default function Part() {
                 <Say as="quiet" color={look.mute} testID="medical-head">
                   {`${cap(medical!.finding.slice(lane.name.length + 2))}. ${medical!.sub}`}
                 </Say>
-                <OldList live={live} body={live.body} now={now} />
                 <Whole key={lane.a} lane={lane} money={null} short={[...things.filter((t) => t.a === lane.a), ...lane.duties]} today={day} />
               </>
             )}

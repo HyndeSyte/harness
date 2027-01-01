@@ -47,6 +47,9 @@ export function NoListBlock(a: Without) {
     </View>
   );
 }
+// The same where the rest of a page stands without the list: why there is none, and while it is only on its way, no more than
+// its one line of trouble.
+export const NoListNote = (a: Without) => (a.live.state === "opening" || a.live.state === "none" ? without(a).note : <NoListBlock {...a} />);
 function without({ live, name, words = LIST }: Without) {
   const { state, reason, offline } = live;
   const missed = reason && reason !== "signin" ? words.missed[reason] : null;

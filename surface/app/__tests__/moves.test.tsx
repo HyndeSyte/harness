@@ -88,6 +88,33 @@ test("one he didn't finish isn't a workout done: Start and Short stay, and the h
   expect(screen.queryByTestId("move-week")).toBeNull();
   expect(text("did-0")).toBe("TodayHinge and press, part done, 12 minutes");
 });
+test("signed out, locked too, his page says so with the way back in, over a list it has or none", () => {
+  for (const body of [{ ...makeLife(now), moves: moves() }, null]) {
+    page(body, { state: body ? "open" : "none", reason: "signin" });
+    expect(screen.getByTestId("locked")).toBeTruthy();
+    expect(text("note")).toMatch(/^Your sign-in ran out\..*Sign in again$/);
+    cleanup();
+  }
+});
+test("locked, a load that failed says why, with Try again, and never that it is still loading", () => {
+  const refresh = jest.fn(async () => {});
+  page(null, { state: "none", offline: true, refresh });
+  expect(screen.getByTestId("locked")).toBeTruthy();
+  expect(text("move-none")).toBe("Workout history isn't available");
+  expect(text("note")).toMatch(/Try again$/);
+  act(() => void fireEvent.click(screen.getByTestId("note-act")));
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
+test("locked, a removed device or a wrong clock is told why there is no list, and one still coming says nothing yet", () => {
+  for (const [state, why] of [["removed", "This device was removed"], ["clock", "This device's date or time is wrong"]] as const) {
+    page(null, { state });
+    expect(screen.getByTestId("locked")).toBeTruthy();
+    expect(text("no-list")).toContain(why);
+    cleanup();
+  }
+  page(null, { state: "opening" });
+  expect(screen.queryByTestId("no-list")).toBeNull();
+});
 test("an aerobic one is a workout by its own name, in the week's line, the history and Today's row", () => {
   const m = moves({ did: [{ d: TODAY, n: "aerobic", m: 30 }] });
   page({ ...makeLife(now), moves: m });
@@ -155,6 +182,18 @@ test("an old copy says its day, one from a day not come says it isn't known, and
   page({ ...makeLife(now), moves: moves({ whole: "2027-01-06" }) });
   expect(text("move-history")).toBe("History");
   expect(screen.getByText("How new it is isn't known")).toBeTruthy();
+});
+test("a copy nine days old: the row and the page offer a start, say nothing of today or this week, and the history says its day", () => {
+  const old = moves({ whole: "2026-12-27", did: [{ d: "2026-12-27", n: "A", m: 41 }, { d: "2026-12-25", n: "C", part: true }] });
+  row(old);
+  expect(text("move-open")).toBe("Workout");
+  expect(screen.getByTestId("move-start")).toBeTruthy();
+  cleanup();
+  page({ ...makeLife(now), moves: old });
+  expect(screen.queryByTestId("move-week")).toBeNull();
+  expect(text("move-history")).toBe("History as of December 27, 2026");
+  expect(text("did-0")).toBe("Sunday, December 27, 2026Squat and pull, 41 minutes");
+  expect(document.body.textContent).not.toMatch(/done today|workout done|this week|as of (tues|mon)day/i);
 });
 test("signed out is no history on its way either", () => {
   page(null, { state: "none", reason: "signin" });

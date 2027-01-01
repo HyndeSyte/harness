@@ -251,14 +251,14 @@ describe("honest words", () => {
 
 describe("tiles", () => {
   test("the nine areas, in their fixed order", () =>
-    expect(AREA_LIST.map((a) => a.name)).toEqual(["Farm", "Family", "Home", "Money", "Health", "Vehicles", "Outdoors", "Dry dock", "Everything else"]));
+    expect(AREA_LIST.map((a) => a.name)).toEqual(["Farm", "Family", "Home", "Money", "Health and fitness", "Vehicles", "Outdoors", "Dry dock", "Everything else"]));
   test("each tile's line and spoken label", () => {
     expect(AREA_LIST.map((a) => tileLabel(fx, a.id))).toEqual([
       "Farm, nothing open",
       "Family, nothing open",
       "Home, Pick a paint colour for the hall",
       "Money, nothing open",
-      "Health, locked",
+      "Health and fitness, locked",
       "Vehicles, Roof rack for the car",
       "Outdoors, needs you",
       "Dry dock, 38 fixes, 2 you asked for",

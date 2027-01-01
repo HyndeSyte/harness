@@ -179,6 +179,10 @@ export class SiteStore {
   get lifeForPath() { return join(this.dir, "life-for.json"); }
   lifeFor(): CalendarKept | null { return this.parcelFor(this.lifeForPath); }
   saveLifeFor(k: CalendarKept): void { writeSecret(this.lifeForPath, JSON.stringify(k)); }
+  // Written once the site took a list with his workouts in it (life.ts), and never removed: from then on a log that is gone is a fault.
+  get movesSentPath() { return join(this.dir, "moves-sent"); }
+  movesSent(): boolean { return existsSync(this.movesSentPath); }
+  markMovesSent(at: number): void { writeSecret(this.movesSentPath, new Date(at).toISOString()); }
   private parcelFor(path: string): CalendarKept | null {
     if (!existsSync(path)) return { for: [], n: 0, at: "" };
     const f = readJson<any>(path, null);
