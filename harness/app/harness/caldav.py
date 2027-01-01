@@ -306,10 +306,15 @@ _SEEN = frozenset({"SUMMARY", "DTSTART", "DTEND", "DURATION", "LOCATION", "DESCR
 
 def reads_as(ics: str, read: str) -> bool:
     """The same event to him: every event in it has the title, start, end, place, notes and repeats of the one
-    read before, however the server wrote them. An empty line is as good as none."""
+    read before, however the server wrote them, and is cancelled only if that one was. An empty line is as good as
+    none."""
     def seen(text: str) -> dict[tuple, set[str]]:
-        return {key: {x for x in said if x.partition(":")[2] and x.partition(":")[0].partition(";")[0] in _SEEN}
-                for key, (said, _) in _events_said(text).items()}
+        out = {}
+        for key, (said, _) in _events_said(text).items():
+            lines = [(x, x.partition(":")[0].partition(";")[0], x.partition(":")[2]) for x in said]
+            out[key] = {x for x, name, value in lines if value and name in _SEEN} | {
+                "cancelled" for _, name, value in lines if name == "STATUS" and value.strip().upper() == "CANCELLED"}
+        return out
     then = seen(read)
     return bool(then) and seen(ics) == then
 
