@@ -41,7 +41,7 @@ test("one that isn't his move is said under it with who has it, and never twice 
   const things = [his, cains, pill, of({ k: "d", danger: true, end: "done", ended: today })];
   const asked = needs({ things, today });
   expect(asked.map((n) => n.ref)).toEqual(["a"]);
-  expect(risks(things, asked, today)).toEqual([{ k: "c", title: "Fix the gate", line: "Cain has it" }, { k: "h", title: "Something private", line: "Waiting on The doctor" }]);
+  expect(risks(things, asked, today)).toEqual([{ k: "c", title: "Fix the gate", line: "Cain has it" }, { k: "h", title: "Something private", line: "Waiting on someone else" }]);
   expect(risks([hidden(pill)], [], today)).toEqual([{ k: "h", title: "Something private", line: "Waiting on someone else" }]);
 });
 

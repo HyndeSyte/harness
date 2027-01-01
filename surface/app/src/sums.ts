@@ -45,8 +45,9 @@ export function hidden(t: One, cut: Cut = "shut"): One {
   return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who: whoOf(t), row, when, by, guess, back, moved, on, end, ended, danger, told: told === true || undefined, bare: isBare(t) || undefined, big: (!!t.steps && a !== "health") || undefined, decideBy, cut };
 }
 // What could hurt someone and isn't asked of him above: who has it now. It is said and never counted, since it isn't his move.
+// Of health and money neither its name nor who it waits on is said here, whatever its mark says.
 export const risks = (things: readonly One[], asked: readonly Need[], today: string): { k: string; title: string; line: string }[] =>
-  things.filter((t) => dangerLine(t) && !asked.some((n) => n.ref === (n.from === "private" ? t.a : t.k) && pressing(t, today))).map((t) => ({ k: t.k, title: isPrivate(t.a) ? NO_NAME[t.a] : t.t, line: turnLine(t, today) }));
+  things.filter((t) => dangerLine(t) && !asked.some((n) => n.ref === (n.from === "private" ? t.a : t.k) && pressing(t, today))).map((t) => ({ k: t.k, title: isPrivate(t.a) ? NO_NAME[t.a] : t.t, line: turnLine(isPrivate(t.a) ? { ...t, whom: undefined } : t, today) }));
 // `sure` is a yes or no, and the page says "none confirmed yet" without it.
 export type Job = Duty & { cut?: Cut };
 export function hiddenDuty(d: Duty, cut: Cut = "shut"): Job {

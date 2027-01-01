@@ -1,7 +1,8 @@
 // What needs him, as one page: Cain's own page shows the first few with the rest of it under them, and Needs you shows every
 // one. The finding counts them, so nothing under it counts them again. Cain's questions are first. While the lock is shut they
 // are one box with the way to open it, and nothing of them is drawn. Under them is what needs him from his own list and his
-// mail (src/needs-live.ts): with that list here the older rows' things to do are not shown, so no thing is there twice.
+// mail (src/needs-live.ts): with that list here an older row is shown only where no thing there stands for it, so nothing of his
+// is there twice, or left out.
 import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
 import { View } from "react-native";
@@ -30,7 +31,7 @@ const NO_ASKS = "Cain has no questions.";
 // first: how many it shows, with one row to the rest; none given is every one. beside: under them, or to their right on a desktop.
 export function AsksPage({ first, beside, testID }: { first?: number; beside?: (board: Board, now: Date) => ReactNode; testID: string }) {
   const look = useLook();
-  const { state, things, today, unlocked: open, rows: live, more, listed, count, unchecked, about, finding: needed } = useNeeds();
+  const { state, things, today, unlocked: open, rows: live, more, old, joined, listed, count, unchecked, about, finding: needed } = useNeeds();
   const { board, condition, reason, now, refresh, refreshing } = state;
   const goThing = useGoThing();
   const goNeed = useGoNeed(things);
@@ -41,7 +42,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
   // Without a question of Cain's it is a thing to do. Cain's page only counts those, in a row that leads to Needs you, which
   // names them all.
   const asked = all.filter((i) => board?.asks?.[i.id]);
-  const older = things || first ? asked : all;
+  const older = things ? old : first ? asked : all;
   const kept = things ? 0 : all.length - older.length;
   const total = live.length + more + older.length;
   const shut = open ? 0 : total - more; // what opening the lock shows; its box sets a new device up, and with none of them the page does
@@ -49,7 +50,10 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
   const todo = open ? older.slice(0, first && first - rows.length) : [];
   const mine = things ? listed.filter((n) => n.from !== "ask") : [];
   const few = first ? mine.slice(0, Math.max(0, first - (open ? rows.length + todo.length : total ? 1 : 0))) : mine;
+  // What isn't shown: how much of it Needs you has, and with none of that, what is only in Discord.
+  const afar = first && open ? more : 0;
   const rest = (first && open ? total - rows.length - todo.length : 0) + counted(mine) - counted(few);
+  const restLine = rest === afar ? shareLine(more, things ? count : total) : `${rest} more`;
   useSaw(rows.map(askId));
   const trouble = notice(condition, reason, board?.madeAt ?? null, now);
   const signin = trouble?.action === "signin";
@@ -57,7 +61,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
   const asks = board ? (
     <View testID="asks">
       <AnswerBlock rows={live} results={board.answers} now={now} gapBelow clear={!first} setup={open || !total} locked={!open && !total} to="Set this device up once to answer here." />
-      {open ? null : <LockedAsks told named={!!things || !!first} rows={live} older={older.length} more={more} dm={board.dmLink} />}
+      {open ? null : <LockedAsks told named={older.every((i) => board.asks?.[i.id]) && (!!things || !!first)} rows={live} older={older.length} more={more} dm={board.dmLink} />}
       {rows.map((w) => (
         <WaitCard key={w.link} wait={w} now={now} results={board.answers} />
       ))}
@@ -67,7 +71,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
       ))}
     </View>
   ) : null;
-  const wait = things && !first ? canWait(lanes(things, [], today), today) : null;
+  const wait = things && !first ? canWait(lanes(things, [], today), today, joined) : null;
   const his = (
     <View testID="his">
       {things && unchecked && condition !== "loading" ? (
@@ -80,7 +84,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
       ))}
       {open || shut ? null : <LockedRows n={few.filter((n) => n.from === "private" || things?.some((t) => t.k === n.ref && isShut(t))).length} />}
       {wait ? <OpenRow name={wait} last onPress={() => router.push("/load")} testID="can-wait" /> : null}
-      {rest > 0 ? <OpenRow name={rest === more ? shareLine(more, things ? count : total) : `${rest} more`} label={rest === more ? shareLine(more, things ? count : total) : `${rest} more that need you`} last onPress={() => router.push("/needs-you")} testID="show-all" /> : null}
+      {rest > 0 ? <OpenRow name={restLine} label={rest === afar ? restLine : `${restLine} that need you`} last onPress={() => router.push("/needs-you")} testID="show-all" /> : null}
     </View>
   );
   const todos = kept ? <OpenRow name="Your to-dos with Cain" line={`${kept}`} label={`Your to-dos with Cain, ${kept}`} last onPress={() => router.push("/needs-you")} testID="todos-row" /> : null;

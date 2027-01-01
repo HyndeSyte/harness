@@ -234,7 +234,7 @@ describe("the page", () => {
   test("three, then the rest behind one line, no day of money's in it, and all of them on one tap", () => {
     show(daysOf([]), { life: makeLife(now) });
     expect(screen.getAllByTestId(/^need-(thing|ask|private)-[^-]+$/)).toHaveLength(3);
-    expect(text("more")).toBe("Two more");
+    expect(text("more")).toBe("Three more"); // One of them is a row of the board no thing is tied to.
     act(() => void fireEvent.click(screen.getByTestId("more")));
     expect(screen.getAllByTestId(/^need-(thing|ask|private)-[^-]+$/).length).toBeGreaterThan(3);
     expect(text("more")).toBe("Show fewer");
@@ -249,6 +249,8 @@ describe("the page", () => {
     expect(has("rest")).toBe(false);
     show(daysOf([]), { life: { ...life, things: [] } });
     expect(text("rest")).toBe("Nothing is late if you rest.");
+    show(daysOf([]), { life: { ...life, things: [{ k: "r", t: "Fix the gate", a: "farm", who: "cain", when: "now", danger: true }] } });
+    expect([has("risks"), has("rest")]).toEqual([true, false]);
     // With no list of his here, it can't know that nothing is late.
     show(daysOf([]));
     expect(has("rest")).toBe(false);
