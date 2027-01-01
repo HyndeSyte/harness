@@ -29,10 +29,31 @@ export interface Debt extends Point {
   history?: Point[];  // oldest first, the balance itself last
   note?: string;
 }
-// One known charge on one day. `of` is the bill it is, so the two are one; `holds` as on a bill: a card that is a bill is
-// named, so no card's payment is there twice.
+// One known charge on one day. `of` is the bill it is, so the two are one, and it can't be left out where the charge may be one
+// of the bills: by its name, by its day and amount, or as any card (`holds`) once one is a bill.
 export interface Coming { t: string; amount: number; on: string; of?: string; holds?: true }
 export interface Money { at: string; in: Pay[]; bills: Bill[]; owed: Debt[]; coming: Coming[]; missing: string[] }
+
+// The next day a bill is due, today or later, by plain counting on from the one its paper names, or from a monthly one's `day`;
+// n: that many turns after it. null: no paper tells it.
+export function nextDue(b: Bill, today: string, n = 0): string | null {
+  if (!b.next && !(b.day && b.per === "month")) return null;
+  const first = b.next ?? today, [y, mo, d] = first.split("-").map(Number), day = b.day ?? d!;
+  const inMonth = (k: number) => {
+    const at = new Date(Date.UTC(y!, mo! - 1 + k, 1));
+    const last = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 0)).getUTCDate();
+    return `${at.toISOString().slice(0, 8)}${String(Math.min(day, last)).padStart(2, "0")}`;
+  };
+  const off = (k: number) => Math.abs(Date.parse(inMonth(k)) - Date.parse(first));
+  // March 1 for a bill of the 31st is February's, so the one after it is March 31.
+  const [base] = [0, -1, 1].sort((x, z) => off(x) - off(z));
+  const on = (k: number) => (k || !b.next ? inMonth((b.next ? base! : 0) + k * PER[b.per]) : b.next);
+  // From just before today, however old the paper, and never on without end.
+  const months = Math.max(0, (Number(today.slice(0, 4)) - y!) * 12 + Number(today.slice(5, 7)) - mo!);
+  let k = Math.max(0, Math.floor(months / PER[b.per]) - 1);
+  while (on(k) < today && k < months + 2) k++;
+  return on(k + n);
+}
 
 const MAX = { in: 6, bills: 120, owed: 30, coming: 60, missing: 40, history: 60 };
 const NAME = 70, NOTE = 240, MOST = 10_000_000;
@@ -74,11 +95,11 @@ function problem(m: unknown): string | null {
   const at = m.at as string;
   if (!isDay(at)) return "at: not a day";
   const late = (o: Obj) => (String(o.seen ?? o.on) > at ? `${o.seen ? "seen" : "on"}: later than at` : null);
-  const bills = (Array.isArray(m.bills) ? m.bills : []) as Bill[], charges = (Array.isArray(m.coming) ? m.coming : []) as Coming[];
+  const bills = (Array.isArray(m.bills) ? m.bills : []) as Bill[];
   const link = (o: Obj) => {
     const b = bills.find((x) => x.t === o.of);
     if (has(o, "of")) return !b ? "of: no such bill" : !b.holds !== !o.holds ? "holds: not as its bill says" : null;
-    return bills.some((x) => x.t === o.t || (o.holds && x.holds && !charges.some((c) => c?.of === x.t))) ? "of: left out, and it may be one of the bills" : null;
+    return bills.some((x) => x.t === o.t || (o.holds && x.holds) || (x.amount === o.amount && nextDue(x, o.on as string) === o.on)) ? "of: left out, and it may be one of the bills" : null;
   };
   return rows(m.in, "in", MAX.in, PAY, late)
     ?? rows(m.bills, "bills", MAX.bills, BILL, (o, i) => late(o) ?? twice(m.bills)(o, i))
