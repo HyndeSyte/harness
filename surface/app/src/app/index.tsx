@@ -201,8 +201,8 @@ export default function Today() {
           </View>
           <View style={{ flex: 2 }}>
             {move}
-            {ahead}
             {day}
+            {ahead}
             {free}
             {gaps}
           </View>
