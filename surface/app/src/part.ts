@@ -6,10 +6,11 @@ import { word, words } from "./time";
 const Cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 export const isPart = (id: string | undefined, rows: readonly Lane[]) => rows.find((l) => l.a === id) ?? null;
 
-export function partHead(l: Lane, today: string): { finding: string; sub: string } {
+// joined: his things a question of Cain's stands for (needs-live.ts). They need him now, so Load never has them among what can wait.
+export function partHead(l: Lane, today: string, joined: readonly string[] = []): { finding: string; sub: string } {
   const n = l.his.length;
   const [waits, cain, aside] = words(l.waits.length, l.cain.length, l.aside.length);
-  const now = l.his.filter((t) => pressing(t, today)).length; // as every page counts what needs him
+  const now = l.his.filter((t) => pressing(t, today) || joined.includes(t.k)).length; // as every page counts what needs him
   const parts = [
     now && now < n ? `${Cap(word(now))} ${now === 1 ? "needs" : "need"} you now.` : null,
     l.waits.length ? `${Cap(waits)} ${l.waits.length === 1 ? "waits" : "wait"} on someone.` : null,

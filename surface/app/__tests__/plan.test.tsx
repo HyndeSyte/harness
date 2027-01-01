@@ -147,8 +147,8 @@ test("a locked row is its name and its day, and one block under them counts the 
   tap("fold-later");
   tap("fold-backs");
   const farm = "Something for the farm";
-  expect(["last-0", "last-1", "last-2", "around-0", "back-0"].map(text)).toEqual([`${farm}January 18`, `${farm}January 25`, `${farm}January 26`, `${farm}Around January 27`, `${farm}January 28`]);
-  // The first stands on two rows and is one thing.
+  expect(["last-0", "last-1", "around-0", "back-0"].map(text)).toEqual([`${farm}January 18`, `${farm}January 26`, `${farm}Around January 27`, `${farm}January 28`]);
+  // The first has two days, and stands on one row with the one that binds, as any other does.
   expect(text("locked-rows")).toMatch(/^Four of these/);
 });
 test("what is due this week with no hours is said with the folds shut, and so is a calendar that wasn't read", () => {

@@ -165,3 +165,16 @@ test("how many wait in Discord is said of those alone, never of things of his th
   act(shut);
   expect(more(4, shown + 4)).toMatch(/^\d+ more/);
 });
+
+test("a question says the danger and the day of the one thing it is about where it stands, locked and open", async () => {
+  const things = [thing("b", { a: "home", row: "F1", by: "2027-01-04", danger: true }), ...["p", "q", "r"].map((k) => thing(k, { by: "2027-01-05" }))];
+  mockLive = { ...mockLive, body: { ...mockLive.body!, things } };
+  mockState = { ...mockState, board: { ...mockState.board!, waiting: [row] } };
+  draw(<NeedsYou />);
+  expect(text("locked-under")).toMatch(/^Someone could get hurt\. .*Was due yesterday/);
+  cleanup();
+  await act(() => unlock(async () => true));
+  draw(<NeedsYou />);
+  expect(text("wait-345-under")).toMatch(/^Someone could get hurt\. Was due yesterday/);
+  expect(screen.queryByTestId("need-thing-b")).toBeNull();
+});

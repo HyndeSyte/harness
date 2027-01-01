@@ -1,21 +1,24 @@
 // The rules of his list read against each other. Each page, and home, has a rule of its own for what is his and what a tap does;
-// here thousands of small made-up lists and boards go through all of them, and four laws hold:
+// here thousands of small made-up lists and boards go through all of them, and five laws hold:
 // (a) every page counts the same things as his, locked and open; (b) each open thing of his, each open row of his and each
 // danger is said on Today, or is in what Today and Load say is left; (c) what is offered is what home takes, both ways;
-// (d) once home did it, a fresh list agrees with what the line said, on that day and on those after it.
+// (d) once home did it, a fresh list agrees with what the line said, on that day and on those after it;
+// (e) two things that differ only in what the lock holds back are the same thing to every page while it is shut.
 import { actSet, type ActOn, type ActSet } from "../../shared/act";
 import { AREAS, lifeProblem, type Option, type Step, type Thing } from "../../shared/life";
 import { toldNone, type Kept } from "../src/act-keep";
 import { dayNo, noLater, offered, rowOffer, soon, tapLine, type Offer } from "../src/act-say";
 import { plusDays } from "../src/calendar";
 import { makeFixture } from "../src/dev/fixture";
-import { backLine, bindDay, bindLine, canWait, counted, goodFor, holder, isAside, isHis, isPrivate, lanes, needs, onDay, pressing, turnLine, type One } from "../src/life";
+import { backLine, bindDay, bindLine, canWait, counted, firstNeeds, goodFor, holder, isAside, isHis, isPrivate, lanes, needs, onDay, pressing, turnLine, type One } from "../src/life";
+import type { MailOwed } from "../../shared/mail";
 import { gather, LOCKED } from "../src/needs-live";
-import { columns, asideOf } from "../src/part";
+import { asideOf, columns, partHead } from "../src/part";
+import { sorted } from "../src/owed";
 import { misfits } from "../src/plan";
 import { toBoard, type Board } from "../src/snapshot";
-import { hidden, risks } from "../src/sums";
-import { words } from "../src/time";
+import { hidden, isShut, risks } from "../src/sums";
+import { word, words } from "../src/time";
 
 const WORLDS = 3000, MADE = "2027-03-10T12:00:00Z";
 const HURT = "Someone could get hurt";
@@ -44,6 +47,7 @@ interface World {
   board: Board | null;
   things: One[];
   taps: Kept[];
+  mail: MailOwed | null;
 }
 const keptOf = (n: number, on: ActOn, thing: Thing, at: number): Kept => ({
   id: `t${n}`, n, on, thing, at, sends: [], state: "applied", next: 0, set: at, tries: 1, late: 0, did: at, heard: at, done: n.toString(16).padStart(32, "0"),
@@ -67,19 +71,26 @@ function world(seed: number): World {
     };
     return JSON.parse(JSON.stringify(t)); // what isn't there goes
   };
-  const list = Array.from({ length: Math.floor(rnd() * 6) }, (_, i) => thing(i));
+  const list = Array.from({ length: Math.floor(rnd() * 6) + (rnd() < 0.15 ? 6 : 0) }, (_, i) => thing(i));
   const made = Date.parse(`${today}T12:00:00Z`);
   // What he tapped before: a few that home has, some since the board was made. Only "none of these" says something a list can't.
   const taps = list.flatMap((t, i) => (rnd() < 0.3 ? [keptOf(i + 1, t.choice ? { act: "pick", pick: "none" } : { act: "done" }, t, made + one([-1, 1]) * 60_000)] : []));
+  // One of them was turned down, and another he undid again: neither says anything of its thing any more.
+  for (const r of [...taps]) {
+    const as = rnd();
+    if (as < 0.2) taps[taps.indexOf(r)] = { ...r, state: "refused", done: undefined, did: undefined };
+    else if (as < 0.4) taps.push({ ...keptOf(20 + r.n, { act: "undo", undoes: r.done! }, r.thing, r.at + 1000) });
+  }
+  const mail: MailOwed | null = rnd() < 0.3 ? { v: 1, made: `${today}T12:00:00Z`, tz: "UTC", read: null, stop: null, more: 0, items: Array.from({ length: Math.floor(rnd() * 6) }, (_, i) => ({ k: `${i}`.padStart(22, "m"), what: `Say yes ${i}`, who: `Sender ${i}`, w: one(["person", "office", "account"] as const), n: one(["costs", "lapses", "nothing"] as never[]), since: plusDays(today, -9), ...(rnd() < 0.5 ? { by: day() } : {}), ...(rnd() < 0.2 ? { u: true as const } : {}), ...(rnd() < 0.2 ? { f: true as const } : {}) })) } : null;
   const things = list.map((t): One => (toldNone(t, taps, today) ? { ...t, told: true } : t));
   const items = ROWS.filter(() => rnd() < 0.6).map((id) => ({ ...base.items[0], id, move: one(["you", "you", "cain"] as const) }));
   const about = ROWS.filter(() => rnd() < 0.25), loose = rnd() < 0.2;
   const waiting = [...about, ...(loose ? [undefined] : [])].map((item, i) => ({ text: `Question ${i}`, posted: MADE, link: `https://discord.com/channels/1/2/${i + 1}`, item: item ?? null }));
   const asks = Object.fromEntries(items.filter(() => rnd() < 0.2).map((i) => [i.id, { question: "Say?", reply: "Yes", replyText: "Yes" }]));
   const board = rnd() < 0.1 ? null : { ...toBoard({ ...base, made_at: `${today}T12:00:00Z`, items, waiting: [] }), waiting, asks, waitingMore: rnd() < 0.15 ? 2 : 0, dmLink: "https://discord.com/channels/@me/2" };
-  return { today, board, things, taps };
+  return { today, board, things, taps, mail };
 }
-const tapped = (w: World) => w.taps.map((r) => ({ k: r.thing.k, at: r.did! }));
+const tapped = (w: World) => w.taps.filter((r) => r.state === "applied").map((r) => ({ k: r.thing.k, at: r.did! }));
 // The list as each page may have it: short with the lock shut, short with it open, and whole.
 const views = (w: World) => ([["shut", w.things.map((t) => hidden(t, "shut"))], ["open", w.things.map((t) => hidden(t, "open"))], ["whole", w.things]] as const);
 const ks = (l: readonly One[]) => l.map((t) => t.k).sort();
@@ -119,9 +130,10 @@ test("law a: every page counts the same things as his, locked and open", () => {
   laws((w, bad) => {
     const { today } = w;
     const his = ks(w.things.filter((t) => isHis(t, today))), press = ks(w.things.filter((t) => pressing(t, today)));
+    const letters = w.mail ? sorted(w.mail).first.length + sorted(w.mail).wait.length : 0;
     const counts = new Set<number>(), rest = new Set<string | null>();
     for (const [view, things] of views(w)) {
-      const g = gather({ board: w.board, things, unlocked: view !== "shut", today, taps: tapped(w) });
+      const g = gather({ board: w.board, mail: w.mail, things, unlocked: view !== "shut", today, taps: tapped(w) });
       const rows = lanes(things, [], today);
       const loose = things.filter((t) => pressing(t, today) && !g.joined.includes(t.k));
       counts.add(g.count);
@@ -131,14 +143,26 @@ test("law a: every page counts the same things as his, locked and open", () => {
       if (`${ks(things.filter((t) => turnLine(t, today) === "Your move"))}` !== `${his}`) bad("another set says Your move", view, his);
       const other = things.filter((t) => holder(t) !== (t.told ? "cain" : whose(t)));
       if (other.length) bad("whose move it is, reckoned another way", view, other);
+      // A part's own page and Load say the same of how many can wait, those that stand in a question of Cain's among them.
+      for (const l of rows.filter((l) => l.a !== "health")) {
+        const n = l.his.length, sub = partHead(l, today, g.joined).sub, can = canWait([l], today, g.joined)?.split(" more can wait")[0].toLowerCase() ?? null;
+        const needs = Array.from({ length: n }, (_, i) => i + 1).find((m) => new RegExp(`^${word(m)} needs? you now`, "i").test(sub));
+        if (needs ? can !== word(n - needs) : can !== null && can !== word(n)) bad("a part's page and Load say another rest", view, l.a, sub, can);
+      }
       // The count is its parts: each thing of his that presses, money and health as one each, and what Cain's board adds.
-      const parts = loose.filter((t) => !isPrivate(t.a)).length + new Set(loose.filter((t) => isPrivate(t.a)).map((t) => t.a)).size + g.rows.length + g.more + g.old.length;
+      const parts = loose.filter((t) => !isPrivate(t.a)).length + new Set(loose.filter((t) => isPrivate(t.a)).map((t) => t.a)).size + g.rows.length + g.more + g.old.length + letters;
       if (g.count !== parts) bad("the count isn't its parts", view, g.count, parts);
       if (g.count !== counted(g.listed) + (view === "shut" ? 0 : g.more)) bad("the list isn't the count", view);
       for (const l of rows) if (columns(l, today).reduce((n, c) => n + c.marks.filter((m) => m === "his").length, 0) !== l.his.length) bad("the part's picture has another count", view, l.a);
       const extra = [...goodFor(things, g.listed, today), ...misfits(things, [], today, new Date(`${today}T12:00:00Z`), () => today).list.flatMap((m) => (m.t && bindDay(m.t)! < today ? [m.t] : []))].filter((t) => !his.includes(t.k));
       if (extra.length) bad("said as his elsewhere", view, extra);
       if (things.some((t) => !t.cut && ["step", "done"].includes(rowOffer(t, today) ?? "") && !his.includes(t.k))) bad("a row asks for what isn't his", view);
+    }
+    // With no list at all, what is counted is Cain's board and his mail alone, and no row is left out for a thing nobody sees.
+    for (const unlocked of [false, true]) {
+      const g = gather({ board: w.board, mail: w.mail, things: null, unlocked, today, taps: tapped(w) });
+      const lost = (w.board?.items ?? []).filter((i) => i.move === "you" && !g.old.some((o) => o.id === i.id) && !g.rows.some((r) => r.item === i.id));
+      if (g.count !== g.rows.length + g.more + g.old.length + letters || lost.length || g.joined.length || g.listed.some((n) => n.from === "thing" || n.hurts)) bad("no list: another count", unlocked, g.count, lost);
     }
     if (counts.size > 1) bad("another number locked and open", [...counts], w);
     if (rest.size > 1) bad("another rest locked and open", [...rest]);
@@ -149,8 +173,8 @@ test("law b: nothing of his and no danger is left out, and each is said as what 
   laws((w, bad) => {
     const { today, board } = w;
     for (const [view, things] of views(w)) {
-      const g = gather({ board, things, unlocked: view !== "shut", today, taps: tapped(w) });
-      const rows = lanes(things, [], today), risky = risks(things, g.listed, today);
+      const g = gather({ board, mail: w.mail, things, unlocked: view !== "shut", today, taps: tapped(w) });
+      const rows = lanes(things, [], today), shown = firstNeeds(g.listed), risky = risks(things, shown, today);
       // Said by a question of Cain's: only the one open thing of his on that row, and only with its day and its danger said there
       // as its own row would. Of money and health that is the danger alone. In a line for several, the nearest day.
       const asked = (row?: string) => !!row && (g.rows.some((r) => r.item === row) || g.old.some((i) => i.id === row && board?.asks?.[i.id]));
@@ -173,16 +197,17 @@ test("law b: nothing of his and no danger is left out, and each is said as what 
       for (const i of board?.items.filter((x) => x.move === "you") ?? []) {
         const mine = things.filter((t) => t.row === i.id);
         const told = g.rows.some((r) => r.item === i.id) || g.old.some((o) => o.id === i.id);
-        const shown = mine.some((t) => (!t.end && holder(t) === "me") || w.taps.some((r) => r.thing.k === t.k && r.did! > Date.parse(board!.madeAt)));
+        const shown = mine.some((t) => (!t.end && holder(t) === "me") || tapped(w).some((r) => r.k === t.k && r.at > Date.parse(board!.madeAt)));
         if (!told && !shown) bad("a row of his is gone", view, i.id, mine);
       }
       if (g.old.length && !g.listed.some((n) => n.ref === LOCKED)) bad("an older row with no line", view);
       for (const t of things) {
-        const on = g.listed.filter((n) => n.hurts?.includes(t.k)), risk = risky.filter((r) => r.k === t.k);
+        const on = shown.filter((n) => n.hurts?.includes(t.k)), risk = risky.filter((r) => (r.t ? r.t.k === t.k : t.a === "health" && !!t.danger && !t.end && !on.length));
         if (on.length + risk.length !== (t.danger && !t.end ? 1 : 0)) bad("a danger isn't said once", view, t, on, risk);
         if (on.some((n) => !n.line?.startsWith(HURT))) bad("a danger isn't said as one", view, on);
-        if (risk.some((r) => r.line !== turnLine(isPrivate(t.a) ? hidden(t) : t, today))) bad("a danger has another's move", view, risk);
+        if (risk.some((r) => r.line !== (t.a === "health" ? null : turnLine(isPrivate(t.a) ? hidden(t) : t, today)))) bad("a danger has another's move", view, risk);
       }
+      if (g.listed.filter((n) => n.from === "private" && n.ref === "health").length + risky.filter((r) => !r.t).length > 1) bad("more than one row of Health", view, g.listed, risky);
       // And no row says it of what is none.
       if (g.listed.some((n) => n.line?.includes(HURT) && !n.hurts?.length)) bad("a danger said of nothing", view);
     }
@@ -248,21 +273,23 @@ test("law d: once home did it, a fresh list agrees with what the line said", () 
     for (const t of w.things) {
       const { first, apart } = offered(t, today);
       const picks = t.end || t.told || holder(t) === "wait" ? [] : (t.choice?.opts ?? []).flatMap((o, i): ActOn[] => (o.day ? soon(t, today, (day) => ({ act: "pick", pick: `${i}`, day })).slice(-2).map((d) => ({ act: "pick", pick: `${i}`, day: d.day })) : [{ act: "pick", pick: `${i}` }]));
+      if (t.choice && !t.end && !t.told && holder(t) !== "wait") picks.push({ act: "pick", pick: "none" });
       const ons = [...[...first, ...apart].flatMap((o): ActOn[] => (o === "later" ? soon(t, today).map((d) => put(d.day)) : [{ act: o }])), ...picks];
       for (const on of ons) {
         if (on.act === "undo") continue;
         const got = actSet(t, on, today);
         if ("no" in got) continue; // law c
         const { told: _, ...thing } = t, fresh = after(thing, got.set, today), r = keptOf(9, on, thing, now - 20_000);
+        const told = (x: Thing, d: string): One => (toldNone(x, [r], d) ? { ...x, told: true } : x); // what only the tap says: none of these
         sent.push({ ...fresh, k: `${sent.length}`.padStart(22, "n") });
         // Cain or he may have changed it since, and the line of the tap still stands on the page of his taps.
         const since: Thing[] = ([{ back: null, when: "now" }, { back: null, when: "now", who: "me", next: "Something new" }, { who: "cain", next: "Something new" }, { end: "gone" }, { end: null, ended: null, back: plusDays(today, 20), when: "later" }] as ActSet[]).map((s) => after(after(fresh, s), {}));
         for (const x of since)
-          for (const [view, y] of [["whole", x], ["shut", hidden(x, "shut")]] as [string, One][])
+          for (const [view, y] of [["whole", told(x, today)], ["shut", hidden(told(x, today), "shut")]] as [string, One][])
             claims(bad, tapLine(r, [r], now, today, y, view === "whole"), y, today, [view, on, y]);
-        for (const [view, x] of [["whole", fresh], ["shut", hidden(fresh, "shut")], ["open", hidden(fresh, "open")]] as [string, One][])
+        for (const view of ["whole", "shut", "open"] as const)
           for (const off of [0, 1, 7, 31]) {
-            const d = plusDays(today, off), line = tapLine(r, [r], now + off * 86_400_000, d, x, view === "whole");
+            const d = plusDays(today, off), is = told(fresh, d), x = view === "whole" ? is : hidden(is, view), line = tapLine(r, [r], now + off * 86_400_000, d, x, view === "whole");
             const his = isHis(x, d), aside = !x.end && isAside(x, d), who = holder(x), at = [view, d, line, on, x] as const;
             if (on.act === "later" && off === 0 && !(aside && x.back === on.day && line === `Put off. It comes back ${onDay(on.day, d)}.`)) bad("put off: it still stands", ...at);
             if (on.act === "later" && aside !== d < on.day) bad("put off: back on another day", ...at);
@@ -279,4 +306,36 @@ test("law d: once home did it, a fresh list agrees with what the line said", () 
     const p = lifeProblem({ v: 1, made: `${today}T12:00:00Z`, tz: "UTC", things: sent, duties: [], more: 0 });
     if (p) bad("home would hold a thing it can't send", p, sent);
   }, WORLDS / 3); // each of these is some forty taps, looked at from every page on several days
+});
+
+// Another thing that only the lock tells from this one: the same day, as a last day and not a choice's or a guess beside one,
+// the same holder, with nothing of how it stands so, and other words.
+function twins(t: One): One[] {
+  const bind = bindDay(t), { k, a, row, when, back, moved, on, end, ended, danger, shows } = t;
+  const name = { k, t: shows === "name" ? t.t : "Another name", a, row, when, back, moved, on, end, ended, danger, shows, who: holder(t) };
+  const day = bind ? { by: bind } : { by: t.by, guess: t.guess };
+  const said = isShut(hidden(t)) ? { about: "Other words" } : {};
+  return [
+    { ...name, ...day, ...said },
+    ...(isShut(hidden(t)) ? [{ ...name, ...(bind && !end ? { by: plusDays(bind, 3), guess: true as const } : day), choice: { q: "Another?", opts: [{ t: "One" }, { t: "Two" }], ...(bind ? { safe: bind } : {}) }, cost: "$5", steps: [{ t: "A step", s: "now" as const, who: name.who }] }] : []),
+  ].map((x) => JSON.parse(JSON.stringify(x)) as One);
+}
+test("law e: two things that differ only in what the lock holds back are the same to every page while it is shut", () => {
+  laws((w, bad) => {
+    const { today } = w, now = Date.parse(`${today}T12:00:30Z`);
+    for (const t of w.things.filter((x) => hidden(x) !== x)) {
+      const is = JSON.parse(JSON.stringify(hidden(t)));
+      for (const x of twins(t)) {
+        const as = JSON.parse(JSON.stringify(hidden(x)));
+        const apart = [...new Set([...Object.keys(is), ...Object.keys(as)])].filter((f) => JSON.stringify(is[f]) !== JSON.stringify(as[f]));
+        if (apart.length) bad(`the lock lets through: ${apart}`, t, x);
+        // The line of a tap is made from the thing as it was tapped, whole as it is kept.
+        for (const on of [{ act: "done" }, { act: "step" }, { act: "gone" }, { act: "take" }, { act: "back" }] as ActOn[])
+          for (const state of ["applied", "refused"] as const) {
+            const [one, two] = [t, x].map((y) => tapLine({ ...keptOf(9, on, y, now - 20_000), state }, [], now, today, hidden(y)));
+            if (one !== two) bad("a tap's line tells them apart", on.act, state, one, two, t, x);
+          }
+      }
+    }
+  });
 });

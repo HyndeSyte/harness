@@ -8,7 +8,7 @@ import { OpenRow, Page, useContent } from "../components/Page";
 import { BigOnes } from "../components/Track";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
-import { bigShut, lanes, loadSub } from "../life";
+import { hurtsIn, lanes, loadSub } from "../life";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
 import { useNeeds } from "../needs-live";
@@ -38,14 +38,14 @@ export default function Load() {
   const { today } = needed;
   const rows = lanes(things, body.duties, today);
   const draw = (some: typeof rows) => some.map((l) => <LaneRow key={l.a} lane={l} today={today} onThing={goThing} onPart={() => router.push(`/part/${l.a}`)} />);
-  // Said once, and where a big project is missing if one is.
+  // Said once, and always where a big project would stand: whether one is missing there is not said.
   const locked = rows.some((l) => l.a !== "health" && [...l.his, ...l.waits, ...l.cain, ...l.aside, ...l.duties].some((t) => "cut" in t && t.cut === "shut")) ? <LockedRest name="Some of this is locked" /> : null;
-  const above = bigShut(things, today);
   const half = Math.ceil(rows.length / 2);
   return (
     <Page finding={needed.finding} sub={[loadSub(rows, today, body.more, needed.joined), needed.unchecked].filter(Boolean).join(" ")} testID="load">
       <OldList live={live} body={body} now={now} />
-      <BigOnes things={whole} today={today} two={two} onThing={goThing} locked={above ? locked : null} />
+      <BigOnes things={whole} today={today} two={two} onThing={goThing} />
+      {locked}
       <Key />
       {two ? (
         <View style={styles.split}>
@@ -55,9 +55,8 @@ export default function Load() {
       ) : (
         draw(rows)
       )}
-      {above ? null : locked}
       <View style={{ borderTopWidth: 1, borderColor: look.line, marginTop: 18 }}>
-        {rows.some((l) => l.a !== "health" && l.aside.length) ? <OpenRow name="Everything set aside" onPress={() => router.push("/aside/all")} testID="aside-all" /> : null}
+        {rows.some((l) => l.a !== "health" && l.aside.length) ? <OpenRow name="Everything set aside" under={hurtsIn(rows.flatMap((l) => (l.a === "health" ? [] : l.aside)))} onPress={() => router.push("/aside/all")} testID="aside-all" /> : null}
         <TapsRow />
         {older}
       </View>

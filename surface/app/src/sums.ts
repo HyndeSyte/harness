@@ -7,18 +7,18 @@
 //    Today, Plan, the house page and what is read aloud never ask, so they have the short form, open or not. Load asks for
 //    its big projects alone, which are drawn whole or not at all.
 // 2. The short form is built from the fields named in `hidden`, never by taking some away: a new field is hidden by itself.
-//    None of them holds words but `t`, and that is his own only under "name". Of a choice only its last safe day passes,
-//    and only when it is a day, so that none goes by unseen. Beyond that, only whether it has steps (never
-//    Health's), so that a page can say a big project is locked. Nothing else is worked out from what is hidden.
+//    None of them holds words but `t`, and that is his own only under "name". Shut, a thing has one day, the one
+//    that binds, and no word of whether a choice's last safe day set it: two that differ only in what is held back draw the
+//    same page. Open but short, a choice's safe day passes too, when it is a day.
 // 3. The question a thing asks is words of the whole thing: it is seen only on one marked "all". A question of Cain's is not
 //    a thing and has no mark: src/asks.ts.
 // 4. A tap is taken only on a thing that is drawn whole (isBlind here; asked again at the tap in src/acts.ts).
 // 5. Of money while the lock is shut, and of health on every page that stays short, open or not, a mark changes nothing:
 //    only which part of his life it is and when are said, never its name or another word of it (isOwn).
 // A wrong mark shows an amount. Nothing here can tell.
-import { whoOf, type Duty, type Thing } from "../../shared/life";
+import { type Duty, type Thing } from "../../shared/life";
 import { isDay } from "../../shared/sealed";
-import { bindDay, byDay, dangerLine, isAside, isOpen, isPrivate, turnLine, type Cut, type Need, type One } from "./life";
+import { bindDay, byDay, dangerLine, holder, isAside, isOpen, isPrivate, turnLine, type Cut, type Need, type One } from "./life";
 import type { AreaId } from "./shapes";
 
 // All that is said of a thing without a mark, from its part of life alone.
@@ -42,15 +42,34 @@ const isOwn = (a: AreaId, cut: Cut) => a === "health" || (a === "money" && cut =
 export function hidden(t: One, cut: Cut = "shut"): One {
   const own = isOwn(t.a, cut);
   if (t.shows === "all" && !own) return t;
-  const { k, a, row, when, by, guess, back, moved, on, end, ended, danger, told } = t;
-  const decideBy = isDay(t.choice?.safe) ? t.choice.safe : undefined;
+  const { k, a, row, when, back, moved, on, end, ended, danger } = t;
+  const short = { ...t, choice: undefined, decideBy: isDay(t.choice?.safe) ? t.choice.safe : undefined };
+  // Shut, it has one day at most, the one that binds, and nothing tells whether a choice or a last day set it.
+  const bind = cut === "shut" ? bindDay(short) : null;
+  const days = bind ? { by: bind } : { by: t.by, guess: t.guess, decideBy: cut === "shut" ? undefined : short.decideBy };
   // Whose it is is settled here, while what settles it is still on the thing: shut and open, every page counts the same.
-  return { k, t: t.shows === "name" && !own ? t.t : NO_NAME[a], a, who: whoOf(t), row, when, by, guess, back, moved, on, end, ended, danger, told: told === true || undefined, bare: (!own && isBare(t)) || undefined, big: (!!t.steps && a !== "health") || undefined, decideBy, cut };
+  return { k, t: t.shows === "name" && !own ? t.t : NO_NAME[a], a, who: holder(t), row, when, ...days, back, moved, on, end, ended, danger, told: (cut === "open" && t.told === true) || undefined, bare: (!own && isBare(t)) || undefined, cut };
 }
 // What could hurt someone and isn't asked of him above: who has it now. It is said and never counted, since it isn't his move.
-// Of health and money it says only what `hidden` leaves, open or not and whatever the mark.
-export const risks = (things: readonly One[], asked: readonly Need[], today: string): { k: string; title: string; line: string }[] =>
-  things.filter((t) => dangerLine(t) && !asked.some((n) => n.hurts?.includes(t.k))).map((t) => (isPrivate(t.a) ? hidden(t) : t)).map((t) => ({ k: t.k, title: t.t, line: turnLine(t, today) }));
+// Of health and money neither its name nor who it waits on is said here, whatever its mark says. Health's are one row, with
+// nothing of who has them, when they are back or how many there are; the row opens its page.
+export interface Risk {
+  t?: One; // none: Health's row
+  title: string;
+  line: string | null;
+  shut: boolean;
+}
+export function risks(things: readonly One[], asked: readonly Need[], today: string): Risk[] {
+  const left = things.filter((t) => dangerLine(t) && !asked.some((n) => n.hurts?.includes(t.k)));
+  const health = left.filter((t) => t.a === "health");
+  return left
+    .filter((t) => t.a !== "health" || t === health[0])
+    .map((t) =>
+      t.a === "health"
+        ? { title: NO_NAME.health, line: null, shut: health.some(isShut) }
+        : { t, title: isPrivate(t.a) ? NO_NAME[t.a] : t.t, line: turnLine(isPrivate(t.a) ? hidden(t) : t, today), shut: isShut(t) },
+    );
+}
 // `sure` is a yes or no, and the page says "none confirmed yet" without it.
 export type Job = Duty & { cut?: Cut };
 export function hiddenDuty(d: Duty, cut: Cut = "shut"): Job {

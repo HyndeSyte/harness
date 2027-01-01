@@ -15,7 +15,7 @@ import { Say } from "../components/Say";
 import { reloadPage } from "../components/Screen";
 import { DayStrip } from "../components/Strip";
 import { useGoNeed, useGoThing } from "../go";
-import { FIRST, goodFor, moreLine, restful, dueLine, needLine, type Need } from "../life";
+import { firstNeeds, goodFor, moreLine, restful, dueLine, needLine, type Need } from "../life";
 import { isShut, risks } from "../sums";
 import { useLook } from "../look";
 import { askId, shareLine } from "../model";
@@ -44,7 +44,8 @@ export default function Today() {
   // With a thing to do among those it says where they open, and how many only when the heading above has more.
   const where = `${locked < count ? `${cap(word(locked))} to open` : `Open ${locked > 1 ? "them" : "it"}`} on Needs you`;
   const list = todo ? listed.map((n) => (n.ref === LOCKED ? { ...n, title: where } : n)) : listed;
-  const shown = all ? list : list.slice(0, FIRST);
+  const few = firstNeeds(list);
+  const shown = all ? list : few;
   const seen = new Set(shown.map((n) => n.ref));
   useSaw(plain.map(askId).filter((id) => seen.has(id)));
 
@@ -63,8 +64,8 @@ export default function Today() {
           router.push("/needs-you");
           if (!afar) start();
         };
-  const rest = list.slice(FIRST);
-  const risky = things ? risks(things, list, today) : [];
+  const rest = list.filter((n) => !few.includes(n));
+  const risky = things ? risks(things, shown, today) : [];
   const good = sky.empty && things ? goodFor(things, list, today) : [];
   const left = sky.day ? sky.day.list.filter((e) => !over(e, now) && !whole(e, sky.day!)) : [];
 
@@ -84,10 +85,10 @@ export default function Today() {
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
       {risky.length ? <Head testID="risks">Someone could get hurt</Head> : null}
       {risky.map((r, i) => (
-        <OpenRow key={r.k} name={r.title} under={r.line} last={i === risky.length - 1} onPress={() => goThing(things!.find((t) => t.k === r.k)!)} testID={`risk-${r.k}`} />
+        <OpenRow key={r.t?.k ?? "health"} name={r.title} under={r.line} last={i === risky.length - 1} onPress={() => (r.t ? goThing(r.t) : router.push("/part/health"))} testID={`risk-${r.t?.k ?? "health"}`} />
       ))}
       {/* What is only in Discord or on the older list can't be read here, open or not: a row of nothing else is none that opens. */}
-      {unlocked ? null : <LockedRows n={shown.filter((n) => shutHere(n) && (n.ref !== LOCKED || rows.length)).length + risky.filter((r) => things!.some((t) => t.k === r.k && isShut(t))).length} />}
+      {unlocked ? null : <LockedRows n={shown.filter((n) => shutHere(n) && (n.ref !== LOCKED || rows.length)).length + risky.filter((r) => r.shut).length} />}
       {unlocked && more && board?.dmLink ? <OpenRow name={shareLine(more, count)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
       {waiting ? (
         <Say color={look.mute} style={styles.gap} testID="waiting">
@@ -135,7 +136,7 @@ export default function Today() {
   // Whose day his workouts are on is the list's own to say, as on their page, with a calendar here or none.
   const moveDay = live?.body ? todayAt(live.body, now) : today;
   const move = <MoveRow moves={live?.body?.moves} days={days} today={moveDay} now={now} onPress={() => router.push("/part/health")} />;
-  const words = () => spoken(sky, list, FIRST, known, note?.text ?? null, known ? unchecked : null, count, unlocked ? more : 0);
+  const words = () => spoken(sky, list, few.length, known, note?.text ?? null, known ? unchecked : null, count, unlocked ? more : 0);
   const side = day || free || rowShown(live?.body?.moves, moveDay);
 
   return (

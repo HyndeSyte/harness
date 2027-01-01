@@ -20,7 +20,6 @@ export const isPrivate = (a: AreaId) => a === "money" || a === "health";
 export interface One extends Thing {
   told?: true; // he said none of its choices would do, and nothing has changed since: it is Cain's move (src/life-now.ts)
   cut?: Cut; // most of it was left out before a screen got it (src/sums.ts)
-  big?: true; // with cut only: it has steps, which are held back. A yes or no
   bare?: true; // with cut only: nothing more is held of it than is shown
   decideBy?: string; // with cut only: the last day its choice is safe, a day and never words
 }
@@ -54,18 +53,19 @@ export const isAside = (t: One, today: string) => asideOn(t, today, bindDay(t));
 export const holder = (t: One): Thing["who"] => (t.told ? "cain" : whoOf(t));
 export const isHis = (t: One, today: string) => isOpen(t) && holder(t) === "me" && !isAside(t, today);
 
-export function dueLine(t: Thing, today: string): string | null {
+export function dueLine(t: One, today: string): string | null {
   if (!t.by) return null;
   const day = onDay(t.by, today);
+  // Locked: the same few words for every thing, so they don't tell which of them is a choice.
+  if (t.cut === "shut") return `${t.guess ? (t.by < today ? "Was guessed for" : "Around") : t.by < today ? "Was due" : "By"} ${day}`;
   if (t.by < today) return `${t.guess ? "Was guessed for" : "Was due"} ${day}. Still open.`;
   return t.guess ? `Around ${day}, a guess` : `Due ${day}`;
 }
-// A choice's safe day. Where what it asks is locked, the day alone. Once it has passed, whose day that was: his to answer by,
-// or Cain's to have asked him by.
+// A choice's safe day. Once it has passed, whose day that was: his to answer by, Cain's to have asked him by, or someone else's.
 export function safeLine(t: One, safe: string, today: string, ahead = "Decide by"): string {
-  const day = onDay(safe, today), locked = t.cut === "shut";
-  if (safe >= today) return locked ? Cap(day) : `${ahead} ${day}`;
-  return `${locked ? "Was due" : holder(t) === "cain" ? "Cain was to ask you by" : "Your answer was due"} ${day}`;
+  const day = onDay(safe, today);
+  if (safe >= today) return `${ahead} ${day}`;
+  return `${{ me: "Your answer was due", cain: "Cain was to ask you by", wait: `${t.whom ? `An answer from ${t.whom}` : "Someone else's answer"} was due` }[holder(t)]} ${day}`;
 }
 // The day that binds, in words, then its own last day when that is another. A choice's day says what to do by it, and is named
 // too where it is the next one with its own last day gone by.
@@ -77,12 +77,13 @@ export function dayLines(t: One, today: string): string[] {
 // In a row, where there is room for one. One gone by leaves room for the next, which is still to come.
 export const bindLine = (t: One, today: string): string | null => dayLines(t, today).slice(0, (bindDay(t) ?? today) < today ? 2 : 1).join(". ") || null;
 // Said first, in the same few words shut and open: they name nothing of it.
-const DANGER = "Someone could get hurt";
+export const DANGER = "Someone could get hurt";
 export const dangerLine = (t: One): string | null => (t.danger && !t.end ? DANGER : null);
 // Only for a thing that is aside. Any other has no such line.
 export const backLine = (t: One, today: string) => (!isAside(t, today) ? null : t.back ? `Back ${onDay(t.back, today)}` : "No date yet");
 // Right after his tap: he did his part, and Cain hasn't read it yet.
 const ON_CAIN = "Waiting on Cain";
+const CAIN_HAS = "Cain has it";
 // Whose move it is, with what the move is when the record has it.
 export function moveLine(t: One, today: string): string {
   if (t.end) return `${t.end === "done" ? "Done" : "Let go"}${t.ended ? ` ${onDay(t.ended, today)}` : ""}`;
@@ -90,8 +91,8 @@ export function moveLine(t: One, today: string): string {
   if (back) return back;
   const who = holder(t);
   if (who === "wait") return `Waiting on ${t.whom ?? "someone else"}`;
-  if (t.told && t.cut !== "shut") return "You said none of these. Cain has been told.";
-  return who === "cain" ? (unwritten(t.next) ? ON_CAIN : "Cain is on it") : (t.mine ?? t.next ?? "Yours");
+  if (t.told) return "You said none of these. Cain has been told.";
+  return who === "cain" ? (unwritten(t.next) ? ON_CAIN : CAIN_HAS) : (t.mine ?? t.next ?? "Yours");
 }
 
 // --- A thing with steps ---------------------------------------------------------------------------------------
@@ -100,7 +101,7 @@ export const nowStep = (t: One) => (t.cut ? undefined : t.steps?.find((s) => s.s
 // "still" is no one's: the thing is over, or put off.
 export type Turn = "his" | "cain" | "waits" | "still";
 export const turnOf = (t: One, today: string): Turn => (t.end || isAside(t, today) ? "still" : ({ wait: "waits", cain: "cain", me: "his" } as const)[holder(t)]);
-export const turnLine = (t: One, today: string) => ({ his: "Your move", cain: t.told || unwritten(t.next) ? ON_CAIN : "Cain has it", waits: `Waiting on ${t.whom ?? "someone else"}`, still: moveLine(t, today) })[turnOf(t, today)];
+export const turnLine = (t: One, today: string) => ({ his: "Your move", cain: t.told || unwritten(t.next) ? ON_CAIN : CAIN_HAS, waits: `Waiting on ${t.whom ?? "someone else"}`, still: moveLine(t, today) })[turnOf(t, today)];
 export const movedLine = (t: One, today: string) => (t.moved ? `Last moved ${onDay(t.moved, today)}` : null);
 // A day of a step that isn't done and has passed is said as passed, never as one to come.
 export const stepNote = (s: Step, today: string) => [s.on && (s.s !== "done" && s.on < today ? `Was due ${onDay(s.on, today)}` : Cap(onDay(s.on, today))), s.note].filter(Boolean).join(". ") || null;
@@ -122,12 +123,10 @@ export function stepSay(t: One, today: string, i = (t.steps ?? []).findIndex((s)
 }
 const TURNS: readonly Turn[] = ["his", "cain", "waits", "still"];
 // The big ones, those that need him first. Never health, whose name isn't said on this page.
-const isBig = (t: One, today: string) => (t.cut ? !!t.big : !!t.steps) && t.a !== "health" && isOpen(t) && !isAside(t, today);
-// Whether one of them is behind the lock: the page says so where it would have stood.
-export const bigShut = (things: readonly One[], today: string) => things.some((t) => t.cut === "shut" && isBig(t, today));
+const isBig = (t: One, today: string) => !t.cut && !!t.steps && t.a !== "health" && isOpen(t) && !isAside(t, today);
 export const bigOnes = (things: readonly One[], today: string) =>
   things
-    .filter((t) => !t.cut && isBig(t, today))
+    .filter((t) => isBig(t, today))
     .sort((a, b) => TURNS.indexOf(turnOf(a, today)) - TURNS.indexOf(turnOf(b, today)) || byPress(today)(a, b));
 
 export const TIMES = [
@@ -236,7 +235,7 @@ export const thingLine = (t: One, today: string, moveSaid = false): string | nul
   const who = holder(t);
   // What Cain has says his step, never the part in it that is for later.
   const step = who === "cain" ? (unwritten(t.next) ? ON_CAIN : t.next) : (t.mine ?? t.next ?? (t.choice ? "Yours to choose" : null));
-  const move = moveSaid ? null : t.end || isAside(t, today) || who === "wait" ? moveLine(t, today) : t.told && t.cut !== "shut" ? "You said none of these" : step;
+  const move = moveSaid ? null : t.end || isAside(t, today) || who === "wait" ? moveLine(t, today) : t.told ? "You said none of these" : step;
   return [dangerLine(t), move, t.end ? null : bindLine(t, today)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
 };
 // Set aside, with a day to come back first and the ones without under one heading that says so.
@@ -250,6 +249,8 @@ export function dutiesHead(duties: readonly Duty[]): string {
   const name = duties.length === 1 ? "Regular job" : "Regular jobs";
   return duties.some((d) => d.sure) ? name : `${name}, ${duties.length === 1 ? "not" : "none"} confirmed yet`;
 }
+// What is folded away never hides that someone could get hurt: the row to it says so.
+export const hurtsIn = (things: readonly One[]): string | null => things.map(dangerLine).find(Boolean) ?? null;
 export const laneFolds = (l: Lane): { id: string; name: string; things: One[] }[] =>
   [
     { id: "cain", name: `Cain is moving ${l.cain.length}`, things: l.cain },
@@ -351,13 +352,19 @@ function placeOf(t: One, today: string): Place {
 const isLate = (t: One, today: string) => (bindDay(t) ?? LAST) <= today;
 // A question with the things it is about: its own words, and under them that someone could get hurt, and the nearest day of those, as that thing's row says it.
 // Of money and health no day is said, as in their one row. Its place is the sooner of its own and theirs.
-function askNeed(a: Waiting, of: readonly One[], today: string): Ranked {
+function asked(of: readonly One[], today: string, many = 1) {
   const his = of.filter((t) => isHis(t, today)).map((t) => ({ t, place: placeOf(t, today) })).sort((x, y) => inRank(x.place, y.place) || (x.place.at ?? LAST).localeCompare(y.place.at ?? LAST));
-  const open = his.find(({ t }) => !isPrivate(t.a) && bindLine(t, today))?.t;
+  const open = his.find(({ t }) => !isPrivate(t.a) && (many > 1 ? bindDay(t) : bindLine(t, today)))?.t; // for several, one with a day that binds
   const day = open && bindDay(open);
-  const near = open && (a.many ?? 1) > 1 ? day && `One ${day < today ? "was due" : "is due by"} ${onDay(day, today)}` : open && bindLine(open, today);
+  const near = open && many > 1 ? day && `One ${day < today ? "was due" : "is due by"} ${onDay(day, today)}` : open && bindLine(open, today);
   const hurts = his.flatMap(({ t }) => (dangerLine(t) ? [t.k] : []));
-  const line = [hurts.length ? DANGER : null, near].filter(Boolean).join(". ") || null;
+  return { his, open, hurts, line: [hurts.length ? DANGER : null, near].filter(Boolean).join(". ") || null };
+}
+/** What the questions on these rows carry of the things joined to them, as their card says it. */
+export const askLine = (things: readonly One[], joined: readonly string[], rows: readonly (string | null | undefined)[], today: string, many?: number) =>
+  asked(things.filter((t) => t.row && rows.includes(t.row) && joined.includes(t.k)), today, many).line;
+function askNeed(a: Waiting, of: readonly One[], today: string): Ranked {
+  const { his, open, hurts, line } = asked(of, today, a.many);
   const place = his[0]?.place.rank < 2 ? his[0].place : { rank: 2, at: null };
   return {
     ...place,
@@ -398,6 +405,10 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
     const day = t.choice ? null : bindLine(t, today);
     out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: needLine(t, today), due, aloud: [t.choice?.q ?? t.t, dangerLine(t), day].filter(Boolean).join(", "), ...place, ...past, ...(t.danger ? { hurts: [t.k] } : null) });
   }
+  // Health has one row at most, so a danger of its that someone else has is said on it, and so nothing of how many there are.
+  const health = shut.get("health");
+  const others = health ? things.filter((t) => t.a === "health" && dangerLine(t) && ![...out, health].some((n) => n.hurts?.includes(t.k))) : [];
+  if (health && others.length) Object.assign(health, { line: DANGER, hurts: [...health.hurts!, ...others.map((t) => t.k)], rank: -1 });
   out.push(...shut.values());
   if (mail) {
     const { first, wait } = sorted(mail);
@@ -415,6 +426,9 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
 const WAITS: Record<Matter["w"], string> = { person: "Someone is waiting", office: "An office is waiting", account: "It is about one of your accounts" };
 export const counted = (list: readonly Need[]) => list.reduce((n, x) => n + (x.many ?? 1), 0);
 export const needTitle = (n: number) => (n === 0 ? "Nothing needs you" : n === 1 ? "One thing needs you" : `${Cap(word(n))} things need you`);
+// The first few of a list, and after them each that says someone could get hurt: that is never behind a count.
+export const firstFew = <T>(list: readonly T[], n: number, hurts: (x: T) => unknown): T[] => list.filter((x, i) => i < n || hurts(x));
+export const firstNeeds = (list: readonly Need[]) => firstFew(list, FIRST, (n) => n.hurts?.length);
 // What is under the first three, never a bare count when one of them has a day. Money and health keep theirs.
 export function moreLine(rest: readonly Need[], today: string): string | null {
   if (!rest.length) return null;
