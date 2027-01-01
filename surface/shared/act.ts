@@ -35,7 +35,7 @@ export interface Act {
   k: string; // the thing (life.ts)
   act: (typeof ACTS)[number];
   shown: string; // actShown(the thing as the page had it)
-  day?: string; // with later: the day it comes back
+  day?: string; // with later: the day it comes back. With a pick of an option that asks for one: the day he named
   pick?: string; // with pick: the option's place in the list, from "0", or "none"
   undoes?: string; // with undo: the nonce of the tap it takes back
 }
@@ -59,6 +59,9 @@ export const ACT_WITH: Partial<Record<Act["act"], readonly [field: "day" | "pick
   undo: ["undoes", (v) => typeof v === "string" && HEX32.test(v)],
 };
 
+/** Whether a day goes with this pick: one may, and none goes with "none of these". */
+export const dayGoes = (o: { act?: unknown; pick?: unknown; day?: unknown }): boolean => o.act === "pick" && o.pick !== "none" && isDay(o.day);
+
 export function actProblem(s: unknown): string | null {
   if (!isPlainObject(s) || Object.keys(s).length !== 2 || typeof s.sig !== "string" || !/^[A-Za-z0-9+/]{86}==$/.test(s.sig)) return "not a signed act";
   const t = s.t;
@@ -67,13 +70,13 @@ export function actProblem(s: unknown): string | null {
   const act = ACTS.find((a) => a === t.act), more = act && ACT_WITH[act];
   if (!act) return "act: not one";
   if (more && !more[1](t[more[0]])) return `${more[0]}: not one`;
-  return Object.keys(t).length === (more ? 9 : 8) ? null : "a field that doesn't belong";
+  return Object.keys(t).length === (more ? 9 : 8) + (dayGoes(t) ? 1 : 0) ? null : "a field that doesn't belong";
 }
 
 /** What an act says of what was shown: a digest of every field of the thing, as the page had it. */
 export const actShown = (thing: Thing): Promise<string> => shownOf([canonical(thing)]);
 
-export type ActOn = { act: "done" | "step" | "gone" | "take" | "back" } | { act: "later"; day: string } | { act: "pick"; pick: string } | { act: "undo"; undoes: string };
+export type ActOn = { act: "done" | "step" | "gone" | "take" | "back" } | { act: "later"; day: string } | { act: "pick"; pick: string; day?: string } | { act: "undo"; undoes: string };
 export async function signAct(key: CryptoKey, device: string, on: ActOn, thing: Thing, now = new Date()): Promise<SignedAct> {
   const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
   const t: Act = { v: 1, purpose: PURPOSE_ACT, device, at: now.toISOString(), nonce, k: thing.k, ...on, shown: await actShown(thing) };
@@ -91,6 +94,7 @@ export const ACT_WHY = {
   his: "Cain has this already.",
   part: "Part of this is yours, so Cain can't take all of it.",
   option: "That choice isn't there any more.",
+  day: "It needs a day. Pick one with it.",
   choose: "This waits on your choice. Pick one first.",
   step: "There is no step of yours on this now.",
 } as const;
@@ -117,12 +121,15 @@ function afterDone(steps: Thing["steps"], did: string, today: string): Step[] | 
 // What the act changes: the fields to set, null for one that goes. `t` has no mark that isn't in force. `today` is the day
 // in the list's time zone. An undo is not judged here: only the record keeper knows what the thing was before. No fields:
 // nothing to write, Cain only hears of it.
-export type ActSet = { [F in "who" | "whom" | "can" | "when" | "back" | "next" | "mine" | "choice" | "end" | "ended" | "shows"]?: string | null } & { steps?: Step[] };
+export type ActSet = { [F in "who" | "whom" | "can" | "when" | "by" | "guess" | "back" | "next" | "mine" | "choice" | "end" | "ended" | "shows"]?: string | null } & { steps?: Step[] };
 const CAINS = { who: "cain", whom: null } as const; // a thing that waits on nobody now
 // The mark over words the act leaves as true as they were: his own with ours around them, or a step with another `who`.
 const marked = (t: Thing): ActSet => (markFits(t) ? { shows: t.shows } : {});
-// The track of a thing that goes to Cain with `next`. Where its step would still say it is another's (whoOf), it is his too.
-const given = (t: Thing, next = t.next): ActSet => (whoOf({ ...t, who: "cain", next, mine: undefined }) === "cain" ? {} : { steps: t.steps!.map((x) => (x.s === "now" ? { ...x, who: "cain" } : x)) });
+// The track of a thing that goes to `who` with `next`. Where its step would still say it is another's (whoOf), it is theirs too.
+const given = (t: Thing, next = t.next, who: "cain" | "me" = "cain"): ActSet => (whoOf({ ...t, who, next, mine: undefined }) === who ? {} : { steps: t.steps!.map((x) => (x.s === "now" ? { ...x, who } : x)) });
+// Why a day he named can't be the one.
+const dayNo = (day: string, t: Thing, today: string): "past" | "far" | "late" | null =>
+  !isDay(day) || day < today ? "past" : dayNumber(day) - dayNumber(today) > ACT_DAYS_MAX ? "far" : t.by !== undefined && !t.guess && day > t.by ? "late" : null;
 export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: string): { no: ActNo } | { set: ActSet } {
   if (a.act === "back") return t.end === undefined && t.back === undefined && t.when !== "later" && t.when !== "parked" ? { no: "open" } : { set: { end: null, ended: null, back: null, when: "now" } };
   if (t.end !== undefined) return { no: "ended" };
@@ -141,15 +148,18 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
     return no ? { no } : { set: { ...CAINS, ...track, ...(track.steps && marked(t)) } };
   }
   if (a.act === "later") {
-    const day = a.day ?? "";
-    if (!isDay(day) || day < today) return { no: "past" };
-    if (dayNumber(day) - dayNumber(today) > ACT_DAYS_MAX) return { no: "far" };
-    return t.by !== undefined && day > t.by ? { no: "late" } : { set: { when: "later", back: day } };
+    const day = a.day ?? "", no = dayNo(day, t, today) ?? (t.by !== undefined && day > t.by ? "late" : null);
+    return no ? { no } : { set: { when: "later", back: day } };
   }
   if (a.act !== "pick" || !t.choice) return { no: "option" };
   if (a.pick === "none") return { set: {} };
   const o = t.choice.opts[Number(a.pick)];
-  return o ? { set: { ...CAINS, ...given(t, o.t), next: o.t, choice: null, mine: null, can: null } } : { no: "option" };
+  if (!o || (a.day !== undefined && !o.day)) return { no: "option" };
+  const no = !o.day ? null : a.day === undefined ? "day" : dayNo(a.day, t, today), to = o.who ?? "cain";
+  if (no) return { no };
+  // The day he named is its last one, and nothing holds the thing back past it.
+  const on = o.day ? { by: a.day, guess: null, ...(t.when === "parked" || (t.back ?? "") > a.day! ? { when: "now", back: null } : null) } : null;
+  return { set: { ...CAINS, who: to, ...given(t, o.t, to), next: o.t, choice: null, mine: null, can: null, ...on } };
 }
 
 // How it ended, as the host may read it. A tap with no word yet is still on its way (ACT_SENDING, then ACT_TRYING).

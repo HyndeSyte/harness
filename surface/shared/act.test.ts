@@ -58,7 +58,7 @@ test("the words a step leaves are told from a next step somebody wrote, those th
 
 describe("the mark a step he did keeps", () => {
   const open: Thing = { k: ON.k, t: "Fix the gate", a: "home", who: "me", when: "week", next: "Call a maker", mine: "The call" };
-  const mark = (t: Thing, act: Act["act"] = "step") => { const a = actSet(t, { act, day: EXAMPLES.today, pick: "0" }, EXAMPLES.today); return "no" in a ? a.no : a.set.shows; };
+  const mark = (t: Thing, act: Act["act"] = "step") => { const a = actSet(t, { act, day: act === "pick" ? undefined : EXAMPLES.today, pick: "0" }, EXAMPLES.today); return "no" in a ? a.no : a.set.shows; };
   test("the one it had, for words that fit and for words that don't", () => {
     for (const next of ["Call a maker", "Call a maker ".repeat(6).trim()]) for (const shows of ["all", "name"] as const) expect(mark({ ...open, next, shows })).toBe(shows);
     expect(mark({ ...open, shows: "name", cost: "40 zebras" })).toBe("name");
@@ -98,6 +98,9 @@ test("a field changed, missing, added or gone with the wrong act is refused, and
     expect(p({ ...ON, act })).not.toBeNull();
     expect(p({ ...ON, act: "done", ...good })).not.toBeNull();
   }
+  // A pick may bring the day he named with it, and "none of these" none.
+  for (const [pick, day, ok] of [["0", "2026-12-01", true], ["0", "2026-02-30", false], ["none", "2026-12-01", false]] as const) expect(p({ ...ON, act: "pick", pick, day }) === null).toBe(ok);
+  expect(p({ ...ON, act: "pick", pick: "0", day: "2026-12-01", extra: 1 })).not.toBeNull();
   expect(p(ON, "x")).not.toBeNull();
   expect(tapProblem({ t: ON, sig: SIG })).not.toBeNull();
 });

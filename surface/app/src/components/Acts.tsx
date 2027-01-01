@@ -6,7 +6,7 @@ import { createElement, useContext, useRef, useState, type ReactNode, type Ref }
 import { Platform, StyleSheet, View, type HostInstance } from "react-native";
 import type { ActOn } from "../../../shared/act";
 import { canUndo, type Kept } from "../act-keep";
-import { ALL_DONE, dayNo, DID, FAILED, hasStep, isFresh, named, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
+import { afterPick, ALL_DONE, dayNo, DID, FAILED, hasStep, isFresh, later, named, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
 import { type Acts, useActs } from "../acts";
 import { plusDays } from "../calendar";
 import { holder, onDay, type One } from "../life";
@@ -62,7 +62,8 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   const acts = useActs();
   const look = useLook();
   const line = useRef<HostInstance>(null);
-  const [days, setDays] = useState(false);
+  // Which one a day is being picked for: putting it off, or an option that asks for one.
+  const [days, setDays] = useState<"later" | number | null>(null);
   const lock = useLock(), open = lock === "open";
   if (isBlind(t)) {
     const dark = wentDark(acts, lock, t.k);
@@ -81,7 +82,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   const fail = acts.fail?.thing.k === t.k ? acts.fail : null;
   if (!acts.on && !show && !fail) return null;
   const settle = () => {
-    setDays(false);
+    setDays(null);
     if (Platform.OS === "web") line.current?.focus();
   };
   const go = (on: ActOn) => {
@@ -106,7 +107,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   return (
     <View testID="thing-acts">
       <Line boxRef={line} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
-        {fail ? FAILED[fail.kind] : show && show === led ? "Cain has it." : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
+        {fail ? FAILED[fail.kind] : show && show === led ? afterPick(show, today) : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
       </Line>
       {step && !under ? (
         <View style={styles.step} testID="step">
@@ -121,15 +122,16 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
           {picks.length ? (
             <View style={styles.picks} testID="picks">
               {picks.map((_, i) => (
-                <Button key={i} name={called(i)} label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? first : "soft"} onPress={() => go({ act: "pick", pick: String(i) })} testID={`pick-${i}`} />
+                <Button key={i} name={called(i)} label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? first : "soft"} expanded={picks[i].day && days === i} onPress={() => (picks[i].day ? setDays(days === i ? null : i) : go({ act: "pick", pick: String(i) }))} testID={`pick-${i}`} />
               ))}
               <Button name="None of these" label="None of these: Cain looks again" onPress={() => go({ act: "pick", pick: "none" })} testID="pick-none" />
+              {typeof days === "number" && picks[days]?.day ? <Days key={days} t={t} today={today} on={(day) => ({ act: "pick", pick: String(days), day })} go={go} /> : null}
             </View>
           ) : null}
           <View style={styles.acts}>
             {rest.map((o, i) =>
               o === "later" ? (
-                <Button key={o} name={picks.length ? "Ask me on a day" : OFFER.later} label={`${picks.length ? "Ask me on a day" : OFFER.later}: ${name}`} expanded={days} onPress={() => setDays(!days)} testID="act-later" />
+                <Button key={o} name={picks.length ? "Ask me on a day" : OFFER.later} label={`${picks.length ? "Ask me on a day" : OFFER.later}: ${name}`} expanded={days === "later"} onPress={() => setDays(days === "later" ? null : "later")} testID="act-later" />
               ) : (
                 button(o, i === 0 && !picks.length && o !== "take" ? first : "soft")
               ),
@@ -140,7 +142,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
               {`What Cain can do: ${t.can}`}
             </Say>
           ) : null}
-          {days ? <Days t={t} today={today} onDay={(day) => go({ act: "later", day })} /> : null}
+          {days === "later" ? <Days t={t} today={today} on={later} go={go} /> : null}
           {apart.length ? (
             <View style={styles.apart} testID="apart">
               <Say as="small" color={look.mute}>
@@ -155,7 +157,8 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   );
 }
 
-function Days({ t, today, onDay: put }: { t: One; today: string; onDay: (day: string) => void }) {
+function Days({ t, today, on, go }: { t: One; today: string; on: (day: string) => ActOn; go: (on: ActOn) => void }) {
+  const off = on === later, put = (day: string) => go(on(day));
   const look = useLook();
   const [day, setDay] = useState("");
   const [no, setNo] = useState<string | null>(null);
@@ -165,9 +168,9 @@ function Days({ t, today, onDay: put }: { t: One; today: string; onDay: (day: st
   };
   return (
     <View style={[styles.days, { borderColor: look.line }]} testID="days">
-      <Say as="strong">When should it come back?</Say>
+      <Say as="strong">{off ? "When should it come back?" : "Which day?"}</Say>
       <View style={styles.acts}>
-        {soon(t, today).map((d) => (
+        {soon(t, today, on).map((d) => (
           <Button key={d.day} name={d.name} label={`${d.name}, ${onDay(d.day, today)}`} onPress={() => put(d.day)} testID={`day-${d.day}`} />
         ))}
       </View>
@@ -176,13 +179,13 @@ function Days({ t, today, onDay: put }: { t: One; today: string; onDay: (day: st
           {createElement("label", { htmlFor: "back-on", style: { color: look.ink } }, <Say as="quiet">Another day</Say>)}
           <View style={styles.acts}>
             {createElement("input", {
-              id: "back-on", type: "date", value: day, min: plusDays(today, 1), onChange: field, "data-testid": "day-field", "aria-describedby": no ? "day-no" : undefined,
+              id: "back-on", type: "date", value: day, min: off ? plusDays(today, 1) : today, onChange: field, "data-testid": "day-field", "aria-describedby": no ? "day-no" : undefined,
               style: { minHeight: 46, minWidth: 160, fontSize: 17, padding: "0 12px", borderRadius: 12, border: `1px solid ${look.mute}`, color: look.ink, backgroundColor: look.bg, colorScheme: look.dark ? "dark" : "light", boxSizing: "border-box" },
             })}
             <Button
-              name="Put it off"
+              name={off ? "Put it off" : "Pick this day"}
               onPress={() => {
-                const why = day ? dayNo(t, day, today) : "Pick a day first.";
+                const why = day ? dayNo(t, day, today, on) : "Pick a day first.";
                 if (why) setNo(why);
                 else put(day);
               }}

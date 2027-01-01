@@ -26,15 +26,16 @@ import { PENDING, T0, rig } from "./rig";
 
 const P = "state/PENDING.md", L = "state/later.md", F = "state/life.json", MIN = 60_000, DAY = 24 * 60 * MIN;
 const LATER = "# Later\n\n| Id | Area | Title | Asked | Written |\n|---|---|---|---|---|\n| L001 | farm | Paint the shed |  | 2026-10-01 |\n";
+const dayOn = (n: number) => new Date(T0.getTime() + n * DAY).toISOString().slice(0, 10);
 const THINGS = [
   { id: "P11", t: "Fix the gate", a: "home", who: "me", when: "week", proof: "note 12", can: "Ask two makers for a price" },
   { id: "L001", t: "Paint the shed", a: "farm", who: "me", when: "parked" },
   stamped({ id: "N8", t: "Mend the fence", a: "farm", who: "me", when: "week", next: "Walk the line", mine: "The far side", shows: "all" }),
   stamped({ id: "N9", t: "Mend the pump", a: "farm", who: "wait", whom: "The pump shop", when: "week", can: "Call the shop", shows: "all" }),
   stamped({ id: "N10", t: "Sell the trailer", a: "farm", who: "me", when: "week", can: "Write the ad", shows: "all" }),
+  { id: "N12", t: "Pick a stall", a: "farm", who: "me", when: "later", back: dayOn(9), by: dayOn(20), guess: true, choice: { q: "Which stall?", opts: [{ t: "Measure the big one", day: true, who: "me" }, { t: "Ask for the small one", day: true }] } },
   { id: "N7", t: "Pick a shed", a: "farm", who: "me", when: "week", by: "2099-01-01", choice: { q: "Which shed?", opts: [{ t: "The small one" }, { t: "The big one" }] } },
 ];
-const dayOn = (n: number) => new Date(T0.getTime() + n * DAY).toISOString().slice(0, 10);
 const made: string[] = [];
 // The record made here is pushed, to a folder: where a checkout has the privacy hook on, it reads this invented list.
 const lists = mkdtempSync(join(tmpdir(), "cain-page-terms-")), terms = join(lists, "terms.txt"), before = process.env.PUBLIC_TEXT_TERMS;
@@ -151,6 +152,8 @@ describe("from the page's own code to Cain's, and back", () => {
     ["take one that waits on somebody", { act: "take" }, "N9", { who: "cain" }],
     ["take one he showed whole", { act: "take" }, "N10", { who: "cain", shows: "all" }],
     ["a pick", { act: "pick", pick: "1" }, "N7", { next: "The big one" }],
+    ["a pick with a day, his own to do then", { act: "pick", pick: "0", day: dayOn(4) }, "N12", { who: "me", next: "Measure the big one", by: dayOn(4), when: "now" }],
+    ["a pick with a day, for Cain", { act: "pick", pick: "1", day: dayOn(4) }, "N12", { who: "cain", by: dayOn(4) }],
     ["bring back", { act: "back" }, "L001", { when: "now" }],
   ];
   for (const [name, on, id, is] of each)
@@ -214,7 +217,7 @@ describe("from the page's own code to Cain's, and back", () => {
 
   test("a step he gives Cain is Cain's, page and home alike, and so is the list sent after it; undo makes it his again", async () => {
     const steps = [{ t: "Buy the wire", s: "done" }, { t: "Walk the line", s: "now", who: "me" }, { t: "String it", s: "later" }];
-    const t = await world([...THINGS.slice(0, 2), stamped({ ...THINGS[2], can: "Walk it", mine: undefined, steps }), THINGS[3]]), page = t.open(), old = t.all(), k = t.thing("N8").k;
+    const { mine: _, ...whole } = THINGS[2] as Thing, t = await world([...THINGS.slice(0, 2), stamped({ ...whole, can: "Walk it", steps }), THINGS[3]]), page = t.open(), old = t.all(), k = t.thing("N8").k;
     const laid = () => overlaid(old.things, page.list(), old).find((x) => x.k === k)!;
     const did = await t.tap(page, { act: "take" }, "N8"), his = [steps[0], { ...steps[1], who: "cain" }, steps[2]];
     expect(did.state).toBe("applied");

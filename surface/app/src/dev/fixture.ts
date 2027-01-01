@@ -143,7 +143,7 @@ export function makeLife(now: Date): Life {
   add("farm", "me", "now", "Fence by the gate", { by: on(2), mine: "Pick the day", about: "Two posts have gone over. The ponies are in the other field until it is mended.", next: "Fix the two posts", time: "about two hours", from: "your message", on: on(-6), ends: "Both posts stand and the wire is tight" });
   add("farm", "me", "week", "Winter hay", {
     by: on(6),
-    choice: { q: "Which hay for the winter?", opts: [{ t: "Same as last year", cost: "about $400", good: "The ponies know it" }, { t: "Bigger bales", cost: "about $340", time: "a morning to stack", bad: "Hard to move alone" }], pick: 0, why: "It needs no new kit.", safe: on(4), none: "The barn runs short about the end of the month.", lacks: ["Whether the lane is dry enough for a truck"] },
+    choice: { q: "Which hay for the winter?", opts: [{ t: "Same as last year", cost: "about $400", good: "The ponies know it", day: true }, { t: "Bigger bales", cost: "about $340", time: "a morning to stack", bad: "Hard to move alone" }], pick: 0, why: "It needs no new kit.", safe: on(4), none: "The barn runs short about the end of the month.", lacks: ["Whether the lane is dry enough for a truck"] },
     can: "I will ask both sellers for a day. I will not pay.",
   });
   add("home", "cain", "month", "Where the shed goes", {

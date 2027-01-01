@@ -40,6 +40,8 @@ export const ENDS = ["done", "gone"] as const; // finished, or let go; kept a wh
 export const SHOWS = ["all", "name"] as const;
 
 export interface Option {
+  day?: true; // it is done on a day he names as he picks it: his pick carries that day, and it is the thing's last day then
+  who?: "me"; // picked, it is his own to do; left out, Cain's
   t: string; // its name, at most 40
   cost?: string; // money, in words: "about $1,900". Left out when nobody has looked
   time?: string; // his own hours or days, in words
@@ -134,7 +136,7 @@ const among = (list: readonly string[]): Rule => [(v) => typeof v === "string" &
 const DAY: Rule = [isDay, "not a day"];
 const TRUE: Rule = [(v) => v === true, "not true or left out"];
 const SUMS: Rule = line(120); // a sum or a while, with what it hangs on
-const OPTION = { t: line(40), cost: SUMS, time: SUMS, crowds: line(120), good: line(120), bad: line(120) } satisfies Record<keyof Option, Rule>;
+const OPTION = { t: line(40), cost: SUMS, time: SUMS, crowds: line(120), good: line(120), bad: line(120), day: TRUE, who: among(["me"]) } satisfies Record<keyof Option, Rule>;
 const CHOICE = {
   q: line(120),
   opts: [(v) => Array.isArray(v) && v.length >= 2 && v.length <= 4, "not two to four"],

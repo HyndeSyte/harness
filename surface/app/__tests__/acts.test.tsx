@@ -4,7 +4,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Thing } from "../../shared/life";
 import { ACT_SENDING, ACT_TRYING, ACT_WHY } from "../../shared/act";
 import type { Kept } from "../src/act-keep";
-import { dayNo, isFresh, named, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
+import { afterPick, dayNo, isFresh, named, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
 
 // His taps as he sees them. The screens run on the sample list with the sample App (src/dev/acts.tsx), which opens the
 // same sealed message a real one gets, so a tap here goes the whole way. Against Cain's own code: cain/tests/site-page-acts.
@@ -134,6 +134,17 @@ describe("what is offered, and how it is said", () => {
     expect(picked(now, [{ ...by, state: "waiting" }])).toBeNull();
     expect(picked(now, [{ ...by, on: { act: "pick", pick: "none" } }])).toBeNull();
   });
+  test("a pick with a day, or one that is his own to do: the day it takes, and whose move it is after", () => {
+    const choice = { q: "Which?", opts: [{ t: "Go and look", day: true as const, who: "me" as const }, { t: "Book one", day: true as const }, { t: "Skip it" }] };
+    const on = (day: string) => ({ act: "pick" as const, pick: "0", day }), asked = thing({ choice, by: "2027-03-12" });
+    // Today can be the day, and a day gone can't. Nor can an option go without its day, or with one it never asked for.
+    expect([dayNo(asked, TODAY, TODAY, on), !!dayNo(asked, "2027-03-09", TODAY, on)]).toEqual([null, true]);
+    expect([asked, { ...asked, by: undefined }].map((t) => soon(t, TODAY, on).length)).toEqual([1, 4]);
+    const went = (pick: string, day?: string) => kept({ state: "applied", on: day ? { act: "pick", pick, day } : { act: "pick", pick }, thing: asked, done: "p" });
+    expect([went("0", "2027-03-11"), went("1", "2027-03-11"), went("2")].map((r) => afterPick(r, TODAY))).toEqual(["The day is tomorrow. It is yours to do now.", "The day is tomorrow. Cain has it.", "Cain has it."]);
+    const his = thing({ who: "me", next: "Go and look", by: "2027-03-11" }), by = went("0", "2027-03-11");
+    expect([picked(his, [by])?.name, picked({ ...his, who: "cain" }, [by])]).toEqual(["Go and look", null]);
+  });
   test("why home said no is worked out from the whole thing, never from a short one", () => {
     const no = kept({ state: "refused", why: "That can't be done now", on: { act: "take" } });
     expect(tapLine(no, [], 2000, TODAY, thing())).toBe("Not done. There is no part of this Cain can do.");
@@ -217,6 +228,25 @@ describe("on the pages", () => {
     expect(screen.getByTestId("decide").textContent).toContain(`You picked: ${t.choice!.opts[1].t}${t.choice!.q}`);
     click("tap-undo");
     await waitFor(() => expect(screen.getByTestId("pick-1")).toBeTruthy(), { timeout: 5000 });
+  }, 20_000);
+  test("an option that needs a day asks for it, sends nothing before, and says the day after", async () => {
+    const t = of("Winter hay");
+    mockK = t.k;
+    mockPath = `/decide/${t.k}`;
+    render(wrap(<Decide />));
+    await ready();
+    await act(() => unlock(async () => true));
+    const before = live.all.length;
+    click("pick-0");
+    expect(screen.getByTestId("days").textContent).toContain("Which day?");
+    click("day-put");
+    expect(screen.getByTestId("day-no").textContent).toBe("Pick a day first.");
+    expect([live.all.length, screen.getByTestId("tap-line").textContent]).toEqual([before, ""]);
+    act(() => void fireEvent.click(within(screen.getByTestId("days")).getByText("Tomorrow")));
+    await said("tap-line", /^The day is tomorrow\. Cain has it\.$/);
+    expect([live.all.length, live.all[0].on.act]).toEqual([before + 1, "pick"]);
+    click("tap-undo");
+    await waitFor(() => expect(screen.getByTestId("pick-0")).toBeTruthy(), { timeout: 5000 });
   }, 20_000);
   test("later: a real day in two taps, and a typed day that can't be says why and sends nothing", async () => {
     const t = of("Fence by the gate");

@@ -33,32 +33,39 @@ export function rowOffer(t: One, today: string): "step" | "done" | "back" | null
   if (!isHis(t, today) || t.choice) return null;
   return hasStep(t, today) ? "step" : !t.steps && can(t, { act: "done" }, today) ? "done" : null;
 }
-// A few real days to put it off to. One past its own last day isn't among them.
-export function soon(t: Thing, today: string): { name: string; day: string }[] {
+export const later = (day: string): ActOn => ({ act: "later", day });
+// A few real days to put it off to, or to name with a pick. One past its own last day isn't among them.
+export function soon(t: Thing, today: string, on: (day: string) => ActOn = later): { name: string; day: string }[] {
   const at = new Date(`${today}T12:00:00Z`).getUTCDay();
   const to = (n: number) => plusDays(today, (n - at + 7) % 7 || 7);
   const [y, m, d] = today.split("-").map(Number);
   // The same date next month, or that month's last day.
   const month = new Date(Date.UTC(y, m, Math.min(d, new Date(Date.UTC(y, m + 1, 0)).getUTCDate()))).toISOString().slice(0, 10);
   const days = [{ name: "Tomorrow", day: plusDays(today, 1) }, { name: "Saturday", day: to(6) }, { name: "Next Monday", day: to(1) }, { name: "In a month", day: month }];
-  return days.filter((x, i) => can(t, { act: "later", day: x.day }, today) && days.findIndex((y) => y.day === x.day) === i);
+  return days.filter((x, i) => can(t, on(x.day), today) && days.findIndex((y) => y.day === x.day) === i);
 }
 /** Why a day he typed can't be the one, or null when it can. */
-export function dayNo(t: Thing, day: string, today: string): string | null {
-  if (day === today) return "That is today. Pick a later day.";
-  const got = actSet(t, { act: "later", day }, today);
+export function dayNo(t: Thing, day: string, today: string, on: (day: string) => ActOn = later): string | null {
+  if (day === today && on === later) return "That is today. Pick a later day.";
+  const got = actSet(t, on(day), today);
   return "no" in got ? ACT_WHY[got.no] : null;
 }
 
-/** What he picked for a question that is closed by it, while the thing is still as that pick left it and Cain has it. Not of
+/** What he picked for a question that is closed by it, while the thing is still as that pick left it and whoever it went to has it. Not of
  *  one that is short here, nor once Cain or he has changed it since. `q`, what was asked, is this device's own copy and no
  *  longer among the thing's words: only with the lock open (`open`), whatever the thing's mark is by now. */
 export function picked(t: One, all: readonly Kept[], open = false): { by: Kept; name: string; q?: string } | null {
-  if (t.cut || t.end || t.choice || holder(t) !== "cain") return null;
+  if (t.cut || t.end || t.choice) return null;
   const by = all.find((r) => r.thing.k === t.k && r.state === "applied" && r.on.act !== "undo" && !undone(r, all));
   const c = by?.on.act === "pick" && by.on.pick !== "none" ? by.thing.choice : undefined;
-  const name = by?.on.act === "pick" ? c?.opts[Number(by.on.pick)]?.t : undefined;
-  return by && c && name && name === t.next ? { by, name, q: open ? c.q : undefined } : null;
+  const o = by?.on.act === "pick" ? c?.opts[Number(by.on.pick)] : undefined, name = o?.t;
+  return by && c && name && name === t.next && holder(t) === (o.who ?? "cain") ? { by, name, q: open ? c.q : undefined } : null;
+}
+
+/** Whose move it is after a pick of his, as the option he picked says, and the day he named with it. */
+export function afterPick(r: Kept, today: string): string {
+  const { on } = r, his = on.act === "pick" && r.thing.choice?.opts[Number(on.pick)]?.who === "me";
+  return `${on.act === "pick" && on.day ? `The day is ${onDay(on.day, today)}. ` : ""}${his ? "It is yours to do now." : "Cain has it."}`;
 }
 
 const OWN: readonly string[] = [NO_WORD, NOT_SENT, ACT_SAID.lost];
@@ -108,7 +115,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
       if (on.pick === "none") return "You said none of these. Cain has been told.";
       const was = r.thing.choice?.opts[Number(on.pick)]?.t;
       const o = open || (was && (t?.next === was || t?.choice?.opts.some((x) => x.t === was))) ? was : undefined;
-      return `${o ? `You picked: ${stop(o)}` : "You picked one."} Cain has it.`;
+      return `${o ? `You picked: ${stop(o)}` : "You picked one."} ${afterPick(r, today)}`;
     }
   }
 }
