@@ -222,6 +222,10 @@ const opened = async (over: Partial<Thing>, see: () => void | Promise<void>, as 
     delete (globalThis as { surfaceLife?: unknown }).surfaceLife;
   }
 };
+test("a thing whose steps didn't fit says how to go on, with its next step to read and none of the four buttons home takes only with its track", () =>
+  opened({ mine: undefined, next: "Ask for two samples", steps: undefined, slim: true }, () => {
+    expect([screen.getByTestId("slim").textContent, screen.queryAllByText("Ask for two samples").length, ...["act-step", "act-take", "act-done", "act-gone"].map((id) => screen.queryByTestId(id)), screen.queryByTestId("act-later") !== null]).toEqual(["Its steps didn't fit. Tell Cain what you did, or what you want done.", 1, null, null, null, null, true]);
+  }), 20_000);
 const times = (w: string) => text("thing-sheet").split(w).length - 1;
 test("a next step in other words than the step stands in sight over his button, and his tap on it finishes no step", () =>
   opened({ mine: "Ring the box office", next: "Pick the day" }, async () => {
@@ -287,10 +291,6 @@ test.each([
   opened({ mine: undefined, next: "Ask for two samples", steps: STEPS.map((s) => (s.s === "now" ? { ...s, who: "wait" } : s)), ...over }, () => {
     expect([screen.queryByTestId("act-step"), screen.queryByTestId("thing-move")?.textContent, times("Your move"), times("Waiting on someone else"), text("step-2")]).toEqual([null, "Your move", 1, 1, "Choose the woodWaiting on someone else"]);
   }, as), 20_000);
-test("a thing whose steps didn't fit shows its next step to read, with no button that says he did it", () =>
-  opened({ mine: undefined, next: "Ask for two samples", steps: undefined, slim: true }, () => {
-    expect([times("Ask for two samples"), ...["act-step", "act-take", "act-done", "act-gone"].map((id) => screen.queryByTestId(id)), screen.queryByTestId("act-later") !== null]).toEqual([1, null, null, null, null, true]);
-  }), 20_000);
 test("a track that had no room says so where it would stand, on its sheet and among the big ones, and its thing is still one of steps", () =>
   opened({ mine: undefined, next: undefined, steps: undefined, slim: true }, () => {
     expect([text("slim"), times("didn't fit"), screen.queryByTestId("steps"), screen.queryByTestId("apart"), screen.queryByTestId("act-done"), screen.queryByTestId("act-later") !== null]).toEqual(["Its steps didn't fit. Tell Cain what you did, or what you want done.", 1, null, null, null, true]);
