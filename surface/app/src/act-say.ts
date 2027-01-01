@@ -1,6 +1,6 @@
 // The buttons a thing has and the words for how a tap stands. What can be done is asked of the shared rules
 // (shared/act.ts), so nothing is offered here that home would turn down.
-import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn } from "../../shared/act";
+import { ACT_ENDS, ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn } from "../../shared/act";
 import { atCap, isUnseen, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
 import { plusDays } from "./calendar";
 import { hasTrack, isAside, isHis, onDay, type One } from "./life";
@@ -67,6 +67,8 @@ const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
 export const NOT_KEPT = "This device couldn't save a copy, so nothing was sent.";
 export const NOT_BACK = "This device couldn't take it back, so it may still go.";
 export const NOT_UNDONE = "This device couldn't save the undo, so nothing changed.";
+// What ends a thing counts only from all of it (link/act.ts), and home can't say which it was: so what he can do.
+const NOT_ALL = "It changed, or you didn't have all of it here. Look again, or tell Cain.";
 export const NOT_TAKEN = "Not taken. See how it stands now.";
 export const FAILED = { missed: NOT_TAKEN, tap: NOT_KEPT, back: NOT_BACK, undo: NOT_UNDONE };
 // A kept tap holds its thing as it came. Where its own page isn't, it is named only as far as its mark lets it be, open or
@@ -84,7 +86,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
   }
   if (r.state === "refused") {
     const got = t && !isBlind(t) && r.on.act !== "undo" ? actSet(t, r.on, today) : null;
-    const why = got && "no" in got ? ACT_WHY[got.no] : r.why ? stop(r.why) : "It didn't reach Cain.";
+    const why = got && "no" in got ? ACT_WHY[got.no] : r.why === ACT_SAID.changed && ACT_ENDS.includes(r.on.act) ? NOT_ALL : r.why ? stop(r.why) : "It didn't reach Cain.";
     // These say for themselves what is known. Any other is a no, in whatever words a home older or newer than this page has.
     return OWN.includes(r.why ?? "") ? stop(r.why!) : `${r.on.act === "undo" ? "Not undone" : "Not done"}. ${why}`;
   }

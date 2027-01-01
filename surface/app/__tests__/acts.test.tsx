@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useEffect } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Thing } from "../../shared/life";
-import { ACT_SENDING, ACT_TRYING, ACT_WHY } from "../../shared/act";
+import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY } from "../../shared/act";
 import type { Kept } from "../src/act-keep";
 import { dayNo, isFresh, named, NOT_TAKEN, NOT_UNDONE, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
 
@@ -107,6 +107,11 @@ describe("what is offered, and how it is said", () => {
     const line = (o: Partial<Kept>, now = 2000) => tapLine(kept(o), [], now, TODAY);
     expect([line({}), line({}, 1000 + 120_000), line({ failed: "offline" })]).toEqual([ACT_SENDING, ACT_TRYING, "You're offline. It goes once you're online with this site open."]);
     expect(line({ state: "refused", why: "It changed since" })).toBe("Not done. It changed since.");
+    // What ends a thing is taken only from all of it, and home doesn't say which it was: what he can do is said, for those two alone.
+    const ends = "Not done. It changed, or you didn't have all of it here. Look again, or tell Cain.";
+    for (const [on, says] of [[{ act: "done" }, ends], [{ act: "gone" }, ends], [{ act: "step" }, "Not done. It changed since you saw it."], [{ act: "take" }, "Not done. It changed since you saw it."], [{ act: "undo", of: "x" }, "Not undone. It changed since you saw it."]] as [Kept["on"], string][])
+      expect(line({ on, state: "refused", why: ACT_SAID.changed })).toBe(says);
+    expect(line({ state: "refused", why: ACT_SAID.home })).toBe("Not done. Not saved at home.");
     expect(line({ state: "applied" })).toBe("Done.");
     expect([isFresh(kept({}), 1e9), isFresh(kept({ state: "applied" }), 1000 + 121_000), isFresh(kept({ state: "refused" }), 1000 + 121_000)]).toEqual([true, false, true]);
   });
