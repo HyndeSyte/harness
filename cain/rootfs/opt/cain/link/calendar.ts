@@ -88,6 +88,7 @@ export interface SenderDeps {
 }
 export interface CalendarDeps extends SenderDeps {
   took?: (days: DaysAhead) => void;                // each set of days taken, for the reminders (reminders.ts)
+  told?: (days: DaysAhead) => DaysAhead;           // these days as his phone words a reminder by; send() when that changes
 }
 const timer = (run: () => void, ms: number) => { const t = setTimeout(run, ms); t.unref(); return () => clearTimeout(t); };
 
@@ -141,10 +142,12 @@ export class SealedSender<B extends { made: string }, D extends SenderDeps = Sen
     void this.send();
   }
 
+  protected asSealed(days: B): B { return days; }
+
   // What the site should hold now, or null when there is nothing to send. Days older than what it holds are no use.
   private wanted(): { days: B; boxes: Record<string, string>; key: string } | null {
     const { boxes } = this, kept = this.kept();
-    if (boxes && this.days && this.days.made >= kept.at) return { days: this.days, boxes, key: canonical([this.days, boxes]) };
+    if (boxes && this.days && this.days.made >= kept.at) { const days = this.asSealed(this.days); return { days, boxes, key: canonical([days, boxes]) }; }
     if (boxes ? kept.for?.every((id) => Object.hasOwn(boxes, id)) : !this.ids.length || kept.for?.every((id) => this.ids.includes(id))) return null;
     // Made when the last one was, never now: days made before this went up, but after those, still replace it.
     const made = kept.at || momentOf(this.d.now());
@@ -312,8 +315,11 @@ export class SealedSender<B extends { made: string }, D extends SenderDeps = Sen
   }
 }
 
+const fits = (days: DaysAhead) => new TextEncoder().encode(canonical(days)).length <= DAYS_BYTES_MAX;
 export class SiteCalendar extends SealedSender<DaysAhead, CalendarDeps> {
   constructor(d: CalendarDeps) { super(d, PAGE); }
+  // Harness counts its days by a longer writing, so what this adds always fits. Any other's that don't go as they came.
+  protected override asSealed(days: DaysAhead): DaysAhead { const all = this.d.told?.(days) ?? days; return fits(all) ? all : days; }
   // The specialist's post. A refusal names the field, never what is in it.
   take(raw: string): { status: number; body: string } {
     const no = (status: number, said: string) => ({ status, body: JSON.stringify({ status: "refused", said }) });
@@ -322,15 +328,16 @@ export class SiteCalendar extends SealedSender<DaysAhead, CalendarDeps> {
     const problem = daysProblem(b);
     if (problem) return no(400, problem);
     const days = onlyKnown(b as DaysAhead);
-    if (new TextEncoder().encode(canonical(days)).length > DAYS_BYTES_MAX) return no(413, `over ${DAYS_BYTES_MAX} bytes: leave out the farthest days`);
+    if (!fits(days)) return no(413, `over ${DAYS_BYTES_MAX} bytes: leave out the farthest days`);
     if (Date.parse(days.made) > this.d.now() + AHEAD_MS) return no(400, "made: ahead of the link's clock");
     // The site would refuse them; an old post sent again after a restart ends here too.
     if (days.made < this.kept().at) return no(409, "made: older than the days the site holds");
     // Days held from a clock that was ahead give way.
     if (this.days && days.made < this.days.made && Date.parse(this.days.made) <= this.d.now() + AHEAD_MS) return no(409, "made: older than the days held");
     this.days = days;
-    void this.send();
+    // The reminders first: what goes up has the minutes they make of these days.
     try { this.d.took?.(days); } catch { this.d.log("[cain] link: his calendar: the reminders threw at these days"); }
+    void this.send();
     return { status: 200, body: JSON.stringify({ status: "ok" }) };
   }
 }

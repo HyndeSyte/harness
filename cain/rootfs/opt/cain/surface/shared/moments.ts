@@ -237,8 +237,9 @@ export const onAnswer = (known: Known, list: Moments, a: Answer): Known => (!a.e
 // The word to write, or null for none. By what is on disk, not by what the link remembers: a write may have failed.
 // None on disk says what "-" does.
 export const toWrite = ({ word }: Known, disk: string | null): Told | null => (word === (disk ?? "-") ? null : word);
-// What the days ahead say (DaysAhead.remind).
-export const remindOf = ({ word, sure }: Known) => word === "on" && sure;
+// What the days ahead say (DaysAhead.remind): whether the site may send one. Not only once it has said on: it can send the
+// first before its answer is here, and go on by its list after a restart at home. Any doubt says so too.
+export const remindOf = ({ word }: Known) => mayBeOn(word);
 // One run of the link: the order above, in one place. A try is next(), the request, then answered(); one at a time.
 export interface WordDisk {
   read(): string | null; // null: none was ever written. Throws when it can't be read, which says nothing of what is there
@@ -349,7 +350,7 @@ export interface Shown {
   url: string;
   pairs: Moment[]; // 1 to SHOWN_PAIRS_MAX
 }
-// What no phone has confirmed, for the link: GET SHOWN_PATH. `end`: closes. `from`: when its push went, or `at` while the
+// What no device has confirmed, for the link: GET SHOWN_PATH. `end`: closes. `from`: when its push went, or `at` while the
 // alarm is late. A newer list that lacks a pair closes it. `ended`: how many ended so; lower than before only at a store
 // begun again.
 export interface Unconfirmed {

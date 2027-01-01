@@ -1479,8 +1479,8 @@ its event has begun: the push service is told to hold it no longer than that, a 
 (an alert set for the start itself has 7 minutes more).
 `worker/src/remind.ts`; made-up lists both halves test against are in `shared/__tests__/moments-vectors.json`.
 
-- **One setting, `REMIND_HOLD`, blank as it ships.** Blank: a list is asked what is due and then dropped, and Cain's link
-  sends it again each minute while a reminder waits, so reminders come only while home is up. `"on"`: the list (at most
+- **One setting, `REMIND_HOLD`, blank as it ships.** Blank: a list is answered and then
+  dropped, and Cain's link sends none as on to a site that says so, so no reminders come. `"on"`: the list (at most
   400 pairs, 7 days ahead) is kept, replaced by each upload, and reminders still come while home is down. Turned back to
   blank, the next upload deletes what was kept.
 - **What is kept either way** (`Held`): the store's own random id, the last list's number, whether reminders are on, and
@@ -1524,15 +1524,15 @@ clock, whether it keeps lists, and the pairs that fired and are still of use. Th
 POST `/alerts/shown` on the app hostname, the owner, with the reset's checks (exact `Origin`, `X-Surface-Reset:
 alerts/shown`): `{"url","pairs":[[at,start],...]}`, a device's word that it showed these pairs, at most 40, as its own
 copy of his calendar has them. `url` is its own push address, as for POST `/alerts`. 400: wrong, or alerts aren't on
-there, or a pair more than a day ahead. Only a phone's word counts, by the name the site has for the address (one ending in
-"on iPhone"). One said before its pair has gone, or of a pair no list here has, is kept as said, by that exact pair, until the
+there, or a pair more than a day ahead. Any device's word counts, since home asks only
+whether one of his showed it. One said before its pair has gone, or of a pair no list here has, is kept as said, by that exact pair, until the
 time a row for it would end: a phone goes by its own copy, and the list may be on the way, reminders off or dry here, or the
 alarm late. When the pair does go, or its event begins with no alarm, it is confirmed at once. At most 80 are kept. 409: one
 that hasn't gone found no room; the others are noted, and the device says it all again later, a bounded number of times.
 GET `/alerts/shown` on the ingest hostname, for the link: `{"v":1,"now","open":[{"at","end","from"}],"ended"}`, `now` in
-milliseconds, as in the answer to a list, the rest in minutes. `open` is each pair that no phone has confirmed: its
+milliseconds, as in the answer to a list, the rest in minutes. `open` is each pair that no device has confirmed: its
 minute, its last, and when its push went (its own minute, while the alarm is late for a kept one).
-**Open means "not confirmed", never "not shown":** a phone can show one and fail to say so. A row is written once, before
+**Open means "not confirmed", never "not shown":** a device can show one and fail to say so. A row is written once, before
 its push, and is open until its event starts, or 8 minutes from its push if later. A newer list that lacks it closes it
 (off and a dry run close all), and one that has it again opens it as it was. `ended` counts those that ended unconfirmed,
 also one the alarm never came for, and by the clock alone, whether or not anything was written since. It only grows, so a lost answer loses nothing, and starts again from 0 at a store emptied or kept by another version. Two

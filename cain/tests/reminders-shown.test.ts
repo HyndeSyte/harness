@@ -42,7 +42,7 @@ async function setup(state: State | null = "on", at = "15:30") {
     const a = await takeList(store, read.list, true, now); if (w.lost) throw new Error("no answer"); return Response.json({ v: 1, ...a.answer }, { status: a.status });
   };
   const make = () => new Reminders({ host: "ingest.example.com", dir, old: false, now, steady: () => t.now - T("00:00"), fetch: fetch as unknown as typeof globalThis.fetch, state: () => reminderState({ site_reminders: w.state }), log: (l) => void logs.push(l), health: (l) => void health.push(l),
-    alert: async (what) => { if (x.lose) return false; if (what !== null && what !== x.up) { x.up = what; x.him.push(`${what || "end"} ${clock()}`); } return true; },
+    up: async () => {}, alert: async (what) => { if (x.lose) return false; if (what !== null && what !== x.up) { x.up = what; x.him.push(`${what || "end"} ${clock()}`); } return true; },
     missed: async (words) => { x.told.push(`${clock()} ${words}`); if (x.took === "throws") throw new Error("x"); if (x.took === "waits") await new Promise<void>((ok) => { x.go = ok; }); return !!x.took; },
     tokens: () => ({ id: "fake-id", secret: "fake-secret", token: "fake-publisher" }), signer: () => ({ key_id: "k1", sign: (b) => sign(null, b, pair.privateKey).toString("base64") }) });
   const clock = () => new Date(t.now - 5 * 60 * MIN).toISOString().slice(11, 16);
@@ -63,9 +63,9 @@ test("from an empty store: one his phone showed is never told; one it didn't is 
   expect([readFileSync(join(s.dir, "reminders-ended"), "utf8"), /Zebra/.test(s.logs.join() + s.health.join())]).toEqual(["1", false]);
   // The site's alarm was 3 minutes late, with no list taken meanwhile: his phone has its 4 minutes from then.
   const z = await setup(); await z.give([ev("b", "16:20", 30), ev("c", "16:20", 29)]); z.w.asleep = true; await z.run("15:53"); z.w.asleep = false; await z.run("15:56:50"); expect(z.x.told).toEqual([]); await z.run("15:59"); expect(z.x.told).toEqual([expect.stringMatching(/^\S+ for 4:20 PM$/)]);
-  // A word that comes late, but before he was told; one that isn't an iPhone's counts for nothing.
-  for (const [name, told] of [["Safari on iPhone", []], ["Safari on iPad", ["16:14 for 4:40 PM"]]] as const) {
-    const l = await setup(); await l.add(name); await l.give([ev("b", "16:40", 30)]); await l.run("16:12"); await l.word("16:10", "16:40"); await l.run("16:30"); expect([name, l.x.told]).toEqual([name, [...told]]);
+  // A word that comes late, but before he was told; any device's counts, so he isn't told of one he saw on another.
+  for (const name of ["Safari on iPhone", "Safari on iPad", "Edge on Windows"]) {
+    const l = await setup(); await l.add(name); await l.give([ev("b", "16:40", 30)]); await l.run("16:12"); await l.word("16:10", "16:40"); await l.run("16:30"); expect([name, l.x.told]).toEqual([name, []]);
   }
 });
 

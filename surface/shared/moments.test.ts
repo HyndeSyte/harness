@@ -422,8 +422,8 @@ describe("the kept word, over a restart that finds only the disk", () => {
       disk.bad = false; const l = one.next([], fails)!; expect([how, fails, l.store, l.n, one.tries, one.kept]).toEqual([how, fails, "store1", NOW + 9e6 + 1000, 1, true]); expect(take(l, NOW, true, h).status).toBe(200);
     }
   });
-  test("479: the days say reminders are on only when the site said so in this run", () => {
-    for (const [word, sure, is] of [["on", true, true], ["on", false, false], ["off", true, false], ["dry", true, false], ["?", false, false], ["-", false, false]] as const) expect([word, sure, remindOf({ word, sure })]).toEqual([word, sure, is]);
+  test("479: the days say reminders are on whenever the site may send one: also before its answer, and after a restart", () => {
+    for (const [word, sure, is] of [["on", true, true], ["on", false, true], ["?", false, true], ["off", true, false], ["off", false, false], ["dry", true, false], ["-", false, false]] as const) expect([word, sure, remindOf({ word, sure })]).toEqual([word, sure, is]);
   });
   test("479: a list whose word can't be kept was never made: not its number, nor its place as the last, nor a try; and it is said as not kept", () => {
     const h = house(true); h.send("off"); const one = h.h.step, n = one.heard!.n, last = one.last, tries = one.tries; h.h.full = true; one.turn("on", 0);

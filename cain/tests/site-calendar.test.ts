@@ -105,6 +105,14 @@ test("each set of days taken is handed on for the reminders, a refused one isn't
   expect([got, s.w.puts.length]).toEqual([[days().made], 1]);
 });
 
+test("what goes up is as the reminders tell it once they have the days, again when that changes, and as it came when it would be too long", async () => {
+  const s = await setup(), one = await s.add(A), w = { took: "", on: false, long: false }; Object.assign((s.calendar as unknown as { d: object }).d, { took: (d: DaysAhead) => void (w.took = d.made), told: (d: DaysAhead) => (w.took === d.made && w.on ? { ...d, remind: true, ...(w.long ? { events: Array(900).fill({ ...d.events[0], p: "x".repeat(90) }) } : null) } : d) });
+  s.take(days()); await idle(s.calendar); expect(await s.open(one)).toEqual(days());
+  w.on = true; await s.calendar.send(); expect(await s.open(one)).toEqual({ ...days(), remind: true }); await s.calendar.send(); expect(s.w.puts).toHaveLength(2);
+  const next = days("2027-01-05T14:00:01Z"); s.take(next); await idle(s.calendar); expect([await s.open(one), s.w.puts.length]).toEqual([{ ...next, remind: true }, 3]);
+  w.long = true; await s.calendar.send(); expect(await s.open(one)).toEqual(next);
+});
+
 test("a device he removes drops out at once, with no new post; the last one gone leaves a parcel for none", async () => {
   const s = await setup();
   const one = await s.add(A), two = await s.add(B);

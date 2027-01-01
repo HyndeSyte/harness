@@ -58,7 +58,7 @@ export interface DaysAhead {
   read: { me: string | null; family: string | null; work: string | null; alerts?: string | null };
   events: DayEvent[]; // by s, then k
   work: [string, string][]; // when work is busy, moments only, oldest first; empty while read.work is null
-  remind?: true; // reminders are really on at home: only then does a device show one. The link's own word, once the site has said so
+  remind?: true; // the site may send reminders: only then does a device show one. The link's own word (moments.ts, remindOf)
 }
 const DAYS_FIELDS = ["v", "made", "tz", "from", "to", "read", "events", "work", "remind"] as const;
 const READ_FIELDS = ["me", "family", "work"] as const;

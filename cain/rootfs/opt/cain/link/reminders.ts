@@ -22,10 +22,10 @@ import { join } from "node:path";
 import { isPlainObject } from "../surface/shared/canonical";
 import type { DayEvent, DaysAhead } from "../surface/shared/calendar";
 import { type Due, dueOf } from "../surface/shared/due";
-import { AGAIN_MIN, dueNow, hears, isAnswer, LinkStep, minuteOf, type Moments, MOMENTS_PATH, momentsBytes, momentsOf } from "../surface/shared/moments";
+import { AGAIN_MIN, dueNow, hears, isAnswer, LinkStep, minuteOf, type Moments, MOMENTS_PATH, momentsBytes, momentsOf, remindOf } from "../surface/shared/moments";
 import { type SignedMoments, siteNow, skewed, type State, stuck, waiting, type WordDisk } from "../surface/shared/moments";
 import { writeSynced } from "./auth";
-import type { Signer } from "./calendar";
+import { type CalendarDeps, type Signer, SiteCalendar } from "./calendar";
 import { closes, START_MAX_MIN, STATES, UNHEARD_MIN } from "../surface/shared/moments";
 import { Shown, SILENT_MS } from "./shown";
 import type { Tokens } from "./site";
@@ -57,6 +57,7 @@ export interface RemindersDeps {
   state: () => State | null;                       // null: not known now
   log: (line: string) => void;
   health: (line: string) => void;                  // a line for Cain; one that throws goes again
+  up: () => Promise<void>;                         // his phone's copy of his calendar goes up if it isn't as `told` says; settles once that was tried
   // What of his should stand in notice.sh: off isn't off yet, on can't work, or none (""). null: not known yet. True once
   // notice.sh has taken it; it says nothing twice.
   alert: (what: Said | null, state: State | null) => Promise<boolean>;
@@ -82,12 +83,21 @@ export const MINUTES_LINE = `His calendar came without his reminder settings. Ea
 export const NONE_LINE = `No calendar with his reminder settings has come in the half hour since the App started, so none of his reminders is known here. ${LOG}`;
 export const OWN_LINE = (part: string) => `An error in the App's own code for his reminders (${part}). Its other parts go on. ${LOG}`;
 export const MUTE_LINE = `An alert for him on his reminders didn't go: notice.sh failed 3 times in a row. It is tried again, at last each hour. ${LOG}`;
+// The reminders and his calendar, each with what it needs of the other.
+export function withCalendar(d: Omit<RemindersDeps, "up">, c: Omit<CalendarDeps, "took" | "told">): { reminders: Reminders; calendar: SiteCalendar } {
+  const reminders = new Reminders({ ...d, up: () => calendar.send() });
+  const calendar: SiteCalendar = new SiteCalendar({ ...c, took: (days) => reminders.take(days), told: (days) => reminders.told(days) });
+  return { reminders, calendar };
+}
 type Reply = { status: number; body: any } | string; // a string: why there is none
 
 export class Reminders {
   private tz = "UTC";
   private due: Due[] = [];
   private minutes: Map<string, DayEvent["a"]> | null = null; // each event's, as last read in this run
+  private given = new Map<string, number>();       // by event, the minutes its reminder goes by
+  private read: string | null = null;              // when his settings were last read
+  private flag = false;                            // what `told` said of the switch when his phone's copy was last sent for it
   private lacks = false;                           // the days came without them
   private partial = false;                         // the days came without all of a calendar
   private last: DayEvent[] = [];                   // the events they were last read with
@@ -174,13 +184,25 @@ export class Reminders {
       // It's a guess: he hears of each new one, and, while any key is new, of each gone one that had a reminder.
       const timed = (e: DayEvent) => e.c !== "drive" && e.s.length > 10, keys = new Set(days.events.map((e) => e.k));
       const anew = days.events.filter((e) => !minutes.has(e.k)), gone = this.last.filter((e) => timed(e) && !keys.has(e.k));
-      this.due = dueOf(days.events.flatMap((e) => (minutes.has(e.k) ? [minutes.get(e.k)] : [undefined, ...gone.filter((g) => g.s === e.s).map((g) => g.a)]).map((a) => ({ ...e, a }))));
+      const all = days.events.map((e) => [e, minutes.has(e.k) ? [minutes.get(e.k)] : [undefined, ...gone.filter((g) => g.s === e.s).map((g) => g.a)]] as const);
+      this.due = dueOf(all.flatMap(([e, of]) => of.map((a) => ({ ...e, a }))));
+      this.given = new Map(all.flatMap(([e, of]) => { const a = of.find((x) => x != null); return a == null ? [] : [[e.k, a]]; }));
+      this.read = days.read.alerts ?? this.read;
       const lost = anew.length ? gone.filter((g) => g.a != null) : [];
       this.unset = [...anew.filter(timed), ...lost].map((e) => Date.parse(e.s));
       Object.assign(this, { minutes, lacks, tz: days.tz, fresh: this.state !== "off" }); // off has no minutes
     });
     if (!read) this.partial = true;                // days it can't work out are as good as none
     void this.tick();
+  }
+  // Whether the site may send one: by its word in this run, and before that by the one on disk.
+  private may = () => (this.run ? remindOf(this.run.known) : this.perhaps());
+  // These days as his phone is to have them. While the site may send one they say so, and each event has the minutes its
+  // reminder goes by, also when they weren't read this time: so the phone finds the event that a push is for.
+  told(days: DaysAhead): DaysAhead {
+    if (!this.may()) return days;
+    const a = (k: string) => this.given.get(k), events = days.events.map((e) => (e.a === undefined && a(e.k) !== undefined ? { ...e, a: a(e.k) } : e));
+    return { ...days, read: { ...days.read, alerts: days.read.alerts ?? this.read }, events, remind: true };
   }
   idle = async () => { await this.busy; await this.shown.idle(); await this.telling; };
   // Every few seconds; asks the site nothing unless something is due. Never two at once, never throws.
@@ -189,9 +211,9 @@ export class Reminders {
     if (this.stopped()) this.hand("stuck");
     // A turn that hangs holds up neither Cain's lines nor the one that says so.
     if (!this.busy) this.went = this.d.steady(); else { if (this.d.steady() - this.went >= LATE_MS) this.is("turn", true, OWN_LINE("a turn that hangs")); this.tell(); }
-    this.busy ??= this.turn().then(() => { this.is("turn", false); this.done = this.d.steady(); }, () => { this.fine = false; this.is("turn", true, OWN_LINE("turn")); }).finally(() => { this.tell(); this.busy = null; });
+    this.busy ??= this.turn().then(() => { this.is("turn", false); this.done = this.d.steady(); }, () => { this.fine = false; this.is("turn", true, OWN_LINE("turn")); }).finally(() => { this.tell(); this.busy = null; if (this.may() !== this.flag) { this.flag = !this.flag; void this.d.up(); } });
     // Not once the site has said off or dry, by the word on disk too: then none of his goes.
-    this.shown.tick(["on", "?"].includes(this.run?.known.word ?? ""));
+    this.shown.tick(!!this.run && remindOf(this.run.known));
     return this.busy;
   }
   private async turn(): Promise<void> {
@@ -367,6 +389,8 @@ export class Reminders {
     for (let i = 1; ; i++) {
       this.fresh = false; this.tried = this.d.steady(); this.sent = minuteOf(this.time(step.heard));
       const signer = this.d.signer(), tokens = this.d.tokens(), sent = signer && tokens && (state === "off" || this.marked(state === "on" && !!step.heard)) && step.next(this.due, this.d.steady());
+      // The site can send one the moment it has an on, so his phone's copy goes first: it says so by now, and has these events.
+      if (sent && sent.state === "on") await this.d.up();
       const r = !signer ? "the signing key can't be read" : !tokens ? "the site's tokens aren't set up" : !sent ? NO_WORD : await this.put(sent, signer, tokens);
       const { status, body } = typeof r === "string" ? { status: 0, body: null } : r;
       // An answer has no version of its own yet; one that names another than 1 is none.

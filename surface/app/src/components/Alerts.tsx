@@ -13,7 +13,7 @@ import { Say } from "./Say";
 import { T } from "./Text";
 
 export const WORDS: Record<State, string> = {
-  on: "On for this device. An alert says only that Cain has a question, never what it is. From 10 PM to 7 AM alerts wait until morning.",
+  on: "On for this device. An alert about a question never says what it is, and from 10 PM to 7 AM it waits until morning. Once calendar reminders are on, each one names its event and comes on time, at night too.",
   failing: "On for this device, but alerts aren't getting through: the last one wasn't delivered. New questions still show here and in Discord.",
   back: "Alerts are on for this device again. They had stopped here, so a question may have come with no alert.",
   off: "Off for this device. Turn them on to hear when Cain has a new question.",

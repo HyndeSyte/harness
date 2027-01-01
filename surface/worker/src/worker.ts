@@ -502,7 +502,7 @@ export class SnapshotStore {
     await this.state.storage.delete(QUESTIONS_AT);
   }
   // The link's verified list (./remind.ts): taken or refused by what is held, and answered; the alarm does the sending.
-  // And a device's word that it showed some, and the link's read of what no phone has confirmed.
+  // And a device's word that it showed some, and the link's read of what no device has confirmed.
   private async remind(request: Request): Promise<Response> {
     const { now, log = console.error } = this.deps;
     try {
@@ -1378,7 +1378,7 @@ async function ownerAsk(name: "alerts" | "alerts/shown", request: Request, env: 
 // Reminders (./remind.ts). PUT /calendar/moments (ingest hostname, the exporter's service token and publisher header):
 // the link's signed list of minutes, answered with the contract's Answer. POST /alerts/shown (app hostname, the owner,
 // guarded as his other writes): a device's word that it showed some. GET /alerts/shown (ingest hostname, the link): what
-// no phone has confirmed, and how many ended so.
+// no device has confirmed, and how many ended so.
 async function putMoments(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
