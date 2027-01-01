@@ -96,6 +96,15 @@ test("signed out, locked too, his page says so with the way back in, over a list
     cleanup();
   }
 });
+test("locked, a load that failed says why, with Try again, and never that it is still loading", () => {
+  const refresh = jest.fn(async () => {});
+  page(null, { state: "none", offline: true, refresh });
+  expect(screen.getByTestId("locked")).toBeTruthy();
+  expect(text("move-none")).toBe("Workout history isn't available");
+  expect(text("note")).toMatch(/Try again$/);
+  act(() => void fireEvent.click(screen.getByTestId("note-act")));
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
 test("locked, a removed device or a wrong clock is told why there is no list, and one still coming says nothing yet", () => {
   for (const [state, why] of [["removed", "This device was removed"], ["clock", "This device's date or time is wrong"]] as const) {
     page(null, { state });
@@ -150,7 +159,7 @@ test("open, what is medical stands under them as before", async () => {
 test("with none in the list, no list yet, or none to come, Start works, nothing is made up, and only what may still load is said to be on its way", async () => {
   const { moves: _, ...bare } = makeLife(now);
   const [gone, yet] = ["Workout history isn't available", "History not loaded yet"];
-  for (const [body, state, said] of [[bare as Life, "open", gone], [null, "removed", gone], [null, "add", gone], [null, "off", gone], [null, "opening", yet], [null, "none", yet], [null, "clock", yet]] as const) {
+  for (const [body, state, said] of [[bare as Life, "open", gone], [null, "removed", gone], [null, "add", gone], [null, "off", gone], [null, "opening", yet], [null, "none", gone], [null, "clock", gone]] as const) {
     page(body, { state });
     expect(text("finding-sub")).toBe("Start opens your training app.");
     expect(text("move-none")).toBe(said);
@@ -173,6 +182,26 @@ test("an old copy says its day, one from a day not come says it isn't known, and
   page({ ...makeLife(now), moves: moves({ whole: "2027-01-06" }) });
   expect(text("move-history")).toBe("History");
   expect(screen.getByText("How new it is isn't known")).toBeTruthy();
+});
+test("signed out is no history on its way either", () => {
+  page(null, { state: "none", reason: "signin" });
+  expect(screen.getByTestId("locked")).toBeTruthy();
+  expect(text("move-none")).toBe("Workout history isn't available");
+});
+test("only a log with nothing in it is called empty; those dated ahead are told in one line", () => {
+  const [empty, ahead] = ["No workouts in it yet", "move-ahead"];
+  const at = (...days: string[]) => page({ ...makeLife(now), moves: moves({ did: days.map((d) => ({ d, n: "A" as const })) }) });
+  at();
+  expect(screen.getByText(empty)).toBeTruthy();
+  expect(screen.queryByTestId(ahead)).toBeNull();
+  cleanup();
+  at("2027-01-07", "2027-01-06");
+  expect(screen.queryByText(empty)).toBeNull();
+  expect(text(ahead)).toBe("2 dated after January 5 aren't shown");
+  cleanup();
+  at("2027-01-06", "2027-01-04");
+  expect(text("did-0")).toContain("January 4");
+  expect(text(ahead)).toBe("1 dated after January 5 isn't shown");
 });
 test("each workout stands under its day on the phone and beside it on a wide window, the whole list one way", () => {
   let width = 375;
