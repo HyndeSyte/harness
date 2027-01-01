@@ -120,20 +120,31 @@ export function endOf(d: Debt, today: string): string | null {
   const at = new Date(Date.UTC(Number(d.on.slice(0, 4)), Number(d.on.slice(5, 7)) - 1 + Math.ceil(n - 1e-9), 1)).toISOString().slice(0, 7);
   return at < today.slice(0, 7) ? null : `At this rate it is paid off about ${monthYear(at)}.`;
 }
-export interface Owe { d: Debt; line: string; when: string; facts: string[]; trend: string | null }
+export interface Owe { d: Debt; name: string; line: string; when: string; facts: string[]; trend: string | null }
+// Which way it goes, from the paper before this one. Of a guess nobody knows.
+function trendOf(d: Debt, today: string): string | null {
+  const before = d.sure === "guess" ? undefined : (d.history ?? []).filter((p) => p.on < d.on).sort((x, y) => x.on.localeCompare(y.on)).at(-1);
+  if (!before) return null;
+  const by = sum([before.balance, -d.balance]), since = short(before.on, today);
+  if (Math.abs(by) < 1) return `${by || d.sure !== "seen" ? "About the same" : "The same"} as on ${since}.`;
+  return `${by > 0 ? "Down" : "Up"} ${about(d.sure === "seen" ? "seen" : "guess", round(Math.abs(by)))} since ${since}.`;
+}
 export function oweOf(m: Money, today: string): Owe[] {
-  return [...m.owed].sort((x, y) => y.balance - x.balance).map((d) => {
-    const old = days(d.on, today), first = d.history && d.history.length > 1 ? d.history[0]! : null, by = first ? Math.round((first.balance - d.balance) * 100) / 100 : 0;
+  const list = [...m.owed].sort((x, y) => y.balance - x.balance);
+  return list.map((d, i) => {
+    const old = days(d.on, today), like = list.filter((x) => x.t === d.t).length, paid = !d.balance;
     return {
-      d, line: d.sure === "seen" ? exact(d.balance) : `about ${round(d.balance)}`,
-      when: [d.sure === "guess" ? "A guess from" : d.sure === "worked" ? "Worked out for" : "On", `${short(d.on, today)}${old > OLD ? `, ${ago(old)}, so it has likely changed` : ""}`].join(" "),
-      trend: first ? (by ? `${by > 0 ? "Down" : "Up"} ${round(Math.abs(by))} since ${short(first.on, today)}.` : `The same as on ${short(first.on, today)}.`) : null,
-      facts: [d.pays ? `You pay ${exact(d.pays)} a month${d.more ? ", and some of it isn't for the loan" : ""}.` : null, d.rate !== undefined ? `The rate is ${d.rate}% a year.` : null, endOf(d, today)].filter((s): s is string => !!s),
+      d, name: like > 1 ? `${d.t}, ${list.slice(0, i + 1).filter((x) => x.t === d.t).length} of ${like}` : d.t,
+      line: paid ? (d.sure === "guess" ? "Likely paid off" : "Paid off") : d.sure === "seen" ? exact(d.balance) : `about ${round(d.balance)}`,
+      when: [d.sure === "guess" ? "A guess from" : d.sure === "worked" ? "Worked out for" : "On", `${short(d.on, today)}${old > OLD && !paid ? `, ${ago(old)}, so it has likely changed` : ""}`].join(" "),
+      trend: trendOf(d, today),
+      facts: [like > 1 ? `${like} debts here share this name.` : null, ...(paid ? [] : [d.pays ? `You pay ${exact(d.pays)} a month${d.more ? ", and some of it isn't for the loan" : ""}.` : null, d.rate !== undefined ? `The rate is ${d.rate}% a year.` : null, endOf(d, today)])].filter((s): s is string => !!s),
     };
   });
 }
-// His debts together, and that they are from different days when they are.
+// His debts together, what of that nobody has seen, and that they are from different days when they are.
 export function owedLine(m: Money, today: string): string {
-  const on = m.owed.map((d) => d.on).sort(), v = round(sum(m.owed.map((d) => d.balance)));
-  return `${v} in all${m.owed.some((d) => d.sure === "guess") ? ", with a guess in it" : m.owed.some((d) => d.sure === "worked") ? ", part of it worked out" : ""}. ${on[0] === on.at(-1) ? `All from ${short(on[0]!, today)}.` : `The oldest balance is from ${short(on[0]!, today)}.`}`;
+  const on = m.owed.map((d) => d.on).sort(), of = (sure?: Debt["sure"]) => sum(m.owed.filter((d) => !sure || d.sure === sure).map((d) => d.balance)), has = (sure: Debt["sure"]) => m.owed.some((d) => d.sure === sure);
+  const parts = [has("guess") ? (of("guess") ? `${round(of("guess"))} of it a guess` : "with a guess in it") : null, has("worked") ? "part of it worked out" : null].filter(Boolean);
+  return `${[`${parts.length ? "About " : ""}${round(of())} in all`, ...parts].join(", ")}. ${on[0] === on.at(-1) ? `All from ${short(on[0]!, today)}.` : `The oldest balance is from ${short(on[0]!, today)}.`}`;
 }

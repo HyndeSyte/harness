@@ -53,7 +53,7 @@ test("one thing wrong leaves the whole part out, by place and never by word, and
     ["owed[0]: history", d({ history: [{ on: "2027-01-01" }] })], ["owed[0]: history[1]: on: not after", d({ history: [{ on: "2027-01-01", balance: 900 }, { on: "2026-12-01", balance: 1000 }] })], ["owed[0]: history: doesn't", d({ history: [{ on: "2026-12-01", balance: 1000 }] })],
     ["coming[0]: of:", c({ own: undefined, of: "No such zebra" })], ["coming[0]: on:", c({ on: null })], ["coming[0]: holds:", c({ holds: "zebra" })], ["missing:", money({ missing: "zebra" })], ["missing[0]:", money({ missing: ["zebra\nzebra"] })],
   ];
-  expect(moneyProblem(money())).toBeNull();
+  expect([money(), money({ owed: [debt(), debt()] })].map(moneyProblem)).toEqual([null, null]); // two loans may have one name
   for (const [where, m] of bad) {
     expect(moneyProblem(m)).toStartWith(where);
     const { list, left } = cleanLife(life(m)), got = onlyKnownLife(list);

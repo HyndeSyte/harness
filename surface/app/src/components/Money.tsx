@@ -221,16 +221,16 @@ function Ahead({ m, today }: { m: Money; today: string }) {
 }
 
 // His balance over its days, from its lowest to its highest: the words beside it say by how much.
-function Going({ points, width }: { points: readonly Point[]; width: number }) {
-  const look = useLook();
+function Going({ history, width }: { history: readonly Point[]; width: number }) {
+  const look = useLook(), points = [...history].sort((x, y) => x.on.localeCompare(y.on));
   const H = 34, t = points.map((p) => Date.parse(p.on)), v = points.map((p) => p.balance), low = Math.min(...v), span = Math.max(...v) - low;
-  const xy = points.map((_, i) => [4 + ((t[i]! - t[0]!) / (t.at(-1)! - t[0]!)) * (width - 8), span ? 4 + (1 - (v[i]! - low) / span) * (H - 8) : H / 2] as const);
+  const xy = points.map((_, i) => [4 + ((t[i]! - t[0]!) / (t.at(-1)! - t[0]! || 1)) * (width - 8), span ? 4 + (1 - (v[i]! - low) / span) * (H - 8) : H / 2] as const);
   return (
     <View {...quiet} style={styles.trace} testID="trace">
       <Svg width={width} height={H}>
         <Path d={xy.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ")} fill="none" stroke={look.area.money} strokeWidth={2.4} strokeLinejoin="round" strokeLinecap="round" />
-        {xy.map(([x, y]) => (
-          <Circle key={x} cx={x} cy={y} r={3} fill={look.area.money} />
+        {xy.map(([x, y], i) => (
+          <Circle key={i} cx={x} cy={y} r={3} fill={look.area.money} />
         ))}
       </Svg>
     </View>
@@ -242,14 +242,14 @@ function Debt({ o, width, top }: { o: Owe; width: number; top: boolean }) {
     <View role="listitem" style={[styles.debt, { width, borderColor: look.line, borderTopWidth: top ? 1 : 0 }]}>
       <View style={styles.key}>
         <Say as="strong" style={styles.grow}>
-          {o.d.t}
+          {o.name}
         </Say>
         <Say as="strong">{o.line}</Say>
       </View>
       <Say as="small" color={look.mute}>
         {o.when}
       </Say>
-      {o.trend ? <Going points={o.d.history!} width={width} /> : null}
+      {o.trend ? <Going history={o.d.history!} width={width} /> : null}
       {[o.trend, ...o.facts].filter((s): s is string => !!s).length ? <Say as="quiet">{[o.trend, ...o.facts].filter(Boolean).join(" ")}</Say> : null}
       {o.d.note ? (
         <Say as="quiet" color={look.mute}>
