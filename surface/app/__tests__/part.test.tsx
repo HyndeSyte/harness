@@ -22,6 +22,7 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 let mockLive: Live<Life>;
 jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLive.body?.things ?? null }) }));
 
+import { ACTS_OFF, ActsContext } from "../src/acts";
 import AsidePage from "../src/app/aside/[id]";
 import Part from "../src/app/part/[id]";
 import { shut, unlock } from "../src/lock";
@@ -29,6 +30,7 @@ import { seedBack } from "../src/components/Back";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
+let taken = false; // whether home takes his taps
 const today = "2027-01-05";
 const life = makeLife(mockNow);
 const rows = lanes(life.things, life.duties, today);
@@ -40,7 +42,9 @@ const show = (page: "part" | "aside", id: string, over: Partial<Live<Life>> = {}
   render(
     <SafeAreaProvider>
       <ToastProvider>
-        <SheetProvider>{page === "part" ? <Part /> : <AsidePage />}</SheetProvider>
+        <SheetProvider>
+          <ActsContext.Provider value={{ ...ACTS_OFF, on: taken, held: () => false }}>{page === "part" ? <Part /> : <AsidePage />}</ActsContext.Provider>
+        </SheetProvider>
       </ToastProvider>
     </SafeAreaProvider>,
   );
@@ -48,7 +52,26 @@ const show = (page: "part" | "aside", id: string, over: Partial<Live<Life>> = {}
 const tap = (id: string) => act(() => void fireEvent.click(screen.getByTestId(id)));
 const text = (id: string) => screen.getByTestId(id).textContent!;
 beforeEach(() => void (mockPush.mockClear(), mockReplace.mockClear()));
-afterEach(() => (cleanup(), shut()));
+afterEach(() => (cleanup(), shut(), (taken = false)));
+
+test("everything set aside says what it is and has the same buttons, whoever has it", () => {
+  const body: Life = { ...life, acts: true, things: [
+    { ...of("Learn to sharpen a saw"), k: "a" },
+    { ...of("Learn to sharpen a saw"), k: "b", t: "Newer printer", who: "cain", about: "A quicker one for the desk." },
+    { ...of("Learn to sharpen a saw"), k: "c", t: "Choose a school", about: "Two are left.", by: "2027-01-12", guess: true },
+  ] };
+  taken = true;
+  show("aside", "self", { body });
+  expect(["a", "b", "c"].map((k) => text(`thing-${k}`))).toEqual([expect.stringContaining("You saved this for a quiet month"), expect.stringContaining("A quicker one for the desk"), expect.stringContaining("Two are left")]);
+  const buttons = (k: string) => screen.getAllByRole("button").map((b) => b.getAttribute("data-testid") ?? "").filter((id) => id.endsWith(`-${k}`) && !id.startsWith("thing-")).map((id) => id.slice(0, -2));
+  expect(buttons("a").length).toBeGreaterThan(1);
+  expect(buttons("b")).toEqual(buttons("a"));
+  // One near its day is not among those that ask for nothing, guessed or not.
+  expect(text("early")).toContain("Two are left. Around January 12, a guess");
+  expect(screen.getAllByRole("heading").map((h) => h.textContent)).toContain("Look at these first");
+  const aside = asideOf(lanes(body.things, [], today), "self", today);
+  expect([aside.early.map((t) => t.k), aside.sub.includes("ask for nothing")]).toEqual([["c"], false]);
+});
 
 test("a part says how much is his, draws when it is for, and puts the next thing first", () => {
   show("part", "farm");

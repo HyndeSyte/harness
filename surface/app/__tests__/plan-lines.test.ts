@@ -114,13 +114,13 @@ describe("where hours could go", () => {
       const week = weeksAhead(d, entries(d), busyOf(d, entries(d)), [], now);
       return [weekLine(week[0]), weeksSaid(week)[0].line];
     };
-    expect(line([[at(10, 23), at(13, 10)], [at(14, 9), at(14, 17)]])[0]).toBe("No hours of yours, 19 hours busy on your work calendar, not counting two days blocked all day");
-    expect(line([[at(11, 23), at(13, 1)]])[0]).toBe("No hours of yours, 2 hours busy on your work calendar, not counting one day blocked all day");
-    expect(line([[at(11, 0), at(12, 0)]])[0]).toBe("Nothing at a set time, one day blocked all day");
+    expect(line([[at(10, 23), at(13, 10)], [at(14, 9), at(14, 17)]])[0]).toBe("No hours of yours, 19 hours busy on your work calendar, plus two days blocked all day");
+    expect(line([[at(11, 23), at(13, 1)]])[0]).toBe("No hours of yours, 2 hours busy on your work calendar, plus one day blocked all day");
+    expect(line([[at(11, 0), at(12, 0)]])[0]).toBe("Nothing with a time, one day blocked all day");
     expect(line([[at(11, 0), at(12, 0)]], [event(12, 9, 11, "Vet")])).toEqual(["2 hours yours, one day blocked all day", "2 hours yours, one day blocked all day"]);
     // Weeks that share a line say it too.
     expect(line([[at(11, 0), at(12, 0)], [at(18, 0), at(19, 0)]])[1]).toBe("Two days blocked all day, nothing of yours yet");
-    expect(line([[at(11, 23), at(13, 1)]])[1]).toBe("Up to 2 hours a week busy on your work calendar, not counting one day blocked all day, nothing of yours yet");
+    expect(line([[at(11, 23), at(13, 1)]])[1]).toBe("Up to 2 hours a week busy on your work calendar, plus one day blocked all day, nothing of yours yet");
   });
   test("only the length asked for, and nothing already gone", () => {
     const d = cal([event(9, 10, 16, "Fair")]);
@@ -134,6 +134,20 @@ describe("where hours could go", () => {
     const d = cal([], { made, from: "2027-03-13", to: "2027-03-20", read: { me: made, family: made, work: made } });
     const sunday = weekPlaces(d, entries(d), [], 3, later, later)[1];
     expect(new Date(sunday.slots[0].from).toISOString()).toBe("2027-03-14T12:00:00.000Z"); // 8 AM, one hour earlier by UTC than the day before
+  });
+  test("a regular job takes the hours the list gives it, on its days, and only the week's places ask", () => {
+    const jobs = [{ a: "farm", t: "Chores", how: "twice a day", hours: [{ from: "06:30", to: "09:30" }, { on: "0", from: "13:00", to: "14:00" }] }] as const;
+    const week = weekPlaces(cal(), [], [], 3, now, now, jobs.map((j) => ({ ...j, hours: [...j.hours] })));
+    // The device is in UTC here, so its clock is five hours on.
+    expect(placeLines(week).sure).toEqual(["Saturday, 2:30 PM to 11 PM", "Sunday, 2:30 PM to 6 PM", "Sunday, 7 PM to 11 PM"]);
+    expect(week[2].busy.map((b) => [b.job, span(b)])).toEqual([["Chores", "11:30 AM to 2:30 PM"], ["Chores", "6 PM to 7 PM"]]);
+  });
+  test("while a regular job has no hours no place is called good or sure, and the headline says what isn't counted", () => {
+    const week = places(cal());
+    expect(placesHead(week, 3, 21)).toEqual({ finding: "Two places look free for three hours, but 21 regular jobs have no hours yet", sub: expect.stringMatching(/^\w+ more might work\.$/) });
+    expect(placesHead(places(cal(), 3, null), 3, 1)).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^One regular job has no hours yet\. \w+ might work\.$/) });
+    // Without his list it is never more than that either.
+    expect(placesHead(week, 3, null).finding).toBe("Two places look free for three hours, but your regular jobs aren't known yet");
   });
   test("only sure places are in the headline", () => {
     const week = places(cal());
@@ -155,11 +169,11 @@ describe("the weeks ahead", () => {
     expect(weeks).toHaveLength(6);
     expect(weekLine(weeks[0])).toBe("3 hours yours, 1 hour busy on your work calendar");
     expect(weeks[0].why).toEqual(["Monday is the fullest, 3 hours: Vet."]);
-    expect(weekLine(weeks[1])).toBe("Nothing at a set time");
+    expect(weekLine(weeks[1])).toBe("Nothing with a time");
     // With any calendar unread, or an old copy, no week is said to be all there is.
     for (const over of [{ read: { ...d.read, family: null } }, { read: { ...d.read, work: null } }, { made: "2027-01-08T09:00:00Z" }]) {
       const part = { ...d, ...over };
-      expect(weeksAhead(part, entries(part), busy, [], now).slice(0, 2).map(weekLine)).toEqual(["3 hours yours, 1 hour busy on your work calendar, but some may be missing", "Nothing at a set time, but some may be missing"]);
+      expect(weeksAhead(part, entries(part), busy, [], now).slice(0, 2).map(weekLine)).toEqual(["3 hours yours, 1 hour busy on your work calendar, but some may be missing", "Nothing with a time, but some may be missing"]);
     }
   });
   test("what has no hours is named as not known", () => {
@@ -175,7 +189,7 @@ describe("the weeks ahead", () => {
     expect(said(d)).toEqual([
       ["January 8 to 14", "2 hours yours", 1],
       ["January 15 to 28", "About 3 hours a week busy on your work calendar, nothing of yours yet", 0],
-      ["January 29 to February 4", "Nothing at a set time", 1],
+      ["January 29 to February 4", "Nothing with a time", 1],
       ["February 5 to 18", "Nothing of yours yet", 0],
     ]);
     expect(said({ ...d, work: [work(18, 12), work(26, 14)] })[1][1]).toBe("About 3 to 5 hours a week busy on your work calendar, nothing of yours yet");
@@ -188,10 +202,15 @@ describe("the days that matter", () => {
   test("real last days in order, the day to choose by its own name, never a guess or a thing that ended", () => {
     const choice = { q: "Which?", opts: [{ t: "A" }, { t: "B" }], safe: "2027-01-09" };
     const list = [thing("Late", { by: "2027-01-02" }), thing("Hay", { by: "2027-01-12", choice }), thing("Guess", { by: "2027-01-10", guess: true }), thing("Over", { by: "2027-01-10", end: "done" })];
-    expect(lastDays(list, today).map((l) => [l.t.t, l.day, l.choose])).toEqual([["Hay", "2027-01-09", true], ["Hay", "2027-01-12", false]]);
+    expect(lastDays(list, today).map((l) => [l.t.t, l.day, l.choose])).toEqual([["Hay", "2027-01-09", true]]);
+    expect(lastDays(list, today)[0].end).toBe("2027-01-12"); // one thing, one row, both its days
     // One that came here short has the same days, under what may be said of it.
-    expect(lastDays(list.map((t) => hidden(t)), today).map((l) => [l.t.t, l.day, l.choose])).toEqual([["Something for the farm", "2027-01-09", true], ["Something for the farm", "2027-01-12", false]]);
+    expect(lastDays(list.map((t) => hidden(t)), today).map((l) => [l.t.t, l.day, l.choose])).toEqual([["Something for the farm", "2027-01-09", true]]);
+    // The weeks still mark every day there is.
+    expect(weeksAhead(cal(), [], [], list, now)[0].each.filter((d) => d.last).map((d) => d.day)).toEqual(["2027-01-09", "2027-01-12"]);
     expect(guesses(list, today).map((t) => t.t)).toEqual(["Guess"]);
+    // One with a firm day to choose by is among the firm ones, and not here again.
+    expect([lastDays, guesses].map((f) => f([thing("Roof", { by: "2027-01-20", guess: true, choice })], today).length)).toEqual([1, 0]);
   });
   test("what doesn't fit is only what the two sources prove", () => {
     const d = cal([event(9, 10, 12, "Fair"), event(9, 11, 13, "Vet"), event(9, 11, 13, "Vet", { c: "family", h: true })], { work: [[at(9, 10), at(9, 14)]] });
@@ -211,7 +230,7 @@ test("put off past its real last day is not put off, and is said once", () => {
 });
 test("a choice due the day its thing is due is one last day, and a long list names three", () => {
   const choice = { q: "Which?", opts: [{ t: "One" }, { t: "Two" }], safe: "2027-01-10" };
-  expect(lastDays([thing("Gate", { by: "2027-01-10", choice }), thing("Roof", { by: "2027-01-12", choice })], "2027-01-08").map((l) => [l.t.t, l.choose])).toEqual([["Gate", false], ["Roof", true], ["Roof", false]]);
+  expect(lastDays([thing("Gate", { by: "2027-01-10", choice }), thing("Roof", { by: "2027-01-12", choice })], "2027-01-08").map((l) => [l.t.t, l.choose])).toEqual([["Gate", false], ["Roof", true]]);
   expect([few(["a", "b"], ", "), few(["a", "b", "c", "d", "e"], ", ")]).toEqual(["a, b", "a, b, c, and 2 more"]);
 });
 test("a choice's last safe day counts as the last day here too, gone by or before the day it comes back", () => {

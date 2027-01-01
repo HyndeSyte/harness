@@ -1,4 +1,5 @@
 // One part of his life as its own page says it, and what is set aside. Plain functions over the same rows Load draws from.
+import { plusDays } from "./calendar";
 import { bindDay, byDay, hasBack, isAside, isOpen, onDay, timeOf, TIMES, type Lane, type One, type TimeId } from "./life";
 import type { AreaId } from "./look";
 import { word, words } from "./time";
@@ -54,17 +55,21 @@ export interface Aside {
   finding: string;
   sub: string;
   look: string | null; // when the first of those early ones needs a look
-  early: One[]; // the day that binds it comes before it does, or it has no day to come back
+  early: One[]; // its day comes before it does, or is within two weeks, or it has no day to come back
   back: One[]; // with a day to come back, the soonest first
   still: One[];
 }
+const SOON = 14; // days
 // One part's, or every part's together. Health's is only ever shown on its own page, so it isn't in the rest.
 export function asideOf(rows: readonly Lane[], a: AreaId | null, today: string): Aside {
   const all = rows.filter((l) => (a ? l.a === a : l.a !== "health")).flatMap((l) => l.aside.filter((t) => isOpen(t) && isAside(t, today)));
-  const early = all.filter((t) => bindDay(t) && !(hasBack(t, today) && t.back! <= bindDay(t)!)).sort(byDay);
+  const soon = plusDays(today, SOON);
+  // A guessed day counts only when it is near: it may be right.
+  const due = (t: One) => bindDay(t) ?? (t.by && t.by >= today && t.by <= soon ? t.by : null);
+  const early = all.filter((t) => due(t) && (due(t)! <= soon || !(hasBack(t, today) && t.back! <= due(t)!))).sort(byDay);
   const back = all.filter((t) => hasBack(t, today) && !early.includes(t)).sort((x, y) => x.back!.localeCompare(y.back!));
   // One whose last day has come is no longer aside, so every one here is still ahead.
-  const look = early.length ? `${Cap(word(early.length))} ${early.length === 1 ? "needs a look" : "need a look, the first"} by ${onDay(bindDay(early[0])!, today)}.` : null;
+  const look = early.length ? `${Cap(word(early.length))} ${early.length === 1 ? "needs a look" : "need a look, the first"} ${bindDay(early[0]) ? "by" : "around"} ${onDay(due(early[0])!, today)}.` : null;
   const name = a ? `${rows.find((l) => l.a === a)!.name}: ` : "";
   const said = all.length ? `${word(all.length)} set aside` : "nothing set aside";
   return {

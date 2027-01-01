@@ -44,16 +44,15 @@ afterEach(cleanup);
 
 test("the first picture is where three hours could go, and only the sure ones are counted", () => {
   show();
-  expect(text("finding")).toBe("Two good places for three hours this week");
-  expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["Two good places for three hours this week", "Where could three hours go?", "The weeks ahead", "What doesn't fit", "Last days that don't move"]);
-  expect(["sure", "may", "duties", "said", "later", "backs"].filter((id) => screen.queryByTestId(id))).toEqual([]);
+  expect(text("finding")).toBe("Two places look free for three hours, but three regular jobs have no hours yet");
+  expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["Two places look free for three hours, but three regular jobs have no hours yet", "Where could three hours go?", "The weeks ahead", "What doesn't fit", "Last days that don't move"]);
+  expect(["sure", "may", "said", "later", "backs"].filter((id) => screen.queryByTestId(id))).toEqual([]);
   // What a fold holds back about its own numbers is on its row.
-  expect([text("fold-times"), text("fold-said")]).toEqual(["Exact timesThree regular jobs have no hoursShow", "Week by weekShow"]);
+  expect([text("fold-times"), text("fold-said")]).toEqual(["Exact timesShow", "Week by weekShow"]);
   expect(text("finding-sub")).toMatch(/^\w+ more might work\.$/);
   tap("fold-times");
-  expect(text("sure")).toBe("SureSaturday, 8 AM to 6 PMSunday, 8 AM to 6 PMNothing is on your calendar, Family or work then.");
+  expect(text("sure")).toBe("Looks freeSaturday, 8 AM to 6 PMSunday, 8 AM to 6 PMNothing is on your calendar, Family or work then.");
   expect(text("may")).toMatch(/^Might work.*it is a workday/);
-  expect(text("duties")).toBe("Three regular jobs have no hours on your list, so they count only if they are on your calendar.");
   tap("fold-times");
   expect(screen.queryByTestId("may")).toBeNull();
   tap("fold-said");
@@ -62,6 +61,23 @@ test("the first picture is where three hours could go, and only the sure ones ar
   expect(text("week-0")).toMatch(/busy on your work calendar/);
   tap("need-1");
   expect(screen.getByText("Where could an hour go?")).toBeTruthy();
+});
+test("once every regular job has hours, a place is sure, and the day lists the jobs on it", () => {
+  const life = makeLife(mockAt);
+  show({}, { body: { ...life, duties: life.duties.map((d) => ({ ...d, hours: [{ from: "06:00", to: "09:00" }] })) } });
+  expect(text("finding")).toBe("Two good places for three hours this week");
+  tap("day-2027-01-09");
+  expect(text("day")).toMatch(/, 6 AM to 9 AM.*9 AM to 6 PM: sure/);
+});
+test("with no list here, whatever the reason, no place is called good or sure, and the headline says why", () => {
+  for (const state of ["none", "opening"] as const) {
+    show({}, { state, body: null });
+    expect(text("finding")).toBe("Two places look free for three hours, but your regular jobs aren't known yet");
+    tap("fold-times");
+    tap("day-2027-01-09");
+    expect([text("sure"), text("day"), text("key")].join()).not.toMatch(/sure/i);
+    cleanup();
+  }
 });
 test("a day opens under the picture with what is on it and why a place isn't sure", () => {
   show();
@@ -93,10 +109,13 @@ test("a long list is three rows and one that says how many more, and each fold o
   const seen = () => things.filter((t) => screen.getByTestId("plan").textContent!.match(new RegExp(`${t.t}(?!\\d)`))).length;
   expect(screen.getAllByTestId(/^last-/).map((r) => r.textContent!.slice(0, 5))).toEqual(["Row 0", "Row 1", "Row 2"]);
   expect(seen()).toBe(3);
-  expect(text("fold-later")).toBe("Six moreNext is Saturday. Two are only guessesShow");
+  expect(text("fold-later")).toBe("Four moreNext is SaturdayShow");
   tap("fold-later");
+  expect(seen()).toBe(7);
+  expect(text("fold-around")).toBe("Two guessed daysThe first is around January 15Show");
+  tap("fold-around");
   expect(seen()).toBe(9);
-  expect(text("around-0")).toBe("Row 22Only a guess. YoursAround January 15");
+  expect(text("guess-0")).toBe("Row 22YoursAround January 15");
   expect(text("fold-backs")).toBe("Six set aside, first back SaturdayShow");
   tap("fold-backs");
   expect(seen()).toBe(14);
@@ -106,17 +125,10 @@ test("a long list is three rows and one that says how many more, and each fold o
   expect(text("aside")).toBe("One set aside with no date");
   tap("aside");
   expect(mockPush).toHaveBeenCalledTimes(2);
-  // A guess nearer than the first firm day under it is the one named, as a guess; with no firm one there, so is the first guess.
-  const near = made(23, { by: day(8), guess: true });
-  for (const [list, said] of [
-    [[...things.slice(0, 7), near, things[14]], "Six moreNext is around Friday, a guess. Two are only guessesShow"],
-    [[...things.slice(0, 7), near], "Five moreNext is around Friday, a guessShow"],
-    [[near, things[14]], "Two moreNext is around Friday, a guess. Two are only guessesShow"],
-  ] as const) {
-    cleanup();
-    show({}, { body: { ...life, things: [...list] } });
-    expect(text("fold-later")).toBe(said);
-  }
+  // A guess never stands among the firm days, however near it is.
+  cleanup();
+  show({}, { body: { ...life, things: [made(23, { by: day(8), guess: true })] } });
+  expect([screen.queryByTestId("fold-later"), screen.queryByTestId("last-0"), text("fold-around")]).toEqual([null, null, "One guessed dayAround FridayShow"]);
   // Three or fewer have no row for more, and nothing set aside says so.
   cleanup();
   show({}, { body: { ...life, things: things.slice(0, 3) } });
@@ -144,11 +156,10 @@ test("a locked row is its name and its day, and one block under them counts the 
   cleanup();
   const q = { q: "Which made-up fence?", opts: [], safe: "2027-01-18" };
   show({ days: null, state: "none" }, { body: { ...life, things: [made(5, { by: "2027-01-25", choice: q }), made(6, { by: "2027-01-26", who: "wait", whom: "the yard" }), made(7, { by: "2027-01-27", guess: true }), made(8, { by: undefined, when: "parked", back: "2027-01-28" })].map((t) => hidden(t)) } });
-  tap("fold-later");
+  tap("fold-around");
   tap("fold-backs");
   const farm = "Something for the farm";
-  expect(["last-0", "last-1", "last-2", "around-0", "back-0"].map(text)).toEqual([`${farm}January 18`, `${farm}January 25`, `${farm}January 26`, `${farm}Around January 27`, `${farm}January 28`]);
-  // The first stands on two rows and is one thing.
+  expect(["last-0", "last-1", "guess-0", "back-0"].map(text)).toEqual([`${farm}January 18`, `${farm}January 26`, `${farm}Around January 27`, `${farm}January 28`]);
   expect(text("locked-rows")).toMatch(/^Four of these/);
 });
 test("what is due this week with no hours is said with the folds shut, and so is a calendar that wasn't read", () => {
@@ -159,7 +170,7 @@ test("what is due this week with no hours is said with the folds shut, and so is
   expect(["odd", "later", "said", "times"].filter((id) => screen.queryByTestId(id))).toEqual([]);
   expect(text("unknown")).toBe("Four of yours are due in the next seven days with no hours given, so whether they fit isn't known.");
   expect(text("fold-later")).toBe("One moreNext is SaturdayShow");
-  expect([text("fold-times"), text("fold-said")]).toEqual(["Exact timesOne regular job has no hoursShow", "Week by weekSome may be missingShow"]);
+  expect([text("fold-times"), text("fold-said")]).toEqual(["Exact timesShow", "Week by weekSome may be missingShow"]);
   tap("fold-later");
   expect(screen.getAllByTestId("unknown")).toHaveLength(1);
 });
@@ -168,10 +179,10 @@ test("a day that is in no sum is said with the fold shut: in the picture it look
   const day = (n: number): [string, string] => [new Date(2027, 0, n).toISOString(), new Date(2027, 0, n + 1).toISOString()];
   const over = (n: number[], read = days.read) => ({ days: { ...days, events: [], work: n.map(day), read } });
   show(over([12]));
-  expect(text("fold-said")).toBe("Week by weekOne day blocked all day, not countedShow");
+  expect(text("fold-said")).toBe("Week by weekOne day blocked all day, left out of the hoursShow");
   cleanup();
   show(over([12, 20], { ...days.read, family: null }));
-  expect(text("fold-said")).toBe("Week by weekTwo days blocked all day, not counted. Some may be missingShow");
+  expect(text("fold-said")).toBe("Week by weekTwo days blocked all day, left out of the hours. Some may be missingShow");
 });
 test("a quick second press on a fold is the same one, and a later one shuts it", () => {
   show();
@@ -228,7 +239,7 @@ test.each(["opening", "none", "stopped", "nokey", "off"] as const)("while his li
   expect(document.documentElement.outerHTML).not.toMatch(/zebra|knee/i);
   expect(text("day")).toMatch(/Something of yours|Something on Family/);
   expect(text("day")).toMatch(/\d (AM|PM)/);
-  expect(text("finding")).toMatch(/places? for three hours/);
+  expect(text("finding")).toMatch(/places? looks? free for three hours, but your regular/);
   expect(screen.getByTestId("weeks")).toBeTruthy();
 });
 test("two things at one time are still said to be when neither can be named, and one held on both calendars is still one", () => {

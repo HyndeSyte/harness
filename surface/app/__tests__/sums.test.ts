@@ -1,4 +1,4 @@
-import { CHOICE_FIELDS, DUTY_FIELDS, OPTION_FIELDS, THING_FIELDS, type Duty, type Thing } from "../../shared/life";
+import { CHOICE_FIELDS, DUTY_FIELDS, OPTION_FIELDS, THING_FIELDS, lifeProblem, type Duty, type Thing } from "../../shared/life";
 import { needs, type One } from "../src/life";
 import { hidden, hiddenDuty, isBlind, moneyOf, NO_NAME } from "../src/sums";
 
@@ -19,7 +19,7 @@ const kept = (o: object) => Object.entries(o).flatMap(([k, v]) => (v === undefin
 test("every field there is stands in one of the two lists, so a new one has to be put in one", () => {
   expect([...Object.keys(PLAIN), ...Object.keys(WORDS), "shows"].sort()).toEqual([...THING_FIELDS].sort());
   expect(Object.keys(CHOICE).sort()).toEqual([...CHOICE_FIELDS].sort());
-  expect(DUTY_FIELDS.length).toBe(5);
+  expect(DUTY_FIELDS.length).toBe(7);
 });
 test("a thing with no mark is its part of life, its days and who has it; one marked name adds its name; one marked all is whole", () => {
   const none = hidden(thing());
@@ -44,6 +44,13 @@ test("once he said none of them fits, a short one asks nothing more of him, near
   const asked = (over: object) => needs({ things: [hidden(like<One>({ ...thing(near), ...over }))], today: "2027-01-05" }).length;
   expect([asked({}), asked({ told: true })]).toEqual([1, 0]);
   expect(hidden(like<One>({ ...thing(near), told: both })).told).toBeUndefined(); // never words
+});
+test("a job's hours and its day of the year are read only when they are ones", () => {
+  const life = (over: object) => lifeProblem({ v: 1, made: "2027-01-05T12:00:00Z", tz: "UTC", things: [], more: 0, duties: [{ a: "farm", t: "Chores", how: "daily", ...over }] });
+  const good = [{ hours: [{ from: "06:30", to: "08:00" }] }, { hours: [{ on: "135", from: "06:30", to: "08:00" }] }, { day: "02-29" }, { day: "11-15" }];
+  expect(good.map(life)).toEqual(good.map(() => null));
+  const bad = [{ hours: [] }, { hours: [{ from: "08:00", to: "06:30" }] }, { hours: [{ on: "", from: "06:30", to: "08:00" }] }, { hours: [{ on: "31", from: "06:30", to: "08:00" }] }, { hours: [{ from: "6:30", to: "08:00" }] }, { hours: [{ from: "06:30", to: "08:00", t: "x" }] }, { day: "02-30" }, { day: "2027-11-15" }];
+  expect(bad.map(life)).toEqual(bad.map(() => expect.any(String)));
 });
 test("a duty with no mark is its part of life", () => {
   const d = like<Duty>(Object.fromEntries([...DUTY_FIELDS, "later"].map((f) => [f, both])));

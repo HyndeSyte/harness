@@ -74,20 +74,21 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
   const live = late(days, now) ? null : now;
   const all = entries(days);
   const held = busyOf(days, all);
-  const week = weekPlaces(days, all, held, need, live, now);
-  const head = placesHead(week, need);
+  // Work's hours come from its own calendar. Of what else stands every week, what has hours takes them, and the rest is said.
+  const duties = (mine.live.body?.duties ?? []).filter((d) => d.a !== "work" && d.a !== "health");
+  const week = weekPlaces(days, all, held, need, live, now, duties);
+  const loose = mine.live.body ? duties.filter((d) => !d.hours && !d.day).length : null;
+  const firm = loose === 0;
+  const head = placesHead(week, need, loose);
   const { sure, may } = placeLines(week);
   const day = week.find((d) => d.day.day === shown);
   const weeks = weeksAhead(days, all, held, planned(mine.things ?? []), now);
-  // Work's hours come from its own calendar; what else stands every week has none.
-  const duties = (mine.live.body?.duties ?? []).filter((d) => d.a !== "work" && d.a !== "health");
   const wide = two ? (width - GAP) / 2 : width;
   const quiet = (text: string, id?: string) => (
     <Say key={text} as="quiet" color={look.mute} style={styles.gap} testID={id}>
       {text}
     </Say>
   );
-  const unplaced = duties.length ? quiet(`${duties.length === 1 ? "One regular job has no hours on your list, so it counts only if it is" : `${cap(duties.length)} regular jobs have no hours on your list, so they count only if they are`} on your calendar.`, "duties") : null;
   const places = (
     <View>
       <Head>{`Where could ${need === 1 ? "an hour" : need === 3 ? "three hours" : "five hours"} go?`}</Head>
@@ -100,7 +101,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
           </Press>
         ))}
       </View>
-      <WeekPlaces week={week} width={wide} shown={shown} onDay={(d) => setShown(shown === d ? null : d)} />
+      <WeekPlaces week={week} loose={!firm} width={wide} shown={shown} onDay={(d) => setShown(shown === d ? null : d)} />
       {day ? (
         <View testID="day" style={[styles.card, { backgroundColor: look.soft }]}>
           <Say as="strong" role="heading" aria-level={3}>
@@ -109,16 +110,17 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
           {day.day.list.filter((e) => !e.work).map((e) => (
             <OpenRow key={e.k} name={e.title} line={times(e, day.day).filter(Boolean).join(" ")} onPress={() => openEvent(e)} testID={`on-${e.k}`} />
           ))}
+          {day.busy.map((b) => (b.job ? quiet(`${b.job}, ${span(b)}`) : null))}
           {[day.day.blocked, workLine(day.day)].map((l) => (l ? quiet(l) : null))}
-          {day.slots.map((s) => quiet(`${span(s)}: ${s.why ? `might work. ${s.why}` : "sure"}`))}
+          {day.slots.map((s) => quiet(`${span(s)}: ${s.why ? `might work. ${s.why}` : firm ? "sure" : "looks free"}`))}
           {day.slots.length ? null : quiet("No place that long is left.")}
         </View>
       ) : null}
       {sure.length || may.length ? (
-        <Fold id="times" name="Exact times" under={duties.length ? `${cap(duties.length)} regular ${duties.length === 1 ? "job has" : "jobs have"} no hours` : undefined} open={open} flip={flip}>
+        <Fold id="times" name="Exact times" open={open} flip={flip}>
           {sure.length ? (
             <View testID="sure" style={styles.why}>
-              <Say as="strong">Sure</Say>
+              <Say as="strong">{firm ? "Sure" : "Looks free"}</Say>
               {sure.map((l) => (
                 <Say key={l}>{l}</Say>
               ))}
@@ -140,11 +142,8 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
               ))}
             </View>
           ) : null}
-          {unplaced}
         </Fold>
-      ) : (
-        unplaced
-      )}
+      ) : null}
     </View>
   );
   const ahead = (
@@ -235,7 +234,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   const lasts = lastDays(list, today);
   const some = lasts.slice(0, FEW);
   const around = guesses(list, today);
-  const more = lasts.length + around.length - some.length;
+  const more = lasts.length - some.length;
   const all = comesBack(list, today);
   const backs = all.slice(0, NEXT);
   const still = noDayBack(list, today);
@@ -246,16 +245,9 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   const who = (t: One) => (t.cut === "shut" ? null : [t.who === "me" ? "Yours" : t.who === "cain" ? "Cain has it" : `With ${t.whom ?? "someone else"}`, restLine(t)].filter(Boolean).join(". "));
   const lastRow = (l: LastDay, i: number) => {
     const [day, shut] = [onDay(l.day, today), l.t.cut === "shut"];
-    return row(`last-${i}`, l.t, day, l.choose && !shut ? "To choose by then" : who(l.t));
+    return row(`last-${i}`, l.t, day, l.choose && !shut ? `To decide by then${l.end ? `, and done by ${onDay(l.end, today)}` : ""}` : who(l.t));
   };
-  // What is under the row for more: the nearest day in it, so none that is near is out of sight, and how many are guesses.
-  const [firm, guess] = [lasts[FEW]?.day, around[0]?.by];
-  const guessed = !!guess && (!firm || guess < firm);
-  const under = [
-    guessed ? `Next is around ${onDay(guess, today)}, a guess` : firm ? `Next is ${onDay(firm, today)}` : null,
-    around.length > (guessed ? 1 : 0) ? `${cap(around.length)} ${around.length === 1 ? "is only a guess" : "are only guesses"}` : null,
-  ].filter(Boolean).join(". ");
-  const seen: One[] = [...odd.list.flatMap((m) => m.t ?? []), ...some.map((l) => l.t), ...(open.includes("later") ? [...lasts.slice(FEW).map((l) => l.t), ...around] : []), ...(open.includes("backs") ? backs : [])];
+  const seen: One[] = [...odd.list.flatMap((m) => m.t ?? []), ...some.map((l) => l.t), ...(open.includes("later") ? lasts.slice(FEW).map((l) => l.t) : []), ...(open.includes("around") ? around : []), ...(open.includes("backs") ? backs : [])];
   const unknown = odd.unknown ? (
     <Say as="quiet" color={look.mute} style={styles.gap} testID="unknown">
       {odd.unknown === 1 ? "One of yours is due in the next seven days with no hours given, so whether it fits isn't known." : `${cap(odd.unknown)} of yours are due in the next seven days with no hours given, so whether they fit isn't known.`}
@@ -277,9 +269,13 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
           {some.map(lastRow)}
           {lasts.length ? null : <Say color={look.mute}>None here.</Say>}
           {more ? (
-            <Fold id="later" name={`${cap(more)} more`} under={under} open={open} flip={flip}>
+            <Fold id="later" name={`${cap(more)} more`} under={`Next is ${onDay(lasts[FEW].day, today)}`} open={open} flip={flip}>
               {lasts.slice(FEW).map((l, i) => lastRow(l, i + FEW))}
-              {around.map((t, i) => row(`around-${i}`, t, `Around ${onDay(t.by!, today)}`, t.cut === "shut" ? null : `Only a guess. ${who(t)}`))}
+            </Fold>
+          ) : null}
+          {around.length ? (
+            <Fold id="around" name={`${cap(around.length)} guessed ${around.length === 1 ? "day" : "days"}`} under={`${around.length === 1 ? "Around" : "The first is around"} ${onDay(around[0].by!, today)}`} open={open} flip={flip}>
+              {around.map((t, i) => row(`guess-${i}`, t, `Around ${onDay(t.by!, today)}`, who(t)))}
             </Fold>
           ) : null}
           {odd.list.length ? null : unknown}

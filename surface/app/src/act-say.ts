@@ -28,8 +28,9 @@ export function offered(t: One, today: string): { first: Offer[]; apart: Offer[]
 // A row's one button, or none: on what is his to do, Did it for its next step, or Done where it has none and is no thing of steps; Bring back on what he set aside. A question is answered where its
 // options are, and what Cain or someone else has gets none.
 export function rowOffer(t: One, today: string): "step" | "done" | "back" | null {
-  if (t.told || t.who !== "me") return null;
+  // Set aside is set aside, whoever has it: each can be brought back.
   if (isAside(t, today)) return can(t, { act: "back" }, today) ? "back" : null;
+  if (t.told || t.who !== "me") return null;
   if (!isHis(t, today) || t.choice) return null;
   return hasStep(t, today) ? "step" : !t.steps && can(t, { act: "done" }, today) ? "done" : null;
 }

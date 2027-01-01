@@ -227,6 +227,8 @@ export const thingLine = (t: One, today: string, moveSaid = false): string | nul
   const move = moveSaid ? null : t.end || isAside(t, today) || t.who === "wait" ? moveLine(t, today) : t.told && t.cut !== "shut" ? "You said none of these" : (t.mine ?? t.next ?? (t.choice ? "Yours to choose" : null));
   return [move, t.end ? null : bindLine(t, today), restLine(t)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
 };
+// Where it is set aside: what it is, then its day and who has it. Out of sight for weeks, its name alone says too little.
+export const asideLine = (t: One, today: string, moveSaid = false): string | null => [t.about?.replace(/\.$/, ""), thingLine(t, today, moveSaid)].filter(Boolean).join(". ") || null;
 // Set aside, with a day to come back first and the ones without under one heading that says so.
 export const hasBack = (t: One, today: string) => !!t.back && isAside(t, today);
 // How many jobs stand every week, however many there are. Their names, and which aren't confirmed, are in the opened row.
