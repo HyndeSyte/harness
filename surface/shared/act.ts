@@ -7,10 +7,10 @@
 // - `shown` is a digest of the whole thing as the page had it. A thing that has changed since is left as it is.
 // - It changes the one thing it names. It never spends, books, writes to anyone or deletes.
 // - An ended thing takes only `back` and `undo`. `step` ends nothing: he did his part, and what comes next is Cain's.
-// - What goes to Cain leaves nothing of its old state behind: nobody it waited on, and after a step or a pick nothing
-//   of what Cain could have done before.
+// - After a step or a pick nothing is left of what Cain could have done before. Only a take ends a wait on someone, as
+//   he hands it over whole: a pick says nothing of whether they answered, so it is refused while they still owe one.
 // - A mark (`shows`) stands for the words it was set over. A step keeps those, with ours around them or ours alone, so a
-//   mark that can be true of the thing is set again with it. Every other act that changes words leaves the mark off.
+//   mark that can be true of the thing is set again with it. Every other act that changes words takes the mark off.
 // - A thing put off or parked can be stepped, picked and taken, and stays put off: only `back` brings it back, or its day.
 // - Its shape is its own, never a calendar tap's (tap.ts): neither can be read as the other.
 // - The host may read only ACT_SAID of how it ended, which names neither. The fuller words (ACT_WHY) are the page's own.
@@ -91,6 +91,7 @@ export const ACT_WHY = {
   his: "Cain has this already.",
   option: "That choice isn't there any more.",
   choose: "This waits on your choice. Pick one first.",
+  waits: "Someone still owes an answer on this. Pick once it is in.",
   step: "There is no step of yours on this now.",
 } as const;
 export type ActNo = keyof typeof ACT_WHY;
@@ -114,7 +115,7 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (a.act === "step") {
     if (t.who === "cain") return { no: "his" };
     if (t.choice) return { no: "choose" };
-    return t.who !== "me" || t.next === undefined || unwritten(t.next) ? { no: "step" } : { set: { ...CAINS, next: afterStep(t.next), mine: null, can: null, ...(markFits(t) ? { shows: t.shows } : {}) } };
+    return t.who !== "me" || t.next === undefined || unwritten(t.next) ? { no: "step" } : { set: { ...CAINS, next: afterStep(t.next), mine: null, can: null, shows: markFits(t) ? t.shows! : null } };
   }
   if (a.act === "take") return t.who === "cain" ? { no: "his" } : t.can === undefined ? { no: "cant" } : { set: CAINS };
   if (a.act === "later") {
@@ -126,7 +127,8 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (a.act !== "pick" || !t.choice) return { no: "option" };
   if (a.pick === "none") return { set: {} };
   const o = t.choice.opts[Number(a.pick)];
-  return o ? { set: { ...CAINS, next: o.t, choice: null, mine: null, can: null } } : { no: "option" };
+  if (!o) return { no: "option" };
+  return t.who === "wait" ? { no: "waits" } : { set: { ...CAINS, next: o.t, choice: null, mine: null, can: null, shows: null } };
 }
 
 // How it ended, as the host may read it. A tap with no word yet is still on its way (ACT_SENDING, then ACT_TRYING).
