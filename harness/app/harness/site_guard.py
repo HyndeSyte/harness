@@ -380,7 +380,7 @@ class Guard:
     def repeats(row: dict, boundary: bool = False) -> bool:
         """Whether the App itself takes this tap again: one of these buttons, cut off (its row in the tap journal says
         so). Both are safe to do twice. `boundary`: the records were put back, maybe to before it was carried out."""
-        cid, state = str(row["press"].get("custom_id", "")), row["state"]
+        cid, state = str(row["press"].get("custom_id", "")), row.get("state")
         return cid.startswith((OFF, ON)) and (state == "unknown" or state == "committed" and boundary
                                               or state == "not_started" and cid.startswith(OFF))
 
@@ -395,7 +395,7 @@ class Guard:
             return
         closing = row.get("closing") or {"had": row.get("state") != "off", "label": row.get("label") or paused.get("label"),
                                          "n": 0, "cards": [], "tap": tap}
-        if self._said(closing.get("tap", "")):               # only cards are left of an earlier tap: this one is answered too
+        if self._said(closing.get("tap", "")):               # only cards are left of an earlier tap: this one is answered
             closing = {**closing, "had": False, "tap": tap}
         self.ledger.pauses_told = False                      # Guard.tick finishes it if this is cut off
         # First, and by itself: from here nothing of it is written. What is left to do is kept with it.
