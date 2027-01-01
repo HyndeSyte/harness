@@ -7,7 +7,7 @@
 // Each finished review's Reviewed line is published to /data/trust/reviewed.json
 // (../reviewed.ts) before Cain hears it's done, and the file is rebuilt from the queue
 // at start, so it survives a restart.
-import { appendFileSync, chmodSync, chownSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CAIN_UID, readOwned } from "../owned.ts";
 import { keptReviewed, type Reviewed, writeReviewed } from "../reviewed.ts";
@@ -31,7 +31,7 @@ import type { PlanReading } from "../plan-usage.ts";
 import { holdNext, needNext } from "./rounds.ts";
 import { askedOut, judgeOut, mayCost, readClass, seatsToGuard, splitNext, waitLine, type Next } from "./core.ts";
 import type { TrialFn } from "./seats/router.ts";
-import { daysFrom, goodCopy, howBack, readSpend, rebuilt } from "./spend.ts";
+import { SAID, daysFrom, goodCopy, readRefusal, readSpend, rebuilt, refusalFile, setAside, turned, type Refusal } from "./spend.ts";
 import { SPEND_UNREAD, lateTrial, trialFix, trialRun, wantsTrial, type Spender, type TrialRun } from "./core.ts";
 
 export type RunnerConfig = {
@@ -154,10 +154,12 @@ export function writeAtomic(path: string, text: string, sync = false) {
   // results to him; only root writes here. A file already there keeps its group and mode: in
   // /data (no setgid) a new one would come out root:root, and lock.sh's root:cain on the spend
   // and health files was lost at the first rewrite (Cain 0.13.5).
-  writeFileSync(tmp, text, { mode: 0o640 });
-  try { const s = statSync(path); chownSync(tmp, s.uid, s.gid); chmodSync(tmp, s.mode & 0o777); } catch { /* a new file */ }
-  if (sync) { const fd = openSync(tmp, "r+"); try { fsyncSync(fd); } finally { closeSync(fd); } }
-  renameSync(tmp, path);
+  try {
+    writeFileSync(tmp, text, { mode: 0o640 });
+    try { const s = statSync(path); chownSync(tmp, s.uid, s.gid); chmodSync(tmp, s.mode & 0o777); } catch { /* a new file */ }
+    if (sync) { const fd = openSync(tmp, "r+"); try { fsyncSync(fd); } finally { closeSync(fd); } }
+    renameSync(tmp, path);
+  } catch (e) { rmSync(tmp, { force: true }); throw e; }                          // a full disk isn't filled with halves
 }
 function readJson<T>(path: string, fallback: T): T {
   try { return JSON.parse(readFileSync(path, "utf8")); } catch { return fallback; }
@@ -211,34 +213,64 @@ export class Runner {
   month(): string { return this.now().toLocaleDateString("en-CA", { timeZone: this.cfg.tz }).slice(0, 7); }
   day(): string { return this.now().toLocaleDateString("en-CA", { timeZone: this.cfg.tz }); }
   // The month's spend. One that can't be read is put back at once (spend.ts), or this throws a cap and nothing paid is
-  // sent. Only this process writes it, with no await between read and write, so two reviews ending at once both count.
-  private spendSaid = "";
+  // sent, until a later month begins. Only this process writes it, with no await between read and write, so two reviews
+  // ending at once both count.
+  private held?: Refusal;
+  private tell(text: string) {
+    this.log(text);
+    try { this.relay(text); } catch (e) { this.log(`that couldn't be passed on: ${(e as Error).message}`); }
+  }
   ledger(): Ledger {
-    const f = this.cfg.spendFile, main = readSpend(f);
-    if (main) { this.spendSaid = ""; return main; }
-    const tell = (text: string) => {
-      this.log(text);
-      try { this.relay(text); } catch (e) { this.log(`that couldn't be passed on: ${(e as Error).message}`); }
-    };
-    let got = rebuilt(f, daysFileOf(this.cfg), this.month());
-    if (typeof got !== "string") {
-      if (main === undefined && !Object.keys(got).length) return got;            // a fresh install
-      try {
-        this.keepLedger(got);
-        this.spendSaid = "";
-        tell("The count of this month's review spend was damaged and is back from the daily record.");
-        return got;
-      } catch { got = howBack([f], true); }
+    const f = this.cfg.spendFile, m = this.month(), main = readSpend(f), files = [f, goodCopy(f), daysFileOf(this.cfg)];
+    if (main) {
+      this.release(main);
+      if (main[m] === null) throw new SeatError("cap", SPEND_UNREAD);              // the clock went back into the lost month
+      return main;
     }
-    if (this.spendSaid !== got) tell(this.spendSaid = got);
+    let h = this.held ??= readRefusal(f, m);
+    let got = h && m < h.month ? null : rebuilt(f, files[2], m, !!h);              // the clock went back: nothing opens
+    if (got && !h && main === undefined && !Object.keys(got).length) return got;   // a fresh install
+    const was = JSON.stringify(h), open = !!h && turned(h, files, this.now(), this.cfg.tz), back = !!got;
+    if (h && open) got ??= { ...readSpend(files[1]), ...h.late, [h.month]: null!, [m]: h.late?.[m] ?? {} };
+    if (got && h && h.month !== m && h.told.includes(SAID.lost)) got[h.month] ??= null!;
+    let why = "";
+    if (got) try {
+      if (h && open) setAside(files, h.month);
+      this.keepLedger(got);
+      this.release(got);
+      if (back && !(h && got[h.month] === null)) this.tell(SAID.back);
+      return got;
+    } catch (e) { why = `; it can't be written: ${(e as Error).message.slice(0, 80)}`; }
+    h ??= this.held = { month: m, told: [] };
+    const text = got ? SAID.unsaved : SAID.lost, say = !h.told.includes(text);
+    if (say) h.told.push(text);
+    if (JSON.stringify(h) !== was) this.keepRefusal(h);
+    if (say) {
+      this.log(`nothing paid is sent for ${h.month}; can't be read: ${files.filter((x) => readSpend(x) === null).join(", ") || "none"}${why}`);
+      this.tell(text);
+    }
     throw new SeatError("cap", SPEND_UNREAD);
   }
   private ledgerOr(): Ledger | null { try { return this.ledger(); } catch { return null; } }
-  // The good copy first; one that can't be written is removed, so it is never behind the file.
-  private keepLedger(l: Ledger): void {
-    const f = this.cfg.spendFile, text = JSON.stringify(l, null, 1);
-    try { writeAtomic(goodCopy(f), text, true); } catch (e) {
-      try { unlinkSync(goodCopy(f)); } catch { /* the day-by-day record still holds the count up */ }
+  private keepRefusal(h: Refusal) {
+    try { writeAtomic(refusalFile(this.cfg.spendFile), JSON.stringify(h), true); } catch (e) { this.log(`the refusal wasn't kept: ${(e as Error).message.slice(0, 80)}`); }
+  }
+  // The file reads again. A refusal left on disk could open a later one early, so one that can't be removed holds on.
+  private release(l: Ledger): void {
+    const file = refusalFile(this.cfg.spendFile);
+    if (!this.held && !existsSync(file)) return;
+    const h = this.held ?? readRefusal(this.cfg.spendFile, this.month())!;
+    try { rmSync(file, { force: true }); } catch { throw new SeatError("cap", SPEND_UNREAD); }
+    this.held = undefined;
+    if (l[h.month] === null) this.tell(SAID.again);
+  }
+  // The good copy first. One that can't be written is removed only when there is new spend, so it is never behind the file;
+  // otherwise one that reads stays as it is, and the file waits for it.
+  private keepLedger(l: Ledger, spent = false): void {
+    const f = this.cfg.spendFile, good = goodCopy(f), text = JSON.stringify(l, null, 1), old = spent ? null : readSpend(good);
+    if (!old || JSON.stringify(old, null, 1) !== text) try { writeAtomic(good, text, true); } catch (e) {
+      if (old) throw e;
+      if (spent) try { unlinkSync(good); } catch { /* the day-by-day record still holds the count up */ }
       this.log(`the spend file's good copy wasn't written: ${(e as Error).message.slice(0, 80)}`);
     }
     writeAtomic(f, text, true);
@@ -248,7 +280,7 @@ export class Runner {
 
   // at: a trial settles where its money was set aside.
   addSpend(seat: Spender, usd: number, findings: number, searches = 0, runs = 1, at = { month: this.month(), day: this.day() }): number {
-    const kept = this.ledgerOr(), l = kept ?? {}, m = at.month, file = daysFileOf(this.cfg);
+    const kept = this.ledgerOr(), m = at.month, lost = kept?.[m] === null, l = lost ? {} : kept ?? {}, file = daysFileOf(this.cfg);
     const days: DayLedger | null = readSpend(file) ?? (kept && daysFrom(kept[m], m));
     const row = (l[m] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
     let extra = 0;
@@ -257,13 +289,19 @@ export class Runner {
       extra = over * GROUNDING_USD;
     }
     row.usd = Number((row.usd + usd + extra).toFixed(6)); row.runs += runs; row.findings += findings; row.searches += searches;
-    if (kept) this.keepLedger(kept);           // else only the day's record has this, and the way back counts it
+    if (kept && !lost) this.keepLedger(kept, true);  // else only the day's record has this, and the way back counts it
+    if (!days && this.held) {                        // or the refusal, for the month that begins after it
+      const late = ((this.held.late ??= {})[m] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
+      late.usd = Number((late.usd + usd + extra).toFixed(6)); late.runs += runs; late.findings += findings; late.searches += searches;
+      this.keepRefusal(this.held);
+    }
     try {
-      const d = at.day;
+      // A refund of what was spent before the record began again comes off the 1st: no day goes below zero.
+      const d = (days?.[at.day]?.[seat]?.usd ?? 0) + usd < 0 ? `${m}-01` : at.day;
       if (!days) throw new Error("no record of the month reads");                // one from zero would pass for a whole month
       const r = (days[d] ??= {})[seat] ??= { usd: 0, runs: 0 };
       r.usd = Number((r.usd + usd + extra).toFixed(6)); r.runs += runs;
-      const oldest = new Date(Date.parse(`${d}T12:00:00Z`) - DAYS_KEPT * 86_400_000).toISOString().slice(0, 10);
+      const oldest = new Date(Date.parse(`${at.day}T12:00:00Z`) - DAYS_KEPT * 86_400_000).toISOString().slice(0, 10);
       for (const k of Object.keys(days)) if (k < oldest) delete days[k];
       writeAtomic(file, JSON.stringify(days, null, 1));
     } catch (e) { this.log(`couldn't keep the day's spend: ${(e as Error).message.slice(0, 80)}`); }

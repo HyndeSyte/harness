@@ -1,8 +1,7 @@
 // The month's spend file: a damaged one is never read as zero. Shared by the runner (the only writer), review.sh and the
 // security watch.
-import { readFileSync } from "node:fs";
-import { isRow } from "../guard.ts";
-import { SPEND_UNREAD } from "./core.ts";
+import { linkSync, readFileSync, renameSync, statSync } from "node:fs";
+import { isRow, monthOf } from "../guard.ts";
 import type { DayLedger, Ledger } from "./runner.ts";
 
 // The last good copy, written just before the file itself, so never behind it.
@@ -11,29 +10,31 @@ export const goodCopy = (file: string) => `${file}.good`;
 // A trial's money set aside and given back can round to a hair below zero: that isn't damage.
 const amount = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v > -0.01;
 // Months (or days) of seats with dollars and runs. undefined: no such file. null: it is there and can't be counted from.
+// A month that is null (only a month) is one whose spend was lost for good: never a zero, and the other months still count.
 export function readSpend(file: string): Ledger | null | undefined {
   let text: string;
   try { text = readFileSync(file, "utf8"); } catch (e: any) { return e?.code === "ENOENT" ? undefined : null; }
   try {
     const v = JSON.parse(text);
-    const good = isRow(v) && Object.values(v).every((m) => isRow(m) && Object.values(m).every((r) => isRow(r) && amount(r.usd) && amount(r.runs)));
+    const good = isRow(v) && Object.entries(v).every(([k, m]) => (m === null && k.length === 7) || isRow(m) && Object.values(m).every((r) => isRow(r) && amount(r.usd) && amount(r.runs)));
     return good ? v as Ledger : null;
   } catch { return null; }
 }
 
-// The spend file is damaged or gone: what the month has spent, or why that can't be said (a string). The day-by-day record
-// or the good copy is enough, and each seat gets the higher. With neither, it is zero only on a fresh install (no file).
-export function rebuilt(file: string, daysFile: string, month: string): Ledger | string {
-  const files = [file, goodCopy(file), daysFile], read = files.map(readSpend), [, good, days] = read;
-  const there = files.filter((_, i) => read[i] !== undefined);
-  if (!days && !good?.[month] && there.length) return howBack(there, false);
-  const l: Ledger = good ?? {}, sums: Ledger[string] = {};
-  for (const [day, seats] of Object.entries(days ?? {})) if (day.startsWith(`${month}-`)) for (const [s, r] of Object.entries(seats)) {
-    const sum = sums[s as keyof typeof seats] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
+// The spend file is damaged or gone: what the month has spent, or null when that can't be said. The day-by-day record
+// or the good copy is enough, and each seat gets the higher. With neither, it is zero only on a fresh install (no file,
+// and no refusal held).
+export function rebuilt(file: string, daysFile: string, month: string, held: boolean): Ledger | null {
+  const [main, good, days] = [file, goodCopy(file), daysFile].map(readSpend);
+  if (main?.[month] === null || good?.[month] === null) return null;
+  if (!days && !good?.[month] && (held || [main, good, days].some((l) => l !== undefined))) return null;
+  const l: Ledger = good ?? {}, sums: Ledger = {};
+  for (const [day, seats] of Object.entries(days ?? {})) for (const [s, r] of Object.entries(seats)) {   // every month it has: the clock may go back
+    const sum = (sums[day.slice(0, 7)] ??= {})[s as keyof typeof seats] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
     sum.usd = Number((sum.usd + r!.usd).toFixed(6)); sum.runs += r!.runs;
   }
-  for (const [s, sum] of Object.entries(sums)) {
-    const row = (l[month] ??= {})[s as keyof typeof sums] ??= { ...sum! };
+  for (const [m, seats] of Object.entries(sums)) if (l[m] !== null) for (const [s, sum] of Object.entries(seats)) {
+    const row = (l[m] ??= {})[s as keyof typeof seats] ??= { ...sum! };
     row.usd = Math.max(row.usd, sum!.usd); row.runs = Math.max(row.runs, sum!.runs);
   }
   return l;
@@ -41,7 +42,43 @@ export function rebuilt(file: string, daysFile: string, month: string): Ledger |
 // A damaged or missing day-by-day record starts again with the month so far on its 1st: it still adds up to the month.
 export const daysFrom = (seats: Ledger[string] | undefined, month: string): DayLedger =>
   seats ? { [`${month}-01`]: Object.fromEntries(Object.entries(seats).map(([s, r]) => [s, { usd: r!.usd, runs: r!.runs }])) } : {};
-// Said to him once: what has to go, and what the count starts from then.
-export const howBack = (files: string[], days: boolean) => `Outside reviews are paused: ${SPEND_UNREAD}, so nothing paid is sent. ` +
-  `To start them again, on the Pi, remove ${files.join(" and ")} and restart Cain. ${days ? "The count then goes on from the day-by-day record."
-    : "The count then starts at zero, so first check with each vendor what this month has cost."}`;
+// A refusal, kept beside the file so a restart neither forgets it nor says it again. month: the one whose spend can't be
+// said. turn: since when the clock has shown a later month. late: what calls that were still out cost after it began.
+export type Refusal = { month: string; told: string[]; turn?: number; late?: Ledger };
+export const refusalFile = (file: string) => `${file}.refused`;
+export function readRefusal(file: string, month: string): Refusal | undefined {
+  let text: string;
+  try { text = readFileSync(refusalFile(file), "utf8"); } catch (e: any) { if (e?.code === "ENOENT") return undefined; text = ""; }
+  try { const h = JSON.parse(text); if (/^\d{4}-\d\d$/.test(h.month) && Array.isArray(h.told)) return h; } catch { /* below */ }
+  return { month, told: [] };                                                    // damaged too: it begins again now
+}
+// Nothing paid is sent while it holds, so a month that begins meanwhile starts at zero. The clock may be wrong, so:
+// it has to show a later month for an hour without once going back (time is set right from the network at least every
+// 34 minutes); and a damaged file last written in that month has spend of it, so that month is held too.
+const HOUR = 3_600_000;
+export function turned(h: Refusal, files: string[], now: Date, tz: string): boolean {
+  const month = monthOf(now, tz), at = now.getTime();
+  const wrote = (f: string) => { try { return readSpend(f) === null && monthOf(statSync(f).mtime, tz) === month; } catch { return false; } };
+  if (month > h.month && files.some(wrote)) Object.assign(h, { month, told: [] });
+  if (month <= h.month) { delete h.turn; return false; }
+  if (h.turn === undefined || at < h.turn) h.turn = at;
+  return at - h.turn >= HOUR;
+}
+// Each damaged file also gets a name of its own, before a new one takes its place: nothing is deleted, and at no moment is
+// a file missing. A link keeps the owner and mode of the one that is replaced; a folder can't be linked, so it is moved.
+export function setAside(files: string[], month: string): void {
+  for (const f of files.filter((x) => readSpend(x) === null)) for (let n = 1; ; n++) {
+    const to = `${f}.damaged-${month}${n > 1 ? `-${n}` : ""}`, id = (p: string) => { try { return statSync(p, { bigint: true }).ino; } catch { return null; } };
+    const there = id(to);
+    if (there !== null && there !== id(f)) continue;
+    if (there === null) try { linkSync(f, to); } catch (e) { if (!statSync(f).isDirectory()) throw e; renameSync(f, to); }
+    break;
+  }
+}
+// What he is told, each once: no file names and nothing for him to do. The names go to the log.
+export const SAID = {
+  back: "The count of this month's review spend was damaged and is back from the daily record.",
+  lost: "The count of this month's review spend is damaged and can't be put back, so paid checks wait. They start again by themselves on the 1st.",
+  unsaved: "The count of this month's review spend can't be saved right now, so paid checks wait. They start again by themselves once it can.",
+  again: "Paid checks are running again. A new month has begun, with a new count of its review spend.",
+};

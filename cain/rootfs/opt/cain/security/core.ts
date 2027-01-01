@@ -135,7 +135,7 @@ const JUMP_STEP = "A jump is the cheapest sign of a stolen key or a review stuck
 export function spendLines(o: { ledger: Ledger | null | undefined; days: DayLedger; caps: Caps; today: string; morning: boolean }): string[] {
   const { days, caps, today, morning } = o, ledger = o.ledger ?? {};
   const out: string[] = [];
-  const month = today.slice(0, 7);
+  const month = today.slice(0, 7), unread = o.ledger === null || ledger[month] === null;
   if (morning) {
     const y = addDays(today, -1);
     const parts: string[] = [];
@@ -144,7 +144,7 @@ export function spendLines(o: { ledger: Ledger | null | undefined; days: DayLedg
       const spent = amount(s, ledger[month]?.[s]);
       const yday = amount(s, days[y]?.[s]);
       if ((cap <= 0 || s === "router") && spent <= 0 && yday <= 0) continue;   // the trial seat: silent until it is used
-      parts.push(`${LABEL[s]} ${say(s, yday)} yesterday, ${o.ledger === null ? "an amount that can't be read" : say(s, Number(spent.toFixed(2)))} of ${say(s, cap)} this month`);
+      parts.push(`${LABEL[s]} ${say(s, yday)} yesterday, ${unread ? "an amount that can't be read" : say(s, Number(spent.toFixed(2)))} of ${say(s, cap)} this month`);
     }
     if (parts.length) out.push(`Review spend: ${parts.join("; ")}.`);
     for (const s of SEATS) {

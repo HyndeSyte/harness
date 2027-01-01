@@ -205,7 +205,7 @@ switch (cmd) {
     const cap: Record<SeatName, string> = caps
       ? { openai: `${caps.openaiRuns} runs`, gemini: money(caps.gemini), perplexity: money(caps.perplexity), claude: money(caps.claude) }
       : { openai: "? runs", gemini: "?", perplexity: "?", claude: "?" };
-    if (read === null) out("  the spend file can't be read, so no amount is shown (not a zero)");
+    if (read === null || l[month] === null) out("  the spend file can't be read, so no amount is shown (not a zero)");
     else for (const s of SEATS) {
       const r = l[month]?.[s] ?? { usd: 0, runs: 0, findings: 0, searches: 0 };
       const u = useful[s] ?? 0;

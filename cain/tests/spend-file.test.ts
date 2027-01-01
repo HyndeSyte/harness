@@ -5,11 +5,18 @@
 //   3. What takes its place is never lower, for any seat, than that copy or the day-by-day record.
 //   4. The day-by-day record always adds up to the whole month: one that was damaged or gone never starts again at zero.
 //   5. Only a file that isn't there, with nothing beside it that knows of spend, is a real zero.
-//   6. It is said once, in plain words, with what to do; and it clears by itself once the file reads again.
+//   6. Each thing is said to him once, over restarts too, in plain words with no file name and nothing to do; a refusal
+//      clears by itself once the file reads again.
+//   7. A refusal ends at the latest with its month: a later one, in which nothing paid was sent, starts from zero (and what
+//      calls still out then cost). Within its month nothing lifts it, and a clock that jumps ahead and back doesn't either:
+//      that month stays refused, in the file itself.
+//   8. Nothing is deleted: damaged files are kept beside the new ones, and a good copy that reads is only ever replaced by
+//      one that isn't lower, or removed right after new spend it couldn't take in.
 // Made-up briefs and spend; nothing is sent anywhere.
-import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SHIP_REPO } from "../rootfs/opt/cain/link/shipgate.ts";
@@ -40,13 +47,16 @@ function rig(answer?: SeatFn) {
     at: (iso: string) => { clock = new Date(iso); }, later: (ms: number) => { clock = new Date(clock.getTime() + ms); },
     put: (over: Partial<Brief> = {}) => saveReview(cfg.queueDir, newReview(brief(over), clock)), get: (id = "s-1") => loadReview(cfg.queueDir, id)!,
     json: (f: string) => JSON.parse(readFileSync(f, "utf8")),
-    said: () => existsSync(cfg.relayFile) ? readFileSync(cfg.relayFile, "utf8").trim().split("\n").map((l) => JSON.parse(l).text as string).filter((x) => x.includes("spen")) : [] };
+    said: () => existsSync(cfg.relayFile) ? readFileSync(cfg.relayFile, "utf8").trim().split("\n").map((l) => JSON.parse(l).text as string).filter((x) => x.includes("spen") && !x.startsWith("Review s-")) : [] };
 }
 const whole = JSON.stringify({ [M]: { gemini: row(7.99), claude: row(29) } });
 const BAD: [string, string | null][] = [["half written", whole.slice(0, 40)], ["empty", ""], ["null", "null"], ["a list", "[]"], ["a month that is a list", `{"${M}": []}`],
   ["a seat that is null", `{"${M}": {"gemini": null}}`], ["text for an amount", `{"${M}": {"gemini": {"usd": "7", "runs": 1}}}`],
   ["no amount", `{"${M}": {"gemini": {"runs": 1}}}`], ["an amount below zero", `{"${M}": {"gemini": {"usd": -5, "runs": 1}}}`], ["unreadable", null]];
 const BACK = "The count of this month's review spend was damaged and is back from the daily record.";
+const LOST = "The count of this month's review spend is damaged and can't be put back, so paid checks wait. They start again by themselves on the 1st.";
+const UNSAVED = "The count of this month's review spend can't be saved right now, so paid checks wait. They start again by themselves once it can.";
+const AGAIN = "Paid checks are running again. A new month has begun, with a new count of its review spend.";
 const damage = (f: string, text: string | null) => { rmSync(f, { force: true, recursive: true }); if (text === null) mkdirSync(f); else writeFileSync(f, text); };
 const as = (f: string, text: string | null) => (text === null ? readdirSync(f).length === 0 : readFileSync(f, "utf8") === text);
 
@@ -58,8 +68,8 @@ describe("a spend file that can't be read refuses, and is left as it is", () => 
     expect(t.calls).toEqual([]);
     expect(as(t.cfg.spendFile, text)).toBe(true);
     expect(t.get().seats[0].error).toMatchObject({ kind: "cap", detail: expect.stringContaining("can't be read"), fix: expect.not.stringContaining("raise") });
-    expect(t.said()).toHaveLength(1);
-    expect(t.said()[0]).toContain(`remove ${t.cfg.spendFile} and restart Cain`);
+    expect(t.said()).toEqual([LOST]);
+    expect(t.logs.join("\n")).toContain(`can't be read: ${t.cfg.spendFile}`);     // the name is for the one who repairs
     damage(t.cfg.spendFile, JSON.stringify({ [M]: { gemini: row(1) } }));   // put right by hand
     t.later(3_700_000); await t.runner.tick();
     expect(t.calls).toContain("gemini");
@@ -161,7 +171,7 @@ describe("the way back", () => {
       await t.runner.tick();
       expect(t.calls).toEqual([]);
       expect(readFileSync(t.cfg.spendFile, "utf8")).toBe("{");
-      expect(t.said()).toEqual([expect.stringContaining(`remove ${t.cfg.spendFile} and ${t.good} and restart`)]);
+      expect(t.said()).toEqual([LOST]);
     }
     const u = rig(); writeFileSync(u.days, "{");                                  // gone, and what knows of it can't be read
     expect(() => u.runner.ledger()).toThrow("can't be read");
@@ -169,9 +179,9 @@ describe("the way back", () => {
 
   test("a good copy that can't be put in its place refuses too", async () => {
     const t = rig(); t.runner.addSpend("gemini", 1, 0); damage(t.cfg.spendFile, null); t.put();
-    await t.runner.tick();
+    await t.runner.tick(); await t.start().tick();
     expect(t.calls).toEqual([]);
-    expect(t.said()).toHaveLength(1);
+    expect(t.said()).toEqual([UNSAVED]);
   });
 
   test("a copy that can't be written is never left behind the file, and the spend still counts", () => {
@@ -179,6 +189,142 @@ describe("the way back", () => {
     expect(t.json(t.cfg.spendFile)[M].gemini.usd).toBe(1);
     expect(t.logs.join("\n")).toContain("good copy");
   });
+});
+
+// A full disk: the new file is made, and nothing fits in it.
+function fullDisk<T>(run: () => T): T {
+  const write = fs.writeFileSync, s = spyOn(fs, "writeFileSync").mockImplementation(((p: any, x: any, o: any) => {
+    if (!String(p).endsWith(".tmp")) return write(p, x, o);
+    write(p, "", o); throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+  }) as any);
+  try { return run(); } finally { s.mockRestore(); }
+}
+describe("a full disk during the repair", () => {
+  test("the good copy stays, no half files pile up, and the count is back once there is room", () => {
+    const t = rig(); t.runner.addSpend("gemini", 5, 0); const copy = readFileSync(t.good, "utf8");
+    for (const f of [t.cfg.spendFile, t.days]) damage(f, "{");
+    fullDisk(() => { for (let i = 0; i < 3; i++) expect(() => t.runner.ledger()).toThrow("can't be read"); });
+    expect(readFileSync(t.good, "utf8")).toBe(copy);
+    expect(readdirSync(t.dir).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+    expect(t.runner.ledger()[M]!.gemini).toMatchObject({ usd: 5, runs: 1 });
+    expect(t.said()).toEqual([UNSAVED, BACK]);
+  });
+  test("a copy lower than the day-by-day record stays too, and the file waits for it", () => {
+    const t = rig(); t.runner.addSpend("gemini", 5, 0); const low = JSON.stringify({ [M]: { gemini: row(1) } });
+    writeFileSync(t.good, low); damage(t.cfg.spendFile, "{");
+    fullDisk(() => expect(() => t.runner.ledger()).toThrow("can't be read"));
+    expect(readFileSync(t.good, "utf8")).toBe(low);
+    expect(t.runner.ledger()[M]!.gemini!.usd).toBe(5);
+    expect(t.json(t.good)[M].gemini.usd).toBe(5);
+  });
+});
+
+describe("a refusal ends with its month", () => {
+  // The file and the day-by-day record both damaged on Dec 31, with no copy.
+  const lost = (wrote = "2026-12-31T14:00:00Z") => {
+    const t = rig(); t.at("2026-12-31T15:00:00Z");
+    for (const f of [t.cfg.spendFile, t.days]) { damage(f, "{"); utimesSync(f, new Date(wrote), new Date(wrote)); }
+    return { ...t, refused: () => expect(() => t.start().ledger()).toThrow("can't be read"), aside: () => readdirSync(t.dir).filter((n) => n.includes(".damaged-")).sort() };
+  };
+  const DEC = ["review-spend-days.json.damaged-2026-12", "spend.json.damaged-2026-12"];
+
+  test("the next month starts from zero an hour in, by itself; the damaged files are kept; each thing is said once", async () => {
+    const t = lost(); t.put();
+    await t.start().tick(); await t.start().tick();                                // a restart doesn't say it again
+    t.at("2027-01-01T05:00:30Z"); await t.start().tick();
+    t.at("2027-01-01T05:50:00Z"); await t.start().tick();
+    expect(t.calls).toEqual([]);
+    expect(t.said()).toEqual([LOST]);
+    t.at("2027-01-01T06:01:00Z"); await t.start().tick(); t.later(3_700_000); await t.start().tick();
+    expect(t.calls).toContain("gemini");
+    expect(t.json(t.cfg.spendFile)).toMatchObject({ "2026-12": null, "2027-01": { gemini: { usd: 0.01, runs: 1 } } });
+    expect(t.aside()).toEqual(DEC);
+    for (const n of DEC) expect(readFileSync(join(t.dir, n), "utf8")).toBe("{");
+    expect(t.said()).toEqual([LOST, AGAIN]);
+    expect(t.json(t.days)["2027-01-01"].gemini.runs).toBe(1);
+  });
+
+  test("weeks switched off over the turn end the same way", () => {
+    const t = lost(); t.refused(); t.at("2027-03-02T15:00:00Z"); t.refused(); t.later(3_700_000);
+    expect(t.start().ledger()).toEqual({ "2026-12": null as any, "2027-03": {} });
+  });
+
+  test("within its month nothing lifts it: not a restart, nor the files being gone", () => {
+    const t = lost(); t.at("2026-12-02T15:00:00Z"); t.refused();
+    for (const f of [t.cfg.spendFile, t.days]) rmSync(f);
+    for (const day of ["02", "15", "31"]) { t.at(`2026-12-${day}T20:00:00Z`); t.refused(); }
+    expect(t.said()).toEqual([LOST]);
+  });
+
+  test("a clock that jumps ahead and comes back within the hour opens nothing, and the hour starts over", () => {
+    const t = lost(); t.refused();
+    t.at("2027-01-05T15:00:00Z"); t.refused();
+    t.at("2026-12-31T15:30:00Z"); t.refused();
+    t.at("2027-01-05T16:30:00Z"); t.refused();                                    // over an hour from the first look
+    expect(t.aside()).toEqual([]);
+    t.at("2027-01-05T16:00:00Z"); t.refused(); t.at("2027-01-05T16:59:00Z"); t.refused();   // back within the month
+    t.at("2027-01-05T17:00:00Z"); expect(t.start().ledger()["2027-01"]).toEqual({});
+  });
+
+  test("a clock that stays ahead for longer and then comes back: its month is still refused, and shown as unread", () => {
+    const t = lost(); t.refused();
+    t.at("2027-01-05T15:00:00Z"); t.refused(); t.later(3_700_000); t.runner.addSpend("gemini", 0.5, 0);
+    t.at("2026-12-31T16:00:00Z"); t.refused();
+    t.runner.addSpend("router", -0.1, 0, 0, 0, { month: "2026-12", day: "2026-12-31" });      // settles late
+    expect(t.json(t.cfg.spendFile)["2026-12"]).toBeNull();
+    expect(t.said()).toEqual([LOST, AGAIN]);
+    rmSync(t.cfg.spendFile); t.refused();                                          // the copy knows it too
+    const lines = spendLines({ ledger: { "2026-12": null as any }, days: {}, caps: DEFAULTS.caps, today: "2026-12-31", morning: true }).join("\n");
+    expect(lines).toContain("can't be read");
+    t.at("2027-01-02T15:00:00Z"); expect(t.start().ledger()["2027-01"]!.gemini!.usd).toBe(0.5);
+  });
+
+  test("a clock that goes back further doesn't clear it through an older month the copy has", () => {
+    const t = lost(); writeFileSync(t.good, JSON.stringify({ "2026-11": { gemini: row(2) } })); t.refused();
+    t.at("2026-11-30T15:00:00Z"); t.refused(); t.at("2026-12-31T16:00:00Z"); t.refused();
+    t.at("2027-01-01T15:00:00Z"); t.refused(); t.later(3_700_000);
+    expect(t.start().ledger()).toMatchObject({ "2026-11": { gemini: { usd: 2 } }, "2026-12": null, "2027-01": {} });
+  });
+
+  test("a clock that was behind when it broke: a file last written in the month it then shows holds that month too", () => {
+    const t = lost("2026-12-30T15:00:00Z"); t.at("2026-08-01T15:00:00Z"); t.refused();
+    t.at("2026-12-31T15:00:00Z"); t.refused(); t.later(3_700_000); t.refused();
+    t.at("2027-01-01T15:00:00Z"); t.refused(); t.later(3_700_000);
+    expect(t.start().ledger()).toEqual({ "2026-12": null as any, "2027-01": {} });
+  });
+
+  test("a call that was still out when the month turned is counted in the new one", () => {
+    const t = lost(); t.refused(); t.at("2027-01-01T05:01:00Z"); t.start().addSpend("gemini", 0.25, 1); t.later(3_700_000);
+    expect(t.start().ledger()["2027-01"]!.gemini).toMatchObject({ usd: 0.25, runs: 1 });
+  });
+
+  test("a disk that is full at the turn: it opens when there is room, still from zero, and December stays refused", () => {
+    const t = lost(); t.refused(); t.at("2027-01-01T15:00:00Z"); t.refused(); t.later(3_700_000);
+    fullDisk(() => { t.refused(); t.refused(); });
+    expect(t.start().ledger()).toEqual({ "2026-12": null as any, "2027-01": {} });
+    expect(t.aside()).toEqual(DEC);
+    expect(t.said().at(-1)).toBe(AGAIN);
+  });
+
+  test("a second damage in a later month begins its own refusal, and its files don't replace the first ones", () => {
+    const t = lost(); t.refused(); t.at("2027-01-01T15:00:00Z"); t.refused(); t.later(3_700_000); t.start().ledger();
+    for (const f of [t.cfg.spendFile, t.good, t.days]) { damage(f, "["); utimesSync(f, new Date("2027-01-01T17:00:00Z"), new Date("2027-01-01T17:00:00Z")); }
+    t.later(7_400_000); t.refused(); t.later(7_400_000); t.refused();
+    t.at("2027-02-01T15:00:00Z"); t.refused(); t.later(3_700_000); t.start().ledger();
+    expect(t.aside()).toEqual([DEC[0], "review-spend-days.json.damaged-2027-01", DEC[1], "spend.json.damaged-2027-01", "spend.json.good.damaged-2027-01"]);
+    expect(t.said()).toEqual([LOST, AGAIN, LOST, AGAIN]);
+  });
+});
+
+test("a trial's refund after the day-by-day record began again leaves it readable", () => {
+  const t = rig(), at = { month: M, day: "2026-11-21" };
+  t.runner.addSpend("router", 0.5, 0, 0, 1, at); damage(t.days, "{"); t.runner.addSpend("router", -0.45, 0, 0, 0, at);
+  damage(t.cfg.spendFile, "{"); rmSync(t.good);
+  expect(t.start().ledger()[M]!.router).toMatchObject({ usd: 0.05, runs: 1 });
+});
+
+test("nothing he is told names a file, the Pi or a step", () => {
+  for (const s of [BACK, LOST, UNSAVED, AGAIN]) expect(s).not.toMatch(/\.json|\/data|\bPi\b|remove|restart/i);
 });
 
 test("two reviews that finish at once both count, in the file, its copy and the day's record; no half file is left beside them", async () => {
