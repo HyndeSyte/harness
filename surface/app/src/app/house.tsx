@@ -13,7 +13,7 @@ import { useNow } from "../data";
 import { useGoThing } from "../go";
 import { houseHead, isUnmeasured, offOf, outOf, plugs, rooms, say, series, silentLine, tiles, unitLine, unmeasuredLine, usual, type Shown, type Tile } from "../house";
 import { useHouse } from "../house-live";
-import { lanes } from "../life";
+import { dangerLine, firstFew, lanes } from "../life";
 import { isShut } from "../sums";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
@@ -133,7 +133,7 @@ function Open() {
   const { live, things } = useThings();
   const today = live.body ? todayAt(live.body, now) : null;
   const home = live.body && things && today ? lanes(things, live.body.duties, today).find((l) => l.a === "home") : null;
-  const some = home?.his.slice(0, FEW) ?? [];
+  const some = firstFew(home?.his ?? [], FEW, dangerLine);
   const more = home ? home.his.length - some.length : 0;
   return (
     <View testID="open">
