@@ -12,9 +12,11 @@
 //   once home has it, it is undone.
 // - He is told it was refused only on a word of home's that speaks for every copy that may have gone. Otherwise he is told
 //   that it isn't known (NO_WORD). A word that it went through counts whenever it comes.
+// - A no, or that it was given up, is kept until a page he can see has drawn its line (drew), and the time it stays counts
+//   from the first such page, on every tab. When the word was read has no say in it, and nor has a hidden page.
 // - A record is its device's own, by its name. Another device's is never opened or changed. One that can't be read is left
 //   as it is, and one of this device's is counted (`trouble`). Any of them goes only once it was written so long ago that
-//   its own device would have let go of it (DEAD_MS).
+//   its own device would have let go of it, but for a no that nobody saw (DEAD_MS).
 // - Every send home could still answer is listed. At SENDS_MAX of them no more copies are made: the tap waits (atCap).
 // - One tap that can't be read, written or sent stops no other, and what went wrong with it is its own.
 // - Once the device is removed here (forgetActs), no tab writes or sends for it.
@@ -22,6 +24,8 @@
 //   store. Only how many there are and when each was written shows. (A message waiting to be sent is kept in plain words:
 //   src/outbox.ts.)
 // - One thing has at most one tap on its way. Every tab reads and writes under one lock, so two tabs are one page here.
+//   Where the browser has no such lock, nothing is called back: another tab may be sending it.
+// - An undo is only of what can be undone by then (canUndo), whatever the page that asks for it shows.
 import { ACT_SAID, ACT_TEXT, type ActOn, actProblem, actSet, signAct, type SignedAct, UNDO_DAYS } from "../../shared/act";
 import { type Envelope, signWithDevice } from "../../shared/answer";
 import { canonical, hex, isPlainObject } from "../../shared/canonical";
@@ -38,10 +42,10 @@ const FRESH_MS = 9 * MIN; // a signed tap older than this is signed again: home 
 const POSTING_MS = 45_000; // how long a post in flight is left alone, by every tab
 const OLD_SEND_MS = 15 * MIN; // a send with no word by now, once a later one was refused, no longer holds that word up
 export const SOON_MS = 2 * MIN; // past this with no word: "Not taken yet, still trying"
-const REFUSED_FOR_MS = DAY; // how long a refused tap is listed
+const REFUSED_FOR_MS = DAY; // how long a refused tap is listed, once he could see it
 const LATE_MAX = 3; // this many times too late to reach home: something is wrong that sending again won't mend
 export const WAIT_MS = 7 * DAY; // a tap with no word by now is given up. Far less than UNDO_DAYS, for which home knows its nonce
-const DEAD_MS = 60 * DAY; // over WAIT_MS and UNDO_DAYS together: no live record was last written this long ago
+const DEAD_MS = 60 * DAY; // over WAIT_MS and UNDO_DAYS together: no live record was last written this long ago, but a no that nobody saw
 export const SENDS_MAX = 20;
 const MANY = 10; // from this many on the wait doubles each time, so all of them together span the week a tap is kept
 const NOT_GONE = ["offline", "signin", "full", "busy", "other"]; // what src/answers.ts says only when the site didn't take it
@@ -67,7 +71,10 @@ export interface Kept {
   why?: string; // refused: home's word
   done?: string; // applied: its nonce, for undo
   heard?: number; // when home's word was read here
-  made?: string; // applied: a list made after this has the change in it. The time home gives the board its word came on
+  shown?: number; // refused: when a page he can see first drew its line
+  // applied: a list made after this has the change in it. The time home gives the board its word came on. None where it was
+  // held for refused before: lists went by in between, and the one here may be of after something else was done.
+  made?: string;
   did?: number; // applied: when home did it, within the ten minutes it allows: the time signed in the copy it took
 }
 export interface ActDeps {
@@ -161,8 +168,8 @@ export class ActKeep {
         }
         this.mark(id, null); // written since, by another tab
       }
-      // Past the time it can be undone.
-      if (rec.state !== "waiting" && now() - (rec.heard ?? rec.at) > (rec.state === "refused" ? REFUSED_FOR_MS : UNDO_DAYS * DAY)) {
+      // Past the time it can be undone, or a day after he could see that it was refused.
+      if (rec.state === "refused" ? rec.shown !== undefined && now() - rec.shown > REFUSED_FOR_MS : rec.state === "applied" && now() - (rec.heard ?? rec.at) > UNDO_DAYS * DAY) {
         this.drop(rec);
         continue;
       }
@@ -199,7 +206,8 @@ export class ActKeep {
   private locked<T>(run: (all: Kept[]) => Promise<T>): Promise<T> {
     const whole = async () => {
       const got = await run(await this.read());
-      this.set(await this.read());
+      // What was done stands, though the store can't be read again: then it is what was last read and written here.
+      this.set(await this.read().catch(() => [...this.seen.values()].map((x) => x.rec)));
       return got;
     };
     const mine = this.turn.then(() => (this.d.locks ? this.d.locks.request(LOCK, whole) : whole()));
@@ -224,7 +232,7 @@ export class ActKeep {
         const act = await signAct(this.d.sender.key, this.d.sender.id, on, thing, new Date(now));
         const rec: Kept = { id: hex(randomBytes(12)), n: (all.length ? Math.max(...all.map((r) => r.n)) : 0) + 1, on, thing, at: now, act, sends: [], state: "waiting", next: now, set: now, tries: 0, late: 0 };
         if (await this.write(rec)) return "kept";
-        this.mark(rec.id, null); // it isn't kept, so there is nothing to try again
+        this.drop(rec); // it may be there all the same, and he is told it isn't
         return this.gone() ? "waits" : "full";
       });
       if (got === "kept") void this.work().catch(() => undefined); // kept: it goes when next due
@@ -236,17 +244,20 @@ export class ActKeep {
   private blocks(all: readonly Kept[], on: ActOn, thing: Thing): boolean {
     const of = all.filter((r) => r.thing.k === thing.k);
     if (of.some((r) => r.state === "waiting")) return true;
-    if (on.act === "undo") return of.some((r) => r.state === "applied" && undoes(r) === on.undoes);
+    if (on.act === "undo") {
+      const r = all.find((x) => x.done === on.undoes);
+      return !r || canUndo(r, all, this.d.now()) !== "undo";
+    }
     // A page still showing the thing as it was before a tap that went through: another tab, or a list on its way.
     const list = this.d.list();
     return !!list && isOlder(thing, all, list);
   }
-  /** Takes back one that hasn't left this device. False when it may have gone: then it is undone once home has it. Throws when
-   *  it is still written here afterwards. */
+  /** Takes back one that hasn't left this device. False when it may have gone, or may be going from a tab no lock holds off: then
+   *  it is undone once home has it. Throws when it is still written here afterwards. */
   back = (id: string): Promise<boolean> =>
     this.locked(async (all) => {
       const r = all.find((x) => x.id === id);
-      if (!r || r.state !== "waiting" || mayHaveGone(r)) return false;
+      if (!this.d.locks || !r || r.state !== "waiting" || mayHaveGone(r)) return false;
       this.drop(r);
       if (this.d.ls && this.d.ls.getItem(this.name(id)) !== null) throw new Error("still here");
       return true;
@@ -254,6 +265,16 @@ export class ActKeep {
   undo(id: string, thing?: Thing): Promise<Tapped> {
     const r = this.all.find((x) => x.id === id);
     return r?.done ? this.tap({ act: "undo", undoes: r.done }, thing ?? r.thing) : Promise.resolve("waits");
+  }
+
+  /** A page he can see has drawn the line of this one. Only the first time counts, and only of a no. */
+  async drew(id: string): Promise<void> {
+    const first = (r: Kept) => r.id === id && r.state === "refused" && r.shown === undefined && !this.paused(id, this.d.now());
+    if (!this.all.some(first)) return;
+    await this.locked(async (all) => {
+      const r = all.find(first);
+      if (r) await this.write({ ...r, shown: this.d.now() });
+    });
   }
 
   /** When something is next due, or null when nothing waits. */
@@ -280,9 +301,11 @@ export class ActKeep {
     for (const r of this.all.filter((x) => x.state === "waiting" && !this.paused(x.id, n) && (dueAt(x, n) <= n || (all && x.failed)))) await this.send(r.id, inbox, all).catch(() => undefined); // still due: the minute tries it again
   }
   private async send(id: string, inbox: string, now: boolean): Promise<void> {
-    const at = this.d.now(), m = hex(randomBytes(16));
+    const m = hex(randomBytes(16));
+    let at = 0;
     // Written as sent before it goes: a page closed in the middle knows it may have.
     const r = await this.locked(async (all) => {
+      at = this.d.now(); // another tab may have held the lock for long
       const was = all.find((x) => x.id === id);
       if (!was || was.state !== "waiting" || isOver(was, at) || atCap(was) || (dueAt(was, at) > at && !(now && was.failed))) return null;
       const age = at - Date.parse(was.act.t.at);
@@ -310,7 +333,8 @@ export class ActKeep {
       if (!was || was.state !== "waiting") return;
       const wait = (this.d.wait ?? backoff)(was.tries), n = this.d.now(), many = was.sends.length < MANY ? 0 : 10 * MIN * 2 ** (was.sends.length - MANY);
       // Taken: home's word comes with the board. None in an hour, and it is sent again.
-      if (sent.ok) return void (await this.write({ ...was, tries: 0, next: n + Math.max(HOUR, many) }));
+      const { failed: _f, ...rest } = was;
+      if (sent.ok) return void (await this.write({ ...rest, tries: 0, next: n + Math.max(HOUR, many) }));
       const not = NOT_GONE.includes(sent.failure);
       const failed: Failed = sent.failure === "offline" || sent.failure === "signin" ? sent.failure : "other";
       await this.write({ ...was, ...(not ? { failed } : null), tries: was.tries + 1, next: n + (not ? wait : Math.max(wait, many)), sends: not ? was.sends.filter((s) => s.m !== m) : was.sends });
@@ -341,7 +365,7 @@ export class ActKeep {
       const { why: _w, failed: _f, ...rest } = r, list = this.d.list()?.made;
       // Home's clock writes both. Set back in between, the list here is the later one, and still hasn't the change.
       const made = list && Date.parse(list) > Date.parse(board) ? list : board;
-      return { ...rest, state: "applied", done: r.act.t.nonce, heard: n, made, did: Math.min(Date.parse(took.t), n) };
+      return { ...rest, state: "applied", done: r.act.t.nonce, heard: n, made: r.state === "refused" ? undefined : made, did: Math.min(Date.parse(took.t), n) };
     }
     if (r.state === "refused") return r;
     const end = (why: string): Kept => ({ ...r, state: "refused", why, heard: n });

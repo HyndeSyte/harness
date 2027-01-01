@@ -2,7 +2,7 @@ import { ACT_SAID } from "../../shared/act";
 import type { Life, Thing } from "../../shared/life";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { ACT_KEY, ActKeep, type ActDeps, atCap, canUndo, changed, forgetActs, GONE_KEY, NO_WORD, NOT_SENT, overlaid, type Sent, SENDS_MAX, toldNone } from "../src/act-keep";
-import { tapLine } from "../src/act-say";
+import { isFresh, tapLine } from "../src/act-say";
 import type { AnswerResult } from "../src/snapshot";
 
 // What a page keeps of his taps, sends and says of them, with home's words made up here. Against Cain's own code see
@@ -25,10 +25,17 @@ function store() {
 const device = async (c: string) => ({ id: c.repeat(16), key: (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])).privateKey, box: await makeBoxPair() });
 async function world(ls = store(), sender?: ActDeps["sender"]) {
   const inbox = await rawOf((await makeBoxPair()).publicKey), me = sender ?? (await device("d"));
-  const w = { now: T0, posts: [] as string[], net: (async () => ({ ok: true })) as () => Promise<Sent> };
+  const w = { now: T0, posts: [] as string[], net: (async () => ({ ok: true })) as () => Promise<Sent>, locks: true };
+  // One lock for every page of this world, as the browser's is.
+  let turn: Promise<unknown> = Promise.resolve();
+  const request = <T,>(_: string, run: () => Promise<T>): Promise<T> => {
+    const mine = turn.then(run);
+    turn = mine.catch(() => undefined);
+    return mine;
+  };
   const list = { made: "2026-10-01T11:00:00Z", tz: "UTC", things: [thing()] } as Pick<Life, "made" | "tz" | "things">;
   const open = () => new ActKeep({
-    ls, sender: me, inbox: () => inbox, list: () => list, now: () => w.now,
+    ls, sender: me, inbox: () => inbox, list: () => list, now: () => w.now, locks: w.locks ? { request } : undefined,
     post: (e) => { if (e.kind === "message") w.posts.push(e.message.nonce); return w.net(); },
   });
   // Until the post is over: what a send writes last sets another time than the 45 seconds it is left alone.
@@ -43,7 +50,7 @@ async function world(ls = store(), sender?: ActDeps["sender"]) {
     await settled(p, n + 1);
     return p;
   };
-  return { w, ls, me, list, open, tapped, settled };
+  return { w, ls, me, list, open, tapped, settled, request };
 }
 const word = (nonce: string, state: "applied" | "refused" | "expired", why: string | null = null) => ({ nonce, state, why }) as AnswerResult;
 
@@ -68,6 +75,68 @@ describe("what may have gone isn't called back", () => {
       await p.heard([word(t.w.posts[0], "applied")], BOARD);
       expect(canUndo(p.list()[0], p.list(), t.w.now)).toBe("undo");
     });
+});
+
+test("where no lock holds off the other tabs nothing is called back: one of them may be sending it", async () => {
+  const t = await world();
+  t.w.locks = false;
+  t.w.net = async () => OFF;
+  const p = await t.tapped();
+  expect([await p.back(p.list()[0].id), p.list().length]).toEqual([false, 1]);
+});
+
+describe("a no stays until he could see it", () => {
+  const ends: [string, (t: Awaited<ReturnType<typeof world>>, p: ActKeep) => Promise<unknown>][] = [
+    ["refused", (t, p) => p.heard([word(t.w.posts[0], "refused", ACT_SAID.changed)], BOARD)],
+    ["given up", (t, p) => ((t.w.now += 7 * DAY), p.work())],
+  ];
+  for (const [name, end] of ends)
+    test(`${name} in a tab he isn't looking at: still there days later, and its time counts from the first page he sees it on`, async () => {
+      const t = await world(), p = await t.tapped(), { id } = p.list()[0];
+      await p.drew(id); // while it waits, no drawing of it counts
+      await end(t, p);
+      t.w.now += 40 * DAY;
+      const two = t.open();
+      for (const x of [p, two]) {
+        await x.look();
+        expect(x.list().map((r) => [r.state, isFresh(r, t.w.now)])).toEqual([["refused", true]]);
+      }
+      // Seen on one tab, it is seen on both, and a later drawing doesn't start the time again.
+      await two.drew(id);
+      t.w.now += 9 * MIN;
+      await p.drew(id);
+      await p.look();
+      expect(isFresh(p.list()[0], t.w.now)).toBe(true);
+      t.w.now += MIN;
+      expect(isFresh(p.list()[0], t.w.now)).toBe(false);
+      t.w.now += DAY - 10 * MIN;
+      await p.look();
+      expect(p.list()).toHaveLength(1);
+      t.w.now += MIN;
+      await p.look();
+      expect([p.list(), t.ls.m.size]).toEqual([[], 0]);
+    });
+  test("home's late word that it went through lays nothing over his list: something else may have been done since", async () => {
+    const t = await world(), p = await t.tapped();
+    t.w.now += 7 * DAY;
+    await p.work();
+    await p.heard([word(t.w.posts[0], "applied")], BOARD);
+    expect([p.list()[0].state, overlaid(t.list.things, p.list(), t.list)]).toEqual(["applied", t.list.things]);
+  });
+});
+
+test("an undo asked for by a page that is behind isn't sent once something later was done", async () => {
+  const t = await world(), p = await t.tapped(), one = p.list()[0];
+  await p.heard([word(t.w.posts[0], "applied")], BOARD);
+  const done = p.list()[0].done!, behind = t.open();
+  await behind.look();
+  const now = overlaid(t.list.things, p.list(), t.list)[0];
+  expect(await p.tap({ act: "back" }, now)).toBe("kept");
+  await t.settled(p, 2);
+  await p.heard([word(t.w.posts[1], "applied")], BOARD);
+  expect(await behind.undo(one.id)).toBe("waits");
+  expect(await behind.tap({ act: "undo", undoes: "f".repeat(done.length) }, now)).toBe("waits"); // nor of one that isn't here
+  expect(t.w.posts).toHaveLength(2);
 });
 
 describe("one name for life", () => {
@@ -125,6 +194,37 @@ describe("one name for life", () => {
       await t.settled(p, most + 1);
       expect(t.w.posts).toHaveLength(most + 1);
     }
+  });
+  test("a lock another tab held for long: what is sent then is signed at the time it goes", async () => {
+    const t = await world();
+    t.w.net = async () => OFF;
+    const p = await t.tapped();
+    let free = () => {};
+    const held = new Promise<void>((f) => (free = f));
+    void t.request("", () => held);
+    t.w.net = async () => ({ ok: true });
+    t.w.now += MIN;
+    const work = p.work();
+    t.w.now += 11 * MIN;
+    free();
+    await work;
+    const at = new Date(t.w.now).toISOString();
+    expect(p.list()[0].sends).toMatchObject([{ at: t.w.now, t: at }]);
+  });
+  test("a post that went through takes off what another tab's said of the connection", async () => {
+    const t = await world(), p = t.open(), two = t.open();
+    let end = (_: Sent) => {};
+    t.w.net = () => new Promise((f) => (end = f));
+    expect(await p.tap({ act: "done" }, thing())).toBe("kept");
+    while (!t.w.posts.length) await new Promise((f) => setTimeout(f, 5));
+    t.w.net = async () => OFF;
+    t.w.now += MIN;
+    await two.look();
+    await two.work();
+    expect(two.list()[0].failed).toBe("offline");
+    end({ ok: true });
+    for (let i = 0; i < 100 && p.list()[0].next < t.w.now + 50 * MIN; i++) await new Promise((f) => setTimeout(f, 5));
+    expect(tapLine(p.list()[0], p.list(), t.w.now, "2026-10-01")).toBe("Sending");
   });
   test("left alone with no word, the copies it may make last the week it is kept", async () => {
     const t = await world(), p = await t.tapped();
@@ -248,6 +348,21 @@ describe("what can't be read or written", () => {
     await p.work();
     await t.settled(p, 2);
     expect(p.trouble().unsaved).toEqual([]);
+  });
+  test("a store that fails just after the writing down: not saved is said of none that is there, and a saved one is kept", async () => {
+    for (const [fails, said, left] of [[1, "full", 0], [2, "kept", 1]] as const) {
+      const t = await world(), p = t.open(), { setItem, getItem } = t.ls;
+      t.w.net = async () => OFF;
+      let n = -1;
+      t.ls.setItem = (k, v) => (setItem(k, v), void (n = n < 0 ? 0 : n));
+      t.ls.getItem = (k) => {
+        if (k.startsWith(ACT_KEY) && n >= 0 && ++n === fails) throw new Error("UnknownError");
+        return getItem(k);
+      };
+      expect([await p.tap({ act: "done" }, thing()), t.ls.m.size, p.list().length, p.trouble().unsaved]).toEqual([said, left, left, []]);
+      if (left) await t.settled(p, 1);
+      expect(t.w.posts).toHaveLength(left);
+    }
   });
   test("one tap that can't be written stops no other, and another's good write doesn't clear it", async () => {
     const t = await world(), b = thing("b".repeat(22));
