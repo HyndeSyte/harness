@@ -1192,6 +1192,28 @@ back on a day, then the rest by part. Health's are left out of the list of all a
   "Something on Family", "A drive" or "A school run", with its hours. A tap opens the event whole.
 - It holds no place and books nothing yet, so it has no button for that.
 
+### His money
+
+`/part/money` leads with what his own papers tell, when his list carries it: the optional part `money` of `state/life.json`
+(`shared/money.ts`). `app/src/money.ts` works the page out and `app/src/components/Money.tsx` draws it. Top to bottom: an ordinary
+month against his take-home, what leaves by kind with the farm apart, the next 45 days, then his things under Money as
+before, and what is still missing. It shows and never pays, moves or changes anything, and what is tapped opens in place.
+
+- Every number is the file's or a sum of the file's. What nobody has seen (`sure: "guess"`) says "about", is named as guessed and is
+  drawn thin with a broken edge, the farm's too. What no paper shows is "The rest", never money left over.
+- The part is right or it is left out whole, since a sum with a line missing is wrong, and it takes only the room his things leave.
+  Left out, Cain is told why, the list says `moneyOff` and the page and `/house` say it couldn't be used. Only the named fields leave home, so
+  where a number was read does not.
+- A charge the file names by itself takes its bill's place (`of`), early or late; for a day now gone, up to a week early. The part is refused
+  when a charge without `of` may be a bill: by name, by day and amount, or as a card's once a card is a bill. A card that other
+  bills are paid on is marked `holds`, on the bill and on its charge: it is shown, and it is in no sum. Nothing can tell a card whose
+  mark was forgotten.
+- A day that has passed is never coming. A monthly bill with only its `day` is counted on from it, and the page says how many bills
+  have no day.
+- While the lock is shut `useThings` leaves the part out and says only that it is locked; open, the page's title is about his money. `/house` begins with the month's bar
+  and no amount, open or not.
+- An app from before it ignores the part, and a home from before it leaves it out.
+
 ### Money and home, and one room
 
 `/house` (`app/src/app/house.tsx`) leads with one finding about the home, then what is off, a tile for each room, unit and tent, the
