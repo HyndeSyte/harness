@@ -1172,14 +1172,12 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    edit: a dated or item wait that has come due emptied, and its reason put in front of the Next step.
    The keeper tells you at once and leaves a note on the item: read the row again before your next
    step on it.
-   His own taps on his site change state/life.json at once, and close the item's row. You get one line when
-   something is yours to do: he gave you an item or chose an answer (start on it), did the step that was his
-   (write the next step and whose it is, in its thing and its row, or end it if that was the last; the
-   check-in names it until you do), took a tap back, put off one you hold (stop until then), or ended one
-   whose row is still open (settle it and close it). Read the item in state/life.json; don't ask him again.
-   Two kinds of line come from how a tap ended: nobody can say what became of one, or one went in though its
-   device was removed. Do what the line says, and ask him only if it says to; never tell him a tap went in, or
-   didn't, before a line or the record says so.
+   His own taps on his site change state/life.json at once, and close the item's row. You get a line when
+   something is left to do: read the item in state/life.json and do what the line says. Ask him only if it
+   says to, and never tell him a tap went in, or didn't, before a line or the record says so. Three lines
+   need a word more. He did the step that was his: write the next step and whose it is in its thing and its
+   row alike; the check-in names it until you do. "They have a note": that part is the item's holder's, not
+   yours. The record "still needs" something: write it in your next change.
    An open row nobody holds is yours; ids are upper-cased (P08, not p08).
    `/opt/cain/record.sh holds` prints who holds what, as the keeper last pushed it;
    `/opt/cain/record.sh notes <item>` an item's notes, and `/opt/cain/record.sh notes -`
