@@ -317,7 +317,7 @@ describe("from the page's own code to Cain's, and back", () => {
       expect([page.list()[0].state, t.kept("N8")]).toEqual(["refused", file]);
       return tapLine(page.list()[0], page.list(), t.w.now, dayOn(0));
     };
-    expect(await no({ act: "done" }, less as Thing)).toBe("Not done. It changed since you saw it.");
+    expect(await no({ act: "done" }, less as Thing)).toBe("Not done. It changed, or you didn't have all of it here. Look again, or tell Cain.");
     expect(await no({ act: "done", newer: "1" } as ActOn, t.thing("N8"))).toBe("Not done. Couldn't be read at home.");
   }, 60_000);
 
