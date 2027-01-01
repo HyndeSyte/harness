@@ -1,4 +1,4 @@
-// Did his phone show each reminder? The site keeps what no iPhone has confirmed (shared/moments.ts, Unconfirmed), and this
+// Did a device of his show each reminder? The site keeps what none has confirmed (shared/moments.ts, Unconfirmed), and this
 // asks it each minute while reminders may be on there. A reminder still open 4 minutes after its push went, by the clock
 // of the answer itself, is told him by Home Assistant and his bot (notice.sh, reminder-missed). What he was told is kept
 // in memory only: after a restart one still open can be told again.
@@ -16,8 +16,8 @@ export const SILENT_MS = 7 * MIN;
 const AGAIN_MS = 2 * MIN;                          // how long after an answer what it left to tell is told without another
 const OPEN_MIN = 8;                                // how long after its push the site keeps one open at least
 const WORDS_MAX = 120;                             // notice.sh cuts at 160
-export const lostLine = (n: number) => `${n} of his reminders ended with no word from his iPhone that it showed ${n === 1 ? "it" : "them"}.`;
-export const ANEW_LINE = "His site's count of reminders that his phone didn't confirm began again, so its store was emptied or put back. What it counted since the last answer before that is lost.";
+export const lostLine = (n: number) => `${n} of his reminders ended with no word from any of his devices that it showed ${n === 1 ? "it" : "them"}.`;
+export const ANEW_LINE = "His site's count of reminders that no device of his confirmed began again, so its store was emptied or put back. What it counted since the last answer before that is lost.";
 
 export interface ShownDeps {
   host: string;

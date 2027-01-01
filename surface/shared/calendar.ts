@@ -54,15 +54,16 @@ export interface DaysAhead {
   from: string; // the first day in it
   to: string; // the last day in it (included), so the page never calls a day it doesn't hold free
   // When each was last read whole: a moment. null: not read (yet), so the page says that part is missing.
-  // alerts: when his reminder settings were (every `a`). null or left out: they aren't there, and the page says so.
+  // alerts: when his reminder settings were (every `a`). null or left out: they aren't there.
   read: { me: string | null; family: string | null; work: string | null; alerts?: string | null };
   events: DayEvent[]; // by s, then k
   work: [string, string][]; // when work is busy, moments only, oldest first; empty while read.work is null
-  remind?: true; // reminders are really on at home: only then does a device show one. The link's own word, once the site has said so
+  remind?: true; // the site may send reminders: only then does a device show one. The link's own word (moments.ts, remindOf)
 }
 const DAYS_FIELDS = ["v", "made", "tz", "from", "to", "read", "events", "work", "remind"] as const;
 const READ_FIELDS = ["me", "family", "work"] as const;
 const ALERT_MAX_MIN = 28 * 24 * 60; // Google's most
+export const isMinutes = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= ALERT_MAX_MIN;
 const EVENT_FIELDS = ["k", "t", "s", "e", "c", "p", "r", "g", "h", "f", "o", "a"] as const;
 
 export const momentOf = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -78,7 +79,7 @@ function eventProblem(e: unknown): string | null {
   if (e.p !== undefined && !isLine(e.p, PLACE_MAX)) return `p: not one line of at most ${PLACE_MAX} characters`;
   for (const k of ["r", "g", "h", "f"] as const) if (e[k] !== undefined && e[k] !== true) return `${k}: not true or left out`;
   if (e.o !== undefined && !isKey(e.o)) return "o: not a short key";
-  if (e.a !== undefined && e.a !== null && !(Number.isInteger(e.a) && (e.a as number) >= 0 && (e.a as number) <= ALERT_MAX_MIN)) return "a: not whole minutes up to four weeks, or null";
+  if (e.a !== undefined && e.a !== null && !isMinutes(e.a)) return "a: not whole minutes up to four weeks, or null";
   return null;
 }
 

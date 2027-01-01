@@ -84,21 +84,21 @@ import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "
 import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
 import { linkRoutes, rootFetch } from "./http";
 import { SITE_HOST, SiteAnswers, SiteStore, type Tokens as SiteTokens, writeSecret } from "./site";
-import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer, SiteCalendar } from "./calendar";
+import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer } from "./calendar";
 import { HOUSE_BROKEN, HOUSE_FILE, houseLine, houseTick, readHouse, SiteHouse, startHouse } from "./house";
 import { HouseIn, houseKey, openHouse } from "./house-in";
 import { HouseQuiet, quietLine } from "./house-quiet";
 import { LIFE_FILE, lifeLine, LOOK_MS, readLife, SiteLife } from "./life";
 import { SiteActs } from "./act";
 import { MOVES_DIR, readMoves } from "./moves";
-import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
+import { handTo, reminderState, TICK_MS, withCalendar } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
 import { KEY_DIR, keyIdOf, readNoFollow } from "../feed/side";
 import { feedEnable } from "./feedtap";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
-import { capPaths, clearAlarm, NOTICE, raiseAlarm, selfCheck } from "../capfiles";
+import { alarmAt, capPaths, clearAlarm, NOTICE, raiseAlarm, selfCheck } from "../capfiles";
 import { countStarts, recordStart } from "../other-cap";
 import { guard, paths as guardPaths } from "../guard";
 import { gatewayHealthy, writeGatewayMark } from "./health-gate";
@@ -397,21 +397,21 @@ const siteSigner = (): Signer | null => {
   const pem = b.toString("utf8");
   try { return { key_id: keyIdOf(pem), sign: (bytes) => edSign(null, bytes, createPrivateKey(pem)).toString("base64") }; } catch { return null; }
 };
-// Reminders on his phone (reminders.ts).
+// Reminders on his phone (reminders.ts), and his calendar for his site (calendar.ts).
 const notice = (...a: string[]) => Bun.spawn(["timeout", "-k", "2", "90", NOTICE, ...a], { stdout: "inherit", stderr: "inherit" }).exited.then((code) => code === 0);
-const reminders = new Reminders({ host: SITE_HOST, dir: DIR, old: OLD_DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
+const { reminders, calendar: siteCalendar } = withCalendar({ host: SITE_HOST, dir: DIR, old: OLD_DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
   alert: handTo(notice),
   missed: (words) => notice("tell", "reminder-missed", words),
-  log: (line) => console.log(line), health: (line) => link.relayLine(line) });
-setInterval(() => { void reminders.tick(); }, TICK_MS);
-const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
-  key: () => siteStore.talk.key(siteStore.talkLive()), store: siteStore, signer: siteSigner, took: (days) => reminders.take(days),
+  log: (line) => console.log(line), health: (line) => link.relayLine(line) },
+{ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
+  key: () => siteStore.talk.key(siteStore.talkLive()), store: siteStore, signer: siteSigner,
   // Its own alarm (kind site-calendar, group sitecalendar), and a line for Cain, which the alarm says nothing of.
   alarm: (cause) => {
     raiseAlarm(cause, capLog, "site-calendar");
     link.relayLine(cainLine(cause));
   },
   clearAlarm: () => clearAlarm(capLog, "sitecalendar") });
+setInterval(() => { void reminders.tick(); }, TICK_MS);
 // His tap on his site, to the calendar App (site.ts handTap): what it made of it, or null when it didn't say.
 async function handTap(id: string, user: string): Promise<{ status: string; him: string } | null> {
   try {
@@ -455,7 +455,7 @@ site.start();
 siteLife.look();
 setInterval(() => siteLife.look(), LOOK_MS);
 // The one way in for the house (house-in.ts), on a port of its own so nothing else of the link is behind it.
-const houseQuiet = new HouseQuiet({ now: Date.now, steady: () => performance.now(), read: () => readHouse(`${DIR}/house-heard`), keep: (text) => writeSecret(`${DIR}/house-heard`, text),
+const houseQuiet = new HouseQuiet({ now: Date.now, steady: () => performance.now(), read: () => readHouse(`${DIR}/house-heard`), keep: (text) => writeSecret(`${DIR}/house-heard`, text), raised: () => alarmAt("sitequiet"),
   tz: process.env.CHECKIN_TZ ?? "America/New_York", log: capLog, alarm: (cause) => { raiseAlarm(cause, capLog, "site-quiet"); link.relayLine(quietLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitequiet") });
 const tickHouse = houseTick(siteHouse, () => new HouseIn({ key: () => houseKey(`${DIR}/house-key`, (p) => readNoFollow(p, 256), capLog, (line) => link.relayLine(line)), now: Date.now, steady: () => performance.now(), log: capLog, take: (post) => { siteHouse?.take(post); houseQuiet.heard(); } }), openHouse, capLog, houseQuiet);
 tickHouse();
@@ -828,6 +828,7 @@ process.on("SIGTERM", () => {
   if (stopping) return;
   stopping = true;
   keepWaits();
+  houseQuiet.stop();
   console.log("[cain] link: stopping: greying the open cards' buttons first");
   // A backstop past the bound, should anything in the pause hold the exit; each tap still being answered is logged.
   const exit = () => {

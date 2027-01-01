@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.29.21
+
+- This readies reminders for your calendar. They stay off until you turn them on, in the settings of Cain's App.
+- Your usual reminder minutes now go to Cain's App along with your days. A new event goes by them until its own are read.
+- Nothing new is read from your calendars, and nothing on them changes.
+
+## 0.29.20
+
+- **A school email that lists several class days in one sentence no longer asks you about each day.** With "Pottery is on November 5, 12 and 19", the days are left off like any plain class day, and you're told in one line.
+- **That takes both readers.** The first has to find every day in the sentence, and the second has to call each one a class.
+- **If any of the days is in doubt, you get one card for the sentence,** not one for each day. It names every day in it. Any other word or mark from the first day to the end of the sentence, a time, room or grade that isn't the same for all the days, or a number that could be one more day counts as doubt. *Apply* puts the days it lists on Family, *Leave it* puts them on no calendar.
+- **Other events aren't held up.** One with its own sentence still goes on Family by itself.
+- **Nothing more of an email leaves the Pi than before.**
+
 ## 0.29.19
 
 - **"End the whole series" now ends the series,** even when a single event of the same name sits at the same time on one of its days. Ending a series only ever looks at repeating events, so you aren't asked which of the two you meant, and a single event is never ended in its place.

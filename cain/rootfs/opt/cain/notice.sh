@@ -87,7 +87,7 @@
 # "reminders-stuck": they are on and can't be relied on, whatever the reason; link/reminders.ts):
 # once in each place, at night too, however often it is raised; cleared by the site's answer, "clear remindersoff".
 # "clear remindersset" with on, off or dry at its end ends only one that isn't of that switch: it says he changed it.
-# "remindermissed" (kind "reminder-missed": his phone hasn't confirmed a reminder; link/shown.ts) keeps no state: once to
+# "remindermissed" (kind "reminder-missed": no device of his confirmed a reminder; link/shown.ts) keeps no state: once to
 # both, and its caller says when again. The tick knows nothing of it.
 # Within a group a newer
 # alarm replaces the last.
@@ -386,8 +386,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Your site has had none ${2:-for over an hour}. Only the readings stop: the rest of your site goes on, and the earlier ones stay on it. You hear when they are back." ;;
     reminders-off) T="Reminders may still be on"
       M="Your site hasn't confirmed they're off yet, so some can still come. You hear when it has." ;;
-    reminder-missed) T="Your phone hasn't confirmed a reminder"
-      M="Look at your calendar${2:+ $2}. If this keeps happening, open your site on your phone." ;;
+    reminder-missed) T="None of your devices confirmed a reminder"
+      M="Look at your calendar${2:+ $2}. An alert that named no event may have been this one. If this keeps happening, open your site on your phone." ;;
     reminders-stuck) T="Your reminders can't be relied on right now"
       M="Look at your calendar. You hear when this is over." ;;
     site-answers) T="Answers from your site are waiting"
@@ -571,16 +571,17 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
 deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or when its hook changed
   alarm "$kind" "$cause" || return 1
   if waits "$kind" "$cause"; then save; return; fi   # kept for the morning's tick
-  local now h said="" missed="" held="" dm q="" cut=""
+  local now h said="" missed="" held="" dm q="" cut="" again=""
   dm="$(dm_text "$kind" "$T" "$M" "$cause")"; quiet "$kind" && q=quiet
+  [ "$kind" != site-quiet ] || [ "$told" = 0 ] || again=quiet
   [ "$G:$discord:$told" != remindersoff:1:0 ] || cut=1
   if [ "$discord" != 1 ]; then
     # (0.27.2) In a moment (tells), his bot's message waits for the moment's others: sent once, all together.
     # Each alarm's own text is held, two of one group included; only the very same text isn't held twice.
     # His reminders' two are kept as said before they go: after a kill on the way his bot isn't told twice, and Home Assistant still is.
     if [ "$G" = remindersoff ]; then discord=1; save || return 1; fi
-    if [ -n "$HOLD" ]; then held=1; hold_text "$G" "$dm" "${q:-push}"
-    elif discord_send "$dm" "$q"; then discord=1; told="$(date +%s)"; said="his bot"; else discord=0; missed="his bot"; fi
+    if [ -n "$HOLD" ]; then held=1; hold_text "$G" "$dm" "${again:-${q:-push}}"
+    elif discord_send "$dm" "${again:-$q}"; then discord=1; told="$(date +%s)"; said="his bot"; else discord=0; missed="his bot"; fi
   fi
   now="$(date +%s)"
   # (0.27.2) A quiet alarm his bot took (or holds for this moment's message) skips Home Assistant's push. One
@@ -782,6 +783,9 @@ tell() {   # tell <kind> [cause] [ref]
       # (third review) Only the list that can't be read is that other cause: the link says it then, and nothing else over a
       # removal. Any other word leaves the removal standing, so it is never held for the morning as a late update.
       if let_in "$1" "$cause" && list_unread "$1" "$c"; then cause="$c"; fi
+      # His home's readings, raised with a guess: an established cause takes its place once, to his bot alone and without a
+      # push when that had the first (told). No guess takes a place, and nothing takes an established one's.
+      if [ "$1" = site-quiet ] && [[ "$cause" != *". The cause as of "* && "$c" = *". The cause as of "* ]]; then cause="$c"; discord=0; fi
       # The tamper alarm, told again (the probe does so daily while it lasts): his bot hears it again
       # once a day has passed since it last did, as Home Assistant does.
       if [ "$1" = tampered ] && [ "$discord" = 1 ] && [ $(( $(date +%s) - told )) -ge "$DAY" ]; then discord=0; fi
@@ -882,7 +886,8 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
       # (0.35.7) The sign-in alarm not saved as over says so apart (6): its caller keeps its told mark and clears again.
       save || { case $G in login|usage|signinend) rc=6 ;; *) rc=1 ;; esac; continue; }
       cause="$was"
-      if [ "$discord" = 1 ] && [ -n "$CM" ] && [ "$G" != remindersoff ]; then discord_send "$CM" quiet || echo "[cain] alarm '$kind' cleared, but his bot couldn't say so" >&2; fi
+      # His home's readings: he had the first, so its end is said even while its cause waits to be.
+      if { [ "$discord" = 1 ] || { [ "$G" = sitequiet ] && [ "$told" != 0 ]; }; } && [ -n "$CM" ] && [ "$G" != remindersoff ]; then discord_send "$CM" quiet || echo "[cain] alarm '$kind' cleared, but his bot couldn't say so" >&2; fi
     fi
     finish_clear || rc=1
   done

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.51
+## 0.35.53
 
 - Home can now take your taps on what is open in your life: did the step, done, let go, later, hand it to Cain, pick a choice, bring it back, or undo.
 - Your site looks the same after this install: it has no buttons for them yet.
@@ -10,6 +10,26 @@
 - Things that ended long ago are let go when the list is full, and Cain is told which.
 - A damaged file behind your answers is set aside, never written over. If one can't be read, your answers wait and one alarm comes after 10 minutes.
 - An install you tap while Home Assistant is making its nightly backup now waits for it instead of giving up.
+
+## 0.35.52
+
+- This readies reminders for your calendar. They stay off until you turn them on, in the settings of Cain's App.
+- Once they're on and your site takes them, each device with your site's alerts on is reminded before an event. The alert shows the event's name and place, on a locked screen too, unless you set the device to hide it.
+- A new event goes by your usual minutes until its own are read. If the two differ, it can alert twice.
+- A restart of Cain's App keeps the minutes it read last.
+- You're told when your reminder settings can't be read or are over a day old, and when an event is close and has no minutes to go by.
+- You're also told when none of your devices confirmed a reminder.
+- A calendar that is slow to reach your site no longer holds up the reminders.
+
+## 0.35.51
+
+- If your home's readings stop, the alert now says more of why: sent to the wrong place, sent from the wrong address, or refused.
+- When the cause isn't certain yet, the alert names the likely ones. If the real one becomes clear, it follows once, with the time it was seen, without another buzz.
+- Short restarts of Cain's App, close together, no longer hide that the readings stopped.
+- A sensor that goes silent shows a gap on your site. Its old value is no longer drawn on as if it were new.
+- The gap stays when the sensor speaks again, until Cain's App restarts.
+- One odd message from Home Assistant no longer wipes the history of a reading.
+- If the file of what outside reviews cost is damaged, it is never read as nothing spent.
 
 ## 0.35.50
 
