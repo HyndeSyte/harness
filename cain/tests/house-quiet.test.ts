@@ -63,9 +63,12 @@ test("restarts every 20 minutes, every 6, or every 4 or 2, still raise it, and w
   for (const each of [20, 6, 4, 2]) for (const note of [undefined, "zebra"]) {
     const x = home(note); if (!note) await x.post();
     let n = 0; for (; n < 40 && !x.s.said.some((l) => l !== "back"); n++) { await x.up(each); x.down(2); }
-    expect(x.news().at(-1)).toBe(`${note ? "for over an hour" : SINCE}. Possible causes: ${OFF}`);
+    expect(x.news().at(-1)).toBe(`${note ? "for over an hour" : SINCE}. ${each < 5 ? "Cain's App has just restarted, so the cause isn't known yet" : `Possible causes: ${OFF}`}`);
     expect(n * (each + 2)).toBeLessThanOrEqual(each < 5 ? 140 : 120);
   }
+  // Each post refused, in runs too short to tell.
+  const x = home(); await x.post(); for (let n = 0; n < 40 && !x.s.said.some((l) => l !== "back"); n++) { await x.up(4, { key: "x".repeat(43) }); x.down(2); }
+  expect(x.news().at(-1)).toBe(`${SINCE}. Cain's App has just restarted, so the cause isn't known yet`);
 });
 
 test("a note that can't be read at the start is no missing one: it is read again, never written over, and its silence goes on", async () => {
@@ -99,11 +102,11 @@ test("the note is written with each post and at most twelve times more in a sile
   expect(heard()).toBe(`${iso(NOW + 300 * MIN)} 3\n`);
 });
 
-test("the causes: refused, a wrong path or a wrong address while that is all that comes, one of those beside the others when it only came once since the last taken, or the App's own way in", async () => {
+test("the causes: refused, or a wrong path, while that is all that comes, a wrong address or a path that came once beside the others, or the App's own way in", async () => {
   const x = home(), causes = () => x.news().at(-1)?.split(". ")[1];
   await x.post({ path: "/" }); await x.post(); await x.up(60); expect(causes()).toBe(`Possible causes: ${OFF}`);
   await x.post(); await x.up(60, { path: "/other" }); expect(causes()).toBe("Possible causes: they go to a wrong path");
-  await x.post(); await x.up(60, { ip: "192.0.2.7" }); expect(causes()).toBe("Possible causes: they come from a wrong address");
+  await x.post(); await x.up(60, { ip: "192.0.2.7" }); expect(causes()).toBe(`Possible causes: ${OFF}; they come from a wrong address`)   /* Home Assistant itself is silent */;
   await x.post(); await x.up(30, { path: "/other" }); await x.up(30); expect(causes()).toBe(`Possible causes: ${OFF}; they go to a wrong path`);
   await x.post(); await x.up(60, { path: "/other", method: "GET" }); expect(causes()).toBe(`Possible causes: ${OFF}`);   // no post at all
   await x.post(); await x.up(5); await x.up(55, { key: "x".repeat(43) }); expect(causes()).toBe("Possible causes: what your home sends is refused");

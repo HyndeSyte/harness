@@ -9,7 +9,8 @@
 //   so with units alone a post is enough. Only a site that holds no page gets one without. Posts that go on coming with no
 //   history raise the page's own alarm.
 // - What came before never makes a reading look current: its own time and value now decide that alone. A gap stays null.
-//   Home Assistant carries a dead sensor's last value on, so the past of one that is silent ends when it last spoke.
+//   Home Assistant carries a dead sensor's last value on, so the past of one that is silent ends when it last spoke,
+//   and once it speaks again that silence stays a gap. Had posts stopped since, it may have spoken unheard: then its past stands.
 // - A temperature shows only in the list's degrees, and a unit's only when a listed temperature in the same post is in them
 //   and none is in others. What the unit is doing shows either way.
 // - It goes once in each quarter hour of the clock, whether or not anything changed or came: when it goes says nothing
@@ -85,12 +86,13 @@ const PAGE: Page<House> = {
   bytes: (parcel, key_id) => uploadBytes(HOUSE, parcel as HouseParcel, key_id),
 };
 
+interface Spoke { kind: Heard["kind"]; at: number; unsure?: true; holes: [number, number][] }   // unsure: posts stopped for a while since; holes: its silences before that
 // What the house said, for the readings on the list alone.
 export interface Said {
   heard: number | null;                            // the last post in which one of them said something current
   on: number;                                      // when that came, by the steady clock
   now: Map<string, Heard>;                         // as of the last post
-  spoke: Map<string, { kind: Heard["kind"]; at: number }>;   // when each last said anything
+  spoke: Map<string, Spoke>;                       // when each last said anything
   past: Map<string, Before>;                       // each one's last history with anything to show
 }
 const some = (l: readonly unknown[]) => l.some((v) => v !== null);
@@ -114,6 +116,11 @@ function daysOf({ kind, day }: Before, d0: number, dayOf: (start: number) => num
 }
 // A past up to when its sensor last spoke.
 const until = (b: Before, at: number): Before => ({ ...b, m5: b.m5.map((v, i) => (b.from + i * FIVE_MS <= at ? v : null)), day: b.day.filter(([start]) => start <= at) });
+// A past without what was carried on through a silence.
+const without = (b: Before, [from, to]: [number, number]): Before => {
+  const out = (start: number, ms: number) => start > from && start + ms <= to;
+  return { ...b, m5: b.m5.map((v, i) => (out(b.from + i * FIVE_MS, FIVE_MS) ? null : v)), day: b.day.filter(([start]) => !out(start, DAY_MS)) };
+};
 // The page's first quarter hour and day as of `now`, and what day starts at a moment. `skew`: the starts asked for that are no midnight.
 function frameOf(tz: string, now: number) {
   const day = dayAt(tz), dayIs = (ms: number) => { const at = momentOf(ms); return dayNumber(day ? day(at) : at.slice(0, 10)); };
@@ -130,12 +137,13 @@ export function pageOf(said: Said, list: HouseList, now: number, made: string): 
   const of = <T extends { kind: string; deg?: "F" | "C" }>(x: T | undefined, item: HouseItem) => (x && x.kind === item.kind && (!x.deg || x.deg === deg) ? x : null);
   const reads = list.read.map((item): HouseRead => {
     const got = said.now.get(item.k), h = of(got?.kind === "unit" && got.deg !== deg ? noNumber(got) : got, item);
-    const spoke = of(said.spoke.get(item.k), item), all = of(said.past.get(item.k), item);
+    const spoke = of(said.spoke.get(item.k), item), held = of(said.past.get(item.k), item), all = held && (spoke?.holes ?? []).reduce(without, held);
     const is = quiet || !h?.said || isStale(item.kind, momentOf(h.at), shown) ? null : h;
     // With no posts at all, one that spoke till then keeps its past up to there.
-    const dead = !h?.said || isStale(item.kind, momentOf(h.at), quiet ? heard ?? shown : shown), past = all && dead && spoke ? until(all, spoke.at) : all;
+    const dead = !h?.said || isStale(item.kind, momentOf(h.at), quiet ? heard ?? shown : shown), past = all && dead && spoke && !spoke.unsure ? until(all, spoke.at) : all;
     // One silent since before this App's start was last heard when its last five minutes with a value began.
-    const last = past ? past.m5.findLastIndex((v) => v !== null) : -1, at = spoke?.at ?? (past && last >= 0 ? past.from + last * FIVE_MS : null);
+    const last = past ? past.m5.findLastIndex((v) => v !== null) : -1, then = past && last >= 0 ? past.from + last * FIVE_MS : null;
+    const at = spoke?.unsure && dead ? Math.max(spoke.at, then ?? 0) : spoke?.at ?? then;
     return {
       ...item, val: is?.val ?? null, ...(is?.state ? { state: is.state } : {}), at: at === null ? null : momentOf(Math.min(at, now)), ...(is ? {} : { silent: true }),
       qs: past ? quarters(past, q0) : Array(QUARTERS_SENT).fill(null), days: past ? daysOf(past, d0, dayOf) : Array(DAYS_SENT).fill(null),
@@ -188,6 +196,7 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
   // A post that was taken. With no list yet there is nothing to know a reading by, so none is kept.
   take(post: Post): void {
     const now = this.d.now(), { list, home: said } = this;
+    if (this.fed !== null && this.d.steady() - this.fed > REFUSED_GAP_MS) for (const s of said.spoke.values()) s.unsure = true;
     this.fed = this.d.steady();
     let { odd } = post, off = list ? post.read.size : 0;
     const past = new Map<string, Before>(), frame = frameOf(list?.tz ?? "UTC", now), degs = new Set<"F" | "C">();
@@ -207,7 +216,9 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
       // Each half of its history by itself: one with nothing to show, as when Home Assistant's statistics fail, leaves what is held.
       if (b) past.set(k, { ...(!old || some(quarters(b, frame.q0)) ? b : old), day: (some(daysOf(b, frame.d0, frame.dayOf)) || !old ? b : old).day });
       if (!h.said) continue;
-      said.spoke.set(k, { kind, at: h.at });
+      const s = said.spoke.get(k), same = s?.kind === kind ? s : null, holes = (same?.holes ?? []).filter(([, to]) => to > now - DAYS_SENT * DAY_MS);
+      if (same && !same.unsure && isStale(kind, momentOf(same.at), h.at)) holes.push([same.at, h.at]);
+      said.spoke.set(k, { kind, at: h.at, holes });
       if (!isStale(kind, momentOf(h.at), now)) { said.heard = post.at; said.on = this.d.steady(); }
     }
     said.past = past;

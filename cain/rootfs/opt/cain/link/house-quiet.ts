@@ -84,11 +84,14 @@ export class HouseQuiet {
       const now = this.d.now(), t = this.d.steady(), up = this.waited();
       if (this.told || !this.setUp || (t - this.on < STEP_MS && up < MOST_MS) || up < LISTEN_MS) return;
       if (up < QUIET_ALARM_MS && (this.fed || this.at === null || now - this.at < QUIET_ALARM_MS)) return;
-      // What still comes steadily is the cause. Without that one stray is only one more that can be.
+      // What Home Assistant itself still sends steadily is the cause. Any other stray is only one more that can be: what comes from
+      // another address says nothing of Home Assistant.
       const is = (at: number | null) => at !== null && t - at <= REFUSED_GAP_MS, words = (l: readonly Stray[]) => l.map((s) => WRONG[s.what]);
-      const sure = [...(is(refused) ? ["what your home sends is refused"] : []), ...words(strays.filter((s) => is(s.steady)))];
+      const sure = [...(is(refused) ? ["what your home sends is refused"] : []), ...words(strays.filter((s) => s.what === "path" && is(s.steady)))];
       const why = sure.length ? sure : ["Home Assistant is off", "its automation is off", ...words(strays)];
-      this.d.alarm(`${this.since(now)}. ${ready ? `Possible causes: ${why.join("; ")}` : "Cain's App can't take any right now"}`);
+      // So soon after a start nothing had the time to come steadily.
+      const cause = !ready ? "Cain's App can't take any right now" : t - this.on < STEP_MS ? "Cain's App has just restarted, so the cause isn't known yet" : `Possible causes: ${why.join("; ")}`;
+      this.d.alarm(`${this.since(now)}. ${cause}`);
       this.told = true;
       if (up > QUIET_ALARM_MS) { this.before -= up - QUIET_ALARM_MS; this.kept = null; this.keep(); }   // the next run has its own first minutes again
     } catch { this.once("couldn't say that his home's readings stopped, or are back. It is tried again each minute"); }

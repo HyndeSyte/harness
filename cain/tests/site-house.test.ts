@@ -161,6 +161,34 @@ test("a dead sensor with a full history is silent, and so is every one when noth
   expect(y.alarms.raised).toEqual([]);
 });
 
+test("a sensor gone after a gap in posts keeps what its history holds from that gap; without one its graph ends when it last spoke", async () => {
+  for (const gap of [true, false]) {
+    const x = await setup(), d = await x.add(A), gone: Say[] = [["den_t", "temp", null], BOTH[1]];
+    x.say(BOTH, x.page, { den_t: { m5: Array(573).fill(70) } }); const spoke = x.s.now;
+    for (let m = 0; m < 180; m += 5) { x.s.now += 5 * MIN; if (!gap) x.say(gone, x.page, null); await x.look(x.page, 0); }
+    // Its last value is from an hour before this post.
+    const at = pastFrom(x.s.now), n = Math.floor((x.s.now - HOUR - at) / FIVE_MS); x.say(gone, x.page, { den_t: { m5: Array(n + 1).fill(71) } }); await x.look(x.page, QUARTER_MS);
+    const h = await x.open(d), [t] = h.reads, last = Date.parse(h.q0) + t.qs.findLastIndex((v) => v !== null) * QUARTER_MS, end = gap ? at + n * FIVE_MS : spoke;
+    expect([gap, t.silent, t.at, last]).toEqual([gap, true, iso(end), Math.floor(end / QUARTER_MS) * QUARTER_MS]);
+  }
+});
+
+test("a dead sensor that speaks again keeps its silence as a gap; one that was only slow has none", async () => {
+  for (const hours of [30, 11]) {
+    const x = await setup(), d = await x.add(A), from = x.s.now, full = { m5: Array(573).fill(70) };
+    for (let m = 0; m < hours * 60; m += 5) { x.say([["den_t", "temp", 70, undefined, from], BOTH[1]], x.page, null); x.s.now += 5 * MIN; await x.look(x.page, 0); }
+    const to = x.s.now; x.say(BOTH, x.page, { den_t: full }); await x.look(x.page, QUARTER_MS);
+    const h = await x.open(d), [t] = h.reads, q = (ms: number) => Math.floor((ms - Date.parse(h.q0)) / QUARTER_MS);
+    expect([t.val, t.qs[q(from)], t.qs[q(to) - 1]]).toEqual([70, 70, hours === 30 ? null : 70]);
+    expect(t.qs.slice(q(from) + 1, q(to)).every((v) => v === (hours === 30 ? null : 70))).toBe(true);
+  }
+  // Its days: one that is wholly in it goes, those it only reaches into stay.
+  const x = await setup(JSON.stringify({ v: 1, tz: "UTC", read: [{ k: "attic_h", name: "Zebra attic", kind: "humid" }] })), d = await x.add(A), from = x.s.now, t0 = Math.floor(from / DAY) * DAY;
+  for (let m = 0; m < 49 * 60; m += 5) { x.say([["attic_h", "humid", 40, undefined, from]], x.page, null); x.s.now += 5 * MIN; }
+  x.say([["attic_h", "humid", 41]], x.page, { attic_h: { day: [0, 1, 2].map((i) => [t0 + i * DAY, 40, 41, 40]) } }); await x.look();
+  expect((await x.open(d)).reads[0].days.slice(-3)).toEqual([[40, 41, 40], null, [40, 41, 40]]);
+});
+
 const restart = (x: Awaited<ReturnType<typeof setup>>) => { const next = x.make(); x.answers(next).refresh(); return next; };
 const GOOD: Past = { den_t: { m5: Array(573).fill(70) } };
 // What Home Assistant sends while its statistics fail, or for readings nobody listed.
