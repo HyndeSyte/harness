@@ -1163,7 +1163,7 @@ describe("this device's copy", () => {
     const env: WebEnv = {
       credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} },
       ua: "Chrome", touchPoints: 0, standalone: false, ls,
-      store: { load: async () => (has ? device : null), save: async () => {}, clear: (id) => clearDevice(idb, id), keep: (c) => keepCalendar(idb, c), drop: (but) => dropCalendar(idb, but), next: waits ? { load: async () => waits, add: async (d) => d, take: async () => waits, drop: async () => null } : undefined },
+      store: { load: async () => (has ? device : null), save: async () => {}, clear: (id) => ((has = false), clearDevice(idb, id)), keep: (c) => keepCalendar(idb, c), drop: (but) => dropCalendar(idb, but), next: waits ? { load: async () => waits, add: async (d) => d, take: async () => waits, drop: async () => null } : undefined },
     };
     render(<QueryClientProvider client={client}><AnsweringProvider env={env}><Grab />{page(<Days />)}</AnsweringProvider></QueryClientProvider>);
     await flush();
@@ -1632,6 +1632,10 @@ describe("this device's copy", () => {
     const x = await start((s) => s.seal("Zebra walk", 5), true, true, true, {}, undefined, undefined, waits);
     expect(shows("Zebra walk")).toBe(true);
     x.answer.now = { status: 410 };
+    // A list that is short for a moment doesn't say this device was removed.
+    await x.setListed(false);
+    expect(document.body.textContent).not.toMatch(/was removed/);
+    await x.setListed(true);
     await act(async () => void x.client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b, devices: [...b.devices!, { id: waits.id, label: "Chrome on Windows" }] }));
     await flush();
     const q = x.client.getQueryCache().find({ queryKey: [...CALENDAR_KEY, waits.id] })!;
@@ -1741,8 +1745,8 @@ describe("this device's copy", () => {
     const mine = `cain-calendar-floor:${ID}`;
     expect(x.ls.getItem(mine)).toBe(String(today.getTime() + 5));
     expect([...Array(x.ls.length).keys()].map((i) => x.ls.key(i)).filter((k) => k!.includes("floor"))).toEqual([mine]);
-    act(() => x.startOver());
-    expect(x.ls.getItem(mine)).toBeNull();
+    await act(async () => x.startOver());
+    await waitFor(() => expect(x.ls.getItem(mine)).toBeNull());
     // One left by another set-up holds nothing back.
     cleanup();
     const y = await start((s) => s.seal("Zebra run", 5), true, true, true, { "cain-calendar-floor:feedfeedfeedfeed": String(today.getTime() + 99) });
@@ -1763,8 +1767,8 @@ describe("this device's copy", () => {
     await waitFor(() => expect(shows("Zebra run")).toBe(true), { timeout: 10_000 });
     // Starting over leaves neither, so the next set-up begins clean.
     x.ls.setItem(plain, n(9));
-    act(() => x.startOver());
-    expect([x.ls.getItem(plain), x.ls.getItem(mine)]).toEqual([null, null]);
+    await act(async () => x.startOver());
+    await waitFor(() => expect([x.ls.getItem(plain), x.ls.getItem(mine)]).toEqual([null, null]));
     // The higher of the two holds, and with no device here the old one is left alone.
     cleanup();
     const y = await start((s) => s.seal("Zebra trot", 7), true, true, true, { [plain]: n(3), [mine]: n(6) });

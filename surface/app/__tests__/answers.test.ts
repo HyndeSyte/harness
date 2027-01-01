@@ -470,30 +470,31 @@ describe("set-up", () => {
     expect(d.pair.privateKey.extractable).toBe(false);
   });
 
-  test("a cancelled prompt, no passkey key, or a refused post keeps nothing and says why", async () => {
+  test("a cancelled prompt or no passkey key keeps nothing and says why; one kept stays, whatever the site says", async () => {
     const base = { ua: "", touchPoints: 0, standalone: false };
     await expect(setUp({ ...base, credentials: { create: async () => { throw new DOMException("no", "NotAllowedError"); } } })).rejects.toEqual(new SetUpError("cancelled"));
     await expect(setUp({ ...base, credentials: { create: async () => like<Credential>({ rawId: new ArrayBuffer(4), response: { getPublicKey: () => null } }) } })).rejects.toEqual(new SetUpError("nopasskey"));
     const pk = (await crypto.subtle.generateKey(P256, true, ["sign"])) as CryptoKeyPair;
     const spki = await crypto.subtle.exportKey("spki", pk.publicKey);
     const ok = { create: async () => like<Credential>({ rawId: new ArrayBuffer(4), response: { getPublicKey: () => spki } }) };
-    const err = await setUp({ ...base, credentials: ok, post: async () => ({ ok: false, failure: "full" }) }).catch((e) => e);
-    expect(err).toBeInstanceOf(SetUpError);
-    expect(err.failure).toBe("full");
-    // No answer came back: home may hold it already, so its keys are kept and its card says where that stands.
-    // The signed enrollment stays with them, to be sent again as it is; one that was taken leaves none.
-    for (const failure of ["unconfirmed", "offline"] as const) {
+    // Not taken by the site, or no answer came back: its keys are kept and its card says where that stands. The signed enrollment stays with them, to be sent again as it is; one that was taken leaves none.
+    for (const failure of ["unconfirmed", "offline", "full", "busy", "waiting", "signin", "other"] as const) {
       let sent: Envelope | undefined;
       const kept = await setUp({ ...base, credentials: ok, post: async (_, e) => ((sent = e), { ok: false, failure }) });
       expect([kept.code, kept.enroll]).toEqual([expect.stringMatching(/^\d{3} \d{3}$/), sent]);
     }
     expect((await setUp({ ...base, credentials: ok, post: async () => ({ ok: true }) })).enroll).toBeUndefined();
-    // Kept before the post, and taken out when it surely didn't go. Another tab's that waits already: this one isn't posted.
+    // Kept before the post. Another tab's that waits already, or a save that fails: this one isn't posted, and only then is
+    // its passkey given up.
     const [did, other] = [[] as string[], { id: "a".repeat(16) } as StoredDevice];
-    const over = { keep: async (d: StoredDevice) => (did.push(`keep ${!!d.enroll}`), d), drop: async () => did.push("drop") };
-    await setUp({ ...base, ...over, credentials: ok, post: async () => (did.push("post"), { ok: false, failure: "full" }) }).catch(() => {});
-    expect(await setUp({ ...base, ...over, keep: async () => other, credentials: ok, post: async () => (did.push("post"), { ok: true }) })).toBe(other);
-    await setUp({ ...base, ...over, keep: async () => Promise.reject(new Error("full")), credentials: ok, post: async () => (did.push("post"), { ok: true }) }).catch(() => did.push("not kept"));
-    expect(did).toEqual(["keep true", "post", "drop", "not kept"]);
+    Object.defineProperty(globalThis, "PublicKeyCredential", { configurable: true, value: { signalUnknownCredential: async () => void did.push("given up") } });
+    const post = async () => (did.push("post"), { ok: false, failure: "full" } as const);
+    await setUp({ ...base, credentials: ok, post, keep: async (d) => (did.push(`keep ${!!d.enroll}`), d) });
+    await setUp({ ...base, credentials: ok, post: () => (did.push("post"), Promise.reject(new Error("x"))), keep: async (d) => d });
+    expect(did.splice(0)).toEqual(["keep true", "post", "post"]);
+    expect(await setUp({ ...base, credentials: ok, post, keep: async () => other })).toBe(other);
+    await expect(setUp({ ...base, credentials: ok, post, keep: async () => Promise.reject(new Error("full")) })).rejects.toThrow("full");
+    Reflect.deleteProperty(globalThis, "PublicKeyCredential");
+    expect(did).toEqual(["given up", "given up"]);
   });
 });
