@@ -221,6 +221,12 @@ describe("from the page's own code to Cain's, and back", () => {
   test("a tap on a thing whose row of the board another thing has goes in like any other", async () => {
     const t = await world([stamped({ ...THINGS[0], row: "P7" }), THINGS[1], stamped({ ...THINGS[2], row: "P7" }), THINGS[3]]), page = t.open(), did = await t.tap(page, { act: "step" }, "N8");
     expect([t.thing("N8").row, t.kept("N8").row, did.state, t.thing("N8").who]).toEqual([undefined, "P7", "applied", "cain"]);
+    // Alone on its row it is sent with it, so a copy without it is an old one.
+    const one = await world([...THINGS.slice(0, 2), stamped({ ...THINGS[2], row: "P7" }), THINGS[3]]), alone = one.open(), { row, ...bare } = one.thing("N8"), was = one.kept("N8");
+    expect([row, await alone.tap({ act: "step" }, bare)]).toEqual(["P7", "kept"]);
+    await one.sent(alone);
+    await one.round(alone);
+    expect([alone.list()[0].state, alone.list()[0].why, one.kept("N8")]).toEqual(["refused", ACT_SAID.changed, was]);
   }, 60_000);
 
   test("a step he gives Cain is Cain's, page and home alike, and so is the list sent after it; undo makes it his again", async () => {

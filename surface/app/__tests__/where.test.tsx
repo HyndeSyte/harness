@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), usePathname: () => "/load" }));
@@ -17,18 +17,24 @@ afterEach(() => act(() => shut()));
 test("an address is a link of its own, in a new tab that isn't told where he came from; plain words are said", () => {
   draw(thing());
   const a = screen.getByRole("link");
-  expect([a.textContent, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel"), a.getAttribute("referrerpolicy"), a.style.minHeight]).toEqual(["Open shop.example", "https://www.shop.example/cart?a=1", "_blank", "noopener noreferrer", "no-referrer", "44px"]);
-  expect(screen.getByTestId("where").textContent).toBe("Open shop.exampleIn your Gmail drafts");
+  expect([a.textContent, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel"), a.getAttribute("referrerpolicy"), a.style.minHeight]).toEqual(["Open www.shop.example", "https://www.shop.example/cart?a=1", "_blank", "noopener noreferrer", "no-referrer", "44px"]);
+  expect(screen.getByTestId("where").textContent).toBe("Open www.shop.exampleIn your Gmail drafts");
 });
 test("two at one place are told apart", () => {
   draw(thing({ where: ["https://shop.example/a", "https://shop.example/b"] }));
   expect(screen.getAllByRole("link").map((a) => a.textContent)).toEqual(["Open shop.example, 1 of 2", "Open shop.example, 2 of 2"]);
+  cleanup();
+  // Two hosts are two places, also where one is the other with www, and capitals make no third.
+  draw(thing({ where: ["https://www.shop.example/a", "https://shop.example/a", "https://SHOP.example/b"] }));
+  expect(screen.getAllByRole("link").map((a) => a.textContent)).toEqual(["Open www.shop.example", "Open shop.example, 1 of 2", "Open shop.example, 2 of 2"]);
 });
 test("locked it isn't there, also on a thing that may be read whole; of one held back nothing is", () => {
   act(() => shut());
   const { container, unmount } = draw(hidden(thing({ shows: "all" })));
   expect([container.querySelector("a"), container.textContent!.includes("Gmail"), container.textContent!.includes("shop"), container.textContent!.includes("Where to find it is locked")]).toEqual([null, false, false, true]);
   unmount();
+  // Nothing of it is on the page either, where a reader of the page's own data would find it.
+  expect([hidden(thing({ shows: "all" })), hidden(thing({ shows: "all" }), "open")].map((t) => [t.where, t.placed])).toEqual([[undefined, true], [thing().where, undefined]]);
   expect(hidden(thing({ shows: "name" })).where).toBeUndefined();
   expect(draw(hidden(thing())).container.textContent).toBe("");
 });

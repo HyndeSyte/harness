@@ -78,13 +78,8 @@ export function LockedBlock({ sheet }: { sheet?: boolean }) {
 
 // Under a list or a thing that is short of something (src/sums.ts): that it is locked, and the button. Nothing when all is there.
 export const LockedSums = ({ of }: { of: readonly (One | Job)[] }) => (of.some(isBlind) ? <LockedRest /> : null);
-// On Today, under rows of which n are locked: the one button there that opens them. acts: on how many no tap is taken until
-// it is opened. With nothing more to read on any of them that is all it is for, and it says so.
-export const LockedRows = ({ n, acts }: { n: number; acts: number }) => {
-  const many = (n || acts) > 1;
-  const name = n ? `${cap(word(n))} of these ${many ? "are" : "is"} locked` : `To act on ${many ? "these" : "this"}, open the lock`;
-  return n || acts ? <Shut many={many} name={name} testID="locked-rows" /> : null;
-};
+// Under rows of which n are locked: the one button there that opens them. It reads the same whatever they hold, much or nothing.
+export const LockedRows = ({ n }: { n: number }) => (n ? <Shut many={n > 1} name={`${cap(word(n))} of these ${n > 1 ? "are" : "is"} locked`} testID="locked-rows" /> : null);
 export const LockedRest = ({ name = "The rest is locked" }: { name?: string }) => <Shut name={name} testID="locked-sums" />;
 // In the place of Cain's questions while it is shut (src/asks.ts): how many, and the button. older: how many of them are on
 // the older list, more: how many are held only in Discord, which opening shows nothing of. The way there is Discord: the one

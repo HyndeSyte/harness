@@ -17,7 +17,7 @@ import { DayStrip } from "../components/Strip";
 import { BigOnes } from "../components/Track";
 import { useGoNeed, useGoThing } from "../go";
 import { firstNeeds, goodFor, moreLine, nearOnes, restful, needLine, type Need } from "../life";
-import { isHeld, isShut, risks } from "../sums";
+import { isShut, risks } from "../sums";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
 import { askId, shareLine } from "../model";
@@ -95,7 +95,7 @@ export default function Today() {
         <OpenRow key={r.t?.k ?? "health"} name={r.title} under={r.line} last={i === risky.length - 1} onPress={() => (r.t ? goThing(r.t) : router.push("/part/health"))} testID={`risk-${r.t?.k ?? "health"}`} />
       ))}
       {/* What is only in Discord or on the older list can't be read here, open or not: a row of nothing else is none that opens. */}
-      {unlocked ? null : <LockedRows n={shown.filter((n) => shutHere(n) && (n.ref !== LOCKED || rows.length)).length + risky.filter((r) => r.shut).length} acts={[...shown.map(thingOf), ...risky.map((r) => r.t)].filter((t) => t && isHeld(t)).length} />}
+      {unlocked ? null : <LockedRows n={shown.filter((n) => shutHere(n) && (n.ref !== LOCKED || rows.length)).length + risky.filter((r) => r.shut).length} />}
       {unlocked && more && board?.dmLink ? <OpenRow name={shareLine(more, count)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
       {waiting ? (
         <Say color={look.mute} style={styles.gap} testID="waiting">
@@ -168,7 +168,7 @@ export default function Today() {
   // Whose day his workouts are on is the list's own to say, as on their page, with a calendar here or none.
   const moveDay = live?.body ? todayAt(live.body, now) : today;
   const move = <MoveRow moves={live?.body?.moves} days={days} today={moveDay} now={now} onPress={() => router.push("/part/health")} />;
-  const words = () => spoken(sky.day && days ? { ...sky, aloud: [sky.aloud, tomorrowSay(days, now)].filter(Boolean).join(" ") } : sky, list, few.length, known, note?.text ?? null, known ? unchecked : null, count, unlocked ? more : 0);
+  const words = () => spoken(sky.day && days ? { ...sky, aloud: [sky.aloud, tomorrowSay(days, now)].filter(Boolean).join(" ") } : sky, [...few, ...rest], few.length, known, note?.text ?? null, known ? unchecked : null, count, unlocked ? more : 0);
   const side = day || free || ahead || rowShown(live?.body?.moves, moveDay);
 
   return (

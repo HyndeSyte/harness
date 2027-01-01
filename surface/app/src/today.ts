@@ -87,7 +87,7 @@ export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boo
   return { ...bare, ...held, place: ahead ? place : null, finding: dayHeading(here, "today", now), sub: line(lead, none, after), aloud: ahead ? `Your next thing is at ${starts}.` : `You have something on until ${stamp(next.to, here)}.` };
 }
 
-// The screen's words for the ear. What may be missing comes before what was found. Money and health are never in it, and what is left out is said to be on the screen.
+// The screen's words for the ear. What may be missing comes before what was found. Of money and health it says at most that someone could get hurt, and what is left out is said to be on the screen.
 // more: how many of the count are only in Discord.
 export function spoken(sky: Sky, needs: readonly Need[], shown: number, known: boolean, note: string | null, unchecked: string | null = null, count = counted(needs), more = 0): string {
   const said = needs.slice(0, shown).flatMap((n) => (n.aloud ? [/[.?!]$/.test(n.aloud) ? n.aloud : `${n.aloud}.`] : []));
