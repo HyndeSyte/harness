@@ -70,7 +70,8 @@ def restart(g, journal=""):
     """The App starts again, with its ledger, his calendars, Discord and any journal of taps as they are."""
     m, old = g.m, g.m.c
     m.fa = FamilyAdd(m.ledger, m.client, tz=TZ, policy_version="p1", model="test-model", creds_stamp=m.vault.family_stamp)
-    m.cc = CalendarChange(m.ledger, m.client, m.gmail, enabled=lambda: True, address=lambda: GMAIL, tz=TZ)
+    m.cc = CalendarChange(m.ledger, m.client, m.gmail, enabled=lambda: True, address=lambda: GMAIL, tz=TZ,
+                          from_site=lambda: True)
     m.c = Controller(ledger=m.ledger, vault=m.vault, api=FakeBot(), engines={"claude": m.claude, "gpt": FakeEngine("gpt")},
                      executor=SyncExecutor(), base_config=Config(owner_user_id=1, stage="S1", proactive_from=date(2026, 10, 20)),
                      sleep=lambda s: None, monotonic=lambda: 0.0, status_box={}, requests=queue.Queue(), poll_timeout=0,

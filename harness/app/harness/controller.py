@@ -36,7 +36,7 @@ from zoneinfo import ZoneInfo
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
                handover, policy, provenance, render, rules, scrub, site_change, site_guard, site_press, site_taps, site_words, vault,
                waiting, watch, words_match)
-from .calendar_change import NOTE_STALE, CalendarChange
+from .calendar_change import NOTE_STALE, SITE_OFF, CalendarChange
 from .sync_model import Issue
 from .chat import Decision, Incoming
 from .config import Config
@@ -3398,6 +3398,9 @@ class Controller:
                     h.finish(got.word, got.him or "Not known yet.", **({"him": got.him} if got.him else {}))
                     return
             typed = m is not None and m not in mine and params is not None and not h.undo
+            if typed and self.calendar_change.from_site() is not True:
+                h.finish("refused", SITE_OFF)               # before anything of it is kept
+                return
             if not typed and (m is None or m not in mine):
                 h.finish("nothing", "The message you named isn't one of his in the DM's last 50, so "
                                     "nothing was done. Nothing changed.")
