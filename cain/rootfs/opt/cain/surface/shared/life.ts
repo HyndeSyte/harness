@@ -108,6 +108,7 @@ export interface Life {
   acts?: true; // home takes his taps on these things (act.ts); left out by one that doesn't
   moves?: Moves; // left out while home has no training log to read
   money?: Money; // what his papers tell of his money (money.ts); left out while home has none
+  moneyOff?: true; // it has, and that can't be used or has no room
 }
 // The finished sessions his training log at home holds, so far: which, on what day, how long. Which one is a choice from a
 // list, never words, so nothing else the log says can travel in it. "other" is any kind not on this list. It is what both
@@ -287,8 +288,9 @@ const known = (d: object) => {
   const o = pick(d, LIFE_FIELDS) as Record<string, unknown>;
   // Workouts this side can't take are left out, on either side: they never cost him his list.
   const m = has(d, "moves") && !movesProblem(d.moves) ? knownMoves(d.moves as Moves) : null;
-  const money = has(d, "money") && !moneyProblem(d.money) ? knownMoney(d.money as Money) : null;
-  return { ...o, things: each(o.things, knownThing), duties: each(o.duties, knownDuty), ...(m && { moves: m }), ...(money && { money }) };
+  const { money: was = null, moneyOff } = d as Partial<Life>, money = was && !moneyProblem(was) ? knownMoney(was) : null;
+  const off = !money && (moneyOff === true || was !== null);
+  return { ...o, things: each(o.things, knownThing), duties: each(o.duties, knownDuty), ...(m && { moves: m }), ...(money && { money }), ...(off && { moneyOff: true }) };
 };
 // Only the fields named above, at every level: what is sealed. Call it on a list lifeProblem passed.
 export const onlyKnownLife = (d: Life): Life => known(d) as Life;
@@ -352,9 +354,12 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
   }
   const wrong = d.moves === undefined ? null : movesProblem(d.moves);
   if (wrong) left.push(`moves: ${wrong}`);
-  const off = (d.money ?? null) !== null ? moneyProblem(d.money) : null;
+  const { money, ...bare } = d, list: Life = { ...bare, things, duties, more: addMore(d.more, d.things.length - things.length) };
+  if ((money ?? null) === null) return { list, left, odd };
+  // His money takes only the room that all else leaves, and goes whole or not at all: half of it would be a wrong sum.
+  const off = moneyProblem(money) ?? (bodyBytes(known({ ...fitLife(list), money })).length > LIFE_BYTES_MAX ? "no room for it beside his things" : null);
   if (off) left.push(`money: ${off}`);
-  return { list: { ...d, things, duties, more: addMore(d.more, d.things.length - things.length) }, left, odd };
+  return { list: { ...list, ...(off ? { moneyOff: true } : { money }) }, left, odd };
 }
 const addMore = (more: number, n: number) => (Number.isSafeInteger(more) && more >= 0 ? Math.min(LIFE_MORE_MAX, more + n) : more);
 

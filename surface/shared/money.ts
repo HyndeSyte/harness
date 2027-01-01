@@ -15,7 +15,9 @@ export const SURE = ["seen", "worked", "guess"] as const;
 export type Sure = (typeof SURE)[number];
 
 export interface Pay { t: string; amount: number; per: Per; seen: string; note?: string }
-export interface Bill extends Pay { kind: Kind; sure: Sure; day?: number; next?: string; farm?: true } // `day` of the month; `next` a day it is due, rolled on by `per`
+// `day` of the month; `next` a day it is due, rolled on by `per`. `holds`: a card that other bills here are paid on, so its
+// payment is in no sum.
+export interface Bill extends Pay { kind: Kind; sure: Sure; day?: number; next?: string; farm?: true; holds?: true }
 export interface Point { on: string; balance: number }
 export interface Debt extends Point {
   t: string;
@@ -27,7 +29,8 @@ export interface Debt extends Point {
   history?: Point[];  // oldest first, the balance itself last
   note?: string;
 }
-// One known charge on one day. `of` is the bill it is, so the two are one; `holds` says some of the bills here are paid on it.
+// One known charge on one day. `of` is the bill it is, so the two are one; `holds` as on a bill: a card that is a bill is
+// named, so no card's payment is there twice.
 export interface Coming { t: string; amount: number; on: string; of?: string; holds?: true }
 export interface Money { at: string; in: Pay[]; bills: Bill[]; owed: Debt[]; coming: Coming[]; missing: string[] }
 
@@ -42,7 +45,7 @@ const yes = (v: unknown) => v === true;
 type Rule = (v: unknown) => boolean;
 // Each field's rule; one with a question mark may be left out.
 const PAY: Record<string, Rule> = { t: line(NAME), amount: cents(0.01), per: among(Object.keys(PER)), seen: isDay, "note?": line(NOTE) };
-const BILL: Record<string, Rule> = { ...PAY, kind: (v) => typeof v === "string" && /^[a-z]{1,20}$/.test(v), sure: among(SURE), "day?": (v) => Number.isSafeInteger(v) && Number(v) >= 1 && Number(v) <= 31, "next?": isDay, "farm?": yes };
+const BILL: Record<string, Rule> = { ...PAY, kind: (v) => typeof v === "string" && /^[a-z]{1,20}$/.test(v), sure: among(SURE), "day?": (v) => Number.isSafeInteger(v) && Number(v) >= 1 && Number(v) <= 31, "next?": isDay, "farm?": yes, "holds?": yes };
 const POINT: Record<string, Rule> = { on: isDay, balance: cents(0) };
 const DEBT: Record<string, Rule> = { t: line(NAME), ...POINT, sure: among(SURE), "rate?": (v) => typeof v === "number" && v >= 0 && v <= 100, "pays?": cents(0.01), "more?": yes, "ends?": (v) => typeof v === "string" && isDay(`${v}-01`), "history?": Array.isArray, "note?": line(NOTE) };
 const COMING: Record<string, Rule> = { t: line(NAME), amount: cents(0.01), on: isDay, "of?": line(NAME), "holds?": yes };
@@ -60,14 +63,23 @@ function rows(v: unknown, where: string, most: number, rules: Record<string, Rul
   }
   return null;
 }
-const twice = (list: unknown) => { const t = (list as Obj[]).map((o) => o.t); return (o: Obj, i: number) => (t.indexOf(o.t) < i ? "t: twice" : null); };
+const twice = (list: unknown) => { const t = (list as unknown[]).map((o) => (isPlainObject(o) ? o.t : null)); return (o: Obj, i: number) => (t.indexOf(o.t) < i ? "t: twice" : null); };
 
+// Never throws: whatever stands here, it costs only itself.
 export function moneyProblem(m: unknown): string | null {
+  try { return problem(m); } catch { return "can't be read"; }
+}
+function problem(m: unknown): string | null {
   if (!isPlainObject(m)) return "not what his papers tell";
   const at = m.at as string;
   if (!isDay(at)) return "at: not a day";
   const late = (o: Obj) => (String(o.seen ?? o.on) > at ? `${o.seen ? "seen" : "on"}: later than at` : null);
-  const names = new Set(Array.isArray(m.bills) ? m.bills.map((b) => (isPlainObject(b) ? b.t : null)) : []);
+  const bills = (Array.isArray(m.bills) ? m.bills : []) as Bill[], charges = (Array.isArray(m.coming) ? m.coming : []) as Coming[];
+  const link = (o: Obj) => {
+    const b = bills.find((x) => x.t === o.of);
+    if (has(o, "of")) return !b ? "of: no such bill" : !b.holds !== !o.holds ? "holds: not as its bill says" : null;
+    return bills.some((x) => x.t === o.t || (o.holds && x.holds && !charges.some((c) => c?.of === x.t))) ? "of: left out, and it may be one of the bills" : null;
+  };
   return rows(m.in, "in", MAX.in, PAY, late)
     ?? rows(m.bills, "bills", MAX.bills, BILL, (o, i) => late(o) ?? twice(m.bills)(o, i))
     ?? rows(m.owed, "owed", MAX.owed, DEBT, (o, i) => {
@@ -76,7 +88,7 @@ export function moneyProblem(m: unknown): string | null {
       return late(o) ?? twice(m.owed)(o, i) ?? rows(past, "history", MAX.history, POINT, (p, n) => (n && String(past[n - 1]!.on) >= String(p.on) ? "on: not after the one before" : null))
         ?? (end && (end.on !== o.on || end.balance !== o.balance) ? "history: doesn't end on the balance" : null);
     })
-    ?? rows(m.coming, "coming", MAX.coming, COMING, (o) => (has(o, "of") && !names.has(o.of) ? "of: no such bill" : null))
+    ?? rows(m.coming, "coming", MAX.coming, COMING, link)
     ?? (!Array.isArray(m.missing) || m.missing.length > MAX.missing ? `missing: not a list of at most ${MAX.missing}` : null)
     ?? ((i) => (i < 0 ? null : `missing[${i}]: not one plain line`))((m.missing as unknown[]).findIndex((s) => !line(NOTE)(s)));
 }
