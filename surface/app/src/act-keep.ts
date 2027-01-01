@@ -67,7 +67,7 @@ export interface Kept {
   why?: string; // refused: home's word
   done?: string; // applied: its nonce, for undo
   heard?: number; // when home's word was read here
-  made?: string; // how new the list was then, or the first one since when there was none
+  made?: string; // applied: a list made after this has the change in it. The time home gives the board its word came on
   did?: number; // applied: when home did it, within the ten minutes it allows: the time signed in the copy it took
 }
 export interface ActDeps {
@@ -267,13 +267,13 @@ export class ActKeep {
     const at = this.failed.get(id);
     return at !== undefined && n >= at && n < at + MIN;
   }
-  /** Sends what is due. `all`: the signal is back, so what a failed post put off goes now. */
+  /** Sends what is due. `all`: the signal is back, so what certainly never left goes now. One that may have gone waits its turn. */
   async work(all = false): Promise<void> {
     const n = this.d.now();
     const over = (r: Kept) => isOver(r, n) && !this.paused(r.id, n);
     if (this.all.some(over))
       await this.locked(async (now) => {
-        for (const r of now) if (over(r)) await this.write({ ...r, state: "refused", why: mayHaveGone(r) ? NO_WORD : NOT_SENT, heard: n, made: this.d.list()?.made ?? "" }).catch(() => false);
+        for (const r of now) if (over(r)) await this.write({ ...r, state: "refused", why: mayHaveGone(r) ? NO_WORD : NOT_SENT, heard: n }).catch(() => false);
       });
     const inbox = this.d.inbox();
     if (!inbox) return;
@@ -313,46 +313,38 @@ export class ActKeep {
       if (sent.ok) return void (await this.write({ ...was, tries: 0, next: n + Math.max(HOUR, many) }));
       const not = NOT_GONE.includes(sent.failure);
       const failed: Failed = sent.failure === "offline" || sent.failure === "signin" ? sent.failure : "other";
-      await this.write({ ...was, failed, tries: was.tries + 1, next: n + (not ? wait : Math.max(wait, many)), sends: not ? was.sends.filter((s) => s.m !== m) : was.sends });
+      await this.write({ ...was, ...(not ? { failed } : null), tries: was.tries + 1, next: n + (not ? wait : Math.max(wait, many)), sends: not ? was.sends.filter((s) => s.m !== m) : was.sends });
     });
   }
 
-  /** Home's word, from the signed board. True when one of them has just ended, so the list is worth reading again. */
-  async heard(answers: readonly AnswerResult[] | undefined): Promise<boolean> {
-    if (!answers?.length) return false;
+  /** Home's word, from the signed board `made` then. True when one of them has just ended, so the list is worth reading again. */
+  async heard(answers: readonly AnswerResult[] | undefined, made: string | undefined): Promise<boolean> {
+    if (!answers?.length || !made) return false;
     const of = new Map(answers.map((a) => [a.nonce, a]));
     // A word that hasn't changed anything is not a reason to take the lock every few seconds.
-    if (!this.all.some((r) => r.state !== "applied" && r.sends.some((s) => of.has(s.m)) && this.settle(r, of) !== r)) return false;
+    if (!this.all.some((r) => r.state !== "applied" && r.sends.some((s) => of.has(s.m)) && this.settle(r, of, made) !== r)) return false;
     return this.locked(async (all) => {
       let ended = false;
       for (const r of all) {
-        const to = r.state === "applied" ? r : this.settle(r, of);
+        const to = r.state === "applied" ? r : this.settle(r, of, made);
         if (to === r || !(await this.write(to).catch(() => false))) continue;
         ended ||= to.state !== "waiting";
       }
       return ended;
     });
   }
-  /** Home's word came with no list here to set it against. The first one since says how new the list was, unless it was made
-   *  after that word: then it has the change in it. Ten minutes over, for two clocks that differ. */
-  async listed(): Promise<void> {
-    const made = this.d.list()?.made;
-    const of = (r: Kept) => r.state === "applied" && r.made === "" && !!made && Date.parse(made) <= (r.heard ?? 0) + 10 * MIN;
-    if (!this.all.some(of)) return;
-    await this.locked(async (all) => {
-      for (const r of all) if (of(r)) await this.write({ ...r, made }).catch(() => false);
-    });
-  }
-  private settle(r: Kept, of: ReadonlyMap<string, AnswerResult>): Kept {
-    const n = this.d.now(), made = this.d.list()?.made ?? "";
+  private settle(r: Kept, of: ReadonlyMap<string, AnswerResult>, board: string): Kept {
+    const n = this.d.now();
     // Any one of them that went through is the tap, even after another was refused.
     const took = r.sends.find((s) => of.get(s.m)?.state === "applied");
     if (took) {
-      const { why: _w, failed: _f, ...rest } = r;
+      const { why: _w, failed: _f, ...rest } = r, list = this.d.list()?.made;
+      // Home's clock writes both. Set back in between, the list here is the later one, and still hasn't the change.
+      const made = list && Date.parse(list) > Date.parse(board) ? list : board;
       return { ...rest, state: "applied", done: r.act.t.nonce, heard: n, made, did: Math.min(Date.parse(took.t), n) };
     }
     if (r.state === "refused") return r;
-    const end = (why: string): Kept => ({ ...r, state: "refused", why, heard: n, made });
+    const end = (why: string): Kept => ({ ...r, state: "refused", why, heard: n });
     // Too late to reach home is not a no: it was never judged, and that copy never will be.
     const sends = r.sends.filter((s) => of.get(s.m)?.state !== "expired"), late = r.late + (sends.length < r.sends.length ? 1 : 0);
     const no = sends.filter((s) => of.get(s.m)?.state === "refused");
@@ -409,8 +401,9 @@ export async function forgetActs(ls: ActDeps["ls"], device: string, locks?: ActD
 
 // --- what the pages draw -------------------------------------------------------------------------------------
 
-// Those home has taken that the list here is too old to show: no newer one has come since the word did. Oldest first.
-const inForce = (all: readonly Kept[], made: string | undefined) => all.filter((r) => r.state === "applied" && !!made && !!r.made && made <= r.made).reverse();
+// Those home has taken that the list here may be too old to show: it was made no later than the word. That it came after the tap
+// says nothing. Of one made in the same second nobody can tell, and a change that is in it already is laid over nothing. Oldest first.
+const inForce = (all: readonly Kept[], made: string | undefined) => all.filter((r) => r.state === "applied" && Date.parse(made ?? "") <= Date.parse(r.made ?? "")).reverse();
 // The day home did it, where home is: what it wrote down, whenever this is drawn.
 const dayOf = (r: Kept, tz: string) => new Date(r.did ?? r.heard ?? r.at).toLocaleDateString("en-CA", { timeZone: tz });
 /** A thing with the change laid over it: what the shared actSet says, as home writes it. `today`: the day it was done. */
