@@ -517,7 +517,7 @@ test("while shut nothing says a thing that is held back was tapped: no waiting l
   ];
   for (const kind of kinds) {
     const its = back.map((t): Kept => ({ ...tapOn(t), id: t.k, at: now, ...kind(t) }));
-    taps = { ...actsOf(), all: its, fail: { kind: "tap", thing: back[0] }, trouble: { unread: ["x"], unsaved: its.map((r) => r.id) } };
+    taps = { ...actsOf(), all: its, fail: [{ kind: "tap", thing: back[0] }], trouble: { unread: ["x"], unsaved: its.map((r) => r.id) } };
     for (const [path, page, id] of [...PAGES, ...own(back), ["/taps", <Taps key="t" />, ""] as (typeof PAGES)[number]]) {
       await show(page, path, id);
       unfold();
@@ -560,7 +560,7 @@ test("the line under a page and the list of taps name each only as its mark allo
     }
   }
   // One that couldn't be kept or read is said with no name at all.
-  taps = { ...actsOf(of("none-home-now")), fail: { kind: "tap", thing: of("none-home-now") }, trouble: { unread: ["x"], unsaved: [] } };
+  taps = { ...actsOf(of("none-home-now")), fail: [{ kind: "tap", thing: of("none-home-now") }], trouble: { unread: ["x"], unsaved: [] } };
   await show(<i />, "/load");
   expect([has("tap-trouble"), screen.getByTestId("tap-bar").textContent, near(given(), SECRET)]).toEqual([false, NOT_KEPT, undefined]);
   await open();

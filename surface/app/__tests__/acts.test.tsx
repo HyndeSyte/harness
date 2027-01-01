@@ -4,7 +4,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Thing } from "../../shared/life";
 import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHOLE, ACT_WHY, type ActOn, actSet } from "../../shared/act";
 import type { Kept } from "../src/act-keep";
-import { dayNo, FAILED, isFresh, named, NOT_TAKEN, NOT_UNDONE, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
+import { dayNo, FAILED, isFresh, named, NO_UNDO, NOT_TAKEN, NOT_UNDONE, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
 
 // His taps as he sees them. The screens run on the sample list with the sample App (src/dev/acts.tsx), which opens the
 // same sealed message a real one gets, so a tap here goes the whole way. Against Cain's own code: cain/tests/site-page-acts.
@@ -387,7 +387,7 @@ describe("on the pages", () => {
     expect(screen.queryAllByTestId(/^(act|gone|pick)-|^thing-acts$|^taps$|^tap-bar$/)).toEqual([]);
   });
   test("a tap the device couldn't keep says it wasn't sent, with its buttons still there", () => {
-    render(wrap(<ThingSheet k={farm.k} />, { ...acts(), fail: { kind: "tap", thing: farm } }));
+    render(wrap(<ThingSheet k={farm.k} />, { ...acts(), fail: [{ kind: "tap", thing: farm }] }));
     expect(screen.getByTestId("tap-line").textContent).toBe("This device couldn't save a copy, so nothing was sent.");
     expect(screen.getByTestId("act-done")).toBeTruthy();
   });
@@ -395,13 +395,13 @@ describe("on the pages", () => {
     const other = { ...farm, k: "o".repeat(22) };
     mockPath = `/decide/${farm.k}`;
     for (const [thing, says] of [[other, `On something else: ${NOT_UNDONE}`], [farm, ""]] as const) {
-      render(wrap(<ActsLine t={farm} />, { ...acts(rec(farm, { state: "applied", heard: Date.now() })), fail: { kind: "undo", thing } }));
+      render(wrap(<ActsLine t={farm} />, { ...acts(rec(farm, { state: "applied", heard: Date.now() })), fail: [{ kind: "undo", thing }] }));
       expect([thing.k, screen.getByTestId("tap-bar-line").textContent, screen.getByTestId("tap-line").textContent]).toEqual([thing.k, says, says ? "Done." : NOT_UNDONE]);
       cleanup();
     }
   });
   test("a press that wasn't taken is said of a held-back thing too, with no name", () => {
-    render(wrap(<ActsLine t={hidden({ ...farm, shows: undefined })} />, { ...acts(), fail: { kind: "missed", thing: { k: farm.k } } }));
+    render(wrap(<ActsLine t={hidden({ ...farm, shows: undefined })} />, { ...acts(), fail: [{ kind: "missed", thing: { k: farm.k } }] }));
     for (const id of ["tap-line", "tap-bar-line"]) expect(screen.getByTestId(id).textContent).toBe(NOT_TAKEN);
     expect(given()).not.toMatch(/fence/i);
   });
@@ -454,9 +454,19 @@ describe("on the pages", () => {
       cleanup();
     }
   });
+  test("one that is short and isn't in this list has no Undo in either place, and words in place of it", async () => {
+    await open();
+    const gone = rec({ ...farm, k: "z".repeat(22), shows: "name" }, { state: "applied", heard: Date.now(), done: "x" });
+    for (const [path, page, at] of [["/load", null, "tap-bar"], ["/taps", <Taps />, "tap-0"]] as const) {
+      mockPath = path;
+      render(wrap(page, acts(gone)));
+      expect([screen.queryByTestId(`${at}-undo`), screen.getByTestId(`${at}-no-undo`).textContent]).toEqual([null, NO_UNDO]);
+      cleanup();
+    }
+  });
   test("a press that wasn't taken leaves the Undo of a tap that still waits, and the way to the list", () => {
     const at = (r: Kept, k: string) => {
-      render(wrap(null, { ...acts(r), fail: { kind: "missed", thing: { k } } }));
+      render(wrap(null, { ...acts(r), fail: [{ kind: "missed", thing: { k } }] }));
       const all = ["tap-bar-undo", "tap-bar-all"].map((id) => !!screen.queryByTestId(id));
       cleanup();
       return all;
@@ -468,7 +478,7 @@ describe("on the pages", () => {
     const shed = life.things.find((t) => t.shows === "all" && t.a !== "health" && t.k !== farm.k)!, held = life.things.find((t) => t.shows !== "all" && t.shows !== "name" && t.a !== "health")!;
     const at = (a: Thing, b: Thing, kind: "missed" | "back" | "undo" | "tap" = "back") => {
       const undo = jest.fn(async (_: Kept) => true as const);
-      render(wrap(null, { ...acts(rec(b)), undo, fail: { kind, thing: { k: a.k } } }));
+      render(wrap(null, { ...acts(rec(b)), undo, fail: [{ kind, thing: { k: a.k } }] }));
       const [says, kept, back] = ["tap-bar-line", "tap-bar-kept", "tap-bar-undo"].map((id) => screen.queryByTestId(id)), words = given();
       if (back) act(() => void fireEvent.click(back));
       cleanup();
@@ -486,7 +496,7 @@ describe("on the pages", () => {
     }
     // Not in the list, but he tapped it: its own tap has its name.
     const left = { ...farm, k: "z".repeat(22) };
-    render(wrap(null, { ...acts(rec(shed), rec(left)), fail: { kind: "undo", thing: left } }));
+    render(wrap(null, { ...acts(rec(shed), rec(left)), fail: [{ kind: "undo", thing: left }] }));
     expect([screen.getByTestId("tap-bar-line").textContent, screen.getByTestId("tap-bar-kept").textContent]).toEqual([`${farm.t}: ${NOT_UNDONE}`, beside.kept]);
     cleanup();
     // Shut on the one he tapped last: nothing says there is one.
@@ -498,7 +508,7 @@ describe("on the pages", () => {
   test("with the failure said on its thing's own page, the bar there is the last tap's alone", () => {
     const shed = life.things.find((t) => t.shows === "all" && t.a !== "health" && t.k !== farm.k)!;
     mockPath = `/decide/${farm.k}`;
-    render(wrap(<ActsLine t={farm} />, { ...acts(rec(shed)), fail: { kind: "back", thing: farm } }));
+    render(wrap(<ActsLine t={farm} />, { ...acts(rec(shed)), fail: [{ kind: "back", thing: farm }] }));
     expect([screen.getByTestId("tap-line").textContent, screen.getByTestId("tap-bar-line").textContent, !!screen.queryByTestId("tap-bar-undo"), screen.queryByTestId("tap-bar-kept")]).toEqual(["Not taken back. It may still go.", expect.stringContaining(`${shed.t}: `), true, null]);
   });
   test("refused, and its thing has left the list: its line is drawn all the same, and counts as seen, on the bar and in the list", () => {
@@ -564,7 +574,7 @@ describe("on the pages", () => {
     for (const [kind, says, path] of each.flatMap(([a, b]) => ["/load", "/taps"].map((p) => [a, b, p] as const))) {
       cleanup();
       mockPath = path;
-      render(wrap(<ThingSheet k={farm.k} />, { ...acts(), fail: { kind, thing: farm } }));
+      render(wrap(<ThingSheet k={farm.k} />, { ...acts(), fail: [{ kind, thing: farm }] }));
       for (const id of ["tap-line", "tap-bar-line"]) expect(screen.getByTestId(id).textContent).toBe(says);
     }
   });
