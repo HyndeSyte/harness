@@ -373,8 +373,8 @@ here, and one Home Assistant couldn't write is never sent: both are only in Home
 - The history is Home Assistant's. The App keeps no file of it: it holds the last of each reading in memory. A post without a
   reading's history, with nothing in it that can be shown, or with another kind for it, leaves the one that reading had; one whose degrees
   or kind on the list changed, or that left the list, starts again. A silent sensor's history ends when it last
-  reported, and that gap stays once it reports again, until the App restarts: then it is drawn with the last value carried on. If posts stopped for more
-  than 11 minutes since it last reported, its history is shown as it was sent.
+  reported, and that gap stays once it reports again, until the App restarts: then it is drawn with the last value carried on. While posts
+  stopped for more than 11 minutes it may have reported unheard, so what its history holds from then is shown as it was sent.
 - Your site gets the last 2 days and 5 weeks, sealed for the devices you added, once each quarter hour. After a start the
   page your site has stays, and shows its age, until every reading on the list but the units has a history with something in it.
   After 30 minutes one is enough, so a sensor Home Assistant keeps no history of doesn't hold up the rest. A blank page never
@@ -387,6 +387,7 @@ here, and one Home Assistant couldn't write is never sent: both are only in Home
 - If the App has taken no post at all for an hour, the alarm is `sitequiet`. It is apart from the one above, so both can stand. When
   a post was last taken is kept in `/data/link/house-heard`, so a restart doesn't forget it, with the
   minutes the App was up since: 30 of them are needed, and 5 after each start. Only a post that is taken ends it. To stop sending for good, delete that file once the alarm came and restart the App: with no such file and no post, nothing is said. By hand, `/opt/cain/notice.sh clear sitequiet`.
+  Raised soon after a start it says what was seen so far and that the cause isn't known yet; once it is, that follows once, without a push.
   (surface/README.md, The house.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when

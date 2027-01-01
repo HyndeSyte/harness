@@ -189,6 +189,42 @@ test("a dead sensor that speaks again keeps its silence as a gap; one that was o
   expect((await x.open(d)).reads[0].days.slice(-3)).toEqual([[40, 41, 40], null, [40, 41, 40]]);
 });
 
+// One sensor over `steps`, a post every 5 minutes: [minutes, when it last spoke in minutes from the start, null for never again], or [minutes] with no posts.
+async function silences(steps: (readonly [number, number] | readonly [number])[], at = 70) {
+  const x = await setup(), d = await x.add(A), t0 = x.s.now, full = { den_t: { m5: Array(573).fill(at) } };
+  for (const [n, said] of steps) for (let m = 0; m < n; m += 5) {
+    x.s.now += 5 * MIN; if (said !== undefined) x.say([["den_t", "temp", 70, undefined, t0 + said * MIN], BOTH[1]], x.page, full);
+  }
+  await x.look(x.page, QUARTER_MS);
+  const h = await x.open(d), [t] = h.reads, q = (hours: number) => Math.floor((t0 + hours * HOUR - Date.parse(h.q0)) / QUARTER_MS);
+  return { t, shown: (from: number, to: number) => { const l = t.qs.slice(q(from), q(to)); return l.every((v) => v !== null) ? "all" : l.every((v) => v === null) ? "none" : "some"; }, at: (Date.parse(t.at ?? "") - t0) / MIN };
+}
+test("what is known of a silence stays over the next, over times with no posts, and until the sensor speaks again", async () => {
+  const H = 60;
+  // Two in a row, each its own gap.
+  const two = await silences([[14 * H, 0], [5, 14 * H + 5], [14 * H, 14 * H + 5], [5, 28 * H + 10]]);
+  expect([two.shown(1, 14), two.shown(15, 28), two.t.val]).toEqual(["none", "none", 70]);
+  // Silent for 14 hours, then no posts for 3, then still silent: only those 3 are not known, and it last spoke before all that.
+  const gap = await silences([[14 * H, 0], [3 * H], [2 * H, 0]]);
+  expect([gap.shown(1, 13.75), gap.shown(14.25, 17), gap.shown(17.5, 18.75), gap.at, gap.t.silent]).toEqual(["none", "all", "none", 0, true]);
+  // No posts while it was not yet silent: what came then may be its own, and the first post after says nothing new of it.
+  const early = await silences([[1 * H, 0], [3 * H], [12 * H, 0], [5, 16 * H + 5]]);
+  expect([early.shown(1.25, 4), early.shown(4.5, 15.75), early.t.val]).toEqual(["all", "none", 70]);
+  // A gap in posts after a silence that had ended.
+  const after = await silences([[14 * H, 0], [5, 14 * H + 5], [2 * H], [5, 16 * H + 10]]);
+  expect([after.shown(1, 14), after.shown(14.25, 16)]).toEqual(["none", "all"]);
+}, 60_000);
+test("times that go back add nothing, and a silence older than the page goes back leaves what is known", async () => {
+  const x = await setup(), t0 = x.s.now, held = () => (x.page as unknown as { home: { spoke: Map<string, { at: number; holes: unknown[] }> } }).home.spoke.get("den_t")!;
+  const say = (at: number) => { x.s.now += 5 * MIN; x.say([["den_t", "temp", 70, undefined, at], BOTH[1]], x.page, null); };
+  for (let m = 0; m < 14 * 60; m += 5) say(t0);
+  const now = x.s.now + 5 * MIN; for (let i = 0; i < 20; i++) say(i % 2 ? t0 : now);
+  expect([held().holes.length, held().at]).toEqual([1, Math.floor(now / 1000) * 1000]);
+  // Posts go on past the days the page holds: the next silence takes the place of the first.
+  x.s.now += 40 * DAY; say(x.s.now + 5 * MIN); const from = x.s.now; for (let m = 0; m < 14 * 60; m += 5) say(from); say(x.s.now + 5 * MIN);
+  expect(held().holes.length).toBe(1);
+});
+
 const restart = (x: Awaited<ReturnType<typeof setup>>) => { const next = x.make(); x.answers(next).refresh(); return next; };
 const GOOD: Past = { den_t: { m5: Array(573).fill(70) } };
 // What Home Assistant sends while its statistics fail, or for readings nobody listed.

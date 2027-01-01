@@ -146,9 +146,9 @@ export function postOf(text: string, now: number): Post | Refusal {
   return { at: sent, read, past, wild, wildPast, odd };
 }
 
-// Posts to another path, or from another address, since the last one taken. steady: when the latest came, once they came as
+// Posts refused, to another path, or from another address, since the last one taken. steady: when the latest came, once they came as
 // refused ones must to count (REFUSED_MS).
-export interface Stray { what: "path" | "address"; steady: number | null }
+export interface Stray { what: "refused" | "path" | "address"; steady: number | null }
 interface Run { from: number; to: number; n: number; held: number | null }   // those with no long gap between them; held: the latest of those that were enough
 const onward = (was: Run | undefined, t: number): Run => {
   const on = was && t - was.to <= REFUSED_GAP_MS ? was : { from: t, n: 0 }, n = on.n + 1;
@@ -166,7 +166,7 @@ export interface HouseInDeps {
 export class HouseIn {
   private last = -Infinity;                        // when one was last taken, by the steady clock
   private at = -Infinity;                          // that post's own time
-  private runs = new Map<"refused" | Stray["what"], Run>();   // since the last one taken
+  private runs = new Map<Stray["what"], Run>();   // since the last one taken
   private key: string | null = null;
   private asked = -Infinity;
   private counts = new Map<Refusal, number>();
@@ -184,7 +184,7 @@ export class HouseIn {
   // When the latest was refused, by the steady clock, once posts came for REFUSED_MS and each was; kept until one is taken.
   // A gap over REFUSED_GAP_MS always starts the count over. How long ago it is tells posts still refused from silence since.
   refusedAt(): number | null { return this.runs.get("refused")?.held ?? null; }
-  strays(): Stray[] { return (["path", "address"] as const).flatMap((what) => { const r = this.runs.get(what); return r ? [{ what, steady: r.held }] : []; }); }
+  strays(): Stray[] { return (["refused", "path", "address"] as const).flatMap((what) => { const r = this.runs.get(what); return r ? [{ what, steady: r.held }] : []; }); }
 
   // One request. Never throws. A body is read only with the right secret.
   async handle(req: Request, ip: string | undefined): Promise<Response> {

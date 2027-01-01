@@ -22,7 +22,7 @@ export const QUIET_ALARM_MS = 60 * 60_000;
 export const LISTEN_MS = 30 * 60_000;
 export const STEP_MS = 5 * 60_000;
 const MOST_MS = QUIET_ALARM_MS + STEP_MS;
-const WRONG: Record<Stray["what"], string> = { path: "they go to a wrong path", address: "they come from a wrong address" };
+const WRONG: Record<Stray["what"], string> = { refused: "what your home sends is refused", path: "they go to a wrong path", address: "they come from a wrong address" };
 export const quietLine = (cause: string) => `The App has taken no readings of his home ${cause}. It tells him that itself, and again when they are back. If he asks, that is why his site shows none as now.`;
 
 export interface QuietDeps {
@@ -44,6 +44,7 @@ export class HouseQuiet {
   private before = 0;                              // how long earlier runs had waited for it
   private kept: number | null = null;              // how much of both the note has; null: the note is still to be written
   private told = false;                            // raised in this run
+  private named = false;                           // and with its cause: one raised without is told once more when that is known (notice.sh sends no push then)
   private ends = false;                            // one was taken, and the alarm's end isn't said yet
   private said = new Set<string>();
   constructor(private d: QuietDeps) {
@@ -76,23 +77,23 @@ export class HouseQuiet {
     try { this.d.keep(`${this.at === null ? "unknown" : momentOf(this.at)} ${up / 60_000}\n`); this.kept = up; }
     catch { this.kept = null; this.once("when his home's readings last came can't be kept for a restart. It is tried again each minute"); }
   }
-  // Every minute. `ready`: the way in is open and has its secret. `refused`: HouseIn.refusedAt. `strays`: HouseIn.strays. Never throws.
-  look(ready: boolean, refused: number | null, strays: readonly Stray[]): void {
+  // Every minute. `ready`: the way in is open and has its secret. `strays`: HouseIn.strays. Never throws.
+  look(ready: boolean, strays: readonly Stray[]): void {
     this.keep();
     try {
-      if (this.ends) { this.d.clearAlarm(); this.ends = this.told = false; }
+      if (this.ends) { this.d.clearAlarm(); this.ends = this.told = this.named = false; }
       const now = this.d.now(), t = this.d.steady(), up = this.waited();
-      if (this.told || !this.setUp || (t - this.on < STEP_MS && up < MOST_MS) || up < LISTEN_MS) return;
+      if (this.named || !this.setUp || (t - this.on < STEP_MS && up < MOST_MS) || up < LISTEN_MS) return;
       if (up < QUIET_ALARM_MS && (this.fed || this.at === null || now - this.at < QUIET_ALARM_MS)) return;
       // What Home Assistant itself still sends steadily is the cause. Any other stray is only one more that can be: what comes from
-      // another address says nothing of Home Assistant.
-      const is = (at: number | null) => at !== null && t - at <= REFUSED_GAP_MS, words = (l: readonly Stray[]) => l.map((s) => WRONG[s.what]);
-      const sure = [...(is(refused) ? ["what your home sends is refused"] : []), ...words(strays.filter((s) => s.what === "path" && is(s.steady)))];
-      const why = sure.length ? sure : ["Home Assistant is off", "its automation is off", ...words(strays)];
-      // So soon after a start nothing had the time to come steadily.
-      const cause = !ready ? "Cain's App can't take any right now" : t - this.on < STEP_MS ? "Cain's App has just restarted, so the cause isn't known yet" : `Possible causes: ${why.join("; ")}`;
+      // another address says nothing of Home Assistant. Until a run had the time to tell, it says what it saw, two at most: notice.sh cuts at 160.
+      const words = (l: readonly Stray[]) => l.map((s) => WRONG[s.what]), own = strays.filter((s) => s.what !== "address");
+      const sure = words(own.filter((s) => s.steady !== null && t - s.steady <= REFUSED_GAP_MS)), known = !ready || sure.length > 0 || t - this.on >= (own.length ? LISTEN_MS : STEP_MS);
+      if (this.told && !known) return;
+      const why = sure.length ? sure : ["Home Assistant is off", "its automation is off", ...words(strays.filter((s) => s.what !== "refused"))];
+      const cause = !ready ? "Cain's App can't take any right now" : known ? `Possible causes: ${why.join("; ")}` : ["Cain's App has just restarted, so the cause isn't known yet", ...words(strays.slice(0, 2))].join("; ");
       this.d.alarm(`${this.since(now)}. ${cause}`);
-      this.told = true;
+      this.told = true; this.named = known;
       if (up > QUIET_ALARM_MS) { this.before -= up - QUIET_ALARM_MS; this.kept = null; this.keep(); }   // the next run has its own first minutes again
     } catch { this.once("couldn't say that his home's readings stopped, or are back. It is tried again each minute"); }
   }

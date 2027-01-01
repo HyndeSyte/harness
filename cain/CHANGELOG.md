@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.35.51
+
+- If your home's readings stop, the alert now says more of why: sent to the wrong place, sent from the wrong address, or refused.
+- Right after a restart the cause can't be known yet. The alert says so, and the cause follows once, without another buzz.
+- Short restarts of Cain's App, close together, no longer hide that the readings stopped.
+- A sensor that goes silent shows a gap on your site. Its old value is no longer drawn on as if it were new.
+- The gap stays when the sensor speaks again, until Cain's App restarts.
+- One odd message from Home Assistant no longer wipes the history of a reading.
+
 ## 0.35.50
 
 - Cain can now take your home's readings from Home Assistant: temperature, humidity, the heating and cooling units, and the plugs that measure.

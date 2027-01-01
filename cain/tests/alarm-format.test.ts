@@ -287,6 +287,20 @@ test("his home's readings stop: from nothing set up, through the App's own door 
   app = start(); run(90); await post("x".repeat(43)); run(5); w.run("tick"); expect(w.lines("bot").length).toBe(3);
   app = start(); run(2); await post(); run(2); expect(w.lines("bot").slice(3)).toEqual(["quiet|Your home's readings are coming to your site again."]);
 }, 120_000);
+test("his home's readings, raised before their cause is known: it follows once, to his bot alone and with no push", () => {
+  const EARLY = "since Jan 5, 12:20 PM. Cain's App has just restarted, so the cause isn't known yet", CAUSE = "since Jan 5, 12:20 PM. Possible causes: Home Assistant is off; its automation is off", tell = (w: ReturnType<typeof world>, c: string) => w.run("tell", "site-quiet", c);
+  const w = world(); w.env.NOTICE_HOUR = "12";
+  tell(w, EARLY); tell(w, `${EARLY}; they go to a wrong path`);
+  const phone = w.lines("ha").length; expect([w.lines("bot").length, w.lines("bot")[0].startsWith("push|"), phone > 0]).toEqual([1, true, true]);
+  tell(w, CAUSE); tell(w, EARLY); tell(w, CAUSE.replace("off;", "on;")); w.run("tick");
+  expect([w.lines("bot").length, w.lines("bot")[1].startsWith("quiet|"), w.lines("bot")[1].includes(CAUSE), w.lines("ha").length]).toEqual([2, true, true, phone]);
+  // Held overnight, the one message in the morning has the cause.
+  const n = world(); n.env.NOTICE_HOUR = "23"; tell(n, EARLY); tell(n, CAUSE); expect(n.lines("bot")).toEqual([]);
+  n.env.NOTICE_HOUR = "10"; n.run("tick"); expect([n.lines("bot").length, n.lines("bot")[0].startsWith("push|"), n.lines("bot")[0].includes(CAUSE)]).toEqual([1, true, true]);
+  // Told by day, its cause known at night, and over before morning: its end is said, and the cause no more.
+  const e = world(); e.env.NOTICE_HOUR = "20"; tell(e, EARLY); e.env.NOTICE_HOUR = "23"; tell(e, CAUSE); e.run("clear", "sitequiet"); e.env.NOTICE_HOUR = "10"; e.run("tick");
+  expect(e.lines("bot").slice(1)).toEqual(["quiet|Your home's readings are coming to your site again."]);
+}, 120_000);
 test("each page's alarm knows a removal by its own words alone", () => {
   const sh = readFileSync(NOTICE, "utf8"), fn = (name: string) => sh.slice(sh.indexOf(`\n${name}() {`), sh.indexOf("\n}\n", sh.indexOf(`\n${name}() {`)) + 3);
   const kinds = ["site-calendar", "site-list", "site-house", "site-answers"], what = ["calendar", "list", "readings"];
