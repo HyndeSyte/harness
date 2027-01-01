@@ -42,6 +42,12 @@ describe("what ends an item ends its thing", () => {
     expect(out.things).toBeUndefined();
     expect(out.writes.get(F)).toBe(life([thing("P11", { end: "done", ended: day, moved: day }), ...THINGS.slice(1)]));
   });
+  test("and his money beside the list stays to the letter", () => {
+    const money = { at: "2026-11-01", bills: [{ t: "Zebra feed", amount: 40.25 }] };
+    const out = run([set("P44", { when: "month" })], { ...FILES, [F]: life(THINGS, { money }) });
+    expect(out.state).toBe("ok");
+    expect(JSON.parse(out.writes.get(F)).money).toEqual(money);
+  });
   test("a row taken out of later.md, and only that one; a row edited there ends nothing", () => {
     const out = run([put(L, without("L001"))]);
     expect(kept(out).L001).toMatchObject({ end: "done", ended: day, proof: "note 12" });

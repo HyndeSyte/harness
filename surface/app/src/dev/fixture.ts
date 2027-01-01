@@ -7,6 +7,7 @@ import { DAYS_SENT, QUARTERS_SENT, QUARTER_MS, type DaySpan, type House, type Ho
 import type { Life, Thing } from "../../../shared/life";
 import type { Item, SignedV4 } from "../../../shared/v4";
 import type { Ask } from "../snapshot";
+import { makeMoney } from "./money";
 
 export const FIXTURE_MARK = "surface-dev-fixture-v4";
 
@@ -181,6 +182,7 @@ export function makeLife(now: Date): Life {
     things,
     duties: [{ a: "farm", t: "Morning and evening chores", how: "twice a day", sure: true, shows: "all" }, { a: "family", t: "School runs", how: "school days", sure: true, shows: "all" }, { a: "family", t: "Swimming", how: "Tuesdays", shows: "all" }, { a: "work", t: "Work", how: "weekdays", sure: true, shows: "all" }],
     more: 0,
+    money: makeMoney(on),
     moves: { whole: on(0), next: "B", did: [{ d: on(-1), n: "A", m: 41 }, { d: on(-3), n: "aerobic", m: 30 }, { d: on(-5), n: "MVS", m: 14 }, { d: on(-6), n: "other", m: 20 }, { d: on(-8), n: "C", m: 38 }, { d: on(-40), n: "old", m: 30 }] },
   };
 }

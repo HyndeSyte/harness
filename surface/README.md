@@ -1197,6 +1197,36 @@ back on a day, then the rest by part. Health's are left out of the list of all a
   "Something on Family", "A drive" or "A school run", with its hours. A tap opens the event whole.
 - It holds no place and books nothing yet, so it has no button for that.
 
+### His money
+
+`/part/money` leads with what his own papers tell, when his list carries it: the optional part `money` of `state/life.json`
+(`shared/money.ts`). `app/src/money.ts` works the page out and `app/src/components/Money.tsx` draws it. Top to bottom: an ordinary
+month against his take-home, what leaves by kind with the farm apart, the next 45 days, what he owes, then his things under Money as
+before, and what is still missing. It shows and never pays, moves or changes anything, and what is tapped opens in place.
+
+- Every number is the file's or a sum of the file's. What nobody has seen (`sure: "guess"`) says "about", is named as guessed and is
+  drawn thin with a broken edge, the farm's too. What no paper shows is "The rest", never money left over.
+- The part is right or it is left out whole, since a sum with a line missing is wrong, and it takes only the room his things leave.
+  Left out, Cain is told why, the list says `moneyOff` and the page and `/house` say it couldn't be used. Only the named fields leave home, so
+  where a number was read does not.
+- A charge the file names says whose it is: `of` and its bill's name, or `own: true` when it is none of them, never both or neither.
+  One of a bill stands for the turn due within a week of it, before or after (`turnOf`), and takes that turn's place in Coming and
+  as the bill's next day; every other turn stays. So each turn is there once.
+- The part is refused when a charge names no bill, one it is more than a week from, one whose place another charge has, or another
+  bill's name, day or amount; when one said to be its own may be a bill (by name, by day and amount, or as a card's once a card is a
+  bill); when a bill's `next` is more than five days from its `day`; and when an amount is no whole cents.
+- A card that other bills are paid on is marked `holds`, on the bill and on its charge: it is listed on its day, and it is in no sum
+  and no bar. Nothing can tell a card whose mark was forgotten.
+- A day that has passed is never coming. A monthly bill with only its `day` is counted on from it, and the page says how many bills
+  have no day.
+- When a debt ends is the file's word, or "about" from its balance, rate and payment. Nothing is said when the balance is a guess or
+  the payment holds more than the loan (`more`).
+- Which way a debt goes is from the paper before its last one; a guess has none. One at zero is paid off and says no more of paying. Two
+  of one name are numbered, never one.
+- While the lock is shut `useThings` leaves the part out and says only that it is locked; open, the page's title is about his money. `/house` begins with the month's bar
+  and no amount, open or not.
+- An app from before it ignores the part, and a home from before it leaves it out.
+
 ### Money and home, and one room
 
 `/house` (`app/src/app/house.tsx`) leads with one finding about the home, then what is off, a tile for each room, unit and tent, the

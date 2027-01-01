@@ -8,6 +8,7 @@ import { Soon } from "../../components/Coming";
 import { Block, Dot, Jobs, Key, Row } from "../../components/Lane";
 import { LockedBlock, LockedPage, LockedSums } from "../../components/Lock";
 import { MoveButtons, MoveLog, moveSub } from "../../components/Moves";
+import { MoneyMissing, MoneyTop } from "../../components/Money";
 import { NoList, NoListBlock, NoListNote, OldList } from "../../components/NoList";
 import { Head, OpenRow, Page, useContent } from "../../components/Page";
 import { Say } from "../../components/Say";
@@ -17,6 +18,7 @@ import { AREA_NAMES, dutiesLine, lanes, thingLine, type Lane, type One } from ".
 import { useHealthNames, useThings } from "../../life-now";
 import { isLocked, useLock } from "../../lock";
 import { useLook } from "../../look";
+import { topOf } from "../../money";
 import { costLine, moneyOf, type Job, type Money } from "../../sums";
 import { told as masked } from "../plan";
 import { asideOf, PART_NOTE, columns, columnsSpoken, comingNote, comingUp, isPart, partHead } from "../../part";
@@ -67,11 +69,13 @@ export default function Part() {
   const today = todayAt(live.body, now);
   const lane = isPart(id, lanes(things, live.body.duties, today));
   if (!lane) return <Page finding="There is no part by that name" testID="part">{null}</Page>;
-  const head = partHead(lane);
+  const head = partHead(lane), money = id === "money" && live.body.money;
   return (
-    <Page finding={head.finding} sub={head.sub} testID="part">
+    <Page finding={money ? topOf(money, today).title : head.finding} sub={money ? null : head.sub} testID="part">
       <OldList live={live} body={live.body} now={now} />
-      <Whole key={lane.a} lane={lane} money={lane.a === "money" ? moneyOf(things, today) : null} short={[...(lane.a === "money" ? things.filter((t) => t.a !== "health") : things.filter((t) => t.a === lane.a)), ...lane.duties]} today={today} />
+      {id === "money" ? <MoneyTop body={live.body} today={today} todo={`${cap(head.finding.slice(lane.name.length + 2))}. ${head.sub}`} /> : null}
+      <Whole key={lane.a} lane={lane} money={lane.a === "money" ? moneyOf(things, today) : null} short={id === "money" && live.body.moneyShut ? [] : [...(lane.a === "money" ? things.filter((t) => t.a !== "health") : things.filter((t) => t.a === lane.a)), ...lane.duties]} today={today} />
+      {id === "money" ? <MoneyMissing m={live.body.money} /> : null}
     </Page>
   );
 }
@@ -108,7 +112,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
     );
   };
   const note = PART_NOTE[lane.a];
-  const open = lane.his.length + lane.cain.length + lane.waits.length > 0;
+  const open = lane.his.length + lane.cain.length + lane.waits.length;
   const kept: ReactNode[] = [
     lane.aside.length ? <OpenRow key="aside" name={`Set aside: ${lane.aside.length}`} under={asideOf([lane], lane.a, today).look} last onPress={() => router.push(`/aside/${lane.a}`)} testID="aside" /> : null,
     lane.ended.length ? fold("ended", `Done or let go: ${lane.ended.length}`, rows(lane.ended)) : null,
@@ -122,7 +126,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
         ))}
       </View>
     ) : null;
-  const picture = open ? <When lane={lane} today={today} /> : null;
+  const picture = open >= (money ? 4 : 1) ? <When lane={lane} today={today} /> : null;
   const asks = (
     <View>
       {money ? priced("To decide", money.choose, "choose") : null}
@@ -148,7 +152,8 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
       ) : null}
       {cain.length ? <View style={styles.gap}>{fold("cain", !money ? `Cain is moving ${cain.length}` : cain.length < lane.cain.length ? "The rest of what Cain is moving" : "What Cain is moving", rows(cain))}</View> : null}
       {money ? priced("What else has a cost", money.costs, "costs", true) : null}
-      <Soon name="The next two weeks" note={lane.a === "family" ? comingNote(calendar, now) : null} list={comingUp({ lane, all: days ? entries(days) : [], named: new Map(days && masked(days, names).events.map((e) => [e.k, e.t])), told: seen, today, now })} testID="coming" />
+      {/* His money has a list of its own called Coming, further ahead: this one says it is beside it. */}
+      <Soon name={money ? "Also in the next two weeks" : "The next two weeks"} note={lane.a === "family" ? comingNote(calendar, now) : null} list={comingUp({ lane, all: days ? entries(days) : [], named: new Map(days && masked(days, names).events.map((e) => [e.k, e.t])), told: seen, today, now })} testID={money ? "soon" : "coming"} />
       <LockedSums of={short} />
     </View>
   );
@@ -177,13 +182,15 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
       </View>
     );
   // Nothing open: what stands every week and what is kept is all there is, so it takes the left alone.
+  // Money without the picture: his choices lead, as on the phone.
+  const swap = !!money && !picture;
   return (
     <View style={styles.split}>
       <View style={styles.col}>
         {picture}
-        {stands}
+        {swap ? asks : stands}
       </View>
-      <View style={styles.col}>{asks}</View>
+      <View style={styles.col}>{swap ? stands : asks}</View>
     </View>
   );
 }
