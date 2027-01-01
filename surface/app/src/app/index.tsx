@@ -107,7 +107,7 @@ export default function Today() {
           ))}
         </>
       ) : null}
-      {things && !unchecked && restful(list, today) ? (
+      {things && !unchecked && !risky.length && restful(list, today) ? (
         <Say color={look.mute} style={styles.gap} testID="rest">
           {good.length ? "Or nothing. Nothing is late if you rest." : "Nothing is late if you rest."}
         </Say>

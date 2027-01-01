@@ -86,7 +86,7 @@ test("with no list on this device the older rows are still what needs him", () =
   expect(screen.queryByTestId("can-wait")).toBeNull();
 });
 test("Today says a danger first, shut and open; one that isn't his move is under it, uncounted, and opens the thing", async () => {
-  const things = [thing("b", { a: "home" }), thing("a", { danger: true, when: "later", next: "Hang it" }), thing("c", { who: "cain", danger: true, next: "Ring the mill" })];
+  const things = [thing("b", { a: "home", row: "F1" }), thing("a", { danger: true, when: "later", next: "Hang it" }), thing("c", { who: "cain", danger: true, next: "Ring the mill" })];
   mockLive = { ...mockLive, body: { ...mockLive.body!, things } };
   for (const short of [true, false]) {
     mockShort = short;
@@ -109,4 +109,32 @@ test("the phone's Back closes an open sheet, and the page under it stays", async
   window.history.back();
   await waitFor(() => expect(screen.queryByTestId("thing-sheet")).toBeNull());
   expect(screen.getByTestId("need-thing-a")).toBeTruthy();
+});
+test("a row of his that no thing on his list stands for is counted on every page, and read where he opens it", async () => {
+  mockLive.body!.things = THINGS.map((t) => (t.k === "b" ? { ...t, row: undefined } : t));
+  const loose = mockState.board!.items.find((i) => i.id === "F1")!.title;
+  expect(numbers()).toEqual(["Five", "Five", "Five", "Five"]);
+  draw(<Today />);
+  expect(all()).toMatch(/One to open on Needs you/);
+  cleanup();
+  await act(() => unlock(async () => true));
+  expect(numbers()).toEqual(["Five", "Five", "Five", "Five"]);
+  draw(<NeedsYou />);
+  expect(screen.getAllByText(loose)).toHaveLength(1);
+});
+test("how many wait in Discord is said of those alone, never of things of his that happen to be as many", async () => {
+  await act(() => unlock(async () => true));
+  const more = (waiting: number, his: number) => {
+    mockState = { ...mockState, board: { ...mockState.board!, items: [], waitingMore: waiting, dmLink: "https://discord.com/channels/@me/1" } };
+    mockLive.body!.things = Array.from({ length: his }, (_, i) => thing(`m${i}`));
+    draw(<Cain />);
+    const said = screen.queryByTestId("show-all")?.textContent;
+    cleanup();
+    return said;
+  };
+  const shown = 6 - Number(more(0, 6)!.match(/\d+/)![0]);
+  expect(more(4, shown + 4)).toMatch(/^8 more/);
+  expect(more(4, shown)).toMatch(/Discord/);
+  act(shut);
+  expect(more(4, shown + 4)).toMatch(/^\d+ more/);
 });

@@ -1,7 +1,8 @@
 // The phone's own Back while a sheet is up: it closes the sheet, and the page stays. On the web a sheet has one entry of its
 // own in the browser's history, a copy of the page's. Back lands on the page's entry, and the sheet goes. Closed any other
 // way, that entry is taken off again first, so the next Back leaves the page as it always did. The router never hears of
-// either: both entries are the same page.
+// either: both entries are the same page. A sheet takes back its own entry only, and only from the top: with a page opened
+// over it, going back would take that page from him, so the entry stays under it, and costs one Back that changes nothing.
 type Cb = () => void;
 let up: Cb | null = null; // closes the sheet that is up, while its entry is on top
 let going: Cb[] | null = null; // its entry is on its way out: what waits for that
@@ -9,6 +10,7 @@ let wanted: Cb | null = null; // a sheet opened meanwhile
 let late: ReturnType<typeof setTimeout> | undefined;
 let heard = false;
 let own = ""; // names its entry, so one left from before is never taken for it
+let page: unknown; // the router's name for the page it is on
 const WAIT_MS = 300; // a browser that never says it went back holds nothing up for longer
 
 function gone() {
@@ -22,29 +24,37 @@ function onPop(e: PopStateEvent) {
   const close = up;
   // A change of the address after # is heard here too, with its entry still on top: nobody went back.
   if ((!going && !close) || window.history.state?.sheet === own) return;
-  e.stopImmediatePropagation();
+  // More than one entry back is another page, which the router has to draw.
+  if (window.history.state?.id === page) e.stopImmediatePropagation();
   if (going) return gone();
   up = wanted = null;
   close!();
 }
+// A page that names its entry anew, as it does for a word in its address, drops the sheet's name and keeps its own.
+const onTop = () => {
+  const s = window.history.state;
+  return s?.sheet === own || (!s?.sheet && s?.id === page);
+};
 const here = () => typeof window !== "undefined" && typeof window.history?.pushState === "function";
 
 export function sheetUp(close: Cb) {
   if (!here()) return;
   wanted = close;
-  if (up || going) return void (up &&= close);
+  if ((up && onTop()) || going) return void (up &&= close);
   // Ahead of the router's own listener, which is on the same window.
   if (!heard) window.addEventListener("popstate", onPop, true);
   heard = true;
   own = String(Math.random());
+  page = window.history.state?.id;
   window.history.pushState({ ...window.history.state, sheet: own }, "");
   up = close;
 }
 /** The sheet is closed, or was. `then`: where he goes from it, once its entry is gone. */
 export function sheetDown(then?: Cb) {
   wanted = null;
-  if (up) {
-    up = null;
+  const back = !!up && onTop();
+  up = null;
+  if (back) {
     going = then ? [then] : [];
     window.history.back();
     late = setTimeout(gone, WAIT_MS);
