@@ -8,6 +8,7 @@ import { ACT_KEY, type ActDeps, forgetActs } from "../src/act-keep";
 import { FAILED } from "../src/act-say";
 import { type Acts, ACTS_OFF, ActsContext, useActs, useActsLive } from "../src/acts";
 import { Button } from "../src/components/Page";
+import { TapTrouble } from "../src/components/TapTrouble";
 import { Clock } from "../src/data";
 import { LIFE_OFF, LifeContext } from "../src/life-live";
 import { type Things, useThings } from "../src/life-now";
@@ -217,6 +218,42 @@ test("a store that throws: the tap isn't kept, he is told so, and nothing is lef
   process.off("unhandledRejection", on);
   expect([acts.fail?.kind, acts.fail?.thing.k, lost, nonces.length]).toEqual(["tap", K, [], 1]);
 }, 20_000);
+test("what can't be read is said, and closes; what can't be saved is said while a tap waits on it", async () => {
+  await act(async () => void (await unlock(async () => true)));
+  const say = (over: Partial<Acts>) => <ActsContext.Provider value={{ ...ACTS_OFF, ...over }}><TapTrouble /></ActsContext.Provider>;
+  const { rerender } = render(say({}));
+  expect(screen.queryByTestId("tap-trouble")).toBeNull();
+  const [a, b, c] = ["d:1", "d:2", "e:1"].map((n) => ACT_KEY + n);
+  rerender(say({ trouble: { unread: [a], unsaved: [] } }));
+  expect(screen.getByTestId("tap-trouble").textContent).toContain("One tap saved on this device can't be read, so what came of it isn't known.");
+  await act(async () => void fireEvent.click(screen.getByTestId("tap-trouble-ok")));
+  expect(screen.queryByTestId("tap-trouble")).toBeNull();
+  // As many as he closed, or fewer that are new: each new one is said, on this device or the next. The closed one isn't, after a reload too.
+  for (const unread of [[b], [c], [a, b]]) {
+    rerender(say({ trouble: { unread, unsaved: [] } }));
+    expect(screen.getByTestId("tap-trouble").textContent).toContain("One tap");
+  }
+  rerender(say({ trouble: { unread: [a, b, c], unsaved: [] } }));
+  expect(screen.getByTestId("tap-trouble").textContent).toContain("2 taps");
+  cleanup();
+  const { rerender: anew } = render(say({ trouble: { unread: [a], unsaved: [] } }));
+  expect(screen.queryByTestId("tap-trouble")).toBeNull();
+  anew(say({ trouble: { unread: [a], unsaved: ["x"] } }));
+  expect(screen.queryByTestId("tap-trouble")).toBeNull();
+  // Said of the tap it is of, and of none other.
+  const all = [{ id: "x", state: "waiting", thing: thing("a") } as Acts["all"][number]];
+  anew(say({ trouble: { unread: [], unsaved: ["y"] }, all }));
+  expect(screen.queryByTestId("tap-trouble")).toBeNull();
+  anew(say({ trouble: { unread: [], unsaved: ["x"] }, all }));
+  expect(screen.getByTestId("tap-trouble").textContent).toContain("can't save right now");
+  // While the lock is shut: nothing of one that is held back, and nothing where it isn't known whose it is.
+  await act(shut);
+  expect(screen.queryByTestId("tap-trouble")).toBeNull();
+  anew(say({ trouble: { unread: [], unsaved: ["x"] }, all, shut: () => false }));
+  expect(screen.getByTestId("tap-trouble").textContent).toContain("can't save right now");
+  anew(say({ trouble: { unread: [b, "new"], unsaved: [] }, all, shut: () => false }));
+  expect(screen.queryByTestId("tap-trouble")).toBeNull();
+});
 test("a first read that fails is tried again on the minute, until one works", async () => {
   const t = await open();
   await tapped();

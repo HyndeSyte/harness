@@ -5,12 +5,15 @@ import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { todayAt } from "../calendar";
 import { useNow } from "../data";
+import { hasStep } from "../act-say";
+import { useActs } from "../acts";
 import { AREA_NAMES, dayLines, facts, isUp, moveLine } from "../life";
 import { useThings } from "../life-now";
 import { isLocked, useLock } from "../lock";
 import { useLook } from "../look";
 import { useSheet } from "../sheet";
 import { isBlind } from "../sums";
+import { ThingActs } from "./Acts";
 import { Dot } from "./Lane";
 import { LockedBlock, LockedSums } from "./Lock";
 import { OpenRow } from "./Page";
@@ -25,6 +28,7 @@ export function ThingSheet({ k }: { k: string }) {
   const { close } = useSheet();
   const [more, setMore] = useState(false);
   const lock = useLock();
+  const acts = useActs();
   const t = things?.find((x) => x.k === k);
   if (!t || !live.body)
     return (
@@ -40,7 +44,10 @@ export function ThingSheet({ k }: { k: string }) {
   if (isLocked(t.a) && lock !== "open") return <LockedBlock sheet />;
   const today = todayAt(live.body, now);
   const whole = `/part/${t.a}` as const;
-  const known = facts(t, today);
+  // Its next step stands right over the button that says he did it (ThingActs), so it isn't said a second time here.
+  const step = acts.on && !isBlind(t) && hasStep(t, today);
+  const move = moveLine(t, today);
+  const known = facts(t, today).filter(([label]) => !step || label !== "Next step");
   const behind = isBlind(t) ? [] : known.filter(([label]) => !isUp(label));
   const choose = t.choice && !t.end && path !== `/decide/${k}` ? t.choice.q : null;
   const fact = ([label, text]: [string, string]) => (
@@ -62,12 +69,14 @@ export function ThingSheet({ k }: { k: string }) {
           {AREA_NAMES[t.a]}
         </Say>
       </View>
-      <Say as="strong" style={styles.gap} testID="thing-move">
-        {moveLine(t, today)}
-      </Say>
+      {step && move === t.next ? null : (
+        <Say as="strong" style={styles.gap} testID="thing-move">
+          {move}
+        </Say>
+      )}
       {(t.end ? [] : dayLines(t, today)).map((l) => <Say key={l}>{l}</Say>)}
       {t.about ? <Say style={styles.gap}>{t.about}</Say> : null}
-      <LockedSums of={[t]} />
+      <ThingActs t={t} today={today} />
       {known.filter(([label]) => isUp(label)).map(fact)}
       {behind.length ? (
         <View style={styles.gap}>

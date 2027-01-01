@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Life } from "../../shared/life";
+import { ACTS_OFF, ActsContext, type Acts } from "../src/acts";
 import { amount, around, decideHead, grid, safeLine, whoseLine } from "../src/decide";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import type { One } from "../src/life";
@@ -14,8 +15,11 @@ const mockBoard = toBoard(makeFixture(mockNow));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));
 let mockLife: Life;
 jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: "open", body: mockLife, reason: null, offline: false, busy: false, refresh: async () => {} }, things: mockLife.things }) }));
+let acts: Acts = ACTS_OFF;
 
 import Decide from "../src/app/decide/[k]";
+import { shut, unlock } from "../src/lock";
+import * as look from "../src/look";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
@@ -29,13 +33,16 @@ const show = (t: One) => {
     <SafeAreaProvider>
       <ToastProvider>
         <SheetProvider>
-          <Decide />
+          <ActsContext.Provider value={acts}>
+            <Decide />
+          </ActsContext.Provider>
         </SheetProvider>
       </ToastProvider>
     </SafeAreaProvider>,
   );
 };
-afterEach(cleanup);
+beforeEach(() => void (acts = ACTS_OFF));
+afterEach(() => (cleanup(), act(shut)));
 
 test("Cain's pick is in the title, marked in the options, with why; no button when none can be sent", () => {
   show(of("Winter hay"));
@@ -61,6 +68,87 @@ test("what is Cain's to prepare is still his to choose, with what Cain is findin
   expect(screen.getAllByTestId(/^bar-cost-/)).toHaveLength(3);
   expect(screen.getByTestId("cost-1").textContent).toBe("$1,500 to $2,100");
   expect(screen.getByTestId("good-1").textContent).toBe("Nothing noted");
+});
+test("each option is a button, then none of these and another day, in the words on the page", () => {
+  const did = jest.fn(async () => "kept" as const);
+  acts = { ...ACTS_OFF, on: true, held: () => false, tap: did };
+  const t = of("Winter hay");
+  show(t);
+  expect(within(screen.getByTestId("picks")).getAllByRole("button").map((b) => b.textContent)).toEqual([...t.choice!.opts.map((o) => o.t), "None of these"]);
+  expect(screen.queryByTestId("act-done")).toBeNull();
+  act(() => void fireEvent.click(screen.getByTestId("pick-1")));
+  act(() => void fireEvent.click(screen.getByTestId("pick-none")));
+  expect(screen.getByTestId("act-later").textContent).toBe("Ask me on a day");
+  act(() => void fireEvent.click(screen.getByTestId("act-later")));
+  act(() => void fireEvent.click(within(screen.getByTestId("days")).getByText("Tomorrow")));
+  expect(did.mock.calls).toEqual([[{ act: "pick", pick: "1" }, t.k], [{ act: "pick", pick: "none" }, t.k], [{ act: "later", day: "2027-01-06" }, t.k]]);
+});
+test("a head is no button: Cain's pick has an outline and its words, in no colour a button has; the pick below has that", () => {
+  const light = jest.spyOn(look, "useLook");
+  for (const l of [look.day, look.night]) {
+    light.mockReturnValue(l);
+    acts = { ...ACTS_OFF, on: true, held: () => false };
+    show(of("Winter hay"));
+    const rgb = (hex: string) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
+    const [mine, other] = [0, 1].map((i) => getComputedStyle(screen.getByTestId(`opt-${i}`)));
+    expect([mine.backgroundColor, other.backgroundColor].map((c) => /^(rgba\(0, 0, 0, 0\)|transparent|)$/.test(c))).toEqual([true, true]);
+    expect([mine.borderTopColor, other.borderTopColor]).toEqual([rgb(l.ink), rgb(l.bg)]);
+    expect(screen.getByTestId("opt-0").textContent).toContain("Cain's pick");
+    const fill = (id: string) => getComputedStyle(screen.getByTestId(id).firstElementChild!).backgroundColor;
+    expect([fill("pick-0"), fill("pick-1"), fill("cost-0")].map((c) => c === rgb(l.act))).toEqual([true, false, false]);
+    cleanup();
+  }
+  light.mockRestore();
+});
+const YES = `rgb(${[1, 3, 5].map((i) => parseInt(look.day.act.slice(i, i + 2), 16)).join(", ")})`;
+const yellow = () => screen.queryAllByRole("button").filter((b) => [b, b.firstElementChild].some((e) => e && getComputedStyle(e).backgroundColor === YES)).map((b) => b.textContent);
+test("once he picked, the page leads with that and that Cain has it, with Undo, and no button there asks to be pressed", () => {
+  const { choice, ...rest } = of("Winter hay");
+  const pick = { id: "1", n: 1, on: { act: "pick", pick: "1" }, thing: { ...rest, choice }, at: 1000, heard: 2000, state: "applied", sends: [], done: "p" } as object as Acts["all"][number];
+  const undo = jest.fn(async () => "kept" as const);
+  const t: One = { ...rest, who: "cain", next: choice!.opts[1].t };
+  // Ten days on it still stands, for as long as it can be undone.
+  for (const now of [3000, 10 * 86_400_000]) {
+    acts = { ...ACTS_OFF, on: true, held: () => false, all: [pick], now, undo };
+    show(t);
+    expect(screen.getByTestId("finding").textContent).toBe(`You picked: ${choice!.opts[1].t}`);
+    expect(screen.getByTestId("tap-line").textContent).toBe("Cain has it.");
+    expect(screen.queryByText(/no question open/)).toBeNull();
+    expect(yellow()).toEqual([]);
+    act(() => void fireEvent.click(screen.getByTestId("tap-undo")));
+    expect(undo).toHaveBeenLastCalledWith(pick);
+    cleanup();
+  }
+  // With no pick of his known here, Cain still has it.
+  acts = { ...ACTS_OFF, on: true, held: () => false };
+  show(t);
+  expect(screen.getByTestId("decide").textContent).toContain("Cain has it. There is no question open here.");
+  expect(yellow()).toEqual([]);
+});
+test("the colour for pressing is on what is his alone", () => {
+  acts = { ...ACTS_OFF, on: true, held: () => false };
+  const t = of("Winter hay"), { choice: _, ...plain } = t;
+  const told = { ...t, told: true };
+  for (const x of [{ ...t, who: "cain" }, { ...t, who: "wait" }, { ...plain, who: "cain" }, { ...plain, who: "wait" }, told] as One[]) {
+    show(x);
+    expect(yellow()).toEqual([]);
+    cleanup();
+  }
+  for (const x of [{ ...t, who: "me" }, { ...plain, who: "me" }] as One[]) {
+    show(x);
+    expect(yellow().length).toBe(1);
+    cleanup();
+  }
+  // With a next step it is on that he did it, and not on what ends the whole thing.
+  show({ ...plain, who: "me", next: "Ring the hay man" } as One);
+  expect(yellow()).toEqual(["I did this"]);
+  expect(screen.getByTestId("thing-acts").textContent).toMatch(/Next stepRing the hay manI did this.*The whole thingAll finishedLet go/);
+});
+test("two options that read the same are told apart by their place", () => {
+  acts = { ...ACTS_OFF, on: true, held: () => false };
+  const t = of("Winter hay");
+  show({ ...t, choice: { ...t.choice!, opts: [{ t: "Plan" }, { t: "Plan" }] } });
+  expect([0, 1].map((i) => screen.getByTestId(`pick-${i}`).textContent)).toEqual(["Choice 1: Plan", "Choice 2: Plan"]);
 });
 test("one that ended, or has no question, asks nothing", () => {
   const over: One = { ...of("Winter hay"), end: "done", ended: today };
@@ -101,4 +189,21 @@ test("a cost or a time nobody knows is said, and a blank is nothing", () => {
   const rows = grid({ q: "Which?", opts: [{ t: "One", cost: "  ", good: "." }, { t: "Two" }] });
   expect(rows.map((r) => r.id)).toEqual(["cost", "time"]);
   expect(rows.every((r) => r.cells.every((c) => c === null))).toBe(true);
+});
+
+test("what he answered leads; the question, kept only on this device, isn't said while the lock is shut, though Cain has marked the thing to be shown since", async () => {
+  const was = of("Winter hay"), { choice, ...rest } = was;
+  const at = Date.now(), thing = { ...was, shows: undefined };
+  acts = { ...ACTS_OFF, on: true, now: at, held: () => false, all: [{ id: "1", thing, on: { act: "pick", pick: "1" }, at, heard: at, state: "applied", done: "p", sends: [] } as object as Acts["all"][number]] };
+  const says = () => document.body.innerHTML.includes(choice!.q);
+  show({ ...rest, who: "cain", next: choice!.opts[1].t, shows: "all" });
+  expect([screen.getByTestId("finding").textContent, screen.queryByTestId("finding-sub"), says()]).toEqual([`You picked: ${choice!.opts[1].t}`, null, false]);
+  await act(() => unlock(async () => true));
+  expect(screen.getByTestId("finding-sub").textContent).toBe(choice!.q);
+  act(shut);
+  expect(says()).toBe(false);
+  cleanup();
+  // Its words are others by now: the option isn't said either.
+  show({ ...rest, who: "cain", next: "Ring the farm shop", shows: "all" });
+  expect([says(), document.body.innerHTML.includes(choice!.opts[1].t)]).toEqual([false, false]);
 });

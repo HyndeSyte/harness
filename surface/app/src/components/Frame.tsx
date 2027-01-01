@@ -6,6 +6,7 @@ import { StyleSheet, View, useWindowDimensions } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { CORNER, PLACES, RAIL, RAIL_AT, Rail, placeOf } from "../frame";
 import { useLook } from "../look";
+import { TapBar } from "./Acts";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { Say } from "./Say";
@@ -21,7 +22,10 @@ export function Frame({ children }: { children: ReactNode }) {
       {wide ? <Bar wide /> : null}
       <View key="page" style={{ flex: 1, minWidth: 0 }}>
         <SafeAreaInsetsContext.Provider value={inner}>
-          <Rail.Provider value={wide ? RAIL + insets.left : 0}>{children}</Rail.Provider>
+          <Rail.Provider value={wide ? RAIL + insets.left : 0}>
+            <View style={{ flex: 1 }}>{children}</View>
+            <TapBar />
+          </Rail.Provider>
         </SafeAreaInsetsContext.Provider>
       </View>
       {wide ? null : <Bar />}

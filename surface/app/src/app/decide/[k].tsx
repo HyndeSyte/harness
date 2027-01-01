@@ -1,9 +1,12 @@
 import { useLocalSearchParams } from "expo-router";
 import { useContext } from "react";
 import { StyleSheet, View } from "react-native";
+import { picked } from "../../act-say";
+import { useActs } from "../../acts";
 import { todayAt } from "../../calendar";
+import { ThingActs } from "../../components/Acts";
 import { Dot } from "../../components/Lane";
-import { LockedPage, LockedSums } from "../../components/Lock";
+import { LockedPage } from "../../components/Lock";
 import { NoList, OldList } from "../../components/NoList";
 import { Head, OpenRow, Page, useContent } from "../../components/Page";
 import { Say } from "../../components/Say";
@@ -26,12 +29,14 @@ export default function Decide() {
   const { openThing } = useSheet();
   const { two } = useContent();
   const lock = useLock();
+  const acts = useActs();
   if (!live.body || !things) return <NoList live={live} name="Your choice" testID="decide" />;
   const t = things.find((x) => x.k === k);
   if (!t) return <Page finding="This isn't here now" sub="It isn't in the newest list on this device." testID="decide">{null}</Page>;
   if (isLocked(t.a) && lock !== "open") return <LockedPage testID="decide" />;
   const today = todayAt(live.body, now);
-  const head = decideHead(t, today);
+  const pick = picked(t, acts.all, lock === "open");
+  const head = pick ? { finding: `You picked: ${pick.name}`, sub: pick.q } : decideHead(t, today);
   const c = t.end ? undefined : t.choice;
   const whose = c ? [whoseLine(t), safeLine(t, today)].filter((l): l is string => !!l) : [];
   const facts = c ? around(t) : [];
@@ -53,11 +58,12 @@ export default function Decide() {
           ))}
         </View>
       ) : null}
+      {c ? null : <ThingActs t={t} today={today} led={pick?.by} />}
       <View style={two ? styles.split : null}>
-        <LockedSums of={[t]} />
         {c ? (
           <View style={two ? styles.wide : null}>
             <Options t={t} />
+            <ThingActs t={t} today={today} choose />
           </View>
         ) : null}
         <View style={two ? styles.side : null}>
@@ -100,7 +106,8 @@ function Options({ t }: { t: One }) {
   const col = Math.floor((room - GAP * (per - 1)) / per);
   const places = c.opts.map((_, i) => i);
   const sets = places.filter((i) => i % per === 0).map((i) => places.slice(i, i + per));
-  const picked = thin(look.act, look.bg, 0.12);
+  const picked = thin(look.ink, look.bg, 0.06);
+  // A head is read, not pressed: Cain's pick has an outline and its words, and the colour for pressing is on the buttons below.
   const cell = (r: Row, i: number) => {
     const bar = r.bars?.[i];
     return (
@@ -122,12 +129,10 @@ function Options({ t }: { t: One }) {
     <View key={set[0]} role="table" aria-label={c.q} style={styles.grid}>
       <View role="row" style={styles.row}>
         {set.map((i) => (
-          <View key={i} role="columnheader" style={[styles.name, { width: col, borderColor: i === c.pick ? look.act : look.line, backgroundColor: i === c.pick ? look.act : look.bg }]} testID={`opt-${i}`}>
-            <Say as="strong" color={i === c.pick ? look.onAct : look.ink}>
-              {c.opts[i].t}
-            </Say>
+          <View key={i} role="columnheader" style={[styles.name, { width: col, borderColor: i === c.pick ? look.ink : look.bg }]} testID={`opt-${i}`}>
+            <Say as="strong">{c.opts[i].t}</Say>
             {i === c.pick ? (
-              <Say as="small" color={look.onAct}>
+              <Say as="small">
                 Cain's pick
               </Say>
             ) : null}
