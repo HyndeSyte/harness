@@ -118,6 +118,14 @@ test("the made-up lists are ones home could send, and hold every kind", () => {
   expect(kinds.filter(([, has]) => !has)).toEqual([]);
 });
 
+// Whose move a thing is, reckoned a second way: the words of the move that is on, and who is named beside those same words.
+const whose = (t: One): Thing["who"] => {
+  const on = t.end ? undefined : t.steps?.find((s) => s.s === "now"), old = on ? t.steps!.filter((s) => s.s === "done").map((s) => s.t) : [];
+  const move = [t.next, on?.t].find((m) => m && !old.includes(m));
+  if (on?.who && move === on.t) return on.who;
+  return t.who === "cain" && !t.end && t.mine && !move ? "me" : t.who;
+};
+
 test("law a: every page counts the same things as his, locked and open", () => {
   laws((w, bad) => {
     const { today } = w;
@@ -133,6 +141,8 @@ test("law a: every page counts the same things as his, locked and open", () => {
       if (`${ks(rows.flatMap((l) => l.his))}` !== `${his}`) bad("Load has another set", view, his);
       if (`${ks(things.filter((t) => pressing(t, today)))}` !== `${press}`) bad("another set presses", view, press);
       if (`${ks(things.filter((t) => turnLine(t, today) === "Your move"))}` !== `${his}`) bad("another set says Your move", view, his);
+      const other = things.filter((t) => holder(t) !== (t.told ? "cain" : whose(t)));
+      if (other.length) bad("whose move it is, reckoned another way", view, other);
       // The count is its parts: each thing of his that presses, money and health as one each, and what Cain's board adds.
       const parts = loose.filter((t) => !isPrivate(t.a)).length + new Set(loose.filter((t) => isPrivate(t.a)).map((t) => t.a)).size + g.rows.length + g.more + g.old.length + letters;
       if (g.count !== parts) bad("the count isn't its parts", view, g.count, parts);
