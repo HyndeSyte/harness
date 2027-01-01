@@ -81,7 +81,7 @@ function walk(page: keyof typeof PAGES, id: string, body: Life): Set<string> {
 const DAY = /\b(today|tomorrow|yesterday|\w{3,}day|\w+ days? ago|(Jan|Dec)(uary|ember)?)\b/i;
 const HOURS = /\b(9:20|11:50|1:20|3:50|35|2\.5|half)\b/;
 // A place's own line, on the picture or under it: that says when the place is.
-const PLACE = /^((\w{3,}day(, )?)+: )?[\d: APMto,]+( might work)?(, [\d: APMto]+( might work)?)*(: might work\. A locked thing may be in the way\.)?$/;
+const PLACE = /^((\w{3,}day(, )?)+: )?[\d: APMto,]+( might work)?(, [\d: APMto]+( might work)?)*(: might work\. Something may be in the way\.)?$/;
 const AREAS: [Area[]][] = [[["money"]], [["health"]], [["money", "health"]], [["farm"]], [["home", "family"]]];
 // What each page says more with these on the list.
 function fresh(extra: Partial<Life>): [string, string][] {
@@ -96,9 +96,10 @@ const bad = (said: [string, string][], no: RegExp[]) => said.filter(([, s]) => n
 
 test.each(AREAS)("a locked job of %s has no day and no hours on any page", (areas) => {
   const said = fresh({ duties: areas.flatMap((a) => secrets(a).duties) });
-  const plan = said.filter(([p, s]) => p === "Plan" && !PLACE.test(s));
+  // That Health is locked is said whatever is under it.
+  const plan = said.filter(([p, s]) => p === "Plan" && !PLACE.test(s)).map(([p, s]): [string, string] => [p, s.replace("Health is locked", "")]);
   expect(bad(said.filter(([p]) => p !== "Plan"), [/Zebra/, DAY, HOURS])).toEqual([]);
-  expect(bad(plan, [/Zebra|Something (?!of yours|on )/, new RegExp(areas.join("|"), "i"), DAY, HOURS])).toEqual([]);
+  expect(bad(plan, [/Zebra|Something (?!of yours|on |may be in the way)/, new RegExp(areas.join("|"), "i"), DAY, HOURS])).toEqual([]);
   if (areas.includes("health")) return;
   expect(plan.map(([, s]) => s).join()).toMatch(/a locked thing may be in the way/i);
 });

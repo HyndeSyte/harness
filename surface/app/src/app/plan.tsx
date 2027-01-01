@@ -76,14 +76,14 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
   const live = late(days, now) ? null : now;
   const all = entries(days);
   const held = busyOf(days, all);
-  // Of what stands every week, what has hours takes them, and the rest is said. Health's are in it only while the lock is open,
-  // and never by name.
+  // Of what stands every week, what has hours takes them, and the rest is said. Health's are never in it, locked or
+  // open: a place one touches only says that something may be in the way.
   const shut = useLock() !== "open";
   const locked = useLocked();
   const jobs = useThings(true).live.body; // whole only while the lock is open, for their hours
-  const duties = (jobs?.duties ?? []).filter((d) => !(shut && d.a === "health")).map((d) => (d.a === "health" ? { ...d, t: PRIVATE } : d.shows === "all" ? d : { ...d, t: NO_NAME[d.a] }));
+  const duties = (jobs?.duties ?? []).filter((d) => d.a !== "health").map((d) => (d.shows === "all" ? d : { ...d, t: NO_NAME[d.a] }));
   const week = weekPlaces(days, all, held, need, live, now, duties, jobs?.tz, locked);
-  const doubt = doubtOf(jobs, days, week, shut, now, locked);
+  const doubt = doubtOf(jobs, days, shut, now, locked);
   const firm = isFirm(doubt);
   const head = placesHead(week, need, doubt);
   const { sure, may } = placeLines(week);

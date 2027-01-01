@@ -47,12 +47,12 @@ export function useThings(all = false): Things {
   }, [list.body, clear, cut, taps, today]);
   return useMemo(() => ({ live: { ...list, body }, things: body && body.things }), [list, body]);
 }
-// What Plan asks of the jobs that are locked, answered from the list of now. What it gets of them in the list has no day and no
-// hours. null: nothing is locked, or there is no list.
+// What Plan asks of the jobs it doesn't show, the locked ones and Health's always, answered from the list of now. What it gets of
+// a locked one in the list has no day and no hours. null: there is no list.
 export function useLocked(): Locked | null {
   const { body } = useList();
-  const shut = useLock() !== "open";
-  return useMemo(() => (body && shut ? lockedOf(body.duties, body.tz) : null), [body, shut]);
+  const open = useLock() === "open";
+  return useMemo(() => body && lockedOf(body.duties, body.tz, open), [body, open]);
 }
 // What his list has under Health, its regular jobs too, as it was written, only to find it in his calendar's titles and leave those out
 // (src/app/plan.tsx). Never to show or say. null: no list here, so nothing says which titles are Health's.

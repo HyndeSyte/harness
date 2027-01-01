@@ -151,7 +151,8 @@ describe("where hours could go", () => {
     expect([head(week, 3, { hid: 2 }).finding, isFirm({ ...known, hid: 2 })]).toEqual(["Two places look free for three hours, but a locked thing may be in the way", false]);
     expect(head(places(cal(), 3, null), 3, { loose: 1 })).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^One regular job has no hours yet\. \w+ might work\.$/) });
     // Without his list, or with something locked, it is never more than that either.
-    expect([head(week, 3, { loose: null }).finding, head(week, 3, { shut: true }).finding]).toEqual(["Two places look free for three hours, but your regular jobs aren't known yet", "Two places look free for three hours this week"]);
+    expect([head(week, 3, { loose: null }).finding, head(week, 3, { shut: true }).finding]).toEqual(["Two places look free for three hours, but your regular jobs aren't known yet", "Two places look free for three hours, but Health is locked"]);
+    expect(head(places(cal(), 3, null), 3, { late: true })).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^This copy of your calendar is old\. \w+ might work\.$/) });
   });
   test("a place is only called good or sure when everything is known, whichever source it is that isn't", () => {
     const job = { a: "farm", t: "Chores", how: "daily" } as const;
@@ -164,21 +165,24 @@ describe("where hours could go", () => {
       [list({ made: old }), {}, false, false, "Two places look free for three hours, but your list here is an old copy"],
       [list({ duties: [job] }), {}, false, false, "Two places look free for three hours, but one regular job has no hours yet"],
       [list({ more: 1 }), {}, false, false, "Two places look free for three hours, but part of your list isn't here"],
-      [list(), {}, true, false, "Two places look free for three hours this week"],
-      [list(), { made: old }, false, false, "Two places look free for three hours this week"],
-      // Locked, Health's jobs aren't counted among those with no hours; Work's are on its own calendar.
-      [list({ duties: [{ ...job, a: "health" }, { ...job, a: "work" }] }), {}, true, false, "Two places look free for three hours this week"],
+      [list(), {}, true, false, "Two places look free for three hours, but Health is locked"],
+      [list(), { made: old }, false, false, "Two places look free for three hours, but this copy of your calendar is old"],
+      // Health's jobs are never counted among those with no hours, locked or open; Work's are on its own calendar. One with a
+      // day is only that day's doubt.
+      [list({ duties: [{ ...job, a: "health" }, { ...job, a: "work" }] }), {}, true, false, "Two places look free for three hours, but Health is locked"],
+      [list({ duties: [{ ...job, a: "health" }] }), {}, false, true, "Two good places for three hours this week"],
+      [list({ duties: [{ ...job, day: "01-11" }] }), {}, false, true, "Two good places for three hours this week"],
       [list({ duties: [{ ...job, a: "work" }] }), {}, false, true, "Two good places for three hours this week"],
     ] as [ReturnType<typeof list> | null, Partial<DaysAhead>, boolean, boolean, string][]) {
-      const doubt = doubtOf(body, cal([], over), week, shut, now);
+      const doubt = doubtOf(body, cal([], over), shut, now);
       expect([isFirm(doubt), placesHead(week, 3, doubt).finding]).toEqual([firm, says]);
     }
   });
-  test("a job done once a year takes its hours on that day alone, and with none is only missing in its own week", () => {
+  test("a job done once a year takes its hours on that day alone, and with none is only that day's doubt", () => {
     const job = (day: string, hours?: { from: string; to: string }[]) => ({ a: "farm" as const, t: "Shearing", how: "once a year", day, hours });
     const week = (j: ReturnType<typeof job>, d = cal(), at = now) => weekPlaces(d, [], [], 3, at, at, [j]);
     expect(week(job("01-10", [{ from: "09:00", to: "12:00" }])).map((d) => d.busy.length)).toEqual([0, 0, 1, 0, 0, 0, 0]);
-    expect(["01-10", "11-15"].map((d) => looseJobs([job(d)], week(job(d))))).toEqual([1, 0]);
+    expect([looseJobs([job("01-10")]), looseJobs([job("01-10"), { a: "farm", t: "Feed", how: "daily" }])]).toEqual([0, 1]);
     // That day says why it isn't sure, and no other day does.
     const why = (j: ReturnType<typeof job>) => week(j).map((d) => d.slots.length > 0 && d.slots.every((s) => s.why === "“Shearing” is due by that day, and has no hours yet."));
     expect(why(job("01-10"))).toEqual([false, false, true, false, false, false, false]);
@@ -191,7 +195,7 @@ describe("where hours could go", () => {
     const on = (tz?: string) => weekPlaces(cal(), [], [], 3, now, now, jobs, tz).map((d) => d.busy.map((b) => new Date(b.from).toISOString().slice(0, 16)));
     const [home, west] = [on("America/New_York"), on("America/Los_Angeles")];
     expect([home, home[2], west[2]]).toEqual([on(), ["2027-01-11T03:00"], ["2027-01-10T06:00"]]);
-    const doubt = doubtOf({ made: read, duties: [], more: 0, tz: "America/Los_Angeles" }, cal(), places(cal()), false, now);
+    const doubt = doubtOf({ made: read, duties: [], more: 0, tz: "America/Los_Angeles" }, cal(), false, now);
     expect([isFirm(doubt), head(places(cal()), 3, doubt).finding]).toEqual([false, "Two places look free for three hours, but your list and your calendar are in two time zones"]);
   });
   test("on a day the clocks change, a job before the change is at its own hour too", () => {

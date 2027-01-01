@@ -32,6 +32,7 @@ import RoomPage from "../src/app/room/[n]";
 import { usePageWidth } from "../src/frame";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
+import { tapped } from "../src/house";
 
 const house = makeHouse(at);
 const life = makeLife(at);
@@ -117,6 +118,14 @@ test("a tent opens its room at the tent, and the room's first thing opens it at 
     expect(went.length).toBe(1);
     cleanup();
   }
+  // Nor before anything was tapped here, as on a page loaded anew.
+  delete tapped.name;
+  for (mockSpot of ["99", "-1", "x", "2"]) {
+    show(2, { body });
+    expect(went.length).toBe(1);
+    cleanup();
+  }
+  mockSpot = undefined;
 });
 
 test("a resting unit is named as the unit, whatever it is called", () => {
