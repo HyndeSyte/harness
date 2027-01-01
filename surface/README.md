@@ -1202,9 +1202,10 @@ before, and what is still missing. It shows and never pays, moves or changes any
 - Every number is the file's or a sum of the file's. What nobody has seen (`sure: "guess"`) says "about", is named as guessed and is
   drawn thin with a broken edge, the farm's too. What no paper shows is "The rest", never money left over.
 - The part is right or it is left out whole, since a sum with a line missing is wrong, and it takes only the room his things leave.
-  Left out, Cain is told why, the list says `moneyOff` and the page says it couldn't be used. Only the named fields leave home, so
+  Left out, Cain is told why, the list says `moneyOff` and the page and `/house` say it couldn't be used. Only the named fields leave home, so
   where a number was read does not.
-- A charge the file names by itself takes its bill's place (`of`, or the same day and amount), early or late. A card that other
+- A charge the file names by itself takes its bill's place (`of`), early or late; for a day now gone, up to a week early. The part is refused
+  when a charge without `of` may be a bill: by name, by day and amount, or as a card's once a card is a bill. A card that other
   bills are paid on is marked `holds`, on the bill and on its charge: it is shown, and it is in no sum. Nothing can tell a card whose
   mark was forgotten.
 - A day that has passed is never coming. A monthly bill with only its `day` is counted on from it, and the page says how many bills

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Life } from "../../shared/life";
-import { type Bill, type Debt, type Money, moneyProblem } from "../../shared/money";
+import { type Bill, type Debt, type Money, moneyProblem, nextDue } from "../../shared/money";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import type { Live } from "../src/sealed-live";
 import { toBoard } from "../src/snapshot";
@@ -25,7 +25,7 @@ jest.mock("../src/house-live", () => ({ useHouse: () => ({ state: "add", body: n
 import Part from "../src/app/part/[id]";
 import HousePage from "../src/app/house";
 import { shut, unlock } from "../src/lock";
-import { comingOf, dayless, endOf, groupsOf, nextDue, owedLine, oweOf, topOf, weeksOf } from "../src/money";
+import { comingOf, dayless, endOf, groupsOf, owedLine, oweOf, topOf, weeksOf } from "../src/money";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
@@ -57,6 +57,9 @@ describe("the sums", () => {
     const [, card] = groupsOf(m, today);
     expect([card!.v, card!.guess, card!.rows[0]!.facts]).toEqual([0, 0, expect.arrayContaining(["Other bills here are paid with this card, so it isn't counted in the month."])]);
     expect(comingOf(m, today)[0]).toMatchObject({ name: "Card", as: "holds", under: "Other bills here are paid with this card" });
+    // And alone, it is not said that no bill is here.
+    const said = (n: number) => topOf({ ...m, bills: Array.from({ length: n }, (_, i) => ({ ...m.bills[1]!, t: `Card ${i}` })) }, today).said;
+    expect([said(0), said(1), said(2)]).toEqual(["No paper here shows a bill yet.", expect.stringMatching(/^The only bill here is a card that/), expect.stringMatching(/^The only bills here are cards that/)]);
   });
 
   test("the oldest big number is said once it is old, and a small or a fresh one is not", () => {
@@ -106,7 +109,7 @@ describe("the sums", () => {
   test("coming: 45 days, today counts, the past never, and nothing twice", () => {
     const m = all({
       bills: [bill({ t: "Monthly", next: "2026-12-07", amount: 10 }), bill({ t: "Cover", per: "half", next: "2027-01-20", amount: 600 }), bill({ t: "Same", next: "2027-01-12", amount: 75 }), bill({ t: "Dayless" }), bill({ t: "Today", next: today, amount: 5 }), bill({ t: "Paid early", per: "year", next: "2027-01-10", amount: 90 }), bill({ t: "Early too", next: "2027-01-08", day: 8, amount: 20 })],
-      coming: [{ t: "Cover, the new amount", amount: 620, on: "2027-01-22", of: "Cover" }, { t: "The same one", amount: 75, on: "2027-01-12" }, { t: "Gone", amount: 40, on: "2027-01-04" }, { t: "Far", amount: 40, on: "2027-02-19" }, { t: "Last", amount: 40, on: "2027-02-18", holds: true }, { t: "Paid", amount: 90, on: "2027-01-03", of: "Paid early" }, { t: "Paid too", amount: 20, on: "2027-01-03", of: "Early too" }],
+      coming: [{ t: "Cover, the new amount", amount: 620, on: "2027-01-22", of: "Cover" }, { t: "The same one", amount: 75, on: "2027-01-12", of: "Same" }, { t: "Gone", amount: 40, on: "2027-01-04" }, { t: "Far", amount: 40, on: "2027-02-19" }, { t: "Last", amount: 40, on: "2027-02-18", holds: true }, { t: "Paid", amount: 90, on: "2027-01-03", of: "Paid early" }, { t: "Paid too", amount: 20, on: "2027-01-03", of: "Early too" }],
     });
     expect(comingOf(m, today).map((c) => [c.day, c.name])).toEqual([["2027-01-05", "Today"], ["2027-01-07", "Monthly"], ["2027-01-12", "The same one"], ["2027-01-22", "Cover, the new amount"], ["2027-02-05", "Today"], ["2027-02-07", "Monthly"], ["2027-02-08", "Early too"], ["2027-02-12", "Same"], ["2027-02-18", "Last"]]);
     expect(weeksOf(comingOf(m, today), today).map((w) => w.rows.length).reduce((s, n) => s + n)).toBe(9);
@@ -129,6 +132,13 @@ describe("the sums", () => {
     expect([c!.line, c!.when, c!.trend]).toEqual(["about $800", "A guess from Dec 20, 2026", null]);
     expect(owedLine(all({ owed: [a!.d, b!.d, c!.d] }), today)).toBe("$2,700 in all, with a guess in it. The oldest balance is from Oct 1, 2026.");
     expect(owedLine(all({ owed: [a!.d, { ...b!.d, sure: "worked" }] }), today)).toBe("$1,900 in all, part of it worked out. The oldest balance is from Oct 1, 2026.");
+  });
+
+  test("a charge that has gone stands for a bill due within a week of it, and never for the next one", () => {
+    const at = (b: Partial<Bill>, on: string) => comingOf(all({ bills: [bill({ t: "A", ...b })], coming: [{ t: "Paid", amount: 30, on, of: "A" }] }), today).map((c) => c.day);
+    expect(at({ next: today, day: 5 }, "2026-12-21")).toEqual(["2027-01-05", "2027-02-05"]);
+    expect(at({ next: "2027-02-01", per: "half" }, "2026-11-10")).toEqual(["2027-02-01"]);
+    expect([at({ next: "2027-01-10" }, "2027-01-03"), at({ next: "2027-01-10" }, "2027-01-02")]).toEqual([["2027-02-10"], ["2027-01-10", "2027-02-10"]]);
   });
 });
 
@@ -236,9 +246,16 @@ describe("the page", () => {
     const { money: _, ...rest } = life;
     show("part", { ...rest, moneyOff: true });
     expect(screen.queryByTestId("money-off")).toBeNull();
+    // Shut, it names no part of it, as there may be none.
+    expect(text("locked-sums")).toContain("What your papers say about your money is locked");
     await open();
     expect(text("money-off")).toContain("couldn't be used");
     expect(text("part-note")).toBeTruthy();
+    cleanup();
+    show("house", { ...rest, moneyOff: true });
+    expect(text("money-first")).toContain("couldn't be used");
+    act(shut);
+    expect(screen.queryByTestId("money-off")).toBeNull();
   });
 
   test("the strip of boxes stands only over four things or more", async () => {
@@ -276,6 +293,9 @@ describe("the page", () => {
     expect(text("dayless")).toBe("One bill isn't in this, since no paper shows its day.");
     expect(text("coming")).toContain("No paper here names a charge in the next 45 days.");
     expect(screen.queryByTestId("owed")).toBeNull();
+    cleanup();
+    show("part", { ...life, money: all({ bills: [bill({ kind: "debt", holds: true })] }) });
+    expect(text("open-debt")).toBe("Loans and cardsCounted in the bills paid on it");
   });
 });
 

@@ -72,10 +72,22 @@ test("a card that holds other bills is named by its charge, so its payment can't
   expect(at([card({ holds: true })], [due({ holds: true, of: "Zebra card" })])).toBeNull();
   expect(at([card({ holds: true })], [])).toBeNull();
   expect(at([bill()], [due({ holds: true })])).toBeNull(); // a card that is no bill here
-  expect(at([card({ holds: true })], [due({ holds: true, of: "Zebra card" }), due({ t: "Another", holds: true })])).toBeNull();
+  expect(at([card({ holds: true })], [due({ holds: true, of: "Zebra card" }), due({ t: "Another", holds: true })])).toStartWith("coming[1]: of: left out");
   expect(at([card({ holds: true })], [due({ holds: true })])).toStartWith("coming[0]: of: left out");
   expect(at([card()], [due({ holds: true, of: "Zebra card" })])).toStartWith("coming[0]: holds: not as its bill says");
   expect(at([card({ holds: true })], [due({ of: "Zebra card" })])).toStartWith("coming[0]: holds: not as its bill says");
+});
+test("a charge on a bill's own day for its amount must say whose it is, as two bills may share both", () => {
+  const two = [bill({ t: "A", amount: 50, day: 10, next: "2027-01-10" }), bill({ t: "B", amount: 50, day: 10, next: "2027-01-10" })];
+  const at = (o: object, bills: unknown[] = two) => moneyProblem(money({ bills, coming: [{ t: "C", amount: 50, on: "2027-01-10", ...o }] }));
+  for (const on of ["2027-01-10", "2027-02-10", "2029-12-10"]) expect(at({ on })).toStartWith("coming[0]: of: left out");
+  for (const o of [{ of: "B" }, { amount: 50.01 }, { on: "2027-01-11" }]) expect(at(o)).toBeNull();
+  const only = (o: object) => [bill({ amount: 50, next: undefined, day: undefined, ...o })];
+  expect(at({ on: "2027-02-28" }, only({ day: 31 }))).toStartWith("coming[0]: of: left out");
+  expect(at({ on: "2027-07-10" }, only({ next: "2027-01-10", per: "half" }))).toStartWith("coming[0]: of: left out");
+  for (const over of [{ next: "2027-01-10", per: "half" }, {}]) expect(at({ on: "2027-04-10" }, only(over))).toBeNull();
+  // However far apart the two days are, it ends.
+  expect(at({ on: "9999-12-31" }, only({ next: "1971-01-10" }))).toBeNull();
 });
 test("with no room for both, his money goes first and whole, his things stay, and it is said by place", async () => {
   const thing = (i: number, n = 160) => ({ k: `made-up-key-${String(i).padStart(10, "0")}`, t: "Fix the roof", a: "farm", who: "me", when: "week", about: "\u{1F993}".repeat(n) });
