@@ -24,13 +24,13 @@ const fill = (look: Look, id: Top["parts"][number]["id"]) => {
 // said: false on a page where no amount stands even while it is open.
 export function MonthBar({ top, said }: { top: Top; said?: boolean }) {
   const look = useLook();
-  return (
+  return top.parts.length ? (
     <View role="img" aria-label={said ? top.said : top.pay === null ? "Bills in an ordinary month" : "How much of your pay goes to bills"} style={styles.month} testID="month-bar">
       {top.parts.map((p) => (
         <View key={p.id} style={[styles.part, { flexGrow: p.share }, fill(look, p.id)]} testID={`part-${p.id}`} />
       ))}
     </View>
-  );
+  ) : null;
 }
 
 // One row open at a time under a list, its words in place under it.
@@ -126,7 +126,7 @@ function Leaves({ m, today }: { m: Money; today: string }) {
   const look = useLook();
   const [on, tap] = useOne();
   const all = groupsOf(m, today), kinds = all.filter((g) => g.id !== "farm"), farm = all.find((g) => g.id === "farm");
-  return (
+  return all.length ? (
     <View testID="leaves">
       <Head>Leaves every month</Head>
       {m.bills.some((b) => b.per !== "month") ? (
@@ -143,31 +143,29 @@ function Leaves({ m, today }: { m: Money; today: string }) {
         </View>
       ) : null}
     </View>
-  );
+  ) : null;
 }
 
 const TALL = 72;
-// A guess as above. A card that bills are paid on is an outline, as those bills stand on their own days too.
-const drawn = (look: Look, as: Charge["as"]) =>
-  as === "seen" ? { backgroundColor: look.area.money } : { backgroundColor: as === "guess" ? thin(look.area.money, look.bg, 0.3) : "transparent", borderWidth: 1, borderStyle: as === "guess" ? ("dashed" as const) : ("solid" as const), borderColor: look.area.money };
 function Ahead({ m, today }: { m: Money; today: string }) {
   const look = useLook();
   const [shown, setShown] = useState<readonly string[]>(["0"]);
   const list = comingOf(m, today), none = dayless(m, today), last = plusDays(today, AHEAD - 1);
-  const days = Array.from({ length: AHEAD }, (_, i) => list.filter((c) => c.day === plusDays(today, i)));
-  const most = Math.max(...days.map((d) => d.reduce((s, c) => s + c.v, 0)), 1), big = list.reduce((x, c) => (c.v > x.v ? c : x), list[0]!);
+  // A card that bills are paid on is in the list alone: those bills are in the bars on their own days.
+  const sums = list.filter((c) => c.as !== "holds"), days = Array.from({ length: AHEAD }, (_, i) => sums.filter((c) => c.day === plusDays(today, i)));
+  const most = Math.max(...days.map((d) => d.reduce((s, c) => s + c.v, 0)), 1), big = sums.reduce<Charge | null>((x, c) => (x && x.v >= c.v ? x : c), null);
   return (
     <View testID="coming">
       <Head>Coming</Head>
       {list.length ? (
         <>
-          <Say testID="coming-said">{`The biggest in the next ${AHEAD} days is ${big.name}, ${big.line}, on ${longDay(big.day)}.`}</Say>
-          <View {...quiet}>
+          {big ? <Say testID="coming-said">{`The biggest in the next ${AHEAD} days is ${big.name}, ${big.line}, on ${longDay(big.day)}.`}</Say> : null}
+          {big ? <View {...quiet}>
             <View style={[styles.days, { borderColor: look.edge }]}>
               {days.map((d, i) => (
                 <View key={i} style={styles.day}>
                   {d.map((c, n) => (
-                    <View key={n} style={{ height: Math.max(3, (c.v / most) * (TALL - 4)), marginTop: n ? 1 : 0, ...drawn(look, c.as) }} testID={`day-${i}-${c.as}`} />
+                    <View key={n} style={{ height: Math.max(3, (c.v / most) * (TALL - 4)), marginTop: n ? 1 : 0, ...(c.as === "guess" ? { ...guessed(look, look.area.money), borderWidth: 1 } : { backgroundColor: look.area.money }) }} testID={`day-${i}-${c.as}`} />
                   ))}
                 </View>
               ))}
@@ -180,7 +178,7 @@ function Ahead({ m, today }: { m: Money; today: string }) {
                 {short(last, today)}
               </Say>
             </View>
-          </View>
+          </View> : null}
           {weeksOf(list, today).map((w) => {
             const on = shown.includes(w.id), n = `${w.rows.length} ${w.rows.length === 1 ? "charge" : "charges"}`;
             return (
@@ -215,7 +213,7 @@ function Ahead({ m, today }: { m: Money; today: string }) {
       )}
       {none ? (
         <Say as="quiet" color={look.mute} style={styles.under} testID="dayless">
-          {none === 1 ? "One bill isn't in this, since no paper shows its day." : `${none} bills aren't in this, since no paper shows their day.`}
+          {none === 1 ? "One bill isn't in this, since no paper shows when it is next due." : `${none} bills aren't in this, since no paper shows when they are next due.`}
         </Say>
       ) : null}
     </View>
@@ -310,7 +308,7 @@ export function MoneyFirst({ body, today, onPress }: { body?: Body | null; today
     <View testID="money-first">
       <Head>Money</Head>
       {top ? <MonthBar top={top} /> : body?.moneyOff ? <Off /> : null}
-      <OpenRow name="All of money" under={top ? (top.pay === null ? "An ordinary month of bills" : "An ordinary month: bills, then the rest of your pay") : body?.moneyShut ? "What your papers say about your money" : "Bills, days and choices"} last onPress={onPress} testID="has-money" />
+      <OpenRow name="All of money" under={top ? (!top.known ? "No bills to add up yet" : `An ordinary month${top.parts.some((p) => p.id === "rest") ? ": bills, then the rest of your pay" : " of bills"}`) : body?.moneyShut ? "What your papers say about your money" : "Bills, days and choices"} last onPress={onPress} testID="has-money" />
     </View>
   );
 }

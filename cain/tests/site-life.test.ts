@@ -177,6 +177,16 @@ test("from empty: the list goes alone, then with his money, and a wrong one cost
   expect([got.things.length, "money" in got, got.moneyOff]).toEqual([2, false, true]);
   expect(x.told).toHaveLength(1);
   expect(x.told[0]).toContain("money: bills[0]: amount");
+  // Money that is there and nothing is wrong money, never none; only null is none.
+  const before = x.told.length;
+  for (const [i, money] of ["", false, 0].entries()) {
+    x.s.text = file([thing(7), thing(8, `Zebra off ${i}`)], { money });
+    for (let n = 0; n < 2; n++) await x.look(x.life, MIN);
+    const now = await x.open(one);
+    expect([now.things.length, "money" in now, now.moneyOff]).toEqual([2, false, true]);
+  }
+  expect(x.told).toHaveLength(before + 1);
+  expect(x.told.at(-1)).toContain("money: not what his papers tell");
   // A line that is nothing, in any of its lists: his list still goes, with what changed in it.
   for (const k of ["in", "bills", "owed", "coming", "missing"]) {
     x.s.text = file([thing(7), thing(8), thing(9, `Zebra ${k}`)], { money: { ...MONEY, [k]: [null, ...(MONEY as unknown as Record<string, unknown[]>)[k]!, null] } });

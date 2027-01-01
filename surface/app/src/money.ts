@@ -1,6 +1,6 @@
 // His money page in plain values: what leaves each month, what is coming, what he owes, out of what his papers tell
 // (shared/money.ts). Every number here is one of theirs or a sum of them. What nobody has seen says "about".
-import { type Bill, type Coming, type Debt, type Kind, type Money, nextDue, PER, type Pay } from "../../shared/money";
+import { type Bill, type Coming, type Debt, type Kind, daysTo as days, type Money, nextDue, PER, type Pay, turnOf } from "../../shared/money";
 import { daySpan, longDay, monthShort, plusDays } from "./calendar";
 
 export const AHEAD = 45; // days of Coming
@@ -15,7 +15,6 @@ const sum = (list: readonly number[]) => Math.round(list.reduce((s, v) => s + v,
 export const round = (v: number) => `$${Math.round(v).toLocaleString("en-US")}`;
 export const exact = (v: number) => `$${v.toLocaleString("en-US", { minimumFractionDigits: Number.isInteger(v) ? 0 : 2, maximumFractionDigits: 2 })}`;
 const about = (sure: Bill["sure"], words: string) => (sure === "guess" ? `about ${words}` : words);
-const days = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
 // "Jan 9", with the year when it isn't this one.
 export const short = (day: string, today: string) => `${monthShort(day)} ${Number(day.slice(8))}${day.slice(0, 4) === today.slice(0, 4) ? "" : `, ${day.slice(0, 4)}`}`;
 const monthYear = (month: string) => `${new Date(`${month}-01T12:00:00Z`).toLocaleDateString("en-US", { month: "long", timeZone: "UTC" })} ${month.slice(0, 4)}`;
@@ -36,24 +35,35 @@ export interface Top {
 export function topOf(m: Money, today: string): Top {
   const bills = m.bills.filter(counted), of = (f: (b: Bill) => boolean) => sum(bills.filter(f).map(perMonth));
   const pay = m.in.length ? sum(m.in.map(perMonth)) : null;
-  const known = of(() => true), guessed = of(guess), rest = pay === null ? 0 : Math.max(0, pay - known), all = Math.max(pay ?? 0, known) || 1;
+  const known = of(() => true), guessed = of(guess), rest = pay === null || !known ? 0 : Math.max(0, pay - known), all = Math.max(pay ?? 0, known) || 1;
   const parts = ([["bills", "Bills", of((b) => !b.farm && !guess(b))], ["guess", "Guessed bills", of((b) => !b.farm && guess(b))], ["farm", "The farm", of((b) => !!b.farm && !guess(b))], ["farm-guess", "The farm, guessed", of((b) => !!b.farm && guess(b))], ["rest", "The rest", rest]] as const)
-    .filter(([, , v]) => v > 0).map(([id, name, v]) => ({ id, name, v, share: v / all, line: about(id.endsWith("guess") ? "guess" : "seen", round(v)) }));
+    .filter(([, , v]) => v > 0).map(([id, name, v]) => ({ id, name, v, share: v / all, line: about(id.endsWith("guess") || (id === "rest" && guessed) ? "guess" : "seen", round(v)) }));
   // Big: a tenth of the whole. Old: past its own turn by more than a month.
   const [oldest] = [...m.in, ...bills].filter((p) => perMonth(p) >= all / 10 && days(p.seen, today) > PER[p.per] * 31 + 31).sort((x, y) => x.seen.localeCompare(y.seen));
   const over = pay !== null && known > pay, to = `goes to bills${guessed ? `, ${round(guessed)} of it guessed` : ""}.`;
   return {
     pay, known, parts, notes: m.in.flatMap((p) => p.note ?? []),
-    title: !known ? "What your papers say about your money" : pay === null ? "Your bills, month by month" : over ? "Bills come to more than your pay" : `Bills take about ${Math.max(1, Math.round((known / pay) * 100))}% of your pay`,
+    title: !known ? "What your papers say about your money" : pay === null ? "Your bills, month by month" : over ? `${known - guessed > pay ? "Bills" : "With the guesses, bills"} come to more than your pay` : `Bills take about ${Math.max(1, Math.round((known / pay) * 100))}% of your pay`,
     said: !known ? m.bills.length ? `The only ${m.bills.length > 1 ? "bills here are cards" : "bill here is a card"} that other bills are paid with, so there is no month to add up yet.` : "No paper here shows a bill yet." : pay === null ? `About ${round(known)} ${to} No paper here shows your pay.` : over ? `About ${round(known)} ${to} That is more than the ${round(pay)} you take home.` : `About ${round(known)} of the ${round(pay)} you take home ${to}`,
-    old: oldest ? `${oldest.t} is a big part of this, and was last seen ${short(oldest.seen, today)}.` : null,
+    old: oldest ? `${oldest.t} is a big part of this, and ${"sure" in oldest && oldest.sure === "guess" ? "is a guess from" : "was last seen"} ${short(oldest.seen, today)}.` : null,
   };
 }
 
+// When a bill leaves from today to `last`: a turn a charge stands for (shared/money.ts) is that charge, on its own day, and
+// every other is the bill itself. So each turn is there once, whether its charge came early, late or not at all.
+function leaves(m: Money, b: Bill, today: string, last: string): { day: string; c?: Coming }[] {
+  const named = m.coming.filter((c) => c.of === b.t), paid = named.map((c) => turnOf(b, c.on));
+  const out: { day: string; c?: Coming }[] = named.map((c) => ({ day: c.on, c })).filter((x) => x.day >= today && x.day <= last);
+  for (let n = 0, day = nextDue(b, today); day && day <= last; day = nextDue(b, today, ++n)) if (!paid.includes(day)) out.push({ day });
+  return out.sort((x, y) => x.day.localeCompare(y.day));
+}
+// The next of them, however far: of one turn more than it has charges, one is its own.
+const nextOf = (m: Money, b: Bill, today: string) => leaves(m, b, today, nextDue(b, today, m.coming.filter((c) => c.of === b.t).length) ?? "9999")[0]?.day ?? null;
+
 export interface Row { b: Bill; name: string; line: string; facts: string[] }
 export interface Group { id: string; name: string; v: number; share: number; guess: number; rows: Row[]; small: { name: string; line: string; rows: Row[] } | null }
-function rowOf(b: Bill, today: string): Row {
-  const next = nextDue(b, today), v = about(b.sure, `${exact(b.amount)} ${EVERY[b.per]}`);
+function rowOf(m: Money, b: Bill, today: string): Row {
+  const next = nextOf(m, b, today), v = about(b.sure, `${exact(b.amount)} ${EVERY[b.per]}`);
   return {
     b, name: b.t, line: v,
     facts: [
@@ -68,7 +78,7 @@ function rowOf(b: Bill, today: string): Row {
 const most = (x: Row, y: Row) => perMonth(y.b) - perMonth(x.b);
 export function groupsOf(m: Money, today: string): Group[] {
   const make = (id: string, name: string, bills: Bill[]): Group => {
-    const rows = bills.map((b) => rowOf(b, today)).sort(most), tiny = id === "subscriptions" ? rows.filter((r) => counted(r.b) && perMonth(r.b) < SMALL) : [];
+    const rows = bills.map((b) => rowOf(m, b, today)).sort(most), tiny = id === "subscriptions" ? rows.filter((r) => counted(r.b) && perMonth(r.b) < SMALL) : [];
     const fold = tiny.length > 2;
     return {
       id, name, v: sum(bills.filter(counted).map(perMonth)), share: 0, guess: sum(bills.filter((b) => counted(b) && guess(b)).map(perMonth)), rows: fold ? rows.filter((r) => !tiny.includes(r)) : rows,
@@ -82,28 +92,17 @@ export function groupsOf(m: Money, today: string): Group[] {
 
 const CARD = "Other bills here are paid with this card";
 export interface Charge { day: string; name: string; v: number; line: string; under: string | null; as: "seen" | "guess" | "holds" }
-// What is coming, by day: each bill on its days, and what the file names by itself in its bill's place, so nothing is there twice.
+// What is coming, by day: each bill on its turns, and what is no bill of his.
 export function comingOf(m: Money, today: string): Charge[] {
   const last = plusDays(today, AHEAD - 1);
-  const due = m.bills.flatMap((b) => {
-    const out: { b: Bill; day: string }[] = [];
-    for (let n = 0, day = nextDue(b, today); day && day <= last; day = nextDue(b, today, ++n)) out.push({ b, day });
-    return out;
-  });
-  // One named for a day now gone counts too: a bill paid early isn't due again on its own day. That reaches a week, as a payment
-  // is sent a few days ahead and not more, and one from longer ago paid the turn before.
-  const same = (c: Coming, x: { b: Bill; day: string }) => c.of === x.b.t && Math.abs(days(c.on, x.day)) <= (c.on < today ? 7 : PER[x.b.per] * 15);
-  for (const c of m.coming) {
-    const near = due.filter((x) => same(c, x)).sort((x, y) => Math.abs(days(c.on, x.day)) - Math.abs(days(c.on, y.day)))[0];
-    if (near) due.splice(due.indexOf(near), 1);
-  }
+  const named = (c: Coming): Charge => ({ day: c.on, name: c.t, v: c.amount, line: exact(c.amount), under: c.holds ? CARD : null, as: c.holds ? "holds" : "seen" });
   return [
-    ...due.map(({ b, day }) => ({ day, name: b.t, v: b.amount, line: about(b.sure, exact(b.amount)), under: b.holds ? CARD : b.per === "month" ? null : { quarter: "Every three months", half: "Every six months", year: "Once a year" }[b.per], as: b.holds ? "holds" as const : guess(b) ? "guess" as const : "seen" as const })),
-    ...m.coming.filter((c) => c.on >= today && c.on <= last).map((c) => ({ day: c.on, name: c.t, v: c.amount, line: exact(c.amount), under: c.holds ? CARD : null, as: c.holds ? "holds" as const : "seen" as const })),
+    ...m.bills.flatMap((b) => leaves(m, b, today, last).map(({ day, c }): Charge => (c ? named(c) : { day, name: b.t, v: b.amount, line: about(b.sure, exact(b.amount)), under: b.holds ? CARD : b.per === "month" ? null : { quarter: "Every three months", half: "Every six months", year: "Once a year" }[b.per], as: b.holds ? "holds" : guess(b) ? "guess" : "seen" }))),
+    ...m.coming.filter((c) => c.own && c.on >= today && c.on <= last).map(named),
   ].sort((x, y) => x.day.localeCompare(y.day) || y.v - x.v);
 }
-// How many bills can't be in Coming, since no paper shows their day.
-export const dayless = (m: Money, today: string) => m.bills.filter((b) => !nextDue(b, today) && !m.coming.some((c) => c.of === b.t && c.on >= today)).length;
+// How many bills can't be in Coming, since no paper tells when they are next due.
+export const dayless = (m: Money, today: string) => m.bills.filter((b) => !nextOf(m, b, today)).length;
 export interface Week { id: string; name: string; rows: Charge[] }
 export const weeksOf = (list: readonly Charge[], today: string): Week[] =>
   Array.from({ length: Math.ceil(AHEAD / 7) }, (_, i) => {
