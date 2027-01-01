@@ -41,8 +41,8 @@ import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, Unread, useNow } from "./data";
 import { clearDevice, dropCalendar, getOptions, keepCalendar, loadDevice, nextStore, saveDevice, setUp as setUpDevice, SetUpError, whereIs, withBox, type StoredDevice } from "./device";
 import { HouseContext, useHouseLive } from "./house-live";
-import { ActsContext, useActsLive } from "./acts";
-import { ActKeep, forgetActs, TOLD_KEY, webLocks } from "./act-keep";
+import { ActsContext, passOn, useActsLive } from "./acts";
+import { forgetActs, TOLD_KEY, webLocks } from "./act-keep";
 import { LifeContext, useLifeLive } from "./life-live";
 import { prove, type Holder } from "./lock";
 import { forgetSeen, OwedContext, useOwedLive } from "./owed-live";
@@ -417,9 +417,9 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       return;
     }
     // His taps are kept under this device's own keys, so they go over first: once the new one is taken up, nothing opens them.
-    const keep = (d: StoredDevice | null) => d?.box && new ActKeep({ ls: env.ls, sender: { id: d.id, key: d.pair.privateKey, box: d.box }, inbox: () => null, post: async () => ({ ok: false, failure: "other" }), list: () => null, now: () => Date.now(), locks: webLocks() });
-    const [from, to] = [keep(deviceRef.current), keep(next)];
-    const given = from && to && next.id !== deviceRef.current?.id ? from.give(to).catch(() => noop) : Promise.resolve(noop);
+    const as = (d: StoredDevice | null) => d?.box && { id: d.id, key: d.pair.privateKey, box: d.box };
+    const [from, to] = [as(deviceRef.current), as(next)];
+    const given = from && to && from.id !== to.id ? passOn(env.ls, from, to).catch(() => noop) : Promise.resolve(noop);
     void given.then(async (drop) => {
       const d = await env.store.next?.take(next.id);
       if (!d) return;
