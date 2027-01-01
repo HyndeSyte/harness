@@ -225,13 +225,15 @@ function thingProblem(t: unknown, last: string): string | null {
 const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/['\u2018\u2019]/g, "").replace(/[\p{P}\s]+/gu, " ").trim();
 /** Whether two lines say the same, word for word: only case and punctuation may differ. Two with no word don't. */
 export const saysSame = (a: string | undefined, b: string | undefined): boolean => bare(a) !== "" && bare(a) === bare(b);
-const stepOn = (t: Pick<Thing, "steps" | "end">) => (t.end === undefined && Array.isArray(t.steps) ? t.steps.find((s) => s?.s === "now") : undefined);
-/** Whose move a thing is. The step that is on says so, unless the thing's next step is another one: then the thing does. One
- *  said to be Cain's whose only move written down is his part in it (`mine`) is his: nothing says Cain has any other. */
+const stepOn = (t: Pick<Thing, "steps" | "end">) => (t.end == null && Array.isArray(t.steps) ? t.steps.find((s) => s?.s === "now") : undefined);
+/** Whose move a thing is: the first of these that answers. A field left out and one that is null are the same. */
 export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end"> & { mine?: string }): Thing["who"] {
-  const on = stepOn(t);
-  if (on?.who && (t.next === undefined || saysSame(t.next, on.t))) return on.who;
-  return t.who === "cain" && t.mine !== undefined && (t.next === undefined || saysSame(t.next, t.mine)) ? "me" : t.who;
+  const on = stepOn(t), move = t.next ?? on?.t, { mine } = t;
+  if (t.end != null) return t.who; // it has ended: whose it was
+  if (on?.who && (t.next == null || saysSame(t.next, on.t))) return on.who; // the step on names him, and no other is next
+  if (t.who !== "cain") return t.who; // said to be his, or to wait on somebody
+  if (move != null && !saysSame(move, mine ?? undefined)) return "cain"; // a move is written, and it isn't his part
+  return mine != null ? "me" : "cain"; // his part is the only move written
 }
 const trackless = (t: unknown): unknown => pick(t, THING_FIELDS.filter((f) => f !== "steps"));
 const knownDuty = (d: unknown) => pick(d, Object.keys(DUTY));

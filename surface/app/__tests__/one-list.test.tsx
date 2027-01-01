@@ -79,6 +79,33 @@ test("Cain's corner says what he is moving by his own step, never by the part th
   fireEvent.click(screen.getByTestId("list-d"));
   expect(text("thing-sheet")).toMatch(/Yours, laterBe there for it.*Cain's next stepRing the mill/);
 });
+test("an older row and what his list says of it are one row in all, the same number on Today, Needs you and Cain's corner", async () => {
+  const b = THINGS[1];
+  const ties: [string, Thing[], number][] = [
+    ["open", [b], 1],
+    ["ended", [{ ...b, end: "done", ended: "2027-01-04" }], 1],
+    ["set aside", [{ ...b, when: "later" }], 0],
+    ["set aside to a day", [{ ...b, when: "later", back: "2027-02-01" }], 0],
+    ["Cain's", [{ ...b, who: "cain" }], 1],
+    ["in Health", [{ ...b, a: "health" }], 1],
+    ["none", [], 1],
+  ];
+  const said = (of: Thing[]) => {
+    mockLive = { ...mockLive, body: { ...mockLive.body!, things: [thing("a"), thing("z"), ...of] } };
+    return numbers().slice(0, 3);
+  };
+  const look = () => ties.map(([name, of]) => [name, [false, true].map((short) => ((mockShort = short), said(of)))]);
+  const due = ties.map(([name, , n]) => [name, Array(2).fill(Array(3).fill(n ? "Three" : "Two"))]);
+  expect(look()).toEqual(due);
+  await act(() => unlock(async () => true));
+  expect(look()).toEqual(due);
+});
+test("the locked box says how many of the rows it is for, while others are in sight", () => {
+  mockLive.body!.things = [thing("a")];
+  draw(<NeedsYou />);
+  expect(text("finding")).toMatch(/Two things need you/);
+  expect(text("private-ask")).toMatch(/^One of these is locked/);
+});
 test("with no list on this device the older rows are still what needs him", () => {
   mockLive = { ...mockLive, state: "off", body: null };
   draw(<NeedsYou />);

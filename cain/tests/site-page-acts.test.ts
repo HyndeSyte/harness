@@ -17,12 +17,14 @@ import { SiteActs } from "../rootfs/opt/cain/link/act";
 import { asSent, keyOf, listOf, SiteLife } from "../rootfs/opt/cain/link/life";
 import { SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
 import { cycle } from "../rootfs/opt/cain/record/main";
-import { stamped } from "../rootfs/opt/cain/record/marks";
+import { stamped as stampedOver } from "../rootfs/opt/cain/record/marks";
 import { WHO as HOME_WHO } from "../rootfs/opt/cain/surface/shared/life";
 import { deviceIdOf } from "../rootfs/opt/cain/surface/shared/answer";
 import { fromBase64, toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
 import { PENDING, T0, rig } from "./rig";
+// A mark set over what the file keeps: a field that is undefined here is none there.
+const stamped: typeof stampedOver = (t) => stampedOver(JSON.parse(JSON.stringify(t)));
 
 const P = "state/PENDING.md", L = "state/later.md", F = "state/life.json", MIN = 60_000, DAY = 24 * 60 * MIN;
 const LATER = "# Later\n\n| Id | Area | Title | Asked | Written |\n|---|---|---|---|---|\n| L001 | farm | Paint the shed |  | 2026-10-01 |\n";
@@ -214,7 +216,7 @@ describe("from the page's own code to Cain's, and back", () => {
 
   test("a step he gives Cain is Cain's, page and home alike, and so is the list sent after it; undo makes it his again", async () => {
     const steps = [{ t: "Buy the wire", s: "done" }, { t: "Walk the line", s: "now", who: "me" }, { t: "String it", s: "later" }];
-    const t = await world([...THINGS.slice(0, 2), stamped({ ...THINGS[2], can: "Walk it", mine: undefined, steps }), THINGS[3]]), page = t.open(), old = t.all(), k = t.thing("N8").k;
+    const { mine: _, ...whole } = THINGS[2] as Thing, t = await world([...THINGS.slice(0, 2), stamped({ ...whole, can: "Walk it", steps }), THINGS[3]]), page = t.open(), old = t.all(), k = t.thing("N8").k;
     const laid = () => overlaid(old.things, page.list(), old).find((x) => x.k === k)!;
     const did = await t.tap(page, { act: "take" }, "N8"), his = [steps[0], { ...steps[1], who: "cain" }, steps[2]];
     expect(did.state).toBe("applied");
