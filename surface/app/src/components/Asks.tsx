@@ -20,6 +20,7 @@ import { NeedRow } from "./Need";
 import { Note } from "./NoList";
 import { OpenRow, Page, useContent } from "./Page";
 import { MoreCard, NeedCard, WaitCard } from "./Parts";
+import { isShut } from "../sums";
 import { Say } from "./Say";
 import { reloadPage } from "./Screen";
 
@@ -77,7 +78,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
       {few.map((n, i) => (
         <NeedRow key={n.id} need={n} now={now} open={goNeed(n)} thing={things?.find((t) => n.from === "thing" && t.k === n.ref)} today={today} last={i === few.length - 1 && !rest && !wait} />
       ))}
-      {open || shut ? null : <LockedRows n={few.filter((n) => n.from === "private" || things?.some((t) => t.k === n.ref && t.cut)).length} />}
+      {open || shut ? null : <LockedRows n={few.filter((n) => n.from === "private" || things?.some((t) => t.k === n.ref && isShut(t))).length} />}
       {wait ? <OpenRow name={wait} last onPress={() => router.push("/load")} testID="can-wait" /> : null}
       {rest > 0 ? <OpenRow name={rest === more ? shareLine(more, things ? count : total) : `${rest} more`} label={rest === more ? shareLine(more, things ? count : total) : `${rest} more that need you`} last onPress={() => router.push("/needs-you")} testID="show-all" /> : null}
     </View>

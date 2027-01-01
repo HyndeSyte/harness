@@ -17,6 +17,7 @@ import { useBoard } from "./data";
 import { tap } from "./haptics";
 import { isHeld } from "./lock";
 import { useLook } from "./look";
+import { sheetDown, sheetUp } from "./sheet-back";
 import type { Board, Item } from "./snapshot";
 import { send as sendToCain } from "./talk";
 import { GUTTER, RADII, isWide, sideOf, useTheme } from "./theme";
@@ -33,7 +34,7 @@ interface SheetApi {
   openTalk: (item: Item | null, prefill?: string) => void;
   openEvent: (event: { k: string }) => void;
   openThing: (thing: { k: string }) => void;
-  close: () => void;
+  close: (then?: () => void) => void; // then: where he goes from it
 }
 
 const Ctx = createContext<SheetApi>({ open: false, openItem: () => {}, openTalk: () => {}, openEvent: () => {}, openThing: () => {}, close: () => {} });
@@ -89,10 +90,19 @@ export function SheetProvider({ children }: { children: ReactNode }) {
     opener.current = null;
     if (el && typeof el.focus === "function") el.focus({ preventScroll: true });
   }, [isOpen]);
-  const close = useCallback(() => {
+  const close = useCallback((then?: () => void) => {
     upId.current = null;
     setUp((u) => u && { ...u, leaving: true });
+    sheetDown(then);
   }, []);
+  const shut = useCallback(() => close(), [close]);
+  // Back closes it. However else it went, its entry in the history goes too.
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    if (isOpen) sheetUp(shut);
+    else sheetDown();
+  }, [isOpen, shut]);
+  useEffect(() => (Platform.OS === "web" ? () => sheetDown() : undefined), []);
   // From an item's detail to the message about it: new words in the sheet that is already up.
   const talkAbout = useCallback((item: Item) => setUp((u) => u && { ...u, sheet: { kind: "talk", item } }), []);
   // The item left the board, or the days went: nothing is left to show, so the sheet goes at once.
@@ -120,7 +130,7 @@ export function SheetProvider({ children }: { children: ReactNode }) {
     <Ctx.Provider value={api}>
       {children}
       {up && state && !gone ? (
-        <Host key={up.id} id={up.id} leaving={!!up.leaving} onGone={closed} onClose={close} dialogKey={state.kind} fresh={state.kind === "thing"}>
+        <Host key={up.id} id={up.id} leaving={!!up.leaving} onGone={closed} onClose={shut} dialogKey={state.kind} fresh={state.kind === "thing"}>
           {state.kind === "talk" ? (
             <Behind held={talkHeld}>{() => <TalkSheet item={state.item} prefill={typed.current ?? state.prefill} onText={onText} onSend={onSend} />}</Behind>
           ) : state.kind === "event" ? (

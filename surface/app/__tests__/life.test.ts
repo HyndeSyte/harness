@@ -174,8 +174,8 @@ describe("what needs him today", () => {
     // Gone by with its last day still to come: the row says both, so the one ahead isn't lost.
     // The other way round: its last day gone by hides no safe day still ahead, which comes first. With none ahead, the latest.
     expect(at({ by: "2027-03-01" })).toEqual(["2027-03-01", "Decide by Friday / Was due March 1. Still open.", "Decide by Friday. Was due March 1. Still open."]);
-    expect(at({ by: "2027-03-01", choice: { ...choice, safe: "2027-03-08" } })[1]).toBe("The last safe day was Monday / Was due March 1. Still open.");
-    expect(at({ by: "2027-03-30", choice: { ...choice, safe: "2027-03-01" } })).toEqual(["2027-03-01", "The last safe day was March 1 / Due March 30", "The last safe day was March 1. Due March 30"]);
+    expect(at({ by: "2027-03-01", choice: { ...choice, safe: "2027-03-08" } })[1]).toBe("Your answer was due Monday / Was due March 1. Still open.");
+    expect(at({ by: "2027-03-30", choice: { ...choice, safe: "2027-03-01" } })).toEqual(["2027-03-01", "Your answer was due March 1 / Due March 30", "Your answer was due March 1. Due March 30"]);
     // None of them will do, or ended: only its own last day is left.
     expect(at({ by: "2027-03-30", told: true })).toEqual(["2027-03-30", "Due March 30", "Due March 30"]);
     expect(at({ end: "done" })[0]).toBeNull();

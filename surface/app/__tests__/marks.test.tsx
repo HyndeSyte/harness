@@ -66,7 +66,7 @@ import { TapBar } from "../src/components/Acts";
 import { TapTrouble } from "../src/components/TapTrouble";
 import { ThingSheet } from "../src/components/Thing";
 import { SheetProvider } from "../src/sheet";
-import { hidden, isBlind } from "../src/sums";
+import { hidden, isBlind, isShut } from "../src/sums";
 import { ToastProvider } from "../src/toast";
 
 // One of each place a thing can stand in, for each mark and in three parts of life.
@@ -193,7 +193,6 @@ test("Today, Load, Plan and the house page stay short after it opened, and so do
     unfold();
     if (has("read-out")) fireEvent.click(screen.getByTestId("read-out"));
     expect([path, near(given(), SECRET)]).toEqual([path, undefined]);
-    if (path !== "/taps") expect(given()).toContain("Open it for the rest");
     expect(has("thing-acts")).toBe(false);
   }
   const said = mockSaid.mock.calls[0][0];
@@ -241,7 +240,7 @@ test("Today counts the same on one list, shut and open: what is short still coun
     const locked = text("locked-rows");
     expect(screen.getAllByTestId("unlock")).toHaveLength(1);
     await open();
-    const whole = plain.filter((id) => !text(id).includes("Open it for the rest")).length;
+    const whole = plain.filter((id) => !isShut(hidden(life.things.find((t) => `need-thing-${t.k}` === id)!))).length;
     expect(locked).toMatch(new RegExp(`^${cap(word(rows.length - whole))} of these (is|are) locked`));
     expect([said(), has("locked-rows")]).toEqual([head, false]);
   }
@@ -320,7 +319,7 @@ test("a locked row has no line that says it is locked: each list page says it on
     await show(page, path, id);
     unfold();
     expect([path, screen.queryAllByTestId("unlock").length]).toEqual([path, 1]);
-    expect([path, given().match(/Open it for the rest|(rest|this|these) (is|are) locked/g)?.length]).toEqual([path, 1]);
+    expect([path, given().match(/Open it for|(rest|this|these) (is|are) locked/g)?.length]).toEqual([path, 1]);
     await open();
     expect([path, has("unlock")]).toEqual([path, false]);
   }

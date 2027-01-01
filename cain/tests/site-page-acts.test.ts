@@ -214,7 +214,7 @@ describe("from the page's own code to Cain's, and back", () => {
 
   test("a step he gives Cain is Cain's, page and home alike, and so is the list sent after it; undo makes it his again", async () => {
     const steps = [{ t: "Buy the wire", s: "done" }, { t: "Walk the line", s: "now", who: "me" }, { t: "String it", s: "later" }];
-    const t = await world([...THINGS.slice(0, 2), stamped({ ...THINGS[2], can: "Walk it", steps }), THINGS[3]]), page = t.open(), old = t.all(), k = t.thing("N8").k;
+    const t = await world([...THINGS.slice(0, 2), stamped({ ...THINGS[2], can: "Walk it", mine: undefined, steps }), THINGS[3]]), page = t.open(), old = t.all(), k = t.thing("N8").k;
     const laid = () => overlaid(old.things, page.list(), old).find((x) => x.k === k)!;
     const did = await t.tap(page, { act: "take" }, "N8"), his = [steps[0], { ...steps[1], who: "cain" }, steps[2]];
     expect(did.state).toBe("applied");

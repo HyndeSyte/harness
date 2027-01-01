@@ -107,8 +107,7 @@ export function ThingSheet({ k }: { k: string }) {
           under="See the options side by side"
           last
           onPress={() => {
-            close();
-            router.push(`/decide/${k}`);
+            close(() => router.push(`/decide/${k}`));
           }}
           testID="thing-choose"
         />
@@ -118,8 +117,7 @@ export function ThingSheet({ k }: { k: string }) {
           name={`All of ${AREA_NAMES[t.a]}`}
           last
           onPress={() => {
-            close();
-            router.push(whole);
+            close(() => router.push(whole));
           }}
           testID="thing-part"
         />

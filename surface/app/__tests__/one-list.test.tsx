@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Life, Thing } from "../../shared/life";
@@ -84,4 +84,29 @@ test("with no list on this device the older rows are still what needs him", () =
   draw(<NeedsYou />);
   expect(text("needs-you")).toMatch(/needs? you/);
   expect(screen.queryByTestId("can-wait")).toBeNull();
+});
+test("Today says a danger first, shut and open; one that isn't his move is under it, uncounted, and opens the thing", async () => {
+  const things = [thing("b", { a: "home" }), thing("a", { danger: true, when: "later", next: "Hang it" }), thing("c", { who: "cain", danger: true, next: "Ring the mill" })];
+  mockLive = { ...mockLive, body: { ...mockLive.body!, things } };
+  for (const short of [true, false]) {
+    mockShort = short;
+    draw(<Today />);
+    expect(text("needs")).toMatch(
+      short
+        ? /^Something for the farmSomeone could get hurtSomething for the houseSomeone could get hurtSomething for the farmCain has itThree of these are locked/
+        : /^Thing aSomeone could get hurt.*Thing b.*Someone could get hurtThing cCain has it/,
+    );
+    fireEvent.click(screen.getByTestId("risk-c"));
+    expect(screen.getByTestId("thing-sheet")).toBeTruthy();
+    cleanup();
+  }
+});
+test("the phone's Back closes an open sheet, and the page under it stays", async () => {
+  draw(<NeedsYou />);
+  fireEvent.click(screen.getByTestId("need-thing-a"));
+  expect(screen.getByTestId("thing-sheet")).toBeTruthy();
+  await waitFor(() => expect(window.history.state?.sheet).toBeTruthy()); // the last test's sheet may still be on its way out
+  window.history.back();
+  await waitFor(() => expect(screen.queryByTestId("thing-sheet")).toBeNull());
+  expect(screen.getByTestId("need-thing-a")).toBeTruthy();
 });

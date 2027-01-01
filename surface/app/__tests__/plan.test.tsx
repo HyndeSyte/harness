@@ -127,7 +127,7 @@ test("a locked row is its name and its day, and one block under them counts the 
   const life = makeLife(mockAt);
   const made = (i: number, over: Partial<Thing>): Thing => ({ k: `row-${i}`, t: `Row ${i}`, a: "farm", who: "me", when: "week", by: `2027-01-${20 + i}`, ...over });
   const health = made(9, { a: "health", by: "2027-01-19" });
-  show({}, { body: { ...life, things: [made(0, { shows: "all" }), made(1, { shows: "name" }), made(2, {}), made(3, {}), made(4, { shows: "name", by: undefined, when: "parked", back: "2027-01-25" }), health].map((t) => hidden(t)) } });
+  show({}, { body: { ...life, things: [made(0, { shows: "all" }), made(1, { shows: "name", next: "Call" }), made(2, {}), made(3, {}), made(4, { shows: "name", next: "Call", by: undefined, when: "parked", back: "2027-01-25" }), health].map((t) => hidden(t)) } });
   expect(text("last-0")).toMatch(/^Row 0Yours/);
   expect(text("last-1")).toMatch(/^Row 1January 21$/);
   expect(text("last-2")).toMatch(/^Something for the farmJanuary 22$/);

@@ -21,11 +21,11 @@ export interface One extends Thing {
   told?: true; // he said none of its choices would do, and nothing has changed since: it is Cain's move (src/life-now.ts)
   cut?: Cut; // most of it was left out before a screen got it (src/sums.ts)
   big?: true; // with cut only: it has steps, which are held back. A yes or no
+  bare?: true; // with cut only: nothing more is held of it than is shown
   decideBy?: string; // with cut only: the last day its choice is safe, a day and never words
 }
 // Said on every short row, so it never passes for the whole. open: the lock is, but this page never shows the rest.
 export type Cut = "shut" | "open";
-export const restLine = (t: { cut?: Cut }): string | null => (t.cut === "open" ? "Open it for the rest" : null);
 
 const LAST = "9999-12-31";
 
@@ -64,9 +64,13 @@ export function dueLine(t: Thing, today: string): string | null {
   if (t.by < today) return `${t.guess ? "Was guessed for" : "Was due"} ${day}. Still open.`;
   return t.guess ? `Around ${day}, a guess` : `Due ${day}`;
 }
-// A choice's safe day. Where what it asks is locked, the day alone.
-const safeLine = (t: One, safe: string, today: string) =>
-  t.cut === "shut" ? (safe < today ? `Was ${onDay(safe, today)}` : Cap(onDay(safe, today))) : `${safe < today ? "The last safe day was" : "Decide by"} ${onDay(safe, today)}`;
+// A choice's safe day. Where what it asks is locked, the day alone. Once it has passed, whose day that was: his to answer by,
+// or Cain's to have asked him by.
+export function safeLine(t: One, safe: string, today: string, ahead = "Decide by"): string {
+  const day = onDay(safe, today), locked = t.cut === "shut";
+  if (safe >= today) return locked ? Cap(day) : `${ahead} ${day}`;
+  return `${locked ? "Was due" : holder(t) === "cain" ? "Cain was to ask you by" : "Your answer was due"} ${day}`;
+}
 // The day that binds, in words, then its own last day when that is another. A choice's day says what to do by it, and is named
 // too where it is the next one with its own last day gone by.
 export function dayLines(t: One, today: string): string[] {
@@ -76,6 +80,9 @@ export function dayLines(t: One, today: string): string[] {
 }
 // In a row, where there is room for one. One gone by leaves room for the next, which is still to come.
 export const bindLine = (t: One, today: string): string | null => dayLines(t, today).slice(0, (bindDay(t) ?? today) < today ? 2 : 1).join(". ") || null;
+// Said first, in the same few words shut and open: they name nothing of it.
+const DANGER = "Someone could get hurt";
+export const dangerLine = (t: One): string | null => (t.danger && !t.end ? DANGER : null);
 // Only for a thing that is aside. Any other has no such line.
 export const backLine = (t: One, today: string) => (!isAside(t, today) ? null : t.back ? `Back ${onDay(t.back, today)}` : "No date yet");
 // Right after his tap: he did his part, and Cain hasn't read it yet.
@@ -99,7 +106,8 @@ export type Turn = "his" | "cain" | "waits" | "still";
 export const turnOf = (t: One, today: string): Turn => (t.end || isAside(t, today) ? "still" : ({ wait: "waits", cain: "cain", me: "his" } as const)[holder(t)]);
 export const turnLine = (t: One, today: string) => ({ his: "Your move", cain: t.told || unwritten(t.next) ? ON_CAIN : "Cain has it", waits: `Waiting on ${t.whom ?? "someone else"}`, still: moveLine(t, today) })[turnOf(t, today)];
 export const movedLine = (t: One, today: string) => (t.moved ? `Last moved ${onDay(t.moved, today)}` : null);
-export const stepNote = (s: Step, today: string) => [s.on && Cap(onDay(s.on, today)), s.note].filter(Boolean).join(". ") || null;
+// A day of a step that isn't done and has passed is said as passed, never as one to come.
+export const stepNote = (s: Step, today: string) => [s.on && (s.s !== "done" && s.on < today ? `Was due ${onDay(s.on, today)}` : Cap(onDay(s.on, today))), s.note].filter(Boolean).join(". ") || null;
 // Where it stands in its steps, in words: seen beside the bar, and heard.
 export const placeSay = (t: One, i = (t.steps ?? []).findIndex((s) => s.s === "now")) => (i < 0 ? "Every step is done" : `Step ${i + 1} of ${t.steps!.length}`);
 // What comes next. When it is his, that is what his next step says; the step's own words may be about the whole of it.
@@ -233,7 +241,7 @@ export const thingLine = (t: One, today: string, moveSaid = false): string | nul
   // What Cain has says his step, never the part in it that is for later.
   const step = who === "cain" ? (unwritten(t.next) ? ON_CAIN : t.next) : (t.mine ?? t.next ?? (t.choice ? "Yours to choose" : null));
   const move = moveSaid ? null : t.end || isAside(t, today) || who === "wait" ? moveLine(t, today) : t.told && t.cut !== "shut" ? "You said none of these" : step;
-  return [move, t.end ? null : bindLine(t, today), restLine(t)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
+  return [dangerLine(t), move, t.end ? null : bindLine(t, today)].filter(Boolean).map((l) => l!.replace(/\.$/, "")).join(". ") || null;
 };
 // Set aside, with a day to come back first and the ones without under one heading that says so.
 export const hasBack = (t: One, today: string) => !!t.back && isAside(t, today);
@@ -312,11 +320,11 @@ export interface NeedsOf {
 // Cain's questions, since his work stops on them; then mail that costs or lapses; then the rest.
 // What is under its name there. `step`: its next step in place of his part, for the row whose button says he did that.
 export const needLine = (t: One, today: string, step = false): string | null =>
-  [bindLine(t, today), t.choice ? null : step ? t.next : t.mine, restLine(t)].filter(Boolean).join(". ").replace(/\.\. /g, ". ") || null;
-// His move, and something about it is near. Any other of his can wait.
+  [dangerLine(t), bindLine(t, today), t.choice ? null : step ? t.next : t.mine].filter(Boolean).join(". ").replace(/\.\. /g, ". ") || null;
+// His move, and someone could be hurt or something about it is near. Any other of his can wait.
 export function pressing(t: One, today: string): boolean {
   const due = nextDay(t, today);
-  return isHis(t, today) && (["now", "week"].includes(timeOf(t, today)) || (!!due && due <= plusDays(today, 7)));
+  return isHis(t, today) && (!!t.danger || ["now", "week"].includes(timeOf(t, today)) || (!!due && due <= plusDays(today, 7)));
 }
 export function needs({ things, joined = [], asks = [], mail = null, today }: NeedsOf): Need[] {
   const week = plusDays(today, 7);
@@ -331,19 +339,20 @@ export function needs({ things, joined = [], asks = [], mail = null, today }: Ne
     const time = timeOf(t, today);
     const gone = bind && bind < today && due! >= today ? bind : null; // with both its days past, the latest is the one it goes by
     // A next day inside the week says more than one just past; one further off says less.
-    const r = rank(gone && due! > week ? gone : due, time === "now" ? 4 : 6);
+    const r = t.danger ? -1 : rank(gone && due! > week ? gone : due, time === "now" ? 4 : 6);
     const past = bind && bind <= today ? { late: true as const } : null;
     if (isPrivate(t.a)) {
       const had = shut.get(t.a);
       const sooner = had && inRank({ rank: r, due, gone }, had);
       const first = !had || sooner! < 0 || (sooner === 0 && (due ?? LAST) < (had.due ?? LAST));
       const late = had?.late || !!past;
-      if (had && late) had.late = true;
-      if (first) shut.set(t.a, { ...(late ? { late: true } : null), id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line: null, due, aloud: "", rank: r, gone });
+      const line = had?.line ?? dangerLine(t);
+      if (had) Object.assign(had, { line }, late && { late });
+      if (first) shut.set(t.a, { ...(late ? { late: true } : null), id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line, due, aloud: "", rank: r, gone });
       continue;
     }
     const day = bindLine(t, today);
-    out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: needLine(t, today), due, aloud: t.choice?.q ?? [t.t, day].filter(Boolean).join(", "), rank: r, gone, ...past });
+    out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: needLine(t, today), due, aloud: t.choice?.q ?? [t.t, dangerLine(t), day].filter(Boolean).join(", "), rank: r, gone, ...past });
   }
   out.push(...shut.values());
   if (mail) {

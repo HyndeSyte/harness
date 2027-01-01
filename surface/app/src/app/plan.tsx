@@ -14,7 +14,8 @@ import { Say } from "../components/Say";
 import { reloadPage } from "../components/Screen";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
-import { holder, onDay, restLine, type One } from "../life";
+import { holder, onDay, type One } from "../life";
+import { isShut } from "../sums";
 import { useHealthNames, useThings, type Things } from "../life-now";
 import { useLook } from "../look";
 import { LENGTHS, busyOf, comesBack, guesses, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksHold, weeksSaid, type LastDay } from "../plan";
@@ -243,7 +244,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   const odd = misfits(list, held, today, now, dayHere, own);
   const row = (key: string, t: One, line: string, under?: string | null) => <OpenRow key={key} name={t.t} line={line} under={under} onPress={() => goThing(t)} testID={key} />;
   // One that is locked is its name and its day. That it is locked is said once, under them all, with the button.
-  const who = (t: One) => (t.cut === "shut" ? null : [holder(t) === "me" ? "Yours" : holder(t) === "cain" ? "Cain has it" : `With ${t.whom ?? "someone else"}`, restLine(t)].filter(Boolean).join(". "));
+  const who = (t: One) => (t.cut === "shut" ? null : holder(t) === "me" ? "Yours" : holder(t) === "cain" ? "Cain has it" : `With ${t.whom ?? "someone else"}`);
   const lastRow = (l: LastDay, i: number) => {
     const [day, shut] = [onDay(l.day, today), l.t.cut === "shut"];
     return row(`last-${i}`, l.t, day, l.choose && !shut ? "To choose by then" : who(l.t));
@@ -266,7 +267,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
       {odd.list.length ? (
         <View testID="odd">
           <Head>What doesn't fit</Head>
-          {odd.list.map((m, i) => (m.t ? row(`odd-${i}`, m.t, "", [m.line, restLine(m.t)].filter(Boolean).join(" ")) : <OpenRow key={i} name={m.name} under={m.line} onPress={() => openEvent(m.e!)} testID={`odd-${i}`} />))}
+          {odd.list.map((m, i) => (m.t ? row(`odd-${i}`, m.t, "", m.line) : <OpenRow key={i} name={m.name} under={m.line} onPress={() => openEvent(m.e!)} testID={`odd-${i}`} />))}
           {unknown}
         </View>
       ) : null}
@@ -286,13 +287,13 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
           <OpenRow name="Health and fitness" line="On its own page" onPress={() => router.push("/part/health")} testID="health" />
           {all.length ? (
             <Fold id="backs" name={`${Cap(nBack)} set aside, ${all.length === 1 ? "back" : "first back"} ${onDay(all[0].back!, today)}`} open={open} flip={flip}>
-              {backs.map((t, i) => row(`back-${i}`, t, onDay(t.back!, today), restLine(t)))}
+              {backs.map((t, i) => row(`back-${i}`, t, onDay(t.back!, today), null))}
               {all.length > backs.length ? <OpenRow name={`${cap(all.length - backs.length)} more`} last onPress={() => router.push("/aside/all")} testID="back-more" /> : null}
             </Fold>
           ) : null}
           {still ? <OpenRow name={`${Cap(nStill)} set aside with no date`} last onPress={() => router.push("/aside/all")} testID="aside" /> : null}
           {all.length || still ? null : <Say color={look.mute}>Nothing here is set aside.</Say>}
-          <LockedRows n={new Set(seen.filter((t) => t.cut === "shut").map((t) => t.k)).size} />
+          <LockedRows n={new Set(seen.filter(isShut).map((t) => t.k)).size} />
         </>
       ) : live.state === "opening" ? null : (
         <Say as="quiet" color={look.mute} style={styles.gap} testID="no-list">

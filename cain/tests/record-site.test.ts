@@ -290,7 +290,7 @@ describe("the step he did", () => {
     const steps = [{ t: "Measure it", s: "done" }, { t: "Call the maker", s: "now", who: "me" }, { t: "Hang it", s: "later" }];
     const did = [steps[0], { ...steps[1], s: "done", on: AT.slice(0, 10) }, { ...steps[2], s: "now" }], his = [steps[0], { ...steps[1], who: "cain" }, steps[2]];
     for (const shows of ["all", "name", undefined]) for (const [act, now] of [["step", did], ["take", his]] as const) {
-      const f = marked({ steps, shows, can: "Call them" }), out = tap(act, "P11", f), got = thingOf(after(f, out), "P11");
+      const f = marked({ steps, shows, can: "Call them", mine: undefined }), out = tap(act, "P11", f), got = thingOf(after(f, out), "P11");
       expect([got.who, got.steps, got.shows, unstale(got)]).toEqual(["cain", now, shows, got]);
       expect(out.tell).not.toContain(MARK);
       same(after(after(f, out), undoOf("P11", out, after(f, out))), f);
@@ -302,7 +302,7 @@ describe("the step he did", () => {
   });
   test("a track that was never sound is no fault of his tap: it stays as it was, and only Cain is told to put it right", () => {
     for (const steps of ["Measure it", [], [{ t: "Measure it", s: "now", who: "wait" }, { t: "Call the maker", s: "now" }, { t: "Hang it", s: "later" }]]) {
-      const f = marked({ steps, shows: "all", can: "Call them" });
+      const f = marked({ steps, shows: "all", can: "Call them", mine: undefined });
       for (const [act, more] of [["step"], ["take"], ["done"], ["later", { day: "2026-12-01" }]] as const) {
         const out = tap(act, "P11", f, more), now = after(f, out);
         expect([act, out.state, thingOf(now, "P11").steps]).toEqual([act, "ok", steps]);

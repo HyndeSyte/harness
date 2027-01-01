@@ -89,6 +89,7 @@ export const ACT_WHY = {
   late: "That is after its last day.",
   cant: "There is no part of this Cain can do.",
   his: "Cain has this already.",
+  part: "Part of this is yours, so Cain can't take all of it.",
   option: "That choice isn't there any more.",
   choose: "This waits on your choice. Pick one first.",
   step: "There is no step of yours on this now.",
@@ -135,8 +136,9 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
     return { set: { ...CAINS, next: afterStep(t.next), mine: null, can: null, ...(steps && { steps }), ...marked(t) } };
   }
   if (a.act === "take") {
-    const track = given(t);
-    return who === "cain" ? { no: "his" } : t.can === undefined ? { no: "cant" } : { set: { ...CAINS, ...track, ...(track.steps && marked(t)) } };
+    // The whole goes to Cain or none of it: never one with a part only he can do.
+    const track = given(t), no = who === "cain" ? "his" : t.can === undefined ? "cant" : t.mine !== undefined ? "part" : null;
+    return no ? { no } : { set: { ...CAINS, ...track, ...(track.steps && marked(t)) } };
   }
   if (a.act === "later") {
     const day = a.day ?? "";
