@@ -864,7 +864,7 @@ class SchoolDates:
             kept = [u for u in kept if not quiet(u)]
             with self.ledger.tx() as db:
                 for u in logged:
-                    self.ledger.event("mail_unread_quiet", {"why": u["why"], "from": _domain(u)}, db=db)
+                    self.ledger.event("mail_unread_quiet", {"why": u["why"], "from": _domain(u), "id": u["id"]}, db=db)   # which email, if the line is lost
                 self.ledger.set_meta(UNREAD, json.dumps(kept), db)
             for u in logged:                                  # after the commit: a rollback writes no line twice
                 self._log_quiet(u)

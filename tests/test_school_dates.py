@@ -1013,7 +1013,7 @@ def test_an_email_for_each_quiet_case_sends_nothing_and_logs_one_line(s, caplog,
     assert told(s) == [] and line == f"mail not said to him: {u['why']}, from store.example: {subject}"
     assert json.loads(s.ledger.get_meta(school_dates.UNREAD)) == []
     [event] = [json.loads(r["detail"]) for r in s.ledger.db.execute("SELECT detail FROM events WHERE kind='mail_unread_quiet'")]
-    assert event == {"why": u["why"], "from": "store.example"}
+    assert event == {"why": u["why"], "from": "store.example", "id": "<1@store.example>"}
     tick(s, hours=24)
     assert told(s) == [] and len(quiet_lines(caplog)) == 1
 
@@ -1098,6 +1098,15 @@ def test_the_log_gives_only_the_senders_domain(s, caplog, sender, domain):
     keep(s, unread("failed", "Receipt", sender=sender, school=False))
     tick(s)
     assert quiet_lines(caplog) == [f"mail not said to him: failed, from {domain}: Receipt"]
+
+
+def test_a_crash_before_the_log_line_still_leaves_which_email_it_was(s, monkeypatch):
+    keep(s, unread("failed", "Receipt", n=7, school=False))
+    monkeypatch.setattr(s.md.school, "_log_quiet", lambda u: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        s.md.school._unread()
+    [event] = [json.loads(r["detail"]) for r in s.ledger.db.execute("SELECT detail FROM events WHERE kind='mail_unread_quiet'")]
+    assert event["id"] == "<7@store.example>" and json.loads(s.ledger.get_meta(school_dates.UNREAD)) == []
 
 
 def test_a_drop_that_rolls_back_writes_no_log_line(s, caplog, monkeypatch):
