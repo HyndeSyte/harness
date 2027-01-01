@@ -51,10 +51,10 @@ function Glance({ h, now }: { h: Readings; now: Date }) {
   const measured = plugs(all);
   const across = Math.max(2, Math.floor((width + GAP) / (210 + GAP)));
   const each = Math.floor((width - GAP * (across - 1)) / across);
-  // A thing further down its room's page opens the page there.
+  // A thing further down its room's page opens the page there. Its name goes too: the list may have changed by then.
   const go = (room: Room, spot: Spot) => {
     const i = room.spots.indexOf(spot);
-    router.push(i > 0 ? `/room/${room.n}?spot=${i}` : `/room/${room.n}`);
+    router.push(i > 0 ? `/room/${room.n}?spot=${i}&name=${encodeURIComponent(spot.name)}` : `/room/${room.n}`);
   };
   return (
     <View>

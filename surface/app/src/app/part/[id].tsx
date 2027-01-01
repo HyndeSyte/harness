@@ -14,11 +14,12 @@ import { Say } from "../../components/Say";
 import { useNow } from "../../data";
 import { useGoThing } from "../../go";
 import { AREA_NAMES, dutiesLine, lanes, thingLine, type Lane, type One } from "../../life";
-import { useThings } from "../../life-now";
+import { useHealthNames, useThings } from "../../life-now";
 import { isLocked, useLock } from "../../lock";
 import { useLook } from "../../look";
 import { costLine, moneyOf, type Job, type Money } from "../../sums";
-import { asideOf, PART_NOTE, columns, columnsSpoken, comingUp, isPart, partHead } from "../../part";
+import { told as masked } from "../plan";
+import { asideOf, PART_NOTE, columns, columnsSpoken, comingNote, comingUp, isPart, partHead } from "../../part";
 
 // One part of his life: how much is his, when it is for, the next thing, and the rest a tap down. All eight have this one
 // shape. Health and fitness has his workouts on top, open without the lock; what is medical is under them, and nothing of it
@@ -82,7 +83,9 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
   const router = useRouter();
   const goThing = useGoThing();
   const { two } = useContent();
-  const { days } = useCalendar();
+  const calendar = useCalendar();
+  const { days } = calendar;
+  const names = useHealthNames();
   const now = useNow();
   const [all, setAll] = useState(false);
   const [shown, setShown] = useState<readonly string[]>(lane.his.length ? [] : ["cain", "jobs"]);
@@ -145,7 +148,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
       ) : null}
       {cain.length ? <View style={styles.gap}>{fold("cain", !money ? `Cain is moving ${cain.length}` : cain.length < lane.cain.length ? "The rest of what Cain is moving" : "What Cain is moving", rows(cain))}</View> : null}
       {money ? priced("What else has a cost", money.costs, "costs", true) : null}
-      <Soon name="Coming up" list={comingUp({ lane, all: days ? entries(days) : [], told: seen, today, now })} testID="coming" />
+      <Soon name="Coming up" note={lane.a === "family" ? comingNote(calendar, now) : null} list={comingUp({ lane, all: days ? entries(days) : [], named: new Map(days && masked(days, names).events.map((e) => [e.k, e.t])), told: seen, today, now })} testID="coming" />
       <LockedSums of={short} />
     </View>
   );

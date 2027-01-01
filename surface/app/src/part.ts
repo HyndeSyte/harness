@@ -1,8 +1,9 @@
 // One part of his life as its own page says it, and what is set aside. Plain functions over the same rows Load draws from.
-import { cap, dayHere, daySpan, over, plusDays, stamp, type Entry } from "./calendar";
+import { CLOCK_WRONG, TOO_OLD, aged, cap, dayHere, daySpan, late, over, plusDays, readOf, stamp, type Entry } from "./calendar";
+import type { Calendar } from "./calendar-live";
 import { bindDay, byDay, hasBack, isAside, isOpen, nextDay, onDay, timeOf, TIMES, type Lane, type One, type TimeId } from "./life";
 import type { AreaId } from "./look";
-import type { Job } from "./sums";
+import { NO_NAME, type Job } from "./sums";
 import { word, words } from "./time";
 
 const Cap = (s: string) => s[0].toUpperCase() + s.slice(1);
@@ -116,23 +117,36 @@ export function yearly(duties: readonly Job[], today: string): Ahead[] {
 }
 // What is ahead in one part, in date order: its real days and the days things come back, its yearly jobs, and the events the
 // calendar itself puts there. Only the Family calendar says which part it is. told: what already stands above on the page.
-export function comingUp({ lane, all, told, today, now }: { lane: Lane; all: readonly Entry[]; told: ReadonlySet<One>; today: string; now: Date }): Ahead[] {
-  const things = [...lane.his, ...lane.waits, ...lane.cain, ...lane.aside].flatMap((t): Ahead[] => {
-    const [first, back] = [nextDay(t, today), hasBack(t, today) ? t.back! : null];
+// named: each event's title as Plan shows it, by its key; its own title only tells one from another.
+export function comingUp({ lane, all, named, told, today, now }: { lane: Lane; all: readonly Entry[]; named: ReadonlyMap<string, string>; told: ReadonlySet<One>; today: string; now: Date }): Ahead[] {
+  const listed = [...lane.his, ...lane.waits, ...lane.cain, ...lane.aside].map((t) => ({ t, first: nextDay(t, today), back: hasBack(t, today) ? t.back! : null }));
+  const things = listed.flatMap(({ t, first, back }): Ahead[] => {
     const day = [first, back].filter((d): d is string => !!d && d >= today).sort()[0];
     if (!day || told.has(t) || t.cut === "shut") return [];
-    const verb = day !== first ? "Back" : !t.guess && t.by === day ? "By" : "Choose by";
+    const verb = day !== first ? "Back" : !t.guess && t.by === day ? "By" : "Decide by";
     return [{ k: t.k, day, name: t.t, under: `${verb} ${onDay(day, today)}`, t }];
   });
-  // One that comes round again is said once, at its next time; one that is on the list too is the list's.
-  const names = new Set([...told, ...things.map((a) => a.t!)].map((t) => t.t.toLowerCase()));
+  // Two events are one only by title and day, or as a series at one time of day, said at its next time. What the list has on
+  // that day is the list's.
+  const said = new Set<string>();
   const events = (lane.a === "family" ? all : []).flatMap((e): Ahead[] => {
+    if (!e.family || e.trip || over(e, now)) return [];
     const name = e.title.toLowerCase();
-    if (!e.family || e.trip || over(e, now) || names.has(name)) return [];
-    names.add(name);
     const [a, z] = e.allDay ?? [dayHere(e.from), dayHere(e.from)];
     const day = a < today ? today : a;
-    return [{ k: e.k, day, name: e.title, under: cap(e.allDay ? (a < z ? daySpan(a, z) : onDay(day, today)) : `${onDay(day, today)}, ${stamp(e.from, { day: a })}`), at: e.allDay ? 0 : e.from, e: e.k }];
+    const keys = [`${day} ${name}`, ...(e.series ? [`${e.allDay ? "" : stamp(e.from, { day: a })} each ${name}`] : [])];
+    const again = keys.some((k) => said.has(k));
+    keys.forEach((k) => said.add(k));
+    if (again || listed.some(({ t, first, back }) => t.t.toLowerCase() === name && [first, t.by, back].some((d) => d && d >= day && d <= (z < day ? day : z)))) return [];
+    const on = !e.allDay && e.from <= now.getTime();
+    const under = e.allDay ? (a < z ? daySpan(a, z) : onDay(day, today)) : on ? `On now, until ${stamp(e.to, { day: dayHere(now.getTime()) })}` : `${onDay(day, today)}, ${stamp(e.from, { day: a })}`;
+    return [{ k: e.k, day, name: named.get(e.k) ?? NO_NAME.family, under: cap(under), at: e.allDay ? 0 : e.from, e: e.k }];
   });
   return [...things, ...events, ...yearly(lane.duties, today)].sort(inDays);
+}
+// What the Family page can't say of its calendar: it isn't here, is old, or Family itself wasn't read lately.
+export function comingNote({ state, days }: Pick<Calendar, "state" | "days">, now: Date): string | null {
+  if (!days) return state === "opening" ? null : state === "old" ? `${TOO_OLD}.` : state === "clock" ? `${CLOCK_WRONG}, so your calendar doesn't show.` : "Your calendar isn't here, so nothing from it is.";
+  if (late(days, now)) return `Your calendar here is ${aged(days, now).replace(/^A/, "a")}`;
+  return readOf(days, now).family ? null : "Some of Family may be missing.";
 }

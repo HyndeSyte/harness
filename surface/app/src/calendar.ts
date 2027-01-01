@@ -24,6 +24,7 @@ export interface Entry {
   leave: number | null;
   place: string | null;
   trip: boolean; // a drive or a school run with a line of its own
+  series?: true; // one of a series, as its calendar says
 }
 
 // What a clock on the wall at home shows then, as if it were UTC. A parcel in a zone this browser doesn't know never opens.
@@ -64,7 +65,7 @@ export function entries(days: DaysAhead): Entry[] {
   const line = (e: DayEvent) =>
     out.set(e.k, {
       k: e.k, title: e.t, from: at(e, e.s), to: at(e, e.e), allDay: allDay(e) ? [e.s, e.e > e.s ? plusDays(e.e, -1) : e.s] : null, family: e.c === "family", work: false, his: e.c === "family" ? e.h === true : e.c !== "me" || e.f !== true,
-      leave: null, place: e.p ?? null, trip: e.c === "drive" || e.c === "school",
+      leave: null, place: e.p ?? null, trip: e.c === "drive" || e.c === "school", ...(e.r && { series: true }),
     });
   for (const e of days.events) if (!trips.has(e)) line(e);
   for (const t of trips) {
