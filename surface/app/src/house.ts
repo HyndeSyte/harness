@@ -14,6 +14,8 @@ const list = (all: readonly string[]) => (all.length < 2 ? all.join("") : `${all
 
 // --- rooms ------------------------------------------------------------------------------------------------------
 
+// The name last tapped on the house's page, here in memory only: a room's page opens at it, or at its top when its place holds another by then.
+export const tapped: { name?: string } = {};
 // What stands at one place in a room under one name: a thermometer, a unit, or a plug.
 export interface Spot {
   name: string;

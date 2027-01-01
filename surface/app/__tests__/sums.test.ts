@@ -54,9 +54,9 @@ test("a job's hours and its day of the year are read only when they are ones", (
 });
 test("a duty with no mark is its part of life", () => {
   const d = like<Duty>(Object.fromEntries([...DUTY_FIELDS, "later"].map((f) => [f, both])));
-  expect(hiddenDuty({ ...d, a: "farm", sure: true, shows: undefined })).toEqual({ a: "farm", t: NO_NAME.farm, how: "", sure: true, cut: "shut", hours: both, day: both });
-  // When a job is done is no amount, so Plan knows of it. Health's waits for the lock.
-  expect([hiddenDuty({ ...d, a: "health", shows: undefined }), hiddenDuty({ ...d, a: "health", shows: undefined }, "open")].map((j) => "hours" in j && "day" in j)).toEqual([false, true]);
+  expect(hiddenDuty({ ...d, a: "farm", sure: true, shows: undefined })).toEqual({ a: "farm", t: NO_NAME.farm, how: "", sure: true, cut: "shut" });
+  // Nor does it say when it is done, until the lock is open.
+  for (const a of ["farm", "work", "health"] as const) expect([hiddenDuty({ ...d, a, shows: undefined }), hiddenDuty({ ...d, a, shows: undefined }, "open")].map((j) => ["hours" in j, "day" in j])).toEqual([[false, false], [true, true]]);
   expect(isBlind(hiddenDuty({ ...d, a: "farm", shows: undefined }))).toBe(true);
   expect(hiddenDuty({ ...d, shows: "all" })).toEqual({ ...d, shows: "all" });
 });

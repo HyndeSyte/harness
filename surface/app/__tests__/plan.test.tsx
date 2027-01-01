@@ -141,7 +141,7 @@ test("a job his lock hides has hours under a plain name once it is open, and unt
     expect(text("finding")).toBe("No sure place for three hours this week");
     tap("day-2027-01-09");
     if (cut === "open") expect(text("day")).toContain(`${NO_NAME.farm}, 8 AM to 5 PM`);
-    else expect(text("day")).toMatch(/8 AM to 6 PM: might work\. A locked thing may be in the way\./);
+    else expect(text("day")).toMatch(/8 AM to 6 PM: might work\. A locked thing may be in the way\./), expect(text("finding-sub")).toContain("A locked thing may be in the way.");
     expect(text("plan")).not.toMatch(cut === "open" ? /rounds/ : /rounds|farm|5 PM/);
     cleanup();
   }

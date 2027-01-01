@@ -1117,7 +1117,7 @@ goes by the mark alone. No code reads his words to look for an amount.
   who has it. **No mark**: only its part of life ("Something for the house"), its days and who has it. The row says no more
   than that. Each page with such a row says once, over one button, that some of it is locked, counting only the rows in view
   where it counts (one row for five questions is one), and a tap on the row opens the thing and, while it is shut, asks for Face ID. A regular job is seen only with the mark `all`:
-  while it is shut a yearly one has no name and no day and is counted, and on Plan its hours are never drawn. A place those hours touch only might work, as "A locked thing may be in the way".
+  while it is shut its day and its hours don't reach the page at all. So on Plan every place only might work then, as "A locked thing may be in the way".
 - **A choice's last safe day** is one of those days, so what is short still comes up in time. It passes only as a checked date
   (`decideBy`), never as words. Every page, order and line goes by the earliest day that binds (`bindDay` in `app/src/life.ts`): the
   firm last day, or "Decide by" the safe day of a choice still open. A thing put off is back on that day too. A safe day gone by
