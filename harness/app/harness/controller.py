@@ -36,7 +36,7 @@ from zoneinfo import ZoneInfo
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
                handover, policy, provenance, render, rules, scrub, site_change, site_taps, site_words, vault, waiting,
                watch, words_match)
-from .calendar_change import CalendarChange
+from .calendar_change import NOTE_STALE, CalendarChange
 from .sync_model import Issue
 from .chat import Decision, Incoming
 from .config import Config
@@ -3424,6 +3424,15 @@ class Controller:
             note = _note(h.suggestion, echoes=echoes, sent=self.ledger.now().astimezone(
                 ZoneInfo(self.config.timezone)).date().isoformat())
             text += note
+        elif h.suggestion and text.strip():
+            # Fix round: only on words of his: a message with none is still stopped below, the note or not.
+            # 0.29.19: a change Cain built, with a note: the note is fenced on the request's text as any note of his is,
+            # so the read that finds the event sees it (calendar_change._settle_of): an id or a day it names can settle
+            # which event, and a note that does answers a question asked before ("name it by its id"). It is never his
+            # words (runner reads those from before the fence) and never changes the change itself.
+            note = _note(h.suggestion, echoes=echoes_message(h.suggestion, text), sent=self.ledger.now().astimezone(
+                ZoneInfo(self.config.timezone)).date().isoformat())
+            text += note
         if not text.strip():
             h.finish("nothing", "His message has no words to act on.")
             return
@@ -3464,13 +3473,13 @@ class Controller:
                 return
             job_id = row["id"]
             self.ledger.set_meta(f"job_origin:{job_id}", json.dumps(origin))   # how many after it, now
-            if params is not None and not self._change_again(job_id, params):
+            if params is not None and not self._change_again(job_id, params, note):
                 st = (self.ledger.job(job_id) or {"state": ""})["state"]
                 h.finish("already", "That message's request was already taken ("
                          + {"proposed": "its card is waiting for his choice", "approved": "it's being done",
                             "executed": "it's done"}.get(st, "it isn't open to change") + "). Nothing more was done.")
                 return
-            if note:
+            if note and params is None:
                 self._note_for_question(job_id, note, flags)
         h.job = render.short(job_id)                       # for the log only
         self._handover_jobs.setdefault(job_id, []).append(h)
@@ -3483,17 +3492,30 @@ class Controller:
         elif self.sync is not None:
             self.sync.store.clear_health(key)
 
-    def _change_again(self, job_id: str, params: dict) -> bool:
+    def _change_again(self, job_id: str, params: dict, note: str = "") -> bool:
         """0.28.0: a second handover for the same message with a change Cain built anew (say, the day once he named it,
         after he was asked which event): it runs in place when the request is waiting on a question, was answered or
-        refused in words, or failed. Never beside a card or a change being done. Whether it was taken."""
+        refused in words, or failed. Never beside a card or a change being done. Whether it was taken.
+        0.29.19: `note`, Cain's note with it, fenced: added to the request's text (unless it is its newest note already), where
+        the read that finds the event reads the newest note (calendar_change._settle_of). The run is a fresh one:
+        a note or a change that now settles the question is acted on, never answered "already asked".
+        Fix round: a resend with no note leaves the earlier note in the text as history only: it settles nothing for
+        this change (calendar_change.NOTE_STALE, read by _settle_of)."""
         job = self.ledger.job(job_id)
         if job is None or job["state"] not in ("needs_clarification", "answered", "no_action", "failed", "cancelled"):
             return False
         with self.ledger.tx() as db:
+            text = self.ledger.job_text(job_id)
+            if note and not _undated(text).endswith(_undated(note)):
+                db.execute("UPDATE job_text SET text=? WHERE job_id=?", (text + note, job_id))
+            if note:
+                db.execute("DELETE FROM meta WHERE key=?", (f"{NOTE_STALE}{job_id}",))
+            else:
+                self.ledger.set_meta(f"{NOTE_STALE}{job_id}", "1", db)
             self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
             self.ledger.transition(job_id, "received", db=db)
-            db.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"clarify_due:{job_id}", f"job_scope_note:{job_id}"))
+            db.execute("DELETE FROM meta WHERE key IN (?, ?, ?)", (f"clarify_due:{job_id}", f"job_scope_note:{job_id}",
+                                                                 f"job_series_from:{job_id}"))
             self.ledger.set_meta(f"job_rerun_after:{job_id}", str(db.execute(
                 "SELECT COALESCE(MAX(id), 0) FROM outbox WHERE job_id=?", (job_id,)).fetchone()[0]), db)
             self.ledger.event("job_change_again", {"job": job_id}, db=db)

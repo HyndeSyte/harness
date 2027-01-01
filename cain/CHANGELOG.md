@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.35.50
+
+- Cain can now take your home's readings from Home Assistant: temperature, humidity, the heating and cooling units, and the plugs that measure.
+- Nothing comes until Home Assistant is set up to send it, which waits for your own yes.
+- It only listens. It can't ask your home anything or change anything in it, and it refuses doors, locks, motion and who is home.
+- The history stays in Home Assistant. Only your own devices can open what your site holds.
+- If the readings then stop for an hour, you're told once: since when, what may be wrong, and what still works. From 9 PM to 9 AM it waits for the morning. You hear when they are back.
+- A Ship card needs fewer reads of GitHub, and says so when GitHub's own limit is what it waits for.
+
 ## 0.35.49
 
 - The pages of your new site are ready at home. Your site itself doesn't change with this update: that waits for your own yes.
