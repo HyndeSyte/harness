@@ -12,11 +12,12 @@ import { Press } from "../components/Press";
 import { Say } from "../components/Say";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
-import { houseHead, isUnmeasured, offOf, outOf, plugs, rooms, say, series, silentLine, tiles, unitLine, unmeasuredLine, usual, type Room, type Shown, type Spot, type Tile } from "../house";
+import { houseHead, isUnmeasured, offOf, outOf, plugs, rooms, say, series, silentLine, tiles, unitLine, unmeasuredLine, usual, tapped, type Room, type Shown, type Spot, type Tile } from "../house";
 import { useHouse } from "../house-live";
 import { lanes } from "../life";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
+import type { Job } from "../sums";
 import { READINGS } from "../no-list";
 import { yearly } from "../part";
 
@@ -54,6 +55,7 @@ function Glance({ h, now }: { h: Readings; now: Date }) {
   // A thing further down its room's page opens the page there. The address never has its name.
   const go = (room: Room, spot: Spot) => {
     const i = room.spots.indexOf(spot);
+    tapped.name = spot.name;
     router.push(i > 0 ? `/room/${room.n}?spot=${i}` : `/room/${room.n}`);
   };
   return (
@@ -140,7 +142,8 @@ function Open() {
   const home = live.body && things && today ? lanes(things, live.body.duties, today).find((l) => l.a === "home") : null;
   const some = home?.his.slice(0, FEW) ?? [];
   const more = home ? home.his.length - some.length : 0;
-  const upkeep = home && today ? yearly(home.duties, today) : [];
+  const jobs: readonly Job[] = home?.duties.filter((d) => d.day) ?? [];
+  const upkeep = today ? yearly(jobs, today) : [];
   return (
     <View testID="open">
       <Head>{some.length ? "Open at home" : "More"}</Head>

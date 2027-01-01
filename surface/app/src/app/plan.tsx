@@ -2,7 +2,6 @@ import { useRouter } from "expo-router";
 import { useRef, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import type { CalendarName, DaysAhead } from "../../../shared/calendar";
-import type { Thing } from "../../../shared/life";
 import { CLOCK_WRONG, TOO_OLD, UNSHOWN, WHY, awayLine, calendarNotice, dayHere, entries, failed, late, longDay, missing, times, todayAt, workLine } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { LockedRows } from "../components/Lock";
@@ -15,10 +14,12 @@ import { reloadPage } from "../components/Screen";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
 import { onDay, restLine, type One } from "../life";
-import { useHealthNames, useThings, type Things } from "../life-now";
+import { useHealthNames, useLocked, useThings, type Things } from "../life-now";
+import { useLock } from "../lock";
 import { useLook } from "../look";
-import { LENGTHS, busyOf, comesBack, guesses, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksHold, weeksSaid, type LastDay } from "../plan";
+import { LENGTHS, busyOf, comesBack, doubtOf, guesses, isFirm, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksHold, weeksSaid, type LastDay } from "../plan";
 import { useSheet } from "../sheet";
+import { NO_NAME } from "../sums";
 import { word, words } from "../time";
 
 const Cap = (s: string) => s.replace(/^./, (c) => c.toUpperCase());
@@ -28,17 +29,18 @@ const cap = (n: number) => Cap(word(n));
 // stands. Without his list nothing says which titles are Health's, so none is shown: each is only which calendar it
 // is on. Its hours, and so every count and place on the page, stay; a tap opens the event, whole.
 const NAMELESS: Record<CalendarName, string> = { me: "Something of yours", family: "Something on Family", drive: "A drive", school: "A school run" };
+const PRIVATE = NO_NAME.health;
 // Words side by side: no case, accents, marks or spacing, with an edge at both ends.
 const plain = (s: string) => ` ${s.normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 // A number may be in one and not in the other, so each is held as written and without its numbers, a date's too.
 const bereft = (s: string) => s.replace(/\p{N}+(?:st|nd|rd|th)?/gu, " ");
 const forms = (s: string) => [s, bereft(s)].map(plain).filter((w) => w.trim());
-export function told(days: DaysAhead, things: readonly Pick<Thing, "a" | "t" | "choice">[] | null): DaysAhead {
+export function told(days: DaysAhead, things: ReturnType<typeof useHealthNames>): DaysAhead {
   if (!things) return { ...days, events: days.events.map((e) => (e.t === UNSHOWN ? e : { ...e, t: NAMELESS[e.c] })) };
   const names = things.filter((t) => t.a === "health").flatMap((t) => [t.t, t.choice?.q ?? ""]).flatMap(forms);
   const found = new Set(days.events.filter((e) => forms(e.t).some((w) => names.some((n) => w.includes(n)))).map((e) => e.k));
   // A drive or a school run to one of them is one too.
-  return { ...days, events: days.events.map((e) => (found.has(e.k) || found.has(e.o ?? "") ? { ...e, t: "Something private" } : e)) };
+  return { ...days, events: days.events.map((e) => (found.has(e.k) || found.has(e.o ?? "") ? { ...e, t: PRIVATE } : e)) };
 }
 
 // Plan: where a stretch of hours could go this week, how full each week ahead is and why, the last days that don't move, what
@@ -74,18 +76,22 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
   const live = late(days, now) ? null : now;
   const all = entries(days);
   const held = busyOf(days, all);
-  // Work's hours come from its own calendar. Of what else stands every week, what has hours takes them, and the rest is said.
-  const duties = (mine.live.body?.duties ?? []).filter((d) => d.a !== "work" && d.a !== "health");
-  const week = weekPlaces(days, all, held, need, live, now, duties);
-  const loose = mine.live.body ? duties.filter((d) => !d.hours && !d.day).length : null;
-  const firm = loose === 0;
-  const head = placesHead(week, need, loose);
+  // Of what stands every week, what has hours takes them, and the rest is said. Health's are in it only while the lock is open,
+  // and never by name.
+  const shut = useLock() !== "open";
+  const locked = useLocked();
+  const jobs = useThings(true).live.body; // whole only while the lock is open, for their hours
+  const duties = (jobs?.duties ?? []).filter((d) => !(shut && d.a === "health")).map((d) => (d.a === "health" ? { ...d, t: PRIVATE } : d.shows === "all" ? d : { ...d, t: NO_NAME[d.a] }));
+  const week = weekPlaces(days, all, held, need, live, now, duties, jobs?.tz, locked);
+  const doubt = doubtOf(jobs, days, week, shut, now, locked);
+  const firm = isFirm(doubt);
+  const head = placesHead(week, need, doubt);
   const { sure, may } = placeLines(week);
   const day = week.find((d) => d.day.day === shown);
   const weeks = weeksAhead(days, all, held, planned(mine.things ?? []), now);
   const wide = two ? (width - GAP) / 2 : width;
-  const quiet = (text: string, id?: string) => (
-    <Say key={text} as="quiet" color={look.mute} style={styles.gap} testID={id}>
+  const quiet = (text: string, id?: string, key: string | number = text) => (
+    <Say key={key} as="quiet" color={look.mute} style={styles.gap} testID={id}>
       {text}
     </Say>
   );
@@ -102,6 +108,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
         ))}
       </View>
       <WeekPlaces week={week} loose={!firm} width={wide} shown={shown} onDay={(d) => setShown(shown === d ? null : d)} />
+      {shut ? quiet("Health is locked, so any jobs under it aren't shown here.", "shut") : null}
       {day ? (
         <View testID="day" style={[styles.card, { backgroundColor: look.soft }]}>
           <Say as="strong" role="heading" aria-level={3}>
@@ -110,7 +117,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
           {day.day.list.filter((e) => !e.work).map((e) => (
             <OpenRow key={e.k} name={e.title} line={times(e, day.day).filter(Boolean).join(" ")} onPress={() => openEvent(e)} testID={`on-${e.k}`} />
           ))}
-          {day.busy.map((b) => (b.job ? quiet(`${b.job}, ${span(b)}`) : null))}
+          {day.busy.map((b, i) => (b.job ? quiet(`${b.job}, ${span(b)}`, undefined, i) : null))}
           {[day.day.blocked, workLine(day.day)].map((l) => (l ? quiet(l) : null))}
           {day.slots.map((s) => quiet(`${span(s)}: ${s.why ? `might work. ${s.why}` : firm ? "sure" : "looks free"}`))}
           {day.slots.length ? null : quiet("No place that long is left.")}

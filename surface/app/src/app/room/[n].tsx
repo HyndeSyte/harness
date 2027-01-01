@@ -8,7 +8,7 @@ import { Head, Page, useContent } from "../../components/Page";
 import { Press } from "../../components/Press";
 import { Say } from "../../components/Say";
 import { useNow } from "../../data";
-import { UNMEASURED, hasMonth, isAir, isPlug, isUnmeasured, outOf, quiet, roomAt, roomHead, say, series, silentLine, unitLine, unmeasuredLine, usedLine, usual, type Range, type Room, type Shown, type Spot } from "../../house";
+import { UNMEASURED, hasMonth, isAir, isPlug, isUnmeasured, outOf, quiet, roomAt, roomHead, say, series, silentLine, tapped, unitLine, unmeasuredLine, usedLine, usual, type Range, type Room, type Shown, type Spot } from "../../house";
 import { useHouse } from "../../house-live";
 import { useLook } from "../../look";
 import { READINGS } from "../../no-list";
@@ -25,7 +25,7 @@ export default function RoomPage() {
   return (
     <Page finding={head.finding} sub={head.sub} testID="room">
       <OldList live={live} body={live.body} now={now} words={READINGS} />
-      <Whole key={room.name} h={live.body} room={room} now={now} told={head.sub === UNMEASURED} at={spot && room.spots[Number(spot)] ? Number(spot) : -1} />
+      <Whole key={room.name} h={live.body} room={room} now={now} told={head.sub === UNMEASURED} at={spot && room.spots[Number(spot)]?.name === tapped.name ? Number(spot) : -1} />
     </Page>
   );
 }

@@ -198,12 +198,12 @@ describe("his things", () => {
   test("the fields said to hold no words hold none", () => {
     for (const f of NO_WORDS) expect(lifeProblem({ ...loose(), things: [{ ...loose().things[0], [f]: "Forty zebras a week" }] })).toStartWith(`things[0]: ${f}`);
   });
-  test("of two with one key the first stays; a bad duty is left out and isn't counted as a thing; what isn't a list is not mended", () => {
+  test("of two with one key the first stays; a bad duty is left out and counted too, one over midnight with it; what isn't a list is not mended", () => {
     const d = loose();
-    d.things[2].k = d.things[0].k; d.things.push(null); d.duties.unshift({ a: "farm" });
+    d.things[2].k = d.things[0].k; d.things.push(null); d.duties.unshift({ a: "farm" }, { a: "farm", t: "Night shift", how: "weekly", hours: [{ from: "22:00", to: "06:00" }] });
     const { list, left } = cleanLife(d);
-    expect(left).toEqual(["things[2]: k: a key twice", "things[3]: not what belongs there", "duties[0]: t: missing"]);
-    expect(list).toEqual(life({ things: life().things.slice(0, 2), more: 2 }));
+    expect(left).toEqual(["things[2]: k: a key twice", "things[3]: not what belongs there", "duties[0]: t: missing", expect.stringMatching(/^duties\[1\]: hours: /)]);
+    expect(list).toEqual(life({ things: life().things.slice(0, 2), more: 4 }));
     for (const bad of [{ things: {} }, { duties: null }, { tz: "x" }]) expect(lifeProblem(cleanLife({ ...loose(), ...bad }).list)).not.toBeNull();
   });
   test("a break becomes a space and a field with nothing in it is one left out; a line is never cut short", () => {

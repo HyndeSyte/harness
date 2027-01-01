@@ -11,7 +11,7 @@ import { Button } from "../src/components/Page";
 import { TapTrouble } from "../src/components/TapTrouble";
 import { Clock } from "../src/data";
 import { LIFE_OFF, LifeContext } from "../src/life-live";
-import { type Things, useThings } from "../src/life-now";
+import { type Things, useHealthNames, useThings } from "../src/life-now";
 import { shut, unlock } from "../src/lock";
 import type { AnswerResult } from "../src/snapshot";
 
@@ -345,4 +345,12 @@ test("nothing but acts.tsx makes or sends a tap, so there is no way round it", (
   const src = join(__dirname, "../src");
   const by = (readdirSync(src, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && /new ActKeep\b|\bActKeep\(/.test(readFileSync(join(src, f), "utf8")));
   expect(by).toEqual(["acts.tsx"]);
+});
+test("what may not be named from Health is its things and its regular jobs, and with no list nothing says which", () => {
+  let names: ReturnType<typeof useHealthNames> = [];
+  const Names = () => ((names = useHealthNames()), null);
+  const body = { ...list(), duties: [{ a: "health", t: "Made-up exercises", how: "daily" }, { a: "farm", t: "Chores", how: "daily" }] } as Life;
+  body.things = [...body.things, { ...body.things[0], k: "b".repeat(22), a: "health", t: "Made-up check" }];
+  const shown = (life: Life | null) => (render(<LifeContext.Provider value={{ ...LIFE_OFF, state: "open", body: life }}><Names /></LifeContext.Provider>), names?.map((t) => t.t) ?? null);
+  expect([shown(body), shown(null)]).toEqual([["Made-up check", "Made-up exercises"], null]);
 });

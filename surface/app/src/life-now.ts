@@ -10,6 +10,7 @@ import { useNow } from "./data";
 import type { One } from "./life";
 import { LIFE_OFF, useLife } from "./life-live";
 import { useLock } from "./lock";
+import { lockedOf, type Locked } from "./plan";
 import type { Live } from "./sealed-live";
 import { hidden, hiddenDuty } from "./sums";
 
@@ -46,9 +47,16 @@ export function useThings(all = false): Things {
   }, [list.body, clear, cut, taps, today]);
   return useMemo(() => ({ live: { ...list, body }, things: body && body.things }), [list, body]);
 }
-// What his list has under Health, as it was written, only to find it in his calendar's titles and leave those out
-// (src/app/plan.tsx). Never to show or say. null: no list here, so nothing says which titles are Health's.
-export function useHealthNames(): readonly Pick<Thing, "a" | "t" | "choice">[] | null {
+// What Plan asks of the jobs that are locked, answered from the list of now. What it gets of them in the list has no day and no
+// hours. null: nothing is locked, or there is no list.
+export function useLocked(): Locked | null {
   const { body } = useList();
-  return useMemo(() => body?.things.filter((t) => t.a === "health") ?? null, [body]);
+  const shut = useLock() !== "open";
+  return useMemo(() => (body && shut ? lockedOf(body.duties, body.tz) : null), [body, shut]);
+}
+// What his list has under Health, its regular jobs too, as it was written, only to find it in his calendar's titles and leave those out
+// (src/app/plan.tsx). Never to show or say. null: no list here, so nothing says which titles are Health's.
+export function useHealthNames(): readonly (Pick<Thing, "a" | "t"> & Partial<Pick<Thing, "choice">>)[] | null {
+  const { body } = useList();
+  return useMemo(() => body && [...body.things, ...body.duties].filter((t) => t.a === "health"), [body]);
 }

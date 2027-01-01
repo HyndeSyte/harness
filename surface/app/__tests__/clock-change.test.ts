@@ -1,7 +1,9 @@
 import { spawnSync } from "child_process";
+import type { DaysAhead } from "../../shared/calendar";
 import { type Entry } from "../src/calendar";
 import { lanes } from "../src/life";
 import { comingUp } from "../src/part";
+import { weekPlaces } from "../src/plan";
 
 // The tests run in UTC, which never changes its clocks. This file runs itself again where they do: New York, in March and November.
 const THERE = "America/New_York";
@@ -40,5 +42,17 @@ else {
       expect(two).toEqual([`Sunday, ${a - 12}:00 PM`, `${said}, ${b - 12}:00 PM`]);
     }
     expect(rows(today, on(first, 14, 15), on(next, 14, 16))).toHaveLength(2); // one is longer
+  });
+  // Plan's picture, its places and a daily job's hours, by the clock on each day of the week the clocks change in.
+  test.each(["2027-03-12", "2027-11-05"])("the week from %s has its places at the same hours of the clock every day", (from) => {
+    const read = `${from}T10:00:00Z`;
+    const days: DaysAhead = { v: 1, made: read, tz: THERE, from, to: from.replace(/-\d\d$/, "-28"), read: { me: read, family: read, work: read }, events: [], work: [] };
+    const now = new Date(`${from}T05:00`);
+    for (const jobs of [[], [{ a: "farm" as const, t: "Rounds", how: "daily", hours: [{ from: "08:00", to: "09:30" }] }]]) {
+      const week = weekPlaces(days, [], [], 3, now, now, jobs);
+      const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
+      expect(week).toHaveLength(7);
+      for (const d of week) expect([d.view, ...d.slots.map((s) => [s.from, s.to])].map((l) => l.map(clock))).toEqual([["06:00", "22:00"], [jobs.length ? "09:30" : "08:00", "18:00"], ["18:00", "22:00"]]);
+    }
   });
 }

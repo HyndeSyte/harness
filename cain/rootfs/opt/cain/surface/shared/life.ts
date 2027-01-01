@@ -111,7 +111,7 @@ export interface Life {
   tz: string;
   things: Thing[]; // in no order the page may lean on
   duties: Duty[];
-  more: number; // things left out: too many to fit, or not fit to show
+  more: number; // things and regular jobs left out: too many to fit, or not fit to show
   acts?: true; // home takes his taps on these things (act.ts); left out by one that doesn't
   moves?: Moves; // left out while home has no training log to read
 }
@@ -363,7 +363,7 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
   }
   const wrong = d.moves === undefined ? null : movesProblem(d.moves);
   if (wrong) left.push(`moves: ${wrong}`);
-  return { list: { ...d, things, duties, more: addMore(d.more, d.things.length - things.length) }, left, odd };
+  return { list: { ...d, things, duties, more: addMore(d.more, d.things.length - things.length + d.duties.length - duties.length) }, left, odd };
 }
 const addMore = (more: number, n: number) => (Number.isSafeInteger(more) && more >= 0 ? Math.min(LIFE_MORE_MAX, more + n) : more);
 
