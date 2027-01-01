@@ -389,7 +389,8 @@ here, and one Home Assistant couldn't write is never sent: both are only in Home
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
 your site is to remind you and sends it those minutes, and your site reminds you on each device where
-its alerts are on. That works only once your site accepts reminders: until then none come, and you are told. With `dry` it sends them marked
+its alerts are on. An alert shows your event's name and place, on a locked screen too, unless you set the device to hide it. That
+works only once your site accepts reminders: until then none come, and you are told. With `dry` it sends them marked
 as a dry run and counts them, and no reminder is sent. Saving keeps your choice, and it counts once you restart this App; until
 then the last one goes on. While your choice can't be read, or isn't one of the three, nothing goes.
 Each event has the minutes your own calendar has for it, of several, the one nearest its start. With a drive to it, they

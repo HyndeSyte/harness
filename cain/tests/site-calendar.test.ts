@@ -6,7 +6,8 @@ import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DaysAhead, openCalendar, type Parcel } from "../rootfs/opt/cain/surface/shared/calendar";
+import { DAYS_BYTES_MAX, type DaysAhead, openCalendar, type Parcel } from "../rootfs/opt/cain/surface/shared/calendar";
+import { canonical } from "../rootfs/opt/cain/surface/shared/canonical";
 import { KEYS_MAX, makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
 import { DEVICES_MAX } from "../rootfs/opt/cain/surface/shared/v6";
 import { AHEAD_MS, bodyMax, CALENDAR_BODY, LATE, REMOVED, RETRY_MAX_MS, RETRY_MS, SiteCalendar, UNREAD, UNSURE } from "../rootfs/opt/cain/link/calendar";
@@ -114,12 +115,22 @@ test("his usual minutes, beside the days as Harness posts them, go to the remind
   expect(Number.isInteger(JSON.parse(readFileSync(join(import.meta.dir, "../../tests/fixtures/days-ahead.json"), "utf8")).usual)).toBe(true);
 });
 
-test("what goes up is as the reminders tell it once they have the days, again when that changes, and as it came when it would be too long", async () => {
+test("what goes up is as the reminders tell it once they have the days, again when that changes, and without the minutes when it would be too long, still said to be on", async () => {
   const s = await setup(), one = await s.add(A), w = { took: "", on: false, long: false }; Object.assign((s.calendar as unknown as { d: object }).d, { took: (d: DaysAhead) => void (w.took = d.made), told: (d: DaysAhead) => (w.took === d.made && w.on ? { ...d, remind: true, ...(w.long ? { events: Array(900).fill({ ...d.events[0], p: "x".repeat(90) }) } : null) } : d) });
   s.take(days()); await idle(s.calendar); expect(await s.open(one)).toEqual(days());
   w.on = true; await s.calendar.send(); expect(await s.open(one)).toEqual({ ...days(), remind: true }); await s.calendar.send(); expect(s.w.puts).toHaveLength(2);
   const next = days("2027-01-05T14:00:01Z"); s.take(next); await idle(s.calendar); expect([await s.open(one), s.w.puts.length]).toEqual([{ ...next, remind: true }, 3]);
-  w.long = true; await s.calendar.send(); expect(await s.open(one)).toEqual(next);
+  w.long = true; const last = days("2027-01-05T14:00:02Z"), logs = s.logs.length; s.take(last); for (let i = 0; i < 2; i++) await s.calendar.send(); expect(await s.open(one)).toEqual({ ...last, remind: true }); expect(s.logs.slice(logs)).toEqual([expect.stringContaining("too long with the reminders' minutes")]);
+  // No room for that either: as it came.
+  const full = { ...last, tz: "" }; full.tz = "x".repeat(DAYS_BYTES_MAX - canonical(full).length); const as = (s.calendar as any).asSealed.bind(s.calendar); w.took = full.made; expect([as(full) === full, as({ ...full, tz: full.tz.slice(14) }).remind]).toEqual([true, true]);
+});
+
+test("asked for now, one that failed goes again at once, and it says whether the site has the newest", async () => {
+  const s = await setup(), one = await s.add(A), real = (s.calendar as any).d.fetch, w = { down: true }; (s.calendar as any).d.fetch = async (...a: unknown[]) => { if (w.down) throw new Error("no answer"); return real(...a); };
+  expect(await s.calendar.now()).toBe(false); s.take(days()); await idle(s.calendar); expect(await s.calendar.now()).toBe(false);
+  w.down = false; await s.calendar.send(); expect(s.w.puts).toHaveLength(0);       // that one waits for its time
+  expect([await s.calendar.now(), await s.open(one), await s.calendar.now(), s.w.puts.length]).toEqual([true, days(), true, 1]);
+  s.calendar.devices(null, []); expect(await s.calendar.now()).toBe(false);
 });
 
 test("a device he removes drops out at once, with no new post; the last one gone leaves a parcel for none", async () => {

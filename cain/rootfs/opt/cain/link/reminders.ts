@@ -58,7 +58,7 @@ export interface RemindersDeps {
   state: () => State | null;                       // null: not known now
   log: (line: string) => void;
   health: (line: string) => void;                  // a line for Cain; one that throws goes again
-  up: () => Promise<void>;                         // his phone's copy of his calendar goes up if it isn't as `told` says; settles once that was tried
+  up: () => Promise<boolean>;                      // his phone's copy of his calendar goes up if it isn't as `told` says: whether the site has it so, once that was tried
   // What of his should stand in notice.sh: off isn't off yet, on can't work, or none (""). null: not known yet. True once
   // notice.sh has taken it; it says nothing twice.
   alert: (what: Said | null, state: State | null) => Promise<boolean>;
@@ -86,7 +86,7 @@ export const OWN_LINE = (part: string) => `An error in the App's own code for hi
 export const MUTE_LINE = `An alert for him on his reminders didn't go: notice.sh failed 3 times in a row. It is tried again, at last each hour. ${LOG}`;
 // The reminders and his calendar, each with what it needs of the other.
 export function withCalendar(d: Omit<RemindersDeps, "up">, c: Omit<CalendarDeps, "took" | "told">): { reminders: Reminders; calendar: SiteCalendar } {
-  const reminders = new Reminders({ ...d, up: () => calendar.send() });
+  const reminders = new Reminders({ ...d, up: () => calendar.now() });
   const calendar: SiteCalendar = new SiteCalendar({ ...c, took: (days, usual) => reminders.take(days, usual), told: (days) => reminders.told(days) });
   return { reminders, calendar };
 }
@@ -108,6 +108,7 @@ export class Reminders {
   private partial = false;                         // the days came without all of a calendar
   private came: number | null = null;              // when the older of his calendars was last read whole, by the steady clock
   private unsaid: number | null = null;            // since when an off that only makes sure isn't taken
+  private behind = false;                          // his phone's copy didn't go up before the last list
   private unset: number[] = [];                     // when each event starts that goes by a guess he is to hear of, or has nothing to go by
   private run: LinkStep | null = null;
   private state: State | null = null;              // the last choice known, only to see that it changed
@@ -413,7 +414,13 @@ export class Reminders {
       this.fresh = false; this.tried = this.d.steady(); this.sent = minuteOf(this.time(step.heard));
       const signer = this.d.signer(), tokens = this.d.tokens(), sent = signer && tokens && (state === "off" || this.marked(state === "on" && !!step.heard)) && step.next(this.due, this.d.steady());
       // The site can send one the moment it has an on, so his phone's copy goes first: it says so by now, and has these events.
-      if (sent && sent.state === "on") await this.d.up();
+      // If it can't, the list goes all the same, since one he removed must come out of it, and the copy is tried again with each.
+      if (sent && sent.state === "on") {
+        const behind = !(await this.d.up());
+        if (behind && !this.behind) this.log("his calendar didn't go up before the list, so an alert may not name its event; it is tried again");
+        this.behind = behind;
+        if (this.fresh) { i--; continue; }         // days came meanwhile: the list is of those
+      }
       const r = !signer ? "the signing key can't be read" : !tokens ? "the site's tokens aren't set up" : !sent ? NO_WORD : await this.put(sent, signer, tokens);
       const { status, body } = typeof r === "string" ? { status: 0, body: null } : r;
       // An answer has no version of its own yet; one that names another than 1 is none.

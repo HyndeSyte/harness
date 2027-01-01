@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DayEvent, DaysAhead } from "../rootfs/opt/cain/surface/shared/calendar";
-import { DRIVE_BACK, DRIVE_THERE } from "../rootfs/opt/cain/surface/shared/due";
+import { DRIVE_BACK, DRIVE_THERE, dueOf } from "../rootfs/opt/cain/surface/shared/due";
 import { appendSynced } from "../rootfs/opt/cain/link/auth";
 import { fire, type Moment, minuteOf, type Moments, momentsBytes, newStore, type State, take as takes } from "../rootfs/opt/cain/surface/shared/moments";
 import { CLOCK_LINE, lateLine, LINES_MAX, MINUTES_LINE, NO_CALENDAR, NO_DAYS, NO_KEEP, NO_MINUTES, NO_OPTIONS, NO_WORD, NONE_LINE, NONE_MS, OWN_LINE, Reminders, reminderState, STEP_LINE, STUCK, TICK_MS } from "../rootfs/opt/cain/link/reminders";
@@ -56,21 +56,22 @@ function setup(state: string | null = "dry", holds = true) {
     return Response.json(a.answer, { status: a.status });
   };
   const make = () => new Reminders({ host: "ingest.example.com", dir, old: w.old, now: () => t.now + t.ahead, steady: () => t.now - T("14:00") + 777.25, fetch: fetch as unknown as typeof globalThis.fetch, state: () => reminderState(w.state === null ? null : { site_reminders: w.state }), log: (l) => void logs.push(l), health: (x) => { if (w.deaf) throw new Error("deaf"); health.push(x); if (w.torn) throw new Error("torn"); },
-    alert, up: async () => {},
+    alert, up: async () => true,
     missed: async () => true,
     tokens: () => (w.tokens ? { id: "fake-id", secret: "fake-secret", token: "fake-publisher" } : null), signer: () => { t.tried = t.now; if (w.key === null) throw new Error("key"); return w.key ? { key_id: "k1", sign: (b) => sign(null, b, pair.privateKey).toString("base64") } : null; } });
   let r = make();
   // His days come again each 15 minutes, read anew, as the calendar App sends them; fed: false: none do.
   let held = null as null | [number, () => DaysAhead]; const post = (days: () => DaysAhead) => { held = [t.now, days]; r.take(days(), w.usual); };
   const settle = async () => { if (w.fed && held && t.now - held[0] >= 15 * MIN) post(held[1]); await r.tick(); if (!x.stall) await r.idle(); };
+  const days = (events: DayEvent[], alerts: string | null = iso(t.now), read = {}) => ({ v: 1, made: iso(t.now + t.ahead), tz: "America/New_York", from: "2027-01-05", to: "2027-02-15", read: { me: iso(t.now + t.ahead), family: iso(t.now + t.ahead), work: null, alerts, ...read }, events, work: [[iso(t.now), iso(t.now + MIN)]] } satisfies DaysAhead);  // read.work null: its busy times are in no list, so none waits for it
   const give = async (events: DayEvent[], alerts: string | null = iso(t.now), read = {}) => {
-    post(() => ({ v: 1, made: iso(t.now + t.ahead), tz: "America/New_York", from: "2027-01-05", to: "2027-02-15", read: { me: iso(t.now + t.ahead), family: iso(t.now + t.ahead), work: null, alerts, ...read }, events, work: [[iso(t.now), iso(t.now + MIN)]] } satisfies DaysAhead));  // read.work null: its busy times are in no list, so none waits for it
+    post(() => days(events, alerts, read));
     await settle(); await settle();
   };
   const run = async (to: string, step = TICK_MS) => { while (t.now < T(to)) { t.now = Math.min(t.now + step, T(to)); alarm(); await settle(); } };
   const restart = (to: string | null = w.state) => { w.state = to; r = make(); held = null; };
   const word = () => readFileSync(told, "utf8"), lists = () => w.puts.map((p) => [p.state, p.moments] as const);
-  return { get r() { return r; }, x, arrive, dir, told, word, t, w, logs, health, give, run, restart, lists, tick: settle, take: (d: DaysAhead) => r.take(d) };
+  return { get r() { return r; }, x, arrive, dir, told, word, t, w, logs, health, days, give, run, restart, lists, tick: settle, take: (d: DaysAhead) => r.take(d) };
 }
 const drive = (s: string, e: string, o: string, t = DRIVE_THERE) => ev(`drive-${s.replace(":", "")}`, s, e, { c: "drive", o, t, a: undefined });
 // What is in its folder, but the file that every start makes.
@@ -273,7 +274,7 @@ test("days with no reminder settings: each event keeps the minutes last read in 
 });
 
 test("what his phone is told: reminders are on while the site may send one, and the minutes the list goes by, also when they weren't read; off or dry, his days as they came", async () => {
-  const s = setup("on"), un = (k: string, from: string) => ev(k, from, "17:00", { a: undefined }), last = () => s.lists().at(-1)![1], ups: number[] = []; Object.assign((s.r as any).d, { up: async () => void ups.push(s.w.puts.filter((p) => p.state === "on").length) });
+  const s = setup("on"), un = (k: string, from: string) => ev(k, from, "17:00", { a: undefined }), last = () => s.lists().at(-1)![1], ups: number[] = []; Object.assign((s.r as any).d, { up: async () => (ups.push(s.w.puts.filter((p) => p.state === "on").length), true) });
   const days = (events: DayEvent[], alerts: string | null = null) => ({ v: 1, made: iso(s.t.now), tz: "America/New_York", from: "2027-01-05", to: "2027-02-15", read: { me: null, family: null, work: null, alerts }, events, work: [] }) as DaysAhead;
   await s.give([ev("a", "14:45", "17:00"), ev("none", "14:55", "17:00", { a: null })]); const read = iso(s.t.now);
   expect([last().length, ups[0]]).toEqual([1, 0]);                       // his calendar was tried before the first list as on
@@ -284,6 +285,27 @@ test("what his phone is told: reminders are on while the site may send one, and 
   s.w.usual = 20; await s.give([un("n1", "14:45")], null); expect([last(), s.r.told(days([un("n1", "14:45")])).events[0].a]).toEqual([[[min("14:25"), min("14:45")]], 20]);
   s.restart(); expect(s.r.told(bare).remind).toBe(true);                 // by the word on disk, before the site's answer
   for (const to of ["off", "dry"]) { s.restart(to); await s.give([ev("a", "15:00", "17:00")]); await s.tick(); expect([to, s.r.told(bare) === bare]).toEqual([to, true]); }
+});
+
+test("days that come while his phone's copy goes up: the list is of those, so one he moved or removed is never there as it was; a copy that can't go holds no list up", async () => {
+  const s = setup("on"), d = (s.r as any).d, last = () => s.lists().at(-1)![1]; let go!: (ok: boolean) => void, ups = 0; d.up = () => { ups++; return ups > 1 ? Promise.resolve(true) : new Promise<boolean>((r) => { go = r; }); };
+  const on = () => s.w.tries.filter((l) => l.state === "on").map((l) => l.moments);
+  s.r.take(s.days([ev("moved", "15:30", "17:00"), ev("gone", "16:00", "17:00"), ev("same", "16:30", "17:00")])); while (!go) await new Promise((r) => setTimeout(r, 1)); expect(on()).toEqual([]);
+  s.r.take(s.days([ev("moved", "15:10", "17:00"), ev("same", "16:30", "17:00")])); go(true); await s.r.idle(); await s.tick();
+  const now = [[min("14:40"), min("15:10")], [min("16:00"), min("16:30")]]; expect([on(), last()]).toEqual([[now], now] as any);
+  // The copy can't go: he removes one, and the list without it goes all the same. The log says it once, until it went.
+  d.up = async () => false; const lines = () => s.logs.filter((l) => l.includes("didn't go up before the list")).length;
+  for (const left of [[ev("moved", "15:10", "17:00")], [ev("same", "16:30", "17:00")]]) { await s.give(left); expect(last()).toHaveLength(1); } expect(lines()).toBe(1);
+  d.up = async () => true; await s.give([]); d.up = async () => false; await s.give([ev("same", "16:30", "17:00")]); expect(lines()).toBe(2);
+});
+
+test("the minutes in his phone's copy are the list's, for each event, known, new or not read", async () => {
+  const un = (k: string, from: string) => ev(k, from, "17:00", { a: undefined });
+  for (const usual of [20, 45, null, undefined]) for (const read of [iso(T("14:00")), null]) {
+    const s = setup("on"); s.w.usual = usual; await s.give([ev("a", "15:30", "17:00", { a: 10 }), ev("b", "15:30", "17:00", { a: 40 }), ev("none", "15:30", "17:00", { a: null })]);
+    const events = [un("a", "15:30"), un("x", "15:30"), un("y", "15:30"), un("none", "15:30"), un("z", "16:10")]; await s.give(events, read);
+    const pairs = dueOf(s.r.told(s.days(events, read)).events).map((p) => [p.at, p.start]); expect([usual, read, [...new Set(pairs.map(String))].sort()]).toEqual([usual, read, s.lists().at(-1)![1].map(String).sort()]);
+  }
 });
 
 test("a restart while his settings can't be read loses none: the minutes read last are on disk, by key alone, while on is chosen", async () => {
@@ -699,6 +721,7 @@ test("while his choice isn't known, what was wrong with his settings stands: sai
 test("the App hands it the days as they are taken and ticks it; the option offers off, dry and on", () => {
   const read = (f: string) => readFileSync(join(import.meta.dir, "..", f), "utf8"), main = read("rootfs/opt/cain/link/main.ts");
   for (const x of ["const OLD_DIR = existsSync(STATE);", "dir: DIR, old: OLD_DIR, now: Date.now, steady: () => performance.now()", "const { reminders, calendar: siteCalendar } = withCalendar({ host: SITE_HOST, dir: DIR,", "health: (line) => link.relayLine(line) },", "setInterval(() => { void reminders.tick(); }, TICK_MS)", "state: () => reminderState(options()),"]) expect([x, main.split(x).length]).toEqual([x, 2]);
+  expect(read("translations/en.yaml").replace(/\s+/g, " ")).toContain("shows your event's name and place on each of those devices, on a locked screen too");   // what he reads before he says on
   expect(main.indexOf("const OLD_DIR = ")).toBeLessThan(main.indexOf("stateFile(STATE")); expect(main.split("alert: handTo(notice),")).toHaveLength(2); expect(main).toContain('"90", NOTICE');
   // A line that can't be written down throws at once, so it is tried again.
   expect(main).toContain("relay: (text) => appendSynced(QUEUE,"); expect(read("rootfs/opt/cain/link/core.ts")).toContain("relayLine(text: string): void { this.d.relay(text); }"); expect(() => appendSynced(join(tmpdir(), "no-such-folder", "q"), "x")).toThrow();

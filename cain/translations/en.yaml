@@ -3,6 +3,7 @@ configuration:
     name: Reminders on your phone (site_reminders)
     description: >-
       off, dry or on. On: your site reminds you on each device with its alerts on, once your site accepts reminders; until then none come, and
-      you are told. Dry: Cain's App counts the reminders it would send, and sends none. With either, the minutes they are
+      you are told. An alert shows your event's name and place on each of
+      those devices, on a locked screen too, unless you set the device to hide it. Dry: Cain's App counts the reminders it would send, and sends none. With either, the minutes they are
       due go to your site at Cloudflare, with no names or places. Saving keeps your choice, and it counts once you restart
       this App; until then the last one goes on.

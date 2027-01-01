@@ -159,6 +159,11 @@ export class SealedSender<B extends { made: string }, D extends SenderDeps = Sen
     if (!this.busy) { this.busy = true; this.last = this.loop(); }
     return this.last;
   }
+  // The same without the wait after a failure. Whether the site holds what it should now; false too when that isn't known.
+  async now(): Promise<boolean> {
+    this.waits = ""; await this.send();
+    try { const w = this.wanted(); return !!this.boxes && w?.key === this.sent; } catch { return false; }
+  }
   // `busy` ends in the same step as the last look at what is wanted, so no change falls between the two.
   private async loop(): Promise<void> {
     try {
@@ -318,8 +323,16 @@ export class SealedSender<B extends { made: string }, D extends SenderDeps = Sen
 const fits = (days: DaysAhead) => new TextEncoder().encode(canonical(days)).length <= DAYS_BYTES_MAX;
 export class SiteCalendar extends SealedSender<DaysAhead, CalendarDeps> {
   constructor(d: CalendarDeps) { super(d, PAGE); }
-  // Harness counts its days by a longer writing, so what this adds always fits. Any other's that don't go as they came.
-  protected override asSealed(days: DaysAhead): DaysAhead { const all = this.d.told?.(days) ?? days; return fits(all) ? all : days; }
+  private long = false;                            // what the reminders add didn't fit the last time
+  // Harness counts its days by a longer writing, so what this adds always fits. Any other's go without the minutes, but still say
+  // that reminders are on if there is room for that: each event whose own minutes came keeps its name in an alert.
+  protected override asSealed(days: DaysAhead): DaysAhead {
+    const all = this.d.told?.(days) ?? days, long = !fits(all);
+    if (long && !this.long) this.log("too long with the reminders' minutes, so it goes without them: an alert may not name its event");
+    this.long = long;
+    const less = all.remind ? { ...days, remind: true as const } : days;
+    return long ? (fits(less) ? less : days) : all;
+  }
   // The specialist's post. A refusal names the field, never what is in it. Beside the days it may have `usual`, his usual
   // reminder minutes, which stay here: no device needs them, and one that is no such number counts as left out.
   take(raw: string): { status: number; body: string } {
