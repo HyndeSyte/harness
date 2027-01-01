@@ -148,7 +148,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
       ) : null}
       {cain.length ? <View style={styles.gap}>{fold("cain", !money ? `Cain is moving ${cain.length}` : cain.length < lane.cain.length ? "The rest of what Cain is moving" : "What Cain is moving", rows(cain))}</View> : null}
       {money ? priced("What else has a cost", money.costs, "costs", true) : null}
-      <Soon name="Coming up" note={lane.a === "family" ? comingNote(calendar, now) : null} list={comingUp({ lane, all: days ? entries(days) : [], named: new Map(days && masked(days, names).events.map((e) => [e.k, e.t])), told: seen, today, now })} testID="coming" />
+      <Soon name="The next two weeks" note={lane.a === "family" ? comingNote(calendar, now) : null} list={comingUp({ lane, all: days ? entries(days) : [], named: new Map(days && masked(days, names).events.map((e) => [e.k, e.t])), told: seen, today, now })} testID="coming" />
       <LockedSums of={short} />
     </View>
   );
