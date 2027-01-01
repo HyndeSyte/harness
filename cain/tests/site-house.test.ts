@@ -147,7 +147,9 @@ test("a dead sensor with a full history is silent, and so is every one when noth
   const x = await setup(), d = await x.add(A), full = { den_t: { m5: Array(573).fill(70) } }, old = NOW - 13 * HOUR;
   x.s.now += 14 * MIN; x.page.take(post(x.s.now, [["den_t", "temp", 70, undefined, old], BOTH[1]], full)); await x.look(x.page, MIN);
   let [t, u] = (await x.open(d)).reads;
-  expect([t.val, t.at, t.silent, t.qs[189], u.val, u.silent]).toEqual([null, iso(old), true, 70, 68, undefined]);
+  expect([t.val, t.at, t.silent, u.val, u.silent]).toEqual([null, iso(old), true, 68, undefined]);
+  // Home Assistant carries its last value on: its graph ends where it last spoke, and with it its days.
+  const q = Math.floor(old / QUARTER_MS) - Math.floor(x.s.now / QUARTER_MS) + 191; expect([t.qs[q], t.qs.slice(q + 1).every((v) => v === null)]).toEqual([70, true]);
   // Unavailable since before this start: its past says when it last did, and nothing says it does now.
   const y = await setup(), e = await y.add(A), m5 = Array(573).fill(null); m5[9] = 70;
   y.s.now += 14 * MIN; y.say([["den_t", "temp", null], BOTH[1]], y.page, { den_t: { m5 } }); await y.look(y.page, MIN);

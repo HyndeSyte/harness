@@ -372,7 +372,7 @@ here, and one Home Assistant couldn't write is never sent: both are only in Home
   can do is send readings.
 - The history is Home Assistant's. The App keeps no file of it: it holds the last of each reading in memory. A post without a
   reading's history, with nothing in it that can be shown, or with another kind for it, leaves the one that reading had; one whose degrees
-  or kind on the list changed, or that left the list, starts again.
+  or kind on the list changed, or that left the list, starts again. A silent sensor's history ends when it last reported.
 - Your site gets the last 2 days and 5 weeks, sealed for the devices you added, once each quarter hour. After a start the
   page your site has stays, and shows its age, until every reading on the list but the units has a history with something in it.
   After 30 minutes one is enough, so a sensor Home Assistant keeps no history of doesn't hold up the rest. A blank page never

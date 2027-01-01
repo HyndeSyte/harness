@@ -9,6 +9,7 @@
 //   so with units alone a post is enough. Only a site that holds no page gets one without. Posts that go on coming with no
 //   history raise the page's own alarm.
 // - What came before never makes a reading look current: its own time and value now decide that alone. A gap stays null.
+//   Home Assistant carries a dead sensor's last value on, so the past of one that is silent ends when it last spoke.
 // - A temperature shows only in the list's degrees, and a unit's only when a listed temperature in the same post is in them
 //   and none is in others. What the unit is doing shows either way.
 // - It goes once in each quarter hour of the clock, whether or not anything changed or came: when it goes says nothing
@@ -111,6 +112,8 @@ function daysOf({ kind, day }: Before, d0: number, dayOf: (start: number) => num
     return [low, high, mean];
   });
 }
+// A past up to when its sensor last spoke.
+const until = (b: Before, at: number): Before => ({ ...b, m5: b.m5.map((v, i) => (b.from + i * FIVE_MS <= at ? v : null)), day: b.day.filter(([start]) => start <= at) });
 // The page's first quarter hour and day as of `now`, and what day starts at a moment. `skew`: the starts asked for that are no midnight.
 function frameOf(tz: string, now: number) {
   const day = dayAt(tz), dayIs = (ms: number) => { const at = momentOf(ms); return dayNumber(day ? day(at) : at.slice(0, 10)); };
@@ -127,8 +130,10 @@ export function pageOf(said: Said, list: HouseList, now: number, made: string): 
   const of = <T extends { kind: string; deg?: "F" | "C" }>(x: T | undefined, item: HouseItem) => (x && x.kind === item.kind && (!x.deg || x.deg === deg) ? x : null);
   const reads = list.read.map((item): HouseRead => {
     const got = said.now.get(item.k), h = of(got?.kind === "unit" && got.deg !== deg ? noNumber(got) : got, item);
-    const spoke = of(said.spoke.get(item.k), item), past = of(said.past.get(item.k), item);
+    const spoke = of(said.spoke.get(item.k), item), all = of(said.past.get(item.k), item);
     const is = quiet || !h?.said || isStale(item.kind, momentOf(h.at), shown) ? null : h;
+    // With no posts at all, one that spoke till then keeps its past up to there.
+    const dead = !h?.said || isStale(item.kind, momentOf(h.at), quiet ? heard ?? shown : shown), past = all && dead && spoke ? until(all, spoke.at) : all;
     // One silent since before this App's start was last heard when its last five minutes with a value began.
     const last = past ? past.m5.findLastIndex((v) => v !== null) : -1, at = spoke?.at ?? (past && last >= 0 ? past.from + last * FIVE_MS : null);
     return {

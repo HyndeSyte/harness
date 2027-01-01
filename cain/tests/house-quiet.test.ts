@@ -14,14 +14,14 @@ const OFF = "Home Assistant is off; its automation is off";
 
 // One App after another over the same note on disk. `up` moves time while it runs, `down` while it doesn't.
 function home(note?: string) {
-  const file = join(mkdtempSync(join(tmpdir(), "house-quiet-")), "heard"), s = { wall: NOW, t: 5e6, full: false, open: true, said: [] as string[], logs: [] as string[] };
+  const file = join(mkdtempSync(join(tmpdir(), "house-quiet-")), "heard"), s = { wall: NOW, t: 5e6, full: false, open: true, blind: false, said: [] as string[], logs: [] as string[] };
   if (note !== undefined) writeFileSync(file, note);
   const start = () => {
     const log = (l: string) => void s.logs.push(l), clock = { now: () => s.wall, steady: () => s.t, log };
-    const quiet = new HouseQuiet({ ...clock, tz: "America/New_York", read: () => readHouse(file), keep: (text) => { if (s.full) throw new Error("zebra"); writeFileSync(file, text); },
+    const quiet = new HouseQuiet({ ...clock, tz: "America/New_York", read: () => { if (s.blind) throw new Error("zebra"); return readHouse(file); }, keep: (text) => { if (s.full) throw new Error("zebra"); writeFileSync(file, text); },
       alarm: (c) => void s.said.push(c), clearAlarm: () => void s.said.push("back") });
     const door = new HouseIn({ ...clock, key: () => KEY, take: () => quiet.heard() });
-    return { door, tick: houseTick({ look: () => {} } as unknown as SiteHouse, () => door, () => { if (!s.open) throw new Error("zebra"); }, log, quiet) };
+    return { door, quiet, tick: houseTick({ look: () => {} } as unknown as SiteHouse, () => door, () => { if (!s.open) throw new Error("zebra"); }, log, quiet) };
   };
   let app = start();
   const post = (o: Send = {}) => app.door.handle(new Request(`http://app.example:8101${o.path ?? "/house"}`, { method: o.method ?? "POST", headers: { [HOUSE_HEADER]: o.key ?? KEY }, ...(o.method ? {} : { body: JSON.stringify({ v: 2, at: iso(s.wall), read: [] }) }) }), o.ip ?? CORE);
@@ -59,13 +59,28 @@ test("a restart forgets no silence: it goes on from the last post, 5 minutes aft
   x.down(24 * 60); await x.up(29); await x.post(); await x.up(1); expect(x.news()).toEqual(["back"]);
 });
 
-test("restarts every 20 minutes, or every 6, still raise it, and with a note that can't be read too", async () => {
-  for (const each of [20, 6]) for (const note of [undefined, "zebra"]) {
+test("restarts every 20 minutes, every 6, or every 4 or 2, still raise it, and with a note that can't be read too", async () => {
+  for (const each of [20, 6, 4, 2]) for (const note of [undefined, "zebra"]) {
     const x = home(note); if (!note) await x.post();
-    let n = 0; for (; n < 30 && !x.s.said.some((l) => l !== "back"); n++) { await x.up(each); x.down(2); }
+    let n = 0; for (; n < 40 && !x.s.said.some((l) => l !== "back"); n++) { await x.up(each); x.down(2); }
     expect(x.news().at(-1)).toBe(`${note ? "for over an hour" : SINCE}. Possible causes: ${OFF}`);
-    expect(n * (each + 2)).toBeLessThanOrEqual(120);
+    expect(n * (each + 2)).toBeLessThanOrEqual(each < 5 ? 140 : 120);
   }
+});
+
+test("a note that can't be read at the start is no missing one: it is read again, never written over, and its silence goes on", async () => {
+  const x = home(); await x.post(); await x.up(40); x.news(); const was = readFileSync(x.file, "utf8");
+  x.s.blind = true; x.down(1); await x.up(7); x.stop(); expect([readFileSync(x.file, "utf8"), x.news()]).toEqual([was, []]);
+  x.s.blind = false; await x.up(12); expect(x.news()).toEqual([`${SINCE}. Possible causes: ${OFF}`]);
+  // A post taken is newer than whatever it says.
+  x.s.blind = true; x.down(1); await x.post(); expect(readFileSync(x.file, "utf8")).toBe(`${iso(x.s.wall)} 0\n`);
+});
+
+test("a post whose note failed is written as the App stops, before the next look", async () => {
+  const x = home(); await x.post(); await x.up(50); x.news();
+  x.s.full = true; await x.post(); const last = iso(x.s.wall); x.s.full = false; x.stop();
+  expect(readFileSync(x.file, "utf8")).toBe(`${last} 0\n`);
+  x.down(1); await x.up(20); expect(x.news()).toEqual([]);
 });
 
 test("a nightly backup of 25 minutes raises nothing, night after night, with the App restarted in it at any minute", async () => {
@@ -110,7 +125,7 @@ test("a note that can't be kept costs no post and is said once; nothing said hol
 
 test("the App: wired once, looked at even when the page couldn't be set up, and no word of it is cut", () => {
   const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
-  for (const line of ["read: () => readHouse(`${DIR}/house-heard`)", "writeSecret(`${DIR}/house-heard`, text)", 'raiseAlarm(cause, capLog, "site-quiet")', 'clearAlarm(capLog, "sitequiet")'])
+  for (const line of ["read: () => readHouse(`${DIR}/house-heard`)", "writeSecret(`${DIR}/house-heard`, text)", 'raiseAlarm(cause, capLog, "site-quiet")', 'clearAlarm(capLog, "sitequiet")', "houseQuiet.stop();"])
     expect([line, main.split(line).length]).toEqual([line, 2]);
   const did: unknown[] = []; houseTick(undefined, () => { throw new Error("zebra"); }, () => 0, () => {}, { look: (...a) => void did.push(a) })(); expect(did).toEqual([[false, null, []]]);
   expect([QUIET_ALARM_MS, LISTEN_MS, STEP_MS]).toEqual([60 * MIN, 30 * MIN, 5 * MIN]);

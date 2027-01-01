@@ -820,6 +820,7 @@ process.on("SIGTERM", () => {
   if (stopping) return;
   stopping = true;
   keepWaits();
+  houseQuiet.stop();
   console.log("[cain] link: stopping: greying the open cards' buttons first");
   // A backstop past the bound, should anything in the pause hold the exit; each tap still being answered is logged.
   const exit = () => {
