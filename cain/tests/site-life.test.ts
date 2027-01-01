@@ -174,9 +174,16 @@ test("from empty: the list goes alone, then with his money, and a wrong one cost
   x.s.text = file(undefined, { money: { ...MONEY, bills: [{ ...bill, amount: "90 zebras" }] } });
   for (let i = 0; i < 3; i++) await x.look(x.life, MIN);
   const got = await x.open(one);
-  expect([got.things.length, "money" in got]).toEqual([2, false]);
+  expect([got.things.length, "money" in got, got.moneyOff]).toEqual([2, false, true]);
   expect(x.told).toHaveLength(1);
   expect(x.told[0]).toContain("money: bills[0]: amount");
+  // A line that is nothing, in any of its lists: his list still goes, with what changed in it.
+  for (const k of ["in", "bills", "owed", "coming", "missing"]) {
+    x.s.text = file([thing(7), thing(8), thing(9, `Zebra ${k}`)], { money: { ...MONEY, [k]: [null, ...(MONEY as unknown as Record<string, unknown[]>)[k]!, null] } });
+    for (let i = 0; i < 2; i++) await x.look(x.life, MIN);
+    expect((await x.open(one)).things.map((t) => t.t)).toContain(`Zebra ${k}`);
+    expect(x.told.at(-1)).toMatch(new RegExp(`money: ${k}.*not (one|right)`));
+  }
   expect([...x.told, ...x.logs, x.files()].join("\n")).not.toMatch(PRIVATE);
 });
 test("from empty: the list goes alone, then with his workouts at the next hand-over, and a broken log costs only them", async () => {

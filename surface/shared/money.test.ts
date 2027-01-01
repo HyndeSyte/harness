@@ -1,7 +1,7 @@
 // His money beside the list (money.ts): the shape, what stays home, and that a wrong part costs him nothing else.
 // Made-up bills only.
 import { expect, test } from "bun:test";
-import { cleanLife, type Life, onlyKnownLife, openLife, LIFE, sealLife } from "./life";
+import { cleanLife, fitLife, type Life, LIFE_BYTES_MAX, lifeProblem, onlyKnownLife, openLife, LIFE, sealLife } from "./life";
 import { type Money, moneyProblem } from "./money";
 import * as sealed from "./sealed";
 import { makeBoxPair, rawOf } from "./talk";
@@ -44,7 +44,7 @@ test("one thing wrong leaves the whole part out, by place and never by word, and
   const b = (o: object) => money({ bills: [bill(o)], coming: [] }), d = (o: object) => money({ owed: [debt(o)] }), c = (o: object) => money({ coming: [{ t: "Zebra", amount: 5, on: "2027-02-01", ...o }] });
   const bad: [string, unknown][] = [
     ["not what", "zebra"], ["at:", money({ at: "zebra" })], ["in: not", money({ in: undefined })], ["in[0]: per:", money({ in: [{ t: "Zebra", amount: 5, per: "zebra", seen: "2027-01-01" }] })],
-    ["bills: not", money({ bills: Array(121).fill(bill()) })], ["bills[0]: not", money({ bills: ["zebra"] })], ["bills[1]: t: twice", money({ bills: [bill(), bill()] })],
+    ["bills: not", money({ bills: Array(121).fill(bill()) })], ["bills[0]: not", money({ bills: ["zebra"] })], ["bills[1]: not", money({ bills: [bill(), null] })], ["owed[1]: not", money({ owed: [debt(), null] })], ["owed[0]: history[1]: not", d({ history: [{ on: "2027-01-01", balance: 900 }, null] })], ["coming[1]: not", money({ coming: [{ t: "Zebra", amount: 5, on: "2027-02-01" }, null] })], ["coming[0]: of: left out", c({ t: "Zebra feed" })], ["can't be read", new Proxy(money(), { ownKeys: () => { throw new Error("zebra"); }, get: () => { throw new Error("zebra"); } })], ["bills[1]: t: twice", money({ bills: [bill(), bill()] })],
     ["bills[0]: t:", b({ t: "See zebra.example/pay" })], ["bills[0]: t:", b({ t: "zebra@farm.example" })], ["bills[0]: t:", b({ t: "z".repeat(71) })], ["bills[0]: t:", b({ t: null })],
     ["bills[0]: amount:", b({ amount: 0 })], ["bills[0]: amount:", b({ amount: "40" })], ["bills[0]: amount:", b({ amount: 40.255 })], ["bills[0]: amount:", b({ amount: Number.NaN })],
     ["bills[0]: per:", b({ per: "week" })], ["bills[0]: kind:", b({ kind: "Zebra feed" })], ["bills[0]: sure:", b({ sure: "maybe" })], ["bills[0]: seen:", b({ seen: "2027-01" })], ["bills[0]: seen: later", b({ seen: "2027-01-07" })],
@@ -60,8 +60,37 @@ test("one thing wrong leaves the whole part out, by place and never by word, and
     expect(left).toHaveLength(1);
     expect(left[0]).toStartWith(`money: ${where}`);
     expect(left[0]!.toLowerCase()).not.toContain("zebra");
-    expect([got.things.length, "money" in got]).toEqual([1, false]);
+    expect([got.things.length, "money" in got, got.moneyOff]).toEqual([1, false, true]);
   }
-  const { got } = await through(bad[5]![1]); // and sealed and opened, the same
-  expect([got.things.length, "money" in got]).toEqual([1, false]);
+  const { got } = await through(bad[6]![1]); // and sealed and opened, the same
+  expect([got.things.length, "money" in got, got.moneyOff]).toEqual([1, false, true]);
+  for (const none of [undefined, null]) expect((await through(none)).got).toEqual(life());
+});
+test("a card that holds other bills is named by its charge, so its payment can't be there twice", () => {
+  const card = (o: object = {}) => bill({ t: "Zebra card", farm: undefined, ...o }), due = (o: object = {}) => ({ t: "Zebra card, January", amount: 75, on: "2027-01-20", ...o });
+  const at = (bills: unknown[], coming: unknown[]) => moneyProblem(money({ bills, coming }));
+  expect(at([card({ holds: true })], [due({ holds: true, of: "Zebra card" })])).toBeNull();
+  expect(at([card({ holds: true })], [])).toBeNull();
+  expect(at([bill()], [due({ holds: true })])).toBeNull(); // a card that is no bill here
+  expect(at([card({ holds: true })], [due({ holds: true, of: "Zebra card" }), due({ t: "Another", holds: true })])).toBeNull();
+  expect(at([card({ holds: true })], [due({ holds: true })])).toStartWith("coming[0]: of: left out");
+  expect(at([card()], [due({ holds: true, of: "Zebra card" })])).toStartWith("coming[0]: holds: not as its bill says");
+  expect(at([card({ holds: true })], [due({ of: "Zebra card" })])).toStartWith("coming[0]: holds: not as its bill says");
+});
+test("with no room for both, his money goes first and whole, his things stay, and it is said by place", async () => {
+  const thing = (i: number, n = 160) => ({ k: `made-up-key-${String(i).padStart(10, "0")}`, t: "Fix the roof", a: "farm", who: "me", when: "week", about: "\u{1F993}".repeat(n) });
+  const size = (l: Life) => sealed.bodyBytes(onlyKnownLife(l)).length, full = (n: number, m?: unknown) => ({ ...life(m), things: Array.from({ length: n }, (_, i) => thing(i)) }) as Life;
+  const n = Math.floor((LIFE_BYTES_MAX - size(full(0))) / (size(full(2)) - size(full(1))));
+  const tight = cleanLife(full(n, money()));
+  expect(tight.left).toEqual(["money: no room for it beside his things"]);
+  const out = onlyKnownLife(fitLife(tight.list));
+  expect([lifeProblem(out), "money" in out, out.moneyOff]).toEqual([null, false, true]);
+  expect(out.things.length).toBeGreaterThanOrEqual(fitLife(full(n)).things.length - 1); // the word that it is off has its own few letters
+  // Even where things stay home for their number alone.
+  const many = cleanLife({ ...full(0, money()), things: Array.from({ length: 450 }, (_, i) => thing(i, 1)) } as Life), fit = fitLife(many.list);
+  expect([many.left, fit.things.length, fit.more, "money" in fit]).toEqual([[], 400, 50, true]);
+  // And alone with nothing else, one too long by itself.
+  const long = money({ bills: Array.from({ length: 120 }, (_, i) => bill({ t: `${i}${"\u{1F993}".repeat(60)}`, note: "\u{1F993}".repeat(240) })), coming: [], missing: Array(40).fill("\u{1F993}".repeat(240)), owed: [], in: [] });
+  const c = cleanLife({ ...life(long), things: [] });
+  expect(lifeProblem(onlyKnownLife(c.list))).toBeNull();
 });
