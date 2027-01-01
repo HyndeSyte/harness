@@ -190,16 +190,16 @@ export function lanes(things: readonly One[], duties: readonly Duty[], today: st
 const Cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 // The number over Load is the one every page gives (needs), so what is under it is only the rest: how much of his can wait,
 // where the crowd is, and what Cain has. Health's own count is never in it, locked or open, and it says so.
-const waitsOn = (rows: readonly Lane[], today: string) => rows.filter((l) => l.a !== "health").reduce((n, l) => n + l.his.filter((t) => !pressing(t, today)).length, 0);
-export const canWait = (rows: readonly Lane[], today: string): string | null => {
-  const n = waitsOn(rows, today);
+// joined: the rows a question of Cain's is about (needs). Those are in that number already, so they are not in the rest.
+export const canWait = (rows: readonly Lane[], today: string, joined: readonly string[] = []): string | null => {
+  const n = rows.filter((l) => l.a !== "health").reduce((m, l) => m + l.his.filter((t) => !pressing(t, today) && !(t.row && joined.includes(t.row))).length, 0);
   return n ? `${Cap(word(n))} more can wait, not counting health` : null;
 };
-export function loadSub(all: readonly Lane[], today: string, more = 0): string {
+export function loadSub(all: readonly Lane[], today: string, more = 0, joined: readonly string[] = []): string {
   const rows = all.filter((l) => l.a !== "health");
   const cain = rows.reduce((n, l) => n + l.cain.length, 0);
   const full = rows.filter((l) => l.crowded).sort((a, b) => b.his.length - a.his.length).map((l) => l.name);
-  const wait = canWait(all, today);
+  const wait = canWait(all, today, joined);
   return [
     wait && `${wait}.`,
     full.length === 1 ? `${full[0]} is the crowded one.` : full.length === 2 ? `${full[0]} and ${full[1]} are crowded.` : full.length ? `${Cap(word(full.length))} parts are crowded.` : null,

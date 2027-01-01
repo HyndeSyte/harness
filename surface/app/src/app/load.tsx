@@ -1,6 +1,5 @@
 import { useRouter } from "expo-router";
 import { StyleSheet, View } from "react-native";
-import { todayAt } from "../calendar";
 import { TapsRow } from "../components/Acts";
 import { Key, LaneRow } from "../components/Lane";
 import { LockedRest } from "../components/Lock";
@@ -36,7 +35,7 @@ export default function Load() {
       </NoList>
     );
 
-  const today = todayAt(body, now);
+  const { today } = needed;
   const rows = lanes(things, body.duties, today);
   const draw = (some: typeof rows) => some.map((l) => <LaneRow key={l.a} lane={l} today={today} onThing={goThing} onPart={() => router.push(`/part/${l.a}`)} />);
   // Said once, and where a big project is missing if one is.
@@ -44,7 +43,7 @@ export default function Load() {
   const above = bigShut(things, today);
   const half = Math.ceil(rows.length / 2);
   return (
-    <Page finding={needed.finding} sub={[loadSub(rows, today, body.more), needed.unchecked].filter(Boolean).join(" ")} testID="load">
+    <Page finding={needed.finding} sub={[loadSub(rows, today, body.more, needed.joined), needed.unchecked].filter(Boolean).join(" ")} testID="load">
       <OldList live={live} body={body} now={now} />
       <BigOnes things={whole} today={today} two={two} onThing={goThing} locked={above ? locked : null} />
       <Key />
