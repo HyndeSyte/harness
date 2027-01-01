@@ -111,8 +111,8 @@ describe("what is offered, and how it is said", () => {
   });
   test("a picked option is named only where the thing as it is now says it, whatever its mark was; on its own page, open, it is; the thing itself by its mark", () => {
     const choice = { q: "Which?", opts: [{ t: "The big barrel" }, { t: "Two" }] };
-    const NAMED = "You picked: The big barrel. Cain has it.", NOT = "You picked one. Cain has it.";
-    const pick = (now?: One, open?: boolean) => [undefined, "all" as const].map((shows) => tapLine(kept({ state: "applied", on: { act: "pick", pick: "0" }, thing: thing({ choice, shows }) }), [], 2000, TODAY, now, open));
+    const NAMED = "You picked: The big barrel.", NOT = "You picked one.";
+    const pick = (now?: One, open?: boolean) => [undefined, "all" as const].map((shows) => tapLine(kept({ state: "applied", on: { act: "pick", pick: "0" }, thing: thing({ choice, shows }) }), [], 2000, TODAY, now, open).replace(" It is yours to do now.", ""));
     const next = "The big barrel";
     expect([thing({ next }), thing({ choice })].map((t) => pick(t))).toEqual([[NAMED, NAMED], [NAMED, NAMED]]);
     expect([undefined, thing({ shows: "all" }), thing({ next: "Order it", shows: "all" }), hidden(thing({ next }))].map((t) => pick(t))).toEqual([[NOT, NOT], [NOT, NOT], [NOT, NOT], [NOT, NOT]]);
@@ -139,9 +139,17 @@ describe("what is offered, and how it is said", () => {
     const on = (day: string) => ({ act: "pick" as const, pick: "0", day }), asked = thing({ choice, by: "2027-03-12" });
     // Today can be the day, and a day gone can't. Nor can an option go without its day, or with one it never asked for.
     expect([dayNo(asked, TODAY, TODAY, on), !!dayNo(asked, "2027-03-09", TODAY, on)]).toEqual([null, true]);
-    expect([asked, { ...asked, by: undefined }].map((t) => soon(t, TODAY, on).length)).toEqual([1, 4]);
+    expect([asked, { ...asked, by: undefined }].map((t) => soon(t, TODAY, on).length)).toEqual([2, 5]);
+    // A last day that has gone is replaced by the one he names, and holds none of them back.
+    expect([soon({ ...asked, by: "2027-03-01" }, TODAY, on).map((d) => d.name)[0], soon(asked, TODAY).map((d) => d.name)]).toEqual(["Today", ["Tomorrow"]]);
     const went = (pick: string, day?: string) => kept({ state: "applied", on: day ? { act: "pick", pick, day } : { act: "pick", pick }, thing: asked, done: "p" });
-    expect([went("0", "2027-03-11"), went("1", "2027-03-11"), went("2")].map((r) => afterPick(r, TODAY))).toEqual(["The day is tomorrow. It is yours to do now.", "The day is tomorrow. Cain has it.", "Cain has it."]);
+    // Whose move it is comes from the thing as it is now, never from the option: it may have moved since.
+    const DAY = "The day you picked is tomorrow.", r = went("0", "2027-03-11");
+    const says: [Partial<Thing>, string][] = [[{}, "It is yours to do now."], [{ who: "cain" }, "Cain has it."], [{ who: "wait", whom: "The maker" }, "It waits on The maker."], [{ when: "later", back: "2027-03-20" }, "It is set aside and comes back March 20."], [{ when: "parked" }, "It is set aside, with no day to come back."]];
+    for (const [now, line] of says) expect(afterPick(r, TODAY, thing(now))).toBe(`${DAY} ${line}`);
+    expect([afterPick(r, TODAY), afterPick(r, TODAY, hidden(thing())), afterPick(went("2"), TODAY, thing({ who: "cain" }))]).toEqual([DAY, DAY, "Cain has it."]);
+    const took = kept({ state: "applied", on: { act: "take" } });
+    expect([undefined, { who: "cain" as const }, {}].map((now) => tapLine(took, [], 2000, TODAY, now && thing(now)))).toEqual(["You gave it to Cain.", "Cain has it.", "You gave it to Cain. It is yours to do now."]);
     const his = thing({ who: "me", next: "Go and look", by: "2027-03-11" }), by = went("0", "2027-03-11");
     expect([picked(his, [by])?.name, picked({ ...his, who: "cain" }, [by])]).toEqual(["Go and look", null]);
   });
@@ -229,6 +237,12 @@ describe("on the pages", () => {
     click("tap-undo");
     await waitFor(() => expect(screen.getByTestId("pick-1")).toBeTruthy(), { timeout: 5000 });
   }, 20_000);
+  test("while someone owes an answer no option is there to tap, and it says why", async () => {
+    render(wrap(<ThingActs t={{ ...of("Winter hay"), who: "wait", whom: "The maker" }} today={TODAY} choose />));
+    await ready();
+    expect(screen.getByTestId("picks").textContent).toBe("Someone still owes an answer on this. Pick once it is in.None of these");
+    expect(screen.queryByTestId("pick-0")).toBeNull();
+  }, 20_000);
   test("an option that needs a day asks for it, sends nothing before, and says the day after", async () => {
     const t = of("Winter hay");
     mockK = t.k;
@@ -243,7 +257,7 @@ describe("on the pages", () => {
     expect(screen.getByTestId("day-no").textContent).toBe("Pick a day first.");
     expect([live.all.length, screen.getByTestId("tap-line").textContent]).toEqual([before, ""]);
     act(() => void fireEvent.click(within(screen.getByTestId("days")).getByText("Tomorrow")));
-    await said("tap-line", /^The day is tomorrow\. Cain has it\.$/);
+    await said("tap-line", /^The day you picked is tomorrow\. Cain has it\.$/);
     expect([live.all.length, live.all[0].on.act]).toEqual([before + 1, "pick"]);
     click("tap-undo");
     await waitFor(() => expect(screen.getByTestId("pick-0")).toBeTruthy(), { timeout: 5000 });
@@ -494,7 +508,7 @@ describe("on the pages", () => {
     for (const path of ["/load", "/taps"]) {
       mockPath = path;
       render(wrap(null, dark(r)));
-      expect([bar(), screen.queryByTestId("tap-bar-undo")]).toEqual(["You picked one. Cain has it. Open the lock to see it.", null]);
+      expect([bar(), screen.queryByTestId("tap-bar-undo")]).toEqual(["You picked one. Open the lock to see it.", null]);
       cleanup();
     }
     for (const a of [dark(r, at + 3 * 60_000), dark({ ...r, state: "waiting", heard: undefined }, at + 3 * 60_000), dark({ ...r, thing: { ...all, shows: undefined } })]) (render(wrap(null, a)), expect(bar()).toBe(""), cleanup());

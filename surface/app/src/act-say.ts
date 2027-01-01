@@ -3,7 +3,7 @@
 import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn } from "../../shared/act";
 import { atCap, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
 import { plusDays } from "./calendar";
-import { holder, isAside, isHis, onDay, type One } from "./life";
+import { backLine, holder, isAside, isHis, onDay, type One } from "./life";
 import { hidden, isBlind } from "./sums";
 import type { Thing } from "../../shared/life";
 
@@ -41,7 +41,7 @@ export function soon(t: Thing, today: string, on: (day: string) => ActOn = later
   const [y, m, d] = today.split("-").map(Number);
   // The same date next month, or that month's last day.
   const month = new Date(Date.UTC(y, m, Math.min(d, new Date(Date.UTC(y, m + 1, 0)).getUTCDate()))).toISOString().slice(0, 10);
-  const days = [{ name: "Tomorrow", day: plusDays(today, 1) }, { name: "Saturday", day: to(6) }, { name: "Next Monday", day: to(1) }, { name: "In a month", day: month }];
+  const days = [...(on === later ? [] : [{ name: "Today", day: today }]), { name: "Tomorrow", day: plusDays(today, 1) }, { name: "Saturday", day: to(6) }, { name: "Next Monday", day: to(1) }, { name: "In a month", day: month }];
   return days.filter((x, i) => can(t, on(x.day), today) && days.findIndex((y) => y.day === x.day) === i);
 }
 /** Why a day he typed can't be the one, or null when it can. */
@@ -62,11 +62,16 @@ export function picked(t: One, all: readonly Kept[], open = false): { by: Kept; 
   return by && c && name && name === t.next && holder(t) === (o.who ?? "cain") ? { by, name, q: open ? c.q : undefined } : null;
 }
 
-/** Whose move it is after a pick of his, as the option he picked says, and the day he named with it. */
-export function afterPick(r: Kept, today: string): string {
-  const { on } = r, his = on.act === "pick" && r.thing.choice?.opts[Number(on.pick)]?.who === "me";
-  return `${on.act === "pick" && on.day ? `The day is ${onDay(on.day, today)}. ` : ""}${his ? "It is yours to do now." : "Cain has it."}`;
+/** Where a thing is now, asked of the thing itself: what he tapped is older than it. Nothing of one that isn't whole here. */
+function nowLine(t: One | undefined, today: string): string {
+  if (!t || t.end || isBlind(t)) return "";
+  const back = backLine(t, today), who = holder(t);
+  if (back) return t.back ? `It is set aside and comes back ${onDay(t.back, today)}.` : "It is set aside, with no day to come back.";
+  return who === "me" ? "It is yours to do now." : who === "cain" ? "Cain has it." : `It waits on ${t.whom ?? "someone else"}.`;
 }
+/** The day he named with a pick of his, and where the thing is now. */
+export const afterPick = (r: Kept, today: string, t?: One): string =>
+  [r.on.act === "pick" && r.on.day ? `The day you picked is ${onDay(r.on.day, today)}.` : "", nowLine(t, today)].filter(Boolean).join(" ");
 
 const OWN: readonly string[] = [NO_WORD, NOT_SENT, ACT_SAID.lost];
 const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
@@ -95,7 +100,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     return OWN.includes(r.why ?? "") ? stop(r.why!) : `${r.on.act === "undo" ? "Not undone" : "Not done"}. ${why}`;
   }
   if (undone(r, all)) return "Undone.";
-  const on = r.on;
+  const on = r.on, at = nowLine(t, today);
   switch (on.act) {
     case "step":
       return "You did that. Cain works out what comes next.";
@@ -104,7 +109,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     case "gone":
       return "Let go.";
     case "take":
-      return "Cain has it.";
+      return at === "Cain has it." ? at : `You gave it to Cain. ${at}`.trim();
     case "back":
       return "Back on your list.";
     case "later":
@@ -115,7 +120,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
       if (on.pick === "none") return "You said none of these. Cain has been told.";
       const was = r.thing.choice?.opts[Number(on.pick)]?.t;
       const o = open || (was && (t?.next === was || t?.choice?.opts.some((x) => x.t === was))) ? was : undefined;
-      return `${o ? `You picked: ${stop(o)}` : "You picked one."} ${afterPick(r, today)}`;
+      return `${o ? `You picked: ${stop(o)}` : "You picked one."} ${afterPick(r, today, t)}`.trim();
     }
   }
 }

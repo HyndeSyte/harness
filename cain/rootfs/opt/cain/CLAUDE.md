@@ -1139,7 +1139,8 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      `can` only where you could do the whole of it: his site offers you the thing by it. `mine` only where he truly has a
      part. `where`: one to three places his step needs, each an https address or a few plain words ("in your Gmail drafts").
      `danger`: true while someone could be hurt by it; his page says so while locked. An option of a `choice` takes
-     `"day": true` when it needs a day from him, and `"who": "me"` when it is then his own to do.
+     `"day": true` when it needs a day from him, and `"who": "me"` when it is then his own to do. Nothing he
+     picks is taken while someone else owes an answer (`who` wait): a `choice` goes with `who` me.
      A big thing may have a track, `steps`: three to seven in order, `{"t": "Pick a builder", "s": "done"}`, those `done`
      (with `on`, the day, if known), one `now`, then `later`; `who` and a short `note` if known. Send the whole track, with `who` and
      `next` true to its `now`: with `next` in its own words, his site goes by the step's `who`, not the thing's.

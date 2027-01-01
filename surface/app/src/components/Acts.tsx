@@ -4,7 +4,7 @@
 import { usePathname, useRouter } from "expo-router";
 import { createElement, useContext, useRef, useState, type ReactNode, type Ref } from "react";
 import { Platform, StyleSheet, View, type HostInstance } from "react-native";
-import type { ActOn } from "../../../shared/act";
+import { ACT_WHY, type ActOn } from "../../../shared/act";
 import { canUndo, type Kept } from "../act-keep";
 import { afterPick, ALL_DONE, dayNo, DID, FAILED, hasStep, isFresh, later, named, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
 import { type Acts, useActs } from "../acts";
@@ -107,7 +107,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   return (
     <View testID="thing-acts">
       <Line boxRef={line} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
-        {fail ? FAILED[fail.kind] : show && show === led ? afterPick(show, today) : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
+        {fail ? FAILED[fail.kind] : show && show === led ? afterPick(show, today, t) : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
       </Line>
       {step && !under ? (
         <View style={styles.step} testID="step">
@@ -121,7 +121,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
         <>
           {picks.length ? (
             <View style={styles.picks} testID="picks">
-              {picks.map((_, i) => (
+              {holder(t) === "wait" ? <Say as="quiet">{ACT_WHY.waits}</Say> : picks.map((_, i) => (
                 <Button key={i} name={called(i)} label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? first : "soft"} expanded={picks[i].day && days === i} onPress={() => (picks[i].day ? setDays(days === i ? null : i) : go({ act: "pick", pick: String(i) }))} testID={`pick-${i}`} />
               ))}
               <Button name="None of these" label="None of these: Cain looks again" onPress={() => go({ act: "pick", pick: "none" })} testID="pick-none" />

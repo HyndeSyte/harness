@@ -40,7 +40,7 @@ const after = (files: Files, out: any): Files => ({ ...files, ...Object.fromEntr
 const hold = (holder: string): Hold => ({ holder, for: "a chat", branches: [], taken: AT, renewed: AT });
 const rows = (text: string | undefined, id: string) => text!.split("\n").filter((l) => l.startsWith(`| ${id} `));
 const same = (files: Files, was: Files) => expect(JSON.parse(files[F]!)).toEqual(JSON.parse(was[F]!));
-const CHOICE = { choice: { q: "Which one?", opts: [{ t: "Ring the county" }, { t: "Write to them" }] } };
+const CHOICE = { who: "me", whom: undefined, choice: { q: "Which one?", opts: [{ t: "Ring the county" }, { t: "Write to them" }] } };
 const MINE = { who: "me", whom: undefined, can: undefined, next: "Call the maker" };
 const LONG = "Measure the gate, then ask both of the makers for a price and a day";
 const list = (...things: unknown[]): Files => ({ ...FILES, [F]: life(things) });
@@ -395,7 +395,7 @@ test("a tap that takes a mark off says so to Cain; one that takes none, or finds
 
 describe("Cain sets the mark again after a tap, as he was told to", () => {
   const cain = (files: Files, set: object, over?: object) => after(files, plan({ id: "c-1", from: "cain", kind: "change", summary: "x", ops: [{ op: "thing", item: "P44", set, ...(over ? { over } : {}) }] } as any, { read: (p) => files[p] ?? null, sha: (p) => (files[p] !== undefined ? blobSha(files[p]!) : null) }, { at: T0, holds: {} }));
-  const start = (shows?: string) => list(stamped(thing("P44", { ...(shows ? { shows } : {}), ...CHOICE })));
+  const start = (shows?: string) => list(stamped(JSON.parse(JSON.stringify(thing("P44", { ...(shows ? { shows } : {}), ...CHOICE })))));
   const words = (f: Files) => { const { id: _, ...w } = bare(thingOf(f, "P44")); return w; };
   test("taking a pick back still works, and puts back the mark that was over those words, or none", () => {
     for (const shows of ["all", "name", undefined]) {
