@@ -233,7 +233,7 @@ describe("0.29.0: a message from his site, settled", () => {
     t.r.failing.add(`POST /channels/${DM}/messages`);
     expect(await t.site.tick()).toBe(1);
     expect(t.store.state().cursor).toBe(seq);
-    expect(t.store.state().posting?.[key]).toEqual({ at: expect.any(Number), env: envelopeDigest(env as any) });
+    expect(t.store.state().posting?.[key]).toEqual({ at: expect.any(Number), env: envelopeDigest(env as any), no: false });
     expect(t.store.state().stuck?.[key]).toMatchObject({ seq, tries: 1 });
     t.r.failing.clear();
     t.r.later(12 * MIN);                                                // its clock check is behind it: it was taken already
@@ -857,11 +857,11 @@ describe("review round 1: scoped nonces", () => {
 });
 
 describe("review round 1: one stuck message can't block the queue", () => {
-  const stuckOn = (t: Awaited<ReturnType<typeof setup>>, word: string) => {
+  const stuckOn = (t: Awaited<ReturnType<typeof setup>>, word: string, why = "discord 500: unavailable") => {
     const link = (t.site as any).d.link;
     const real = link.siteTalk;
     const on = { fail: true };
-    link.siteTalk = (text: string, n: string) => (on.fail && text.includes(word) ? Promise.reject(new Error("discord 500: unavailable")) : real(text, n));
+    link.siteTalk = (text: string, n: string) => (on.fail && text.includes(word) ? Promise.reject(new Error(why)) : real(text, n));
     return on;
   };
 
@@ -920,23 +920,27 @@ describe("review round 1: one stuck message can't block the queue", () => {
     expect(t.alarms.cleared).toBe(cleared + 1);
   });
 
-  test("past its last try it is settled for good: couldn't be delivered on his site, its nonce spent", async () => {
+  // A plain no is a no. Anything else from Discord may come after it took the message, so his site says it can't tell.
+  test("past its last try it is settled for good: couldn't be delivered on his site, or it can't tell, its nonce spent", async () => {
+    for (const [error, state, why] of [["discord 403: Missing Access", "refused", "Couldn't be delivered"],
+      ["discord 500: unavailable", "expired", "Home can't tell if it went in. Check Discord before you answer again."]]) {
     const t = await setup();
     const d = await device();
     t.pin(d);
-    stuckOn(t, "Doomed");
+    stuckOn(t, "Doomed", error);
     const env = await t.message(d, "Doomed one.");
     t.q.push(env);
     await t.site.tick();
     for (let i = 1; i < TALK_TRIES_MAX; i++) { t.r.later(6 * MIN); await t.site.tick(); }
     expect(t.store.state().stuck).toEqual({});
-    expect(t.store.site().answers).toEqual([{ nonce: env.message.nonce, state: "refused", why: "Couldn't be delivered" }]);
+    expect(t.store.site().answers).toEqual([{ nonce: env.message.nonce, state, why }]);
     expect(t.store.state().posting ?? {}).toEqual({});
     expect(t.logs.some((l) => l.includes(`after ${TALK_TRIES_MAX} tries`))).toBe(true);
     // The same envelope again settles nothing more.
     t.q.push(env);
     await t.site.tick();
     expect(t.store.site().answers.length).toBe(1);
+    }
   });
   test("given up on, and that can't be saved: nothing is said yet, and after a stop it ends one way only", async () => {
     const t = await setup(), d = await device();
