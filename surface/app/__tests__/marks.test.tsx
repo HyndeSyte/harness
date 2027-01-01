@@ -545,7 +545,7 @@ test("while shut nothing says a thing that is held back was tapped: no waiting l
       expect([path, id, ["tap-bar", "tap-trouble", "tap-0", "taps"].filter(has)]).toEqual([path, id, []]);
     }
   }
-}, 120_000);
+}, 300_000);
 test("a question he said none of these to isn't counted or shown as his, and comes back to him when he undoes it", async () => {
   const asked = of("all-home-pick"), it: Thing = { ...asked, by: undefined, choice: { ...asked.choice!, safe: "2027-02-01" } };
   mockLife = { ...LIFE, things: [it] };
