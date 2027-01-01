@@ -23,7 +23,7 @@ from harness.ledger import iso
 from harness.mail_dates import (CANT_COMPARE, CLARIFY, LEFT_OFF, NOT_CURRENT, UNCHECKED, MailDates, says_apply,
                                 says_mine)
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
-from fakes import SyncExecutor
+from fakes import SyncExecutor, used
 from test_discord_keeper import OWNER
 from test_plain_commands import GMAIL, NY, TZ, Morning, plain_prompt  # noqa: F401  (autouse)
 
@@ -619,7 +619,7 @@ def test_a_tap_during_the_stale_check_wins_and_the_check_does_nothing(m):
         if not tapped:
             tapped.append(1)
             m.md._on_calendars = lambda r: False       # his tap's own read: nothing there yet
-            assert m.md.on_choice("mail_dates_family", key).startswith("Putting")
+            assert m.md.on_choice(*used(m.ledger, "mail_dates_family", key)).startswith("Putting")
             m.md._on_calendars = slow
         return real(row)
 

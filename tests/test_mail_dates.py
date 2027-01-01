@@ -10,7 +10,7 @@ from harness.ledger import iso
 from harness.mail_dates import (MAX_TO_ENGINE, MailDates, Message, clean, parse_items, picked,
                                 text_of, title, Found)
 from fake_caldav import no_network  # noqa: F401  (autouse)
-from fakes import own, SyncExecutor
+from fakes import own, SyncExecutor, used
 from test_family_add import on, rig  # noqa: F401
 from test_family_copy import GMAIL, TZ
 from test_family_gmail import g  # noqa: F401
@@ -114,7 +114,7 @@ def apply_move(g):
     assert [label for row in sent[2] for label, _ in row] == ["Apply", "Leave it"]
     data = next(d for row in sent[2] for lab, d in row if lab == "Apply")
     c = g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (choices.parse(data),)).fetchone()
-    assert g.md.on_choice(c["kind"], c["target"]).startswith("Moving ")
+    assert g.md.on_choice(*used(g.ledger, c["kind"], c["target"])).startswith("Moving ")
     g.md.run(paused=False)
 
 
@@ -1102,8 +1102,8 @@ def test_a_date_from_school_mail_never_lands_on_gmail_and_its_card_names_family(
     assert text.startswith("<b>From your mail, for the Family calendar:</b>") and "not your Gmail" in text
     assert "Due: Field trip form" in text and _buttons(g.bot.sent[-1]) == ["Apply", "Leave it"]
     c = _choice(g, "Apply")
-    assert g.md.on_choice(c["kind"], c["target"]) == ("Putting Due: Field trip form, Fri Nov 20 on "
-                                                      "the Family calendar now.")
+    assert g.md.on_choice(*used(g.ledger, c["kind"], c["target"])) == ("Putting Due: Field trip form, Fri Nov 20 on "
+        "the Family calendar now.")
     g.md.run(paused=False)
     assert handed == [("Due: Field trip form", date(2026, 11, 20), None)] and g.google.live() == {}
     assert g.md.on_choice(c["kind"], c["target"]) == "That one's already settled."
@@ -1215,7 +1215,7 @@ def _asked_move(g, monkeypatch):
     g.c.outbox.flush()
     data = next(d for r in g.bot.sent[-1][2] for lab, d in r if lab == "Apply")
     c = g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (choices.parse(data),)).fetchone()
-    assert g.md.on_choice(c["kind"], c["target"]).startswith("Moving ")
+    assert g.md.on_choice(*used(g.ledger, c["kind"], c["target"])).startswith("Moving ")
     return notes, row["key"], day
 
 
@@ -1302,5 +1302,5 @@ def test_an_apply_to_move_from_a_device_taken_off_since_moves_nothing_and_its_ca
     c = _choice(g, "Apply")                                            # his tap on it in Discord
     g.ledger.db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=7 WHERE nonce=?",
                         (iso(g.ledger.now()), c["nonce"]))
-    assert g.md.on_choice(c["kind"], c["target"]).startswith("Moving ")
+    assert g.md.on_choice(*used(g.ledger, c["kind"], c["target"])).startswith("Moving ")
     assert _move_now(g, key, day) is True and g.google.events != before
