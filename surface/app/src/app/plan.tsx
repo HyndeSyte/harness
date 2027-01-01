@@ -4,7 +4,7 @@ import { StyleSheet, View } from "react-native";
 import type { CalendarName, DaysAhead } from "../../../shared/calendar";
 import { CLOCK_WRONG, TOO_OLD, UNSHOWN, WHY, awayLine, calendarNotice, dayHere, entries, failed, late, longDay, missing, times, todayAt, workLine } from "../calendar";
 import { useCalendar } from "../calendar-live";
-import { LockedRest } from "../components/Lock";
+import { LockedRows } from "../components/Lock";
 import { Note, OldList } from "../components/NoList";
 import { Head, OpenRow, Page, useContent } from "../components/Page";
 import { Strip, WeekPlaces } from "../components/Plan";
@@ -13,7 +13,7 @@ import { Say } from "../components/Say";
 import { reloadPage } from "../components/Screen";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
-import { isAside, isOpen, onDay, restLine, type One } from "../life";
+import { onDay, restLine, type One } from "../life";
 import { useHealthNames, useThings, type Things } from "../life-now";
 import { useLock } from "../lock";
 import { useLook } from "../look";
@@ -29,6 +29,7 @@ const cap = (n: number) => Cap(word(n));
 // stands. Without his list nothing says which titles are Health's, so none is shown: each is only which calendar it
 // is on. Its hours, and so every count and place on the page, stay; a tap opens the event, whole.
 const NAMELESS: Record<CalendarName, string> = { me: "Something of yours", family: "Something on Family", drive: "A drive", school: "A school run" };
+const PRIVATE = NO_NAME.health;
 // Words side by side: no case, accents, marks or spacing, with an edge at both ends.
 const plain = (s: string) => ` ${s.normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 // A number may be in one and not in the other, so each is held as written and without its numbers, a date's too.
@@ -39,7 +40,7 @@ export function told(days: DaysAhead, things: ReturnType<typeof useHealthNames>)
   const names = things.filter((t) => t.a === "health").flatMap((t) => [t.t, t.choice?.q ?? ""]).flatMap(forms);
   const found = new Set(days.events.filter((e) => forms(e.t).some((w) => names.some((n) => w.includes(n)))).map((e) => e.k));
   // A drive or a school run to one of them is one too.
-  return { ...days, events: days.events.map((e) => (found.has(e.k) || found.has(e.o ?? "") ? { ...e, t: "Something private" } : e)) };
+  return { ...days, events: days.events.map((e) => (found.has(e.k) || found.has(e.o ?? "") ? { ...e, t: PRIVATE } : e)) };
 }
 
 // Plan: where a stretch of hours could go this week, how full each week ahead is and why, the last days that don't move, what
@@ -75,16 +76,17 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
   const live = late(days, now) ? null : now;
   const all = entries(days);
   const held = busyOf(days, all);
-  // What has hours takes them, and the rest is said. Health's are in it only while the lock is open, and never by name.
+  // Of what stands every week, what has hours takes them, and the rest is said. Health's are in it only while the lock is open,
+  // and never by name.
   const shut = useLock() !== "open";
-  const duties = (mine.live.body?.duties ?? []).filter((d) => !(shut && d.a === "health")).map((d) => (d.a === "health" ? { ...d, t: NO_NAME.health } : d));
+  const duties = (mine.live.body?.duties ?? []).filter((d) => !(shut && d.a === "health")).map((d) => (d.a === "health" ? { ...d, t: PRIVATE } : d));
   const week = weekPlaces(days, all, held, need, live, now, duties, mine.live.body?.tz);
   const doubt = doubtOf(mine.live.body, days, week, shut, now);
   const firm = isFirm(doubt);
   const head = placesHead(week, need, doubt);
   const { sure, may } = placeLines(week);
   const day = week.find((d) => d.day.day === shown);
-  const weeks = weeksAhead(days, all, held, planned(mine.things ?? []).filter(isSeen), now);
+  const weeks = weeksAhead(days, all, held, planned(mine.things ?? []), now);
   const wide = two ? (width - GAP) / 2 : width;
   const quiet = (text: string, id?: string, key: string | number = text) => (
     <Say key={key} as="quiet" color={look.mute} style={styles.gap} testID={id}>
@@ -223,9 +225,8 @@ function Fold({ id, name, under, open, flip, children }: { id: string; name: str
   );
 }
 
-const isSeen = (t: One) => t.cut !== "shut";
 const [FEW, NEXT] = [3, 5]; // last days shown at first, and how many of those that come back are here once opened
-// The days his list gives. Of what is locked only how many is said. None of Health's is here, nor whether it has any: its one row leads to its own page, behind the lock.
+// The days his list gives. None of Health's is here, nor whether it has any: its one row leads to its own page, behind the lock.
 function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: ReturnType<typeof busyOf>; own?: ReadonlyMap<string, string> }) {
   const look = useLook();
   const router = useRouter();
@@ -234,9 +235,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   const [open, flip] = useFolds();
   const { live, things } = mine;
   const today = todayAt(live.body ?? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, now);
-  const dated = planned(things ?? []);
-  const list = dated.filter(isSeen);
-  const cut = dated.filter((t) => !isSeen(t) && isOpen(t) && (t.by || t.decideBy || isAside(t, today))).length;
+  const list = planned(things ?? []);
   const lasts = lastDays(list, today);
   const some = lasts.slice(0, FEW);
   const around = guesses(list, today);
@@ -247,8 +246,13 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   const [nBack, nStill] = words(all.length, still);
   const odd = misfits(list, held, today, now, dayHere, own);
   const row = (key: string, t: One, line: string, under?: string | null) => <OpenRow key={key} name={t.t} line={line} under={under} onPress={() => goThing(t)} testID={key} />;
-  const who = (t: One) => [t.who === "me" ? "Yours" : t.who === "cain" ? "Cain has it" : `With ${t.whom ?? "someone else"}`, restLine(t)].filter(Boolean).join(". ");
-  const lastRow = (l: LastDay, i: number) => row(`last-${i}`, l.t, onDay(l.day, today), l.choose ? `To decide by then${l.end ? `, and done by ${onDay(l.end, today)}` : ""}` : who(l.t));
+  // One that is locked is its name and its day. That it is locked is said once, under them all, with the button.
+  const who = (t: One) => (t.cut === "shut" ? null : [t.who === "me" ? "Yours" : t.who === "cain" ? "Cain has it" : `With ${t.whom ?? "someone else"}`, restLine(t)].filter(Boolean).join(". "));
+  const lastRow = (l: LastDay, i: number) => {
+    const [day, shut] = [onDay(l.day, today), l.t.cut === "shut"];
+    return row(`last-${i}`, l.t, day, l.choose && !shut ? `To decide by then${l.end ? `, and done by ${onDay(l.end, today)}` : ""}` : who(l.t));
+  };
+  const seen: One[] = [...odd.list.flatMap((m) => m.t ?? []), ...some.map((l) => l.t), ...(open.includes("later") ? lasts.slice(FEW).map((l) => l.t) : []), ...(open.includes("around") ? around : []), ...(open.includes("backs") ? backs : [])];
   const unknown = odd.unknown ? (
     <Say as="quiet" color={look.mute} style={styles.gap} testID="unknown">
       {odd.unknown === 1 ? "One of yours is due in the next seven days with no hours given, so whether it fits isn't known." : `${cap(odd.unknown)} of yours are due in the next seven days with no hours given, so whether they fit isn't known.`}
@@ -268,7 +272,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
           <Head>Last days that don't move</Head>
           <OldList live={live} body={live.body} now={now} />
           {some.map(lastRow)}
-          {lasts.length || cut ? null : <Say color={look.mute}>None here.</Say>}
+          {lasts.length ? null : <Say color={look.mute}>None here.</Say>}
           {more ? (
             <Fold id="later" name={`${cap(more)} more`} under={`Next is ${onDay(lasts[FEW].day, today)}`} open={open} flip={flip}>
               {lasts.slice(FEW).map((l, i) => lastRow(l, i + FEW))}
@@ -288,8 +292,8 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
             </Fold>
           ) : null}
           {still ? <OpenRow name={`${Cap(nStill)} set aside with no date`} last onPress={() => router.push("/aside/all")} testID="aside" /> : null}
-          {all.length || still || cut ? null : <Say color={look.mute}>Nothing here is set aside.</Say>}
-          {cut ? <LockedRest name={`${cap(cut)} ${cut === 1 ? "thing is" : "things are"} locked, so not shown here`} /> : null}
+          {all.length || still ? null : <Say color={look.mute}>Nothing here is set aside.</Say>}
+          <LockedRows n={new Set(seen.filter((t) => t.cut === "shut").map((t) => t.k)).size} />
         </>
       ) : live.state === "opening" ? null : (
         <Say as="quiet" color={look.mute} style={styles.gap} testID="no-list">

@@ -1116,7 +1116,8 @@ goes by the mark alone. No code reads his words to look for an amount.
 - **Marked `all`**: nothing in it is an amount, so it is there whole and can be answered. **Marked `name`**: its name, its days and
   who has it. **No mark**: only its part of life ("Something for the house"), its days and who has it. The row says no more
   than that. Each page with such a row says once, over one button, that some of it is locked, counting only the rows in view
-  where it counts (one row for five questions is one), and a tap on the row opens the thing and, while it is shut, asks for Face ID. A regular job is seen only with the mark `all`.
+  where it counts (one row for five questions is one), and a tap on the row opens the thing and, while it is shut, asks for Face ID. A regular job is seen only with the mark `all`:
+  while it is shut a yearly one has no name and no day and is counted, and on Plan its hours are never drawn. A place those hours touch only might work, as "A locked thing may be in the way".
 - **A choice's last safe day** is one of those days, so what is short still comes up in time. It passes only as a checked date
   (`decideBy`), never as words. Every page, order and line goes by the earliest day that binds (`bindDay` in `app/src/life.ts`): the
   firm last day, or "Decide by" the safe day of a choice still open. A thing put off is back on that day too. A safe day gone by
@@ -1183,7 +1184,7 @@ back on a day, then the rest by part. Health's are left out of the list of all a
 - **Last days** are real ones only: three rows, then one that says how many more, names the nearest day among them, a guess said as one, and opens them, guesses last and called that. What is due in seven days with no hours is said outside it. A thing put off past its real last day isn't put off.
 - **What is set aside** is two rows: how many have a day, which opens the next five and then leads to `/aside/all`, and how many
   have none, which leads there. A fold's number is always what is under it, and what it holds back about the
-  page's own numbers is on its row. A second press within 300 ms is the same one. A locked row is its name and its day.
+  page's own numbers is on its row. A second press within 300 ms is the same one. A locked row is its name and its day, never that there is something to decide by it.
 - With a calendar unread, or an old copy, no week is said to be all there is: "but some may be missing".
 - **Health** is one row that leads to its own page, always there, whatever it holds. Nothing here says it has a day, a count or a
   regular job, locked or open. A thing not marked `all` is short, as on Load. An event shows as his calendar names it, but

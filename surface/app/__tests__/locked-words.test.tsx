@@ -6,8 +6,9 @@ import { makeFixture, makeHouse, makeLife, sampleDays } from "../src/dev/fixture
 import { shut } from "../src/lock";
 import { toBoard } from "../src/snapshot";
 
-// What the pages say of a thing while the lock is shut: how many, never its day, its hours or how long it is. Every page is
-// walked with everything on it opened, first without the locked things and then with them, and each sentence that is new is read.
+// What the pages say while the lock is shut. A thing of his list keeps its day, and nothing says it is a choice or what it is about.
+// A regular job has no day and no hours: it is counted, or may be in the way. Every page is walked with everything on it
+// opened, first without the locked ones and then with them, and each sentence that is new is read.
 let mockId = "money";
 jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "k" }), useLocalSearchParams: () => ({ id: mockId }), usePathname: () => "/", Redirect: () => null }));
 const mockAt = new Date(2027, 0, 5, 7, 0); // a Tuesday
@@ -81,20 +82,32 @@ const DAY = /\b(today|tomorrow|yesterday|\w{3,}day|\w+ days? ago|(Jan|Dec)(uary|
 const HOURS = /\b(9:20|11:50|1:20|3:50|35|2\.5|half)\b/;
 // A place's own line, on the picture or under it: that says when the place is.
 const PLACE = /^((\w{3,}day(, )?)+: )?[\d: APMto,]+( might work)?(, [\d: APMto]+( might work)?)*(: might work\. A locked thing may be in the way\.)?$/;
-test.each([[["money"]], [["health"]], [["money", "health"]], [["farm"]], [["home", "family"]]] as [Area[]][])("with %s locked, no page says a day, an hour or a length of it", (areas) => {
+const AREAS: [Area[]][] = [[["money"]], [["health"]], [["money", "health"]], [["farm"]], [["home", "family"]]];
+// What each page says more with these on the list.
+function fresh(extra: Partial<Life>): [string, string][] {
   shut();
-  const more = areas.map(secrets);
-  const body: Life = { ...base, things: [...base.things, ...more.flatMap((m) => m.things)], duties: more.flatMap((m) => m.duties) };
-  const bad: string[] = [];
-  let fresh = 0;
-  for (const [page, id] of WALK) {
+  const body: Life = { ...base, ...extra, things: [...base.things, ...(extra.things ?? [])] };
+  return WALK.flatMap(([page, id]) => {
     const before = walk(page, id, base);
-    const after = [...walk(page, id, body)].filter((s) => !before.has(s));
-    fresh += after.length;
-    const no = page === "Plan" ? [/Zebra|Heron|Something (?!of yours|on )/, new RegExp(areas.join("|"), "i"), DAY, HOURS] : [/Zebra/, DAY, HOURS];
-    for (const s of after) if (!(page === "Plan" && PLACE.test(s)) && no.some((r) => r.test(s))) bad.push(`${page} ${id}: ${s}`);
-    if (page === "Plan" && !areas.includes("health")) expect(after.join()).toMatch(/a locked thing may be in the way/i);
-  }
-  expect(bad).toEqual([]);
-  expect(fresh).toBeGreaterThan(3); // they were there to be said
+    return [...walk(page, id, body)].filter((s) => !before.has(s)).map((s): [string, string] => [`${page} ${id}`.trim(), s]);
+  });
+}
+const bad = (said: [string, string][], no: RegExp[]) => said.filter(([, s]) => no.some((r) => r.test(s))).map((x) => x.join(": "));
+
+test.each(AREAS)("a locked job of %s has no day and no hours on any page", (areas) => {
+  const said = fresh({ duties: areas.flatMap((a) => secrets(a).duties) });
+  const plan = said.filter(([p, s]) => p === "Plan" && !PLACE.test(s));
+  expect(bad(said.filter(([p]) => p !== "Plan"), [/Zebra/, DAY, HOURS])).toEqual([]);
+  expect(bad(plan, [/Zebra|Something (?!of yours|on )/, new RegExp(areas.join("|"), "i"), DAY, HOURS])).toEqual([]);
+  if (areas.includes("health")) return;
+  expect(plan.map(([, s]) => s).join()).toMatch(/a locked thing may be in the way/i);
+});
+test.each(AREAS)("a locked thing of %s keeps its day, and is never said to be a choice", (areas) => {
+  const said = fresh({ things: areas.flatMap((a) => secrets(a).things) });
+  expect(bad(said, [/Zebra/, /decide|choose/i, /\b35\b|half an hour/])).toEqual([]);
+  const on = (page: string) => said.filter(([p]) => p === page).map(([, s]) => s).join("\n");
+  // Health is not on Plan at all: what is new there is only what the other parts bring.
+  if (areas.join() === "health") return void expect(on("Plan")).toBe("");
+  for (const day of ["Friday", "January 9|Saturday", "January 27"]) expect(on("Plan")).toMatch(new RegExp(day));
+  for (const page of ["Load", `Part ${areas[0]}`]) expect(on(page)).toMatch(/Friday/);
 });
