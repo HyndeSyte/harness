@@ -3722,7 +3722,10 @@ export class Link {
     // Component taps only ever come for the app's own messages, so one the link doesn't
     // know is an old card of ours: take its buttons off.
     if (!rec) return this.deadTap(it, msgId, "not a card the link knows");
-    if (rec.outcome) return this.deadTap(it, msgId, rec.why ?? rec.outcome, rec.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : EXPIRED_TAP);
+    // A set-up card past its time still goes to its own handler: the device may be on the list, put there by a tap whose
+    // line couldn't be saved, and the site, which adds nothing late, says which.
+    const late = (why?: string) => why === "expired" && !!rec.enroll;
+    if (rec.outcome && !late(rec.outcome)) return this.deadTap(it, msgId, rec.why ?? rec.outcome, rec.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : EXPIRED_TAP);
     if (digest(it.message.content ?? "", it.message.components) !== rec.digest) {
       await this.answer(it, ACK);
       this.log("tap refused: card was changed after it was posted");
@@ -3744,7 +3747,7 @@ export class Link {
     if (rec.retry && cid === `${RETRY_PREFIX}${rec.retry.attempt}`) return this.underKey(`retry:${rec.retry.attempt}`, () => this.retryTap(it, msgId));
     if (cid !== RESUME) {
       const why = this.deadReason(rec, now);
-      if (why) {
+      if (why && !late(why)) {
         rec.outcome = why === "answered" ? "answered" : "expired"; rec.why = why;
         this.d.save(s);
         return this.deadTap(it, msgId, why);
