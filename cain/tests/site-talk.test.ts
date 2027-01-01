@@ -1707,7 +1707,7 @@ describe("his tap on his site", () => {
     expect([t.store.state().stuck?.[key], t.thread()[0].got, t.store.site().answers, t.replies()]).toEqual([undefined, true, [], []]);
   });
 
-  test("the tap's own rule: with its copy in his DM but no entry kept in his talk, a message is given up on after its last try and a tap never is", async () => {
+  test("the tap's own rule: with its copy in his DM but no entry kept in his talk, neither a message nor a tap is ever given up on", async () => {
     for (const isTap of [false, true]) {
       const t = await tapped([{ status: "sending", him: "" }]);
       const save = t.store.talk.save.bind(t.store.talk);
@@ -1718,7 +1718,7 @@ describe("his tap on his site", () => {
       for (let i = 0; i < 2 * TALK_TRIES_MAX; i++) { t.r.later(2 * ANSWER_WAIT_MS + 1000); await t.site.tick(); }
       const st = t.store.state();
       expect([isTap, !!st.stuck?.[key], !!st.posting?.[key]?.kept, t.store.site().answers.map((a: any) => a.why), t.asked.length])
-        .toEqual([isTap, isTap, false, isTap ? [] : ["Couldn't be delivered"], 0]);
+        .toEqual([isTap, true, false, [], 0]);
       if (!isTap) continue;
       broken = false;
       t.r.later(2 * ANSWER_WAIT_MS + 1000);
