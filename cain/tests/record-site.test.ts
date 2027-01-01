@@ -342,7 +342,7 @@ describe("the step he did", () => {
   test("nor is one read for his tap when its first step on is the very one he taps under", () => {
     const [a, b, c] = ["Call the maker", "Measure it", "Hang it"].map((t) => ({ t, s: "now", who: "me" }));
     for (const steps of [[a, b, { ...c, s: "later" }], [a, { ...b, s: "later" }], [a, b]]) {
-      const f = marked({ steps, can: "Call them", shows: "all" });
+      const f = marked({ steps, can: "Call them", mine: undefined, shows: "all" });
       for (const act of ["step", "take"]) {
         const out = tap(act, "P11", f), now = after(f, out), got = thingOf(now, "P11");
         expect([act, out.state, got.who, got.steps]).toEqual([act, "ok", "cain", steps]);
