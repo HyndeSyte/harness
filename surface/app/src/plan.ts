@@ -4,7 +4,7 @@
 // It counts only what those two say. An hour nobody gave is named as not known and never guessed. A place is sure only when
 // everything that has hours was read and stays clear of it; any other is drawn hatched, says why, and is never counted.
 import type { DaysAhead } from "../../shared/calendar";
-import type { Duty } from "../../shared/life";
+import type { Duty, Life } from "../../shared/life";
 import { UNSHOWN, boundsOf, clockAt, daySpan, dayOf, late, plusDays, todayAt, weekday, whole, type Day, type Entry } from "./calendar";
 import { bindDay, bindLine, isAside, isOpen, nextDay, onDay, type One } from "./life";
 import { clock, word } from "./time";
@@ -50,8 +50,9 @@ export function jobsOn(jobs: readonly Duty[], day: string, tz: string): Busy[] {
 }
 // A day of the year: a 29th of February is the 28th in a year without one.
 const falls = (yearly: string, day: string) => day.slice(5) === yearly || (yearly === "02-29" && day.slice(5) === "02-28" && plusDays(day, 1).slice(5) !== "02-29");
-// The jobs that may be in the way with no hours given: one done once a year only in its own week.
-export const looseJobs = (jobs: readonly Duty[], week: readonly PlanDay[]) => jobs.filter((j) => !j.hours && (!j.day || week.some((d) => falls(j.day!, d.day.day)))).length;
+// The jobs that may be in the way with no hours given: one done once a year only in its own week. Work's with none are on its
+// own calendar.
+export const looseJobs = (jobs: readonly Duty[], week: readonly PlanDay[]) => jobs.filter((j) => !j.hours && j.a !== "work" && (!j.day || week.some((d) => falls(j.day!, d.day.day)))).length;
 // How much of from..to is taken, an hour under two things counted once.
 export function taken(busy: readonly Busy[], from: number, to: number): number {
   let [sum, at] = [0, from];
@@ -149,19 +150,29 @@ export function weekPlaces(days: DaysAhead, all: Entry[], busy: readonly Busy[],
 const isRead = ({ read, list }: Day) => read.me && read.family && read.work && !list.some((e) => e.title === UNSHOWN);
 const Cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const count = (n: number, one: string, many = `${one}s`) => `${word(n)} ${n === 1 ? one : many}`;
-// loose: how many regular jobs have no hours, null while his list isn't here. shut: what is under Health is locked, so it isn't
-// in this. With any of these a place only looks free, and the headline itself says why.
-export const isFirm = (loose: number | null, shut: boolean) => loose === 0 && !shut;
-export function placesHead(week: readonly PlanDay[], need: number, loose: number | null = 0, shut = false): { finding: string; sub: string } {
+// What the places may be missing. A place is good or sure only with none of it; else it looks free, and the headline says why.
+export interface Doubt {
+  loose: number | null; // how many regular jobs have no hours; null: his list isn't here
+  old: boolean; // the list here is an old copy
+  more: number; // how much of the list was left out on its way here
+  shut: boolean; // what is under Health is locked
+  late: boolean; // the calendars here are an old copy
+}
+export const doubtOf = (list: Pick<Life, "made" | "duties" | "more"> | null, days: Pick<DaysAhead, "made">, week: readonly PlanDay[], shut: boolean, now: Date): Doubt =>
+  ({ loose: list && looseJobs(list.duties.filter((d) => !(shut && d.a === "health")), week), old: !!list && late(list, now), more: list?.more ?? 0, shut, late: late(days, now) });
+export const isFirm = (d: Doubt) => d.loose === 0 && !d.old && !d.more && !d.shut && !d.late;
+const unknown = ({ loose, old, more }: Doubt) =>
+  loose === null ? "your regular jobs aren't known yet" : old ? "your list here is an old copy" : loose ? `${count(loose, "regular job")} ${loose === 1 ? "has" : "have"} no hours yet` : more ? "part of your list isn't here" : "";
+export function placesHead(week: readonly PlanDay[], need: number, doubt: Doubt): { finding: string; sub: string } {
   const slots = week.flatMap((d) => d.slots);
   const sure = slots.filter((s) => !s.why).length;
   const may = slots.length - sure;
   const span = count(need, "hour");
-  const not = loose === null ? "your regular jobs aren't known yet" : loose ? `${count(loose, "regular job")} ${loose === 1 ? "has" : "have"} no hours yet` : "";
+  const not = unknown(doubt);
   return {
     finding: !sure
       ? `No sure place for ${span} this week`
-      : isFirm(loose, shut)
+      : isFirm(doubt)
         ? `${Cap(count(sure, "good place"))} for ${span} this week`
         : `${Cap(count(sure, "place"))} ${sure === 1 ? "looks" : "look"} free for ${span}${not ? `, but ${not}` : " this week"}`,
     sub: [not && !sure && `${Cap(not)}.`, may
@@ -257,7 +268,7 @@ const ON_WORK = "busy on your work calendar";
 // The days no sum holds, beside the hours of work, which would otherwise pass for all there is.
 const blockedLine = (n: number, work: boolean) => (n ? `${work ? "plus " : ""}${count(n, "day")} blocked all day` : null);
 const hoursLine = (w: WeekAhead) =>
-  [w.own || w.work ? `${w.own ? `${Cap(hours(w.own))} yours` : "No hours of yours"}${w.work ? `, ${hours(w.work)} ${ON_WORK}` : ""}` : "Nothing with a time", blockedLine(w.blocked, !!w.work)].filter(Boolean).join(", ");
+  [w.own || w.work ? `${w.own ? `${Cap(hours(w.own))} yours` : "No hours of yours"}${w.work ? `, ${hours(w.work)} ${ON_WORK}` : ""}` : "Nothing with a time on your calendar", blockedLine(w.blocked, !!w.work)].filter(Boolean).join(", ");
 // What the picture can't show and its words, one tap away, would say: a day in no sum looks like a free one.
 export function weeksHold(weeks: readonly WeekAhead[]): string | null {
   const off = blockedLine(weeks.reduce((n, w) => n + w.blocked, 0), false);

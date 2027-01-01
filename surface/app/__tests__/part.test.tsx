@@ -104,6 +104,16 @@ test("two events of one title are both there, a series is there once, and the li
   show("part", "family", { body: { ...life, duties: [], things } });
   expect(coming().map((l) => l.replace(/, .*/, ""))).toEqual(["ChoirThursday", "GameFriday", "GameJanuary 13", "PlayBack January 15", "ChoirJanuary 16", "PlayJanuary 20"]);
 });
+test("no event goes without a word: two the same day, a series on two weekdays, and one his list names but has no row for", () => {
+  const ev = (t: string, day: number, h: number, over = {}) => ({ t, s: hour(day, h), e: hour(day, h + 1), ...over });
+  const r = { r: true };
+  // "Recital" is in a closed fold with a guessed day, so no row says it. "Choir" has a row above for the 14th alone: its next time is said.
+  const own = { ...of("Kayak rack"), who: "me" as const, a: "family" as const, when: "week" as const, back: undefined };
+  const things = [{ ...own, k: "a", t: "Recital", by: "2027-01-20", guess: true as const, who: "cain" as const }, { ...own, k: "b", t: "Choir", by: "2027-01-14" }];
+  family([ev("Game", 8, 9), ev("Game", 8, 15), ev("Swim", 11, 17, r), ev("Swim", 13, 17, r), ev("Swim", 18, 17, r), ev("Swim", 20, 17, r), ev("Recital", 20, 10), ev("Choir", 14, 18, r), ev("Choir", 21, 18, r)]);
+  show("part", "family", { body: { ...life, duties: [], things } });
+  expect(coming()).toEqual(["GameFriday, 9:00 AM", "GameFriday, 3:00 PM", "SwimMonday, 5:00 PM", "SwimJanuary 13, 5:00 PM", "RecitalJanuary 20, 10:00 AM", "ChoirJanuary 21, 6:00 PM"]);
+});
 test("one that is still on says until when, and one that Plan hides by name is hidden here too", () => {
   const body = { ...life, duties: [], things: life.things.filter((t) => t.a === "health") };
   const hid = body.things[0].t;

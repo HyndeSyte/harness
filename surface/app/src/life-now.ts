@@ -46,9 +46,9 @@ export function useThings(all = false): Things {
   }, [list.body, clear, cut, taps, today]);
   return useMemo(() => ({ live: { ...list, body }, things: body && body.things }), [list, body]);
 }
-// What his list has under Health, as it was written, only to find it in his calendar's titles and leave those out
+// What his list has under Health, its regular jobs too, as it was written, only to find it in his calendar's titles and leave those out
 // (src/app/plan.tsx). Never to show or say. null: no list here, so nothing says which titles are Health's.
-export function useHealthNames(): readonly Pick<Thing, "a" | "t" | "choice">[] | null {
+export function useHealthNames(): readonly (Pick<Thing, "a" | "t"> & Partial<Pick<Thing, "choice">>)[] | null {
   const { body } = useList();
-  return useMemo(() => body?.things.filter((t) => t.a === "health") ?? null, [body]);
+  return useMemo(() => body && [...body.things, ...body.duties].filter((t) => t.a === "health"), [body]);
 }

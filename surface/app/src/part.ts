@@ -1,5 +1,5 @@
 // One part of his life as its own page says it, and what is set aside. Plain functions over the same rows Load draws from.
-import { CLOCK_WRONG, TOO_OLD, aged, cap, dayHere, daySpan, late, over, plusDays, readOf, stamp, type Entry } from "./calendar";
+import { CLOCK_WRONG, TOO_OLD, aged, cap, dayHere, daySpan, late, over, plusDays, readOf, stamp, weekday, type Entry } from "./calendar";
 import type { Calendar } from "./calendar-live";
 import { bindDay, byDay, hasBack, isAside, isOpen, nextDay, onDay, timeOf, TIMES, type Lane, type One, type TimeId } from "./life";
 import type { AreaId } from "./look";
@@ -108,7 +108,7 @@ export function yearly(duties: readonly Job[], today: string): Ahead[] {
   const on = (year: number, day: string) => (day === "02-29" && new Date(Date.UTC(year, 1, 29)).getUTCMonth() !== 1 ? `${year}-02-28` : `${year}-${day}`);
   return duties
     .flatMap((d, i) => {
-      if (!d.day || d.cut === "shut") return [];
+      if (!d.day) return [];
       const year = Number(today.slice(0, 4));
       const day = on(year, d.day) >= today ? on(year, d.day) : on(year + 1, d.day);
       return [{ k: `year-${i}`, day, name: d.t, under: `By ${onDay(day, today)}` }];
@@ -126,23 +126,25 @@ export function comingUp({ lane, all, named, told, today, now }: { lane: Lane; a
     const verb = day !== first ? "Back" : !t.guess && t.by === day ? "By" : "Decide by";
     return [{ k: t.k, day, name: t.t, under: `${verb} ${onDay(day, today)}`, t }];
   });
-  // Two events are one only by title and day, or as a series at one time of day, said at its next time. What the list has on
-  // that day is the list's.
+  // Two events are one only by title, day and start, or as a series at one time on one weekday, said at its next time. What
+  // has a row of the list's on that day is the list's.
+  const rows = new Map(things.map((a) => [a.t, [a.day]] as const));
+  const has = listed.flatMap(({ t, first }) => (t.cut === "shut" ? [] : (rows.get(t) ?? (told.has(t) ? [first, t.by] : [])).flatMap((d) => (d ? [{ name: t.t.toLowerCase(), day: d }] : []))));
   const said = new Set<string>();
   const events = (lane.a === "family" ? all : []).flatMap((e): Ahead[] => {
     if (!e.family || e.trip || over(e, now)) return [];
     const name = e.title.toLowerCase();
     const [a, z] = e.allDay ?? [dayHere(e.from), dayHere(e.from)];
     const day = a < today ? today : a;
-    const keys = [`${day} ${name}`, ...(e.series ? [`${e.allDay ? "" : stamp(e.from, { day: a })} each ${name}`] : [])];
-    const again = keys.some((k) => said.has(k));
+    const at = e.allDay ? "" : stamp(e.from, { day: a });
+    const keys = [`${day} ${at} ${name}`, ...(e.series ? [`${weekday(a)} ${at} each ${name}`] : [])];
+    if (keys.some((k) => said.has(k)) || has.some((h) => h.name === name && h.day >= day && h.day <= (z < day ? day : z))) return [];
     keys.forEach((k) => said.add(k));
-    if (again || listed.some(({ t, first, back }) => t.t.toLowerCase() === name && [first, t.by, back].some((d) => d && d >= day && d <= (z < day ? day : z)))) return [];
     const on = !e.allDay && e.from <= now.getTime();
-    const under = e.allDay ? (a < z ? daySpan(a, z) : onDay(day, today)) : on ? `On now, until ${stamp(e.to, { day: dayHere(now.getTime()) })}` : `${onDay(day, today)}, ${stamp(e.from, { day: a })}`;
+    const under = e.allDay ? (a < z ? daySpan(a, z) : onDay(day, today)) : on ? `On now, until ${stamp(e.to, { day: dayHere(now.getTime()) })}` : `${onDay(day, today)}, ${at}`;
     return [{ k: e.k, day, name: named.get(e.k) ?? NO_NAME.family, under: cap(under), at: e.allDay ? 0 : e.from, e: e.k }];
   });
-  return [...things, ...events, ...yearly(lane.duties, today)].sort(inDays);
+  return [...things, ...events, ...yearly((lane.duties as readonly Job[]).filter((d) => d.cut !== "shut"), today)].sort(inDays);
 }
 // What the Family page can't say of its calendar: it isn't here, is old, or Family itself wasn't read lately.
 export function comingNote({ state, days }: Pick<Calendar, "state" | "days">, now: Date): string | null {

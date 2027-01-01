@@ -75,7 +75,7 @@ export function WeekPlaces({ week, loose, width, shown, onDay }: { week: readonl
       })}
       <View style={styles.key} testID="key">
         <Keyed name={loose ? "looks free" : "sure"} fill={look.sun} edge={look.dark ? look.sun : look.area.home} />
-        <Keyed name="maybe" edge={look.dark ? look.sun : look.area.home} slant />
+        <Keyed name="might work" edge={look.dark ? look.sun : look.area.home} slant />
         <Keyed name="yours" fill={look.area.family} />
         <Keyed name="work calendar" fill={look.area.work} />
       </View>

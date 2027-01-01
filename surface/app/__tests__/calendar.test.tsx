@@ -358,6 +358,8 @@ describe("Home's row", () => {
     const day = ev("cards", "2027-01-05", "2027-01-06", { t: "Post the cards", f: true });
     expect([say([day])[0], say([day, { ...go, h: undefined }])[0], say([note, { ...go, h: undefined }])[0]]).toEqual(["Nothing to be at on your calendar today", "Only Family events left today", "Family events left today"]);
     expect(say([day, ev("trip", "2027-01-05", "2027-01-06", { t: "Lake trip" })])[0]).toBe("Nothing with a time today");
+    // One marked free is still to come, so there is something with a time, and nothing he has to be at.
+    expect(say([note, ev("trip", "2027-01-05", "2027-01-06", { t: "Lake trip" })])[0]).toBe("Nothing to be at today");
     // He has to leave for it, so it is his after all.
     expect(say([note, ev("d", at(5, 16, 30), at(5, 17), { c: "drive", o: "note" })])[0]).toBe("Put bins out at 5:00 PM");
   });

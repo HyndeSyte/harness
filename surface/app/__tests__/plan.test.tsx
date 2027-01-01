@@ -67,6 +67,30 @@ test("the first picture is where three hours could go, and only the sure ones ar
   expect(screen.getByText("Where could an hour go?")).toBeTruthy();
 });
 const open = () => act(async () => unlock(async () => true));
+test("an old list, or one some of which was left out, makes no place good or sure, and a job under Work takes its hours", async () => {
+  await open();
+  const life = makeLife(mockAt);
+  const duties = (a: Thing["a"], from: string, to: string) => [{ a, t: "Made-up shift", how: "weekly", hours: [{ from, to }] }];
+  const good = { ...life, duties: duties("farm", "05:00", "06:00"), more: 0 };
+  for (const [body, says] of [
+    [{ ...good, made: new Date(mockAt.getTime() - 3 * 86_400_000).toISOString().replace(/\.\d+/, "") }, "but your list here is an old copy"],
+    [{ ...good, more: 1 }, "but part of your list isn't here"],
+  ] as const) {
+    show({}, { body });
+    expect(text("finding")).toBe(`Two places look free for three hours, ${says}`);
+    tap("fold-times");
+    tap("day-2027-01-09");
+    expect([text("sure"), text("day"), text("key")].join()).not.toMatch(/sure/i);
+    cleanup();
+  }
+  show({}, { body: good });
+  expect(text("finding")).toBe("Two good places for three hours this week");
+  cleanup();
+  show({}, { body: { ...good, duties: duties("work", "08:00", "17:00") } });
+  expect(text("finding")).toBe("No sure place for three hours this week");
+  tap("day-2027-01-09");
+  expect(text("day")).toMatch(/Made-up shift, 8 AM to 5 PM/);
+});
 test("once every regular job has hours and the lock is open, a place is sure, and the day lists the jobs on it", async () => {
   await open();
   const life = makeLife(mockAt);
@@ -93,7 +117,7 @@ test("a health job counts like any other once the lock is open, without its name
   // The same words with one behind it and with none.
   for (const a of ["health", "farm"] as const) {
     show({}, all(a, [{ from: "05:00", to: "06:00" }]));
-    expect([text("finding"), text("shut")]).toEqual(["Two places look free for three hours this week", "Health is locked, so any jobs under it aren't in this picture."]);
+    expect([text("finding"), text("shut")]).toEqual(["Two places look free for three hours this week", "Health is locked, so any jobs under it aren't shown here."]);
     tap("day-2027-01-09");
     expect(text("day")).toMatch(/looks free/);
     cleanup();

@@ -5,6 +5,7 @@ import type { Life } from "../../shared/life";
 import { makeFixture, makeHouse, makeLife } from "../src/dev/fixture";
 import type { Live } from "../src/sealed-live";
 import { toBoard } from "../src/snapshot";
+import { NO_NAME, hiddenDuty } from "../src/sums";
 
 // Money and home, and the page of one room, over a made-up house.
 const mockPush = jest.fn();
@@ -153,6 +154,15 @@ test("what has to be done at home once a year stands in date order, and is not t
   mockLife = { ...mockLife, body: { ...life, duties: [...life.duties, job("Gutters", "01-04"), job("Chimney", "02-29"), job("Hay barn", "03-01", "farm"), job("Filters", "01-20")] } };
   show("house");
   expect(screen.getAllByTestId(/^upkeep-/).map((r) => r.textContent)).toEqual(["FiltersBy January 20", "ChimneyBy February 28", "GuttersBy January 4, 2028"]);
+});
+
+test("a yearly job at home that is locked keeps its row without its name, and is counted among the locked", () => {
+  const job = (t: string, day: string) => ({ a: "home" as const, t, how: "once a year", day });
+  const duties = [{ ...job("Gutters", "01-14"), shows: "all" as const }, hiddenDuty(job("Made-up job", "01-20"))];
+  mockLife = { ...mockLife, body: { ...life, things: [], duties } };
+  show("house");
+  expect(screen.getAllByTestId(/^upkeep-/).map((r) => r.textContent)).toEqual(["GuttersBy January 14", `${NO_NAME.home}By January 20`]);
+  expect(screen.getByTestId("locked-rows").textContent).toMatch(/^One of these is locked/);
 });
 
 test("a page's width leaves out what the scrollbar takes", () => {

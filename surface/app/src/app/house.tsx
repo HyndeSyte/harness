@@ -17,6 +17,7 @@ import { useHouse } from "../house-live";
 import { lanes } from "../life";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
+import type { Job } from "../sums";
 import { READINGS } from "../no-list";
 import { yearly } from "../part";
 
@@ -140,7 +141,8 @@ function Open() {
   const home = live.body && things && today ? lanes(things, live.body.duties, today).find((l) => l.a === "home") : null;
   const some = home?.his.slice(0, FEW) ?? [];
   const more = home ? home.his.length - some.length : 0;
-  const upkeep = home && today ? yearly(home.duties, today) : [];
+  const jobs: readonly Job[] = home?.duties.filter((d) => d.day) ?? [];
+  const upkeep = today ? yearly(jobs, today) : [];
   return (
     <View testID="open">
       <Head>{some.length ? "Open at home" : "More"}</Head>
@@ -148,8 +150,8 @@ function Open() {
       {today ? some.map((t) => <Row key={t.k} t={t} today={today} onThing={goThing} />) : null}
       <OpenRow name="All of home" under={more ? `${more} more of yours, and what is set aside` : "What is open and what is set aside, cars and gear too"} onPress={() => router.push("/part/home")} testID="has-home" />
       <OpenRow name="Money" under="Bills, days and choices. No balances yet." last onPress={() => router.push("/part/money")} testID="has-money" />
-      <LockedRows n={some.filter((t) => t.cut === "shut").length} />
       <Soon name="Once a year" list={upkeep} testID="upkeep" />
+      <LockedRows n={[...some, ...jobs].filter((t) => t.cut === "shut").length} />
     </View>
   );
 }
