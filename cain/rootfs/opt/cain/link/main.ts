@@ -84,12 +84,12 @@ import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "
 import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
 import { linkRoutes, rootFetch } from "./http";
 import { SITE_HOST, SiteAnswers, SiteStore, type Tokens as SiteTokens, writeSecret } from "./site";
-import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer, SiteCalendar } from "./calendar";
+import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer } from "./calendar";
 import { HOUSE_BROKEN, HOUSE_FILE, houseLine, houseTick, readHouse, SiteHouse, startHouse } from "./house";
 import { HouseIn, houseKey, openHouse } from "./house-in";
 import { HouseQuiet, quietLine } from "./house-quiet";
 import { LIFE_FILE, lifeLine, LOOK_MS, readLife, SiteLife } from "./life";
-import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
+import { handTo, reminderState, TICK_MS, withCalendar } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
 import { KEY_DIR, keyIdOf, readNoFollow } from "../feed/side";
 import { feedEnable } from "./feedtap";
@@ -395,21 +395,21 @@ const siteSigner = (): Signer | null => {
   const pem = b.toString("utf8");
   try { return { key_id: keyIdOf(pem), sign: (bytes) => edSign(null, bytes, createPrivateKey(pem)).toString("base64") }; } catch { return null; }
 };
-// Reminders on his phone (reminders.ts).
+// Reminders on his phone (reminders.ts), and his calendar for his site (calendar.ts).
 const notice = (...a: string[]) => Bun.spawn(["timeout", "-k", "2", "90", NOTICE, ...a], { stdout: "inherit", stderr: "inherit" }).exited.then((code) => code === 0);
-const reminders = new Reminders({ host: SITE_HOST, dir: DIR, old: OLD_DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
+const { reminders, calendar: siteCalendar } = withCalendar({ host: SITE_HOST, dir: DIR, old: OLD_DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
   alert: handTo(notice),
   missed: (words) => notice("tell", "reminder-missed", words),
-  log: (line) => console.log(line), health: (line) => link.relayLine(line) });
-setInterval(() => { void reminders.tick(); }, TICK_MS);
-const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
-  key: () => siteStore.talk.key(siteStore.talkLive()), store: siteStore, signer: siteSigner, took: (days) => reminders.take(days),
+  log: (line) => console.log(line), health: (line) => link.relayLine(line) },
+{ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
+  key: () => siteStore.talk.key(siteStore.talkLive()), store: siteStore, signer: siteSigner,
   // Its own alarm (kind site-calendar, group sitecalendar), and a line for Cain, which the alarm says nothing of.
   alarm: (cause) => {
     raiseAlarm(cause, capLog, "site-calendar");
     link.relayLine(cainLine(cause));
   },
   clearAlarm: () => clearAlarm(capLog, "sitecalendar") });
+setInterval(() => { void reminders.tick(); }, TICK_MS);
 // His tap on his site, to the calendar App (site.ts handTap): what it made of it, or null when it didn't say.
 async function handTap(id: string, user: string): Promise<{ status: string; him: string } | null> {
   try {

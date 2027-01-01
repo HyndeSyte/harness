@@ -1,12 +1,23 @@
 # Changelog
 
-## 0.35.52
+## 0.35.53
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once no new one has been added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.52
+
+- This readies reminders for your calendar. They stay off until you turn them on, in the settings of Cain's App.
+- Once they're on and your site takes them, reminders go to the devices where you turned on your site's alerts.
+- An alert shows the event's name and place, on a locked screen too, unless you set the device to hide it. It can come without them when the latest copy of your calendar hasn't reached your site.
+- A new event goes by your usual minutes until its own are read. If the two differ, it can alert twice.
+- A restart of Cain's App keeps the minutes it read last.
+- You're told when your reminder settings can't be read or are over a day old, and when an event is close and has no minutes to go by.
+- You're also told when none of your devices confirmed a reminder.
+- A calendar that is slow to reach your site no longer holds up the reminders.
 
 ## 0.35.51
 

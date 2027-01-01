@@ -93,6 +93,7 @@ interface State {
   tokens: Record<string, Token>;
   bad: Record<string, Failed>; // by device: how its last send failed, until one goes through
   stopped?: Record<string, string>; // by a device's name: when its push service said the address is no more
+  early?: true; // no snapshot has come yet: only how sending went (noteSends), and no question is known
 }
 // 0: the push service gave no answer.
 export interface Failed { status: number; at: string }
@@ -119,10 +120,11 @@ export const deviceName = (v: unknown) => NAMES.find((n) => n === v) ?? "a brows
 const STOPPED_MS = 30 * 24 * 60 * 60_000;
 const stateOf = async (s: DOStorage) => (await s.get(STATE)) as State | undefined;
 
+const blank = (seen: string[]): State => ({ floor: "0", seen, due: [], left: null, tries: 0, sent: [], again: {}, tokens: {}, bad: {} });
 // After an upload is stored, inside the object's lock. A question is new once: the same upload again, new words, or
 // a row that drops out and comes back are not. The first time, what was already waiting is not new either.
 export async function noteQuestions(storage: DOStorage, before: Snap | null, next: Snap, now: number): Promise<void> {
-  const s = (await stateOf(storage)) ?? { floor: "0", seen: questionsOf(before ?? next), due: [], left: null, tries: 0, sent: [], again: {}, tokens: {}, bad: {} };
+  const held = await stateOf(storage), s = held && !held.early ? held : { ...blank(questionsOf(before ?? next)), bad: held?.bad ?? {}, stopped: held?.stopped };
   const ids = questionsOf(next);
   const fresh = ids.filter((id) => above(id, s.floor) && !s.seen.includes(id));
   s.seen = [...new Set([...s.seen, ...ids])].sort((a, b) => (above(a, b) ? -1 : 1));
@@ -190,16 +192,15 @@ export async function lastAlert(storage: DOStorage, pub: string | undefined, now
 }
 
 // How a push that wasn't a question's (./remind.ts) went for each device, noted the way sendAlerts notes its own: one
-// that failed until the next goes through, and one whose address is no more off the list and named as stopped. The first
-// goes nowhere before a snapshot has come with the key: there is no record yet.
+// that failed until the next goes through, and one whose address is no more off the list and named as stopped, also
+// when no snapshot has come with the key yet.
 export async function noteSends(storage: DOStorage, pub: string, to: readonly string[], status: readonly number[], at: string): Promise<void> {
   const on = await devicesOf(storage, pub);
   const gone = to.filter((_, i) => status[i] === 404 || status[i] === 410);
   const ended = gone.flatMap((d) => on[d] ?? []);
   for (const d of gone) delete on[d];
   if (gone.length) await storage.put(DEVICES, { pub, on } satisfies Devices);
-  const s = await stateOf(storage);
-  if (!s) return;
+  const s = (await stateOf(storage)) ?? { ...blank([]), early: true };
   for (const n of ended) if (!Object.values(on).includes(n)) s.stopped = { ...s.stopped, [n]: at };
   to.forEach((d, i) => (status[i] >= 200 && status[i] < 300 ? delete s.bad[d] : (s.bad[d] = { status: status[i], at })));
   s.bad = Object.fromEntries(Object.entries(s.bad).filter(([d]) => on[d]));

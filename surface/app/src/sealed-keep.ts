@@ -2,11 +2,21 @@
 // show it for good. By this device's clock against when home made it (`at`, sealed in with it), so neither
 // opening the app nor its cache being saved again adds a day. src/sealed-live.ts holds a copy to it on the screen and as
 // one comes in; src/data.ts as the app's cache is read back, before anything is drawn and whichever screen he is on.
-import { CALENDAR } from "../../shared/calendar";
+import { CALENDAR, type Parcel } from "../../shared/calendar";
 import { HOUSE } from "../../shared/house";
 import { LIFE } from "../../shared/life";
 import { MAIL } from "../../shared/mail";
 import type { Sealed } from "../../shared/sealed";
+
+// What the service worker needs to word a reminder with nobody at the site (public/sw.js): the sealed parcel this
+// device last opened and home's public box key, kept beside the device's own record, which holds its id and its box
+// key. The app's own copy is in localStorage (src/data.ts), which a service worker can't read. Sealed here as
+// there: only the box key, which never leaves this browser, opens it.
+export interface KeptCalendar {
+  device: string;
+  inbox: string;
+  parcel: Parcel | null; // null once it was past its time (spent, below): home's key stays, so a newer one can be read
+}
 
 // Every sealed page's name in the app's cache, by its road. useSealedLive takes no road that isn't here, nor one under
 // another name, and a test holds this to the Worker's own list: a page can't be fetched and then kept past its time.
