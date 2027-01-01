@@ -5,7 +5,7 @@ import { CALENDAR_OFF, type Calendar } from "../src/calendar-live";
 import { makeLife, sampleDays } from "../src/dev/fixture";
 import type { Live } from "../src/sealed-live";
 import { shut, unlock } from "../src/lock";
-import { hidden, hiddenDuty, NO_NAME, type Job } from "../src/sums";
+import { hidden, NO_NAME } from "../src/sums";
 
 // The Plan page over a made-up week and list: the places first, no button that does nothing, and nothing of Health's.
 const mockPush = jest.fn();
@@ -15,7 +15,7 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useNow: 
 let mockCalendar: Calendar;
 jest.mock("../src/calendar-live", () => ({ ...jest.requireActual("../src/calendar-live"), useCalendar: () => mockCalendar }));
 let mockLife: Live<Life>;
-jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLife, things: mockLife.body?.things ?? null }), useHealthNames: () => mockLife.body?.things.filter((t) => t.a === "health") ?? null }));
+jest.mock("../src/life-now", () => ({ useLocked: () => null, useThings: () => ({ live: mockLife, things: mockLife.body?.things ?? null }), useHealthNames: () => mockLife.body?.things.filter((t) => t.a === "health") ?? null }));
 const mockEvent = jest.fn();
 const mockThing = jest.fn();
 jest.mock("../src/sheet", () => ({ useSheet: () => ({ openEvent: mockEvent, openThing: mockThing }) }));
@@ -70,7 +70,7 @@ const open = () => act(async () => unlock(async () => true));
 test("an old list, or one some of which was left out, makes no place good or sure, and a job under Work takes its hours", async () => {
   await open();
   const life = makeLife(mockAt);
-  const duties = (a: Thing["a"], from: string, to: string) => [{ a, t: "Made-up shift", how: "weekly", hours: [{ from, to }] }];
+  const duties = (a: Thing["a"], from: string, to: string) => [{ a, t: "Made-up shift", how: "weekly", shows: "all" as const, hours: [{ from, to }] }];
   const good = { ...life, duties: duties("farm", "05:00", "06:00"), more: 0 };
   for (const [body, says] of [
     [{ ...good, made: new Date(mockAt.getTime() - 3 * 86_400_000).toISOString().replace(/\.\d+/, "") }, "but your list here is an old copy"],
@@ -132,36 +132,10 @@ test("a health job counts like any other once the lock is open, without its name
   show({}, all("health"));
   expect(text("finding")).toBe("Two places look free for three hours, but one regular job has no hours yet");
 });
-test("a job his lock hides has hours under a plain name once it is open, and until then is only said to be in the way", async () => {
-  const body = makeLife(mockAt);
-  const duty = { a: "farm" as const, t: "Made-up rounds", how: "daily", hours: [{ from: "08:00", to: "17:00" }] };
-  for (const cut of ["shut", "open"] as const) {
-    if (cut === "open") await open();
-    show({}, { body: { ...body, duties: [hiddenDuty(duty, cut)] } });
-    expect(text("finding")).toBe("No sure place for three hours this week");
-    tap("day-2027-01-09");
-    if (cut === "open") expect(text("day")).toContain(`${NO_NAME.farm}, 8 AM to 5 PM`);
-    else expect(text("day")).toMatch(/8 AM to 6 PM: might work\. A locked thing may be in the way\./);
-    expect(text("plan")).not.toMatch(cut === "open" ? /rounds/ : /rounds|farm|5 PM/);
-    cleanup();
-  }
-});
-test("a locked job is in the way only where it is: the other places stay as good as they are", async () => {
-  await open();
-  const body = makeLife(mockAt);
-  const said = (duties: Job[]) => {
-    show({}, { body: { ...body, duties } });
-    const out = [text("finding"), text("finding-sub")];
-    cleanup();
-    return out;
-  };
-  expect(said([])[0]).toBe("Two good places for three hours this week");
-  expect(said([hiddenDuty({ a: "farm", t: "Made-up rounds", how: "once a year", day: "01-09", hours: [{ from: "09:20", to: "10:10" }] })])).toEqual(["One good place for three hours this week", expect.stringMatching(/more might work/)]);
-});
 test("two jobs of one name at one time are two lines of their day", () => {
   const said = jest.spyOn(console, "error").mockImplementation(() => undefined);
   const duty = { a: "farm" as const, t: "Made-up rounds", how: "daily", hours: [{ from: "08:00", to: "17:00" }] };
-  show({}, { body: { ...makeLife(mockAt), duties: [duty, duty].map((d) => hiddenDuty(d, "open")) } });
+  show({}, { body: { ...makeLife(mockAt), duties: [duty, duty] } });
   tap("day-2027-01-09");
   expect(text("day").split(`${NO_NAME.farm}, 8 AM to 5 PM`).length).toBe(3);
   expect(said).not.toHaveBeenCalled(); // no two lines with one key

@@ -14,7 +14,7 @@ import { reloadPage } from "../components/Screen";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
 import { onDay, restLine, type One } from "../life";
-import { useHealthNames, useThings, type Things } from "../life-now";
+import { useHealthNames, useLocked, useThings, type Things } from "../life-now";
 import { useLock } from "../lock";
 import { useLook } from "../look";
 import { LENGTHS, busyOf, comesBack, doubtOf, guesses, isFirm, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksHold, weeksSaid, type LastDay } from "../plan";
@@ -79,9 +79,11 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
   // Of what stands every week, what has hours takes them, and the rest is said. Health's are in it only while the lock is open,
   // and never by name.
   const shut = useLock() !== "open";
-  const duties = (mine.live.body?.duties ?? []).filter((d) => !(shut && d.a === "health")).map((d) => (d.a === "health" ? { ...d, t: PRIVATE } : d));
-  const week = weekPlaces(days, all, held, need, live, now, duties, mine.live.body?.tz);
-  const doubt = doubtOf(mine.live.body, days, week, shut, now);
+  const locked = useLocked();
+  const jobs = useThings(true).live.body; // whole only while the lock is open, for their hours
+  const duties = (jobs?.duties ?? []).filter((d) => !(shut && d.a === "health")).map((d) => (d.a === "health" ? { ...d, t: PRIVATE } : d.shows === "all" ? d : { ...d, t: NO_NAME[d.a] }));
+  const week = weekPlaces(days, all, held, need, live, now, duties, jobs?.tz, locked);
+  const doubt = doubtOf(jobs, days, week, shut, now, locked);
   const firm = isFirm(doubt);
   const head = placesHead(week, need, doubt);
   const { sure, may } = placeLines(week);
