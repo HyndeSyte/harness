@@ -287,6 +287,24 @@ test("Today counts the same on one list, shut and open: what is short still coun
   await show(<Today />, "/");
   expect(has("locked-rows")).toBe(false);
 });
+test("where all there is to read is in sight and no tap is taken yet, the way to open it is there and says what for", async () => {
+  const bare = (k: string, over: Partial<Thing> = {}): Thing => ({ k, t: `Gate ${k}`, a: "home", who: "me", when: "now", by: "2027-01-05", shows: "name", ...over });
+  const pages = [["/", <Today key="t" />], ["/plan", <Plan key="p" />], ["/house", <House key="h" />], ["/cain", <Cain key="c" />]] as const;
+  mockBoard = boardOf([]);
+  for (const [path, page] of pages) for (const [things, said] of [
+    [[bare("1")], /^To act on this, open the lock/],
+    [[bare("1"), bare("2")], /^To act on these, open the lock/],
+    [[bare("1"), bare("2", { about: "More" })], /^One of these is locked/],
+    [[bare("1", { shows: "all" })], null],
+  ] as const) {
+    act(shut);
+    mockLife = { ...LIFE, duties: [], things: [...things] };
+    await show(page, path);
+    expect([path, screen.queryByTestId("locked-rows")?.textContent ?? null, has("unlock")]).toEqual([path, said && expect.stringMatching(said), !!said]);
+    await open();
+    expect([path, has("locked-rows")]).toEqual([path, false]);
+  }
+});
 test("Today counts the same shut and open once a short thing is done: its own tap is what takes it off", async () => {
   const said = () => given().match(/(\w+ (?:things? needs?|things need)) you/i)?.[1];
   const life = { ...LIFE, things: [of("none-money-now"), of("name-health-now"), of("all-home-now")] }, at = mockNow.getTime();

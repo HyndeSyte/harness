@@ -114,7 +114,8 @@ describe("Cain's corner, what the board says he is on", () => {
     draw(<Cain />);
   };
   const times = (t: string) => screen.queryAllByText(t).length;
-  test("is there once each, with a thing for it or with none, and nothing of his is said to be nothing", () => {
+  test.each(["shut", "open"])("is there once each, with a thing for it or with none, and nothing of his is said to be nothing: %s", async (lock) => {
+    if (lock === "open") await act(() => unlock(async () => true));
     corner([item("W1", MOVED), item("W2", MOVED), item("S1", IDLE), item("S2", IDLE)], [thing("w", { who: "cain", row: "W1" }), thing("s", { who: "wait", row: "S1" })]);
     expect(["Thing w", "Job W1", "Job W2", "Thing s", "Job S1", "Job S2"].map(times)).toEqual([1, 0, 1, 1, 0, 1]);
     expect(text("list-cain")).toMatch(/Thing w.*Job W2/);
