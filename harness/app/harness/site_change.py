@@ -8,8 +8,9 @@ in Discord stays and closes when either is used. A fresh card (the event changed
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from . import approvals, effects, handover, render
 from .site_taps import Offer, Tap, Word
@@ -58,6 +59,7 @@ WHY = {
     "zone": "a time with no zone",
     "detail": "a detail your site can't show yet",
     "event": "the event it is for, which can't be read",
+    "part": "a part that would be left as it is",
 }
 
 
@@ -75,60 +77,321 @@ def _why(e: Unshown) -> str:
 
 # Every field of a change the writer may read (effects._CHANGE_KEYS and "kind", "every"). One not here: Unshown.
 FIELDS = ("op", "title", "calendar", "dates", "start", "end", "days", "until", "every", "kind", "location")
-_DAYS = {"MO": "Mon", "TU": "Tue", "WE": "Wed", "TH": "Thu", "FR": "Fri", "SA": "Sat", "SU": "Sun"}
+# The fields each kind of change is said in plain words with (_one), beside its title, calendar and place. Any other
+# field is shown as it is written, never dropped; so is a kind of change not here.
+SAID = {"move": {"dates", "start", "end"}, "remove": {"dates"}, "add": {"start", "end"},
+        "add_series": {"start", "end", "days", "every"}}
+_DAYS = {"MO": "Monday", "TU": "Tuesday", "WE": "Wednesday", "TH": "Thursday", "FR": "Friday", "SA": "Saturday",
+         "SU": "Sunday"}
+# What a card's lines always hold (one that can't: Unshown, and the card is answered in Discord):
+# - a length is time that passes, never one hour of the clock less another: on a clock-change night the two differ;
+# - an hour that comes twice that night says which one it is, and two such hours are never taken for the same;
+# - every move, removal and end of a repeat has an event found for it, and a removal one for each of its days;
+# - a move is of one day, and its line, or the one event's line under it, leaves no doubt which event goes where;
+# - two events on one calendar are never said as one, nor one day of a repeat together with an event of its own;
+# - each line is of a part that will be written, and each part has its line (Preview.whole);
+# - a title or a place is one line inside its quotes: it can't read as more of the card.
+_NUMBERS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
+HEAD = "Change your calendar? "            # how a change card's first line starts (render.change_card)
 
 
-def _clock(text, tz) -> str:
-    """A time in his home time; when it was written in another zone, that too. A day stays a day."""
+def _when(text, tz) -> date | datetime:
+    """A day as it is; a time in his home time. Unshown when it can't be read, or has no zone."""
     text = str(text)
-    if "T" not in text:
-        return text
     try:
-        at = datetime.fromisoformat(text)
+        at = datetime.fromisoformat(text) if "T" in text else date.fromisoformat(text)
     except ValueError:
         raise Unshown("time") from None
+    if not isinstance(at, datetime):
+        return at
     if at.utcoffset() is None:
         raise Unshown("zone")
-    home = at.astimezone(tz)
-    said = f"{home:%Y-%m-%d %H:%M}" + (f":{home:%S}" if home.second else "")
-    return said if home.utcoffset() == at.utcoffset() else f"{said} your time (written as {at:%H:%M} UTC{at:%z})"
+    return at.astimezone(tz)
 
 
-def _one(c: dict, tz) -> str:
-    """One change, every field of it, in words."""
+def _and(words: list[str]) -> str:
+    return " and ".join([", ".join(words[:-1]), words[-1]]) if len(words) > 1 else "".join(words)
+
+
+def _day(at, today: date) -> str:
+    """Tuesday, Jan 5; with the year when it isn't this one."""
+    return f"{at:%A}, {at:%b} {at.day}" + (f", {at.year}" if at.year != today.year else "")
+
+
+def _twice(at) -> bool:
+    """Whether its hour comes twice that night, when the clocks go back."""
+    return at.replace(fold=0).utcoffset() != at.replace(fold=1).utcoffset()
+
+
+def _hour(at) -> str:
+    """3:00 PM; 1:30 AM EDT when that hour comes twice."""
+    if not isinstance(at, datetime):
+        return "all day"
+    return f"{at.hour % 12 or 12}:{at:%M}" + (f":{at:%S}" if at.second else "") + (" AM" if at.hour < 12 else " PM") \
+        + (f" {at:%Z}" if _twice(at) else "")
+
+
+def _plain(text) -> str:
+    """A title or a place on one line, its own double quotes made single."""
+    return re.sub('["\u201c\u201d]', "'", " ".join(str(text).split()))
+
+
+def _hours(a, b) -> str:
+    """2:00 to 3:00 PM; 11:30 AM to 12:30 PM."""
+    a, b = _hour(a), _hour(b)
+    return f"{a[:-3] if a[-3:] == b[-3:] and a[-1] == 'M' else a} to {b}"
+
+
+def _long(minutes: int, days: bool = False) -> str:
+    """one hour; one hour 30 minutes; 45 minutes; two days."""
+    def some(n: int, unit: str) -> str:
+        return f"{_NUMBERS[n] if n < len(_NUMBERS) else n} {unit}{'s' * (n != 1)}"
+    if days:
+        return some(minutes, "day")
+    hours, rest = divmod(minutes, 60)
+    return " ".join(([some(hours, "hour")] if hours else [])
+                    + ([f"{rest} minute{'s' * (rest != 1)}"] if rest or not hours else []))
+
+
+def _span(start, end, whole: int) -> tuple[int, bool]:
+    """How long it is: minutes that pass, or whole days (`whole`: 1 when its last day is `end` itself). Unshown when
+    the two aren't alike, or it ends before it starts."""
+    if isinstance(start, datetime) != isinstance(end, datetime):
+        raise Unshown("time")
+    timed = isinstance(start, datetime)
+    n = int((end.astimezone(timezone.utc) - start.astimezone(timezone.utc)).total_seconds() // 60) if timed \
+        else (end - start).days + whole
+    if n < 0:
+        raise Unshown("time")
+    return n, not timed
+
+
+def _on(calendars: list[str]) -> str:
+    names = [c.capitalize() for c in dict.fromkeys(calendars)]
+    return f"{_and(names)} calendar{'s' * (len(names) != 1)}."
+
+
+def _times(b: dict, tz) -> tuple:
+    """When a bound event starts and ends, as his card found it; a whole day's end is the day after its last. Unshown
+    when either isn't known."""
+    shown = b.get("print") or {}
+    if not (b.get("start") and shown.get("end")):
+        raise Unshown("event")
+    start, end = _when(b["start"], tz), _when(shown["end"], tz)
+    _span(start, end, 0)
+    return start, end
+
+
+def _moments(b: dict, tz) -> tuple:
+    """_times to compare by: in one zone, two times an hour apart can read the same (_twice)."""
+    return tuple(t.astimezone(timezone.utc) if isinstance(t, datetime) else t for t in _times(b, tz))
+
+
+def _at(start, end, today: date) -> str:
+    """Tuesday, Jan 5, 2:00 to 3:00 PM; Tuesday, Jan 5 to Saturday, Jan 9, all day (`end`: the day after its last)."""
+    if not isinstance(start, datetime):
+        last = end - timedelta(days=1)
+        return _day(start, today) + (f" to {_day(last, today)}" if last > start else "") + ", all day"
+    if start.date() == end.date():
+        return f"{_day(start, today)}, {_hours(start, end)}"
+    return f"{_day(start, today)}, {_hour(start)} to {_day(end, today)}, {_hour(end)}"
+
+
+def _place(b: dict) -> str:
+    return _plain((b.get("print") or {}).get("location") or "")
+
+
+def _written(c: dict, tz) -> list[str]:
+    """The change's times as they were written, when that was in another zone than his home's then."""
+    out = []
+    for k, name in (("start", "Its start"), ("end", "Its end")):
+        if "T" in str(c.get(k) or ""):
+            at = datetime.fromisoformat(c[k])
+            if at.utcoffset() != _when(c[k], tz).utcoffset():
+                out.append(f"{name} was written as {at:%b} {at.day}, {at:%H:%M} UTC{at:%z}; the hours here are your time.")
+    return out
+
+
+def _mine(c: dict, days: list[date], bound: list[dict], tz) -> list[dict]:
+    """The bound events a move or a removal can say itself: named as the change names them, all at the same hours and
+    place, all days of a repeat or none, on just its days and its calendar (a copy on the other too). [] when that
+    isn't so, or when several each run past their day: each is then a line of its own (_event)."""
+    mine = [b for b in bound if b.get("op") == c.get("op") and b.get("title") == c.get("title") and b.get("start")
+            and _day_of(_when(b["start"], tz)) in days]
+    on: dict[str, list[date]] = {}
+    for b in mine:
+        on.setdefault(str(b.get("calendar")), []).append(_day_of(_when(b["start"], tz)))
+    if not mine or c.get("calendar") not in on or any(sorted(x) != days for x in on.values()):
+        return []
+    times = [_times(b, tz) for b in mine]
+    alike = len({(_hour(a), _hour(z), (_day_of(z) - _day_of(a)).days) for a, z in times}) == 1 \
+        and len({_of_repeat([b]) for b in mine}) == 1 \
+        and len({_place(b) for b in mine} - {""}) < 2 and (len(days) == 1 or _one_day_long(*times[0]))
+    return mine if alike else []
+
+
+def _one_day_long(start, end) -> bool:
+    return _day_of(end) == _day_of(start) + timedelta(days=not isinstance(start, datetime))
+
+
+def _day_of(at) -> date:
+    return at.date() if isinstance(at, datetime) else at
+
+
+def _one(c: dict, tz, today: date, bound: list[dict] = ()) -> tuple[str, list[dict]]:
+    """One change, every field of it, in plain words; and which of the `bound` events it says with it."""
     odd = sorted(str(k) for k in c if k not in FIELDS) + sorted(k for k in FIELDS if not isinstance(c.get(k, ""), str))
     if odd or c.get("until"):      # an end date isn't offered on his site for now: he answers that card in Discord
         raise Unshown("detail")
-    parts = [f'{c.get("op")} "{c.get("title")}" on {str(c.get("calendar")).capitalize()}']
-    if c.get("dates"):
-        parts.append(f'on {c["dates"]}')
-    parts += [f"{name} {_clock(c[k], tz)}" for k, name in (("start", "starts"), ("end", "ends")) if c.get(k)]
-    if c.get("op") == "add_series":
-        n = c.get("every") or "1"
-        parts.append(f'repeats every {"week" if n == "1" else n + " weeks"} on '
-                     + ", ".join(_DAYS.get(d, d) for d in str(c.get("days")).split(","))
-                     + " with no end date")
+    op, says = c.get("op"), SAID.get(c.get("op"))
+    if says is None:
+        return "As written: " + "; ".join(f"{k} {_plain(c[k])}" for k in FIELDS if c.get(k)) + ".", []
+    name = f'"{_plain(c.get("title"))}"'
+    try:
+        days = sorted(date.fromisoformat(x) for x in str(c.get("dates") or "").split(",") if x)
+    except ValueError:
+        raise Unshown("time") from None
+    if op == "move" and len(days) != 1:      # one time can't be said of several days
+        raise Unshown("detail")
+    on = _and([_day(d, today) for d in days])
+    mine = _mine(c, days, list(bound), tz) if op in ("move", "remove") else []
+    was, ended = _times(mine[0], tz) if mine else (None, None)
+    more: list[str] = []
+    if "start" in says:
+        start, end = _when(c.get("start"), tz), _when(c.get("end"), tz)
+        n, whole = _span(start, end, 1)
+        long, same_day = _long(n, whole), _day_of(start) == _day_of(end)
+        hours = "all day" if whole else _hours(start, end)
+    if op == "move":
+        there, stays = _day(start, today), [_day_of(start)] == days
+        if was is None:
+            text = f"Move {name} on {on} to {'' if stays else there + ', '}{_hour(start)}."
+        elif stays:
+            text = f"Move {name} on {on}, from " + (
+                _hours(was, start) if isinstance(was, datetime) and not whole else f"{_hour(was)} to {_hour(start)}") + "."
+        else:
+            text = f"Move {name} from {on}, {_hour(was)} to {there}, {_hour(start)}."
+        before = _long(*_span(was, ended, 0)) if mine else ""
+        more.append(long.capitalize() + (", as before." if before == long else f", was {before}." if before else "."))
+    elif op == "remove":
+        text = f"Take {name} off " + (on if not mine else _at(was, ended, today) if len(days) == 1 else
+                                      f"{on}, {_hours(was, ended) if isinstance(was, datetime) else 'all day'}") + "."
+    elif op == "add":
+        text = f"Add {name} on {_day(start, today)}, {hours}." if same_day else (
+            f"Add {name} from {_day(start, today)}" + ("" if whole else f", {_hour(start)}")
+            + f" to {_day(end, today)}, {_hour(end)}.")
     else:
-        parts += [f"{name} {c[k]}" for k, name in (("days", "days"), ("every", "every")) if c.get(k)]
-    parts += [f"{name} {c[k]}" for k, name in (("kind", "kind"), ("location", "at")) if c.get(k)]
-    return "Exactly: " + "; ".join(parts)
+        if not whole and (start.utcoffset() != end.utcoffset() or _twice(start)):
+            raise Unshown("time")                 # it starts on a clock-change night: later ones have other hours
+        every = c.get("every") or "1"
+        text = (f"Add {name} every {'week' if every == '1' else every + ' weeks'} on "
+                f"{_and([_DAYS.get(d, d) for d in c['days'].split(',')])}, {hours}, from {_day(start, today)} on, "
+                "with no end date.")
+        nights = (_day_of(end) - _day_of(start)).days
+        more += [] if same_day else [f"{long.capitalize()} each time." if whole else
+                                     f"It ends {'the next day' if nights == 1 else f'{nights} days later'}."]
+    more += [_REST.format("that day" if len(days) == 1 else "those days")] if _of_repeat(mine) else []
+    more += [f"At {_plain(c['location'])}."] if c.get("location") else []
+    more += [f"It is at {x}." for x in sorted({_place(b) for b in mine} - {""})]
+    more += _written(c, tz)
+    left = [k for k in FIELDS if c.get(k) and k not in says | {"op", "title", "calendar", "location"}]
+    more += ["As written: " + "; ".join(f"{k} {_plain(c[k])}" for k in left) + "."] if left else []
+    calendars = [str(c.get("calendar"))] + [str(b.get("calendar")) for b in mine]
+    return " ".join([text, _on(calendars), *more]), mine
+
+
+_REST = "Only {}; the rest of the repeat stays."
+
+
+def _of_repeat(bound: list[dict]) -> bool:
+    """Whether any is one day of a repeat, whatever he called it."""
+    return any(b.get("scope") == "occurrence" for b in bound)
+
+
+def _event(b: dict, calendars: list[str], tz, today: date) -> str:
+    return (f'The event as it is now: "{_plain(b.get("title"))}", {_at(*_times(b, tz), today)}. {_on(calendars)}'
+            + (f" {_REST.format('that day')}" if _of_repeat([b]) else "") + (f" It is at {_place(b)}." if _place(b) else ""))
+
+
+# What an event is bound as (calendar_change._bound_of), for a change that goes by another name.
+_BOUND_AS = {"remove_runs": "remove", "end_series": "end"}
+
+
+def _found(c: dict, bound: list[dict], tz) -> bool:
+    """Whether a change has its events: one at least, and for a removal one on each of its days."""
+    spans = [(_day_of(a), _day_of(z) - timedelta(days=not isinstance(z, datetime))) for a, z in
+             (_times(b, tz) for b in bound)]
+    return bool(spans) and (c["op"] != "remove" or all(
+        any(a <= date.fromisoformat(d) <= z for a, z in spans) for d in c["dates"].split(",") if d))
+
+
+def said(changes: list[dict], bound: list[dict], tz, today: date) -> list[str]:
+    """All a card's write rests on, in plain words: each change with every field of it, and each event it is bound to,
+    in the change's own line or in one of its own. Unshown when it can't all be shown, when no event was found for a
+    change of one, or when it isn't sure which. The end of a repeat is always that: its series is kept with no hours."""
+    alike = [(c.get("op"), c.get("title"), c.get("dates")) for c in changes]
+    out, left, bare = [], list(bound), []
+    for i, (c, key) in enumerate(zip(changes, alike)):
+        # An event says which change it is for; one that doesn't is taken by its name, or when there is only one change.
+        its = [b for b in left if b.get("op") == _BOUND_AS.get(c.get("op"), c.get("op")) and (
+            b["change"] == i if b.get("change") is not None else len(changes) == 1 or b.get("title") == c.get("title"))]
+        line, mine = _one(c, tz, today, its if alike.count(key) == 1 else [])
+        out.append(line)
+        left = [b for b in left if not any(b is m for m in mine)]
+        if c.get("op") in ("move", "remove", *_BOUND_AS) and not mine:
+            bare.append(c["op"])
+            # A move is of one event and its copy on the other calendar: two on one calendar, and it isn't sure which.
+            if not _found(c, its, tz) or c["op"] == "move" and len({b.get("calendar") for b in its}) < len(its):
+                raise Unshown("event")
+    if bare.count("move") > 1:                   # their events stand in lines under them: which goes where isn't said
+        raise Unshown("event")
+    # An event and its copy on the other calendar are one line; two on one calendar never are.
+    rest: list[tuple[tuple, list[dict]]] = []
+    for b in left:
+        key = (b.get("change"), b.get("op"), b.get("scope"), b.get("title"), *_moments(b, tz), _place(b))
+        same = next((bs for k, bs in rest if k == key and all(x.get("calendar") != b.get("calendar") for x in bs)), None)
+        if same is None:
+            rest.append((key, [b]))
+        else:
+            same.append(b)
+    out += [_event(bs[0], [str(b.get("calendar")) for b in bs], tz, today) for _, bs in rest]
+    if len(set(out)) != len(out):                # two he can't tell apart
+        raise Unshown("event")
+    return out
+
+
+def card_lines(params: dict, seen, summary: list[str], tz, now: datetime) -> list[str]:
+    """The lines (HTML-safe) of a card for a change typed on his site, the same in Discord and there. They stand in
+    place of the App's own `summary` when that says no more than they do: a line for each change, no date with a
+    warning of its own. Otherwise they come after it. `summary` alone when a change can't be shown, or a part of it
+    won't be written: the card then says so (unshown_line) and is answered in Discord."""
+    if seen is None or not seen.whole:
+        return summary
+    try:
+        lines = said(params["changes"], seen.bound, tz, now.astimezone(tz).date())
+    except Unshown:
+        return summary
+    # A calendar's own words are made safe for the chat; one that had to change is shown to his site as it is too (offer).
+    lines = [render.family_text(render.defang(x)) for x in lines]
+    more = len(summary) != len(params["changes"]) or any(c.get("op") not in SAID for c in params["changes"]) or seen.dated or seen.loose
+    return summary + lines if more else lines
 
 
 def _exact(ledger, a, tz) -> list[str]:
-    """All the write rests on: every field of each change, and each event it was bound to. Unshown when it can't."""
-    out = [_one(c, tz) for c in json.loads(a["params_json"]).get("changes") or []]
+    """What an open card's write rests on, from the record (said). Unshown when it can't be read or shown."""
     try:
-        bound = (json.loads(ledger.get_meta(f"calendar_change_bound:{a['id']}") or "{}").get("bound")) or []
+        kept = json.loads(ledger.get_meta(f"calendar_change_bound:{a['id']}") or "{}")
     except ValueError:
         raise Unshown("event") from None
-    out += [f'The event as it is now: "{b.get("title")}", {_clock(b.get("start"), tz)}, '
-            f'{str(b.get("calendar")).capitalize()}' for b in bound]
-    return out
+    if not kept.get("whole"):
+        raise Unshown("part")
+    return said(json.loads(a["params_json"]).get("changes") or [], kept.get("bound") or [], tz, ledger.now().astimezone(tz).date())
 
 
 def offer(ledger, text: str, buttons, tz) -> dict | str | None:
     """For a card as it goes out: what his site shows for it, or None when it is no card of a change typed there: the
-    card's lines as sent, all the write rests on (_exact), and the answers as worded. Kept, for the tap's check.
+    card's lines as sent, all the write rests on that they don't already say to the letter (_exact), and the answers as
+    worded. Kept, for the tap's check.
     A card of such a change that his site can't show whole: the line that says so on the card (unshown_line)."""
     for row in buttons or []:
         for b in row:
@@ -142,7 +405,8 @@ def offer(ledger, text: str, buttons, tz) -> dict | str | None:
                 exact = _exact(ledger, a, tz)
             except Unshown as e:
                 return unshown_line(_why(e))
-            strings = [line.strip() for line in render.plain(text).splitlines() if line.strip()] + exact \
+            lines = [line.strip() for line in render.plain(text).splitlines() if line.strip()]
+            strings = lines + [x for x in exact if x not in lines and HEAD + x not in lines] \
                 + ["Answers: " + " / ".join(str(x[0]) for x in row)]
             ledger.set_meta(f"site_change:{got[1]}", json.dumps(strings))
             return {"kind": KIND, "id": got[1], "strings": strings, "answers": sorted(ANSWERS)}

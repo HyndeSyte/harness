@@ -397,6 +397,40 @@ def test_a_one_off_goes_and_undo_brings_it_back(r):
     assert "Oil change" in r.body(path)
 
 
+def test_a_removed_event_back_some_other_way_reads_as_changed_not_as_undone(r):
+    path = FAMILY_PATH + "one-off.ics"
+    r.icloud.seed(path, ONE)
+    r.tell(change(title="oil change", dates="2026-12-01"))
+    steps = json.loads(r.ledger.db.execute("SELECT undo_json FROM calendar_changes").fetchone()[0])
+    assert r.cc.undo_parts({"steps": steps}) == ["not_done"]
+    r.icloud.seed(path, ONE)
+    assert r.cc.undo_parts({"steps": steps}) == ["done"]
+    r.icloud.human_edit(path, "Oil change", "Oil change and tires")
+    assert r.cc.undo_parts({"steps": steps}) == ["changed"]
+
+
+@pytest.mark.parametrize("status, back", [("CANCELLED", False), ("CONFIRMED", True)])
+def test_a_removed_event_kept_at_its_address_as_cancelled_is_not_back(r, status, back):
+    path = FAMILY_PATH + "one-off.ics"
+    r.icloud.seed(path, ONE)
+    r.tell(change(title="oil change", dates="2026-12-01"))
+    steps = json.loads(r.ledger.db.execute("SELECT undo_json FROM calendar_changes").fetchone()[0])
+    r.icloud.seed(path, ONE.replace("END:VEVENT", f"STATUS:{status}\r\nEND:VEVENT"))
+    assert r.cc._family_ready(steps[0]) == ("ok" if back else "changed")        # before Undo
+    assert r.cc.undo_parts({"steps": steps}) == ["done" if back else "changed"]
+    r.press(r.with_button("Undo"), "Undo")                                       # and after it: never said to be back
+    assert ("Not undone" not in r.texts()[-1]) == back, r.texts()[-1]
+
+
+def test_every_event_of_a_file_counts_as_cancelled_or_not():
+    from harness import caldav
+    day = "BEGIN:VEVENT\r\nUID:a\r\nRECURRENCE-ID:20270105T150000Z\r\nSUMMARY:Swim\r\nDTSTART:20270105T150000Z\r\nEND:VEVENT\r\n"
+    both = day.replace("RECURRENCE-ID:20270105T150000Z\r\n", "") + day
+    off = both[:-len("END:VEVENT\r\n")] + "STATUS:cancelled\r\nEND:VEVENT\r\n"
+    assert caldav.reads_as(both, both) and caldav.reads_as(off, off)
+    assert not caldav.reads_as(off, both) and not caldav.reads_as(both, off)
+
+
 def test_a_title_it_cant_find_changes_nothing_and_says_whats_there(r):
     before = r.body()
     r.tell(change(title="Karate", dates="2026-11-23"))

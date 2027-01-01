@@ -888,13 +888,20 @@ class Runner:
                 notes = lead + ([note] if note else []) + [render.escape(w) for w in warnings if w not in dated] + rest
                 also = ["replaces the earlier card"] if replaced else []
                 quote = self._his_quote(job)
-                card = render.change_card(summary, notes, also=also, quote=quote)
+                shown = summary
+                if site_change.typed_on_site(self.ledger, job["id"]):
+                    # Typed on his site: the change in plain words, every field of it, the same here and there. Too
+                    # long for a card (many dates): the short line here, and the site has the rest beside it (offer).
+                    shown = site_change.card_lines(params, seen, summary, ZoneInfo(self.config.timezone), self.ledger.now())
+                    if not render.fits_card(render.change_card(shown, notes, also=also, above=True)):
+                        shown = summary
+                card = render.change_card(shown, notes, also=also, quote=quote)
                 above: list[str] = []
                 if quote and not render.fits_card(card):
                     # Review round 2 of #115: never an Approve without his words in view. His whole message goes
                     # first as its own message (split across messages when it is itself over the limit, never
                     # cut), and the card, a reply to it, says it is just above; the sets stay grouped.
-                    card = render.change_card(summary, notes, also=also, above=True)
+                    card = render.change_card(shown, notes, also=also, above=True)
                     above = render.quote_messages(quote)
                 if not render.fits_card(card):
                     raise _CardTooLong()             # rolls this back: _offer splits it or refuses it

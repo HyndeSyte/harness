@@ -300,6 +300,24 @@ def _events_said(ics: str) -> dict[tuple, tuple[Counter, Counter]]:
     return out
 
 
+_SEEN = frozenset({"SUMMARY", "DTSTART", "DTEND", "DURATION", "LOCATION", "DESCRIPTION", "RRULE", "EXRULE", "RDATE",
+                   "EXDATE"})
+
+
+def reads_as(ics: str, read: str) -> bool:
+    """The same event to him: every event in it has the title, start, end, place, notes and repeats of the one
+    read before, however the server wrote them, and is cancelled only if that one was. An empty line is none."""
+    def seen(text: str) -> dict[tuple, set[str]]:
+        out = {}
+        for key, (said, _) in _events_said(text).items():
+            lines = [(x, x.partition(":")[0].partition(";")[0], x.partition(":")[2]) for x in said]
+            out[key] = {x for x, name, value in lines if value and name in _SEEN} | {
+                "cancelled" for _, name, value in lines if name == "STATUS" and value.strip().upper() == "CANCELLED"}
+        return out
+    then = seen(read)
+    return bool(then) and seen(ics) == then
+
+
 def _as_sent(read: str, sent: str) -> bool:
     """A read says what was sent and nothing more, event by event, however the server keeps it:
     lines folded or reordered, a one-off's time written in another zone, the lines servers manage
