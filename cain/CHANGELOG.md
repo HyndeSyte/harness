@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.53
+
+- An outside review is lost less often. When Gemini's answer is cut off, it is asked again with less thinking, so that an answer fits.
+- The review's result says when an answer came that way.
+
 ## 0.35.52
 
 - This readies reminders for your calendar. They stay off until you turn them on, in the settings of Cain's App.
