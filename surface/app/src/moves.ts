@@ -7,13 +7,13 @@ import { systemOf } from "./answers";
 import { dayOf, entries, late, longDay, missing, over, plusDays, stamp, todayAt, weekday, whole } from "./calendar";
 import { config } from "./config";
 import { word } from "./time";
+import { isTrainLink } from "./train-link";
 
 export const MOVE_NAMES: Record<Did["n"], string> = { A: "Squat and pull", B: "Hinge and press", C: "Lateral and push", MVS: "Short workout", aerobic: "Aerobic", old: "Earlier workout", other: "Another session" };
 
 // The one place that says where a workout opens. The training app shows the asked one, or the one he is in the middle of, and
-// begins nothing by itself. Only an app's own link, scheme://open: never a page, or anything a browser or phone runs itself.
-const NOT_AN_APP = /^(https?|wss?|ftp|file|filesystem|blob|data|about|javascript|vbscript|view-source|intent|mailto|tel|sms):/i;
-export const trainLink = (start: "next" | "MVS", base = config.trainUrl): string | null => (/^[a-z][a-z0-9+.-]*:\/\/open$/i.test(base) && !NOT_AN_APP.test(base) ? `${base}?start=${start}` : null);
+// begins nothing by itself. A setting train-link.ts refuses is no link.
+export const trainLink = (start: "next" | "MVS", base = config.trainUrl): string | null => (isTrainLink(base) ? `${base}?start=${start}` : null);
 
 // His training app is on his iPhone alone. An iPhone that asks for the desktop site calls itself a Mac with a touch screen, as
 // an iPad does: the screen tells them apart (the widest iPhone is 440 points across, the smallest iPad 744).

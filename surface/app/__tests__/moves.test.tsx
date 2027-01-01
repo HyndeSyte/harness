@@ -104,7 +104,7 @@ test("on any other device the row keeps its place and says where workouts are, w
     cleanup();
   }
 });
-test("if the app didn't open, one line says so by the button, on Today and on his page, and goes by itself", () => {
+test("if the page is still in front, one line says what to do if nothing opened, by the button, on Today and on his page, and goes by itself", () => {
   for (const show of [() => void row(), () => page({ ...makeLife(now), moves: moves() })]) {
     jest.useFakeTimers();
     show();
@@ -112,7 +112,7 @@ test("if the app didn't open, one line says so by the button, on Today and on hi
     wait(1900);
     expect(text("move-shut")).toBe("");
     wait(200);
-    expect(text("move-shut")).toBe("The app didn't open.");
+    expect(text("move-shut")).toBe("If nothing opened, try again.");
     wait(8000);
     expect(text("move-shut")).toBe("");
     // Again: the line of the first tap doesn't stand for the second.
@@ -121,7 +121,7 @@ test("if the app didn't open, one line says so by the button, on Today and on hi
     act(() => void fireEvent.click(screen.getByTestId("move-short")));
     expect(text("move-shut")).toBe("");
     wait(2100);
-    expect(text("move-shut")).toBe("The app didn't open.");
+    expect(text("move-shut")).toBe("If nothing opened, try again.");
     cleanup();
     jest.useRealTimers();
   }
@@ -140,7 +140,7 @@ test("when it did open there is no line, then or when he comes back, however lat
   // The phone's own question stood until after the line came, then he said yes.
   tap();
   wait(2100);
-  expect(text("move-shut")).toBe("The app didn't open.");
+  expect(text("move-shut")).toBe("If nothing opened, try again.");
   front("hidden");
   front("visible");
   expect(text("move-shut")).toBe("");

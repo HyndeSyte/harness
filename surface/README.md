@@ -1004,7 +1004,7 @@ Its settings, all from `EXPO_PUBLIC_` variables (see `app/src/config.ts`):
 - `EXPO_PUBLIC_SURFACE_TRAIN_URL`: the iPhone training app's own link, exactly `<scheme>://open`. Start and Short
   add `?start=next` or `?start=MVS` to it. They are shown on an iPhone only; any other device says the workout is on the iPhone.
   Empty, or anything else (a web address too), and neither button is shown anywhere, and Today has a workout row only on a day
-  one is done. The real link is never written in this repository. The content policy needs no change for it: it has no rule
+  one is done. `check-dist.mjs` fails a build given a link that is refused. The real link is never written in this repository. The content policy needs no change for it: it has no rule
   over where the page itself may go, only over what loads inside it, so the link is opened from the page and never in a frame.
 
 What it shows when the read fails, each as one line: an opaque redirect, a 3xx, a 401 or a

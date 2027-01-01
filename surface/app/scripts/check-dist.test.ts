@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 // @ts-ignore: a plain .mjs script, checked here by its behaviour.
-import { cspProblems, deepLinkProblems, FIXTURE_MARK, fixtureFiles, inlineScripts, nodeModulesPaths, SAMPLE_PATHS, servedAt, snapshotFiles } from "./check-dist.mjs";
+import { cspProblems, deepLinkProblems, FIXTURE_MARK, fixtureFiles, inlineScripts, nodeModulesPaths, SAMPLE_PATHS, servedAt, snapshotFiles, trainProblems } from "./check-dist.mjs";
 import { AREAS } from "../../shared/v4";
 import { FIXTURE_MARK as APP_FIXTURE_MARK } from "../src/dev/fixture";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -13,6 +13,15 @@ const policy = (csp: string) => `/*\n  Content-Security-Policy: ${csp}\n`;
 const good = "default-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
 
 describe("the dist check", () => {
+  test("a training app link that is set but refused fails, without being shown; a good or empty one passes", () => {
+    const built = (v: string) => trainProblems(["zebra", `e.config={talkUrl:"x",trainUrl:${JSON.stringify(v)},fixture:!1}`]);
+    for (const good of ["", "example.train://open"]) expect(built(good)).toEqual([]);
+    for (const bad of ["example.train://open/", "example.train://open ", "example.train", "https://open", "zebra\"://open"]) {
+      expect(built(bad)).toEqual([expect.stringContaining("set but refused")]);
+      expect(built(bad)[0]).not.toContain(bad);
+    }
+    expect(trainProblems(["zebra"]).length).toBe(1); // not found is not fine
+  });
   test("the app's own _headers passes", () => {
     expect(cspProblems(readFileSync(join(import.meta.dir, "..", "public", "_headers"), "utf8"))).toEqual([]);
   });

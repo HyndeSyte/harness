@@ -9,7 +9,8 @@ import { Button, Head, OpenRow, useContent } from "./Page";
 import { Press } from "./Press";
 import { Say } from "./Say";
 
-// Whether the app opened is never told to a page. One still in front after WAIT means it didn't; once the page has been left,
+// Whether the app opened is never told to a page. One still in front after WAIT may be one where nothing did, or the phone asking
+// him first, so the line says only what to do if nothing did. Once the page has been left,
 // or slept past its time, it did, and nothing is said then or when he comes back.
 const WAIT = 2000, LATE = 1000, STAYS = 6000;
 function useOpen() {
@@ -48,7 +49,7 @@ export function MoveButtons({ band }: { band?: boolean }) {
       <View role="status" aria-live="polite" accessibilityLiveRegion="polite" testID="move-shut">
         {failed ? (
           <Say as="quiet" color={band ? look.muteSky : look.mute} style={styles.shut}>
-            The app didn't open.
+            If nothing opened, try again.
           </Say>
         ) : null}
       </View>
