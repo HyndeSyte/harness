@@ -790,7 +790,7 @@ def listing(s, text, *items, **says):
     ("Pottery is on 11/5, 11/12, and 11/19 in Room 4.", NOV.values()), 
     ("Pottery is on October 15 and November 5 and 12.", ["2026-10-15", *EIGHT[1:3]]),                                # one gone by is named
     ("Pottery is on 5, 12 and 19 November.", NOV.values()), ("Pottery is on November 5, 12 and 19 from 3-4 PM in Room 12.", NOV.values()),
-    ("Pottery for grade 3 is on November 5, 12, and 19 at 3:15 PM.", NOV.values()), ("Pottery is on November 5 and 12 (Room 5) and 19 (Room 6).", NOV.values()),
+    ("Pottery for grade 3 is on November 5, 12, and 19 at 3:15 PM.", NOV.values()), ("Pottery is on November 5 (Room 5), 12 (Room 5) and 19 (Room 6).", NOV.values()),
     ("Pottery is on November 5 at 3 PM, November 12 at 3 PM and November 19 at 3:00 PM.", NOV.values()),
     ("Pottery is on November 5 for 20 children.", EIGHT[1:2]), ("Pottery is on November 5, 6-8 PM.", EIGHT[1:2]),
     (f"{PLAIN} If you have questions, email me.", NOV.values())])
@@ -807,11 +807,17 @@ def test_class_days_listed_in_one_sentence_are_left_off_and_said_in_one_line(s, 
     ("Pottery is on November 5, 12 and 19, and next Friday.", (5, 12, 19), ""), ("Pottery on Mondays: November 5, 12 and 19.", (5, 12, 19), ""),
     *((f"Pottery is on November 5, 12{x} 19.", (5, 12), "the 19") for x in (", then", " plus", " as well as", ", possibly even")),
     ("Pottery is on November 5, 12, and on 19.", (5, 12), "Thu Nov 19"), ("Pottery is on November 5 and 12 (Room 5) and 19 (Room 6).", (5, 12), "Thu Nov 19"),
-    ("Pottery is on November 5, 12 in Room 4 & 19 in Room 6.", (5, 12), "the 19"), ("Pottery is on 5, 12 and 19 November.", (12, 19), "the 5"),
+    ("Pottery is on November 5, 12 in Room 4 & 19 in Room 6.", (5, 12), "Thu Nov 19"), ("Pottery is on 5, 12 and 19 November.", (12, 19), "the 5"),
     ("Pottery is on November 5, 12 and 7.", (5, 12), "the 7"), ("Pottery is on November 12, 19 and 7, 14.", (12, 19), "the 7, the 14"),
     ("Pottery is on October 15 and November 5 and 12.", (5,), "Thu Oct 15, Thu Nov 12"), ("Pottery is on November 5, then 12, then 19.", (5, 12, 19), ""),
     ("Pottery is on November 5 and 12 at 3 PM and the 19th at 5 PM.", (5, 12, 19), ""), ("Pottery is on November 5 and 12, 3-4 PM, and November 19, 5-6 PM.", (5, 12, 19), ""),
-    ("Pottery is on Friday, November 5, 12 and 19.", (5, 12, 19), ""), ("Pottery is on November 5, 12 and 19, and no school January 7.", (5, 12, 19), "Thu Jan 7")])
+    ("Pottery is on Friday, November 5, 12 and 19.", (5, 12, 19), ""), ("Pottery is on November 5, 12 and 19, and no school January 7.", (5, 12, 19), "Thu Jan 7"),
+    *((f"Pottery is on November 5 and 12, and {x}.", (5, 12, 19), "") for x in (
+        "the pottery party is on November 19", "on November 19 at 5 PM", "on the 19th the parents come", "not on November 12 but the 19th")),
+    ("Pottery is on November 5, 3-4 AM, 12, 3-4 PM, and 19, 3-4 PM.", (5, 12, 19), ""),
+    ("Pottery is on November 5 at noon, November 12 at 1 PM and November 19 at 1 PM.", (5, 12, 19), ""),
+    ("Pottery is on November 5, 3-4 PM, November 12, 3-4 PM, and November 19, 3-5 PM.", (5, 12, 19), ""),
+    ("Pottery starts November 5 and runs through November 19.", (5, 12, 19), ""), ("Pottery is on October 21, November 5 and 12.", (5, 12), "Wed Oct 21")])
 def test_a_sentence_with_any_day_in_doubt_is_one_card_that_names_each_of_its_days(s, text, days, also):
     [(said, buttons)] = listing(s, text, *(item("Pottery", NOV[d]) for d in days))
     assert buttons == ["Apply", "Leave it"] and days_of(said) == [f"Thu Nov {d}" for d in days] and family(s) == []
@@ -836,6 +842,22 @@ def test_one_day_the_second_reader_does_not_call_a_class_makes_one_card_for_all(
 def test_a_number_after_a_higher_one_has_no_known_month(text, found, also):
     days, sure = school_dates._listed(text, datetime(2026, 12, 15, 8), [SimpleNamespace(day=date.fromisoformat(d)) for d in found])
     assert sure == (also is None) and [x[3] for x in days if x[2] is None] == (also or [])
+
+
+@pytest.mark.parametrize("plain, texts", [(True, [
+    "Pottery meets November 5, 12 and 19, 3 to 4 PM.", "Pottery meets from 3 to 4 PM on November 5, 12 and 19.", "November 5, 12 and 19 are pottery days.",
+    "Pottery meets November 5, 12 and 19, 9 AM to noon.", "Pottery meets Thursday the 5th, Thursday the 12th and Thursday the 19th.",
+    "Pottery meets Nov 5 (Thursday), Nov 12 (Thursday) and Nov 19 (Thursday).", "Pottery meets November 5; November 12; November 19.",
+    "Pottery meets November 5 (3-4 PM), November 12 (3-4 PM) and November 19 (3-4 PM).", "Bring a smock to pottery on November 5, 12, and 19!",
+    "In November, pottery meets on the 5th, 12th and 19th at 3 PM.", "Pottery for grades 3-5 meets Thursdays, November 5, 12 & 19, 2026."]), (False, [
+    "Pottery is on November 5, 12 and November 19 the parents come.", "Pottery is on November 5, 12 and 19 through December.",
+    "Pottery is on November 5 and 12 in Room 4 and 19 at 5 PM.", "Pottery is on November 5, 12 and 19, the show at 5 PM and doors at 4 PM.",
+    "Pottery is between November 5 and November 19.", "November 5 and 12 are pottery, November 19 the party.", "Pottery is on November 5 and 12, and 19 at 5 PM.",
+    "Pottery is on November 5, 12, and 19 is the party.", "Pottery is on November 5, 12 (Friday) and 19.", "Pottery is on November 5, 12 and 19, 2027.",
+    "Pottery is on November 5, 12 and 19 for 12 children."])])
+def test_only_a_list_whose_whole_shape_is_known_is_plain(plain, texts):
+    found = [SimpleNamespace(day=date.fromisoformat(d)) for d in NOV.values()]
+    assert [x for x in texts if school_dates._listed(x, datetime(2026, 10, 20, 8), found)[1] != plain] == []
 
 
 def test_a_word_for_moved_anywhere_in_the_email_makes_one_card_and_the_line_that_says_so(s):
@@ -872,6 +894,15 @@ def test_a_day_already_on_family_is_named_but_not_added_again(s):
     t.seed(s, "Pottery", "DTSTART;VALUE=DATE:20261112", "DTEND;VALUE=DATE:20261113")
     [(said, _)] = listing(s, PLAIN, *(item("Pottery", NOV[d]) for d in (5, 12, 19)), open=True)
     assert days_of(said) == ["Thu Nov 5", "Thu Nov 19"] and "Already on your calendars or settled before: Thu Nov 12." in said
+
+
+def test_a_day_the_first_reader_missed_is_named_when_the_others_are_already_on_family(s):
+    for d in ("20261105", "20261112"):
+        t.seed(s, "Pottery", f"DTSTART;VALUE=DATE:{d}", f"DTEND;VALUE=DATE:{int(d) + 1}", uid=f"p{d}")
+    [(said, buttons)] = listing(s, PLAIN, *(item("Pottery", NOV[d]) for d in (5, 12)))
+    assert buttons == [] and "one sentence gives Thu Nov 5, Thu Nov 12, already on" in said and "and also Thu Nov 19, which I put on no calendar" in said
+    tick(s, hours=24)
+    assert told(s) == []
 
 
 @pytest.mark.parametrize("sure, button", [(True, "Undo"), (False, "Apply")])
