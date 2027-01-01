@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { CALENDAR } from "./calendar";
 import { fromBase64 } from "./canonical";
-import { asItCame, cleanLife, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, type Moves, movesProblem, NO_WORDS, onlyKnownLife, openLife, sealLife, type Thing, type Step, THINGS_MAX } from "./life";
+import { asItCame, cleanLife, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, type Moves, movesProblem, NO_WORDS, onlyKnownLife, openLife, sealLife, type Thing, type Step, THINGS_MAX, whoOf } from "./life";
 import { MAIL } from "./mail";
 import * as sealed from "./sealed";
 import { KEYS_MAX, makeBoxPair, rawOf } from "./talk";
@@ -106,7 +106,7 @@ describe("his things", () => {
     test("says whose move it is, unless the next step is another one, and a thing that says otherwise is named and kept", () => {
       const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
       const got = (step: Step["who"], over: object) => { const { list, left, odd } = cleanLife(put(on(step), over)); return [list.things[0]!.who, list.things[0]!.whom, left.length, odd]; };
-      const says = (thing: string, step: string) => [`things[0]: who: ${thing}, and its step that is on says ${step}`];
+      const says = (thing: string, step: string) => [`things[0]: who: ${thing}, and its next step says ${step}`];
       for (const next of [undefined, "Pick one", "pick one."]) {
         expect(got("wait", { who: "me", next })).toEqual(["wait", undefined, 0, says("me", "wait")]);
         expect(got("cain", { who: "me", next })).toEqual(["cain", undefined, 0, says("me", "cain")]);
@@ -118,6 +118,35 @@ describe("his things", () => {
       expect(got("wait", { who: "me", next: "Pick one", end: "done", ended: "2027-01-03" })).toEqual(["me", undefined, 0, []]);
       expect(cleanLife(put("zebra", { who: "me" })).odd).toEqual([]);
       expect(lifeProblem(cleanLife(put(on("me"), { who: "wait", whom: "the maker", next: "Pick one" })).list)).toBeNull();
+    });
+    // Every thing there can be by the fields that say whose move it is, each present, left out and null. The answer is reckoned
+    // a second way, from who is named where, so a slip in the one isn't in the other.
+    test("whose move it is, over every thing there can be", () => {
+      const WORDS = ["Ring them", "Pick one"], put = (f: string, v: unknown) => (v === undefined ? {} : { [f]: v });
+      const reckoned = (who: string, end: unknown, on: { who?: string | null; t: string } | null, next: unknown, mine: unknown) => {
+        const live = end === "done" ? null : on, written = [next, live?.t].find((w) => typeof w === "string");
+        const named = live?.who && written === live.t ? live.who : who;
+        const only = end !== "done" && who === "cain" && typeof mine === "string" && (written === undefined || written === mine);
+        return named === who && !(live?.who && written === live.t) && only ? "me" : named;
+      };
+      let n = 0;
+      const wrong: unknown[] = [];
+      for (const who of ["me", "cain", "wait"]) for (const end of [undefined, null, "done"]) for (const next of [undefined, null, ...WORDS]) for (const mine of [undefined, null, ...WORDS])
+        for (const on of [null, ...[undefined, null, "me", "cain", "wait"].flatMap((w) => WORDS.map((t) => ({ t, ...put("who", w) })))] as ({ who?: string; t: string } | null)[])
+          for (const steps of on ? [[{ t: "Look", s: "done" }, { ...on, s: "now" }, { t: "Pay", s: "later" }]] : [undefined, null, []]) {
+            const t = { who, ...put("end", end), ...put("next", next), ...put("mine", mine), ...put("steps", steps) } as object as Thing, want = reckoned(who, end, on, next, mine);
+            n++;
+            if (whoOf(t) !== want) wrong.push([t, want, whoOf(t)]);
+          }
+      expect([n, wrong]).toEqual([3 * 3 * 4 * 4 * 13, []]);
+      // Cain's step with no name on it, beside a part of his: Cain's.
+      expect(whoOf({ who: "cain", mine: "Pick one", steps: [{ t: "Look", s: "done" }, { t: "Ring them", s: "now" }, { t: "Pay", s: "later" }] })).toBe("cain");
+    });
+    test("one that has ended keeps whose it was, and nothing of it is at odds", () => {
+      for (const who of ["cain", "me", "wait"] as const) {
+        const { list, odd } = cleanLife(put(track(), { who, mine: "Pick one", next: undefined, end: "done", ended: "2027-01-03" }));
+        expect([list.things[0]!.who, odd]).toEqual([who, []]);
+      }
     });
     test("the step that is on is his, with nothing written next: next takes that step's words, and only then", () => {
       const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));

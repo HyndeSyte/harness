@@ -32,7 +32,7 @@ export default function Part() {
     const day = todayAt(live.body ?? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, now);
     const moves = live.body?.moves;
     const lane = live.body && things ? isPart(id, lanes(things, live.body.duties, day)) : null;
-    const medical = lane && partHead(lane);
+    const medical = lane && partHead(lane, day);
     return (
       <Page finding={AREA_NAMES.health} sub={moveSub(moves, day)} act={<MoveButtons band />} testID="part">
         {/* What is wrong with the list is wrong with his workouts too, locked or open. */}
@@ -64,7 +64,7 @@ export default function Part() {
   const today = todayAt(live.body, now);
   const lane = isPart(id, lanes(things, live.body.duties, today));
   if (!lane) return <Page finding="There is no part by that name" testID="part">{null}</Page>;
-  const head = partHead(lane);
+  const head = partHead(lane, today);
   return (
     <Page finding={head.finding} sub={head.sub} testID="part">
       <OldList live={live} body={live.body} now={now} />

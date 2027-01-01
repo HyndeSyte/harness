@@ -15,7 +15,7 @@
 // 4. A tap is taken only on a thing that is drawn whole (isBlind here; asked again at the tap in src/acts.ts).
 // 5. Health is behind its own lock whatever its marks say.
 // A wrong mark shows an amount. Nothing here can tell.
-import type { Duty, Thing } from "../../shared/life";
+import { whoOf, type Duty, type Thing } from "../../shared/life";
 import { isDay } from "../../shared/sealed";
 import { bindDay, byDay, isAside, isOpen, restLine, type Cut, type One } from "./life";
 import type { AreaId } from "./shapes";
@@ -34,9 +34,10 @@ export const NO_NAME: Record<AreaId, string> = {
 
 export function hidden(t: One, cut: Cut = "shut"): One {
   if (t.shows === "all") return t;
-  const { k, a, who, when, by, guess, back, moved, on, end, ended, told } = t;
+  const { k, a, row, when, by, guess, back, moved, on, end, ended, told } = t;
   const decideBy = isDay(t.choice?.safe) ? t.choice.safe : undefined;
-  return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who, when, by, guess, back, moved, on, end, ended, told: told === true || undefined, big: (!!t.steps && a !== "health") || undefined, decideBy, cut };
+  // Whose it is is settled here, while what settles it is still on the thing: shut and open, every page counts the same.
+  return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who: whoOf(t), row, when, by, guess, back, moved, on, end, ended, told: told === true || undefined, big: (!!t.steps && a !== "health") || undefined, decideBy, cut };
 }
 // `sure` is a yes or no, and the page says "none confirmed yet" without it.
 export type Job = Duty & { cut?: Cut };

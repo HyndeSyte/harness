@@ -1,15 +1,17 @@
 // One part of his life as its own page says it, and what is set aside. Plain functions over the same rows Load draws from.
-import { bindDay, byDay, hasBack, isAside, isOpen, onDay, timeOf, TIMES, type Lane, type One, type TimeId } from "./life";
+import { bindDay, byDay, hasBack, isAside, isOpen, onDay, pressing, timeOf, TIMES, type Lane, type One, type TimeId } from "./life";
 import type { AreaId } from "./look";
 import { word, words } from "./time";
 
 const Cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 export const isPart = (id: string | undefined, rows: readonly Lane[]) => rows.find((l) => l.a === id) ?? null;
 
-export function partHead(l: Lane): { finding: string; sub: string } {
+export function partHead(l: Lane, today: string): { finding: string; sub: string } {
   const n = l.his.length;
   const [waits, cain, aside] = words(l.waits.length, l.cain.length, l.aside.length);
+  const now = l.his.filter((t) => pressing(t, today)).length; // as every page counts what needs him
   const parts = [
+    now && now < n ? `${Cap(word(now))} ${now === 1 ? "needs" : "need"} you now.` : null,
     l.waits.length ? `${Cap(waits)} ${l.waits.length === 1 ? "waits" : "wait"} on someone.` : null,
     l.cain.length ? `Cain is moving ${cain}.` : null,
     l.aside.length ? `${Cap(aside)} set aside.` : null,

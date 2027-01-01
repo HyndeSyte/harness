@@ -51,7 +51,7 @@ afterEach(() => (cleanup(), act(shut)));
 
 test("the crowded part says so and opens to its first two; the rest stay shut", () => {
   show();
-  expect(screen.getByTestId("finding").textContent).toBe("Farm is the crowded one");
+  expect(screen.getByTestId("finding-sub").textContent).toContain("Farm is the crowded one.");
   expect(screen.getByTestId("load").textContent!.match(/box is one thing/g)).toHaveLength(1);
   const farm = within(screen.getByTestId("lane-farm"));
   expect(farm.getAllByTestId("block-his")).toHaveLength(4);
@@ -138,8 +138,8 @@ describe("health on Load", () => {
   test.each([false, true])("it is never in the headline or the line under it, even as the only crowded part (open: %s)", async (open) => {
     show({ body: { ...life, things: [...sick(5), ...sick(2, { who: "cain" })], duties: [] } });
     if (open) await act(() => unlock(async () => true));
-    expect(screen.getByTestId("finding").textContent).toBe("Nothing counted here is yours");
-    expect(screen.getByText("Cain has nothing under way here.")).toBeTruthy();
+    expect(screen.getByTestId("finding").textContent).not.toMatch(/health|sick/i);
+    expect(screen.getByTestId("finding-sub").textContent).toMatch(/^Cain has nothing under way here\./);
   });
 });
 

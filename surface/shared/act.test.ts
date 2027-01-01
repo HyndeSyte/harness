@@ -65,10 +65,14 @@ describe("the mark a step he did keeps", () => {
   });
   test("over a track that moved with a step he did or gave Cain, who has the thing then", () => {
     const steps: Thing["steps"] = [{ t: "Measure it", s: "done" }, { t: "Call a maker", s: "now", who: "me" }, { t: "Hang it", s: "later" }], all: Thing = { ...open, steps, can: "Call them", shows: "all" };
+    delete all.mine;   // one with a part of his is never given whole: the next test
+    const after = (t: Thing, act: Act["act"]) => Object.fromEntries(Object.entries({ ...t, ...(actSet(t, { act }, EXAMPLES.today) as { set: object }).set }).filter(([, v]) => v !== null)) as object as Thing;
+    expect("mine" in after({ ...all, mine: "The call" }, "step")).toBe(false);
+    expect(whoOf(after({ ...all, mine: "The call" }, "step"))).toBe("cain");
     for (const act of ["step", "take"] as const) {
       expect([mark(all, act), mark({ ...all, shows: "name" }, act), mark({ ...all, shows: undefined }, act)]).toEqual(["all", "name", undefined]);
       expect(mark({ ...all, cost: "40 zebras" }, act)).toBeUndefined();
-      expect(whoOf({ ...all, ...(actSet(all, { act }, EXAMPLES.today) as { set: object }).set } as Thing)).toBe("cain");
+      expect(whoOf(after(all, act))).toBe("cain");
     }
   });
   test("a track that is no list is none: nothing throws, and nothing of it moves", () => {

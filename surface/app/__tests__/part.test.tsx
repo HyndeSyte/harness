@@ -53,7 +53,7 @@ afterEach(() => (cleanup(), shut()));
 test("a part says how much is his, draws when it is for, and puts the next thing first", () => {
   show("part", "farm");
   expect(text("finding")).toBe("Farm: four things are yours");
-  expect(text("finding-sub")).toBe("One waits on someone. Cain is moving one. One set aside.");
+  expect(text("finding-sub")).toBe("Two need you now. One waits on someone. Cain is moving one. One set aside.");
   expect(within(screen.getByTestId("when")).getAllByTestId(/^when-/).map((c) => c.textContent)).toEqual(["Now", "Week", "Month", "Later", "No day"]);
   expect(within(screen.getByTestId("when-week")).getAllByTestId(/^block-/).map((b) => b.getAttribute("data-testid"))).toEqual(["block-his", "block-waits"]);
   expect(text("next")).toContain("Fence by the gate");
@@ -89,7 +89,7 @@ test("all eight have the page, and one with nothing of his opens on what Cain ha
 });
 test("a part with nothing at all says so, and with no list it claims nothing", () => {
   const [bare] = lanes([], [], today);
-  expect(partHead(bare)).toEqual({ finding: "Family: nothing open is yours", sub: "Nothing is open here." });
+  expect(partHead(bare, today)).toEqual({ finding: "Family: nothing open is yours", sub: "Nothing is open here." });
   expect(columnsSpoken(columns(bare, today))).toBe("Nothing open.");
   expect(columnsSpoken(columns(row("farm"), today))).toContain("This week: one yours, one waiting.");
   show("part", "money", { state: "add", body: null });

@@ -2,7 +2,7 @@ import { afterStep, STEP_NEXT } from "../../shared/act";
 import type { Life, Thing } from "../../shared/life";
 import type { MailOwed, Matter } from "../../shared/mail";
 import { makeLife } from "../src/dev/fixture";
-import { backLine, bindDay, bindLine, byTime, dayLines, dueLine, goodFor, isAside, lanes, laneSpoken, loadHead, moreLine, moveLine, nearLine, needs, needTitle, onDay, restful, thingLine, timeOf, type One } from "../src/life";
+import { backLine, bindDay, bindLine, byTime, dayLines, dueLine, goodFor, isAside, lanes, laneSpoken, loadSub, moreLine, moveLine, nearLine, needs, needTitle, onDay, restful, holder, pressing, thingLine, timeOf, type One } from "../src/life";
 import { asideOf } from "../src/part";
 import { moneyOf } from "../src/sums";
 
@@ -67,13 +67,17 @@ describe("Load", () => {
     expect(rows.length).toBe(8);
     expect(rows.flatMap((l) => [...l.his, ...l.waits, ...l.cain, ...l.aside, ...l.ended]).map((t) => t.k).sort()).toEqual(life.things.map((t) => t.k).sort());
   });
-  test("the finding: the crowded one, or how many are his, and no score", () => {
-    const head = (t: Thing[], more = 0) => loadHead(lanes(t, [], TODAY), more);
-    expect(head([...four, thing("e", { who: "cain" })])).toEqual({ finding: "Farm is the crowded one", sub: "Four things are yours there. Cain is moving one." });
-    expect(head([...four, ...["f", "g", "h", "i", "j"].map((k) => thing(k, { a: "home" }))]).finding).toBe("Home and Farm are crowded");
-    expect(head([thing("a"), thing("e", { who: "cain" })])).toEqual({ finding: "One thing is yours", sub: "Cain is moving one." });
-    expect(head([], 3)).toEqual({ finding: "The list here isn't whole", sub: "Three more stayed home." });
-    expect(head([thing("a")], 1).sub).toBe("One more stayed home.");
+  test("under the number: how much of his can wait, the crowd, what Cain has and what stayed home, and no score", () => {
+    const sub = (t: Thing[], more = 0) => loadSub(lanes(t, [], TODAY), TODAY, more);
+    expect(sub([...four, thing("e", { who: "cain" })])).toBe("Four more can wait, not counting health. Farm is the crowded one. Cain is moving one.");
+    expect(sub([...four, ...["f", "g", "h", "i", "j"].map((k) => thing(k, { a: "home" }))])).toContain("Home and Farm are crowded.");
+    expect(sub([thing("a", { when: "now" }), thing("e", { who: "cain" })])).toBe("Cain is moving one.");
+    expect(sub([], 3)).toBe("Three more stayed home.");
+    // One whose row a question of Cain's is about is in the number by that question, so it isn't counted here as well.
+    expect([[], ["R7"], ["R8"]].map((joined) => loadSub(lanes([thing("a", { row: "R7" }), thing("b")], [], TODAY), TODAY, 0, joined).split(",")[0])).toEqual(["Two more can wait", "One more can wait", "Two more can wait"]);
+    // Every one of his is in the number or among those that can wait, and never in both.
+    const his = [thing("n", { when: "now" }), thing("w", { by: TODAY }), thing("l"), thing("t", { when: "now", told: true } as Partial<Thing>)];
+    expect([his.filter((t) => pressing(t, TODAY)).map((t) => t.k), sub(his)]).toEqual([["n", "w"], "One more can wait, not counting health. Cain is moving one."]);
   });
   test("the day beside a row is a real one, never a guess, and one still ahead before one gone by", () => {
     const near = (...t: Thing[]) => nearLine(lanes(t, [], TODAY).find((l) => l.a === "farm")!, TODAY);
@@ -111,10 +115,17 @@ describe("Load", () => {
     expect(farm.near).toBeNull();
     expect(laneSpoken(health, TODAY)).toBe("Health and fitness. One yours. One regular job");
   });
-  test("counts beside each other are all words, or all figures once one is past twelve", () => {
-    const many = Array.from({ length: 13 }, (_, i) => thing(`c${i}`, { who: "cain" }));
-    expect(loadHead(lanes([thing("a"), ...many], [], TODAY))).toEqual({ finding: "1 thing is yours", sub: "Cain is moving 13." });
+  test("whose move it is, settled once: a row Cain has says his step, and one whose next step is his isn't Cain's", () => {
+    const cain = thing("c", { who: "cain", next: "Ring the mill", mine: "Sign for it" });
+    expect([holder(cain), thingLine(cain, TODAY)]).toEqual(["cain", "Ring the mill"]);
+    const his = [thing("m", { who: "cain", mine: "Sign for it" }), thing("s", { who: "cain", next: "Sign for it.", mine: "Sign for it" }), thing("o", { who: "cain", next: "Sign", steps: [{ t: "Ask", s: "done" }, { t: "Sign", s: "now", who: "me" }, { t: "File", s: "later" }] })];
+    expect(his.map(holder)).toEqual(["me", "me", "me"]);
+    const farm = lanes([cain, ...his], [], TODAY).find((l) => l.a === "farm")!;
+    expect([farm.cain, farm.his].map((l) => l.map((t) => t.k).sort())).toEqual([["c"], ["m", "o", "s"]]);
+    expect(needs({ things: his.map((t) => ({ ...t, when: "now" })), today: TODAY })).toHaveLength(3);
   });
+  test("a thing Cain's question is about is that question's row, and no second one", () =>
+    expect(needs({ things: [thing("a", { when: "now", row: "R7" }), thing("b", { when: "now" })], asks: [{ id: "1", title: "Which one?" }], joined: ["R7"], today: TODAY }).map((n) => n.id)).toEqual(["ask-1", "thing-b"]));
   test("a row said in one go", () => {
     const [, work, farm] = lanes([thing("a", { by: "2027-03-12", t: "Fence" }), thing("b", { who: "cain" })], [{ a: "farm", t: "Chores", how: "twice a day" }], TODAY);
     expect(laneSpoken(farm, TODAY)).toBe("Farm. One yours, Cain is moving one. Fence, due Friday. One regular job");
@@ -204,6 +215,10 @@ test("an empty day offers up to three of his that nothing else asks for, and cal
   const all: One[] = [thing("a", { when: "month" }), thing("b"), thing("c", { when: "later" }), thing("d", { when: "week" }), thing("e", { a: "money" }), thing("f", { a: "health" }), thing("g", { who: "cain" }), thing("h", { when: "parked" }), thing("i")];
   const asked = needs({ things: all, today: TODAY });
   expect(names(goodFor(all, asked, TODAY))).toEqual(["a", "c", "b"]);
+  // One that Cain's question stands for is on the page already.
+  const tied = all.map((t) => (t.k === "a" ? { ...t, row: "P7" } : t)), q = needs({ things: tied, asks: [{ id: "q", title: "Which?" }], joined: ["P7"], today: TODAY });
+  expect(q.map((n) => n.ref)).not.toContain("a");
+  expect(names(goodFor(tied, q, TODAY, ["P7"]))).toEqual(["c", "b", "i"]);
   expect(restful(asked, TODAY)).toBe(true);
   // A private one behind its last day counts, though a nearer one of the same part speaks for both.
   for (const a of ["money", "health"] as const)
