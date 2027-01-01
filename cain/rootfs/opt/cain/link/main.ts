@@ -425,7 +425,7 @@ async function handTap(id: string, user: string): Promise<{ status: string; him:
 const openThings = () => readLife(`${RECORD}/${LIFE_FILE}`);
 const siteLife = new SiteLife({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
   key: () => siteStore.talk.key(siteStore.talkLive()), store: { calendarFor: () => siteStore.lifeFor(), saveCalendarFor: (k) => siteStore.saveLifeFor(k) }, signer: siteSigner,
-  read: openThings, moves: (tz) => readMoves(`${RECORD}/${MOVES_DIR}`, tz), acts: () => site.takesActs,
+  read: openThings, moves: (tz) => readMoves(`${RECORD}/${MOVES_DIR}`, tz), had: () => siteStore.movesSent(), mark: () => siteStore.markMovesSent(Date.now()), acts: () => site.takesActs,
   keep: () => siteStore.key(), tell: (line) => link.relayLine(line), hush: () => siteCalendar.stands(),
   alarm: (cause) => { raiseAlarm(cause, capLog, "site-list"); link.relayLine(lifeLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitelist") });
 // His taps on them (act.ts), filed with the record keeper: record/main.ts reads the same two folders.

@@ -14,7 +14,7 @@ import { type Did, DID_MAX, type Moves, ROUND } from "../surface/shared/life";
 import { dayAt, isDay } from "../surface/shared/sealed";
 
 export const MOVES_DIR = "projects/train/log";
-const FILE_MAX = 1024 * 1024, FILES_MAX = 2000;
+const INDEX_MAX = 1024 * 1024, SESSION_MAX = 64 * 1024, FILES_MAX = 2000; // a read sets its whole limit aside, for every session file, every minute
 const BEFORE = ["L1", "L2", "U1", "U2", "LP", "LS", "RP", "RPr", "RPush"]; // the kinds before today's round
 const AEROBIC = "Engine"; // the training app's name for it
 const NAMED = /^\d{4}-\d\d-\d\d-[\w-]+\.md$/;
@@ -45,7 +45,7 @@ function sessionOf(text: string, tz: string): Session | "deleted" | null {
 // The log, or why it can't be used; null when there is none.
 export function readMoves(dir: string, tz: string): Moves | string | null {
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return null;
-  const index = readNoFollow(join(dir, "log.md"), FILE_MAX);
+  const index = readNoFollow(join(dir, "log.md"), INDEX_MAX);
   if (typeof index === "string") return `log.md: ${index}`;
   const text = index.toString("utf8"), whole = /^# .*\b(\d{4}-\d\d-\d\d)\s*$/.exec(text.split("\n", 1)[0])?.[1];
   if (!isDay(whole)) return "log.md: its first line doesn't end in the day it was copied";
@@ -56,7 +56,7 @@ export function readMoves(dir: string, tz: string): Moves | string | null {
   const all: Session[] = [];
   let bad = 0;
   for (const name of here) {
-    const b = readNoFollow(join(dir, name), FILE_MAX), s = typeof b === "string" ? null : sessionOf(b.toString("utf8"), tz);
+    const b = readNoFollow(join(dir, name), SESSION_MAX), s = typeof b === "string" ? null : sessionOf(b.toString("utf8"), tz);
     if (!s) bad++;
     else if (s !== "deleted") all.push(s);
   }
