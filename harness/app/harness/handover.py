@@ -502,6 +502,7 @@ class Inbox:
         # with "press"); see site_late.
         self.site_result = site_result
         self.tapped: Callable[[dict], None] | None = None   # hears of a tap as it comes in (site_guard.Guard.tapped)
+        self.untapped: Callable[[dict], None] | None = None   # and of one that wasn't queued after all
         # Fifteenth round: the no-ledger degraded start: every tap is refused at once with DEGRADED_TAP, and he
         # hears it through the link's answer route; never queued.
         self.refusing = refusing
@@ -552,7 +553,14 @@ class Inbox:
         return bool(token) and bool(presented) and hmac.compare_digest(key_for(token), presented)
 
     def submit(self, h: Handover) -> None:
-        self.queue.put(h)
+        try:
+            if h.kind == "press" and self.tapped is not None:
+                self.tapped(h.press)               # a Remove holds from here
+            self.queue.put(h)
+        except BaseException:
+            if h.kind == "press" and self.untapped is not None:
+                self.untapped(h.press)             # no one will take it, so it holds nothing
+            raise
         if self.wake is not None:
             self.wake.set()
 
@@ -1278,8 +1286,6 @@ def _handler(inbox: Inbox, wait_s: float):
             # Review round 2: a site press answered before its outcome gets that outcome sent by itself once it has one.
             if h.press.get("app") == SITE_APP:
                 h.on_late = inbox.site_late
-            if inbox.tapped is not None:
-                inbox.tapped(h.press)
             inbox.submit(h)
             if not h.done.wait(min(wait_s, PRESS_WAIT_S)) and h.mark_late():
                 return self._reply(202, {"status": "working", "queued": True, "journaled": h.journaled})

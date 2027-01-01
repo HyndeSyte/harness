@@ -9691,10 +9691,10 @@ class CalendarChange:
         with self.ledger.tx() as db:
             done = 0
             for pid in pids:
-                site_guard.undoing(self.ledger, pid, db)
-                done += db.execute("UPDATE calendar_changes SET undo_state='requested', updated_at=?"
-                                   " WHERE proposal_id=? AND undo_state='open'",
-                                   (iso(self.ledger.now()), pid)).rowcount
+                took = db.execute("UPDATE calendar_changes SET undo_state='requested', updated_at=?"
+                                  " WHERE proposal_id=? AND undo_state='open'", (iso(self.ledger.now()), pid)).rowcount
+                site_guard.undoing(self.ledger, pid, db, took)
+                done += took
             if not done:
                 return "There's nothing to undo there."
         return "Undoing it now."
@@ -9741,7 +9741,7 @@ class CalendarChange:
             took = db.execute("UPDATE calendar_changes SET undo_state='requested', updated_at=? WHERE proposal_id=?"
                               " AND undo_state='open'", (iso(self.ledger.now()), row["proposal_id"])).rowcount
             if took:
-                site_guard.undoing(self.ledger, row["proposal_id"], db)
+                site_guard.undoing(self.ledger, row["proposal_id"], db, took)
                 self.ledger.event("calendar_change_undo_by_words", {"proposal": row["proposal_id"]}, db=db)
         if not took:
             return "nothing", "There's nothing to undo there.", None

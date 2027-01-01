@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -112,7 +113,10 @@ class Devices:
     def _held(self, device: str, key: str | None = None, changes: bool = False) -> bool:
         """On the list as the ledger has it. No gate rests on this alone: see stands."""
         row = self._row(device)
-        return row.get("state") == "listed" and not self._going(device) and (key is None or row.get("key") == same_key(key)) \
+        kept = same_key(row.get("key"))
+        if hashlib.sha256(base64.b64decode(kept)).hexdigest()[:16] != device or key is not None and kept != same_key(key):
+            return False                         # its id is the start of its key's hash
+        return row.get("state") == "listed" and not self.is_off(device) \
             and (not changes or row.get("gives") == ASKS and GIVES in str(row.get("text")))
 
     def _going(self, device: str) -> bool:
@@ -122,7 +126,7 @@ class Devices:
         """Changes a row to what `to` makes of it as it is now, with `meta` beside it. Not when that is None, or it is off."""
         with self.ledger.tx() as db:
             row = self._row(device)
-            new = None if row.get("state") == "off" else to(row)
+            new = None if self.was_off(device) else to(row)
             if new is None:
                 return False
             for key, value in {f"site_device:{device}": json.dumps(new), **meta}.items():
@@ -139,10 +143,15 @@ class Devices:
         """His own Remove this device, whatever the row held."""
         with self.ledger.tx() as db:
             self.ledger.set_meta(f"site_device:{device}", json.dumps({**self._row(device), **more, "state": "off"}), db)
+            self.ledger.set_meta(f"site_device_off:{device}", self.ledger.now().isoformat(), db)
             self.ledger.event("site_device_off", {"device": device}, db=db)
 
     def is_off(self, device: str) -> bool:
-        return self._going(device) or self._row(device).get("state") == "off"
+        return self._going(device) or self.was_off(device)
+
+    def was_off(self, device: str) -> bool:
+        """He removed it: its row says so, or the mark beside it."""
+        return self._row(device).get("state") == "off" or self.ledger.get_meta(f"site_device_off:{device}") is not None
 
     def is_removed(self, device: str) -> bool:
         return self._row(device).get("state") == "removed"

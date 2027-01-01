@@ -682,7 +682,7 @@ class Controller:
         if self.handovers is not None and self.handovers.site_result is None and hasattr(self.api, "site_result"):
             self.handovers.site_result = lambda *a: self.api.site_result(*a)
         if self.handovers is not None:
-            self.handovers.tapped = self.site_guard.tapped
+            self.handovers.tapped, self.handovers.untapped = self.site_guard.tapped, self.site_guard.untapped
             self._removals_hold()
         if self.ledger.fenced or migrate.restore_staged(self.ledger.path):
             self._fence()
