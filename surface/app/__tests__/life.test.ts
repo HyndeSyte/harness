@@ -215,6 +215,10 @@ test("an empty day offers up to three of his that nothing else asks for, and cal
   const all: One[] = [thing("a", { when: "month" }), thing("b"), thing("c", { when: "later" }), thing("d", { when: "week" }), thing("e", { a: "money" }), thing("f", { a: "health" }), thing("g", { who: "cain" }), thing("h", { when: "parked" }), thing("i")];
   const asked = needs({ things: all, today: TODAY });
   expect(names(goodFor(all, asked, TODAY))).toEqual(["a", "c", "b"]);
+  // One that Cain's question stands for is on the page already.
+  const tied = all.map((t) => (t.k === "a" ? { ...t, row: "P7" } : t)), q = needs({ things: tied, asks: [{ id: "q", title: "Which?" }], joined: ["P7"], today: TODAY });
+  expect(q.map((n) => n.ref)).not.toContain("a");
+  expect(names(goodFor(tied, q, TODAY, ["P7"]))).toEqual(["c", "b", "i"]);
   expect(restful(asked, TODAY)).toBe(true);
   // A private one behind its last day counts, though a nearer one of the same part speaks for both.
   for (const a of ["money", "health"] as const)
