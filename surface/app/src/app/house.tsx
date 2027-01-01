@@ -14,6 +14,7 @@ import { useGoThing } from "../go";
 import { houseHead, isUnmeasured, offOf, outOf, plugs, rooms, say, series, silentLine, tiles, unitLine, unmeasuredLine, usual, type Shown, type Tile } from "../house";
 import { useHouse } from "../house-live";
 import { lanes } from "../life";
+import { isShut } from "../sums";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
 import { READINGS } from "../no-list";
@@ -141,7 +142,7 @@ function Open() {
       {today ? some.map((t) => <Row key={t.k} t={t} today={today} onThing={goThing} />) : null}
       <OpenRow name="All of home" under={more ? `${more} more of yours, and what is set aside` : "What is open and what is set aside, cars and gear too"} onPress={() => router.push("/part/home")} testID="has-home" />
       <OpenRow name="Money" under="Bills, days and choices. No balances yet." last onPress={() => router.push("/part/money")} testID="has-money" />
-      <LockedRows n={some.filter((t) => t.cut === "shut").length} />
+      <LockedRows n={some.filter(isShut).length} />
     </View>
   );
 }

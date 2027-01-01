@@ -1,6 +1,6 @@
 // A question of his with its options, as the decision page says it. Plain functions. It says only what the record holds:
 // no pick is said as no pick, with what isn't known, and a bar is drawn only where every option gives one plain number.
-import { dayLines, onDay, moveLine, type One } from "./life";
+import { dayLines, moveLine, safeLine as safeDayLine, type One } from "./life";
 import { word } from "./time";
 
 type Choice = NonNullable<One["choice"]>;
@@ -26,7 +26,7 @@ export function whoseLine(t: One): string | null {
 }
 export function safeLine(t: One, today: string): string | null {
   const safe = t.choice?.safe;
-  return safe ? `${safe < today ? "The last safe day was" : "Last safe day:"} ${onDay(safe, today)}` : null;
+  return safe ? safeDayLine(t, safe, today) : null;
 }
 // The next step is said only when nothing is listed as unknown; it is always in the thing's own sheet.
 export function around(t: One): { name: string; lines: string[]; testID: string }[] {

@@ -249,6 +249,8 @@ describe("the page", () => {
     expect(has("rest")).toBe(false);
     show(daysOf([]), { life: { ...life, things: [] } });
     expect(text("rest")).toBe("Nothing is late if you rest.");
+    show(daysOf([]), { life: { ...life, things: [{ k: "r", t: "Fix the gate", a: "farm", who: "cain", when: "now", danger: true }] } });
+    expect([has("risks"), has("rest")]).toEqual([true, false]);
     // With no list of his here, it can't know that nothing is late.
     show(daysOf([]));
     expect(has("rest")).toBe(false);

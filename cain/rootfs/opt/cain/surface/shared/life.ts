@@ -89,6 +89,7 @@ export interface Thing {
   end?: (typeof ENDS)[number];
   ended?: string; // the day it ended; with end, and only then
   row?: string; // the row of Cain's own board that is this same thing, by its id there, so no page shows the two as two
+  danger?: true; // someone could be hurt while it is open. A yes and no more, so it is said with the lock shut too
   shows?: (typeof SHOWS)[number]; // the writer's mark
 }
 export interface Duty {
@@ -153,6 +154,7 @@ const THING = {
   steps: [(v) => Array.isArray(v) && v.length >= 3 && v.length <= 7, "not three to seven"],
   moved: DAY, from: line(90), on: DAY, end: among(ENDS), ended: DAY,
   row: [(v) => typeof v === "string" && /^[A-Za-z0-9_-]{1,40}$/.test(v), "not a row's id"],
+  danger: TRUE,
   shows: among(SHOWS),
 } satisfies Record<keyof Thing, Rule>;
 export const THING_FIELDS: readonly string[] = Object.keys(THING);
@@ -160,7 +162,7 @@ export const CHOICE_FIELDS: readonly string[] = Object.keys(CHOICE);
 export const OPTION_FIELDS: readonly string[] = Object.keys(OPTION);
 export const STEP_FIELDS: readonly string[] = Object.keys(STEP);
 // Of those, the ones that hold no words. Any other is words, a new one too until it is named here.
-export const NO_WORDS: readonly string[] = ["k", "a", "who", "when", "by", "guess", "back", "moved", "on", "end", "ended", "row", "shows"] satisfies (keyof Thing)[];
+export const NO_WORDS: readonly string[] = ["k", "a", "who", "when", "by", "guess", "back", "moved", "on", "end", "ended", "row", "danger", "shows"] satisfies (keyof Thing)[];
 const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE, shows: among(["all"]) } satisfies Record<keyof Duty, Rule>;
 export const DUTY_FIELDS: readonly string[] = Object.keys(DUTY);
 const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more", "acts"] as const;
