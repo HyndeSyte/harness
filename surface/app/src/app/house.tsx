@@ -54,7 +54,7 @@ function Glance({ h, now }: { h: Readings; now: Date }) {
   // A thing further down its room's page opens the page there. Its name goes too: the list may have changed by then.
   const go = (room: Room, spot: Spot) => {
     const i = room.spots.indexOf(spot);
-    router.push(i > 0 ? `/room/${room.n}?spot=${i}&name=${encodeURIComponent(spot.name)}` : `/room/${room.n}`);
+    router.push(i > 0 ? `/room/${room.n}?spot=${i}` : `/room/${room.n}`);
   };
   return (
     <View>

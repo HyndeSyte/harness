@@ -15,7 +15,7 @@ import { READINGS } from "../../no-list";
 
 // One room: what each thing in it says now, and its last day, week or month as a line. No controls.
 export default function RoomPage() {
-  const { n, spot, name } = useLocalSearchParams<{ n: string; spot?: string; name?: string }>(); // spot: which thing in it was tapped, by its place, and its name, in case another stands there now
+  const { n, spot } = useLocalSearchParams<{ n: string; spot?: string }>(); // spot: which thing in it was tapped, by its place: its name is never in the address
   const live = useHouse();
   const now = useNow();
   if (!live.body) return <NoList live={live} name="Opening" words={READINGS} testID="room" />;
@@ -25,7 +25,7 @@ export default function RoomPage() {
   return (
     <Page finding={head.finding} sub={head.sub} testID="room">
       <OldList live={live} body={live.body} now={now} words={READINGS} />
-      <Whole key={room.name} h={live.body} room={room} now={now} told={head.sub === UNMEASURED} at={spot && room.spots[Number(spot)]?.name === name ? Number(spot) : -1} />
+      <Whole key={room.name} h={live.body} room={room} now={now} told={head.sub === UNMEASURED} at={spot && room.spots[Number(spot)] ? Number(spot) : -1} />
     </Page>
   );
 }

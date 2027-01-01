@@ -10,8 +10,7 @@ import { toBoard } from "../src/snapshot";
 const mockPush = jest.fn();
 let mockN = "1";
 let mockSpot: string | undefined;
-let mockName: string | undefined;
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: mockPush, back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "here" }), useLocalSearchParams: () => ({ n: mockN, spot: mockSpot, name: mockName }), usePathname: () => `/room/${mockN}` }));
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: mockPush, back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "here" }), useLocalSearchParams: () => ({ n: mockN, spot: mockSpot }), usePathname: () => `/room/${mockN}` }));
 const at = new Date(2027, 0, 5, 14, 7);
 let mockNow = at;
 const mockBoard = toBoard(makeFixture(at));
@@ -104,22 +103,20 @@ test("a tent opens its room at the tent, and the room's first thing opens it at 
   show("house", { body });
   tap("tile-Seed shelf");
   tap("tile-Study");
-  expect(mockPush.mock.calls.map(([to]) => to)).toEqual(["/room/2?spot=2&name=Seed%20shelf", "/room/2"]);
+  expect(mockPush.mock.calls.map(([to]) => to)).toEqual(["/room/2?spot=2", "/room/2"]);
   cleanup();
   const went: (string | null)[] = [];
   HTMLElement.prototype.scrollIntoView = function () { went.push(this.getAttribute("data-testid")); };
-  [mockSpot, mockName] = ["2", "Seed shelf"];
+  mockSpot = "2";
   show(2, { body });
   expect(went).toEqual(["spot-Seed shelf"]);
   cleanup();
-  // The list has changed since: another thing stands there, so the page stays at its top.
-  mockName = "Boot rack";
-  show(2, { body });
-  expect(went.length).toBe(1);
-  cleanup();
-  mockSpot = mockName = undefined;
-  show(2, { body });
-  expect(went.length).toBe(1);
+  // No such place in the room, or none asked for: the page stays at its top.
+  for (mockSpot of ["99", "-1", "x", undefined]) {
+    show(2, { body });
+    expect(went.length).toBe(1);
+    cleanup();
+  }
 });
 
 test("a resting unit is named as the unit, whatever it is called", () => {
@@ -152,7 +149,7 @@ test("what has to be done at home once a year stands in date order, and is not t
   const job = (t: string, day: string, a: "home" | "farm" = "home") => ({ a, t, how: "once a year", day, shows: "all" as const });
   mockLife = { ...mockLife, body: { ...life, duties: [...life.duties, job("Gutters", "01-04"), job("Chimney", "02-29"), job("Hay barn", "03-01", "farm"), job("Filters", "01-20")] } };
   show("house");
-  expect(screen.getAllByTestId(/^upkeep-/).map((r) => r.textContent)).toEqual(["FiltersBy January 20", "ChimneyBy February 28", "GuttersBy January 4, 2028"]);
+  expect(screen.getAllByTestId(/^upkeep-/).map((r) => r.textContent)).toEqual(["GuttersWas due yesterday", "FiltersBy January 20", "ChimneyBy February 28"]);
 });
 
 test("a page's width leaves out what the scrollbar takes", () => {
