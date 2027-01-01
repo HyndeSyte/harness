@@ -12,13 +12,12 @@ import type { AnswerResult, Row } from "../snapshot";
 import { ActRow } from "./Acts";
 import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
-import { Track } from "./Track";
+import { BigOnes } from "./Track";
 
 export function NeedRow({ need, row, results, now, open, thing, big, today, last }: { need: Need; row?: Row; results?: readonly AnswerResult[]; now: Date; open?: () => void; thing?: One; big?: One; today: string; last: boolean }) {
-  const bare = useLock() === "open" ? SHORT : HELD; // for one that has nothing else to say
+  const bare = useLock() === "open" ? SHORT : HELD;
   if (row) return <AskRow need={need} row={row} results={results} now={now} last={last} />;
-  // One of his big projects: its steps stand here, so nowhere else on the page.
-  if (open && thing && big) return <ActRow t={thing} today={today} last={last}>{(end) => <Track t={big} today={today} name={big.choice?.q ?? big.t} under={[dangerLine(big), bindLine(big, today)].filter(Boolean).join(". ")} onPress={open} line={end ? null : "bottom"} testID={`need-${need.id}`} />}</ActRow>;
+  if (open && thing && big) return <ActRow t={thing} today={today} last={last}>{(end) => <BigOnes things={[big]} today={today} onThing={open} as={{ id: `need-${need.id}`, name: big.choice?.q ?? big.t, under: [dangerLine(big), bindLine(big, today)].filter(Boolean).join(". "), end }} />}</ActRow>;
   if (open && thing) return <ActRow t={thing} today={today} last={last}>{(end, step) => <OpenRow name={need.title} under={step ? needLine(thing, today, true) : need.line} onPress={open} last={end} testID={`need-${need.id}`} />}</ActRow>;
   if (open) return <OpenRow name={need.title} under={need.line ?? (need.from === "private" ? bare : null)} onPress={open} last={last} testID={`need-${need.id}`} />;
   return <Plain need={need} last={last} />;

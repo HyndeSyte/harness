@@ -16,7 +16,7 @@ export interface Sky {
   day: Day | null; // today, when this copy can be trusted about it
   empty: boolean; // all three calendars were read, and none has anything of his today, work included
   gaps: string[]; // what may be missing
-  named: string[]; // the events the title names whole
+  named?: string[]; // the events the title names
 }
 
 const line = (...s: (string | false | null | undefined)[]) => s.filter(Boolean).join(" ");
@@ -44,7 +44,7 @@ export function troubleOf(board: { condition: Parameters<typeof notice>[0]; reas
 // everything that could need him was looked at. `count`: how many things do, with those that have no row here.
 export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boolean, now: Date, why: string | null = null, checked = true, count = counted(needs)): Sky {
   const date = `${longDate(now)}.`;
-  const bare: Sky = { finding: known ? needsHead(count, known, checked) : "Nothing to show yet", asks: known, sub: line(date, why), aloud: why, place: null, next: null, day: null, empty: false, gaps: [], named: [] };
+  const bare: Sky = { finding: known ? needsHead(count, known, checked) : "Nothing to show yet", asks: known, sub: line(date, why), aloud: why, place: null, next: null, day: null, empty: false, gaps: [] };
   if (!days) return bare;
   // More than a day old it may be wrong about today, so it says nothing about today, and that it doesn't is said here, so
   // no page can leave it out.
@@ -59,8 +59,9 @@ export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boo
   const next = nextOf(day, now);
   const t = now.getTime();
   const gaps = missing(days, now);
-  const named = (...of: (Entry | undefined)[]) => of.flatMap((e) => (e && opens(e) && cut(e.title) === e.title ? [e.k] : []));
-  const held = { asks: false, named: named(next ?? undefined), day, next, gaps, empty: !next && !gaps.length && !day.blocked && !day.list.some((e) => e.his) };
+  const named = (...of: (Entry | null | undefined)[]) => of.flatMap((e) => (e && opens(e) && cut(e.title) === e.title ? [e.k] : []));
+  bare.named = named(next);
+  const held = { asks: false, day, next, gaps, empty: !next && !gaps.length && !day.blocked && !day.list.some((e) => e.his) };
   const lead = line(date, away && `${away}.`);
   if (!next) {
     const tomorrow = dayOf(days, all, plusDays(name, 1), now);
@@ -70,7 +71,8 @@ export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boo
     // With only all-day notes on today, the next real thing leads.
     const ahead = then && onlyNotes(day, now) ? then : null;
     const finding = ahead ?? said;
-    return { ...bare, ...held, named: named(first, day.list.find((e) => said === `All day: ${e.title}`)), finding, sub: line(lead, ahead ? `${said}.` : then && `${then}.`), aloud: gaps.length ? "Nothing more to be at today on the calendars that were read." : day.list.length ? "Nothing more to be at today." : `${finding}.` };
+    bare.named = named(first, day.list.find((e) => said === `All day: ${e.title}`));
+    return { ...bare, ...held, finding, sub: line(lead, ahead ? `${said}.` : then && `${then}.`), aloud: gaps.length ? "Nothing more to be at today on the calendars that were read." : day.list.length ? "Nothing more to be at today." : `${finding}.` };
   }
   // The next drive after this one, when there is one.
   const then = day.list.find((e) => e !== next && e.his && e.leave !== null && e.leave > t && e.from >= next.from);
@@ -97,21 +99,13 @@ export function spoken(sky: Sky, needs: readonly Need[], shown: number, known: b
   return line(note, ...sky.gaps, sky.aloud, unchecked, (!unchecked || !!count) && `${needsHead(count, known, !unchecked)}.`, !!more && shareLine(more, count), ...same, same.length < needs.length && "The rest is on the screen.");
 }
 
-// What comes after today, by the calendar page's own rules: his and the family's, never work, each once.
-export interface Ahead {
-  day: string;
-  name: string; // the day, in words
-  rows: { e: Entry; when: string }[];
-}
-const SOON = 5;
-// Each stands on the day it begins, so a trip he is on is none of them, and one just after midnight is tomorrow's.
+// Each on the day it begins, so a trip he is on is none of them.
 const begins = (d: Day) => eventsOf(d).filter((e) => e.from >= d.from && e.from < d.to);
-// `on`: those already on the page.
-export function aheadOf(days: DaysAhead, now: Date, on: ReadonlySet<string> = new Set()): Ahead[] {
-  if (stale(days, now)) return [];
-  const [all, today, away] = [entries(days), todayAt(days, now), !!awayLine(days, now)];
-  const out: Ahead[] = [];
-  for (let n = 1, left = SOON; left > 0; n++) {
+// The next five, less those on the page already (`on`).
+export function aheadOf(days: DaysAhead, now: Date, on = new Set<string>()) {
+  const [all, today, away] = [entries(days), todayAt(days, now), awayLine(days, now)];
+  const out: { day: string; name: string; rows: { e: Entry; when: string }[] }[] = [];
+  for (let n = 1, left = stale(days, now) ? 0 : 5; left > 0; n++) {
     const d = dayOf(days, all, plusDays(today, n), now);
     if (!d) break;
     const rows = begins(d).filter((e) => !on.has(e.k)).slice(0, left).map((e) => ({ e, when: times(e, d).filter(Boolean).join(" ") }));
@@ -120,7 +114,6 @@ export function aheadOf(days: DaysAhead, now: Date, on: ReadonlySet<string> = ne
   }
   return out;
 }
-// Read out, without a name: it may be a doctor's.
 export function tomorrowSay(days: DaysAhead, now: Date): string | null {
   const d = stale(days, now) || awayLine(days, now) ? null : dayOf(days, entries(days), plusDays(todayAt(days, now), 1), now);
   const n = d ? begins(d).length : 0;

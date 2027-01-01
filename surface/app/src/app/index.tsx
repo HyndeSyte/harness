@@ -38,7 +38,7 @@ export default function Today() {
   const { openEvent } = useSheet();
   const { start } = useDoor();
   const goThing = useGoThing();
-  // His big projects alone, whole or not at all, as on Load, but for amounts. Money has one row here and no more.
+  // Money has its one row here and no more.
   const big = nearOnes(useThings(true).things ?? [], today).filter((t) => t.a !== "money").map(sumless);
   const goNeed = useGoNeed(things);
   const { two } = useContent();
@@ -72,7 +72,7 @@ export default function Today() {
         };
   const rest = list.filter((n) => !few.includes(n));
   const risky = things ? risks(things, shown, today) : [];
-  // What is already on this page, his list's things and events: each part adds its own, and none draws one again.
+  // What is on the page already, events and things: each part adds its own, and none draws one again.
   const on = new Set(sky.named);
   const told = new Set([...shown.flatMap((n) => [...(n.from === "thing" ? [n.ref] : []), ...(n.with ?? [])]), ...risky.flatMap((r) => r.t?.k ?? [])]);
   const fresh = <T extends { k: string }>(had: Set<string>, of: readonly T[], most = of.length) => {
@@ -132,7 +132,7 @@ export default function Today() {
     </View>
   ) : null;
   const openOn = (e: Entry) => (opens(e) ? openEvent(e) : router.push("/days"));
-  // Beside what needs him where there is room; on the phone the strip opens the same day, but for what has no hour: no strip draws that.
+  // Beside what needs him where there is room; on the phone the strip opens the same day.
   const day =
     sky.day && left.length ? (
       <View testID="rest-of-day">
@@ -142,7 +142,6 @@ export default function Today() {
         ))}
       </View>
     ) : null;
-  // The days after it, and the calendar itself always one tap away.
   const coming = days ? aheadOf(days, now, on) : [];
   const ahead = days ? (
     <View testID="ahead">
@@ -176,7 +175,8 @@ export default function Today() {
   // Whose day his workouts are on is the list's own to say, as on their page, with a calendar here or none.
   const moveDay = live?.body ? todayAt(live.body, now) : today;
   const move = <MoveRow moves={live?.body?.moves} days={days} today={moveDay} now={now} onPress={() => router.push("/part/health")} />;
-  const words = () => spoken(sky.day && days ? { ...sky, aloud: [sky.aloud, tomorrowSay(days, now)].filter(Boolean).join(" ") } : sky, list, few.length, known, note?.text ?? null, known ? unchecked : null, count, unlocked ? more : 0);
+  if (sky.day && days) sky.aloud = [sky.aloud, tomorrowSay(days, now)].filter(Boolean).join(" ");
+  const words = () => spoken(sky, list, few.length, known, note?.text ?? null, known ? unchecked : null, count, unlocked ? more : 0);
   const side = day || free || ahead || rowShown(live?.body?.moves, moveDay);
 
   return (

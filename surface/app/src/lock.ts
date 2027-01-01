@@ -54,7 +54,7 @@ export { HELD };
 const TRADE = /\b(?:[Ss]hip cards?|PRs?|CI|pull requests?)\b/;
 export const plain = (words?: string | null): string | null => (words ?? "").split(/(?<=[.!?])\s+/).filter((s) => !TRADE.test(s)).join(" ").trim() || null;
 export const inWords = (words: string | null | undefined, none = "") => plain(words) ?? (words?.trim() ? "No plain words for it yet" : none);
-// A big project as Today has it, where anyone may look: the lock open or not, no amount of money is in it.
+// A big project as Today has it: no amount of money, lock open or not.
 export const sumless = (t: One): One => {
   const less = (s: string) => (quotes(s) ? SHORT : s);
   const name = quotes(t.t) ? NO_NAME[t.a] : t.t;

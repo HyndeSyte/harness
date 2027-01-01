@@ -1052,9 +1052,8 @@ the one button that opens them. "Nothing needs you" is said only when Cain's que
 and none is over a day old; otherwise the page names the ones that weren't. A copy of the calendar over a day old says nothing about today. An
 empty day is said only when every calendar was read. Read out uses only a voice kept on the device, has no button where there is none, and leaves out money, health
 and every event's name, since a name may be a doctor's. Tomorrow's events are read as a count.
-"Coming up" is the next five events, his and Family's by the Calendar page's own rule (`aheadOf`), with the row to Calendar always under it.
-Up to three big projects with his move or a day within two weeks are drawn with Load's steps, with no amount of money (`sumless`) and none of Money's. What the title or a row above names isn't drawn again. No row is a bare name
-(`needLine`). The page that was here is now what Cain is doing, at `/cain`.
+"Coming up" is the next five events, his and Family's (`aheadOf`).
+Up to three big projects with his move or a day within two weeks have Load's steps, no amounts (`sumless`) and none of Money's. Nothing is drawn twice. The page that was here is now what Cain is doing, at `/cain`.
 
 ### Load
 
@@ -1180,8 +1179,7 @@ back on a day, then the rest by part. Health's are left out of the list of all a
   marked his or not), and nothing beside it
   that is somewhere to be with no drive on the calendar. Every other place is hatched and says why: a workday, an evening, a Family
   thing not marked his, an old copy. The picture is there at first; "Exact times" opens the hours of each place, why one isn't
-  sure, and how many regular jobs the list gives no hours. While there are any, no
-  place is sure, and their number is the same shut and open.
+  sure, and how many regular jobs the list gives no hours.
 - **The weeks ahead** counts hours the calendar has, his and work, each hour once. A day that is all day on the work calendar is in no sum, and is said beside it. What is due with no hours given is said as that.
   The picture has every week, and "Week by week" opens the words, with the way to `/days`; its row says how many days are blocked all day and not counted. Hours on the work calendar are called
   busy there, never his week at work. In words only a week with something in it stands alone; quiet ones next to each other share a line.

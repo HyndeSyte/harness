@@ -105,7 +105,7 @@ export const surface = (theme: Theme, live: boolean) => elevate(theme, live ? 2 
 // its sheet. The clock a row words an old snapshot against is the app's one clock (useNow, the root's Clock),
 // the same the titles and the sheet read, inside a sheet's provider or not. A row reads only the clock, never
 // useBoard, so a list of rows doesn't open a board query each.
-// Its name is only what lock.ts lets it say. Where it stands is on its sheet, so a long list stays short and nothing is cut.
+// Its name is only what lock.ts lets it say. Where it stands is on its sheet.
 export function ItemRow({ item, board, onOpen, late }: { item: Item; board: Board; onOpen: (item: Item, board: Board) => void; late?: boolean }) {
   const theme = useTheme();
   const now = useNow();

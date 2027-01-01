@@ -63,7 +63,6 @@ const falls = (yearly: string, day: string) => day.slice(5) === yearly || (yearl
 // The jobs with no hours given. One with a day may be in the way on that day alone, any other on every day of the week. Work's
 // are on its own calendar.
 const isLoose = (j: Duty) => !j.hours && j.a !== "work";
-// Health's are never told of, so never counted.
 export const looseJobs = (jobs: readonly Duty[]) => jobs.filter((j) => isLoose(j) && !j.day && j.a !== "health").length;
 // How much of from..to is taken, an hour under two things counted once.
 export function taken(busy: readonly Busy[], from: number, to: number): number {
@@ -151,7 +150,7 @@ export function placesOn(d: Day, busy: readonly Busy[], need: number, old: boole
 // whose. Of Health's only touches answers, so nothing tells that there is one with no hours.
 export interface Locked {
   touches: (day: string, from: number, to: number) => boolean; // whether one falls in from..to of that day
-  loose: number; // how many of all but Health's have no hours and no day, so the number is one and the same shut and open
+  loose: number; // the same number shut and open
 }
 export function lockedOf(duties: readonly Duty[], tz: string, open: boolean): Locked {
   const its = duties.filter((d) => d.a === "health" || (!open && hiddenDuty(d) !== d));
@@ -165,18 +164,18 @@ const IN_THE_WAY = "Something may be in the way."; // true locked and open
 // The seven days from today with their places. tz: the jobs' clock. locked: asked only of the places that are drawn. live: null when the copy is too old to speak for now.
 export function weekPlaces(days: DaysAhead, all: Entry[], busy: readonly Busy[], need: number, live: Date | null, now: Date, jobs: readonly Job[] = [], tz = days.tz, locked: Locked | null = null): PlanDay[] {
   const today = todayAt(days, now);
-  // One with no hours may be on any of the days, so none of them has a place that is free for sure.
+  // One with no hours may be on any day, so no place is sure.
   const loose = locked?.loose ?? looseJobs(jobs);
   const unset = loose ? `Nothing is on the calendar then, but ${noHoursYet(loose)} here.` : null;
   const drove = new Set(days.events.flatMap((e) => (e.c === "drive" && e.o ? [e.o] : [])));
-  return [0, 1, 2, 3, 4, 5, 6].flatMap((n) => {
+  return [0, 1, 2, 3, 4, 5, 6].flatMap((n): PlanDay[] => {
     const day = dayOf(days, all, plusDays(today, n), live);
     if (!day) return [];
     const on = [...busy, ...near(jobs, day.day, tz)].filter((b) => b.to > day.from && b.from < day.to).sort((a, b) => a.from - b.from || a.to - b.to);
     const due = jobs.find((j) => isLoose(j) && j.day && falls(j.day, day.day));
     const places = placesOn(day, on, need, !live, now.getTime(), drove, days.tz, due && `“${due.t}” is due by that day, and has no hours yet.`);
-    return [{ day, busy: on, slots: places.map((s) => ({ ...s, why: s.why ?? (locked?.touches(day.day, s.from, s.to) ? IN_THE_WAY : unset) })), view: [clockAt(day.day, DAWN, days.tz), clockAt(day.day, CLOSE, days.tz)], known: !!live && isRead(day) }];
-  });
+    return [{ day, busy: on, slots: places.map((s) => (locked?.touches(day.day, s.from, s.to) ? { ...s, why: s.why ?? IN_THE_WAY } : s)), view: [clockAt(day.day, DAWN, days.tz), clockAt(day.day, CLOSE, days.tz)], known: !!live && isRead(day) }];
+  }).map((d) => (unset ? { ...d, slots: d.slots.map((s) => ({ ...s, why: s.why ?? unset })) } : d));
 }
 // Whether a day may be spoken for whole: all three calendars were read lately and every event could be shown.
 const isRead = ({ read, list }: Day) => read.me && read.family && read.work && !list.some((e) => e.title === UNSHOWN);

@@ -96,7 +96,6 @@ function FromList({ things, today, board, now }: { things: readonly One[]; today
   const every = lanes(things, [], today);
   const rows = every.filter((l) => l.a !== "health");
   const on = board ? workingOn(board) : { working: [], waiting: [], unknown: [] };
-  // By its name too, where the list names no row: one thing never stands here twice with two answers.
   // A row being worked on is told by Cain's own thing; one that isn't, by any thing still open.
   const here = new Set(every.flatMap((l) => [...l.cain, ...l.waits]));
   const loose = (items: Item[], by: (t: One) => boolean) => items.filter((i) => !things.some((t) => (t.row === i.id || saysSame(t.t, i.title)) && (t.a === "health" || by(t))));

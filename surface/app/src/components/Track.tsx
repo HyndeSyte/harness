@@ -33,43 +33,52 @@ function Turn({ t, today }: { t: One; today: string }) {
   );
 }
 
-// One of them. On Today it also stands in the place of a row that needs him, with that row's name and what is under it.
-export function Track({ t, today, onPress, line, name = t.t, under, testID }: { t: One; today: string; onPress: () => void; line?: "top" | "bottom" | null; name?: string; under?: string | null; testID: string }) {
+// as: one of them alone, in the place of a row that needs him, with that row's words and lines.
+export function BigOnes({ things, today, two, onThing, as }: { things: readonly One[]; today: string; two?: boolean; onThing: (t: One) => void; as?: { id: string; name: string; under: string; end: boolean } }) {
   const look = useLook();
-  const moved = turnOf(t, today) === "waits" ? movedLine(t, today) : null;
-  const quiet = [under, nextSay(t, today), moved].filter((s): s is string => !!s);
-  return (
-    <Press onPress={onPress} label={[name, under, stepSay(t, today), nextSay(t, today), moved].filter(Boolean).join(". ")} style={[styles.one, { borderColor: look.line, borderTopWidth: line === "top" ? 1 : 0, borderBottomWidth: line === "bottom" ? 1 : 0 }]} testID={testID}>
-      <View style={styles.name}>
-        <Say as="ask" style={styles.title}>
-          {name}
-        </Say>
-        <Turn t={t} today={today} />
-      </View>
-      <View style={styles.where}>
-        <View style={styles.bar} testID="bar">
-          {t.steps!.map((s, n) => (
-            <View key={n} style={[styles.part, paint(t, s, look, today)]} testID={`part-${s.s}`} />
-          ))}
-        </View>
-        <Say as="small" color={look.mute} testID="place">
-          {placeSay(t)}
-        </Say>
-      </View>
-      {quiet.map((s) => (
-        <Say key={s} as="quiet" color={look.mute}>
-          {s}
-        </Say>
-      ))}
-    </Press>
-  );
-}
-
-export function BigOnes({ things, today, two, onThing }: { things: readonly One[]; today: string; two?: boolean; onThing: (t: One) => void }) {
-  const big = bigOnes(things, today);
+  const big = as ? things : bigOnes(things, today);
   if (!big.length) return null;
   const half = two ? Math.ceil(big.length / 2) : big.length;
-  const one = (t: One, i: number) => <Track key={t.k} t={t} today={today} onPress={() => onThing(t)} line={i ? "top" : null} testID={`big-${t.k}`} />;
+  const one = (t: One, i: number) => {
+    const next = nextSay(t, today);
+    const moved = turnOf(t, today) === "waits" ? movedLine(t, today) : null;
+    return (
+      <Press key={t.k} onPress={() => onThing(t)} label={[as?.name ?? t.t, as?.under, stepSay(t, today), next, moved].filter(Boolean).join(". ")} style={[styles.one, { borderColor: look.line, borderTopWidth: i ? 1 : 0, borderBottomWidth: as && !as.end ? 1 : 0 }]} testID={as?.id ?? `big-${t.k}`}>
+        <View style={styles.name}>
+          <Say as="ask" style={styles.title}>
+            {as?.name ?? t.t}
+          </Say>
+          <Turn t={t} today={today} />
+        </View>
+        <View style={styles.where}>
+          <View style={styles.bar} testID="bar">
+            {t.steps!.map((s, n) => (
+              <View key={n} style={[styles.part, paint(t, s, look, today)]} testID={`part-${s.s}`} />
+            ))}
+          </View>
+          <Say as="small" color={look.mute} testID="place">
+            {placeSay(t)}
+          </Say>
+        </View>
+        {as?.under ? (
+          <Say as="quiet" color={look.mute}>
+            {as.under}
+          </Say>
+        ) : null}
+        {next ? (
+          <Say as="quiet" color={look.mute}>
+            {next}
+          </Say>
+        ) : null}
+        {moved ? (
+          <Say as="quiet" color={look.mute}>
+            {moved}
+          </Say>
+        ) : null}
+      </Press>
+    );
+  };
+  if (as) return one(big[0], 0);
   return (
     <View style={styles.big} testID="big">
       <Say as="head" role="heading" aria-level={2}>

@@ -132,7 +132,7 @@ export const bigOnes = (things: readonly One[], today: string) =>
     .sort((a, b) => TURNS.indexOf(turnOf(a, today)) - TURNS.indexOf(turnOf(b, today)) || byPress(today)(a, b));
 
 const AHEAD = 14; // days
-// Today's: those with his move, or with a day close by, of its own or of a step.
+// Today's: his move, or a day close by.
 export const nearOnes = (things: readonly One[], today: string) =>
   bigOnes(things, today).filter((t) => turnOf(t, today) === "his" || [nextDay(t, today), ...t.steps!.map((s) => (s.s === "done" ? null : s.on))].some((d) => !!d && d >= today && d <= plusDays(today, AHEAD)));
 
@@ -331,11 +331,10 @@ export interface NeedsOf {
 }
 // By what is lost and by when: a last day inside a week, the nearest first; then what is just past, the newest first; then
 // Cain's questions, since his work stops on them; then mail that costs or lapses; then the rest.
-// What is under its name there, never nothing: no row is a bare name. `step`: its next step in place of his part, for the row
-// whose button says he did that.
 export const HELD = "Details locked";
-export const SHORT = "Tap for the details"; // the lock is open, and the rest is on its own sheet
+export const SHORT = "Tap for the details";
 const heldLine = (cut: One["cut"]) => (cut === "shut" ? HELD : cut ? SHORT : null);
+// What is under its name there. `step`: its next step in place of his part, for the row whose button says he did that.
 export function needLine(t: One, today: string, step = false): string {
   const day = bindLine(t, today), words = t.choice ? null : step ? t.next : (t.mine ?? t.next);
   return [dangerLine(t), day, words ?? (day ? null : ((t.bare ? null : heldLine(t.cut)) ?? "No day yet"))].filter(Boolean).join(". ").replace(/\.\. /g, ". ");
