@@ -114,7 +114,7 @@ def s(g, tmp_path):
                      mailbox=lambda a, p: Mailbox(a, p, connect=lambda: g.inbox), family=g.fa.client,
                      data_dir=str(g.data), check_fn=lambda: g.second)
     g.md.bind(1)
-    g.md.to_family = lambda title, day, start: True
+    g.md.to_family = lambda title, day, start, *_: True
     options(g)
     g.icloud.events.clear()
     return g
