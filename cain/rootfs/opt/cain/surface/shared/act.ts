@@ -18,7 +18,7 @@
 import { signWithDevice } from "./answer";
 import { canonical, hex, isPlainObject } from "./canonical";
 import { dayNumber, isDay } from "./sealed";
-import { bindsOn, markFits, NEXT_MAX, saysSame, type Step, type Thing, whoOf } from "./life";
+import { asideOn, bindsOn, markFits, NEXT_MAX, saysSame, type Step, type Thing, whoOf } from "./life";
 import { isText } from "./plain";
 import { shownOf } from "./tap";
 
@@ -138,7 +138,7 @@ const dayOut = (day: string, today: string): "past" | "far" | null => (!isDay(da
 const dayNo = (day: string, t: Thing, today: string): "past" | "far" | "late" | null =>
   dayOut(day, today) ?? (t.by !== undefined && t.by >= today && !t.guess && day > t.by ? "late" : null);
 export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: string): { no: ActNo } | { set: ActSet } {
-  if (a.act === "back") return t.end === undefined && t.back === undefined && t.when !== "later" && t.when !== "parked" ? { no: "open" } : { set: { end: null, ended: null, back: null, when: "now" } };
+  if (a.act === "back") return t.end === undefined && !asideOn(t, today) ? { no: "open" } : { set: { end: null, ended: null, back: null, when: "now" } };
   if (t.end !== undefined) return { no: "ended" };
   const who = whoOf(t);
   if (a.act === "done" || a.act === "gone") return { set: { end: a.act } };

@@ -135,5 +135,7 @@ test("put off only to a day it will really stay away until: its last day or its 
     [{ by: today }, "due"], [{ by: "2026-11-01" }, "due"], [{ choice: choice(today) }, "due"], [{ by: far, choice: choice("2026-11-01") }, "due"],
     [{ by: "2026-11-01", guess: true }, true], [{ by: "2026-11-15", guess: true }, true], [{ by: "2026-11-15", guess: true, choice: choice("2026-11-15") }, "decide"],
   ] as const) expect([more, on(more)]).toEqual([more, want]);
+  const back = (more: Partial<Thing>) => "no" in actSet({ ...t, ...more }, { act: "back" }, today);
+  expect([{}, { when: "later", back: today }, { when: "later", back: far, by: today }, { when: "later", back: far }, { when: "parked" }, { end: "done" }].map((m) => back(m as Partial<Thing>))).toEqual([true, true, true, false, false, false]);
   expect([on({}, "2026-11-11"), on({}, "2029-11-12"), on({ by: "2026-11-01" }, "2026-11-11")]).toEqual(["past", "far", "past"]);
 });

@@ -1,6 +1,6 @@
 // The buttons a thing has and the words for how a tap stands. What can be done is asked of the shared rules
 // (shared/act.ts), so nothing is offered here that home would turn down.
-import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn } from "../../shared/act";
+import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn, unwritten } from "../../shared/act";
 import { atCap, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
 import { plusDays } from "./calendar";
 import { backLine, holder, isAside, isHis, onDay, type Cut, type One } from "./life";
@@ -112,18 +112,19 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
   const on = r.on, at = nowLine(t, today);
   switch (on.act) {
     case "step":
-      return "You did that. Cain works out what comes next.";
+      // Said until Cain has written what comes next, or the thing is over or another's.
+      return !t || (!t.end && holder(t) === "cain" && (isBlind(t) || unwritten(t.next))) ? "You did that. Cain works out what comes next." : `You did that. ${at}`.trim();
     case "done":
-      return (open ? r.thing : hidden(r.thing)).steps ? `${ALL_DONE}.` : "Done.";
+      return `${(open ? r.thing : hidden(r.thing)).steps ? ALL_DONE : "Done"}. ${at}`.trim();
     case "gone":
-      return "Let go.";
+      return `Let go. ${at}`.trim(); // one that is over is nowhere else, so this is only said of one that came back
     case "take":
       return at === "Cain has it." ? at : `You gave it to Cain. ${at}`.trim();
     case "back":
       return t && isHis(t, today) ? "Back on your list." : `Brought back. ${t && isAside(t, today) ? "" : at}`.trim();
     case "later":
       if (t && !t.end && t.back === on.day && !isAside(t, today)) return isHis(t, today) ? "It is back on your list." : `It is back already. ${at}`.trim();
-      return `Put off. It comes back ${onDay(on.day, today)}.`;
+      return !t || (!t.end && isAside(t, today) && t.back === on.day) ? `Put off. It comes back ${onDay(on.day, today)}.` : `You put it off. ${at}`.trim();
     case "undo":
       return "Undone. It is as it was.";
     case "pick": {

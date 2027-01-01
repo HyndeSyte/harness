@@ -124,6 +124,14 @@ describe("what is offered, and how it is said", () => {
     expect(tapLine(r, [], 2000, TODAY, thing({ back: "2027-03-15" }))).toMatch(/^Put off\. It comes back /);
     expect(tapLine(r, [], 2000, TODAY, thing({ back: "2027-03-15", by: TODAY }))).toBe("It is back on your list.");
   });
+  test("an older tap's line says where the thing is now, once it has moved on since", () => {
+    const say = (on: Partial<Kept["on"]>, t: Partial<One>) => tapLine(kept({ state: "applied", on: on as Kept["on"] }), [], 2000, TODAY, thing(t));
+    const later = { act: "later", day: "2027-03-15" } as const;
+    expect([say(later, { back: "2027-03-22" }), say(later, { who: "cain" }), say(later, { end: "done", back: "2027-03-15" })].filter((s) => s.startsWith("Put off. It comes back"))).toEqual([]);
+    expect([say({ act: "step" }, { who: "cain", next: "Cain works out what comes next." }), say({ act: "step" }, { who: "cain" })]).toEqual(["You did that. Cain works out what comes next.", "You did that. Cain has it."]);
+    expect([say({ act: "step" }, {}), say({ act: "done" }, {}), say({ act: "gone" }, { who: "cain" })]).toEqual(["You did that. It is yours to do now.", "Done. It is yours to do now.", "Let go. Cain has it."]);
+    expect([say({ act: "done" }, { end: "done" }), say({ act: "gone" }, { end: "gone" })]).toEqual(["Done.", "Let go."]);
+  });
   test("never done before home says so; two minutes with no word is said; offline and refused are said", () => {
     const line = (o: Partial<Kept>, now = 2000) => tapLine(kept(o), [], now, TODAY);
     expect([line({}), line({}, 1000 + 120_000), line({ failed: "offline" })]).toEqual([ACT_SENDING, ACT_TRYING, "You're offline. It goes once you're online with this site open."]);
@@ -520,9 +528,10 @@ describe("on the pages", () => {
       // Its last tap is said there, and taken back, only once it is whole.
       const r = kept({ at: Date.now(), heard: Date.now(), state: "applied", on: { act: "later", day: "2099-01-01" }, thing: life.things.find((t) => t.k === k)!, sends: [{ m: "m", at: 1, t: "t" }] });
       render(wrap(<ThingSheet k={k} />, acts(r)));
-      expect([screen.queryByTestId("tap-line"), screen.queryByTestId("tap-undo"), /put off/i.test(given())]).toEqual([null, null, false]);
+      expect([screen.queryByTestId("tap-line"), screen.queryByTestId("tap-undo"), /put (it )?off/i.test(given())]).toEqual([null, null, false]);
       await open();
-      expect(screen.getByTestId("tap-line").textContent).toMatch(/^Put off/);
+      // The list here is as it was before the tap, so its line gives where the thing is by the list.
+      expect(screen.getByTestId("tap-line").textContent).toMatch(/^You put it off\. /);
       expect(screen.queryByTestId("locked-sums")).toBeNull();
       expect([!!screen.getByTestId("tap-undo"), screen.queryAllByTestId(/^act-/).length > 0]).toEqual([true, true]);
       act(shut);
