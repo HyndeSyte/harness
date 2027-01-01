@@ -65,7 +65,7 @@ export const noIdRows = (text: string | null): string =>
 
 // What the site's own reading leaves out of these things and duties, first fault first; null when it takes them all.
 // (cleanLife judges nothing when `made` is no moment of its kind: momentOf, not an ISO time with its parts of a second.)
-function siteFault(tz: string, things: unknown[], duties: unknown[], at: Date): string | null {
+export function siteFault(tz: string, things: unknown[], duties: unknown[], at: Date): string | null {
   const life = { v: LIFE_V, made: momentOf(at.getTime()), tz, duties, more: 0, things: things.map((t, i) => (isObject(t) ? { ...t, k: String(i).padStart(22, "0") } : t)) };
   return cleanLife(life as Life).left[0] ?? null;
 }
