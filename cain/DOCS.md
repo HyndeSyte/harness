@@ -447,7 +447,8 @@ goes again, after a minute and then slower, so one may reach him twice. Past 50 
 end, and neither if he may have the beginning already; the log has each. He gets one too, once each time it begins, when the Pi's clock is over
 2 minutes off the site's, when an error of the App's own stops a part of this, and when your own reminder times (your calendar App's page, Your reminder times) come no more: each
 event then keeps the minutes last read, and a new one may have none. If none have come in a dry run's first half hour, he hears that
-as well. The log has one line of counts for each day of a dry run that had any, and no times. A restart loses the day's count so far.
+as well, and so when your calendar has been going up to your site for 10 minutes and doesn't end: an alert may then not name its event.
+The log has one line of counts for each day of a dry run that had any, and no times. A restart loses the day's count so far.
 
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
 The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in

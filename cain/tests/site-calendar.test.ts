@@ -341,6 +341,16 @@ test("it hears his devices at the link's start and after every poll, though noth
   expect(readFileSync(s.store.sitePath, "utf8")).toBe(before);
 });
 
+test("one that hangs before it is sent is cut off and tried again, and its late end sends nothing; a request under way never has a second beside it", async () => {
+  const s = await setup(), one = await s.add(A); (s.calendar as any).most = 20; let open!: () => void; s.w.keyGate = new Promise((r) => { open = r; });
+  s.take(days()); expect([await s.calendar.now(), s.w.puts.length, s.logs.filter((l) => l.includes("it took too long to seal")).length]).toEqual(["failed", 0, 1]);
+  s.t.now += ALARM_AFTER_MS; await s.fire(s.calendar); await Bun.sleep(40); await s.calendar.now(); expect(s.alarms.raised).toEqual([LATE]);
+  s.w.keyGate = null; (s.calendar as any).most = 30_000; await s.fire(s.calendar); expect([await s.calendar.now(), await s.open(one), s.w.puts.length]).toEqual(["up", days(), 1]);
+  open(); await Bun.sleep(40); expect(s.w.puts).toHaveLength(1);
+  let go!: () => void; s.w.gate = new Promise((r) => { go = r; }); s.take(days("2027-01-05T14:01:00Z")); while (s.w.puts.length < 2) await Bun.sleep(5); s.take(days("2027-01-05T14:02:00Z")); await Bun.sleep(60); expect(s.w.puts).toHaveLength(2);
+  s.w.gate = null; go(); expect([await s.calendar.now(), await s.open(one), s.w.puts.length]).toEqual(["up", days("2027-01-05T14:02:00Z"), 3]);
+});
+
 test("an upload that stays unsent is told once after 10 minutes, each reason logged once, and cleared by the next that goes", async () => {
   const s = await setup();
   await s.add(A);

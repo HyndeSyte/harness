@@ -43,6 +43,7 @@ const NEVER_LEFT = new Set(["ECONNREFUSED", "ConnectionRefused", "ENOTFOUND", "E
 const neverLeft = (e: unknown) => NEVER_LEFT.has(String((e as { code?: unknown } | null)?.code ?? ""));
 // The network's: it says nothing of a site not yet heard to take a calendar.
 const isOutage = (why: string) => why === NO_ANSWER || why === NEVER;
+const SEAL_MS = 30_000, HUNG = "it took too long to seal";   // one that hangs is cut off before it is sent; the send has its own limit
 const AGAIN = "again";                             // one()'s word that the next try goes at once, no failure
 
 export interface Signer { key_id: string; sign: (bytes: Uint8Array) => string }
@@ -108,6 +109,7 @@ export class SealedSender<B extends { made: string }, D extends SenderDeps = Sen
   private gone = false;                            // its last answer was that it has no calendar route
   private stepped = false;                         // it said so and was believed; again only at the next try
   private busy = false;
+  private most = SEAL_MS;
   private last: Promise<void> = Promise.resolve();
   private said = new Set<string>();                // why nothing goes, each logged once until something does
   private late: number | null = null;              // since when a parcel is unsent
@@ -241,8 +243,8 @@ export class SealedSender<B extends { made: string }, D extends SenderDeps = Sen
   }
   // One parcel sealed, signed and sent: null when the site took it, AGAIN, else why not. Its number is past the last one the
   // site took, and never before the days were made.
-  private async one(w: { days: B; boxes: Record<string, string>; key: string }): Promise<string | null> {
-    const { days, boxes } = w;
+  // The sealed parcel, or why there is none. It sends and notes nothing, so one that is cut off ends for nobody.
+  private async sealed({ days, boxes }: { days: B; boxes: Record<string, string> }) {
     const t = this.d.tokens(), key = await this.d.key(), signer = this.d.signer();
     if (!t) return NO_TOKENS;
     if (!key) return NO_KEY;
@@ -254,6 +256,13 @@ export class SealedSender<B extends { made: string }, D extends SenderDeps = Sen
       good[id] = boxes[id];
     } catch { /* only this device goes without */ }
     const parcel = await this.page.seal(key.priv, days, good, Math.max(this.d.now(), this.kept().n + 1, Date.parse(days.made)));
+    return { t, signer, ids, good, parcel };
+  }
+  private async one(w: { days: B; boxes: Record<string, string>; key: string }): Promise<string | null> {
+    let stop = () => {};
+    const cut = new Promise<string>((done) => { stop = timer(() => done(HUNG), this.most); }), ready = await Promise.race([this.sealed(w), cut]).finally(() => stop());
+    if (typeof ready === "string") return ready;
+    const { t, signer, ids, good, parcel } = ready;
     const left = ids.length - Object.keys(good).length;
     if (left !== this.left) this.log(`${left} of ${ids.length} devices left out: a bad key`);
     this.left = left;

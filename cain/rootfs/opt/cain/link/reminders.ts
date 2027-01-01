@@ -86,6 +86,7 @@ export const NO_MINUTES = "an event's reminder setting isn't read yet, so its re
 export const NO_WORD = "the word in the App's folder can't be read or written";
 export const lateLine = (why: string) => `His reminders and his site aren't in step (${why}). The site goes on by what it has, and the link keeps trying. ${LOG}`;
 export const STEP_LINE = "His reminders and his site are in step again.";
+export const UP_LINE = `His calendar hasn't finished going up to his site for 10 minutes. His reminders go on, but one may not name its event. A restart of the App frees it. ${LOG}`;
 export const CLOCK_LINE = `Home's clock is over 2 minutes off the site's. His reminders go by the site's, so none is lost, but what else goes by the clock at home is off too. ${LOG}`;
 export const MINUTES_LINE = `His calendar came without his reminder settings. Each reminder keeps the minutes last read; a new event goes by his usual ones, or has none if those were never read, and he hears after 10 minutes, or at once of one with none that starts within the hour. ${LOG}`;
 export const NONE_LINE = `No calendar with his reminder settings has come in the half hour since the App started, so none of his reminders is known here. ${LOG}`;
@@ -110,13 +111,16 @@ export class Reminders {
   private kept: string | null = null;              // what `keep` is to have on disk, and what it has
   private disked = "";
   private read: string | null = null;              // when his settings were last read
+  private asOf: number | null = null;              // the same by the steady count, once the site was heard
   private flag = false;                            // what `told` said of the switch when his phone's copy was last sent for it
   private lacks = false;                           // the days came without them
   private partial = false;                         // the days came without all of a calendar
   private came: number | null = null;              // when the older of his calendars was last read whole, by the steady clock
   private unsaid: number | null = null;            // since when an off that only makes sure isn't taken
   private copy: Went | "slow" = "up";              // whether his phone's copy went up before the last list
-  private going: Promise<Went> | null = null;      // the one a list last waited for, until it ends
+  private going: { at: number; takes: number } | null = null;   // the one under way: since when, and how many days had come by then
+  private waiter: ((went: Went) => void) | null = null;          // the turn that waits for it, never one that is over
+  private takes = 0;
   private unread = new Map<string, [start: number, since: number]>(); // each event whose own minutes were never read, and since when it is here
   private run: LinkStep | null = null;
   private state: State | null = null;              // the last choice known, only to see that it changed
@@ -193,6 +197,7 @@ export class Reminders {
       const lacks = days.read.alerts == null, known = this.minutes ?? this.old;
       // One new or changed just now comes without its minutes until they are read: it keeps the last known. null: he chose none.
       const minutes = lacks ? known : new Map(days.events.map((e) => [e.k, e.a === undefined ? known?.get(e.k) : e.a]));
+      this.takes++;
       if (!minutes) return;
       // With none known it goes by his usual ones, so he gets an alert, at worst at that time: none is only ever his own word,
       // for the event or as his usual. One guess, so the list and his phone's copy have the same, over a restart too.
@@ -202,7 +207,7 @@ export class Reminders {
       this.given = new Map(all.flatMap((e) => (e.a == null ? [] : [[e.k, e.a]])));
       this.read = days.read.alerts ?? this.read;
       this.unread = new Map(unread.map((e) => [e.k, [Date.parse(e.s), this.unread.get(e.k)?.[1] ?? this.d.steady()]]));
-      if (!lacks) this.kept = JSON.stringify({ read: this.read, usual: this.usual, a: Object.fromEntries(minutes) });
+      if (!lacks) { this.asOf = null; this.kept = JSON.stringify({ read: this.read, usual: this.usual, a: Object.fromEntries(minutes) }); }
       Object.assign(this, { minutes, lacks, tz: days.tz, aged: this.aged && lacks, fresh: this.state !== "off" }); // off has no minutes
     });
     if (!read) this.partial = true;                // days it can't work out are as good as none
@@ -214,13 +219,26 @@ export class Reminders {
   private unset = (now: number): number[] => [...this.unread.values()].filter(([s, since]) => s > now && s < now + WEEK_MS
     && (this.lacks || this.usual === undefined || this.d.steady() - since >= LOOK_MS)).map(([s]) => s);
   // From a backup, or a script long silent: each event still goes by these, but he hears that none came. Only settings read
-  // anew end it, no clock that is set and no restart: so it is kept with them.
+  // anew end it, no clock that is set and no restart: so it is kept with them. Looked at each tick, days or none. Home's clock
+  // may be days off, also when it stamped them: they are as old as it or the site says, the less, and from then on no clock counts.
   private age(): void {
-    if (this.aged || !this.kept || !(this.lacks || !this.minutes) || Math.abs(this.d.now() - Date.parse(this.read!)) <= KEPT_MS) return;
+    const heard = this.run?.heard, t = this.d.steady();
+    if (this.aged || !this.kept || !heard) return;
+    this.asOf ??= t - Math.min(...[this.d.now(), this.time(heard)].map((now) => Math.abs(now - Date.parse(this.read!))));
+    if (t - this.asOf <= KEPT_MS) return;
     this.aged = true; this.kept = JSON.stringify({ ...JSON.parse(this.kept), aged: true });
   }
   // His phone's copy. One at a time: the calendar sends what is newest when its turn comes, so a turn waits for the one under way.
-  private up = (): Promise<Went> => (this.going ??= (async () => this.d.up())().catch(() => "failed" as const).then((went) => { this.going = null; return went; }));
+  // Its end goes to the turn that waits; with none, one that failed is noted all the same.
+  private up(): void {
+    if (this.going) return;
+    this.going = { at: this.d.steady(), takes: this.takes };
+    void (async () => this.d.up())().catch(() => "failed" as const).then((went) => { this.going = null; if (this.waiter) this.waiter(went); else if (went !== "up") this.fared(went); });
+  }
+  private fared(copy: Went | "slow"): void {
+    if (copy !== "up" && copy !== this.copy) this.log(`${COPY[copy]}, so an alert may not name its event; the calendar goes on by itself`);
+    this.copy = copy;
+  }
   // Whether the site may send one: by its word in this run, and before that by the one on disk.
   private may = () => (this.run ? remindOf(this.run.known) : this.perhaps());
   // These days as his phone is to have them. While the site may send one they say so, and each event has the minutes its
@@ -234,6 +252,7 @@ export class Reminders {
   // Every few seconds; asks the site nothing unless something is due. Never two at once, never throws.
   tick(): Promise<void> {
     this.part("its last good time", () => this.save()); this.part("the minutes it keeps", () => { this.age(); this.keep(); });
+    this.is("upload", !!this.going && this.d.steady() - this.going.at >= LATE_MS, UP_LINE);
     if (this.stopped()) this.hand("stuck");
     // A turn that hangs holds up neither Cain's lines nor the one that says so.
     if (!this.busy) this.went = this.d.steady(); else { if (this.d.steady() - this.went >= LATE_MS) this.is("turn", true, OWN_LINE("a turn that hangs")); this.tell(); }
@@ -429,19 +448,23 @@ export class Reminders {
     const again = !this.fails ? AGAIN_MIN * MIN : this.fails === 1 ? 0 : Math.min(RETRY_MS * 2 ** Math.min(this.fails - 2, 9), soon ? RETRY_MS : RETRY_MAX_MS);
     // New days don't hurry a site that didn't take the last.
     if (!(this.fresh && !this.fails) && this.d.steady() - this.tried < again && !(waits && minuteOf(now) !== this.sent)) return;
-    let slow: Promise<"slow"> | null = null, ups = 0;
+    let ups = 0, timed = false, over = false, end: ((copy: "slow") => void) | null = null;
     for (let i = 1; ; i++) {
       this.fresh = false; this.tried = this.d.steady(); this.sent = minuteOf(this.time(step.heard));
       const signer = this.d.signer(), tokens = this.d.tokens(), sent = signer && tokens && (state === "off" || this.marked(state === "on" && !!step.heard)) && step.next(this.due, this.d.steady());
       // The site can send one the moment it has an on, so his phone's copy goes first: it says so by now, and has these events.
       // But it never holds the list up, since one he removed must come out of it: it has UP_MS in a turn, then goes on behind
-      // the list, and a list that days made anew UPS_MAX times goes before its own copy has: slow too.
+      // the list, and a list that days made anew UPS_MAX times goes before its own copy has: slow too. One that began before the
+      // newest days may not have them: it is asked again.
       if (sent && sent.state === "on") {
         let copy: Went | "slow" = "slow";
-        if (ups < UPS_MAX) { slow ??= new Promise((done) => void (this.d.later ?? timer)(() => done("slow"), UP_MS)); copy = await Promise.race([this.up(), slow]); }
-        if (this.fresh) { ups++; i--; continue; }  // days came meanwhile: the list is of those
-        if (copy !== "up" && copy !== this.copy) this.log(`${COPY[copy]}, so an alert may not name its event; the calendar goes on by itself`);
-        this.copy = copy;
+        this.up(); const { takes } = this.going!;
+        if (ups < UPS_MAX && !over) {
+          if (!timed) { timed = true; (this.d.later ?? timer)(() => { over = true; end?.("slow"); }, UP_MS); }
+          copy = await new Promise<Went | "slow">((done) => { end = this.waiter = done; }); end = this.waiter = null;
+        }
+        if ((this.fresh || (copy !== "slow" && takes !== this.takes)) && ups < UPS_MAX) { ups++; i--; continue; }  // days came meanwhile: the list is of those
+        this.fared(copy);
       }
       const r = !signer ? "the signing key can't be read" : !tokens ? "the site's tokens aren't set up" : !sent ? NO_WORD : await this.put(sent, signer, tokens);
       const { status, body } = typeof r === "string" ? { status: 0, body: null } : r;
