@@ -148,8 +148,8 @@ function Open() {
       {today ? some.map((t) => <Row key={t.k} t={t} today={today} onThing={goThing} />) : null}
       <OpenRow name="All of home" under={more ? `${more} more of yours, and what is set aside` : "What is open and what is set aside, cars and gear too"} onPress={() => router.push("/part/home")} testID="has-home" />
       <OpenRow name="Money" under="Bills, days and choices. No balances yet." last onPress={() => router.push("/part/money")} testID="has-money" />
+      <LockedRows n={some.filter((t) => t.cut === "shut").length} />
       <Soon name="Once a year" list={upkeep} testID="upkeep" />
-      <LockedRows n={[...some, ...(home?.duties ?? []).filter((d) => d.day)].filter((t) => "cut" in t && t.cut === "shut").length} />
     </View>
   );
 }

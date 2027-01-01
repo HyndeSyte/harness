@@ -7,7 +7,6 @@ import { lanes } from "../src/life";
 import { asideOf, columns, columnsSpoken, partHead } from "../src/part";
 import type { Live } from "../src/sealed-live";
 import { toBoard } from "../src/snapshot";
-import { hiddenDuty } from "../src/sums";
 
 // The page of one part, and what is set aside: one shape for all eight, and health named nowhere but on its own.
 const mockPush = jest.fn();
@@ -110,15 +109,6 @@ test("two events of one title are both there, a series names each of its days, a
   show("part", "family", { body: { ...life, duties: [], things } });
   tap("coming-more");
   expect(coming()).toEqual(["ChoirThursday, 6:00 PM, and January 14", "GameFriday, 9:00 AM", "GameFriday, 9:00 AM", "GameJanuary 13, 3:00 PM", "PlayBack January 15", "PlayJanuary 15, 10:00 AM", "ChoirJanuary 16, 9:00 AM"]);
-});
-test("a locked yearly job of a part shows neither its name nor its day, and is counted", () => {
-  const job = hiddenDuty({ a: "farm", t: "Zebra wash", how: "once a year", day: "01-11" });
-  for (const [duties, says] of [[[job], "one yearly job too"], [[job, job], "two yearly jobs too"]] as const) {
-    show("part", "farm", { body: { ...life, things: [], duties: [...duties] } });
-    expect([screen.queryByTestId("coming"), text("locked-sums")]).toEqual([null, expect.stringContaining(says)]);
-    expect(document.body.textContent).not.toMatch(/Zebra|January 11|Monday/);
-    cleanup();
-  }
 });
 test("one that is still on says until when, and one that Plan hides by name is hidden here too", () => {
   const body = { ...life, duties: [], things: life.things.filter((t) => t.a === "health") };

@@ -105,7 +105,7 @@ export interface Ahead {
 }
 const inDays = (a: Ahead, b: Ahead) => a.day.localeCompare(b.day) || (a.at ?? 0) - (b.at ?? 0) || a.name.localeCompare(b.name);
 // The jobs that carry a day of the year, each at its next one; one just gone by stays two weeks, since nothing says it was done.
-// A 29th of February is the 28th in a year without one. The page counts the locked ones.
+// A 29th of February is the 28th in a year without one.
 export function yearly(duties: readonly Job[], today: string): Ahead[] {
   const on = (year: number, day: string) => (day === "02-29" && new Date(Date.UTC(year, 1, 29)).getUTCMonth() !== 1 ? `${year}-02-28` : `${year}-${day}`);
   return duties

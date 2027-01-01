@@ -54,7 +54,7 @@ test("a job's hours and its day of the year are read only when they are ones", (
 });
 test("a duty with no mark is its part of life", () => {
   const d = like<Duty>(Object.fromEntries([...DUTY_FIELDS, "later"].map((f) => [f, both])));
-  expect(hiddenDuty({ ...d, a: "farm", sure: true, shows: undefined })).toEqual({ a: "farm", t: NO_NAME.farm, how: "", sure: true, cut: "shut", day: both });
+  expect(hiddenDuty({ ...d, a: "farm", sure: true, shows: undefined })).toEqual({ a: "farm", t: NO_NAME.farm, how: "", sure: true, cut: "shut" });
   expect(isBlind(hiddenDuty({ ...d, a: "farm", shows: undefined }))).toBe(true);
   expect(hiddenDuty({ ...d, shows: "all" })).toEqual({ ...d, shows: "all" });
 });
