@@ -20,7 +20,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from . import approvals, effects, handover, render
 from .site_days import _line
@@ -103,6 +103,13 @@ SAID = {"move": {"dates", "start", "end"}, "remove": {"dates"}, "end_series": {"
         "add": {"start", "end"}, "add_series": {"start", "end", "days", "every"}}
 _DAYS = {"MO": "Monday", "TU": "Tuesday", "WE": "Wednesday", "TH": "Thursday", "FR": "Friday", "SA": "Saturday",
          "SU": "Sunday"}
+# What a card's lines always hold (one that can't: Unshown, and the card is answered in Discord):
+# - a length is time that passes, never one hour of the clock less another: on a clock-change night the two differ;
+# - an hour that comes twice that night says which one it is, and two such hours are never taken for the same;
+# - every move, removal and end of a repeat has an event found for it, and a removal one for each of its days;
+# - a move is of one day, and its line, or the one event's line under it, leaves no doubt which event goes where;
+# - two events on one calendar are never said as one, nor one day of a repeat together with an event of its own;
+# - a title or a place is one line inside its quotes: it can't read as more of the card.
 _NUMBERS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
 HEAD = "Change your calendar? "            # how a change card's first line starts (render.change_card)
 
@@ -130,16 +137,28 @@ def _day(at, today: date) -> str:
     return f"{at:%A}, {at:%b} {at.day}" + (f", {at.year}" if at.year != today.year else "")
 
 
+def _twice(at) -> bool:
+    """Whether its hour comes twice that night, when the clocks go back."""
+    return at.replace(fold=0).utcoffset() != at.replace(fold=1).utcoffset()
+
+
 def _hour(at) -> str:
+    """3:00 PM; 1:30 AM EDT when that hour comes twice."""
     if not isinstance(at, datetime):
         return "all day"
-    return f"{at.hour % 12 or 12}:{at:%M}" + (f":{at:%S}" if at.second else "") + (" AM" if at.hour < 12 else " PM")
+    return f"{at.hour % 12 or 12}:{at:%M}" + (f":{at:%S}" if at.second else "") + (" AM" if at.hour < 12 else " PM") \
+        + (f" {at:%Z}" if _twice(at) else "")
+
+
+def _plain(text) -> str:
+    """A title or a place on one line, its own double quotes made single."""
+    return re.sub('["\u201c\u201d]', "'", " ".join(str(text).split()))
 
 
 def _hours(a, b) -> str:
     """2:00 to 3:00 PM; 11:30 AM to 12:30 PM."""
     a, b = _hour(a), _hour(b)
-    return f"{a[:-3] if a[-3:] == b[-3:] else a} to {b}"
+    return f"{a[:-3] if a[-3:] == b[-3:] and a[-1] == 'M' else a} to {b}"
 
 
 def _long(minutes: int, days: bool = False) -> str:
@@ -154,13 +173,16 @@ def _long(minutes: int, days: bool = False) -> str:
 
 
 def _span(start, end, whole: int) -> tuple[int, bool]:
-    """How long it is: minutes, or whole days (`whole`: 1 when its last day is `end` itself). Unshown when the two
-    aren't alike."""
+    """How long it is: minutes that pass, or whole days (`whole`: 1 when its last day is `end` itself). Unshown when
+    the two aren't alike, or it ends before it starts."""
     if isinstance(start, datetime) != isinstance(end, datetime):
         raise Unshown("time")
-    if isinstance(start, datetime):
-        return int((end - start).total_seconds() // 60), False
-    return (end - start).days + whole, True
+    timed = isinstance(start, datetime)
+    n = int((end.astimezone(timezone.utc) - start.astimezone(timezone.utc)).total_seconds() // 60) if timed \
+        else (end - start).days + whole
+    if n < 0:
+        raise Unshown("time")
+    return n, not timed
 
 
 def _on(calendars: list[str]) -> str:
@@ -179,6 +201,15 @@ def _times(b: dict, tz) -> tuple:
     return start, end
 
 
+def _moment(at) -> date | datetime:
+    """A time to compare by: in one zone, two times an hour apart can read the same (_twice)."""
+    return at.astimezone(timezone.utc) if isinstance(at, datetime) else at
+
+
+def _moments(b: dict, tz) -> tuple:
+    return tuple(_moment(t) for t in _times(b, tz))
+
+
 def _at(start, end, today: date) -> str:
     """Tuesday, Jan 5, 2:00 to 3:00 PM; both days of one over midnight; Tuesday, Jan 5 to Saturday, Jan 9, all day.
     A whole day's `end` is the day after its last."""
@@ -191,7 +222,7 @@ def _at(start, end, today: date) -> str:
 
 
 def _place(b: dict) -> str:
-    return str((b.get("print") or {}).get("location") or "")
+    return _plain((b.get("print") or {}).get("location") or "")
 
 
 def _written(c: dict, tz) -> list[str]:
@@ -207,7 +238,7 @@ def _written(c: dict, tz) -> list[str]:
 
 def _mine(c: dict, days: list[date], bound: list[dict], tz) -> list[dict]:
     """The bound events a move or a removal can say itself: each named as the change names it, all at the same hours and
-    one place, on just the change's days, on its calendar (a copy on the other one too). [] when that isn't so, or when
+    one place, all days of a repeat or none, on just the change's days, on its calendar (a copy on the other one too). [] when that isn't so, or when
     several each run past their day: each is then a line of its own (_event)."""
     mine = [b for b in bound if b.get("op") == c.get("op") and b.get("title") == c.get("title") and b.get("start")
             and _day_of(_when(b["start"], tz)) in days]
@@ -218,6 +249,7 @@ def _mine(c: dict, days: list[date], bound: list[dict], tz) -> list[dict]:
         return []
     times = [_times(b, tz) for b in mine]
     alike = len({(_hour(a), _hour(z), (_day_of(z) - _day_of(a)).days) for a, z in times}) == 1 \
+        and len({_of_repeat([b]) for b in mine}) == 1 \
         and len({_place(b) for b in mine} - {""}) < 2 and (len(days) == 1 or _one_day_long(*times[0]))
     return mine if alike else []
 
@@ -237,14 +269,16 @@ def _one(c: dict, tz, today: date, bound: list[dict] = ()) -> tuple[str, list[di
         raise Unshown("detail")
     op, says = c.get("op"), SAID.get(c.get("op"))
     if says is None:
-        return "As written: " + "; ".join(f"{k} {c[k]}" for k in FIELDS if c.get(k)) + ".", []
-    name = f'"{c.get("title")}"'
+        return "As written: " + "; ".join(f"{k} {_plain(c[k])}" for k in FIELDS if c.get(k)) + ".", []
+    name = f'"{_plain(c.get("title"))}"'
     try:
         days = sorted(date.fromisoformat(x) for x in str(c.get("dates") or "").split(",") if x)
     except ValueError:
         raise Unshown("time") from None
+    if op in ("move", "end_series") and len(days) != 1:      # one time for it can't be said of several days
+        raise Unshown("detail")
     on = _and([_day(d, today) for d in days])
-    mine = _mine(c, days, list(bound), tz) if op in ("move", "remove") and (op == "remove" or len(days) == 1) else []
+    mine = _mine(c, days, list(bound), tz) if op in ("move", "remove") else []
     was, ended = _times(mine[0], tz) if mine else (None, None)
     more: list[str] = []
     if "start" in says:
@@ -274,17 +308,21 @@ def _one(c: dict, tz, today: date, bound: list[dict] = ()) -> tuple[str, list[di
             f"Add {name} from {_day(start, today)}" + ("" if whole else f", {_hour(start)}")
             + f" to {_day(end, today)}, {_hour(end)}.")
     else:
+        if not whole and (start.utcoffset() != end.utcoffset() or _twice(start)):
+            raise Unshown("time")                 # it starts on a clock-change night: later ones have other hours
         every = c.get("every") or "1"
         text = (f"Add {name} every {'week' if every == '1' else every + ' weeks'} on "
                 f"{_and([_DAYS.get(d, d) for d in c['days'].split(',')])}, {hours}, from {_day(start, today)} on, "
                 "with no end date.")
-        more += [] if same_day else [f"{long.capitalize()} each time."]
+        nights = (_day_of(end) - _day_of(start)).days
+        more += [] if same_day else [f"{long.capitalize()} each time." if whole else
+                                     f"It ends {'the next day' if nights == 1 else f'{nights} days later'}."]
     more += [_REST.format("that day" if len(days) == 1 else "those days")] if _of_repeat(mine) else []
-    more += [f"At {c['location']}."] if c.get("location") else []
+    more += [f"At {_plain(c['location'])}."] if c.get("location") else []
     more += [f"It is at {x}." for x in sorted({_place(b) for b in mine} - {""})]
     more += _written(c, tz)
     left = [k for k in FIELDS if c.get(k) and k not in says | {"op", "title", "calendar", "location"}]
-    more += ["As written: " + "; ".join(f"{k} {c[k]}" for k in left) + "."] if left else []
+    more += ["As written: " + "; ".join(f"{k} {_plain(c[k])}" for k in left) + "."] if left else []
     calendars = [str(c.get("calendar"))] + [str(b.get("calendar")) for b in mine]
     return " ".join([text, _on(calendars), *more]), mine
 
@@ -298,27 +336,56 @@ def _of_repeat(bound: list[dict]) -> bool:
 
 
 def _event(b: dict, calendars: list[str], tz, today: date) -> str:
-    return (f'The event as it is now: "{b.get("title")}", {_at(*_times(b, tz), today)}. {_on(calendars)}'
+    return (f'The event as it is now: "{_plain(b.get("title"))}", {_at(*_times(b, tz), today)}. {_on(calendars)}'
             + (f" {_REST.format('that day')}" if _of_repeat([b]) else "") + (f" It is at {_place(b)}." if _place(b) else ""))
+
+
+# What an event is bound as (calendar_change._bound_of), for a change that goes by another name.
+_BOUND_AS = {"remove_runs": "remove", "end_series": "end"}
+
+
+def _found(c: dict, bound: list[dict], tz) -> bool:
+    """Whether the `bound` events are enough to say a change: one at least, and for a removal one on each of its days."""
+    spans = [(_day_of(a), _day_of(z) - timedelta(days=not isinstance(z, datetime))) for a, z in
+             (_times(b, tz) for b in bound)]
+    return bool(spans) and (c["op"] != "remove" or all(
+        any(a <= date.fromisoformat(d) <= z for a, z in spans) for d in c["dates"].split(",") if d))
 
 
 def said(changes: list[dict], bound: list[dict], tz, today: date) -> list[str]:
     """All a card's write rests on, in plain words: each change with every field of it, and each event it is bound to,
-    in the change's own line or in one of its own. Unshown when it can't all be shown, or no event was found for a move
-    or a removal: how long it is isn't known then."""
+    in the change's own line or in one of its own. Unshown when it can't all be shown, when no event was found for a
+    change of one, or when it isn't sure which event a change is for. The end of a repeat is always that: its series
+    is kept with no hours, so two of one name can't be told apart."""
     alike = [(c.get("op"), c.get("title"), c.get("dates")) for c in changes]
-    out, left, bare = [], list(bound), set()
-    for c, key in zip(changes, alike):
-        line, mine = _one(c, tz, today, left if alike.count(key) == 1 else [])
+    out, left, bare = [], list(bound), []
+    for i, (c, key) in enumerate(zip(changes, alike)):
+        # An event says which change it is for; one that doesn't is taken by its name, or when there is only one change.
+        its = [b for b in left if b.get("op") == _BOUND_AS.get(c.get("op"), c.get("op")) and (
+            b["change"] == i if b.get("change") is not None else len(changes) == 1 or b.get("title") == c.get("title"))]
+        line, mine = _one(c, tz, today, its if alike.count(key) == 1 else [])
         out.append(line)
         left = [b for b in left if not any(b is m for m in mine)]
-        bare |= {c["op"]} if c.get("op") in ("move", "remove") and not mine else set()
-    if bare - {b.get("op") for b in left}:
+        if c.get("op") in ("move", "remove", *_BOUND_AS) and not mine:
+            bare.append(c["op"])
+            # A move is of one event and its copy on the other calendar: two on one calendar, and it isn't sure which.
+            if not _found(c, its, tz) or c["op"] == "move" and len({b.get("calendar") for b in its}) < len(its):
+                raise Unshown("event")
+    if bare.count("move") > 1:                   # their events stand in lines under them: which goes where isn't said
         raise Unshown("event")
-    rest: dict[tuple, list[dict]] = {}
+    # An event and its copy on the other calendar are one line; two on one calendar never are.
+    rest: list[tuple[tuple, list[dict]]] = []
     for b in left:
-        rest.setdefault((b.get("title"), b.get("start"), (b.get("print") or {}).get("end"), _place(b)), []).append(b)
-    return out + [_event(bs[0], [str(b.get("calendar")) for b in bs], tz, today) for bs in rest.values()]
+        key = (b.get("change"), b.get("op"), b.get("scope"), b.get("title"), *_moments(b, tz), _place(b))
+        same = next((bs for k, bs in rest if k == key and all(x.get("calendar") != b.get("calendar") for x in bs)), None)
+        if same is None:
+            rest.append((key, [b]))
+        else:
+            same.append(b)
+    lines = [_event(bs[0], [str(b.get("calendar")) for b in bs], tz, today) for _, bs in rest]
+    if len(set(lines)) != len(lines):            # two he couldn't tell apart
+        raise Unshown("event")
+    return out + lines
 
 
 def plan_of(parts) -> list[dict]:
@@ -360,7 +427,7 @@ def _covered(c: dict, kept: dict, tz) -> None:
         named = [[b.get("calendar"), b.get("series"), b.get("instance")] for b in bound]
         fine = bound and sorted((x for w in plan for x in w["found"]), key=str) == sorted(named, key=str) and all(
             w["fn"].startswith(f"{x[0]}_") for w in plan for x in w["found"]) and all(
-            _when(w.get(k), tz) == _when(c.get(k), tz) for w in plan for k in ("start", "end") if c["op"] == "move")
+            _moment(_when(w.get(k), tz)) == _moment(_when(c.get(k), tz)) for w in plan for k in ("start", "end") if c["op"] == "move")
     if not fine:
         raise Unshown("copy")
 
@@ -437,7 +504,10 @@ def _named(lines: Callable[[list[dict], list[dict]], list[str]], changes: list[d
         return {**x, "title": _line(str(x.get("title")), 80) or "(no title)",
                 **({"location": _line(x["location"], 80)} if x.get("location") else {}),
                 **({"print": {**shown, "location": _line(_place(x), 80)}} if shown else {})}
-    text = " ".join(lines([short(c) for c in changes], [short(b) for b in bound]))
+    try:
+        text = " ".join(lines([short(c) for c in changes], [short(b) for b in bound]))
+    except Unshown:                          # two that only their ends tell apart: whole, as the card had them
+        text = " ".join(lines(changes, bound))
     return render.family_text(render.defang(render.no_dashes(text)))
 
 
