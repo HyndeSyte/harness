@@ -419,9 +419,11 @@ class DriveCards:
             if row is None or row["receipt"] != "shown":
                 return "Already done."
             with self.ledger.tx() as db:
-                site_guard.undoing(self.ledger, row["key"], db)
-                db.execute("UPDATE drive_cards SET receipt='removing', updated_at=? WHERE key=?",
-                           (iso(self.ledger.now()), row["key"]))
+                took = db.execute("UPDATE drive_cards SET receipt='removing', updated_at=? WHERE key=? AND receipt='shown'"
+                                  " AND rid=?", (iso(self.ledger.now()), row["key"], target)).rowcount
+                site_guard.undoing(self.ledger, row["key"], db, took)
+            if not took:
+                return "Already done."
             return (f"Taking the drive blocks for {render.escape(row['said'])} off your Gmail. "
                     "They stay off for that event.")
         if kind == "drive_skip":

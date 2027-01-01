@@ -221,3 +221,24 @@ def test_a_press_on_an_undo_he_asked_for_already_doesnt_change_who_asked(g, monk
     for _ in range(3):
         g.turn(5)
     assert both(g) == was and L.get_meta(f"site_undo:{pid}") in (None, "")
+
+
+def test_do_it_now_on_an_undo_he_asked_for_already_doesnt_change_who_asked(g, monkeypatch):
+    """The card of an Undo he tapped while stopped, pressed on his site as his tap in Discord takes that very Undo."""
+    g.does(MOVE_PT)
+    L, cc, pid = g.m.c.ledger, g.m.c.calendar_change, newest(g)["id"]
+    g.turn(70)
+    cc._undo = lambda *a, **kw: None
+    key = f"{commands.UNDO}calendar_change:{pid}"
+
+    def his(ledger, real=commands.is_paused):                                   # asked between that read and the write
+        monkeypatch.setattr(commands, "is_paused", real)
+        L.pressing = None
+        assert g.m.tap("Undo")["press"] == "ok" and state(g)[1] == "requested"
+        L.pressing = g.dev.id
+        return False
+    monkeypatch.setattr(commands, "is_paused", his)
+    L.pressing = g.dev.id
+    commands.on_stopped_choice(L, "stopped_redo", key)
+    L.pressing = None
+    assert state(g)[1] == "requested" and L.get_meta(f"site_undo:{pid}") in (None, "")

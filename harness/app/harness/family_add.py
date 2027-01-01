@@ -805,7 +805,7 @@ class FamilyAdd:
                                  (iso(self.ledger.now()), target))
                 if cur.rowcount != 1:
                     return "There's nothing to undo there."
-                site_guard.undoing(self.ledger, target, db)
+                site_guard.undoing(self.ledger, target, db, cur.rowcount)
                 self._setback(db, "you undid an event")   # whatever happens next
             return "Undoing it now."
         return "Nothing changed."
