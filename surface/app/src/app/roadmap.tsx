@@ -9,6 +9,7 @@ import { T } from "../components/Text";
 import { useBoard } from "../data";
 import { fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, roadmap, roadmapLine, unwrittenLine } from "../model";
 import { AREA_NAMES } from "../life";
+import { useNeeds } from "../needs-live";
 import { useSheet } from "../sheet";
 import type { Item } from "../snapshot";
 import { SPACE, useTheme } from "../theme";
@@ -23,13 +24,14 @@ export default function Roadmap() {
   const state = useBoard();
   const router = useRouter();
   const { openItem } = useSheet();
+  const { count } = useNeeds(); // the one number every page says
   return (
     <Screen state={state} barTitle="Roadmap" heading={() => "Roadmap"} sub={(b) => roadmapLine(b, state.now)} testID="roadmap">
       {(board) => {
         const { moving, next } = roadmap(board);
         const at = motionAsOf(board, state.now);
         const row = (i: Item) => <NextRow key={i.id} item={i} onOpen={() => openItem(i, board)} />;
-        const needs = needsLine(board);
+        const needs = needsLine(count);
         const uncounted = [unwrittenLine(board), hiddenLine(board), fixesLine(board)].filter((l): l is string => !!l);
         return (
           <>

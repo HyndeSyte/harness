@@ -65,7 +65,7 @@ export default function Today() {
         };
   const rest = list.slice(FIRST);
   const risky = things ? risks(things, list, today) : [];
-  const good = sky.empty && things ? goodFor(things, list, today, joined) : [];
+  const good = sky.empty && things ? goodFor(things, list, today) : [];
   const left = sky.day ? sky.day.list.filter((e) => !over(e, now) && !whole(e, sky.day!)) : [];
 
   const asking = (

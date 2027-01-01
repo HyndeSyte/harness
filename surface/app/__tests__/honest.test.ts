@@ -36,12 +36,12 @@ test("a danger is said first, shut and open, and its words name nothing", () => 
   for (const things of [[x, y], [y, x]]) expect(needs({ things, today })).toMatchObject([{ title: "Something private needs a look", line: "Someone could get hurt" }]);
 });
 
-test("one whose row is a question of Cain's is still said, whatever else of its part needs him; only that very thing said as one counts", () => {
+test("one whose row is a question of Cain's says the danger there, and not again with the rest of its part", () => {
   const [a, b] = [of({ k: "x", t: "Call them", a: "money", row: "P7", by: today, danger: true }), of({ k: "y", t: "Pay it", a: "money", by: today })];
   for (const things of [[a, b], [hidden(a), hidden(b)]]) {
-    const asked = needs({ things, joined: ["P7"], today });
-    expect(asked).toMatchObject([{ title: "Money needs a look", line: null }]);
-    expect(risks(things, asked, today)).toMatchObject([{ k: "x", line: "Your move" }]);
+    const asked = needs({ things, asks: [{ id: "1", title: "Which one?", rows: ["P7"] }], today });
+    expect(asked).toMatchObject([{ id: "ask-1", line: "Someone could get hurt", late: true }, { title: "Money needs a look", line: null }]);
+    expect(risks(things, asked, today)).toEqual([]);
     const both = needs({ things, today });
     expect([both[0].line, risks(things, both, today)]).toEqual(["Someone could get hurt", []]);
   }

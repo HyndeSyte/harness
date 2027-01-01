@@ -1,5 +1,5 @@
 import type { One } from "../src/life";
-import { rowsLeft } from "../src/needs-live";
+import { gather, rowsLeft } from "../src/needs-live";
 import { toBoard } from "../src/snapshot";
 import { makeFixture } from "../src/dev/fixture";
 
@@ -17,4 +17,16 @@ test("a row of his is left out only while its thing says it is his: in the count
 test("what he has just tapped is newer than a board made before it, and a board made since has the last word", () => {
   const done: One = { ...t, end: "done" }, at = Date.parse(MADE);
   expect([left([done], [{ k: "a", at: at + 1 }]), left([done], [{ k: "a", at: at - 1 }]), left([done], [{ k: "b", at: at + 1 }])]).toEqual([[], ["P7"], ["P7"]]);
+});
+
+test("an older row that is a question of Cain's, and a question of this week's, say the day of the one thing of his they are about, locked and open", () => {
+  const asked = { ...board, asks: { P7: { question: "Which gate?", reply: "", replyText: "" } } };
+  const late: One = { ...t, by: "2027-03-08" };
+  const at = (things: One[], unlocked: boolean) => gather({ board: asked, things, unlocked, today: TODAY });
+  for (const unlocked of [true, false]) {
+    const one = at([late], unlocked);
+    expect([one.count, one.joined, one.listed.map((n) => [n.ref, n.line, n.late])]).toEqual([1, ["a"], [["locked", "Was due Monday. Still open.", true]]]);
+    const two = at([late, { ...t, k: "b", when: "now" }], unlocked);
+    expect([two.count, two.joined, two.listed.map((n) => n.ref)]).toEqual([3, [], ["a", "locked", "b"]]);
+  }
 });
