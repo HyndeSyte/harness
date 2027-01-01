@@ -3,7 +3,7 @@
 // waits on, then Cain's folded into one line. While health is locked its row is its name and a lock, with nothing counted.
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import { byTime, dutiesHead, dutiesLine, hasBack, laneFolds, laneSpoken, nearLine, thingLine, type Lane, type One } from "../life";
+import { byTime, dutiesHead, dangerLine, dutiesLine, firstFew, hasBack, hurtsIn, laneFolds, laneSpoken, nearLine, thingLine, type Lane, type One } from "../life";
 import { thin, useLook, type AreaId } from "../look";
 import { isLocked, useLock } from "../lock";
 import type { Mark } from "../part";
@@ -70,6 +70,8 @@ function FullRow({ lane, today, onThing, onPart }: RowOf) {
   const note = lane.a === "work" ? "Busy hours only" : null;
   const blocks: Mark[] = [...lane.his.map(() => "his" as const), ...lane.cain.map(() => "cain" as const), ...lane.waits.map(() => "waits" as const)];
   const strip = dutiesLine(lane);
+  const peek = firstFew(lane.his, PEEK, dangerLine);
+  const more = lane.his.length - peek.length;
   const head = (
     <>
       <View style={styles.top}>
@@ -110,10 +112,10 @@ function FullRow({ lane, today, onThing, onPart }: RowOf) {
         </View>
       ) : lane.crowded && open === null ? (
         <View testID={`peek-${lane.a}`}>
-          {lane.his.slice(0, PEEK).map((t) => (
+          {peek.map((t) => (
             <Row key={t.k} t={t} today={today} onThing={onThing} />
           ))}
-          <OpenRow name={`${lane.his.length - PEEK} more of yours`} label={`${lane.his.length - PEEK} more of yours in ${lane.name}`} last onPress={() => setOpen(true)} testID={`more-${lane.a}`} />
+          {more ? <OpenRow name={`${more} more of yours`} label={`${more} more of yours in ${lane.name}`} last onPress={() => setOpen(true)} testID={`more-${lane.a}`} /> : null}
         </View>
       ) : null}
     </View>
@@ -170,7 +172,7 @@ function Whole({ lane, today, onThing }: { lane: Lane; today: string; onThing: (
       {lane.duties.length ? <Group name={dutiesHead(lane.duties)}><Jobs duties={lane.duties} /></Group> : null}
       {laneFolds(lane).map((f) => (
         <View key={f.id}>
-          <OpenRow name={f.name} line={shown === f.id ? "Hide" : "Show"} label={f.name} expanded={shown === f.id} last onPress={() => setShown(shown === f.id ? null : f.id)} testID={`fold-${lane.a}-${f.id}`} />
+          <OpenRow name={f.name} under={hurtsIn(f.things)} line={shown === f.id ? "Hide" : "Show"} label={[f.name, hurtsIn(f.things)].filter(Boolean).join(", ")} expanded={shown === f.id} last onPress={() => setShown(shown === f.id ? null : f.id)} testID={`fold-${lane.a}-${f.id}`} />
           {shown === f.id ? (
             <View style={styles.inner}>
               {rows(f.id === "aside" ? f.things.filter((t) => hasBack(t, today)) : f.things)}
