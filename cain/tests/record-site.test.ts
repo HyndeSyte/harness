@@ -341,7 +341,7 @@ describe("the step he did", () => {
   });
   test("nor is a place, an option or a mark that was never sound: every tap is taken, and can be taken back", () => {
     const choice = { q: "Which?", opts: [{ t: "Red", who: "wait" }, { t: "Blue" }] };
-    for (const odd of [{ where: ["http://shop.example"] }, { where: "in the shed" }, { choice }, { shows: "some" }] as Fields[]) {
+    for (const odd of [{ where: ["http://shop.example"] }, { where: "in the shed" }, { choice }, { shows: "some" }] as Record<string, unknown>[]) {
       const f = marked({ ...odd, can: "Call them", mine: undefined });
       for (const [act, more] of [...("choice" in odd ? [["pick", { pick: "0" }] as const] : [["step"] as const]), ["take"], ["done"], ["later", { day: "2026-12-01" }]] as const) {
         const out = tap(act, "P11", f, more), now = after(f, out);
