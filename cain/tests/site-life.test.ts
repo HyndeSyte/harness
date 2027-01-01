@@ -33,7 +33,7 @@ async function setup(text: string | null = file()) {
   const list = [{ id: keyIdOf(pem), raw: new Uint8Array(pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32)), retired: false }];
   const kept = new Map<string, unknown>();
   const state = { storage: { get: async (k: string) => kept.get(k), put: async (k: string, v: unknown) => void kept.set(k, v), delete: async (k: string) => kept.delete(k) }, blockConcurrencyWhile: <T,>(f: () => Promise<T>) => f() };
-  const s = { now: NOW, text, no: NONE, key: true, down: 0, hush: false, mute: false, noNote: false, moves: undefined as string | undefined, held: null as LifeParcel | null, sizes: [] as number[], puts: 0 };
+  const s = { now: NOW, text, no: NONE, key: true, down: 0, hush: false, mute: false, noNote: false, noDrop: false, noMark: false, moves: undefined as string | undefined, held: null as LifeParcel | null, sizes: [] as number[], puts: 0 };
   let timers: (() => void)[] = [];
   const fetch = async (url: any, init: any) => {
     const path = new URL(String(url)).pathname;
@@ -51,7 +51,7 @@ async function setup(text: string | null = file()) {
   const make = () => new SiteLife({ ...base, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
     store: { calendarFor: () => store.lifeFor(), saveCalendarFor: (k) => store.saveLifeFor(k) },
     signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }),
-    read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), moves: (tz, odd) => (s.moves === undefined ? null : readMoves(s.moves, tz, odd)), had: () => store.movesSent(), mark: () => store.markMovesSent(s.now), said: () => store.movesSaid(), saveSaid: (m) => { if (s.noNote) throw new Error("full"); store.saveMovesSaid(m); }, tell: (l) => { if (s.mute) throw new Error("full"); told.push(l); }, hush: () => s.hush,
+    read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), moves: (tz, odd) => (s.moves === undefined ? null : readMoves(s.moves, tz, odd)), had: () => store.movesSent(), mark: () => { if (s.noMark) throw new Error("full"); store.markMovesSent(s.now); }, said: () => store.movesSaid(), saveSaid: (m) => { if (s.noNote) throw new Error("full"); store.saveMovesSaid(m); }, dropSaid: () => { if (s.noDrop) throw new Error("full"); store.dropMovesSaid(); }, tell: (l) => { if (s.mute) throw new Error("full"); told.push(l); }, hush: () => s.hush,
     alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
   const life = make();
   const answers = (page: SiteLife, calendar?: any) => new SiteAnswers({ ...base, link: r.link as any, load: () => r.state(), store, life: page, calendar });
@@ -140,29 +140,45 @@ test("which is next: after the last of the round whose main part was done, and n
   const ended = (h: number) => ({ "date:Completed At:start": `2027-01-04T${h}:00:00Z` }), part = { "Core Complete": "__NO__", Status: "Partial" }, gone = { Deleted: "__YES__" };
   expect(["A", "B", "C"].map((k) => next(session(1, k, "2027-01-04")))).toEqual(["B", "C", "A"]);
   // One begun and left, the short one and any other leave the round where it was. One stopped after its main part turns it.
-  expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-04", part), session(3, "MVS", "2027-01-05"), session(4, "Engine", "2027-01-05"))).toBe("B");
-  expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-04", { Status: "Stopped" }))).toBe("C");
+  expect(next(session(1, "A", "2027-01-01"), session(2, "B", "2027-01-04", part), session(3, "MVS", "2027-01-05"), session(4, "Engine", "2027-01-05"))).toBe("B");
+  expect(next(session(1, "A", "2027-01-01"), session(2, "B", "2027-01-04", { Status: "Stopped" }))).toBe("C");
   // Two on a day: by the later, when both say when they ended.
   expect(next(session(1, "B", "2027-01-04", ended(20)), session(2, "A", "2027-01-04", ended(14)))).toBe("C");
   expect(next(session(1, "B", "2027-01-04", ended(20)), session(2, "A", "2027-01-04"))).toBeUndefined();
   expect(next(session(1, "B", "2027-01-04", ended(20)), session(2, "A", "2027-01-04", ended(14)), session(3, "C", "2027-01-04"))).toBeUndefined();
   // Deleting one doesn't turn the app's round back.
-  expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-04", gone))).toBeUndefined();
-  expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-04", { ...gone, "date:Date:start": null }))).toBeUndefined();
-  expect(next(session(1, "A", "2027-01-04"), session(2, "B", "2027-01-02", gone))).toBe("B");
-  expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-04", { ...gone, "Core Complete": "__NO__" }), session(3, "MVS", "2027-01-04", gone))).toBe("B");
+  expect(next(session(1, "A", "2027-01-01"), session(2, "B", "2027-01-04", gone))).toBeUndefined();
+  expect(next(session(1, "A", "2027-01-01"), session(2, "B", "2027-01-04", { ...gone, "date:Date:start": null }))).toBeUndefined();
+  expect(next(session(1, "A", "2027-01-04"), session(2, "B", "2027-01-01", gone))).toBe("B");
+  expect(next(session(1, "A", "2027-01-01"), session(2, "B", "2027-01-04", { ...gone, "Core Complete": "__NO__" }), session(3, "MVS", "2027-01-04", gone))).toBe("B");
   // Two that ended at one moment, in either order of their files.
   for (const [a, b] of [["A", "B"], ["B", "A"]]) expect(next(session(1, a, "2027-01-04", ended(20)), session(2, b, "2027-01-04", ended(20)))).toBeUndefined();
-  // With no moment it may have been the day before, where another is. Two days apart it can't.
+  // With no moment it may have been the day before, where another is, or have run past midnight into the day after.
   for (const [i, j] of [[1, 2], [2, 1]]) expect(next(session(i, "A", "2027-01-04", ended(20)), session(j, "B", "2027-01-05"))).toBeUndefined();
-  expect(next(session(1, "A", "2027-01-03"), session(2, "B", "2027-01-05"))).toBe("C");
+  expect(next(session(1, "B", "2027-01-03"), session(2, "A", "2027-01-04", { "date:Completed At:start": "2027-01-04T05:10:00Z" }))).toBeUndefined();
+  expect(next(session(1, "A", "2027-01-03"), session(2, "B", "2027-01-05"))).toBeUndefined();
+  expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-05"))).toBe("C");
+  // A moment more than a day from its date: one of them is wrong, so it may be any day between, before or after the others.
+  const at = (d: string) => ({ "date:Completed At:start": `${d}T20:00:00Z` });
+  for (const [i, j] of [[1, 2], [2, 1]]) for (const [d, e] of [["2027-01-01", "2027-01-10"], ["2027-01-10", "2027-01-01"]]) {
+    expect(next(session(i, "A", d, at(e)), session(j, "B", "2027-01-05", at("2027-01-05")))).toBeUndefined();
+    expect(next(session(i, "A", d, { ...gone, ...at(e) }), session(j, "B", "2027-01-05", at("2027-01-05")))).toBeUndefined();
+  }
+  expect(next(session(1, "A", "2027-01-01", at("2027-01-03")), session(2, "B", "2027-01-05", at("2027-01-05")))).toBe("C");
+  expect(next(session(1, "A", "2027-01-04", at("2027-01-05")), session(2, "B", "2027-01-04", at("2027-01-04")))).toBe("B");
+  // With no date to hold it against, a moment settles nothing.
+  expect(next(session(1, "A", "2027-01-04", at("2027-01-04")), session(2, "B", "2027-01-01", { ...gone, ...at("2027-01-01"), "date:Date:start": null }))).toBeUndefined();
   // A deleted one of no kind that can be read may have turned it, unless its main part wasn't done or it was surely before.
-  for (const kind of ["", " ", 7, null]) for (const mark of ["__YES__", null]) expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-04", { ...gone, "Session Type": kind, "Core Complete": mark }))).toBeUndefined();
-  expect(next(session(1, "A", "2027-01-02"), session(2, "", "2027-01-04", { ...gone, "Core Complete": "__NO__" }))).toBe("B");
-  expect(next(session(1, "A", "2027-01-04"), session(2, "", "2027-01-02", gone))).toBe("B");
+  for (const kind of ["", " ", 7, null]) for (const mark of ["__YES__", null]) expect(next(session(1, "A", "2027-01-01"), session(2, "B", "2027-01-04", { ...gone, "Session Type": kind, "Core Complete": mark }))).toBeUndefined();
+  expect(next(session(1, "A", "2027-01-01"), session(2, "", "2027-01-04", { ...gone, "Core Complete": "__NO__" }))).toBe("B");
+  expect(next(session(1, "A", "2027-01-04"), session(2, "", "2027-01-01", gone))).toBe("B");
   // None of the round yet: its first, as the app does. One deleted may have turned it.
   expect([next(), next(session(1, "MVS", "2027-01-04")), next(session(1, "A", "2027-01-04", part))]).toEqual(["A", "A", "A"]);
   expect(next(session(1, "A", "2027-01-04", gone))).toBeUndefined();
+});
+test("workouts that tie are in the order of their files, whatever order the disk lists them in", () => {
+  const kinds = ["C", "A", "MVS", "B", "C", "MVS", "A"], all = kinds.map((k, i) => session(i + 1, k, "2027-01-04"));
+  expect((readMoves(logAt("2027-01-05", [...all].reverse()), TZ) as any).did.map((x: any) => x.n)).toEqual(kinds);
 });
 test("the day moves only on a moment with its own offset, and minutes are rounded, or left out and counted", () => {
   const day = (end: unknown) => (readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-04", { "date:Completed At:start": end })]), TZ) as any).did[0].d;
@@ -230,6 +246,42 @@ test("a notice that can't go never keeps the old history up, and is owed until i
   expect([await shown(), x.store.movesSaid().fault]).toEqual([true, false]);
   writeFileSync(log, "zebra"); await x.look(again, MIN); await x.look(again, MIN);
   expect([await shown(), x.told.length]).toEqual([false, 2]);
+});
+test("a session put right is forgotten though the notice of another can't go: wrong again, it is told", async () => {
+  const x = await setup(), bad = { "Duration (min)": 999 }; await x.add(A);
+  const wrong = (n: number, dir?: string) => logAt("2027-01-05", [1, 2].map((i) => session(i, "A", `2027-01-0${i}`, i === n ? bad : {})), dir), dir = wrong(1);
+  x.s.moves = dir; await x.look(); await x.look(x.life, MIN);
+  expect(x.told).toHaveLength(1);
+  x.s.mute = true; wrong(2, dir); await x.look(x.life, MIN);
+  wrong(1, dir); await x.look(x.life, MIN);
+  x.s.mute = false; await x.look(x.life, MIN); await x.look(x.life, MIN);
+  expect(x.told).toHaveLength(2);
+});
+test("what no longer holds and can't be noted never keeps a later notice back after a restart, or the log says it may", async () => {
+  const good = (m = 41) => [session(1, "A", "2027-01-05", { "Duration (min)": m })];
+  for (const noDrop of [false, true]) for (const what of ["fault", "odd"]) {
+    const x = await setup(), dir = logAt("2027-01-05", good()); await x.add(A);
+    const wrong = () => (what === "odd" ? void logAt("2027-01-05", good(999), dir) : writeFileSync(join(dir, "log.md"), "zebra"));
+    x.s.moves = dir; await x.look();
+    wrong(); await x.look(x.life, MIN); await x.look(x.life, MIN);
+    expect(x.told).toHaveLength(1);
+    x.s.noNote = true; x.s.noDrop = noDrop;
+    logAt("2027-01-05", good(), dir); await x.look(x.life, MIN); await x.look(x.life, MIN);
+    expect(x.logs.filter((l) => l.includes("couldn't be noted"))).toEqual([expect.stringContaining(noDrop ? "a new fault may go untold" : "he may be told again")]);
+    wrong();
+    const again = x.make(); x.answers(again).refresh();
+    for (let i = 0; i < 3; i++) await x.look(again, MIN);
+    expect(x.told).toHaveLength(noDrop ? 1 : 2);
+  }
+});
+test("its folder gone is told though it was never noted that his workouts went, and stays owed", async () => {
+  const x = await setup(), one = await x.add(A);
+  x.s.noMark = x.s.mute = true; x.s.moves = logAt("2027-01-05", [session(1, "A", "2027-01-05")]); await x.look();
+  x.s.moves = undefined;
+  for (let i = 0; i < 4; i++) await x.look(x.life, MIN);
+  expect("moves" in (await x.open(one))).toBe(false);
+  x.s.mute = false; await x.look(x.life, MIN); await x.look(x.life, MIN);
+  expect(x.told).toEqual([expect.stringContaining("its folder is missing")]);
 });
 test("started again beside a log being changed: the site keeps his workouts for one look, and the note that they went is written as they go", async () => {
   const x = await setup(), one = await x.add(A), good = [session(1, "A", "2027-01-05")], dir = logAt("2027-01-05", good);

@@ -420,7 +420,7 @@ async function handTap(id: string, user: string): Promise<{ status: string; him:
 // life.ts
 const siteLife = new SiteLife({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
   key: () => siteStore.talk.key(siteStore.talkLive()), store: { calendarFor: () => siteStore.lifeFor(), saveCalendarFor: (k) => siteStore.saveLifeFor(k) }, signer: siteSigner,
-  read: () => readLife(`${RECORD}/${LIFE_FILE}`), moves: (tz, odd) => readMoves(`${RECORD}/${MOVES_DIR}`, tz, odd), had: () => siteStore.movesSent(), mark: () => siteStore.markMovesSent(Date.now()), said: () => siteStore.movesSaid(), saveSaid: (s) => siteStore.saveMovesSaid(s),
+  read: () => readLife(`${RECORD}/${LIFE_FILE}`), moves: (tz, odd) => readMoves(`${RECORD}/${MOVES_DIR}`, tz, odd), had: () => siteStore.movesSent(), mark: () => siteStore.markMovesSent(Date.now()), said: () => siteStore.movesSaid(), saveSaid: (s) => siteStore.saveMovesSaid(s), dropSaid: () => siteStore.dropMovesSaid(),
   keep: () => siteStore.key(), tell: (line) => link.relayLine(line), hush: () => siteCalendar.stands(),
   alarm: (cause) => { raiseAlarm(cause, capLog, "site-list"); link.relayLine(lifeLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitelist") });
 const site: SiteAnswers = new SiteAnswers({ link, handTap, load, store: siteStore, calendar: siteCalendar, life: siteLife, now: Date.now, fetch, tokens: siteTokens,
