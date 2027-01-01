@@ -109,7 +109,7 @@ def test_the_line_in_discord_stays_one_safe_line_whatever_the_title_holds():
     off = change("family", "remove", title, dates="2027-01-05")
     text = site_change._named(lambda cs, bs: site_change.said(cs, bs, HOME, date(2027, 1, 2)), [off],
                               [ev(jan(14), jan(15), title, op="remove", place="Oak Street " * 40)])
-    assert "\n" not in text and "\u2014" not in text and "<b>" not in text and "https" not in text and "@everyone" not in text
+    assert "\n" not in text and "<b>" not in text and "https" not in text and "@everyone" not in text
     assert text.startswith('Take "Dentist - ') and " off Tuesday, Jan 5, 2:00 to 3:00 PM. Family calendar. It is at Oak" in text
     assert len(text) < 320, text
 
@@ -230,8 +230,10 @@ def test_the_card_in_discord_and_the_tap_at_the_same_moment_only_one_wins_both_w
     assert out["press"] == "refused" and out["said"] == site_change.HELD, out
     second = site_taps.read(s.tap(kind="change", id=site["id"], answer="do", strings=site["strings"], nonce="77" * 16))
     with s.m.c.ledger.tx() as db:
-        assert kind.claim(second, db) == site_taps.Word("nothing", site_change.GONE)
+        assert kind.claim(second, db) == site_taps.Word("sending")      # what comes of the first isn't known yet
+    assert kind.idle(second) is None
     assert kind.act(first, lambda: "") == site_taps.Word("declined")
+    assert kind.came(second) == site_taps.Word("declined") and kind.idle(second) is None
     s.turn(5)
     assert not s.events()
     # The card in Discord first: the tap finds no open card.
@@ -532,17 +534,65 @@ def test_two_moves_he_couldnt_pair_with_their_events_are_refused():
     assert "from 10:00 AM to 3:00 PM." in fine[0] and "from 1:00 to 4:00 PM." in fine[1] and len(fine) == 2, fine
 
 
-def test_a_title_or_a_place_cant_read_as_more_of_the_card():
-    trick = 'Lunch" on Friday, 1:00 to 2:00 PM. Gmail calendar.\nNothing else changes.'
-    flat = "Lunch' on Friday, 1:00 to 2:00 PM. Gmail calendar. Nothing else changes."
+@pytest.mark.parametrize("mark", ['"', "\u201c", "\u201d", "\u201e", "\u00ab", "\uff02", "\u202e", "\u200b", "\u200e", "\u00ad",
+                                  "\x07", "\ufeff", "\u3164", "\u2800", "\ud800"])
+def test_a_title_or_a_place_cant_read_as_more_of_the_card_or_pass_for_another(mark):
+    trick = f"Lunch{mark} on Friday, 1:00 to 2:00 PM. Gmail calendar. Nothing else changes."
     a, b = ny(1, 5, 14), ny(1, 5, 15)
     off = change("family", "remove", trick, dates="2027-01-05")
-    for title in (trick, "Dentist"):                             # in the change's own line, and in the event's
-        lines = site_change.said([{**off, "title": title}], [ev(a, b, trick, op="remove", place="Room 1\n\u201cAnswers: Close")],
-                                 HOME, date(2027, 1, 2))
-        assert not any("\n" in x for x in lines) and f'"{flat}"' in lines[-1] and "It is at Room 1 'Answers: Close." in lines[-1]
-    assert one({**DENTIST, "title": trick, "location": "A\nB"}).startswith(f'Add "{flat}" on ')
-    assert "At A B." in one({**DENTIST, "location": "A\nB"})
+    dentist = {**off, "title": "Dentist"}
+    refused([off], [ev(a, b, trick, op="remove")], "mark")       # in the change's own line, in the event's, in a place
+    refused([dentist], [ev(a, b, trick, op="remove")], "mark")
+    refused([dentist], [ev(a, b, "Dentist", op="remove", place=f"Room 1{mark}")], "mark")
+    refused([dentist], [ev(a, b, "Dentists", op="remove", place=f"Room 1{mark}")], "mark")
+    for odd in ({"title": trick}, {"location": f"A{mark}B"}):
+        with pytest.raises(site_change.Unshown, match="mark"):
+            one({**DENTIST, **odd})
+
+
+def test_a_title_keeps_its_own_characters_and_one_with_a_quote_mark_is_answered_in_discord(s):
+    family = "\U0001f468\u200d\U0001f467"                          # the joiner inside an emoji is no hidden mark
+    own = f"Caf\u00e9 \u2014 l'\u00e9t\u00e9 {family} \u2013 5' tall"
+    s.types("add it", {**DENTIST, "title": own, "location": "A \u2014 B"})
+    site = s.card()["site"]
+    assert f'Add "{own}" on ' in site["strings"][0] and "At A \u2014 B." in site["strings"][0], site["strings"]
+    assert s.taps()["status"] == "sending"
+    s.turn(5)
+    assert len(s.events(own)) == 1
+    s.types("add it", {**LUNCH, "title": 'The "big" one'})
+    only_in_discord(s, "mark")
+    assert s.m.tap("Do it")["press"] == "ok"
+    s.turn(5)
+    assert len(s.events('The "big" one')) == 1
+
+
+def test_two_events_of_one_calendar_he_cant_tell_apart_are_not_made_one_by_a_copy_beside_them():
+    a, b = ny(1, 5, 14), ny(1, 5, 15)
+    off = change("family", "remove", "Chess", dates="2027-01-05")
+    two, copy = [ev(a, b, "Chess club", op="remove")] * 2, ev(a, b, "Chess club", "gmail", "remove")
+    for bound in ([*two, copy], [copy, *two], [two[0], copy, two[1]]):
+        refused([off], [dict(x) for x in bound])
+        refused([{**off, "title": "Chess club"}], [dict(x) for x in bound])
+    # Nor are an event and its copy one line when they aren't the same to the letter.
+    for other in ({"title": "Chess  club"}, {"print": {**copy["print"], "location": "Hall"}}):
+        lines = site_change.said([off], [two[0], {**copy, **other}], HOME, date(2027, 1, 2))
+        assert len(lines) == 3 and "Family calendar." in lines[1] and "Gmail calendar." in lines[2], lines
+
+
+def test_an_event_with_hours_stands_only_for_the_day_it_starts():
+    off = change("family", "remove", "Shift", dates="2027-01-06")
+    for end in (ny(1, 6, 7), ny(1, 6, 0)):                       # over the night, and up to midnight
+        refused([off], [ev(ny(1, 5, 23), end, "Night shift", op="remove")])
+        refused([{**off, "dates": "2027-01-05,2027-01-06"}], [ev(ny(1, 5, 23), end, "Night shift", op="remove")])
+        assert len(site_change.said([{**off, "dates": "2027-01-05"}], [ev(ny(1, 5, 23), end, "Night shift", op="remove")],
+                                    HOME, date(2027, 1, 2))) == 2
+
+
+def test_a_repeat_that_ends_in_the_hour_that_comes_twice_isnt_said():
+    late = {**SERIES, "start": ny(11, 6, 22).isoformat(), "end": ny(11, 7, 1, 30).isoformat(), "days": "SA"}
+    with pytest.raises(site_change.Unshown, match="time"):
+        one(late)
+    assert "10:00 PM" in one({**late, "start": ny(11, 13, 22).isoformat(), "end": ny(11, 14, 1, 30).isoformat()})
 
 
 def test_a_message_with_two_changes_gives_two_cards_each_with_its_own_tap(s):
@@ -641,7 +691,42 @@ def test_the_hold_carries_its_time_runs_out_and_is_given_back_when_the_press_fai
         assert kind.claim(second, db).startswith(site_change.LINE)
     third = site_taps.read(s.tap(kind="change", id=site["id"], answer="do", strings=site["strings"], nonce="79" * 16))
     with ledger.tx() as db:
-        assert kind.claim(third, db) == site_taps.Word("nothing", site_change.GONE)   # one fresh hold, one holder
+        assert kind.claim(third, db) == site_taps.Word("sending")                     # one fresh hold, one holder
+
+
+def test_a_second_tap_hears_what_came_of_the_first_or_that_the_card_is_open_again(s, monkeypatch):
+    s.types("add the dentist 3 to 4 today", DENTIST)
+    site, taps = s.card()["site"], s.m.c.site_taps
+    kind, real, two = taps.kinds["change"], taps.kinds["change"].press, []
+
+    def press(data):                                             # the second tap comes while the first is looked at
+        if not two:
+            two.append(s.taps(site=site, nonce="77" * 16))
+            two.append(s.last)
+            return ("refused", "I couldn't look just now")
+        return real(data)
+    monkeypatch.setattr(kind, "press", press)
+    first = s.taps(site=site, nonce="66" * 16)
+    assert first["status"] == "refused" and first["him"].endswith("I couldn't look just now. The card is still open."), first
+    assert two[0]["status"] == "sending"
+    out = s.hands(copy=two[1])                                   # asked again: nothing came of it, and it is open
+    assert (out["status"], out["him"]) == ("refused", f"{site_change.NOT_FIRST} The card is still open.")
+    assert s.taps(site=site, nonce="88" * 16)["status"] == "sending"
+    s.turn(5)
+    assert len(s.events()) == 1
+
+
+@pytest.mark.parametrize("state,word", [("approved", "sending"), ("auto_approved", "sending"), ("executing", "sending"),
+                                        ("failed", "error"), ("refused", "error"), ("expired", "error"),
+                                        ("cancelled", "error"), ("executed", "error"), ("superseded", "error")])
+def test_a_finished_request_with_no_write_of_its_own_isnt_said_to_be_on_its_way(s, state, word):
+    s.types("add the dentist 3 to 4 today", DENTIST)
+    site, db = s.card()["site"], s.m.c.ledger.db
+    assert s.taps()["status"] == "sending"
+    db.execute("UPDATE proposals SET state=? WHERE id=(SELECT proposal_id FROM approvals WHERE nonce=?)", (state, nonce_of(site)))
+    db.execute("DELETE FROM calendar_changes")
+    kind = s.m.c.site_taps.kinds["change"]
+    assert kind._outcome(kind._row(nonce_of(site))).word == word
 
 
 DISCORD_ONLY = "On your site this card can't be answered: it has {}. Its buttons here in Discord work as ever."
@@ -752,7 +837,7 @@ def test_both_copies_of_an_event_are_in_its_line_and_go_with_one_tap(s):
     strings = s.card()["site"]["strings"]
     assert strings[0] == ('Change your calendar? Move "PT" on Wednesday, Nov 11 to 11:30 AM. Gmail calendar. One hour.')
     # The titles there are others, so the event it means has its line, and so has the copy that goes along.
-    assert strings[1] == 'The event as it is now: "PT - Example Clinic", Wednesday, Nov 11, 12:00 to 1:00 PM. Gmail calendar.'
+    assert strings[1] == 'The event as it is now: "PT \u2014 Example Clinic", Wednesday, Nov 11, 12:00 to 1:00 PM. Gmail calendar.'
     assert strings[2].startswith("The event as it is now: ") and strings[2].endswith("12:00 to 1:00 PM. Family calendar."), strings
     assert "Its block on your work calendar follows in a few minutes, where there is one." in strings
     assert s.taps()["status"] == "sending"
@@ -838,6 +923,72 @@ def test_a_write_the_signed_plan_doesnt_have_is_not_made_at_the_run(s, monkeypat
     assert s.hands(copy=s.last)["status"] == "error"
 
 
+@pytest.mark.parametrize("other", [lambda plan: plan[1:], lambda plan: plan[:-1], lambda plan: plan + plan[:1], lambda plan: []],
+                         ids=["one short", "another short", "one twice", "none"])
+def test_a_run_that_would_do_less_or_more_often_than_he_signed_does_nothing(s, monkeypatch, other):
+    s.types("PT moved to 11:30 today", PT)
+    real = site_change.plan_of
+    monkeypatch.setattr(site_change, "plan_of", lambda parts: other(real(parts)))
+    assert s.taps()["status"] == "sending"
+    s.turn(5)
+    assert not [x for x in s.m.gmail.log if x[0] == "change"]
+    assert s.hands(copy=s.last)["status"] == "error"
+
+
+def test_a_run_may_only_do_less_for_what_is_already_so_or_an_ended_copy():
+    from types import SimpleNamespace as Of
+    a, b = (["gmail", "g", "g"], ["family", "f", "f"])
+    step = lambda spec: Of(spec=spec)   # noqa: E731
+    found = lambda x: {"calendar": x[0], "series": x[1], "instance": x[2]}   # noqa: E731
+    offs = [{"fn": "gmail_remove", "found": [a]}, {"fn": "family_remove_one", "found": [b]}]
+    run = [Of(steps=[step({"fn": "gmail_remove", "found": [found(a)]})], already="", bound=[found(a)], change={})]
+    less = lambda kept, parts, skipped=False: site_change.unlike({"plan": offs, "bound": [], **kept}, parts, skipped)   # noqa: E731
+    assert less({}, run) and not less({}, run, True)
+    assert not less({"bound": [{**found(b), "ended": {"key": "k"}}]}, run)
+    assert less({"bound": [found(b)]}, run)
+    assert not less({}, run + [Of(steps=[], already="Already there", bound=[found(b)], change={})])
+    add = {"plan": [{"fn": "gmail_add", "c": LUNCH, "found": []}]}
+    there = lambda c: [Of(steps=[], already="Already there", bound=[], change={**c, "anyway": True})]   # noqa: E731
+    assert not less(add, there(LUNCH)) and less(add, there(DENTIST)) and less(add, [])
+
+
+def test_a_write_that_names_no_event_is_never_covered_by_the_lines():
+    bound = [{**ev(at(14), at(15), op="remove"), "series": "s", "instance": "i"}]
+    off = change("family", "remove", "Dentist", dates="2026-11-11")
+    w = {"fn": "family_remove_one", "found": [["family", "s", "i"]]}
+    site_change._covered(off, {"bound": bound, "plan": [w]}, HOME)
+    for plan in ([w, {**w, "found": []}], [], [{**w, "found": []}]):
+        with pytest.raises(site_change.Unshown, match="copy"):
+            site_change._covered(off, {"bound": bound, "plan": plan}, HOME)
+
+
+@pytest.mark.parametrize("order", [(DENTIST, LUNCH), (LUNCH, DENTIST)], ids=["first", "last"])
+def test_two_cards_of_one_message_each_give_their_own_reason(s, order):
+    from test_site_press import like_it
+    like_it(s.m, "Dentist", at(15).isoformat(), at(16).isoformat(), "dentist-own")
+    s.types("the dentist 3 to 4 today, and lunch", *order)
+    texts = [str(c["text"]) for c in s.m.link.cards.values()]
+    one, two = (next(t for t in texts if f'Add "{k}"' in t) for k in ("Dentist", "Lunch"))
+    assert "already at that time" in one and "already at that time" not in two and "typed this on your site" in two, texts
+
+
+def test_why_one_card_of_a_message_waits_is_never_said_of_the_other(s, monkeypatch):
+    from dataclasses import replace
+    cc = s.m.c.calendar_change
+    def own(real):
+        def read(*a, **kw):
+            got = real(*a, **kw)
+            dentist = any("Dentist" in json.dumps(x, default=str) for x in a if isinstance(x, dict) and "changes" in x)
+            return got and replace(got, held=["the dentist's own reason."] if dentist else [])
+        return read
+    for name in ("preview", "preview_quiet"):
+        monkeypatch.setattr(cc, name, own(getattr(cc, name)))
+    s.types("the dentist 3 to 4 today, and lunch", DENTIST, LUNCH)
+    texts = [str(c["text"]) for c in s.m.link.cards.values()]
+    one, two = (next(t for t in texts if f'Add "{k}"' in t) for k in ("Dentist", "Lunch"))
+    assert "the dentist's own reason" in one and "the dentist's own reason" not in two, texts
+
+
 def test_a_day_of_a_repeat_is_bound_to_its_series_and_its_original_start():
     day = {**ev(at(14), at(15), scope="occurrence"), "series": "s1", "instance": "20261111T190000Z",
            "recurrence": "20261111T190000Z"}
@@ -919,14 +1070,16 @@ def test_a_repeat_with_an_end_date_is_answered_in_discord_only(s):
     (("Shift", "03-12T20:00-05:00", "03-13T02:30-05:00"), ("Shift", "03-13T20:00-05:00", "03-14T02:30-05:00")),
     (("Feed", "11-06T01:30-04:00", "11-06T01:45-04:00"), ("Feed", "11-07T01:30-04:00", "11-07T01:45-04:00")),
 ], ids=["a time that isn't there", "two titles", "a shift that ends then", "a time that comes twice"])
-def test_a_card_with_a_part_that_wont_be_written_is_answered_in_discord(s, adds):
+def test_a_part_that_wont_be_written_is_said_by_itself_and_holds_no_other_back(s, adds):
     s.types("add it both nights", *[
         change("gmail", "add", title, dates="", start=f"2027-{a[:11]}:00{a[11:]}",
                end=f"2027-{b[:11]}:00{b[11:]}") for title, a, b in adds])
-    cards = s.m.link.cards
-    text = str(cards[max(cards)]["text"]).replace("\\", "")
-    assert not any("site" in c for c in cards.values()) and "a part that would be left as it is" in text, text
-    assert "not changed" in text and "3:30" not in text, text        # the App's own line for it stays
+    signed = [c["site"]["strings"] for c in s.m.link.cards.values() if "site" in c]
+    assert len(signed) == 1 and f'Add "{adds[0][0]}"' in signed[0][0], signed
+    assert "not changed" not in str(signed), signed
+    texts = [str(c["text"]) for c in s.m.link.cards.values()]
+    said = [t for t in texts if "Nothing changed" in t]
+    assert len(said) == 1 and "3:30" not in said[0], texts
 
 
 def test_the_same_add_twice_in_one_request_is_refused():

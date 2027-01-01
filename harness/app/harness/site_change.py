@@ -29,6 +29,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
+from collections import Counter
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 
@@ -43,6 +45,8 @@ GONE = "That tap wasn't taken: that card isn't open any more. A newer card under
 NOT_DONE = "That tap didn't go through and nothing changed. The card is still open."
 FAILED = ("That change didn't go through as asked, or your calendar doesn't show it. What came of it is said under your "
           "message, and nothing is written again by itself.")
+NOT_FIRST = "That tap wasn't taken: another tap on this card was being looked at, and it didn't go through."
+ENDED = "That change is closed. What came of it is said under your message."
 CHECKING = ("sending", "settling", "unverified", "lapsed")     # calendar_changes: written or being written, still read for
 HELD = "Not taken: that card is being answered from his site right now. Nothing more was done."
 UNSIGNED = ("Not taken: on his site this card is answered only with Do it or Not now under his message, which his "
@@ -58,7 +62,8 @@ UNDO_FAILED = ("That Undo didn't go through. What came of it is said under your 
 UNDO_STOPPED = "Changes are stopped, so nothing was undone. Undo is still open for when they are turned back on."
 UNDO_UNSIGNED = ("Not taken: on his site Undo works only under what came of his change, where his device signs it. Undo in "
                  "Discord works as ever. Nothing changed.")
-UNDO_FOR = "You can undo for 7 days unless the event has changed since."
+UNDO_FOR = ("If all of it goes through and can be put back, you can undo it from the receipt for 7 days, unless the event "
+            "has changed since.")
 IN_DISCORD = "Its buttons are on this message in Discord."
 END_MAX = 3000                    # characters of one entry his page takes (surface/shared/talk.ts ENTRY_TEXT_MAX)
 
@@ -101,6 +106,7 @@ WHY = {
     "copy": "something it would write that isn't in the lines above",
     "long": "more in it than your site can show at once",
     "part": "a part that would be left as it is",
+    "mark": "a quote mark or a hidden mark in a title or a place",
 }
 GUESTS = "Other people are invited to this one. I can help you write to them."      # his site changes none of these
 LINES_MAX, LINE_MAX = 40, 600      # what Cain's link takes of a card (surface/shared/talk.ts offerOf; a test ties them)
@@ -135,7 +141,8 @@ _DAYS = {"MO": "Monday", "TU": "Tuesday", "WE": "Wednesday", "TH": "Thursday", "
 # - a move is of one day, and its line, or the one event's line under it, leaves no doubt which event goes where;
 # - two events on one calendar are never said as one, nor one day of a repeat together with an event of its own;
 # - each line is of a part that will be written, and each part has its line (Preview.whole);
-# - a title or a place is one line inside its quotes: it can't read as more of the card.
+# - a title or a place is shown as it is, or not at all: one with a quote mark of its own could read as more of the card,
+#   and one with a mark that can't be seen could pass for another (_plain).
 _NUMBERS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
 HEAD = "Change your calendar? "            # how a change card's first line starts (render.change_card)
 
@@ -176,9 +183,17 @@ def _hour(at) -> str:
         + (f" {at:%Z}" if _twice(at) else "")
 
 
+_QUOTES = '"\u201c\u201d\u201e\u201f\u00ab\u00bb\u2033\u2036\uff02'
+_UNSEEN = "\u034f\u115f\u1160\u2800\u3164\uffa0"          # drawn as nothing, though no control or format character
+
+
 def _plain(text) -> str:
-    """A title or a place on one line, its own double quotes made single."""
-    return re.sub('["\u201c\u201d]', "'", " ".join(str(text).split()))
+    """A title or a place on one line, every other character its own. Unshown when it has one that would end its quotes
+    or that can't be seen (the joiner inside an emoji aside)."""
+    line = " ".join(str(text).split())
+    if any(x in _QUOTES or x in _UNSEEN or x != "\u200d" and unicodedata.category(x) in ("Cc", "Cf", "Cs") for x in line):
+        raise Unshown("mark")
+    return line
 
 
 def _hours(a, b) -> str:
@@ -247,7 +262,7 @@ def _at(start, end, today: date) -> str:
 
 
 def _place(b: dict) -> str:
-    return _plain((b.get("print") or {}).get("location") or "")
+    return str((b.get("print") or {}).get("location") or "")
 
 
 def _written(c: dict, tz) -> list[str]:
@@ -330,8 +345,8 @@ def _one(c: dict, tz, today: date, bound: list[dict] = ()) -> tuple[str, list[di
             f"Add {name} from {_day(start, today)}" + ("" if whole else f", {_hour(start)}")
             + f" to {_day(end, today)}, {_hour(end)}.")
     else:
-        if not whole and (start.utcoffset() != end.utcoffset() or _twice(start)):
-            raise Unshown("time")                 # it starts on a clock-change night: later ones have other hours
+        if not whole and (start.utcoffset() != end.utcoffset() or _twice(start) or _twice(end)):
+            raise Unshown("time")                 # it starts or ends on a clock-change night: later ones have other hours
         every = c.get("every") or "1"
         text = (f"Add {name} every {'week' if every == '1' else every + ' weeks'} on "
                 f"{_and([_DAYS.get(d, d) for d in c['days'].split(',')])}, {hours}, from {_day(start, today)} on, "
@@ -341,7 +356,7 @@ def _one(c: dict, tz, today: date, bound: list[dict] = ()) -> tuple[str, list[di
                                      f"It ends {'the next day' if nights == 1 else f'{nights} days later'}."]
     more += [_REST.format("that day" if len(days) == 1 else "those days")] if _of_repeat(mine) else []
     more += [f"At {_plain(c['location'])}."] if c.get("location") else []
-    more += [f"It is at {x}." for x in sorted({_place(b) for b in mine} - {""})]
+    more += [f"It is at {_plain(x)}." for x in sorted({_place(b) for b in mine} - {""})]
     more += _written(c, tz)
     left = [k for k in FIELDS if c.get(k) and k not in says | {"op", "title", "calendar", "location"}]
     more += ["As written: " + "; ".join(f"{k} {_plain(c[k])}" for k in left) + "."] if left else []
@@ -359,7 +374,7 @@ def _of_repeat(bound: list[dict]) -> bool:
 
 def _event(b: dict, calendars: list[str], tz, today: date) -> str:
     return (f'The event as it is now: "{_plain(b.get("title"))}", {_at(*_times(b, tz), today)}. {_on(calendars)}'
-            + (f" {_REST.format('that day')}" if _of_repeat([b]) else "") + (f" It is at {_place(b)}." if _place(b) else ""))
+            + (f" {_REST.format('that day')}" if _of_repeat([b]) else "") + (f" It is at {_plain(_place(b))}." if _place(b) else ""))
 
 
 # What an event is bound as (calendar_change._bound_of), for a change that goes by another name.
@@ -367,8 +382,9 @@ _BOUND_AS = {"remove_runs": "remove", "end_series": "end"}
 
 
 def _found(c: dict, bound: list[dict], tz) -> bool:
-    """Whether a change has its events: one at least, and for a removal one on each of its days."""
-    spans = [(_day_of(a), _day_of(z) - timedelta(days=not isinstance(z, datetime))) for a, z in
+    """Whether a change has its events: one at least, and for a removal one on each of its days. One with hours is on
+    the day it starts, whatever day it ends; one of whole days is on each of them."""
+    spans = [(_day_of(a), _day_of(a) if isinstance(a, datetime) else z - timedelta(days=1)) for a, z in
              (_times(b, tz) for b in bound)]
     return bool(spans) and (c["op"] != "remove" or all(
         any(a <= date.fromisoformat(d) <= z for a, z in spans) for d in c["dates"].split(",") if d))
@@ -394,6 +410,10 @@ def said(changes: list[dict], bound: list[dict], tz, today: date) -> list[str]:
                 raise Unshown("event")
     if bare.count("move") > 1:                   # their events stand in lines under them: which goes where isn't said
         raise Unshown("event")
+    # Two he can't tell apart, each looked at on its own calendar: paired with a copy, one of them would read as another.
+    own = [_event(b, [str(b.get("calendar"))], tz, today) for b in bound]
+    if len(set(own)) != len(own):
+        raise Unshown("event")
     # An event and its copy on the other calendar are one line; two on one calendar never are.
     rest: list[tuple[tuple, list[dict]]] = []
     for b in left:
@@ -404,7 +424,7 @@ def said(changes: list[dict], bound: list[dict], tz, today: date) -> list[str]:
         else:
             same.append(b)
     out += [_event(bs[0], [str(b.get("calendar")) for b in bs], tz, today) for _, bs in rest]
-    if len(set(out)) != len(out):                # two he can't tell apart
+    if len(set(out)) != len(out):                # nor two changes
         raise Unshown("event")
     return out
 
@@ -416,6 +436,25 @@ def plan_of(parts) -> list[dict]:
              **({"c": {k: v for k, v in s.spec["c"].items() if k != "anyway"}} if "c" in s.spec else {}),
              "found": [[f["calendar"], f["series"], f["instance"]] for f in s.spec.get("found", [])]}
             for p in parts for s in p.steps]
+
+
+def unlike(kept: dict, parts, skipped: bool) -> str:
+    """How the run's writes differ from the plan his device signed, each counted; "" when they don't. Fewer are the
+    same only for a part that is now as he asked for it, for an ended event's copy (its own step checks it), and when a
+    Go ahead left parts out (`skipped`)."""
+    def count(plan) -> Counter:
+        return Counter(json.dumps(w, sort_keys=True) for w in plan)
+    signed, now = count(kept["plan"]), count(plan_of(parts))
+    if now - signed:
+        return "it would now write something that card didn't say."
+    there = [p for p in parts if p.already]
+    fine = [[b.get("calendar"), b.get("series"), b.get("instance")] for b in
+            [b for b in kept.get("bound") or [] if b.get("ended")] + [b for p in there for b in p.bound]]
+    adds = [{k: v for k, v in p.change.items() if k != "anyway"} for p in there]
+    gone = [json.loads(w) for w in signed - now]
+    if skipped or all(w["found"] and all(x in fine for x in w["found"]) or "c" in w and w["c"] in adds for w in gone):
+        return ""
+    return "it wouldn't do all that card said any more."
 
 
 # The writes his site may offer, by the change they are for, with all each may say (plan_of). Any other: no button.
@@ -445,7 +484,7 @@ def _covered(c: dict, kept: dict, tz) -> None:
         fine = [w.get("c") for w in plan] == [c] and plan[0]["fn"] == f"{c['calendar']}_add" and not plan[0]["found"]
     else:
         named = [[b.get("calendar"), b.get("series"), b.get("instance")] for b in bound]
-        fine = bound and sorted((x for w in plan for x in w["found"]), key=str) == sorted(named, key=str) and all(
+        fine = bound and all(w["found"] for w in plan) and sorted((x for w in plan for x in w["found"]), key=str) == sorted(named, key=str) and all(
             w["fn"].startswith(f"{x[0]}_") for w in plan for x in w["found"]) and all(
             _moment(_when(w.get(k), tz)) == _moment(_when(c.get(k), tz)) for w in plan for k in ("start", "end") if c["op"] == "move")
     if not fine:
@@ -538,6 +577,7 @@ def _named(lines: Callable[[list[dict], list[dict]], list[str]], changes: list[d
         text = " ".join(lines(changes, bound))
     return render.family_text(render.defang(render.no_dashes(text)))
 
+
 def offer(ledger, text: str, buttons, tz) -> dict | str | None:
     """For a card as it goes out: what his site shows for it, or None when it is no card of a change typed there: the
     card's lines as sent, all the write rests on that they don't already say to the letter (_exact), and the answers as
@@ -556,8 +596,10 @@ def offer(ledger, text: str, buttons, tz) -> dict | str | None:
                 return None
             lines = [line.strip() for line in render.plain(text).splitlines() if line.strip()]
             try:
-                plain = [render.no_dashes(x) for x in _exact(ledger, a, tz)]     # a long dash is a hyphen in all he is shown
-                strings = _fits(lines + [x for x in plain if x not in lines and HEAD + x not in lines]
+                exact = _exact(ledger, a, tz)        # a long dash is a hyphen in Discord; what he signs has it as it is
+                own = {render.no_dashes(x): x for x in exact}
+                lines = [h + own.get(x[len(h):], x[len(h):]) for x in lines for h in [HEAD if x.startswith(HEAD) else ""]]
+                strings = _fits(lines + [x for x in exact if x not in lines and HEAD + x not in lines]
                                 + ["Answers: " + " / ".join(str(x[0]) for x in row)])
             except Unshown as e:
                 return unshown_line(_why(e))
@@ -611,11 +653,11 @@ def _put_back(c: dict, bound: list[dict], tz, today: date) -> list[str]:
         return [f'Take "{_plain(c["title"])}" off {_at(start, end, today)}. {_on([c["calendar"]])}']
     same: dict[tuple, tuple[tuple, list[str]]] = {}
     for b in bound:
-        on = same.setdefault((_plain(b.get("title")), *_moments(b, tz)), (_times(b, tz), []))[1]
+        on = same.setdefault((b.get("title"), *_moments(b, tz)), (_times(b, tz), []))[1]
         if b["calendar"] in on:              # two he couldn't tell apart: never one line
             raise Unshown("event")
         on.append(b["calendar"])
-    return [f'Put "{title}" back to {_at(*times, today)}. {_on(on)}' for (title, *_), (times, on) in same.items()]
+    return [f'Put "{_plain(title)}" back to {_at(*times, today)}. {_on(on)}' for (title, *_), (times, on) in same.items()]
 
 
 def _undo_offer(ledger, text: str, label: str, nonce: str, tz) -> dict | None:
@@ -630,9 +672,9 @@ def _undo_offer(ledger, text: str, label: str, nonce: str, tz) -> dict | None:
     at = datetime.fromisoformat(a["consumed_at"]).astimezone(tz)
     lines = [line.strip() for line in render.plain(text).splitlines() if line.strip()]
     try:
-        strings = _fits([render.no_dashes(x) for x in _put_back(changes[0], kept.get("bound") or [], tz, today)]
+        strings = _fits(_put_back(changes[0], kept.get("bound") or [], tz, today)
                         + _follows(changes, kept.get("bound") or []) + lines
-                        + [f"The change was: {render.no_dashes(x)}" for x in _exact(ledger, a, tz)] + [
+                        + [f"The change was: {x}" for x in _exact(ledger, a, tz)] + [
                             f"You said yes to it on {_day(at, today)}, at {_hour(at.replace(second=0))}.",
                             "If any of it was changed since, all of it is left as it is.",
                             f"Answers: {label}"])
@@ -660,7 +702,7 @@ def end_said(ledger, got: dict, text: str, buttons, site, tz) -> dict:
     lines = [line.strip() for line in render.plain(text).splitlines() if line.strip()]
     if got["again"]:
         try:
-            lines += [f"The change was: {render.no_dashes(x)}" for x in _exact(ledger, _open(ledger.db, got["id"], ledger.now()), tz)]
+            lines += [f"The change was: {x}" for x in _exact(ledger, _open(ledger.db, got["id"], ledger.now()), tz)]
         except Unshown:
             pass
     if buttons and not site:
@@ -762,14 +804,24 @@ class Change:
         a, strings = self._card(tap.id)
         return self._outcome(a) if a is not None and digest(strings) == tap.shown else None
 
+    def idle(self, tap: Tap) -> Word | None:
+        """For a tap told "sending" because another one held the card: what it hears once that one left it unused. None
+        while it is held, and when it was answered (came)."""
+        nonce = _parts(tap.id)[0]
+        a = self._row(nonce)
+        if a is None or a["consumed_at"] is not None or _held(self.ledger, nonce):
+            return None
+        return Word("refused", f"{NOT_FIRST} {self.open_still}") if self._is_live(a) else Word("nothing", self.gone)
+
     def _outcome(self, a) -> Word | None:
         if a["consumed_at"] is None or a["outcome"] not in ANSWERS.values():
             return None
         if a["outcome"] == "decline":
             return Word("declined")
         row = self.ledger.db.execute("SELECT state, undo_state FROM calendar_changes WHERE proposal_id=?", (a["id"],)).fetchone()
-        if row is None:
-            return Word("error", FAILED) if a["state"] in ("expired", "cancelled", "refused", "failed") else Word("sending")
+        if row is None:                      # the run hasn't begun, or it ended without a write of its own to follow
+            return Word("sending") if a["state"] in ("approved", "auto_approved", "executing") else Word(
+                "error", FAILED if a["state"] in ("expired", "cancelled", "refused", "failed") else ENDED)
         if row["state"] in ("done", "landed_late"):
             return Word("undone" if row["undo_state"] == "undone" else "done")
         return Word("sending") if row["state"] in CHECKING else Word("error", FAILED)
@@ -786,8 +838,8 @@ class Change:
             "WHERE substr(meta.value, 1, instr(meta.value, ' ') - 1) < ?",
             (f"site_change_held:{nonce}", f"{now.isoformat()} {tap.device}:{tap.nonce}",
              (now - HOLD).isoformat())).rowcount == 1
-        if not took:
-            return Word("nothing", self.gone)
+        if not took:                         # another tap holds it, and what comes of that one isn't known yet
+            return Word("sending")
         if tap.answer == "not":
             return ""
         changes, kept = _kept(self.ledger, a)
@@ -819,8 +871,12 @@ class Change:
             self._acting.discard(tap.nonce)
             self._give_back(tap)
         if got == "ok":
-            return self._taken(self._row(_parts(tap.id)[0]), tap) or Word("sending" if tap.answer == "do" else "declined")
-        return Word("refused", f"That tap wasn't taken: {render.plain(said) or 'the card turned it down'}")
+            a = self._row(_parts(tap.id)[0])
+            return self._taken(a, tap) or (Word("declined") if tap.answer == "not" else
+                                           a is not None and self._outcome(a) or Word("sending"))
+        why = (render.plain(said) or "the card turned it down").rstrip(".")
+        return Word("refused", f"That tap wasn't taken: {why}."
+                    + (f" {self.open_still}" if self._is_live(self._row(_parts(tap.id)[0])) else ""))
 
     def found(self, tap: Tap) -> Word | None:
         """A tap claimed before a stop: sure at once, from the records. His answer and the request's approval are one

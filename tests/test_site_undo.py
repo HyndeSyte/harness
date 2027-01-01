@@ -92,7 +92,7 @@ def test_undo_in_discord_and_on_his_site_come_to_one_undo_both_ways_round(s, mon
     out = s.m.tap("Undo")
     assert (out["press"], out["said"]) == ("refused", site_change.HELD), out
     with s.m.c.ledger.tx() as db:
-        assert kind.claim(second, db) == site_taps.Word("nothing", site_change.UNDO_GONE)
+        assert kind.claim(second, db) == site_taps.Word("sending")
     assert kind.act(first, lambda: "") == site_taps.Word("sending")
     later(s, 2)
     assert not s.events() and len(sent) == 1
@@ -133,7 +133,7 @@ def test_an_event_and_its_copy_go_back_together_with_a_line_for_each(s, monkeypa
     id = done(s, PT)
     assert s.m.gmail_times(PT_ID) == ("11:30", "12:30")
     strings = ends(s, id)[-1][1]["strings"]
-    assert strings[0] == 'Put "PT - Example Clinic" back to Wednesday, Nov 11, 12:00 to 1:00 PM. Gmail calendar.'
+    assert strings[0] == 'Put "PT \u2014 Example Clinic" back to Wednesday, Nov 11, 12:00 to 1:00 PM. Gmail calendar.'
     assert strings[1].startswith('Put "') and strings[1].endswith("12:00 to 1:00 PM. Family calendar."), strings
     assert strings[2] == "Its block on your work calendar follows in a few minutes, where there is one."
     sent = writes(s, monkeypatch)
@@ -200,9 +200,11 @@ def test_undo_keeps_events_apart_and_says_the_night_the_clocks_change_as_it_is()
         say(off, b("gmail", first, end), b("gmail", first, end))
     # A title can't close its quotes and read as more of the card.
     odd = 'A" back to noon.\nPut "B'
-    assert say(off, b("gmail", second, end, odd))[0].startswith("""Put "A' back to noon. Put 'B" back to """)
     add = {"op": "add", "calendar": "gmail", "title": odd, "start": "2026-11-12", "end": "2026-11-12"}
-    assert say(add) == ["""Take "A' back to noon. Put 'B" off Thursday, Nov 12, all day. Gmail calendar."""]
+    for c, bound in ((off, [b("gmail", second, end, odd)]), (add, [])):
+        with pytest.raises(site_change.Unshown, match="mark"):
+            say(c, *bound)
+    assert say({**add, "title": "A\nB \u2014 C"}) == ['Take "A B \u2014 C" off Thursday, Nov 12, all day. Gmail calendar.']
 
 
 def back_otherwise(s, uid, **fields):
@@ -375,6 +377,14 @@ def test_undo_is_offered_only_when_every_write_of_it_can_be_put_back(s):
         db.execute("UPDATE calendar_changes SET undo_state='open'")
         db.execute("UPDATE proposals SET params_json=? WHERE id=?", (json.dumps({"changes": [PT, PT]}), pid))
     assert not site_change.undoable(led, pid)                                      # wider than one change on one day
+
+
+def test_an_undo_taken_with_no_word_of_its_own_is_never_called_declined(s):
+    id = done(s, DENTIST)
+    kind = s.m.c.site_taps.kinds["undo"]
+    press, kind.press = kind.press, lambda p: ("ok", "")
+    assert undo(s, id)["status"] == "sending"
+    kind.press = press
 
 
 def test_an_unsigned_press_from_his_site_on_undo_is_refused_and_discord_works(s):
