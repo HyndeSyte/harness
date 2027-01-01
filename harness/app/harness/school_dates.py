@@ -395,9 +395,11 @@ _ANOTHER = re.compile(rf"(?i)(?:(?<![\w.])\d{{1,2}}(?:st|nd|rd|th)\b|\b(?:the|{_
                       r"\bnext year\b|\bthat week(?:end)?\b|\b(?:\d+|two|three|four|five|six|ten) (?:days|weeks) on\b|\bhours later\b|"
                       r"(?<![\d.])\d{1,2}\.(?:0?[1-9]|1[0-2])\.(?!\d)|"
                       r"\bon (?:halloween|thanksgiving|christmas|new year|election day)")
-# In a sentence that lists days: one more after a date or a day, by what joins it, and a day with no month ("the 4th").
-_MORE = re.compile(rf"(?i)(,? ?(?:(?:and|or|to|through|thru|until|till?)\b|[&/\u2013\u2014-])|,) ?(?:the )?(?={_NUM})(\d{{1,2}})(?:st|nd|rd|th)?\b")
-_NTH = re.compile(r"(?i)(?<![\w./:-])(\d{1,2})(?:st|nd|rd|th)\b(?!,?[ -](?:grade|floor|annual|time|period|place|half|quarter|semester|street|avenue)\b)")
+# In a sentence that lists days: any number that could be one, its month left out ("12", "the 4th"), and what may stand before it
+# when it goes on from the day before it. Anything else there is a doubt.
+_BARE = re.compile(r"(?i)(?<![\w$.:#/])(\d{1,2})(?:(st|nd|rd|th)\b(?!,?[ -](?:grade|floor|annual|time|period|place|half|quarter|semester|"
+                   r"street|avenue)\b)|(?![\w:%]|[./]\d| ?-?(?:hour|minute|percent)))")
+_GOES_ON = re.compile(r"(?i)[\s,&()]*(?:and\b)?[\s,&()]*(?:on\b)?\s*(?:the\b)?\s*")
 _JOINED = re.compile(r"(?i)\0(?:(?:, ?| )(?:(?:and|&) )?(?:on )?(?:the )?\0)+")
 _RANGE = re.compile(r"(?i)\0,? ?(?:\b(?:or|to|through|thru|until|till?)\b|[/\u2013\u2014-]) ?(?:on )?(?:the )?\0|\b(?:between|from) (?:the )?\0")
 _HABIT = re.compile(r"(?i)\b(?:every )?(mon|tues|wednes|thurs|fri|satur|sun)days\b|\bevery (mon|tues|wednes|thurs|fri|satur|sun)day\b")
@@ -467,7 +469,7 @@ def _settled(text: str, parts: list, at: tuple[int, int], sent: datetime, f, fou
     on = _one_day(text[start:end], sent, f.day)
     if on is None and again and first == last:                   # a class: its sentence may list more of the email's dates
         days, sure = _listed(text[start:end], sent, found)
-        on = [(x, y) for x, y, day, _ in days if day == f.day] if sure else None
+        on = sure and [(x, y) for x, y, day, _ in days if day == f.day] or None
     if on is None:
         return None
     if not on and any(w["weekday"] for w in mail_gate._SPOKEN.finditer(text[start:end])):       # which week's, one above may say
@@ -535,44 +537,68 @@ def _one_day(text: str, sent: datetime, day: date) -> list | None:
 
 
 def _listed(text: str, sent: datetime, found) -> tuple[list, bool]:
-    """The days a sentence gives as dates or as more of a list of them ("Nov 5, 12 and 19", "the 4th and 11th"), but those gone
-    by: from where to where, which day it is, None when code can't tell, and how to say it. And whether they're all it gives, each
-    one of those found: not with a range, a choice, a day in words, or a weekday or a year that doesn't fit."""
+    """The days a sentence gives as dates or as more of a list of them ("Nov 5, 12 and 19", "the 4th and 11th"): from where to
+    where, which day it is, None when code can't tell, and how to say it. And whether they're all it gives, each one of those found
+    or gone by: not with a range, a choice, a day in words, a weekday or a year that doesn't fit, a second start time, or any
+    other number that could be a day."""
     first, days, bare, sure = sent.date(), {x.day for x in found}, list(text), True
     dates, _, _ = _blank(text)
-    months, out, took = {x[:3].lower() for x in re.findall(rf"(?i)\b{_MONTH}", text)}, [], []
+    months, out, loose = {x[:3].lower() for x in re.findall(rf"(?i)\b{_MONTH}", text)}, [], []
 
-    def put(a: int, b: int, day: date | None) -> None:
+    def put(a: int, b: int, day: date | None, to=None) -> None:
         nonlocal sure
-        took.append((a, b))
         bare[a:b] = ["\0"] + [""] * (b - a - 1)
-        if day in days or day is None or day > first:
-            sure = sure and day in days
-            out.append((a, b, day, _day(str(day)) if day else f"the {text[a:b]}"))
+        sure = sure and (day in days or day is not None and day <= first)
+        (out if to is None else to).append((a, b, day, _day(str(day)) if day else f"the {text[a:b]}"))
 
     def dated(year: int, month: int, n: int) -> date | None:
         try:
             return date(year, month, n)
         except ValueError:
             return None
-    for h in dates:
-        word, year = h[2] or h[5], h[8] or h[9]
-        month, n = _MONTHS.index(word.lower()[:3]) + 1 if word else int(h[6]), int(h[3] or h[4] or h[7])
-        # With no year it's the first that isn't long gone by.
-        day = next((d for y in ([2000 + int(year)] if year else [first.year - 1, first.year, first.year + 1])
-                    if (d := dated(y, month, n)) and (year or d > first - timedelta(days=60))), None)
-        sure = sure and not (day and (h[1] and h[1][:3].title() != f"{day:%a}" or day - first > FAR and not year))
-        put(max(h.start(2), h.start(4), h.start(6)), h.end(), day)
-        bare[h.start():took[-1][0]] = [""] * (took[-1][0] - h.start())
-        at = h.end()
-        while (more := _MORE.match(text, at)) and not any(x.start() <= more.start(2) < x.end() for x in dates):
-            sure = sure and more[1].strip(" ,").lower() in ("", "and", "&")
-            put(more.start(2), more.end(), day and dated(day.year, day.month, int(more[2])))
-            at = more.end()
-    for h in _NTH.finditer(text):
-        if not any(a < h.end() and h.start() < b for a, b in took):
-            fits = [d for d in days if d.day == int(h[1]) and d - first <= FAR and (not months or f"{d:%b}".lower() in months)]
-            put(*h.span(), fits[0] if len(fits) == 1 else None)
+    # Times, rooms and grades are no days. "3-4 PM" is one start, and so is its 3, but not in "5 and 12 - 3 PM".
+    plain, starts = list(text), set()
+    for c in _CLOCK.finditer(text):
+        to = re.search(rf"(?i)(?<![\w:/])(?:(\d{{1,2}})|[\d:]+ ?(?:[ap]m)?|noon)\s?{_TO}\s?$", text[:c.start()])
+        led = to and to[1] and int(to[1]) < 13 and not re.search(r"(?i)(?:\band|&)\s*$", text[:to.start()])
+        if led or not to:
+            starts.add(re.sub(r"\s|:00", "", (to[1] if led else c[0]).lower()))
+        a = to.start() if led else c.start()
+        plain[a:c.end()] = " " * (c.end() - a)
+    for h in _GRADES.finditer(text):                            # "Room 5 & 12" may go on with a day
+        a, b = h.start(), h.start() + len(h[0].split("&")[0])
+        plain[a:b] = " " * (b - a)
+    plain = "".join(plain)
+    spans = [h.span() for h in dates] + [h.span() for h in re.finditer(r"(?<!\d)20\d\d-\d\d-\d\d(?!\d)", text)]
+    more = [h for h in _BARE.finditer(plain) if 0 < int(h[1]) < 32 and not any(a < h.end() and h.start() < b for a, b in spans)]
+    day_first, last = any(h[4] for h in dates), None            # the day before: where it ends, which it is, its number
+    for h in sorted(dates + more, key=lambda x: x.start()):
+        if h in dates:
+            word, year = h[2] or h[5], h[8] or h[9]
+            month, n = _MONTHS.index(word.lower()[:3]) + 1 if word else int(h[6]), int(h[3] or h[4] or h[7])
+            # With no year it's the first that isn't long gone by.
+            day = next((d for y in ([2000 + int(year)] if year else [first.year - 1, first.year, first.year + 1])
+                        if (d := dated(y, month, n)) and (year or d > first - timedelta(days=60))), None)
+            sure = sure and not (day and (h[1] and h[1][:3].title() != f"{day:%a}" or day - first > FAR and not year))
+            at = max(h.start(2), h.start(4), h.start(6))
+            put(at, h.end(), day)
+            bare[h.start():at] = [""] * (at - h.start())
+            last = h.end(), day, n
+            continue
+        n, on = int(h[1]), last and _GOES_ON.fullmatch(plain[last[0]:h.start()])
+        if last and dates and not day_first and (on or not h[2]):
+            # It has the month of the day before, but after a higher number no known one.
+            day = dated(last[1].year, last[1].month, n) if last[1] and n > last[2] else None
+            day = day if on or day in days else None
+        else:
+            fits = [d for d in days if d.day == n and d - first <= FAR and (not months or f"{d:%b}".lower() in months)]
+            day = fits[0] if len(fits) == 1 else None
+        sure = sure and bool(on or h[2] or not last)
+        put(*h.span(), day, None if on or h[2] or day else loose)
+        last = h.end(), day, n
+    if len({x[3] for x in out}) > 1:                            # beside one day it may be a count ("Nov 5 for 12 children")
+        out += loose
+    sure = sure and len(starts) < 2
     # A habit is no day of its own, but each day has to be on it.
     habit = {(x or y)[:3].title() for x, y in _HABIT.findall(text)}
     rest = _JOINED.sub("\0", _HABIT.sub("", "".join(bare)))
@@ -584,11 +610,12 @@ def _listed(text: str, sent: datetime, found) -> tuple[list, bool]:
 def together(m, answers: list) -> list:
     """An email's dates with what judged made of each, as (date, None or a date), once each sentence that gives several days is
     taken as a whole. They're left off only when each of its days is an ordinary class by both readers. Else those of its dates
-    that don't go on by themselves are one card (SchoolDates._ask_listed), which names every day in the sentence."""
+    that don't go on by themselves are one card (SchoolDates._ask_listed). Either way every day in the sentence is named."""
     text, parts = _read(m)
     found, out = [f for f, _ in answers], list(answers)
-    lists = [_listed(text[a:b], m.sent, found) for a, b in parts]
-    said = [{x[2] for x in days} for days, _ in lists]
+    lists, past = [_listed(text[a:b], m.sent, found) for a, b in parts], {}
+    gone = [{x[2] for x in days if x[2] and x[2] <= m.sent.date()} - {f.day for f in found} for days, _ in lists]
+    said = [{x[2] for x in days} - gone[i] for i, (days, _) in enumerate(lists)]
 
     def of(i: int, f) -> bool:
         """Whether a date is one of this sentence's: it gives the day, or a range around it, and names it, or no other does."""
@@ -610,7 +637,9 @@ def together(m, answers: list) -> list:
             for k in mine:
                 out[k] = found[k], replace(found[k], direct=False, listed_with=(i, *more))
             again = True
-    return out
+    for i, days in enumerate(gone):                    # a day gone by is no doubt, but it's named with those left off
+        past |= {day: f for day in days for f, got in out if got is None and of(i, f)}
+    return out + [(replace(f, day=day), None) for day, f in past.items()]
 
 
 def _against(m, f, a: dict, found) -> tuple[str, str]:
