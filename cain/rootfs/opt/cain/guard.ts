@@ -4,7 +4,8 @@
 // Build hook (hooks/remote-trigger.ts, for every Build run) both call it.
 //
 // Every brief and every Build or Ship run carries one label: core (Cain answering, the calendar,
-// reminders, the morning message), commitment (the owner's course first), necessary-fix (something
+// reminders, the morning message, and since Nov 28, 2026, by the owner's decision (the record's rule R-019), work on
+// his own page: its builds, reviews, fixes and deploy), commitment (the owner's course first), necessary-fix (something
 // broken now) or other. A missing label is "other". The first three pass. "other" is refused while
 // either reading is below the reserve floor (the App's option `usage_reserve_percent`, default 25):
 //   - the plan: the week's allowance left (plan-usage.ts). Unknown, or read more than 2 hours ago,
@@ -79,7 +80,7 @@ export type Verdict = { ok: true } | { ok: false; floor: string; why: string; lo
 // Each seat's share of its monthly cap left, from the spend file and the runner's caps. A seat whose
 // cap is 0 is off and spends nothing, so it isn't counted. A month or seat not in the file yet has spent nothing; one that
 // is there and isn't as the runner writes it (null, a list, text for a number) is an unknown share, null.
-const isRow = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+export const isRow = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 function shareLeft(ledger: any, month: string, seat: string, cap: number): number | null {
   const m = ledger[month] === undefined ? {} : ledger[month], row = isRow(m) && m[seat] === undefined ? { usd: 0, runs: 0 } : m?.[seat];
   const used = isRow(row) ? row[seat === "openai" ? "runs" : "usd"] : null;
