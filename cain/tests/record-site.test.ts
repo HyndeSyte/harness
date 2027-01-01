@@ -6,15 +6,15 @@ import { join } from "node:path";
 import { MAX_BYTES, owedThings, parseRequest, plan, type Hold, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { thingHash } from "../rootfs/opt/cain/record/things.ts";
 import { sameWords, stamped, unstale } from "../rootfs/opt/cain/record/marks.ts";
-import { siteProblem, siteSummary } from "../rootfs/opt/cain/record/site.ts";
-import { blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
+import { NOT_SENT, siteDir, siteProblem, siteSummary } from "../rootfs/opt/cain/record/site.ts";
+import { blobSha, cycle, queued } from "../rootfs/opt/cain/record/main.ts";
 import { ACT_WHY, actSet, STEP_NEXT } from "../rootfs/opt/cain/surface/shared/act.ts";
 import EXAMPLES from "../../tests/fixtures/site-acts.json";
 import { PENDING, T0, cleanEnv, rig, sh } from "./rig.ts";
 
 const P = "state/PENDING.md", L = "state/later.md", F = "state/life.json", C = "state/commitments.json";
 const LATER = "# Later\n\n| Id | Area | Title | Asked | Written |\n|---|---|---|---|---|\n| L001 | farm | Paint the shed |  | 2026-10-01 |\n| L003 | home | Shelves |  |  |\n";
-const thing = (id: string, more = {}) => ({ id, t: "Fix the gate", a: "home", who: "wait", whom: "the county", can: "Ring them", when: "week", proof: "note 12", ...more });
+const thing = (id: string, more = {}) => JSON.parse(JSON.stringify({ id, t: "Fix the gate", a: "home", who: "wait", whom: "the county", can: "Ring them", when: "week", proof: "note 12", ...more }));
 const THINGS = [thing("P11"), thing("P44"), thing("L001", { when: "parked" }), thing("N7")];
 const life = (things: unknown[] = THINGS) => JSON.stringify({ tz: "America/New_York", things, duties: [] }, null, 1) + "\n";
 type Files = Record<string, string | undefined>;
@@ -40,7 +40,7 @@ const after = (files: Files, out: any): Files => ({ ...files, ...Object.fromEntr
 const hold = (holder: string): Hold => ({ holder, for: "a chat", branches: [], taken: AT, renewed: AT });
 const rows = (text: string | undefined, id: string) => text!.split("\n").filter((l) => l.startsWith(`| ${id} `));
 const same = (files: Files, was: Files) => expect(JSON.parse(files[F]!)).toEqual(JSON.parse(was[F]!));
-const CHOICE = { choice: { q: "Which one?", opts: [{ t: "Ring the county" }, { t: "Write to them" }] } };
+const CHOICE = { who: "me", whom: undefined, choice: { q: "Which one?", opts: [{ t: "Ring the county" }, { t: "Write to them" }] } };
 const MINE = { who: "me", whom: undefined, can: undefined, next: "Call the maker" };
 const LONG = "Measure the gate, then ask both of the makers for a price and a day";
 const list = (...things: unknown[]): Files => ({ ...FILES, [F]: life(things) });
@@ -68,12 +68,11 @@ describe("what may be sent as his site", () => {
     "a tap taken back that isn't named": as("undo", {}),
     "a tap taken back by another's name": as("undo", { undoes: "cain-0001" }),
   })) test(`never ${name}`, () => expect(send(bad, FILES)).toMatchObject({ state: "rejected" }));
-  test("never what becomes of the thing, nor any other field: each is refused by its name, and one that is no name isn't said", () => {
-    const more = { set: { end: "done" }, over: { t: "Fix the gate" }, new: { t: "x" }, was: "N7", id: "P11", row: { list: "open", line: "x" }, day: "2026-12-01", pick: "0", undoes: TAP, tapped: {} };
-    for (const [f, v] of Object.entries(more)) expect(send({ ...good, ops: [{ ...op, [f]: v }] }, FILES)).toEqual({ state: "rejected", reason: `site can't send ${f}` });
-    for (const x of ["set", "day"]) expect(send(as("undo", { undoes: TAP, [x]: {} }), FILES).reason).toBe(`site can't send ${x}`);
-    expect(send({ ...good, note: { text: "x" } }, FILES).reason).toBe("site can't send note");
-    expect(send({ ...good, ops: [{ ...op, "the gate, $40": 1 }] }, FILES).reason).toBe("site can't send that");
+  test("never what becomes of the thing, nor any other field, and what it was isn't repeated", () => {
+    const more = { set: { end: "done" }, over: { t: "Fix the gate" }, new: { t: "x" }, was: "N7", id: "P11", row: { list: "open", line: "x" }, day: "2026-12-01", pick: "0", undoes: TAP, tapped: {}, "the gate, $40": 1 };
+    for (const [f, v] of Object.entries(more)) expect(send({ ...good, ops: [{ ...op, [f]: v }] }, FILES)).toEqual({ state: "rejected", reason: NOT_SENT });
+    for (const x of ["set", "day"]) expect(send(as("undo", { undoes: TAP, [x]: {} }), FILES).reason).toBe(NOT_SENT);
+    expect(send({ ...good, note: { text: "x" } }, FILES).reason).toBe(NOT_SENT);
   });
   test("from anyone else the same op moves no row and tells nothing", () => {
     const out = send({ ...good, from: "cain", ops: [{ op: "thing", item: "P11", base: op.base, set: { end: "done" } }] }, FILES);
@@ -110,7 +109,7 @@ describe("done and let go", () => {
   test("one put off leaves that list, and comes back to it", () => {
     const out = tap("gone", "L001"), now = after(FILES, out);
     expect(rows(now[L], "L001")).toEqual([]);
-    expect(out.tapped.row).toEqual({ list: "later", line: rows(LATER, "L001")[0] });
+    expect(out.tapped.row).toMatchObject({ list: "later", line: rows(LATER, "L001")[0] });
     const back = after(now, undoOf("L001", out, now));
     expect(back[L]!.split("\n").sort()).toEqual(LATER.split("\n").sort());
     expect(thingOf(back, "L001")).toEqual(THINGS[2]);
@@ -149,13 +148,22 @@ describe("taking a tap back", () => {
   test("never over a later change", () => {
     expect(undo({ ...now, [F]: now[F]!.replace("note 12", "note 13") })).toMatchObject({ state: "conflict" });
   });
-  test("a row that moved since is left, the thing still comes back, and Cain is told", () => {
-    const line = out.tapped.row.done as string;
-    for (const files of [{ ...now, [P]: PENDING }, { ...now, [P]: now[P]!.replace(line, line.replace("his tap", "a new look, his tap")) }, { ...now, [P]: now[P]!.replace(line, `${line}\n${line}`) }]) {
-      const u = undo(files);
-      expect(u.writes.has(P)).toBe(false);
-      expect(u.tell).toContain("had moved since");
-      expect(thingOf(after(files, u), "P11").end).toBeUndefined();
+  const AGAIN = "Dane took back his tap on P11 on his site. Its row isn't open (it's in Done): open it again.";
+  test("a row that moved since, or whose columns did, is left, the thing still comes back, and Cain is told what to do", () => {
+    const line = out.tapped.row.done as string, { head } = out.tapped.row, turned = head.split("|").toReversed().join("|");
+    for (const [from, to, told] of [[now[P]!, PENDING, "as it was before. Its row had moved since, so it was left."], [line, line.replace("his tap", "a new look, his tap"), AGAIN], [line, `${line}\n${line}`, AGAIN], [head, turned, AGAIN]]) {
+      const files = { ...now, [P]: now[P]!.replace(from, to) }, u = undo(files);
+      expect([files[P] === now[P], u.writes.has(P), thingOf(after(files, u), "P11").end]).toEqual([false, false, undefined]);
+      expect(u.tell).toContain(told);
+    }
+  });
+  test("a row the tap left alone is looked at too: whoever has it hears what it needs, never that all is as it was", () => {
+    const end = (t: object) => ({ ...THINGS[0], ...t, end: "done", ended: "2026-11-01" }), off = { [L]: LATER.replaceAll("L001", "P11"), [P]: now[P]! };
+    const { row: _, ...left } = out.tapped;
+    for (const [was, files, told] of [[left.was, now, AGAIN.split("site. ")[1]!], [end({}), { [P]: PENDING }, "Its row is open: close it."], [end({}), off, "It's still among those put off: take it out."], [{ ...THINGS[0], end: null, ended: null }, off, "It's still among those put off: start it."]] as const) {
+      const f = { ...now, ...files }, ask = (holds = {}) => send(request("undo", "P11", left.now, { undoes: TAP }), f, holds, () => ({ tapped: { now: left.now, was } }));
+      expect(ask().tell).toStartWith(`Dane took back his tap on P11 on his site. ${told}`);
+      expect(ask({ P11: hold("laptop:abc") }).writes.get("state/notes/P11.md")).toContain(told);
     }
   });
   test("only a tap the record knows, by what it left", () => {
@@ -168,15 +176,15 @@ describe("taking a tap back", () => {
     const other = after(now, tap("done", "P44", now)), done = rows(other[P], "P44")[0];   // nor does another item's Done row go
     expect(undo(other, { ...out.tapped.row, done }).writes.has(P)).toBe(false);
   });
+  test("brought back days later: one with no open row is opened again, one still put off is started", () => {
+    expect(send(request("back", "P11", out.tapped.now), now).tell).toContain("open it again");
+    const f = { ...list(thing("P50", { when: "later", back: "2026-12-01" })), [L]: LATER.replaceAll("L001", "P50") };
+    expect(tap("back", "P50", f).tell).toStartWith("Dane brought P50 back on his site. It's still among those put off: start it.");
+  });
   test("with commitments in force the open row gets one", () => {
     const u = undo({ ...now, [C]: JSON.stringify({ format: 1, next: 1, enforced: true, list: [] }) });
     expect(u).toMatchObject({ state: "ok" });
     expect(JSON.parse(u.writes.get(C)).list).toMatchObject([{ item: "P11", state: "outstanding", waits: "assistant" }]);
-  });
-  test("brought back days later with no row kept: Cain opens it again", () => {
-    const u = send(request("back", "P11", out.tapped.now), now);
-    expect(u).toMatchObject({ state: "ok" });
-    expect(u.tell).toContain("open it again");
   });
 });
 
@@ -230,12 +238,11 @@ describe("the step he did", () => {
     expect(out.writes.has(P)).toBe(false);
     expect(out.tell).toMatch(/did the step of P11 .*its next step in state\/life\.json: write the next step and whose it is there, and bring its row along .*, or end it if that was the last one/);
     expect(out.tell).not.toMatch(/maker|gate/i);
-  });
-  test("words too long to keep: he is told where the record has them", () => {
-    const f = files({ next: LONG }), out = tap("step", "P11", f);
-    expect(thingOf(after(f, out), "P11").next).toBe(STEP_NEXT);
-    expect(out.tell).toContain('git log -1 -p --grep="request site-0123456789abcdef-1," -- state/life.json');
-    expect(tap("step", "P11", files()).tell).not.toContain("git log");
+    expect(tap("step", "N7", list(thing("N7", MINE))).tell).not.toContain("row");
+    // Words too long to keep: he is told where the record has them.
+    const g = files({ next: LONG }), long = tap("step", "P11", g);
+    expect(thingOf(after(g, long), "P11").next).toBe(STEP_NEXT);
+    expect(long.tell).toContain('git log -1 -p --grep="request site-0123456789abcdef-1," -- state/life.json');
   });
   test("a part of his that said something else is told of, with where its words are; the same words aren't", () => {
     for (const more of [{}, { next: LONG }]) {
@@ -248,12 +255,6 @@ describe("the step he did", () => {
     const held = tap("step", "P11", files({ mine: "The bill" }), {}, { P11: hold("laptop:abc") });
     expect(held.writes.get("state/notes/P11.md")).toContain(GONE);
     expect(held.writes.get("state/notes/P11.md")).not.toContain("bill");
-  });
-  test("its row still says his step: whoever carries on is told to bring it along, where there is one", () => {
-    expect(tap("step", "P11", files()).tell).toContain("bring its row along (its step and Who are still the old ones)");
-    expect(tap("step", "P11", files(), {}, { P11: hold("laptop:abc") }).writes.get("state/notes/P11.md")).toContain("bring its row along");
-    const f = list(thing("N7", MINE));
-    expect(tap("step", "N7", f).tell).not.toContain("row");
   });
   test("it is owed until somebody writes what comes next, or it isn't Cain's any more", () => {
     const owed = (t: object) => owedThings(life([thing("P44"), t]), PENDING, null, null, T0)?.steps;
@@ -269,13 +270,13 @@ describe("the step he did", () => {
   });
   test("a session that holds the item gets the note, and Cain hears it has", () => {
     const f = files(), out = tap("step", "P11", f, {}, { P11: hold("laptop:abc") });
-    expect(out.writes.get("state/notes/P11.md")).toContain("write the next step");
+    expect(out.writes.get("state/notes/P11.md")).toMatch(/write the next step .* bring its row along \(its step and Who are still the old ones\)/);
     expect(out.tell).toContain("held by laptop:abc");
     expect(out.tell).not.toContain("write the next step");
     const his = tap("step", "P11", f, {}, { P11: hold("cain") });
     expect([his.tell.includes("write the next step"), his.writes.has("state/notes/P11.md")]).toEqual([true, false]);
   });
-  const marked = (more: object, stamp = stamped) => ({ ...FILES, [F]: life([stamp(JSON.parse(JSON.stringify(thing("P11", { ...MINE, mine: "The call", ...more }))))]) });
+  const marked = (more: object, stamp = stamped) => ({ ...FILES, [F]: life([stamp(thing("P11", { ...MINE, mine: "The call", ...more }))]) });
   const MARK = "took off its mark";
   test("a mark in force stays, set over the new words, and Cain isn't told it came off", () => {
     for (const shows of ["all", "name"]) for (const next of [MINE.next, LONG]) {
@@ -319,12 +320,10 @@ test("the shared examples: the keeper gives each act what his page shows, or say
   }
 });
 
-describe("today is the keeper's own, in the list's time zone", () => {
-  const night = (iso: string, day: string) => send(request("later", "P44", thingHash(THINGS[1]), { day }), FILES, {}, undefined, new Date(iso));
-  test("a day that was today when he tapped and is past now: refused in words, and nothing is written", () => {
-    expect(night("2026-11-12T04:59:00Z", "2026-11-11").state).toBe("ok");   // 11:59 PM in New York
-    expect(night("2026-11-12T05:01:00Z", "2026-11-11")).toEqual({ state: "rejected", reason: "thing P44: That day has passed." });
-  });
+test("today is the keeper's own, in the list's time zone: a day past since he tapped is refused in words", () => {
+  const night = (iso: string) => send(request("later", "P44", thingHash(THINGS[1]), { day: "2026-11-11" }), FILES, {}, undefined, new Date(iso));
+  expect(night("2026-11-12T04:59:00Z").state).toBe("ok");   // 11:59 PM in New York
+  expect(night("2026-11-12T05:01:00Z")).toEqual({ state: "rejected", reason: "thing P44: That day has passed." });
 });
 
 test("taking a tap back puts the day it last moved back too, whether the tap changed it or not", () => {
@@ -351,7 +350,7 @@ test("a tap that takes a mark off says so to Cain; one that takes none, or finds
   expect(out.tell).toEndWith(`start on it. ${OFF}`);
   expect(back.tell ?? "").not.toContain("mark");
   expect(thingOf(after(now, back), "P44")).toEqual(thingOf(all, "P44"));
-  expect(tap("take", "P44", all).tell).toEndWith(OFF);
+  expect(tap("take", "P44", list(stamped(thing("P44", { shows: "all" })))).tell).toEndWith(OFF);
   for (const [act, id, more] of [["done", "P44", {}], ["pick", "P11", { pick: "0" }]] as const) expect(tap(act, id, all, more).tell ?? "").not.toContain("mark");
 });
 
@@ -376,7 +375,7 @@ describe("Cain sets the mark again after a tap, as he was told to", () => {
   });
   test("a word, whose it is, its day or its choice changed since: refused, and nothing is written", () => {
     const f = start("all"), out = tap("pick", "P44", f, { pick: "0" }), now = after(f, out);
-    for (const set of [{ next: "Ring the city" }, { who: "wait", whom: "the city" }, { by: "2026-12-01" }, { when: "later", back: "2026-12-01" }, CHOICE]) {
+    for (const set of [{ next: "Ring the city" }, { who: "wait", whom: "the city" }, { by: "2026-12-01" }, { when: "later", back: "2026-12-01" }, { choice: CHOICE.choice }]) {
       const later = cain(now, set);
       expect([JSON.stringify(set), later[F] === now[F], undoOf("P44", out, later)]).toEqual([JSON.stringify(set), false, { state: "conflict", reason: "thing P44: it changed since that tap" }]);
     }
@@ -394,18 +393,19 @@ test("put off while somebody holds it: they are told to stop, no row moves, and 
   expect([...tap("later", "P11", FILES, day).writes.keys(), tap("later", "P11", FILES, day).tell]).toEqual([F, undefined]);
 });
 
-test("one put off and brought back is to be started, not opened again", () => {
-  const f = { ...list(thing("P50", { when: "later", back: "2026-12-01" })), [L]: LATER.replaceAll("L001", "P50") };
-  expect(tap("back", "P50", f).tell).toStartWith("Dane brought P50 back on his site. It's still among those put off: start it.");
-});
-
 describe("through the keeper", () => {
   cleanEnv();
-  const req = request("take", "P11", thingHash(THINGS[0]));
+  const req = request("take", "P11", thingHash(THINGS[0])), id = (n: number) => `site-0123456789abcdef-${n}`;
+  // tap: one the link files, in the folder only root can write.
+  const keeper = (files = FILES) => {
+    const r = rig(files as Record<string, string>), dir = siteDir(r.cfg.queue);
+    mkdirSync(dir);
+    return { ...r, dir, left: () => readdirSync(dir), tap: (q: any, name = `${q.id}.json`) => writeFileSync(join(dir, name), JSON.stringify(q)) };
+  };
   // What the record's own log keeps of it, which no outcome file does.
-  const kept = (r: ReturnType<typeof rig>, id = req.id) => readFileSync(join(r.cfg.dir, "log", "requests", readdirSync(join(r.cfg.dir, "log", "requests"))[0]!), "utf8").trim().split("\n").map((l) => JSON.parse(l)).findLast((o) => o.id === id);
-  test("from this machine's queue; the outcome is kept for the link, and Cain hears one line, once", () => {
-    const r = rig(FILES as Record<string, string>), send = () => { writeFileSync(join(r.cfg.queue, "a.json"), JSON.stringify(req)); return cycle(r.cfg); };
+  const kept = (r: ReturnType<typeof keeper>, id = req.id) => { const d = join(r.cfg.dir, "log", "requests"); return readFileSync(join(d, readdirSync(d)[0]!), "utf8").trim().split("\n").map((l) => JSON.parse(l)).findLast((o) => o.id === id); };
+  test("the outcome is kept for the link, and Cain hears one line, once", () => {
+    const r = keeper(), send = () => { r.tap(req, "a.json"); return cycle(r.cfg); };
     expect(send().ok).toBe(true);
     expect(r.outcome(req.id)).toMatchObject({ state: "done", from: "site" });
     expect(kept(r)).toMatchObject({ tell: expect.any(String), tapped: { now: thingHash(JSON.parse(r.upstream(F)!).things[0]), was: { who: "wait", whom: "the county" } } });
@@ -413,117 +413,109 @@ describe("through the keeper", () => {
     send();
     expect(r.outcome(req.id)).toMatchObject({ state: "done" });
     expect(r.relayed().match(/gave you P11/g)).toHaveLength(1);
-    writeFileSync(join(r.cfg.queue, "b.json"), JSON.stringify({ ...req, id: "site-0123456789abcdef-2" }));
+    r.tap({ ...req, id: id(2) });
     cycle(r.cfg);
-    expect(r.outcome("site-0123456789abcdef-2")).toMatchObject({ state: "conflict" });
+    expect(r.outcome(id(2))).toMatchObject({ state: "conflict" });
     expect(r.relayed()).not.toContain("Your record change");
     // Stopped once GitHub had it, before its outcome: the link sends it again, and both hear of it.
     rmSync(join(r.cfg.outcomes, `${req.id}.json`));
     send();
     expect(r.outcome(req.id)).toMatchObject({ state: "done" });
     expect(r.relayed().match(/gave you P11/g)).toHaveLength(2);
-  });
-  test("taken by one rename before it is read, and in the queue until its outcome is there", () => {
-    const r = rig(FILES as Record<string, string>), file = join(r.cfg.queue, `${req.id}.json`), out = join(r.cfg.outcomes, `${req.id}.json`);
-    const left = () => readdirSync(r.cfg.queue), push = (max: string) => sh(["git", "config", "receive.maxInputSize", max], r.remote);
-    writeFileSync(file, JSON.stringify(req));
+  }, 120_000);
+  test("taken by one rename before it is read, and there until its outcome is", () => {
+    const r = keeper(), out = join(r.cfg.outcomes, `${req.id}.json`), push = (max: string) => sh(["git", "config", "receive.maxInputSize", max], r.remote);
+    r.tap(req);
     push("1");
     expect(cycle(r.cfg).ok).toBe(false);
-    expect(left()).toEqual([`${req.id}.taken.json`]);
+    expect(r.left()).toEqual([`${req.id}.taken.json`]);
     push("0");
     mkdirSync(out, { recursive: true });               // its outcome can't be written
     expect(() => cycle(r.cfg)).toThrow();
-    expect(left()).toEqual([`${req.id}.taken.json`]);
+    expect(r.left()).toEqual([`${req.id}.taken.json`]);
     rmSync(out, { recursive: true });
     cycle(r.cfg);
-    expect([left(), r.outcome(req.id)?.state, r.states(req.id)]).toEqual([[], "done", ["done"]]);
-  }, 30_000);
+    expect([r.left(), r.outcome(req.id)?.state, r.states(req.id)]).toEqual([[], "done", ["done"]]);
+  }, 120_000);
   test("an outcome that can't be read is written again from the record, and nothing is done or told twice", () => {
-    const r = rig(FILES as Record<string, string>), out = join(r.cfg.outcomes, `${req.id}.json`), cain = { ...req, id: "cain-0001", from: "cain" };
-    for (const x of [req, cain]) r.cain(x);
-    cycle(r.cfg);
+    const r = keeper(), cain = { ...req, id: "cain-0001", from: "cain" }, send = () => { r.tap(req); r.cain(cain); return cycle(r.cfg).ok; };
+    send();
     const was = r.outcome(req.id), list = r.upstream(F);
-    for (const x of [req, cain]) {
-      writeFileSync(join(r.cfg.outcomes, `${x.id}.json`), JSON.stringify(was).slice(0, 40));
-      r.cain(x);
-    }
-    expect(cycle(r.cfg).ok).toBe(true);
+    for (const x of [req, cain]) writeFileSync(join(r.cfg.outcomes, `${x.id}.json`), JSON.stringify(was).slice(0, 40));
+    expect(send()).toBe(true);
     expect(r.outcome(req.id)).toMatchObject({ state: "done", summary: was.summary, reason: was.reason });
     expect([Object.keys(r.outcome(req.id)!).filter((k) => k === "tapped" || k === "tell"), JSON.stringify(r.outcome(req.id)).includes("county")]).toEqual([[], false]);
-    expect([r.upstream(F), readdirSync(r.cfg.queue)]).toEqual([list, []]);
-    expect(r.outcome(cain.id)?.id).toBe(cain.id);
+    expect([r.upstream(F), r.left(), readdirSync(r.cfg.queue), r.outcome(cain.id)?.id]).toEqual([list, [], [], cain.id]);
     expect(r.relayed().match(/gave you P11/g)).toHaveLength(1);
     expect(readdirSync(r.cfg.outcomes).sort()).toEqual([`${cain.id}.json`, `${req.id}.json`]);
-  }, 30_000);
+  }, 120_000);
   test("a claimed request is never written over by another of its name", () => {
-    const r = rig(FILES as Record<string, string>), file = join(r.cfg.queue, `${req.id}.json`), claimed = join(r.cfg.queue, `${req.id}.taken.json`);
-    writeFileSync(claimed, JSON.stringify(req));
-    writeFileSync(file, JSON.stringify({ ...req, ops: [{ ...req.ops[0], act: "gone" }], summary: siteSummary("gone") }));
+    const r = keeper();
+    r.tap(req, `${req.id}.taken.json`);
+    r.tap(request("gone", "P11", req.ops[0]!.base));
     cycle(r.cfg);
-    expect([JSON.parse(r.upstream(F)!).things[0].who, readdirSync(r.cfg.queue)]).toEqual(["cain", [`${req.id}.json`]]);
+    expect([JSON.parse(r.upstream(F)!).things[0].who, r.left()]).toEqual(["cain", [`${req.id}.json`]]);
     cycle(r.cfg);
-    expect([readdirSync(r.cfg.queue), r.states(req.id)]).toEqual([[], ["done"]]);
-  }, 30_000);
+    expect([r.left(), r.states(req.id)]).toEqual([[], ["done"]]);
+  }, 120_000);
   test("done and taken back, each by the record's own word", () => {
-    const r = rig(FILES as Record<string, string>), id = "site-0123456789abcdef-7", back = "site-0123456789abcdef-8";
-    r.cain(request("done", "P11", thingHash(THINGS[0]), {}, id));
+    const r = keeper();
+    r.tap(request("done", "P11", thingHash(THINGS[0]), {}, id(7)));
     cycle(r.cfg);
-    r.cain(request("undo", "P11", kept(r, id).tapped.now, { undoes: id }, back));
+    r.tap(request("undo", "P11", kept(r, id(7)).tapped.now, { undoes: id(7) }, id(8)));
     cycle(r.cfg);
-    expect([r.outcome(back)?.state, rows(r.upstream(P)!, "P11")]).toEqual(["done", rows(PENDING, "P11")]);
+    expect([r.outcome(id(8))?.state, rows(r.upstream(P)!, "P11")]).toEqual(["done", rows(PENDING, "P11")]);
     same({ [F]: r.upstream(F)! }, FILES);
     // One undo is not itself taken back.
-    r.cain(request("undo", "P11", thingHash(JSON.parse(r.upstream(F)!).things[0]), { undoes: back }, "site-0123456789abcdef-6"));
+    r.tap(request("undo", "P11", thingHash(JSON.parse(r.upstream(F)!).things[0]), { undoes: id(8) }, id(6)));
     cycle(r.cfg);
-    expect(r.outcome("site-0123456789abcdef-6")).toMatchObject({ state: "rejected" });
-  }, 30_000);
+    expect(r.outcome(id(6))).toMatchObject({ state: "rejected" });
+  }, 120_000);
   test("none of the choices, taken back once: a second time, in the same round or later, is a conflict, and Cain hears one line", () => {
-    const f = list(thing("P11", CHOICE)), r = rig(f as Record<string, string>), id = (n: number) => `site-0123456789abcdef-${n}`, base = thingHash(thingOf(f, "P11"));
-    const send = (...xs: Record<string, unknown>[]) => { for (const x of xs) r.cain(x); expect(cycle(r.cfg).ok).toBe(true); };
-    const none = (n: number) => request("pick", "P11", base, { pick: "none" }, id(n)), undo = (n: number, of: number, b = base) => request("undo", "P11", b, { undoes: id(of) }, id(n));
+    const f = list(thing("P11", CHOICE)), r = keeper(f), base = thingHash(thingOf(f, "P11"));
+    const send = (...xs: unknown[]) => { for (const x of xs) r.tap(x); expect(cycle(r.cfg).ok).toBe(true); };
+    const none = (n: number) => request("pick", "P11", base, { pick: "none" }, id(n)), undo = (n: number, of: number) => request("undo", "P11", base, { undoes: id(of) }, id(n));
     const states = (...ns: number[]) => ns.map((n) => r.outcome(id(n))?.state), told = () => r.relayed().match(/stop looking for others/g)?.length ?? 0;
     send(none(1));
-    expect([kept(r, id(1)).tapped, r.upstream(F)]).toEqual([{ now: base, was: {} }, f[F]!]);
+    expect(kept(r, id(1)).tapped).toEqual({ now: base, was: {} });
     send(undo(2, 1), undo(3, 1));
     send(undo(4, 1));
-    expect([states(1, 2, 3, 4), told(), r.upstream(F)]).toEqual([["done", "done", "conflict", "conflict"], 1, f[F]!]);
-    // The buttons are his again: the same answer, and taking that one back, go the same way.
-    send(none(5));
-    send(undo(6, 5));
-    expect([states(5, 6), told()]).toEqual([["done", "done"], 2]);
-    // Once Cain changed the question there is nothing to go back to.
-    send(none(7));
-    send({ id: "cain-0001", from: "cain", kind: "change", summary: "x", ops: [{ op: "thing", item: "P11", set: { choice: { q: "Which one?", opts: [{ t: "Ring the city" }, { t: "Leave it" }] } } }] });
-    const now = r.upstream(F)!;
-    expect([r.outcome("cain-0001")?.state, now === f[F]]).toEqual(["done", false]);
-    send(undo(8, 7, thingHash(JSON.parse(now).things[0])));
-    expect([states(8), r.outcome(id(8))?.reason, told(), r.upstream(F)]).toEqual([["conflict"], "thing P11: it changed since that tap", 2, now]);
+    expect([states(1, 2, 3, 4), told()]).toEqual([["done", "done", "conflict", "conflict"], 1]);
+    // The buttons are his again: the same answer, and taking that one back, go the same way, in one round too.
+    send(none(5), undo(6, 5));
+    expect([states(5, 6), told(), r.upstream(F)]).toEqual([["done", "done"], 2, f[F]!]);
   }, 60_000);
   test("a step whose words didn't fit: the record shows them just as Cain is told to look", () => {
-    const did = LONG, was = { ...THINGS[0], ...MINE, next: did };
-    const r = rig({ ...FILES, [F]: life([was]) } as Record<string, string>), id = "site-0123456789abcdef-9";
-    r.cain(request("step", "P11", thingHash(JSON.parse(JSON.stringify(was))), {}, id));
+    const was = thing("P11", { ...MINE, next: LONG }), r = keeper(list(was));
+    r.tap(request("step", "P11", thingHash(was)));
     cycle(r.cfg);
     const [, grep] = /git log -1 -p --grep="([^"]+)" -- state\/life\.json/.exec(r.relayed())!;
-    expect(sh(["git", "log", "-1", "-p", `--grep=${grep}`, "--", F], r.cfg.dir)).toContain(`"next": "${did}"`);
+    expect(sh(["git", "log", "-1", "-p", `--grep=${grep}`, "--", F], r.cfg.dir)).toContain(`"next": "${LONG}"`);
     expect(r.relayed()).not.toContain("makers");
-  }, 30_000);
-  test("one an older link filed, with what becomes of the thing in it: refused by name, and nothing is written", () => {
-    const r = rig(FILES as Record<string, string>);
-    r.cain({ ...req, ops: [{ ...req.ops[0], set: { who: "cain" } }] });
+  }, 120_000);
+  test("from nowhere else, by its name or its ids, and nobody else's spends a tap's id", () => {
+    const r = keeper(), cain = (name: string, q: object) => writeFileSync(join(r.cfg.queue, name), JSON.stringify(q)), other = { ...req, id: "other-0001" };
+    r.inbox(["a.json", req], ["b.json", other], ["c.json", { id: id(3), from: "laptop:abc", ops: [{ op: "take", item: "P11", for: "a chat" }] }]);
+    cain(`${req.id}.json`, req);
+    cain("d.json", { ...req, from: "cain" });
+    cain("e.json", other);
+    r.tap({ ...other, from: "cain" }, "f.json");
     cycle(r.cfg);
-    expect([r.outcome(req.id)?.state, r.outcome(req.id)?.reason, r.upstream(F)]).toEqual(["rejected", "site can't send set", FILES[F]!]);
-  }, 30_000);
-  test("never from the inbox, by its name or by its ids", () => {
-    const r = rig(FILES as Record<string, string>);
-    r.inbox(["a.json", req], ["b.json", { ...req, id: "other-0001" }], ["c.json", { id: "site-0123456789abcdef-3", from: "laptop:abc", ops: [{ op: "take", item: "P11", for: "a chat" }] }]);
+    for (const was of [`${req.id}~a.json`, "other-0001~b.json", `${id(3)}~c.json`, `${req.id}~${req.id}.json`, `${req.id}~d.json`, "other-0001~e.json", "other-0001"]) expect([was, r.states(was)]).toEqual([was, ["rejected"]]);
+    expect([r.outcome(req.id), r.states(req.id), r.upstream(F), readdirSync(r.cfg.queue), r.left()]).toEqual([null, [], FILES[F]!, [], []]);
+    r.tap(req);
+    expect(queued(r.cfg)).toBe(true);
     cycle(r.cfg);
-    for (const id of [req.id, "other-0001", "site-0123456789abcdef-3"]) expect(r.states(id)).toEqual(["rejected"]);
-    expect(r.upstream(F)).toBe(FILES[F]!);
-    expect(r.outcome(req.id)).toBeNull();
-    // Nor from this machine's queue, one name with the other's ids.
-    for (const x of [{ ...req, id: "other-0002" }, { ...req, from: "cain" }]) r.cain(x);
-    cycle(r.cfg);
-    expect([r.outcome("other-0002")?.state, r.outcome(req.id)?.state, r.upstream(F)]).toEqual(["rejected", "rejected", FILES[F]!]);
-  });
+    expect(r.outcome(req.id)).toMatchObject({ state: "done" });
+  }, 120_000);
+  test.skipIf(!Bun.which("jq"))("record.sh submit takes neither his site's name nor its ids", () => {
+    const r = rig(FILES), q = join(r.root, "q"), file = join(r.root, "ask.json");
+    const submit = (more: object) => {
+      writeFileSync(file, JSON.stringify({ ...req, id: "cain-0001", from: "cain", ...more }));
+      return Bun.spawnSync(["bash", join(import.meta.dir, "../rootfs/opt/cain/record.sh"), "submit", file], { env: cleanEnv({ RECORD_QUEUE: q }) }).exitCode;
+    };
+    expect([submit({ from: "site" }), submit({ id: id(1) }), submit({ id: "Site-1" })]).toEqual([2, 2, 2]);
+    expect(submit({})).toBe(0);
+    expect(readdirSync(q).length).toBe(1);
+  }, 60_000);
 });

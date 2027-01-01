@@ -84,7 +84,7 @@ interface Pending { id: string; label: string; device_key: string; passkey: { id
 // stuck (review round 1): the messages that couldn't be delivered, waiting apart so the queue goes on (SiteAnswers.park).
 export type MessageEnvelope = { kind: "message"; message: Message; sig: string };
 type TalkEnvelope = MessageEnvelope | { kind: "box"; box: BoxNote; sig: string };
-interface Stuck { seq: number; env: TalkEnvelope; tries: number; first: number; next: number; why: string }
+interface Stuck { seq: number; env: TalkEnvelope; tries: number; first: number; next: number; why: string; settled?: true }   // settled: given up, whatever a stop leaves undone (giveUp)
 // A reply of Cain's that couldn't be noted in the thread, kept and tried again (handOff).
 interface Reply { tool: string; ids: string[]; reply_to?: string }
 interface Handoff extends Reply { since: number }
@@ -745,7 +745,7 @@ export class SiteAnswers {
     const mark = st.posting?.[key];
     // Review round 1: only the very envelope whose copy was being posted is taken again past its clock check.
     const resumed = mark !== undefined && mark.env === digest;
-    if (st.nonces[key] !== undefined && !resumed) return "done";
+    if ((st.nonces[key] !== undefined && !resumed) || st.stuck?.[key]?.settled) return "done";
     if (mark !== undefined && !resumed) { this.log(`entry ${seq} (${what}) reuses the nonce of a message being posted; dropped`); return "done"; }
     const refuse = (state: "refused" | "expired", why: string): "done" => {
       if (b.kind === "message") this.record({ nonce: body.nonce, state, why });   // before its nonce is spent, as in settleAct
@@ -946,17 +946,18 @@ export class SiteAnswers {
     this.log(`entry ${seq} (a message from his site) couldn't be delivered (${this.failWhy.slice(0, 80)}); it waits apart and the queue goes on`);
   }
   // A tap with no end that this side's file no longer knows (site-state.json was damaged, and the queue may have let it go):
-  // waiting again as it was, for retryStuck to finish.
+  // waiting again as it was, for retryStuck to finish. Both marks in one write: with one alone nothing would look at it.
   private regain({ seq, env, by, t, first }: ActLeft): void {
-    const key = talkKey(env.message.device, "message", env.message.nonce), s = this.d.store.state();
-    if (s.posting?.[key] || s.nonces[key] !== undefined) return;
+    const key = talkKey(env.message.device, "message", env.message.nonce), s = this.d.store.state(), now = this.d.now();
+    if (s.nonces[key] !== undefined || (s.posting?.[key] && s.stuck?.[key])) return;
     s.posting = { ...(s.posting ?? {}), [key]: { at: first, env: envelopeDigest(env), act: { t, by } } };
+    s.stuck = { ...(s.stuck ?? {}), [key]: { seq, env, tries: 1, first: now, next: now + retryWait(1), why: "what home had noted of it was lost" } };
     this.d.store.saveState(s);
-    this.failWhy = "what home had noted of it was lost";
-    this.park(seq, env);
+    this.log(`entry ${seq} (a tap from his site) has no end yet; it waits apart`);
   }
   private async retryStuck(): Promise<void> {
     for (const [key, s] of Object.entries(this.d.store.state().stuck ?? {})) {
+      if (s.settled) { this.giveUp(key, s); continue; }
       if (s.next > this.d.now()) continue;
       this.failWhy = "an error";
       let r: "done" | "retry";
@@ -978,16 +979,25 @@ export class SiteAnswers {
       // delivered, since the calendar App may act on it or have acted. Only the App's word, or TAP_KEEP_MS, ends it (handTap).
       if (tapWaits(st.posting?.[key]) || st.posting?.[key]?.act) { wait(); continue; }
       if (tries < TALK_TRIES_MAX || st.posting?.[key]?.kept) { wait(); continue; }
-      // Past its last try: settled for good. The result shows on his site and its nonce is spent.
-      const body = s.env.kind === "message" ? s.env.message : s.env.box;
+      // Past its last try: settled for good. That is on disk before his site says it, so a start in between never delivers it.
       this.log(`a message from his site couldn't be delivered after ${tries} tries (${this.failWhy.slice(0, 80)}); settled as not delivered`);
-      if (s.env.kind === "message") this.record({ nonce: body.nonce, state: "refused", why: UNDELIVERED });
-      st.stuck = stuck;
-      st.nonces[key] = now;
-      if (st.posting) delete st.posting[key];
+      st.stuck = { ...stuck, [key]: { ...s, tries, settled: true } };
       this.d.store.saveState(st);
+      this.giveUp(key, s);
     }
     this.stuckAlarm();
+  }
+  // His site says it, then its nonce is spent. What a stop or a failed write leaves of the two is done at the next round.
+  private giveUp(key: string, { env }: Stuck): void {
+    if (env.kind === "message") {
+      this.record({ nonce: env.message.nonce, state: "refused", why: UNDELIVERED });
+      if (!this.listed(env.message.nonce)) return;
+    }
+    const st = this.d.store.state();
+    st.nonces[key] = this.d.now();
+    delete st.stuck?.[key];
+    delete st.posting?.[key];
+    this.d.store.saveState(st);
   }
   private stuckAlarm(): void {
     const now = this.d.now();
