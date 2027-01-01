@@ -1989,9 +1989,21 @@ Words about P33 for whoever holds it, oldest first, filed by the record keeper f
 
 ### Who a request is from
 
-`from` is `cain` (only through Cain's local queue), `laptop:<session id>` (stamped
-by `record-send.ts`), or `page` (your page). Older writers that send plain `laptop`
-or `claude-code` may still write, recorded as such, but can't hold anything.
+`from` is `cain` (only through Cain's local queue), `site` (only from `/data/record-site`,
+where root alone can write), `laptop:<session id>` (stamped by `record-send.ts`), or
+`page` (your page). Older writers that send plain `laptop` or `claude-code` may still
+write, recorded as such, but can't hold anything.
+
+`site` is a tap you made on your own list, once the link has checked your device's
+signature (`record/site.ts`). It may change one thing, read at a base, and that item's own
+row, nothing else. Done and Let go close the row as it stands, with "his tap on his site"
+and the time as the evidence, even if it changed after you tapped: you ended that item,
+the row is kept whole, and whoever changed it last is told. Taking a tap back puts both
+back, unless the thing (but for its mark) or the closed row changed since. If a session
+holds the row, or a commitment on it is still out, your tap counts but the row stays open,
+and whoever has it hears what is left to do. Whoever holds one you put off hears to stop
+until then. Cain also hears of a Take, a Pick or a step you did, to go on from there, and
+of old things a full list let go.
 
 Who a request says it is from is taken as said. Anything that can push to the
 record's inbox could claim to be any laptop session, though never Cain. Holds stop

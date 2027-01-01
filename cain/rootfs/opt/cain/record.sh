@@ -84,6 +84,7 @@ case "${1:-}" in
     src="${2:?file}"
     id=$(jq -er '.id' "$src" 2>/dev/null) || { echo "not a request: needs JSON with an id" >&2; exit 2; }
     jq -e '.from and .kind and .summary' "$src" >/dev/null 2>&1 || { echo "a request needs from, kind and summary" >&2; exit 2; }
+    jq -e '.from != "site" and (.id | tostring | test("^site-"; "i") | not)' "$src" >/dev/null 2>&1 || { echo "only his own taps speak for his site" >&2; exit 2; }
     mkdir -p "$queue"
     name="$(date -u +%Y%m%dT%H%M%S)-$(printf '%s' "$id" | tr -c 'A-Za-z0-9._:-' '_').json"
     cp "$src" "$queue/.$name" && mv "$queue/.$name" "$queue/$name"

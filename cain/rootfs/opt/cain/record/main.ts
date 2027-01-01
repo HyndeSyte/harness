@@ -11,7 +11,7 @@
 // that counts, and the record's state/holds.json is put back to it if it drifts.
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync, chownSync, chmodSync,
-  openSync, fstatSync, closeSync, constants as fsc } from "node:fs";
+  openSync, fstatSync, fsyncSync, closeSync, constants as fsc } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
   COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy, owedLines, owedThings, owedOf, KEEPER_KNOWS, NO_LINES,
@@ -19,6 +19,7 @@ import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene
 import { linkRead } from "../feed/core.ts";
 import { LATER_FILE, SURFACE_FILE } from "../surface/export/lib.ts";
 import { LIFE_PATH } from "./things.ts";
+import { SITE, SITE_ID, siteDir, takenName } from "./site.ts";
 
 export type Config = {
   remote: string; dir: string; queue: string; outcomes: string; relay: string;
@@ -208,6 +209,36 @@ export function startStallKey(cfg: Config): string {
 
 const jsonNames = (d: string) => readdirSync(d).filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort();
 
+// His taps (./site.ts siteDir). null: others could have put something there.
+function tapNames(cfg: Config): string[] | null {
+  const dir = siteDir(cfg.queue), me = process.getuid?.();
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const st = lstatSync(dir), own = st.isDirectory() && (me === undefined || (st.uid === me && !(st.mode & 0o022)));
+    return own && readdirSync(dir, { withFileTypes: true }).every((f) => f.isFile()) ? jsonNames(dir) : null;
+  } catch { return null; }
+}
+let shut = false;   // Cain has heard it
+function taps(cfg: Config): Pending[] {
+  const out: Pending[] = [], dir = siteDir(cfg.queue), all = tapNames(cfg), names = all ?? [];
+  if (!all && !shut) relay(cfg, `His taps on his site wait: ${dir} must be a folder only root can write, with only plain files in it. Get it put right.`);
+  shut = !all;
+  for (const name of names) {
+    const taken = takenName(name), local = join(dir, taken);
+    if (taken !== name && names.includes(taken)) continue;   // never over a claimed one
+    try { if (taken !== name) renameSync(join(dir, name), local); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; throw e; }   // the link took it back
+    const r = readRequest(local);
+    out.push({ ...r, ...(r.req && (r.req.from !== SITE || !SITE_ID.test(r.req.id)) ? { error: "only his taps come in here" } : {}), local, name });
+  }
+  // A tap goes before the one that takes it back.
+  for (const p of [...out]) {
+    const i = out.indexOf(p), of = (p.req?.ops as any)?.[0]?.undoes, t = of ? out.findIndex((q) => q.req?.id === of) : -1;
+    if (t > i) out.splice(t, 0, ...out.splice(i, 1));
+  }
+  return out;
+}
+
 function pending(cfg: Config): Pending[] {
   const out: Pending[] = [];
   mkdirSync(cfg.queue, { recursive: true });
@@ -241,12 +272,17 @@ function pending(cfg: Config): Pending[] {
     }
     out.push({ ...(r.error ? { error: r.error, req: r.req } : r), repoPath: `inbox/${name}`, name, ...(keyed ? { keyed } : {}), ...(logId ? { logId } : {}), ...(markBad ? { markBad } : {}) });
   }
-  return out;
+  // Logged under another id, so it never spends a tap's, or writes its outcome.
+  for (const p of out) if (p.req && (p.req.from === SITE || SITE_ID.test(p.req.id))) {
+    p.error ??= "only his own taps speak for his site";
+    p.logId ??= `${p.req.id}~${p.name}`.slice(0, 120);
+  }
+  return [...taps(cfg), ...out];
 }
 
 // Cain's queue has something in it (cheap: no git).
 export function queued(cfg: Config): boolean {
-  return existsSync(cfg.queue) && jsonNames(cfg.queue).length > 0;
+  return existsSync(cfg.queue) && jsonNames(cfg.queue).length > 0 || !!tapNames(cfg)?.length;
 }
 
 // Every request id in log/requests, with the last outcome logged for it.
@@ -337,6 +373,8 @@ function seenOf(text: string | null, was?: StoreSeen): StoreSeen | undefined {
   return { next: Math.max(s.next, was?.next ?? 0), count: Math.max(s.list.length, was?.count ?? 0) };
 }
 
+// The link reads nothing of the thing: what it was stays in the record.
+const outcomeText = ({ tapped: _, tell: __, ...o }: Outcome) => JSON.stringify(o);
 const outcomeFile = (cfg: Config, id: string) => join(cfg.outcomes, `${id.replace(/[^A-Za-z0-9._:-]/g, "_")}.json`);
 
 // ---- The keeper's own state, in /data: the holds, takes waiting behind Cain's
@@ -361,12 +399,14 @@ const stateFile = (cfg: Config) => cfg.holds ?? join(dirname(cfg.queue), "record
 // A rewrite keeps the file's owner, group and mode. C1's lock.sh sets the holds copy root:cain
 // 0640 so his RemoteTrigger hook can read it; a fresh file under the run script's umask 027
 // came out root:root and refused every Build and Ship run of his (Nov 19, Cain 0.13.5).
+// On disk before it takes the name: a power cut leaves no half a file.
 export function writeAtomic(file: string, text: string) {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   let keep: { uid: number; gid: number; mode: number } | null = null;
   try { const s = statSync(file); keep = { uid: s.uid, gid: s.gid, mode: s.mode & 0o777 }; } catch { /* a new file */ }
-  writeFileSync(tmp, text);
+  const fd = openSync(tmp, "w");
+  try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
   if (keep) { try { chownSync(tmp, keep.uid, keep.gid); } catch { /* not ours to give */ } chmodSync(tmp, keep.mode); }
   renameSync(tmp, file);
 }
@@ -492,8 +532,11 @@ const message = (o: Outcome) => o.state === "done"
 
 // Once GitHub has it: the status file for Cain's own requests, and what Cain must hear.
 function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefined, unreadable: boolean, more: string[] = []) {
+  // Cain's line goes before the status file: a stop between says it twice, never not at all.
+  if (local && o.tell && o.state === "done") relay(cfg, o.tell);
   // Status files are for Cain's own requests, so an inbox file can't overwrite one.
-  if (local) writeFileSync(outcomeFile(cfg, o.id), JSON.stringify(o));
+  if (local) writeAtomic(outcomeFile(cfg, o.id), outcomeText(o));
+  if (local && o.from === SITE) return log(`${o.summary}: ${o.state}`);
   log(`${o.id} from ${o.from}: ${o.state}${o.reason ? ` (${o.reason})` : ""}`);
   if (o.state === "done" && req) {
     for (const line of [...passLines(req, o), ...more]) relay(cfg, line);
@@ -553,6 +596,9 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       // (relink) when one isn't there yet: a tap logged after this round's read.
       let link: LinkRecords | undefined;
       const ctx = (at: Date, keyed = false) => ({ at, ...(keyed ? { keyed } : {}), holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null,
+        before: (id: string) => book.get(id) ?? outcomes.find((o) => o?.id === id) ?? undefined,
+        undone: (id: string) => [...book.values(), ...outcomes].some((o) => o?.state === "done" && o.undoes === id),
+        wrote: (id: string, since: string) => { const s = git(cfg, ["log", "-1", `--since=${since}`, "--format=%s", "-G", `^\\| *${id} *\\|`, "--", PENDING_PATH, LATER_FILE]); return s && (/, from (.+)\)$/.exec(s)?.[1] ?? "someone"); },
         get link() { return link === undefined ? (link = linkRecords(cfg)) : link; }, relink: () => (link = linkRecords(cfg)) });
       const outcomeOf = (req: Request, at: Date) => ({ id: req.id, from: clean(req.from, 80), kind: req.kind, summary: clean(req.summary, 200), at: at.toISOString() });
       // A planned change: its files, then its holds. A failed write, the holds' included,
@@ -581,7 +627,10 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       // keyed: an inbox request with the stall check's good mark. A take that waits is planned again unkeyed.
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">, keyed = false): Outcome => {
         const p = plan(req, t, ctx(new Date(base.at), keyed));
-        if (p.state === "ok") return apply(p, base);
+        if (p.state === "ok") {
+          const o = apply(p, base);
+          return o.state === "done" && req.from === SITE ? { ...o, undoes: (req.ops as any)[0].undoes, tapped: p.tapped, tell: p.tell } : o;
+        }
         if (p.state === "waiting") st.waiting.push({ req, since: base.at, local });
         return { ...base, state: p.state, reason: clean(p.reason) };
       };
@@ -675,6 +724,8 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
     items.forEach((it, i) => {
       const o = outcomes[i];
       if (o) report(cfg, o, !!it.local, it.req, !!it.error, told.get(o.id));
+      // Only now: the link always finds its file, or the outcome.
+      if (o && it.local) rmSync(it.local, { force: true });
       if (o && it.markBad) relay(cfg, MARK_FAILED_LINE);
     });
     for (const s of settled) report(cfg, s.o, s.local, s.req, false, told.get(s.o.id));
@@ -698,9 +749,11 @@ function markStale(cfg: Config, why: string) {
   } catch { /* no status yet: nothing to mark */ }
 }
 
+const answers = (file: string, id: string) => { try { const o = JSON.parse(readFileSync(file, "utf8")); return o.id === id && typeof o.state === "string"; } catch { return false; } };
+
 // A round that finished: its state saved (so it counts as the keeper working), and
 // Cain's queued requests let go. One that was applied in an earlier round that
-// stopped before writing its status file gets that file from the log.
+// stopped before writing its status file, or whose file can't be read, gets that file from the log.
 function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | null)[], book: Map<string, Outcome>) {
   st.overdue = overdueNow(cfg.dir, cfg.now?.() ?? new Date(), cfg.tz, st.commitments);
   st.owed = owedNow(cfg.dir);
@@ -709,10 +762,14 @@ function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | n
   writeAtomic(stateFile(cfg), JSON.stringify(st));
   mkdirSync(cfg.outcomes, { recursive: true });
   items.forEach((it, i) => {
-    if (!it.local) return;
+    if (!it.local || outcomes[i]) return;
+    const before = it.req ? book.get(it.req.id) : undefined;
+    const file = before && outcomeFile(cfg, before.id);
+    if (file && !answers(file, before.id)) {
+      if (before.from === SITE && before.state === "done" && before.tell && !existsSync(file)) relay(cfg, before.tell);
+      writeAtomic(file, outcomeText(before));
+    }
     rmSync(it.local, { force: true });
-    const before = !outcomes[i] && it.req ? book.get(it.req.id) : undefined;
-    if (before && !existsSync(outcomeFile(cfg, before.id))) writeFileSync(outcomeFile(cfg, before.id), JSON.stringify(before));
   });
 }
 
