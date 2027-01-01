@@ -372,7 +372,7 @@ class Guard:
 
     def press(self, p: dict, again: bool = False) -> tuple[str, str] | None:
         """His tap on one of these buttons, also while everything is stopped. None: not one of them. `again`: it was cut
-        off before. What a later tap of his did meanwhile, that tap has said, so this one adds nothing."""
+        off before. What a later tap of his did meanwhile, that tap has said, so this one adds nothing (_since)."""
         cid = str(p.get("custom_id", ""))
         off, on = re.fullmatch(OFF + "([0-9a-f]{16})", cid), re.fullmatch(ON + "([0-9a-f]{16}):([0-9a-f]{16})", cid)
         if not off and not on:
@@ -394,20 +394,31 @@ class Guard:
     def _said(self, tap: str) -> bool:
         return bool(tap) and self.ledger.get_meta(f"outbox_once:{tap}") is not None
 
+    @staticmethod
+    def _since(by, tap: str) -> bool:
+        """Whether `by`, the tap that did it, is this tap or came in after it. Discord's ids rise with time, whatever this
+        machine's clock did. No: also when that can't be said, so he hears twice rather than never."""
+        ids = [str(t or "").split("|")[0] for t in (by, tap)]
+        return all(i.isdecimal() for i in ids) and int(ids[0]) >= int(ids[1])
+
     def _remove(self, device: str, tap: str = "", again: bool = False) -> None:
         devices = _devices(self.ledger)
         row, paused = devices._row(device), _json(self.ledger, f"site_pause:{device}") or {}
-        if self._said(tap) or again and row.get("state") == "off":     # done already: tick does what is left, if anything
+        if self._said(tap) or again and row.get("state") == "off" and self._since(row.get("by"), tap):
+            # Done since it came in: tick does what is left, if anything. A device off before that is said, as on a first try.
             self.ledger.pauses_told = False
             self._let(device)
             return
-        closing = row.get("closing") or {"had": row.get("state") != "off", "label": row.get("label") or paused.get("label"),
-                                         "n": 0, "cards": [], "tap": tap, "open": [r["id"] for r in self._open()]}
+        closing, by = row.get("closing"), tap
+        if not closing and row.get("state") == "off" or closing and self._said(closing.get("tap", "")):
+            by = row.get("by")                               # an earlier tap's work: only this one's word is left
+        closing = closing or {"had": row.get("state") != "off", "label": row.get("label") or paused.get("label"),
+                              "n": 0, "cards": [], "tap": tap, "open": [r["id"] for r in self._open()]}
         if self._said(closing.get("tap", "")):               # only cards are left of an earlier tap: this one is answered
             closing = {**closing, "had": False, "tap": tap}
         self.ledger.pauses_told = False                      # Guard.tick finishes it if this is cut off
         # First, and by itself: from here nothing of it is written. What is left to do is kept with it.
-        devices.turn_off(device, closing=closing)
+        devices.turn_off(device, closing=closing, by=by)
         self._let(device)
         self._finished(device)
 
@@ -454,13 +465,15 @@ class Guard:
         if self._said(tap):
             return
         pause = _json(self.ledger, f"site_pause:{device}")
-        off = _devices(self.ledger).is_off(device)
+        devices = _devices(self.ledger)
+        off = devices.is_off(device)
         if pause is None or pause.get("id") != id or off:
-            if not again or not off and self.ledger.get_meta(f"site_went_on:{device}") != id:
+            went, _, by = (self.ledger.get_meta(f"site_went_on:{device}") or "").partition(" ")
+            if not again or not self._since(devices._row(device).get("by") if off else by if went == id else "", tap):
                 self._say(f"{_name(device)} isn't on that pause any more, so nothing changed.", tap)
             return
         with self.ledger.tx() as db:
-            self.ledger.set_meta(f"site_went_on:{device}", id, db)
+            self.ledger.set_meta(f"site_went_on:{device}", f"{id} {tap}", db)
             db.execute("DELETE FROM meta WHERE key=?", (f"site_pause:{device}",))
             # What it wrote so far is said for: the count starts over.
             # Every row, whatever its time: the clock may have been set back since. An answer's row that can't be read is
@@ -485,12 +498,13 @@ class Guard:
     def _close(self, device: str) -> Exception | None:
         """Closes the open cards of changes typed on this device, and those whose device isn't known, and keeps which
         (_finish). Only those open when he removed it, however late this is done. A card that comes up later needs a tap of
-        his own on another device or in Discord, like any other. Returns why one of them couldn't be closed yet, if any."""
+        his own on another device or in Discord, like any other. Which weren't kept: all open now, so the device's own can't
+        stay. Returns why one of them couldn't be closed yet, if any."""
         from .site_change import typed_on_site               # it reads this file too
-        left, then = None, _devices(self.ledger)._row(device)["closing"]["open"]
+        left, then = None, _devices(self.ledger)._row(device)["closing"].get("open")
         for p in self._open():
             try:
-                if (p["id"] in then and typed_on_site(self.ledger, p["job_id"])
+                if ((then is None or p["id"] in then) and typed_on_site(self.ledger, p["job_id"])
                         and self._from(p["job_id"]) in (device, "")):
                     self._close_one(device, p)
             except Exception as e:                           # noqa: BLE001: the others are closed all the same

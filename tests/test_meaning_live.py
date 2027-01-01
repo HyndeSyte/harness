@@ -1729,6 +1729,45 @@ def test_a_stopped_undo_still_works_once_the_appointment_has_moved(drives, monke
     assert blocks(drives) == []
 
 
+def test_an_undo_google_keeps_refusing_holds_up_no_other_one(drives, monkeypatch):
+    quiet_family(drives)
+    mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    mine(drives, "Eye doctor", when(drives, days=5, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    cards, remove = drives.gm.live.drive_cards, drives.gm.google.remove
+    first, other = sorted(r["key"] for r in cards.own_rows())
+    row = drives.ledger.db.execute("SELECT event_id FROM family_gmail WHERE key=?", (family_gmail.leg_key(first, "there"),))
+    [refused] = row.fetchone()
+    monkeypatch.setattr(drives.gm.google, "remove", lambda address, block: google_cal.Outcome("failed", 403)
+                        if block.id == refused else remove(address, block))
+    for key in (first, other):
+        cards._set(key, receipt="removing")
+    drives.tick()
+    assert cards.removals() == [first] and len(blocks(drives)) == 2
+    monkeypatch.undo()
+    drives.tick()
+    assert cards.removals() == [] and blocks(drives) == []
+
+
+def test_an_undo_waiting_while_the_live_part_is_off_keeps_no_cancelled_drive_on(drives):
+    quiet_family(drives)
+    o = mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    cards = drives.gm.live.drive_cards
+    [key] = [r["key"] for r in cards.own_rows()]
+    cards._set(key, receipt="removing")
+    drives.live_on = False
+    drives.feeds.window.occurrences.remove(o)
+    for _ in range(3):
+        go(drives)
+    assert blocks(drives) == []
+    drives.live_on = True
+    go(drives)
+    assert cards.removals() == [] and blocks(drives) == []
+
+
 def test_an_undo_still_to_do_keeps_its_device_when_its_event_gets_a_new_key(drives):
     cards = drives.gm.live.drive_cards
     cards._upsert("k1", "own", "the dentist", drives.ledger.now() + timedelta(days=1))

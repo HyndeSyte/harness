@@ -2651,8 +2651,7 @@ class FamilyGmail:
                     if row is not None:
                         legs[which] = "undone" if row["state"] in ("cancelled", "lost", "removed") else row["state"]
                 self.live.drive_cards.undo_stopped(key, self.live.chat_id, legs)
-            else:
-                return                     # tried again next tick
+            # Else Google said no or couldn't be read: tried again next tick, and the others don't wait for it.
 
     def _leg_note(self, failed: set[datetime], not_found: set[datetime], chained: set[datetime],
                   now: datetime) -> str:
@@ -2979,7 +2978,7 @@ class FamilyGmail:
         if len(ready) > MAX_REMOVALS_AT_ONCE and thin:
             return (f"Blocks on Gmail from Family: {len(ready)} blocks look cancelled at once. "
                     "That looks like a bad read, so I left them on Gmail.")
-        undoing = {leg_key(k, w) for k in (self.live.drive_cards.removals() if self.live is not None else ())
+        undoing = {leg_key(k, w) for k in (self.live.drive_cards.removals() if self._live_on() else ())
                    for w in ("there", "back")}
         for n, (row, block) in enumerate(ready):
             if not self._room():

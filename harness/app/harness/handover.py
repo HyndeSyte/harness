@@ -590,15 +590,8 @@ class Inbox:
     def key(press: dict) -> str:
         return f"{str((press or {}).get('id', ''))}|{str((press or {}).get('custom_id', ''))}"
 
-    def readable(self) -> bool:
-        """Whether the journal can be read now (one not there yet can). One that can't be reads as empty (_journal_lines)."""
-        try:
-            with open(self.journal, "rb"):
-                return True
-        except OSError as e:
-            return not self.journal or isinstance(e, FileNotFoundError)
-
-    def _journal_lines(self) -> list[dict]:
+    def _journal_lines(self, fail: bool = False) -> list[dict]:
+        """One that can't be read, or not to its end, reads as empty, or with `fail` raises."""
         rows = []
         try:
             with open(self.journal, encoding="utf-8", errors="replace") as f:
@@ -616,6 +609,8 @@ class Inbox:
             return []
         except OSError:
             log.error("the tap journal couldn't be read")
+            if fail:
+                raise
             return []
         return self._unstruck(rows, self._side_tombstones()[0])
 
@@ -998,7 +993,7 @@ class Inbox:
             self._consumed(upto)
         return True
 
-    def journaled(self) -> list[dict]:
+    def journaled(self, fail: bool = False) -> list[dict]:
         """The taps written down and not yet struck off, oldest first, each {"press", "at", "intent", "op",
         "committed", "outcome", "note", "delivered", "state"}. state: "committed" (its outcome, done, is recorded),
         "refused" or "found" (a terminal outcome other than done), "unknown" (an intent and no outcome: it may or may
@@ -1006,7 +1001,7 @@ class Inbox:
         if not self.journal:
             return []
         with self._lock:
-            rows = self._journal_lines()
+            rows = self._journal_lines(fail)
         taps: dict[str, dict] = {}
         for r in rows:
             if isinstance(r.get("press"), dict):

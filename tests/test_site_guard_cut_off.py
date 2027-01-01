@@ -260,11 +260,39 @@ def test_what_comes_between_a_failed_try_and_the_next_lets_no_removed_device_bac
     tap.ended_right(then)
 
 
-def test_taps_that_cant_be_read_at_the_start_hold_once_they_can_be_and_are_done_at_the_next_one(tap, monkeypatch):
+class Torn:
+    """It opens, and its first read fails."""
+
+    def __init__(self, f):
+        self.f = f
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.f.close()
+
+    def __iter__(self):
+        raise OSError("bad sector")
+
+
+def wont_open(real, journal):
+    def opens(path, *a, **kw):
+        if str(path) == journal:
+            raise OSError("busy")
+        return real(path, *a, **kw)
+    return opens
+
+
+def wont_read(real, journal):
+    return lambda path, *a, **kw: Torn(real(path, *a, **kw)) if str(path) == journal else real(path, *a, **kw)
+
+
+@pytest.mark.parametrize("how", [wont_open, wont_read])
+def test_taps_that_cant_be_read_at_the_start_hold_once_they_can_be_and_are_done_at_the_next_one(tap, monkeypatch, how):
     assert tap.again(STEPS, 30).hit
     tap.restart()
-    monkeypatch.setattr(handover.Inbox, "readable", lambda self: False)
-    monkeypatch.setattr(handover.Inbox, "_journal_lines", lambda self: [])
+    monkeypatch.setattr(handover, "open", how(open, tap.journal), raising=False)
     tap.turns(2)
     monkeypatch.undo()
     tap.turns(1)
@@ -281,6 +309,52 @@ def test_tapped_twice_the_first_one_cut_off_says_nothing_after_the_second(tap):
         tap.comes("1300000000000000556")
         tap.turns(8, 61)
         tap.ended_right(n, had + 1)
+
+
+def test_a_removal_that_kept_no_list_of_what_was_open_still_closes_the_devices_own_cards(tap, monkeypatch):
+    if tap.which == "Go on":
+        pytest.skip("it closes nothing")
+    guard, L, key = site_guard.Guard, tap.L, f"site_device:{tap.g.dev.id}"
+    monkeypatch.setattr(guard, "_from", lambda self, job: tap.g.dev.id)
+    tap.g.types("add lunch 12 to 1 today", LUNCH)
+    tap.L.db.backup(tap.start)
+    real = guard._close_one
+    monkeypatch.setattr(guard, "_close_one", lambda self, *a: 1 / 0)
+    tap.fresh()
+    tap.turns(1)
+    row = site_guard._json(L, key)
+    assert row["closing"].pop("open")
+    L.set_meta(key, site_guard.json.dumps(row))
+    monkeypatch.setattr(guard, "_close_one", real)
+    tap.turns(4, 61)
+    assert not L.db.execute("SELECT 1 FROM proposals WHERE state='proposed'").fetchone()
+    assert "closing" not in site_guard._json(L, key)
+
+
+def test_one_that_came_in_after_it_was_done_already_and_failed_first_is_said_once_it_is_taken(tap):
+    for n in range(1, 999, 12):
+        tap.again(SAVES)
+        tap.turns(1)
+        assert len(tap.said()) == 1
+        tap.comes("1300000000000000556")
+        with At(SAVES, n, Broken) as at:
+            tap.g.m.c._take_handovers()
+        tap.turns(8, 61)
+        tap.ended_right(n, 2)
+        assert ("isn't on that pause any more" if tap.which == "Go on" else "was already off") in tap.said()[1], n
+        if not at.hit:
+            break
+    assert n > 24
+
+
+def test_a_start_replay_taken_up_again_leaves_a_failed_one_to_its_own_next_try(tap):
+    tap.again(SAVES, 1, Broken)
+    c = tap.g.m.c
+    c.__dict__["_replay_again_at"] = c._clock()
+    c._replay_taps()
+    assert not c.handovers.queued_keys() and len(c._device_tries) == 1
+    tap.turns(6, 121)
+    tap.ended_right("its own try")
 
 
 def test_a_later_try_closes_only_what_was_open_when_he_removed_it(tap, monkeypatch):

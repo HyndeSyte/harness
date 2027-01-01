@@ -713,10 +713,14 @@ class Controller:
         counts as off from here on, not from when that tap is taken again (_replay_body)."""
         if self.__dict__.get("_removals_read"):
             return
-        for row in self.handovers.journaled():
+        try:
+            rows = self.handovers.journaled(fail=True)
+        except OSError:
+            return                                           # one that can't be read now is read next turn
+        for row in rows:
             if self.site_guard.repeats(row, bool(getattr(self, "restored_at_start", False))):
                 self.site_guard.tapped(row["press"])
-        self._removals_read = self.handovers.readable()      # a journal that can't be read now is read next turn
+        self._removals_read = True
 
     def _fence(self) -> None:
         """Fourteenth round: a staged restore fences the ledger (a mode flag: every write but the outbox's
@@ -964,6 +968,8 @@ class Controller:
                     or self.handovers.key(p) in relists or self.handovers.key(p) in held:
                 continue
             if self.site_guard.repeats(row, boundary):
+                if self.handovers.key(p) in self.__dict__.get("_device_tries", {}):
+                    continue                # this run has its next try (_recheck_taps)
                 log.warning("a tap about a device that the last run didn't finish is taken again")
                 self._take_again(p, again=row["state"] != "not_started" or bool(row["checks"]))
                 continue
