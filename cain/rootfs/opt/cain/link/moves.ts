@@ -86,7 +86,7 @@ export function readMoves(dir: string, tz: string, odd?: (files: string[]) => vo
   all.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   const first = all.findLast((s) => ROUND.some((r) => r === s.did.n))?.did.d;
   for (const { did } of all) if (did.n === "other" && first && did.d < first) did.n = "old";
-  odd?.(odds);
+  odd?.(odds.sort());
   const next = nextOf(turns);
   return { whole: whole as string, ...(next && { next }), did: all.map((s) => s.did).slice(0, DID_MAX) };
 }
