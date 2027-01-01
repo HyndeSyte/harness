@@ -79,6 +79,13 @@ its own.
   least $1, once the seat was used on at least 3 of those 7 days; or over a fifth of the month's
   cap): the cheapest sign of a stolen key or a loop. It also says when the month so far, at its
   rate, would pass a seat's cap. A seat at its monthly cap runs no reviews until the month turns.
+  When the file that counts the month's spend is damaged or gone, Cain puts it back from the daily
+  record and the last good copy, and says so. When neither has this month, it starts at zero only if the
+  damage is from an earlier month that the copy has, or if the file is gone and the copy and the daily
+  record both read and are both from before this month; else no paid seat is called for the rest of that
+  month, and the spend is shown as unknown. The next month starts by itself, from zero, an hour in.
+  Damaged files are kept beside the new ones. After a start, each seat gets the highest count of the
+  file, its copy and the daily record; until that is saved, no paid seat is called.
 - **Key ages.** The App notes the day it first observed each key or token it holds (by a hash
   of it, never the key itself) in `/data/keys.json`. The morning check-in names a key within 14
   days of an expiry noted for it (`/opt/cain/keeper.sh key-expiry <name> <YYYY-MM-DD>`), and,
@@ -372,8 +379,12 @@ here, and one Home Assistant couldn't write is never sent: both are only in Home
   automation back on. If the file is damaged the App makes a new secret at its start and Cain is told: run the command again. Like the App's other data it is in your backups; all it
   can do is send readings.
 - The history is Home Assistant's. The App keeps no file of it: it holds the last of each reading in memory. A post without a
-  reading's history, or with nothing in it that can be shown, leaves the one that reading had; one whose kind or degrees
-  changed, or that left the list, starts again.
+  reading's history, with nothing in it that can be shown, or with another kind for it, leaves the one that reading had; one whose degrees
+  or kind on the list changed, or that left the list, starts again. A silent sensor's history ends when it last
+  reported, and that gap stays once it reports again, until the App restarts: then it is drawn with the last value carried on. A stop
+  in the posts doesn't break a silence: the sensor's own time tells, also while it is unavailable. Only when that time moved over a stop of
+  more than 11 minutes, or isn't sent, is what its history holds from the stop shown as it was sent. After a clock is set back, a gap goes up to where the clock then was. A restart of Home Assistant may give a dead
+  sensor a new time, and then it counts as having reported.
 - Your site gets the last 2 days and 5 weeks, sealed for the devices you added, once each quarter hour. After a start the
   page your site has stays, and shows its age, until every reading on the list but the units has a history with something in it.
   After 30 minutes one is enough, so a sensor Home Assistant keeps no history of doesn't hold up the rest. A blank page never
@@ -386,6 +397,8 @@ here, and one Home Assistant couldn't write is never sent: both are only in Home
 - If the App has taken no post at all for an hour, the alarm is `sitequiet`. It is apart from the one above, so both can stand. When
   a post was last taken is kept in `/data/link/house-heard`, so a restart doesn't forget it, with the
   minutes the App was up since: 30 of them are needed, and 5 after each start. Only a post that is taken ends it. To stop sending for good, delete that file once the alarm came and restart the App: with no such file and no post, nothing is said. By hand, `/opt/cain/notice.sh clear sitequiet`.
+  While no cause is established it names the likely ones, what was seen first. Only refusals that go on steadily for 20 minutes or more establish one, also when they begin after the first alert. That follows once, without a push, and says as of when it was so.
+  A way in that is shut is always named as a possible cause. If the App restarts after readings returned and before it said so, it says that they are back as it starts, if the time it kept is later than the alert.
   (surface/README.md, The house.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
@@ -1028,7 +1041,8 @@ Since the second review of 0.18.0:
 ### Labels (since 0.16.0)
 
 Every brief, and every Build or Ship job Cain starts, carries one label: `core` (Cain answering you,
-the calendar, reminders, the morning message), `commitment` (your course first), `necessary-fix`
+the calendar, reminders, the morning message, and work on your site: its builds, reviews, fixes and
+deploy, `core` since your decision of Nov 28, 2026), `commitment` (your course first), `necessary-fix`
 (something broken now) or `other`. A missing label counts as `other`. A brief carries it in its
 `label` field; a job, in its `label` field or a `Label: <label>` line of its text. The first three
 always pass the usage guard (still within the round cap); `other` is what the guard can hold.
