@@ -24,7 +24,7 @@ const DAY = 86_400_000;
 /** The taps that may be on a screen now: while the lock isn't open, none on a thing that is held back, not even that there is one. */
 export const inSight = (acts: Acts, lock: State): readonly Kept[] => (lock === "open" ? acts.all : acts.all.filter((r) => !acts.shut(r.thing)));
 // But for the last one, for two minutes, when it was made on a whole thing that is held back since, as a pick takes the mark
-// off: the thing goes dark under his finger, so how the tap stands is said, unnamed, and where the thing is.
+// off: the thing goes dark under his finger, so how the tap stands is said, unnamed, in the same words whatever he tapped.
 const wentDark = (acts: Acts, lock: State, k?: string): Kept | null => {
   const last = lock === "open" ? undefined : acts.all.find((r) => !k || r.thing.k === k);
   return last && acts.now - (last.heard ?? last.at) < 2 * 60_000 && acts.went(last) ? last : null;
@@ -260,11 +260,11 @@ export function TapBar() {
   const fail = acts.fail && (lock === "open" || !acts.shut(acts.fail.thing)) ? acts.fail : null;
   const own = open || (path === "/taps" && !fail && !dark) || (!!last && path === `/decide/${last.thing.k}`);
   const shown = !own && (last || fail);
-  const name = last ? named(last, lock === "open" ? "open" : "shut") : "";
+  const name = last ? named(last, lock === "open" ? "open" : "shut") : "", thing = things?.find((t) => t.k === last?.thing.k);
   return (
     <View style={shown ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }] : null} testID={shown ? "tap-bar" : undefined}>
       <Say as="quiet" role="status" aria-live="polite" accessibilityLiveRegion="polite" style={shown ? styles.brief : null} testID="tap-bar-line">
-        {!shown ? "" : fail ? FAILED[fail.kind] : dark ? wentLine(dark, acts.all, acts.now, acts.today) : `${name}: ${tapLine(last!, acts.all, acts.now, acts.today, things?.find((t) => t.k === last!.thing.k))}`}
+        {!shown ? "" : fail ? FAILED[fail.kind] : dark ? wentLine(dark, acts.all, acts.now, acts.today) : `${name}: ${tapLine(last!, acts.all, acts.now, acts.today, thing, false, lock !== "open" && !thing)}`}
       </Say>
       {shown && last && !acts.short(last) && (!fail || (fail.kind !== "tap" && fail.thing.k === last.thing.k)) ? undoOf(acts, last, name, "tap-bar-undo") : null}
       {shown && !fail ? <Button name="Last taps" label="Your last taps" onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}

@@ -15,10 +15,14 @@ let mockLive: Live<Life>;
 let mockShort = false;
 jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLive.body && mockLive.body.things.map((t: Thing) => (mockShort ? jest.requireActual("../src/sums").hidden(t) : t)) }) }));
 
+let mockTold: string[] = [];
+jest.mock("../src/alerts", () => ({ ...jest.requireActual("../src/alerts"), alerted: async () => mockTold }));
+
 import Cain from "../src/app/cain";
 import Today from "../src/app/index";
 import Load from "../src/app/load";
 import NeedsYou from "../src/app/needs-you";
+import Question from "../src/app/question";
 import { shut, unlock } from "../src/lock";
 import { SheetProvider } from "../src/sheet";
 import { toBoard } from "../src/snapshot";
@@ -150,4 +154,38 @@ test("a question says the danger and the day of the one thing it is about where 
   draw(<NeedsYou />);
   expect(text("wait-345-under")).toMatch(/^Someone could get hurt\. Was due yesterday/);
   expect(screen.queryByTestId("need-thing-b")).toBeNull();
+});
+
+test("the page an alert opens says the same of the thing a question is about as the list does, locked and open", async () => {
+  const two = { ...row, text: "Which gate?", link: "https://discord.com/channels/1/2/346", item: "F2" };
+  const late = { a: "home", row: "F1", by: "2027-01-04" } as const;
+  const WORLDS: [Partial<Thing>, RegExp | null][] = [
+    [{ ...late, danger: true }, /^Someone could get hurt\. .*Was due yesterday/],
+    [late, /Was due yesterday/],
+    [{ ...late, by: "2027-01-09" }, /By|Due/],
+    [{ ...late, a: "money", danger: true }, /^Someone could get hurt$/], // of money no day, nor of health
+    [{ ...late, a: "health" }, null],
+    [{ a: "home", row: "F1" }, null],
+  ];
+  const of = (id: string) => screen.queryByTestId(id)?.textContent ?? null;
+  for (const [over, says] of WORLDS) {
+    for (const [told, waiting] of [[["345"], [row]], [["345", "346"], [row, two]]] as const) {
+      mockTold = [...told];
+      mockLive = { ...mockLive, body: { ...mockLive.body!, things: [thing("b", over), thing("x", { row: "F2" })] } };
+      mockState = { ...mockState, board: { ...mockState.board!, waiting: [...waiting] } };
+      for (const [lock, id] of [["shut", "locked-under"], ["open", "wait-345-under"]] as const) {
+        if (lock === "open") await act(() => unlock(async () => true));
+        mockShort = lock === "shut";
+        draw(<NeedsYou />);
+        const list = of(id);
+        cleanup();
+        draw(<Question />);
+        await waitFor(() => expect(screen.queryByTestId("question-looking")).toBeNull());
+        expect([over, lock, told.length, of(id)]).toEqual([over, lock, told.length, list]);
+        if (told.length === 1) expect([over, lock, list]).toEqual([over, lock, says ? expect.stringMatching(says) : null]);
+        cleanup();
+      }
+      act(shut);
+    }
+  }
 });

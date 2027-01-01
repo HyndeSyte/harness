@@ -4,10 +4,10 @@
 // danger is said on Today, or is in what Today and Load say is left; (c) what is offered is what home takes, both ways;
 // (d) once home did it, a fresh list agrees with what the line said, on that day and on those after it;
 // (e) two things that differ only in what the lock holds back are the same thing to every page while it is shut.
-import { actSet, type ActOn, type ActSet } from "../../shared/act";
+import { ACT_SAID, actSet, type ActOn, type ActSet } from "../../shared/act";
 import { AREAS, lifeProblem, type Option, type Step, type Thing } from "../../shared/life";
-import { toldNone, type Kept } from "../src/act-keep";
-import { dayNo, noLater, offered, rowOffer, soon, tapLine, type Offer } from "../src/act-say";
+import { NO_WORD, NOT_SENT, toldNone, type Kept } from "../src/act-keep";
+import { dayNo, noLater, offered, rowOffer, soon, tapLine, wentLine, type Offer } from "../src/act-say";
 import { plusDays } from "../src/calendar";
 import { makeFixture } from "../src/dev/fixture";
 import { backLine, bindDay, bindLine, canWait, counted, firstNeeds, goodFor, holder, isAside, isHis, isPrivate, lanes, needs, onDay, pressing, turnLine, type One } from "../src/life";
@@ -275,6 +275,10 @@ test("law d: once home did it, a fresh list agrees with what the line said", () 
           for (const off of [0, 1, 7, 31]) {
             const d = plusDays(today, off), is = told(fresh, d), x = view === "whole" ? is : hidden(is, view), line = tapLine(r, [r], now + off * 86_400_000, d, x, view === "whole");
             const his = isHis(x, d), aside = !x.end && isAside(x, d), who = holder(x), at = [view, d, line, on, x] as const;
+            if (x.cut === "shut") {
+              if (line !== "Your tap went in.") bad("shut, and says what he tapped", ...at);
+              continue;
+            }
             if (on.act === "later" && off === 0 && !(aside && x.back === on.day && line === `Put off. It comes back ${onDay(on.day, d)}.`)) bad("put off: it still stands", ...at);
             if (on.act === "later" && aside !== d < on.day) bad("put off: back on another day", ...at);
             if (on.act === "back" && off === 0 && (aside || x.end)) bad("brought back: it isn't", ...at);
@@ -283,7 +287,7 @@ test("law d: once home did it, a fresh list agrees with what the line said", () 
             claims(bad, line, x, d, at);
             // And where it is his, or set aside, by a tap that moved it, the line says so.
             if ((on.act === "back" || on.act === "later") && his && !/on your list/.test(line)) bad("his again, and not said", ...at);
-            if (view !== "whole" && x.cut && on.act === "pick" && line !== "Your tap went in.") bad("says it was a pick", ...at);
+            if (view === "open" && x.cut && on.act === "pick" && line !== "Your tap went in.") bad("says it was a pick", ...at);
           }
       }
     }
@@ -304,7 +308,19 @@ function twins(t: One): One[] {
     ...(isShut(hidden(t)) ? [{ ...name, ...(bind && !end ? { by: plusDays(bind, 3), guess: true as const } : day), choice: { q: "Another?", opts: [{ t: "One" }, { t: "Two" }], ...(bind ? { safe: bind } : {}) }, cost: "$5", steps: [{ t: "A step", s: "now" as const, who: name.who }] }] : []),
   ].map((x) => JSON.parse(JSON.stringify(x)) as One);
 }
+const TAPPED = (today: string): ActOn[] => [
+  ...(["done", "step", "gone", "take", "back"] as const).map((act) => ({ act })),
+  { act: "later", day: plusDays(today, 3) }, { act: "pick", pick: "0" }, { act: "pick", pick: "0", day: today }, { act: "pick", pick: "none" }, { act: "undo", undoes: "f".repeat(32) },
+];
+const SENT = Array.from({ length: 99 }, () => ({ m: "m", at: 1, t: "t" })); // more than it makes copies of
+const STATES: Partial<Kept>[] = [
+  {}, // the first is undone since
+  {},
+  ...[{}, { at: 1 }, { failed: "offline" }, { failed: "signin" }, { failed: "other" }, { sends: SENT }].map((o) => ({ state: "waiting", ...o }) as Partial<Kept>),
+  ...[undefined, NO_WORD, NOT_SENT, ...Object.values(ACT_SAID)].map((why) => ({ state: "refused", why }) as Partial<Kept>),
+];
 test("law e: two things that differ only in what the lock holds back are the same to every page while it is shut", () => {
+  let n = 0;
   laws((w, bad) => {
     const { today } = w, now = Date.parse(`${today}T12:00:30Z`);
     for (const t of w.things.filter((x) => hidden(x) !== x)) {
@@ -313,12 +329,15 @@ test("law e: two things that differ only in what the lock holds back are the sam
         const as = JSON.parse(JSON.stringify(hidden(x)));
         const apart = [...new Set([...Object.keys(is), ...Object.keys(as)])].filter((f) => JSON.stringify(is[f]) !== JSON.stringify(as[f]));
         if (apart.length) bad(`the lock lets through: ${apart}`, t, x);
-        // The line of a tap is made from the thing as it was tapped, whole as it is kept.
-        for (const on of [{ act: "done" }, { act: "step" }, { act: "gone" }, { act: "take" }, { act: "back" }] as ActOn[])
-          for (const state of ["applied", "refused"] as const) {
-            const [one, two] = [t, x].map((y) => tapLine({ ...keptOf(9, on, y, now - 20_000), state }, [], now, today, hidden(y)));
-            if (one !== two) bad("a tap's line tells them apart", on.act, state, one, two, t, x);
-          }
+        // The line of a tap is made from the thing as it was tapped, whole as it is kept. In each state a tap can have it is one
+        // line, whatever he tapped: a pick would tell that there was a choice. So it is where the thing went dark by the tap.
+        if (n++ % 20 === 0) STATES.forEach((state, i) => {
+          const lines = new Set([t, x].flatMap((y) => TAPPED(today).flatMap((on) => {
+            const r: Kept = { ...keptOf(9, on, y, now - 20_000), ...state }, all = i ? [r] : [r, keptOf(10, { act: "undo", undoes: r.done! }, y, now)];
+            return [tapLine(r, all, now, today, hidden(y)), wentLine(r, all, now, today).replace(" Open the lock to see it.", "")];
+          })));
+          if (lines.size !== 1) bad("a tap's line tells what it was", state, [...lines], t, x);
+        });
       }
     }
   });
