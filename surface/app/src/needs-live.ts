@@ -1,8 +1,8 @@
 // What needs him, worked out in one place for every page that says it: Today, Needs you, Cain's corner and Load. So the number
-// is one number. His list is what counts. The older rows are kept only for what it can't know, a question of Cain's, and where
-// that is about a thing on his list the question is the row and the thing isn't a second one. With no list here, the older
-// rows are all there is.
-import { asksLine, inDiscord } from "./asks";
+// is one number. His list is what counts. Of the older rows those are kept that it doesn't have: a question of Cain's, and where
+// that is about a thing on his list the question is the row and the thing isn't a second one; and a row of his with no thing for
+// it (`row`), so nothing of his is left out without a word. With no list here, the older rows are all there is.
+import { inDiscord, needLine } from "./asks";
 import { stale, todayAt } from "./calendar";
 import { useCalendar } from "./calendar-live";
 import { useBoard } from "./data";
@@ -22,20 +22,22 @@ export function useNeeds() {
   const { live, things } = useThings();
   const unlocked = useLock() === "open";
   const { board, now } = state;
-  const today = todayAt(calendar.days ?? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, now);
+  const today = todayAt(live?.body ?? calendar.days ?? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, now);
 
   const rows = board ? liveAsks(board) : [];
   const plain = unlocked ? rows : [];
   const more = board ? moreAsks(board) : 0; // these are only in Discord
   const isAsk = (id: string) => !!board?.asks?.[id];
-  const old = board ? needsYou(board).filter((i) => !things || isAsk(i.id)) : []; // these can't be read on Today, open or not
+  // Those that can't be read on Today, open or not: a question of Cain's with no words here, and a row of his that nothing on
+  // his list stands for. One that a thing there does stand for is told by that thing.
+  const old = board ? needsYou(board).filter((i) => isAsk(i.id) || !things?.some((t) => t.row === i.id)) : [];
   const older = old.length;
   const todo = old.filter((i) => !isAsk(i.id)).length; // no question of Cain's
   const locked = (unlocked ? 0 : rows.length + more) + older;
   const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text }));
   // Those that can't be read here are one line, which leads to where they can.
   const afar = !unlocked && more > 0 && more === locked; // all of them are only in Discord, so opening the lock shows none. Open, those have their own row
-  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), line: afar ? inDiscord(more, locked) : null, bare: true, many: locked });
+  if (locked) asks.push({ id: LOCKED, title: needLine(locked - todo, todo), line: afar ? inDiscord(more, locked) : null, bare: true, many: locked });
   // Mail he may have answered since is not said to need him.
   const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
   const joined = [...rows.flatMap((r) => (r.item ? [r.item] : [])), ...old.map((i) => i.id)];
@@ -51,5 +53,5 @@ export function useNeeds() {
   const unchecked = uncheckedLine(missed);
   const known = !!board || !!things;
   const about = (row: string | null | undefined): One | undefined => (row ? things?.find((t) => t.row === row) : undefined);
-  return { state, calendar, live, things, unlocked, today, rows, plain, more, old, todo, locked, afar, listed, count, unchecked, known, about, finding: needsHead(count, known, !unchecked) };
+  return { state, calendar, live, things, unlocked, today, rows, plain, more, old, todo, joined, locked, afar, listed, count, unchecked, known, about, finding: needsHead(count, known, !unchecked) };
 }

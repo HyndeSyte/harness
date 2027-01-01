@@ -143,8 +143,9 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
     return { set: { ...CAINS, next: afterStep(t.next), mine: null, can: null, ...(steps && { steps }), ...marked(t) } };
   }
   if (a.act === "take") {
-    // The whole goes to Cain or none of it: never one with a part only he can do.
-    const track = given(t), no = who === "cain" ? "his" : t.can === undefined ? "cant" : t.mine !== undefined ? "part" : null;
+    // The whole goes to Cain or none of it: never one with a part only he can do, be it a step that is still to come.
+    const part = t.mine !== undefined || !!t.steps?.some((x) => x.s === "later" && x.who === "me");
+    const track = given(t), no = who === "cain" ? "his" : t.can === undefined ? "cant" : part ? "part" : null;
     return no ? { no } : { set: { ...CAINS, ...track, ...(track.steps && marked(t)) } };
   }
   if (a.act === "later") {
