@@ -4855,11 +4855,14 @@ export class Link {
   // 0.28.0: the card asking whether a new device may answer from his site. The label is built from fixed words and the
   // code is the one his site's set-up screen shows, so he can see they match. Only his Add it tap pins the device.
   // Review round 2: it says in plain words to tap Add it only if his site shows this same code (his site reads the
-  // waiting device's id and code from the signed snapshot, site.json pending).
+  // waiting device's id and code from the signed snapshot, site.json pending). A card that is up and whose line in the
+  // link's record couldn't be saved is only written down the next time: one set-up, one card.
+  private enrollUp: { nonce: string; msg: any } | null = null;
   async enrollCard(e: { id: string; label: string; code: string; nonce?: string }): Promise<string> {
     const text = `Add ${e.label} so you can answer from your site? Tap Add it only if your site shows code ${e.code}.`;
-    const msg = await this.post(text, rows([[["Add it", `${ENROLL_PREFIX}add:${e.id}`], ["No", `${ENROLL_PREFIX}no:${e.id}`]]], `${ENROLL_PREFIX}add:`),
+    const msg = e.nonce && this.enrollUp?.nonce === e.nonce ? this.enrollUp.msg : await this.post(text, rows([[["Add it", `${ENROLL_PREFIX}add:${e.id}`], ["No", `${ENROLL_PREFIX}no:${e.id}`]]], `${ENROLL_PREFIX}add:`),
       { nonce: stableNonce("enroll", e.id, e.code, e.nonce ?? "") });
+    if (e.nonce) this.enrollUp = { nonce: e.nonce, msg };
     const s = this.d.load();
     this.remember(s, msg, { kind: "notice", item: "none", question: `enroll:${e.id}`, posted: this.d.now(),
       expires: this.d.now() + ENROLL_LIFE_MS, buttons: true, labels: ["Add it", "No"], enroll: { id: e.id } });
