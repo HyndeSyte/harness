@@ -75,6 +75,8 @@ export interface LifeDeps extends SenderDeps {
   read: () => Uint8Array | string;    // readLife
   keep: () => Uint8Array | null;      // the Pi-only key `k` is made with
   moves?: (tz: string) => Moves | string | null; // moves.ts: his workouts, why they can't be read, or null with no log
+  had?: () => boolean;                // whether the site ever took a list with them in it
+  mark?: () => void;                  // it did
   tell?: (line: string) => void;      // to Cain, who writes the file
 }
 
@@ -124,7 +126,15 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   private workouts(text: string): boolean {
     let got: Moves | string | null | undefined, tz: string;
     try { tz = (JSON.parse(text) as { tz: string }).tz; new Intl.DateTimeFormat("en", { timeZone: tz }); } catch { return false; } // the list's own fault, said below
+    let had = this.d.had?.() ?? false;
+    try {
+      // The site took the last list, so what was in it was sent.
+      const k = this.kept();
+      if (!had && this.days?.moves && k.n && k.at === this.days.made) { had = true; this.d.mark?.(); }
+    } catch { /* noted at the next look */ }
     try { got = this.d.moves?.(tz); } catch { got = "an error of its own"; }
+    // No log is no fault until they were once sent: then its folder is gone, or the copy is being changed.
+    if (got === null && had) got = "its folder is missing";
     if (typeof got === "string") {
       const again = this.gap === got || this.movesAt === `!${got}`;
       this.gap = got;

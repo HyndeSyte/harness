@@ -51,7 +51,7 @@ async function setup(text: string | null = file()) {
   const make = () => new SiteLife({ ...base, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
     store: { calendarFor: () => store.lifeFor(), saveCalendarFor: (k) => store.saveLifeFor(k) },
     signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }),
-    read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), moves: (tz) => (s.moves === undefined ? null : readMoves(s.moves, tz)), tell: (l) => void told.push(l), hush: () => s.hush,
+    read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), moves: (tz) => (s.moves === undefined ? null : readMoves(s.moves, tz)), had: () => store.movesSent(), mark: () => store.markMovesSent(s.now), tell: (l) => void told.push(l), hush: () => s.hush,
     alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
   const life = make();
   const answers = (page: SiteLife, calendar?: any) => new SiteAnswers({ ...base, link: r.link as any, load: () => r.state(), store, life: page, calendar });
@@ -157,6 +157,43 @@ test("from empty: the list goes alone, then with his workouts at the next hand-o
   expect((await x.open(one)).moves).toMatchObject({ whole: "2027-01-06", next: "C" });
   expect(new Set(x.s.sizes).size).toBe(1);
   expect([x.logs.join("\n"), x.told.join("\n"), x.files()].filter((t) => PRIVATE.test(t))).toEqual([]);
+});
+
+test("the log's folder gone: quiet before any workouts went, kept for one look after, then the site has none and Cain is told once, after a restart too", async () => {
+  const x = await setup(), one = await x.add(A), dir = logAt("2027-01-05", [session(1, "A", "2027-01-05")]), none = join(dir, "none");
+  const shown = async () => "moves" in (await x.open(one));
+  x.s.moves = none;
+  for (let i = 0; i < 4; i++) await x.look(x.life, MIN);
+  expect([await shown(), x.told, x.store.movesSent()]).toEqual([false, [], false]);
+  // Read while nothing gets there: not sent yet.
+  x.s.moves = dir; x.s.down = 503;
+  await x.look(x.life, MIN); await x.look(x.life, MIN);
+  expect(x.store.movesSent()).toBe(false);
+  x.s.down = 0;
+  await x.fire(); await x.look(x.life, MIN);
+  expect([await shown(), x.store.movesSent()]).toEqual([true, true]);
+  // One look while the copy is swapped: nothing sent, nothing said, even with the list due.
+  const puts = x.s.puts;
+  x.s.moves = none; await x.look(x.life, MIN);
+  expect([x.s.puts, await shown()]).toEqual([puts, true]);
+  x.s.moves = dir; await x.look(x.life, MIN);
+  x.s.moves = none; await x.look(x.life, 60 * MIN);
+  expect([x.s.puts, await shown(), x.told]).toEqual([puts + 1, true, []]);
+  for (let i = 0; i < 3; i++) await x.look(x.life, MIN);
+  expect([await shown(), x.told.length, x.alarms.raised]).toEqual([false, 1, []]);
+  expect(x.told[0]).toContain("its folder is missing");
+  x.s.moves = dir; await x.look(x.life, MIN);
+  expect(await shown()).toBe(true);
+  // The App started again with it gone.
+  x.s.moves = none;
+  const again = x.make(); x.answers(again).refresh();
+  for (let i = 0; i < 3; i++) await x.look(again, MIN);
+  expect([await shown(), x.told.length]).toEqual([false, 2]);
+});
+test("a session file past its own limit can't be used, and no look sets more aside for one", () => {
+  const big = session(1, "A", "2027-01-03"), pad = (n: number) => logAt("2027-01-05", [{ ...big, text: big.text + "x".repeat(n - Buffer.byteLength(big.text)) }]);
+  expect(readMoves(pad(64 * 1024), TZ)).toMatchObject({ next: "B" });
+  expect(readMoves(pad(64 * 1024 + 1), TZ)).toBe("1 of its session files can't be used");
 });
 
 test("a session of a kind not named here goes as another one, its word nowhere, and a change beside a broken list goes once that is mended", async () => {
