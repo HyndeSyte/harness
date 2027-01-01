@@ -8,7 +8,8 @@
 // - It changes the one thing it names. It never spends, books, writes to anyone or deletes.
 // - An ended thing takes only `back` and `undo`. `step` ends nothing: he did his part, and what comes next is Cain's.
 // - What goes to Cain leaves nothing of its old state behind: nobody it waited on, and after a step or a pick nothing
-//   of what Cain could have done before.
+//   of what Cain could have done before. Only a take ends a wait on someone, as it hands the thing over whole: a pick says
+//   nothing of whether they answered, so it is refused while they still owe one.
 // - A mark (`shows`) stands for the words it was set over. A step keeps those, with ours around them or ours alone, so a
 //   mark that can be true of the thing is set again with it, and so does giving Cain the step that is on. Every other act that changes words leaves it off.
 // - A thing put off or parked can be stepped, picked and taken, and stays put off: only `back` brings it back, or its day.
@@ -122,10 +123,12 @@ function afterDone(steps: Thing["steps"], did: string, today: string): Step[] | 
 // What the act changes: the fields to set, null for one that goes. `t` has no mark that isn't in force. `today` is the day
 // in the list's time zone. An undo is not judged here: only the record keeper knows what the thing was before. No fields:
 // nothing to write, Cain only hears of it.
-export type ActSet = { [F in "who" | "whom" | "can" | "when" | "by" | "guess" | "back" | "next" | "mine" | "choice" | "end" | "ended" | "shows"]?: string | null } & { steps?: Step[] };
+export type ActSet = { [F in "who" | "whom" | "can" | "when" | "by" | "guess" | "back" | "next" | "mine" | "where" | "choice" | "end" | "ended" | "shows"]?: string | null } & { steps?: Step[] };
 const CAINS = { who: "cain", whom: null } as const; // a thing that waits on nobody now
 // The mark over words the act leaves as true as they were: his own with ours around them, or a step with another `who`.
 const marked = (t: Thing): ActSet => (markFits(t) ? { shows: t.shows } : {});
+// Where he found what the step before needed says nothing of the next one.
+const placeless = (t: Thing): ActSet => (t.where ? { where: null } : {});
 // The track of a thing that goes to `who` with `next`. Where its step would still say it is another's (whoOf), it is theirs too.
 const given = (t: Thing, next = t.next, who: "cain" | "me" = "cain"): ActSet => (whoOf({ ...t, who, next, mine: undefined }) === who ? {} : { steps: t.steps!.map((x) => (x.s === "now" ? { ...x, who } : x)) });
 // Why a day he named can't be the one. A last day that has gone holds none back.
@@ -141,7 +144,7 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
     if (t.choice) return { no: "choose" };
     if (who !== "me" || t.next === undefined || unwritten(t.next)) return { no: "step" };
     const steps = afterDone(t.steps, t.next, today);
-    return { set: { ...CAINS, next: afterStep(t.next), mine: null, can: null, ...(steps && { steps }), ...marked(t) } };
+    return { set: { ...CAINS, next: afterStep(t.next), mine: null, can: null, ...placeless(t), ...(steps && { steps }), ...marked(t) } };
   }
   if (a.act === "take") {
     // The whole goes to Cain or none of it: never one with a part only he can do, be it a step that is still to come.
@@ -162,7 +165,7 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (no) return { no };
   // The day he named is its last one, and nothing holds it back past that, or for good.
   const on = o.day ? { by: a.day, guess: null, ...(t.when === "parked" || (t.when === "later" && !t.back) || (t.back ?? "") > a.day! ? { when: "now", back: null } : null) } : null;
-  return { set: { ...CAINS, who: to, ...given(t, o.t, to), next: o.t, choice: null, mine: null, can: null, ...on } };
+  return { set: { ...CAINS, who: to, ...given(t, o.t, to), next: o.t, choice: null, mine: null, can: null, ...placeless(t), ...on } };
 }
 
 // How it ended, as the host may read it. A tap with no word yet is still on its way (ACT_SENDING, then ACT_TRYING).

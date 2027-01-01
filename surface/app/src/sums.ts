@@ -33,7 +33,7 @@ export const NO_NAME: Record<AreaId, string> = {
 };
 
 // Its name may be read and the list holds nothing more of it, so there is nothing for the lock to open.
-const MORE = ["whom", "about", "next", "mine", "can", "cost", "time", "ends", "choice", "steps", "from"] as const satisfies readonly (keyof One)[];
+const MORE = ["whom", "about", "next", "mine", "can", "where", "cost", "time", "ends", "choice", "steps", "from"] as const satisfies readonly (keyof One)[];
 const isBare = (t: One) => t.shows === "name" && MORE.every((f) => t[f] === undefined);
 /** Held back here with something behind it: what a page counts as locked. */
 export const isShut = (t: One) => t.cut === "shut" && !t.bare;

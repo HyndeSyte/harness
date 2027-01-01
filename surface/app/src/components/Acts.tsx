@@ -111,7 +111,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   return (
     <View testID="thing-acts">
       <Line boxRef={line} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
-        {fail ? FAILED[fail.kind] : show && show === led ? afterPick(show, today) : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
+        {fail ? FAILED[fail.kind] : show && show === led ? afterPick(show, today, t) : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
       </Line>
       {step && !under ? (
         <View style={styles.step} testID="step">
