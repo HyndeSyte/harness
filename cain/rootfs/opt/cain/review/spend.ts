@@ -23,11 +23,17 @@ export function readSpend(file: string): Ledger | null | undefined {
 
 // The spend file is damaged or gone: what the month has spent, or null when that can't be said. The day-by-day record
 // or the good copy is enough, and each seat gets the higher. With neither, it is zero only on a fresh install (no file,
-// and no refusal held).
-export function rebuilt(file: string, daysFile: string, month: string, held: boolean): Ledger | null {
+// and no refusal held), or when the copy reads and is from before the month: each damaged file was last written in an
+// earlier month that the copy has too, and no refusal said the month is lost or knows of a cost in it.
+export function rebuilt(file: string, daysFile: string, month: string, h: Refusal | undefined, tz: string): Ledger | null {
   const [main, good, days] = [file, goodCopy(file), daysFile].map(readSpend);
   if (good?.[month] === null) return null;
-  if (!days && !good?.[month] && (held || [main, good, days].some((l) => l !== undefined))) return null;
+  if (!days && !good?.[month] && (h || [main, good, days].some((l) => l !== undefined))) {
+    const before = (f: string) => { try { const m = monthOf(statSync(f).mtime, tz); return m < month && good![m] !== undefined; } catch { return false; } };   // a time still to come isn't
+    if (!good || main !== null || !before(file) || days === null && !before(daysFile)) return null;
+    if (h && (h.told.join() !== SAID.unsaved || h.late?.[month])) return null;
+    good[month] = {};
+  }
   const l: Ledger = good ?? {}, sums: Ledger = {};
   for (const [day, seats] of Object.entries(days ?? {})) for (const [s, r] of Object.entries(seats)) {   // every month it has: the clock may go back
     const sum = (sums[day.slice(0, 7)] ??= {})[s as keyof typeof seats] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
@@ -75,10 +81,11 @@ export function setAside(files: string[], month: string): void {
     break;
   }
 }
+const next = (month: string) => new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 1)).toLocaleString("en-US", { month: "long", timeZone: "UTC" });
 // What he is told, each once: no file names and nothing for him to do. The names go to the log.
 export const SAID = {
-  back: "The count of this month's review spend was damaged and is back from the daily record.",
-  lost: "The count of this month's review spend is damaged and can't be put back, so paid checks wait. They start again by themselves on the 1st.",
+  back: "The count of this month's review spend was damaged and has been put right.",
+  lost: (month: string) => `The count of this month's review spend is damaged and can't be put back, so paid checks wait. They start again by themselves on ${next(month)} 1.`,
   unsaved: "The count of this month's review spend can't be saved right now, so paid checks wait. They start again by themselves once it can.",
   again: "Paid checks are running again. A new month has begun, with a new count of its review spend.",
 };

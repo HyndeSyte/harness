@@ -228,11 +228,11 @@ export class Runner {
       return main;
     }
     let h = this.held ??= readRefusal(f, m);
-    let got = h && m < h.month ? null : rebuilt(f, files[2], m, !!h);              // the clock went back: nothing opens
+    let got = h && m < h.month ? null : rebuilt(f, files[2], m, h, this.cfg.tz);          // the clock went back: nothing opens
     if (got && !h && main === undefined && !Object.keys(got).length) return got;   // a fresh install
     const was = JSON.stringify(h), open = !!h && turned(h, files, this.now(), this.cfg.tz), back = !!got;
     if (h && open) got ??= { ...readSpend(files[1]), ...h.late, [h.month]: null!, [m]: h.late?.[m] ?? {} };
-    if (got && h && h.month !== m && h.told.includes(SAID.lost)) got[h.month] ??= null!;
+    if (got && h && h.month !== m && h.told.includes(SAID.lost(h.month))) got[h.month] ??= null!;
     let why = "";
     if (got) try {
       if (h && open) setAside(files, h.month);
@@ -242,7 +242,7 @@ export class Runner {
       return got;
     } catch (e) { why = `; it can't be written: ${(e as Error).message.slice(0, 80)}`; }
     h ??= this.held = { month: m, told: [] };
-    const text = got ? SAID.unsaved : SAID.lost, say = !h.told.includes(text);
+    const text = got ? SAID.unsaved : SAID.lost(h.month), say = !h.told.includes(text);
     if (say) h.told.push(text);
     if (JSON.stringify(h) !== was) this.keepRefusal(h);
     if (say) {

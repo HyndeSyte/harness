@@ -4,7 +4,8 @@
 //   2. It is written over only by the month's known spend: from the day-by-day record, a good copy with this month, or both.
 //   3. What takes its place is never lower, for any seat, than that copy or the day-by-day record.
 //   4. The day-by-day record always adds up to the whole month: one that was damaged or gone never starts again at zero.
-//   5. Only a file that isn't there, with nothing beside it that knows of spend, is a real zero.
+//   5. Only a file that isn't there, with nothing beside it that knows of spend, is a real zero; or a month that began after
+//      the damage, when the copy has every month up to then.
 //   6. Each thing is said to him once, over restarts too, in plain words with no file name and nothing to do; a refusal
 //      clears by itself once the file reads again.
 //   7. A refusal ends at the latest with its month: a later one, in which nothing paid was sent, starts from zero (and what
@@ -53,8 +54,8 @@ const whole = JSON.stringify({ [M]: { gemini: row(7.99), claude: row(29) } });
 const BAD: [string, string | null][] = [["half written", whole.slice(0, 40)], ["empty", ""], ["null", "null"], ["a list", "[]"], ["a month that is a list", `{"${M}": []}`],
   ["a seat that is null", `{"${M}": {"gemini": null}}`], ["text for an amount", `{"${M}": {"gemini": {"usd": "7", "runs": 1}}}`],
   ["no amount", `{"${M}": {"gemini": {"runs": 1}}}`], ["an amount below zero", `{"${M}": {"gemini": {"usd": -5, "runs": 1}}}`], ["unreadable", null]];
-const BACK = "The count of this month's review spend was damaged and is back from the daily record.";
-const LOST = "The count of this month's review spend is damaged and can't be put back, so paid checks wait. They start again by themselves on the 1st.";
+const BACK = "The count of this month's review spend was damaged and has been put right.";
+const lostTo = (day: string) => `The count of this month's review spend is damaged and can't be put back, so paid checks wait. They start again by themselves on ${day}.`, LOST = lostTo("December 1");
 const UNSAVED = "The count of this month's review spend can't be saved right now, so paid checks wait. They start again by themselves once it can.";
 const AGAIN = "Paid checks are running again. A new month has begun, with a new count of its review spend.";
 const damage = (f: string, text: string | null) => { rmSync(f, { force: true, recursive: true }); if (text === null) mkdirSync(f); else writeFileSync(f, text); };
@@ -228,6 +229,8 @@ describe("a refusal ends with its month", () => {
   };
   const DEC = ["review-spend-days.json.damaged-2026-12", "spend.json.damaged-2026-12"];
 
+  const LOST = lostTo("January 1");
+
   test("the next month starts from zero an hour in, by itself; the damaged files are kept; each thing is said once", async () => {
     const t = lost(); t.put();
     await t.start().tick(); await t.start().tick();                                // a restart doesn't say it again
@@ -320,7 +323,74 @@ describe("a refusal ends with its month", () => {
     t.later(7_400_000); t.refused(); t.later(7_400_000); t.refused();
     t.at("2027-02-01T15:00:00Z"); t.refused(); t.later(3_700_000); t.start().ledger();
     expect(t.aside()).toEqual([DEC[0], "review-spend-days.json.damaged-2027-01", DEC[1], "spend.json.damaged-2027-01", "spend.json.good.damaged-2027-01"]);
-    expect(t.said()).toEqual([LOST, AGAIN, LOST, AGAIN]);
+    expect(t.said()).toEqual([LOST, AGAIN, lostTo("February 1"), AGAIN]);
+  });
+});
+
+// Only the copy reads, and it has nothing of this month. What must hold: that is a zero only when each damaged file was last
+// written in an earlier month that the copy has too; a time that can't be known, or is still to come, is never an earlier one.
+describe("only a copy from before this month", () => {
+  const JAN = "2027-01-01T15:00:00Z", DEC_ROW = { "2026-12": { gemini: row(7) } };
+  const only = (wrote: string, over: { days?: string; copy?: object } = {}) => {
+    const t = rig(); t.at(JAN); writeFileSync(t.good, JSON.stringify(over.copy ?? DEC_ROW));
+    for (const [f, at] of [[t.cfg.spendFile, wrote], [t.days, over.days]] as const) if (at) { damage(f, "{"); utimesSync(f, new Date(at), new Date(at)); }
+    return { ...t, refused: () => expect(() => t.start().ledger()).toThrow("can't be read") };
+  };
+  const ZERO = { ...DEC_ROW, "2027-01": {} };
+
+  test("damaged on Dec 31, with a copy of December: January opens at zero, at once, and he is told once", async () => {
+    for (const days of [undefined, "2026-12-31T14:00:00Z"]) {
+      const t = only("2026-12-31T14:00:00Z", { days }); t.put();
+      await t.start().tick(); await t.start().tick();
+      expect(t.calls).toContain("gemini");
+      expect(t.json(t.cfg.spendFile)).toMatchObject({ "2026-12": { gemini: { usd: 7 } }, "2027-01": { gemini: { usd: 0.01, runs: 1 } } });
+      expect(t.json(t.days)["2027-01-01"].gemini.runs).toBe(1);
+      expect(t.said()).toEqual([BACK]);
+    }
+  });
+  test("the month of a file's time is the one where he lives, not UTC's", () => {
+    expect(only("2027-01-01T04:59:00Z").start().ledger()).toEqual(ZERO);           // 11:59 PM on Dec 31
+    only("2027-01-01T05:01:00Z").refused();
+  });
+  test("damaged on Jan 1 after a spend: refused for all of January, and the message names February 1", () => {
+    const t = only("2027-01-01T14:00:00Z"); t.refused();
+    for (const f of [t.cfg.spendFile, t.days]) { t.at("2027-01-20T15:00:00Z"); t.refused(); rmSync(f, { force: true }); }
+    t.refused();
+    expect(t.said()).toEqual([lostTo("February 1")]);
+    expect(t.json(t.good)).toEqual(DEC_ROW);
+  });
+  test("one damaged file of this month is enough to refuse, whichever it is", () => {
+    only("2026-12-31T14:00:00Z", { days: "2027-01-01T14:00:00Z" }).refused();
+    only("2027-01-01T14:00:00Z", { days: "2026-12-31T14:00:00Z" }).refused();
+    const gone = only("2026-12-31T14:00:00Z"); rmSync(gone.cfg.spendFile); gone.refused();   // no file, so no time to go by
+  });
+  test("a file time still to come refuses, and older times set afterwards don't lift it", () => {
+    for (const at of ["2027-01-01T15:00:01Z", "2027-02-03T15:00:00Z", "2031-01-01T00:00:00Z"]) {
+      const t = only(at); t.refused();
+      utimesSync(t.cfg.spendFile, new Date("2026-12-31T14:00:00Z"), new Date("2026-12-31T14:00:00Z")); t.refused();
+      expect(t.said()).toEqual([lostTo("February 1")]);
+    }
+  });
+  test("a file time that can't be read refuses", () => {
+    const t = only("2026-12-31T14:00:00Z"), stat = fs.statSync;
+    const s = spyOn(fs, "statSync").mockImplementation(((p: any, o: any) => { if (p === t.cfg.spendFile) throw new Error("EIO"); return stat(p, o); }) as any);
+    try { t.refused(); } finally { s.mockRestore(); }
+  });
+  test("a restored backup with old file times opens no month that a readable record has spending in", () => {
+    const old = "2026-12-20T14:00:00Z", days = only(old);
+    writeFileSync(days.days, JSON.stringify({ "2027-01-01": { gemini: { usd: 4, runs: 2 } } })); utimesSync(days.days, new Date(old), new Date(old));
+    expect(days.start().ledger()["2027-01"]!.gemini).toMatchObject({ usd: 4, runs: 2 });
+    expect(only(old, { copy: { ...DEC_ROW, "2027-01": { gemini: row(3) } } }).start().ledger()["2027-01"]!.gemini!.usd).toBe(3);
+    const note = only(old);                                                        // a call that was out while it couldn't be saved
+    writeFileSync(`${note.cfg.spendFile}.refused`, JSON.stringify({ month: "2027-01", told: [UNSAVED], late: { "2027-01": { gemini: row(2) } } }));
+    note.refused();
+    only(old, { copy: { "2026-11": { gemini: row(2) } } }).refused();              // the copy is behind the file: it proves nothing
+  });
+  test("a full disk on the 1st only waits for room", () => {
+    const t = only("2026-12-31T14:00:00Z");
+    fullDisk(() => { t.refused(); expect(() => t.runner.ledger()).toThrow("can't be read"); });
+    expect(t.runner.ledger()).toEqual(ZERO);
+    expect(t.said().at(-1)).toBe(BACK);
   });
 });
 
