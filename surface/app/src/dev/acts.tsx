@@ -31,7 +31,7 @@ function take(life: Life, { t }: SignedAct): AnswerResult["why"] {
   } else {
     if ("no" in actSet(thing, t, day)) return ACT_SAID.not;
     was.set(t.nonce, thing);
-    if (t.act === "pick") now.set(t.k, changed(thing, { act: "pick", pick: t.pick ?? "none" }, day));
+    if (t.act === "pick") now.set(t.k, changed(thing, { act: "pick", pick: t.pick ?? "none", day: t.day }, day));
     else if (t.act === "later") now.set(t.k, changed(thing, { act: "later", day: t.day ?? "" }, day));
     else now.set(t.k, changed(thing, { act: t.act }, day));
   }

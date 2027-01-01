@@ -1,6 +1,6 @@
 // A question of his with its options, as the decision page says it. Plain functions. It says only what the record holds:
 // no pick is said as no pick, with what isn't known, and a bar is drawn only where every option gives one plain number.
-import { dayLines, moveLine, safeLine as safeDayLine, type One } from "./life";
+import { dayLines, holder, moveLine, safeLine as safeDayLine, type One } from "./life";
 import { word } from "./time";
 
 type Choice = NonNullable<One["choice"]>;
@@ -12,17 +12,17 @@ export function decideHead(t: One, today: string): { finding: string; sub: strin
   const c = t.choice;
   // Here short (src/sums.ts): whether a question is open in it isn't known, so nothing is said of one.
   if (t.cut) return { finding: t.t, sub: t.end ? moveLine(t, today) : dayLines(t, today).join(". ") };
-  if (!c || t.end) return { finding: t.t, sub: t.end ? moveLine(t, today) : `${t.who === "cain" ? "Cain has it. " : ""}There is no question open here.` };
+  if (!c || t.end) return { finding: t.t, sub: t.end ? moveLine(t, today) : `${holder(t) === "cain" ? "Cain has it. " : ""}There is no question open here.` };
   if (t.told) return { finding: "You said none of these", sub: "Cain has been told. The choices stay here to read until Cain changes them." };
   const pick = c.pick === undefined ? undefined : c.opts[c.pick];
-  if (pick) return { finding: `${t.who === "cain" ? "Cain's pick so far" : "Cain's pick"}: ${pick.t}`, sub: c.q };
+  if (pick) return { finding: `${holder(t) === "cain" ? "Cain's pick so far" : "Cain's pick"}: ${pick.t}`, sub: c.q };
   const n = c.lacks?.length ?? 0;
   return { finding: `No pick yet${n ? `. ${Cap(word(n))} ${n === 1 ? "thing isn't" : "things aren't"} known` : ""}`, sub: c.q };
 }
 // Whose move it is, where it isn't his yet. The choice is always his.
 export function whoseLine(t: One): string | null {
-  if (t.who === "cain") return "The choice is yours. Cain is getting it ready.";
-  return t.who === "wait" ? `The choice is yours. It waits on ${t.whom ?? "someone else"} first.` : null;
+  if (holder(t) === "cain") return "The choice is yours. Cain is getting it ready.";
+  return holder(t) === "wait" ? `The choice is yours. It waits on ${t.whom ?? "someone else"} first.` : null;
 }
 export function safeLine(t: One, today: string): string | null {
   const safe = t.choice?.safe;
@@ -32,8 +32,8 @@ export function safeLine(t: One, today: string): string | null {
 export function around(t: One): { name: string; lines: string[]; testID: string }[] {
   const c = t.choice!;
   const all: [string, (string | null | undefined)[], string][] = [
-    [t.who === "cain" ? "Cain is still finding out" : "Nobody knows yet", c.lacks ?? [], "lacks"],
-    [t.who === "cain" ? "Cain's next step" : "Next step", c.lacks?.length ? [] : [t.next], "next"],
+    [holder(t) === "cain" ? "Cain is still finding out" : "Nobody knows yet", c.lacks ?? [], "lacks"],
+    [holder(t) === "cain" ? "Cain's next step" : "Next step", c.lacks?.length ? [] : [t.next], "next"],
     ["If you never answer", [c.none], "none"],
   ];
   return all.map(([name, lines, testID]) => ({ name, lines: lines.filter((l): l is string => !!told(l)).map(Cap), testID })).filter((g) => g.lines.length);

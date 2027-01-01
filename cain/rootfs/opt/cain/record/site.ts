@@ -15,7 +15,7 @@
 //   - What Cain is told names the item and the tap, never the thing's words. Words of his part (`mine`) that a step or a
 //     choice cleared and no field still says are never lost in silence: he hears it, and where the record has them.
 import { momentOf } from "../surface/shared/calendar.ts";
-import { ACT_WHY, ACT_WITH, ACTS, type Act, actSet, STEP_NEXT } from "../surface/shared/act.ts";
+import { ACT_WHY, ACT_WITH, ACTS, type Act, actSet, dayGoes, STEP_NEXT } from "../surface/shared/act.ts";
 import { canonical } from "../surface/shared/canonical.ts";
 import { cleanLife, LIFE_V, type Life } from "../surface/shared/life.ts";
 import { dayAt } from "../surface/shared/sealed.ts";
@@ -48,7 +48,7 @@ export function siteProblem(j: any): string | null {
   const o = j.ops?.[0], act = ACTS.find((a) => a === o?.act), more = act && ACT_WITH[act];
   if (j.kind !== "change" || !Array.isArray(j.ops) || j.ops.length !== 1 || o?.op !== "thing") return "site may send one thing op and nothing else";
   if (!act || j.summary !== siteSummary(act)) return "site names the tap, and says no more";   // the summary is logged
-  const odd = Object.keys(j).find((k) => !SENT.includes(k)) ?? Object.keys(o).find((k) => !ASKED.includes(k) && k !== more?.[0]);
+  const odd = Object.keys(j).find((k) => !SENT.includes(k)) ?? Object.keys(o).find((k) => !ASKED.includes(k) && k !== more?.[0] && !(k === "day" && dayGoes(o)));
   if (odd !== undefined) return `site can't send ${/^[A-Za-z]{1,20}$/.test(odd) ? odd : "that"}`;
   if (typeof o.base !== "string" || !/^[0-9a-f]{40}$/.test(o.base)) return "site changes one thing, at its base";
   if (typeof o.at !== "string" || new Date(Date.parse(o.at) || 0).toISOString() !== o.at) return "site gives the tap's time";
@@ -106,7 +106,8 @@ export function siteRows(o: SiteOp, set: Fields, req: string, first: Outcome | u
   const words = (v: unknown) => String(v ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const part = was.mine !== undefined && (o.act === "pick" || words(was.mine) !== words(was.next)) ? ` His own part (mine) was there too and was cleared; ${at}.` : "";
   if (o.act === "pick" && o.pick === "none") return { tell: `Dane wants none of the choices for ${id} on his site.${held} Its question stays open: find him others, or ask him what is missing.` };
-  if (o.act === "pick") return { tell: `Dane chose an answer for ${id} on his site.${held} Its next step in state/life.json is his choice: start on it.${part}` };
+  // What he is told is what his page said: whose it is now, and that a day came with it.
+  if (o.act === "pick") return { tell: `Dane chose an answer for ${id} on his site.${held} Its next step in state/life.json is his choice${o.day ? ", for the day he named (by)" : ""}: ${set.who === "me" ? "his own to do, so leave it with him" : "start on it"}.${part}` };
   if (o.act === "step") {
     const said = `Dane did the step of ${id} with a tap on his site`;
     const did = set.next !== STEP_NEXT ? "What he did is in its next step in state/life.json"

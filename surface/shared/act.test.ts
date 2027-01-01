@@ -41,12 +41,31 @@ test("two lines say the same only word for word: case, punctuation and spaces as
   for (const [a, b] of [["Choose a day", "Choose a day and book it"], ["Call the maker", "Call a maker"], ["Pay 4", "Pay 40"], ["Pay $4", "Pay 4"], ["", ""], ["?", "!"], [undefined, undefined], ["Call", undefined]]) expect(saysSame(a, b)).toBe(false);
 });
 
+test("every example's thing is one home can send as it is, so the keeper reads the same thing the page does", () => {
+  for (const r of EXAMPLES.rules) expect(lifeProblem({ v: 1, made: "2026-11-11T15:00:00Z", tz: "UTC", things: [r.thing], duties: [], more: 0 }), JSON.stringify(r)).toBeNull();
+});
+
 test("a thing after any of them, a step or a pick among them, is one the page takes", () => {
   for (const r of EXAMPLES.rules) {
     if (!("set" in r.gives)) continue;
     const now = Object.fromEntries(Object.entries({ ...r.thing, ...r.gives.set, ...("end" in r.gives.set && r.gives.set.end ? { ended: EXAMPLES.today } : {}) }).filter(([, v]) => v !== null));
     expect(lifeProblem({ v: 1, made: "2026-11-11T15:00:00Z", tz: "UTC", things: [now], duties: [], more: 0 }), JSON.stringify(r)).toBeNull();
   }
+});
+
+test("a pick ends nobody's wait, be it on the thing or on its step that is on; none of these may still be said", () => {
+  const choice = { q: "Which?", opts: [{ t: "One" }, { t: "Two", who: "me" as const }, { t: "Three", day: true as const }] }, base: Thing = { k: ON.k, t: "Fix the gate", a: "home", who: "wait", whom: "The maker", when: "week", choice };
+  const on: Thing = { ...base, who: "me", whom: undefined, steps: [{ t: "He says what it costs", s: "now", who: "wait" }, { t: "Hang it", s: "later" }] };
+  for (const t of [base, on]) {
+    for (const [pick, day] of [["0"], ["1"], ["2", EXAMPLES.today]]) expect(actSet(t, { act: "pick", pick, day }, EXAMPLES.today)).toEqual({ no: "waits" });
+    expect(actSet(t, { act: "pick", pick: "none" }, EXAMPLES.today)).toEqual({ set: {} });
+  }
+});
+test("a day he names with a pick replaces a last day that has gone, and brings back what has no day to come back", () => {
+  const t: Thing = { k: ON.k, t: "Fix the gate", a: "home", who: "me", when: "week", choice: { q: "Which?", opts: [{ t: "One", day: true }, { t: "Two" }] } }, day = "2026-11-21";
+  const set = (over: Partial<Thing>) => { const a = actSet({ ...t, ...over }, { act: "pick", pick: "0", day }, EXAMPLES.today); return "no" in a ? a.no : [a.set.by, a.set.when, a.set.back]; };
+  expect([{ by: "2026-11-10" }, { by: EXAMPLES.today }, { by: "2026-11-20" }, { by: "2026-11-20", guess: true as const }].map(set)).toEqual([[day, undefined, undefined], "late", "late", [day, undefined, undefined]]);
+  expect([{ when: "later" as const }, { when: "later" as const, back: "2026-11-15" }, { when: "later" as const, back: "2026-12-01" }, { when: "parked" as const }].map(set)).toEqual([[day, "now", null], [day, undefined, undefined], [day, "now", null], [day, "now", null]]);
 });
 
 test("the words a step leaves are told from a next step somebody wrote, those that fit and those that don't", () => {
@@ -58,7 +77,7 @@ test("the words a step leaves are told from a next step somebody wrote, those th
 
 describe("the mark a step he did keeps", () => {
   const open: Thing = { k: ON.k, t: "Fix the gate", a: "home", who: "me", when: "week", next: "Call a maker", mine: "The call" };
-  const mark = (t: Thing, act: Act["act"] = "step") => { const a = actSet(t, { act, day: EXAMPLES.today, pick: "0" }, EXAMPLES.today); return "no" in a ? a.no : a.set.shows; };
+  const mark = (t: Thing, act: Act["act"] = "step") => { const a = actSet(t, { act, day: act === "pick" ? undefined : EXAMPLES.today, pick: "0" }, EXAMPLES.today); return "no" in a ? a.no : a.set.shows; };
   test("the one it had, for words that fit and for words that don't", () => {
     for (const next of ["Call a maker", "Call a maker ".repeat(6).trim()]) for (const shows of ["all", "name"] as const) expect(mark({ ...open, next, shows })).toBe(shows);
     expect(mark({ ...open, shows: "name", cost: "40 zebras" })).toBe("name");
@@ -102,6 +121,9 @@ test("a field changed, missing, added or gone with the wrong act is refused, and
     expect(p({ ...ON, act })).not.toBeNull();
     expect(p({ ...ON, act: "done", ...good })).not.toBeNull();
   }
+  // A pick may bring the day he named with it, and "none of these" none.
+  for (const [pick, day, ok] of [["0", "2026-12-01", true], ["0", "2026-02-30", false], ["none", "2026-12-01", false]] as const) expect(p({ ...ON, act: "pick", pick, day }) === null).toBe(ok);
+  expect(p({ ...ON, act: "pick", pick: "0", day: "2026-12-01", extra: 1 })).not.toBeNull();
   expect(p(ON, "x")).not.toBeNull();
   expect(tapProblem({ t: ON, sig: SIG })).not.toBeNull();
 });
@@ -125,4 +147,11 @@ test("sealed with fixed words and at one length, whatever he tapped", async () =
 test("his words are plain, and the host's say nothing of the thing or the tap", () => {
   for (const w of [...Object.values(ACT_WHY), ...Object.values(ACT_SAID)]) expect(w).toMatch(/^[A-Z][A-Za-z' ,.]+$/);
   for (const w of Object.values(ACT_SAID)) expect(w).not.toMatch(/\b(day|choice|Cain|list|ended|undo)\b/i);
+});
+
+test("a day named with a pick is neither gone nor too far off", () => {
+  const t = { k: "AAAAAAAAAAAAAAAAAAAAAA", t: "Fix the gate", a: "home", who: "me", when: "week", choice: { q: "Which?", opts: [{ t: "Hang it", day: true }, { t: "Buy one" }] } } as Thing;
+  const at = (day: string) => actSet(t, { act: "pick", pick: "0", day } as Act, EXAMPLES.today);
+  expect([at("2026-11-10"), at("2029-01-01"), at("2026-11-31")]).toEqual([{ no: "past" }, { no: "far" }, { no: "past" }]);
+  expect("set" in at(EXAMPLES.today)).toBe(true);
 });

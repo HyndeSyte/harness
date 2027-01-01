@@ -69,6 +69,10 @@ test("what is Cain's to prepare is still his to choose, with what Cain is findin
   expect(screen.getByTestId("cost-1").textContent).toBe("$1,500 to $2,100");
   expect(screen.getByTestId("good-1").textContent).toBe("Nothing noted");
 });
+test("whose move it is comes from the step it is at, and from what he just answered", () => {
+  const t = { ...of("Winter hay"), who: "me" as const }, steps = [{ t: "Ask the sellers", s: "now" as const, who: "cain" as const }];
+  expect([t, { ...t, steps }, { ...t, told: true as const }].map((x) => whoseLine(x))).toEqual([null, ...Array(2).fill("The choice is yours. Cain is getting it ready.")]);
+});
 test("each option is a button, then none of these and another day, in the words on the page", () => {
   const did = jest.fn(async () => "kept" as const);
   acts = { ...ACTS_OFF, on: true, held: () => false, tap: did };
