@@ -124,8 +124,8 @@ function wrongOf(c: Coming, { bills }: Money): string | null {
 function sorted(m: Money): { coming: Coming[]; left: string[] } {
   const all = m.coming as Coming[], shape = all.map((o) => rows([o], "", 1, COMING)?.slice(5)), file = all.filter((_, i) => !shape[i]);
   const billOf = (c: Coming) => m.bills.find((x) => x.t === c.of), same = (b: Bill, c: Coming) => (o: Coming) => o.of === c.of && o.turn && turnOf(b, o.turn) === turnOf(b, c.turn);
-  // One name on one day is one charge written twice, unless each names its own bill or turn. One that is no bill's may be any of them.
-  const alone = (c: Coming, b = billOf(c)) => wrongOf(c, m) ?? (file.filter((o) => o.t === c.t && o.on === c.on && (!b || same(b, c)(o))).length > 1 ? "t: another charge has this name and day: keep the right one, or call them two things" : null);
+  // One name on one day is one charge written twice.
+  const alone = (c: Coming) => wrongOf(c, m) ?? (file.filter((o) => o.t === c.t && o.on === c.on).length > 1 ? "t: another charge has this name and day: keep the right one, or call them two things" : null);
   const wrong = (c: Coming) => {
     const own = alone(c), b = billOf(c);
     if (own || !b) return own;

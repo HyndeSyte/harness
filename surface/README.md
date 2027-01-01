@@ -1214,14 +1214,13 @@ before, and what is still missing. It shows and never pays, moves or changes any
   the turn is a day that bill is due as the page counts it, the month's last day for one of day 29 to 31, or up to five days off it,
   since its paper may have moved it off a weekend; the charge is within two weeks of it; the turn has one charge, or two or more parts
   that come to the bill's amount, no less and no more; and the name is no other bill's.
-- One name twice on one day is one charge written twice, and neither is taken, when both pay one turn of one bill (so parts on one day have
-  names of their own) or both are no bill's. Two that name two bills or two turns, like two called "Autopay", are two charges. One that is no
-  bill's beside one that names a bill falls alone. A charge of its own may have `holds` too (a card that is no bill here), under a name no bill has.
+- One name twice on one day is one charge written twice, and neither is taken (so parts on one day have
+  names of their own). A charge of its own may have `holds` too (a card that is no bill here), under a name no bill has.
 - Each of these is asked of the file as it was written, never of what an earlier step left, so its order says nothing. A charge that isn't
   well formed is nothing to the others. The charges of one turn stand or fall together: one that is wrong takes the rest of its turn with it.
   A bill with no known day has all its charges held together: their months are whole periods apart, and one day of the month is within two
   weeks of each, or none of them is taken.
-- What falls is left out and costs the rest of his money nothing, nor any charge of another bill. Cain is told which row and what to write, and the page says how many can't
+- What falls is left out and costs the rest of his money nothing. Cain is told which row and what to write, and the page says how many can't
   be placed (`unplaced` in what is sent). The bill then stands as due: a bill is never shown as paid on a guess. Only one that is well formed
   and whose day and turn are both over goes without a word: it is in nothing shown.
 - A bill whose amount changed while its parts add up to the old one loses them, since nobody can say which is old. Cain's line names both.

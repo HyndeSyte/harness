@@ -174,11 +174,8 @@ test("one turn has one charge, and of two that can't both be right neither is ta
   expect([left([A], one, { ...one, t: "D", on: jan(12) }), left([A], one, { ...one, t: "D", on: "2027-02-10", turn: "2027-02-10" })]).toEqual([both("turn"), []]);
   // One name on one day is one charge, whatever the amounts: an old guess beside the right amount too.
   for (const amount of [50, 7]) expect(left([A], { own: true }, { own: true, amount })).toEqual(both("t"));
-  // But each that names its own bill, or its own turn, is that one's, as two rows called "Autopay" are. One that is no bill's may be any of them.
   const b = { of: "B", turn: jan(14) }, own = { own: true };
-  expect([left([A, B], one, b), left([A, B], one, b, own), left([A, B], own, one, own), left([A], { ...one, on: jan(25), turn: jan(14) }, { ...one, on: jan(25), turn: "2027-02-08" })]).toEqual([[], ["coming[2]: t"], ["coming[0]: t", "coming[2]: t"], []]);
-  // So one that is wrong takes nothing of another bill with it.
-  expect([left([A, B], one, { ...b, turn: undefined }), left([A, B], one, b, b), left([A, B], one, { ...b, of: "No" })]).toEqual([["coming[1]: turn"], ["coming[1]: t", "coming[2]: t"], ["coming[1]: of"]]);
+  expect([left([A, B], one, b), left([A, B], one, b, own), left([A, B], own, one, own), left([A], { ...one, on: jan(25), turn: jan(14) }, { ...one, on: jan(25), turn: "2027-02-08" })]).toEqual([both("t"), [...both("t"), "coming[2]: t"], [...both("t"), "coming[2]: t"], both("t")]);
   expect([left([A], { own: true }, { own: true, t: "D" }), left([A], { own: true }, { own: true, on: jan(11) })]).toEqual([[], []]);
   // One of another turn stays. One refused for itself takes those of its own turn with it: the file says two things of that turn.
   expect(left([A], one, { ...one, t: "D" }, { own: true, t: "F" })).toEqual(both("turn"));
@@ -216,7 +213,7 @@ test("of any file, what is right stays, what was spoiled goes, and each turn is 
     const at = after(`${WRITTEN[first]!.mo}-01`, roll(45)), fine: Coming[] = [], spoiled: Coming[] = [];
     for (const { b, turns, none, day } of all) for (const [k, turn] of turns.entries()) {
       const c = (o: object = {}): Coming => ({ t: `${b.t}${k}`, amount: [50, 62.5][roll(2)]!, on: after(none ? dayOf(WRITTEN.findIndex((w) => w.mo === turn), day) : turn, roll(29) - 14), of: b.t, turn, ...o }), two = (x: number, y: number) => [c({ t: `${b.t}${k} one`, amount: x, part: true }), c({ t: `${b.t}${k} two`, amount: y, part: true })];
-      const how = ["none", "parts", "moved", "no such bill", "another day", "far", "both", "no turn", "twice", "short", "over"][roll(3) ? roll(3) : roll(11)]!, by = one([-5, -2, -1, 1, 2, 5]), t = roll(3) ? `${b.t}${k}` : "Autopay";
+      const how = ["none", "parts", "moved", "no such bill", "another day", "far", "both", "no turn", "twice", "short", "over"][roll(3) ? roll(3) : roll(11)]!, by = one([-5, -2, -1, 1, 2, 5]), t = `${b.t}${k}`;
       if (how === "none" && roll(3)) fine.push(c({ t }));
       else if (how === "parts") fine.push(...two(30, 20));
       else if (how === "moved") { if (!none) fine.push(c({ t, on: after(turn, by + roll(29) - 14), turn: after(turn, by) })); } // as its paper gives it, whatever the bill counts
@@ -260,7 +257,7 @@ test("no charge stands on what is left of a group that fell, and a bill's months
 // An independent reckoning: nothing of money.ts is used to say what is right. Files of a few rows that clash often, with days badly
 // written, names doubled and parts of any count. Counted by what went wrong, so a failure says what it is.
 test("whatever the file, each charge is shown, told, or over, and a bill is paid only by what the whole file has for that turn", () => {
-  const roll = dice(636), wrong: Record<string, number> = {}, seen = { shown: 0, told: 0, over: 0, parts: 0, late: 0, broken: 0, shared: 0, spoiled: 0 }, one = <T,>(l: readonly T[]) => l[roll(l.length)]!;
+  const roll = dice(636), wrong: Record<string, number> = {}, seen = { shown: 0, told: 0, over: 0, parts: 0, late: 0, broken: 0, spoiled: 0 }, one = <T,>(l: readonly T[]) => l[roll(l.length)]!;
   const oops = (what: string) => void (wrong[what] = (wrong[what] ?? 0) + 1);
   const real = (v: unknown, tail = "") => { const d = new Date(`${v}${tail}T00:00:00Z`); return typeof v === "string" && /^\d{4}-\d\d-\d\d$/.test(v + tail) && !Number.isNaN(+d) && d.toISOString().slice(0, 10) === v + tail; };
   const MONTHS = ["2026-11", "2026-12", "2027-01", "2027-02", "2027-03"], LONG = { month: 1, quarter: 3, half: 6, year: 12 } as const, key = (c: Coming) => JSON.stringify([c.t, c.amount, c.on, c.of, c.turn, c.part, c.own]);
@@ -294,9 +291,7 @@ test("whatever the file, each charge is shown, told, or over, and a bill is paid
     }
     if (rest.length) oops("shown and told");
     for (const c of shown) {
-      const named = file.filter((o) => o.t === c.t && o.on === c.on);
-      if (named.filter((o) => c.own || (o.of === c.of && pays(o) === pays(c))).length !== 1) oops("one name twice on a day");
-      if (named.length > 1) seen.shared++;
+      if (file.filter((o) => o.t === c.t && o.on === c.on).length !== 1) oops("one name twice on a day");
       if (c.own) continue;
       const b = bills.find((x) => x.t === c.of)!, turn = b && which(b, c.turn!), its = file.filter((o) => o.of === c.of && o.turn && which(b, o.turn) === turn);
       if (!b || !turn) { oops("no turn of a bill"); continue; }

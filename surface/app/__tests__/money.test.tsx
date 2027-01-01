@@ -207,6 +207,12 @@ describe("the sums", () => {
     }
     expect(wrong.slice(0, 2)).toEqual([]);
   });
+  test("a charge written twice with only its turn changed: neither is taken, and the later turn is still due", () => {
+    const at = "2027-02-20", row = { t: "Made-up charge", amount: 30, on: "2027-02-24", of: "A", turn: "2027-02-10" };
+    const m = all({ at, bills: [bill({ t: "A", day: 10 })], coming: [row, { ...row, turn: "2027-03-10" }] });
+    expect(unplaced(m).map((w) => w.slice(0, 13))).toEqual(["coming[0]: t:", "coming[1]: t:"]);
+    expect(comingOf(knownMoney(m), at).map((c) => [c.day, c.name])).toEqual([["2027-03-10", "A"]]);
+  });
   // Two bills of one amount, every turn with its charge, and a writer who gets some wrong: another bill's name, no turn, a turn that
   // is none, one charge twice. Some turns stand up to five days off, as their paper gives them. What is right is taken, and a turn whose charge is left out is its bill again, never missing or twice.
   test("whatever a charge gets wrong, each turn of two like bills is there once, as its charge or as the bill", () => {
