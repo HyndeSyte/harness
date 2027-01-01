@@ -119,6 +119,18 @@ describe("his things", () => {
       expect(cleanLife(put("zebra", { who: "me" })).odd).toEqual([]);
       expect(lifeProblem(cleanLife(put(on("me"), { who: "wait", whom: "the maker", next: "Pick one" })).list)).toBeNull();
     });
+    test("the step that is on is his, with nothing written next: next takes that step's words, and only then", () => {
+      const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
+      const got = (steps: unknown, over: object) => { const { list, left } = cleanLife(put(steps, { next: undefined, ...over })); expect([left, lifeProblem(list), cleanLife(list).list]).toEqual([[], null, list]); return [list.things[0]!.who, list.things[0]!.next]; };
+      expect(got(on("me"), { who: "me" })).toEqual(["me", "Pick one"]);
+      expect(got(on("me"), { who: "wait", whom: "the maker" })).toEqual(["me", "Pick one"]);
+      expect(got(on(), { who: "me", mine: "Call them", shows: "all" })).toEqual(["me", "Pick one"]);
+      expect(got(on("me"), { who: "me", next: "Pick one of them" })).toEqual(["me", "Pick one of them"]);
+      for (const who of ["cain", "wait"] as const) expect(got(on(who), { who: "me" })).toEqual([who, undefined]);
+      expect(got(run("ddd"), { who: "me" })).toEqual(["me", undefined]);
+      expect(got(undefined, { who: "me" })).toEqual(["me", undefined]);
+      expect(got(on("me"), { who: "me", end: "done", ended: "2027-01-03" })).toEqual(["me", undefined]);
+    });
     test("goes with its thing, and a list with none is as good as before", () => {
       for (const steps of [track(), run("nll"), run("ddn"), run("ddd"), run("ddddddd"), run("dddnlll")]) {
         expect(lifeProblem(put(steps))).toBeNull();

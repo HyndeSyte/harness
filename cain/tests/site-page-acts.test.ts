@@ -232,7 +232,36 @@ describe("from the page's own code to Cain's, and back", () => {
     expect(t.kept("N8")).toMatchObject({ who: "me", next: "Walk the line", steps });
   }, 60_000);
 
-  test("a page older than home, that leaves the track out: his tap still counts, and undo too", async () => {
+  test("his step with nothing written next: he sees its words, his tap ticks it, and nothing nobody wrote is left in the record", async () => {
+    const steps = [{ t: "Buy the wire", s: "done" }, { t: "Walk the line", s: "now", who: "me" }, { t: "String it", s: "later" }];
+    const { next: _, ...none } = THINGS[2] as Thing, t = await world([...THINGS.slice(0, 2), stamped({ ...none, steps }), THINGS[3]]), page = t.open(), was = t.kept("N8"), shown = t.thing("N8");
+    expect(["next" in was, shown.next, shown.shows]).toEqual([false, "Walk the line", "all"]);
+    const back = async (id: string) => {
+      expect(await page.undo(id, t.thing("N8"))).toBe("kept");
+      await t.sent(page);
+      await t.round(page);
+      expect([page.list()[0].state, t.kept("N8"), t.thing("N8")]).toEqual(["applied", was, shown]);
+    };
+    const off = await t.tap(page, { act: "later", day: dayOn(9) }, "N8");
+    expect([off.state, t.kept("N8").when, "next" in t.kept("N8")]).toEqual(["applied", "later", false]);
+    await back(off.id);
+    const did = await t.tap(page, { act: "step" }, "N8");
+    expect([did.state, t.kept("N8").who, t.kept("N8").steps, t.kept("N8").shows]).toEqual(["applied", "cain", [steps[0], { ...steps[1], s: "done", on: dayOn(0) }, { ...steps[2], s: "now" }], "all"]);
+    await back(did.id);
+  }, 60_000);
+  test("a track that isn't sound: the page leaves it out, his taps on the thing count, and it stays as it was", async () => {
+    const two = [{ t: "Buy the wire", s: "now", who: "wait" }, { t: "Walk the line", s: "now" }, { t: "String it", s: "later" }];
+    const t = await world([...THINGS.slice(0, 2), stamped({ ...THINGS[2], steps: two }), THINGS[3]]), page = t.open(), was = t.kept("N8");
+    expect(t.thing("N8").steps).toBeUndefined();
+    const did = await t.tap(page, { act: "step" }, "N8");
+    expect([did.state, t.kept("N8").who, t.kept("N8").steps]).toEqual(["applied", "cain", two]);
+    expect(await page.undo(did.id, t.thing("N8"))).toBe("kept");
+    await t.sent(page);
+    await t.round(page);
+    expect([page.list()[0].state, t.kept("N8")]).toEqual(["applied", was]);
+  }, 60_000);
+
+  test("a word in the track that a newer home knows and the page doesn't: the page leaves the track out, his tap still counts, and undo too", async () => {
     // Home's own copy of the shared rules knows one more word for whose step it is; the page's copy doesn't.
     const words = HOME_WHO as unknown as string[], steps = [{ t: "Buy the wire", s: "done" }, { t: "Walk the line", s: "now", who: "me" }, { t: "String it", s: "later", who: "both" }];
     words.push("both");
