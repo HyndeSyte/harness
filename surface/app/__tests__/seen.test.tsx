@@ -42,7 +42,7 @@ async function run(seed: number, steps: number, many = 0) {
   const rnd = (n: number) => ((x = (x * 48271) % 2147483647), Math.floor((x / 2147483647) * n)), of = <T,>(all: readonly T[]) => all[rnd(all.length)];
   let named = 0, net = true, full = false, from = 0, over = false, away = false;
   const fresh = (t: Omit<Thing, "t">): Thing => ({ ...t, t: `Job ${++named}.` }) as Thing;
-  const shows = ["all", "all", undefined, "all"], lists = () => ({ made: new Date(Date.now() - 1000).toISOString().replace(/\.\d+Z$/, "Z"), tz: "UTC", acts: true, duties: [], things: ["a", "b", "c", "d"].map((k, i) => fresh({ k: k.repeat(22), a: k === "d" ? "health" : "farm", who: "me", when: "week", shows: shows[i] } as Thing)) }) as unknown as Life;
+  const shows = ["all", "all", undefined, "all"], lists = () => ({ made: new Date(Date.now() - 1000).toISOString().replace(/\.\d+Z$/, "Z"), tz: "UTC", acts: true, duties: [], things: ["a", "b", "c", "d"].map((k, i) => fresh({ k: k.repeat(22), a: k === "d" ? "health" : "farm", who: "me", when: "week", shows: shows[i] } as Thing)) }) as Life;
   let life = lists(), answers: AnswerResult[] = [], live: Acts, nonces: string[] = [];
   const device = { id: "d".repeat(16), key: (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])).privateKey, box: await makeBoxPair() };
   const inbox = await rawOf((await makeBoxPair()).publicKey);
