@@ -106,7 +106,7 @@ export interface Did {
 }
 export interface Moves {
   whole: string; // the day the log was copied. Not its hour, so what he did later that same day may not be here
-  next?: (typeof ROUND)[number]; // what follows in the round, by that log. No page says it: a day alone can't show it is still so
+  next?: (typeof ROUND)[number]; // what follows in the round, by that log. Left out when it can't tell. Said as the log's word: he may have picked another in the app
   did: Did[]; // the newest first
 }
 

@@ -183,6 +183,10 @@ export class SiteStore {
   get movesSentPath() { return join(this.dir, "moves-sent"); }
   movesSent(): boolean { return existsSync(this.movesSentPath); }
   markMovesSent(at: number): void { writeSecret(this.movesSentPath, new Date(at).toISOString()); }
+  // How many durations the site is sent none for, as last told to Cain.
+  get movesOddPath() { return join(this.dir, "moves-odd"); }
+  movesOdd(): number { const n = readJson<unknown>(this.movesOddPath, 0); return Number.isSafeInteger(n) ? (n as number) : 0; }
+  saveMovesOdd(n: number): void { writeSecret(this.movesOddPath, JSON.stringify(n)); }
   private parcelFor(path: string): CalendarKept | null {
     if (!existsSync(path)) return { for: [], n: 0, at: "" };
     const f = readJson<any>(path, null);
