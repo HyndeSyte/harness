@@ -1159,7 +1159,7 @@ describe("this device's copy", () => {
     const env: WebEnv = {
       credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} },
       ua: "Chrome", touchPoints: 0, standalone: false, ls,
-      store: { load: async () => (has ? device : null), save: async () => {}, clear: (id) => clearDevice(idb, id), keep: (c) => keepCalendar(idb, c), drop: (but) => dropCalendar(idb, but), next: waits ? { load: async () => waits, add: async (d) => d, take: async () => waits, drop: async () => null } : undefined },
+      store: { load: async () => (has ? device : null), save: async () => {}, clear: (id) => clearDevice(idb, id), keep: (c) => keepCalendar(idb, c), drop: (but) => dropCalendar(idb, but), next: waits ? { load: async () => waits, add: async (d) => d, take: async () => waits, drop: async () => null, saw: async () => null } : undefined },
     };
     render(<QueryClientProvider client={client}><AnsweringProvider env={env}><Grab />{page(<Days />)}</AnsweringProvider></QueryClientProvider>);
     await flush();
@@ -1628,6 +1628,10 @@ describe("this device's copy", () => {
     const x = await start((s) => s.seal("Zebra walk", 5), true, true, true, {}, undefined, undefined, waits);
     expect(shows("Zebra walk")).toBe(true);
     x.answer.now = { status: 410 };
+    // A list that is short for a moment doesn't say this device was removed.
+    await x.setListed(false);
+    expect(document.body.textContent).not.toMatch(/was removed/);
+    await x.setListed(true);
     await act(async () => void x.client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b, devices: [...b.devices!, { id: waits.id, label: "Chrome on Windows" }] }));
     await flush();
     const q = x.client.getQueryCache().find({ queryKey: [...CALENDAR_KEY, waits.id] })!;

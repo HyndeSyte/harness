@@ -19,7 +19,7 @@ import {
   writeSent,
   type Sent,
 } from "../src/conversation";
-import { clearDevice, loadDevice, nextStore, saveDevice, setUp, SetUpError, withBox, type StoredDevice } from "../src/device";
+import { clearDevice, dropEnroll, loadDevice, nextStore, saveDevice, setUp, SetUpError, withBox, type StoredDevice } from "../src/device";
 import { boxEnvelope, messageEnvelope, send } from "../src/talk";
 
 // The fallback: where the real path can't go, Send copies "About <title>: <message>" and opens his Discord link.
@@ -136,18 +136,44 @@ describe("this device's box key", () => {
     const next = nextStore(factory);
     await saveDevice(factory, old, null);
     const now = async () => [(await loadDevice(factory))?.id ?? null, (await next.load())?.id ?? null];
-    expect((await Promise.all([next.add(a), next.add(b)])).map((d) => d?.id)).toEqual([a.id, a.id]); // the first stays
+    expect((await Promise.all([next.add(a, old.id), next.add(b, old.id)])).map((d) => d?.id)).toEqual([a.id, a.id]); // the first stays
     expect(await now()).toEqual([old.id, a.id]);
     await next.drop(b.id);
     expect([await next.take(b.id), await now()]).toEqual([null, [old.id, a.id]]);
     expect((await Promise.all([next.take(a.id), next.take(a.id)])).map((d) => d?.id)).toEqual([a.id, a.id]);
     expect(await now()).toEqual([a.id, null]);
-    await next.add(b);
+    expect([(await next.add(b, old.id))?.id, await now()]).toEqual([a.id, [a.id, null]]); // from a tab that doesn't know of a
+    await next.add(b, a.id);
     await next.drop(b.id);
     expect(await now()).toEqual([a.id, null]);
-    await next.add(b);
+    await next.add(b, a.id);
     await clearDevice(factory, a.id);
     expect(await now()).toEqual([null, null]);
+  });
+
+  test("once the site has an enrollment it is gone from this browser, wherever that set-up is kept, and only that one's", async () => {
+    const { factory } = fakeIdb();
+    const [a, b] = (await Promise.all([oldDevice(), oldDevice()])).map((d, i) => ({ ...d, id: String(i).repeat(16), enroll: { sig: String(i) } as never }));
+    const next = nextStore(factory);
+    await saveDevice(factory, a, null);
+    await next.add(b, a.id);
+    const now = async () => [(await loadDevice(factory))?.enroll, (await next.load())?.enroll];
+    await dropEnroll(factory, b.id);
+    expect(await now()).toEqual([a.enroll, undefined]);
+    await dropEnroll(factory, a.id);
+    expect(await now()).toEqual([undefined, undefined]);
+    expect([(await loadDevice(factory))?.id, (await next.load())?.id]).toEqual([a.id, b.id]);
+  });
+
+  test("how long a set-up has waited is kept beside it: the board it was made under, then the first newer one, once", async () => {
+    const { factory } = fakeIdb();
+    const a = { ...(await oldDevice()), id: "a".repeat(16) };
+    const next = nextStore(factory);
+    await next.add(a, null);
+    const at = (h: number) => new Date(Date.UTC(2026, 0, 1, h)).toISOString();
+    for (const h of [3, 3, 2, 5, 6]) await next.saw(a.id, at(h));
+    const { after, from } = (await next.load())!;
+    expect([after, from, await next.saw("b".repeat(16), at(9))]).toEqual([at(3), at(5), null]);
   });
 
   test("one tab's save, undo and clearing leave what another tab has done", async () => {

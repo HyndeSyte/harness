@@ -52,6 +52,7 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "
             {WAITING_LINES[a.enrollment === "yours" ? "home" : a.enrollment]}
           </T>
         )}
+        {a.vague ? <Vague id={id} /> : null}
         {a.homeTip ? <HomeTip id={id} /> : null}
         <View style={styles.acts}>
           <Press onPress={a.startOver} label="Start set-up over" testID={`${id}-start-over`} style={[styles.btn, { backgroundColor: theme.soft }]}>
@@ -100,7 +101,7 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "
 }
 
 // His key for this computer is on his phone, so each approval asks for a scan: a quiet way to make one here, once.
-export function MoveCard({ move: m, id = "answer" }: { move: Move; id?: string }) {
+export function MoveCard({ move: m, vague, id = "answer" }: { move: Move; vague?: boolean; id?: string }) {
   const theme = useTheme();
   const busy = m.step === "busy";
   // How it ended is said until he leaves this page: another over it, or this one gone.
@@ -123,6 +124,7 @@ export function MoveCard({ move: m, id = "answer" }: { move: Move; id?: string }
           {m.code}
         </T>
       ) : null}
+      {vague && m.step === "waiting" ? <Vague id={id} /> : null}
       {m.error ? (
         <T variant="subhead" color={theme.muted} role="alert" testID={`${id}-move-error`}>
           {m.error}
@@ -147,6 +149,15 @@ export function MoveCard({ move: m, id = "answer" }: { move: Move; id?: string }
         </View>
       )}
     </View>
+  );
+}
+
+function Vague({ id }: { id: string }) {
+  const theme = useTheme();
+  return (
+    <T variant="subhead" color={theme.muted} testID={`${id}-vague`}>
+      Your browser didn't say where it saved this key. If it's on your phone, you'll need your phone to approve.
+    </T>
   );
 }
 
@@ -314,7 +325,7 @@ export function AnswerBlock({
   return (
     <View style={[styles.block, gapBelow ? { marginTop: 18, marginBottom: 10 } : null]} testID="answer-block">
       {setup ? <SetupCard rows={rows} force={locked} noneLine={locked ? to : undefined} /> : null}
-      {a.move ? <MoveCard move={a.move} /> : null}
+      {a.move ? <MoveCard move={a.move} vague={a.vague} /> : null}
       {clearable ? <ClearCard rows={rows} results={results} now={now} /> : null}
       <AnsweredCard rows={rows} results={results} now={now} />
     </View>
