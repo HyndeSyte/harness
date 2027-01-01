@@ -221,32 +221,35 @@ export class Runner {
     this.log(text);
     try { this.relay(text); return true; } catch (e) { this.log(`that couldn't be passed on: ${(e as Error).message}`); return false; }
   }
-  ledger(): Ledger {
+  // spending: a cost is being added, so a higher count that can't be saved yet is what it is added to.
+  ledger(spending = false): Ledger {
     const f = this.cfg.spendFile, m = this.month(), main = readSpend(f), files = [f, goodCopy(f), daysFileOf(this.cfg)];
+    let h = this.held ??= readRefusal(f, m), got: Ledger | null = main ?? null, why = "";
+    const was = JSON.stringify(h);
     if (main) {
-      this.release(main);
       if (!this.even) {                              // a stop between the two writes, or a file that reads and is behind
-        const was = JSON.stringify(main);
-        this.even = JSON.stringify(highest(main, readSpend(files[1]), byMonth(readSpend(files[2])))) === was;
-        if (!this.even) try { this.keepLedger(main); } catch (e) { this.log(`the higher count isn't saved yet: ${(e as Error).message.slice(0, 80)}`); }
+        const read = JSON.stringify(main);
+        this.even = JSON.stringify(highest(main, readSpend(files[1]), byMonth(readSpend(files[2])))) === read;
+        if (!this.even) try { this.keepDamaged(files[1]); this.keepLedger(main); } catch (e) { why = `; the higher count can't be written: ${(e as Error).message.slice(0, 80)}`; }
       }
+      if (why && spending) return main;
+      if (!why) this.release(main);
       if (main[m] === null) throw new SeatError("cap", SPEND_UNREAD);              // the clock went back into the lost month
-      return main;
+      if (!why) return main;
+    } else {
+      got = h && m < h.month ? null : rebuilt(f, files[2], m, h, this.cfg.tz);            // the clock went back: nothing opens
+      if (got && !Object.keys(got).length) return got;                                // a fresh install
+      const open = !!h && turned(h, files, this.now(), this.cfg.tz), back = !!got;
+      if (h && open) got ??= { ...readSpend(files[1]), ...h.late, [h.month]: null!, [m]: h.late?.[m] ?? {} };
+      if (got && h && h.month !== m) got[h.month] ??= null!;
+      if (got) try {
+        setAside(files, h?.month ?? m);
+        this.keepLedger(got);
+        this.release(got);
+        if (back && !(h && got[h.month] === null)) this.tell(SAID.back);
+        return got;
+      } catch (e) { why = `; it can't be written: ${(e as Error).message.slice(0, 80)}`; }
     }
-    let h = this.held ??= readRefusal(f, m);
-    let got = h && m < h.month ? null : rebuilt(f, files[2], m, h, this.cfg.tz);          // the clock went back: nothing opens
-    if (got && !Object.keys(got).length) return got;                                  // a fresh install
-    const was = JSON.stringify(h), open = !!h && turned(h, files, this.now(), this.cfg.tz), back = !!got;
-    if (h && open) got ??= { ...readSpend(files[1]), ...h.late, [h.month]: null!, [m]: h.late?.[m] ?? {} };
-    if (got && h && h.month !== m) got[h.month] ??= null!;
-    let why = "";
-    if (got) try {
-      setAside(files, h?.month ?? m);
-      this.keepLedger(got);
-      this.release(got);
-      if (back && !(h && got[h.month] === null)) this.tell(SAID.back);
-      return got;
-    } catch (e) { why = `; it can't be written: ${(e as Error).message.slice(0, 80)}`; }
     const text = got ? SAID.unsaved : SAID.lost(h?.month ?? m), say = !h?.told.includes(text);
     if (say) this.log(`nothing paid is sent for ${h?.month ?? m}; can't be read: ${files.filter((x) => readSpend(x) === null).join(", ") || "none"}${why}`);
     const sent = say && this.tell(text);                                           // told only once it is passed on: else again
@@ -257,7 +260,11 @@ export class Runner {
     }
     throw new SeatError("cap", SPEND_UNREAD);
   }
-  private ledgerOr(): Ledger | null { try { return this.ledger(); } catch { return null; } }
+  private ledgerOr(spending = false): Ledger | null { try { return this.ledger(spending); } catch { return null; } }
+  // A damaged copy or day's record beside a file that reads: kept before a new one takes its place, when it can be.
+  private keepDamaged(...files: string[]): void {
+    for (const f of files) try { setAside([f], this.month()); } catch (e) { this.log(`a damaged ${f} wasn't kept: ${(e as Error).message.slice(0, 80)}`); }
+  }
   private keepRefusal(h: Refusal) {
     try { writeAtomic(refusalFile(this.cfg.spendFile), JSON.stringify(h), true); } catch (e) { this.log(`the refusal wasn't kept: ${(e as Error).message.slice(0, 80)}`); }
   }
@@ -270,17 +277,19 @@ export class Runner {
     this.held = undefined;
     if (l[h.month] === null) this.tell(SAID.again);
   }
-  // The good copy first. One that can't be written is removed only when there is new spend, so it is never behind the file;
-  // otherwise one that reads stays as it is, and the file waits for it.
+  // The good copy first. One that can't take in new spend is removed once the file has it, so it is never left behind the
+  // file; with no new spend, one that reads stays as it is, and the file waits for it.
   private keepLedger(l: Ledger, spent = false): void {
     const f = this.cfg.spendFile, good = goodCopy(f), text = JSON.stringify(l, null, 1), old = spent ? null : readSpend(good);
+    let behind = false;
     this.even = false;
     if (!old || JSON.stringify(old, null, 1) !== text) try { writeAtomic(good, text, true); } catch (e) {
       if (old) throw e;
-      if (spent) try { unlinkSync(good); } catch { /* the day-by-day record still holds the count up */ }
+      behind = spent;
       this.log(`the spend file's good copy wasn't written: ${(e as Error).message.slice(0, 80)}`);
     }
     writeAtomic(f, text, true);
+    if (behind) try { unlinkSync(good); } catch { /* the day-by-day record still holds the count up */ }
     this.even = true;
   }
   health(): Health { return readJson<Health>(this.cfg.healthFile, {}); }
@@ -288,7 +297,7 @@ export class Runner {
 
   // at: a trial settles where its money was set aside.
   addSpend(seat: Spender, usd: number, findings: number, searches = 0, runs = 1, at = { month: this.month(), day: this.day() }): number {
-    const kept = this.ledgerOr(), m = at.month, lost = kept?.[m] === null, l = lost ? {} : kept ?? {}, file = daysFileOf(this.cfg);
+    const kept = this.ledgerOr(true), m = at.month, lost = kept?.[m] === null, l = lost ? {} : kept ?? {}, file = daysFileOf(this.cfg);
     const read = readSpend(file);                    // with nothing of this month it starts from the month so far, or not at all
     const days: DayLedger | null = read && byMonth(read)[m] ? read : kept && !lost ? { ...read, ...daysFrom(kept[m], m) } : null;
     const row = (l[m] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
@@ -298,6 +307,7 @@ export class Runner {
       extra = over * GROUNDING_USD;
     }
     row.usd = Number((row.usd + usd + extra).toFixed(6)); row.runs += runs; row.findings += findings; row.searches += searches;
+    if (kept && !lost) this.keepDamaged(goodCopy(this.cfg.spendFile), file);
     if (kept && !lost) this.keepLedger(kept, true);  // else only the day's record has this, and the way back counts it
     if (!days && (this.held || !kept && readSpend(this.cfg.spendFile) == null)) {   // or the refusal: for the month that begins after it
       const h = this.held ??= { month: this.month(), told: [] };

@@ -4,17 +4,20 @@
 //   2. It is written over only by the month's known spend: from the day-by-day record, a good copy with this month, or both.
 //   3. What takes its place is never lower, for any seat, than that copy or the day-by-day record.
 //      A file that reads gives way to them too, at the first read after a start: each seat gets the highest.
+//      While that can't be saved nothing paid is sent, and a cost still out is added to the highest.
 //   4. The day-by-day record always adds up to the whole month: one that was damaged, gone or has nothing of it never starts
 //      again at zero.
 //   5. A record that reads and has nothing of this month says nothing of it. Only a file that isn't there, with nothing
-//      beside it, is a real zero; or a month that began after the damage, when the copy has every month up to then. A file
-//      that is gone with something beside it is shown as unknown.
+//      beside it, is a real zero; or a month that began after the damage, when the copy has every month up to then; or one
+//      in which the file went missing, when its copy and the day-by-day record both read and both are from before it. A
+//      file that is gone with something beside it is shown as unknown.
 //   6. Each thing is said to him once it can be passed on, and then not again, over restarts too, in plain words with no file name and nothing to do; a refusal
 //      clears by itself once the file reads again.
 //   7. A refusal ends at the latest with its month: a later one, in which nothing paid was sent, starts from zero (and what
 //      calls still out then cost). Within its month nothing lifts it, and a clock that jumps ahead and back doesn't either:
 //      that month stays refused, in the file itself.
-//   8. Nothing is deleted: damaged files are kept beside the new ones whenever the count is put back, and a good copy that reads is only ever replaced by
+//   8. Nothing is deleted: damaged files are kept beside the new ones (beside a good file one that can't be kept is logged,
+//      and never stops a cost), and a good copy that reads is only ever replaced by
 //      one that isn't lower, or removed right after new spend it couldn't take in.
 // Made-up briefs and spend; nothing is sent anywhere.
 import { afterAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
@@ -192,12 +195,24 @@ describe("the way back", () => {
   });
 
   test("a copy that can't be written is never left behind the file, and the spend still counts", () => {
-    const t = rig(); writeFileSync(t.cfg.spendFile, "{}"); mkdirSync(t.good); t.runner.addSpend("gemini", 1, 0);
-    expect(t.json(t.cfg.spendFile)[M].gemini.usd).toBe(1);
+    const t = rig(); t.runner.addSpend("gemini", 1, 0);
+    failing("renameSync", (_, to) => to === t.good, () => t.runner.addSpend("gemini", 2, 0));
+    expect(t.json(t.cfg.spendFile)[M].gemini.usd).toBe(3);
+    expect(existsSync(t.good)).toBe(false);
     expect(t.logs.join("\n")).toContain("good copy");
+  });
+  test("a copy that can't take in new spend goes only once the file has it", () => {
+    const t = rig(); t.runner.addSpend("gemini", 1, 0); const copy = readFileSync(t.good, "utf8");
+    fullDisk(() => expect(() => t.runner.addSpend("gemini", 2, 0)).toThrow("ENOSPC"));
+    expect(readFileSync(t.good, "utf8")).toBe(copy);
   });
 });
 
+// One call that fails for the files named.
+function failing(name: "renameSync" | "linkSync", which: (from: string, to: string) => boolean, run: () => void): void {
+  const real = fs[name] as any, s = spyOn(fs, name).mockImplementation(((from: any, to: any) => { if (which(from, to)) throw new Error("EIO"); return real(from, to); }) as any);
+  try { run(); } finally { s.mockRestore(); }
+}
 // A full disk: the new file is made, and nothing fits in it.
 function fullDisk<T>(run: () => T): T {
   const write = fs.writeFileSync, s = spyOn(fs, "writeFileSync").mockImplementation(((p: any, x: any, o: any) => {
@@ -401,6 +416,51 @@ describe("only a copy from before this month", () => {
 });
 
 // What must hold: a record that reads and has nothing of this month says nothing of it, whichever record it is.
+// Every way the three can stand on January 1. this: has 5 of January. older: December only, last written then. hurt-old and
+// hurt-new: damaged, last written in December or in January. What comes of it: 5, 0, or "-" (nothing paid is sent in January).
+describe("the file, its copy and the day-by-day record, each way they can stand", () => {
+  const STATES = ["this", "older", "hurt-old", "hurt-new", "gone"] as const, OLD = new Date("2026-12-31T14:00:00Z"), NEW = new Date("2027-01-01T14:00:00Z");
+  const stand = (...states: (typeof STATES)[number][]) => {
+    const t = rig(); t.at("2027-01-01T15:00:00Z");
+    [t.cfg.spendFile, t.good, t.days].forEach((f, i) => {
+      const s = states[i], dec = i < 2 ? "2026-12" : "2026-12-31", jan = i < 2 ? "2027-01" : "2027-01-01";
+      if (s === "gone") return;
+      writeFileSync(f, s.startsWith("hurt") ? "{" : JSON.stringify({ [dec]: { gemini: row(7) }, ...(s === "this" ? { [jan]: { gemini: row(5) } } : {}) }));
+      const at = s === "older" || s === "hurt-old" ? OLD : NEW; utimesSync(f, at, at);
+    });
+    return t;
+  };
+  // Rows: the copy; in a row: the day-by-day record; both in the order of STATES.
+  const WAYS: Record<(typeof STATES)[number], string[]> = {
+    this:       ["5 5 5 5 5", "5 5 5 5 5", "5 5 5 5 5", "5 5 5 5 5", "5 5 5 5 5"],
+    older:      ["5 5 5 5 5", "5 0 0 0 0", "5 0 0 0 0", "5 0 0 0 0", "5 0 0 0 0"],
+    "hurt-old": ["5 5 5 5 5", "5 0 0 - 0", "5 - - - -", "5 - - - -", "5 - - - -"],
+    "hurt-new": ["5 5 5 5 5", "5 - - - -", "5 - - - -", "5 - - - -", "5 - - - -"],
+    gone:       ["5 5 5 5 5", "5 0 - - -", "5 - - - -", "5 - - - -", "5 - - - 0"],
+  };
+  for (const file of STATES) test(`the file: ${file}`, () => {
+    const got = STATES.map((copy) => STATES.map((days) => {
+      const t = stand(file, copy, days);
+      try { return String(t.runner.ledger()["2027-01"]?.gemini?.usd ?? 0); } catch { return "-"; }
+    }).join(" "));
+    expect(got).toEqual(WAYS[file]);
+  });
+  test("gone just after midnight on the 1st: January opens at once, December's count stays, and he is told once", async () => {
+    const t = stand("gone", "older", "older"); t.at("2027-01-01T00:05:00-05:00"); t.put();
+    await t.start().tick(); await t.start().tick();
+    expect(t.calls).toContain("gemini");
+    expect(t.json(t.cfg.spendFile)).toMatchObject({ "2026-12": { gemini: { usd: 7 } }, "2027-01": { gemini: { usd: 0.01, runs: 1 } } });
+    expect(t.said()).toEqual([BACK]);
+  });
+  test("gone, and a record of December only that was written again in January, later than now, or at a time that can't be read: not opened", () => {
+    for (const which of ["good", "days"] as const) for (const at of [NEW, new Date("2027-02-03T14:00:00Z"), null]) {
+      const t = stand("gone", "older", "older"), stat = fs.statSync; if (at) utimesSync(t[which], at, at);
+      const s = spyOn(fs, "statSync").mockImplementation(((p: any, o: any) => { if (!at && p === t[which]) throw new Error("EIO"); return stat(p, o); }) as any);
+      try { expect(() => t.runner.ledger()).toThrow("can't be read"); } finally { s.mockRestore(); }
+    }
+  });
+});
+
 describe("a record that reads and has nothing of this month", () => {
   const EMPTY: [string, object][] = [["empty", {}], ["of last month", { "2026-10-30": { gemini: { usd: 4, runs: 1 } } }], ["with a day and no row", { "2026-11-20": {} }]];
   for (const [name, days] of EMPTY) test(`a day-by-day record, ${name}: no proof that nothing is spent, and a late cost doesn't make it one`, async () => {
@@ -441,11 +501,25 @@ describe("the file and its copy apart", () => {
     for (const f of [t.cfg.spendFile, t.good]) expect(t.json(f)[M]).toEqual(MIXED);
     expect(t.said()).toEqual([]);
   });
-  test("it counts while it can't be saved, and is saved once it can", () => {
-    const t = apart();
-    fullDisk(() => { for (let i = 0; i < 2; i++) expect(t.runner.ledger()[M] as any).toEqual(MIXED); });
+  test("while it can't be saved nothing paid is sent, said once over restarts; once it can, it goes on by itself", async () => {
+    const t = apart(); t.put();
+    for (const run of [t.runner, t.start(), t.start()]) failing("renameSync", (_, to) => to === t.cfg.spendFile, () => expect(() => run.ledger()).toThrow("can't be read"));
+    expect(t.said()).toEqual([UNSAVED]);
     expect(t.json(t.cfg.spendFile)[M].gemini.usd).toBe(5);
-    t.runner.ledger(); expect(t.json(t.cfg.spendFile)[M]).toEqual(MIXED);
+    expect(t.json(t.good)[M].gemini.usd).toBe(7);
+    await t.start().tick();
+    expect(t.calls).toContain("gemini");
+    expect(t.json(t.cfg.spendFile)[M].gemini.usd).toBe(7.01);
+    expect(existsSync(`${t.cfg.spendFile}.refused`)).toBe(false);
+    expect(t.said()).toEqual([UNSAVED]);
+  });
+  test("a cost that comes in while it can't be saved is added to the higher count, not to the lower", () => {
+    const t = apart();
+    failing("renameSync", (_, to) => to === t.cfg.spendFile, () => {
+      expect(() => t.runner.ledger()).toThrow("can't be read");
+      expect(() => t.runner.addSpend("gemini", 1, 0)).toThrow("EIO");
+    });
+    expect(t.start().ledger()[M]!.gemini).toMatchObject({ usd: 8, runs: 4 });
   });
   test("a file that couldn't be written after its copy was is raised without a restart", () => {
     const t = rig(); t.runner.addSpend("gemini", 5, 0); const rename = fs.renameSync;
@@ -491,6 +565,21 @@ test("the damaged files are kept whenever the count is put back, under their own
   damage(t.cfg.spendFile, "{ second"); t.start().ledger();
   const kept = Object.fromEntries(readdirSync(t.dir).filter((n) => n.includes(".damaged-")).map((n) => [n, readFileSync(join(t.dir, n), "utf8")]));
   expect(kept).toEqual({ "spend.json.damaged-2026-11": "{ first", "spend.json.damaged-2026-11-2": "{ second", "spend.json.good.damaged-2026-11": "{ copy" });
+});
+
+test("a damaged copy or day-by-day record beside a good file is kept before it is replaced; one that can't be kept never stops a cost", () => {
+  for (const kept of [true, false]) {
+    const t = rig(); t.runner.addSpend("gemini", 5, 0); damage(t.good, "{ copy"); damage(t.days, "{ days");
+    failing("linkSync", () => !kept, () => { t.runner.addSpend("gemini", 1, 0); t.runner.addSpend("gemini", 1, 0); });
+    for (const f of [t.cfg.spendFile, t.good]) expect(t.json(f)[M].gemini).toMatchObject({ usd: 7, runs: 3 });
+    expect(Object.values(t.json(t.days)).reduce((n: number, d: any) => n + d.gemini.usd, 0)).toBe(7);
+    const names = readdirSync(t.dir).filter((n) => n.includes(".damaged-"));
+    expect(names.map((n) => readFileSync(join(t.dir, n), "utf8")).sort()).toEqual(kept ? ["{ copy", "{ days"] : []);
+    expect(t.logs.filter((l) => l.includes("wasn't kept")).length).toBe(kept ? 0 : 2);
+  }
+  const t = rig(); t.runner.addSpend("gemini", 5, 0); writeFileSync(t.cfg.spendFile, "{}"); damage(t.good, "{ copy");   // the start raises the file
+  expect(t.start().ledger()[M]!.gemini!.usd).toBe(5);
+  expect(readFileSync(`${t.good}.damaged-${M}`, "utf8")).toBe("{ copy");
 });
 
 test("nothing he is told names a file, the Pi or a step", () => {

@@ -81,10 +81,11 @@ its own.
   rate, would pass a seat's cap. A seat at its monthly cap runs no reviews until the month turns.
   When the file that counts the month's spend is damaged or gone, Cain puts it back from the daily
   record and the last good copy, and says so. When neither has this month, it starts at zero only if the
-  damage is from an earlier month that the copy has; else no paid seat is called for the rest of that
+  damage is from an earlier month that the copy has, or if the file is gone and the copy and the daily
+  record both read and are both from before this month; else no paid seat is called for the rest of that
   month, and the spend is shown as unknown. The next month starts by itself, from zero, an hour in.
-  Damaged files are kept beside the new ones when the spend file is put back. After a start, each seat
-  gets the highest count of the file, its copy and the daily record.
+  Damaged files are kept beside the new ones. After a start, each seat gets the highest count of the
+  file, its copy and the daily record; until that is saved, no paid seat is called.
 - **Key ages.** The App notes the day it first observed each key or token it holds (by a hash
   of it, never the key itself) in `/data/keys.json`. The morning check-in names a key within 14
   days of an expiry noted for it (`/opt/cain/keeper.sh key-expiry <name> <YYYY-MM-DD>`), and,

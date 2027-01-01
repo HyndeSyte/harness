@@ -43,14 +43,18 @@ export function highest(l: Ledger, ...more: (Ledger | null | undefined)[]): Ledg
 }
 // The spend file is damaged or gone: what the month has spent, or null when that can't be said. This month in the day-by-day
 // record or the good copy is enough. With neither, it is zero only on a fresh install (no file, and no refusal held), or
-// when the copy reads and is from before the month: each damaged file was last written in an earlier month that the copy
-// has too, and no refusal said the month is lost or knows of a cost in it.
+// when the copy reads and is from before the month, and no refusal said the month is lost or knows of a cost in it: each
+// damaged file was last written in an earlier month that the copy has too; for a file that is gone, which has no age,
+// both others read, have an earlier month and were last written in one.
 export function rebuilt(file: string, daysFile: string, month: string, h: Refusal | undefined, tz: string): Ledger | null {
   const [main, good, days] = [file, goodCopy(file), daysFile].map(readSpend), sums = byMonth(days);
   if (good?.[month] === null) return null;
   if (!sums[month] && !good?.[month] && (h || [main, good, days].some((l) => l !== undefined))) {
-    const before = (f: string) => { try { const m = monthOf(statSync(f).mtime, tz); return m < month && good![m] !== undefined; } catch { return false; } };   // a time still to come isn't
-    if (!good || main !== null || !before(file) || days === null && !before(daysFile)) return null;
+    const wrote = (f: string) => { try { return monthOf(statSync(f).mtime, tz); } catch { return "unknown"; } };   // sorts after any month, as a time still to come does
+    const before = (f: string) => wrote(f) < month && good![wrote(f)] !== undefined;
+    const older = (f: string, l: Ledger) => wrote(f) < month && Object.keys(l).some((m) => m < month);
+    if (!good || days === null && !before(daysFile)) return null;
+    if (main === null ? !before(file) : !older(goodCopy(file), good) || !older(daysFile, sums)) return null;
     if (h && (h.told.join() !== SAID.unsaved || h.late?.[month])) return null;
     good[month] = {};
   }
@@ -89,12 +93,12 @@ export function turned(h: Refusal, files: string[], now: Date, tz: string): bool
 // Each damaged file also gets a name of its own, before a new one takes its place: nothing is deleted, and at no moment is
 // a file missing. A link keeps the owner and mode of the one that is replaced; a folder can't be linked, so it is moved.
 export function setAside(files: string[], month: string): void {
-  for (const f of files.filter((x) => readSpend(x) === null)) for (let n = 1; ; n++) {
-    const to = `${f}.damaged-${month}${n > 1 ? `-${n}` : ""}`, id = (p: string) => { try { return statSync(p, { bigint: true }).ino; } catch { return null; } };
-    const there = id(to);
-    if (there !== null && there !== id(f)) continue;
-    if (there === null) try { linkSync(f, to); } catch (e) { if (!statSync(f).isDirectory()) throw e; renameSync(f, to); }
-    break;
+  for (const f of files.filter((x) => readSpend(x) === null)) {
+    const at = statSync(f), folder = at.isDirectory();
+    if (!folder && at.nlink > 1) continue;                                       // it has one already
+    let n = 1, to = "";
+    do to = `${f}.damaged-${month}${n > 1 ? `-${n}` : ""}`; while (existsSync(to) && ++n);
+    if (folder) renameSync(f, to); else linkSync(f, to);
   }
 }
 const next = (month: string) => new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 1)).toLocaleString("en-US", { month: "long", timeZone: "UTC" });
