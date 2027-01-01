@@ -1007,7 +1007,7 @@ Its settings, all from `EXPO_PUBLIC_` variables (see `app/src/config.ts`):
 - `EXPO_PUBLIC_SURFACE_TRAIN_URL`: the iPhone training app's own link, exactly `<scheme>://open`. Start and Short
   add `?start=next` or `?start=MVS` to it. They are shown on an iPhone only; any other device says the workout is on the iPhone.
   Empty, or anything else (a web address too), and neither button is shown anywhere, and Today has a workout row only on a day
-  one is done. The real link is never written in this repository. The content policy needs no change for it: it has no rule
+  one is done. `check-dist.mjs` fails a build given a link that is refused. The real link is never written in this repository. The content policy needs no change for it: it has no rule
   over where the page itself may go, only over what loads inside it, so the link is opened from the page and never in a frame.
 
 What it shows when the read fails, each as one line: an opaque redirect, a 3xx, a 401 or a
@@ -2025,6 +2025,10 @@ its own. What always holds:
   still to do (`whoOf`): home sends it that way, and names one that says otherwise to whoever writes the list. When it is his and no
   next step is written, home sends that step's words as `next`, so he can say he did it. The record itself stays as it was.
   Its buttons are drawn under the step that is on, so what ends all of it always stands apart under "The whole thing", whoever has it, and no row says Done of it.
+- Beside the list go his workouts (`Moves`), and of them only this: the day the training log was copied (`whole`), which the
+  history shows; which one that log says is next (`next`), which his page says beside Start on the day of the copy alone, as
+  the log's word; and for each session its day, which one from a fixed list, its minutes, and whether its main part was left
+  unfinished.
 - A list too long leaves the least pressing home (`fitLife`), in this order: his oldest workouts, his tracks' notes, what has
   ended, whole tracks, then the rest. Of his things that is what has ended first, then put away, then the farthest off, and
   those left out are counted. Before any of it goes, his money is left out whole.

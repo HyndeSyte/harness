@@ -45,6 +45,7 @@ import { type Act, ACT_SAID, type ActSaid, type SignedAct } from "../surface/sha
 import { type SignedTap, tapSettled, TAP_WORDS } from "../surface/shared/tap";
 import type { CalendarKept } from "./calendar";
 import type { ActEnd, ActFrom, ActLeft } from "./act";
+import type { MovesSaid } from "./life";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
 import { atAfter, type Kept, KEPT_MAX, type Owed, pruneTalk, receiptGone, receiptsIn, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
 
@@ -219,6 +220,15 @@ export class SiteStore {
   get movesSentPath() { return join(this.dir, "moves-sent"); }
   movesSent(): boolean { return existsSync(this.movesSentPath); }
   markMovesSent(at: number): void { writeSecret(this.movesSentPath, new Date(at).toISOString()); }
+  // What Cain was told of the training log (life.ts MovesSaid). One that can't be read is none told.
+  get movesSaidPath() { return join(this.dir, "moves-said.json"); }
+  movesSaid(): MovesSaid {
+    let s: Partial<MovesSaid> | null = null;
+    try { s = parsed(bytesAt(this.movesSaidPath)) as Partial<MovesSaid> | null; } catch { /* none told */ }
+    return { fault: s?.fault === true, odd: Array.isArray(s?.odd) ? s.odd.filter((f) => typeof f === "string") : [] };
+  }
+  saveMovesSaid(s: MovesSaid): void { writeSecret(this.movesSaidPath, JSON.stringify(s)); }
+  dropMovesSaid(): void { rmSync(this.movesSaidPath, { force: true }); }
   private parcelFor(path: string): CalendarKept | null {
     let b: Buffer | null;
     try { b = bytesAt(path); } catch { return null; }

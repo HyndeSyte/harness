@@ -4,12 +4,13 @@ import { StyleSheet, View } from "react-native";
 import type { DaysAhead } from "../../../shared/calendar";
 import type { Moves } from "../../../shared/life";
 import { useLook } from "../look";
-import { dayAlone, didDay, didLine, fits, MOVE_NAMES, onIphone, toldOf, trainLink } from "../moves";
+import { dayAlone, didDay, didLine, fits, MOVE_NAMES, nextLine, onIphone, toldOf, trainLink } from "../moves";
 import { Button, Head, OpenRow, useContent } from "./Page";
 import { Press } from "./Press";
 import { Say } from "./Say";
 
-// Whether the app opened is never told to a page. One still in front after WAIT means it didn't; once the page has been left,
+// Whether the app opened is never told to a page. One still in front after WAIT may be one where nothing did, or the phone asking
+// him first, so the line says only what to do if nothing did. Once the page has been left,
 // or slept past its time, it did, and nothing is said then or when he comes back.
 const WAIT = 2000, LATE = 1000, STAYS = 6000;
 function useOpen() {
@@ -48,7 +49,7 @@ export function MoveButtons({ band }: { band?: boolean }) {
       <View role="status" aria-live="polite" accessibilityLiveRegion="polite" testID="move-shut">
         {failed ? (
           <Say as="quiet" color={band ? look.muteSky : look.mute} style={styles.shut}>
-            The app didn't open.
+            If nothing opened, open the training app on your iPhone.
           </Say>
         ) : null}
       </View>
@@ -83,9 +84,9 @@ export function MoveRow({ moves, days, today, now, onPress }: { moves?: Moves; d
 
 const FEW = 5;
 export function moveSub(moves: Moves | undefined, today: string): string | null {
-  const { today: done } = toldOf(moves, today);
-  if (done) return `Done today: ${MOVE_NAMES[done.n]}.`;
-  return trainLink("next") && (onIphone() ? "Start opens your training app." : "Workouts start on your iPhone.");
+  const told = toldOf(moves, today), link = trainLink("next"), next = link && nextLine(told);
+  const start = told.today ? `Done today: ${MOVE_NAMES[told.today.n]}.` : link && (onIphone() ? "Start opens your training app." : "Workouts start on your iPhone.");
+  return [told.today && start, next && `${next}.`, !told.today && start].filter(Boolean).join(" ") || null;
 }
 // This week in one line, and what the log holds. gone: with none here, none is on its way.
 export function MoveLog({ moves, gone, today }: { moves?: Moves; gone: boolean; today: string }) {

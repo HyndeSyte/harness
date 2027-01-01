@@ -10,9 +10,11 @@
 // no file in dist answers that path and dist has no 404.html, and the page loads there only if every
 // script it names is from the root. So it fails too if app.json's web.output is not "single", if any
 // of the sample addresses below (dotted ones included) would be served anything but index.html, or if
-// index.html names a script by a relative path.
+// index.html names a script by a relative path. And if the training app's link was set to one the site refuses, since the
+// buttons would be gone without a word.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { isTrainLink } from "../src/train-link";
 import { swProblems } from "./make-sw.mjs";
 
 // The policy's directives: name to its list of sources.
@@ -159,6 +161,14 @@ function htmlFiles(dir) {
   );
 }
 
+// The training app's link as the build holds it (src/config.ts), since the setting itself is given to the export alone. It is
+// never printed.
+export function trainProblems(js) {
+  const held = js.flatMap((text) => [...text.matchAll(/\btrainUrl:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`)/g)].map((x) => x[1].slice(1, -1)));
+  if (!held.length) return ["the training app's link setting isn't found in the build, so it can't be checked"];
+  return held.some((v) => v && !isTrainLink(v)) ? ["EXPO_PUBLIC_SURFACE_TRAIN_URL is set but refused, so Start and Short would be gone: it must be exactly <scheme>://open, or empty"] : [];
+}
+
 if (import.meta.main) {
   const dist = join(import.meta.dirname, "..", "dist");
   const problems = [];
@@ -176,6 +186,7 @@ if (import.meta.main) {
     const app = JSON.parse(readFileSync(join(import.meta.dirname, "..", "app.json"), "utf8"));
     const every = allFiles(dist);
     problems.push(...deepLinkProblems(every, existsSync(index) ? readFileSync(index, "utf8") : null, app.expo?.web?.output ?? null));
+    problems.push(...trainProblems(every.filter((f) => f.endsWith(".js")).map((f) => readFileSync(join(dist, f), "utf8"))));
     for (const f of nodeModulesPaths(every)) problems.push(`dist/${f} is under node_modules, which a Pages deploy skips, so it would 404`);
   }
   if (existsSync(dist))

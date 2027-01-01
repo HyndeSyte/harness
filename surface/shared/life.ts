@@ -118,7 +118,7 @@ export interface Life {
   money?: Money; // what his papers tell of his money (money.ts); left out while home has none
   moneyOff?: true; // it has, and that can't be used or has no room
 }
-// The finished sessions his training log at home holds, so far: which, on what day, how long. Which one is a choice from a
+// The sessions his training log at home holds, finished or not, so far: which, on what day, how long. Which one is a choice from a
 // list, never words, so nothing else the log says can travel in it. "other" is any kind not on this list. It is what both
 // sides make of a kind they don't know, so none is dropped without a word, and the word for it never leaves home.
 export const MOVES = ["A", "B", "C", "MVS", "aerobic", "old", "other"] as const; // the three he goes round, the short one, an aerobic one, any from before those, any other
@@ -132,7 +132,7 @@ export interface Did {
 }
 export interface Moves {
   whole: string; // the day the log was copied. Not its hour, so what he did later that same day may not be here
-  next?: (typeof ROUND)[number]; // what follows in the round, by that log. No page says it: a day alone can't show it is still so
+  next?: (typeof ROUND)[number]; // what follows in the round, by that log. Left out when it can't tell. Said as the log's word: he may have picked another in the app
   did: Did[]; // the newest first
 }
 

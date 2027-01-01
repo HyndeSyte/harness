@@ -78,12 +78,17 @@ export function listOf(text: string, key: Uint8Array, made: string, acts = false
   return { v: LIFE_V, made, tz: f.tz, things, duties: f.duties ?? [], more: f.more ?? 0, ...(acts ? { acts } : {}), ...((f.money ?? null) === null ? {} : { money: f.money }) } as Life;
 }
 
+// fault: it can't be used. odd: the session files whose minutes are left out.
+export interface MovesSaid { fault: boolean; odd: string[] }
 export interface LifeDeps extends SenderDeps {
   read: () => Uint8Array | string;    // readLife
   keep: () => Uint8Array | null;      // the Pi-only key `k` is made with
-  moves?: (tz: string) => Moves | string | null; // moves.ts: his workouts, why they can't be read, or null with no log
+  moves?: (tz: string, odd: (files: string[]) => void) => Moves | string | null; // moves.ts: his workouts, why they can't be read, or null with no log
   had?: () => boolean;                // whether the site ever took a list with them in it
   mark?: () => void;                  // it did
+  said?: () => MovesSaid;             // what Cain was told of that log
+  saveSaid?: (s: MovesSaid) => void;
+  dropSaid?: () => void;             // so that it reads none told
   tell?: (line: string) => void;      // to Cain, who writes the file
   acts?: () => boolean;               // whether his taps on these are taken (site.ts takesActs): the list says so
 }
@@ -98,9 +103,13 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   private first = true;   // nothing has been in order since the start: one may stand from before it
   private short = "";     // which things a list much shorter than the last has, read once
   private moves: Moves | null = null;    // his workouts as last read whole
-  private movesAt = "";   // the same as text, with what is wrong now
+  private movesAt = "";   // the same as text
   private moved = false;  // they changed since the last list made
-  private gap = "";       // what was wrong with the log at the last look
+  private gaps = 0;       // looks in a row at which the log couldn't be used, whatever the reason
+  private wait = false;   // the first list of this run waits for one more look at it
+  private toldOf: MovesSaid | null = null; // what Cain was told of the log, this run's own copy
+  private unnoted = "";   // what the log says while it can't be written down
+  private went = false;   // the site took his workouts in this run
   constructor(d: LifeDeps) {
     super(d, PAGE);
     // While the file can't be used, nothing that goes up ends the alarm.
@@ -124,6 +133,7 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       const text = Buffer.from(file).toString("utf8"), age = held ? now - Date.parse(held.made) : Infinity;
       // Kept until a list is sent, or a change seen beside a list that can't be used would wait for the hourly one.
       this.moved = this.workouts(text) || this.moved;
+      if (this.wait) return;
       if (!this.moved && text === this.text && held && held.made >= at && age < AGAIN_MS && age >= -AHEAD_MS && !!held.acts === acts) { this.readable(); return this.over(); }
       const list = listOf(text, key, made, acts);
       if (typeof list === "string") return this.wrong(list);
@@ -150,34 +160,70 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       void this.send();
     } catch { this.wrong("an error of its own"); }
   }
-  // Whether they changed since the last look. Trouble with the log is never trouble with the list: seen twice, the site is
-  // sent none, so it says its history isn't there, and Cain is told once.
-  private workouts(text: string): boolean {
-    let got: Moves | string | null | undefined, tz: string;
-    try { tz = (JSON.parse(text) as { tz: string }).tz; new Intl.DateTimeFormat("en", { timeZone: tz }); } catch { return false; } // the list's own fault, said below
-    let had = this.d.had?.() ?? false;
+  protected took(days: Life): void { this.noted(days); }
+  // Whether the site ever took his workouts, noted as soon as it did, or at the next look when that couldn't be written.
+  private noted(days = this.days): boolean {
     try {
-      // The site took the last list, so what was in it was sent.
+      if (this.d.had?.()) return true;
       const k = this.kept();
-      if (!had && this.days?.moves && k.n && k.at === this.days.made) { had = true; this.d.mark?.(); }
-    } catch { /* noted at the next look */ }
-    try { got = this.d.moves?.(tz); } catch { got = "an error of its own"; }
+      if (days?.moves && k.n && k.at === days.made) this.went = true;
+      if (this.went) this.d.mark?.();
+    } catch { /* not written: this run still knows */ }
+    return this.went;
+  }
+  // Whether they changed since the last look. Trouble with the log is never trouble with the list: at the second look in a row
+  // the site is sent none, so it says its history isn't there, and Cain is told, once until the log is read whole again.
+  private workouts(text: string): boolean {
+    let got: Moves | string | null | undefined, tz: string, odd: string[] = [];
+    this.wait = false;
+    try { tz = (JSON.parse(text) as { tz: string }).tz; new Intl.DateTimeFormat("en", { timeZone: tz }); } catch { return false; } // the list's own fault, said below
+    const had = this.noted();
+    try { got = this.d.moves?.(tz, (files) => (odd = files)); } catch { got = "an error of its own"; }
     // No log is no fault until they were once sent: then its folder is gone, or the copy is being changed.
     if (got === null && had) got = "its folder is missing";
     if (typeof got === "string") {
-      const again = this.gap === got || this.movesAt === `!${got}`;
-      this.gap = got;
-      if (!again) return false;
-      if (this.movesAt !== `!${got}`) {
-        this.log(`the record's training log isn't sent: ${got}`);
-        this.d.tell?.(`His site shows no workout history: the training log in the record (${MOVES_DIR}) can't be used (${got}). ${RIGHT}`);
-      }
-    } else this.gap = "";
-    const at = typeof got === "string" ? `!${got}` : got ? JSON.stringify(got) : "";
-    if (at === this.movesAt) return false;
+      // After a restart nothing read before stands in for it: the site keeps what it holds for that one look.
+      if (++this.gaps === 1) this.wait = had && !this.text;
+      if (this.gaps < 2) return false;
+      if (this.gaps === 2) this.log(`the record's training log isn't sent: ${got}`);
+    } else this.gaps = 0;
+    // The history is changed first: no trouble with telling may leave an old one up.
+    const moves = typeof got === "string" ? null : (got ?? null), at = moves ? JSON.stringify(moves) : "", changed = at !== this.movesAt;
     this.movesAt = at;
-    this.moves = typeof got === "object" ? got : null;
+    this.moves = moves;
+    if (this.unnoted) this.noteTold({});
+    const said = (this.toldOf ??= this.d.said?.() ?? { fault: false, odd: [] });
+    if (typeof got === "string") {
+      if (!said.fault) this.noteTold({ fault: true }, `His site shows no workout history: the training log in the record (${MOVES_DIR}) can't be used (${got}). ${RIGHT}`);
+    } else {
+      if (said.fault) this.noteTold({ fault: false });
+      if (moves) this.oddMinutes(odd, said.odd);
+    }
+    return changed;
+  }
+  // Told first and noted after, so a line that didn't go is owed at the next look. One that went is not said again this run,
+  // noted or not. A note that couldn't be written is tried again each look, and the old one is dropped: after a restart a line said
+  // twice is better than one kept back by what no longer holds.
+  private noteTold(what: Partial<MovesSaid>, line?: string): boolean {
+    try { if (line) this.d.tell?.(line); } catch { return false; }
+    this.toldOf = { ...this.toldOf!, ...what };
+    try { this.d.saveSaid?.(this.toldOf); this.unnoted = ""; } catch {
+      let then = "he may be told again";
+      try { this.d.dropSaid?.(); } catch { then = "a new fault may go untold"; }
+      const line = `what Cain was told of the training log couldn't be noted: after a restart ${then}`;
+      if (this.unnoted !== line) this.log(line);
+      this.unnoted = line;
+    }
     return true;
+  }
+  // An old one may never be put right, so each file is said once, over a restart too. One put right is forgotten without a word,
+  // whether or not a new one can be told: gone wrong again, it is a new one.
+  private oddMinutes(odd: string[], told: string[]): void {
+    const n = odd.length;
+    const still = told.filter((f) => odd.includes(f));
+    if (still.length < told.length) this.noteTold({ odd: still });
+    if (still.length < n && this.noteTold({ odd }, `On his site ${n} of his workouts ${n === 1 ? "has" : "have"} no minutes: in the training log in the record (${MOVES_DIR}) "Duration (min)" isn't between 0 and 300 there. The rest of the history is right.`))
+      this.log(`minutes left out of ${n} in the training log: not between 0 and 300`);
   }
   // It can be read: the next fault is a new one.
   private readable(): void {

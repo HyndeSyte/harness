@@ -330,9 +330,11 @@ stay home. A file that is gone, broken or can't be read sends nothing: the site 
 the log says why once, Cain, who writes the file, is told, and after 20 minutes so are you. Only a file that was never there is quiet. A list that is suddenly empty, or less than half as long, goes only when the next look, a minute
 later, finds the same. A thing the site wouldn't take is left out
 and counted, and Cain is told its place and field, never its words. What your papers say of your money may stand in the same file (`money`): it goes whole or, when something in it is wrong or your things leave no room for it, not at all, and Cain is told which. A card that other bills there are paid on is marked `holds`, so its payment isn't counted twice. His workouts go up inside the same list: each
-one's day, its name, its minutes and whether its main part was left unfinished, the next one, and the day the training log (`projects/train/log`) was copied into the
-record. Every session in the log goes; one of a kind the App doesn't name goes only as "another session", and the log's own word for it stays home. They are only as new as that copy. A log that isn't all
-there sends no workouts, never holds the list back, and Cain is told once. All that is said above of the calendar's sending, its
+one's day, its name, its minutes and whether its main part was left unfinished, the day the training log (`projects/train/log`) was copied into the
+record (`whole`), and which one that log says is next (`next`), left out when the log can't settle it. The newest 200 go, finished or not, and fewer when the list is full; a deleted one never does. One of a kind the App doesn't name goes only as "an earlier workout", from before the round he is on, or "another session", and the log's own word for it stays home. They are only as new as that copy. A log that isn't all
+there, or has a session file that can't be used, sends no workouts from the second look in a row, whatever is wrong at each, and Cain is told once until it reads
+whole again, over a restart too. The list goes all the same; only the first one after a restart waits one look for the log. Minutes outside 0 to 300 are left out, and Cain is told how many, once for each such session's file: a renamed one counts as a new one. A restart just
+after he was told, or while what he was told can't be saved, may have him told again. All that is said above of the calendar's sending, its
 alarm and a removed device holds here too, with three differences: the note is `/data/link/life-for.json`, the alarm is
 `sitelist` (`/opt/cain/notice.sh clear sitelist`), and a late update is told after 20 minutes, not 10, and only while the
 calendar's alarm isn't already up, so a site that is down is one message. (surface/README.md, His open things.)
