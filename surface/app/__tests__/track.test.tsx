@@ -198,9 +198,9 @@ test("his buttons stand after the step that is on, or after them all",  () => {
   render(<Steps t={thing({ steps: STEPS.map((s) => ({ ...s, s: "done" })) })} today={TODAY}><i data-testid="his" /></Steps>);
   expect([...screen.getByTestId("steps").children].map((c) => !!within(c as HTMLElement).queryByTestId("his"))).toEqual([false, false, false, true]);
 });
-// The sheet of the sample's thing with these words on it.
+// The sheet of the sample's thing with these words on it, as home sends it.
 const opened = async (over: Partial<Thing>, see: () => void | Promise<void>) => {
-  Object.assign(globalThis, { surfaceLife: { ...life, things: life.things.map((t) => (t.t === "Recital tickets" ? { ...t, ...over } : t)) } });
+  Object.assign(globalThis, { surfaceLife: { ...cleanLife({ ...life, made: `${TODAY}T12:00:00Z`, things: life.things.map((t) => (t.t === "Recital tickets" ? { ...t, ...over } : t)) }).list, made: life.made } });
   try {
     render(wrap(<ThingSheet k={of("Recital tickets").k} />));
     await waitFor(() => expect(live.on).toBe(true), { timeout: 5000 });
@@ -226,15 +226,22 @@ const apart = () => ["Later", "All finished", "Let go"].map((n) => within(screen
 test.each<[string, Partial<Thing>]>([
   ["with Cain", { who: "cain", mine: undefined, steps: STEPS.map((s) => (s.s === "now" ? { ...s, who: "cain" } : s)) }],
   ["waiting on someone", { who: "wait", whom: "The mill", mine: undefined, steps: STEPS.map((s) => (s.s === "now" ? { ...s, who: "wait" } : s)) }],
-  ["his, with nothing written next", { mine: undefined, next: undefined, steps: STEPS }],
   ["put away", { when: "parked", back: undefined, by: undefined, choice: undefined, steps: STEPS }],
-  ["on its last step", { who: "cain", mine: undefined, steps: [STEPS[0], { t: "Build it", s: "now", who: "cain" }] }],
+  ["on its last step", { who: "cain", mine: undefined, steps: [...ALL_DONE.slice(0, 2), { t: "Build it", s: "now", who: "cain" }] }],
   ["every step done", { mine: undefined, next: undefined, steps: ALL_DONE }],
 ])("no Done under a step: %s, what ends the whole thing stands under those words", (_, over) =>
   opened(over, () => {
     expect(screen.queryByRole("button", { name: /^Done/ })).toBeNull();
     expect(text("apart")).toBe("The whole thingAll finishedLet go");
     expect([apart(), screen.getByTestId("steps").contains(screen.getByTestId("act-later"))]).toEqual([[false, true, true], true]);
+  }), 20_000);
+test("his step with nothing written next: I did this stands under the step's own words, and ticks it", () =>
+  opened({ mine: undefined, next: undefined }, async () => {
+    expect([text("thing-move"), times("Choose the seats"), apart()]).toEqual(["Your move", 1, [false, true, true]]);
+    expect(screen.getByTestId("step-3").parentElement!.contains(screen.getByTestId("act-step"))).toBe(true);
+    act(() => void fireEvent.click(screen.getByRole("button", { name: "I did this: Choose the seats" })));
+    await waitFor(() => expect(within(screen.getByTestId("step-3")).getByRole("img").getAttribute("aria-label")).toBe("Step 3 of 5, done"), { timeout: 5000 });
+    expect(text("thing-move")).toBe("Waiting on Cain");
   }), 20_000);
 test("after I did this the two that end it stay apart, and All finished then says so", () =>
   opened({ next: "Choose the seats" }, async () => {
