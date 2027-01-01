@@ -13,6 +13,8 @@
 // - Ids match in any case and stay as written, since the site knows a thing by a key made from its id.
 //   An N id is given once: `last` keeps the highest given, when no thing shows it any more.
 // - Only a thing that ended long ago is let go when the file is full, and it is named.
+// - `over` with `set.steps` is the track as its writer read it, or none: if it is another by now (his tap ticked a step), nothing lands.
+//   A track that is there is never written over with neither that nor a `base`.
 // - An op with a `base` changes the thing as it was read, or fails its request: never done for one not changed.
 import { createHash } from "node:crypto";
 import { LATER_COLUMNS, markedPrivate, tables } from "../surface/export/lib.ts";
@@ -126,7 +128,7 @@ export function thingOpProblem(o: Fields): string | null {
   if (!isObject(set) || !Object.keys(set).length) return `${name}: needs ${o.new === undefined ? "set" : "new"}, the fields of the thing`;
   if (o.was !== undefined && !(typeof o.was === "string" && ID.test(o.was.toUpperCase()) && o.was.toUpperCase() !== o.item)) return `${name}: was must be the id the thing had before`;
   if (o.base !== undefined && !(typeof o.base === "string" && /^[0-9a-f]{40}$/.test(o.base))) return `${name}: base must be the thing's hash as read`;
-  if (over !== undefined && (!isObject(over) || set.shows === undefined)) return `${name}: over is the thing's words as read, and goes with shows in set`;
+  if (over !== undefined && (!isObject(over) || (set.shows === undefined && set.steps === undefined))) return `${name}: over is the thing's words as read, and goes with shows or steps in set`;
   for (const [f, of] of [[set, "it"], [over ?? {}, "over"]] as [Fields, string][]) for (const [i, k] of Object.keys(f).entries())
     if (k === "k" || (k !== "proof" && !THING_FIELDS.includes(k))) return `${name}: field ${i + 1} of ${of} isn't one a thing has`;
   return null;
@@ -190,6 +192,9 @@ export function changeThings(was: string, list: List, ops: ThingOp[], closed: (i
       // After the move, so with `was` it is the thing as read under the id it had.
       if (o.base !== undefined && (i < 0 || thingHash(things[i]) !== o.base)) return { conflict: `thing ${id}: ${i < 0 ? "it isn't in the list" : "it changed since it was read"}` };
       if ((i < 0 || o.was !== undefined) && !rows.open.has(id) && !rows.later?.has(id)) return { rejected: `thing ${id}: it is neither an open item nor one put off (for a thing with no item, use new)` };
+      const track = i >= 0 && o.set.steps !== undefined && o.base === undefined ? things[i].steps ?? null : undefined;
+      if (track && o.over === undefined) return { rejected: `thing ${id}: it has steps, and these came without over, the steps as read` };
+      if (track !== undefined && o.over !== undefined && canonical(o.over.steps ?? null) !== canonical(track)) return { conflict: `thing ${id}: its steps changed since they were read` };
       before = i < 0 ? { id } : { ...things[i], ...(o.was !== undefined ? { id } : {}) };
     }
     const set = "new" in o ? o.new : o.set;

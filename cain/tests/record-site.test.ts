@@ -8,7 +8,7 @@ import { thingHash } from "../rootfs/opt/cain/record/things.ts";
 import { sameWords, stamped, unstale } from "../rootfs/opt/cain/record/marks.ts";
 import { siteProblem, siteSummary } from "../rootfs/opt/cain/record/site.ts";
 import { blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
-import { ACT_WHY, actSet, STEP_NEXT } from "../rootfs/opt/cain/surface/shared/act.ts";
+import { ACT_WHY, actSet, afterStep, STEP_NEXT } from "../rootfs/opt/cain/surface/shared/act.ts";
 import EXAMPLES from "../../tests/fixtures/site-acts.json";
 import { PENDING, T0, cleanEnv, rig, sh } from "./rig.ts";
 
@@ -311,6 +311,45 @@ describe("the step he did", () => {
       const op = { op: "thing", item: "P11", set: { when: "now" } };
       expect(send({ id: "cain-1", from: "cain", kind: "change", summary: "Sooner", ops: [op] }, f)).toMatchObject({ state: "rejected", reason: expect.stringMatching(/^thing P11: steps/) });
     }
+  });
+  test("nor is one read for his tap when its first step on is the very one he taps under", () => {
+    const [a, b, c] = ["Call the maker", "Measure it", "Hang it"].map((t) => ({ t, s: "now", who: "me" }));
+    for (const steps of [[a, b, { ...c, s: "later" }], [a, { ...b, s: "later" }], [a, b]]) {
+      const f = marked({ steps, can: "Call them", shows: "all" });
+      for (const act of ["step", "take"]) {
+        const out = tap(act, "P11", f), now = after(f, out), got = thingOf(now, "P11");
+        expect([act, out.state, got.who, got.steps]).toEqual([act, "ok", "cain", steps]);
+        same(after(now, undoOf("P11", out, now)), f);
+      }
+    }
+  });
+  test("once Cain changed its track, a tap isn't taken back over it, and a change he made to the track from before the tap doesn't land over the tap", () => {
+    const steps = [{ t: "Call the maker", s: "now", who: "me" }, { t: "Hang it", s: "later", who: "cain" }, { t: "Paint it", s: "later" }], f = marked({ steps, shows: "all" }), out = tap("step", "P11", f), now = after(f, out), [did, on, last] = thingOf(now, "P11").steps;
+    const cain = (files: Files, op: object) => send({ id: "cain-1", from: "cain", kind: "change", summary: "The track", ops: [{ op: "thing", item: "P11", ...op }] }, files);
+    for (const track of [[did, on, { ...last, t: "Paint it green" }], [did, { ...on, s: "done" }, { ...last, s: "now" }], [did, { ...on, who: "wait" }, last]]) {
+      const wrote = cain(now, { set: { steps: track }, over: { steps: [did, on, last] } }), then = after(now, wrote);
+      expect([wrote.state, thingOf(then, "P11").steps]).toEqual(["ok", track]);
+      expect(undoOf("P11", out, then)).toEqual({ state: "conflict", reason: "thing P11: it changed since that tap" });
+    }
+    const { id: _, shows: __, shows_of: ___, ...read } = thingOf(f, "P11"), set = { steps: [steps[0], steps[1], { ...steps[2], t: "Paint it green" }], shows: "all" };
+    for (const over of [undefined, { t: read.t }]) {   // never over a track he says nothing of
+      const out = cain(f, { set: { steps: set.steps }, over });
+      expect([out.state, out.reason]).toEqual(over ? ["conflict", "thing P11: its steps changed since they were read"] : ["rejected", "thing P11: it has steps, and these came without over, the steps as read"]);
+    }
+    expect(cain(marked({ shows: "all" }), { set: { steps: set.steps }, over: { t: read.t } }).state).toBe("ok");   // there were none
+    for (const op of [{ set, over: read }, { set: { steps: set.steps }, over: { steps } }]) {
+      expect(cain(f, op).state).toBe("ok");
+      expect(cain(now, op)).toEqual({ state: "conflict", reason: "thing P11: its steps changed since they were read" });
+    }
+    expect(cain(now, { set: { steps: [did, on] }, over: { steps: [did, on, last] } }).state).toBe("rejected");   // still judged
+  });
+  test("his last step leaves every step done and the thing open with Cain, and taken back it is as it was", () => {
+    const steps = [{ t: "Measure it", s: "done" }, { t: "Order it", s: "done" }, { t: "Call the maker", s: "now", who: "me" }], f = marked({ steps, shows: "all" }), out = tap("step", "P11", f), now = after(f, out), got = thingOf(now, "P11");
+    expect([out.state, got.end, got.ended, got.who, got.next, got.steps]).toEqual(["ok", undefined, undefined, "cain", afterStep("Call the maker"), [steps[0], steps[1], { ...steps[2], s: "done", on: AT.slice(0, 10) }]]);
+    expect(out.tell).toContain("or end it if that was the last one");
+    const back = after(now, undoOf("P11", out, now));
+    same(back, f);
+    expect([back[P], back[L]]).toEqual([f[P], f[L]]);
   });
   test("one not over its words, or gone, isn't made again", () => {
     for (const f of [marked({ shows: "all" }, (o) => ({ ...o, shows_of: "x" })), marked({ shows: "all" }, (o) => o), files()]) {

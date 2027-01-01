@@ -21,6 +21,8 @@ jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({
 // How a tap joins the pages: useActsLive beside the list, and useThings, which every page reads. Home's word is made up
 // here; against Cain's own code see cain/tests/site-page-acts.
 const K = "a".repeat(22);
+// The lock every browser he uses has, and this one hasn't: without it nothing is called back.
+Object.defineProperty(navigator, "locks", { configurable: true, value: { request: (_name: string, run: () => Promise<unknown>) => run() } });
 const list = (over: Partial<Life> = {}): Life => ({ made: new Date(Date.now() - 60_000).toISOString().replace(/\.\d+Z$/, "Z"), tz: "UTC", things: [{ k: K, t: "Fix the gate", a: "farm", who: "me", when: "week", shows: "all" }], duties: [], acts: true, ...over }) as Life;
 let acts: Acts, seen: Things, nonces: string[], answer: (a: AnswerResult) => void, asked = 0, drawn: number[], away = false;
 function Spy() {
@@ -193,7 +195,7 @@ test("a tap kept here isn't sent to an App that takes none, and goes once one do
 test("that a tap wasn't kept is said for ten minutes, as a refusal is", async () => {
   const t = await open();
   await waitFor(() => expect(acts.on).toBe(true));
-  const broken = jest.spyOn(Storage.prototype, "key").mockImplementation(() => { throw new Error("no store"); });
+  const broken = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
   await act(async () => void expect(await acts.tap({ act: "done" }, K)).toBe("full"));
   broken.mockRestore();
   const from = Date.now(), said = [];
