@@ -181,6 +181,20 @@ describe("a tap, from his device to the record and back", () => {
       expect(t.thing("P11")).toEqual(was);
     }
   }, 120_000);
+  test("what ends a thing counts only from all of it: not where its track or a note came after his copy, or stayed home", async () => {
+    const steps = [{ t: "Measure it", s: "done" }, { t: "Call the maker", s: "now", who: "me" }, { t: "Hang it", s: "later" }];
+    for (const [had, has] of [[undefined, steps], [steps, steps.map((s, i) => (i ? { ...s, note: "Pay first" } : s))]]) {
+      const t = await home([{ ...THINGS[0], steps: had } as any, ...THINGS.slice(1)]), d = await t.pin(), copy = t.seen("P11");
+      t.cain([{ op: "thing", item: "P11", set: { steps: has }, over: { steps: had } }]);
+      const was = t.thing("P11");
+      for (const act of ["done", "gone"] as const) {
+        const n = await t.send(d, await t.sign(d, { act }, "P11", copy));
+        await t.tick();
+        expect([act, t.said(n), t.thing("P11")]).toEqual([act, ACT_SAID.changed, was]);
+      }
+      expect((await t.tap(d, { act: "done" }, "P11")).said).toBe("applied");
+    }
+  }, 120_000);
   test("a step he did: the thing goes to Cain with what he did, nothing ends, and undo gives it back", async () => {
     const was = { ...THINGS[0], next: "Call the maker", mine: "The call", by: "2099-01-01" }, t = await home([was, ...THINGS.slice(1)]), d = await t.pin(), row = t.text(P);
     const s = await t.tap(d, { act: "step" }, "P11");

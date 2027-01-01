@@ -327,11 +327,16 @@ describe("the step he did", () => {
     const steps = [{ t: "Call the maker", s: "now", who: "me" }, { t: "Hang it", s: "later", who: "cain" }, { t: "Paint it", s: "later" }], f = marked({ steps, shows: "all" }), out = tap("step", "P11", f), now = after(f, out), [did, on, last] = thingOf(now, "P11").steps;
     const cain = (files: Files, op: object) => send({ id: "cain-1", from: "cain", kind: "change", summary: "The track", ops: [{ op: "thing", item: "P11", ...op }] }, files);
     for (const track of [[did, on, { ...last, t: "Paint it green" }], [did, { ...on, s: "done" }, { ...last, s: "now" }], [did, { ...on, who: "wait" }, last]]) {
-      const wrote = cain(now, { set: { steps: track } }), then = after(now, wrote);
+      const wrote = cain(now, { set: { steps: track }, over: { steps: [did, on, last] } }), then = after(now, wrote);
       expect([wrote.state, thingOf(then, "P11").steps]).toEqual(["ok", track]);
       expect(undoOf("P11", out, then)).toEqual({ state: "conflict", reason: "thing P11: it changed since that tap" });
     }
     const { id: _, shows: __, shows_of: ___, ...read } = thingOf(f, "P11"), set = { steps: [steps[0], steps[1], { ...steps[2], t: "Paint it green" }], shows: "all" };
+    for (const over of [undefined, { t: read.t }]) {   // never over a track he says nothing of
+      const out = cain(f, { set: { steps: set.steps }, over });
+      expect([out.state, out.reason]).toEqual(over ? ["conflict", "thing P11: its steps changed since they were read"] : ["rejected", "thing P11: it has steps, and these came without over, the steps as read"]);
+    }
+    expect(cain(marked({ shows: "all" }), { set: { steps: set.steps }, over: { t: read.t } }).state).toBe("ok");   // there were none
     for (const op of [{ set, over: read }, { set: { steps: set.steps }, over: { steps } }]) {
       expect(cain(f, op).state).toBe("ok");
       expect(cain(now, op)).toEqual({ state: "conflict", reason: "thing P11: its steps changed since they were read" });
