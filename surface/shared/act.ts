@@ -98,7 +98,7 @@ export type ActNo = keyof typeof ACT_WHY;
 // The next step once he did his: what he did stays in it where that fits, and is never cut.
 export const STEP_NEXT = "Cain works out what comes next.";
 const AFTER = "Cain works out what comes after: ";
-const afterStep = (did: string) => { const w = AFTER + did; return isText(w, NEXT_MAX) ? w : STEP_NEXT; };
+export const afterStep = (did: string) => { const w = AFTER + did; return isText(w, NEXT_MAX) ? w : STEP_NEXT; };
 /** Still the words a step he did left: nobody has written what comes next. */
 export const unwritten = (next: unknown) => typeof next === "string" && (next === STEP_NEXT || next.startsWith(AFTER));
 

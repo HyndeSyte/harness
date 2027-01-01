@@ -11,7 +11,8 @@ const MIN = 60_000;
 export const can = (t: Thing, on: ActOn, today: string): boolean => on.act !== "undo" && !("no" in actSet(t, on, today));
 
 // His whole set, the likeliest first. `later` is one button that opens the days. `apart`: what ends the whole thing, where he
-// may have done only its next step: that comes first then, and these stand by themselves.
+// may have done only its next step: that comes first then, and these stand by themselves. So they do on anything with steps,
+// whoever has it: they are drawn under the step that is on, and "Done" there would read as that step's.
 export type Offer = "back" | "step" | "done" | "later" | "take" | "gone";
 export const OFFER: Record<Offer, string> = { back: "Bring back", step: "I did this", done: "Done", later: "Later", take: "Take it, Cain", gone: "Let go" };
 export const ALL_DONE = "All finished";
@@ -20,17 +21,17 @@ export const hasStep = (t: One, today: string): boolean => can(t, { act: "step" 
 export function offered(t: One, today: string): { first: Offer[]; apart: Offer[] } {
   const fits = (o: Offer) => (o === "later" ? soon(t, today).length > 0 : can(t, { act: o }, today));
   const aside = isAside(t, today);
-  if (hasStep(t, today)) return { first: (aside ? (["back", "step", "later", "take"] as const) : (["step", "later", "take"] as const)).filter(fits), apart: (["done", "gone"] as const).filter(fits) };
+  if (!t.end && (t.steps || hasStep(t, today))) return { first: (aside ? (["back", "step", "later", "take"] as const) : (["step", "later", "take"] as const)).filter(fits), apart: (["done", "gone"] as const).filter(fits) };
   const order: Offer[] = t.end ? ["back"] : aside ? ["back", "gone", "done", "later", "take"] : ["done", "later", "take", "gone"];
   return { first: order.filter(fits), apart: [] };
 }
-// A row's one button, or none: on what is his to do, Did it for its next step, or Done where it has none; Bring back on what he set aside. A question is answered where its
+// A row's one button, or none: on what is his to do, Did it for its next step, or Done where it has none and is no thing of steps; Bring back on what he set aside. A question is answered where its
 // options are, and what Cain or someone else has gets none.
 export function rowOffer(t: One, today: string): "step" | "done" | "back" | null {
   if (t.told || t.who !== "me") return null;
   if (isAside(t, today)) return can(t, { act: "back" }, today) ? "back" : null;
   if (!isHis(t, today) || t.choice) return null;
-  return hasStep(t, today) ? "step" : can(t, { act: "done" }, today) ? "done" : null;
+  return hasStep(t, today) ? "step" : !t.steps && can(t, { act: "done" }, today) ? "done" : null;
 }
 // A few real days to put it off to. One past its own last day isn't among them.
 export function soon(t: Thing, today: string): { name: string; day: string }[] {
@@ -92,7 +93,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     case "step":
       return "You did that. Cain works out what comes next.";
     case "done":
-      return "Done.";
+      return (open ? r.thing : hidden(r.thing)).steps ? `${ALL_DONE}.` : "Done.";
     case "gone":
       return "Let go.";
     case "take":

@@ -83,6 +83,11 @@ test("each option is a button, then none of these and another day, in the words 
   act(() => void fireEvent.click(within(screen.getByTestId("days")).getByText("Tomorrow")));
   expect(did.mock.calls).toEqual([[{ act: "pick", pick: "1" }, t.k], [{ act: "pick", pick: "none" }, t.k], [{ act: "later", day: "2027-01-06" }, t.k]]);
 });
+test("a choice in a thing with steps: to let all of it go stands apart, and Done isn't offered beside the options", () => {
+  acts = { ...ACTS_OFF, on: true, held: () => false };
+  show({ ...of("Winter hay"), steps: [{ t: "Ask the prices", s: "done" }, { t: "Choose one", s: "now" }] });
+  expect([screen.getByTestId("apart").textContent, screen.getByTestId("act-later").textContent, screen.queryByTestId("act-done")]).toEqual(["The whole thingLet go", "Ask me on a day", null]);
+});
 test("a head is no button: Cain's pick has an outline and its words, in no colour a button has; the pick below has that", () => {
   const light = jest.spyOn(look, "useLook");
   for (const l of [look.day, look.night]) {

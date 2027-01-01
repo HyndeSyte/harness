@@ -4,10 +4,12 @@
 //
 // What always holds:
 // 1. Only a page that asks (useThings(true)) gets the whole of a thing not marked "all", and only while the lock is open.
-//    Today, Load, Plan, the house page and what is read aloud never ask, so they have the short form, open or not.
+//    Today, Plan, the house page and what is read aloud never ask, so they have the short form, open or not. Load asks for
+//    its big projects alone, which are drawn whole or not at all.
 // 2. The short form is built from the fields named in `hidden`, never by taking some away: a new field is hidden by itself.
 //    None of them holds words but `t`, and that is his own only under "name". Of a choice only its last safe day passes,
-//    and only when it is a day, so that none goes by unseen. Nothing else is worked out from what is hidden.
+//    and only when it is a day, so that none goes by unseen. Beyond that, only whether it has steps (never
+//    Health's), so that a page can say a big project is locked. Nothing else is worked out from what is hidden.
 // 3. The question a thing asks is words of the whole thing: it is seen only on one marked "all". A question of Cain's is not
 //    a thing and has no mark: src/asks.ts.
 // 4. A tap is taken only on a thing that is drawn whole (isBlind here; asked again at the tap in src/acts.ts).
@@ -34,7 +36,7 @@ export function hidden(t: One, cut: Cut = "shut"): One {
   if (t.shows === "all") return t;
   const { k, a, who, when, by, guess, back, moved, on, end, ended, told } = t;
   const decideBy = isDay(t.choice?.safe) ? t.choice.safe : undefined;
-  return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who, when, by, guess, back, moved, on, end, ended, told: told === true || undefined, decideBy, cut };
+  return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who, when, by, guess, back, moved, on, end, ended, told: told === true || undefined, big: (!!t.steps && a !== "health") || undefined, decideBy, cut };
 }
 // `sure` is a yes or no, and the page says "none confirmed yet" without it.
 export type Job = Duty & { cut?: Cut };

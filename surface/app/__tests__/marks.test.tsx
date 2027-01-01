@@ -200,6 +200,27 @@ test("Today, Load, Plan and the house page stay short after it opened, and so do
   expect([near(said, SECRET), near(said, HEALTH)]).toEqual([undefined, undefined]);
 });
 
+test("a big project with a cost: while shut the locked line stands in its place, and open it is drawn whole on Load, and there alone", async () => {
+  mockBoard = boardOf([]);
+  const steps = [{ t: `Ask ${WORD}`, s: "done" as const }, { t: `Pay ${NUM}`, s: "now" as const }];
+  const big = (k: string) => ({ ...of(k), next: undefined, steps });
+  mockLife = { ...LIFE, things: [big("none-home-now"), big("name-money-now"), big("none-health-now"), of("none-money-now")] };
+  const kept = () => [...screen.getByTestId("big").querySelectorAll("[data-testid^=big-]")].map((e) => e.getAttribute("data-testid")).sort();
+  await show(<Load />, "/load");
+  expect([kept(), near(given(), SECRET)]).toEqual([[], undefined]);
+  expect([screen.getByTestId("big").contains(screen.getByTestId("unlock")), screen.getAllByTestId("locked-sums").length]).toEqual([true, 1]);
+  await open();
+  expect(kept()).toEqual(["big-name-money-now", "big-none-home-now"]);
+  expect([text("big-none-home-now").includes(`Step 2 of 2Next: Pay ${NUM}`), has("locked-sums"), near(given(), HEALTH)]).toEqual([true, false, undefined]);
+  await show(<Today />, "/");
+  expect(near(given(), SECRET)).toBeUndefined();
+  // None of those that are locked is a big one: no heading for them, and the line stays under the rows.
+  act(shut);
+  mockLife = { ...LIFE, things: [big("none-health-now"), big("none-home-aside"), of("none-money-now")] };
+  await show(<Load />, "/load");
+  expect([has("big"), has("locked-sums")]).toEqual([false, true]);
+}, 60_000);
+
 test("Today counts the same on one list, shut and open: what is short still counts", async () => {
   const said = () => given().match(/(\w+ (?:things? needs?|things need)) you/i)?.[1];
   const lists: [Life, Board][] = [[LIFE, mockBoard], [makeLife(mockNow), toBoard(makeFixture(mockNow))], [{ ...LIFE, things: [of("none-money-now"), of("name-health-now"), of("all-home-now")] }, boardOf([])]];

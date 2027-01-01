@@ -55,6 +55,25 @@ describe("what is offered, and how it is said", () => {
     expect(none.map((o) => all(o)).every((o) => !o.first.includes("step") && !o.apart.length)).toBe(true);
     expect(tapLine(kept({ state: "applied", on: { act: "step" } }), [], 2000, TODAY)).toBe("You did that. Cain works out what comes next.");
   });
+  test("of a thing with steps, what ends all of it always stands apart, and no row has it: it would read as the step's", () => {
+    const steps = [{ t: "Call a builder", s: "now" as const }, { t: "Pay", s: "later" as const }];
+    const choice = { q: "Which?", opts: [{ t: "One" }, { t: "Two" }] }, next = "Call a builder", end = ["done", "gone"];
+    const all = (over: Partial<Thing>) => { const { first, apart } = offered(thing({ steps, ...over }), TODAY); return [first, apart]; };
+    expect(all({ next })).toEqual([["step", "later"], end]);
+    expect(all({})).toEqual([["later"], end]);
+    expect(all({ who: "cain", next })).toEqual([["later"], end]);
+    expect(all({ who: "wait", next, can: "Book it" })).toEqual([["later", "take"], end]);
+    expect(all({ choice, next })).toEqual([["later"], end]);
+    expect(all({ when: "parked" })).toEqual([["back", "later"], end]);
+    expect(all({ who: "cain", when: "parked", next })).toEqual([["back", "later"], end]);
+    expect(all({ steps: steps.map((s) => ({ ...s, s: "done" })) })).toEqual([["later"], end]);
+    expect(all({ by: TODAY, who: "cain" })).toEqual([[], end]);
+    expect(all({ end: "done", ended: TODAY })).toEqual([["back"], []]);
+    expect([{ next }, {}, { mine: "Pick the day" }, { when: "parked" as const }, { who: "cain" as const }].map((o) => rowOffer(thing({ steps, ...o }), TODAY))).toEqual(["step", null, null, "back", null]);
+    // How it went is said under a step too. What is held back says nothing of steps.
+    const went = (over: Partial<Thing>, open: boolean) => tapLine(kept({ state: "applied", thing: thing({ steps, ...over }) }), [], 2000, TODAY, undefined, open);
+    expect([went({ shows: "all" }, false), went({}, true), went({}, false), went({ steps: undefined }, true)]).toEqual(["All finished.", "All finished.", "Done.", "Done."]);
+  });
   test("a row has Did it on his next step, Done where there is none, Bring back on what he put away, and nothing on Cain's, another's or a question", () => {
     const choice = { q: "Which?", opts: [{ t: "One" }, { t: "Two" }] };
     const next = "Call a builder";
@@ -181,7 +200,7 @@ describe("on the pages", () => {
     expect(screen.getByTestId("step").textContent).toContain(t.next);
     await said("tap-line", "You did that. Cain works out what comes next.");
     expect([screen.queryByTestId("act-step"), screen.queryByTestId("act-back"), screen.queryByTestId("step")]).toEqual([null, null, null]);
-    expect(screen.getByTestId("thing-move").textContent).toBe("Cain is on it");
+    expect(screen.getByTestId("thing-move").textContent).toBe("Waiting on Cain");
     click("tap-undo");
     await waitFor(() => expect(screen.getByTestId("act-step")).toBeTruthy(), { timeout: 5000 });
   }, 20_000);

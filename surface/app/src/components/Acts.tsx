@@ -56,8 +56,9 @@ const undoOf = (acts: Acts, r: Kept, name: string, testID: string, then?: () => 
 
 // The whole set, with how the last tap on it stands. Of a thing that isn't whole here: only the way to open it. `choose` is the question's own page: its options are buttons there,
 // and what else he may say to it follows them. `led`: the pick that page leads with, so it isn't said again here: only that Cain has it.
+// `under`: they stand under the step that is on, in the list of its steps, and it says the same as the next step, which isn't said again.
 // The button in the colour for pressing is on what is his to do, and on nothing that Cain or someone else has.
-export function ThingActs({ t, today, choose = false, led }: { t: One; today: string; choose?: boolean; led?: Kept }) {
+export function ThingActs({ t, today, choose = false, led, under }: { t: One; today: string; choose?: boolean; led?: Kept; under?: boolean }) {
   const acts = useActs();
   const look = useLook();
   const line = useRef<HostInstance>(null);
@@ -94,12 +95,12 @@ export function ThingActs({ t, today, choose = false, led }: { t: One; today: st
   const called = (i: number) => (picks.some((o, j) => j !== i && o.t === picks[i].t) ? `Choice ${i + 1}: ${picks[i].t}` : picks[i].t);
   // Once he said none of these, they are Cain's to change: they stay to read, and Undo brings their buttons back.
   const picks = choose && !t.end && !t.told ? (t.choice?.opts ?? []) : [];
-  const { first: all, apart } = offered(t, today);
-  const rest = all.filter((o) => !picks.length || o !== "done");
+  const set = offered(t, today);
+  const [rest, apart] = [set.first, set.apart].map((some) => some.filter((o) => !picks.length || o !== "done"));
   // The words "I did this" is about, right over it. They stay while a tap waits, so nothing moves.
   const step = acts.on && hasStep(t, today) ? t.next : null;
   const button = (o: Exclude<Offer, "later">, kind: "go" | "soft" | "quiet") => {
-    const says = o === "done" && step ? ALL_DONE : OFFER[o];
+    const says = o === "done" && apart.length ? ALL_DONE : OFFER[o];
     return <Button key={o} name={says} label={`${says}: ${o === "step" ? t.next : name}`} kind={kind} onPress={() => go({ act: o })} testID={`act-${o}`} />;
   };
   return (
@@ -107,7 +108,7 @@ export function ThingActs({ t, today, choose = false, led }: { t: One; today: st
       <Line boxRef={line} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
         {fail ? FAILED[fail.kind] : show && show === led ? "Cain has it." : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
       </Line>
-      {step ? (
+      {step && !under ? (
         <View style={styles.step} testID="step">
           <Say as="small" color={look.mute}>
             Next step
@@ -131,7 +132,7 @@ export function ThingActs({ t, today, choose = false, led }: { t: One; today: st
               o === "later" ? (
                 <Button key={o} name={picks.length ? "Ask me on a day" : OFFER.later} label={`${picks.length ? "Ask me on a day" : OFFER.later}: ${name}`} expanded={days} onPress={() => setDays(!days)} testID="act-later" />
               ) : (
-                button(o, i === 0 && !picks.length ? first : "soft")
+                button(o, i === 0 && !picks.length && o !== "take" ? first : "soft")
               ),
             )}
           </View>

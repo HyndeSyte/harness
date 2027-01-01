@@ -6,7 +6,8 @@
 // calmly and never moved. A thing that came here short (src/sums.ts) says that, and is never guessed about. On Today money
 // is only "needs a look" and health isn't named at all; neither is ever read aloud. On Load health is counted, and none of
 // it is named.
-import { AREAS, type Duty, type Life, type Thing } from "../../shared/life";
+import { AREAS, saysSame, type Duty, type Life, type Step, type Thing } from "../../shared/life";
+import { unwritten } from "../../shared/act";
 import type { MailOwed, Matter } from "../../shared/mail";
 import { plusDays } from "./calendar";
 import type { AreaId } from "./shapes";
@@ -19,6 +20,7 @@ export const isPrivate = (a: AreaId) => a === "money" || a === "health";
 export interface One extends Thing {
   told?: true; // he said none of its choices would do, and nothing has changed since: it is Cain's move (src/life-now.ts)
   cut?: Cut; // most of it was left out before a screen got it (src/sums.ts)
+  big?: true; // with cut only: it has steps, which are held back. A yes or no
   decideBy?: string; // with cut only: the last day its choice is safe, a day and never words
 }
 // Said on every short row, so it never passes for the whole. open: the lock is, but this page never shows the rest.
@@ -73,6 +75,8 @@ export function dayLines(t: One, today: string): string[] {
 export const bindLine = (t: One, today: string): string | null => dayLines(t, today).slice(0, (bindDay(t) ?? today) < today ? 2 : 1).join(". ") || null;
 // Only for a thing that is aside. Any other has no such line.
 export const backLine = (t: One, today: string) => (!isAside(t, today) ? null : t.back ? `Back ${onDay(t.back, today)}` : "No date yet");
+// Right after his tap: he did his part, and Cain hasn't read it yet.
+const ON_CAIN = "Waiting on Cain";
 // Whose move it is, with what the move is when the record has it.
 export function moveLine(t: One, today: string): string {
   if (t.end) return `${t.end === "done" ? "Done" : "Let go"}${t.ended ? ` ${onDay(t.ended, today)}` : ""}`;
@@ -80,8 +84,43 @@ export function moveLine(t: One, today: string): string {
   if (back) return back;
   if (t.who === "wait") return `Waiting on ${t.whom ?? "someone else"}`;
   if (t.told && t.cut !== "shut") return "You said none of these. Cain has been told.";
-  return t.who === "cain" ? "Cain is on it" : (t.mine ?? t.next ?? "Yours");
+  return t.who === "cain" ? (unwritten(t.next) ? ON_CAIN : "Cain is on it") : (t.mine ?? t.next ?? "Yours");
 }
+
+// --- A thing with steps ---------------------------------------------------------------------------------------
+// Only a thing that is whole here has them (src/sums.ts takes them off with the rest).
+export const nowStep = (t: One) => (t.cut ? undefined : t.steps?.find((s) => s.s === "now"));
+// "still" is no one's: the thing is over, or put off.
+export type Turn = "his" | "cain" | "waits" | "still";
+export const turnOf = (t: One, today: string): Turn => (t.end || isAside(t, today) ? "still" : t.who === "wait" ? "waits" : t.who === "cain" || t.told ? "cain" : "his");
+export const turnLine = (t: One, today: string) => ({ his: "Your move", cain: t.told || unwritten(t.next) ? ON_CAIN : "Cain has it", waits: `Waiting on ${t.whom ?? "someone else"}`, still: moveLine(t, today) })[turnOf(t, today)];
+export const movedLine = (t: One, today: string) => (t.moved ? `Last moved ${onDay(t.moved, today)}` : null);
+export const stepNote = (s: Step, today: string) => [s.on && Cap(onDay(s.on, today)), s.note].filter(Boolean).join(". ") || null;
+// Where it stands in its steps, in words: seen beside the bar, and heard.
+export const placeSay = (t: One, i = (t.steps ?? []).findIndex((s) => s.s === "now")) => (i < 0 ? "Every step is done" : `Step ${i + 1} of ${t.steps!.length}`);
+// What comes next. When it is his, that is what his next step says; the step's own words may be about the whole of it.
+export function nextSay(t: One, today: string): string | null {
+  const on = nowStep(t)?.t;
+  const next = turnOf(t, today) === "his" && t.next && !saysSame(t.next, on) ? t.next : on;
+  return next ? `Next: ${next}` : null;
+}
+// What a screen reader hears for the mark: where it is and whose move, which the eye has from the colour.
+export function stepSay(t: One, today: string, i = (t.steps ?? []).findIndex((s) => s.s === "now")): string {
+  const turn = turnOf(t, today);
+  const how = turn === "his" ? "needs you" : turn === "still" ? (t.end === "done" ? "the whole thing is done" : t.end ? "let go" : "set aside") : turnLine(t, today).replace("Waiting", "waiting");
+  if (i < 0) return `${placeSay(t)}, ${how}`;
+  const s = t.steps![i].s;
+  return `${placeSay(t, i)}, ${s === "now" || (s === "later" && t.end) ? how : s}`;
+}
+const TURNS: readonly Turn[] = ["his", "cain", "waits", "still"];
+// The big ones, those that need him first. Never health, whose name isn't said on this page.
+const isBig = (t: One, today: string) => (t.cut ? !!t.big : !!t.steps) && t.a !== "health" && isOpen(t) && !isAside(t, today);
+// Whether one of them is behind the lock: the page says so where it would have stood.
+export const bigShut = (things: readonly One[], today: string) => things.some((t) => t.cut === "shut" && isBig(t, today));
+export const bigOnes = (things: readonly One[], today: string) =>
+  things
+    .filter((t) => !t.cut && isBig(t, today))
+    .sort((a, b) => TURNS.indexOf(turnOf(a, today)) - TURNS.indexOf(turnOf(b, today)) || byPress(today)(a, b));
 
 export const TIMES = [
   { id: "now", name: "Now" },
@@ -209,8 +248,7 @@ export const laneFolds = (l: Lane): { id: string; name: string; things: One[] }[
 // --- a thing's own sheet ------------------------------------------------------------------------------------
 
 // What is known about it, each under its own name. What the sheet already says as the move isn't said twice.
-export function facts(t: One, today: string): [string, string][] {
-  const said = moveLine(t, today);
+export function facts(t: One, today: string, said = moveLine(t, today)): [string, string][] {
   const all: [string, string | null | undefined][] = [
     ["Your part", t.mine],
     ["Next step", t.next],

@@ -6,9 +6,10 @@ import { Key, LaneRow } from "../components/Lane";
 import { LockedRest } from "../components/Lock";
 import { NoList, OldList } from "../components/NoList";
 import { OpenRow, Page, useContent } from "../components/Page";
+import { BigOnes } from "../components/Track";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
-import { lanes, loadHead } from "../life";
+import { bigShut, lanes, loadHead } from "../life";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
 
@@ -19,12 +20,13 @@ export default function Load() {
   const router = useRouter();
   const now = useNow();
   const { live, things } = useThings();
+  const whole = useThings(true).things; // for the big projects alone
   const goThing = useGoThing();
   const { two } = useContent();
   const { body } = live;
   const older = <OpenRow name="The roadmap" under="Cain's own list of projects and what they wait on" last onPress={() => router.push("/roadmap")} testID="older" />;
 
-  if (!body || !things)
+  if (!body || !things || !whole)
     return (
       <NoList live={live} name="Load" testID="load">
         <TapsRow />
@@ -36,10 +38,14 @@ export default function Load() {
   const rows = lanes(things, body.duties, today);
   const head = loadHead(rows, body.more);
   const draw = (some: typeof rows) => some.map((l) => <LaneRow key={l.a} lane={l} today={today} onThing={goThing} onPart={() => router.push(`/part/${l.a}`)} />);
+  // Said once, and where a big project is missing if one is.
+  const locked = rows.some((l) => l.a !== "health" && [...l.his, ...l.waits, ...l.cain, ...l.aside, ...l.duties].some((t) => "cut" in t && t.cut === "shut")) ? <LockedRest name="Some of this is locked" /> : null;
+  const above = bigShut(things, today);
   const half = Math.ceil(rows.length / 2);
   return (
     <Page finding={head.finding} sub={head.sub} testID="load">
       <OldList live={live} body={body} now={now} />
+      <BigOnes things={whole} today={today} two={two} onThing={goThing} locked={above ? locked : null} />
       <Key />
       {two ? (
         <View style={styles.split}>
@@ -49,7 +55,7 @@ export default function Load() {
       ) : (
         draw(rows)
       )}
-      {rows.some((l) => l.a !== "health" && [...l.his, ...l.waits, ...l.cain, ...l.aside, ...l.duties].some((t) => "cut" in t && t.cut === "shut")) ? <LockedRest name="Some of this is locked" /> : null}
+      {above ? null : locked}
       <View style={{ borderTopWidth: 1, borderColor: look.line, marginTop: 18 }}>
         {rows.some((l) => l.a !== "health" && l.aside.length) ? <OpenRow name="Everything set aside" onPress={() => router.push("/aside/all")} testID="aside-all" /> : null}
         <TapsRow />

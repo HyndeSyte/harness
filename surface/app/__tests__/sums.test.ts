@@ -23,11 +23,12 @@ test("every field there is stands in one of the two lists, so a new one has to b
 });
 test("a thing with no mark is its part of life, its days and who has it; one marked name adds its name; one marked all is whole", () => {
   const none = hidden(thing());
-  expect(none).toEqual({ ...PLAIN, t: NO_NAME.farm, decideBy: "2027-02-03", cut: "shut" });
-  expect(hidden(thing({ shows: "name" }), "open")).toEqual({ ...PLAIN, t: `Name ${both}`, decideBy: "2027-02-03", cut: "open" });
+  expect(none).toEqual({ ...PLAIN, t: NO_NAME.farm, decideBy: "2027-02-03", big: true, cut: "shut" });
+  expect([hidden(thing({ a: "health" })).big, hidden(thing({ steps: undefined })).big]).toEqual([undefined, undefined]); // no word of Health's, not even this
+  expect(hidden(thing({ shows: "name" }), "open")).toEqual({ ...PLAIN, t: `Name ${both}`, decideBy: "2027-02-03", big: true, cut: "open" });
   // Every field, a new one too, is out unless it is in the list written here.
   const made = Object.fromEntries([...THING_FIELDS, "later"].map((f) => [f, f === "a" ? "home" : both]));
-  expect(kept(hidden(like<Thing>({ ...made, shows: undefined })))).toEqual([...Object.keys(PLAIN), "t", "cut"].sort());
+  expect(kept(hidden(like<Thing>({ ...made, shows: undefined })))).toEqual([...Object.keys(PLAIN), "t", "big", "cut"].sort());
   const whole = thing({ shows: "all" });
   expect(hidden(whole)).toBe(whole);
   expect([none, hidden(thing({ shows: "name" })), whole].map(isBlind)).toEqual([true, true, false]);
