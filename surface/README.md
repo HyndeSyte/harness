@@ -1211,20 +1211,23 @@ before, and what is still missing. It shows and never pays, moves or changes any
 - A charge takes its turn's place in Coming and as the bill's next day, on its own day, and every other turn is the bill itself. So
   each turn is there once.
 - What it says is held against the bills (`unplaced` in `shared/money.ts`): the bill is there, and carries `holds` when the charge does;
-  the turn is a day that bill is due as the page counts it, the month's last day for one of day 29 to 31 (one before its `next` that has come may
-  stand up to five days off, since a weekend may have moved it); the charge is within two weeks of it; the turn has one charge, or two or more parts
-  that come to the bill's amount, no less and no more; the name is no other bill's; and no
-  name stands twice on one day. A charge of its own may have `holds` too (a card that is no bill here), under a name no bill has.
+  the turn is a day that bill is due as the page counts it, the month's last day for one of day 29 to 31, or up to five days off it,
+  since its paper may have moved it off a weekend; the charge is within two weeks of it; the turn has one charge, or two or more parts
+  that come to the bill's amount, no less and no more; and the name is no other bill's.
+- One name twice on one day is one charge written twice, and neither is taken, when both pay one turn of one bill (so parts on one day have
+  names of their own) or both are no bill's. Two that name two bills or two turns, like two called "Autopay", are two charges. One that is no
+  bill's beside one that names a bill falls alone. A charge of its own may have `holds` too (a card that is no bill here), under a name no bill has.
 - Each of these is asked of the file as it was written, never of what an earlier step left, so its order says nothing. A charge that isn't
   well formed is nothing to the others. The charges of one turn stand or fall together: one that is wrong takes the rest of its turn with it.
   A bill with no known day has all its charges held together: their months are whole periods apart, and one day of the month is within two
   weeks of each, or none of them is taken.
-- What falls is left out and costs the rest of his money nothing. Cain is told which row and what to write, and the page says how many can't
+- What falls is left out and costs the rest of his money nothing, nor any charge of another bill. Cain is told which row and what to write, and the page says how many can't
   be placed (`unplaced` in what is sent). The bill then stands as due: a bill is never shown as paid on a guess. Only one that is well formed
   and whose day and turn are both over goes without a word: it is in nothing shown.
+- A bill whose amount changed while its parts add up to the old one loses them, since nobody can say which is old. Cain's line names both.
 - The whole part is refused when a bill's `next` is more than five days from its `day`, and when an amount is no whole cents.
 - What that can't catch: a charge that names the wrong bill and a day that is taken as a turn of that bill, within two weeks of the charge.
-  The bill it does pay then shows twice, as itself and as the charge, and the one it names is gone for that turn. The same amount tells
+  Two bills due within five days of each other can be named for each other so. The bill it does pay then shows twice, as itself and as the charge, and the one it names is gone for that turn. The same amount tells
   nothing, and no nearness decides. So where two bills of one amount are due within two weeks of a charge, whoever writes the file takes the
   name from the paper, never from the day. Nor does it catch a charge called its own that pays a bill under another name (both show), one
   less than its bill and not marked as a part, or one left out. The file is trusted there.

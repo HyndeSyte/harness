@@ -61,10 +61,10 @@ export function nextDue(b: Bill, today: string, n = 0): string | null {
   for (const end = k + 6; t.on(k) < today && k < end; ) k++;
   return t.on(k + n);
 }
-// The due day a turn stands for. Of one past, before `next`, up to SHIFT days off is it too: a weekend may have moved it then.
-const turnOf = (at: string, b: Bill, turn: string) => {
+// The due day a turn stands for: that very one, or the one up to SHIFT days off, since a paper may move it off a weekend. Two are never so near.
+export const turnOf = (b: Bill, turn?: string) => {
   const t = isDay(turn) && turns(b, turn);
-  return t ? [0, 1, 2, 3, 4, 5].map((k) => t.from + k).filter((k) => t.on(k) === turn || (b.next && k < 0 && turn <= at && Math.abs(daysTo(t.on(k), turn)) <= SHIFT)).map((k) => t.on(k))[0] : turn;
+  return t ? [0, 1, 2, 3, 4, 5].map((k) => t.on(t.from + k)).find((d) => Math.abs(daysTo(d, turn!)) <= SHIFT) : turn;
 };
 
 const MAX = { in: 6, bills: 120, owed: 30, coming: 60, missing: 40, history: 60 };
@@ -103,7 +103,7 @@ const twice = (list: unknown) => { const t = (list as unknown[]).map((o) => (isP
 
 const SPAN = 14; // days a charge may stand from the turn it pays: two weeks, so never past halfway to the next
 const monthNo = (v: string) => Number(v.slice(0, 4)) * 12 + Number(v.slice(5, 7));
-function wrongOf(c: Coming, { at, bills }: Money): string | null {
+function wrongOf(c: Coming, { bills }: Money): string | null {
   const b = bills.find((x) => x.t === c.of), { turn } = c;
   if (!c.of === !c.own) return "of: write this, the exact name of the bill it pays, or own when it pays none, and not both";
   if (!b) {
@@ -115,7 +115,7 @@ function wrongOf(c: Coming, { at, bills }: Money): string | null {
   if (bills.some((x) => x !== b && x.t === c.t)) return "t: that is another bill's name: write that one as of if it pays it, or call the charge something else";
   const days = nextDue(b, c.on) !== null;
   if (!turn || isMonth(turn) === days) return days ? "turn: write the day the bill it pays was due, like 2027-01-14" : "turn: no day of its bill is known: write the month it pays, like 2027-01";
-  if (!turnOf(at, b, turn)) return "turn: its bill isn't due that day: write the day its next and day count to";
+  if (!turnOf(b, turn)) return "turn: its bill isn't due that day: write the day its next and day count to";
   const near = (n: number) => new Date(Date.parse(c.on) + n * 86_400_000).toISOString().slice(0, turn.length);
   return near(SPAN) < turn || near(-SPAN) > turn ? "on: more than two weeks from the turn it pays: write the turn it does pay" : null;
 }
@@ -123,21 +123,23 @@ function wrongOf(c: Coming, { at, bills }: Money): string | null {
 // another step left: what fell makes no room for what is wrong. One turn's charges stand or fall together, and a bill's with no known day.
 function sorted(m: Money): { coming: Coming[]; left: string[] } {
   const all = m.coming as Coming[], shape = all.map((o) => rows([o], "", 1, COMING)?.slice(5)), file = all.filter((_, i) => !shape[i]);
-  const alone = (c: Coming) => wrongOf(c, m) ?? (file.filter((o) => o.t === c.t && o.on === c.on).length > 1 ? "t: another charge has this name and day: keep the right one, or call them two things" : null);
+  const billOf = (c: Coming) => m.bills.find((x) => x.t === c.of), same = (b: Bill, c: Coming) => (o: Coming) => o.of === c.of && o.turn && turnOf(b, o.turn) === turnOf(b, c.turn);
+  // One name on one day is one charge written twice, unless each names its own bill or turn. One that is no bill's may be any of them.
+  const alone = (c: Coming, b = billOf(c)) => wrongOf(c, m) ?? (file.filter((o) => o.t === c.t && o.on === c.on && (!b || same(b, c)(o))).length > 1 ? "t: another charge has this name and day: keep the right one, or call them two things" : null);
   const wrong = (c: Coming) => {
-    const own = alone(c), b = m.bills.find((x) => x.t === c.of);
+    const own = alone(c), b = billOf(c);
     if (own || !b) return own;
-    const its = file.filter((o) => o.of === c.of && o.turn), turn = its.filter((o) => turnOf(m.at, b, o.turn!) === turnOf(m.at, b, c.turn!)), months = isMonth(c.turn) ? its.filter((o) => isMonth(o.turn)) : [];
+    const turn = file.filter(same(b, c)), months = isMonth(c.turn) ? file.filter((o) => o.of === c.of && isMonth(o.turn)) : [];
     if (turn.length > 1 && !turn.every((o) => o.part)) return "turn: another charge pays it too: keep one, or write part on each when they paid it together";
-    if (c.part && (turn.length < 2 || turn.reduce((s, o) => s + whole(o.amount), 0) !== whole(b.amount))) return "part: its parts here aren't two or more that come to the bill: write what is missing, or take out the rest";
+    if (c.part && (turn.length < 2 || turn.reduce((s, o) => s + whole(o.amount), 0) !== whole(b.amount))) return "part: its parts here aren't two or more that come to the bill: write what is missing, take out the rest, or put the bill's amount right if that changed";
     // No known day: whole periods apart, and one day of the month near every charge.
     const near = (day: number) => months.every((o) => Math.abs(daysTo(turns({ ...b, per: "month", day }, `${o.turn}-01`)!.on(0), o.on)) <= SPAN);
     if (months.some((o) => (monthNo(o.turn!) - monthNo(c.turn!)) % PER[b.per]) || !(b.day ? near(b.day) : Array(31).fill(0).some((_, d) => near(d + 1)))) return "turn: out of step with its bill's day or its other charges: write the turn each pays";
-    return turn.some(alone) ? "turn: another charge of it can't be placed: put that right" : null;
+    return turn.some((o) => alone(o)) ? "turn: another charge of it can't be placed: put that right" : null;
   };
   const why = all.map((c, i) => shape[i] ?? wrong(c));
   // What fell and is over isn't told: it is in nothing shown.
-  const over = (c: Coming, i: number) => !shape[i] && c.on < m.at && c.turn && c.turn < m.at.slice(0, c.turn.length);
+  const over = (c: Coming, i: number) => !shape[i] && c.on < m.at && [c.turn, billOf(c) && turnOf(billOf(c)!, c.turn) || c.turn].every((d) => d && d < m.at.slice(0, d.length));
   return { coming: all.filter((_, i) => !why[i]).map(pick<Coming>(COMING)), left: all.flatMap((c, i) => (why[i] && !over(c, i) ? [`coming[${i}]: ${why[i]}`] : [])) };
 }
 const placed = (m: Money) => {

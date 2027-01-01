@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Life } from "../../shared/life";
-import { type Bill, type Debt, knownMoney, type Money, moneyProblem, nextDue, unplaced } from "../../shared/money";
+import { type Bill, daysTo, type Debt, knownMoney, type Money, moneyProblem, nextDue, unplaced } from "../../shared/money";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import type { Live } from "../src/sealed-live";
 import { toBoard } from "../src/snapshot";
@@ -208,7 +208,7 @@ describe("the sums", () => {
     expect(wrong.slice(0, 2)).toEqual([]);
   });
   // Two bills of one amount, every turn with its charge, and a writer who gets some wrong: another bill's name, no turn, a turn that
-  // is none, one charge twice. What is right is taken, and a turn whose charge is left out is its bill again, never missing or twice.
+  // is none, one charge twice. Some turns stand up to five days off, as their paper gives them. What is right is taken, and a turn whose charge is left out is its bill again, never missing or twice.
   test("whatever a charge gets wrong, each turn of two like bills is there once, as its charge or as the bill", () => {
     let seed = 1110;
     const roll = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) % n;
@@ -218,11 +218,11 @@ describe("the sums", () => {
       const days = [1 + roll(31), 1 + roll(31)], moved = [roll(3) ? 0 : 2, 0], due = (i: number, k: number) => plusDays(`${months[k]![0]}-${String(Math.min(days[i]!, months[k]![1])).padStart(2, "0")}`, k ? 0 : moved[i]!);
       if (days[0] === days[1]) continue;
       const bills = ["A", "B"].map((t, i) => bill({ t, day: days[i]!, ...((moved[i] || roll(2)) && { next: due(i, 0) }) }));
-      const real = [0, 1].flatMap((i) => months.map((_, k) => ({ t: `${"AB"[i]}${k}`, amount: 30, on: plusDays(due(i, k), roll(15) - 7), of: "AB"[i]!, turn: due(i, k) }))).filter(() => roll(4));
+      const real = [0, 1].flatMap((i) => months.map((_, k) => ({ t: `${"AB"[i]}${k}`, amount: 30, on: plusDays(due(i, k), roll(15) - 7), of: "AB"[i]!, turn: plusDays(due(i, k), roll(3) ? 0 : roll(11) - 5) }))).filter(() => roll(4));
       const coming = real.flatMap((c): Money["coming"] => {
         const other = c.of === "A" ? "B" : "A", bad = roll(24);
-        if (bad === 0 && ![0, 1, 2, 3, 4].some((k) => due(other === "A" ? 0 : 1, k) === c.turn)) return [{ ...c, of: other }];
-        return bad === 1 ? [{ ...c, turn: undefined }] : bad === 2 ? [{ ...c, turn: plusDays(c.turn, 1) }].filter((x) => x.turn.slice(0, 7) === c.turn.slice(0, 7)) : bad === 3 ? [c, { ...c, t: `${c.t} again`, amount: 31 }] : [c];
+        if (bad === 0 && !["2027-11", ...months.map(([mo]) => mo), "2028-05"].some((mo, k) => Math.abs(daysTo(k % 6 ? due("AB".indexOf(other), k - 1) : plusDays(`${mo}-01`, Math.min(days["AB".indexOf(other)]!, k ? 31 : 30) - 1), c.turn)) <= 5)) return [{ ...c, of: other }];
+        return bad === 1 ? [{ ...c, turn: undefined }] : bad === 2 ? [{ ...c, turn: plusDays(due("AB".indexOf(c.of), Number(c.t[1])), 8) }] : bad === 3 ? [c, { ...c, t: `${c.t} again`, amount: 31 }] : [c];
       }).map((c) => [roll(1000), c] as const).sort((x, y) => x[0] - y[0]).map(([, c]) => c);
       const right = coming.filter((c) => real.includes(c as never) && !coming.some((o) => o !== c && o.t.startsWith(c.t)));
       const m = all({ bills, coming });
@@ -232,7 +232,7 @@ describe("the sums", () => {
       if ((got.unplaced ?? 0) !== coming.length - right.length) wrong.push(["count", got.unplaced, coming, bills]);
       for (const now of ["2027-12-31", "2028-02-10"]) {
         const last = plusDays(now, 44), shows = comingOf(got, now).map((c) => `${c.day} ${c.name}`).sort();
-        const want = [0, 1].flatMap((i) => months.map((_, k) => { const c = right.find((x) => x.of === "AB"[i] && x.turn === due(i, k)); return [c?.on ?? due(i, k), c?.t ?? "AB"[i]!] as const; })).filter(([d]) => d >= now && d <= last).map((x) => x.join(" ")).sort();
+        const want = [0, 1].flatMap((i) => months.map((_, k) => { const c = right.find((x) => x.t === `${"AB"[i]}${k}`); return [c?.on ?? due(i, k), c?.t ?? "AB"[i]!] as const; })).filter(([d]) => d >= now && d <= last).map((x) => x.join(" ")).sort();
         if (JSON.stringify(shows) !== JSON.stringify(want)) wrong.push([now, shows, want, coming, bills]);
       }
     }
