@@ -1,4 +1,5 @@
 // Cain 0.35.37: the daily check of the vendors' own lists (review/vendors.ts), and the runner using the pick.
+import { AGAIN_MOST } from "../rootfs/opt/cain/review/picker.ts";
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -162,17 +163,19 @@ describe("the runner", () => {
     expect((await all([entry(table)])).filed.switches).toBeUndefined();
     expect(tried).toHaveLength(1);                                                   // the table's own isn't asked again
   });
-  test("after a cut-off answer, whichever Gemini model is picked next is asked with the lowest level, not the list's", async () => {
-    const asks: any[] = [], list = (["gemini-4-carbon", "gemini-4-neon"]).map((m) => entry(m, { vendor: "gemini", family: "google", route: "gemini-api", efforts: ["low", "medium", "high"], prices: [{ in: 3, out: 15 }] }));
+  test("a cut-off gives one ask the picked model's lowest level; the next model is asked normally, and its own cut-off gives it one too", async () => {
+    const asks: any[] = [], list = [["gemini-4-carbon", ["low", "medium", "high"]], ["gemini-4-neon", ["low", "high"]]].map(([m, efforts]: any) =>
+      entry(m, { vendor: "gemini", family: "google", route: "gemini-api", efforts, prices: [{ in: 3, out: 15 }] }));
     const gemini: SeatFn = async (i) => {
       asks.push([i.use!.model, i.use!.effort, i.maxOutputTokens]);
-      if (asks.length === 1) throw new SeatError("bad_output", "stopped", 0.1, i.use!.model, true);
+      if (asks.length % 2) throw new SeatError("bad_output", "stopped", 0.1, i.use!.model, true);
       return i.use!.model === "gemini-4-carbon" ? no(i) : says(i);
     };
     const t = await round({ gemini }, { consequential: true }, list, {}, { gemini: list.map((m) => m.id) }, 7, () => {},
       { "costly-to-undo decision": list.map((m) => ({ model: m.name })) });
-    expect(asks).toEqual([["gemini-4-carbon", undefined, 32_768], ["gemini-4-carbon", "low", 12_000], ["gemini-4-neon", "low", 12_000]]);
+    expect(asks).toEqual([["gemini-4-carbon", undefined, 32_768], ["gemini-4-carbon", "low", AGAIN_MOST], ["gemini-4-neon", undefined, 32_768], ["gemini-4-neon", "low", AGAIN_MOST]]);
     expect(t.done.status).toBe("done");
+    expect(t.filed.seats.find((s: any) => s.key === "gemini")).toMatchObject({ less_thinking: true, attempts: 4 });
   });
   test("the caps use the picked model's price: one that would pass the limit isn't sent", async () => {
     // At the price of a model the code has none for, 16,000 tokens out are $0.80; the table's are $0.32.

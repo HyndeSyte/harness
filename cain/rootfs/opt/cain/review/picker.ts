@@ -91,9 +91,9 @@ function place(p: any, job: string, entries: Entry[]): Place | string {
   if (effort !== undefined && !(USABLE.includes(effort) && (e.efforts.includes(effort) || (p.effort === undefined && !e.efforts.length)))) return "an effort it can't use";
   // A costly-to-undo decision never gets less thought than the table gives it. Where the table sends no effort, the
   // vendor's own default is the least, and nothing here says how high that is: none may be named.
-  // One exception, made by the runner (picks) and never by the list: once an answer was cut off for room, that seat's
-  // next asks in that review get the lowest level, since asked the same way again there would be no answer at all. The first ask
-  // always keeps this rule, and the result says which answer came with less thinking.
+  // One exception, made by the runner and never by the list: the one ask right after an answer that was cut off for room
+  // (lighter, below), since asked the same way again there would likely be no answer at all. Every other ask keeps this
+  // rule, and the result says when the answer came with less thinking.
   if (job === JOB.consequential && effort !== undefined && (!least || !USABLE.includes(least) || USABLE.indexOf(effort) < USABLE.indexOf(least))) return "less effort than this job needs, or one it can't name";
   return { entry: e, effort };
 }
@@ -139,11 +139,13 @@ export type Ask = {
   day: string; usdLeft: number;     // what the limits leave for this call
   live: string[] | null;            // the vendor's own list, last good answer; null: never had one
   skip?: string[];                  // models that refused this review already
+  less?: boolean;                   // the last answer was cut off for room (lighter)
 };
 export type Use = { model: string; effort?: Effort; price: Price };
 export type Stop = "label" | "off" | "refused" | "unread" | "gone" | "facts" | "size" | "cost";
+// output: asked with less thinking, and the most it may write then.
 // listed: from the list; otherwise the table's row. stop: it may not be sent, and why. next: the one after it, if any may.
-export type Choice = { model: string; effort?: Effort; price?: Price; listed: boolean; reason: string; stop?: Stop; next?: { model: string; effort?: Effort } };
+export type Choice = { model: string; effort?: Effort; price?: Price; listed: boolean; reason: string; stop?: Stop; output?: number; next?: { model: string; effort?: Effort } };
 export type Rated = Pick<Choice, "model" | "price">;
 // What a seat is sent, the table's row too. A stopped pick is never sent: it throws, so no seat can read it as "use the table".
 export function asUse(c: Choice): Use {
@@ -158,7 +160,18 @@ const WHY: Record<Stop, string> = {
 // The vendor's list may name a model with its date behind it.
 export const onList = (ids: string[], id: string) => ids.some((x) => x === id || (x.startsWith(`${id}-`) && /^\d{8}$/.test(x.slice(id.length + 1))));
 
-type Cand = { model: string; effort?: Effort; price: Price | null; entry?: Entry; listed: boolean };
+type Cand = { model: string; effort?: Effort; price: Price | null; entry?: Entry; listed: boolean; output?: number };
+// The ask after an answer that was cut off for room: the lowest thinking level the model's entry lists, and a budget that
+// fits what is left. Thinking counts in that budget, and with less of it less is enough. An entry that lists no level below
+// what the model gets anyway is asked as always. Where no level is sent, the vendor's default counts as medium, the lowest
+// default Google gives a model used here. Under AGAIN_LEAST an answer hardly fits, so the cost check stops it there.
+export const AGAIN_MOST = 16_000, AGAIN_LEAST = 6_000;
+function lighter(c: Cand, a: Ask): Cand {
+  const low = EFFORTS.find((e) => c.entry?.efforts.includes(e)) as Effort | undefined;
+  if (!a.less || !c.price || !low || EFFORTS.indexOf(low) >= EFFORTS.indexOf(c.effort ?? "medium")) return c;
+  const room = Math.floor((a.usdLeft - searchCost(a.seat, a.needsFacts) - a.input * c.price.in / 1e6) / c.price.out * 1e6) - 1;   // 1 less: rounding
+  return { ...c, effort: low, output: Math.max(AGAIN_LEAST, Math.min(AGAIN_MOST, room)) };
+}
 // The one check every model passes before a call: the leader, the next in order and the table's own.
 export function stops(c: Cand, a: Ask, route = ROUTES[a.seat].route): Stop | null {
   if (!TAKES[route]?.includes(labelOf(a.label))) return "label";
@@ -169,7 +182,7 @@ export function stops(c: Cand, a: Ask, route = ROUTES[a.seat].route): Stop | nul
   if (a.needsFacts && c.entry?.search === false) return "facts";
   if (!c.price || a.input > (c.entry?.max_input ?? Infinity)) return "size";
   if (!ROUTES[a.seat].paid) return null;                       // the plan's own seat costs nothing, whatever is left
-  return (a.input * c.price.in + a.output * c.price.out) / 1e6 + searchCost(a.seat, a.needsFacts) > a.usdLeft ? "cost" : null;
+  return (a.input * c.price.in + (c.output ?? a.output) * c.price.out) / 1e6 + searchCost(a.seat, a.needsFacts) > a.usdLeft ? "cost" : null;
 }
 
 // The table's row with nothing else asked: no list is set up.
@@ -179,21 +192,21 @@ export function choose(list: List | null, a: Ask): Choice {
   const row = MODELS[a.seat][a.job], job = jobOf(a.seat, a.job), free = !ROUTES[a.seat].paid;
   const entry = list?.entries.find((e) => e.id === row.model);
   // The table's own model costs what the list says when that is more.
-  const table: Cand = { model: row.model, effort: row.effort, price: (!free && entry && priceOn(entry, a.day, a.input)) || tablePrice(row.model, a.day), listed: false, entry };
+  const table = lighter({ model: row.model, effort: row.effort, price: (!free && entry && priceOn(entry, a.day, a.input)) || tablePrice(row.model, a.day), listed: false, entry }, a);
   const stop = stops(table, a) ?? undefined;
-  const set = (list?.sets[job] ?? []).filter((p) => p.entry.vendor === a.seat).map((p): Cand =>
-    ({ model: p.entry.id!, effort: p.effort, price: free ? { in: 0, out: 0 } : priceOn(p.entry, a.day, a.input), entry: p.entry, listed: true }));
+  const set = (list?.sets[job] ?? []).filter((p) => p.entry.vendor === a.seat).map((p) =>
+    lighter({ model: p.entry.id!, effort: p.effort, price: free ? { in: 0, out: 0 } : priceOn(p.entry, a.day, a.input), entry: p.entry, listed: true }, a));
   const why = set.map((c) => stops(c, a)), ok = set.filter((_, i) => !why[i]), top = ok[0];
   const passed = set.slice(0, top ? set.indexOf(top) : undefined).map((c, i) => `${c.entry!.name} ${WHY[why[i]!]}`).join(", ");
   if (top) {
     const next = [...ok, ...(stop ? [] : [table])].find((c) => c.model !== top.model);
-    return { model: top.model, effort: top.effort, price: top.price!, listed: true, next: next && { model: next.model, effort: next.effort },
+    return { model: top.model, effort: top.effort, price: top.price!, listed: true, output: top.output, next: next && { model: next.model, effort: next.effort },
       reason: passed ? `next in order for a ${job}: ${passed}` : `leads for a ${job}` };
   }
   const dear = set[why.indexOf("cost")];
   // Only a cost limit stops the listed one, and the table's can't be used at all: the limit is what he can change.
-  if (stop && stop !== "cost" && dear) return { model: dear.model, effort: dear.effort, price: dear.price!, listed: true, stop: "cost", reason: passed };
-  return { model: row.model, effort: row.effort, price: table.price!, listed: false, stop,
+  if (stop && stop !== "cost" && dear) return { model: dear.model, effort: dear.effort, price: dear.price!, listed: true, output: dear.output, stop: "cost", reason: passed };
+  return { model: row.model, effort: table.effort, price: table.price!, listed: false, output: table.output, stop,
     reason: `today's table: ${!list ? "no usable list" : passed || `no approved model for a ${job}`}${stop ? `; and it ${WHY[stop]}` : ""}` };
 }
 

@@ -698,15 +698,12 @@ export type SeatRun = {
   verdict?: Verdict; findings?: Finding[]; cost_usd: number;
   tokens?: { input: number; output: number }; error?: { kind: ErrorKind; detail: string; fix: string };
   // Cain 0.35.9: each call, how long it took and how it ended; and how many of the failed ones may have cost.
-  tries?: { at: string; s?: number; why: string }[]; paid_tries?: number;
-  cut_off?: string;    // an answer of this seat was cut off for room: the thinking level that one was asked with
+  // cut_off: that answer was cut off for room, and the thinking level it was asked with.
+  tries?: { at: string; s?: number; why: string; cut_off?: string }[]; paid_tries?: number;
+  ask_less?: true;     // its last answer was cut off for room: the next ask may have less thinking (picker.ts lighter), once
+  less_thinking?: true;   // its last ask, so its answer too, had less thinking for that reason
   over_limit?: true;   // what the review has really spent leaves no room for its call (runner.ts overReview): final
 };
-// An answer cut off for room was billed, and asked for again in the same way it is cut off again. So the seat's next asks
-// in this review get the lowest thinking level its model takes. Only Gemini's, and not when it was asked with that already:
-// there is no less to give, and a smaller budget alone would only cut it off sooner.
-export const LEAST_THINKING = "low";
-export const lessThinking = (s: Pick<SeatRun, "seat" | "cut_off">) => s.seat === "gemini" && !!s.cut_off && s.cut_off !== LEAST_THINKING;
 // The trial seat's one call (runner.ts runTrial), kept beside the seats and never among them. name: its model's.
 export type TrialRun = Omit<SeatRun, "seat"> & { seat: "router"; name: string; filed?: boolean };   // filed: it is in the record
 export function trialRun(name: string): TrialRun {
@@ -882,7 +879,7 @@ export function verdictsMd(r: Review): string {
   const listed = (s: Pick<SeatRun, "findings">) => (s.findings ?? []).map((f, i) => `${i + 1}. ${f.severity ? `[${f.severity}] ` : ""}${oneLine(f.problem)} Fix: ${oneLine(f.fix)}`).join("\n") || "No findings.";
   const sections = r.seats.filter((s) => s.state === "done").map((s) => {
     const list = listed(s);
-    const less = lessThinking(s) ? "An earlier answer was cut off for room, so this one was asked for with less thinking: weigh it as a quicker read.\n\n" : "";
+    const less = s.less_thinking ? "An earlier answer was cut off for room, so this one was asked for with less thinking: weigh it as a quicker read.\n\n" : "";
     return `## ${seatName(s)}: ${human(s.verdict)}\n\n${less}${list}\n`;
   });
   const ind = independent(r);
@@ -932,7 +929,7 @@ export function resultJson(r: Review): string {
       findings: r.trial.findings, cost_usd: Number(r.trial.cost_usd.toFixed(4)), tokens: r.trial.tokens, error: r.trial.error } } : {}),
     seats: r.seats.map((s) => ({ key: s.key, seat: s.seat, role: s.role, stands_in_for: s.stands_in_for, state: s.state,
       provider: s.provider, family: s.family, counts_as_independent: s.counts, model: s.model, effort: s.effort, route: s.route, picked: s.picked, attempts: s.attempts,
-      tries: s.tries, cut_off: s.cut_off, less_thinking: (s.state === "done" && lessThinking(s)) || undefined,
+      tries: s.tries, less_thinking: s.less_thinking,
       verdict: s.verdict, findings: s.findings, cost_usd: Number(s.cost_usd.toFixed(4)), tokens: s.tokens,
       error: s.error ? { kind: s.error.kind, detail: s.error.detail } : undefined })),
   };
