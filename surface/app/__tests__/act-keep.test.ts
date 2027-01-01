@@ -1,7 +1,7 @@
 import { ACT_SAID } from "../../shared/act";
 import type { Life, Thing } from "../../shared/life";
 import { makeBoxPair, rawOf } from "../../shared/talk";
-import { ACT_KEY, ActKeep, type ActDeps, atCap, canUndo, changed, forgetActs, GONE_KEY, NO_WORD, NOT_SENT, overlaid, type Sent, SENDS_MAX, toldNone } from "../src/act-keep";
+import { ACT_KEY, ActKeep, type ActDeps, atCap, canUndo, changed, forgetActs, GONE_KEY, NO_WORD, NOT_SENT, overlaid, type Sent, SENDS_MAX, SHOWN_KEY, UNSEEN_MAX, toldNone } from "../src/act-keep";
 import { isFresh, tapLine } from "../src/act-say";
 import type { AnswerResult } from "../src/snapshot";
 
@@ -116,6 +116,66 @@ describe("a no stays until he could see it", () => {
       await p.look();
       expect([p.list(), t.ls.m.size]).toEqual([[], 0]);
     });
+  test("one he didn't see goes once a later tap on the same thing was seen or went through, and not before", async () => {
+    for (const how of ["seen", "applied"]) {
+      const t = await world(), p = await t.tapped();
+      await p.heard([word(t.w.posts[0], "refused", ACT_SAID.changed)], BOARD);
+      const first = p.list()[0].id;
+      await t.tapped(p);
+      if (how === "seen") {
+        await p.heard([word(t.w.posts[1], "refused", ACT_SAID.changed)], BOARD);
+        expect(p.list()).toHaveLength(2);
+        await p.drew(p.list()[0].id);
+      } else {
+        expect(p.list()).toHaveLength(2);
+        await p.heard([word(t.w.posts[1], "applied")], BOARD);
+      }
+      expect(p.list().map((r) => r.id === first)).toEqual([false]);
+    }
+  });
+  test("so many that nobody saw: the oldest go, and a new tap is still kept", async () => {
+    const t = await world(), p = t.open();
+    t.w.net = async () => OFF;
+    for (let i = 0; i < UNSEEN_MAX + 3; i++) await p.tap({ act: "done" }, thing(`${i}`.padStart(22, "k")));
+    t.w.now += 7 * DAY;
+    await p.work();
+    await p.look();
+    expect([p.list().length, p.list().at(-1)!.n]).toEqual([UNSEEN_MAX, 4]);
+    expect(await p.tap({ act: "done" }, thing())).toBe("kept");
+    expect([p.list().length, [...t.ls.m.keys()].filter((k) => k.startsWith(ACT_KEY)).length]).toEqual([UNSEEN_MAX + 1, UNSEEN_MAX + 1]);
+  }, 30_000);
+  test("that it was drawn is written by itself: how the tap ended is never written over, and a removed device leaves none of it", async () => {
+    const t = await world(), p = await t.tapped(), { id } = p.list()[0];
+    t.w.locks = false;
+    await p.heard([word(t.w.posts[0], "refused", ACT_SAID.changed)], BOARD);
+    const two = t.open();
+    await two.look();
+    // The other tab has heard since that it went through: this one's copy is old, and it draws it.
+    await two.heard([word(t.w.posts[0], "applied")], BOARD);
+    const name = [...t.ls.m.keys()].find((k) => k.startsWith(ACT_KEY))!, was = t.ls.m.get(name);
+    const sets = jest.spyOn(t.ls, "setItem");
+    await p.drew(id);
+    expect([sets.mock.calls.map(([k]) => k.startsWith(SHOWN_KEY)), t.ls.m.get(name) === was, p.list()[0].state]).toEqual([[true], true, "applied"]);
+    await forgetActs(t.ls, t.me.id);
+    expect([...t.ls.m.keys()]).toEqual([GONE_KEY + t.me.id]);
+  });
+  test("drawn while the clock was ahead, or on a device that saves no more: its ten minutes still run, and only once", async () => {
+    const t = await world(), p = await t.tapped(), { id } = p.list()[0];
+    await p.heard([word(t.w.posts[0], "refused", ACT_SAID.changed)], BOARD);
+    t.w.now += 5 * DAY;
+    await p.drew(id);
+    t.w.now -= 3 * DAY;
+    for (const room of [true, false]) {
+      t.ls.room = room;
+      if (!room) t.ls.m.delete(`${SHOWN_KEY}${t.me.id}:${id}`), (t.w.now -= DAY);
+      await p.look();
+      expect(isFresh(p.list()[0], t.w.now)).toBe(true);
+      await p.drew(id);
+      expect(p.list()[0].shown).toBe(t.w.now);
+      t.w.now += 10 * MIN;
+      expect(isFresh(p.list()[0], t.w.now)).toBe(false);
+    }
+  });
   test("home's late word that it went through lays nothing over his list: something else may have been done since", async () => {
     const t = await world(), p = await t.tapped();
     t.w.now += 7 * DAY;

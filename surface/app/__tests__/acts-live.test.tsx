@@ -5,8 +5,9 @@ import { useMemo, useState, type ReactNode } from "react";
 import type { Life } from "../../shared/life";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { ACT_KEY, type ActDeps, forgetActs } from "../src/act-keep";
-import { FAILED } from "../src/act-say";
+import { FAILED, NOT_TAKEN } from "../src/act-say";
 import { type Acts, ACTS_OFF, ActsContext, useActs, useActsLive } from "../src/acts";
+import { TapBar } from "../src/components/Acts";
 import { Button } from "../src/components/Page";
 import { TapTrouble } from "../src/components/TapTrouble";
 import { Clock } from "../src/data";
@@ -15,7 +16,7 @@ import { type Things, useThings } from "../src/life-now";
 import { shut, unlock } from "../src/lock";
 import type { AnswerResult } from "../src/snapshot";
 
-jest.mock("expo-router", () => ({}));
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), usePathname: () => "/load" }));
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 
 // How a tap joins the pages: useActsLive beside the list, and useThings, which every page reads. Home's word is made up
@@ -24,12 +25,12 @@ const K = "a".repeat(22);
 // The lock every browser he uses has, and this one hasn't: without it nothing is called back.
 Object.defineProperty(navigator, "locks", { configurable: true, value: { request: (_name: string, run: () => Promise<unknown>) => run() } });
 const list = (over: Partial<Life> = {}): Life => ({ made: new Date(Date.now() - 60_000).toISOString().replace(/\.\d+Z$/, "Z"), tz: "UTC", things: [{ k: K, t: "Fix the gate", a: "farm", who: "me", when: "week", shows: "all" }], duties: [], acts: true, ...over }) as Life;
-let acts: Acts, seen: Things, nonces: string[], answer: (a: AnswerResult) => void, asked = 0, drawn: number[], away = false;
+let acts: Acts, seen: Things, nonces: string[], answer: (a: AnswerResult) => void, asked = 0, drawn: number[], away = false, bar = false;
 function Spy() {
   acts = useActs();
   drawn.push(acts.all.length);
   seen = useThings(true);
-  return <>{seen.things?.map((t) => <Button key={t.k} name={t.t} onPress={() => void acts.tap(t.choice ? { act: "pick", pick: "1" } : { act: "done" }, t.k)} testID={`go-${t.k[0]}`} />)}</>;
+  return <>{seen.things?.map((t) => <Button key={t.k} name={t.t} onPress={() => void acts.tap(t.choice ? { act: "pick", pick: "1" } : { act: "done" }, t.k)} testID={`go-${t.k[0]}`} />)}{bar ? <TapBar /> : null}</>;
 }
 function Page({ life: body, sender, inbox, children }: { life: Life; sender: ActDeps["sender"]; inbox?: string; children: ReactNode }) {
   const life = useMemo(() => ({ ...LIFE_OFF, state: "open" as const, body, refresh: async () => void asked++ }), [body]);
@@ -58,9 +59,58 @@ const tapped = async () => {
   await waitFor(() => expect(nonces).toHaveLength(1), { timeout: 5000 });
 };
 const word = (state: "applied" | "refused", why: string | null = null) => act(async () => answer({ nonce: nonces.at(-1)!, state, why } as AnswerResult));
-beforeEach(() => ((nonces = []), (away = false), (drawn = []), localStorage.clear()));
+beforeEach(() => ((nonces = []), (away = false), (bar = false), (drawn = []), localStorage.clear()));
 afterEach(() => (jest.restoreAllMocks(), cleanup(), act(shut)));
 
+// A refusal he hasn't seen is kept (act-keep.ts) until the page says he has (useDrew): neither does anything without the other.
+test("turned down while the page is hidden: a day and more later it is there when he looks, and ten minutes after that it goes", async () => {
+  bar = true;
+  const t = await open();
+  await tapped();
+  const look = jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden"), says = () => screen.getByTestId("tap-bar-line").textContent;
+  await word("refused", "It changed since you saw it");
+  await waitFor(() => expect(acts.all[0].state).toBe("refused"));
+  const from = Date.now() + 26 * 3_600_000, clock = jest.spyOn(Date, "now");
+  const at = async (min: number) => (clock.mockReturnValue(from + min * 60_000), await t.again(t.sender, new Date(from + min * 60_000)));
+  for (const min of [0, 11]) {
+    await at(min);
+    expect(acts.all.map((r) => r.shown)).toEqual([undefined]);
+  }
+  look.mockReturnValue("visible");
+  await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+  await waitFor(() => expect(acts.all[0].shown).toBe(from + 11 * 60_000));
+  expect(says()).toBe("Fix the gate: Not done. It changed, or you didn't have all of it here. Look again, or tell Cain.");
+  await at(20);
+  expect(says()).toMatch(/Not done/);
+  await at(22);
+  expect(says()).toBe("");
+}, 20_000);
+test("a button pressed after the lock shut says it wasn't taken, names nothing, and that goes in a minute", async () => {
+  bar = true;
+  const t = await open(list({ things: [thing("b")] } as Partial<Life>));
+  await waitFor(() => expect(acts.on).toBe(true));
+  await act(async () => void (await unlock(async () => true)));
+  const button = screen.getByTestId("go-b"), says = () => screen.getByTestId("tap-bar-line").textContent;
+  act(shut);
+  await act(async () => (fireEvent.click(button), await new Promise((f) => setTimeout(f, 50))));
+  expect([says(), acts.all, nonces, /fence/.test(document.body.textContent!)]).toEqual([NOT_TAKEN, [], [], false]);
+  const from = Date.now();
+  jest.spyOn(Date, "now").mockReturnValue(from + 61_000);
+  await t.again(t.sender, new Date(from + 61_000));
+  expect(says()).toBe("");
+}, 20_000);
+test("turned down on a thing that was held back and is whole since: nothing of the old words while the lock is shut", async () => {
+  bar = true;
+  const t = await open(list({ things: [thing("a", { t: "Zebrawood" })] } as Partial<Life>)), says = () => screen.getByTestId("tap-bar-line").textContent;
+  await waitFor(() => expect(acts.on).toBe(true));
+  await act(async () => void (await unlock(async () => true)));
+  await tapped();
+  await word("refused", "It changed since you saw it");
+  await waitFor(() => expect(says()).toMatch(/Not done/));
+  await t.again(t.sender, null, { life: list({ things: [thing("a", { shows: "all" })] } as Partial<Life>) });
+  act(shut);
+  expect([says(), /zebra/i.test(document.body.innerHTML)]).toEqual(["", false]);
+}, 20_000);
 test("the list changes only at home's word, and an undo puts it back", async () => {
   await open();
   await waitFor(() => expect(acts.on).toBe(true));
@@ -124,9 +174,9 @@ test("a refusal changes nothing on the list and keeps home's reason", async () =
   await waitFor(() => expect(acts.on).toBe(true));
   await act(async () => void (await acts.tap({ act: "done" }, K)));
   await waitFor(() => expect(nonces).toHaveLength(1), { timeout: 5000 });
-  await word("refused", "It changed since");
+  await word("refused", "It changed since you saw it");
   await waitFor(() => expect(acts.all[0].state).toBe("refused"));
-  expect([acts.all[0].why, seen.things![0].end, acts.held(K)]).toEqual(["It changed since", undefined, false]);
+  expect([acts.all[0].why, seen.things![0].end, acts.held(K)]).toEqual(["It changed since you saw it", undefined, false]);
 }, 20_000);
 test("with a list that doesn't say taps are taken, they are off and the list is as it came", async () => {
   await open(list({ acts: undefined }));
