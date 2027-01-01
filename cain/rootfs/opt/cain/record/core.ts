@@ -1658,7 +1658,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       const wasDone = doneCount(tree.read(PENDING_PATH)), done = doneCount(current(PENDING_PATH));
       const closed = (id: string) => !rows.open.has(id) && !rows.later?.has(id)
         && ((done.get(id) ?? 0) > (wasDone.get(id) ?? 0) || (rows.later !== null && !!rowsWere.later?.has(id)));
-      const c = changeThings(text, list, thingOps, closed, rows, at, MAX_BYTES, was === null ? 0 : highestN(readLife(was, at).list));
+      const c = changeThings(text, list, thingOps, closed, rows, at, MAX_BYTES, was === null ? 0 : highestN(readLife(was, at).list), !!change);
       if ("rejected" in c) return rejected(c.rejected);
       if ("conflict" in c) return conflict(c.conflict);
       if ("full" in c) lifeAside = `it is at its ${MAX_BYTES / 1000} KB limit`;

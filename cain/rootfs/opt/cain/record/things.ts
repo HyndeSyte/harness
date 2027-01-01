@@ -162,8 +162,9 @@ export type Changed = { text?: string; made: string[]; ended: string[]; none: st
 // The thing ops of a request, then an end for every thing whose item it closed. ended: the ids a thing op
 // ended, that still stand so. dropped: those let go for room. highest: the highest N id before the request.
 // unmarked: the ids they named whose thing has no mark now (with why, if one was sent), and any thing or duty whose mark was stale and is off.
+// tap: the op is his, from his site (site.ts).
 // none: those it would have ended with their row, but that never had a thing: nothing to do, and the rest lands.
-export function changeThings(was: string, list: List, ops: ThingOp[], closed: (id: string) => boolean, rows: Rows, at: Date, max: number, highest = 0): Changed {
+export function changeThings(was: string, list: List, ops: ThingOp[], closed: (id: string) => boolean, rows: Rows, at: Date, max: number, highest = 0, tap = false): Changed {
   const today = dayAt(list.tz)!(at.toISOString()), made: string[] = [], none: string[] = [], dropped: string[] = [], named = new Set<string>(), lacks = new Map<string, string | null>();
   let changed = false, ended: string[] = [], last = Math.max(highest, highestN(list));
   const live = <T>(o: T, name: string): T => { const u = unstale(o); if (u !== o) { changed = true; named.add(name); } return u; };
@@ -196,7 +197,9 @@ export function changeThings(was: string, list: List, ops: ThingOp[], closed: (i
     const lack = unread(next, set, ("new" in o ? null : o.over) ?? (i < 0 ? {} : undefined), today);   // no thing there: every word is the op's
     if (lack) next = stamped({ ...next, shows: undefined });
     if (set.shows !== undefined) lacks.set(id, lack);
-    const why = siteFault(list.tz, [next], [], at);
+    // A track that was off before his tap is left as it was: his site showed the thing without it, and only Cain can mend it.
+    const kept = tap && JSON.stringify(next.steps) === JSON.stringify(before.steps);
+    const why = siteFault(list.tz, [kept ? { ...next, steps: undefined } : next], [], at);
     if (why) return { rejected: `thing ${id}: ${why.replace(/^things\[0\]: /, "")}` };
     named.add(id);
     if (next.end !== undefined && before.end === undefined) ended.push(id);
