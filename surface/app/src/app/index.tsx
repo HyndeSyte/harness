@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAloud } from "../aloud";
 import { useAnswering } from "../answering";
-import { cap, directions, homeRow, longDay, over, times, todayAt, whole } from "../calendar";
+import { cap, directions, homeRow, longDay, opens, over, times, todayAt, whole, type Entry } from "../calendar";
 import { ActRow, TapsRow } from "../components/Acts";
 import { AlertNotes, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
@@ -14,15 +14,17 @@ import { Button, Head, OpenRow, Page, useContent } from "../components/Page";
 import { Say } from "../components/Say";
 import { reloadPage } from "../components/Screen";
 import { DayStrip } from "../components/Strip";
+import { BigOnes } from "../components/Track";
 import { useGoNeed, useGoThing } from "../go";
-import { firstNeeds, goodFor, moreLine, restful, dueLine, needLine, type Need } from "../life";
+import { firstNeeds, goodFor, moreLine, nearOnes, restful, needLine, type Need } from "../life";
 import { isHeld, isShut, risks } from "../sums";
+import { useThings } from "../life-now";
 import { useLook } from "../look";
 import { askId, shareLine } from "../model";
 import { LOCKED, useNeeds } from "../needs-live";
 import { word } from "../time";
 import { useSheet } from "../sheet";
-import { needsHead, skyOf, spoken, troubleOf } from "../today";
+import { aheadOf, needsHead, skyOf, spoken, tomorrowSay, troubleOf } from "../today";
 
 // Today: when to leave and for what, his day as a strip, and what needs him. Each part stands without the others: with no
 // calendar it opens on what needs him, and with no list it still says when to leave. What it says can be read aloud, so what
@@ -35,6 +37,7 @@ export default function Today() {
   const { openEvent } = useSheet();
   const { start } = useDoor();
   const goThing = useGoThing();
+  const big = nearOnes(useThings(true).things ?? [], today); // his big projects alone, whole or not at all, as on Load
   const goNeed = useGoNeed(things);
   const { two } = useContent();
   const aloud = useAloud();
@@ -67,8 +70,11 @@ export default function Today() {
         };
   const rest = list.filter((n) => !few.includes(n));
   const risky = things ? risks(things, shown, today) : [];
-  const good = sky.empty && things ? goodFor(things, list, today) : [];
-  const left = sky.day ? sky.day.list.filter((e) => !over(e, now) && !whole(e, sky.day!)) : [];
+  // A project that has a row above is told there.
+  const rowOf = (t: { k: string }) => shown.some((n) => n.from === "thing" && n.ref === t.k);
+  const tracks = big.filter((t) => !rowOf(t) && !risky.some((r) => r.t?.k === t.k)).slice(0, Math.max(0, 3 - big.filter(rowOf).length));
+  const good = (sky.empty && things ? goodFor(things, list, today) : []).filter((t) => !tracks.some((b) => b.k === t.k));
+  const left = sky.day ? sky.day.list.filter((e) => (two || whole(e, sky.day!)) && !over(e, now)) : [];
 
   const asking = (
     <View testID="needs">
@@ -81,7 +87,7 @@ export default function Today() {
       {/* The older list is read on Needs you, so a device set up here would open none of it. */}
       {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow locked={locked > old.length} /> : null}
       {shown.map((n, i) => (
-        <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} thing={thingOf(n)} today={today} last={i === shown.length - 1 && !rest.length} />
+        <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} thing={thingOf(n)} big={big.find((t) => n.from === "thing" && t.k === n.ref)} today={today} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
       {risky.length ? <Head testID="risks">Someone could get hurt</Head> : null}
@@ -105,7 +111,7 @@ export default function Today() {
           <Head>Good for today</Head>
           {good.map((t, i) => (
             <ActRow key={t.k} t={t} today={today} last={i === good.length - 1}>
-              {(end, step) => <OpenRow name={t.t} under={step ? needLine(t, today, true) : dueLine(t, today)} last={end} onPress={() => goThing(t)} testID={`good-${t.k}`} />}
+              {(end, step) => <OpenRow name={t.t} under={needLine(t, today, step)} last={end} onPress={() => goThing(t)} testID={`good-${t.k}`} />}
             </ActRow>
           ))}
         </>
@@ -117,16 +123,41 @@ export default function Today() {
       ) : null}
     </View>
   ) : null;
-  // Beside what needs him where there is room; on the phone the strip opens the same day.
+  const openOn = (e: Entry) => (opens(e) ? openEvent(e) : router.push("/days"));
+  // Beside what needs him where there is room; on the phone the strip opens the same day, but for what has no hour: no strip draws that.
   const day =
-    two && sky.day && left.length ? (
+    sky.day && left.length ? (
       <View testID="rest-of-day">
-        <Head>The rest of today</Head>
+        <Head>{left.every((e) => whole(e, sky.day!)) ? "All day today" : "The rest of today"}</Head>
         {left.map((e, i) => (
-          <OpenRow key={e.k} name={e.title} line={times(e, sky.day!).filter(Boolean).join(" ")} last={i === left.length - 1} onPress={() => (e.work ? router.push("/days") : openEvent(e))} testID={`left-${e.k}`} />
+          <OpenRow key={e.k} name={e.title} line={times(e, sky.day!).filter(Boolean).join(" ")} last={i === left.length - 1} onPress={() => openOn(e)} testID={`left-${e.k}`} />
         ))}
       </View>
     ) : null;
+  // The days after it, and the calendar itself always one tap away.
+  const coming = days ? aheadOf(days, now) : [];
+  const ahead = days ? (
+    <View testID="ahead">
+      {coming.length ? <Head>Coming up</Head> : null}
+      {coming.map((d) => (
+        <View key={d.day} testID={`ahead-${d.day}`}>
+          <Say as="quiet" role="heading" aria-level={3} color={look.mute} style={styles.gap}>
+            {d.name}
+          </Say>
+          {d.rows.map(({ e, when }) => (
+            <OpenRow key={e.k} name={e.title} line={when} label={`${e.title}, ${d.name}, ${when}`} onPress={() => openOn(e)} testID={`ahead-${e.k}`} />
+          ))}
+        </View>
+      ))}
+      <OpenRow name="Calendar" last onPress={() => router.push("/days")} testID="calendar" />
+    </View>
+  ) : null;
+  const projects = tracks.length ? (
+    <View testID="projects">
+      <BigOnes things={tracks} today={today} onThing={goThing} />
+      <OpenRow name="Load" under="Every part of your life, and what is open in it" last onPress={() => router.push("/load")} testID="to-load" />
+    </View>
+  ) : null;
   const gaps = sky.gaps.length ? (
     <Say as="quiet" color={look.mute} style={styles.gap} testID="gaps">
       {sky.gaps.join(" ")}
@@ -137,8 +168,8 @@ export default function Today() {
   // Whose day his workouts are on is the list's own to say, as on their page, with a calendar here or none.
   const moveDay = live?.body ? todayAt(live.body, now) : today;
   const move = <MoveRow moves={live?.body?.moves} days={days} today={moveDay} now={now} onPress={() => router.push("/part/health")} />;
-  const words = () => spoken(sky, list, few.length, known, note?.text ?? null, known ? unchecked : null, count, unlocked ? more : 0);
-  const side = day || free || rowShown(live?.body?.moves, moveDay);
+  const words = () => spoken(sky.day && days ? { ...sky, aloud: [sky.aloud, tomorrowSay(days, now)].filter(Boolean).join(" ") } : sky, list, few.length, known, note?.text ?? null, known ? unchecked : null, count, unlocked ? more : 0);
+  const side = day || free || ahead || rowShown(live?.body?.moves, moveDay);
 
   return (
     <Page
@@ -166,11 +197,13 @@ export default function Today() {
         <View style={styles.split}>
           <View style={{ flex: 3 }}>
             {asking}
+            {projects}
           </View>
           <View style={{ flex: 2 }}>
             {move}
-            {free}
+            {ahead}
             {day}
+            {free}
             {gaps}
           </View>
         </View>
@@ -178,6 +211,9 @@ export default function Today() {
         <>
           {asking}
           {move}
+          {day}
+          {ahead}
+          {projects}
           {free}
           {gaps}
         </>

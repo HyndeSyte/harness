@@ -59,8 +59,8 @@ export default function Plan() {
   return (
     <Page finding={state === "opening" ? "Plan" : state === "old" ? TOO_OLD : state === "clock" ? CLOCK_WRONG : "Your calendar isn't here"} sub={WHY[state] ?? null} testID="plan">
       {note ? <Note text={note.text} name={note.name} busy={busy} onPress={note.go} /> : null}
+      <OpenRow name="Calendar" under={state === "opening" ? null : "Why it isn't here, and how to add this device"} last onPress={() => router.push("/days")} testID="days" />
       <Dates mine={mine} now={now} />
-      {state === "opening" ? null : <OpenRow name="Calendar" under="Why it isn't here, and how to add this device" last onPress={() => router.push("/days")} testID="days" />}
     </Page>
   );
 }
@@ -172,7 +172,6 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
                 ))}
               </View>
             ))}
-            <OpenRow name="Every day as a list" last onPress={() => router.push("/days")} testID="days" />
           </Fold>
         </View>
       ) : null}
@@ -183,6 +182,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
     <Page finding={head.finding} sub={head.sub} testID="plan">
       {note ? <Note text={note.text} name={note.action === "signin" ? "Sign in again" : note.action ? "Try again" : null} busy={busy} onPress={note.action === "signin" ? reloadPage : () => void refresh()} /> : null}
       {[...missing(days, live), awayLine(days, now)].map((l) => (l ? quiet(l, "missing") : null))}
+      <OpenRow name="Calendar" last onPress={() => router.push("/days")} testID="days" />
       {two ? (
         <View style={styles.split}>
           <View style={{ width: wide }}>{places}</View>

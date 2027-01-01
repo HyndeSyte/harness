@@ -1,8 +1,8 @@
 // What Today says, worked out from his calendar and what needs him. Pure: the page only draws it. A thing the calendar
 // doesn't hold (a drive, a place, a read of work) is said to be missing or left out, never guessed.
 import type { DaysAhead } from "../../shared/calendar";
-import { AGAIN, awayLine, calendarNotice, clash, cut, dayHeading, dayHere, dayOf, entries, isStreet, missing, nextOf, onlyNotes, opens, over, plusDays, stale, stamp, todayAt, whole, type Day, type Entry } from "./calendar";
-import { counted, needTitle, type Need } from "./life";
+import { AGAIN, awayLine, calendarNotice, cap, clash, cut, dayHeading, dayHere, dayName, dayOf, entries, eventsOf, isStreet, missing, nextOf, onlyNotes, opens, over, plusDays, stale, stamp, things, times, todayAt, whole, type Day, type Entry } from "./calendar";
+import { counted, needTitle, onDay, type Need } from "./life";
 import { notice, shareLine, type NoticeAction } from "./model";
 import { clock, longDate, madeWhen } from "./time";
 
@@ -93,6 +93,35 @@ export function spoken(sky: Sky, needs: readonly Need[], shown: number, known: b
   const said = needs.slice(0, shown).flatMap((n) => (n.aloud ? [/[.?!]$/.test(n.aloud) ? n.aloud : `${n.aloud}.`] : []));
   const same = said.filter((s, i) => said.indexOf(s) === i);
   return line(note, ...sky.gaps, sky.aloud, unchecked, (!unchecked || !!count) && `${needsHead(count, known, !unchecked)}.`, !!more && shareLine(more, count), ...same, same.length < needs.length && "The rest is on the screen.");
+}
+
+// What comes after today, by the calendar page's own rules: his and the family's, never work, each once.
+export interface Ahead {
+  day: string;
+  name: string; // the day, in words
+  rows: { e: Entry; when: string }[];
+}
+const SOON = 5;
+export function aheadOf(days: DaysAhead, now: Date): Ahead[] {
+  if (stale(days, now)) return [];
+  const [all, today, away] = [entries(days), todayAt(days, now), !!awayLine(days, now)];
+  const had = new Set(dayOf(days, all, today, now)?.list.map((e) => e.k));
+  const out: Ahead[] = [];
+  for (let n = 1, left = SOON; left > 0; n++) {
+    const d = dayOf(days, all, plusDays(today, n), now);
+    if (!d) break;
+    const rows = eventsOf(d).filter((e) => !had.has(e.k)).slice(0, left).map((e) => ({ e, when: times(e, d).filter(Boolean).join(" ") }));
+    for (const { e } of rows) had.add(e.k);
+    if (rows.length) out.push({ day: d.day, name: away ? dayName(d.day, true) : cap(onDay(d.day, today)), rows });
+    left -= rows.length;
+  }
+  return out;
+}
+// Read out, without a name: it may be a doctor's.
+export function tomorrowSay(days: DaysAhead, now: Date): string | null {
+  const d = stale(days, now) || awayLine(days, now) ? null : dayOf(days, entries(days), plusDays(todayAt(days, now), 1), now);
+  const n = d ? eventsOf(d).length : 0;
+  return n ? `Tomorrow you have ${things(n)} on your calendar.` : null;
 }
 
 // --- the day strip -----------------------------------------------------------------------------------------------

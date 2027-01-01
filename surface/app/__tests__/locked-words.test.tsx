@@ -101,7 +101,7 @@ test.each(AREAS)("a locked job of %s has no day and no hours on any page", (area
   expect(bad(said.filter(([p]) => p !== "Plan"), [/Zebra/, DAY, HOURS])).toEqual([]);
   expect(bad(plan, [/Zebra|Something (?!of yours|on |may be in the way)/, new RegExp(areas.join("|"), "i"), DAY, HOURS])).toEqual([]);
   if (areas.includes("health")) return;
-  expect(plan.map(([, s]) => s).join()).toMatch(/a locked thing may be in the way/i);
+  expect(plan.map(([, s]) => s).join()).toMatch(/regular jobs? ha(?:s|ve) no hours/i);
 });
 test.each(AREAS)("a locked thing of %s keeps its day, and is never said to be a choice", (areas) => {
   const said = fresh({ things: areas.flatMap((a) => secrets(a).things) });

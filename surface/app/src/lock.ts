@@ -9,6 +9,7 @@
 // for the questions on them (src/asks.ts), and what is opened or said of an item (told).
 import { useSyncExternalStore } from "react";
 import { fromBase64url, RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
+import { HELD } from "./life";
 import { NO_NAME } from "./sums";
 
 export const isLocked = (area: string | null | undefined) => area === "health";
@@ -48,9 +49,12 @@ const isMoney = (i: Words) => i.area === "money";
 const names = (i: Words) => quotes(i.title) || (isMoney(i) && /\b(?!(?:19|20)\d\d\b)\d/.test(i.title));
 export const isHeld = (i: Words) => isKept(i) || isMoney(i) || [i.title, i.status, i.waits, i.done].some(quotes);
 // held: the row says HELD where its reason would be, so it doesn't look like one nobody knows.
-export const HELD = "Details locked";
+export { HELD };
+// The board's own trade words are never shown: a sentence with one is left out.
+const TRADE = /\b(?:[Ss]hip cards?|PRs?|CI|pull requests?)\b/;
+export const plain = (words?: string | null): string | null => (words ?? "").split(/(?<=[.!?])\s+/).filter((s) => !TRADE.test(s)).join(" ").trim() || null;
 export function told(i: Words, open: boolean): { title: string; status: string | null; waits: string | null; held: boolean } {
-  if (open || !isHeld(i)) return { title: i.title, status: i.status ?? null, waits: i.waits?.trim() || null, held: false };
+  if (open || !isHeld(i)) return { title: i.title, status: plain(i.status), waits: plain(i.waits), held: false };
   const bare = (NO_NAME as Record<string, string>)[i.area] ?? "Something locked";
   return { title: isKept(i) || names(i) ? bare : i.title, status: null, waits: null, held: true };
 }
