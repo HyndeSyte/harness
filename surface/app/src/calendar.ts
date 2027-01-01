@@ -251,7 +251,7 @@ export function dayHeading(day: Day, when: string, now: Date): string {
   if (on.some((e) => e.title === UNSHOWN)) return UNSHOWN;
   const led = on.filter(tells);
   if (led.length) return led.length === 1 ? `All day: ${cut(led[0].title)}` : `${cap(things(led.length))} all day`;
-  if (on.length) return `Nothing ${timed.length > left.length ? "else " : ""}${sure(day) ? "" : "seen "}at a set time ${when}`;
+  if (on.length) return `Nothing ${timed.length > left.length ? "else " : ""}with a time ${when}${sure(day) ? "" : ", but some may be missing"}`;
   return nothing(day, when, timed.length > left.length, free.some((e) => !over(e, now)));
 }
 

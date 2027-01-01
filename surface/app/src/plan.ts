@@ -145,17 +145,21 @@ export function weekPlaces(days: DaysAhead, all: Entry[], busy: readonly Busy[],
 const isRead = ({ read, list }: Day) => read.me && read.family && read.work && !list.some((e) => e.title === UNSHOWN);
 const Cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const count = (n: number, one: string, many = `${one}s`) => `${word(n)} ${n === 1 ? one : many}`;
-// loose: how many regular jobs have no hours. While there are any, a place is clear on the calendar and no more than that is
-// said of it, in the headline itself.
-export function placesHead(week: readonly PlanDay[], need: number, loose = 0): { finding: string; sub: string } {
+// loose: how many regular jobs have no hours, null while his list isn't here. With either a place only looks
+// free, and the headline itself says why.
+export function placesHead(week: readonly PlanDay[], need: number, loose: number | null = 0): { finding: string; sub: string } {
   const slots = week.flatMap((d) => d.slots);
   const sure = slots.filter((s) => !s.why).length;
   const may = slots.length - sure;
   const span = count(need, "hour");
-  const not = loose ? `${count(loose, "regular job")} not counted` : "";
+  const not = loose === null ? "your regular jobs aren't known yet" : loose ? `${count(loose, "regular job")} ${loose === 1 ? "has" : "have"} no hours yet` : "";
   return {
-    finding: sure && loose ? `${Cap(count(sure, "place"))} clear for ${span}, ${not}` : sure ? `${Cap(count(sure, "good place"))} for ${span} this week` : `No sure place for ${span} this week`,
-    sub: [not && (sure ? `${loose === 1 ? "It has" : "They have"} no hours on your list.` : `${Cap(not)}: no hours on your list.`), may
+    finding: !sure
+      ? `No sure place for ${span} this week`
+      : loose === 0
+        ? `${Cap(count(sure, "good place"))} for ${span} this week`
+        : `${Cap(count(sure, "place"))} ${sure === 1 ? "looks" : "look"} free for ${span}, but ${not}`,
+    sub: [not && !sure && `${Cap(not)}.`, may
       ? `${Cap(word(may))} ${sure ? "more might" : "might"} work.`
       : sure
         ? ""
@@ -246,13 +250,13 @@ export function weeksAhead(days: DaysAhead, all: Entry[], busy: readonly Busy[],
 // What the work calendar is taken for. It is not how long his week at work is, so it is never called that.
 const ON_WORK = "busy on your work calendar";
 // The days no sum holds, beside the hours of work, which would otherwise pass for all there is.
-const blockedLine = (n: number, work: boolean) => (n ? `${work ? "not counting " : ""}${count(n, "day")} blocked all day` : null);
+const blockedLine = (n: number, work: boolean) => (n ? `${work ? "plus " : ""}${count(n, "day")} blocked all day` : null);
 const hoursLine = (w: WeekAhead) =>
-  [w.own || w.work ? `${w.own ? `${Cap(hours(w.own))} yours` : "No hours of yours"}${w.work ? `, ${hours(w.work)} ${ON_WORK}` : ""}` : "Nothing at a set time", blockedLine(w.blocked, !!w.work)].filter(Boolean).join(", ");
+  [w.own || w.work ? `${w.own ? `${Cap(hours(w.own))} yours` : "No hours of yours"}${w.work ? `, ${hours(w.work)} ${ON_WORK}` : ""}` : "Nothing with a time", blockedLine(w.blocked, !!w.work)].filter(Boolean).join(", ");
 // What the picture can't show and its words, one tap away, would say: a day in no sum looks like a free one.
 export function weeksHold(weeks: readonly WeekAhead[]): string | null {
   const off = blockedLine(weeks.reduce((n, w) => n + w.blocked, 0), false);
-  return [off && Cap(`${off}, not counted`), weeks.every((w) => w.read) ? null : "Some may be missing"].filter(Boolean).join(". ") || null;
+  return [off && Cap(`${off}, left out of the hours`), weeks.every((w) => w.read) ? null : "Some may be missing"].filter(Boolean).join(". ") || null;
 }
 export const weekLine = (w: WeekAhead) => `${hoursLine(w)}${w.read ? "" : ", but some may be missing"}`;
 
