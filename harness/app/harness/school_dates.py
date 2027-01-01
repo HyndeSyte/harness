@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 from email.utils import parseaddr
 from zoneinfo import ZoneInfo
 
-from . import caldav, choices, ics_edit, imip, mail_dates, mail_gate, policy, render
+from . import caldav, choices, ics_edit, imip, mail_dates, mail_gate, policy, render, site_guard
 from .ledger import iso
 
 log = logging.getLogger(__name__)
@@ -108,7 +108,8 @@ _HEAD = {"added": "From school mail, now on Family",
          "unsure": "Not confirmed on Family, so don't count on it",
          "passed": "Its day went by and I never saw it on Family",
          "stuck": "Couldn't take this off Family; it may still be there",
-         "unchecked": "Its day went by while Family couldn't be read, so don't count on it"}
+         "unchecked": "Its day went by while Family couldn't be read, so don't count on it",
+         "device": "Not put on Family, because the device you tapped on was removed or paused"}
 
 
 def proof(raw: bytes) -> str:
@@ -818,7 +819,8 @@ class SchoolDates:
             return
         if got == "unsure" and now - datetime.fromisoformat(row["wrote_at"]) < mail_dates.RETRY_FOR:
             return
-        after = {"done": DONE[state], "there": "known"}.get(got, "fam_live" if state == "fam_add" else "fam_theirs")
+        after = {"done": DONE[state], "there": "known", "device": "skipped"}.get(
+            got, "fam_live" if state == "fam_add" else "fam_theirs")
         if state == "fam_undo" and got == "unsure":             # still live, for a later Undo
             after, got = "fam_live", "stuck"
         self._set(key, state=after, told=row["told"] if got == "done" else "school_" + got if got in _HEAD else "")
@@ -850,6 +852,8 @@ class SchoolDates:
                     return seen or "unsure"
                 if auto and seen != "clear":
                     return "ask"
+                if not auto and site_guard.why_button(self.ledger, "mail_dates_family", row["told_batch"]):
+                    return "device"
                 client.put_new(href, ics)
             elif not caldav._as_sent(body, ics):
                 return "theirs"

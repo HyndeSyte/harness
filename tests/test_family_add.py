@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from harness import caldav, choices, commands, daily, effects, family_add, prompts, render, schema
+from harness import caldav, choices, commands, daily, effects, family_add, prompts, render, schema, site_guard
 from harness.config import Config
 from fakes import receive, own, TestController as Controller
 from harness.family_add import FamilyAdd
@@ -3022,3 +3022,11 @@ def test_a_stopped_undo_says_only_that_it_wasnt_done(on):
     on.press(card, "Undo")
     assert on.texts()[-1] == ("I'm stopped, so I didn't undo that. It comes back as its own card after you "
                               "turn me back on.")
+
+
+def test_an_approve_from_a_device_taken_off_his_site_since_adds_nothing_and_says_so(on, monkeypatch):
+    on.ask()
+    monkeypatch.setattr(site_guard, "_by", lambda ledger, proposal: site_guard.NOBODY)
+    on.press(on.last(), "Approve")
+    assert on.icloud.log == [] and not on.icloud.family()
+    assert on.texts()[-1] == f"Nothing changed, because {site_guard.REMOVED}."

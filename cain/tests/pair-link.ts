@@ -6,8 +6,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { linkRoutes } from "../rootfs/opt/cain/link/http";
-import { SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
-import { deviceIdOf, signWithDevice } from "../rootfs/opt/cain/surface/shared/answer";
+import { revOf, SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
+import { bytesOf, deviceIdOf, signWithDevice } from "../rootfs/opt/cain/surface/shared/answer";
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { makeBoxPair, messageBytes, sealMessage } from "../rootfs/opt/cain/surface/shared/talk";
 import { signTap } from "../rootfs/opt/cain/surface/shared/tap";
@@ -16,7 +16,9 @@ import { BOT, OWNER, rig } from "./link-rig";
 const dir = mkdtempSync(join(tmpdir(), "cain-pair-"));
 const queue: any[] = [], devices: any[] = [];
 let site: SiteAnswers;
-const r = rig({ extra: { talkSent: (n: any) => site.captured(n), siteSaid: (id: string) => site.saidOnSite(id) } });
+const r = rig({ extra: { talkSent: (n: any) => site.captured(n), siteSaid: (id: string) => site.saidOnSite(id),
+  siteSettled: (x: any) => site.settled(x), siteRetryMs: 1,
+  press: async (body: any) => { say({ press: body }); return { status: 200, body: (await next()).word }; } } });   // the App's reply to a card's button
 const store = new SiteStore(dir);
 site = new SiteAnswers({
   link: { siteTap: (a: any) => r.link.siteTap(a), siteNote: (c: any, t: any) => r.link.siteNote(c, t), enrollCard: (e: any) => r.link.enrollCard(e),
@@ -69,6 +71,16 @@ const orders: Record<string, (o: any) => Promise<unknown>> = {
   types: ({ dev, text }) => arrives(devices[dev], { about: null, text }),
   taps: async ({ dev, answer, card }) => arrives(devices[dev], { about: null, text: answer === "do" ? "Do it" : "Not now",
     tap: await signTap(devices[dev].key, devices[dev].id, { kind: card.kind, id: card.id, answer }, card.strings, new Date(r.t.now)) }),
+  async answers({ dev, text, rows, label, signed }) {                     // a card's own button, pressed on his site
+    const ids = rows.flatMap((x: any) => x.components.map((c: any) => c.custom_id));
+    const card = await r.link.show(await r.link.addCard({ text, rows, kind: "card", ordinary: ids } as any), { item: "none" } as any);
+    const labels = rows.flatMap((x: any) => x.components.map((c: any) => c.label)), nonce = randomBytes(16).toString("hex");
+    const answer = { v: 1, purpose: "heycain-answer", card, rev: revOf(store.key()!, r.state().messages[card].digest), choice: labels.indexOf(label), label,
+      at: new Date(r.t.now).toISOString(), nonce, device: devices[dev].id } as any;
+    queue.splice(0, queue.length, { seq: ++seq, received: answer.at, body: { kind: "answer", answer, sig: await signWithDevice(devices[signed ?? dev].key, bytesOf(answer)) } });
+    await site.tick();
+    return store.site().answers.find((x: any) => x.nonce === nonce) ?? null;
+  },
   async asks({ path }) {                                                // as the calendar App asks, on its own routes
     const url = new URL(`http://link${path}`), a = await route(new Request(url), url, "specialist" as any, "");
     return { status: a.status, body: await a.json() };

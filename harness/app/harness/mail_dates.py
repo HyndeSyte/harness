@@ -71,7 +71,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import caldav, choices, drive, google_cal, imip, mail_gate, net, policy, render, school_dates, signatures
+from . import caldav, choices, drive, google_cal, imip, mail_gate, net, policy, render, school_dates, signatures, site_guard
 from .engines import CallOutcome, call_with_retries
 from .ledger import Ledger, iso
 
@@ -1849,8 +1849,8 @@ class MailDates:
             asked = json.loads(self.ledger.get_meta(f"{MOVE_ASKED}{row['key']}") or "{}")
         except ValueError:
             asked = {}
-        old = None
-        if isinstance(asked, dict) and asked.get("old") and asked.get("etag"):
+        old, no = None, site_guard.why_button(self.ledger, "mail_dates_move", row["key"])
+        if not no and isinstance(asked, dict) and asked.get("old") and asked.get("etag"):
             old = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=? AND state='live'",
                                          (asked["old"],)).fetchone()
         kind = self._write_move(address, row, day, old, asked["etag"]) if old is not None else "changed"
@@ -1863,6 +1863,7 @@ class MailDates:
                 self.ledger.event("mail_date_move_refused", {"to": row["day"]}, db=db)
                 if self.chat_id is not None:
                     self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                        f"Nothing moved for {render.escape(named)}, because {no}." if no else
                         f"Nothing moved for {render.escape(named)}: the event changed since the card, so I left "
                         "it as it is."))
         return True
@@ -2473,8 +2474,19 @@ class MailDates:
                         self.ledger.enqueue(chat_id=self.chat_id, kind="reply",
                                             text=render.fit(self._known_line(row, seen)), db=db)
                 continue
+            button = ("mail_dates_family", key)
+            no = site_guard.why_button(self.ledger, *button)
+            if no:
+                with self.ledger.tx() as db:
+                    self._move_state(key, "to_family", "skipped", db)
+                    db.execute("DELETE FROM meta WHERE key=?", (ADDING + key,))
+                    self.ledger.event("mail_date_device", {"day": row["day"]}, db=db)
+                    if self.chat_id is not None:
+                        self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                            f"Nothing was added for {render.escape(title(f))}, because {no}."))
+                continue
             start = self._start_at(row, f.day) if f.at else None
-            if self.to_family(title(f), f.day, start):
+            if self.to_family(title(f), f.day, start, button):
                 with self.ledger.tx() as db:
                     self._move_state(key, "to_family", "family", db)
                     db.execute("DELETE FROM meta WHERE key=?", (ADDING + key,))

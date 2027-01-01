@@ -88,6 +88,8 @@ def site_press_problem(press: dict) -> str:
     except ValueError:
         uid = None
     in_range = uid is not None and SITE_ID_MIN <= uid < SITE_ID_MAX
+    if press.get("device") and press.get("app") != SITE_APP:
+        return "Not taken: only a press from the site names a device."
     if press.get("app") == SITE_APP:
         if press.get("token"):
             return "Not taken: a press from the site carries no token."
@@ -1224,7 +1226,8 @@ def _handler(inbox: Inbox, wait_s: float):
                          change=_change(body.get("change")) if self.path == "/handover" else {},
                          undo=_undo_ref(body.get("undo")) if self.path == "/handover" else "",
                          press={k: str(body.get(k, "")) for k in
-                                ("id", "token", "app", "custom_id", "message_id")})
+                                ("id", "token", "app", "custom_id", "message_id")} | (
+                             {"device": body["device"]} if isinstance(body.get("device"), dict) else {}))
             if h.kind == "press":
                 return self._press(h)
             inbox.submit(h)

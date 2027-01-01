@@ -57,7 +57,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import approvals, caldav, choices, commands, effects, ical, policy, render, rules
+from . import approvals, caldav, choices, commands, effects, ical, policy, render, rules, site_guard
 from .canonical import canonical_hash
 from .ledger import TERMINAL, Ledger, iso
 
@@ -958,6 +958,10 @@ class FamilyAdd:
             return
         if blocked:
             self._refused(p, *blocked)
+            return
+        no = site_guard.why(self.ledger, p["id"])
+        if no:
+            self._refused(p, "device", f"Nothing changed, because {no}.")
             return
         uid = caldav.uid_for(p["id"])
         now = self.ledger.now()

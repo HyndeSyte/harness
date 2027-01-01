@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 from typing import Callable
 
-from . import choices, render, rules
+from . import choices, render, rules, site_guard
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
 from .ledger import Ledger, iso
 
@@ -163,6 +163,7 @@ def on_stopped_choice(ledger: Ledger, kind: str, job_id: str,
         return "I'm stopped again, so it waits. Its card comes back after you turn me back on."
     with ledger.tx() as db:
         ledger.transition(job_id, "received", db=db)
+        site_guard.carry(ledger, job_id, kind, job_id, db)
         ledger.event("stopped_redone", {"job": job_id}, db=db)
     return "Doing it now."
 

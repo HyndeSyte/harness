@@ -14,12 +14,24 @@ from test_discord_keeper import OWNER  # noqa: F401
 from test_plain_commands import (TZ, Morning, ask, at, change,  # noqa: F401
                                  nothing_he_shouldnt_see, plain_prompt)  # noqa: F401  (autouse)
 from test_handover_round14_taps import TOKEN, allow_loopback, post
+from test_site_words import Device, Discord
 from fake_caldav import no_network  # noqa: F401  (autouse)
 
 pytestmark = pytest.mark.cain_builds
 
 DENTIST = change("gmail", "add", "Dentist", dates="", start=at(15).isoformat(), end=at(16).isoformat())
 SITE_ID = 2 ** 52 + 12345
+PHONE = Device(0x1D0C5)                  # the device his site is on, as the link names it with each press
+
+
+def let_in(m, dev=PHONE, d=None):
+    """His thumbs up for changes from this device."""
+    if d is None:
+        d = Discord()
+        for name in ("send", "message", "reactors", "bot_id"):
+            setattr(m.d, name, getattr(d, name))
+    assert not m.c.site_taps.devices().cleared(dev.signed(), changes=True)
+    d.thumbs_up(OWNER)
 
 
 @pytest.fixture
@@ -27,14 +39,16 @@ def m(ledger, tmp_path, clock):
     m = Morning(ledger, tmp_path, clock)
     m.told = []
     m.c.handovers.answer = lambda callback, text: m.told.append((callback, text))
+    let_in(m)
     return m
 
 
-def site_press(m, label, uid=SITE_ID):
+def site_press(m, label, uid=SITE_ID, dev=PHONE):
     card = next(cid for cid in sorted(m.link.cards, reverse=True)
                 if any(c["label"] == label for r in m.link.cards[cid]["rows"] for c in r["components"]))
     custom = next(c["custom_id"] for r in m.link.cards[card]["rows"] for c in r["components"] if c["label"] == label)
-    return {"id": str(uid), "token": "", "app": "site", "custom_id": custom, "message_id": str(card)}
+    return {"id": str(uid), "token": "", "app": "site", "custom_id": custom, "message_id": str(card),
+            "device": {"id": dev.id, "key": dev.key, "label": "Chrome on Windows"}}
 
 
 def like_it(m, title, start, end, uid):

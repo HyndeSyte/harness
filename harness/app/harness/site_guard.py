@@ -2,6 +2,7 @@
 tap; this file says when that ends: his "Remove this device" under a line in Discord, or a pause once a device made LIMIT
 changes WITHIN an hour, which only his "Go on" in Discord ends. An answer to an invitation counts as a change: each one can
 send a mail. Both are read before a change starts and again right before each of its writes (calendar_change).
+An ordinary press from his site counts like a signed tap (site_press.py keeps whose it was, and counts it when he presses).
 A tap of his in Discord never comes from a device and is never held up here.
 
 In the ledger's meta, so a restart forgets nothing:
@@ -66,19 +67,59 @@ def mark(ledger, proposal: str, tap, press: int, db) -> None:
         {"device": tap.device, "press": press, "label": tap.label, "counts": True}), db)
 
 
+NOBODY = {"device": "", "label": None}     # what can't be read: a device that counts for nothing
+
+
 def _by(ledger, proposal: str) -> dict:
-    """The site tap that took this change, or {}."""
+    """The site tap or press that took this change, or {}: his tap in Discord, or none."""
     by = _json(ledger, f"site_change_by:{proposal}")
-    if not by:
-        return {} if by is None else {"device": "", "label": None}      # unreadable: a device that counts for nothing
-    took = ledger.db.execute("SELECT 1 FROM approvals WHERE proposal_id=? AND consumed_update_id=?",
-                             (proposal, by.get("press"))).fetchone()
-    return by if took else {}
+    if by == {}:
+        return NOBODY
+    took = [r[0] for r in ledger.db.execute("SELECT consumed_update_id FROM approvals WHERE proposal_id=? AND "
+                                            "consumed_update_id IS NOT NULL", (proposal,)).fetchall()]
+    if by and by.get("press") in took:
+        return by
+    if not took:                               # no card of its own: a button elsewhere set it going (carry)
+        job = ledger.db.execute("SELECT job_id FROM proposals WHERE id=?", (proposal,)).fetchone()
+        took = [ledger.get_meta(f"site_press_job:{job[0]}") if job else None]
+    return next((got for got in (_press(ledger, press) for press in took) if got), {})
+
+
+def _press(ledger, press) -> dict:
+    """Whose ordinary press this was, or {}: not one from his site. It was counted at the press, so not again here."""
+    raw = ledger.get_meta(f"site_press:{press}") if press else None
+    if raw is None:
+        return NOBODY if press and handover.SITE_ID_MIN <= int(press) < handover.SITE_ID_MAX else {}
+    try:
+        got = json.loads(raw.partition(" ")[2])
+        return {"device": str(got["device"]), "label": got.get("label"), "counts": False, "pressed": True}
+    except (ValueError, TypeError, KeyError):
+        return NOBODY
+
+
+def _pressed(ledger, kind: str, target: str):
+    """The tap that last used a button of this kind and target."""
+    r = ledger.db.execute("SELECT consumed_update_id FROM choices WHERE kind=? AND target=? AND consumed_update_id IS NOT "
+                          "NULL ORDER BY consumed_at DESC, rowid DESC LIMIT 1", (kind, target)).fetchone()
+    return r[0] if r else None
+
+
+def carry(ledger, job: str, kind: str, target: str, db) -> None:
+    """This job writes on his tap on that button, with no card of its own: whose press it was goes along."""
+    ledger.set_meta(f"site_press_job:{job}", str(_pressed(ledger, kind, target) or ""), db)
+
+
+def why_button(ledger, kind: str, target: str) -> str:
+    """`why` for what a button sets going that isn't a change of its own."""
+    return _why(ledger, _press(ledger, _pressed(ledger, kind, target)))
 
 
 def why(ledger, proposal: str) -> str:
     """Right before a write: why the device it came from can't change his calendar now, or ""."""
-    by = _by(ledger, proposal)
+    return _why(ledger, _by(ledger, proposal))
+
+
+def _why(ledger, by: dict) -> str:
     if not by:
         return ""
     if not _devices(ledger)._held(str(by.get("device")), changes=True):
@@ -89,13 +130,14 @@ def why(ledger, proposal: str) -> str:
 def before(ledger, proposal: str) -> str:
     """The same, before a change starts: this is where a device that has reached LIMIT stops."""
     by = _by(ledger, proposal)
-    return why(ledger, proposal) or (PAUSED if by and over(ledger, by["device"], by.get("label")) else "")
+    return why(ledger, proposal) or (PAUSED if by and not by.get("pressed") and over(
+        ledger, by["device"], by.get("label")) else "")
 
 
 def written(ledger, device: str) -> int:
     """How many changes from this device were written within the hour, and answers sent. One whose time is ahead of the
     clock counts too, so a clock set back takes none away."""
-    n = sum(1 for _ in _answers(ledger, device))
+    n = sum(1 for _ in _answers(ledger, device)) + sum(1 for _ in _presses(ledger, device))
     for r in ledger.db.execute(
             "SELECT c.proposal_id FROM calendar_changes c WHERE c.created_at>? AND ("
             "c.undo_state!='none' OR c.undo_json!='[]'"
@@ -114,6 +156,16 @@ def _answers(ledger, device: str):
         at, _, kept = r["value"].partition(" ")
         kept = json.loads(kept)
         if kept["tap"]["kind"] == "invitation" and kept["word"] == "sending" and kept.get("counts", True):
+            yield r["key"], at, kept
+
+
+def _presses(ledger, device: str):
+    """The same of its ordinary presses that could write."""
+    for r in ledger.db.execute("SELECT key, value FROM meta WHERE key>='site_press:' AND key<'site_press;' AND value>?", (
+            (ledger.now() - WITHIN).isoformat(),)).fetchall():
+        at, _, kept = r["value"].partition(" ")
+        kept = json.loads(kept)
+        if kept["device"] == device and kept["counts"]:
             yield r["key"], at, kept
 
 
@@ -233,10 +285,10 @@ class Guard:
                 by = _json(self.ledger, r["key"]) or {}
                 if by.get("device") == device:
                     self.ledger.set_meta(r["key"], json.dumps({**by, "counts": False}), db)
-            for key, at, kept in list(_answers(self.ledger, device)):
+            for key, at, kept in [*_answers(self.ledger, device), *_presses(self.ledger, device)]:
                 self.ledger.set_meta(key, f"{at} {json.dumps({**kept, 'counts': False})}", db)
             self._say(f"{_name(device, pause.get('label'))} can change your calendar and answer invitations again. What it was "
-                      "stopped at wasn't done, and is still open on your site. If a card there is gone, say the change once more.", db)
+                      "stopped at wasn't done. If its card is still open, its buttons work now. If not, say the change once more.", db)
 
     def _say(self, text: str, db=None) -> None:
         self.ledger.enqueue(chat_id=self.owner(), kind="alert", text=text, db=db)
