@@ -198,7 +198,9 @@ export class SiteActs {
       const was = this.load()[t.undoes!];
       return was?.did && was.k === t.k && this.d.now() - was.at <= UNDO_DAYS * 86_400_000 ? { op: { ...op, undoes: was.did } } : { end: "not" };
     }
-    if ((await actShown(shown)) !== t.shown) return { end: "changed" };
+    // His page may have it without its row: where another thing has that row too.
+    const { row: _, ...bare } = shown;
+    if (![await actShown(shown), await actShown(bare)].includes(t.shown)) return { end: "changed" };
     return { op: { ...op, ...(t.day ? { day: t.day } : {}), ...(t.pick ? { pick: t.pick } : {}) } };
   }
 
