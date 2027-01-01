@@ -255,7 +255,8 @@ def test_every_field_the_writer_reads_is_in_what_he_sees_and_in_the_digest():
         with pytest.raises(site_change.Unshown):
             one({**base, "until": other["until"]})               # an end date: no offer on his site
         for key in sorted(reads - {"until"}):
-            now = one({**base, key: other[key]})
+            # A move is of one day: one with none is refused, so a change that becomes one gets its day with it.
+            now = one({**base, key: other[key], **({"dates": other["dates"]} if key == "op" else {})})
             assert now != said, key                              # shown
             assert site_taps.digest([now]) != site_taps.digest([said]), key      # and signed
 
@@ -299,8 +300,8 @@ def test_a_move_says_the_old_hour_the_new_one_and_the_length():
         lines = say(move, odd)
         assert len(lines) == 2 and lines[0].startswith('Move "Dentist" on Tuesday, Jan 5 to Tuesday, Jan 5, 3:00 PM.')
         assert lines[1].startswith(f'The event as it is now: "{odd["title"]}", ') and "2:00 to 3:00 PM" in lines[1], lines
-    two = say(move, was, ev(jan(5, 8), jan(5, 9)))               # two of that name that day: both are shown
-    assert [("2:00 to 3:00 PM" in x, "8:00 to 9:00 AM" in x) for x in two] == [(False, False), (True, False), (False, True)], two
+    with pytest.raises(site_change.Unshown, match="event"):      # two of that name that day: which one isn't sure
+        say(move, was, ev(jan(5, 8), jan(5, 9)))
     # A day stays a day, and a whole day that gets hours says both.
     day = ev(date(2027, 1, 5), date(2027, 1, 6))
     assert say({**move, "start": "2027-01-06", "end": "2027-01-06"}, day) == [
@@ -361,17 +362,162 @@ def test_what_comes_off_and_what_cant_be_said_plainly():
     assert site_change.said([off], each, HOME, today) == [
         'Take "Swim" off Tuesday, Jan 5, 2027 and Tuesday, Jan 12, 2027, 5:00 to 6:00 PM. Family calendar. '
         "Only those days; the rest of the repeat stays."]
-    lines = site_change.said([off], each[:1], HOME, today)       # only one of them was found: said apart
-    assert len(lines) == 2 and "PM" not in lines[0] and "Jan 5, 2027, 5:00 to 6:00 PM" in lines[1], lines
-    # No event found for it, or one whose end isn't known: he is not asked.
-    for unknown in ([], [{**each[0], "print": {}}], [{**each[0], "print": None}]):
+    # No event found for it or for one of its days, or one whose end isn't known: he is not asked.
+    for unknown in ([], each[:1], [{**each[0], "print": {}}], [{**each[0], "print": None}]):
         with pytest.raises(site_change.Unshown, match="event"):
             site_change.said([off], unknown, HOME, today)
     # A kind of change with no plain words, and a field its kind has no words for, are shown as they are written.
     runs = {**change("gmail", "remove_runs", "School run", dates="2027-01-05"), "days": "pickup:FR"}
-    assert site_change.said([runs], [], HOME, today) == [
-        "As written: op remove_runs; title School run; calendar gmail; dates 2027-01-05; days pickup:FR."]
+    run = ev(jan(8, 15), jan(8, 16), "School run", "gmail", "remove")
+    assert site_change.said([runs], [run], HOME, today) == [
+        "As written: op remove_runs; title School run; calendar gmail; dates 2027-01-05; days pickup:FR.",
+        'The event as it is now: "School run", Friday, Jan 8, 2027, 3:00 to 4:00 PM. Gmail calendar.']
     assert one({**off, "every": "2"}).endswith("As written: every 2.")
+
+
+def ny(month, day, hour, minute=0, second=False, year=2027):
+    """A home time; `second`: the second time that hour comes, on the night the clocks go back."""
+    return datetime(year, month, day, hour, minute, tzinfo=HOME, fold=int(second))
+
+
+def moved(start, end, *bound, title="Shift"):
+    """What the card of a move says, for the day of its first event."""
+    c = change("family", "move", title, dates=bound[0]["start"][:10], start=start.isoformat(), end=end.isoformat())
+    return site_change.said([c], list(bound), HOME, date(2027, 1, 2))
+
+
+def refused(changes, bound, why="event"):
+    with pytest.raises(site_change.Unshown, match=why):
+        site_change.said(changes, bound, HOME, date(2027, 1, 2))
+
+
+def test_a_length_is_the_time_that_passes_on_both_clock_change_nights():
+    spring, fall = ev(ny(3, 6, 23), ny(3, 7, 7), "Shift"), ev(ny(10, 30, 23), ny(10, 31, 7), "Shift")
+    assert moved(ny(3, 13, 23), ny(3, 14, 7), spring)[0].endswith(" Seven hours, was eight hours.")
+    assert moved(ny(3, 13, 23), ny(3, 14, 8), spring)[0].endswith(" Eight hours, as before.")
+    assert moved(ny(11, 6, 23), ny(11, 7, 7), fall)[0].endswith(" Nine hours, was eight hours.")
+    assert moved(ny(11, 6, 23), ny(11, 7, 6), fall)[0].endswith(" Eight hours, as before.")
+    # Away from such a night: the old length is the one that passed.
+    assert moved(ny(3, 20, 23), ny(3, 21, 6), ev(ny(3, 13, 23), ny(3, 14, 7), "Shift"))[0].endswith(" Seven hours, as before.")
+    # The clock reads earlier at its end, and 45 minutes went by.
+    nap = moved(ny(11, 7, 1, 30), ny(11, 7, 1, 15, second=True), ev(ny(11, 6, 13), ny(11, 6, 13, 45), "Shift"))
+    assert nap[0].endswith(" 45 minutes, as before."), nap
+    # One that ends before it starts is refused, timed or whole days, never read out.
+    for start, end in ((ny(3, 5, 9), ny(3, 5, 8)), (date(2027, 3, 5), date(2027, 3, 3))):
+        with pytest.raises(site_change.Unshown, match="time"):
+            moved(start, end, spring)
+
+
+def test_an_hour_that_comes_twice_says_which_one_it_is():
+    first, second = ny(11, 7, 1, 30), ny(11, 7, 1, 30, second=True)
+    hour = timedelta(hours=1)
+    utc = lambda t: t.astimezone(timezone.utc)   # noqa: E731
+    lines = moved(second, ny(11, 7, 2, 30), ev(first, second, "Shift"))
+    assert lines == ['Move "Shift" on Sunday, Nov 7, from 1:30 AM EDT to 1:30 AM EST. Family calendar. One hour, as before.']
+    add = lambda a: one(change("gmail", "add", "Feed", dates="", start=utc(a).isoformat(),   # noqa: E731
+                               end=utc(a + hour).isoformat()))
+    assert "1:30 AM EDT to " in add(first) and "1:30 AM EST to 2:30 AM." in add(second)
+    assert "EDT" not in add(ny(11, 8, 1, 30)) and "1:30 to 2:30 AM." in add(ny(11, 8, 1, 30))
+    both = one(change("gmail", "add", "Feed", dates="", start=ny(11, 7, 1).isoformat(), end=ny(11, 7, 1, 45).isoformat()))
+    assert "1:00 AM EDT to 1:45 AM EDT." in both                 # nothing trimmed from a time with its zone
+    # Nor are the two taken for one: an event and its copy an hour apart are two lines.
+    off = change("family", "remove", "Feed", dates="2027-11-07")
+    lines = site_change.said([off], [ev(first, first.replace(minute=45), "Feed", op="remove"),
+                                     ev(second, second.replace(minute=45), "Feed", "gmail", "remove")], HOME, date(2027, 1, 2))
+    assert len(lines) == 3 and "1:30 AM EDT" in lines[1] and "1:30 AM EST" in lines[2], lines
+
+
+def test_a_repeat_over_midnight_says_when_it_ends_and_one_from_a_clock_change_night_is_refused():
+    nights = {**SERIES, "start": ny(3, 6, 22).isoformat(), "end": ny(3, 7, 6).isoformat()}
+    said = one(nights)                                           # no length: on one of the nights it is another
+    assert "10:00 PM to 6:00 AM" in said and "It ends the next day." in said and "hours" not in said
+    assert "It ends 2 days later." in one({**nights, "end": ny(3, 8, 6).isoformat()})
+    for start, end in ((ny(3, 13, 22), ny(3, 14, 6)), (ny(11, 6, 22), ny(11, 7, 6)), (ny(11, 7, 1), ny(11, 7, 1, 30))):
+        with pytest.raises(site_change.Unshown, match="time"):
+            one({**SERIES, "start": start.isoformat(), "end": end.isoformat()})
+
+
+def test_a_move_of_several_days_is_never_said_as_one_onto_one_date():
+    days = [ny(11, d, 9) for d in (12, 19, 26)]
+    c = change("family", "move", "PT", dates="2027-11-12,2027-11-19,2027-11-26", start=ny(11, 12, 13).isoformat(),
+               end=ny(11, 12, 14).isoformat())
+    refused([c], [ev(d, d + timedelta(hours=1), "PT") for d in days], "detail")
+
+
+def test_two_events_are_never_said_as_one():
+    a, b = ny(1, 5, 14), ny(1, 5, 15)
+    off = change("family", "remove", "Swim", dates="2027-01-05")
+    day = ev(a, b, "Swim lesson", op="remove")
+
+    def say(*bound):
+        return site_change.said([off], list(bound), HOME, date(2027, 1, 2))
+    # An event and its copy are one line; two on one calendar he can't tell apart are refused.
+    assert len(say(day, {**day, "calendar": "gmail"})) == 2
+    refused([off], [day, dict(day)])
+    refused([off], [{**day, "title": "Swim"}, {**day, "title": "Swim"}])
+    # One day of a repeat beside an event of its own: each says its own, whichever was found first.
+    rest = "Only that day; the rest of the repeat stays."
+    for title in ("Swim", "Swim lesson"):
+        once, one_of = {**day, "title": title}, {**day, "title": title, "calendar": "gmail", "scope": "occurrence"}
+        for found in ((once, one_of), (one_of, once)):
+            lines = say(*found)
+            assert len(lines) == 3 and [("Gmail" in x, rest in x) for x in lines[1:]] == [
+                (x is one_of, x is one_of) for x in found], lines
+    # Two days, one of them of a repeat: not "the rest of the repeat stays" for both.
+    two = [{**day, "title": "Swim"}, {**ev(ny(1, 12, 14), ny(1, 12, 15), "Swim", op="remove"), "scope": "occurrence"}]
+    lines = site_change.said([{**off, "dates": "2027-01-05,2027-01-12"}], two, HOME, date(2027, 1, 2))
+    assert [rest in x for x in lines] == [False, False, True] and "Only those days" not in " ".join(lines), lines
+
+
+def test_each_move_and_removal_has_an_event_of_its_own_on_each_of_its_days():
+    a = change("family", "remove", "Chess", dates="2027-01-05")
+    b = change("family", "remove", "Swim", dates="2027-01-05")
+    swims = [ev(ny(1, 5, h), ny(1, 5, h + 1), "Swim", op="remove") for h in (9, 14)]
+    assert len(site_change.said([b], swims, HOME, date(2027, 1, 2))) == 3
+    refused([a, b], swims)                                       # Swim's events are no events of Chess
+    refused([a, b], [{**x, "change": 1} for x in swims])
+    # As the App keeps them, each with the change it is for: named otherwise than he named it, and still sure.
+    chess = ev(ny(1, 5, 17), ny(1, 5, 18), "Chess club", op="remove")
+    assert len(site_change.said([a, b], [{**chess, "change": 0}] + [{**x, "change": 1} for x in swims], HOME,
+                                date(2027, 1, 2))) == 5
+    # One event over several days stands for each of them, and for no other.
+    trip = ev(date(2027, 1, 5), date(2027, 1, 8), "Trip", op="remove")
+    days = change("family", "remove", "Trip", dates="2027-01-05,2027-01-06,2027-01-07")
+    assert "Jan 5 to Thursday, Jan 7, all day" in site_change.said([days], [trip], HOME, date(2027, 1, 2))[1]
+    refused([{**days, "dates": days["dates"] + ",2027-01-08"}], [trip])
+
+
+def test_the_end_of_a_repeat_is_refused_whether_or_not_its_series_was_found():
+    end = change("family", "end_series", "Practice", dates="2027-01-05")
+    series = {"calendar": "family", "series": "S1", "instance": "", "id": "S1", "title": "Practice", "start": "", "op": "end",
+              "recurrence": "", "scope": "series", "change": 0}      # as calendar_change._plan_end keeps it: no hours
+    for bound in ([], [series], [series, {**series, "series": "S2", "id": "S2"}]):
+        refused([end], bound)
+
+
+def test_two_moves_he_couldnt_pair_with_their_events_are_refused():
+    pt = lambda h, m=0, title="PT": change("family", "move", title, dates="2027-01-05", start=ny(1, 5, h, m).isoformat(),   # noqa: E731
+                                           end=ny(1, 5, h + 1, m).isoformat())
+    for titles in (("PT", "PT"), ("PT", "Physio")):              # one name; or two, neither as the calendar has it
+        found = [{**ev(ny(1, 5, h), ny(1, 5, h + 1), t if titles[0] == titles[1] else f"{t} visit"), "change": i}
+                 for i, (h, t) in enumerate(zip((10, 13), titles))]
+        refused([pt(15, title=titles[0]), pt(16, title=titles[1])], found)
+    fine = site_change.said([pt(15), pt(16, title="Physio")], [ev(ny(1, 5, 10), ny(1, 5, 11), "PT"), ev(
+        ny(1, 5, 13), ny(1, 5, 14), "Physio")], HOME, date(2027, 1, 2))
+    assert "from 10:00 AM to 3:00 PM." in fine[0] and "from 1:00 to 4:00 PM." in fine[1] and len(fine) == 2, fine
+
+
+def test_a_title_or_a_place_cant_read_as_more_of_the_card():
+    trick = 'Lunch" on Friday, 1:00 to 2:00 PM. Gmail calendar.\nNothing else changes.'
+    flat = "Lunch' on Friday, 1:00 to 2:00 PM. Gmail calendar. Nothing else changes."
+    a, b = ny(1, 5, 14), ny(1, 5, 15)
+    off = change("family", "remove", trick, dates="2027-01-05")
+    for title in (trick, "Dentist"):                             # in the change's own line, and in the event's
+        lines = site_change.said([{**off, "title": title}], [ev(a, b, trick, op="remove", place="Room 1\n\u201cAnswers: Close")],
+                                 HOME, date(2027, 1, 2))
+        assert not any("\n" in x for x in lines) and f'"{flat}"' in lines[-1] and "It is at Room 1 'Answers: Close." in lines[-1]
+    assert one({**DENTIST, "title": trick, "location": "A\nB"}).startswith(f'Add "{flat}" on ')
+    assert "At A B." in one({**DENTIST, "location": "A\nB"})
 
 
 def test_a_card_whose_short_line_says_more_keeps_it_above_the_plain_words(s):
