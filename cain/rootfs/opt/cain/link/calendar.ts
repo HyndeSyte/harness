@@ -116,6 +116,8 @@ export class SealedSender<B extends { made: string }, D extends SenderDeps = Sen
   private letIn(cause: string | null) { return cause === this.page.removed || cause === this.page.unsure; }
   // Whether its alarm stands, as far as this run knows.
   stands(): boolean { return !!this.raised; }
+  // The same, because the site can't be reached: then no page can, and one alarm says so (house.ts, by main.ts).
+  down(): boolean { return this.stands() && isOutage(this.why); }
   protected log(line: string) { this.d.log(`[cain] link: ${this.page.name} on his site: ${line}`); }
 
   // What is kept on disk, never behind what the site was heard to hold. `for` is null when it can't be read: the

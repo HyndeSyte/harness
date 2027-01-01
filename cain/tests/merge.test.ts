@@ -667,7 +667,7 @@ describe("seventeenth review: the Windows gate reads every run and every attempt
       const r = await gateReport(d, REPO, H1);
       expect([status, w, r.decision]).toEqual([status, w, "hold"]);
       expect(r.why).toContain("rate limit");
-      expect(await headChecks(d, REPO, H1)).toBeNull();                         // the landing and the Ship card wait on it too
+      expect(await headChecks(d, REPO, H1)).toEqual({ limit: expect.stringContaining("read limit is spent") });   // the landing and the Ship card wait on it too
     }
     // A limited page on the second page of a listing that is otherwise whole: hold.
     const two = { api: async (p: string) => p.includes("check_name=pcjobs-windows") && p.endsWith("page=2") ? { status: 429, body: null }
