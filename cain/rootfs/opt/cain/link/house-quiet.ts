@@ -16,13 +16,14 @@
 // - Nothing here holds or says a reading, a name or a key.
 import { isMoment, momentOf } from "../surface/shared/calendar";
 import { NONE } from "./house";
-import { REFUSED_GAP_MS, type Stray } from "./house-in";
+import { REFUSED_GAP_MS, REFUSED_MS, type Stray } from "./house-in";
 
 export const QUIET_ALARM_MS = 60 * 60_000;
 export const LISTEN_MS = 30 * 60_000;
 export const STEP_MS = 5 * 60_000;
 const MOST_MS = QUIET_ALARM_MS + STEP_MS;
 const WRONG: Record<Stray["what"], string> = { refused: "what your home sends is refused", path: "they go to a wrong path", address: "they come from a wrong address" };
+const SHUT = "Cain's App can't take any right now";
 export const quietLine = (cause: string) => `The App has taken no readings of his home ${cause}. It tells him that itself, and again when they are back. If he asks, that is why his site shows none as now.`;
 
 export interface QuietDeps {
@@ -44,7 +45,8 @@ export class HouseQuiet {
   private before = 0;                              // how long earlier runs had waited for it
   private kept: number | null = null;              // how much of both the note has; null: the note is still to be written
   private told = false;                            // raised in this run
-  private named = false;                           // and with its cause: one raised without is told once more when that is known (notice.sh sends no push then)
+  private sure = false;                            // and with an established cause: one raised with a guess is told once more when there is one (notice.sh sends no push then)
+  private shut: number | null = null;              // since when the way in isn't open, by the steady clock
   private ends = false;                            // one was taken, and the alarm's end isn't said yet
   private said = new Set<string>();
   constructor(private d: QuietDeps) {
@@ -81,19 +83,20 @@ export class HouseQuiet {
   look(ready: boolean, strays: readonly Stray[]): void {
     this.keep();
     try {
-      if (this.ends) { this.d.clearAlarm(); this.ends = this.told = this.named = false; }
+      if (this.ends) { this.d.clearAlarm(); this.ends = this.told = this.sure = false; }
       const now = this.d.now(), t = this.d.steady(), up = this.waited();
-      if (this.named || !this.setUp || (t - this.on < STEP_MS && up < MOST_MS) || up < LISTEN_MS) return;
+      this.shut = ready ? null : this.shut ?? t;
+      if (this.sure || !this.setUp || (t - this.on < STEP_MS && up < MOST_MS) || up < LISTEN_MS) return;
       if (up < QUIET_ALARM_MS && (this.fed || this.at === null || now - this.at < QUIET_ALARM_MS)) return;
-      // What Home Assistant itself still sends steadily is the cause. Any other stray is only one more that can be: what comes from
-      // another address says nothing of Home Assistant. Until a run had the time to tell, it says what it saw, two at most: notice.sh cuts at 160.
-      const words = (l: readonly Stray[]) => l.map((s) => WRONG[s.what]), own = strays.filter((s) => s.what !== "address");
-      const sure = words(own.filter((s) => s.steady !== null && t - s.steady <= REFUSED_GAP_MS)), known = !ready || sure.length > 0 || t - this.on >= (own.length ? LISTEN_MS : STEP_MS);
-      if (this.told && !known) return;
-      const why = sure.length ? sure : ["Home Assistant is off", "its automation is off", ...words(strays.filter((s) => s.what !== "refused"))];
-      const cause = !ready ? "Cain's App can't take any right now" : known ? `Possible causes: ${why.join("; ")}` : ["Cain's App has just restarted, so the cause isn't known yet", ...words(strays.slice(0, 2))].join("; ");
-      this.d.alarm(`${this.since(now)}. ${cause}`);
-      this.told = true; this.named = known;
+      // Established is only what goes on steadily: what Home Assistant itself sends and is not taken, or a way in that was shut all along.
+      // All else is a guess, whatever the time: what was seen, two at most (notice.sh cuts at 160), and what sends nothing.
+      // notice.sh tells the two apart by their first words, and lets an established cause take a guess's place once.
+      const words = (l: readonly Stray[]) => l.map((s) => WRONG[s.what]), all = this.shut !== null && t - this.shut >= REFUSED_MS && this.shut - this.on <= REFUSED_GAP_MS;
+      const sure = all ? [SHUT] : words(strays.filter((s) => s.what !== "address" && s.steady !== null && t - s.steady <= REFUSED_GAP_MS));
+      if (this.told && !sure.length) return;
+      const seen = [...(ready ? [] : [SHUT]), ...words(strays)].slice(0, 2), first = seen.filter((w) => w === SHUT || w === WRONG.refused);
+      this.d.alarm(`${this.since(now)}. ${sure.length ? `The cause: ${sure.join("; ")}` : `Possible causes: ${[...first, "Home Assistant is off", "its automation is off", ...seen.filter((w) => !first.includes(w))].join("; ")}`}`);
+      this.told = true; this.sure = sure.length > 0;
       if (up > QUIET_ALARM_MS) { this.before -= up - QUIET_ALARM_MS; this.kept = null; this.keep(); }   // the next run has its own first minutes again
     } catch { this.once("couldn't say that his home's readings stopped, or are back. It is tried again each minute"); }
   }

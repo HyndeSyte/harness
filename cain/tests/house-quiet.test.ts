@@ -10,7 +10,7 @@ import { HouseQuiet, LISTEN_MS, QUIET_ALARM_MS, quietLine, STEP_MS } from "../ro
 const NOW = Date.parse("2027-01-05T19:05:00Z"), MIN = 60_000, KEY = "k".repeat(43), SINCE = "since Jan 5, 2:05\u202fPM".replace(/\s/g, " ");
 interface Send { key?: string; path?: string; ip?: string; method?: string }
 const iso = (t: number) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
-const OFF = "Home Assistant is off; its automation is off";
+const OFF = "Home Assistant is off; its automation is off", REFUSED = "what your home sends is refused", bad = { key: "x".repeat(43) };
 
 // One App after another over the same note on disk. `up` moves time while it runs, `down` while it doesn't.
 function home(note?: string) {
@@ -33,7 +33,7 @@ test("an hour with no post taken is told once, with since when, and only the nex
   const x = home(); await x.post(); await x.up(59); expect(x.news()).toEqual(["back"]);   // one from before a start would end here
   await x.up(1); expect(x.news()).toEqual([`${SINCE}. Possible causes: ${OFF}`]);
   await x.up(3 * 24 * 60); expect(x.news()).toEqual([]);
-  await x.up(60, { key: "x".repeat(43) }); await x.up(60, { path: "/" }); expect(x.news()).toEqual([]);
+  await x.up(60, bad); await x.up(60, { path: "/" }); expect(x.news()).toEqual([`${SINCE}. The cause: ${REFUSED}`]);   // once it is established
   await x.post(); await x.up(1); expect(x.news()).toEqual(["back"]);
   await x.up(60, {}); expect(x.news()).toEqual([]);
 });
@@ -63,12 +63,12 @@ test("restarts every 20 minutes, every 6, or every 4 or 2, still raise it, and w
   for (const each of [20, 6, 4, 2]) for (const note of [undefined, "zebra"]) {
     const x = home(note); if (!note) await x.post();
     let n = 0; for (; n < 40 && !x.s.said.some((l) => l !== "back"); n++) { await x.up(each); x.down(2); }
-    expect(x.news().at(-1)).toBe(`${note ? "for over an hour" : SINCE}. ${each < 5 ? "Cain's App has just restarted, so the cause isn't known yet" : `Possible causes: ${OFF}`}`);
+    expect(x.news().at(-1)).toBe(`${note ? "for over an hour" : SINCE}. Possible causes: ${OFF}`);
     expect(n * (each + 2)).toBeLessThanOrEqual(each < 5 ? 140 : 120);
   }
   // Each post refused, in runs too short to tell.
-  const x = home(); await x.post(); for (let n = 0; n < 40 && !x.s.said.some((l) => l !== "back"); n++) { await x.up(4, { key: "x".repeat(43) }); x.down(2); }
-  expect(x.news().at(-1)).toBe(`${SINCE}. Cain's App has just restarted, so the cause isn't known yet; what your home sends is refused`);
+  const x = home(); await x.post(); for (let n = 0; n < 40 && !x.s.said.some((l) => l !== "back"); n++) { await x.up(4, bad); x.down(2); }
+  expect(x.news().at(-1)).toBe(`${SINCE}. Possible causes: ${REFUSED}; ${OFF}`);
 });
 
 test("a note that can't be read at the start is no missing one: it is read again, never written over, and its silence goes on", async () => {
@@ -105,26 +105,34 @@ test("the note is written with each post and at most twelve times more in a sile
 test("the causes: refused, or a wrong path, while that is all that comes, a wrong address or a path that came once beside the others, or the App's own way in", async () => {
   const x = home(), causes = () => x.news().at(-1)?.split(". ")[1];
   await x.post({ path: "/" }); await x.post(); await x.up(60); expect(causes()).toBe(`Possible causes: ${OFF}`);
-  await x.post(); await x.up(60, { path: "/other" }); expect(causes()).toBe("Possible causes: they go to a wrong path");
+  await x.post(); await x.up(60, { path: "/other" }); expect(causes()).toBe("The cause: they go to a wrong path");
   await x.post(); await x.up(60, { ip: "192.0.2.7" }); expect(causes()).toBe(`Possible causes: ${OFF}; they come from a wrong address`)   /* Home Assistant itself is silent */;
   await x.post(); await x.up(30, { path: "/other" }); await x.up(30); expect(causes()).toBe(`Possible causes: ${OFF}; they go to a wrong path`);
   await x.post(); await x.up(60, { path: "/other", method: "GET" }); expect(causes()).toBe(`Possible causes: ${OFF}`);   // no post at all
-  await x.post(); await x.up(5); await x.up(55, { key: "x".repeat(43) }); expect(causes()).toBe("Possible causes: what your home sends is refused");
+  await x.post(); await x.up(5); await x.up(55, { key: "x".repeat(43) }); expect(causes()).toBe(`The cause: ${REFUSED}`);
   // Refused, then a silence, then one stray refused post: that is silence, not a stream of refused ones.
-  await x.post(); await x.up(5); await x.up(25, { key: "x".repeat(43) }); await x.up(29); await x.post({ key: "x".repeat(43) }); await x.up(1); expect(causes()).toBe(`Possible causes: ${OFF}`);
-  await x.post(); await x.up(1); x.s.open = false; x.down(60); await x.up(30); expect(causes()).toBe("Cain's App can't take any right now");
+  await x.post(); await x.up(5); await x.up(25, { key: "x".repeat(43) }); await x.up(29); await x.post(bad); await x.up(1); expect(causes()).toBe(`Possible causes: ${REFUSED}; ${OFF}`);
+  await x.post(); await x.up(1); x.s.open = false; x.down(60); await x.up(30); expect(causes()).toBe("The cause: Cain's App can't take any right now");
+  // Shut for a moment only, it is one of those that can be.
+  x.s.open = true; x.down(1); await x.post(); await x.up(1); x.news(); await x.up(58); x.s.open = false; x.down(1); await x.up(6); expect(causes()).toBe(`Possible causes: Cain's App can't take any right now; ${OFF}`);
 });
 
-test("raised before its cause can be known it says what came so far, and the cause once after, over restarts that go on too", async () => {
-  const EARLY = `${SINCE}. Cain's App has just restarted, so the cause isn't known yet`, bad = { key: "x".repeat(43) }, REFUSED = "what your home sends is refused";
-  // Runs of 4 minutes say it after an hour and five minutes of them, and the last of those goes on.
-  const late = async (send?: Send) => { const x = home(); await x.post(); await x.up(1); x.news(); for (let i = 0; i < 40 && !x.s.said.length; i++) { x.down(2); await x.up(4, send); } return x; };
-  const a = await late(); expect(a.news()).toEqual([EARLY]); await a.up(600); expect(a.news()).toEqual([`${SINCE}. Possible causes: ${OFF}`]);
-  const b = await late(bad); expect(b.news()).toEqual([`${EARLY}; ${REFUSED}`]);
-  await b.up(600, bad); expect(b.news()).toEqual([`${SINCE}. Possible causes: ${REFUSED}`]);
-  await b.post(); await b.up(60); b.news(); await b.up(60); expect(b.news()).toEqual([]);
+test("a guess is told with what was seen, and an established cause once after it, never the other way, over restarts too", async () => {
+  const guess = (seen = "") => `${SINCE}. Possible causes: ${seen}${OFF}`, cause = `${SINCE}. The cause: ${REFUSED}`;
+  // Refusals that start 5 minutes or half an hour after the last one taken, 20 minutes before the alarm, or not long enough before it.
+  for (const [quiet, first] of [[5, cause], [30, cause], [50, guess(`${REFUSED}; `)], [61, guess()]] as const) {
+    const x = home(); await x.post(); await x.up(1); x.news(); await x.up(quiet - 1); await x.up(300, bad);
+    expect([quiet, x.news()]).toEqual([quiet, first === cause ? [cause] : [first, cause]]);
+  }
+  // One each 15 minutes is no stream: refused stays one of those that can be, first, and is never said for sure.
+  const x = home(); await x.post(); await x.up(1); x.news();
+  for (let i = 0; i < 12; i++) { await x.up(15); await x.post(bad); } expect(x.news()).toEqual([guess(`${REFUSED}; `)]);
+  await x.up(60, bad); expect(x.news()).toEqual([cause]); await x.up(60); await x.up(60, { path: "/" }); expect(x.news()).toEqual([]);
+  // A restart between: the guess is raised again, which notice.sh says no second time, and then the cause.
+  const y = home(); await y.post(); await y.up(1); y.news(); await y.up(60); y.down(2); await y.up(6); expect(y.news()).toEqual([guess(), guess()]); await y.up(30, bad); expect(y.news()).toEqual([cause]);
+  await y.post(); await y.up(60); expect(y.news()).toEqual(["back", expect.stringContaining("Possible causes: ")]);
   // Over before its cause was known: only its end is left.
-  const c = await late(); c.news(); await c.post(); await c.up(30); expect(c.news()).toEqual(["back"]);
+  const c = home(); await c.post(); await c.up(61); c.news(); await c.post(); await c.up(30); expect(c.news()).toEqual(["back"]);
 });
 
 test("a note that can't be read counts from this start; a clock set back neither hides a silence nor makes one", async () => {
@@ -145,7 +153,7 @@ test("the App: wired once, looked at even when the page couldn't be set up, and 
   const did: unknown[] = []; houseTick(undefined, () => { throw new Error("zebra"); }, () => 0, () => {}, { look: (...a) => void did.push(a) })(); expect(did).toEqual([[false, []]]);
   expect([QUIET_ALARM_MS, LISTEN_MS, STEP_MS]).toEqual([60 * MIN, 30 * MIN, 5 * MIN]);
   // notice.sh keeps 160 letters of a cause.
-  const longest = `since Dec 25, 12:05 PM. Possible causes: ${OFF}; they go to a wrong path; they come from a wrong address`; expect(longest.length).toBeLessThan(160);
+  const longest = `since Dec 25, 12:05 PM. Possible causes: Cain's App can't take any right now; ${OFF}; they come from a wrong address`; expect(longest.length).toBeLessThan(160);
   const text = Bun.spawnSync(["bash", join(import.meta.dir, "../rootfs/opt/cain/notice.sh"), "text", "site-quiet", longest]).stdout.toString();
   expect(text).toBe(`Your home's readings have stopped coming\nYour site has had none ${longest}. Only the readings stop: the rest of your site goes on, and the earlier ones stay on it. You hear when they are back.\n`);
   expect(quietLine("since then")).toStartWith("The App has taken no readings of his home since then.");
