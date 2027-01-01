@@ -1,7 +1,7 @@
 // The two keys this browser may keep for answering: the one in use, and a new one waiting for his Add it tap. planOf says
 // what to do about the new one on each board, and carry does it. On his list: it takes the other's place. Refused or
-// expired: it goes. Sent, and no word: it goes once home can have no card up for it: one is taken within 10 minutes of
-// its signed time, and is up for 30. Not sent yet: it stays, and is posted again.
+// expired: it goes. No word: it goes once home can have no card up for it, sent or not, by
+// home's own times: one is taken within 10 minutes of its signed time, and is up for 30.
 import { ENROLL_OPEN_MS, ENROLL_TAKE_MS } from "./answers";
 import type { StoredDevice, deviceStore } from "./device";
 import type { Board } from "./snapshot";
@@ -17,8 +17,8 @@ type Home = Pick<Board, "madeAt" | "devices" | "enrolling" | "answers">;
 export const unsent = (d: StoredDevice, sent: string | null) => !!d.enroll && sent !== d.id;
 const on = (d: Slot, home?: Home) => !!d && !!home?.devices?.some((x) => x.id === d.id);
 
-// seen: the last id this browser saw on his list. sent: the last one the site took.
-export function planOf({ device, next }: Slots, home: Home | undefined, seen: string | null, sent: string | null) {
+// seen: the last id this browser saw on his list.
+export function planOf({ device, next }: Slots, home: Home | undefined, seen: string | null) {
   const own = on(device, home);
   const listed = on(next, home);
   const removed = !!device && !own && !listed && !!home?.devices && seen === device.id;
@@ -27,7 +27,7 @@ export function planOf({ device, next }: Slots, home: Home | undefined, seen: st
   const alone = bare && !listed ? (next ?? null) : null;
   const phase: "loading" | "none" | "waiting" | "ready" = own || listed ? "ready" : device === undefined || (bare && next === undefined) ? "loading" : bare && !alone ? "none" : "waiting";
   const word = next ? home?.answers?.find((r) => r.nonce === next.nonce && r.state !== "applied") : undefined;
-  const late = !!next && !unsent(next, sent) && own && home!.enrolling?.id !== next.id && Date.parse(home!.madeAt) - Date.parse(next.made) >= ENROLL_TAKE_MS + ENROLL_OPEN_MS;
+  const late = !!next && own && home!.enrolling?.id !== next.id && Date.parse(home!.madeAt) - Math.max(Date.parse(next.made), Date.parse(next.home ?? next.made)) >= ENROLL_TAKE_MS + ENROLL_OPEN_MS;
   const todo: "read" | "take" | "drop" | null = device === undefined || next === undefined ? "read" : listed ? "take" : word || late ? "drop" : null;
   return { use: (!own && listed ? next : device) ?? null, removed, alone, phase, word, todo };
 }

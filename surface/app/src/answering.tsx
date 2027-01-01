@@ -72,18 +72,19 @@ export interface Answering {
   prove: (() => Promise<boolean>) | null; // asks for this device's passkey, to open the lock (lock.ts). null: it has none
   slow: (() => void) | null; // this device's keys didn't come in time: what is private stays shut, and this reads them again
   lock: Holder | null; // whose lock it is, and whether this device has one at all. null: no passkey here, or taken off his list
-  vague: boolean; // a set-up waits whose browser didn't say where it saved the key
-  move: Move | null; // a new set-up of this computer, whose key isn't on it. null: nothing to say
+  vague?: boolean; // the browser didn't say where it saved the key that waits
+  move?: Move | null; // a key to make on this computer, or that waits
 }
 export interface Move {
   step: "offer" | "busy" | "waiting";
-  code: string | null; // as its card in Discord shows, while home holds it
-  key?: string; // what answers on this computer, if it has a name we know
+  code: string | null; // while home holds it
+  key?: string; // what answers here, if it has a name we know
   error: string | null;
-  told: { line: string; again: boolean } | null; // how it ended, or that his list has the old one too
+  unsent: boolean;
+  told: { line: string; again: boolean; had?: string | null } | null; // how it ended, or that the old one is listed too
   go: () => void;
   no: () => void; // keep using the phone, or keep both
-  left: () => void; // the page that said it
+  left: () => void; // he left the page
 }
 
 const noop = () => {};
@@ -103,8 +104,6 @@ export const ANSWERING_OFF: Answering = {
   prove: null,
   slow: null,
   lock: null,
-  vague: false,
-  move: null,
 };
 export const AnsweringContext = createContext<Answering>(ANSWERING_OFF);
 export const useAnswering = () => useContext(AnsweringContext);
@@ -142,9 +141,10 @@ const ELSEWHERE = (key: string | undefined, can: boolean) =>
       ? `Try again and ${key ? `choose ${key}, not your phone` : "save it on this computer, not on your phone"}.`
       : `${key ? `${key} isn't set up here` : "This computer can't check that it's you"}, so answer in Discord instead. You can delete the unused key from your phone.`
   }`;
-const canHere = async (env: WebEnv) => (await env.builtIn?.().catch(() => true)) ?? true;
+const builtIn = async () => (await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable?.()) === true;
+const canHere = (env: WebEnv) => (env.builtIn ?? builtIn)().catch(() => true);
 // What the card that removes a device names it by (home's link/core.ts deviceTag).
-const tagOf = (id: string, all: { id: string }[]) => (all.some((d) => d.id !== id && d.id.slice(0, 8) === id.slice(0, 8)) ? id : id.slice(0, 8));
+const tagOf = (id: string, all: { id: string }[]) => (all.filter((d) => d.id.startsWith(id.slice(0, 8))).length > 1 ? id : id.slice(0, 8));
 const SETUP_FAILED: Record<Exclude<SetUpError["failure"], "elsewhere">, string> = {
   cancelled: "Set-up was cancelled. Tap Set up this device to try again.",
   nopasskey: "This browser can't make a passkey here. Answer in Discord instead.",
@@ -167,13 +167,12 @@ export interface WebEnv {
     save: (d: StoredDevice, from: string | null) => Promise<StoredDevice | null | void>;
     clear: (id: string | null, back?: StoredDevice | null) => Promise<void>;
     addBox?: (d: StoredDevice) => Promise<StoredDevice | null>;
-    posted?: (id: string) => Promise<unknown>; // the site has its enrollment (device.ts dropEnroll)
     // The calendar's sealed parcel where a service worker can read it (device.ts keepCalendar, dropCalendar).
     keep?: (c: Parameters<typeof keepCalendar>[1]) => Promise<unknown>;
     drop?: (but?: string) => Promise<unknown>;
     next?: ReturnType<typeof deviceStore>["next"]; // none: no offer
   };
-  builtIn?: () => Promise<boolean>; // it can check him itself. none: it can
+  builtIn?: () => Promise<boolean>; // it can check him itself
   ua: string;
   touchPoints: number;
   standalone: boolean;
@@ -191,8 +190,7 @@ function webEnv(): WebEnv | null {
     try {
       ls = w.localStorage;
     } catch {}
-    const builtIn = async () => (await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable?.()) === true;
-    return { credentials: navigator.credentials, store: deviceStore(indexedDB), builtIn, ua: nav.userAgent, touchPoints: nav.maxTouchPoints ?? 0, standalone, ls };
+    return { credentials: navigator.credentials, store: deviceStore(indexedDB), ua: nav.userAgent, touchPoints: nav.maxTouchPoints ?? 0, standalone, ls };
   } catch {
     return null;
   }
@@ -236,25 +234,25 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const deviceRef = useRef<StoredDevice | null>(null);
   const boardRef = useRef<Board | undefined>(undefined);
   const [offer, setOffer] = useState(() => get(env.ls, MOVE));
-  const said = useRef(offer); // for a browser that won't keep it: it holds while this tab is open
+  const said = useRef(offer); // for a browser that won't keep it
   const mark = useCallback((v: string | null) => (put(env.ls, MOVE, v), setOffer((said.current = v))), [env]);
   const marked = useCallback(() => get(env.ls, MOVE) ?? said.current, [env]);
   const [oldId, setOldId] = useState(() => get(env.ls, OLD));
   const setOld = useCallback((v: string | null) => (put(env.ls, OLD, v), setOldId(v)), [env]);
 
-  // Both places as stored now. What this tab did meanwhile is newer.
+  // As stored now. What this tab did meanwhile is newer.
   const read = useCallback(async () => {
     const was = held.current;
     const sent = marked() === "sent";
     const now = found(was, await readSlots(env.store), boardRef.current);
     if (now.device === undefined || now.next === undefined) setSlow(true);
-    // One set up before talking on the site gets its box key now (device.ts withBox). Without it only sealed sending is off.
+    // One set up before talking on the site gets its box key now (device.ts withBox).
     const d = now.device;
     if (d && !d.box) now.device = (await (env.store.addBox?.(d) ?? Promise.resolve(null)).catch(() => null)) ?? d;
     if (now.device) moveFloor(env.ls, now.device.id);
     if (held.current !== was) return;
     hold(now);
-    // "sent" with none there: its end was broken off. Offered again if the one before it is still in use.
+    // "sent" with none there: its end was broken off.
     if (sent && now.next === null && now.device !== undefined && marked() === "sent") mark(now.device?.id === get(env.ls, HAD) && isComputer(env.ua, env.touchPoints) ? "offer" : null);
   }, [env, hold, mark, marked]);
   useEffect(() => {
@@ -262,10 +260,11 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     void read();
     return () => clearTimeout(limit);
   }, [read, tries]);
-  // Another tab did something: what is stored counts.
+  // Another tab did something.
   useEffect(() => {
     const told = (e: StorageEvent) => {
-      if (![MOVE, OLD, HAD].includes(e.key!)) return;
+      if (![MOVE, OLD, HAD, SENT].includes(e.key!)) return;
+      setSent(get(env.ls, SENT));
       setOffer((said.current = get(env.ls, MOVE)));
       setOldId(get(env.ls, OLD));
       setFlags((f) => ({ ...f, had: get(env.ls, HAD) }));
@@ -290,7 +289,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const devices = board?.devices;
   const [sent, setSent] = useState(() => get(env.ls, SENT));
   const { next } = slots;
-  const plan = planOf(slots, board, flags.seen, sent);
+  const plan = planOf(slots, board, flags.seen);
   const { use: device, removed, alone, word, todo } = plan;
   deviceRef.current = device;
   boardRef.current = board;
@@ -303,16 +302,16 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     if (enrolled && flags.computer !== called) flag(COMPUTER, called);
   }, [enrolled, device, flags.seen, flags.computer, called, flag]);
 
-  const phase: Phase = busy === "here" && plan.phase !== "loading" ? "busy" : plan.phase;
+  const loaded = plan.phase !== "loading";
+  const phase: Phase = loaded && busy === "here" ? "busy" : plan.phase;
   const note = phase !== "none" ? null : removed ? "removed" : flags.had ? "lost" : null;
-  const went = useCallback((id: string) => (setSent(id), void env.store.posted?.(id)), [env]);
-  // The set-up that waits on home: this device's own, or the new one.
+  // The set-up that waits on home.
   const asked = phase === "waiting" && !alone ? device : next;
   const stands = asked ? enrollmentOf(asked, board?.enrolling, ownSeen === asked.id, now, unsent(asked, sent)) : null;
   const enrollment = phase === "waiting" ? stands : null;
   useEffect(() => {
-    if (stands === "yours" && asked) (setOwnSeen(asked.id), went(asked.id));
-  }, [stands, asked, went]);
+    if (stands === "yours" && asked) (setOwnSeen(asked.id), setSent(asked.id));
+  }, [stands, asked]);
   useEffect(() => put(env.ls, SENT, sent), [env, sent]);
   // The same signed enrollment again until the site has it or home names it: home takes one id once.
   const resend = stands === "unsure" || (asked && asked === next && unsent(asked, sent)) ? asked : null;
@@ -323,14 +322,14 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       const s = await readSlots(env.store);
       if (![s.device?.id, s.next?.id].includes(resend.id)) return void read();
       const p = await postEnvelope(DEVICES_PATH, resend.enroll!);
-      if (live && p.ok) went(resend.id);
+      if (live && p.ok) setSent(resend.id);
     };
     const t = setInterval(again, ENROLL_AGAIN_MS);
     return () => {
       live = false;
       clearInterval(t);
     };
-  }, [env, resend, went, read]);
+  }, [env, resend, read]);
   const fast = hurry(pending, board?.answers, now) || (!!asked && now.getTime() - Date.parse(asked.made) < FAST_FOR_MS);
   useEffect(() => {
     if (!fast) return;
@@ -351,7 +350,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   }, [q.refetch]);
 
   const [moveError, setMoveError] = useState<string | null>(null);
-  const setUp = useCallback((as: "here" | "beside") => {
+  const begin = useCallback((as: "here" | "beside") => {
     if (busy) return;
     const fail = as === "here" ? setError : setMoveError;
     fail(null);
@@ -361,10 +360,9 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     const before = held.current.device ?? null;
     // With a key here, even one off his list, the new one waits beside it.
     const beside = before ? store.next : undefined;
-    setUpDevice({ credentials: env.credentials, ua: env.ua, touchPoints: env.touchPoints, standalone: env.standalone, keep: async (d) => (await (beside?.add ?? store.save)(d, before?.id ?? null)) ?? d, drop: beside ? (id) => beside.drop(id, true) : (id) => store.clear(id, before) })
+    setUpDevice({ credentials: env.credentials, ua: env.ua, touchPoints: env.touchPoints, standalone: env.standalone, keep: async (d) => (await (beside?.add ?? store.save)({ ...d, home: boardRef.current?.madeAt }, before?.id ?? null)) ?? d })
       .then((d) => {
-        if (d.enroll) setSent(get(env.ls, SENT)); // another tab's may have gone already
-        else went(d.id);
+        setSent(d.enroll ? get(env.ls, SENT) : d.id); // another tab's may have gone already
         if (!beside) (flag(HAD, d.id), flag(SEEN, null));
         if (isAppleTouch(env.ua, env.touchPoints) && !env.standalone) flag(TIP, "shown");
         hold(beside ? { ...held.current, next: d } : { device: d, next: null });
@@ -372,16 +370,16 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
         void (navigator as Navigator & { storage?: { persist?: () => Promise<boolean> } }).storage?.persist?.().catch(() => false);
       })
       .catch(async (e) => {
-        void read();
         const f = e instanceof SetUpError ? e.failure : "other";
         fail(f === "elsewhere" ? ELSEWHERE(keyHere(env), await canHere(env)) : ((as === "beside" && MOVE_FAILED[f]) || SETUP_FAILED[f]));
       })
-      .finally(() => setBusy(null));
-  }, [busy, env, flag, hold, mark, read, went]);
+      .finally(() => (setBusy(null), void read()));
+  }, [busy, env, flag, hold, mark, read]);
+  const setUp = () => begin("here");
 
   const [told, setTold] = useState<Move["told"]>(null);
   const left = useCallback(() => (setTold(null), setMoveError(null)), []);
-  // Offered only when the browser says the key stored now answered from somewhere else.
+  // Offered only when the browser says the key stored now answered from elsewhere.
   const answeredBy = (cred: Credential | null, by: string) => {
     const where = whereIs(cred);
     if (where === "unknown" || !env.store.next || !isComputer(env.ua, env.touchPoints)) return;
@@ -391,7 +389,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       if (where === "elsewhere" && !marked() && can) mark("offer");
     }, noop);
   };
-  // What the board asks for (slots.ts); what fails is tried again on the next one.
+  // What the board asks for (slots.ts). What fails is tried again.
   useEffect(() => {
     if (!board || !todo) return;
     if (todo === "read") return void (slow && read());
@@ -400,13 +398,11 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       if (held.current !== was) return;
       hold(s);
       if (todo === "drop") {
-        // Offered again only when its time ran out, and not over a no from another tab.
-        const line = `The new key wasn't added, so nothing changed.${word?.why ? ` Home says: ${word.why.replace(/\.$/, "")}.` : ""}`;
-        const again = word?.state === "expired" && marked() !== "no";
-        mark(!again ? "no" : alone ? null : "offer");
+        // Only a no ends the offer: home's, or his in another tab.
+        const line = `The new key wasn't added, so nothing changed.${word?.why ? ` Home says: ${word.why.replace(/\.$/, "")}.` : word ? "" : " No word of it came from home."}`;
+        mark(word?.state === "refused" || marked() === "no" ? "no" : alone ? null : "offer");
         if (alone) return setError(line);
-        setMoveError(again ? `${line} You can try again.` : null);
-        setTold(again ? null : { line, again: true });
+        setTold({ line, again: true, had: flags.had });
       }
       if (todo !== "take" || s.device?.id !== was.next?.id || !s.device) return;
       const old = was.device?.id;
@@ -418,14 +414,15 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   }, [env, board, todo]); // eslint-disable-line react-hooks/exhaustive-deps
   const old = row && devices?.find((d) => d.id === oldId && d.id !== row.id && d.label === row.label);
   const twice = old ? { line: `The key on this computer is in use now. Your list has ${old.label} more than once: this computer's old one is device ${tagOf(old.id, devices!)}. Ask Cain to remove it.`, again: false } : null;
-  const tell = next || offer === "offer" ? null : (told ?? twice);
+  // Old news once another is in use.
+  const tell = next ? null : told?.had === flags.had ? told : offer === "offer" ? null : twice;
   const move: Move | null =
-    phase !== "ready" || next === undefined || !(next || tell || offer === "offer")
+    phase !== "ready" || next === undefined || !(next || (isComputer(env.ua, env.touchPoints) && (tell || offer === "offer")))
       ? null
-      : { step: next ? "waiting" : busy ? "busy" : "offer", code: next && stands === "yours" ? next.code : null, key: keyHere(env), error: moveError, told: tell, go: () => setUp("beside"), no: () => (old && tell === twice ? setOld(`kept ${old.id}`) : mark("no")), left };
+      : { step: next ? "waiting" : busy ? "busy" : "offer", code: next && stands === "yours" ? next.code : null, key: keyHere(env), error: next || tell?.again === false ? null : moveError, unsent: !!next && unsent(next, sent), told: tell, go: () => begin("beside"), no: () => (old && tell === twice ? setOld(`kept ${old.id}`) : mark("no")), left };
 
-  const startOver = useCallback(async () => {
-    // Only the new one, when the key before it may still be good.
+  const startOver = useCallback(() => void (async () => {
+    // Only the new one, if the one before may still be good.
     const part = alone && held.current.device ? alone.id : null;
     const id = held.current.device?.id ?? null;
     try {
@@ -447,7 +444,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     setOwnSeen(null);
     flag(HAD, null);
     flag(SEEN, null);
-  }, [env, alone, asked, stands, flag, hold, mark, left, setOld, read]);
+  })(), [env, alone, asked, stands, flag, hold, mark, left, setOld, read]);
 
   const choose = useCallback(
     (row: Row, index: number) => {
@@ -512,13 +509,13 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
 
   const homeTip = phase !== "ready" && isAppleTouch(env.ua, env.touchPoints) && !env.standalone && flags.tip !== "shown";
   const code = asked && enrollment === "yours" ? asked.code : null;
-  const vague = !!asked && !asked.here && isComputer(env.ua, env.touchPoints);
   // No lock only where the browser looks like a computer now and his list calls it one. Taken off the list, it is removed.
   const looks = isComputer(env.ua, env.touchPoints);
+  const vague = !!asked && !asked.here && looks;
   const lock = device && !removed ? { device: device.id, passkey: device.credential, free: looks && called === `${device.id} true` } : null;
   // A computer the list hasn't been read for yet: only the board says whether it is one of his. Until then it is as unread.
   const unknown = phase === "waiting" && !board && looks && !called?.startsWith(`${device?.id} `);
-  const value: Answering = { phase: unknown ? "loading" : phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp: () => setUp("here"), startOver: () => void startOver(), choose, clear, prove: device && !removed && !unknown ? () => prove(env.credentials, device.credential) : null, slow: slow && plan.phase === "loading" ? () => setTries((n) => n + 1) : null, lock: unknown ? null : lock, vague, move };
+  const value: Answering = { phase: unknown ? "loading" : phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp, startOver, choose, clear, prove: device && !removed && !unknown ? () => prove(env.credentials, device.credential) : null, slow: slow && !loaded ? () => setTries((n) => n + 1) : null, lock: unknown ? null : lock };
   const talking = useTalkingLive({ ls: env.ls, device, phase, talk: board?.talk, results: board?.answers, refetch: q.refetch, now });
   const sealed = { device, phase, removed: removed && next === null, ls: env.ls, board: !!board, inbox: board?.talk?.inbox, now };
   const calendar = useCalendarLive({ ...sealed, copy: env.store });
@@ -526,7 +523,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const life = useLifeLive(sealed);
   const house = useHouseLive(sealed);
   return (
-    <AnsweringContext.Provider value={value}>
+    <AnsweringContext.Provider value={{ ...value, vague, move }}>
       <TalkingContext.Provider value={talking}>
         <CalendarContext.Provider value={calendar}>
           <OwedContext.Provider value={owed}>

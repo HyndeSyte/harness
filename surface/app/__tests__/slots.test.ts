@@ -1,9 +1,11 @@
-import { clearDevice, loadDevice, nextStore, saveDevice, type StoredDevice } from "../src/device";
+import type { Posted } from "../src/answers";
+import { clearDevice, deviceStore, setUp, type StoredDevice } from "../src/device";
 import { carry, found, planOf, readSlots, type Slots } from "../src/slots";
 import { fakeIdb } from "./fixtures/idb";
 
-// Thousands of random orders of all that can happen to the two kept keys, in two tabs over one browser's real store, with
-// home, its card and his list acted out. The same orders each run.
+// A thousand random orders of all that can happen to the two kept keys, in two tabs over one browser's real store, with
+// home, its card and his list acted out: reads, saves and deletes that fail, and another tab that sends the new one first,
+// or has said it will and does so later. The same orders each run.
 const MIN = 60_000;
 type Board = NonNullable<Parameters<typeof planOf>[1]>;
 type Tab = { s: Slots; board?: Board; truth: string[] };
@@ -15,10 +17,10 @@ async function walk(seed: number, steps: number) {
   const data = new Map<string, unknown>();
   const at = (k: "this" | "next") => data.get(k) as StoredDevice | undefined;
   const idb = fakeIdb(data);
-  const real = nextStore(idb);
+  const real = deviceStore(idb);
   let fails = 0;
   const may = <A extends unknown[], T>(f: (...a: A) => Promise<T>) => async (...a: A) => (rnd() < fails ? Promise.reject(new Error("disk")) : f(...a));
-  const store = { load: may(() => loadDevice(idb)), next: { load: may(real.load), add: may(real.add), drop: may(real.drop), take: may(real.take) } };
+  const store = { load: may(real.load), save: may(real.save), next: { load: may(real.next.load), add: may(real.next.add), drop: may(real.next.drop), take: may(real.next.take) } };
 
   let now = 0;
   let made = 0;
@@ -28,31 +30,38 @@ async function walk(seed: number, steps: number) {
   const boards: Board[] = [];
   const marks = { seen: null as string | null, sent: null as string | null };
   let [line, card] = [null, null] as ({ id: string; until: number } | null)[];
-  const say = (id: string, state: "refused" | "expired" | "applied") => void answers.push({ nonce: `n${id}`, state, why: null });
+  const say = (id: string, state: "refused" | "expired" | "applied") => void answers.push({ nonce: nonces[id], state, why: null });
+  const nonces: Record<string, string> = {};
   // Home takes what the site holds, if it gets to it, closes a card past its time, and makes a board.
   const home = () => {
     if (card && now >= card.until) card = (say(card.id, "expired"), null);
     if (line && rnd() < 0.7) {
       const { id } = line;
-      if (answers.some((a) => a.nonce === `n${id}`) || card?.id === id) line = null;
+      if (answers.some((a) => a.nonce === nonces[id]) || card?.id === id) line = null;
       else if (now - born[id] > 10) line = (say(id, "expired"), null);
       else if (card) line = (say(id, "refused"), null);
       else [card, line] = [{ id, until: now + 30 }, null];
     }
     boards.push({ madeAt: iso(), devices: rnd() < 0.1 ? [] : [...list].filter(() => rnd() < 0.8).map((id) => ({ id, label: "x" })), enrolling: card && rnd() < 0.7 ? { id: card.id, code: "" } : null, answers: rnd() < 0.3 ? [] : [...answers] });
   };
-  const post = (id: string) => {
-    if (rnd() < 0.4) return false;
-    const ok = !line;
-    line ??= { id, until: 0 };
-    return ok && rnd() < 0.8;
+  // No word back: it may have got there. Refused, in the site's own words: it surely didn't.
+  const sent = new Set<string>();
+  const post = (id: string): Posted => {
+    if (rnd() < 0.3) return { ok: false, failure: "busy" };
+    if (rnd() < 0.4) return sent.add(id), { ok: false, failure: "unconfirmed" };
+    if (line) return { ok: false, failure: "waiting" };
+    line = { id, until: 0 };
+    sent.add(id);
+    return rnd() < 0.8 ? { ok: true } : { ok: false, failure: "unconfirmed" };
   };
-  const went = async (id: string) => {
-    marks.sent = id;
-    for (const k of ["this", "next"] as const) if (at(k)?.id === id) data.set(k, { ...at(k), enroll: undefined });
-  };
+  const given = new Set<string>();
+  const ids: Record<string, string> = {};
+  Object.defineProperty(globalThis, "PublicKeyCredential", { configurable: true, value: { signalUnknownCredential: async (o: { credentialId: string }) => void given.add(ids[o.credentialId]) } });
+  const late: (() => Promise<unknown>)[] = []; // posts a tab has said it makes, still to go
+  let [saved, twice] = [0, false];
+  const went = (id: string) => (marks.sent = id);
 
-  const planFor = (t: Tab) => planOf(t.s, t.board, marks.seen, marks.sent);
+  const planFor = (t: Tab) => planOf(t.s, t.board, marks.seen);
   const read = async (t: Tab) => {
     const was = t.s;
     const truth = [at("this")?.id, at("next")?.id].filter((x) => x !== undefined);
@@ -73,21 +82,33 @@ async function walk(seed: number, steps: number) {
     async (t) => {
       const { phase } = planFor(t);
       if (!(phase === "none" || (phase === "ready" && t.s.next === null))) return;
-      const id = String(++made).padStart(16, "0");
-      born[id] = now;
-      const d = { ...KEY, id, made: iso(), nonce: `n${id}`, enroll: {} } as StoredDevice;
+      const clock = now - pick([0, 0, 0, 60]); // some are slow
+      const rawId = new Uint8Array([++made >> 8, made & 255]).buffer;
+      let id = "";
       const before = t.s.device ?? null;
-      const kept = await (before ? store.next.add(d, before.id) : saveDevice(idb, d, null)).catch(() => null);
+      const other = tabs.find((o) => o !== t)!;
+      const meanwhile = async () => void (rnd() < 0.4 && (await read(other), await again(other)));
+      const keep = (d: StoredDevice) => {
+        twice ||= born[d.id] !== undefined;
+        id = d.id;
+        [born[id], nonces[id], ids[d.credential]] = [clock, d.nonce!, id];
+        return (before ? store.next.add : store.save)({ ...d, home: t.board?.madeAt }, before?.id ?? null);
+      };
+      const kept = await setUp({ credentials: { create: async () => ({ rawId, response: { getPublicKey: () => SPKI } }) as never }, ua: "", touchPoints: 0, standalone: false, now: () => new Date(iso(clock)), keep, post: async () => (await meanwhile(), post(id)) }).catch(() => null);
       if (!kept) return;
-      if (kept.id === id && post(id)) await went(id);
-      const d2 = (await real.load()) ?? kept;
+      if (kept.id === id && !sent.has(id)) saved++;
+      if (kept.id === id && !kept.enroll) went(id);
+      const d2 = (await real.next.load()) ?? kept;
       Object.assign(t, { s: before ? { ...t.s, next: d2 } : { device: d2, next: null }, truth: [d2.id] });
     },
     async (t) => {
       const d = planFor(t).phase === "waiting" && !t.s.next ? t.s.device : t.s.next;
       if (!d?.enroll || marks.sent === d.id) return;
       const s = await readSlots(store);
-      if ([s.device?.id, s.next?.id].includes(d.id) ? post(d.id) : void (await read(t))) await went(d.id);
+      if (![s.device?.id, s.next?.id].includes(d.id)) return read(t);
+      const go = async () => post(d.id).ok && went(d.id);
+      if (rnd() < 0.3) late.push(go);
+      else await go();
     },
     async (t) => {
       if (rnd() < 0.9) return;
@@ -98,6 +119,7 @@ async function walk(seed: number, steps: number) {
     },
     read,
     opened,
+    () => late.shift()?.(),
     () => void (now += pick([1, 5, 12, 12, 45])),
     () => void (fails = pick([0, 0, 0, 0.3, 1])),
     () => void (rnd() < 0.05 && list.delete(pick([...list].filter((id) => id !== at("next")?.id)))),
@@ -112,7 +134,7 @@ async function walk(seed: number, steps: number) {
       card = null;
     },
   ];
-  const [board, add, again, , , , time] = acts;
+  const [board, add, again, , , , , time] = acts;
   const tap = acts.at(-1)!;
   acts.push(tap, tap, tap, home, home, home, home, board, board, board, board, add, add, add, add, again, again, time);
   const tabs = [{}, {}] as Tab[];
@@ -123,6 +145,8 @@ async function walk(seed: number, steps: number) {
     const works = !!before && list.has(before.id);
     await (rnd() < 0.2 ? Promise.all(tabs.map((t) => pick(acts)(t))) : pick(acts)(pick(tabs)));
     const after = at("this");
+    // A passkey given up is no one's: not in use, waiting, sent, on a card or on his list.
+    expect([after?.id, at("next")?.id, line?.id, card?.id, ...list, ...sent].filter((id) => id && given.has(id))).toEqual([]);
     // The key that works stays, or gives way to one that is on his list, or goes by Start over.
     if (works && before.id !== after?.id && !told.has(before.id)) expect(list).toContain(after?.id);
     for (const t of tabs) {
@@ -132,7 +156,8 @@ async function walk(seed: number, steps: number) {
       if (phase === "none") expect(t.truth.filter((id) => on(id) && [at("this")?.id, at("next")?.id].includes(id))).toEqual([]); // set-up is offered with no listed key kept
     }
   }
-  return answers.filter((a) => a.state === "applied").length;
+  expect(twice).toBe(false); // each set-up is its own
+  return [answers.filter((a) => a.state === "applied").length, given.size, saved];
 }
 
 test("a place that couldn't be read is never taken as empty; the one in use stays in use", () => {
@@ -141,11 +166,16 @@ test("a place that couldn't be read is never taken as empty; the one in use stay
   expect(found({ device: d, next: no }, { device: not, next: not })).toEqual({ device: d, next: not });
 });
 
-let KEY: object;
-test("random orders: the key that works is never lost, home opens none that is gone here, no set-up while a listed one is kept", async () => {
-  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
-  KEY = { pair, credential: "c", code: "000 000" };
-  let added = 0;
-  for (let seed = 1; seed <= 3000; seed++) added += await walk(seed, 80).catch((e) => Promise.reject(Object.assign(e, { message: `order ${seed}: ${e.message}` })));
-  expect(added).toBeGreaterThan(1000); // they get somewhere
-}, 120_000);
+let SPKI: ArrayBuffer;
+test("random orders: the key that works is never lost, no passkey is given up that can still be used, home opens none that is gone here, no set-up while a listed one is kept", async () => {
+  SPKI = await crypto.subtle.exportKey("spki", ((await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"])) as CryptoKeyPair).publicKey);
+  // A hundred pairs in turn, more than one order makes: making thousands is most of the time.
+  const [make, made] = [crypto.subtle.generateKey.bind(crypto.subtle), {} as Record<string, unknown>];
+  let n = 0;
+  const spy = jest.spyOn(crypto.subtle, "generateKey").mockImplementation((async (a: { name: string }, ...rest: [boolean, KeyUsage[]]) => (made[`${a.name}${++n % 200}`] ??= await make(a as EcKeyGenParams, ...rest))) as never);
+  const all = [0, 0, 0];
+  for (let seed = 1; seed <= 1000; seed++) (await walk(seed, 80).catch((e) => Promise.reject(Object.assign(e, { message: `order ${seed}: ${e.message}` })))).forEach((n, i) => (all[i] += n));
+  Reflect.deleteProperty(globalThis, "PublicKeyCredential");
+  spy.mockRestore();
+  for (const n of all) expect(n).toBeGreaterThan(200); // they get somewhere: added, given up, and refused but kept
+}, 300_000);

@@ -105,24 +105,25 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "
   );
 }
 
-// His key is on his phone, so each approval asks for a scan: a quiet way to make one here.
+// His key is on his phone: a quiet way to make one here.
 export function MoveCard({ move: m, vague, id = "answer" }: { move: Move; vague?: boolean; id?: string }) {
   const theme = useTheme();
   const busy = m.step === "busy";
+  const go = !m.told ? "Make a key here" : m.told.again ? "Try again" : null;
+  const no = m.told ? "Keep both" : "Keep using my phone";
   // How it ended is said until he leaves this page: another over it, or this one gone.
   const path = usePathname();
   const here = useRef(path).current === path;
-  const told = !!m.told;
-  const left = m.left;
-  useEffect(() => (told && here ? left : undefined), [told, here, left]);
+  const left = m.told && here ? m.left : undefined;
+  useEffect(() => left, [left]);
   return (
-    <View role="group" aria-label="Make a key on this computer" testID={`${id}-move`} style={[styles.card, elevate(theme, 0)]}>
+    <View role="group" aria-label={m.step === "waiting" ? "The new key" : "Make a key on this computer"} testID={`${id}-move`} style={[styles.card, elevate(theme, 0)]}>
       <T variant="subhead" role="status" aria-live="polite" accessibilityLiveRegion="polite" testID={`${id}-move-line`}>
         {m.told
           ? m.told.line
           : m.step !== "waiting"
             ? `This computer asks for your phone to approve. Make a key here, and ${m.key ?? "this computer"} is enough.`
-            : `${m.code ? "Check Discord: tap Add it on the card showing this same code." : "Your code shows here in a minute or two, to check against the card in Discord."} Everything works as before until you tap Add it.`}
+            : `${m.code ? "Check Discord: tap Add it on the card showing this same code." : m.unsent ? "The new key hasn't gone out yet, or no answer came back. It's sent again by itself." : "Your code shows here in a minute or two, to check against the card in Discord."} Everything works as before until you tap Add it.`}
       </T>
       {m.code ? (
         <T variant="title" style={styles.code} testID={`${id}-move-code`}>
@@ -135,20 +136,16 @@ export function MoveCard({ move: m, vague, id = "answer" }: { move: Move; vague?
           {m.error}
         </T>
       ) : null}
-      {m.step === "waiting" ? null : m.told && !m.told.again ? (
+      {m.step === "waiting" ? null : (
         <View style={styles.acts}>
-          <Press onPress={m.no} label="Keep both" testID={`${id}-move-keep`} style={[styles.btn, { backgroundColor: theme.soft }]}>
-            <T variant="subheadStrong">Keep both</T>
-          </Press>
-        </View>
-      ) : (
-        <View style={styles.acts}>
-          <Press onPress={m.go} disabled={busy} label={m.told ? "Try again" : "Make a key here"} testID={`${id}-move-go`} style={[styles.btn, { backgroundColor: theme.soft }]}>
-            <T variant="subheadStrong">{busy ? "Setting up…" : m.told ? "Try again" : "Make a key here"}</T>
-          </Press>
-          {m.told ? null : (
-            <Press onPress={m.no} disabled={busy} label="Keep using my phone" testID={`${id}-move-no`} style={styles.btn}>
-              <T variant="subhead" color={theme.muted}>Keep using my phone</T>
+          {go ? (
+            <Press onPress={m.go} disabled={busy} label={go} testID={`${id}-move-go`} style={[styles.btn, { backgroundColor: theme.soft }]}>
+              <T variant="subheadStrong">{busy ? "Setting up…" : go}</T>
+            </Press>
+          ) : null}
+          {m.told?.again ? null : (
+            <Press onPress={m.no} label={no} testID={`${id}-move-no`} style={styles.btn}>
+              <T variant="subhead" color={theme.muted}>{no}</T>
             </Press>
           )}
         </View>

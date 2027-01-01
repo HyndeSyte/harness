@@ -19,7 +19,7 @@ import {
   writeSent,
   type Sent,
 } from "../src/conversation";
-import { clearDevice, dropEnroll, loadDevice, nextStore, saveDevice, setUp, SetUpError, withBox, type StoredDevice } from "../src/device";
+import { clearDevice, deviceStore, loadDevice, nextStore, saveDevice, setUp, SetUpError, withBox, type StoredDevice } from "../src/device";
 import { boxEnvelope, messageEnvelope, send } from "../src/talk";
 
 // The fallback: where the real path can't go, Send copies "About <title>: <message>" and opens his Discord link.
@@ -149,20 +149,9 @@ describe("this device's box key", () => {
     await next.add(b, a.id);
     await clearDevice(factory, a.id);
     expect(await now()).toEqual([null, null]);
-  });
-
-  test("once the site has an enrollment it is gone from this browser, wherever that set-up is kept, and only that one's", async () => {
-    const { factory } = fakeIdb();
-    const [a, b] = (await Promise.all([oldDevice(), oldDevice()])).map((d, i) => ({ ...d, id: String(i).repeat(16), enroll: { sig: String(i) } as never }));
-    const next = nextStore(factory);
-    await saveDevice(factory, a, null);
+    // Started over, then set up in two tabs at once, one of which still knew of the old one: whichever is first stays.
     await next.add(b, a.id);
-    const now = async () => [(await loadDevice(factory))?.enroll, (await next.load())?.enroll];
-    await dropEnroll(factory, b.id);
-    expect(await now()).toEqual([a.enroll, undefined]);
-    await dropEnroll(factory, a.id);
-    expect(await now()).toEqual([undefined, undefined]);
-    expect([(await loadDevice(factory))?.id, (await next.load())?.id]).toEqual([a.id, b.id]);
+    expect([(await saveDevice(factory, a, null))?.id, await now()]).toEqual([b.id, [null, b.id]]);
   });
 
   test("one tab's save, undo and clearing leave what another tab has done", async () => {
