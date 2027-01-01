@@ -25,7 +25,7 @@ const event = (k: string): Entry => {
 const thing = (k: string, all: readonly Entry[]): One => {
   const like = roll(2) ? all.find((e) => e.allDay && e.allDay[0] >= today) : undefined; // half of them are about a day of the calendar
   const day = like?.allDay![0] ?? plusDays(today, roll(16));
-  return { k, a: "family", t: like?.title ?? pick(TITLES), when: "now", st: "open", who: pick(["dane", "cain", "wait"]), ...pick<object>([{ by: day }, { by: day, guess: true }, { back: day }, {}]), ...(roll(4) ? {} : { cut: "shut" }) } as One;
+  return { k, a: "family", t: like?.title ?? pick(TITLES), when: "now", st: "open", who: pick(["me", "cain", "wait"]), ...pick<object>([{ by: day }, { by: day, guess: true }, { back: day }, {}]), ...(roll(4) ? {} : { cut: "shut" }) } as One;
 };
 
 test("in any order, every event has its own row, is a later day of its series' row, or is all said by one row of the list", () => {
@@ -51,9 +51,9 @@ test("in any order, every event has its own row, is a later day of its series' r
     const shown = all.filter((e) => e.family && !over(e, now) && (e.allDay?.[0] ?? dayHere(e.from)) < plusDays(today, 14));
     expect(list.filter((r) => r.e && !shown.some((e) => e.k === r.e))).toEqual([]);
     for (const e of shown) {
-      const [a, z] = e.allDay ?? [dayHere(e.from), dayHere(e.from)];
+      const [a, z] = e.allDay ?? [dayHere(e.from), dayHere(e.to - 1)];
       const same = (t: string) => t.toLowerCase() === e.title.toLowerCase();
-      const words = a < z ? [daySpan(a, z)] : e.allDay ? [onDay(a, today)] : e.from <= now.getTime() ? [stamp(e.to, { day: today })] : [onDay(a, today), stamp(e.from, { day: a })];
+      const words = e.allDay && a < z ? [daySpan(a, z)] : e.allDay ? [onDay(a, today)] : e.from <= now.getTime() ? [stamp(e.to, { day: today })] : [onDay(a, today), stamp(e.from, { day: a }), ...(a < z ? [`, to ${onDay(z, today)}`] : [])];
       const own = list.filter((r) => r.e === e.k);
       if (own.length) {
         if (own.length > 1 || !same(own[0].name) || !words.every((w) => own[0].under.toLowerCase().includes(w.toLowerCase()))) throw fail(e);
@@ -61,7 +61,7 @@ test("in any order, every event has its own row, is a later day of its series' r
         continue;
       }
       const start = e.allDay ? "" : stamp(e.from, { day: a });
-      if (e.series && list.some((r) => r.e && same(r.name) && r.day === plusDays(a, -7) && r.under.includes(start) && r.under.endsWith(`, and ${onDay(a, today)}`) && use(r.k))) met.later++;
+      if (e.series && a === z && list.some((r) => r.e && same(r.name) && r.day === plusDays(a, -7) && r.under.includes(start) && r.under.endsWith(`, and ${onDay(a, today)}`) && use(r.k))) met.later++;
       else if (e.allDay && a === z && things.some((t) => t.cut !== "shut" && same(t.t) && t.by === a && !t.guess && (told.has(t) || list.some((r) => r.t === t && r.day === a)) && use(t.k))) met.given++;
       else throw fail(e);
     }
