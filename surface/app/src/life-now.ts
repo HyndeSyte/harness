@@ -1,6 +1,10 @@
-// Where the screens read his open things.
+// Where the screens read his open things, with what home has just done at his tap laid over a list that is still older.
+// A tap home has said nothing of changes nothing here.
 import { useMemo } from "react";
 import type { Life, Thing } from "../../shared/life";
+import { toldNone, overlaid } from "./act-keep";
+import { useActs } from "./acts";
+import { todayAt } from "./calendar";
 import { config } from "./config";
 import { useNow } from "./data";
 import type { One } from "./life";
@@ -9,29 +13,38 @@ import { useLock } from "./lock";
 import type { Live } from "./sealed-live";
 import { hidden, hiddenDuty } from "./sums";
 
-// Dev only: made-up things, by the minute clock.
-function useSample(): Live<Life> {
+// Dev only: made-up things, by the minute clock, and what the made-up App did to them (src/dev/acts.tsx).
+export function useSample(): Live<Life> {
   const now = useNow();
-  return useMemo(() => {
-    const { sampleLife } = require("./dev/fixture") as typeof import("./dev/fixture");
-    return { ...LIFE_OFF, state: "open", body: sampleLife(now) };
-  }, [now]);
+  const { sampleLife } = require("./dev/fixture") as typeof import("./dev/fixture");
+  const { useSampleDone } = require("./dev/acts") as typeof import("./dev/acts");
+  const done = useSampleDone();
+  return useMemo(() => ({ ...LIFE_OFF, state: "open", body: done(sampleLife(now)) }), [now, done, sampleLife]);
 }
 const useList: () => Live<Life> = config.fixture ? useSample : useLife;
 
+type Shown = Omit<Life, "things"> & { things: One[] };
 export interface Things {
   live: Live<Life>;
   things: One[] | null; // null: this device has no list, whatever the reason
 }
 // all: this page may show the whole of every thing, and does while the lock is open. Anywhere else a thing not marked "all"
-// is short (src/sums.ts), before anything is said of it.
+// is short (src/sums.ts), whatever was laid over it.
 export function useThings(all = false): Things {
   const list = useList();
   const lock = useLock();
   const clear = lock === "open" && all;
   const cut = lock === "open" ? "open" : "shut";
-  const live = useMemo(() => (list.body && !clear ? { ...list, body: { ...list.body, things: list.body.things.map((t) => hidden(t, cut)), duties: list.body.duties.map((d) => hiddenDuty(d, cut)) } } : list), [list, clear, cut]);
-  return { live, things: live.body && live.body.things };
+  const { all: taps } = useActs();
+  const now = useNow();
+  const today = list.body && todayAt(list.body, now);
+  // Laid over and compared on the things as they came: a short one is no longer what home knows.
+  const body = useMemo((): Shown | null => {
+    if (!list.body || !today) return null;
+    const things: readonly One[] = overlaid(list.body.things, taps, list.body).map((t) => (toldNone(t, taps, today) ? { ...t, told: true as const } : t));
+    return clear ? { ...list.body, things: [...things] } : { ...list.body, things: things.map((t) => hidden(t, cut)), duties: list.body.duties.map((d) => hiddenDuty(d, cut)) };
+  }, [list.body, clear, cut, taps, today]);
+  return useMemo(() => ({ live: { ...list, body }, things: body && body.things }), [list, body]);
 }
 // What his list has under Health, as it was written, only to find it in his calendar's titles and leave those out
 // (src/app/plan.tsx). Never to show or say. null: no list here, so nothing says which titles are Health's.
