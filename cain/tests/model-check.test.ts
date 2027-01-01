@@ -1,5 +1,5 @@
 // Cain 0.35.37: the daily check of the vendors' own lists (review/vendors.ts), and the runner using the pick.
-import { AGAIN_MOST } from "../rootfs/opt/cain/review/picker.ts";
+import { AGAIN_MOST, choose } from "../rootfs/opt/cain/review/picker.ts";
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -176,6 +176,32 @@ describe("the runner", () => {
     expect(asks).toEqual([["gemini-4-carbon", undefined, 32_768], ["gemini-4-carbon", "low", AGAIN_MOST], ["gemini-4-neon", undefined, 32_768], ["gemini-4-neon", "low", AGAIN_MOST]]);
     expect(t.done.status).toBe("done");
     expect(t.filed.seats.find((s: any) => s.key === "gemini")).toMatchObject({ less_thinking: true, attempts: 4 });
+  });
+  test("the model that was cut off leaves the vendor's list before the next ask: the model picked then is asked as the table says", async () => {
+    const asks: any[] = [], modelsState = join(tmp(), "state.json"), list = ["gemini-4-carbon", "gemini-4-neon"].map((m) =>
+      entry(m, { vendor: "gemini", family: "google", route: "gemini-api", prices: [{ in: 3, out: 15 }] }));
+    const gemini: SeatFn = async (i) => {
+      asks.push([i.use!.model, i.use!.effort, i.maxOutputTokens]);
+      if (asks.length > 1) return says(i);
+      writeFileSync(modelsState, JSON.stringify({ format: 1, told: [], notes: [], vendors: { gemini: { ids: ["gemini-4-neon"] } } }));
+      throw new SeatError("bad_output", "stopped", 0.1, i.use!.model, true);
+    };
+    const t = await round({ gemini }, { consequential: true }, list, { modelsState }, { gemini: list.map((m) => m.id) }, 7, () => {},
+      { "costly-to-undo decision": list.map((m) => ({ model: m.name })) });
+    expect(asks).toEqual([["gemini-4-carbon", undefined, 32_768], ["gemini-4-neon", undefined, 32_768]]);
+    const g = t.done.seats.find((s) => s.key === "gemini")!;
+    expect(g).toMatchObject({ state: "done", attempts: 2, paid_tries: 1 }); expect(g.less_thinking).toBeUndefined(); expect(g.ask_less).toBeUndefined();
+  });
+  test("the lowest level is one that is listed and that a call may use", () => {
+    const ask = (efforts: string[], less = "gemini-4-carbon") => {
+      const e: any = entry("gemini-4-carbon", { vendor: "gemini", family: "google", route: "gemini-api", efforts });
+      const c = choose({ entries: [e], sets: { "costly-to-undo decision": [{ entry: e }] } } as any,
+        { seat: "gemini", job: "consequential", needsFacts: false, input: 1_000, output: 32_768, day: "2026-12-27", usdLeft: 1, live: null, less });
+      return [c.model, c.effort, c.output];
+    };
+    expect(ask(["minimal", "low", "high"])).toEqual(["gemini-4-carbon", "low", AGAIN_MOST]);
+    expect(ask(["minimal", "high", "max"])).toEqual(["gemini-4-carbon", undefined, undefined]);
+    expect(ask(["low"], "gemini-4-neon")).toEqual(["gemini-4-carbon", undefined, undefined]);
   });
   test("the caps use the picked model's price: one that would pass the limit isn't sent", async () => {
     // At the price of a model the code has none for, 16,000 tokens out are $0.80; the table's are $0.32.

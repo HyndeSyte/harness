@@ -700,7 +700,7 @@ export type SeatRun = {
   // Cain 0.35.9: each call, how long it took and how it ended; and how many of the failed ones may have cost.
   // cut_off: that answer was cut off for room, and the thinking level it was asked with.
   tries?: { at: string; s?: number; why: string; cut_off?: string }[]; paid_tries?: number;
-  ask_less?: true;     // its last answer was cut off for room: the next ask may have less thinking (picker.ts lighter), once
+  ask_less?: string;   // the model whose answer, its last, was cut off for room: the next ask may have less thinking if it goes to that model (picker.ts lighter), once
   less_thinking?: true;   // its last ask, so its answer too, had less thinking for that reason
   over_limit?: true;   // what the review has really spent leaves no room for its call (runner.ts overReview): final
 };

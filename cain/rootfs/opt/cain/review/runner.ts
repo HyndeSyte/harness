@@ -1018,18 +1018,22 @@ export class Runner {
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
     // It fits, but not beside the calls that are out: it stays as it is, and the next pass asks again.
     if (this.capCheck(s.seat, out, r.cost_usd, false, maxOut, use, this.aside(s.seat))) return;
-    const send = asUse(use);
+    const send = asUse(use), was = { ...s };
     s.started_at = this.now().toISOString();
     s.attempts++;
     s.model = use.model; s.effort = use.effort; s.picked = use.reason; s.route = ROUTES[s.seat].route;   // kept on a failure too; an answer names the one that answered
     const prev = s.state;
     s.state = "running";
     // The one ask after a cut-off answer is spent here, in the same write that says its call is out, and before it goes: a
-    // stop from here on never gives a second one. When that write fails nothing was sent, so it isn't spent.
-    const less = s.ask_less;
+    // stop from here on never gives a second one. When that write fails nothing was sent: the seat is as it was before, also
+    // for a later write of this review by another seat.
     delete s.ask_less; delete s.less_thinking;
     if (use.output) s.less_thinking = true;
-    try { saveReview(this.cfg.queueDir, r); } catch (e) { if (less) s.ask_less = less; throw e; }
+    try { saveReview(this.cfg.queueDir, r); } catch (e) {
+      for (const k of Object.keys(s) as (keyof SeatRun)[]) delete s[k];
+      Object.assign(s, was);
+      throw e;
+    }
     const ms = seatTimeoutS(this.cfg, s.seat, out, out.consequential || use.listed) * 1000;
     const tried = (why: string, cut = false) => {
       const at = s.started_at!, took = Math.round((this.now().getTime() - Date.parse(at)) / 1000);
@@ -1065,7 +1069,7 @@ export class Runner {
       else if (s.seat === "openai") this.addSpend("openai", 0, 0);   // a Codex run counts against the run cap either way
       if (r.status === BLOCKED) { s.state = "blocked"; saveReview(this.cfg.queueDir, r); return; }
       if (err.model) s.model = err.model;
-      if (err.cut_off && s.seat === "gemini") s.ask_less = true;
+      if (err.cut_off && s.seat === "gemini") s.ask_less = use.model;
       s.state = prev;
       const took = tried(`${err.kind}: ${err.message}`, err.cut_off);
       if (mayCost(err, took)) s.paid_tries = (s.paid_tries ?? 0) + 1;

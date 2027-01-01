@@ -91,8 +91,8 @@ function place(p: any, job: string, entries: Entry[]): Place | string {
   if (effort !== undefined && !(USABLE.includes(effort) && (e.efforts.includes(effort) || (p.effort === undefined && !e.efforts.length)))) return "an effort it can't use";
   // A costly-to-undo decision never gets less thought than the table gives it. Where the table sends no effort, the
   // vendor's own default is the least, and nothing here says how high that is: none may be named.
-  // One exception, made by the runner and never by the list: the one ask right after an answer that was cut off for room
-  // (lighter, below), since asked the same way again there would likely be no answer at all. Every other ask keeps this
+  // One exception, made by the runner and never by the list: the one ask right after an answer that was cut off for room,
+  // when it goes to the same model (lighter, below), since asked the same way again there would likely be no answer at all. Every other ask keeps this
   // rule, and the result says when the answer came with less thinking.
   if (job === JOB.consequential && effort !== undefined && (!least || !USABLE.includes(least) || USABLE.indexOf(effort) < USABLE.indexOf(least))) return "less effort than this job needs, or one it can't name";
   return { entry: e, effort };
@@ -139,7 +139,7 @@ export type Ask = {
   day: string; usdLeft: number;     // what the limits leave for this call
   live: string[] | null;            // the vendor's own list, last good answer; null: never had one
   skip?: string[];                  // models that refused this review already
-  less?: boolean;                   // the last answer was cut off for room (lighter)
+  less?: string;                    // the model whose last answer was cut off for room (lighter)
 };
 export type Use = { model: string; effort?: Effort; price: Price };
 export type Stop = "label" | "off" | "refused" | "unread" | "gone" | "facts" | "size" | "cost";
@@ -161,14 +161,14 @@ const WHY: Record<Stop, string> = {
 export const onList = (ids: string[], id: string) => ids.some((x) => x === id || (x.startsWith(`${id}-`) && /^\d{8}$/.test(x.slice(id.length + 1))));
 
 type Cand = { model: string; effort?: Effort; price: Price | null; entry?: Entry; listed: boolean; output?: number };
-// The ask after an answer that was cut off for room: the lowest thinking level the model's entry lists, and a budget that
-// fits what is left. Thinking counts in that budget, and with less of it less is enough. An entry that lists no level below
+// The ask after an answer that was cut off for room: the lowest thinking level the model's entry lists and a call
+// may use, and a budget that fits what is left. Only for the model that was cut off: another one is asked as always. Thinking counts in that budget, and with less of it less is enough. An entry that lists no level below
 // what the model gets anyway is asked as always. Where no level is sent, the vendor's default counts as medium, the lowest
 // default Google gives a model used here. Under AGAIN_LEAST an answer hardly fits, so the cost check stops it there.
 export const AGAIN_MOST = 16_000, AGAIN_LEAST = 6_000;
 function lighter(c: Cand, a: Ask): Cand {
-  const low = EFFORTS.find((e) => c.entry?.efforts.includes(e)) as Effort | undefined;
-  if (!a.less || !c.price || !low || EFFORTS.indexOf(low) >= EFFORTS.indexOf(c.effort ?? "medium")) return c;
+  const low = USABLE.find((e) => c.entry?.efforts.includes(e));
+  if (a.less !== c.model || !c.price || !low || EFFORTS.indexOf(low) >= EFFORTS.indexOf(c.effort ?? "medium")) return c;
   const room = Math.floor((a.usdLeft - searchCost(a.seat, a.needsFacts) - a.input * c.price.in / 1e6) / c.price.out * 1e6) - 1;   // 1 less: rounding
   return { ...c, effort: low, output: Math.max(AGAIN_LEAST, Math.min(AGAIN_MOST, room)) };
 }

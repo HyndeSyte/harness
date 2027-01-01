@@ -548,14 +548,14 @@ describe("runner", () => {
   });
 
   // One Gemini seat, stopped or refused a write at each step between the cut-off and the answer. `next` is the process after it.
-  const steps = (reply: (n: number, w: any) => any) => {
+  const steps = (reply: (n: number, w: any) => any, openai: SeatFn = spy()) => {
     const w: any = { bad: false, logs: [] as string[] }, x = wired((n) => reply(n, w), { reviewLimit: 20 });
     const dir = x.t.cfg.queueDir, blocked = join(mkdtempSync(join(tmpdir(), "blocked-")), "a-file");
     writeFileSync(blocked, "");
     Object.defineProperty(x.t.cfg, "queueDir", { get: () => (w.bad ? join(blocked, "q") : dir) });
     x.t.submit({ ...LONG, seats: ["gemini"] });
     let at = Date.parse("2026-11-08T15:00:00Z");
-    const next = () => { at += 10 * 60_000; const now = new Date(at); return new Runner(x.t.cfg, { seats: { openai: spy(), gemini: x.gemini, claude: spy() }, now: () => now, rand: () => 0.5, log: (l) => { w.logs.push(l); } }); };
+    const next = () => { at += 10 * 60_000; const now = new Date(at); return new Runner(x.t.cfg, { seats: { openai, gemini: x.gemini, claude: spy() }, now: () => now, rand: () => 0.5, log: (l) => { w.logs.push(l); } }); };
     return { ...x, w, next, cost: () => usd(gem(x.t).cost_usd) };
   };
   const until = async (ok: () => boolean) => { for (let i = 0; i < 300 && !ok(); i++) await new Promise((go) => setTimeout(go, 10)); expect(ok()).toBe(true); };
@@ -564,7 +564,7 @@ describe("runner", () => {
   test("a stop after the cut-off is kept: one paid try, its cost and its mark are there, and the next ask has less thinking", async () => {
     const { sent, t, next, cost } = steps((n) => (n === 1 ? CUT : GOOD));
     await next().tick();
-    expect(gem(t)).toMatchObject({ state: "queued", attempts: 1, paid_tries: 1, ask_less: true }); expect(tries(t)).toEqual(["cut"]);
+    expect(gem(t)).toMatchObject({ state: "queued", attempts: 1, paid_tries: 1, ask_less: "gemini-4-carbon" }); expect(tries(t)).toEqual(["cut"]);
     expect(cost()).toBe(usd(CUT_USD)); expect(spent(t)).toEqual([1, usd(CUT_USD)]);
     await next().tick();
     expect(sent.map(level)).toEqual(["default", "LOW"]);
@@ -576,7 +576,7 @@ describe("runner", () => {
     const { sent, gemini, t } = wired((n) => (n === 1 ? CUT : GOOD), {}, { claude: never as any });
     t.submit(LONG);
     void t.runner.tick();
-    await until(() => gem(t).ask_less === true);
+    await until(() => gem(t).ask_less !== undefined);
     expect(gem(t)).toMatchObject({ state: "queued", attempts: 1, paid_tries: 1 }); expect(spent(t)).toEqual([1, usd(CUT_USD)]);
     await new Runner(t.cfg, { seats: { openai: spy(), gemini, claude: spy() }, now: () => new Date("2026-11-08T15:10:00Z"), rand: () => 0.5, log: () => {} }).tick();
     expect(sent.map(level)).toEqual(["default", "LOW"]);
@@ -603,11 +603,35 @@ describe("runner", () => {
     w.bad = true;
     await expect(stuck.runSeat(r, r.seats.find((x) => x.key === "gemini")!)).rejects.toThrow();
     w.bad = false;
-    expect(r.seats.find((x) => x.key === "gemini")!.ask_less).toBe(true); expect(sent).toHaveLength(1);
-    expect(gem(t)).toMatchObject({ state: "queued", attempts: 1, paid_tries: 1, ask_less: true }); expect(spent(t)).toEqual([1, usd(CUT_USD)]);
+    expect(r.seats.find((x) => x.key === "gemini")!.ask_less).toBe("gemini-4-carbon"); expect(sent).toHaveLength(1);
+    expect(gem(t)).toMatchObject({ state: "queued", attempts: 1, paid_tries: 1, ask_less: "gemini-4-carbon" }); expect(spent(t)).toEqual([1, usd(CUT_USD)]);
     await next().tick();
     expect(sent.map(level)).toEqual(["default", "LOW"]);
     expect(gem(t)).toMatchObject({ state: "done", attempts: 2, paid_tries: 1 }); expect(cost()).toBe(usd(CUT_USD, GOOD_USD));
+  });
+
+  test("the spending of it can't be written, and another seat's answer is written after that: a restart finds the seat as it was", async () => {
+    let asked = 0, answerNow = () => {};
+    const openai: SeatFn = async () => {
+      if (++asked === 1) throw new SeatError("transient", "HTTP 503: the service had an error");
+      await new Promise<void>((go) => { answerNow = go; });
+      return answer();
+    };
+    const { sent, t, w, next, cost } = steps((n) => (n === 1 ? CUT : GOOD), openai);
+    await next().tick();
+    const r = t.get(LONG.id), stuck = next(), before = gem(t), seat = (k: string) => r.seats.find((x) => x.key === k)!;
+    const other = stuck.runSeat(r, seat("openai"));
+    await until(() => asked === 2);
+    w.bad = true;
+    await expect(stuck.runSeat(r, seat("gemini"))).rejects.toThrow();
+    w.bad = false;
+    answerNow(); await other;
+    expect(t.get(LONG.id).seats.find((x) => x.key === "openai")!.state).toBe("done");
+    expect(gem(t)).toStrictEqual(before); expect(before).toMatchObject({ state: "queued", attempts: 1, paid_tries: 1, ask_less: "gemini-4-carbon" });
+    await next().tick();
+    expect(sent.map(level)).toEqual(["default", "LOW"]); expect(tries(t)).toEqual(["cut", "answered"]);
+    expect(gem(t)).toMatchObject({ state: "done", attempts: 2, paid_tries: 1 });
+    expect(cost()).toBe(usd(CUT_USD, GOOD_USD)); expect(spent(t)).toEqual([2, usd(CUT_USD, GOOD_USD)]);
   });
 
   test("a stop while the ask with less thinking is out: it was used and counts as a paid try, and the next ask is a normal one", async () => {
