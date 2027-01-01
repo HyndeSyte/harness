@@ -191,6 +191,7 @@ export class SiteStore {
     return { fault: s?.fault === true, odd: Array.isArray(s?.odd) ? s.odd.filter((f) => typeof f === "string") : [] };
   }
   saveMovesSaid(s: MovesSaid): void { writeSecret(this.movesSaidPath, JSON.stringify(s)); }
+  dropMovesSaid(): void { rmSync(this.movesSaidPath, { force: true }); }
   private parcelFor(path: string): CalendarKept | null {
     if (!existsSync(path)) return { for: [], n: 0, at: "" };
     const f = readJson<any>(path, null);

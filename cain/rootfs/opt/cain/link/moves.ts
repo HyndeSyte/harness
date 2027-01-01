@@ -22,25 +22,29 @@ const NAMED = /^\d{4}-\d\d-\d\d-[\w-]+\.md$/;
 
 // A moment with its time and its own offset. Without one it would be read as this machine's, and could move the day.
 const MOMENT = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)$/;
-// One that turned the round, or a deleted one that may have: kind is null then. Without the moment it ended, its day is one of two.
+// One that turned the round, or a deleted one that may have: kind is null then. Without the moment it ended, its day is
+// one of three: one late (below), its own, or the day after for one that ran past midnight.
 interface Turn { kind: (typeof ROUND)[number] | null; end: string; from: string; to: string }
 interface Session { did?: Did; at: string; odd: boolean; turn?: Turn } // no did: deleted
-const dayBefore = (d: string) => new Date(Date.parse(`${d}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+const dayOff = (d: string, n: number) => new Date(Date.parse(`${d}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 // One file's own facts, or null when they can't be used.
 function sessionOf(text: string, tz: string): Session | null {
   let p: Record<string, unknown>;
   try { p = JSON.parse(/^## Properties\n+```json\n([\s\S]*?)\n```$/m.exec(text.replaceAll("\r", ""))![1]); } catch { return null; }
   if (!p || typeof p !== "object") return null;
   const kind = p["Session Type"], mark = p["Core Complete"], date = p["date:Date:start"], ended = p["date:Completed At:start"], m = p["Duration (min)"];
-  // Older sessions carry their day in another time zone, one late for an evening here. The moment it ended settles that.
-  const end = typeof ended === "string" && MOMENT.test(ended) && Number.isFinite(Date.parse(ended)) ? new Date(ended).toISOString() : "";
-  const local = end ? dayAt(tz)?.(end) : undefined, round = ROUND.find((r) => r === kind), named = typeof kind === "string" && !!kind.trim();
-  const turn = (k: Turn["kind"]): Turn => ({ kind: k, end, from: local ?? (isDay(date) ? dayBefore(date) : ""), to: local ?? (isDay(date) ? date : "9999-12-31") });
+  // Older sessions carry their day in another time zone, one late for an evening here. The moment it ended settles that,
+  // unless it is more than a day from it: then one of the two is wrong, and the day may be any from the one to the other.
+  const moment = typeof ended === "string" && MOMENT.test(ended) && Number.isFinite(Date.parse(ended)) ? new Date(ended).toISOString() : "";
+  const local = moment ? dayAt(tz)?.(moment) : undefined, round = ROUND.find((r) => r === kind), named = typeof kind === "string" && !!kind.trim();
+  const days = isDay(date) ? [dayOff(date, -1), date, dayOff(date, 1)] : ["", "9999-12-31"], near = isDay(date) && !!local && days.includes(local), end = near ? moment : "";
+  const span = near ? [local] : [...days, ...(local ? [local] : [])].sort();
+  const turn = (k: Turn["kind"]): Turn => ({ kind: k, end, from: span[0]!, to: span.at(-1)! });
   // The app's round stays where it was when one is deleted. Of no kind that can be read, it may have been one of it.
   if (p.Deleted === "__YES__") return { at: "", odd: false, ...(mark !== "__NO__" && (round || !named) && { turn: turn(null) }) };
   if (!named) return null;
   if (p.Deleted !== "__NO__" || !isDay(date) || !["Completed", "Partial", "Stopped"].includes(String(p.Status))) return null;
-  const d = local && local === dayBefore(date) ? local : date;
+  const d = local && local === dayOff(date, -1) ? local : date;
   const n: Did["n"] = round ?? (kind === "MVS" ? kind : kind === AEROBIC ? "aerobic" : "other");
   const marked = !!round || n === "MVS", core = mark === "__YES__";
   if (marked && !core && mark !== "__NO__") return null;
@@ -69,7 +73,7 @@ export function readMoves(dir: string, tz: string, odd?: (files: string[]) => vo
   if (typeof index === "string") return `log.md: ${index}`;
   const text = index.toString("utf8"), whole = /^# .*\b(\d{4}-\d\d-\d\d)\s*$/.exec(text.split("\n", 1)[0])?.[1];
   if (!isDay(whole)) return "log.md: its first line doesn't end in the day it was copied";
-  const listed = [...text.matchAll(/\]\(([^()\s]+\.md)\)/g)].map((x) => x[1]), here = readdirSync(dir).filter((n) => NAMED.test(n));
+  const listed = [...text.matchAll(/\]\(([^()\s]+\.md)\)/g)].map((x) => x[1]), here = readdirSync(dir).filter((n) => NAMED.test(n)).sort(); // disks list in any order
   if (here.length > FILES_MAX) return "more session files than it reads";
   const missing = new Set([...listed.filter((n) => !here.includes(n)), ...here.filter((n) => !listed.includes(n))]).size;
   if (missing) return `${missing} of its sessions are only in log.md or only a file`;
@@ -86,7 +90,7 @@ export function readMoves(dir: string, tz: string, odd?: (files: string[]) => vo
   all.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   const first = all.findLast((s) => ROUND.some((r) => r === s.did.n))?.did.d;
   for (const { did } of all) if (did.n === "other" && first && did.d < first) did.n = "old";
-  odd?.(odds.sort());
+  odd?.(odds);
   const next = nextOf(turns);
   return { whole: whole as string, ...(next && { next }), did: all.map((s) => s.did).slice(0, DID_MAX) };
 }
