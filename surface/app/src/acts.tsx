@@ -8,6 +8,7 @@
 // button left over from before the lock shut, and no page that forgot to ask, gets past it.
 import { useIsFocused } from "expo-router";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { HostInstance } from "react-native";
 import type { ActOn } from "../../shared/act";
 import type { Life, Thing } from "../../shared/life";
 import { todayAt } from "./calendar";
@@ -25,8 +26,7 @@ const HURRY_MS = 10 * 60_000;
 
 /** What this device couldn't write down, and of which thing. tap: so it wasn't sent. back: taking one back, so that one still
  *  waits and may go. undo: the undo of one home has, so nothing changed. */
-// missed: a press that wasn't taken, as the lock had shut or the thing had moved on.
-export type Fail = { kind: "tap" | "back" | "undo"; thing: Thing } | { kind: "missed"; thing: { k: string } };
+export interface Fail { kind: "tap" | "back" | "undo"; thing: Thing }
 export interface Acts {
   on: boolean; // taps are taken: whether a button may be drawn, and whether anything goes
   all: readonly Kept[]; // newest first
@@ -42,7 +42,7 @@ export interface Acts {
   shut: (was: Thing) => boolean;
   /** Whether a tap was made on a thing that is whole with the lock shut, and that thing is held back since. */
   went: (r: Kept) => boolean;
-  /** The line of a refusal stands where he can see it (`useDrew`). */
+  /** The line of a refusal stood where he could see it (`useSeen`). */
   drew: (id: string) => void;
   tap: (on: ActOn, k: string) => Promise<Tapped | "locked">;
   /** Taking back one still here: true, or false when it may have gone, or "stays" when this device couldn't. Else a tap, or
@@ -56,26 +56,30 @@ const quiet = () => undefined; // a try that failed: what it was for is still ke
 export const ACTS_OFF: Acts = { on: false, all: NONE, now: 0, today: "", fail: null, trouble: FINE, held: () => true, short: () => true, shut: () => true, went: () => false, drew: () => undefined, tap: async () => "waits", undo: async () => false };
 export const ActsContext = createContext<Acts>(ACTS_OFF);
 export const useActs = (): Acts => useContext(ActsContext);
-/** A refusal counts as told from when he can see its line. Every place that draws such lines says which, and only here is it decided
- *  whether he can: on the page in front (one under it stays drawn), no sheet or lock's cover over it, in a tab he looks at. */
-export function useDrew(rs: readonly (Kept | null | undefined)[]): void {
+const LOOK_MS = 250, MOST = 0.875;
+/** For the one line that says how `r` stands, by name: give what is returned to it as its ref. A refusal counts as seen once that
+ *  line itself stood before him: all but a sliver of it in the window and in what scrolls around it, on the page in front, with no
+ *  sheet, no lock's cover and nothing else over it, in a tab he looks at, at two looks in a row. Decided only here. */
+export function useSeen(r: Kept | null | undefined): (el: HostInstance | null) => void {
   const { drew, now } = useActs();
   const { open } = useSheet(), front = useIsFocused() && !open;
-  const ids = rs.map((r) => (r && front && isUnseen(r, now) ? r.id : "")).filter(Boolean).join(" ");
+  const [el, ref] = useState<HostInstance | null>(null);
+  const id = r && front && isUnseen(r, now) ? r.id : "";
   useEffect(() => {
-    if (!ids) return;
-    let next = 0;
-    const say = () => {
-      cancelAnimationFrame(next);
-      if (!visible()) return;
-      if (typeof document !== "undefined" && document.getElementById("cover")) next = requestAnimationFrame(say);
-      else ids.split(" ").forEach((id) => drew(id));
-    };
-    say();
-    if (typeof document === "undefined") return;
-    document.addEventListener("visibilitychange", say);
-    return () => (cancelAnimationFrame(next), document.removeEventListener("visibilitychange", say));
-  }, [ids, drew]);
+    if (!id || !el || typeof IntersectionObserver === "undefined") return;
+    const line = el as unknown as Element;
+    let within = false, stood = false;
+    const eye = new IntersectionObserver((es) => void (within = es[es.length - 1].intersectionRatio >= MOST), { threshold: MOST });
+    eye.observe(line);
+    const t = setInterval(() => {
+      const { left, top, width, height } = line.getBoundingClientRect();
+      const clear = within && visible() && !document.getElementById("cover") && line.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+      if (clear && stood) clearInterval(t), drew(id);
+      stood = clear;
+    }, LOOK_MS);
+    return () => (eye.disconnect(), clearInterval(t));
+  }, [id, el, drew]);
+  return ref;
 }
 
 export interface ActArgs extends Pick<ActDeps, "ls" | "post"> {
@@ -110,9 +114,8 @@ export function useActsLive(args: ActArgs): Acts {
   const clock = useNow(); // each minute, and when the page is looked at again
   const [unkept, setUnkept] = useState<{ of: ActKeep; id?: string; at: number; fail: Fail } | null>(null);
   // One of taking a tap back is said only while that tap still waits, or still stands. A tap that wasn't kept: as long as a refusal.
-  // One that wasn't taken: for a minute, as he can press again.
   const stands = (r: Kept) => r.id === unkept?.id && r.state === (unkept.fail.kind === "back" ? "waiting" : "applied") && !undone(r, all);
-  const fail = unkept && unkept.of === keep && (unkept.id ? all.some(stands) : now - unkept.at < (unkept.fail.kind === "missed" ? 60_000 : HURRY_MS)) ? unkept.fail : null;
+  const fail = unkept && unkept.of === keep && (unkept.id ? all.some(stands) : now - unkept.at < HURRY_MS) ? unkept.fail : null;
   const on = !!keep && !!inbox && life.body?.acts === true;
   may.current = on;
 
@@ -184,23 +187,20 @@ export function useActsLive(args: ActArgs): Acts {
   const tap = useCallback(async (act: ActOn, k: string): Promise<Tapped | "locked"> => {
     const of = (b: typeof body) => b?.things.find((t) => t.k === k);
     const thing = of(body), newest = last.current.life.body;
-    if (!keep) return "waits";
-    const seen = thing && whole(thing, keep.list(), body) && whole(of(newest) ?? thing, keep.list(), newest);
-    const got = !thing || !may.current ? "waits" : !seen ? "locked" : await keep.tap(act, thing).catch((): Tapped => "full"); // a store that can't even be read
-    if (got === "waits" && keep.taking(k)) return got;
-    setUnkept(got === "kept" ? null : { of: keep, at: Date.now(), fail: got === "full" ? { kind: "tap", thing: thing! } : { kind: "missed", thing: { k } } });
+    if (!keep || !thing || !may.current) return "waits";
+    if (!whole(thing, keep.list(), body) || !whole(of(newest) ?? thing, keep.list(), newest)) return "locked";
+    const got = await keep.tap(act, thing).catch((): Tapped => "full"); // a store that can't even be read
+    setUnkept(got === "full" ? { of: keep, at: Date.now(), fail: { kind: "tap", thing } } : null);
     return got;
   }, [keep, body]);
   const undo = useCallback(async (r: Kept): Promise<Exclude<Tapped, "full"> | boolean | "stays" | "unsaved" | "locked"> => {
-    if (!keep) return false;
+    if (!keep || !may.current) return false;
+    const how = canUndo(r, keep.list(), Date.now());
+    if (!how) return false;
     const { k } = r.thing, thing = last.current.life.body?.things.find((t) => t.k === k);
-    const missed = () => keep.taking(k) || setUnkept({ of: keep, at: Date.now(), fail: { kind: "missed", thing: { k } } });
-    const how = may.current && canUndo(r, keep.list(), Date.now());
-    if (!how) return missed(), false;
-    if (!whole(thing ?? r.thing, keep.list(), last.current.life.body)) return missed(), "locked";
+    if (!whole(thing ?? r.thing, keep.list(), last.current.life.body)) return "locked";
     const got = how === "back" ? await keep.back(r.id).catch(() => "stays" as const) : await keep.undo(r.id, thing).catch((): Tapped => "full");
-    if (got === "waits") return missed(), got;
-    const kind = got === "stays" || got === false ? "back" : got === "full" ? "undo" : null;
+    const kind = got === "stays" ? "back" : got === "full" ? "undo" : null;
     setUnkept(kind && { of: keep, id: r.id, at: Date.now(), fail: { kind, thing: thing ?? r.thing } });
     return got === "full" ? "unsaved" : got;
   }, [keep]);
