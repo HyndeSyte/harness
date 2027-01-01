@@ -1545,7 +1545,7 @@ IEP or 504 plan, or an evaluation together with a word for a child. Therapy alon
 
 Any email from a sender in `school_senders` is looked at whatever its subject.
 
-**What you're told.** Since 0.29.21 you hear about an email only when it may change your plans and needs you: a card with
+**What you're told.** Since 0.29.22 you hear about an email only when it may change your plans and needs you: a card with
 buttons, a question that names the days, a school email that says something is called off or moved when Harness can't tell
 which day that's about, and the line for ordinary class days left off (below). An email from school or about a child (from a
 sender in `school_senders`, or one the gate takes for school or naming a child) is still said when it says something is

@@ -143,7 +143,7 @@ def test_other_reasons_to_ask_stay_with_a_signature_he_has_had_before(s):
 
 
 def cut_off(s):
-    """The lines on a day in a part that wasn't sent, since the last email came: from school, still said (0.29.21)."""
+    """The lines on a day in a part that wasn't sent, since the last email came: from school, still said (0.29.22)."""
     return [x[1] for x in s.last if "a part that isn't sent to be read gives a day too" in x[1]]
 
 

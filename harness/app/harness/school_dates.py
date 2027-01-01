@@ -44,9 +44,9 @@ _WHY = {"private": "Not read, as it has something private in it", "failed": "I c
                "none goes on Family without your tap",
         "class": "Left off as an ordinary class"}       # read, and no event or card: said, so it's never lost (judged)
 _READ = ("rest", "off", "class")      # of these the rest of the email was read, and may be on a calendar
-# Not said to him, only written to the App's log and the events (0.29.21). His words: "this is noise". He hears of an email only
+# Not said to him, only written to the App's log and the events (0.29.22). His words: "this is noise". He hears of an email only
 # when it may change his plans: a card, a question naming the days, "off" (something called off or moved), the class line, and
-# for mail from school or about a child (the entry's "school"; one kept before 0.29.21 has none and counts as such) these three:
+# for mail from school or about a child (the entry's "school"; one kept before 0.29.22 has none and counts as such) these three:
 # "undated" when its words say something is called off or moved ("off" on the entry, from the whole text the App holds),
 # "rest" and "below" when the part not sent gives a day to come ("days"; from anyone else, one no card, question or event has)
 # or the email says something is called off or moved (for "rest", its part not sent alone: 0.29.22), and "failed"; and "one" and "named" when they
@@ -858,7 +858,7 @@ class SchoolDates:
         """Says each email quiet() doesn't keep to the log, and the class days left off, once: at once when its day may be today or tomorrow,
         else in the day's one message. While the children's names aren't in the option, he's asked for them once a week instead."""
         kept = json.loads(self.ledger.get_meta(UNREAD) or "[]")
-        if logged := [u for u in kept if quiet(u)]:          # also those kept before 0.29.21 the rule doesn't say: logged once, dropped
+        if logged := [u for u in kept if quiet(u)]:          # also those kept before 0.29.22 the rule doesn't say: logged once, dropped
             hidden = {u["id"] for u in kept if u.get("withheld") or u["why"] in _WITHHELD}   # one email's every entry
             logged = [{**u, "withheld": True} if u["id"] in hidden else u for u in logged]
             kept = [u for u in kept if not quiet(u)]

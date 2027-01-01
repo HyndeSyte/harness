@@ -115,7 +115,7 @@ def s(g, tmp_path):
                      data_dir=str(g.data), check_fn=lambda: g.second)
     g.md.bind(1)
     g.md.to_family = lambda title, day, start: True
-    g.logged, log_quiet = [], g.md.school._log_quiet          # 0.29.21: what is only logged, never said (kept)
+    g.logged, log_quiet = [], g.md.school._log_quiet          # 0.29.22: what is only logged, never said (kept)
     g.md.school._log_quiet = lambda u: (g.logged.append(u), log_quiet(u))
     options(g)
     g.icloud.events.clear()
@@ -155,7 +155,7 @@ def told(s):
 
 
 def kept(s):
-    """0.29.21: each email only written to the log since the last look, as (text, no buttons), in the words its message had before,
+    """0.29.22: each email only written to the log since the last look, as (text, no buttons), in the words its message had before,
     one each. No line for any of those was sent to him."""
     s.c.outbox.flush()
     assert not [m[1] for m in s.bot.sent for u in s.logged if f"{school_dates._WHY[u['why']]}:</b> {render.escape(u['subject'])}\n" in m[1]]
@@ -981,7 +981,7 @@ def test_r2_7_the_days_cap_counts_writes_after_his_midnight_in_a_zone_ahead_of_u
     assert len(family(s)) == 15 and any("more than I add" in t for t, _ in told(s))
 
 
-# -- 0.29.21: mail he needn't act on is only logged -----------------------------------------------------------------------
+# -- 0.29.22: mail he needn't act on is only logged -----------------------------------------------------------------------
 
 SCHOOL = f"Maple School <{OFFICE}>"
 

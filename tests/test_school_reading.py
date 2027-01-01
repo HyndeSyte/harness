@@ -86,7 +86,7 @@ def test_what_no_reader_was_sent_asks_when_it_may_change_the_date(s, text):
     "This notice was sent in error - there is no winter concert this year", "SENT IN ERROR\nNo concert this winter", "Sent in error: concert scrapped",
     "> ok", "On Mon, Oct 19, Ana wrote:\nok", "Nobody sings at home passcode: lilac7", "Cancelled passcode: lilac7"])
 def test_any_words_that_no_reader_is_sent_make_a_card_whatever_they_say(s, monkeypatch, rest):
-    """0.29.21, second round: a school email whose part not sent says something is called off also gets its line."""
+    """0.29.22, second round: a school email whose part not sent says something is called off also gets its line."""
     first = spy(s, monkeypatch)
     arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\n{rest}", CONCERT)
     said = told(s)
@@ -248,7 +248,7 @@ def rest(s):
     ("Thank you for your support!\nThe book fair is Dec 17.", "It writes Thu Dec 17."), ("Thanks,\nBook fair Dec 17, hats Dec 18", "It writes Thu Dec 17, Fri Dec 18."),
     ("Thanks,\nThe concert is Dec 10", "It writes Thu Dec 10."), ("Thanks,\nThe fair was Oct 5", ""), ("Thanks,\nMs. Lane", "")])
 def test_a_day_under_a_closing_is_said_though_the_rest_was_read(s, monkeypatch, below, days):
-    """0.29.21: from school, also a day its card has (second round: a second thing that day may be under it): what he's sent."""
+    """0.29.22: from school, also a day its card has (second round: a second thing that day may be under it): what he's sent."""
     first = spy(s, monkeypatch)
     arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\n{below}", CONCERT)
     assert len(first) == 1 and below.splitlines()[-1] not in first[0]
@@ -273,7 +273,7 @@ def test_every_day_in_his_other_mails_cut_part_is_said_also_one_the_rest_gives(s
         arrives(s, f"Your order {n}", f"Return it by Nov 9.\n\nThanks,\n{below}", item(f"Return {n}", "2026-11-09", kind="deadline", school=False),
                 frm="shop@store.example", name="Shop", hello="")
         tick(s, hours=24)
-        [line] = rest(s)                                                   # 0.29.21: not from school, so only logged
+        [line] = rest(s)                                                   # 0.29.22: not from school, so only logged
         assert "It writes Thu Nov 12." in line if n == 1 else "It writes" not in line   # Nov 9 is on its card already
 
 
@@ -301,7 +301,7 @@ def test_an_email_kept_here_for_a_private_word_is_said_with_the_days_of_its_cut_
 def test_an_email_that_stays_and_may_be_about_today_is_logged_at_once_and_its_cut_part_said_in_the_days_message(s):
     s.ledger.set_meta(school_dates._FOLDED, "2026-10-21")                 # the day's one message is out
     arrives(s, "Maple School news", "Dear families,\nWren has the picnic next Friday.\n\nThanks,\nThe conference is Dec 17", hello="")
-    [(said, _)] = kept(s)                                                  # 0.29.21: the named one only in the log, at once
+    [(said, _)] = kept(s)                                                  # 0.29.22: the named one only in the log, at once
     assert "names one of your children" in said and "Dec 17" not in said and s.engine.asked == [] and told(s) == []
     tick(s, hours=24)
     [(more, _)] = told(s)                                                  # the school's day in the part not sent: said
@@ -328,7 +328,7 @@ def test_an_email_that_could_not_be_read_is_said_with_the_days_of_its_cut_part_t
     monkeypatch.setattr(mail_dates, "MAX_TRIES", 1)
     monkeypatch.setattr(s.md, "_checked", lambda *a: 1 / 0)
     arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\nThanks,\nThe book fair is Dec 17", CONCERT)
-    [said] = [x for x, _ in told(s)]                                      # 0.29.21: from school, still said
+    [said] = [x for x, _ in told(s)]                                      # 0.29.22: from school, still said
     assert "I couldn't read this email" in said and "It writes Thu Dec 10.\n\nNone of this" in said and said.endswith("It writes Thu Dec 17.")
 
 
@@ -352,7 +352,7 @@ def test_the_same_day_in_words_again_is_said_whoever_wrote(s):
     arrives(s, "Your order", "Return it by tomorrow.\n\nThanks,\nReturn it by tomorrow", item("Return", "2026-10-22", kind="deadline", school=False),
             frm="shop@store.example", name="Shop", hello="")
     tick(s, hours=1)
-    assert ["It writes" not in x for x in rest(s)] == [True]              # 0.29.21: only logged, and its card has the day
+    assert ["It writes" not in x for x in rest(s)] == [True]              # 0.29.22: only logged, and its card has the day
 
 
 PAD = "Hats are fun. "
@@ -421,7 +421,7 @@ def test_none_of_this_stands_under_the_mail_it_is_true_of(s):
     m = SimpleNamespace(message_id="<a@maple.example>", uid=1, sender=OFFICE, subject="Read one")
     hold(s, mail_dates._unread("rest", m, [date(2026, 11, 19)]), {**mail_dates._unread("below", m, [date(2026, 11, 20)]), "subject": "Unread one"})
     tick(s, minutes=24 * 60)
-    [text] = [x for x, _ in told(s) if "Unread one" in x]                  # 0.29.21: from school, both still said
+    [text] = [x for x, _ in told(s) if "Unread one" in x]                  # 0.29.22: from school, both still said
     assert text.index("Unread one") < text.index("None of this went on a calendar.") < text.index("Read one")
 
 
@@ -1148,7 +1148,7 @@ def test_a_day_in_words_must_be_in_the_words_quoted(s):
     assert family(s) == [] and [b for _, b in told(s)] == [["Apply", "Leave it"]]
 
 
-# -- 0.29.21, second round: what may change his plans in the part not sent, or in mail that stays ----------------------------
+# -- 0.29.22, second round: what may change his plans in the part not sent, or in mail that stays ----------------------------
 
 SCHOOL_FROM = "\nFrom: Maple School &lt;office@maple.example&gt;"
 
