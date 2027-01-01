@@ -92,7 +92,7 @@ export interface Life {
   more: number; // things that didn't fit and stayed home
   moves?: Moves; // left out while home has no training log to read
 }
-// The finished sessions his training log at home holds, so far: which, on what day, how long. Which one is a choice from a
+// The sessions his training log at home holds, finished or not, so far: which, on what day, how long. Which one is a choice from a
 // list, never words, so nothing else the log says can travel in it. "other" is any kind not on this list. It is what both
 // sides make of a kind they don't know, so none is dropped without a word, and the word for it never leaves home.
 export const MOVES = ["A", "B", "C", "MVS", "aerobic", "old", "other"] as const; // the three he goes round, the short one, an aerobic one, any from before those, any other

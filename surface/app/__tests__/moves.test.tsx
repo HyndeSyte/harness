@@ -286,6 +286,18 @@ test("an old copy says its day, one from a day not come says it isn't known, and
   expect(text("move-history")).toBe("History");
   expect(screen.getByText("How new it is isn't known")).toBeTruthy();
 });
+test("a copy nine days old: the row and the page offer a start, say nothing of today or this week, and the history says its day", () => {
+  const old = moves({ whole: "2026-12-27", did: [{ d: "2026-12-27", n: "A", m: 41 }, { d: "2026-12-25", n: "C", part: true }] });
+  row(old);
+  expect(text("move-open")).toBe("Workout");
+  expect(screen.getByTestId("move-start")).toBeTruthy();
+  cleanup();
+  page({ ...makeLife(now), moves: old });
+  expect(screen.queryByTestId("move-week")).toBeNull();
+  expect(text("move-history")).toBe("History as of December 27, 2026");
+  expect(text("did-0")).toBe("Sunday, December 27, 2026Squat and pull, 41 minutes");
+  expect(document.body.textContent).not.toMatch(/done today|workout done|this week|as of (tues|mon)day/i);
+});
 test("signed out is no history on its way either", () => {
   page(null, { state: "none", reason: "signin" });
   expect(screen.getByTestId("locked")).toBeTruthy();

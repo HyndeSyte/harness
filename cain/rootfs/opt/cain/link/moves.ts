@@ -6,7 +6,7 @@
 //   gap would make the next one wrong and the history short.
 // - The log is only as new as the date in its first line, the day it was last copied whole. No date, no history.
 // - Only what surface/shared/life.ts names is read out: the site shows this without its lock. A session of a kind not named
-//   below goes as "other", so none is missing without a word. The log's own word for it is in nothing sent or logged.
+//   below goes as "old" from before the round's first day, else as "other", so none is missing without a word. The log's own word for it is in nothing sent or logged.
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { readNoFollow } from "../feed/side";
@@ -15,7 +15,6 @@ import { dayAt, isDay } from "../surface/shared/sealed";
 
 export const MOVES_DIR = "projects/train/log";
 const INDEX_MAX = 1024 * 1024, SESSION_MAX = 64 * 1024, FILES_MAX = 2000; // a read sets its whole limit aside, for every session file, every minute
-const BEFORE = ["L1", "L2", "U1", "U2", "LP", "LS", "RP", "RPr", "RPush"]; // the kinds before today's round
 const AEROBIC = "Engine"; // the training app's name for it
 const NAMED = /^\d{4}-\d\d-\d\d-[\w-]+\.md$/;
 
@@ -29,12 +28,12 @@ function sessionOf(text: string, tz: string): Session | "deleted" | null {
   if (p.Deleted === "__YES__") return "deleted";
   const kind = String(p["Session Type"]), date = p["date:Date:start"], ended = p["date:Completed At:start"], m = p["Duration (min)"];
   if (p.Deleted !== "__NO__" || !isDay(date) || !["Completed", "Partial", "Stopped"].includes(String(p.Status))) return null;
-  // Older sessions carry the day it was in London, one late for an evening here. The moment it ended settles that.
+  // Older sessions carry their day in another time zone, one late for an evening here. The moment it ended settles that.
   const local = typeof ended === "string" && Number.isFinite(Date.parse(ended)) ? dayAt(tz)?.(ended) : undefined;
   const d = local && local === new Date(Date.parse(`${date}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10) ? local : (date as string);
   const core = p["Core Complete"] === "__YES__", at = `${d} ${typeof ended === "string" ? ended : ""}`;
   const round = ROUND.find((r) => r === kind);
-  const n: Did["n"] = round ?? (kind === "MVS" ? kind : kind === AEROBIC ? "aerobic" : BEFORE.includes(kind) ? "old" : "other");
+  const n: Did["n"] = round ?? (kind === "MVS" ? kind : kind === AEROBIC ? "aerobic" : "other");
   // Done is only one whose main part was. The rest go up as part done, so none is missing without a word. Only the
   // round and the short one always have that mark, so for any other the session's own Completed stands.
   const part = !core && !(!round && n !== "MVS" && p.Status === "Completed");
@@ -62,6 +61,8 @@ export function readMoves(dir: string, tz: string): Moves | string | null {
   }
   if (bad) return `${bad} of its session files can't be used`;
   all.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  const first = all.findLast((s) => ROUND.some((r) => r === s.did.n))?.did.d;
+  for (const { did } of all) if (did.n === "other" && first && did.d < first) did.n = "old";
   const last = all.find((s) => s.core)?.core;
   return { whole: whole as string, next: last ? ROUND[(ROUND.indexOf(last) + 1) % ROUND.length] : ROUND[0], did: all.map((s) => s.did).slice(0, DID_MAX) };
 }

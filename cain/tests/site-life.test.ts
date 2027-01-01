@@ -99,25 +99,26 @@ const TZ = "America/New_York";
 
 test("the training log: what each session is, its day at home, what follows, and only what the site may know", () => {
   const dir = logAt("2027-01-05", [
-    session(1, "LP", "2026-10-01", { "Core Complete": "__NO__", "Duration (min)": 4256, Status: "Partial" }),
-    session(2, "Zebra", "2026-12-01"), session(13, "Zebra", "2026-11-30", { "Core Complete": "__NO__" }), // of no kind it names: another one, never the next
+    session(1, "Stripe", "2026-10-01", { "Core Complete": "__NO__", "Duration (min)": 301, Status: "Partial" }), // of no kind it names, before the round: an earlier one
+    session(2, "Zebra", "2026-12-29"), session(13, "Zebra", "2026-12-31", { "Core Complete": "__NO__" }), // since the round began, its first day too: another one, never the next
     session(3, "Engine", "2026-12-02", { "Core Complete": "__NO__" }), session(12, "Engine", "2026-12-03", { "Core Complete": "__NO__", Status: "Stopped", "Duration (min)": 5 }),
     session(4, "C", "2026-12-29"),
     session(5, "A", "2027-01-03", { "date:Completed At:start": "2027-01-03T01:30:00.000Z" }), // the evening before, here
     session(6, "B", "2027-01-04", { "Core Complete": "__NO__", "Duration (min)": 9, Status: "Stopped" }),
     session(9, "B", "2027-01-03", { "Core Complete": "__NO__", Status: "Partial", "Duration (min)": 12 }),
     session(10, "C", "2026-12-30", { Status: "Partial" }), // its main part done
-    session(11, "U1", "2026-10-03", { "Core Complete": "__NO__" }),
+    session(11, "Zebra", "2026-12-28", { "Core Complete": "__NO__" }),
     session(7, "MVS", "2027-01-05", { "Duration (min)": 14 }),
     session(8, "B", "2027-01-05", { Deleted: "__YES__" }),
   ]);
   expect(readMoves(dir, TZ)).toEqual({ whole: "2027-01-05", next: "B", did: [
     { d: "2027-01-05", n: "MVS", m: 14 }, { d: "2027-01-04", n: "B", m: 9, part: true }, { d: "2027-01-03", n: "B", m: 12, part: true }, { d: "2027-01-02", n: "A", m: 41 },
-    { d: "2026-12-30", n: "C", m: 41 }, { d: "2026-12-29", n: "C", m: 41 }, { d: "2026-12-03", n: "aerobic", m: 5, part: true }, { d: "2026-12-02", n: "aerobic", m: 41 }, { d: "2026-12-01", n: "other", m: 41 }, { d: "2026-11-30", n: "other", m: 41 }, { d: "2026-10-03", n: "old", m: 41 }, { d: "2026-10-01", n: "old", part: true },
+    { d: "2026-12-31", n: "other", m: 41 }, { d: "2026-12-30", n: "C", m: 41 }, { d: "2026-12-29", n: "other", m: 41 }, { d: "2026-12-29", n: "C", m: 41 }, { d: "2026-12-28", n: "old", m: 41 }, { d: "2026-12-03", n: "aerobic", m: 5, part: true }, { d: "2026-12-02", n: "aerobic", m: 41 }, { d: "2026-10-01", n: "old", part: true },
   ] });
   expect(readMoves(logAt("2027-01-05", [session(1, "C", "2027-01-01")]), TZ)).toMatchObject({ next: "A" });
   expect(readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-03"), session(2, "Engine", "2027-01-05")]), TZ)).toEqual({ whole: "2027-01-05", next: "B", did: [{ d: "2027-01-05", n: "aerobic", m: 41 }, { d: "2027-01-03", n: "A", m: 41 }] });
   for (const kind of ["Zebra", "old", "aerobic", "other"]) expect(readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-03"), session(2, kind, "2027-01-05")]), TZ)).toMatchObject({ next: "B", did: [{ n: "other" }, { n: "A" }] });
+  expect(readMoves(logAt("2027-01-05", [session(1, "Zebra", "2027-01-03"), session(2, "MVS", "2027-01-05")]), TZ)).toMatchObject({ next: "A", did: [{ n: "MVS" }, { n: "other" }] }); // no round yet
   expect(readMoves(logAt("2027-01-05", []), TZ)).toEqual({ whole: "2027-01-05", next: "A", did: [] });
   expect(readMoves(join(dir, "none"), TZ)).toBeNull();
 });

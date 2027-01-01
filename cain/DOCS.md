@@ -330,7 +330,7 @@ stay home. A file that is gone, broken or can't be read sends nothing: the site 
 the log says why once, Cain, who writes the file, is told, and after 20 minutes so are you. Only a file that was never there is quiet. A thing the site wouldn't take is left out
 and counted, and Cain is told its place and field, never its words. His workouts go up inside the same list: each
 one's day, its name, its minutes and whether its main part was left unfinished, the next one, and the day the training log (`projects/train/log`) was copied into the
-record. Every session in the log goes; one of a kind the App doesn't name goes only as "another session", and the log's own word for it stays home. They are only as new as that copy. A log that isn't all
+record. The newest 200 go, finished or not, and fewer when the list is full; a deleted one never does. One of a kind the App doesn't name goes only as "an earlier workout", from before the round he is on, or "another session", and the log's own word for it stays home. They are only as new as that copy. A log that isn't all
 there sends no workouts, never holds the list back, and Cain is told once. All that is said above of the calendar's sending, its
 alarm and a removed device holds here too, with three differences: the note is `/data/link/life-for.json`, the alarm is
 `sitelist` (`/opt/cain/notice.sh clear sitelist`), and a late update is told after 20 minutes, not 10, and only while the
