@@ -1553,10 +1553,11 @@ cancelled or moved and gives no day, when a part that wasn't sent gives a day to
 second thing can fall on it), or when it couldn't be read. "Says something is cancelled or moved" counts all of the email
 the App holds, the part that wasn't sent included, so a cancellation under "Thanks," is said too. One that stays here because
 it names a child or isn't plainly to all families is said, in its usual line, when it says something is cancelled or moved.
+One that stays here for a private word is always said, as before, so a cancellation in it reaches you.
 Those lines come at once when a day may be today or tomorrow, else in one message a day, never at night. While `children` is empty, you're asked for the names once a week.
 
-**What you're not told.** An email that stays here (it has a private word, or names a child or isn't plainly to all
-families and says nothing is cancelled or moved), and, from any other sender, one whose only day is in a part that's taken
+**What you're not told.** An email that stays here because it names a child or isn't plainly to all families and says
+nothing is cancelled or moved, and, from any other sender, one whose only day is in a part that's taken
 out below, one that was read while a part that wasn't sent also gives a day, or one the model couldn't read; and from school,
 one that gives no day to come and says nothing is cancelled or moved. None of these sends you a message. An email that stays
 here puts nothing on a calendar; the part of one that was read may still get a card or an event as usual. A store card statement, an advertisement or a receipt was mostly

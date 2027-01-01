@@ -1000,8 +1000,7 @@ def keep(s, *new):
 
 
 @pytest.mark.parametrize("u", [
-    unread("private", school=True), unread("named", school=True), unread("one", school=True),
-    unread("undated", days=(), school=True, off=False), unread("failed", school=False), unread("below", school=False),
+    unread("named", school=True), unread("one", school=True), unread("undated", days=(), school=True, off=False), unread("failed", school=False), unread("below", school=False),
     unread("rest", school=False), unread("below", days=(), school=True, off=False), unread("rest", days=(), school=True, off=False),
     unread("one", school=True, off=False), unread("named", school=True, off=False)],
     ids=lambda u: f"{u['why']}-{'school' if u['school'] else 'other'}{'-no day' if not u['days'] else ''}")
@@ -1022,7 +1021,8 @@ def test_an_email_for_each_quiet_case_sends_nothing_and_logs_one_line(s, caplog,
 @pytest.mark.parametrize("u, writes", [
     (unread("undated", "The winter concert", (), SCHOOL, school=True, off=True), ""),
     (unread("failed", "Maple School news", ("2026-12-10",), SCHOOL, school=True), "\nIt writes Thu Dec 10."),
-    (unread("below", "School family night", ("2026-11-09",), SCHOOL, school=True), "\nIt writes Mon Nov 9.")])
+    (unread("below", "School family night", ("2026-11-09",), SCHOOL, school=True), "\nIt writes Mon Nov 9."),
+    (unread("private", "A note", ("2026-11-09",), SCHOOL, school=True), "\nIt writes Mon Nov 9.")])     # 0.29.22: said, as before
 def test_a_school_email_that_may_change_his_plans_is_still_said_in_its_words(s, caplog, u, writes):
     caplog.set_level("INFO", logger="harness.school_dates")
     keep(s, u)
@@ -1052,9 +1052,10 @@ def test_a_mixed_batch_sends_only_what_may_change_his_plans(s, caplog):
          unread("rest", "School fair", ["2026-12-18"], SCHOOL, n=7, school=True))
     tick(s)
     [(said, buttons)] = told(s)
-    assert not buttons and said.count("<b>") == 3 and all(x in said for x in ("Pottery news", "Maple School news", "School fair", "Fri Dec 18"))
-    assert "None of this went on a calendar." not in said and not any(x in said for x in ("A note", "Re: Our order", "Book fair", "Receipt"))
-    assert [x.split(":")[1].split(",")[0].strip() for x in quiet_lines(caplog)] == ["private", "below", "rest", "failed"]
+    assert not buttons and said.count("<b>") == 4 and all(x in said for x in ("A note", "Pottery news", "Maple School news", "School fair", "Fri Dec 18"))
+    assert said.startswith(f"<b>{school_dates._WHY['private']}:</b> A note\n") and "None of this went on a calendar." in said  # 0.29.22
+    assert not any(x in said for x in ("Re: Our order", "Book fair", "Receipt"))
+    assert [x.split(":")[1].split(",")[0].strip() for x in quiet_lines(caplog)] == ["below", "rest", "failed"]
 
 
 def test_lines_kept_before_the_switch_are_sorted_once_by_the_new_rule(s, caplog):
@@ -1081,9 +1082,10 @@ def test_a_childs_name_in_the_subject_never_reaches_the_log(s, caplog):
     caplog.set_level("DEBUG")
     keep(s, unread("named", "Wren's picnic", n=1, school=True), unread("private", "Otis is unwell", n=2, school=True))
     tick(s)
-    assert quiet_lines(caplog) == ["mail not said to him: named, from store.example: (subject withheld)",
-                                   "mail not said to him: private, from store.example: (subject withheld)"]
-    assert "Wren" not in caplog.text and "Otis" not in caplog.text and told(s) == []
+    assert quiet_lines(caplog) == ["mail not said to him: named, from store.example: (subject withheld)"]
+    [(said, _)] = told(s)                                                   # 0.29.22: a private one is said to him, as before
+    assert said.startswith(f"<b>{school_dates._WHY['private']}:</b> Otis is unwell\n") and "Wren" not in said
+    assert "Wren" not in caplog.text and "Otis" not in caplog.text
 
 
 @pytest.mark.parametrize("sender, domain", [("Shop <billing@store.example>", "store.example"), ("Shop billing", "-"),

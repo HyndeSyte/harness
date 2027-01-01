@@ -48,7 +48,9 @@ _READ = ("rest", "off", "class")      # of these the rest of the email was read,
 # "undated" when its words say something is called off or moved ("off" on the entry, from the whole text the App holds),
 # "rest" and "below" when the part not sent gives a day to come ("days"; from anyone else, one no card, question or event has)
 # or the email says something is called off or moved, and "failed"; and "one" and "named" when called off or moved. See quiet().
-_QUIET = ("private", "failed", "one", "named", "undated", "below", "rest")
+# "private" (kept here for a private word) is always said, as before, so a cancellation in it reaches him; its subject
+# still stays out of the log (_WITHHELD).
+_QUIET = ("failed", "one", "named", "undated", "below", "rest")
 _WITHHELD = ("private", "named")      # their subject may name a child or say something private: never in the log
 
 
@@ -63,7 +65,7 @@ def quiet(u: dict) -> bool:
         return not (school and (u["days"] or u.get("off", True)))
     if why in ("one", "named"):                # in their own words, when called off or moved; kept before 0.29.21: quiet
         return not u.get("off", False)
-    return why in _QUIET                       # private: quiet; off, class, unset: said
+    return why in _QUIET                       # private, off, class, unset: said
 
 
 _LEFT = "mail_class_said"             # which email's days were kept to be said for a _READ reason: a hash each, the last 500

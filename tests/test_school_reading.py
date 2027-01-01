@@ -277,13 +277,21 @@ def test_every_day_in_his_other_mails_cut_part_is_said_also_one_the_rest_gives(s
 
 @pytest.mark.parametrize("own, why", [
     ("Dear Maple School families,\nWren has the picnic on May 5.", "names one of your children"),
-    ("Dear Maple School families,\nYour medical form is due May 5.", "something private in it"),
     ("The picnic is May 5.", "isn't plainly to all families")])
 def test_an_email_that_stays_here_is_kept_with_the_days_of_its_cut_part_too(s, own, why):
     arrives(s, "Maple School news", f"{own}\n\nThanks,\nThe conference is May 12", hello="")
     stays, more = sorted(told_or_kept(s), key=lambda x: why not in x[0])     # each its own line, and neither hides the other
     assert s.engine.asked == [] and not stays[1] and why in stays[0] and stays[0].endswith("It writes Wed May 5.\n\nNone of this went on a calendar.")
     more = more[0]
+    assert "a part that isn't sent" in more and "I read this" not in more and "Maple School news" in more and more.endswith("It writes Wed May 12.")
+
+
+def test_an_email_kept_here_for_a_private_word_is_said_with_the_days_of_its_cut_part_too(s):
+    why = "something private in it"                                        # 0.29.22: said, as before
+    arrives(s, "Maple School news", "Dear Maple School families,\nYour medical form is due May 5.\n\nThanks,\nThe conference is May 12", hello="")
+    (said, buttons), = told(s)
+    stays, none, more = said.split("\n\n")                               # each its own line, and neither hides the other
+    assert s.engine.asked == [] and not buttons and why in stays and stays.endswith("It writes Wed May 5.") and "None of this" in none
     assert "a part that isn't sent" in more and "I read this" not in more and "Maple School news" in more and more.endswith("It writes Wed May 12.")
 
 
@@ -1195,10 +1203,11 @@ def test_a_private_subject_reaches_no_log_line_of_any_entry_of_that_email(s, cap
     options(s, children="")
     arrives(s, "Your therapy appointment", "Your therapy visit is Nov 9.\n\nThanks,\nThe bill is due Dec 17", frm="desk@clinic.example",
             name="Desk", hello="Hi Dana,")
-    assert sorted(u.split(":")[0] for u, _ in kept(s)) == sorted([f"<b>{school_dates._WHY['private']}", f"<b>{school_dates._WHY['rest']}"])
-    assert quiet_lines(caplog) == ["mail not said to him: private, from clinic.example: (subject withheld)",
-                                   "mail not said to him: rest, from clinic.example: (subject withheld)"]
-    assert "therapy" not in caplog.text and told(s) == []
+    assert [u.split(":")[0] for u, _ in kept(s)] == [f"<b>{school_dates._WHY['rest']}"]
+    [_, (said, _)] = told(s)                                       # the children's names asked, then (0.29.22) the private one, as before
+    assert said.startswith(f"<b>{school_dates._WHY['private']}:</b> Your therapy appointment\n")
+    assert quiet_lines(caplog) == ["mail not said to him: rest, from clinic.example: (subject withheld)"]
+    assert "therapy" not in caplog.text
 
 
 @pytest.mark.parametrize("flag", [{}, {"withheld": True}])      # kept before this round: by the message id

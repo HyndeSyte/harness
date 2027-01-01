@@ -198,6 +198,15 @@ def test_a_private_word_keeps_a_school_mail_here_even_one_to_all_families_with_a
     assert told_or_kept(s) == []                                            # said once
 
 
+def test_a_school_mail_with_a_private_word_that_says_a_thing_is_cancelled_is_said(s):
+    """0.29.22: kept here for a private word, it is still said, as before, so a cancellation in it reaches him."""
+    arrives(s, "School news", "The play on Nov 9 is cancelled. A word about the nurse.", item("Play", "2026-11-09"))
+    assert s.engine.asked == [] and family(s) == [] and kept(s) == []
+    [(text, buttons)] = told(s)
+    assert text == ("<b>Not read, as it has something private in it:</b> School news\nFrom: Maple School "
+                    "&lt;office@maple.example&gt;\nIt writes Mon Nov 9.\n\nNone of this went on a calendar.") and not buttons
+
+
 @pytest.mark.parametrize("sender, subject, text", [
     (f"School <{OFFICE}>", "School news", "Attendance day is Nov 9, behind the gym, for grades K-5. Your attendance counts."),
     (f"School <{OFFICE}>", "School news", "The math assessment is Nov 9. If you are changing your attendance, use the form.")])
@@ -364,8 +373,10 @@ def test_a_childs_name_in_the_subject_of_mail_that_is_only_logged_never_reaches_
     caplog.set_level("DEBUG")
     arrives(s, "Wren and the picnic", "Dear Room 4 families,\nThe picnic is Nov 9.", hello="")
     arrives(s, "Otis at the nurse", "Dear Room 4 families,\nThe nurse will call on Nov 9.", hello="")
-    assert [x.split(":</b>")[0] for x, _ in kept(s)] == ["<b>" + school_dates._WHY["named"], "<b>" + school_dates._WHY["private"]]
-    assert told(s) == [] and "Wren" not in caplog.text and "Otis" not in caplog.text and "(subject withheld)" in caplog.text
+    assert [x.split(":</b>")[0] for x, _ in kept(s)] == ["<b>" + school_dates._WHY["named"]]
+    [(said, _)] = told(s)                                           # 0.29.22: a private one is said to him, as before
+    assert said.startswith(f"<b>{school_dates._WHY['private']}:</b> Otis at the nurse\n") and "Wren" not in said
+    assert "Wren" not in caplog.text and "Otis" not in caplog.text and "(subject withheld)" in caplog.text
 
 
 OFF = "Unfortunately the winter concert is cancelled this year. Bring a smile. {} is still {:%b} {}."
@@ -683,12 +694,12 @@ def test_a_mail_gmail_wont_give_from_a_sender_not_listed_is_said_as_its_body_nev
     assert not buttons and kept(s) == [] and "Wren" not in caplog.text
 
 
-def test_a_mail_not_read_at_night_is_logged_and_never_said(s):
+def test_a_mail_not_read_at_night_is_said_in_the_morning(s):
     s.clock.advance(hours=13, minutes=30)                           # 10:30 PM
     arrives(s, "School news", "The play is Nov 9. Rae is upset.", item("Play", "2026-11-09"))
-    assert "Not read" in kept(s)[0][0] and told(s) == []            # 0.29.21: only the log, at once
+    assert told_or_kept(s) == []                                    # it waits, whatever its day (0.29.22: said, as before)
     tick(s, hours=9)
-    assert told_or_kept(s) == []
+    assert "Not read" in told(s)[0][0] and kept(s) == []
 
 
 @pytest.mark.parametrize("kind, unit", [
