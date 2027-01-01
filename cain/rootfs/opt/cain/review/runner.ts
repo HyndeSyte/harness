@@ -31,7 +31,7 @@ import type { PlanReading } from "../plan-usage.ts";
 import { holdNext, needNext } from "./rounds.ts";
 import { askedOut, judgeOut, mayCost, readClass, seatsToGuard, splitNext, waitLine, type Next } from "./core.ts";
 import type { TrialFn } from "./seats/router.ts";
-import { SAID, daysFrom, goodCopy, readRefusal, readSpend, rebuilt, refusalFile, setAside, turned, type Refusal } from "./spend.ts";
+import { SAID, byMonth, daysFrom, goodCopy, highest, readRefusal, readSpend, rebuilt, refusalFile, setAside, turned, type Refusal } from "./spend.ts";
 import { SPEND_UNREAD, lateTrial, trialFix, trialRun, wantsTrial, type Spender, type TrialRun } from "./core.ts";
 
 export type RunnerConfig = {
@@ -216,38 +216,44 @@ export class Runner {
   // sent, until a later month begins. Only this process writes it, with no await between read and write, so two reviews
   // ending at once both count.
   private held?: Refusal;
-  private tell(text: string) {
+  private even = false;                            // the file and its copy were both written, or looked at, since the start
+  private tell(text: string): boolean {
     this.log(text);
-    try { this.relay(text); } catch (e) { this.log(`that couldn't be passed on: ${(e as Error).message}`); }
+    try { this.relay(text); return true; } catch (e) { this.log(`that couldn't be passed on: ${(e as Error).message}`); return false; }
   }
   ledger(): Ledger {
     const f = this.cfg.spendFile, m = this.month(), main = readSpend(f), files = [f, goodCopy(f), daysFileOf(this.cfg)];
     if (main) {
       this.release(main);
+      if (!this.even) {                              // a stop between the two writes, or a file that reads and is behind
+        const was = JSON.stringify(main);
+        this.even = JSON.stringify(highest(main, readSpend(files[1]), byMonth(readSpend(files[2])))) === was;
+        if (!this.even) try { this.keepLedger(main); } catch (e) { this.log(`the higher count isn't saved yet: ${(e as Error).message.slice(0, 80)}`); }
+      }
       if (main[m] === null) throw new SeatError("cap", SPEND_UNREAD);              // the clock went back into the lost month
       return main;
     }
     let h = this.held ??= readRefusal(f, m);
     let got = h && m < h.month ? null : rebuilt(f, files[2], m, h, this.cfg.tz);          // the clock went back: nothing opens
-    if (got && !h && main === undefined && !Object.keys(got).length) return got;   // a fresh install
+    if (got && !Object.keys(got).length) return got;                                  // a fresh install
     const was = JSON.stringify(h), open = !!h && turned(h, files, this.now(), this.cfg.tz), back = !!got;
     if (h && open) got ??= { ...readSpend(files[1]), ...h.late, [h.month]: null!, [m]: h.late?.[m] ?? {} };
-    if (got && h && h.month !== m && h.told.includes(SAID.lost(h.month))) got[h.month] ??= null!;
+    if (got && h && h.month !== m) got[h.month] ??= null!;
     let why = "";
     if (got) try {
-      if (h && open) setAside(files, h.month);
+      setAside(files, h?.month ?? m);
       this.keepLedger(got);
       this.release(got);
       if (back && !(h && got[h.month] === null)) this.tell(SAID.back);
       return got;
     } catch (e) { why = `; it can't be written: ${(e as Error).message.slice(0, 80)}`; }
-    h ??= this.held = { month: m, told: [] };
-    const text = got ? SAID.unsaved : SAID.lost(h.month), say = !h.told.includes(text);
-    if (say) h.told.push(text);
-    if (JSON.stringify(h) !== was) this.keepRefusal(h);
-    if (say) {
-      this.log(`nothing paid is sent for ${h.month}; can't be read: ${files.filter((x) => readSpend(x) === null).join(", ") || "none"}${why}`);
-      this.tell(text);
+    const text = got ? SAID.unsaved : SAID.lost(h?.month ?? m), say = !h?.told.includes(text);
+    if (say) this.log(`nothing paid is sent for ${h?.month ?? m}; can't be read: ${files.filter((x) => readSpend(x) === null).join(", ") || "none"}${why}`);
+    const sent = say && this.tell(text);                                           // told only once it is passed on: else again
+    if (h || sent || !got) {                                                       // not saved and not said yet: nothing to keep
+      h ??= this.held = { month: m, told: [] };
+      if (sent) h.told.push(text);
+      if (JSON.stringify(h) !== was) this.keepRefusal(h);
     }
     throw new SeatError("cap", SPEND_UNREAD);
   }
@@ -268,12 +274,14 @@ export class Runner {
   // otherwise one that reads stays as it is, and the file waits for it.
   private keepLedger(l: Ledger, spent = false): void {
     const f = this.cfg.spendFile, good = goodCopy(f), text = JSON.stringify(l, null, 1), old = spent ? null : readSpend(good);
+    this.even = false;
     if (!old || JSON.stringify(old, null, 1) !== text) try { writeAtomic(good, text, true); } catch (e) {
       if (old) throw e;
       if (spent) try { unlinkSync(good); } catch { /* the day-by-day record still holds the count up */ }
       this.log(`the spend file's good copy wasn't written: ${(e as Error).message.slice(0, 80)}`);
     }
     writeAtomic(f, text, true);
+    this.even = true;
   }
   health(): Health { return readJson<Health>(this.cfg.healthFile, {}); }
   relay(text: string) { mkdirSync(dirname(this.cfg.relayFile), { recursive: true }); appendFileSync(this.cfg.relayFile, JSON.stringify({ text }) + "\n"); }
@@ -281,7 +289,8 @@ export class Runner {
   // at: a trial settles where its money was set aside.
   addSpend(seat: Spender, usd: number, findings: number, searches = 0, runs = 1, at = { month: this.month(), day: this.day() }): number {
     const kept = this.ledgerOr(), m = at.month, lost = kept?.[m] === null, l = lost ? {} : kept ?? {}, file = daysFileOf(this.cfg);
-    const days: DayLedger | null = readSpend(file) ?? (kept && daysFrom(kept[m], m));
+    const read = readSpend(file);                    // with nothing of this month it starts from the month so far, or not at all
+    const days: DayLedger | null = read && byMonth(read)[m] ? read : kept && !lost ? { ...read, ...daysFrom(kept[m], m) } : null;
     const row = (l[m] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
     let extra = 0;
     if (seat === "gemini" && searches) {
@@ -290,10 +299,11 @@ export class Runner {
     }
     row.usd = Number((row.usd + usd + extra).toFixed(6)); row.runs += runs; row.findings += findings; row.searches += searches;
     if (kept && !lost) this.keepLedger(kept, true);  // else only the day's record has this, and the way back counts it
-    if (!days && this.held) {                        // or the refusal, for the month that begins after it
-      const late = ((this.held.late ??= {})[m] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
+    if (!days && (this.held || !kept && readSpend(this.cfg.spendFile) == null)) {   // or the refusal: for the month that begins after it
+      const h = this.held ??= { month: this.month(), told: [] };
+      const late = ((h.late ??= {})[m] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
       late.usd = Number((late.usd + usd + extra).toFixed(6)); late.runs += runs; late.findings += findings; late.searches += searches;
-      this.keepRefusal(this.held);
+      this.keepRefusal(h);
     }
     try {
       const d = at.day;

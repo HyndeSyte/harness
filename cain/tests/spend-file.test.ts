@@ -3,15 +3,18 @@
 //      no paid seat is called, in a review, beside one (the trial reviewer) or in the nightly check.
 //   2. It is written over only by the month's known spend: from the day-by-day record, a good copy with this month, or both.
 //   3. What takes its place is never lower, for any seat, than that copy or the day-by-day record.
-//   4. The day-by-day record always adds up to the whole month: one that was damaged or gone never starts again at zero.
-//   5. Only a file that isn't there, with nothing beside it that knows of spend, is a real zero; or a month that began after
-//      the damage, when the copy has every month up to then.
-//   6. Each thing is said to him once, over restarts too, in plain words with no file name and nothing to do; a refusal
+//      A file that reads gives way to them too, at the first read after a start: each seat gets the highest.
+//   4. The day-by-day record always adds up to the whole month: one that was damaged, gone or has nothing of it never starts
+//      again at zero.
+//   5. A record that reads and has nothing of this month says nothing of it. Only a file that isn't there, with nothing
+//      beside it, is a real zero; or a month that began after the damage, when the copy has every month up to then. A file
+//      that is gone with something beside it is shown as unknown.
+//   6. Each thing is said to him once it can be passed on, and then not again, over restarts too, in plain words with no file name and nothing to do; a refusal
 //      clears by itself once the file reads again.
 //   7. A refusal ends at the latest with its month: a later one, in which nothing paid was sent, starts from zero (and what
 //      calls still out then cost). Within its month nothing lifts it, and a clock that jumps ahead and back doesn't either:
 //      that month stays refused, in the file itself.
-//   8. Nothing is deleted: damaged files are kept beside the new ones, and a good copy that reads is only ever replaced by
+//   8. Nothing is deleted: damaged files are kept beside the new ones whenever the count is put back, and a good copy that reads is only ever replaced by
 //      one that isn't lower, or removed right after new spend it couldn't take in.
 // Made-up briefs and spend; nothing is sent anywhere.
 import { afterAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
@@ -25,6 +28,7 @@ import { SEATS, newReview, type Brief } from "../rootfs/opt/cain/review/core.ts"
 import { DEFAULTS, Runner, daysFileOf, loadReview, saveReview, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
 import type { SeatFn } from "../rootfs/opt/cain/review/seats/common.ts";
 import { spendLines } from "../rootfs/opt/cain/security/core.ts";
+import { lines as morningLines } from "../rootfs/opt/cain/security/main.ts";
 
 setDefaultTimeout(30_000);   // real files, forced to the disk
 const NOW = new Date("2026-11-21T15:00:00Z"), M = "2026-11", CLI = join(import.meta.dir, "../rootfs/opt/cain/review/cli.ts");
@@ -123,9 +127,9 @@ describe("the way back", () => {
     }
   });
 
-  test("damaged on the first of a month: nothing is spent yet, and it goes on by itself", async () => {
+  test("damaged on the last of a month, seen on the first: nothing is spent yet, and it goes on by itself", async () => {
     const t = rig(); t.at("2026-12-31T15:00:00Z"); t.runner.addSpend("gemini", 7.99, 0);
-    t.at("2027-01-01T15:00:00Z"); damage(t.cfg.spendFile, "{"); t.put();
+    t.at("2027-01-01T15:00:00Z"); damage(t.cfg.spendFile, "{"); t.put(); const dec = new Date("2026-12-31T16:00:00Z"); utimesSync(t.cfg.spendFile, dec, dec);
     await t.start().tick();
     expect(t.calls).toContain("gemini");
     expect(t.json(t.cfg.spendFile)).toMatchObject({ "2026-12": { gemini: { usd: 7.99 } }, "2027-01": { gemini: { usd: 0.01, runs: 1 } } });
@@ -179,8 +183,10 @@ describe("the way back", () => {
   });
 
   test("a good copy that can't be put in its place refuses too", async () => {
-    const t = rig(); t.runner.addSpend("gemini", 1, 0); damage(t.cfg.spendFile, null); t.put();
-    await t.runner.tick(); await t.start().tick();
+    const t = rig(); t.runner.addSpend("gemini", 1, 0); damage(t.cfg.spendFile, "{"); t.put();
+    const rename = fs.renameSync;
+    const s = spyOn(fs, "renameSync").mockImplementation(((from: any, to: any) => { if (to === t.cfg.spendFile) throw new Error("EROFS"); return rename(from, to); }) as any);
+    try { await t.runner.tick(); await t.start().tick(); } finally { s.mockRestore(); }
     expect(t.calls).toEqual([]);
     expect(t.said()).toEqual([UNSAVED]);
   });
@@ -394,6 +400,99 @@ describe("only a copy from before this month", () => {
   });
 });
 
+// What must hold: a record that reads and has nothing of this month says nothing of it, whichever record it is.
+describe("a record that reads and has nothing of this month", () => {
+  const EMPTY: [string, object][] = [["empty", {}], ["of last month", { "2026-10-30": { gemini: { usd: 4, runs: 1 } } }], ["with a day and no row", { "2026-11-20": {} }]];
+  for (const [name, days] of EMPTY) test(`a day-by-day record, ${name}: no proof that nothing is spent, and a late cost doesn't make it one`, async () => {
+    for (const copy of [undefined, { "2026-10": { gemini: row(4) } }]) {
+      const t = rig(); damage(t.cfg.spendFile, "{"); writeFileSync(t.days, JSON.stringify(days)); t.put();
+      utimesSync(t.cfg.spendFile, NOW, NOW); if (copy) writeFileSync(t.good, JSON.stringify(copy));
+      await t.start().tick(); await t.start().tick();
+      expect(t.calls).toEqual([]);
+      const late = t.start(); late.addSpend("gemini", 0.25, 0);
+      for (const again of [late, t.start()]) expect(() => again.ledger()).toThrow("can't be read");
+      expect(t.json(t.days)).toEqual(days);
+      expect(t.said()).toEqual([LOST]);
+    }
+  });
+  for (const [name, days] of EMPTY) test(`a day-by-day record, ${name}, beside a file with spend: it adds up to the month again at the next cost`, () => {
+    const t = rig(); t.runner.addSpend("gemini", 5, 0); writeFileSync(t.days, JSON.stringify(days)); t.runner.addSpend("gemini", 1, 0);
+    expect(t.json(t.days)).toMatchObject(name === "of last month" ? days : {});
+    damage(t.cfg.spendFile, "{"); rmSync(t.good);
+    expect(t.start().ledger()[M]!.gemini).toMatchObject({ usd: 6, runs: 2 });
+  });
+  test("the spend file itself: this month's spend in the copy or the day-by-day record counts from the start", () => {
+    for (const file of [{}, { "2026-10": { gemini: row(4) } }]) for (const gone of ["good", "days"] as const) {
+      const t = rig(); t.runner.addSpend("gemini", 5, 0); rmSync(t[gone]); writeFileSync(t.cfg.spendFile, JSON.stringify(file));
+      expect(t.start().ledger()).toMatchObject({ ...file, [M]: { gemini: { usd: 5, runs: 1 } } });
+    }
+  });
+});
+
+describe("the file and its copy apart", () => {
+  const MIXED = { gemini: { usd: 7, runs: 3, findings: 2, searches: 9 }, claude: row(9, 4) };
+  const apart = () => {
+    const t = rig(); writeFileSync(t.good, JSON.stringify({ [M]: { gemini: { usd: 7, runs: 3, findings: 2, searches: 9 }, claude: row(1) } }));
+    writeFileSync(t.cfg.spendFile, JSON.stringify({ [M]: { gemini: row(5, 2), claude: row(9, 4) } })); return t;
+  };
+  test("a stop between the two writes: each seat gets the higher at the start, in both", () => {
+    const t = apart();
+    expect(t.start().ledger()[M] as any).toEqual(MIXED);
+    for (const f of [t.cfg.spendFile, t.good]) expect(t.json(f)[M]).toEqual(MIXED);
+    expect(t.said()).toEqual([]);
+  });
+  test("it counts while it can't be saved, and is saved once it can", () => {
+    const t = apart();
+    fullDisk(() => { for (let i = 0; i < 2; i++) expect(t.runner.ledger()[M] as any).toEqual(MIXED); });
+    expect(t.json(t.cfg.spendFile)[M].gemini.usd).toBe(5);
+    t.runner.ledger(); expect(t.json(t.cfg.spendFile)[M]).toEqual(MIXED);
+  });
+  test("a file that couldn't be written after its copy was is raised without a restart", () => {
+    const t = rig(); t.runner.addSpend("gemini", 5, 0); const rename = fs.renameSync;
+    const s = spyOn(fs, "renameSync").mockImplementation(((from: any, to: any) => { if (to === t.cfg.spendFile) throw new Error("EIO"); return rename(from, to); }) as any);
+    try { expect(() => t.runner.addSpend("gemini", 2, 0)).toThrow("EIO"); } finally { s.mockRestore(); }
+    expect(t.runner.ledger()[M]!.gemini).toMatchObject({ usd: 7, runs: 2 });
+  });
+  test("a month the copy knows is lost isn't a zero in a file without it", () => {
+    const t = rig(); writeFileSync(t.good, JSON.stringify({ [M]: null })); writeFileSync(t.cfg.spendFile, "{}");
+    expect(() => t.start().ledger()).toThrow("can't be read");
+    expect(t.json(t.cfg.spendFile)[M]).toBeNull();
+  });
+});
+
+describe("a message that couldn't be passed on", () => {
+  test("is said once it can be, and then not again, over restarts", () => {
+    const t = rig(), refused = () => expect(() => t.start().ledger()).toThrow("can't be read"); damage(t.cfg.spendFile, "{"); mkdirSync(t.cfg.relayFile);
+    refused(); refused();
+    expect(t.json(`${t.cfg.spendFile}.refused`).told).toEqual([]);
+    rmSync(t.cfg.relayFile, { recursive: true }); refused(); refused();
+    expect(t.said()).toEqual([LOST]);
+  });
+  test("a full disk that can't take the message either still only waits for room", () => {
+    const t = rig(); t.at("2027-01-01T15:00:00Z"); writeFileSync(t.good, JSON.stringify({ "2026-12": { gemini: row(7) } }));
+    damage(t.cfg.spendFile, "{"); utimesSync(t.cfg.spendFile, NOW, new Date("2026-12-31T14:00:00Z")); mkdirSync(t.cfg.relayFile);
+    fullDisk(() => { for (let i = 0; i < 2; i++) expect(() => t.runner.ledger()).toThrow("can't be read"); });
+    rmSync(t.cfg.relayFile, { recursive: true });
+    expect(t.runner.ledger()["2027-01"]).toEqual({});
+  });
+  test("a cost that comes in just then isn't lost: the month it belongs to doesn't open at zero", () => {
+    const t = rig(); t.at("2027-01-01T15:00:00Z"); writeFileSync(t.good, JSON.stringify({ "2026-12": { gemini: row(7) } }));
+    damage(t.cfg.spendFile, "{"); utimesSync(t.cfg.spendFile, NOW, new Date("2026-12-31T14:00:00Z")); mkdirSync(t.cfg.relayFile);
+    fullDisk(() => t.runner.addSpend("gemini", 2, 0));
+    rmSync(t.cfg.relayFile, { recursive: true });
+    expect(() => t.runner.ledger()).toThrow("can't be read");
+    t.runner.addSpend("gemini", 1, 0);
+    expect(t.json(`${t.cfg.spendFile}.refused`).late["2027-01"].gemini).toMatchObject({ usd: 3, runs: 2 });
+  });
+});
+
+test("the damaged files are kept whenever the count is put back, under their own names", () => {
+  const t = rig(); t.runner.addSpend("gemini", 5, 0); damage(t.cfg.spendFile, "{ first"); damage(t.good, "{ copy"); t.start().ledger();
+  damage(t.cfg.spendFile, "{ second"); t.start().ledger();
+  const kept = Object.fromEntries(readdirSync(t.dir).filter((n) => n.includes(".damaged-")).map((n) => [n, readFileSync(join(t.dir, n), "utf8")]));
+  expect(kept).toEqual({ "spend.json.damaged-2026-11": "{ first", "spend.json.damaged-2026-11-2": "{ second", "spend.json.good.damaged-2026-11": "{ copy" });
+});
+
 test("nothing he is told names a file, the Pi or a step", () => {
   for (const s of [BACK, LOST, UNSAVED, AGAIN]) expect(s).not.toMatch(/\.json|\/data|\bPi\b|remove|restart/i);
 });
@@ -408,6 +507,15 @@ test("two reviews that finish at once both count, in the file, its copy and the 
   for (const f of [t.cfg.spendFile, t.good]) expect(t.json(f)[M].gemini).toMatchObject({ usd: 0.2, runs: 2 });
   expect(t.json(t.days)["2026-11-21"].gemini).toEqual({ usd: 0.2, runs: 2 });
   expect(readdirSync(t.dir).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+});
+
+test("a file that is gone is shown as unknown while anything beside it knows of spend, and as zero on a fresh install", () => {
+  for (const beside of ["refused", "good", "days", ""] as const) {
+    const t = rig(), env = { ...process.env, REVIEW_SPEND: t.cfg.spendFile, REVIEW_ROUNDS: t.cfg.roundsFile };
+    if (beside) writeFileSync(beside === "refused" ? `${t.cfg.spendFile}.refused` : t[beside], "{}");
+    const shown = [spawnSync(process.execPath, [CLI, "spend"], { encoding: "utf8", env }).stdout, JSON.stringify(morningLines("morning", env, NOW))];
+    for (const s of shown) { expect(s.includes("can't be read")).toBe(!!beside); expect(/\$0(\.00)? (of|\/)/.test(s)).toBe(!beside); }
+  }
 });
 
 test("what he is shown says it can't be read, never a zero", () => {

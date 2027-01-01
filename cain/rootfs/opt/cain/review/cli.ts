@@ -21,9 +21,9 @@ import { FINAL, JUDGES, LABEL, SEATS, newReview, parseBrief, privacyCheck, resul
 import { configFromEnv } from "./config.ts";
 import { DIFF_ROOM, MAX_ROOM, diffBody, readDiff } from "./diff.ts";
 import { CUT_KIND, admitCut, parseCutBrief, type CutBrief } from "./cut.ts";
-import { atCap, existsReview, loadReview, readTerms, type Ledger, type Health } from "./runner.ts";
+import { atCap, daysFileOf, existsReview, loadReview, readTerms, type Ledger, type Health } from "./runner.ts";
 import { DEFAULT_ROUND_CAP, admit, countedRounds, decisionOf, groupOf, readRounds } from "./rounds.ts";
-import { readSpend } from "./spend.ts";
+import { readSpend, shownSpend } from "./spend.ts";
 import { capWords, grantsFor, grantWords, readGrants } from "./grants.ts";
 import { fetchCounts, guard, guardLines, labelOf, postHold, readSettings, readings } from "../guard.ts";
 
@@ -190,7 +190,7 @@ switch (cmd) {
     break;
   }
   case "spend": {
-    const read = readSpend(cfg.spendFile), l: Ledger = read ?? {};
+    const read = shownSpend(cfg.spendFile, daysFileOf(cfg)), l: Ledger = read ?? {};
     const month = new Date().toLocaleDateString("en-CA", { timeZone: cfg.tz }).slice(0, 7);
     const useful: Record<string, number> = {};
     if (existsSync(usefulFile)) {
