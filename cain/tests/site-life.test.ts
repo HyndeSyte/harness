@@ -348,7 +348,7 @@ test("home takes them only while the site's answers have somewhere to hand one o
     const x = await setup(), page: SiteLife = x.make({ acts: () => site.takesActs }), site: SiteAnswers = x.answers(page, undefined, undefined, acts), one = await x.add(A);
     page.devices({ [A]: x.store.devices()[0]!.box! });
     await x.look(page, MIN);
-    expect((await x.open(one)).acts).toBe(acts && true);
+    expect((await x.open(one)).acts).toBe(acts ? true : undefined);
   }
 });
 test("a list that fills the room is trimmed with that word in it, and is still one the site opens", async () => {
@@ -396,7 +396,7 @@ test("its alarm: after 20 minutes, not while the calendar's already says it, a r
 
 test("the App: the record's own file, its own alarm, and words that ask nothing of him", () => {
   const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
-  for (const line of ["acts: () => site.takesActs", "acts: siteActs", "last?.answers", "readLife(`${RECORD}/${LIFE_FILE}`)", "life: siteLife", "setInterval(() => siteLife.look(), LOOK_MS)", 'raiseAlarm(cause, capLog, "site-list")', 'clearAlarm(capLog, "sitelist")', "hush: () => siteCalendar.stands()"])
+  for (const line of ["readLife(`${RECORD}/${LIFE_FILE}`)", "life: siteLife", "setInterval(() => siteLife.look(), LOOK_MS)", 'raiseAlarm(cause, capLog, "site-list")', 'clearAlarm(capLog, "sitelist")', "hush: () => siteCalendar.stands()"])
     expect(main.split(line)).toHaveLength(2);
   const notice = join(import.meta.dir, "../rootfs/opt/cain/notice.sh");
   for (const cause of [LIFE_LATE, LIFE_BROKEN, LIFE_REMOVED, LIFE_UNSURE, UNREAD])

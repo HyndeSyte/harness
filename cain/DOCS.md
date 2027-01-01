@@ -334,15 +334,6 @@ alarm and a removed device holds here too, with three differences: the note is `
 `sitelist` (`/opt/cain/notice.sh clear sitelist`), and a late update is told after 20 minutes, not 10, and only while the
 calendar's alarm isn't already up, so a site that is down is one message. (surface/README.md, His open things.)
 
-**Your taps on your open things.** This half is at home: the list says home takes taps (`acts`), and a page shows the buttons only then. A tap (I did this step, Done, Let go, Later, Cain take it, a choice, Bring it back, Undo) comes sealed, as
-a message of yours does, and signed once more by the device itself. The App reads `state/life.json` again, checks that the
-thing is still as you saw it, and files the change with the record keeper; your site says it is done only once the record
-has it, and its list goes there at once. A thing that changed meanwhile is left alone and you are told so. A step you did ends nothing: like a choice you made, it leaves the thing with Cain, who works out what comes after. Your part of it is cleared, and what showed while your site is locked still shows. Each tap has
-a file of its own in `/data/link/acts/` from its first moment: how it ended stays there for 30 days, and what it changed with its request in the record, so for those days you can take it back as long as the thing is as that tap left it.
-A tap the keeper hasn't taken in a day is withdrawn and shown as not saved. One whose device you remove first is withdrawn
-too; if the keeper has taken it by then it goes in, your site says so, and Cain tells you and can put it back. If home can't write a tap down, the tap stays in your site's queue, and after 10 minutes you get the alarm. If a tap's file is damaged and the record knows nothing of it, your site says home can't tell. Nothing about a tap is posted in Discord, and
-the log names the act and how it ended, never the thing. ("Who a request is from" below; `link/act.ts`.)
-
 **Your home's readings.** Home Assistant can send the App your rooms' temperature and humidity, what each heating and
 cooling unit is doing, and what the few plugs that measure say, with what it has of each from the last 2 days and 5 weeks.
 The App only listens. It has no address, token or permission for Home Assistant, so it can't ask the house anything or
