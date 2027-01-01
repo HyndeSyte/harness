@@ -18,7 +18,7 @@ const now = new Date(2027, 0, 5, 9, 0); // a Tuesday
 const mockNow = now;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useNow: () => mockNow, useBoard: () => ({ board: null, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }) }));
 let mockLive: Live<Life>;
-jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLive.body?.things ?? null }) }));
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLive.body?.things ?? null }), useHealthNames: () => mockLive.body?.things.filter((t) => t.a === "health") ?? null }));
 import Part from "../src/app/part/[id]";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
