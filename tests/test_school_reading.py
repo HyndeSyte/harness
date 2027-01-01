@@ -282,9 +282,10 @@ def test_every_day_in_his_other_mails_cut_part_is_said_also_one_the_rest_gives(s
     ("The picnic is May 5.", "isn't plainly to all families")])
 def test_an_email_that_stays_here_is_kept_with_the_days_of_its_cut_part_too(s, own, why):
     arrives(s, "Maple School news", f"{own}\n\nThanks,\nThe conference is May 12", hello="")
-    stays, more = sorted(told_or_kept(s), key=lambda x: why not in x[0])     # each its own line, and neither hides the other
-    assert s.engine.asked == [] and not stays[1] and why in stays[0] and stays[0].endswith("It writes Wed May 5.\n\nNone of this went on a calendar.")
-    more = more[0]
+    (said, buttons), = told(s)                                           # 0.29.22, second round: its day is said, so both are
+    stays, none, more = said.split("\n\n")                               # each its own line, and neither hides the other
+    assert s.engine.asked == [] and not buttons and why in stays and stays.endswith("It writes Wed May 5.") and "None of this" in none
+    assert kept(s) == []
     assert "a part that isn't sent" in more and "I read this" not in more and "Maple School news" in more and more.endswith("It writes Wed May 12.")
 
 
@@ -775,8 +776,8 @@ def test_a_class_day_that_is_left_off_is_said_in_the_days_one_message(s):
     classes(s, "Pottery news", 10)
     assert family(s) == [] and told_or_kept(s) == [(f"{LEFT}Pottery news\nFrom: Maple School &lt;{OFFICE}&gt;\nNot on a calendar: Thu Dec 10.", [])]
     classes(s, "Clay news", 11)                                            # the day's one message is out
-    get(s, "Shoes", "Can we talk on Nov 10?", hello="Hi Dana,")
-    [(shoes, _)] = kept(s)                                                 # 0.29.20: only in the log, at once
+    get(s, "Shoes", "Can we talk next Friday?", hello="Hi Dana,")
+    [(shoes, _)] = kept(s)                                                 # no day code can place: only in the log, at once
     assert ":</b> Shoes\n" in shoes and told(s) == []
     tick(s, hours=24)
     [(said, buttons)] = told_or_kept(s)
@@ -1208,6 +1209,19 @@ def test_school_mail_that_stays_and_says_something_is_cancelled_is_said_in_its_o
     lines, cards = lines_and_cards(s)
     assert s.engine.asked == [] and cards == [] and kept(s) == [] and lines == [
         f"<b>{school_dates._WHY[why]}:</b> Conference update{SCHOOL_FROM}\nIt writes Mon Nov 9.\n\nNone of this went on a calendar."]
+    assert "Wren" not in caplog.text
+
+
+@pytest.mark.parametrize("why, hello, text", [
+    ("named", "Dear Room 4 families,", "Wren's recital is Dec 10."),
+    ("one", "Hi Dana,", "The recital is Dec 10.")])
+def test_school_mail_that_stays_and_gives_a_day_is_said_in_its_own_words(s, caplog, why, hello, text):
+    """0.29.22, second round: a day in it is said too, as the same day under "Thanks," is, though nothing is called off or moved."""
+    caplog.set_level("DEBUG")
+    arrives(s, "Recital", f"{hello}\n{text}", hello="")
+    lines, cards = lines_and_cards(s)
+    assert s.engine.asked == [] and cards == [] and kept(s) == [] and lines == [
+        f"<b>{school_dates._WHY[why]}:</b> Recital{SCHOOL_FROM}\nIt writes Thu Dec 10.\n\nNone of this went on a calendar."]
     assert "Wren" not in caplog.text
 
 

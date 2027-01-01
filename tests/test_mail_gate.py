@@ -371,7 +371,7 @@ def test_the_childrens_names_are_never_shown_or_logged(s, caplog):
 
 def test_a_childs_name_in_the_subject_of_mail_that_is_only_logged_never_reaches_the_log(s, caplog):
     caplog.set_level("DEBUG")
-    arrives(s, "Wren and the picnic", "Dear Room 4 families,\nThe picnic is Nov 9.", hello="")
+    arrives(s, "Wren and the picnic", "Dear Room 4 families,\nThe picnic is next Friday.", hello="")   # no day code can place: logged
     arrives(s, "Otis at the nurse", "Dear Room 4 families,\nThe nurse will call on Nov 9.", hello="")
     assert [x.split(":</b>")[0] for x, _ in kept(s)] == ["<b>" + school_dates._WHY["named"]]
     [(said, _)] = told(s)                                           # 0.29.22: a private one is said to him, as before
@@ -400,7 +400,7 @@ def test_a_days_lines_come_as_one_message_but_one_for_today_or_tomorrow_at_once(
 
 
 def test_a_days_lines_that_are_only_logged_are_logged_at_once_and_never_said(s):
-    for subject, text in (("Hats", "Can we talk on Nov 9?"), ("Rain", "Can we talk tomorrow?")):
+    for subject, text in (("Hats", "Can we talk next Friday?"), ("Rain", "Can we talk next Monday?")):     # no day code can place
         arrives(s, subject, text, hello="Hi Dana,")
         [(said, _)] = kept(s)
         assert f":</b> {subject}\n" in said and told(s) == []

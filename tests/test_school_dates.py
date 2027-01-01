@@ -1002,7 +1002,7 @@ def keep(s, *new):
 @pytest.mark.parametrize("u", [
     unread("undated", days=(), school=True, off=False), unread("failed", school=False), unread("below", school=False),
     unread("rest", school=False), unread("below", days=(), school=True, off=False), unread("rest", days=(), school=True, off=False),
-    unread("one", school=True, off=False), unread("named", school=True, off=False)],
+    unread("one", days=(), school=True, off=False), unread("named", days=(), school=True, off=False)],
     ids=lambda u: f"{u['why']}-{'school' if u['school'] else 'other'}{'-no day' if not u['days'] else ''}")
 def test_an_email_for_each_quiet_case_sends_nothing_and_logs_one_line(s, caplog, u):
     caplog.set_level("INFO", logger="harness.school_dates")

@@ -1556,12 +1556,13 @@ and only its part that wasn't sent is why it might be said, only that part count
 its card, isn't said again because of a signature under the closing. When a part that wasn't sent
 is why it's said and the email says something is cancelled or moved, its line says just that (since 0.29.22), with any days that
 part gives after it, not that the part gives a day. One that stays here because
-it names a child or isn't plainly to all families is said, in its usual line, when it says something is cancelled or moved.
+it names a child or isn't plainly to all families is said, in its usual line, when it gives a day to come or says something
+is cancelled or moved (a day, since 0.29.22).
 One that stays here for a private word is always said, as before, so a cancellation in it reaches you.
 Those lines come at once when a day may be today or tomorrow, else in one message a day, never at night. While `children` is empty, you're asked for the names once a week.
 
-**What you're not told.** An email that stays here because it names a child or isn't plainly to all families and says
-nothing is cancelled or moved, and, from any other sender, one whose only day is in a part that's taken
+**What you're not told.** An email that stays here because it names a child or isn't plainly to all families, gives no
+day code can name and says nothing is cancelled or moved, and, from any other sender, one whose only day is in a part that's taken
 out below, one that was read while a part that wasn't sent also gives a day, or one the model couldn't read; and from school,
 one that gives no day to come and says nothing is cancelled or moved. None of these sends you a message. An email that stays
 here puts nothing on a calendar; the part of one that was read may still get a card or an event as usual. A store card statement, an advertisement or a receipt was mostly
