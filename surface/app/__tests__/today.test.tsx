@@ -234,7 +234,7 @@ describe("the page", () => {
   test("three, then the rest behind one line, no day of money's in it, and all of them on one tap", () => {
     show(daysOf([]), { life: makeLife(now) });
     expect(screen.getAllByTestId(/^need-(thing|ask|private)-[^-]+$/)).toHaveLength(3);
-    expect(text("more")).toBe("Two more");
+    expect(text("more")).toBe("Three more"); // One of them is a row of the board no thing is tied to.
     act(() => void fireEvent.click(screen.getByTestId("more")));
     expect(screen.getAllByTestId(/^need-(thing|ask|private)-[^-]+$/).length).toBeGreaterThan(3);
     expect(text("more")).toBe("Show fewer");
