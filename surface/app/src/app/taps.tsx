@@ -46,21 +46,22 @@ export default function Taps() {
       <View style={styles.list}>
         {list.map((r, i) => {
           const name = named(r), thing = things.find((t) => t.k === r.thing.k);
-          const can = acts.on ? canUndo(r, acts.all, acts.now) : null, gone = !thing && !!can && (can === "undo" || acts.short(r));
+          const can = acts.on && canUndo(r, acts.all, acts.now);
           return (
             <View key={r.id} style={[styles.row, { borderColor: look.line, borderBottomWidth: i === list.length - 1 ? 0 : 1 }]} role="group" aria-label={name} testID={`tap-${i}`}>
               <View style={styles.words}>
-                <Say as="ask">{name}</Say>
-                <Told of={r}>{tapLine(r, acts.all, acts.now, today, thing)}</Told>
+                <Told of={r} name={name}>
+                  {tapLine(r, acts.all, acts.now, today, thing)}
+                </Told>
                 <Say as="quiet" color={look.mute}>
                   {`Tapped ${when(r.at)}`}
                 </Say>
-                {gone ? <Say as="quiet">It isn't in the newest list, so it can't be undone here.</Say> : null}
               </View>
-              {!can || gone ? null : !acts.short(r) ? (
-                <Button name="Undo" label={`Undo: ${name}`} onPress={() => void acts.undo(r)} testID={`tap-${i}-undo`} />
+              {/* One that isn't in this list may still be in home's: only home says that it can't be undone. */}
+              {!can ? null : thing && acts.short(r) ? (
+                <Button name="Open it" label={`Open it: ${name}`} onPress={() => goThing(thing)} testID={`tap-${i}-open`} />
               ) : (
-                <Button name="Open it" label={`Open it: ${name}`} onPress={() => goThing(thing!)} testID={`tap-${i}-open`} />
+                <Button name="Undo" label={`Undo: ${name}`} onPress={() => void acts.undo(r)} testID={`tap-${i}-undo`} />
               )}
             </View>
           );

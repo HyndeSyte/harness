@@ -25,26 +25,20 @@ if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
     dispatchEvent: () => false,
   });
 }
-// jsdom lays nothing out: every line is in view with nothing over it, but for what a test says is out of view (globalThis.mockAway) or
-// has something over it (mockOver). mockScroll: what is in view has changed.
+// jsdom lays nothing out: each box of how a tap stands is given a place of its own, in view with nothing over it, but for what a test
+// says is out of view (globalThis.mockAway) or has something over it (mockOver).
 if (typeof window !== "undefined") {
-  const lines: Element[] = [], eyes = new Set<() => void>();
-  window.IntersectionObserver = class {
-    private of: (() => void)[] = [];
-    constructor(private tell: (es: { intersectionRatio: number }[]) => void) {}
-    observe(el: Element) {
-      const top = lines.push(el), look = () => this.tell([{ intersectionRatio: (g.mockAway as ((e: Element) => boolean) | undefined)?.(el) ? 0 : 1 }]);
-      el.getBoundingClientRect = () => ({ left: 0, top, width: 0, height: 0 }) as DOMRect;
-      this.of.push(look);
-      eyes.add(look);
-      look();
-    }
-    disconnect() {
-      this.of.forEach((f) => eyes.delete(f));
-    }
-  } as never;
-  document.elementFromPoint = (_x, y) => ((g.mockOver as ((e: Element) => boolean) | undefined)?.(lines[y - 1]) ? document.body : lines[y - 1]);
-  g.mockScroll = () => eyes.forEach((f) => f());
+  const lines: Element[] = [], rect = Element.prototype.getBoundingClientRect;
+  const says = (name: string, el: Element) => !!(g[name] as ((e: Element) => boolean) | undefined)?.(el);
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (!this.querySelector(':scope > [role="status"]')) return rect.call(this);
+    const top = 10 * (lines.includes(this) ? lines.indexOf(this) : lines.push(this) - 1);
+    return { left: 0, top, right: 8, bottom: top + 8, width: 8, height: 8 } as DOMRect;
+  };
+  document.elementFromPoint = (_x, y) => {
+    const el = lines[Math.floor(y / 10)];
+    return !el || says("mockAway", el) ? null : says("mockOver", el) ? document.body : el;
+  };
 }
 
 jest.mock("react-native-reanimated", () => require("react-native-reanimated/mock"));

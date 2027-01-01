@@ -3,10 +3,10 @@
 // No button is drawn for a thing that isn't whole on the page: its sheet has the way to open it, and then they are there.
 import { usePathname, useRouter } from "expo-router";
 import { createElement, useContext, useRef, useState, type ComponentProps, type ReactNode, type Ref } from "react";
-import { Platform, StyleSheet, View, type HostInstance } from "react-native";
+import { Platform, StyleSheet, View, type HostInstance, type StyleProp, type ViewStyle } from "react-native";
 import type { ActOn } from "../../../shared/act";
 import { canUndo, isUnseen, type Kept, undone, UNSEEN_MAX } from "../act-keep";
-import { ALL_DONE, dayNo, DID, FAILED, hasStep, isFresh, named, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
+import { ALL_DONE, can, dayNo, DID, FAILED, hasStep, isFresh, named, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
 import { type Acts, useActs, useSeen } from "../acts";
 import { plusDays } from "../calendar";
 import { onDay, type One } from "../life";
@@ -14,7 +14,7 @@ import { useThings } from "../life-now";
 import { isLocked, useLock, type State } from "../lock";
 import { useLook } from "../look";
 import { useSheet } from "../sheet";
-import { isBlind } from "../sums";
+import { hidden, isBlind, NO_NAME } from "../sums";
 import { LockedSums } from "./Lock";
 import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
@@ -31,13 +31,20 @@ const wentDark = (acts: Acts, lock: State, k?: string, old = false): Kept | null
   return (old ? of : of.slice(0, 1)).find((r) => acts.now - (r.state === "refused" ? r.shown ?? acts.now : r.heard ?? r.at) < 2 * 60_000 && acts.went(r)) ?? null;
 };
 
-/** The words for how a tap stands. `of`: the one they are about, where they name it: then a refusal is seen here (useSeen). */
-export const Told = ({ of, ...rest }: ComponentProps<typeof Say> & { of?: Kept | null }) => <Say ref={useSeen(of)} role="status" aria-live="polite" accessibilityLiveRegion="polite" {...rest} />;
+/** The words for how a tap stands. `of`: the one they are about: then a refusal is seen here (useSeen). Its name has to be in this box
+ *  with them: over them, as `name`, or in the words. */
+export const Told = ({ of, name, style, ...rest }: Omit<ComponentProps<typeof Say>, "style"> & { of?: Kept | null; name?: string; style?: StyleProp<ViewStyle> }) => (
+  <View ref={useSeen(of)} style={[styles.told, style]}>
+    {name ? <Say as="ask">{name}</Say> : null}
+    <Say role="status" aria-live="polite" accessibilityLiveRegion="polite" {...rest} />
+  </View>
+);
 // Kept on the page from the start, so a screen reader hears each change of it, and takes the focus of a button that went.
-function Line({ children, of, under, boxRef, testID }: { children?: string | null; of?: Kept | null; under?: ReactNode; boxRef?: Ref<HostInstance>; testID: string }) {
+// A no is said with the name over it here too, as the page's title may have scrolled away.
+function Line({ children, of, name, under, boxRef, testID }: { children?: string | null; of?: Kept | null; name?: string; under?: ReactNode; boxRef?: Ref<HostInstance>; testID: string }) {
   return (
     <View ref={boxRef} tabIndex={-1} style={children ? styles.line : null}>
-      <Told of={of} as="strong" style={children ? styles.words : null} testID={testID}>
+      <Told of={of} name={of?.state === "refused" ? name : undefined} as="strong" style={children ? styles.words : null} testID={testID}>
         {children ?? ""}
       </Told>
       {under}
@@ -112,11 +119,11 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   };
   return (
     <View testID="thing-acts">
-      <Line boxRef={line} of={fail ? null : show} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
+      <Line boxRef={line} of={fail ? null : show} name={name} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
         {fail ? FAILED[fail.kind] : show && show === led && show.state === "applied" && !undone(show, acts.all) ? "Cain has it." : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
       </Line>
       {older.map((r) => (
-        <Line key={r.id} of={r} testID="tap-older">
+        <Line key={r.id} of={r} name={name} testID="tap-older">
           {`An earlier tap: ${tapLine(r, acts.all, acts.now, today, t, open)}`}
         </Line>
       ))}
@@ -243,7 +250,7 @@ export function ActRow({ t, today, last, gone = false, children }: { t: One; tod
           </Say>
         ) : null}
         {o ? button(o, "act") : null}
-        {gone && o === "back" ? button("gone", "gone") : null}
+        {gone && o === "back" && can(t, { act: "gone" }, today) ? button("gone", "gone") : null}
       </View>
     </View>
   );
@@ -263,20 +270,27 @@ export function TapBar() {
   // An older no on one that went dark is only counted behind a newer tap, but said on the list of taps, which leaves it out.
   const dark = wentDark(acts, lock) ?? (fresh && path !== "/taps" ? null : wentDark(acts, lock, "", true));
   const last = dark ?? fresh;
-  // A sheet lies over it. The question's own page says what is of its own thing, and the list of taps all but one that failed.
-  const fail = acts.fail;
-  const of = (fail ?? last)?.thing.k, here = things?.find((t) => t.k === last?.thing.k);
-  const own = open || (path === "/taps" && !fail && !dark) || (path === `/decide/${of}` && !!things?.some((t) => t.k === of && (lock === "open" || !isLocked(t.a))));
-  const shown = !own && (last || fail);
-  const name = last ? named(last) : "";
-  const more = acts.all.filter((r) => (fail || r !== last) && isUnseen(r, acts.now) && (lock === "open" || !acts.shut(r.thing) || acts.went(r))).length, count = `${more}${more < UNSEEN_MAX - 1 ? "" : "+"} more to see`;
+  // A sheet lies over it. The question's own page says what is of its own thing, and the list of taps all but what failed.
+  const mine = (k: string) => open || (path === `/decide/${k}` && !!things?.some((t) => t.k === k && (lock === "open" || !isLocked(t.a))));
+  const fail = acts.fail && !mine(acts.fail.thing.k) ? acts.fail : null;
+  // What failed on another thing has a line of its own over the last tap's, and says which: that one's words and Undo are never taken for it.
+  const apart = !!fail && !!last && fail.thing.k !== last.thing.k, its = inSight(acts, lock).find((r) => r.thing.k === fail?.thing.k);
+  const it = things?.find((t) => t.k === fail?.thing.k) ?? (its && hidden(its.thing));
+  const whose = !apart ? "" : it && it.t !== NO_NAME[it.a] && (lock === "open" || !isLocked(it.a)) ? `${it.t}: ` : "On something else: ";
+  const line = last && (!fail || apart) && !mine(last.thing.k) && (path !== "/taps" || dark) ? last : null, here = things?.find((t) => t.k === last?.thing.k);
+  const shown = fail || line, name = last ? named(last) : "";
+  const says = !line ? "" : dark ? wentLine(dark, acts.all, acts.now, acts.today) : `${name}: ${tapLine(line, acts.all, acts.now, acts.today, here)}`;
+  const back = line ?? (fail && !apart && fail.kind !== "tap" && (fail.kind !== "missed" || last?.state === "waiting") ? last : null);
+  const more = acts.all.filter((r) => r !== line && isUnseen(r, acts.now) && (lock === "open" || !acts.shut(r.thing) || acts.went(r))).length, count = `${more}${more < UNSEEN_MAX - 1 ? "" : "+"} more to see`;
+  const seen = dark ? null : line;
   return (
     <View style={shown ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }] : null} testID={shown ? "tap-bar" : undefined}>
-      <Told of={shown && !fail && !dark ? last : null} as="quiet" style={shown ? styles.brief : null} testID="tap-bar-line">
-        {!shown ? "" : fail ? FAILED[fail.kind] : dark ? wentLine(dark, acts.all, acts.now, acts.today) : `${name}: ${tapLine(last!, acts.all, acts.now, acts.today, here)}`}
+      <Told of={fail ? null : seen} as="quiet" style={shown ? [styles.brief, apart && line ? styles.over : null] : null} testID="tap-bar-line">
+        {fail ? `${whose}${FAILED[fail.kind]}` : says}
       </Told>
-      {shown && last && (here || last.state === "waiting") && !acts.short(last) && (!fail || ((fail.kind === "back" || fail.kind === "undo") && fail.thing.k === last.thing.k)) ? undoOf(acts, last, name, "tap-bar-undo") : null}
-      {shown && (!fail || more) ? <Button name={more ? count : "Last taps"} label={`Your last taps${more ? `, ${count}` : ""}`} onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
+      {fail && line ? <Told of={seen} as="quiet" style={styles.brief} testID="tap-bar-kept">{says}</Told> : null}
+      {back && !(here && acts.short(back)) ? undoOf(acts, back, name, "tap-bar-undo") : null}
+      {line || fail?.kind === "missed" || (fail && more) ? <Button name={more ? count : "Last taps"} label={`Your last taps${more ? `, ${count}` : ""}`} onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
     </View>
   );
 }
@@ -293,7 +307,9 @@ export function TapsRow() {
 const styles = StyleSheet.create({
   line: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12, marginTop: 14 },
   words: { flexGrow: 1, flexShrink: 1, flexBasis: 160 },
+  told: { gap: 2 },
   brief: { flexGrow: 1, flexShrink: 1, flexBasis: 110 },
+  over: { flexBasis: "100%" },
   acts: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 12 },
   picks: { gap: 10, marginTop: 16, maxWidth: 420 },
   can: { marginTop: 10 },

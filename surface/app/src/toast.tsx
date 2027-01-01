@@ -34,7 +34,7 @@ function Toast({ message }: { message: string | null }) {
   return (
     <View pointerEvents="none" style={[styles.wrap, { bottom: 84 + insets.bottom }]} role="status" aria-live="polite" accessibilityLiveRegion="polite">
       {message ? (
-        <Animated.View entering={reduced ? undefined : FadeInDown.duration(180)} exiting={reduced ? undefined : FadeOut.duration(160)} style={[styles.toast, { backgroundColor: theme.ink }]}>
+        <Animated.View nativeID="toast" entering={reduced ? undefined : FadeInDown.duration(180)} exiting={reduced ? undefined : FadeOut.duration(160)} style={[styles.toast, { backgroundColor: theme.ink }]}>
           <T variant="subheadStrong" color={theme.app} testID="toast">
             {message}
           </T>

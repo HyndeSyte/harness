@@ -21,7 +21,7 @@ jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({
 //   its own name, stands in view. Until then the page or the bar says it or counts it, and nothing of a held-back one while shut;
 // - a press that did nothing says so, but for a second one of what is on its way, and "not taken back" is said only of one that waits.
 const turn = jest.requireActual<typeof import("timers")>("timers").setImmediate, MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, T0 = Date.UTC(2026, 9, 1, 12);
-const g = globalThis as { mockAway?: (e: Element) => boolean; mockOver?: (e: Element) => boolean; mockScroll?: () => void };
+const g = globalThis as { mockAway?: (e: Element) => boolean; mockOver?: (e: Element) => boolean };
 let busy = 0; // what the browser is at: its lock and its sealing
 const counted = <T,>(p: Promise<T>): Promise<T> => (busy++, p.finally(() => busy--));
 const idle = async () => { for (let n = 0; n < 6; n = busy ? 0 : n + 1) await new Promise<void>((f) => void turn(f)); };
@@ -62,10 +62,12 @@ async function run(seed: number, steps: number, many = 0) {
   // What he knows, by this test's own count.
   const seen = new Set<string>(), back = new Set<string>(), was = new Map<string, Kept>(), log: string[] = [];
   const text = (id: string) => screen.queryByTestId(id)?.textContent ?? "", rows = () => screen.queryAllByRole("group");
+  // What failed, said alone or over the last tap's own line.
+  const failed = () => Object.values(FAILED).some((w) => text("tap-bar-line").endsWith(w)), ofLast = () => text(failed() ? "tap-bar-kept" : "tap-bar-line");
   const open = () => lockNow() === "open", hid = (r: Kept) => !open() && (r.thing.a === "health" || r.thing.shows !== "all");
   let drawnOpen = false; // as the page was last drawn: a lock that shuts as time goes on here is drawn after it
   const isOf = (r: Kept) => (s: string) => s.startsWith(r.thing.t) || ((open() || drawnOpen) && s.startsWith(nameOf(r)));
-  const says = (r: Kept) => [...rows().filter((e, i) => i >= from && i < from + ROWS).map((e) => e.textContent!), over ? "" : text("tap-bar-line")].some((s) => isOf(r)(s) && /Not (un)?done/.test(s));
+  const says = (r: Kept) => [...rows().filter((e, i) => i >= from && i < from + ROWS).map((e) => e.textContent!), over ? "" : ofLast()].some((s) => isOf(r)(s) && /Not (un)?done/.test(s));
   const fail = (why: string): never => { throw new Error(`seed ${seed}, step ${log.length}: ${why}\n${log.slice(-12).join("\n")}\nbar: ${text("tap-bar")}`); };
   const drew = (id: string) => {
     const r = live.all.find((x) => x.id === id);
@@ -82,7 +84,7 @@ async function run(seed: number, steps: number, many = 0) {
   }
   const site = () => <Site body={life} got={answers} />;
   const page = render(site());
-  const go = (f: () => unknown) => act(async () => { drawnOpen = open(); await f(); drawnOpen = false; page.rerender(site()); await idle(); g.mockScroll!(); }); // the browser tells of a line that another one moved, too
+  const go = (f: () => unknown) => act(async () => { drawnOpen = open(); await f(); drawnOpen = false; page.rerender(site()); await idle(); }); // the browser tells of a line that another one moved, too
   const check = () => {
     const now = new Map(live.all.map((r) => [r.id, r])), unseen = live.all.filter((r) => r.state === "refused" && !seen.has(r.id));
     for (const r of now.values()) if (r.shown !== undefined && !seen.has(r.id)) fail(`${r.thing.t} counts as seen`);
@@ -93,17 +95,18 @@ async function run(seed: number, steps: number, many = 0) {
     for (const id of was.keys()) if (!now.has(id)) was.delete(id);
     const owed = unseen.filter((r) => !hid(r)), line = text("tap-bar-line"), more = Number(/(\d+)\+? more to see/.exec(text("tap-bar"))?.[1] ?? 0);
     const told = mockPath === "/taps" ? rows().map((e) => e.textContent!) : [];
-    const rest = owed.filter((r) => !told.some(isOf(r))), one = rest.length && !Object.values(FAILED).includes(line) && line ? 1 : 0;
+    const rest = owed.filter((r) => !told.some(isOf(r))), one = rest.length && ofLast() ? 1 : 0;
     if (rest.length > more + one) fail(`${rest.map((r) => r.thing.t)} neither said nor counted`);
     const all = document.body.textContent!;
     for (const r of now.values()) if (hid(r) && r.thing.shows !== "all" && all.includes(r.thing.t)) fail(`${r.thing.t} is named while shut`);
-    if (line === NOT_BACK && !live.all.some((r) => r.state === "waiting")) fail("said to go still, and nothing waits");
+    if (ofLast() && Object.values(FAILED).includes(line)) fail("what failed reads as the last tap's");
+    if (line.endsWith(NOT_BACK) && !live.all.some((r) => r.state === "waiting")) fail("said to go still, and nothing waits");
   };
   let held: readonly Kept[] = []; // as it stood before he pressed
   const pressed = (got: unknown[], same: (r: Kept) => boolean) => {
     log.push(`  -> ${got}`);
     if (got.some((x) => x === "kept" || x === true) || live.all.some((r) => same(r) && (r.state === "waiting" || !held.some((h) => h.id === r.id && h.state !== "waiting")))) return;
-    if (!Object.values(FAILED).includes(text("tap-bar-line"))) fail("a press did nothing and nobody said so");
+    if (!failed()) fail("a press did nothing and nobody said so");
     said++;
   };
   const tap = async (twice: boolean) => {
@@ -149,7 +152,7 @@ async function run(seed: number, steps: number, many = 0) {
     open: () => go(() => unlock(async () => true)),
     shut: () => go(shut),
     page: () => go(() => void ((mockPath = mockPath === "/taps" ? "/load" : "/taps"), (from = 0))),
-    scroll: () => go(() => void ((from = rnd(6)), g.mockScroll!())),
+    scroll: () => go(() => void (from = rnd(6))),
     over: () => go(() => void (over = turned(over))),
     away: () => go(() => void ((away = turned(away)), document.dispatchEvent(new Event("visibilitychange")))),
     net: () => go(() => void (net = !turned(!net))),
@@ -176,7 +179,7 @@ async function run(seed: number, steps: number, many = 0) {
     check();
     for (const ms of [[], [300], [600], [3000, 3000]][rnd(4)]) await go(() => void jest.advanceTimersByTime(ms));
     check();
-    const owed = live!.all.find((r) => r.state === "refused" && !seen.has(r.id) && text("tap-bar-line").startsWith(r.thing.t));
+    const owed = live!.all.find((r) => r.state === "refused" && !seen.has(r.id) && ofLast().startsWith(r.thing.t));
     if (owed && !over && !away) {
       await go(() => void jest.advanceTimersByTime(600));
       if (!seen.has(owed.id)) fail(`${owed.thing.t} stood in view and doesn't count`);
