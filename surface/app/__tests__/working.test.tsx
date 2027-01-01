@@ -9,7 +9,7 @@ const mockPush = jest.fn();
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 let mockArea = "home";
 const mockRouter = { push: mockPush };
-jest.mock("expo-router", () => ({ useRouter: () => mockRouter, usePathname: () => "/", useLocalSearchParams: () => ({ id: mockArea }) }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => mockRouter, usePathname: () => "/", useLocalSearchParams: () => ({ id: mockArea }) }));
 import Cain from "../src/app/cain";
 import InMotion from "../src/app/in-motion";
 import Roadmap from "../src/app/roadmap";

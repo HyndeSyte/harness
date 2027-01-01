@@ -9,7 +9,7 @@ import { toBoard } from "../src/snapshot";
 // Money and home, and the page of one room, over a made-up house.
 const mockPush = jest.fn();
 let mockN = "1";
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: mockPush, back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "here" }), useLocalSearchParams: () => ({ n: mockN }), usePathname: () => `/room/${mockN}` }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: mockPush, replace: mockPush, back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "here" }), useLocalSearchParams: () => ({ n: mockN }), usePathname: () => `/room/${mockN}` }));
 const at = new Date(2027, 0, 5, 14, 7);
 let mockNow = at;
 const mockBoard = toBoard(makeFixture(at));

@@ -1,7 +1,7 @@
 // The buttons a thing has and the words for how a tap stands. What can be done is asked of the shared rules
 // (shared/act.ts), so nothing is offered here that home would turn down.
 import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn } from "../../shared/act";
-import { atCap, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
+import { atCap, isUnseen, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
 import { plusDays } from "./calendar";
 import { isAside, isHis, onDay, type One } from "./life";
 import { hidden, isBlind } from "./sums";
@@ -116,6 +116,6 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
  *  and nothing of it is named. */
 export const wentLine = (r: Kept, all: readonly Kept[], now: number, today: string): string =>
   `${tapLine(r, all, now, today)}${r.state === "waiting" ? "" : " Open the lock to see it."}`;
-// How long a tap's line stays in sight: while it waits, two minutes once it went through. When it didn't, until a page he can
-// see has drawn it (ActKeep.drew), and ten minutes from then.
-export const isFresh = (r: Kept, now: number): boolean => r.state === "waiting" || (r.state === "refused" ? r.shown === undefined || now - r.shown < 10 * MIN : now - (r.heard ?? r.at) < 2 * MIN);
+// How long a tap's line stays in sight: while it waits, two minutes once it went through. When it didn't, until he
+// has seen it (ActKeep.drew), and ten minutes from then.
+export const isFresh = (r: Kept, now: number): boolean => r.state === "waiting" || (r.state === "refused" ? isUnseen(r, now) || now - r.shown! < 10 * MIN : now - (r.heard ?? r.at) < 2 * MIN);

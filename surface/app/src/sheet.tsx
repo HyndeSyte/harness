@@ -198,7 +198,8 @@ function Host({
       >
         <BottomSheetScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: GUTTER, paddingBottom: 24 + insets.bottom }}>
           <Dialog key={dialogKey} onClose={onClose}>
-            {children}
+            {/* Nothing is over what is in it, until it slides out. */}
+            <Ctx.Provider value={{ ...useContext(Ctx), open: leaving }}>{children}</Ctx.Provider>
           </Dialog>
         </BottomSheetScrollView>
       </BottomSheet>

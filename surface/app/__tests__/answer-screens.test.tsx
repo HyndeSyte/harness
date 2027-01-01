@@ -15,7 +15,7 @@ import { toBoard, type Board, type Row } from "../src/snapshot";
 // Answering from the site, as he sees it on Needs you and Home: set-up once, a row's buttons, its line,
 // Clear these, and the taps (a strong one asks for the passkey inside the tap itself).
 const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: jest.fn(() => true) };
-jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => mockRouter, useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
 let mockState: BoardState;
 // The board and the app's one clock (a row reads only the clock: useNow).
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));

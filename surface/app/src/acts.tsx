@@ -6,14 +6,17 @@
 // A tap is taken only on a thing that may be drawn whole (src/sums.ts, rule 4). Every tap, and every taking back, goes
 // through here and names its thing only by key, so that is asked of the thing as it came, at the moment of the tap: no
 // button left over from before the lock shut, and no page that forgot to ask, gets past it.
+import { useIsFocused } from "expo-router";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { HostInstance } from "react-native";
 import type { ActOn } from "../../shared/act";
 import type { Life, Thing } from "../../shared/life";
 import { todayAt } from "./calendar";
-import { ActKeep, type ActDeps, canUndo, type Kept, isOlder, overlaid, type Tapped, type Trouble, undone, webLocks } from "./act-keep";
+import { ActKeep, type ActDeps, canUndo, type Kept, isOlder, isUnseen, overlaid, type Tapped, type Trouble, undone, webLocks } from "./act-keep";
 import { useNow } from "./data";
 import { isLocked, lockNow } from "./lock";
 import type { Live } from "./sealed-live";
+import { useSheet } from "./sheet";
 import type { AnswerResult } from "./snapshot";
 import { hidden, isBlind } from "./sums";
 
@@ -39,6 +42,8 @@ export interface Acts {
   shut: (was: Thing) => boolean;
   /** Whether a tap was made on a thing that is whole with the lock shut, and that thing is held back since. */
   went: (r: Kept) => boolean;
+  /** A refusal stood where he could see it, by name (`useSeen`). */
+  drew: (id: string) => void;
   tap: (on: ActOn, k: string) => Promise<Tapped | "locked">;
   /** Taking back one still here: true, or false when it may have gone, or "stays" when this device couldn't. Else a tap, or
    *  "unsaved" when this device couldn't write that down: nothing went, and what he had done stands. */
@@ -48,9 +53,44 @@ const NONE: readonly Kept[] = [];
 const FINE: Trouble = { unread: [], unsaved: [] };
 const nothing = () => () => undefined;
 const quiet = () => undefined; // a try that failed: what it was for is still kept, and the minute tries it again (a first read too: `look` below)
-export const ACTS_OFF: Acts = { on: false, all: NONE, now: 0, today: "", fail: null, trouble: FINE, held: () => true, short: () => true, shut: () => true, went: () => false, tap: async () => "waits", undo: async () => false };
+export const ACTS_OFF: Acts = { on: false, all: NONE, now: 0, today: "", fail: null, trouble: FINE, held: () => true, short: () => true, shut: () => true, went: () => false, drew: () => undefined, tap: async () => "waits", undo: async () => false };
 export const ActsContext = createContext<Acts>(ACTS_OFF);
 export const useActs = (): Acts => useContext(ActsContext);
+const LOOK_MS = 250, STEP = 2;
+/** Whether all of `el` stands clear in the window: all the way down, at its left, center and right, what he'd touch there is its own.
+ *  So nothing lies over it, a page's top bar neither, and nothing cuts it off. One taller than the room it has never does, so it
+ *  keeps being said. Zoomed in with two fingers he sees only a part of the window: the box has to lie inside it. */
+function isClear(el: Element): boolean {
+  const { left, right, top, bottom } = el.getBoundingClientRect(), mid = (left + right) / 2;
+  for (let y = top + 1; ; y = Math.min(y + STEP, bottom - 1)) {
+    if (![left + 1, mid, right - 1].every((x) => el.contains(document.elementFromPoint(x, y)))) return false;
+    if (y >= bottom - 1) break;
+  }
+  const part = window.visualViewport;
+  return !part || (Math.min(left - part.offsetLeft, top - part.offsetTop) >= -1 && Math.max(right - part.offsetLeft - part.width, bottom - part.offsetTop - part.height) <= 1);
+}
+/** For what says how `r` stands: give what is returned to the one box that holds its name and the words, as its ref. A refusal counts
+ *  as seen only when the whole of that, the name and the words together, stood clear before him at two looks in a row: on the page in
+ *  front, with no sheet, no lock's cover and nothing else over it, in a tab he looks at. Decided only here. */
+export function useSeen(r: Kept | null | undefined): (el: HostInstance | null) => void {
+  const { drew, now } = useActs();
+  const { open } = useSheet(), front = useIsFocused() && !open;
+  const [el, ref] = useState<HostInstance | null>(null);
+  const id = r && front && isUnseen(r, now) ? r.id : "";
+  useEffect(() => {
+    if (!id || typeof document === "undefined" || !(el instanceof Element)) return;
+    const line = el;
+    let stood = false;
+    const t = setInterval(() => {
+      // No touch lands on a toast, so it is asked for by name.
+      const clear = visible() && !document.querySelector("#cover, #toast") && isClear(line);
+      if (clear && stood) clearInterval(t), drew(id);
+      stood = clear;
+    }, LOOK_MS);
+    return () => clearInterval(t);
+  }, [id, el, drew]);
+  return ref;
+}
 
 export interface ActArgs extends Pick<ActDeps, "ls" | "post"> {
   sender: ActDeps["sender"] | null; // null: this device can't send yet
@@ -144,7 +184,7 @@ export function useActsLive(args: ActArgs): Acts {
     return () => clearInterval(t);
   }, [behind]);
   // The lines turn by themselves: "Sending" to "still trying", and a line that has been up long enough goes.
-  const ticks = all.some((r) => now - (r.heard ?? r.at) < HURRY_MS || r.state === "waiting");
+  const ticks = all.some((r) => r.state === "waiting" || now - (r.state === "refused" ? r.shown ?? 0 : r.heard ?? r.at) < HURRY_MS);
   useEffect(() => {
     if (!ticks) return;
     const t = setInterval(() => setNow(Date.now()), 5_000);
@@ -153,6 +193,7 @@ export function useActsLive(args: ActArgs): Acts {
 
   // The thing as it was drawn with the button he pressed, not as a list that came in that moment has it: an option is known by its
   // place alone. Home says so if it has changed. What may be seen is asked of the newest too.
+  const drew = useCallback((id: string) => void keep?.drew(id).catch(quiet), [keep]);
   const tap = useCallback(async (act: ActOn, k: string): Promise<Tapped | "locked"> => {
     const of = (b: typeof body) => b?.things.find((t) => t.k === k);
     const thing = of(body), newest = last.current.life.body;
@@ -182,11 +223,11 @@ export function useActsLive(args: ActArgs): Acts {
   const short = useCallback((r: Kept) => isShort(body?.things.find((t) => t.k === r.thing.k) ?? r.thing, all, body), [all, body]);
   const shut = useCallback((was: Thing) => {
     const t = body?.things.find((x) => x.k === was.k) ?? was;
-    return isLocked(was.a) || isLocked(t.a) || isShort(t, all, body);
+    return isLocked(was.a) || isLocked(t.a) || isBlind(hidden(was)) || isShort(t, all, body);
   }, [all, body]);
   const went = useCallback((r: Kept) => {
     const t = body?.things.find((x) => x.k === r.thing.k) ?? r.thing;
     return !isBlind(hidden(r.thing)) && !isLocked(r.thing.a) && !isLocked(t.a) && isShort(t, all, body);
   }, [all, body]);
-  return useMemo(() => ({ on, all, now, today, fail, trouble, held, short, shut, went, tap, undo }), [on, all, now, today, fail, trouble, held, short, shut, went, tap, undo]);
+  return useMemo(() => ({ on, all, now, today, fail, trouble, held, short, shut, went, drew, tap, undo }), [on, all, now, today, fail, trouble, held, short, shut, went, drew, tap, undo]);
 }

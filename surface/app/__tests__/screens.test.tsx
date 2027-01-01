@@ -14,7 +14,7 @@ let mockParams: Record<string, unknown> = {};
 let mockPath = "/";
 let mockStack: { key?: string; name: string; params?: object }[] = [];
 const mockNav = { getState: () => ({ routes: mockStack }) };
-jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => mockParams, usePathname: () => mockPath, useRoute: () => ({ key: "here" }), useNavigation: () => mockNav, Redirect: () => null }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => mockRouter, useLocalSearchParams: () => mockParams, usePathname: () => mockPath, useRoute: () => ({ key: "here" }), useNavigation: () => mockNav, Redirect: () => null }));
 
 const now = new Date("2026-12-03T14:02:00.000Z");
 const fixture = (over = {}): Board => ({ ...toBoard(makeFixture(now, over)), asks: FIXTURE_ASKS });

@@ -16,7 +16,7 @@ import { PILL, skyOf, spoken, stripOf, troubleOf } from "../src/today";
 
 // Today on the days it is easy to get wrong: nothing on, a thing with no place, an old copy, no signal, no calendar.
 const mockPush = jest.fn();
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: mockPush }), useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
 // The drawing's own elements, so the strip's colours can be followed (setup.ts draws none).
 jest.mock("react-native-svg", () => {
   const { createElement } = jest.requireActual("react");

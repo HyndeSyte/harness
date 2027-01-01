@@ -12,7 +12,7 @@ import { hidden } from "../src/sums";
 let mockDark = false, mockWidth = 375;
 Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => mockWidth });
 jest.mock("../src/look", () => { const look = jest.requireActual("../src/look"); return { ...look, useLook: () => (mockDark ? look.night : look.day) }; });
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn(), replace: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({}), usePathname: () => "/load", Redirect: () => null }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: jest.fn(), replace: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({}), usePathname: () => "/load", Redirect: () => null }));
 jest.mock("../src/config", () => ({ config: { ...jest.requireActual("../src/config").config, fixture: true } }));
 const mockBoard = { board: null, condition: "ready", reason: null, refreshing: false, refresh: async () => {} };
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ ...mockBoard, now: new Date() }) }));
