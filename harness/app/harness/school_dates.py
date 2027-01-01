@@ -28,6 +28,7 @@ MAX_ITEMS, MAIL_CAP, DAY_CAP = 15, 10, 15      # read from an email, added from 
 MAX_ASKED = 40                        # sentences of one email, for the second reader to answer for each
 FAR = timedelta(days=180)             # for a date with no year
 SENT = "mail_school_sent:"            # + a row's key: it was sent to Family, so only a read says whether it's there
+APART = "apart"                       # what SENT holds once the rest of its card was asked again without it (_back)
 TAPPED = "mail_school_tapped:"        # + a row's key: his tap put it on, so no recheck (round 1)
 UNREAD = "mail_unread"                # [{"why", "sender", "subject", "days"}]: see _unread
 _WHY = {"private": "Not read, as it has something private in it", "failed": "I couldn't read this email",
@@ -843,6 +844,8 @@ class SchoolDates:
             for r in back:
                 self._set(r["key"], db, state="fam_ask", told="", wrote_at="")
                 db.execute("DELETE FROM meta WHERE key=?", (SENT + r["key"],))
+            for r in self._rows("told_batch=? AND state='fam_add'", batch):     # not on that card: no tap on it is for these
+                self.ledger.set_meta(SENT + r["key"], APART, db)
             self.md._post_card({"key": batch}, "<b>From school mail, for the Family calendar?</b>\n"
                                + "\n".join(map(self._line, rows)) + "\nThe email says it's from: "
                                f"{render.escape(row['sender'])}\n{site_guard.BACK} Leave it puts it on no calendar.",
@@ -876,7 +879,8 @@ class SchoolDates:
                     return seen or "unsure"
                 if auto and seen != "clear":
                     return "ask"
-                if not auto and site_guard.why_button(self.ledger, "mail_dates_family", row["told_batch"]):
+                if not auto and (self.ledger.get_meta(SENT + row["key"]) == APART
+                                 or site_guard.why_button(self.ledger, "mail_dates_family", row["told_batch"])):
                     return "device"
                 self.ledger.set_meta(SENT + row["key"], "1")
                 client.put_new(href, ics)
@@ -929,7 +933,7 @@ class SchoolDates:
             if kind == "mail_dates_undo":
                 gone = self._rows("state='fam_live' AND batch=?", batch)
                 for row in gone:
-                    site_guard.undoing(self.ledger, row["key"], db)
+                    site_guard.undoing(self.ledger, row["key"], db, 1)          # read as live in this same write
                     self._set(row["key"], db, state="fam_undo", told="", wrote_at=now)
                 self.tried.clear()
                 return "Undoing that on Family now." if gone else "That's already undone."

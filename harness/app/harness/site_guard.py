@@ -50,6 +50,7 @@ REMOVE_LABEL, GO_ON_LABEL = "Remove this device", "Go on"
 NOTHING_LANDED = frozenset(("refused", "failed", "not_landed", "stale", "changed", "gone", "exists", "fence_refused",
                             "whole_series", "rule_changed", "auth", "mismatch", "no_credentials", "no_key", "denied"))
 UNDER_WAY = ("sending", "settling", "unverified")      # these count however old they are
+RECENT = "(value>? OR value NOT GLOB '2[0-9][0-9][0-9]-*')"   # one with no time to read counts
 
 # Each follows "because", and a full stop follows it.
 REMOVED = "it came from a device that may not change your calendar any more"
@@ -100,12 +101,13 @@ def _outside(press) -> bool:
 def _by(ledger, proposal: str, over=()) -> dict:
     """The site tap or press that took this change, or {}: his tap in Discord, or none. `over`: changes asked already."""
     by = _json(ledger, f"site_change_by:{proposal}")
-    card = ledger.db.execute("SELECT consumed_update_id FROM approvals WHERE proposal_id=? AND consumed_update_id IS NOT NULL",
-                             (proposal,)).fetchone()
-    if card:
-        if by and not _outside(card[0]) and by.get("press") == card[0] and device_id(by.get("device")):
-            return by
-        return _press(ledger, card[0])
+    cards = {r[0] for r in ledger.db.execute("SELECT consumed_update_id FROM approvals WHERE proposal_id=? AND "
+                                             "consumed_update_id IS NOT NULL", (proposal,)).fetchall()}
+    here = {c for c in cards if not _outside(c)}
+    if by and by.get("press") in here and device_id(by.get("device")):
+        return by
+    if cards:                    # his tap in Discord only when all are from outside
+        return NOBODY if len(here) > 1 else _press(ledger, here.pop()) if here else {}
     if by is not None:
         return NOBODY
     # No card of its own: a button elsewhere set it going (carry). With nothing kept at all, no button did: his words, or
@@ -184,8 +186,11 @@ def _why(ledger, by: dict, paused: bool = True) -> str:
     return PAUSED if paused and ledger.get_meta(f"site_pause:{by['device']}") is not None else ""
 
 
-def undoing(ledger, what: str, db) -> None:
-    """His Undo of this is asked for now: kept with the device it was tapped on (Controller._press_inner says)."""
+def undoing(ledger, what: str, db, took: int) -> None:
+    """His Undo of this is asked for now: kept with the device it was tapped on (Controller._press_inner says). `took`: how
+    many rows that same write took up. With none, it was asked for before, and whose that was stays as it is."""
+    if not took:
+        return
     device = ledger.pressing
     if device is None:
         db.execute("DELETE FROM meta WHERE key=?", (f"site_undo:{what}",))
@@ -212,13 +217,15 @@ def written(ledger, device: str, but: str = "") -> int:
     since = iso(ledger.now() - WITHIN)
     n = sum(1 for _ in _answers(ledger, device, but)) + sum(1 for _ in _presses(ledger, device))
     for r in ledger.db.execute(
-            "SELECT c.* FROM meta m JOIN calendar_changes c ON m.key='site_change_by:'||c.proposal_id WHERE c.created_at>?"
-            f" OR c.updated_at>? OR c.state IN {UNDER_WAY}", (since, since)).fetchall():
+            "SELECT c.* FROM calendar_changes c WHERE c.created_at>? OR c.updated_at>? OR c.state IN "
+            f"{UNDER_WAY}", (since, since)).fetchall():
         landed = _landed(r)
         if r["state"] not in UNDER_WAY and (landed is None or max(landed, r["created_at"]) <= since):
             continue
         by = _by(ledger, r["proposal_id"])
-        n += by.get("device") == device and bool(by.get("counts", True))
+        # One that can't be read may be this device's, but only for its hour.
+        n += by.get("counts") is not False and (by.get("device") == device or _its(by, device) and max(
+            r["created_at"], r["updated_at"]) > since)
     return n
 
 
@@ -235,6 +242,11 @@ def _landed(change) -> str | None:
     return None
 
 
+def _its(kept: dict, device: str) -> bool:
+    """Whether this tap or press is the device's, or may be: whose it is can't be read."""
+    return bool(kept) and (device_id(kept.get("device")) or device) == device
+
+
 def _kept(row) -> tuple[str, dict]:
     """A tap's or press's row: its time, and what it holds, {} when that can't be read."""
     at, _, kept = row["value"].partition(" ")
@@ -247,23 +259,27 @@ def _kept(row) -> tuple[str, dict]:
 
 def _answers(ledger, device: str, but: str = ""):
     """Its answers to invitations of the last hour that count: the tap's own row (site_taps.Taps), its time, and what it
-    holds. One that sent nothing isn't there as "sending"; one cut off is there as "claimed". One that can't be read counts."""
-    for r in ledger.db.execute("SELECT key, value FROM meta WHERE key>=? AND key<? AND key!=? AND value>?", (
+    holds. Only one whose row says that it sent nothing, or was no answer, is left out (a change counts by itself)."""
+    from .invites import NOT_WRITTEN
+    for r in ledger.db.execute(f"SELECT key, value FROM meta WHERE key>=? AND key<? AND key!=? AND {RECENT}", (
             f"site_tap:{device}:", f"site_tap:{device};", f"site_tap:{device}:{but}",
             (ledger.now() - WITHIN).isoformat())).fetchall():
         at, kept = _kept(r)
-        tap = kept.get("tap")
-        if kept.get("counts", True) and (not isinstance(tap, dict) or tap.get("kind") == "invitation" and kept.get("word") in (
-                "sending", "claimed")):
+        tap, word = kept.get("tap"), kept.get("word")
+        kind = tap.get("kind") if isinstance(tap, dict) else None
+        sent_none = isinstance(kind, str) and isinstance(word, str) and (
+            word in ("refused", "nothing", "same", "declined") or word == "error" and kept.get("him") == NOT_WRITTEN.him
+            or kind in ("change", "undo") and word in ("claimed", "sending", "done", "undone", "error"))
+        if kept.get("counts") is not False and not sent_none:
             yield r["key"], at, kept
 
 
 def _presses(ledger, device: str):
     """The same of its ordinary presses that could write. One that can't be read may be any device's."""
-    for r in ledger.db.execute("SELECT key, value FROM meta WHERE key>='site_press:' AND key<'site_press;' AND value>?", (
+    for r in ledger.db.execute(f"SELECT key, value FROM meta WHERE key>='site_press:' AND key<'site_press;' AND {RECENT}", (
             (ledger.now() - WITHIN).isoformat(),)).fetchall():
         at, kept = _kept(r)
-        if "device" not in kept or kept["device"] == device and kept.get("counts", True):
+        if not kept or _its(kept, device) and kept.get("counts") is not False:
             yield r["key"], at, kept
 
 
@@ -404,15 +420,15 @@ class Guard:
     def _remove(self, device: str, tap: str = "", again: bool = False) -> None:
         devices = _devices(self.ledger)
         row, paused = devices._row(device), _json(self.ledger, f"site_pause:{device}") or {}
-        if self._said(tap) or again and row.get("state") == "off" and self._since(row.get("by"), tap):
+        if self._said(tap) or again and devices.was_off(device) and self._since(row.get("by"), tap):
             # Done since it came in: tick does what is left, if anything. A device off before that is said, as on a first try.
             self.ledger.pauses_told = False
             self._let(device)
             return
         closing, by = row.get("closing"), tap
-        if not closing and row.get("state") == "off" or closing and self._said(closing.get("tap", "")):
+        if not closing and devices.was_off(device) or closing and self._said(closing.get("tap", "")):
             by = row.get("by")                               # an earlier tap's work: only this one's word is left
-        closing = closing or {"had": row.get("state") != "off", "label": row.get("label") or paused.get("label"),
+        closing = closing or {"had": not devices.was_off(device), "label": row.get("label") or paused.get("label"),
                               "n": 0, "cards": [], "tap": tap, "open": [r["id"] for r in self._open()]}
         if self._said(closing.get("tap", "")):               # only cards are left of an earlier tap: this one is answered
             closing = {**closing, "had": False, "tap": tap}

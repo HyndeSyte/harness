@@ -13,12 +13,12 @@ from pathlib import Path
 
 import pytest
 
-from harness import calendar_change, choices, site_guard, site_words
+from harness import calendar_change, choices, invites, site_guard, site_words
 from harness.cain_relay import CainLink
 from harness.ledger import iso
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
-from test_plain_commands import MOVE_PT
+from test_plain_commands import MOVE_PT, ask
 from test_site_change import DENTIST, LUNCH
 from test_site_guard import adds, g  # noqa: F401
 from test_site_guard_pause import full
@@ -325,6 +325,7 @@ def test_a_removal_while_his_thumbs_up_is_looked_at_stands(rig):
     d.message = real
     for gone in (False, True):                                                           # taken off, or its message deleted
         ledger.meta[f"site_device:{s.device}"] = was
+        ledger.meta.pop(f"site_device_off:{s.device}")
         d.reacted.clear()
         d.thumbs_up()
         assert devices.cleared(s, changes=True)
@@ -352,6 +353,37 @@ def test_a_removal_while_the_question_goes_out_stands(rig):
     d.thumbs_up()
     ledger.at += timedelta(days=2)
     assert not devices.cleared(s) and devices.is_off(s.device) and len(d.sent) == 1
+
+
+@pytest.mark.parametrize("row", [None, "{torn", "null", "{}", "as it was"])
+@pytest.mark.parametrize("mark", ["as it was", "", "null", "{torn"])
+def test_a_device_he_removed_stays_off_when_its_row_is_lost_or_set_back(g, row, mark):
+    L, pid, _ = tapped(g)
+    devices, key, off = g.m.c.site_taps.devices(), f"site_device:{g.dev.id}", f"site_device_off:{g.dev.id}"
+    was = L.get_meta(key)
+    g.removes()
+    if row is None:
+        L.db.execute("DELETE FROM meta WHERE key=?", (key,))
+    else:
+        L.set_meta(key, was if row == "as it was" else row)
+    if mark != "as it was":
+        L.set_meta(off, mark)
+    sent = len(g.d.sent)
+    assert devices.is_off(g.dev.id) and site_guard.why(L, pid) == site_guard.REMOVED
+    assert g.does(LUNCH)["status"] == "refused" and len(g.events()) == 1
+    assert len(g.d.sent) == sent and not devices.stands(g.dev.id, g.dev.key, changes=True)       # and he isn't asked about it again
+
+
+@pytest.mark.parametrize("key", [None, "", "another device's", 7])
+def test_a_device_whose_kept_key_isnt_its_own_writes_nothing(g, key):
+    L, pid, _ = tapped(g)
+    row = json.loads(L.get_meta(f"site_device:{g.dev.id}"))
+    row.pop("key")
+    if key is not None:
+        row["key"] = json.loads(L.get_meta(f"site_device:{g.other.id}") or "{}").get("key") or Device(0x77).signed().key \
+            if key == "another device's" else key
+    L.set_meta(f"site_device:{g.dev.id}", json.dumps(row))
+    assert site_guard.why(L, pid) == site_guard.REMOVED
 
 
 # -- undo ---------------------------------------------------------------------------------------
@@ -452,6 +484,102 @@ def test_an_answer_cut_off_between_its_claim_and_its_word_counts_once(g):
     L.set_meta(f"site_tap:{g.dev.id}:n1",
                f"{L.now().isoformat()} " + json.dumps({"tap": {"kind": "invitation"}, "word": "claimed"}))
     assert site_guard.written(L, g.dev.id) == 1 and site_guard.written(L, g.dev.id, but="n1") == 0
+
+
+@pytest.mark.parametrize("kept, n", [
+    ({"tap": {}, "word": "sending"}, 1), ({"tap": {"kind": "invitation"}}, 1),
+    ({"tap": {"kind": "invitation"}, "word": None}, 1),
+    ({"tap": {"kind": "invitation"}, "word": "sent"}, 1), ({"tap": {"kind": "invitation"}, "word": ["refused"]}, 1),
+    ({"tap": {"kind": "invitations"}, "word": "sending"}, 1), ({"tap": {"kind": "dinner"}, "word": "refused"}, 0),
+    ({"tap": {"kind": "invitation"}, "word": "error", "him": invites.NOT_KNOWN.him}, 1),       # it may have gone
+    ({"tap": {"kind": "invitation"}, "word": "error", "him": invites.NOT_WRITTEN.him}, 0),
+    ({"tap": {"kind": "invitation"}, "word": "error"}, 1), ({"tap": {"kind": "change"}, "word": "error"}, 0),
+    ({"tap": {"kind": ["change"]}, "word": "sending"}, 1),
+    ({"tap": {}, "word": "refused"}, 1), ({"tap": {"kind": "change"}}, 1), ({"word": "refused"}, 1), ({}, 1), ([], 1),
+    ({"tap": {"kind": "invitation"}, "word": "sending"}, 1), ({"tap": {"kind": "invitation"}, "word": "claimed"}, 1),
+    ({"tap": {"kind": "invitation"}, "word": "sending", "counts": None}, 1),
+    ({"tap": {"kind": "invitation"}, "word": "sending", "counts": False}, 0),
+    ({"tap": {"kind": "invitation"}, "word": "refused"}, 0), ({"tap": {"kind": "invitation"}, "word": "nothing"}, 0),
+    ({"tap": {"kind": "invitation"}, "word": "same"}, 0), ({"tap": {"kind": "change"}, "word": "sending"}, 0),
+    ({"tap": {"kind": "change"}, "word": "claimed"}, 0), ({"tap": {"kind": "undo"}, "word": "sending"}, 0)])
+def test_a_tap_is_left_out_of_the_count_only_when_its_row_says_it_sent_nothing(g, kept, n):
+    L = g.m.c.ledger
+    L.set_meta(f"site_tap:{g.dev.id}:n1", f"{L.now().isoformat()} {json.dumps(kept)}")
+    assert site_guard.written(L, g.dev.id) == n and site_guard.written(L, g.other.id) == 0
+
+
+def test_a_torn_answer_at_the_limit_doesnt_let_one_more_through(g, monkeypatch):
+    full(g, monkeypatch)
+    L = g.m.c.ledger
+    pid = newest(g)["id"]
+    L.db.execute("UPDATE calendar_changes SET state='refused', undo_state='none', undo_json='[]', settle_json='{}' "
+                 "WHERE proposal_id=?", (pid,))
+    L.set_meta(f"site_tap:{g.dev.id}:n1", f'{L.now().isoformat()} {{"tap": {{}}, "word": "sending"}}')
+    assert g.does(DENTIST)["status"] == "refused" and g.buttons("Go on")
+
+
+@pytest.mark.parametrize("what", ["a tap with no time", "a press with no time", "a press with half a device"])
+def test_a_row_with_no_time_or_no_whole_device_counts(g, what):
+    L, now = g.m.c.ledger, g.m.c.ledger.now().isoformat()
+    L.set_meta(*{"a tap with no time": (f"site_tap:{g.dev.id}:n1", "null"),
+                 "a press with no time": (f"site_press:{SITE_ID + 1}", "{torn"),
+                 "a press with half a device": (f"site_press:{SITE_ID + 1}",
+                                                f"{now} " + json.dumps({"device": g.dev.id[:8], "counts": True}))}[what])
+    assert site_guard.written(L, g.dev.id) == 1
+
+
+def test_a_change_the_app_put_forward_again_counts_once_when_it_lands(g):
+    L, dev = g.m.c.ledger, g.dev.id
+    g.does(LUNCH)
+    from_site = newest(g)["id"]
+    g.m.tells("lunch at noon", ask(LUNCH))                                     # said in Discord, so it needs no card
+    p = L.db.execute("SELECT * FROM proposals ORDER BY rowid DESC").fetchone()
+    L.set_meta(f"site_change_by:{p['id']}", L.get_meta(f"site_change_by:{from_site}"))    # its own card, used on his site
+    used = dict(L.db.execute("SELECT * FROM approvals WHERE proposal_id=?", (from_site,)).fetchone(), nonce="n2", proposal_id=p["id"])
+    L.db.execute(f"INSERT INTO approvals ({', '.join(used)}) VALUES ({', '.join('?' * len(used))})", tuple(used.values()))
+    before = site_guard.written(L, dev)
+    assert g.m.c.runner.recard(p, [DENTIST], "the event changed")              # by the App itself: no card of its own
+    g.turn(5)
+    g.turn(5)
+    new = newest(g)["id"]
+    assert any("Dentist" in str(e) for e in g.events()) and new != p["id"] and L.get_meta(f"site_change_by:{new}") is None
+    assert site_guard.written(L, dev) == before + 1 and site_guard.written(L, g.other.id) == 0
+
+
+@pytest.mark.parametrize("mark", [None, "null", "{torn", '{"press": 5}'])
+def test_a_landed_change_whose_device_cant_be_read_may_be_any_devices_for_its_hour(g, mark):
+    L, pid, _ = tapped(g)
+    if mark is None:
+        L.db.execute("DELETE FROM meta WHERE key=?", (f"site_change_by:{pid}",))
+    else:
+        L.set_meta(f"site_change_by:{pid}", mark)
+    assert site_guard.written(L, g.dev.id) == site_guard.written(L, g.other.id) == 1
+    old = iso(L.now() - timedelta(days=50))                                    # never for good
+    L.db.execute("UPDATE calendar_changes SET state='unverified', created_at=?, updated_at=?", (old, old))
+    assert site_guard.written(L, g.dev.id) == site_guard.written(L, g.other.id) == 0
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_every_card_used_for_a_change_is_read_whatever_their_order(g, turned):
+    """The ledger keeps one card a change. Should it hold two, the one from outside never hides the one from his site."""
+    L, pid, by = tapped(g)
+    L.db.execute("PRAGMA foreign_keys=OFF")
+    cols = [r[1] for r in L.db.execute("PRAGMA table_info(approvals)")]
+    L.db.execute("CREATE TABLE two AS SELECT * FROM approvals")
+    L.db.execute("DROP TABLE approvals")
+    L.db.execute("ALTER TABLE two RENAME TO approvals")
+    row = L.db.execute("SELECT * FROM approvals WHERE proposal_id=?", (pid,)).fetchone()
+    L.db.execute("DELETE FROM approvals")
+
+    def used(*presses):
+        L.db.execute("DELETE FROM approvals")
+        for i, press in enumerate(reversed(presses) if turned else presses):
+            kept = {**dict(zip(cols, tuple(row))), "consumed_update_id": press, "nonce": f"n{i}"}
+            L.db.execute(f"INSERT INTO approvals VALUES ({','.join('?' * len(cols))})", [kept[c] for c in cols])
+        return site_guard._by(L, pid)
+    outside = 1300000000000000009
+    assert used(outside, by["press"]) == by and used(outside, outside + 1) == {}
+    assert used(outside, by["press"] + 1)["device"] == "" and used(by["press"] + 1, by["press"] + 2)["device"] == ""
 
 
 def test_a_clock_that_jumps_ahead_lets_at_most_one_more_hours_worth_through(g, monkeypatch):
