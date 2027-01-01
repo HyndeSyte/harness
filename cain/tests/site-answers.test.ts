@@ -385,7 +385,8 @@ describe("Cain 0.28.0: a specialist's card from the site", () => {
     const a = t.ans(d, id, 0, "Approve");
     t.q.push(await t.plain(d, a));
     await t.site.tick();
-    expect(pressed).toEqual([{ id: String(siteIdOf(a.nonce)), token: "", app: "site", custom_id: "k:c:a1", message_id: card }]);
+    expect(pressed).toEqual([{ id: String(siteIdOf(a.nonce)), token: "", app: "site", custom_id: "k:c:a1", message_id: card,
+      device: { id: d.id, key: d.b64, label: "Safari on iPhone" } }]);       // which device tapped: the App decides whether it may
     expect(t.answers()[0]).toEqual({ nonce: a.nonce, state: "applied", why: null });
     expect(t.r.state().messages[id].sitePending).toBeUndefined();
     const line = Object.values(t.r.posted).find((m: any) => m.message_reference?.message_id === id) as any;
@@ -394,6 +395,22 @@ describe("Cain 0.28.0: a specialist's card from the site", () => {
     // The specialist's own note, with no interaction token, goes out as a plain line.
     await t.r.link.followup(`site:${siteIdOf(a.nonce)}`, "Moved.");
     expect(t.r.last().content).toContain("Moved.");
+  });
+
+  test("turned away for the device it came from: his site says what to do in plain words, and the card is offered again", async () => {
+    const { PRESS_WHYS } = await import("../rootfs/opt/cain/link/site");
+    for (const [press, why] of Object.entries(PRESS_WHYS)) {
+      const t = await setup({ extra: { press: async () => ({ status: 200, body: { status: "ok", press, said: "A longer line." } }) } });
+      const id = await t.r.link.show(await t.r.link.addCard({ text: "Move the dentist to 3 PM?", rows, kind: "card", ordinary: ["k:c:a1", "k:c:d1"] }), { item: "none" });
+      const d = await device();
+      t.pin(d);
+      const a = t.ans(d, id, 0, "Approve");
+      t.q.push(await t.plain(d, a));
+      await t.site.tick();
+      expect(t.answers()[0]).toEqual({ nonce: a.nonce, state: "refused", why });
+      expect(why).not.toMatch(/card/i);
+      expect(offersOf(t.r.state(), t.store.key(), t.r.t.now)[id]).toBeDefined();
+    }
   });
 
   test("refused by the specialist: the card is offered again and the answer recorded refused", async () => {

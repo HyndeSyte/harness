@@ -227,8 +227,13 @@ export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first
   unread: "Couldn't be read at home", undelivered: "Couldn't be delivered", full: `${DEVICES_MAX} devices are already added` } as const;
 export const UNREAD = "it couldn't be read at home";   // 0.29.0: a message that doesn't open with the Pi's inbox key
 export const UNDELIVERED = "it couldn't be delivered to Cain";   // review round 1: a message past its last try
-export function siteWhy(state: AnswerResult["state"], detail: string | null): string | null {
+// Why the calendar App turned away a tap for the device it came from (its site_press.py): its word for it, and what his
+// site shows. The App's fuller line goes under the card in Discord.
+export const PRESS_WHYS: Record<string, string> = { no_device: "Answer this one in Discord", removed: "You removed this device in Discord",
+  thumbs_up: "This device needs your thumbs up in Discord first", paused: "This device is paused. Answer in Discord", unread: "Discord couldn't be read. Tap again in a minute" };
+export function siteWhy(state: AnswerResult["state"], detail: string | null, press?: string): string | null {
   if (state === "applied") return null;
+  if (press && Object.hasOwn(PRESS_WHYS, press)) return PRESS_WHYS[press];
   if (detail === UNREAD) return SITE_WHYS.unread;
   if (detail === UNDELIVERED) return SITE_WHYS.undelivered;
   if (detail === SITE_WHYS.full) return SITE_WHYS.full;
@@ -238,9 +243,11 @@ export function siteWhy(state: AnswerResult["state"], detail: string | null): st
 }
 
 // -- the loop ------------------------------------------------------------------------------------------------
+// Which device tapped, as this link checked it: its id, its key and its label.
+export interface TapDevice { id: string; key: string; label: string }
 export interface LinkSide {
   siteTap: (a: { card: string; rev: string; revOf: (digest: string) => string; choice: number; label: string; strong: boolean;
-    nonce: string; id: number; at: number }) => Promise<SiteVerdict>;
+    nonce: string; id: number; at: number; device: TapDevice }) => Promise<SiteVerdict>;
   siteNote: (card: string, text: string) => Promise<boolean>;
   enrollCard: (e: { id: string; label: string; code: string; nonce: string }) => Promise<string>;
   // 0.29.0: a message from his site, posted in his DM as given, silent, under a nonce from his message's (core.ts siteTalk).
@@ -351,20 +358,20 @@ export class SiteAnswers {
     const e = this.d.store.state().enroll;
     return e && e.expires > this.d.now() && isDeviceId(e.id) && isEnrollCode(e.code) ? { id: e.id, code: e.code } : null;
   }
-  private record(r: AnswerResult): void {
+  private record(r: AnswerResult, press?: string): void {
     // The fuller reason stays here, in the log; his site gets the fixed phrase.
     this.log(`an answer was ${r.state}${r.why ? ` (${r.why})` : ""}`);
     const old = this.d.store.site().answers.filter((a) => a.nonce !== r.nonce);
-    this.write({ answers: [{ nonce: r.nonce, state: r.state, why: siteWhy(r.state, r.why) }, ...old].slice(0, ANSWERS_MAX) });
+    this.write({ answers: [{ nonce: r.nonce, state: r.state, why: siteWhy(r.state, r.why, press) }, ...old].slice(0, ANSWERS_MAX) });
   }
   private listed(nonce: string): boolean { return this.d.store.site().answers.some((a) => a.nonce === nonce); }
 
   // An answer pressed on a specialist's card whose outcome came later than the press's reply (core.ts siteSettle):
   // the specialist's own word on it, carried by its site:<id> note. Recorded as it went; a definite refusal on a card
   // still up gets the one quiet line under it, as a refusal at the press does.
-  async settled(x: { nonce: string; card: string; label: string; state: AnswerResult["state"]; why: string | null; open?: boolean }): Promise<void> {
+  async settled(x: { nonce: string; card: string; label: string; state: AnswerResult["state"]; why: string | null; open?: boolean; press?: string }): Promise<void> {
     if (this.listed(x.nonce)) return;
-    this.record({ nonce: x.nonce, state: x.state, why: x.why });
+    this.record({ nonce: x.nonce, state: x.state, why: x.why }, x.press);
     if (x.state !== "applied" && x.open) await this.note({ card: x.card, label: x.label }, x.why ?? "home refused it");
   }
 
@@ -496,7 +503,7 @@ export class SiteAnswers {
     }
     let used = false;
     for (const a of answers) {
-      const r = await this.one(a, b.kind === "strong");
+      const r = await this.one(a, b.kind === "strong", { id: dev.id, key: dev.device_key, label: dev.label });
       if (r === "retry") return used ? this.touch(dev.id, count, "retry") : "retry";
       used = true;
     }
@@ -510,7 +517,7 @@ export class SiteAnswers {
     return out;
   }
 
-  private async one(a: Answer, strong: boolean): Promise<"done" | "retry"> {
+  private async one(a: Answer, strong: boolean, device: TapDevice): Promise<"done" | "retry"> {
     const now = this.d.now();
     const at = Date.parse(a.at);
     const listed = this.listed(a.nonce);
@@ -540,7 +547,7 @@ export class SiteAnswers {
         // Its time for the Stop comparison and a Ship's hold is never later than when it reached home: a device clock
         // ahead can't make an answer look newer than a Stop tapped after it arrived.
         v = await this.d.link.siteTap({ card: a.card, rev: a.rev, revOf: (d) => revOf(key, d), choice: a.choice, label: a.label, strong,
-          nonce: a.nonce, id: siteIdOf(a.nonce), at: Math.min(at, now) });
+          nonce: a.nonce, id: siteIdOf(a.nonce), at: Math.min(at, now), device });
       } catch (e) { this.log(`the link hit an error on an answer: ${String(e).slice(0, 80)}`); v = { state: "refused", why: "home hit an error on it" }; }
     }
     if (v.retry) {
@@ -552,7 +559,7 @@ export class SiteAnswers {
     // Pressed, and the specialist hasn't said yet how it went (busy, or its reply didn't come): it may still apply,
     // so nothing is recorded now and nothing is said under the card. Its note settles it later (settled).
     if (v.pending) { this.log("an answer was pressed and waits on the calendar specialist's word"); return "done"; }
-    this.record({ nonce: a.nonce, state: v.state, why: v.why });
+    this.record({ nonce: a.nonce, state: v.state, why: v.why }, v.press);
     if (v.state !== "applied" && v.open) await this.note(a, v.why ?? "home refused it");
     return "done";
   }

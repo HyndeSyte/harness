@@ -98,6 +98,7 @@ import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION }
 import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type AddedStep, type Facts, type HeadChecks, type Landed, type Limited, type OnlyMain, type Unclean } from "./merge";
 import { asksChoice, listedInNeedsYou } from "../feed/core";
+import type { TapDevice } from "./site";
 import { isLine } from "../surface/shared/canonical";
 import { ENTRY_TEXT_MAX, type Offer, offerOf } from "../surface/shared/talk";
 import { answerable, greyedComponents, greyedState, greyIds, PAUSE_BOUND_MS, PAUSE_PENDING_GRACE_MS, PAUSE_STUCK_MS, pauseDue, type Paused, type PausedCard,
@@ -256,7 +257,8 @@ export function siteChoices(s: State, msgId: string, now: number): SiteOffer | n
 // applied); retry: Discord couldn't be read, so nothing was done and it is tried again later; open: the card is still up.
 // pending (review round 2): pressed on a specialist's card, and its outcome isn't known yet (the specialist answered 202
 // or not at all): it may still apply, so nothing is recorded or said now; the specialist's note settles it later.
-export interface SiteVerdict { state: "applied" | "refused" | "expired"; why: string | null; retry?: boolean; open?: boolean; pending?: boolean }
+export interface SiteVerdict { state: "applied" | "refused" | "expired"; why: string | null; retry?: boolean; open?: boolean; pending?: boolean;
+  press?: string }                        // the calendar App's own word for why it turned the press away (site.ts PRESS_WHYS)
 export const SITE_HOLD_MS = 30_000;
 export const SITE_SHIP_LINE = "You tapped Ship on your site: it lands in 30 seconds unless you tap Stop.";
 const SITE_SHOW_TRIES = 3;                // a site Ship's card edit and its line to him, each tried this often before it is refused
@@ -1012,7 +1014,7 @@ export interface Deps {
   siteForget?: (id: string) => { ok: boolean; label?: string; why?: string };
   siteHoldMs?: number;                                             // a Ship from his site waits this long before it lands (tests)
   // 0.28.0 review round 2: a site answer pressed earlier whose outcome the specialist's note gives now (site.ts settled).
-  siteSettled?: (x: { nonce: string; card: string; label: string; state: SiteVerdict["state"]; why: string | null; open?: boolean }) => Promise<void> | void;
+  siteSettled?: (x: { nonce: string; card: string; label: string; state: SiteVerdict["state"]; why: string | null; open?: boolean; press?: string }) => Promise<void> | void;
   siteRetryMs?: number;                                            // between tries of a site Ship's card edit and line (tests)
   // Cain 0.29.0 (talking to Cain on the site, site.ts): each reply of Cain's that went out, by its ids, so one that
   // answers a message from his site joins the thread his site shows; and whether a Discord id is the copy of a message
@@ -4726,7 +4728,7 @@ export class Link {
   // passkey, and no Stop or Turn back on came after the answer was made. Then the card is read fresh from Discord and
   // the answer goes through the same path as his tap there (tapLocked), as a synthetic interaction marked `site`.
   async siteTap(a: { card: string; rev: string; revOf: (digest: string) => string; choice: number; label: string;
-      strong: boolean; nonce: string; id: number; at: number }): Promise<SiteVerdict> {
+      strong: boolean; nonce: string; id: number; at: number; device?: TapDevice }): Promise<SiteVerdict> {
     // 0.34.1: during a planned stop nothing from his site is taken either; the card stays open for after. Review round 2
     // of PR 284: but Stop and Turn back on are, as on Discord, so the chosen id is looked at first.
     if (this.stopping) {
@@ -4736,7 +4738,7 @@ export class Link {
     return this.tracked(this.siteTapNow(a), `an answer from his site on card ${a.card}`);
   }
   private async siteTapNow(a: { card: string; rev: string; revOf: (digest: string) => string; choice: number; label: string;
-      strong: boolean; nonce: string; id: number; at: number }): Promise<SiteVerdict> {
+      strong: boolean; nonce: string; id: number; at: number; device?: TapDevice }): Promise<SiteVerdict> {
     // Review round 2: the answer's time, for the Stop comparison here, voided() and a Ship's shipping.at, is never later
     // than when it reached the Pi: a device clock running ahead can't outlast a Stop tapped after it arrived.
     const at = Math.min(a.at, this.d.now());
@@ -4744,7 +4746,7 @@ export class Link {
     try { ident = await this.identity(); } catch { return { state: "refused", why: null, retry: true }; }
     const it: any = { type: COMPONENT, id: String(a.id), token: "", application_id: "site", channel_id: ident.dm,
       user: { id: ident.owner }, data: { custom_id: "" }, message: { id: a.card },
-      site: { nonce: a.nonce, id: a.id, at, label: a.label, said: [] as string[] } };
+      site: { nonce: a.nonce, id: a.id, at, label: a.label, said: [] as string[], device: a.device } };
     let who = "";
     try { who = await this.who(it); } catch { who = "check failed"; }
     if (who) { this.log(`an answer from his site was refused: ${who}`); return { state: "refused", why: "home couldn't check it was you" }; }
@@ -4785,7 +4787,7 @@ export class Link {
       it.data.custom_id = cid;
       it.message = { ...msg, id: a.card };
       const r = await this.tapLocked(it, cid, a.card);
-      return this.siteVerdict(r, it.site.said, a.card);
+      return { ...this.siteVerdict(r, it.site.said, a.card), ...(it.site.press ? { press: it.site.press } : {}) };
     });
     await this.afterTap(it);
     if (out.state === "applied" && it.site.card) await this.siteNote(a.card, siteLine(a.label));
@@ -4835,7 +4837,7 @@ export class Link {
     };
     mark(true);
     let r: { status: number; body: any } | null = null;
-    try { r = await this.d.press({ id, token: "", app: "site", custom_id: cid, message_id: card }); }
+    try { r = await this.d.press({ id, token: "", app: "site", custom_id: cid, message_id: card, device: it.site.device }); }
     catch { r = null; }
     if (r && r.status === 200 && r.body?.status === "ok" && r.body?.press === "ok") { mark(false); it.site.card = true; return "to specialist"; }
     // Definite: its reply carries the press's own result (refused, with what the card would have said), or a refusal
@@ -4849,6 +4851,7 @@ export class Link {
       return "site pending";
     }
     mark(false);
+    if (typeof b.press === "string") it.site.press = b.press;
     const said = typeof r?.body?.said === "string" ? r.body.said.replace(/\s+/g, " ").trim().replace(/[.]+$/, "") : "";
     const why = said ? `the calendar specialist said: ${said.slice(0, 120)}` : "the calendar specialist didn't take it";
     this.log(`an answer from his site on card ${card} wasn't taken by the specialist (${r!.status})`);
@@ -4871,7 +4874,7 @@ export class Link {
     if (applied) await this.siteNote(p.card, siteLine(p.label));
     try {
       await this.d.siteSettled?.({ nonce: p.nonce, card: p.card, label: p.label, state: applied ? "applied" : "refused",
-        why: applied ? null : `the calendar specialist said: ${press.replace(/\s+/g, " ").slice(0, 120)}`, open });
+        why: applied ? null : `the calendar specialist said: ${press.replace(/\s+/g, " ").slice(0, 120)}`, open, press });
     } catch (e) { this.log(`couldn't record a site answer's outcome: ${reason(e)}`); }
   }
 
