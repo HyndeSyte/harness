@@ -60,7 +60,7 @@ export type Outcome = {
   state: "done" | "conflict" | "rejected" | "refused" | "waiting" | "relayed";
   reason?: string; at: string; commit?: string;
   owed?: Owed;         // open items this request leaves without a line for his site
-  tapped?: Tapped; tell?: string;   // of a tap on his site (./site.ts): what taking it back needs, and what Cain hears
+  tapped?: Tapped; tell?: string;   // of a tap (./site.ts): what taking it back needs, and what Cain hears
   things?: Owed;       // items it leaves with no thing in state/life.json, or one that says otherwise
   undoes?: string;     // the tap it takes back
   knows?: string[];    // KEEPER_KNOWS of the keeper that logged it
@@ -489,19 +489,23 @@ export function closeRow(text: string, id: string, evidence: string, date: strin
   return { text: lines.join("\n") };
 }
 
-// A row his tap took out of a list, at the end of it again; the Done row that tap wrote goes.
-// null, and nothing written: it doesn't fit any more, or that Done row isn't there once.
+function tableOf(text: string, list: RowWas["list"]): Span | null {
+  const { open, lines } = parsePending(text);
+  if (list === "open") return open;
+  const head = laterRows(text) ? lines.findIndex((l) => LATER_COLUMNS.every((c) => cells(l.toLowerCase()).includes(c))) : -1;
+  let end = head + 2;
+  while (head >= 0 && lines[end]?.startsWith("|")) end++;
+  return head < 0 ? null : { head, body: head + 2, end };
+}
+// The line over a list's columns.
+export const headOf = (text: string, list: RowWas["list"]) => text.split("\n")[tableOf(text, list)?.head ?? -1]?.trimEnd() ?? "";
+
+// A row his tap took out of a list, at its end again; the Done row that tap wrote goes.
+// null: the columns are others now, it doesn't fit, or that Done row isn't there once.
 export function putBack(text: string | null, id: string, row: RowWas): string | null {
   if (text === null || row.line.includes(ESCAPED_PIPE)) return null;
-  const d = parsePending(text), lines = d.lines;
-  let table: Span | null = d.open;
-  if (row.list === "later") {
-    const head = laterRows(text) ? lines.findIndex((l) => LATER_COLUMNS.every((c) => cells(l.toLowerCase()).includes(c))) : -1;
-    let end = head + 2;
-    while (head >= 0 && lines[end]?.startsWith("|")) end++;
-    table = head < 0 ? null : { head, body: head + 2, end };
-  }
-  if (!table) return null;
+  const d = parsePending(text), lines = d.lines, table = tableOf(text, row.list);
+  if (!table || headOf(text, row.list) !== row.head) return null;
   const cols = cells(lines[table.head]).map((c) => c.toLowerCase()), cs = cells(row.line);
   if (cs.length !== cols.length || cs[cols.indexOf("id")]?.toUpperCase() !== id) return null;
   lines.splice(table.end, 0, row.line.trimEnd() + (lines[table.end - 1].endsWith("\r") ? "\r" : ""));
@@ -1109,8 +1113,8 @@ export type PlanContext = {
   link?: LinkRecords;     // the link's records, for his answers and taps (commitments); null: unreadable
   relink?: () => LinkRecords;   // read the link's records again (a tap logged after the round's read)
   storeSeen?: StoreSeen | null; // what the keeper last saw of the commitments store (its /data state)
-  before?: (id: string) => Outcome | undefined;   // the logged outcome of an earlier request
-  undone?: (id: string) => boolean;   // that tap was taken back
+  before?: (id: string) => Outcome | undefined;   // an earlier request's outcome
+  undone?: (id: string) => boolean;   // it was taken back
   keyed?: boolean;        // main.ts: this inbox request is from the stall check and carries its good mark (stallMark)
 };
 // The nightly stall check (build-and-ship design, section 8) runs outside every session, so it can't
@@ -1318,7 +1322,6 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     return linkAnswer(link, msg, c, o);
   };
 
-  // A tap on his site: first its row (./site.ts), then its thing op below.
   const tap = sender === SITE ? (req.ops as unknown as SiteOp[])[0] : null;
   let moved: SiteRows = {}, change: { op: ThingOp; was: Record<string, unknown> } | undefined;
   if (tap) {
@@ -1328,7 +1331,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     if ("rejected" in c) return rejected(c.rejected);
     if ("conflict" in c) return conflict(c.conflict);
     change = c;
-    explicit = true;                                  // none of the choices: nothing to write, and Cain hears of it
+    explicit = true;
     moved = siteRows(tap, c.op.set, req.id, first, tree.read(PENDING_PATH), tree.read(LATER_FILE), holds, readStore(), at, tz, c.was);
     if (moved.pending !== undefined) writes.set(PENDING_PATH, moved.pending);
     if (moved.later !== undefined) writes.set(LATER_FILE, moved.later);
@@ -1743,7 +1746,6 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     const left = new Set([...setAside, ...(owedLines(after, safe(current, SURFACE_FILE)) ?? []).filter((id) => row.has(id) || !was?.includes(id))]);
     if (left.size) owed = { ...owedOf([...left]), ...(setAside.length ? { why: aside } : {}) };
   }
-  // What Cain hears of a tap: its own line, what went, and what it leaves out of step.
   const lack = tap && [owed && owedText(owed), things && thingsText(things)].filter(Boolean).join("; ");
   const room = dropped.length && `let go to make room, ended long ago: ${dropped.slice(0, OWED_MAX).join(", ")}${dropped.length > OWED_MAX ? ` and ${dropped.length - OWED_MAX} more (all are in its commit: git log -1 -p --grep="request ${req.id}," -- ${LIFE_PATH})` : ""}`;
   const tell = [moved.tell, tap && unmarks && `That took off its mark (shows), as its words changed: read it and set it again.`, tap && room && `His list was full. Tell him what his tap on ${tap.item} ${room}.`, lack && `After his tap on ${tap.item} the record still needs ${lack}.`].filter(Boolean).join(" ");

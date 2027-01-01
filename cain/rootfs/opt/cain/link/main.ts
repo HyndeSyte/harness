@@ -90,6 +90,7 @@ import { HouseIn, houseKey, openHouse } from "./house-in";
 import { HouseQuiet, quietLine } from "./house-quiet";
 import { LIFE_FILE, lifeLine, LOOK_MS, readLife, SiteLife } from "./life";
 import { SiteActs } from "./act";
+import { siteDir } from "../record/site";
 import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
 import { KEY_DIR, keyIdOf, readNoFollow } from "../feed/side";
@@ -427,8 +428,8 @@ const siteLife = new SiteLife({ host: SITE_HOST, now: Date.now, fetch, tokens: s
   read: openThings, acts: () => site.takesActs,
   keep: () => siteStore.key(), tell: (line) => link.relayLine(line), hush: () => siteCalendar.stands(),
   alarm: (cause) => { raiseAlarm(cause, capLog, "site-list"); link.relayLine(lifeLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitelist") });
-// His taps on them (act.ts), filed with the record keeper: record/main.ts reads the same two folders.
-const siteActs = new SiteActs({ dir: DIR, queue: process.env.RECORD_QUEUE ?? "/data/record-queue", outcomes: process.env.RECORD_OUTCOMES ?? "/data/record-outcomes",
+// His taps on them (act.ts), filed with the record keeper: record/main.ts reads the same two folders (record/site.ts siteDir).
+const siteActs = new SiteActs({ dir: DIR, queue: siteDir(process.env.RECORD_QUEUE ?? "/data/record-queue"), outcomes: process.env.RECORD_OUTCOMES ?? "/data/record-outcomes",
   read: () => { const b = openThings(); return typeof b === "string" ? null : Buffer.from(b).toString("utf8"); },
   keep: () => siteStore.key(), now: Date.now, sleep: (ms) => Bun.sleep(ms), sent: () => siteLife.look(),
   log: (line) => console.log(`[cain] link: ${line}`) });

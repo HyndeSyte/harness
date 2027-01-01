@@ -17,7 +17,7 @@
 // - It goes only if the device is still his at that moment (`still`). Once filed it is taken back only while the
 //   keeper hasn't claimed it (record/site.ts takenName): a claimed one is waited for, and its end stands and can be undone.
 // - Nothing logged holds a word or an id of the thing: only the act's name and how it ended.
-import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { type Outcome } from "../record/core";
@@ -158,7 +158,8 @@ export class SiteActs {
     const late = () => this.d.now() - since >= ACT_KEEP_MS, over = () => !again && (!still() || late());
     let filed = !fresh;
     if ((again || !word) && still() && !late() && this.gone(file) && this.gone(takenName(file))) {
-      // Cain's session writes in this folder too: a new file under a name nobody could have put a link at.
+      // Under a name the keeper doesn't read, until it is whole. The first tap makes the folder (record/site.ts siteDir).
+      mkdirSync(this.d.queue, { recursive: true, mode: 0o700 });
       const tmp = join(this.d.queue, `.site-${randomBytes(8).toString("hex")}`);
       const fd = openSync(tmp, "wx", 0o600);
       try { writeFileSync(fd, r.body); fsyncSync(fd); } finally { closeSync(fd); }
