@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from harness import choices, google_cal, site_guard
+from harness import choices, google_cal, render, site_guard
 from harness.engines import EngineResult
 from harness.ledger import iso
 from harness.mail_dates import (MAX_TO_ENGINE, WAITS, MailDates, Message, clean, parse_items, picked,
@@ -1407,3 +1407,89 @@ def test_a_move_whose_answer_was_lost_is_read_before_he_is_asked_again(g, monkey
         monkeypatch.setattr(g.client, "change", real)
         g.md.run(paused=False)
         assert uid not in g.google.live()
+
+
+@pytest.mark.parametrize("his", [{}, {"location": "12 Side Street"}, {"transparency": "opaque"}, {"description": "bring it"}])
+def test_an_event_he_moved_himself_after_a_lost_answer_is_his(g, monkeypatch, his):
+    """The move was sent and never landed; he then moved that event to the same day himself."""
+    notes, key, day = _asked_move(g, monkeypatch)
+    uid = notes["2026-11-13"]
+    monkeypatch.setattr(g.client, "change", lambda *a: google_cal.Outcome("unknown", ""))
+    assert _move_now(g, key, day) is None
+    _from_the_site(g, "mail_dates_move")
+    g.google.hand_edit(uid, **{"start": {"date": "2026-11-20"}, "end": {"date": "2026-11-21"}, **his})
+    edited, before = dict(g.google.events[uid]), dict(_by_event(g, uid))
+    assert _move_now(g, key, day) is True
+    g.c.outbox.flush()
+    said, now = g.bot.sent[-1], _by_event(g, uid)
+    if not his:                                               # just as the move would leave it: that is what it is taken for
+        assert now["told"] == "moved"
+        return
+    assert "changed on your calendar since the card, so I left it as it is now" in said[1] and not said[2]
+    assert (now["day"], now["shown"], now["busy"]) == (before["day"], before["shown"], before["busy"])
+    assert g.google.events[uid] == edited
+    assert g.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()[0] == "skipped"
+
+
+def _by_event(g, uid):
+    return g.ledger.db.execute("SELECT * FROM mail_dates WHERE event_id=?", (uid,)).fetchone()
+
+
+def _stopped_undos(g, *names, one=False):
+    """Dates from his mail, each told in its own message, or all in one, and every Undo tapped on a device he removed since."""
+    mail = {f"Your {n}": [dict(RETURN[0], what=f"{n} due", date=f"2026-11-{20 + i}")] for i, n in enumerate(names)}
+    rig_mail(g, [], mail)
+    for i, subject in enumerate(mail):
+        g.box.messages.append(msg(i + 1, subject))
+        if not one or i == len(mail) - 1:
+            read(g)
+            g.c.outbox.flush()
+    assert len(g.google.live()) == len(names)
+    g.ledger.pressing = "ab" * 8
+    for c in g.ledger.db.execute("SELECT kind, target FROM choices WHERE kind='mail_dates_undo'").fetchall():
+        g.md.on_choice(*c)
+    g.ledger.pressing = None
+    return len(g.bot.sent)
+
+
+def _undone(g, n):
+    for _ in range(3):
+        g.md.run(paused=False)
+        g.c.outbox.flush()
+    return g.bot.sent[n:]
+
+
+def test_two_undos_stopped_in_one_turn_each_have_a_message_and_a_button_of_their_own(g):
+    said = _undone(g, _stopped_undos(g, "Water bill", "Power bill"))
+    assert len(said) == 2 and all("Not undone:" in m[1] and m[2] for m in said)
+    assert sorted("water" in m[1].lower() for m in said) == [False, True] == sorted("power" in m[1].lower() for m in said)
+    nonce = choices.parse(next(m for m in said if "water" in m[1].lower())[2][0][0][1])
+    g.md.on_choice(*g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (nonce,)).fetchone())
+    g.md.run(paused=False)
+    [left] = g.google.live().values()
+    assert "power" in left["summary"].lower()
+
+
+def test_a_stopped_undo_is_said_only_once_all_of_its_dates_are_read(g, monkeypatch):
+    n = _stopped_undos(g, "Water bill", "Power bill", one=True)
+    look, dark = g.client.look, _by_event(g, next(iter(g.google.live())))["event_id"]
+    monkeypatch.setattr(g.client, "look", lambda address, uid: ("unknown", None) if uid == dark else look(address, uid))
+    assert _undone(g, n) == []
+    monkeypatch.setattr(g.client, "look", look)
+    [said] = _undone(g, n)
+    assert "water" in said[1].lower() and "power" in said[1].lower() and said[2][0][0][0] == "Undo these" and len(g.google.live()) == 2
+
+
+def test_a_stopped_undo_too_long_for_one_message_has_buttons_only_for_the_dates_each_shows(g, monkeypatch):
+    names = ("Water bill", "Power bill", "Phone bill", "Rent bill", "Heat bill")
+    n = _stopped_undos(g, *names, one=True)
+    monkeypatch.setattr(render, "fits_card", lambda text, *a: text.count("\n") <= 2)
+    said = _undone(g, n)
+    assert len(said) == 3 and sum(any(w[:5].lower() in m[1].lower() for m in said) for w in names) == 5
+    for m in said:
+        nonce = choices.parse(m[2][0][0][1])
+        shown, before = [w for w in names if w[:5].lower() in m[1].lower()], g.google.live()
+        g.md.on_choice(*g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (nonce,)).fetchone())
+        g.md.run(paused=False)
+        went = [e["summary"] for uid, e in before.items() if uid not in g.google.live()]
+        assert len(went) == len(shown) <= 2 and all(any(w[:5].lower() in e.lower() for e in went) for w in shown)
