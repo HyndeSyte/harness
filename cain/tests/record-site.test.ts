@@ -42,7 +42,7 @@ const after = (files: Files, out: any): Files => ({ ...files, ...Object.fromEntr
 const hold = (holder: string): Hold => ({ holder, for: "a chat", branches: [], taken: AT, renewed: AT });
 const rows = (text: string | undefined, id: string) => text!.split("\n").filter((l) => l.startsWith(`| ${id} `));
 const same = (files: Files, was: Files) => expect(JSON.parse(files[F]!)).toEqual(JSON.parse(was[F]!));
-const CHOICE = { choice: { q: "Which one?", opts: [{ t: "Ring the county" }, { t: "Write to them" }] } };
+const CHOICE = { who: "me", whom: undefined, choice: { q: "Which one?", opts: [{ t: "Ring the county" }, { t: "Write to them" }] } };
 const MINE = { who: "me", whom: undefined, can: undefined, next: "Call the maker" };
 const LONG = "Measure the gate, then ask both of the makers for a price and a day";
 const list = (...things: unknown[]): Files => ({ ...FILES, [F]: life(things) });
@@ -232,6 +232,16 @@ test("a choice with a day: home keeps both, Cain hears whose it is now, and undo
     same(after(now, undoOf("P11", out, now)), f);
   }
   expect(tap("pick", "P11", f, { pick: "0" }).state).not.toBe("ok");
+  // Put off with no day to come back: it comes forward, and undone it is put off as it was.
+  const off = list(thing("P11", { ...MINE, when: "later", ...(({ choice }) => ({ choice }))(thingOf(f, "P11")) })), out = tap("pick", "P11", off, { pick: "1", day: LAST }), now = after(off, out);
+  expect(thingOf(now, "P11").when).toBe("now");
+  same(after(now, undoOf("P11", out, now)), off);
+});
+test("a pick while someone owes an answer, on the thing or on its step: home refuses it and nothing of it changes", () => {
+  for (const more of [{ who: "wait", whom: "the county" }, { next: "They send the form", steps: [{ t: "They send the form", s: "now", who: "wait" }, { t: "Send it in", s: "later" }, { t: "File it", s: "later" }] }]) {
+    const f = list(thing("P44", { ...CHOICE, ...more })), out = tap("pick", "P44", f, { pick: "0" });
+    expect([out.state, out.writes]).toEqual(["rejected", undefined]);
+  }
 });
 
 describe("the step he did", () => {
@@ -391,7 +401,8 @@ test("a tap that takes a mark off says so to Cain; one that takes none, or finds
   expect(out.tell).toEndWith(`start on it. ${OFF}`);
   expect(back.tell ?? "").not.toContain("mark");
   expect(thingOf(after(now, back), "P44")).toEqual(thingOf(all, "P44"));
-  expect(tap("take", "P44", all).tell).toEndWith(OFF);
+  const waits = { ...FILES, [F]: life([stamped(thing("P44", { shows: "all", who: "wait", whom: "the county" }))]) };
+  expect(tap("take", "P44", waits).tell).toEndWith(OFF); // whom it waited on is one of its words
   for (const [act, id, more] of [["done", "P44", {}], ["pick", "P11", { pick: "0" }]] as const) expect(tap(act, id, all, more).tell ?? "").not.toContain("mark");
 });
 

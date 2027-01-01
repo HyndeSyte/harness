@@ -59,7 +59,8 @@ export function picked(t: One, all: readonly Kept[], open = false): { by: Kept; 
   const by = all.find((r) => r.thing.k === t.k && r.state === "applied" && r.on.act !== "undo" && !undone(r, all));
   const c = by?.on.act === "pick" && by.on.pick !== "none" ? by.thing.choice : undefined;
   const o = by?.on.act === "pick" ? c?.opts[Number(by.on.pick)] : undefined, name = o?.t;
-  return by && c && name && name === t.next && holder(t) === (o.who ?? "cain") ? { by, name, q: open ? c.q : undefined } : null;
+  const day = by?.on.act === "pick" ? by.on.day : undefined; // still the day he named with it, and no guess
+  return by && c && name && name === t.next && holder(t) === (o.who ?? "cain") && (!day || (day === t.by && !t.guess)) ? { by, name, q: open ? c.q : undefined } : null;
 }
 
 /** Whose move it is after a pick of his, as the option he picked says, and the day he named with it. */

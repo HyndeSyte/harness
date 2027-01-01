@@ -4,7 +4,7 @@
 import { usePathname, useRouter } from "expo-router";
 import { createElement, useContext, useRef, useState, type ReactNode, type Ref } from "react";
 import { Platform, StyleSheet, View, type HostInstance } from "react-native";
-import type { ActOn } from "../../../shared/act";
+import { ACT_WHY, type ActOn } from "../../../shared/act";
 import { canUndo, type Kept } from "../act-keep";
 import { afterPick, ALL_DONE, dayNo, DID, FAILED, hasStep, isFresh, later, named, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
 import { type Acts, useActs } from "../acts";
@@ -63,7 +63,11 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   const look = useLook();
   const line = useRef<HostInstance>(null);
   // Which one a day is being picked for: putting it off, or an option that asks for one.
-  const [days, setDays] = useState<"later" | number | null>(null);
+  // It closes where the thing or its choice changes: another option may stand in that place.
+  const [asked, setAsked] = useState<{ on: "later" | number; of: string } | null>(null);
+  const of = JSON.stringify([t.k, t.choice]), days = asked?.of === of ? asked.on : null;
+  const setDays = (on: "later" | number | null) => setAsked(on === null ? null : { on, of });
+  if (asked && asked.of !== of) setAsked(null);
   const lock = useLock(), open = lock === "open";
   if (isBlind(t)) {
     const dark = wentDark(acts, lock, t.k);
@@ -121,11 +125,11 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
         <>
           {picks.length ? (
             <View style={styles.picks} testID="picks">
-              {picks.map((_, i) => (
+              {holder(t) === "wait" ? <Say as="quiet">{ACT_WHY.waits}</Say> : picks.map((_, i) => (
                 <Button key={i} name={called(i)} label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? first : "soft"} expanded={picks[i].day && days === i} onPress={() => (picks[i].day ? setDays(days === i ? null : i) : go({ act: "pick", pick: String(i) }))} testID={`pick-${i}`} />
               ))}
               <Button name="None of these" label="None of these: Cain looks again" onPress={() => go({ act: "pick", pick: "none" })} testID="pick-none" />
-              {typeof days === "number" && picks[days]?.day ? <Days key={days} t={t} today={today} on={(day) => ({ act: "pick", pick: String(days), day })} go={go} /> : null}
+              {typeof days === "number" && picks[days]?.day ? <Days key={days} ask={`${called(days)}: which day?`} t={t} today={today} on={(day) => ({ act: "pick", pick: String(days), day })} go={go} /> : null}
             </View>
           ) : null}
           <View style={styles.acts}>
@@ -157,7 +161,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   );
 }
 
-function Days({ t, today, on, go }: { t: One; today: string; on: (day: string) => ActOn; go: (on: ActOn) => void }) {
+function Days({ t, today, on, go, ask }: { ask?: string; t: One; today: string; on: (day: string) => ActOn; go: (on: ActOn) => void }) {
   const off = on === later, put = (day: string) => go(on(day));
   const look = useLook();
   const [day, setDay] = useState("");
@@ -168,7 +172,7 @@ function Days({ t, today, on, go }: { t: One; today: string; on: (day: string) =
   };
   return (
     <View style={[styles.days, { borderColor: look.line }]} testID="days">
-      <Say as="strong">{off ? "When should it come back?" : "Which day?"}</Say>
+      <Say as="strong">{ask ?? "When should it come back?"}</Say>
       <View style={styles.acts}>
         {soon(t, today, on).map((d) => (
           <Button key={d.day} name={d.name} label={`${d.name}, ${onDay(d.day, today)}`} onPress={() => put(d.day)} testID={`day-${d.day}`} />
