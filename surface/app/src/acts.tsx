@@ -15,6 +15,7 @@ import { useNow } from "./data";
 import { isLocked, lockNow } from "./lock";
 import type { Live } from "./sealed-live";
 import type { AnswerResult } from "./snapshot";
+import type { Cut } from "./life";
 import { hidden, isBlind } from "./sums";
 
 const POLL_MS = 5_000; // the board while a tap waits on home's word
@@ -60,7 +61,7 @@ export interface ActArgs extends Pick<ActDeps, "ls" | "post"> {
   life: Live<Life>; // as it came, with nothing taken out: home checks a digest of the whole thing
 }
 // Asked of the thing as he sees it: what home has done since the list was made can have taken its mark off.
-const isShort = (t: Thing, all: readonly Kept[], body: Life | null | undefined) => isBlind(hidden(body ? overlaid([t], all, body)[0] : t));
+const isShort = (t: Thing, all: readonly Kept[], body: Life | null | undefined, cut?: Cut) => isBlind(hidden(body ? overlaid([t], all, body)[0] : t, cut));
 const whole = (t: Thing, all: readonly Kept[], body: Life | null | undefined) => lockNow() === "open" || (!isLocked(t.a) && !isShort(t, all, body));
 const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
 
@@ -183,7 +184,7 @@ export function useActsLive(args: ActArgs): Acts {
     const thing = body?.things.find((t) => t.k === k);
     return !body || !thing || isOlder(thing, all, body);
   }, [all, body]);
-  const short = useCallback((r: Kept) => isShort(body?.things.find((t) => t.k === r.thing.k) ?? r.thing, all, body), [all, body]);
+  const short = useCallback((r: Kept) => isShort(body?.things.find((t) => t.k === r.thing.k) ?? r.thing, all, body, lockNow() === "open" ? "open" : "shut"), [all, body]);
   const shut = useCallback((was: Thing) => {
     const t = body?.things.find((x) => x.k === was.k) ?? was;
     return isLocked(was.a) || isLocked(t.a) || isShort(t, all, body);

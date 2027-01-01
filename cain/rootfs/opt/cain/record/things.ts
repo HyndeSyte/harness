@@ -197,9 +197,9 @@ export function changeThings(was: string, list: List, ops: ThingOp[], closed: (i
     const lack = unread(next, set, ("new" in o ? null : o.over) ?? (i < 0 ? {} : undefined), today);   // no thing there: every word is the op's
     if (lack) next = stamped({ ...next, shows: undefined });
     if (set.shows !== undefined) lacks.set(id, lack);
-    // A track that was off before his tap is left as it was: his site showed the thing without it, and only Cain can mend it.
-    const kept = tap && JSON.stringify(next.steps) === JSON.stringify(before.steps);
-    const why = siteFault(list.tz, [kept ? { ...next, steps: undefined } : next], [], at);
+    // None of these is a reason to refuse his tap. An unsound one stood there before it, or a tap taken back puts it there
+    // again: his site showed the thing without it (life.ts cleanLife), and only Cain can mend it.
+    const why = siteFault(list.tz, [tap ? { ...next, steps: undefined, where: undefined, choice: undefined, shows: undefined } : next], [], at);
     if (why) return { rejected: `thing ${id}: ${why.replace(/^things\[0\]: /, "")}` };
     named.add(id);
     if (next.end !== undefined && before.end === undefined) ended.push(id);

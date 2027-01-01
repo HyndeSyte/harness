@@ -32,6 +32,11 @@ test("a thing with no mark is its part of life, its days and who has it; one mar
   const whole = thing({ shows: "all" });
   expect(hidden(whole)).toBe(whole);
   expect([none, hidden(thing({ shows: "name" })), whole].map(isBlind)).toEqual([true, true, false]);
+  // Money's while it is shut, and Health's wherever it is short, are theirs whatever the mark: no name, and no other word.
+  for (const shows of ["name", "all"] as const) {
+    for (const [a, cut] of [["money", "shut"], ["health", "shut"], ["health", "open"]] as const) expect(JSON.stringify(hidden(thing({ a, shows }), cut))).toBe(JSON.stringify(hidden(thing({ a }), cut)));
+    expect([hidden(thing({ a: "money", shows }), "open").t, hidden(thing({ a: "money", shows })).t]).toEqual([`Name ${both}`, NO_NAME.money]);
+  }
   // A mark it doesn't know is none.
   expect(hidden(thing({ shows: "most" })).t).toBe(NO_NAME.farm);
 });
@@ -49,7 +54,8 @@ test("a duty with no mark is its part of life", () => {
   const d = like<Duty>(Object.fromEntries([...DUTY_FIELDS, "later"].map((f) => [f, both])));
   expect(hiddenDuty({ ...d, a: "farm", sure: true, shows: undefined })).toEqual({ a: "farm", t: NO_NAME.farm, how: "", sure: true, cut: "shut" });
   expect(isBlind(hiddenDuty({ ...d, a: "farm", shows: undefined }))).toBe(true);
-  expect(hiddenDuty({ ...d, shows: "all" })).toEqual({ ...d, shows: "all" });
+  expect(hiddenDuty({ ...d, a: "farm", shows: "all" })).toEqual({ ...d, a: "farm", shows: "all" });
+  for (const a of ["money", "health"] as const) expect(hiddenDuty({ ...d, a, shows: "all" })).toMatchObject({ t: NO_NAME[a], how: "" });
 });
 test("everything of money's with a cost is on its page once, under one name", () => {
   const it = (k: string, over: object) => thing({ k, a: "money", end: undefined, ended: undefined, back: undefined, by: undefined, choice: undefined, ...over });
