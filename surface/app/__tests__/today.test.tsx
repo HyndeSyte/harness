@@ -110,6 +110,19 @@ describe("the finding", () => {
   });
 });
 
+describe("an all-day entry that says nothing he can use", () => {
+  const whole = (over: Partial<DayEvent> = {}) => ev("w", "2027-01-05", "2027-01-06", { t: "Quiet day", ...over });
+  const first = (events: DayEvent[]) => skyOf(daysOf(events), [], true, now);
+  test("the next real thing leads, today's or tomorrow's, and it is told that nothing today has a time", () => {
+    expect(first([whole(), ev("a", at(12), at(13))]).finding).toBe(first([ev("a", at(12), at(13))]).finding);
+    const next = first([whole(), ev("t", at(8, 0, 6), at(9, 0, 6), { t: "Flight" })]);
+    expect([next.finding, next.sub]).toEqual(["Tomorrow: Flight at 8:00 AM", expect.stringContaining("Nothing at a set time today")]);
+    expect(next.day!.list.map((e) => e.title)).toEqual(["Quiet day"]);
+    expect(first([whole()]).finding).toBe("Nothing at a set time today");
+  });
+  test("one with a place still leads", () => expect(first([whole({ p: "The barn" })]).finding).toBe("All day: Quiet day"));
+});
+
 describe("read out", () => {
   test("no event's name, no money or health; what is left out is said to be on the screen", () => {
     const sky = skyOf(daysOf(withDrive), [], true, now);

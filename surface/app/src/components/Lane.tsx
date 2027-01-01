@@ -3,7 +3,7 @@
 // waits on, then Cain's folded into one line. While health is locked its row is its name and a lock, with nothing counted.
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import { byTime, dutiesHead, dutiesLine, hasBack, laneFolds, laneSpoken, nearLine, thingLine, type Lane, type One } from "../life";
+import { asideLine, byTime, dutiesHead, dutiesLine, hasBack, laneFolds, laneSpoken, nearLine, thingLine, type Lane, type One } from "../life";
 import { thin, useLook, type AreaId } from "../look";
 import { isLocked, useLock } from "../lock";
 import type { Mark } from "../part";
@@ -123,7 +123,7 @@ function FullRow({ lane, today, onThing, onPart }: RowOf) {
 export function Row({ t, today, onThing, last = false, moveSaid, dot = false, gone }: { t: One; today: string; moveSaid?: boolean; dot?: boolean; onThing: (t: One) => void; last?: boolean; gone?: boolean }) {
   return (
     <ActRow t={t} today={today} last={last} gone={gone}>
-      {(end, step) => <OpenRow name={t.t} under={step ? thingLine({ ...t, mine: undefined }, today) : thingLine(t, today, moveSaid)} mark={dot ? <Dot a={t.a} /> : null} last={end} onPress={() => onThing(t)} testID={`thing-${t.k}`} />}
+      {(end, step) => <OpenRow name={t.t} under={gone ? asideLine(t, today, moveSaid) : step ? thingLine({ ...t, mine: undefined }, today) : thingLine(t, today, moveSaid)} mark={dot ? <Dot a={t.a} /> : null} last={end} onPress={() => onThing(t)} testID={`thing-${t.k}`} />}
     </ActRow>
   );
 }

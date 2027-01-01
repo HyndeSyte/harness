@@ -1,7 +1,7 @@
 // What Today says, worked out from his calendar and what needs him. Pure: the page only draws it. A thing the calendar
 // doesn't hold (a drive, a place, a read of work) is said to be missing or left out, never guessed.
 import type { DaysAhead } from "../../shared/calendar";
-import { AGAIN, awayLine, calendarNotice, clash, cut, dayHeading, dayHere, dayOf, entries, isStreet, missing, nextOf, opens, over, plusDays, stale, stamp, todayAt, whole, type Day, type Entry } from "./calendar";
+import { AGAIN, awayLine, calendarNotice, clash, cut, dayHeading, dayHere, dayOf, entries, isStreet, missing, nextOf, onlyNotes, opens, over, plusDays, stale, stamp, todayAt, whole, type Day, type Entry } from "./calendar";
 import { counted, needTitle, type Need } from "./life";
 import { notice, shareLine, type NoticeAction } from "./model";
 import { clock, longDate, madeWhen } from "./time";
@@ -63,8 +63,12 @@ export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boo
   if (!next) {
     const tomorrow = dayOf(days, all, plusDays(name, 1), now);
     const first = tomorrow?.list.find((e) => e.his && !whole(e, tomorrow) && e.from >= tomorrow.from);
-    const finding = dayHeading(here, away ? "today at home" : "today", now);
-    return { ...bare, ...held, finding, sub: line(lead, first && `Tomorrow: ${cut(first.title)} at ${stamp(first.from, away ? here : tomorrow!)}.`), aloud: gaps.length ? "Nothing more to be at today on the calendars that were read." : day.list.length ? "Nothing more to be at today." : `${finding}.` };
+    const said = dayHeading(here, away ? "today at home" : "today", now);
+    const then = first && `Tomorrow: ${cut(first.title)} at ${stamp(first.from, away ? here : tomorrow!)}`;
+    // With only all-day notes on today, the next real thing leads.
+    const ahead = then && onlyNotes(day, now) ? then : null;
+    const finding = ahead ?? said;
+    return { ...bare, ...held, finding, sub: line(lead, ahead ? `${said}.` : then && `${then}.`), aloud: gaps.length ? "Nothing more to be at today on the calendars that were read." : day.list.length ? "Nothing more to be at today." : `${finding}.` };
   }
   // The next drive after this one, when there is one.
   const then = day.list.find((e) => e !== next && e.his && e.leave !== null && e.leave > t && e.from >= next.from);

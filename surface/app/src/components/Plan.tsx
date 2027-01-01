@@ -24,7 +24,8 @@ export function hatch(x: number, y: number, w: number, h: number, step = 7): str
 }
 
 const hours = (n: number) => (n === 1 ? "1 hour" : `${n} hours`);
-export function WeekPlaces({ week, width, shown, onDay }: { week: readonly PlanDay[]; width: number; shown: string | null; onDay: (day: string) => void }) {
+// loose: some regular job has no hours, so a place is only clear on the calendar.
+export function WeekPlaces({ week, loose, width, shown, onDay }: { week: readonly PlanDay[]; loose: boolean; width: number; shown: string | null; onDay: (day: string) => void }) {
   const look = useLook();
   const w = width - NAME;
   return (
@@ -73,7 +74,7 @@ export function WeekPlaces({ week, width, shown, onDay }: { week: readonly PlanD
         );
       })}
       <View style={styles.key} testID="key">
-        <Keyed name="sure" fill={look.sun} edge={look.dark ? look.sun : look.area.home} />
+        <Keyed name={loose ? "clear on your calendar" : "sure"} fill={look.sun} edge={look.dark ? look.sun : look.area.home} />
         <Keyed name="maybe" edge={look.dark ? look.sun : look.area.home} slant />
         <Keyed name="yours" fill={look.area.family} />
         <Keyed name="work calendar" fill={look.area.work} />

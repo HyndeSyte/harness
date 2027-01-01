@@ -90,11 +90,19 @@ export interface Thing {
   ended?: string; // the day it ended; with end, and only then
   shows?: (typeof SHOWS)[number]; // the writer's mark
 }
+// When a regular job is done, by the clock at home. on: the days of the week, 0 for Sunday: "135". Left out, it is every day.
+export interface Hours {
+  on?: string;
+  from: string; // "06:30"
+  to: string; // later that same day
+}
 export interface Duty {
   a: (typeof AREAS)[number];
   t: string; // "Morning and evening chores"
   how: string; // "twice a day", "school days"
   sure?: true; // he confirmed it
+  hours?: Hours[]; // left out while nobody has said them
+  day?: string; // once a year, by this day: "11-15"
   shows?: "all"; // as a thing's
 }
 export interface Life {
@@ -159,7 +167,13 @@ export const OPTION_FIELDS: readonly string[] = Object.keys(OPTION);
 export const STEP_FIELDS: readonly string[] = Object.keys(STEP);
 // Of those, the ones that hold no words. Any other is words, a new one too until it is named here.
 export const NO_WORDS: readonly string[] = ["k", "a", "who", "when", "by", "guess", "back", "moved", "on", "end", "ended", "shows"] satisfies (keyof Thing)[];
-const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE, shows: among(["all"]) } satisfies Record<keyof Duty, Rule>;
+const CLOCK = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const isHours = (h: unknown) =>
+  isPlainObject(h) && Object.keys(h).every((k) => ["on", "from", "to"].includes(k)) && [h.from, h.to].every((v) => typeof v === "string" && CLOCK.test(v)) && (h.from as string) < (h.to as string) &&
+  (h.on === undefined || (typeof h.on === "string" && /^(?=.)0?1?2?3?4?5?6?$/.test(h.on)));
+const HOURS: Rule = [(v) => Array.isArray(v) && v.length > 0 && v.length <= 7 && v.every(isHours), "not one to seven times of a day"];
+const YEARLY: Rule = [(v) => typeof v === "string" && isDay(`2028-${v}`), "not a day of the year"]; // a leap year, so every day there is
+const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE, hours: HOURS, day: YEARLY, shows: among(["all"]) } satisfies Record<keyof Duty, Rule>;
 export const DUTY_FIELDS: readonly string[] = Object.keys(DUTY);
 const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more", "acts"] as const;
 const NAME: Rule = [(v) => typeof v === "string", "not a name"]; // one it doesn't know is no fault: see knownMoves

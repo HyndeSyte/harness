@@ -234,6 +234,11 @@ export function nothing({ read, blocked }: Day, when: string, more = false, at =
   return on.length ? `Nothing${more ? " else" : ""}${at ? " to be at" : ""} on ${on.length > 2 ? "your calendar" : on.join(" or ")} ${when}` : `Some of ${when.replace(/^on /, "")} may be missing`;
 }
 
+// An all-day entry leads a day only when its shape says something he can use: it is somewhere, or it is Family's and marked
+// his. Any other says no hour, no place and nothing to do, and stays in the day's list.
+const tells = (e: Entry) => !!e.place || (e.family && e.his);
+/** Whether all that is left of a day is entries like that, so what comes after it may lead. */
+export const onlyNotes = (day: Day, now: Date) => day.list.some((e) => whole(e, day)) && day.list.every((e) => (whole(e, day) ? !tells(e) && e.title !== UNSHOWN : over(e, now)));
 // `when`: "today", or its date where this device's today may be another day.
 export function dayHeading(day: Day, when: string, now: Date): string {
   const next = nextOf(day, now);
@@ -244,7 +249,9 @@ export function dayHeading(day: Day, when: string, now: Date): string {
   const left = timed.filter((e) => !over(e, now));
   if (left.some((e) => e.family)) return `${day.read.me && day.read.work && !on.some((e) => e.his) && left.every((e) => e.family) ? "Only " : ""}Family events left ${when}`;
   if (on.some((e) => e.title === UNSHOWN)) return UNSHOWN;
-  if (on.length) return on.length === 1 ? `All day: ${cut(on[0].title)}` : `${cap(things(on.length))} all day`;
+  const led = on.filter(tells);
+  if (led.length) return led.length === 1 ? `All day: ${cut(led[0].title)}` : `${cap(things(led.length))} all day`;
+  if (on.length) return `Nothing ${timed.length > left.length ? "else " : ""}${sure(day) ? "" : "seen "}at a set time ${when}`;
   return nothing(day, when, timed.length > left.length, free.some((e) => !over(e, now)));
 }
 

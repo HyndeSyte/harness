@@ -315,7 +315,7 @@ describe("Home's row", () => {
   test("with nothing left it says of which calendars, and tomorrow's first with its drive beside it", () => {
     expect(say(21)).toEqual({ title: "Nothing else on your own calendar or Family today", strong: null, line: "Tomorrow, next here: Flight at 6:00 AM. Leave by 4:00 AM. Work times aren't here yet. As of 9:00\u00a0PM." });
     expect(say(9, 0, daysOf([]))).toEqual({ title: "Nothing on your own calendar or Family today", strong: null, line: "Work times aren't here yet. As of 9:00\u00a0AM." });
-    expect(say(9, 0, daysOf([ev("trip", "2027-01-04", "2027-01-08", { t: "Lake trip" })]))!.title).toBe("All day: Lake trip");
+    expect(say(9, 0, daysOf([ev("trip", "2027-01-04", "2027-01-08", { t: "Lake trip" })]))!.title).toBe("Nothing seen at a set time today");
     expect(say(9, 0, daysOf([], { read: { me: made, family: made, work: made }, work: [[at(5, 9, 30), at(5, 17)]] }))!.title).toBe("Work at 9:30 AM");
   });
   test("with a calendar unread the row claims no more than the page: work missing, work stale, Family not read whole", () => {
@@ -357,7 +357,7 @@ describe("Home's row", () => {
     // All day: no title of its own, and Family's are still the only ones; one with a time is left too, so then they aren't.
     const day = ev("cards", "2027-01-05", "2027-01-06", { t: "Post the cards", f: true });
     expect([say([day])[0], say([day, { ...go, h: undefined }])[0], say([note, { ...go, h: undefined }])[0]]).toEqual(["Nothing to be at on your calendar today", "Only Family events left today", "Family events left today"]);
-    expect(say([day, ev("trip", "2027-01-05", "2027-01-06", { t: "Lake trip" })])[0]).toBe("All day: Lake trip");
+    expect(say([day, ev("trip", "2027-01-05", "2027-01-06", { t: "Lake trip" })])[0]).toBe("Nothing at a set time today");
     // He has to leave for it, so it is his after all.
     expect(say([note, ev("d", at(5, 16, 30), at(5, 17), { c: "drive", o: "note" })])[0]).toBe("Put bins out at 5:00 PM");
   });
@@ -540,7 +540,7 @@ describe("the page", () => {
     // Beside other things it isn't counted, and work with a time is still work.
     const two = [ev("a", "2027-01-05", "2027-01-06"), ev("b", "2027-01-05", "2027-01-06", { c: "family" })];
     show(daysOf(two, { read, work: [[at(5, 0), at(6, 0)], [at(6, 9), at(6, 17)]] }));
-    expect([text("heading"), lines().length, screen.getAllByText(says).length]).toEqual(["Two things all day", 3, 1]);
+    expect([text("heading"), lines().length, screen.getAllByText(says).length]).toEqual(["Nothing at a set time today", 3, 1]);
     tap("view-week");
     expect([label("day-5"), label("day-6")]).toEqual([expect.stringMatching(/^Today\. Tuesday, January 5\. Two things\. .*\. Work calendar blocked$/), "Wednesday, January 6. Work from 9:00 AM to 5:00 PM"]);
     cleanup();
@@ -960,7 +960,9 @@ describe("the page", () => {
     ["the family's own left, work read long ago", [gone, hers], { work: old }, "Family events left today", null],
     ["the family's own left, his own not read", [gone, hers], { me: null }, "Family events left today", null],
     ["the family's own left, one of his all day", [hers, ev("t", "2027-01-05", "2027-01-06")], {}, "Family events left today", null],
-    ["two things all day", [ev("a", "2027-01-05", "2027-01-06"), ev("b", "2027-01-04", "2027-01-06")], {}, "Two things all day", null],
+    ["two things all day", [ev("a", "2027-01-05", "2027-01-06"), ev("b", "2027-01-04", "2027-01-06")], {}, "Nothing at a set time today", null],
+    ["one all day with a place", [ev("a", "2027-01-05", "2027-01-06", { t: "Open day", p: "Maple School" })], {}, "All day: Open day", null],
+    ["one of the family's that he goes to", [ev("a", "2027-01-05", "2027-01-06", { t: "Sports day", c: "family", h: true }), ev("b", "2027-01-05", "2027-01-06")], {}, "All day: Sports day", null],
   ])("a quiet day: %s", (_n, events, read, says, tomorrow) => {
     show(daysOf(events, { read: { ...all, ...read } }));
     expect(text("heading")).toBe(says);
