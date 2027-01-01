@@ -152,6 +152,8 @@ describe("what is offered, and how it is said", () => {
     expect([undefined, { who: "cain" as const }, {}].map((now) => tapLine(took, [], 2000, TODAY, now && thing(now)))).toEqual(["You gave it to Cain.", "Cain has it.", "You gave it to Cain. It is yours to do now."]);
     const his = thing({ who: "me", next: "Go and look", by: "2027-03-11" }), by = went("0", "2027-03-11");
     expect([picked(his, [by])?.name, picked({ ...his, who: "cain" }, [by])]).toEqual(["Go and look", null]);
+    // Its day moved since, went, or became a guess: it is no longer what he picked.
+    expect([{ by: "2027-03-12" }, { by: undefined }, { guess: true as const }].map((over) => picked({ ...his, ...over }, [by]))).toEqual([null, null, null]);
   });
   test("why home said no is worked out from the whole thing, never from a short one", () => {
     const no = kept({ state: "refused", why: "That can't be done now", on: { act: "take" } });
@@ -252,7 +254,7 @@ describe("on the pages", () => {
     await act(() => unlock(async () => true));
     const before = live.all.length;
     click("pick-0");
-    expect(screen.getByTestId("days").textContent).toContain("Which day?");
+    expect(screen.getByTestId("days").textContent).toContain(`${t.choice!.opts[0].t}: which day?`);
     click("day-put");
     expect(screen.getByTestId("day-no").textContent).toBe("Pick a day first.");
     expect([live.all.length, screen.getByTestId("tap-line").textContent]).toEqual([before, ""]);
@@ -261,6 +263,24 @@ describe("on the pages", () => {
     expect([live.all.length, live.all[0].on.act]).toEqual([before + 1, "pick"]);
     click("tap-undo");
     await waitFor(() => expect(screen.getByTestId("pick-0")).toBeTruthy(), { timeout: 5000 });
+  }, 20_000);
+  test("the days open for one option close when the choice is another one, and never send the option that took its place", async () => {
+    const t = of("Winter hay"), opts = [{ t: "The barn", day: true as const }, { t: "The shed", day: true as const }], one: One = { ...t, choice: { ...t.choice!, opts } };
+    const page = (now: One) => wrap(<ThingActs t={now} today={TODAY} choose />);
+    const { rerender } = render(page(one));
+    await ready();
+    const days = () => screen.queryByTestId("days")?.textContent ?? null, before = live.all.length;
+    for (const now of [{ ...one, choice: { ...one.choice!, opts: [opts[1], opts[0]] } }, { ...one, choice: { ...one.choice!, q: "Which now?" } }, { ...of("Fence by the gate"), choice: one.choice }]) {
+      click("pick-0");
+      expect(days()).toContain("The barn: which day?");
+      rerender(page({ ...one })); // the same again, as a fresh read brings it
+      expect(days()).toContain("The barn: which day?");
+      rerender(page(now));
+      expect(days()).toBeNull();
+      rerender(page(one));
+      expect(days()).toBeNull();
+    }
+    expect(live.all).toHaveLength(before);
   }, 20_000);
   test("later: a real day in two taps, and a typed day that can't be says why and sends nothing", async () => {
     const t = of("Fence by the gate");

@@ -242,17 +242,17 @@ const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/\p{P}/gu, (c
 }).replace(/\s+/g, " ").trim();
 /** Whether two lines say the same, word for word: only case, and punctuation that is no part of a number, may differ. Two with no word don't. */
 export const saysSame = (a: string | undefined, b: string | undefined): boolean => bare(a) !== "" && bare(a) === bare(b);
-const stepOn = (t: Pick<Thing, "steps" | "end">) => (t.end === undefined && Array.isArray(t.steps) ? t.steps.find((s) => s?.s === "now") : undefined);
+const stepOn = (t: Pick<Thing, "steps" | "end">) => (t.end == null && Array.isArray(t.steps) ? t.steps.find((s) => s?.s === "now") : undefined);
 // A next step that is one of those already done is an old one, and says nothing of whose move it is.
-const oldNext = (t: Pick<Thing, "next" | "steps" | "end">) => { const on = stepOn(t); return on !== undefined && !saysSame(t.next, on.t) && t.steps!.some((s) => s.s === "done" && saysSame(t.next, s.t)); };
-/** Whose move a thing is. The step that is on says so, unless the thing's next step is another one, still to do: then the
- *  thing does. One said to be Cain's whose only move written down is his part in it (`mine`) is his: nothing says Cain has
- *  any other. */
+const oldNext = (t: Pick<Thing, "next" | "steps" | "end">) => { const on = stepOn(t), { next } = t; return on != null && next != null && !saysSame(next, on.t) && t.steps!.some((s) => s?.s === "done" && saysSame(next, s.t)); };
+/** Whose move a thing is: the first of these that answers. A field left out and one that is null are the same. */
 export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end"> & { mine?: string }): Thing["who"] {
-  const on = stepOn(t), next = oldNext(t) ? undefined : t.next;
-  if (on?.who && (next === undefined || saysSame(next, on.t))) return on.who;
-  const move = next ?? on?.t;
-  return t.who === "cain" && t.mine !== undefined && (move === undefined || saysSame(move, t.mine)) ? "me" : t.who;
+  const on = stepOn(t), next = oldNext(t) ? undefined : t.next, move = next ?? on?.t, { mine } = t;
+  if (t.end != null) return t.who; // it has ended: whose it was
+  if (on?.who && (next == null || saysSame(next, on.t))) return on.who; // the step on names him, and no other is next
+  if (t.who !== "cain") return t.who; // said to be his, or to wait on somebody
+  if (move != null && !saysSame(move, mine ?? undefined)) return "cain"; // a move is written, and it isn't his part
+  return mine != null ? "me" : "cain"; // his part is the only move written
 }
 const without = (t: unknown, gone: keyof Thing): unknown => pick(t, THING_FIELDS.filter((f) => f !== gone));
 const whereProblem = (t: unknown) => (has(t, "where") && t.where !== undefined && !WHERE[0](t.where) ? `where: ${WHERE[1]}` : null);
