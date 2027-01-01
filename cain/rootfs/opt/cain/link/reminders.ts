@@ -205,14 +205,21 @@ export class Reminders {
       const all = days.events.map((e) => ({ ...e, a: unread.includes(e) ? this.usual : minutes.get(e.k) }));
       this.due = dueOf(all);
       this.given = new Map(all.flatMap((e) => (e.a == null ? [] : [[e.k, e.a]])));
-      const anew = !lacks && days.read.alerts !== this.read, aged = this.aged && !anew;   // the same read sent again is no newer
-      this.read = days.read.alerts ?? this.read; if (anew) this.asOf = this.d.steady();
+      const anew = this.later(days.read.alerts), aged = this.aged && !anew;
+      if (anew) this.asOf = this.d.steady();
+      this.read = anew ? days.read.alerts : this.read ?? days.read.alerts;
       this.unread = new Map(unread.map((e) => [e.k, [Date.parse(e.s), this.unread.get(e.k)?.[1] ?? this.d.steady()]]));
       if (!lacks) this.kept = JSON.stringify({ read: this.read, usual: this.usual, a: Object.fromEntries(minutes), aged: aged || undefined });
       Object.assign(this, { minutes, lacks, tz: days.tz, aged, fresh: this.state !== "off" }); // off has no minutes
     });
     if (!read) this.partial = true;                // days it can't work out are as good as none
     void this.tick();
+  }
+  // Whether his settings were read after the last time known here: the same read sent again is no newer, nor is one from before it.
+  // A last one that is no time, or is ahead of the site's, can't be right, so any read that can be is later.
+  private later(at: string | null): boolean {
+    const is = Date.parse(at ?? ""), was = Date.parse(this.read ?? ""), heard = this.run?.heard, now = heard ? this.time(heard) : Infinity;
+    return !Number.isNaN(is) && !(is <= was && (was <= now || is > now));
   }
   // When each event starts, of those ahead, that goes by a guess he is to hear of, or has nothing to go by. Of each while his
   // settings can't be read, since it may be an event of his made anew, with its own minutes lost, and of each that has no usual
@@ -231,11 +238,11 @@ export class Reminders {
     this.aged = true; this.kept = JSON.stringify({ ...JSON.parse(this.kept), aged: true });
   }
   // His phone's copy. One at a time: the calendar sends what is newest when its turn comes, so a turn waits for the one under way.
-  // Its end goes to the turn that waits; one that failed is noted here, whether or not it is asked again.
+  // Its end goes to the turn that waits; how it went is noted here, whether or not it is asked again.
   private up(): void {
     if (this.going) return;
     this.going = { at: this.d.steady(), takes: this.takes };
-    void (async () => this.d.up())().catch(() => "failed" as const).then((went) => { this.going = null; if (went !== "up") this.fared(went); this.waiter?.(went); });
+    void (async () => this.d.up())().catch(() => "failed" as const).then((went) => { this.going = null; this.fared(went); this.waiter?.(went); });
   }
   private fared(copy: Went | "slow"): void {
     if (copy !== "up" && copy !== this.copy) this.log(`${COPY[copy]}, so an alert may not name its event; the calendar goes on by itself`);
@@ -467,7 +474,7 @@ export class Reminders {
           copy = await new Promise<Went | "slow">((done) => { end = this.waiter = done; }); end = this.waiter = null;
         }
         if ((this.fresh || (copy !== "slow" && takes !== this.takes)) && ups < UPS_MAX) { ups++; i--; continue; }  // days came meanwhile: the list is of those
-        if (copy === "up" || copy === "slow") this.fared(copy);
+        if (copy === "slow") this.fared(copy);
       }
       const r = !signer ? "the signing key can't be read" : !tokens ? "the site's tokens aren't set up" : !sent ? NO_WORD : await this.put(sent, signer, tokens);
       const { status, body } = typeof r === "string" ? { status: 0, body: null } : r;

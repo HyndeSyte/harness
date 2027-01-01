@@ -336,6 +336,12 @@ test("an upload that fails while newer days come is noted once, though the next 
   await s.give(one("n1")); expect([ups >= 2, s.lists().length > before, s.logs.filter((l) => l.includes("upload of his calendar failed")).length]).toEqual([true, true, 1]);
 });
 
+test("uploads that fail, then go up while newer days come, then fail again: each of the two is noted", async () => {
+  const s = setup("on"), d = (s.r as any).d, one = (k: string) => [ev(k, "16:30", "17:00")]; let ups = 0; await s.give([]);
+  d.up = async () => { await null; if (++ups < 3) s.r.take(s.days(one(`n${ups + 1}`))); return ups === 2 ? "up" : "failed"; };
+  await s.give(one("n1")); expect([ups, s.logs.filter((l) => l.includes("upload of his calendar failed")).length]).toEqual([3, 2]);
+});
+
 test("one that began before the newest days may not have them: a list that waited for it asks once more", async () => {
   const s = setup("on"), d = (s.r as any).d, one = (k: string) => [ev(k, "16:30", "17:00")]; let ups = 0, end!: () => void; const left: (() => void)[] = []; await s.give([]);
   d.later = (run: () => void) => void left.push(run); d.up = () => { ups++; return new Promise((yes) => { end = () => yes("up"); }); };
@@ -491,20 +497,40 @@ test("twenty hours of a run with no site, then its time makes his settings new: 
   expect([!!(s.r as any).run?.heard, !!keptIn(s).aged]).toEqual([true, false]); s.t.now += 4 * H; await s.tick(); expect(keptIn(s).aged).toBe(true);
 });
 
+// Before the site is heard nothing else can tell how old a read is, so only a later one is new.
+test("an older read passed on before the site is heard makes his settings no newer: not once they are old, nor in the count to it", async () => {
+  for (const after of [20, 25]) {                      // hours of the run when it comes
+    const s = setup("on"), H = 60 * MIN, at = s.t.now; await s.give([FAR]); s.w.silent = true; s.restart();
+    for (let h = 0; h < 25; h++) { s.t.now += H; await s.give([FAR_BARE], null); if (h + 1 === after) { await s.give([FAR], iso(at - 2 * H)); await s.give([FAR], iso(at)); } }
+    expect([after, keptIn(s).aged, keptIn(s).read]).toEqual([after, true, iso(at)]); await s.give([FAR], iso(s.t.now)); expect([after, !!keptIn(s).aged]).toEqual([after, false]);
+  }
+});
+
+test("the last read's stamp is ahead, or no time at all: a true read still counts, at the latest once the site says the time", async () => {
+  for (const bad of [iso(setup().t.now + 9 * DAY), "x"]) {
+    const s = setup("on"), old = () => !!keptIn(s).aged, ahead = bad !== "x"; s.w.silent = true; await s.give([FAR], bad); s.t.now += 25 * 60 * MIN; await s.tick(); expect([bad, old()]).toEqual([bad, true]);
+    if (!ahead) { await s.give([FAR], "y"); expect(old()).toBe(true); }
+    const at = iso(s.t.now); await s.give([FAR], at); expect([bad, old()]).toEqual([bad, ahead]);          // not yet told from an older one
+    s.w.silent = false; s.t.now += 30 * MIN; await s.tick(); await s.tick(); await s.give([FAR], bad); expect([bad, old()]).toEqual([bad, ahead]);
+    await s.give([FAR], at); expect([bad, old(), keptIn(s).read]).toEqual([bad, false, at]);
+  }
+});
+
 // Against the true age. His script stamps the read by a right clock, and home's is off, set and put right at random. Old is
-// found within the tick once the site was heard in the run, or the run is a day old; "again" is the same read sent again.
+// found within the tick once the site was heard in the run, or the run is a day old; "again" is the same read sent again,
+// "older" one from before it.
 test("his settings' age in any order of things: never old within a day, old once it can be told, and then no end before they are read", async () => {
   for (let seed = 1; seed <= 8; seed++) {
     let x = seed * 7919; const roll = (n: number) => { x = (x * 48271) % 2147483647; return x % n; };
     const s = setup("on"), past: string[] = []; await s.give([FAR]); let read = s.t.now, began = s.t.now;
     for (let step = 0; step < 40; step++) {
-      const op = ["wait", "wait", "wait", "restart", "site", "clock", "again", "read"][roll(8)], ends = s.x.him.filter((h) => h === "end").length;
+      const op = ["wait", "wait", "wait", "restart", "site", "clock", "again", "read", "older"][roll(9)], ends = s.x.him.filter((h) => h === "end").length;
       if (op === "restart") { s.restart(); began = s.t.now; }
       if (op === "site") s.w.silent = !s.w.silent;
       if (op === "clock") s.t.ahead = [0, 3, -3, 60, 1500, -1500, 4320, -4320][roll(8)] * MIN;
       if (op === "wait") s.t.now += [5, 20, 120, 420, 1200][roll(5)] * MIN;
       if (op === "read") read = s.t.now;
-      if (op === "read" || op === "again") await s.give([FAR], iso(read)); else await s.give([FAR_BARE], null);
+      if (op === "read" || op === "again") await s.give([FAR], iso(read)); else if (op === "older") await s.give([FAR], iso(read - 180 * MIN)); else await s.give([FAR_BARE], null);
       s.t.now += MIN; await s.tick(); await s.tick(); past.push(`${op} ${s.t.ahead / MIN} ${s.w.silent ? "-" : "+"}`);
       const age = s.t.now - read, { aged, run } = s.r as any, told = s.t.now - began > DAY || !!run?.heard;
       if (age <= DAY || told) expect([seed, past, aged]).toEqual([seed, past, age > DAY]);
