@@ -1654,7 +1654,8 @@ want either of these on.
 **Several days in one sentence** ("Pottery is on November 5, 12 and 19") are left off, in that same one line, only when the
 first reader found each of them as a date and the second calls each a class. One doubt about any of them, like a day the
 first reader missed, a range, "or", a weekday that doesn't fit, two start times, or any other number that could be a day,
-makes one card for the sentence, not one for each day. Times, rooms and grades are no days. A number after a higher one has no
+makes one card for the sentence, not one for each day. Times, rooms and grades are no days, but a count
+beside the list ("for 12 children") could be one, so it asks. A number after a higher one has no
 known month, so "December 17, 31 and 7" asks and says "the 7". The card names every day the sentence gives, and so does the
 line, with a day that has gone by. *Apply* puts the days it lists on Family, *Leave it* puts them on no calendar.
 
