@@ -544,7 +544,7 @@ export interface Shown {
   // refuses it. Review round 2: one whose press may still apply (202, or no reply) keeps it until the specialist's
   // note settles it, or SITE_PENDING_MS passes (then nothing is recorded: it can't be told whether it applied).
   sitePending?: { nonce: string; at: number };
-  enroll?: { id: string };           // 0.28.0: the link's card asking whether a new device may answer from his site
+  enroll?: { id: string; nonce?: string };           // 0.28.0: the link's card asking whether a new device may answer from his site
   forget?: { id: string; tag?: string }; // review round 4: the link's card asking whether to remove a device (forgetCard)
 }
 // The values an ask quotes, in straight double quotes, as the link posts it: what a "Use it"
@@ -995,7 +995,7 @@ export interface Deps {
   // the HTTP status and body; null when it didn't answer). Absent: such an answer is refused, never pressed blind.
   press?: (body: unknown) => Promise<{ status: number; body: any } | null>;
   // 0.28.0: his Add it or No on the card asking whether a device may answer from his site (site.ts enrollAnswer).
-  siteEnroll?: (id: string, yes: boolean) => { ok: boolean; label?: string; why?: string };
+  siteEnroll?: (id: string, yes: boolean, since?: number) => { ok: boolean; label?: string; why?: string; added?: boolean };
   // Review round 4: his Remove it on the card asking whether to remove a device (site.ts forgetAnswer).
   siteForget?: (id: string) => { ok: boolean; label?: string; why?: string };
   siteHoldMs?: number;                                             // a Ship from his site waits this long before it lands (tests)
@@ -4390,10 +4390,12 @@ export class Link {
     const content = withLine(words, shown);
     m.digest = digest(content, []);
     this.d.save(s);
+    if (site) it.site.began = true;
     // Cain hears it the moment it's saved as answered: if the link stopped now, a tap
     // can't be marked answered and never reach him. A landing tells him when it settles
     // (the sweep settles one the link was cut off from).
     if (!landing) this.d.relay(this.tapLine(m, label, msgId, site) + extra + heldNote);
+    if (site && !landing) it.site.went = true;
     if (landing && site) return this.siteShipShown(it, msgId, before, content);
     const ok = await this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } });
     if (ok) {
@@ -4713,7 +4715,7 @@ export class Link {
     let who = "";
     try { who = await this.who(it); } catch { who = "check failed"; }
     if (who) { this.log(`an answer from his site was refused: ${who}`); return { state: "refused", why: "home couldn't check it was you" }; }
-    const out = await this.underKey(`tap:${a.card}`, async (): Promise<SiteVerdict> => {
+    const go = () => this.underKey(`tap:${a.card}`, async (): Promise<SiteVerdict> => {
       const s = this.d.load();
       const now = this.d.now();
       const rec = s.messages[a.card];
@@ -4752,8 +4754,19 @@ export class Link {
       const r = await this.tapLocked(it, cid, a.card);
       return this.siteVerdict(r, it.site.said, a.card);
     });
-    await this.afterTap(it);
-    if (out.state === "applied" && it.site.card) await this.siteNote(a.card, siteLine(a.label));
+    // Once the press began (it.site.began) a throw is never a refusal: it went in where that is known (it.site.went), and
+    // else it can't be told yet (pending), and the App's later word, or none, settles it (site.ts leftovers).
+    let out: SiteVerdict;
+    try { out = await go(); }
+    catch (e) {
+      if (!it.site.began) throw e;
+      this.log(`an answer from his site hit an error after it was pressed: ${reason(e)}`);
+      out = it.site.went ? { state: "applied", why: null } : { state: "refused", why: null, pending: true };
+    }
+    try {
+      await this.afterTap(it);
+      if (out.state === "applied" && it.site.card) await this.siteNote(a.card, siteLine(a.label));
+    } catch (e) { this.log(`an answer from his site hit an error after it was pressed: ${reason(e)}`); }
     return out;
   }
 
@@ -4799,10 +4812,13 @@ export class Link {
       this.d.save(s);
     };
     mark(true);
+    it.site.began = true;
+    // What the specialist said stands, whether or not the mark can be taken off: it runs out by itself.
+    const unmark = () => { try { mark(false); } catch (e) { this.log(`couldn't note that an answer from his site is settled: ${reason(e)}`); } };
     let r: { status: number; body: any } | null = null;
     try { r = await this.d.press({ id, token: "", app: "site", custom_id: cid, message_id: card }); }
     catch { r = null; }
-    if (r && r.status === 200 && r.body?.status === "ok" && r.body?.press === "ok") { mark(false); it.site.card = true; return "to specialist"; }
+    if (r && r.status === 200 && r.body?.status === "ok" && r.body?.press === "ok") { it.site.went = it.site.card = true; unmark(); return "to specialist"; }
     // Definite: its reply carries the press's own result (refused, with what the card would have said), or a refusal
     // it made before taking the press at all (400: not a site press; 403: not signed by the link).
     // A tap whose outcome the specialist itself can't tell (outcome "unknown": cut off after it began) is not one.
@@ -4813,7 +4829,7 @@ export class Link {
       this.log(`an answer from his site on card ${card} waits on the specialist's word (${r ? r.status : "no answer"}); it may still apply`);
       return "site pending";
     }
-    mark(false);
+    unmark();
     const said = typeof r?.body?.said === "string" ? r.body.said.replace(/\s+/g, " ").trim().replace(/[.]+$/, "") : "";
     const why = said ? `the calendar specialist said: ${said.slice(0, 120)}` : "the calendar specialist didn't take it";
     this.log(`an answer from his site on card ${card} wasn't taken by the specialist (${r!.status})`);
@@ -4865,7 +4881,7 @@ export class Link {
     if (e.nonce) this.enrollUp = { nonce: e.nonce, msg };
     const s = this.d.load();
     this.remember(s, msg, { kind: "notice", item: "none", question: `enroll:${e.id}`, posted: this.d.now(),
-      expires: this.d.now() + ENROLL_LIFE_MS, buttons: true, labels: ["Add it", "No"], enroll: { id: e.id } });
+      expires: this.d.now() + ENROLL_LIFE_MS, buttons: true, labels: ["Add it", "No"], enroll: { id: e.id, nonce: e.nonce } });
     this.d.save(s);
     this.log("a card asking to add a device for his site went to him");
     return String(msg.id);
@@ -4875,11 +4891,17 @@ export class Link {
     const s = this.d.load();
     const rec = s.messages[msgId];
     const id = rec?.enroll?.id ?? "";
-    const yes = cid === `${ENROLL_PREFIX}add:${id}`;
+    let yes = cid === `${ENROLL_PREFIX}add:${id}`;
     if (it?.site || !rec || (!yes && cid !== `${ENROLL_PREFIX}no:${id}`)) { await this.answer(it, ACK); return "refused: not this card's button"; }
-    let r: { ok: boolean; label?: string; why?: string };
-    try { r = this.d.siteEnroll ? this.d.siteEnroll(id, yes) : { ok: false, why: "home can't keep devices right now" }; }
-    catch (e) { r = { ok: false, why: "home couldn't save it" }; this.log(`couldn't keep his answer on a device for his site: ${reason(e)}`); }
+    let r: { ok: boolean; label?: string; why?: string; added?: boolean };
+    try { r = this.d.siteEnroll ? this.d.siteEnroll(id, yes, rec.posted) : { ok: false, why: "home can't keep devices right now" }; }
+    catch (e) {                                      // nothing was decided, so the card stays up while the set-up waits
+      this.log(`couldn't keep his answer on a device for his site: ${reason(e)}`);
+      await this.answer(it, ACK);
+      await this.ephemeral(it, DECISION_UNSAVED);
+      return "unsaved";
+    }
+    yes ||= !!r.added;                               // added by an earlier tap on this card, whose line couldn't be saved
     const line = !r.ok ? `Not added: ${r.why ?? "it is no longer waiting"}.` : yes ? `Added: ${r.label ?? "that device"} can answer from your site.` : "Not added.";
     const content = withLine(String(it.message?.content ?? ""), line);
     const s2 = this.d.load();
