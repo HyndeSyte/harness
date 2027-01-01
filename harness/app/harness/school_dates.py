@@ -398,14 +398,14 @@ _ANOTHER = re.compile(rf"(?i)(?:(?<![\w.])\d{{1,2}}(?:st|nd|rd|th)\b|\b(?:the|{_
 # A sentence that lists days, in tokens: any number that could be a day, its month left out ("12", "the 4th"), with what may lead up
 # to it, a whole time of day, a room or grade, and all else that may stand from the first day on. And what makes a list's start a range.
 _BARE = re.compile(r"(?i)(?<![\w$.:#/])(\d{1,2})(?:(st|nd|rd|th)\b(?!,?[ -](?:grade|floor|annual|time|period|place|half|quarter|semester|"
-                   r"street|avenue)\b)|(?![\w:%]|[./]\d| ?-?(?:hour|minute|percent)))")
+                   r"street|avenue)\b)|(?![\w%]|[:./]\d| ?-?(?:hour|minute|percent)))")
 _TO_DAY = re.compile(rf"(?i)(\bon\s+)?(?:\b({_WEEKDAY}),?\s+)?(?:\bthe\s+)?$")
 _HOURS = re.compile(rf"(?i)(?:(?<![\w:/.$#])(noon|midnight|\d{{1,2}}(?::[0-5]\d)?(?:\s?[ap]m)?)\s?{_TO}\s?)?({_CLOCK.pattern[4:]})")
 _PLACE = re.compile(r"(?i)\b(grade|age|room|bus|gate|door)s?\s#?(?:\d{1,4}[a-z]?|(?-i:[A-K]))\b(?:\s?[-\u2013]\s?\d{1,4}\b)?|"
                     r"\bk ?[-\u2013] ?\d\b|\b\d{1,2}(?:st|nd|rd|th)[- ]grade\b")
 _TO_VALUE = re.compile(r"(?i),?\s*(?:\b(?:at|from|in|for)\s+)?$")
-_TOKEN = re.compile(rf"(?i)\s*(?:(?P<join>and\b|&|[,;](?!\s*(?:\(|20\d\d\b|{_WEEKDAY})))|,?\s*(?:(?P<aside>[(\u2013\u2014-])|(?P<year>20\d\d)\b|"
-                    rf"(?P<week>{_WEEKDAY}))|(?P<close>\))|[.!]+\s*$|(?P<other>\S+))")
+_TOKEN = re.compile(rf"(?i)\s*(?:(?P<join>and\b|&|[,;](?!\s*(?:\(|20\d\d\b|{_WEEKDAY})))|,?\s*(?:(?P<aside>\(|[\u2013\u2014-](?=\s*$))|"
+                    rf"(?P<year>20\d\d)\b|(?P<week>{_WEEKDAY}))|(?P<close>\))|(?P<stop>(?:\.|!+)\s*$)|(?P<other>\S+))")
 _RANGE = re.compile(r"(?i)\b(?:between|from) (?:the )?\0|(?<!\d)20\d\d-\d\d-\d\d(?!\d)")
 _HABIT = re.compile(r"(?i)\b(?:every )?(mon|tues|wednes|thurs|fri|satur|sun)days\b|\bevery (mon|tues|wednes|thurs|fri|satur|sun)day\b")
 # Words that say which week a weekday under them is in.
@@ -445,6 +445,11 @@ def _sentences(text: str) -> list[tuple[int, int]]:
     return out
 
 
+def _whole(text: str, start: int, end: int) -> str:
+    """A sentence with the marks that ended it, which _sentences leaves out: "19?" is no plain "19"."""
+    return text[start:end + len(re.match(r"(?:[^\S\n]*[.!?:;,\u2026\u2013\u2014-])*", text[end:])[0])]
+
+
 def _gives(quote: str, m, f, found=(), again: bool = False) -> str | None:
     """None unless the quote itself gives this date's day, at each place it stands in the email: the whole date, or, in a
     sentence that writes none, words that code reckons to the same day. What stands around it can only say no: _settled.
@@ -473,7 +478,7 @@ def _settled(text: str, parts: list, at: tuple[int, int], sent: datetime, f, fou
     start, end = parts[first][0], parts[last][1]
     on = _one_day(text[start:end], sent, f.day)
     if on is None and again and first == last:                   # a class: its sentence may list more of the email's dates
-        days, sure = _listed(text[start:end], sent, found)
+        days, sure = _listed(_whole(text, start, end), sent, found)
         on = sure and [(x, y) for x, y, day, _ in days if day == f.day] or None
     if on is None:
         return None
@@ -582,7 +587,9 @@ def _listed(text: str, sent: datetime, found) -> tuple[list, bool]:
                 gap, aside = gap + t["join"].lower().replace("and", "&"), aside if aside == "(" else ""
             elif t["aside"] or t["close"]:
                 aside = "" if t["close"] else aside if aside == "(" else t["aside"]
-            elif t["other"] or last[0] and (t["year"] and t["year"] != str(last[0].year) or t["week"] and t["week"][:3].title() != f"{last[0]:%a}"):
+                known = known and not (kind == "end" and aside not in ("", "("))       # a dash has a value after it
+            elif t["other"] or t["stop"] and kind != "end" or last[0] and (
+                    t["year"] and t["year"] != str(last[0].year) or t["week"] and t["week"][:3].title() != f"{last[0]:%a}"):
                 known = False
         at = max(at, b)
         if kind:
@@ -591,7 +598,7 @@ def _listed(text: str, sent: datetime, found) -> tuple[list, bool]:
             known = known and not gap                           # a join has a day after it
             continue
         h, to = what
-        full, on, named = h in dates, bool(last and known and not aside == "(" and re.fullmatch("[,;]?&?", gap) and gap), [to[2]]
+        full, on, named = h in dates, bool(last and known and not aside and re.fullmatch("[,;]?&?", gap) and gap), [to[2]]
         if full:
             named, word, year = [to[2], h[1]], h[2] or h[5], h[8] or h[9]
             month, n = _MONTHS.index(word.lower()[:3]) + 1 if word else int(h[6]), int(h[3] or h[4] or h[7])
@@ -641,7 +648,7 @@ def together(m, answers: list) -> list:
     that don't go on by themselves are one card (SchoolDates._ask_listed). Either way every day in the sentence is named."""
     text, parts = _read(m)
     found, out = [f for f, _ in answers], list(answers)
-    lists, past = [_listed(text[a:b], m.sent, found) for a, b in parts], {}
+    lists, past = [_listed(_whole(text, a, b), m.sent, found) for a, b in parts], {}
     gone = [{x[2] for x in days if x[2] and x[2] < m.sent.date()} - {f.day for f in found} for days, _ in lists]
     said = [{x[2] for x in days} - gone[i] for i, (days, _) in enumerate(lists)]
 

@@ -1656,7 +1656,7 @@ first reader found each of them as a date and the second calls each a class, and
 first day to its end a plain list has only days in order, commas, "and", weekdays that fit, times, rooms and grades, and each
 day has the same time, room and grade, or none. One that stands before or after the whole list, outside brackets, counts for
 all its days; else it counts only for the day beside it. Anything else makes one card for the sentence, not one for each day:
-any other word ("and 19 with a family exhibition"), another room or time for one day ("5, 12 and 19 (5 PM)"), a day the first
+any other word ("and 19 with a family exhibition"), any other mark between two days ("5, – 19") or at the end ("and 19?"), another room or time for one day ("5, 12 and 19 (5 PM)"), a day the first
 reader missed, a list that starts over with a time ("5 and 12, and December 3 at 5 PM"), or a count ("for 12 children").
 A number after a higher one has no
 known month, so "December 17, 31 and 7" asks and says "the 7". The card names every day the sentence gives, and so does the

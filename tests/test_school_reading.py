@@ -779,7 +779,7 @@ def days_of(text):
 
 def listing(s, text, *items, **says):
     """An email with this text, where the second reader quotes its first sentence for each and calls each a class."""
-    s.second.says = {x["what"]: {"kind": "class", "quote": text.split(". ")[0], **says} for x in items}
+    s.second.says = {x["what"]: {"kind": "class", "quote": re.split(r"[.!?]\s+(?=[A-Z])", text)[0], **says} for x in items}
     get(s, "Maple School news", text, *items)
     return told(s)
 
@@ -815,6 +815,9 @@ def test_class_days_listed_in_one_sentence_are_left_off_and_said_in_one_line(s, 
     ("Pottery is on Friday, November 5, 12 and 19.", (5, 12, 19), ""), ("Pottery is on November 5, 12 and 19, and no school January 7.", (5, 12, 19), "Thu Jan 7"),
     *((f"Pottery is on November 5, 12{x}.", (5, 12, 19), "") for x in (" in Room 6 and 19", " and 19 (Room 6)", " and 19 (5 PM)",
         " (Room 5) and 19 (Room 6)", " and 19 (family exhibition)", " and 19 with a family exhibition")),
+    *((f"Pottery is on November 5, 12 and 19{x} We will let you know.", (5, 12, 19), "") for x in (
+        "?", " ?", "?!", "!?", "! ?", "...", " . . .", "\u2026", ":", " \u2013", " \u2014", ";", ",", '?"', "?)", "?\n", " \u2013\n", ":\n")),
+    *((f"Pottery is on November 5{x} 19.", (5, 19), "") for x in (", \u2013", ", - November", " \u2013 ,", " and \u2014", " ~", ", /", ", through")),
     *((f"Pottery is on November 5 and 12, and {x}.", (5, 12, 19), "") for x in (
         "the pottery party is on November 19", "on November 19 at 5 PM", "on the 19th the parents come", "not on November 12 but the 19th")),
     ("Pottery is on November 5, 3-4 AM, 12, 3-4 PM, and 19, 3-4 PM.", (5, 12, 19), ""),
@@ -825,6 +828,12 @@ def test_a_sentence_with_any_day_in_doubt_is_one_card_that_names_each_of_its_day
     [(said, buttons)] = listing(s, text, *(item("Pottery", NOV[d]) for d in days))
     assert buttons == ["Apply", "Leave it"] and days_of(said) == [f"Thu Nov {d}" for d in days] and family(s) == []
     assert (f"The same sentence also gives {also}. Apply doesn't add that." in said) if also else "also gives" not in said
+
+
+@pytest.mark.parametrize("dots", [", .", ", ...", " . ."])
+def test_dots_between_two_days_cut_the_sentence_and_the_day_after_them_asks(s, dots):
+    said = listing(s, f"Pottery is on November 5{dots} 19.", *(item("Pottery", NOV[d]) for d in (5, 19)))
+    assert [days_of(x) for x, buttons in said if buttons and "Thu Nov 19" in days_of(x)] and family(s) == [], said
 
 
 @pytest.mark.parametrize("says", [{"kind": "date"}, {"kind": "other"}, {"open": True}, {"doubt": "if it's dry"}, {"for_them": False}, {"quote": ""},
@@ -893,7 +902,7 @@ def made_up(rng):
     what = {k: rng.choice(v) for k, v in kinds.items()}
     put = {k: " ({})" if where[k] == "beside" else rng.choice([lead[k] + "{}", ", {}"]) if where[k] == "after" else lead[k] + "{}" for k in kinds}
 
-    def built(said=said, one=None, drop=None, extra=(), bracket=None):
+    def built(said=said, joins=joins, one=None, drop=None, extra=(), bracket=None):
         """`one`: a kind and the place where its value is another. `extra`: a place and what stands there."""
         def val(k, i):
             return put[k].format(next(x for x in kinds[k] if x != what[k]) if one == (k, i) else what[k])
@@ -909,6 +918,10 @@ def made_up(rng):
     word = rng.choice(["the pottery party", "with parents", "(family exhibition)", "or", "then", "not", "is", "the show", "Chess", "maybe", "25 children",
                        "until", "/", "?", "every week", "to"])
     odd = [built(extra=[(rng.randrange(99), f" {word} ")]), built().rstrip(".") + f" {word}."]
+    joint = rng.choice(["\u2013", "-", "to", "through", "~", "/", "...", ".", "or"])
+    join = rng.choice([" " + joint, ", " + joint, f" and {joint}", f" {joint},"])
+    odd += [built(joins=[x if i != n else join for i, x in enumerate(joins)])] if n < len(joins) else []
+    odd += [built().rstrip(".") + rng.choice(["?", "?!", "...", "\u2026", ":", " \u2013", " -", ";", ",", '."', "?)"])]
     for k, w in where.items():
         if w in ("each", "beside"):
             odd += [built(one=(k, n))] + [built(drop=(k, n))] * (n > 0 or len(days) > 2)   # with two, "5 and 12 in Room 4" is plain
@@ -923,7 +936,7 @@ def made_up(rng):
 
 
 def test_one_thing_changed_anywhere_in_a_plain_list_is_never_silent():
-    """Made-up sentences from a fixed seed: each plain one is left off, and with one word, room, time, bracket, month or weekday changed it asks."""
+    """Made-up sentences from a fixed seed: each plain one is left off, and with one word, value, bracket, join, end mark, month or weekday changed it asks."""
     rng, asks, silent, seen = random.Random(597), [], [], 0
     for _ in range(3000):
         days, plain, odd = made_up(rng)

@@ -4,7 +4,7 @@
 
 - **A school email that lists several class days in one sentence no longer asks you about each day.** With "Pottery is on November 5, 12 and 19", the days are left off like any plain class day, and you're told in one line.
 - **That takes both readers.** The first has to find every day in the sentence, and the second has to call each one a class.
-- **If any of the days is in doubt, you get one card for the sentence,** not one for each day. It names every day in it. Any other word from the first day to the end of the sentence, a time, room or grade that isn't the same for all the days, or a number that could be one more day counts as doubt. *Apply* puts the days it lists on Family, *Leave it* puts them on no calendar.
+- **If any of the days is in doubt, you get one card for the sentence,** not one for each day. It names every day in it. Any other word or mark from the first day to the end of the sentence, a time, room or grade that isn't the same for all the days, or a number that could be one more day counts as doubt. *Apply* puts the days it lists on Family, *Leave it* puts them on no calendar.
 - **Other events aren't held up.** One with its own sentence still goes on Family by itself.
 - **Nothing more of an email leaves the Pi than before.**
 
