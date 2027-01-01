@@ -89,6 +89,8 @@ import { HOUSE_BROKEN, HOUSE_FILE, houseLine, houseTick, readHouse, SiteHouse, s
 import { HouseIn, houseKey, openHouse } from "./house-in";
 import { HouseQuiet, quietLine } from "./house-quiet";
 import { LIFE_FILE, lifeLine, LOOK_MS, readLife, SiteLife } from "./life";
+import { SiteActs } from "./act";
+import { siteDir } from "../record/site";
 import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
 import { KEY_DIR, keyIdOf, readNoFollow } from "../feed/side";
@@ -420,11 +422,17 @@ async function handTap(id: string, user: string): Promise<{ status: string; him:
   } catch { return null; }
 }
 // life.ts
+const openThings = () => readLife(`${RECORD}/${LIFE_FILE}`);
 const siteLife = new SiteLife({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
   key: () => siteStore.talk.key(siteStore.talkLive()), store: { calendarFor: () => siteStore.lifeFor(), saveCalendarFor: (k) => siteStore.saveLifeFor(k) }, signer: siteSigner,
-  read: () => readLife(`${RECORD}/${LIFE_FILE}`),
+  read: openThings, acts: () => site.takesActs,
   keep: () => siteStore.key(), tell: (line) => link.relayLine(line), hush: () => siteCalendar.stands(),
   alarm: (cause) => { raiseAlarm(cause, capLog, "site-list"); link.relayLine(lifeLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitelist") });
+// His taps on them (act.ts), filed with the record keeper: record/main.ts reads the same two folders (record/site.ts siteDir).
+const siteActs = new SiteActs({ dir: DIR, queue: siteDir(process.env.RECORD_QUEUE ?? "/data/record-queue"), outcomes: process.env.RECORD_OUTCOMES ?? "/data/record-outcomes",
+  read: () => { const b = openThings(); return typeof b === "string" ? null : Buffer.from(b).toString("utf8"); },
+  keep: () => siteStore.key(), now: Date.now, sleep: (ms) => Bun.sleep(ms), tell: (line) => link.relayLine(line), sent: () => siteLife.look(),
+  log: (line) => console.log(`[cain] link: ${line}`) });
 // His home's readings (house.ts): what Home Assistant posts, for the readings the record lists. One alarm: his
 // site doesn't take them, or none can be made (kind site-house, group sitehouse). A house gone silent has its own (house-quiet.ts).
 const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
@@ -438,7 +446,7 @@ const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.no
   clearAlarm: () => clearAlarm(capLog, "sitehouse") }),
   () => capLog("his home's readings couldn't be set up, so none are taken; the rest of the link goes on"),
   () => raiseAlarm(HOUSE_BROKEN, capLog, "site-house"), () => link.relayLine(houseLine(HOUSE_BROKEN)));
-const site: SiteAnswers = new SiteAnswers({ link, handTap, load, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,
+const site: SiteAnswers = new SiteAnswers({ link, handTap, act: (t, first, still, on) => siteActs.take(t, first, still, on), acts: (say) => siteActs.round(say), load, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
   clearAlarm: () => clearAlarm(capLog, "siteanswers") });
