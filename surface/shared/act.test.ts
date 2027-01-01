@@ -41,6 +41,10 @@ test("two lines say the same only word for word: case, punctuation and spaces as
   for (const [a, b] of [["Choose a day", "Choose a day and book it"], ["Call the maker", "Call a maker"], ["Pay 4", "Pay 40"], ["Pay $4", "Pay 4"], ["", ""], ["?", "!"], [undefined, undefined], ["Call", undefined]]) expect(saysSame(a, b)).toBe(false);
 });
 
+test("every example's thing is one home can send as it is, so the keeper reads the same thing the page does", () => {
+  for (const r of EXAMPLES.rules) expect(lifeProblem({ v: 1, made: "2026-11-11T15:00:00Z", tz: "UTC", things: [r.thing], duties: [], more: 0 }), JSON.stringify(r)).toBeNull();
+});
+
 test("a thing after any of them, a step or a pick among them, is one the page takes", () => {
   for (const r of EXAMPLES.rules) {
     if (!("set" in r.gives)) continue;
