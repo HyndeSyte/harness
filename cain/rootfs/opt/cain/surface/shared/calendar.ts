@@ -63,6 +63,7 @@ export interface DaysAhead {
 const DAYS_FIELDS = ["v", "made", "tz", "from", "to", "read", "events", "work", "remind"] as const;
 const READ_FIELDS = ["me", "family", "work"] as const;
 const ALERT_MAX_MIN = 28 * 24 * 60; // Google's most
+export const isMinutes = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= ALERT_MAX_MIN;
 const EVENT_FIELDS = ["k", "t", "s", "e", "c", "p", "r", "g", "h", "f", "o", "a"] as const;
 
 export const momentOf = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -78,7 +79,7 @@ function eventProblem(e: unknown): string | null {
   if (e.p !== undefined && !isLine(e.p, PLACE_MAX)) return `p: not one line of at most ${PLACE_MAX} characters`;
   for (const k of ["r", "g", "h", "f"] as const) if (e[k] !== undefined && e[k] !== true) return `${k}: not true or left out`;
   if (e.o !== undefined && !isKey(e.o)) return "o: not a short key";
-  if (e.a !== undefined && e.a !== null && !(Number.isInteger(e.a) && (e.a as number) >= 0 && (e.a as number) <= ALERT_MAX_MIN)) return "a: not whole minutes up to four weeks, or null";
+  if (e.a !== undefined && e.a !== null && !isMinutes(e.a)) return "a: not whole minutes up to four weeks, or null";
   return null;
 }
 

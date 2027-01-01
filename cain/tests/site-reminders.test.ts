@@ -23,7 +23,7 @@ function setup(state: string | null = "dry", holds = true) {
   const dir = mkdtempSync(join(tmpdir(), "reminders-")), told = join(dir, "reminders-told"); dirs.push(dir);
   const pair = generateKeyPairSync("ed25519"), pub = createPublicKey(pair.privateKey);
   const t = { now: T("14:00"), ahead: 0, tried: 0 };       // `ahead`: home's clock past the site's
-  const w = { state, holds, old: false, list: [] as Moment[], fires: [] as string[], tries: [] as Moments[], puts: [] as Moments[], asked: 0, gate: null as null | [number, unknown], again: false, silent: false, lost: false, tokens: true, key: true as boolean | null, deaf: false, torn: false, last: newStore("store1"), fed: true, during: null as null | (() => void), took: 0, good: true };
+  const w = { state, holds, old: false, list: [] as Moment[], fires: [] as string[], tries: [] as Moments[], puts: [] as Moments[], asked: 0, gate: null as null | [number, unknown], again: false, silent: false, lost: false, tokens: true, key: true as boolean | null, deaf: false, torn: false, usual: undefined as number | null | undefined, last: newStore("store1"), fed: true, during: null as null | (() => void), took: 0, good: true };
   const push = (due: Moment[]) => { if (w.last.state === "on") for (const p of due) w.fires.push(`${iso(p[0] * MIN).slice(11, 16)} at ${iso(t.now).slice(11, 16)}`); };
   const alarm = () => { if (!w.last) return; const f = fire(w.list, t.now, w.last); w.last = f.held; push(f.due); };
   const arrive = (list: Moments) => { const a = takes(list, t.now, w.holds, w.last); if (a.status === 200) w.puts.push(list); w.last = a.held; w.list = a.keep ?? w.list; push(a.due); return a; };
@@ -61,7 +61,7 @@ function setup(state: string | null = "dry", holds = true) {
     tokens: () => (w.tokens ? { id: "fake-id", secret: "fake-secret", token: "fake-publisher" } : null), signer: () => { t.tried = t.now; if (w.key === null) throw new Error("key"); return w.key ? { key_id: "k1", sign: (b) => sign(null, b, pair.privateKey).toString("base64") } : null; } });
   let r = make();
   // His days come again each 15 minutes, read anew, as the calendar App sends them; fed: false: none do.
-  let held = null as null | [number, () => DaysAhead]; const post = (days: () => DaysAhead) => { held = [t.now, days]; r.take(days()); };
+  let held = null as null | [number, () => DaysAhead]; const post = (days: () => DaysAhead) => { held = [t.now, days]; r.take(days(), w.usual); };
   const settle = async () => { if (w.fed && held && t.now - held[0] >= 15 * MIN) post(held[1]); await r.tick(); if (!x.stall) await r.idle(); };
   const give = async (events: DayEvent[], alerts: string | null = iso(t.now), read = {}) => {
     post(() => ({ v: 1, made: iso(t.now + t.ahead), tz: "America/New_York", from: "2027-01-05", to: "2027-02-15", read: { me: iso(t.now + t.ahead), family: iso(t.now + t.ahead), work: null, alerts, ...read }, events, work: [[iso(t.now), iso(t.now + MIN)]] } satisfies DaysAhead));  // read.work null: its busy times are in no list, so none waits for it
@@ -286,6 +286,31 @@ test("what his phone is told: reminders are on while the site may send one, and 
   for (const to of ["off", "dry"]) { s.restart(to); await s.give([ev("a", "15:00", "17:00")]); await s.tick(); expect([to, s.r.told(bare) === bare]).toEqual([to, true]); }
 });
 
+test("a restart while his settings can't be read loses none: the minutes read last are on disk, by key alone, while on is chosen", async () => {
+  const s = setup("on"), file = join(s.dir, "reminders-minutes"), un = (k: string, from: string) => ev(k, from, "17:00", { a: undefined }), last = () => s.lists().at(-1)![1]; s.w.usual = 20;
+  await s.give([ev("a", "15:30", "17:00"), ev("none", "15:40", "17:00", { a: null }), un("new", "15:50")]); const read = iso(s.t.now), due = [[min("15:00"), min("15:30")], [min("15:30"), min("15:50")]];
+  expect([last(), JSON.parse(readFileSync(file, "utf8"))]).toEqual([due, { read, usual: 20, a: { a: 30, none: null } }]);   // a guess isn't kept as read
+  s.w.usual = undefined; s.restart(); await s.run("14:02"); await s.give([un("a", "15:30"), un("none", "15:40"), un("new", "15:50")], null);
+  const told = s.r.told({ v: 1, made: iso(s.t.now), tz: "America/New_York", from: "2027-01-05", to: "2027-02-15", read: { me: null, family: null, work: null, alerts: null }, events: [un("a", "15:30"), un("none", "15:40"), un("new", "15:50")], work: [] });
+  expect([last(), told.read.alerts, told.events.map((e) => e.a)]).toEqual([due, read, [30, undefined, 20]]);
+  await s.run("14:20"); expect([s.x.him, s.health]).toEqual([[], [MINUTES_LINE]]);
+  // One that can't be read is none, and the next days put it right. A file that can't be written holds nothing up.
+  for (const text of ["", "{", "null", `{"read":"${read}","usual":1,"a":{"a":-1}}`, '{"read":"x","usual":1,"a":{}}']) { writeFileSync(file, text); s.restart(); const n = s.w.puts.length; await s.give([un("a", "15:30")], null); expect([text, s.w.puts.length]).toEqual([text, n]); }
+  await s.give([ev("a", "15:30", "17:00")]); expect(JSON.parse(readFileSync(file, "utf8")).a).toEqual({ a: 30 });
+  rmSync(file); mkdirSync(file); await s.give([ev("a", "15:30", "17:00", { a: 10 })]); expect(last()).toEqual([[min("15:20"), min("15:30")]]); rmSync(file, { recursive: true });
+  for (const to of ["off", "dry"]) { s.restart("on"); await s.give([ev("a", "15:30", "17:00")]); expect(existsSync(file)).toBe(true); s.restart(to); await s.give([ev("a", "15:30", "17:00")]); expect([to, existsSync(file)]).toEqual([to, false]); }
+});
+
+test("one whose minutes aren't read goes by his usual ones, and by its own once they are; with none usual it has none, and he isn't told that one may be missing", async () => {
+  const at = (from: string, a?: number | null, k = "b") => ev(k, from, "17:00", { a }), pair = (from: string, to: string) => [min(from), min(to)];
+  for (const [usual, got] of [[20, [pair("15:10", "15:30")]], [0, [pair("15:30", "15:30")]], [null, []]] as [number | null, number[][]][]) for (const read of [iso(T("14:00")), null]) {
+    const s = setup("on"), list = () => s.lists().at(-1)![1]; s.w.usual = usual; await s.give([at("16:00", 30, "a")]);
+    await s.give([at("15:30"), at("16:00", undefined, "a"), { ...at("15:40", undefined, "day"), s: "2027-01-06", e: "2027-01-07" }, drive("15:50", "16:00", "zzz")], read); expect([usual, read, list()]).toEqual([usual, read, [...got, pair("15:30", "16:00")] as Moment[]]);
+    await s.run("14:15"); expect(s.x.him).toEqual([]);
+    await s.give([at("15:30", 45), at("16:00", 30, "a")]); expect(list()).toEqual([pair("14:45", "15:30"), pair("15:30", "16:00")] as Moment[]);
+  }
+});
+
 test("one he moved comes without its minutes until they are read again: it keeps the last known, and comes in time; null is none", async () => {
   const at = (from: string, a?: number | null, k = "a") => ev(k, from, "17:00", { a }), list = (s: ReturnType<typeof setup>) => s.lists().at(-1)![1];
   const s = setup("on"); await s.give([at("15:30", 20)]); await s.give([at("14:35"), at("14:40", undefined, "new")]); expect(list(s)).toEqual([[min("14:15"), min("14:35")]]);
@@ -353,9 +378,9 @@ test("on, home's clock an hour off, either way, or a day from one moment to the 
   }
 });
 
-test("on, and no reminder settings read in this run: no list goes, so the site keeps the one it has; an off goes all the same", async () => {
+test("on, and no reminder settings read in this run, and none kept on disk: no list goes, so the site keeps the one it has; an off goes all the same", async () => {
   const s = setup("on"), bare = [ev("a", "15:35", "17:00", { a: undefined })]; await s.give([ev("a", "15:35", "17:00")]); const n = s.w.asked;
-  s.restart(); await s.give(bare, null); await s.run("14:14"); expect([s.w.asked, s.health]).toEqual([n, []]); await s.run("15:06"); expect(s.w.fires).toEqual(["15:05 at 15:05"]);
+  rmSync(join(s.dir, "reminders-minutes")); s.restart(); await s.give(bare, null); await s.run("14:14"); expect([s.w.asked, s.health]).toEqual([n, []]); await s.run("15:06"); expect(s.w.fires).toEqual(["15:05 at 15:05"]);
   s.restart("off"); await s.give(bare, null); expect(s.w.last.state).toBe("off");
   const o = setup("on"); await o.give(bare, null); await o.run("14:14"); expect([o.w.asked, o.health]).toEqual([0, []]);      // on for the first time: not that the site hasn't said it
   await o.run("14:15"); expect(o.health).toEqual([lateLine(NO_DAYS)]); await o.give([]); expect([o.w.last.state, o.health.slice(1)]).toEqual(["on", [STEP_LINE]]);
@@ -454,7 +479,7 @@ test("on, his settings can't be read and each event has a new key: one at a star
   for (const [what, before, now, left, his] of [
     ["one renamed, one known", [a, b], [bare(a), bare(b, "z")], [A, B], 1], ["one renamed, one gone", [a, b], [bare(a, "x")], [A], 1], ["no event at all", [a, b], [], [], 0], ["one gone, all others known", [a, b], [bare(b)], [B], 0],
     ["gone, all day new", [a, b], [bare(day)], [], 1], ["gone, over a week off new", [a, b], [bare(far)], [], 1], ["gone, a drive new", [a, b], [bare(way)], [], 1], ["gone, a drive new at its start", [a], [{ ...bare(way), s: a.s, e: a.e }], [], 1], ["none gone, all day new", [a], [bare(a), bare(day)], [A], 0],
-    ["a drive known, its event renamed", [a, way], [bare(a, "x"), way], [[min("18:20"), min("18:50")], [min("18:40"), min("19:30")]], 1], ["two at one start, renamed", [a, a2], [bare(a, "x"), bare(a2, "y")], [early, A], 1], ["two at one start, one gone", [a, a2], [bare(a, "x")], [early, A], 1],
+    ["a drive known, its event renamed", [a, way], [bare(a, "x"), way], [[min("18:20"), min("18:50")], [min("18:40"), min("19:30")]], 1], ["two at one start, renamed", [a, a2], [bare(a, "x"), bare(a2, "y")], [early], 1], ["two at one start, one gone", [a, a2], [bare(a, "x")], [early], 1],
     ["new where a known one is", [a, b], [bare(a), bare(b), bare(ev("c", "19:30", "20:00"))], [A, B], 1], ["one with no reminder gone, all day new", [none, b], [bare(b), bare(day)], [B], 0], ["moved, with a new key", [a, b], [bare(ev("x", "22:00", "23:00")), bare(b)], [B], 1],
     ["known, its drive new", [a, { ...way, o: "a" }], [bare(a), { ...way, k: "z", o: "a" }], [[min("18:20"), min("18:50")], [min("18:40"), min("19:30")]], 0], ["all day gone, all day new", [b, day], [bare(b), bare({ ...day, s: "2027-01-07", e: "2027-01-08" }, "z")], [B], 0],
   ] as [string, DayEvent[], DayEvent[], number[][], number][]) for (const state of ["on", "dry"]) {

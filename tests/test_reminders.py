@@ -107,11 +107,14 @@ def test_no_entry_an_empty_one_or_an_old_one_is_no_answer():
 
 def test_only_an_event_whose_minutes_are_known_says_them():
     some = [src("a", "Dentist", u(6, 15), u(6, 16)), src("b", "Quiet", u(6, 17), u(6, 18)), src("c", "New", u(6, 19), u(6, 20))]
-    body, _ = build(some, alerts=({some[0].key: 30, some[1].key: None}, NOW))
+    body, _ = build(some, alerts=({some[0].key: 30, some[1].key: None}, NOW, 45))
     got = events(body)
     assert got["Dentist"]["a"] == 30 and got["Quiet"]["a"] is None and "a" not in got["New"]
     assert body["read"]["alerts"] == "2027-01-05T14:00:09Z"
+    # His usual ones go beside the days, for the new one; none is said as that, and nothing when they weren't read.
+    assert body["usual"] == 45 and build(some, alerts=({}, NOW, None))[0]["usual"] is None
     bare = build(some)[0]
+    assert "usual" not in bare
     assert bare["read"]["alerts"] is None and not any("a" in e for e in bare["events"])
 
 
@@ -120,7 +123,7 @@ def test_an_all_day_event_and_a_drive_never_say_any():
     visit = src("v", "Dentist", u(6, 15), u(6, 16))
     drives = [want(DRIVE_THERE, visit, u(6, 14, 30), u(6, 15)), want(DRIVE_BACK, visit, u(6, 16), u(6, 16, 30))]
     run = want(SCHOOL_DROP, visit, u(6, 12), u(6, 13))
-    got = build([trip, visit], [*drives, run], alerts=({trip.key: 30, visit.key: 30, run[0]: 5, **{k: 30 for k, _ in drives}}, NOW))[0]["events"]
+    got = build([trip, visit], [*drives, run], alerts=({trip.key: 30, visit.key: 30, run[0]: 5, **{k: 30 for k, _ in drives}}, NOW, 30))[0]["events"]
     assert "Trip" in {e["t"] for e in got}
     assert {e["t"]: e.get("a") for e in got if "a" in e} == {"Dentist": 30, "School drop-off": 5}
 
@@ -133,7 +136,7 @@ def test_a_school_run_goes_by_its_own_block_and_a_block_at_another_time_isnt_the
                           ledger=SimpleNamespace(get_meta=lambda k: None, set_meta=lambda k, v: None))
     blocks = {drop[0]: SimpleNamespace(ext_id="b1"), later[0]: SimpleNamespace(ext_id="b2")}
     got = site_days.SiteDays(SimpleNamespace(store=off), None)._alerts(dict([drop, later]), {school.key: school}, blocks, NOW)
-    assert got == ({drop[0]: 5, school.key: None}, NOW.replace(microsecond=0))
+    assert got == ({drop[0]: 5, school.key: None}, NOW.replace(microsecond=0), 30)
 
 
 # -- in the real sync ---------------------------------------------------------------------------------------

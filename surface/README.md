@@ -1455,8 +1455,11 @@ A push carries nothing, so the phone works out what it is for and words it, with
   (`shared/due.ts`): "Dentist, 2:30 PM", "Leave at 2:05 PM." and the place; then "Leave now."; then that it started.
   They show on a locked phone unless its own settings hide them.
 - **A question's or a reminder's?** GET `/alerts` gives `asked`, how many question alerts were sent (tries again apart).
-  Higher than at the last push: a question's, whose words show beside any reminder that is due. When nothing tells, the
-  vague words show while reminders are on: a look for nothing costs less than a missed appointment.
+  Higher than at the last push: a question's, whose words show beside any reminder that is due, and show for nothing else.
+  When nothing tells, the vague words show while reminders are on: a look for nothing costs less than a missed
+  appointment. With reminders not on as far as this device knows, or none due in days it just fetched: "Cain has something
+  for you. Open to see." Words that name no event confirm no reminder, and what he is told of one that no device confirmed
+  says so.
 - **Once with sound.** A push for one this phone showed already puts it in its place with no sound, in the words of now,
   never the old ones. An event moved, in its start or its alert, is told again.
 - **The kept copy keeps the page's rules**: over three days old it is emptied, unopened; a device the site no longer counts

@@ -16,6 +16,8 @@ export interface Note {
   marks?: [tag: string, p: Moment][]; // the reminders it shows, by name: its own, and others of its event due by now
 }
 export const QUESTION: Note = { title: "Cain has a question for you", tag: "question", url: "/question" };
+// True whatever a push was for. Its tap looks for a question, and goes Home when there is none.
+export const EITHER: Note = { title: "Cain has something for you. Open to see.", tag: "either", url: "/question" };
 export const VAGUE: Note = { title: "Something on your calendar is coming up. Open to see.", tag: "reminder", url: "/days" };
 
 // What this worker remembers, beside the device's keys and for that device alone: no word of his calendar, only which
@@ -103,11 +105,12 @@ const askedNow = async (d: Deps): Promise<number | null> => {
 // What to show for the push that just came: never nothing, since a browser ends the alerts of a site that shows nothing.
 // - Each reminder that is due and not yet shown here, named from days fetched now or made lately. One whose event moved
 //   isn't in those days at this minute, so it is never named.
-// - The question's words, when the site has sent another question's alert since the last push; beside a reminder's if one
-//   is due as well.
+// - The question's words, only when the site has sent another question's alert since the last push; beside a reminder's if
+//   one is due as well.
 // - A reminder's push again, all of them shown here already: the last one in its place, in the words of now, with no sound.
 // - The vague words for a reminder that can't be named, and when nothing tells which it is while reminders are on: to miss
-//   an appointment is worse than to look once for nothing.
+//   an appointment is worse than to look once for nothing. These mark no reminder as shown: which one it was isn't known.
+// - Else words that are true of either: reminders aren't on as far as is known here, or none is due in days fetched now.
 export async function decide(d: Deps): Promise<Note[]> {
   const now = d.now(), [dev, was] = await Promise.all([read(d, "this"), read(d, MEMORY)]);
   const id = idOf(dev), box = (dev as Device | null)?.box?.privateKey, mem = memoryOf(was, id);
@@ -127,12 +130,11 @@ export async function decide(d: Deps): Promise<Note[]> {
   const named = [...new Set(due.map((x) => x.key))].map((k) => due.filter((x) => x.key === k)).flatMap((all) => word(all.find((x) => x.end === x.start) ?? all[all.length - 1], all));
   if (named.length) return kind === "question" ? [...named, QUESTION] : named;
   if (kind === "question") return due.length ? [VAGUE, QUESTION] : [QUESTION];
-  if (got?.came && !on) return [QUESTION];
-  if (kind === "reminder") {
+  if (kind === "reminder" && (on || !got?.came)) {
     const last = open.sort((x, y) => seenAt(y) - seenAt(x)).slice(0, 1).flatMap((x) => word(x, [x]));
     return last.length ? last.map((n) => ({ ...n, quiet: true })) : [VAGUE];
   }
-  return [on && !got?.came ? VAGUE : QUESTION];
+  return [on && !got?.came ? VAGUE : EITHER];
 }
 
 // Once they are on the screen: each by its name is remembered, so it sounds once, and is owed to the site.

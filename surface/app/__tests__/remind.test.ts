@@ -3,7 +3,7 @@
 import { DEVICE_HEADER, sealCalendar, type DayEvent, type DaysAhead } from "../../shared/calendar";
 import { minuteOf, type Moment, SHOWN_PATH } from "../../shared/moments";
 import { makeBoxPair, rawOf } from "../../shared/talk";
-import { decide, noted, QUESTION, say, VAGUE, type Deps, type Note } from "../src/remind";
+import { decide, EITHER, noted, QUESTION, say, VAGUE, type Deps, type Note } from "../src/remind";
 
 const ID = "ab01".repeat(4), OTHER = "cd02".repeat(4), URL_HERE = "https://web.push.apple.com/here";
 const MIN = 60_000, HOUR = 60 * MIN;
@@ -212,8 +212,8 @@ test("a question's push shows its words, beside a reminder's when one is due; th
   expect(await r.push()).toEqual([QUESTION]);
 });
 
-test("nothing says which push it is: vague while reminders are on as far as is known, or the storage can't be read; else a question", async () => {
-  for (const [asked, was, on, want] of [[null, 0, true, VAGUE], [null, 0, undefined, QUESTION], [3, undefined, true, VAGUE], [1, 2, true, VAGUE], [1, 2, false, QUESTION]] as const) {
+test("nothing says which push it is: vague while reminders are on as far as is known, or the storage can't be read; else words true of either", async () => {
+  for (const [asked, was, on, want] of [[null, 0, true, VAGUE], [null, 0, undefined, EITHER], [3, undefined, true, VAGUE], [1, 2, true, VAGUE], [1, 2, false, EITHER]] as const) {
     const p = phone(AT, { asked: was, on });
     p.asked = asked;
     expect([asked, was, on, await p.push(), p.memory().on]).toEqual([asked, was, on, [want], on]);
@@ -224,13 +224,13 @@ test("nothing says which push it is: vague while reminders are on as far as is k
   await again.push();
   again.asked = 1;
   expect(await again.push()).toEqual([VAGUE]);
-  // Days fetched now, with nothing due in them, say it is no reminder. Older ones only say reminders are on.
+  // Days fetched now, with nothing due in them, name none, and may not be all. Older ones only say reminders are on.
   const p = phone(AT - HOUR);
   p.asked = null;
   await p.keep(days(AT - 2 * HOUR));
   expect([await p.push(), p.memory().on]).toEqual([[VAGUE], true]);
   p.calendar = await seal(days(AT - HOUR), 9);
-  expect(await p.push()).toEqual([QUESTION]);
+  expect(await p.push()).toEqual([EITHER]);
   for (const lost of [["this"], ["reminded"]]) {
     const q = phone(AT, { owed: [[at, start, 0]] }), get = q.deps.get;
     q.asked = null;
@@ -245,16 +245,21 @@ test("nothing says which push it is: vague while reminders are on as far as is k
   // A phone with no device set up, and nothing remembered.
   const bare = phone();
   bare.mem.clear();
-  expect(await bare.push()).toEqual([QUESTION]);
+  expect(await bare.push()).toEqual([EITHER]);
 });
 
 test("reminders not on at home: a due event is never named", async () => {
   const p = phone();
   p.calendar = await seal(days(AT - MIN, visit(), false), 6);
   await p.keep(days(AT - 2 * MIN));
-  expect([await p.push(), p.memory().on]).toEqual([[QUESTION], false]);
+  expect([await p.push(), p.memory().on]).toEqual([[EITHER], false]);
   p.calendar = 503;
   p.asked = null;
+  expect(await p.push()).toEqual([EITHER]);
+  // A question's own push still says so.
+  p.asked = 3;
+  await p.push();
+  p.asked = 4;
   expect(await p.push()).toEqual([QUESTION]);
 });
 

@@ -105,6 +105,15 @@ test("each set of days taken is handed on for the reminders, a refused one isn't
   expect([got, s.w.puts.length]).toEqual([[days().made], 1]);
 });
 
+test("his usual minutes, beside the days as Harness posts them, go to the reminders and no further; what is no such number counts as left out", async () => {
+  const s = await setup(), one = await s.add(A), got: unknown[] = []; Object.assign((s.calendar as unknown as { d: object }).d, { took: (d: DaysAhead, usual: unknown) => void got.push(usual, "usual" in d) });
+  const posts = [30, 0, null, undefined, "30", -1, 1.5, 40_321].map((usual) => ({ ...days(), usual }));
+  for (const p of posts) { expect(s.calendar.take(JSON.stringify(p)).status).toBe(200); await idle(s.calendar); }
+  expect(got.filter((_, i) => i % 2 === 0)).toEqual([30, 0, null, ...Array(5).fill(undefined)]); expect(got.includes(true)).toBe(false);
+  expect("usual" in (await s.open(one))).toBe(false);
+  expect(Number.isInteger(JSON.parse(readFileSync(join(import.meta.dir, "../../tests/fixtures/days-ahead.json"), "utf8")).usual)).toBe(true);
+});
+
 test("what goes up is as the reminders tell it once they have the days, again when that changes, and as it came when it would be too long", async () => {
   const s = await setup(), one = await s.add(A), w = { took: "", on: false, long: false }; Object.assign((s.calendar as unknown as { d: object }).d, { took: (d: DaysAhead) => void (w.took = d.made), told: (d: DaysAhead) => (w.took === d.made && w.on ? { ...d, remind: true, ...(w.long ? { events: Array(900).fill({ ...d.events[0], p: "x".repeat(90) }) } : null) } : d) });
   s.take(days()); await idle(s.calendar); expect(await s.open(one)).toEqual(days());

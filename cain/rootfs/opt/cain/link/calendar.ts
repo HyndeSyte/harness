@@ -11,7 +11,7 @@
 // the other. SiteAnswers calls devices() at its start, at every write of site.json and after every poll. A parcel that failed to
 // go is tried again by a timer of its own.
 import { canonical, fromBase64 } from "../surface/shared/canonical";
-import { CALENDAR, DAYS_BYTES_MAX, type DaysAhead, daysProblem, isMoment, momentOf, onlyKnown, sealCalendar } from "../surface/shared/calendar";
+import { CALENDAR, DAYS_BYTES_MAX, type DaysAhead, daysProblem, isMinutes, isMoment, momentOf, onlyKnown, sealCalendar } from "../surface/shared/calendar";
 import { type Sealed, type SignedParcel as SignedUpload, uploadBytes } from "../surface/shared/sealed";
 import { own } from "../surface/shared/talk";
 import type { InboxKey } from "./talk";
@@ -87,7 +87,7 @@ export interface SenderDeps {
   hush?: () => boolean;                            // true while another page's alarm already says the site gets nothing: this one's waits, but never a removal's
 }
 export interface CalendarDeps extends SenderDeps {
-  took?: (days: DaysAhead) => void;                // each set of days taken, for the reminders (reminders.ts)
+  took?: (days: DaysAhead, usual?: number | null) => void; // each set of days taken, for the reminders (reminders.ts), with his usual minutes when they came
   told?: (days: DaysAhead) => DaysAhead;           // these days as his phone words a reminder by; send() when that changes
 }
 const timer = (run: () => void, ms: number) => { const t = setTimeout(run, ms); t.unref(); return () => clearTimeout(t); };
@@ -320,7 +320,8 @@ export class SiteCalendar extends SealedSender<DaysAhead, CalendarDeps> {
   constructor(d: CalendarDeps) { super(d, PAGE); }
   // Harness counts its days by a longer writing, so what this adds always fits. Any other's that don't go as they came.
   protected override asSealed(days: DaysAhead): DaysAhead { const all = this.d.told?.(days) ?? days; return fits(all) ? all : days; }
-  // The specialist's post. A refusal names the field, never what is in it.
+  // The specialist's post. A refusal names the field, never what is in it. Beside the days it may have `usual`, his usual
+  // reminder minutes, which stay here: no device needs them, and one that is no such number counts as left out.
   take(raw: string): { status: number; body: string } {
     const no = (status: number, said: string) => ({ status, body: JSON.stringify({ status: "refused", said }) });
     let b: unknown;
@@ -336,7 +337,8 @@ export class SiteCalendar extends SealedSender<DaysAhead, CalendarDeps> {
     if (this.days && days.made < this.days.made && Date.parse(this.days.made) <= this.d.now() + AHEAD_MS) return no(409, "made: older than the days held");
     this.days = days;
     // The reminders first: what goes up has the minutes they make of these days.
-    try { this.d.took?.(days); } catch { this.d.log("[cain] link: his calendar: the reminders threw at these days"); }
+    const { usual } = b as { usual?: unknown };
+    try { this.d.took?.(days, usual === null || isMinutes(usual) ? usual : undefined); } catch { this.d.log("[cain] link: his calendar: the reminders threw at these days"); }
     void this.send();
     return { status: 200, body: JSON.stringify({ status: "ok" }) };
   }

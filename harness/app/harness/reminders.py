@@ -6,7 +6,8 @@ Minutes.gs says how it is written): his usual pop-up, and each timed event of th
 The App reads that entry with the rest of the calendar; nothing here asks Google anything.
 
 Nothing is guessed. No answer, one of another version, one that can't be read whole, or one over TRUST old: no event has
-minutes. An event changed after the script last looked, or past the days it looked at, has none until it looks again.
+minutes. An event changed after the script last looked, or past the days it looked at, has none until it looks again: until
+then Cain's link goes by the last it had for it, else by his usual ones, which site_days.py sends beside the days.
 Only its alert changed, or his usual one, is no change of the event to Google (`updated` stays): it keeps its old minutes
 until the script looks again, 15 minutes at most while the script runs, TRUST if it is down. None for an event that began
 before the script looked: it may not have been in the answer, and its reminder is past.

@@ -18,7 +18,7 @@ const MIN = 60_000, TEAM = "https://first-use.cloudflareaccess.com", APP = "http
 const PHONE = "https://web.push.apple.com/made-up-phone", PC = "https://fcm.googleapis.com/fcm/send/made-up-pc";
 const T = (hhmm: string, day = 5) => Date.parse(`2027-01-0${day}T${hhmm}:00-05:00`), iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const clock = (ms: number) => iso(ms - 5 * 60 * MIN).slice(8, 16);
-const ev = (k: string, start: string, a: number, day = 5): DayEvent => ({ k, t: `Zebra ${k}`, s: iso(T(start, day)), e: iso(T(start, day) + 30 * MIN), c: "me", a });
+const ev = (k: string, start: string, a: number | undefined, day = 5): DayEvent => ({ k, t: `Zebra ${k}`, s: iso(T(start, day)), e: iso(T(start, day) + 30 * MIN), c: "me", a });
 const dir = mkdtempSync(join(tmpdir(), "first-use-")); const realNow = Date.now; afterAll(() => { Date.now = realNow; rmSync(dir, { recursive: true, force: true }); });
 const b64 = (v: string | Uint8Array) => Buffer.from(v).toString("base64url");
 let rsa: CryptoKeyPair, certs = "", PUSH_KEY = "";
@@ -42,11 +42,11 @@ test("from empty: each reminder names its event on each device, also while his s
   const worker = createWorker({ now: () => now, log: () => {}, fetch: (async () => new Response(certs)) as any });
   const hit = (url: string, init: any) => worker.fetch(new Request(url, init), env);
   // His devices: each with its own keys and store, as public/sw.js uses them at a push.
-  const pi = await makeBoxPair(), inbox = await rawOf(pi.publicKey), seen: string[] = [];
+  const pi = await makeBoxPair(), inbox = await rawOf(pi.publicKey), seen: string[] = [], dark = new Set<string>();
   const site = (path: string, init: any = {}) => hit(APP + path, { ...init, headers: { ...owner, ...(init.method === "POST" ? { origin: APP } : {}), ...init.headers } });
   const device = async (name: string, id: string, url: string) => {
     const box = await makeBoxPair(), its = new Map<string, unknown>([["this", { id, box }], ["calendar", { device: id, inbox, parcel: null }]]);
-    const deps: Deps = { now: () => now, address: async () => url, get: async (k) => its.get(k), fetch: site, change: async (k, next) => { const to = next(its.get(k)); if (to === null) its.delete(k); else if (to !== undefined) its.set(k, to); } };
+    const deps: Deps = { now: () => now, address: async () => url, get: async (k) => its.get(k), fetch: async (path, init) => (dark.has(id) ? new Response(null, { status: 503 }) : site(path, init)), change: async (k, next) => { const to = next(its.get(k)); if (to === null) its.delete(k); else if (to !== undefined) its.set(k, to); } };
     const push = async () => { const notes = await decide(deps); seen.push(...notes.map((n) => `${clock(now)} ${name.split(" ")[0]}: ${n.title}`)); await noted(deps, notes); await say(deps); };
     const on = async () => (await site("/alerts", { method: "POST", headers: { "content-type": "application/json", "x-surface-reset": "alerts" }, body: JSON.stringify({ url, on: true, name }) })).json() as Promise<{ on: unknown }>;
     return { id, url, raw: await rawOf(box.publicKey), push, on };
@@ -61,7 +61,7 @@ test("from empty: each reminder names its event on each device, also while his s
   const boxes = () => link.calendar.devices(Object.fromEntries(his.map((d) => [d.id, d.raw])));
   // His days each 15 minutes, with no reminder settings once those can't be read.
   let events: DayEvent[] = [], settings = true, fed = 0;
-  const feed = () => { fed = now; const days: DaysAhead = { v: 1, made: iso(now), tz: "America/New_York", from: iso(now).slice(0, 10), to: "2027-02-05", read: { me: iso(now), family: iso(now), work: null, alerts: settings ? iso(now) : null }, events: events.filter((e) => e.s >= iso(now).slice(0, 10)).sort((x, y) => (x.s < y.s ? -1 : 1)).map(({ a, ...e }) => (settings ? { ...e, a } : e)), work: [] }; expect(link.calendar.take(JSON.stringify(days)).body).toBe('{"status":"ok"}'); };
+  const feed = () => { fed = now; const days: DaysAhead = { v: 1, made: iso(now), tz: "America/New_York", from: iso(now).slice(0, 10), to: "2027-02-05", read: { me: iso(now), family: iso(now), work: null, alerts: settings ? iso(now) : null }, events: events.filter((e) => e.s >= iso(now).slice(0, 10)).sort((x, y) => (x.s < y.s ? -1 : 1)).map(({ a, ...e }) => (settings ? { ...e, a } : e)), work: [] }; expect(link.calendar.take(JSON.stringify({ ...days, ...(settings ? { usual: 15 } : null) })).body).toBe('{"status":"ok"}'); };
   const until = async (to: number) => { while (now < to) { now += TICK_MS; if (alarm !== null && alarm <= now) { alarm = null; pushed = []; await store.alarm(); for (const d of his) if (pushed.includes(d.url) && !status[d.url]) await d.push(); } if (now - fed >= 15 * MIN) feed(); await link.reminders.tick(); await link.reminders.idle(); await link.calendar.send(); } };
   const from = async (to: number) => { seen.length = missed.length = 0; await until(to); return [[...seen], [...missed]]; };
 
@@ -76,7 +76,14 @@ test("from empty: each reminder names its event on each device, also while his s
   status[PC] = 503; events = [...events, ev("lesson", "10:30", 20)]; feed(); const [none, told] = await from(T("10:20")); expect([none, told.length, told[0]?.includes("10:30 AM")]).toEqual([[], 1, true]);
   // His settings can't be read for two days: what was known still comes, by its name. The clock jumps, as a quiet day would.
   delete status[PHONE]; delete status[PC]; settings = false; feed(); await until(T("10:30")); now = T("08:10", 7); feed(); expect(await from(T("08:26", 7))).toEqual([["07T08:20 Safari: Zebra walk, 8:30 AM", "07T08:20 Edge: Zebra walk, 8:30 AM"], []]);
+  // They still can't be, and the App restarts: the minutes read last are on disk, so each alert has its name and is confirmed.
+  settings = true; events = [ev("club", "09:00", 20, 7)]; feed(); await until(T("08:28", 7)); settings = false; start(); feed(); expect(await from(T("08:46", 7))).toEqual([["07T08:40 Safari: Zebra club, 9:00 AM", "07T08:40 Edge: Zebra club, 9:00 AM"], []]);
+  // Two new ones, their minutes not read yet: each goes by his usual 15, and by its own once those are.
+  settings = true; events = [ev("swim", "09:10", undefined, 7), ev("paint", "09:20", undefined, 7)]; feed(); await until(T("08:50", 7)); events[1].a = 10; feed(); expect(await from(T("09:16", 7))).toEqual([["07T08:55 Safari: Zebra swim, 9:10 AM", "07T08:55 Edge: Zebra swim, 9:10 AM", "07T09:10 Safari: Zebra paint, 9:20 AM", "07T09:10 Edge: Zebra paint, 9:20 AM"], []]);
+  // A device that remembers nothing and can't ask: words that are true of a reminder too, never a question's.
+  const pad = await device("Safari on iPad", "ef03".repeat(4), "https://web.push.apple.com/made-up-pad"); his.push(pad); boxes(); await pad.on(); dark.add(pad.id); events = [ev("choir", "09:40", 20, 7)]; feed();
+  expect(await from(T("09:26", 7))).toEqual([["07T09:20 Safari: Zebra choir, 9:40 AM", "07T09:20 Edge: Zebra choir, 9:40 AM", "07T09:20 Safari: Cain has something for you. Open to see."], []]); his.pop(); boxes(); status[pad.url] = 410;
   // The phone's address is no more: his page names it as stopped, with no question ever sent, and the PC goes on.
-  settings = true; status[PHONE] = 410; events = [ev("visit", "09:00", 20, 7)]; feed(); expect(await from(T("08:50", 7))).toEqual([["07T08:40 Edge: Zebra visit, 9:00 AM"], []]);
-  expect(await (await site("/alerts", { headers: { "x-alert-url": PHONE } })).json()).toMatchObject({ on: false, devices: 1, stopped: { "Safari on iPhone": expect.stringMatching(/^2027-01-07T13:40/) } });
+  settings = true; status[PHONE] = 410; events = [ev("visit", "10:00", 20, 7)]; feed(); expect(await from(T("09:50", 7))).toEqual([["07T09:40 Edge: Zebra visit, 10:00 AM"], []]);
+  expect(await (await site("/alerts", { headers: { "x-alert-url": PHONE } })).json()).toMatchObject({ on: false, devices: 1, stopped: { "Safari on iPhone": expect.stringMatching(/^2027-01-07T14:40/) } });
 }, 60_000);

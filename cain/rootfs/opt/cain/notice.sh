@@ -87,7 +87,7 @@
 # "reminders-stuck": they are on and can't be relied on, whatever the reason; link/reminders.ts):
 # once in each place, at night too, however often it is raised; cleared by the site's answer, "clear remindersoff".
 # "clear remindersset" with on, off or dry at its end ends only one that isn't of that switch: it says he changed it.
-# "remindermissed" (kind "reminder-missed": his phone hasn't confirmed a reminder; link/shown.ts) keeps no state: once to
+# "remindermissed" (kind "reminder-missed": no device of his confirmed a reminder; link/shown.ts) keeps no state: once to
 # both, and its caller says when again. The tick knows nothing of it.
 # Within a group a newer
 # alarm replaces the last.
@@ -386,8 +386,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Your site has had none ${2:-for over an hour}. Only the readings stop: the rest of your site goes on, and the earlier ones stay on it. You hear when they are back." ;;
     reminders-off) T="Reminders may still be on"
       M="Your site hasn't confirmed they're off yet, so some can still come. You hear when it has." ;;
-    reminder-missed) T="Your phone hasn't confirmed a reminder"
-      M="Look at your calendar${2:+ $2}. If this keeps happening, open your site on your phone." ;;
+    reminder-missed) T="None of your devices confirmed a reminder"
+      M="Look at your calendar${2:+ $2}. An alert that named no event may have been this one. If this keeps happening, open your site on your phone." ;;
     reminders-stuck) T="Your reminders can't be relied on right now"
       M="Look at your calendar. You hear when this is over." ;;
     site-answers) T="Answers from your site are waiting"

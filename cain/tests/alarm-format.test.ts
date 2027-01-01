@@ -776,8 +776,8 @@ test("reminders: a send that ran out of time (28) was taken by nobody: one uncon
 test("reminders: one his phone hasn't confirmed goes to both, at night too, each time it is asked; taken if either took it, and nothing of it is kept or logged", () => {
   for (const [bot, ha, code] of [["ok", true, 0], ["none", true, 0], ["ok", false, 0], ["none", false, 5]] as const) {
     const w = world({ bot, ha }); w.env.NOTICE_HOUR = "23"; const r = w.run("tell", "reminder-missed", "for 4:20 PM"); w.run("tick");
-    expect([bot, ha, r.exitCode, w.lines("bot"), w.lines("ha")]).toEqual([bot, ha, code, bot === "ok" ? ["push|**Your phone hasn't confirmed a reminder** Look at your calendar for 4:20 PM. If this keeps happening, open your site on your phone."] : [], ha ? ["on reminder-missed"] : []]);
+    expect([bot, ha, r.exitCode, w.lines("bot"), w.lines("ha")]).toEqual([bot, ha, code, bot === "ok" ? ["push|**None of your devices confirmed a reminder** Look at your calendar for 4:20 PM. An alert that named no event may have been this one. If this keeps happening, open your site on your phone."] : [], ha ? ["on reminder-missed"] : []]);
     expect([existsSync(join(w.d, "c1", "notice.d", "remindermissed")), /4:20/.test(`${r.stdout}${r.stderr}`)]).toEqual([false, false]);
   }
-  const w = world(); w.run("tell", "reminder-missed", ""); w.run("tell", "reminder-missed", ""); expect(w.lines("bot")).toEqual(Array(2).fill("push|**Your phone hasn't confirmed a reminder** Look at your calendar. If this keeps happening, open your site on your phone."));
+  const w = world(); w.run("tell", "reminder-missed", ""); w.run("tell", "reminder-missed", ""); expect(w.lines("bot")).toEqual(Array(2).fill("push|**None of your devices confirmed a reminder** Look at your calendar. An alert that named no event may have been this one. If this keeps happening, open your site on your phone."));
 }, 120_000);
