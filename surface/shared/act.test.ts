@@ -68,7 +68,7 @@ describe("the mark a step he did keeps", () => {
     for (const act of ["step", "take"] as const) {
       expect([mark(all, act), mark({ ...all, shows: "name" }, act), mark({ ...all, shows: undefined }, act)]).toEqual(["all", "name", undefined]);
       expect(mark({ ...all, cost: "40 zebras" }, act)).toBeUndefined();
-      expect(whoOf({ ...all, ...(actSet(all, { act }, EXAMPLES.today) as { set: object }).set } as Thing)).toBe("cain");
+      expect(whoOf({ ...all, ...(actSet(all, { act }, EXAMPLES.today) as { set: object }).set, mine: undefined } as Thing)).toBe("cain");
     }
   });
   test("a track that is no list is none: nothing throws, and nothing of it moves", () => {
