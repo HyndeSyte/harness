@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { CALENDAR } from "./calendar";
 import { fromBase64 } from "./canonical";
-import { asItCame, cleanLife, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, NO_WORDS, onlyKnownLife, openLife, sealLife, type Thing, type Step, THINGS_MAX } from "./life";
+import { asItCame, cleanLife, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, NO_WORDS, onlyKnownLife, lighter, openLife, sealLife, type Thing, type Step, THINGS_MAX, whoOf } from "./life";
 import { MAIL } from "./mail";
 import * as sealed from "./sealed";
 import { KEYS_MAX, makeBoxPair, rawOf } from "./talk";
@@ -118,6 +118,25 @@ describe("his things", () => {
       expect(got("wait", { who: "me", next: "Pick one", end: "done", ended: "2027-01-03" })).toEqual(["me", undefined, 0, []]);
       expect(cleanLife(put("zebra", { who: "me" })).odd).toEqual([]);
       expect(lifeProblem(cleanLife(put(on("me"), { who: "wait", whom: "the maker", next: "Pick one" })).list)).toBeNull();
+    });
+    test("a next step that is one already done counts as none, and is named, whoever has the one that is on", () => {
+      const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
+      const got = (step: Step["who"], over: object, next = "ask two builders.") => { const { list, left, odd } = cleanLife(put(on(step), { next, ...over })), t = list.things[0]!; expect([left, lifeProblem(list), cleanLife(list)]).toEqual([[], null, { list, left: [], odd: [] }]); return [t.who, t.whom, t.next, odd]; };
+      const old = "next: a step already done";
+      expect(got("wait", { who: "me" })).toEqual(["wait", undefined, undefined, [`things[0]: who: me, and its step that is on says wait, ${old}`]]);
+      expect(got("me", { who: "cain" })).toEqual(["me", undefined, "Pick one", [`things[0]: who: cain, and its step that is on says me, ${old}`]]);
+      for (const step of ["me", undefined] as const) expect(got(step, { who: "me" })).toEqual(["me", undefined, "Pick one", [`things[0]: ${old}`]]);
+      expect(got("wait", { who: "wait", whom: "the maker" })).toEqual(["wait", "the maker", undefined, [`things[0]: ${old}`]]);
+      for (const next of ["They build it", "Ask two builders again"]) expect(got("wait", { who: "me" }, next)).toEqual(["me", undefined, next, []]);   // another one, still to do
+      expect(whoOf({ who: "me", next: "Ask two builders", steps: on("wait") })).toBe("wait");
+      const ends = on("wait").slice(0, 2);
+      expect(whoOf({ who: "me", next: "Ask two builders", steps: ends })).toBe("me");
+      const all = track().map(({ on: _, ...s }) => ({ ...s, s: "done" as const })), last = (next: string, steps: unknown = all) => { const { list, left, odd } = cleanLife(put(steps, { who: "me", next })); expect(left).toEqual([]); return [list.things[0]!.who, list.things[0]!.next, odd]; };
+      expect(last("ask two builders.")).toEqual(["me", undefined, [`things[0]: ${old}`]]);   // every step done
+      expect(last("End it with them")).toEqual(["me", "End it with them", []]);
+      const twice = [...on("wait"), { t: "Ask two builders", s: "later" as const }];   // once more, and that time is still to come
+      expect(last("ask two builders.", twice)).toEqual(["me", "ask two builders.", []]);
+      expect(whoOf({ who: "me", next: "Ask two builders", steps: twice })).toBe("me");
     });
     test("the step that is on is his, with nothing written next: next takes that step's words, and only then", () => {
       const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
@@ -287,6 +306,29 @@ describe("the size", () => {
     expect(lifeProblem(out)).toBeNull();
     expect(out.more).toBe(300 - out.things.length);
     expect(lifeProblem({ ...out, things: [...out.things, long(999)] })).toStartWith("things: over");
+  });
+  test("the tracks' notes go first, then what has ended, then whole tracks, then the rest, each from the least pressing up, and no more than it takes", () => {
+    const Z = "\u{1F993}", kinds: Partial<Thing>[] = [{ when: "now", by: "2027-01-08" }, { when: "week" }, { when: "month" }, { when: "parked" }, { when: "now", end: "done", ended: "2027-01-02" }], least = [4, 3, 2, 1, 0];
+    const steps: Step[] = [..."ddnllll"].map((c) => ({ t: Z.repeat(20), s: ({ d: "done", n: "now", l: "later" } as const)[c as "d"], note: Z.repeat(30) }));
+    const size = (d: Life) => sealed.bodyBytes(d).length, tracks = (n: number) => kinds.map((o, i) => thing({ k: key(n + i), by: undefined, guess: undefined, ...o, steps }));
+    const fill = (room: number): Life => {   // five with a full track, and plain ones up to `room` under the limit, or over it
+      const d = life({ duties: [], more: 0, things: tracks(0) }), to = LIFE_BYTES_MAX - room, one = (about: string): Thing => ({ k: key(1000 + d.things.length), t: "zebra", a: "home", who: "me", when: "now", by: "2027-01-07", about });
+      const big = one(Z.repeat(160)), each = size({ ...d, things: [...d.things, big] }) - size(d);
+      for (let n = Math.ceil((to - 1900 - size(d)) / each); n > 0; n--) d.things.push(one(big.about!));
+      for (let i = 0; i < 9; i++) d.things.push(one("z"));
+      for (const t of d.things.slice(-9)) t.about = "z".repeat(1 + Math.min(159, to - size(d)));
+      expect([size(d), d.things.length < THINGS_MAX]).toEqual([to, true]);
+      return d;
+    };
+    const how = (d: Life) => { const out = fitLife(d); expect([lifeProblem(out), out.things.length]).toEqual([null, d.things.length - out.more]); return [out.more, ...d.things.slice(0, 5).map((x) => out.things.find((t) => t.k === x.k)).map((t) => (!t ? "gone" : !t.steps ? "none" : t.steps.some((s) => s.note) ? "whole" : "bare"))]; };
+    const [notes, rest] = [size(life({ things: tracks(0) })) - size(life({ things: tracks(0).map((t) => lighter(t)[0]!) })), size(life({ things: tracks(0).map((t) => lighter(t)[0]!) })) - size(life({ things: tracks(0).map((t) => lighter(t)[1]!) }))].map((n) => n! / 5) as [number, number];
+    const lean = tracks(0).map((t) => lighter(t)[0]!), ended = size(life({ things: lean })) - size(life({ things: lean.slice(0, 4) })), all = 5 * notes + ended;
+    const want = (bare: number, none: number, gone: number) => [gone, ...kinds.map((_, i) => (least.indexOf(i) < gone ? "gone" : least.indexOf(i) < none ? "none" : least.indexOf(i) < bare ? "bare" : "whole"))];
+    expect(how(fill(0))).toEqual(want(0, 0, 0));
+    // The one that has ended goes before the track of any that hasn't.
+    for (const [over, bare, none, gone] of [[1, 1, 0, 0], [notes, 1, 0, 0], [notes + 1, 2, 0, 0], [5 * notes, 5, 0, 0], [5 * notes + 1, 5, 0, 1], [all, 5, 0, 1], [all + 1, 5, 2, 1], [all + rest + 1, 5, 3, 1], [all + 4 * rest, 5, 5, 1], [all + 4 * rest + 1, 5, 5, 2]] as const) expect(how(fill(-over))).toEqual(want(bare, none, gone));
+    const many = life({ duties: [], things: [...tracks(0), ...Array.from({ length: THINGS_MAX - 4 }, (_, i): Thing => ({ k: key(100 + i), t: "zebra", a: "home", who: "me", when: "now", by: "2027-01-07" }))] }), out = fitLife(many);
+    expect([out.things.length, out.things.slice(0, 4)]).toEqual([THINGS_MAX, many.things.slice(0, 4)]);   // one too many costs no track
   });
   test("a list exactly as long as fits loses nothing, whatever its count", () => {
     const d = life({ more: 7, things: Array.from({ length: 100 }, (_, i) => long(i)) }), room = () => LIFE_BYTES_MAX - sealed.bodyBytes(d).length;

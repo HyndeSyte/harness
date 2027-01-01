@@ -37,8 +37,8 @@ test("what an act does to a thing, or why it can't", () => {
 });
 
 test("two lines say the same only word for word: case, punctuation and spaces aside, and never two with no word", () => {
-  for (const [a, b] of [["Call the maker", "call the maker."], ["Call  the maker", "\u201CCall the maker!\u201D"], ["The maker's price", "The maker\u2019s price"], ["Pick-up day", "Pick up day"]]) expect(saysSame(a, b)).toBe(true);
-  for (const [a, b] of [["Choose a day", "Choose a day and book it"], ["Call the maker", "Call a maker"], ["Pay 4", "Pay 40"], ["Pay $4", "Pay 4"], ["", ""], ["?", "!"], [undefined, undefined], ["Call", undefined]]) expect(saysSame(a, b)).toBe(false);
+  for (const [a, b] of [["Call the maker", "call the maker."], ["Call  the maker", "\u201CCall the maker!\u201D"], ["The maker's price", "The maker\u2019s price"], ["Pick-up day", "Pick up day"], ["Pay 4", "Pay 4."], ["Pay (10%)", "pay 10%!"], ["- Pay 4,000", "Pay 4,000"], ["Cut .5 m", "cut (.5) m."], ["Meet at No.5", "Meet at no 5"], ["Wait... 5 days", "Wait 5 days"], ["Wait ...5 days", "Wait 5 days"]]) expect(saysSame(a, b)).toBe(true);
+  for (const [a, b] of [["Choose a day", "Choose a day and book it"], ["Call the maker", "Call a maker"], ["Pay 4", "Pay 40"], ["Pay $4", "Pay 4"], ["Pay 10%", "Pay 10"], ["Pay 1.5", "Pay 15"], ["Pay 1.5", "Pay 1 5"], ["Pay 4,000", "Pay 4 000"], ["Cut it at 5'10", "Cut it at 510"], ["Set it to -5", "Set it to 5"], ["Meet at 10:30", "Meet at 10 30"], ["Measure .5 m", "Measure 5 m"], ["Pay $.5", "Pay $5"], ["Set it to -.5", "Set it to .5"], ["", ""], ["?", "!"], [undefined, undefined], ["Call", undefined]]) expect(saysSame(a, b)).toBe(false);
 });
 
 test("a thing after any of them, a step or a pick among them, is one the page takes", () => {

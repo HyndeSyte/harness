@@ -175,6 +175,6 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
     if (!what) return;
     this.log(what);
     this.d.tell?.([gone && `His site shows his open things without some parts that ${LIFE_FILE} in the record has wrong (${gone}).`,
-      two && `Whose move it is goes by the step that is on, and ${LIFE_FILE} in the record says someone else on the thing itself (${two}).`, RIGHT].filter(Boolean).join(" "));
+      two && `Whose move it is goes by the step that is on, and ${LIFE_FILE} in the record says otherwise on the thing itself (${two}).`, RIGHT].filter(Boolean).join(" "));
   }
 }
