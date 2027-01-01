@@ -25,6 +25,27 @@ if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
     dispatchEvent: () => false,
   });
 }
+// jsdom lays nothing out: every line is in view with nothing over it, but for what a test says is out of view (globalThis.mockAway) or
+// has something over it (mockOver). mockScroll: what is in view has changed.
+if (typeof window !== "undefined") {
+  const lines: Element[] = [], eyes = new Set<() => void>();
+  window.IntersectionObserver = class {
+    private of: (() => void)[] = [];
+    constructor(private tell: (es: { intersectionRatio: number }[]) => void) {}
+    observe(el: Element) {
+      const top = lines.push(el), look = () => this.tell([{ intersectionRatio: (g.mockAway as ((e: Element) => boolean) | undefined)?.(el) ? 0 : 1 }]);
+      el.getBoundingClientRect = () => ({ left: 0, top, width: 0, height: 0 }) as DOMRect;
+      this.of.push(look);
+      eyes.add(look);
+      look();
+    }
+    disconnect() {
+      this.of.forEach((f) => eyes.delete(f));
+    }
+  } as never;
+  document.elementFromPoint = (_x, y) => ((g.mockOver as ((e: Element) => boolean) | undefined)?.(lines[y - 1]) ? document.body : lines[y - 1]);
+  g.mockScroll = () => eyes.forEach((f) => f());
+}
 
 jest.mock("react-native-reanimated", () => require("react-native-reanimated/mock"));
 jest.mock("@react-native-community/netinfo", () => require("@react-native-community/netinfo/jest/netinfo-mock.js"));

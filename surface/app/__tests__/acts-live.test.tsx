@@ -5,7 +5,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import type { Life } from "../../shared/life";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { ACT_KEY, type ActDeps, forgetActs } from "../src/act-keep";
-import { FAILED, NOT_TAKEN } from "../src/act-say";
+import { FAILED } from "../src/act-say";
 import { type Acts, ACTS_OFF, ActsContext, useActs, useActsLive } from "../src/acts";
 import { TapBar } from "../src/components/Acts";
 import { Button } from "../src/components/Page";
@@ -62,7 +62,7 @@ const word = (state: "applied" | "refused", why: string | null = null) => act(as
 beforeEach(() => ((nonces = []), (away = false), (bar = false), (drawn = []), localStorage.clear()));
 afterEach(() => (jest.restoreAllMocks(), cleanup(), act(shut)));
 
-// A refusal he hasn't seen is kept (act-keep.ts) until the page says he has (useDrew): neither does anything without the other.
+// A refusal he hasn't seen is kept (act-keep.ts) until the page says he has (useSeen): neither does anything without the other.
 test("turned down while the page is hidden: a day and more later it is there when he looks, and ten minutes after that it goes", async () => {
   bar = true;
   const t = await open();
@@ -79,24 +79,10 @@ test("turned down while the page is hidden: a day and more later it is there whe
   look.mockReturnValue("visible");
   await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
   await waitFor(() => expect(acts.all[0].shown).toBe(from + 11 * 60_000));
-  expect(says()).toBe("Fix the gate: Not done. It changed, or you didn't have all of it here. Look again, or tell Cain.");
+  expect(says()).toBe("Fix the gate: Not done. It changed since you saw it.");
   await at(20);
   expect(says()).toMatch(/Not done/);
   await at(22);
-  expect(says()).toBe("");
-}, 20_000);
-test("a button pressed after the lock shut says it wasn't taken, names nothing, and that goes in a minute", async () => {
-  bar = true;
-  const t = await open(list({ things: [thing("b")] } as Partial<Life>));
-  await waitFor(() => expect(acts.on).toBe(true));
-  await act(async () => void (await unlock(async () => true)));
-  const button = screen.getByTestId("go-b"), says = () => screen.getByTestId("tap-bar-line").textContent;
-  act(shut);
-  await act(async () => (fireEvent.click(button), await new Promise((f) => setTimeout(f, 50))));
-  expect([says(), acts.all, nonces, /fence/.test(document.body.textContent!)]).toEqual([NOT_TAKEN, [], [], false]);
-  const from = Date.now();
-  jest.spyOn(Date, "now").mockReturnValue(from + 61_000);
-  await t.again(t.sender, new Date(from + 61_000));
   expect(says()).toBe("");
 }, 20_000);
 test("turned down on a thing that was held back and is whole since: nothing of the old words while the lock is shut", async () => {

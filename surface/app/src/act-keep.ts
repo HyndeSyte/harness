@@ -12,11 +12,11 @@
 //   once home has it, it is undone.
 // - He is told it was refused only on a word of home's that speaks for every copy that may have gone. Otherwise he is told
 //   that it isn't known (NO_WORD). A word that it went through counts whenever it comes.
-// - A no, or that it was given up, is kept until a page he can see has drawn its line (drew), and the time it stays counts
-//   from the first such page, on every tab. When the word was read has no say in it, and nor has a hidden page. An unseen one
-//   goes sooner only when a later tap on the same thing went through or was seen, or as the oldest of more than UNSEEN_MAX: the
-//   pages say how many there are.
-// - That it was drawn is written by itself (SHOWN_KEY), so drawing a line never writes over how a tap ended.
+// - A no, or that it was given up, is kept until its own line, by name, stood where he could see it (drew), and the time it
+//   stays counts from the first time it did, on every tab. Nothing else makes it seen. An unseen one goes sooner only as the
+//   oldest of more than UNSEEN_MAX: the pages say how many there are.
+// - That it was seen is written by itself (SHOWN_KEY), so seeing a line never writes over how a tap ended.
+// - Nothing is dropped here but as it was read: one that another tab wrote since stays.
 // - A record is its device's own, by its name. Another device's is never opened or changed. One that can't be read is left
 //   as it is, and one of this device's is counted (`trouble`). Any of them goes only once it was written so long ago that
 //   its own device would have let go of it, but for a no that nobody saw (DEAD_MS).
@@ -38,7 +38,7 @@ import type { AnswerResult } from "../../shared/v6";
 import { plusDays } from "./calendar";
 
 export const ACT_KEY = "cain-act:"; // then the device, then the tap
-export const SHOWN_KEY = "cain-act-shown:"; // then the same: when the line of its no was first drawn where he could see it
+export const SHOWN_KEY = "cain-act-shown:"; // then the same: when he first saw the line of its no
 export const GONE_KEY = "cain-acts-gone:"; // then a device removed in this browser
 const LOCK = "cain-acts";
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -106,7 +106,7 @@ const isKept = (o: unknown): o is Kept =>
   isPlainObject(o) && typeof o.at === "number" && isPlainObject(o.on) && isPlainObject(o.thing) && Array.isArray(o.sends) && typeof o.next === "number" && typeof o.n === "number" && typeof o.set === "number" && ["waiting", "applied", "refused"].includes(String(o.state)) && actProblem(o.act) === null;
 
 export class ActKeep {
-  private seen = new Map<string, { raw: string; rec: Kept }>();
+  private seen = new Map<string, { raw: string; rec: Kept; old?: number }>(); // old: when it was seen, in a record that still held that itself
   private all: readonly Kept[] = [];
   private busy = new Set<string>(); // things with a tap being written, this instant
   private turn: Promise<unknown> = Promise.resolve();
@@ -163,31 +163,33 @@ export class ActKeep {
     for (const name of namesOf(ls)) {
       const raw = ls.getItem(name), id = name.slice(mine.length), own = name.startsWith(mine);
       if (raw === null) continue;
-      let rec = own && this.seen.get(id)?.raw === raw ? this.seen.get(id)!.rec : null;
+      const had = own ? this.seen.get(id) : undefined;
+      let rec = had?.raw === raw ? had.rec : null, old = had?.old;
       if (!rec) {
         const box = jsonOf(enc.encode(raw)) as { w?: unknown; iv?: unknown; ct?: unknown } | null;
         const body = own && typeof box?.iv === "string" && typeof box.ct === "string" ? jsonOf(await openWith(await this.key(), box.iv, box.ct, enc.encode(name)).catch(() => null)) : null;
         rec = isKept(body) ? { ...body, id } : null;
         if (!rec) {
-          if (typeof box?.w === "number" && now() - box.w > DEAD_MS) ls.removeItem(name);
+          if (typeof box?.w === "number" && now() - box.w > DEAD_MS) this.still(name, raw) && ls.removeItem(name);
           else if (own) unread.push(name);
           continue;
         }
         this.mark(id, null); // written since, by another tab
+        old = rec.shown;
       }
-      const shown = Number(ls.getItem(this.shownAs(id))) || this.drawn.get(id);
+      // A time still to come is from a clock that was ahead: what this tab knows itself counts before it.
+      const mark = Number(ls.getItem(this.shownAs(id))), shown = mark > 0 && mark <= now() ? mark : (this.drawn.get(id) ?? old);
       if (shown !== rec.shown) rec = { ...rec, shown };
-      // Past the time it can be undone, or a day after he could see that it was refused.
+      this.seen.set(id, { raw, rec, old });
+      // Past the time it can be undone, or a day after he saw that it was refused.
       if (rec.state === "refused" ? rec.shown !== undefined && now() - rec.shown > REFUSED_FOR_MS : rec.state === "applied" && now() - (rec.heard ?? rec.at) > UNDO_DAYS * DAY) {
-        this.drop(rec);
+        this.drop(rec, raw);
         continue;
       }
-      this.seen.set(id, { raw, rec });
       out.push(rec);
     }
-    const unseen = out.filter((r) => r.state === "refused" && r.shown === undefined).sort((a, b) => b.n - a.n);
-    const old = unseen.filter((r, i) => i >= UNSEEN_MAX || out.some((x) => x.thing.k === r.thing.k && x.n > r.n && (x.state === "applied" || x.shown !== undefined)));
-    for (const r of old) this.drop(r), out.splice(out.indexOf(r), 1);
+    const unseen = out.filter((r) => isUnseen(r, now())).sort((a, b) => b.n - a.n);
+    for (const r of unseen.slice(UNSEEN_MAX)) if (this.drop(r, this.seen.get(r.id)?.raw)) out.splice(out.indexOf(r), 1);
     for (const id of [...this.failed.keys()]) if (!out.some((r) => r.id === id)) this.mark(id, null);
     this.tell({ unread });
     return out;
@@ -208,11 +210,15 @@ export class ActKeep {
     if (ok) this.seen.set(rec.id, { raw, rec });
     return ok;
   }
-  private drop(rec: Kept) {
+  private still = (name: string, raw: string) => this.d.ls?.getItem(name) === raw;
+  // `raw`: only if it is still written as it was read. Reading takes time, and where the browser has no lock another tab writes then.
+  private drop(rec: Kept, raw?: string): boolean {
+    if (raw !== undefined && !this.still(this.name(rec.id), raw)) return false;
     for (const name of [this.name(rec.id), this.shownAs(rec.id)]) this.d.ls?.removeItem(name);
     this.seen.delete(rec.id);
     this.drawn.delete(rec.id);
     this.mark(rec.id, null);
+    return true;
   }
   // One at a time over every tab, each over what is written now. A browser without the lock still has one page's turns, and
   // home, which takes a thing only as it was shown.
@@ -254,8 +260,6 @@ export class ActKeep {
       this.busy.delete(thing.k);
     }
   }
-  /** Whether one on it is on its way, or is being written down: a second press of the same button is no press that was missed. */
-  taking = (k: string): boolean => this.busy.has(k) || this.all.some((r) => r.thing.k === k && r.state === "waiting");
   private blocks(all: readonly Kept[], on: ActOn, thing: Thing): boolean {
     const of = all.filter((r) => r.thing.k === thing.k);
     if (of.some((r) => r.state === "waiting")) return true;
@@ -282,18 +286,19 @@ export class ActKeep {
     return r?.done ? this.tap({ act: "undo", undoes: r.done }, thing ?? r.thing) : Promise.resolve("waits");
   }
 
-  /** A page he can see has drawn the line of this one. Only the first time counts, and only of a no. */
+  /** He could see the line of this one, by name. Only the first time counts, and only of a no. */
   async drew(id: string): Promise<void> {
     const now = this.d.now();
     if (this.gone() || !this.all.some((r) => r.id === id && isUnseen(r, now))) return;
     this.drawn.set(id, now);
-    try {
-      const had = Number(this.d.ls?.getItem(this.shownAs(id))); // another tab may have been first
-      if (!(had > 0 && had <= now)) this.d.ls?.setItem(this.shownAs(id), String(now));
-    } catch {
-      // Full: it counts here, and is said again on a page opened later.
-    }
-    await this.look();
+    await this.locked(async (all) => {
+      try {
+        const had = Number(this.d.ls?.getItem(this.shownAs(id))); // another tab may have been first
+        if (all.some((r) => r.id === id) && !(had > 0 && had <= now)) this.d.ls?.setItem(this.shownAs(id), String(now));
+      } catch {
+        // Full: it counts here, and is said again on a page opened later.
+      }
+    });
   }
 
   /** When something is next due, or null when nothing waits. */
@@ -411,7 +416,7 @@ const speaksFor = (why: string | null, x: Kept["sends"][number], s: Kept["sends"
 const mayHaveGone = (r: Kept) => r.sends.length > 0;
 /** It was sent as often as can be followed, and none has its word yet: it waits, and nothing more goes. */
 export const atCap = (r: Kept) => r.state === "waiting" && r.sends.length >= SENDS_MAX;
-/** A no whose line nobody has seen. One drawn at a time still to come was drawn before the clock was set back: it is said again. */
+/** A no whose line nobody has seen. One seen at a time still to come was seen before the clock was set back: it is said again. */
 export const isUnseen = (r: Kept, now: number) => r.state === "refused" && (r.shown === undefined || r.shown > now);
 const isOver = (r: Kept, now: number) => r.state === "waiting" && now - r.at >= WAIT_MS;
 // A clock set back would leave it waiting for a time that is hours off: it is due.

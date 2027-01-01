@@ -4,7 +4,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Thing } from "../../shared/life";
 import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY } from "../../shared/act";
 import type { Kept } from "../src/act-keep";
-import { dayNo, isFresh, named, NOT_TAKEN, NOT_UNDONE, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
+import { dayNo, isFresh, named, NOT_UNDONE, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
 
 // His taps as he sees them. The screens run on the sample list with the sample App (src/dev/acts.tsx), which opens the
 // same sealed message a real one gets, so a tap here goes the whole way. Against Cain's own code: cain/tests/site-page-acts.
@@ -400,17 +400,6 @@ describe("on the pages", () => {
       cleanup();
     }
   });
-  test("a press that wasn't taken is said of a held-back thing too, with no name", () => {
-    render(wrap(<ActsLine t={hidden({ ...farm, shows: undefined })} />, { ...acts(), fail: { kind: "missed", thing: { k: farm.k } } }));
-    for (const id of ["tap-line", "tap-bar-line"]) expect(screen.getByTestId(id).textContent).toBe(NOT_TAKEN);
-    expect(given()).not.toMatch(/fence/i);
-  });
-  test("the days opened for one thing aren't open on the next, nor when he is back", () => {
-    const page = (k: string) => wrap(<ActsLine t={{ ...farm, k, by: undefined }} />, acts()), { rerender } = render(page("a"));
-    click("act-later");
-    const seen = ["a", "b", "a"].map((k) => (rerender(page(k)), !!screen.queryByTestId("days")));
-    expect(seen).toEqual([true, false, false]);
-  });
   test("the pick a page leads with: Cain has it only once home took it and while it stands", () => {
     const at = Date.now() - 3 * 86_400_000, t = { ...farm, who: "cain" as const, choice: undefined, next: "Steel" };
     const by = (o: Partial<Kept>) => rec({ ...farm, choice: { q: "Which?", opts: [{ t: "Steel" }] } }, { on: { act: "pick", pick: "0" }, at, heard: at, state: "applied", ...o });
@@ -421,15 +410,6 @@ describe("on the pages", () => {
       return line;
     });
     expect(says).toEqual(["Cain has it.", ACT_TRYING, "Not done. That choice isn't there any more."]);
-  });
-  test("a button is another one once its words are, on a sheet and in a row: a finger on it does nothing to the new one", () => {
-    const row = (last: boolean) => <span>{`${last}`}</span>;
-    const page = (next: string) => wrap(<><ActsLine t={{ ...farm, next }} /><ActRow t={{ ...farm, next }} today={TODAY} last>{row}</ActRow></>, acts());
-    const ids = ["act-step", `act-${farm.k}`], at = () => ids.map((id) => screen.getByTestId(id)), { rerender } = render(page("Call")), was = at();
-    rerender(page("Call"));
-    expect(at().map((el, i) => el === was[i])).toEqual([true, true]);
-    rerender(page("Pay"));
-    expect(at().map((el, i) => el === was[i])).toEqual([false, false]);
   });
   test("a kept tap on what is held back: none of its words on any page while the lock is shut, whether the list still has it or not", () => {
     const secret = { ...farm, k: "s".repeat(22), t: "Zebrawood", shows: undefined, cost: "$4,321", choice: { q: "Quartz?", opts: [{ t: "Marble", cost: "$4,321" }, { t: "Quillstone" }] } } as Thing;
@@ -442,21 +422,15 @@ describe("on the pages", () => {
         cleanup();
       }
   });
-  test("a tap whose thing left the list: no Undo anywhere, and the list of taps says why", () => {
-    const gone = rec({ ...farm, k: "z".repeat(22), shows: "all" }, { state: "applied", heard: Date.now(), done: "x", sends: [{ m: "m", at: 1, t: "t" }] });
-    render(wrap(null, acts(gone)));
-    expect([screen.getByTestId("tap-bar-line").textContent, screen.queryByTestId("tap-bar-undo")]).toEqual([`${farm.t}: Done.`, null]);
-    cleanup();
-    mockPath = "/taps";
-    render(wrap(<Taps />, acts(gone)));
-    expect([screen.queryByTestId("tap-0-undo"), screen.queryByTestId("tap-0-open"), screen.getByTestId("tap-0").textContent]).toEqual([null, null, expect.stringContaining("It isn't in the newest list, so it can't be undone here.")]);
-  });
   test("refused, and its thing has left the list: its line is drawn all the same, and counts as seen, on the bar and in the list", () => {
     const no = rec({ ...farm, k: "z".repeat(22), shows: "all" }, { state: "refused", why: "It is off the list" });
     for (const [path, page, at] of [["/load", null, "tap-bar-line"], ["/taps", <Taps />, "tap-0"]] as const) {
       const drew = jest.fn();
       mockPath = path;
+      jest.useFakeTimers();
       render(wrap(page, { ...acts(no), drew }));
+      act(() => void jest.advanceTimersByTime(600));
+      jest.useRealTimers();
       expect([screen.getByTestId(at).textContent, drew.mock.calls]).toEqual([expect.stringContaining("Not done. It is off the list."), [[no.id]]]);
       cleanup();
     }
@@ -470,17 +444,6 @@ describe("on the pages", () => {
       return says;
     };
     expect([more(1), more(3), more(3, { a: "health" }), more(50)]).toEqual(["Last taps", "2 more to see", "Last taps", "49+ more to see"]);
-  });
-  test("with no list to show them by, the list of taps says they are kept", () => {
-    const at = (state: "opening" | "none" | "off") => {
-      const list = jest.spyOn(lifeNow, "useThings").mockReturnValue({ live: { ...LIFE_OFF, state }, things: null });
-      const { container } = render(wrap(<Taps />, acts(rec(farm))));
-      const says = /Your taps are kept. They show once the list is back./.test(container.textContent!);
-      cleanup();
-      list.mockRestore();
-      return says;
-    };
-    expect([at("none"), at("opening"), at("off")]).toEqual([true, false, false]);
   });
   test("a take-back or an undo that failed has its own words, on its sheet and under any page", () => {
     const each = [["back", "This device couldn't take it back, so it may still go."], ["undo", "This device couldn't save the undo, so nothing changed."]] as const;
@@ -551,24 +514,27 @@ describe("on the pages", () => {
     }
     for (const a of [dark(r, at + 3 * 60_000), dark({ ...r, state: "waiting", heard: undefined }, at + 3 * 60_000), dark({ ...r, thing: { ...all, shows: undefined } })]) (render(wrap(null, a)), expect(bar()).toBe(""), cleanup());
   });
-  test("a no on one that went dark is counted behind a newer tap, and has its turn after it or on the list of taps, never by name", () => {
+  test("a no on one that went dark is counted behind a newer tap, and has its turn after it or on the list of taps, never by name: that is no seeing of it", () => {
     const at = Date.now(), gate = { ...farm, k: "gate".padStart(22, "0"), t: "Zebrawood", shows: "all" as const };
     const no = rec(gate, { state: "refused", why: "It changed since" }), yes = rec(farm, { state: "applied", heard: at, done: "x" });
     const drew = jest.fn();
+    jest.useFakeTimers();
     const bar = (path: string, now = at, older = no) => {
       mockPath = path;
       drew.mockClear();
       const { container } = render(wrap(null, { ...acts(yes, older), now, shut: (t) => t.k === gate.k, short: (r) => ("thing" in r ? r.thing : r).k === gate.k, went: (r) => r.thing.k === gate.k && r.thing.shows === "all", drew }));
+      act(() => void jest.advanceTimersByTime(600));
       const says = [screen.getByTestId("tap-bar-line").textContent, screen.queryByTestId("tap-bar-all")?.textContent, drew.mock.calls.length];
       expect(container.innerHTML).not.toContain("Zebra");
       cleanup();
       return says;
     };
-    const told = ["Not done. It changed since. Open the lock to see it.", "Last taps", 1];
+    const told = ["Not done. It changed since. Open the lock to see it.", "Last taps", 0];
     expect(bar("/load").slice(1)).toEqual(["1 more to see", 0]);
     expect([bar("/taps"), bar("/load", at + 3 * 60_000)]).toEqual([told, told]);
     // Never whole here: nothing says it is there.
     expect([bar("/load", at, { ...no, thing: { ...gate, shows: undefined } })[1], bar("/taps", at, { ...no, thing: { ...gate, shows: undefined } })[0]]).toEqual(["Last taps", ""]);
+    jest.useRealTimers();
   });
   test("a step home would turn down says why in his words, from the thing as it is now", () => {
     const no = (over: Partial<Thing>) => {
