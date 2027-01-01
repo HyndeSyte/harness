@@ -3,7 +3,7 @@
 // waits on, then Cain's folded into one line. While health is locked its row is its name and a lock, with nothing counted.
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import { asideLine, byTime, dutiesHead, dutiesLine, hasBack, laneFolds, laneSpoken, nearLine, thingLine, type Lane, type One } from "../life";
+import { asideLine, byTime, dutiesHead, dutiesLine, hasBack, inLine, laneFolds, laneSpoken, nearLine, thingLine, type Lane, type One } from "../life";
 import { thin, useLook, type AreaId } from "../look";
 import { isLocked, useLock } from "../lock";
 import type { Mark } from "../part";
@@ -76,7 +76,7 @@ function FullRow({ lane, today, onThing, onPart }: RowOf) {
         <Dot a={lane.a} />
         <Say as="strong">{lane.name}</Say>
         <Say as="quiet" color={look.mute} style={styles.near}>
-          {near ? `${lane.near!.t}, ${near[0].toLowerCase()}${near.slice(1)}` : blocks.length ? "" : lane.aside.length ? `${lane.aside.length} set aside` : "Nothing open"}
+          {near ? `${lane.near!.t}, ${inLine(near)}` : blocks.length ? "" : lane.aside.length ? `${lane.aside.length} set aside` : "Nothing open"}
         </Say>
       </View>
       {strip ? (

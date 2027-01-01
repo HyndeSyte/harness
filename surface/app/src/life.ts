@@ -208,6 +208,8 @@ export function nearLine({ near }: Lane, today: string): string | null {
   const day = near && nextDay(near, today);
   return !day ? null : day === safeDay(near) ? safeLine(near, day, today) : dueLine(near, today)!.replace(". Still open.", "");
 }
+// The same after a name and a comma. A weekday or a month keeps its capital.
+export const inLine = (s: string) => s.replace(/^(Due|Decide|Was|The|Around|Today|Tomorrow|Yesterday)\b/, (w) => w.toLowerCase());
 // A row as a screen reader says it, in one go. Of money it says how many, never which or when.
 export function laneSpoken(l: Lane, today: string): string {
   const near = isPrivate(l.a) ? null : nearLine(l, today);
@@ -217,7 +219,7 @@ export function laneSpoken(l: Lane, today: string): string {
     l.cain.length ? `Cain is moving ${word(l.cain.length)}` : null,
     l.aside.length ? `${word(l.aside.length)} set aside` : null,
   ].filter(Boolean);
-  return [l.name, parts.length ? Cap(parts.join(", ")) : "Nothing open", near && `${l.near!.t}, ${near[0].toLowerCase()}${near.slice(1)}`, l.a === "work" && "Busy hours only", dutiesLine(l)]
+  return [l.name, parts.length ? Cap(parts.join(", ")) : "Nothing open", near && `${l.near!.t}, ${inLine(near)}`, l.a === "work" && "Busy hours only", dutiesLine(l)]
     .filter(Boolean)
     .join(". ");
 }

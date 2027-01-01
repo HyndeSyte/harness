@@ -249,7 +249,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   const odd = misfits(list, held, today, now, dayHere, own);
   const row = (key: string, t: One, line: string, under?: string | null) => <OpenRow key={key} name={t.t} line={line} under={under} onPress={() => goThing(t)} testID={key} />;
   // One that is locked is its name and its day. That it is locked is said once, under them all, with the button.
-  const who = (t: One) => (t.cut === "shut" ? null : [t.who === "me" ? "Yours" : t.who === "cain" ? "Cain has it" : `With ${t.whom ?? "someone else"}`, restLine(t)].filter(Boolean).join(". "));
+  const who = (t: One) => (t.cut === "shut" ? null : [t.who === "me" ? "Yours" : t.who === "cain" ? "Cain has it" : `Waiting on ${t.whom ?? "someone else"}`, restLine(t)].filter(Boolean).join(". "));
   const lastRow = (l: LastDay, i: number) => {
     const [day, shut] = [onDay(l.day, today), l.t.cut === "shut"];
     return row(`last-${i}`, l.t, day, l.choose && !shut ? `To decide by then${l.end ? `, and done by ${onDay(l.end, today)}` : ""}` : who(l.t));
