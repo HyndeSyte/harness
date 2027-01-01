@@ -1,9 +1,17 @@
 """When a device of his stops being able to change his calendar from his site. site_taps.py and site_words.py say who may
 tap; this file says when that ends: his "Remove this device" under a line in Discord, or a pause once a device made LIMIT
 changes WITHIN an hour, which only his "Go on" in Discord ends. An answer to an invitation counts as a change: each one can
-send a mail. Both are read before a change starts and again right before each of its writes (calendar_change).
+send a mail. Both are read before a change starts. Right before each of its writes only a removal is read again (gone).
 An ordinary press from his site counts like a signed tap (site_press.py keeps whose it was, and counts it when he presses).
 A tap of his in Discord never comes from a device and is never held up here.
+
+Always true:
+- What can't be read counts as not allowed: a change whose approval was used up by a site tap is written only when the App
+  can read which device's. Only an approval used up outside the range of his site's ids is his tap in Discord.
+- A removal holds from the moment his tap is in (Guard.tapped), is never undone by anything else (site_words.Devices._move),
+  and is finished after a stop ("closing").
+- A change that began is never stopped by a pause. A removal between two of its writes puts the first back, and he is told.
+- A button whose tap can't be found is never taken for his tap in Discord.
 
 In the ledger's meta, so a restart forgets nothing:
 - site_change_by:<proposal> = {"device", "press", "label", "counts"}: the site tap that took a card, kept in the write
@@ -20,9 +28,9 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from . import effects, handover, scrub, site_words
-from .cain_relay import LinkError
+from .cain_relay import LinkError, device_id
 from .discord_api import DiscordError, components
-from .ledger import iso
+from .ledger import LedgerError, iso
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +41,12 @@ AGAIN = timedelta(minutes=1)               # before a message Discord didn't tak
 REMIND = timedelta(days=1)                 # a paused device that tries again after this long: he is asked again
 OFF, ON = "k:dev:off:", "k:dev:on:"
 REMOVE_LABEL, GO_ON_LABEL = "Remove this device", "Go on"
+
+# States of a change that say nothing of it is on his calendar. Any other counts for a pause, a new one too (written).
+NOTHING_LANDED = frozenset(("refused", "failed", "not_landed", "stale", "changed", "gone", "exists", "fence_refused",
+                            "whole_series", "rule_changed", "auth", "mismatch", "no_credentials", "no_key", "denied"))
+UNDER_WAY = ("sending", "settling", "unverified")      # these count however old they are
+RECENT = "(value>? OR value NOT GLOB '2[0-9][0-9][0-9]-*')"   # one with no time to read counts
 
 # Each follows "because", and a full stop follows it.
 REMOVED = "it came from a device that may not change your calendar any more"
@@ -72,41 +86,62 @@ def mark(ledger, proposal: str, tap, press: int, db) -> None:
 NOBODY = {"device": "", "label": None}     # what can't be read: a device that counts for nothing
 
 
-def _by(ledger, proposal: str) -> dict:
-    """The site tap or press that took this change, or {}: his tap in Discord, or none."""
+def _outside(press) -> bool:
+    """Whether that is surely not a press from his site: a number outside the range his site's ids are in."""
+    try:
+        return not handover.SITE_ID_MIN <= int(press) < handover.SITE_ID_MAX
+    except (TypeError, ValueError):
+        return False
+
+
+def _by(ledger, proposal: str, over=()) -> dict:
+    """The site tap or press that took this change, or {}: his tap in Discord, or none. `over`: changes asked already."""
     by = _json(ledger, f"site_change_by:{proposal}")
-    if by == {}:
-        return NOBODY
-    took = [r[0] for r in ledger.db.execute("SELECT consumed_update_id FROM approvals WHERE proposal_id=? AND "
-                                            "consumed_update_id IS NOT NULL", (proposal,)).fetchall()]
-    if by and by.get("press") in took:
+    cards = {r[0] for r in ledger.db.execute("SELECT consumed_update_id FROM approvals WHERE proposal_id=? AND "
+                                             "consumed_update_id IS NOT NULL", (proposal,)).fetchall()}
+    here = {c for c in cards if not _outside(c)}
+    if by and by.get("press") in here and device_id(by.get("device")):
         return by
-    if not took:                               # no card of its own: a button elsewhere set it going (carry)
-        job = ledger.db.execute("SELECT job_id FROM proposals WHERE id=?", (proposal,)).fetchone()
-        press = ledger.get_meta(f"site_press_job:{job[0]}") if job else None
-        if press and press.startswith("of:"):  # the App put an earlier change forward again (runner.recard)
-            return _by(ledger, press[3:])
-        took = [press]
-    return next((got for got in (_press(ledger, press) for press in took) if got), {})
+    if cards:                    # his tap in Discord only when all are from outside
+        return NOBODY if len(here) > 1 else _press(ledger, here.pop()) if here else {}
+    if by is not None:
+        return NOBODY
+    # No card of its own: a button elsewhere set it going (carry). With nothing kept at all, no button did: his words, or
+    # a rule he approved.
+    row = ledger.db.execute("SELECT job_id FROM proposals WHERE id=?", (proposal,)).fetchone()
+    if row is None:
+        return NOBODY
+    press = ledger.get_meta(f"site_press_job:{row[0]}")
+    if press and press.startswith("of:"):      # the App put an earlier change forward again (runner.recard)
+        return NOBODY if press[3:] in over else _by(ledger, press[3:], (*over, proposal))
+    return _press(ledger, press)
 
 
 def _press(ledger, press) -> dict:
     """Whose ordinary press this was, or {}: not one from his site. It was counted at the press, so not again here."""
-    raw = ledger.get_meta(f"site_press:{press}") if press else None
+    if not press:
+        return {}
+    raw = ledger.get_meta(f"site_press:{press}")
     if raw is None:
-        return NOBODY if press and handover.SITE_ID_MIN <= int(press) < handover.SITE_ID_MAX else {}
+        if _outside(press):
+            return {}
+        log.warning("a press from his site is not found: it counts as no device's")
+        return NOBODY
     try:
         got = json.loads(raw.partition(" ")[2])
-        return {"device": str(got["device"]), "label": got.get("label"), "counts": False, "pressed": True}
-    except (ValueError, TypeError, KeyError):
+        return {"device": device_id(got["device"]), "label": got.get("label"), "counts": False, "pressed": True}
+    except (ValueError, TypeError, KeyError, AttributeError):
         return NOBODY
 
 
 def _pressed(ledger, kind: str, target: str):
-    """The tap that last used a button of this kind and target."""
+    """The tap that last used a button of this kind and target (0: his words did); "missing" when none did, which _press
+    takes for no device: never for his tap in Discord."""
     r = ledger.db.execute("SELECT consumed_update_id FROM choices WHERE kind=? AND target=? AND consumed_update_id IS NOT "
                           "NULL ORDER BY consumed_at DESC, rowid DESC LIMIT 1", (kind, target)).fetchone()
-    return r[0] if r else None
+    if r is None:
+        log.warning("no tap is found for a %s button", kind)
+    return r[0] if r else "missing"
 
 
 def button(ledger, kind: str, target: str) -> str:
@@ -130,16 +165,21 @@ def why_button(ledger, kind: str, target: str) -> str:
 
 
 def why(ledger, proposal: str) -> str:
-    """Right before a write: why the device it came from can't change his calendar now, or ""."""
+    """Before it starts: why the device it came from can't change his calendar now, or ""."""
     return _why(ledger, _by(ledger, proposal))
 
 
-def _why(ledger, by: dict) -> str:
+def gone(ledger, proposal: str) -> str:
+    """The same right before each write of one that began. A pause doesn't stop it there: it would be left half done."""
+    return _why(ledger, _by(ledger, proposal), paused=False)
+
+
+def _why(ledger, by: dict, paused: bool = True) -> str:
     if not by:
         return ""
     if not _devices(ledger)._held(str(by.get("device")), changes=True):
         return REMOVED
-    return PAUSED if ledger.get_meta(f"site_pause:{by['device']}") is not None else ""
+    return PAUSED if paused and ledger.get_meta(f"site_pause:{by['device']}") is not None else ""
 
 
 def before(ledger, proposal: str) -> str:
@@ -149,47 +189,84 @@ def before(ledger, proposal: str) -> str:
         ledger, by["device"], by.get("label")) else "")
 
 
-def written(ledger, device: str) -> int:
-    """How many changes from this device were written within the hour, and answers sent. One whose time is ahead of the
-    clock counts too, so a clock set back takes none away."""
-    n = sum(1 for _ in _answers(ledger, device)) + sum(1 for _ in _presses(ledger, device))
+def written(ledger, device: str, but: str = "") -> int:
+    """How many changes from this device were written within the hour, and answers sent, `but` the tap in hand. One whose
+    time is ahead of the clock counts too, so a clock set back takes none away."""
+    since = iso(ledger.now() - WITHIN)
+    n = sum(1 for _ in _answers(ledger, device, but)) + sum(1 for _ in _presses(ledger, device))
     for r in ledger.db.execute(
-            "SELECT c.proposal_id FROM calendar_changes c WHERE c.created_at>? AND ("
-            "c.undo_state!='none' OR c.undo_json!='[]'"
-            " OR c.state IN ('sending', 'settling', 'unverified', 'lapsed', 'landed_late'))",
-            (iso(ledger.now() - WITHIN),)).fetchall():
+            "SELECT c.* FROM calendar_changes c WHERE c.created_at>? OR c.updated_at>? OR c.state IN "
+            f"{UNDER_WAY}", (since, since)).fetchall():
+        landed = _landed(r)
+        if r["state"] not in UNDER_WAY and (landed is None or max(landed, r["created_at"]) <= since):
+            continue
         by = _by(ledger, r["proposal_id"])
-        n += by.get("device") == device and bool(by.get("counts"))
+        # One that can't be read may be this device's, but only for its hour.
+        n += by.get("counts") is not False and (by.get("device") == device or _its(by, device) and max(
+            r["created_at"], r["updated_at"]) > since)
     return n
 
 
-def _answers(ledger, device: str):
-    """Its answers to invitations of the last hour that count: the tap's own row (site_taps.Taps), its time, and what it
-    holds. One that sent nothing isn't there as "sending"."""
-    for r in ledger.db.execute("SELECT key, value FROM meta WHERE key>=? AND key<? AND value>?", (
-            f"site_tap:{device}:", f"site_tap:{device};", (ledger.now() - WITHIN).isoformat())).fetchall():
-        at, _, kept = r["value"].partition(" ")
+def _landed(change) -> str | None:
+    """When a change last wrote, as far as its row says; its last news when that can't be told. None: nothing landed."""
+    try:
+        back = [step["back"] for part in json.loads(change["settle_json"])["parts"] for step in part["steps"]
+                if step.get("back")]
+        last = max(back, default="") + ""
+    except (ValueError, TypeError, KeyError, AttributeError):
+        last = ""
+    if last or change["state"] not in NOTHING_LANDED or change["undo_state"] != "none" or change["undo_json"] != "[]":
+        return last or change["updated_at"]
+    return None
+
+
+def _its(kept: dict, device: str) -> bool:
+    """Whether this tap or press is the device's, or may be: whose it is can't be read."""
+    return bool(kept) and (device_id(kept.get("device")) or device) == device
+
+
+def _kept(row) -> tuple[str, dict]:
+    """A tap's or press's row: its time, and what it holds, {} when that can't be read."""
+    at, _, kept = row["value"].partition(" ")
+    try:
         kept = json.loads(kept)
-        if kept["tap"]["kind"] == "invitation" and kept["word"] == "sending" and kept.get("counts", True):
+    except ValueError:
+        kept = None
+    return at, kept if isinstance(kept, dict) else {}
+
+
+def _answers(ledger, device: str, but: str = ""):
+    """Its answers to invitations of the last hour that count: the tap's own row (site_taps.Taps), its time, and what it
+    holds. Only one whose row says that it sent nothing, or was no answer, is left out (a change counts by itself)."""
+    from .invites import NOT_WRITTEN
+    for r in ledger.db.execute(f"SELECT key, value FROM meta WHERE key>=? AND key<? AND key!=? AND {RECENT}", (
+            f"site_tap:{device}:", f"site_tap:{device};", f"site_tap:{device}:{but}",
+            (ledger.now() - WITHIN).isoformat())).fetchall():
+        at, kept = _kept(r)
+        tap, word = kept.get("tap"), kept.get("word")
+        kind = tap.get("kind") if isinstance(tap, dict) else None
+        sent_none = isinstance(kind, str) and isinstance(word, str) and (
+            word in ("refused", "nothing", "same", "declined") or word == "error" and kept.get("him") == NOT_WRITTEN.him
+            or kind in ("change", "undo") and word in ("claimed", "sending", "done", "undone", "error"))
+        if kept.get("counts") is not False and not sent_none:
             yield r["key"], at, kept
 
 
 def _presses(ledger, device: str):
-    """The same of its ordinary presses that could write."""
-    for r in ledger.db.execute("SELECT key, value FROM meta WHERE key>='site_press:' AND key<'site_press;' AND value>?", (
+    """The same of its ordinary presses that could write. One that can't be read may be any device's."""
+    for r in ledger.db.execute(f"SELECT key, value FROM meta WHERE key>='site_press:' AND key<'site_press;' AND {RECENT}", (
             (ledger.now() - WITHIN).isoformat(),)).fetchall():
-        at, _, kept = r["value"].partition(" ")
-        kept = json.loads(kept)
-        if kept["device"] == device and kept["counts"]:
+        at, kept = _kept(r)
+        if not kept or _its(kept, device) and kept.get("counts") is not False:
             yield r["key"], at, kept
 
 
-def over(ledger, device: str, label: str | None) -> str:
-    """At a device's next change or answer: pauses one that reached LIMIT. Why it is paused, for his site, or ""."""
+def over(ledger, device: str, label: str | None, but: str = "") -> str:
+    """At a device's next change or answer (`but`): pauses one that reached LIMIT. Why it is paused, for his site, or ""."""
     key = f"site_pause:{device}"
     pause = _json(ledger, key)
     if pause is None:
-        n = written(ledger, device)
+        n = written(ledger, device, but)
         if n < LIMIT:
             return ""
         pause = {"id": secrets.token_hex(8), "n": n, "label": label, "told": None}
@@ -218,6 +295,23 @@ class Guard:
     def __init__(self, ledger, owner: Callable[[], int], send: Callable[..., object], strip: Callable[[int], object]):
         self.ledger, self.owner, self.send, self.strip = ledger, owner, send, strip
         self._next: datetime | None = None
+        ledger.removing = set()                              # devices whose Remove came in and isn't taken yet
+
+    def tapped(self, p: dict | None) -> None:
+        """His tap comes in, on the door's own thread. The App may be busy with a change then, so a Remove holds from here,
+        not from when its turn comes (press)."""
+        device = self._removes(p)
+        if device:
+            self.ledger.removing.add(device)
+
+    def untapped(self, p: dict | None) -> None:
+        """That tap was turned down, so it removes nothing."""
+        self.ledger.removing.discard(self._removes(p))
+
+    @staticmethod
+    def _removes(p: dict | None) -> str:
+        off = re.fullmatch(OFF + "([0-9a-f]{16})", str((p or {}).get("custom_id", "")))
+        return off[1] if off and p.get("app") != handover.SITE_APP else ""
 
     @staticmethod
     def button(device: str) -> list[dict]:
@@ -229,21 +323,27 @@ class Guard:
             device = link.site_from(message)
         except (LinkError, AttributeError):                  # too old to know, or not there: closed with any device
             device = None
-        self.ledger.set_meta(f"site_from:{job}", device or "")
+        self.ledger.set_meta(f"site_from:{job}", device_id(device))
 
     def _from(self, job: str) -> str:
-        return next((d for d in (self.ledger.get_meta(f"site_from:{j}") for j in (
-            job, self.ledger.get_meta(f"job_parent:{job}") or job)) if d), "")
+        """The device it was typed on. Its own row goes first, also when that says it isn't known."""
+        own = self.ledger.get_meta(f"site_from:{job}")
+        return device_id(own if own is not None else self.ledger.get_meta(
+            f"site_from:{self.ledger.get_meta(f'job_parent:{job}') or job}"))
 
     def tick(self) -> None:
-        """Each turn: he hears of a pause until Discord took the message. Looked for after a start and after a pause
-        (over), so a turn with none costs no read."""
+        """Each turn: he hears of a pause until Discord took the message, and a removal cut off is finished. Looked for after
+        a start, a pause (over) and a removal, so a turn with none costs no read."""
         if getattr(self.ledger, "pauses_told", False) or self._next and timedelta(0) < self._next - self.ledger.now() <= AGAIN:
             return
+        devices, all_done = _devices(self.ledger), True
+        for (key,) in self.ledger.db.execute("SELECT key FROM meta WHERE key>='site_device:' AND key<'site_device;' AND "
+                                             "value LIKE '%\"closing\"%'").fetchall():
+            all_done = self._finished(key.split(":", 1)[1]) and all_done
         for key, _ in self.ledger.db.execute(
                 "SELECT key, value FROM meta WHERE key>='site_pause:' AND key<'site_pause;'").fetchall():
             pause, device = _json(self.ledger, key) or {}, key.split(":", 1)[1]
-            if pause.get("told") is not None or not pause.get("id"):
+            if pause.get("told") is not None or not pause.get("id") or devices.is_off(device):
                 continue                                     # one that can't be read is made good at its next tap (over)
             try:
                 self.send(f"{_name(device, pause.get('label'))} changed your calendar or answered invitations "
@@ -256,7 +356,7 @@ class Guard:
                 return
             with self.ledger.tx() as db:
                 self.ledger.set_meta(key, json.dumps({**pause, "told": self.ledger.now().isoformat()}), db)
-        self.ledger.pauses_told = True
+        self.ledger.pauses_told = all_done
 
     def press(self, p: dict) -> tuple[str, str] | None:
         """His tap on one of these buttons, also while everything is stopped. None: not one of them."""
@@ -272,47 +372,75 @@ class Guard:
     def _remove(self, device: str) -> None:
         devices = _devices(self.ledger)
         row, paused = devices._row(device), _json(self.ledger, f"site_pause:{device}") or {}
-        had = row.get("state") != "off"
-        devices.turn_off(device)                             # first, and by itself: from here nothing of it is written
+        self.ledger.pauses_told = False                      # Guard.tick finishes it if this is cut off
+        # First, and by itself: from here nothing of it is written. What is left to do is kept with it.
+        devices.turn_off(device, closing=row.get("closing") or {
+            "had": not devices.was_off(device), "label": row.get("label") or paused.get("label"), "n": 0, "cards": []})
+        self.ledger.removing.discard(device)
+        self._finished(device)
+
+    def _finished(self, device: str) -> bool:
+        """What a removal still has to do, once, wherever it was cut off. One that fails is tried again in a minute."""
+        try:
+            self._finish(device)
+            return True
+        except Exception as e:                               # noqa: BLE001: the device is off either way
+            self._next = self.ledger.now() + AGAIN
+            log.warning("a removed device's cards aren't all closed yet (%s): tried again", type(e).__name__)
+            return False
+
+    def _finish(self, device: str) -> None:
+        devices = _devices(self.ledger)
+        if not devices._row(device).get("closing"):
+            return
         with self.ledger.tx() as db:
             db.execute("DELETE FROM meta WHERE key=?", (f"site_pause:{device}",))
-        n = self._close(device)
-        name = _name(device, row.get("label") or paused.get("label"))
+        self._close(device)
+        row = devices._row(device)
+        closing = row.pop("closing")
+        n = closing["n"]
+        for card in closing["cards"]:
+            try:
+                self.strip(card)
+            except Exception as e:                           # noqa: BLE001: the card is dead either way
+                log.warning("a closed card's buttons couldn't be taken off: %s", type(e).__name__)
+        name = _name(device, closing["label"])
         cards = "" if not n else (" The change still waiting for your tap is closed too." if n == 1 else
                                   f" The {n} changes still waiting for your tap are closed too.")
-        if not had:
-            self._say(f"{name} was already off: it can't change your calendar.{cards}")
-            return
-        self._say(f"Removed. {name} can't change your calendar or answer invitations any more.{cards} Your other devices "
-                  "work as before. It can't ask for your thumbs up again. It can still open your site: to end that too, ask "
-                  "me here to forget it. After that you can add it again, as a new device.")
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(f"site_device:{device}", json.dumps(row), db)
+            self._say(f"{name} was already off: it can't change your calendar.{cards}" if not closing["had"] else
+                      f"Removed. {name} can't change your calendar or answer invitations any more.{cards} Your other devices "
+                      "work as before. It can't ask for your thumbs up again. It can still open your site: to end that too, ask "
+                      "me here to forget it. After that you can add it again, as a new device.", db)
 
     def _go_on(self, device: str, id: str) -> None:
         pause = _json(self.ledger, f"site_pause:{device}")
-        if pause is None or pause.get("id") != id:
+        if pause is None or pause.get("id") != id or _devices(self.ledger).is_off(device):
             self._say(f"{_name(device)} isn't on that pause any more, so nothing changed.")
             return
         with self.ledger.tx() as db:
             db.execute("DELETE FROM meta WHERE key=?", (f"site_pause:{device}",))
             # What it wrote so far is said for: the count starts over.
-            for r in db.execute("SELECT m.key FROM meta m JOIN calendar_changes c ON m.key='site_change_by:'||"
-                                "c.proposal_id WHERE c.created_at>?", (iso(self.ledger.now() - WITHIN),)).fetchall():
-                by = _json(self.ledger, r["key"]) or {}
-                if by.get("device") == device:
-                    self.ledger.set_meta(r["key"], json.dumps({**by, "counts": False}), db)
-            for key, at, kept in [*_answers(self.ledger, device), *_presses(self.ledger, device)]:
-                self.ledger.set_meta(key, f"{at} {json.dumps({**kept, 'counts': False})}", db)
+            # Every row, whatever its time: the clock may have been set back since. An answer's row that can't be read is
+            # this device's by its key; a press's that can't be read may be another's, and goes on counting.
+            for lo in ("site_change_by:", f"site_tap:{device}:", "site_press:"):
+                for r in db.execute("SELECT key, value FROM meta WHERE key>=? AND key<?", (lo, lo[:-1] + ";")).fetchall():
+                    at, kept = _kept(r) if lo != "site_change_by:" else ("", _json(self.ledger, r["key"]))
+                    if lo.startswith("site_tap:") or kept and kept.get("device") == device:
+                        said = json.dumps({**kept, "counts": False})
+                        self.ledger.set_meta(r["key"], f"{at} {said}".lstrip(), db)
             self._say(f"{_name(device, pause.get('label'))} can change your calendar and answer invitations again. What it was "
                       "stopped at wasn't done. If its card is still open, its buttons work now. If not, say the change once more.", db)
 
     def _say(self, text: str, db=None) -> None:
         self.ledger.enqueue(chat_id=self.owner(), kind="alert", text=text, db=db)
 
-    def _close(self, device: str) -> int:
-        """Closes the open cards of changes typed on this device, and those whose device isn't known. A card that comes
-        up later needs a tap of his own on another device or in Discord, like any other."""
+    def _close(self, device: str) -> None:
+        """Closes the open cards of changes typed on this device, and those whose device isn't known, and keeps which
+        (_finish). A card that comes up later needs a tap of his own on another device or in Discord, like any other."""
         from .site_change import typed_on_site               # it reads this file too
-        n, now = 0, iso(self.ledger.now())
+        now = iso(self.ledger.now())
         for p in self.ledger.db.execute("SELECT id, job_id FROM proposals WHERE effect_type=? AND state='proposed'",
                                         (effects.CALENDAR_CHANGE,)).fetchall():
             if not typed_on_site(self.ledger, p["job_id"]) or self._from(p["job_id"]) not in (device, ""):
@@ -323,11 +451,10 @@ class Guard:
                 db.execute("UPDATE approvals SET consumed_at=?, outcome='removed' WHERE consumed_at IS NULL AND proposal_id=?",
                            (now, p["id"]))
                 db.execute("UPDATE proposals SET state='cancelled' WHERE id=?", (p["id"],))
-                self.ledger.transition(p["job_id"], "cancelled", receipt=json.dumps({"reason": "device removed"}), db=db)
-            n += 1
-            for card in cards:
                 try:
-                    self.strip(card)
-                except Exception as e:                       # noqa: BLE001: the card is dead either way
-                    log.warning("a closed card's buttons couldn't be taken off: %s", type(e).__name__)
-        return n
+                    self.ledger.transition(p["job_id"], "cancelled", receipt=json.dumps({"reason": "device removed"}), db=db)
+                except LedgerError as e:                     # its job has ended already, or is gone: the card closes still
+                    log.warning("a closed card's job stays as it is: %s", e)
+                row = _devices(self.ledger)._row(device)
+                row["closing"] = {**row["closing"], "n": row["closing"]["n"] + 1, "cards": [*row["closing"]["cards"], *cards]}
+                self.ledger.set_meta(f"site_device:{device}", json.dumps(row), db)

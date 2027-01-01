@@ -16,7 +16,7 @@ from harness.mail_dates import MailDates, Mailbox
 from harness.engines import EngineError
 from harness.school_dates import listed
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
-from fakes import SyncExecutor
+from fakes import SyncExecutor, used
 from test_family_add import on, rig  # noqa: F401
 from test_family_copy import GMAIL, TZ
 from test_family_gmail import g  # noqa: F401
@@ -156,7 +156,7 @@ def tap(s, label):
     """His tap on the newest message told() showed with this button."""
     data = next(d for m in reversed(s.last) for row in m[2] or [] for lab, d in row if lab == label)
     c = s.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (choices.parse(data),)).fetchone()
-    said = s.md.on_choice(c["kind"], c["target"])
+    said = s.md.on_choice(*used(s.ledger, *c))
     tick(s, minutes=2)
     tick(s, minutes=2)
     return said

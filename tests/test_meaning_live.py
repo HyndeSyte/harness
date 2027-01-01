@@ -28,7 +28,7 @@ from harness.ledger import Ledger, iso
 from harness.engines import EngineError
 from harness.net import HttpResponse, TransportError
 from conftest import Clock
-from fakes import FakeEngine, ManualExecutor, SyncExecutor, result
+from fakes import FakeEngine, ManualExecutor, SyncExecutor, result, used
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_family_add import Rig as FamilyRig, on, rig  # noqa: F401
 from test_family_copy import Feeds, GMAIL, NY, TZ, occ, seed, when
@@ -252,7 +252,7 @@ def ask_one(lv, title="Kid sitting", days=5, *obs):
 def test_a_yes_stores_a_confirmed_example_and_judges_again(lv):
     it, q = ask_one(lv)
     words = sorted(family_rules.words("Kid sitting"))
-    reply = lv.live.on_choice("meaning_answer", f"{q['id']}:yes")
+    reply = lv.live.on_choice(*used(lv.ledger, "meaning_answer", f"{q['id']}:yes"))
     assert reply == "Thanks. I'll put Kid sitting on your calendar as yours."    # what will happen
     [ex] = [e for e in meaning.active_examples(lv.ledger) if e.source == "answer"]
     assert ex.types == ("supervision",) and sorted(ex.words) == words and ex.confirmed and ex.trusted
@@ -265,7 +265,7 @@ def test_a_yes_stores_a_confirmed_example_and_judges_again(lv):
 
 def test_the_judging_takes_the_new_example_as_a_candidate(lv):
     it, q = ask_one(lv)
-    lv.live.on_choice("meaning_answer", f"{q['id']}:yes")
+    lv.live.on_choice(*used(lv.ledger, "meaning_answer", f"{q['id']}:yes"))
     ev = next(iter(meaning.events_of([it], TZ).values()))
     feats = meaning.features_of(ev, it, TZ)
     ids = [c.id for c in meaning.candidates(meaning.active_examples(lv.ledger), feats)]
@@ -296,13 +296,13 @@ def test_depends_stores_nothing_and_asks_each_time(lv):
 
 def test_no_and_part_store_what_they_say(lv):
     it, q = ask_one(lv, "Book club", 5, rel("presence", certainty="high"))
-    lv.live.on_choice("meaning_answer", f"{q['id']}:no")
+    lv.live.on_choice(*used(lv.ledger, "meaning_answer", f"{q['id']}:no"))
     [ex] = [e for e in meaning.active_examples(lv.ledger) if e.source == "answer"]
     assert ex.types == ()
     assert lv.live.wants([it], lv.clock()) == {}
     lv.clock.advance(days=1)                                  # the next day's batch
     it2, q2 = ask_one(lv, "Farm day", 6, rel("presence", certainty="high"))
-    lv.live.on_choice("meaning_answer", f"{q2['id']}:part")
+    lv.live.on_choice(*used(lv.ledger, "meaning_answer", f"{q2['id']}:part"))
     ex2 = next(e for e in meaning.active_examples(lv.ledger) if "farm" in e.words)
     assert ex2.types == ("presence",) and ex2.scope == "part"
 

@@ -275,7 +275,7 @@ class Invites:
         row = next((r for r in self._rows().values() if r["id"] == tap.nonce), None)
         if row is None:
             return NOT_WRITTEN
-        paused = site_guard.over(self.ledger, tap.device, tap.label)     # each answer can send a mail, so it counts as a change
+        paused = site_guard.over(self.ledger, tap.device, tap.label, tap.nonce)     # each answer can send a mail, so it counts as a change
         said, row = (Word("refused", paused), row) if paused else self._mark(tap.shown, row, stands)
         if said != GOING and row["state"] == "out":                      # nothing was written: as it was before this tap
             was = row["was"]
