@@ -66,6 +66,19 @@ export function turnOf(b: Bill, on: string): string | null {
   const t = turns(b, on);
   return (t && [0, 1, 2, 3, 4, 5].map((k) => t.on(t.from + k)).find((day) => Math.abs(daysTo(on, day)) <= WEEK)) ?? null;
 }
+// The one rule for two bills of one amount: whether another bill is likelier than the one a charge names, or than none for one
+// said to be its own. Another is when it is of the charge's amount, that turn of it has no charge of its own among `coming`,
+// and it is nearer than the named bill's, or is that very day when the named bill is of another amount. With its bill's own name,
+// a charge is that bill's.
+export function likelier(c: Coming, bills: readonly Bill[], coming: readonly Coming[]): boolean {
+  const mine = bills.find((x) => x.t === c.of), same = (x: Bill) => whole(x.amount) === whole(c.amount);
+  if (mine?.t === c.t) return false;
+  const far = (turn: string | null) => (turn ? Math.abs(daysTo(c.on, turn)) : Infinity), most = mine ? far(turnOf(mine, c.on)) : Infinity;
+  return bills.some((x) => {
+    const turn = x !== mine && same(x) ? turnOf(x, c.on) : null;
+    return !!turn && (far(turn) < most || (!far(turn) && !same(mine!))) && !coming.some((o) => o.of === x.t && turnOf(x, o.on) === turn);
+  });
+}
 
 const MAX = { in: 6, bills: 120, owed: 30, coming: 60, missing: 40, history: 60 };
 const NAME = 70, NOTE = 240, MOST = 10_000_000;
@@ -112,14 +125,15 @@ function problem(m: unknown): string | null {
   const bills = (Array.isArray(m.bills) ? m.bills : []) as Bill[];
   // Whose a coming charge is, held against every bill: a wrong word here would hide one bill or show another twice.
   const had = new Set<string>();
+  const dated = (Array.isArray(m.coming) ? m.coming : []).filter((c) => isPlainObject(c) && isDay(c.on)) as Coming[]; // a later row may be none
   const whose = (_: Obj, i: number) => {
-    const c = pick<Coming>(COMING)((m.coming as Coming[])[i]!), like = (x: Bill) => whole(x.amount) === whole(c.amount) && turnOf(x, c.on) === c.on;
+    const c = pick<Coming>(COMING)((m.coming as Coming[])[i]!);
     if (!c.of === !c.own) return "of: this or own, one of the two";
-    const b = bills.find((x) => x.t === c.of), turn = b ? turnOf(b, c.on) : null, key = JSON.stringify([c.of ?? null, c.own ? c.t : null, turn ?? c.on]);
-    const why = c.own ? (bills.some((x) => x.t === c.t || (c.holds && x.holds) || like(x)) ? "own: it may be one of the bills" : null)
+    const b = bills.find((x) => x.t === c.of), turn = b ? turnOf(b, c.on) : null, key = JSON.stringify([c.of ?? null, turn ?? c.on, ...(c.own ? [c.t, whole(c.amount)] : [])]);
+    const why = c.own ? (bills.some((x) => x.t === c.t || (c.holds && x.holds)) || likelier(c, bills, dated) ? "own: it may be one of the bills" : null)
       : !b ? "of: no such bill"
       : !c.holds !== !b.holds ? "holds: not as its bill says"
-      : bills.some((x) => x !== b && (x.t === c.t || (like(x) && !like(b)))) ? "of: it may be another bill"
+      : bills.some((x) => x !== b && x.t === c.t) || likelier(c, bills, dated) ? "of: it may be another bill"
       : !turn && nextDue(b, c.on) ? "on: more than a week from any day its bill is due"
       : null;
     if (!why && had.has(key)) return "on: there already, or its bill has a charge for that turn";

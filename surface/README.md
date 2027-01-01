@@ -1207,17 +1207,25 @@ before, and what is still missing. It shows and never pays, moves or changes any
 - A charge the file names says whose it is: `of` and its bill's name, or `own: true` when it is none of them, never both or neither.
   One of a bill stands for the turn due within a week of it, before or after (`turnOf`), and takes that turn's place in Coming and
   as the bill's next day; every other turn stays. So each turn is there once.
-- The part is refused when a charge names no bill, one it is more than a week from, one whose place another charge has, or another
-  bill's name, day or amount; when one said to be its own may be a bill (by name, by day and amount, or as a card's once a card is a
-  bill); when a bill's `next` is more than five days from its `day`; and when an amount is no whole cents.
+- Of two bills of one amount, a charge is the nearer one's (`likelier`). So a charge is refused when another bill of its amount has a
+  turn within a week that is nearer than the named bill's (or on that very day, when the named bill is of another amount) and has no charge of
+  its own in the list. One said to be its own is refused when any bill has such a turn. A charge with its bill's own name is never
+  refused for another bill's amount, so that name, or the other bill's own charge, settles a right one that was refused.
+- The part is also refused when a charge names no bill, one it is more than a week from, one whose turn another charge has, or has
+  another bill's name; when one of its own has a bill's name or is a card's once a card is a bill, or stands there twice, to the cent;
+  when a bill's `next` is more than five days from its `day`; and when an amount is no whole cents.
+- What that can't catch: a charge as near to two bills of its amount and named for the wrong one; one named for the wrong bill, or as
+  its own, when its amount is no longer that of its bill; a wrong one where every turn near it has a charge; and one left out. The file
+  is trusted there.
 - A card that other bills are paid on is marked `holds`, on the bill and on its charge: it is listed on its day, and it is in no sum
   and no bar. Nothing can tell a card whose mark was forgotten.
 - A day that has passed is never coming. A monthly bill with only its `day` is counted on from it, and the page says how many bills
   have no day.
 - When a debt ends is the file's word, or "about" from its balance, rate and payment. Nothing is said when the balance is a guess or
   the payment holds more than the loan (`more`).
-- Which way a debt goes is from the paper before its last one; a guess has none. One at zero is paid off and says no more of paying. Two
-  of one name are numbered, never one.
+- Which way a debt goes is from the balance before its last one, which it says when its line has more; a guess has none, and a line
+  that moved less than a dollar is flat. One at zero says no more of paying: it is paid off when a paper shows it, and "likely" when it
+  is worked out or a guess. Two of one name are numbered by their place in the file, never one.
 - While the lock is shut `useThings` leaves the part out and says only that it is locked; open, the page's title is about his money. `/house` begins with the month's bar
   and no amount, open or not.
 - An app from before it ignores the part, and a home from before it leaves it out.

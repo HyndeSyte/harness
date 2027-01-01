@@ -12,6 +12,11 @@ jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: m
 const mockNow = new Date(2027, 0, 5, 9, 0);
 const mockBoard = toBoard(makeFixture(mockNow));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));
+// The tests' own drawing shows nothing; here a debt's line says how high each of its days stands.
+jest.mock("react-native-svg", () => {
+  const { createElement } = jest.requireActual<typeof import("react")>("react");
+  return { __esModule: true, default: (p: { children?: import("react").ReactNode }) => createElement("svg", null, p.children), Circle: (p: { cy: number }) => createElement("circle", { cy: p.cy }), Path: () => null, Line: () => null, Rect: () => null, G: () => null };
+});
 let mockWide = false;
 jest.mock("../src/components/Page", () => {
   const real = jest.requireActual<typeof import("../src/components/Page")>("../src/components/Page");
@@ -137,24 +142,45 @@ describe("the sums", () => {
     expect(b!.when).toBe("On Oct 1, 2026, about 3 months ago, so it has likely changed");
     expect([c!.line, c!.when, c!.trend]).toEqual(["about $800", "A guess from Dec 20, 2026", null]);
     expect(owedLine(all({ owed: [a!.d, b!.d, c!.d] }), today)).toBe("About $2,700 in all, $800 of it a guess. The oldest balance is from Oct 1, 2026.");
-    expect(owedLine(all({ owed: [a!.d, { ...b!.d, sure: "worked" }] }), today)).toBe("About $1,900 in all, part of it worked out. The oldest balance is from Oct 1, 2026.");
-    expect(owedLine(all({ owed: [a!.d, { ...b!.d, sure: "worked" }, c!.d] }), today)).toBe("About $2,700 in all, $800 of it a guess, part of it worked out. The oldest balance is from Oct 1, 2026.");
+    expect(owedLine(all({ owed: [a!.d, { ...b!.d, sure: "worked" }] }), today)).toBe("About $1,900 in all, $900 of it worked out. The oldest balance is from Oct 1, 2026.");
+    expect(owedLine(all({ owed: [a!.d, { ...b!.d, sure: "worked" }, c!.d] }), today)).toBe("About $2,700 in all, $800 of it a guess, $900 of it worked out. The oldest balance is from Oct 1, 2026.");
     expect(owedLine(all({ owed: [a!.d] }), today)).toBe("$1,000 in all. All from Dec 20, 2026.");
   });
 
   test("which way a debt goes is from the paper before, about when worked out, and never of a guess or to $0", () => {
-    const at = (balance: number, before: number, over: Partial<Debt> = {}) => oweOf(all({ owed: [debt({ balance, history: [{ on: "2026-08-20", balance: 5000 }, { on: "2026-11-20", balance: before }, { on: "2026-12-20", balance }], ...over })] }), today)[0]!.trend;
+    const at = (balance: number, before: number, over: Partial<Debt> = {}) => oweOf(all({ owed: [debt({ balance, history: [{ on: "2026-11-20", balance: before }, { on: "2026-12-20", balance }], ...over })] }), today)[0]!.trend;
     expect([at(1000, 900), at(1000, 1200), at(1000, 1200, { sure: "worked" }), at(1000, 1200, { sure: "guess" })]).toEqual(["Up $100 since Nov 20, 2026.", "Down $200 since Nov 20, 2026.", "Down about $200 since Nov 20, 2026.", null]);
     expect([at(1000, 1000), at(1000, 1000.3), at(1000, 999.2), at(1000, 1000, { sure: "worked" })]).toEqual(["The same as on Nov 20, 2026.", "About the same as on Nov 20, 2026.", "About the same as on Nov 20, 2026.", "About the same as on Nov 20, 2026."]);
     expect(at(1000, 0, { history: [{ on: "2026-12-20", balance: 1000 }] })).toBeNull();
   });
 
+  test("with more days than two, its words say they are of the last step alone", () => {
+    const at = (before: number) => oweOf(all({ owed: [debt({ history: [{ on: "2026-08-20", balance: 5000 }, { on: "2026-11-20", balance: before }, { on: "2026-12-20", balance: 1000 }] })] }), today)[0]!.trend;
+    expect([at(1200), at(1000)]).toEqual(["Down $200 since Nov 20, 2026, the balance before this one.", "The same as on Nov 20, 2026, the balance before this one."]);
+  });
+
+  test("the total's words add up as they are read, and no guess is $0 or the whole when it isn't", () => {
+    const said = (...list: [Debt["sure"], number][]) => owedLine(all({ owed: list.map(([sure, balance]) => debt({ sure, balance })) }), today).split(". All from")[0];
+    expect(said(["seen", 1000], ["guess", 0.4])).toBe("About $1,000 in all, with a guess in it");
+    expect(said(["seen", 1000], ["guess", 0], ["worked", 0])).toBe("About $1,000 in all, with a guess in it, with a worked number in it");
+    expect(said(["guess", 1000], ["worked", 0.4])).toBe("About $1,000 in all, nearly all of it a guess, with a worked number in it");
+    expect(said(["guess", 0.4], ["worked", 1000])).toBe("About $1,000 in all, with a guess in it, nearly all of it worked out");
+    expect(said(["guess", 1000])).toBe("About $1,000 in all, all of it a guess");
+    expect(said(["worked", 1000], ["seen", 0])).toBe("About $1,000 in all, all of it worked out");
+    expect(said(["guess", 800.5], ["worked", 199.5])).toBe("About $1,000 in all, $801 of it a guess, $199 of it worked out");
+    expect(said(["guess", 100.4], ["worked", 100.4])).toBe("About $201 in all, $100 of it a guess, $101 of it worked out");
+    expect(said(["guess", 0])).toBe("About $0 in all, with a guess in it");
+  });
+
   test("a debt paid off says that and no more of paying, and two of one name are told apart", () => {
-    const paid = oweOf(all({ owed: [debt({ balance: 0, on: "2026-06-20", rate: 5, pays: 100, ends: "2029-01" }), debt({ t: "B", balance: 0, sure: "guess" })] }), today);
-    expect(paid.map((o) => [o.line, o.when, o.facts])).toEqual([["Paid off", "On Jun 20, 2026", []], ["Likely paid off", "A guess from Dec 20, 2026", []]]);
+    const paid = oweOf(all({ owed: [debt({ balance: 0, on: "2026-06-20", rate: 5, pays: 100, ends: "2029-01" }), debt({ t: "B", balance: 0, sure: "guess" }), debt({ t: "C", balance: 0, sure: "worked" }), debt({ t: "D", balance: 0.3, sure: "worked" })] }), today);
+    // Only a paper that shows $0 says it is paid off. What is old says its age, at $0 too.
+    expect(paid.map((o) => [o.line, o.when, o.facts])).toEqual([["about $0.30", "Worked out for Dec 20, 2026", []], ["Paid off", "On Jun 20, 2026, about 7 months ago, so check it is still $0", []], ["Likely paid off", "A guess from Dec 20, 2026", []], ["Likely paid off", "Worked out for Dec 20, 2026", []]]);
     const two = all({ owed: [debt({}), debt({ balance: 3000 }), debt({ t: "B", balance: 2000 })] });
     expect(moneyProblem(two)).toBeNull();
-    expect(oweOf(two, today).map((o) => [o.name, o.line, o.facts])).toEqual([["Made-up loan, 1 of 2", "$3,000", ["2 debts here share this name."]], ["B", "$2,000", []], ["Made-up loan, 2 of 2", "$1,000", ["2 debts here share this name."]]]);
+    expect(oweOf(two, today).map((o) => [o.name, o.line, o.facts])).toEqual([["Made-up loan, 2 of 2", "$3,000", ["2 debts here share this name."]], ["B", "$2,000", []], ["Made-up loan, 1 of 2", "$1,000", ["2 debts here share this name."]]]);
+    // The number is the debt's own: it keeps it when the balances change places.
+    expect(oweOf({ ...two, owed: two.owed.map((d, i) => ({ ...d, balance: [4000, 3000, 2000][i]! })) }, today).map((o) => [o.name, o.d.balance])).toEqual([["Made-up loan, 1 of 2", 4000], ["Made-up loan, 2 of 2", 3000], ["B", 2000]]);
     expect(owedLine(two, today)).toMatch(/^\$6,000 in all\./);
   });
 
@@ -179,6 +205,30 @@ describe("the sums", () => {
       }
     }
     expect(wrong.slice(0, 2)).toEqual([]);
+  });
+  // Two bills of one amount, every turn with its charge, and a writer who calls each charge his bill's, the other's or its own:
+  // what the check lets through has each turn there once, however it was called; and called right, it is never refused.
+  test("of two bills of one amount, what the check takes shows each turn once, and what is called right it takes", () => {
+    let seed = 629;
+    const roll = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) % n;
+    const wrong: unknown[] = [], took = { right: 0, other: 0, refused: 0 };
+    for (let n = 0; n < 3000; n++) {
+      const days = [9 + roll(12), 9 + roll(12)], reach = roll(2) ? 7 : Math.max(0, Math.ceil(Math.abs(days[0]! - days[1]!) / 2) - 1);
+      const bills = ["A", "B"].map((t, i) => bill({ t, day: days[i]!, next: `2027-01-${String(days[i]).padStart(2, "0")}` }));
+      const real = [0, 1].flatMap((i) => ["2027-01", "2027-02"].map((mo) => ({ t: `${"AB"[i]} ${mo}`, amount: 30, on: plusDays(`${mo}-${String(days[i]).padStart(2, "0")}`, Math.min(reach, 7) && roll(2 * Math.min(reach, 7) + 1) - Math.min(reach, 7)), is: "AB"[i]! })));
+      const called = (f: (c: (typeof real)[number]) => object) => all({ bills, coming: real.map(({ is: _, ...c }, i) => ({ ...c, ...f(real[i]!) })) });
+      const right = called((c) => ({ of: c.is }));
+      if (moneyProblem(right)) wrong.push(["right, refused", moneyProblem(right), right]);
+      const some = called((c) => [{ of: c.is }, { of: c.is }, { of: c.is === "A" ? "B" : "A" }, { own: true }][roll(4)]!), why = moneyProblem(some);
+      took[why ? "refused" : some.coming.every((c, i) => c.of === real[i]!.is) ? "right" : "other"]++;
+      // Every charge nearest its own bill: no turn is hidden and none is there twice.
+      if (!why && reach < 7) for (const now of ["2026-12-31", "2027-01-20"]) {
+        const got = comingOf(some, now).filter((c) => c.day < "2027-03-01").map((c) => c.day), want = real.map((c) => c.on).filter((d) => d >= now && d <= plusDays(now, 44)).sort();
+        if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(["taken", now, got, want, some]);
+      }
+    }
+    expect(wrong.slice(0, 1)).toEqual([]);
+    expect(Math.min(...Object.values(took))).toBeGreaterThan(20);
   });
   test("a bill no paper gives a day is next on its charge's day", () => {
     const m = all({ bills: [bill({ t: "A", per: "year" })], coming: [{ t: "N", amount: 30, on: "2027-01-08", of: "A" }] });
@@ -258,6 +308,16 @@ describe("the page", () => {
     expect(screen.getAllByTestId("trace")).toHaveLength(2);
     tap("open-missing");
     expect(within(screen.getByTestId("missing-list")).getByText("No paper shows what groceries cost.")).toBeTruthy();
+  });
+
+  test("a debt's line is flat when all of it moved less than a dollar, and not when it moved more", async () => {
+    await open();
+    const path = (before: number) => {
+      cleanup();
+      show("part", { ...life, money: all({ owed: [debt({ history: [{ on: "2026-11-20", balance: before }, { on: "2026-12-20", balance: 1000 }] })] }) });
+      return new Set(screen.getByTestId("trace").innerHTML.match(/cy="[^"]*"/g)).size;
+    };
+    expect([path(1000.99), path(999.01), path(1001)]).toEqual([1, 1, 2]);
   });
 
   test("wide, it stands in two columns and says the same", async () => {

@@ -2,7 +2,7 @@
 // Made-up bills only.
 import { expect, test } from "bun:test";
 import { cleanLife, fitLife, type Life, LIFE_BYTES_MAX, lifeProblem, onlyKnownLife, openLife, LIFE, sealLife } from "./life";
-import { type Money, moneyProblem } from "./money";
+import { type Bill, type Coming, daysTo, type Money, moneyProblem, turnOf } from "./money";
 import * as sealed from "./sealed";
 import { makeBoxPair, rawOf } from "./talk";
 
@@ -82,10 +82,10 @@ test("a card that holds other bills is named by its charge, so its payment can't
   expect(at([card()], due({ holds: true, of: "Zebra card" }))).toStartWith("coming[0]: holds: not as its bill says");
   expect(at([card({ holds: true })], due({ of: "Zebra card" }))).toStartWith("coming[0]: holds: not as its bill says");
 });
-test("a charge of its own is no bill: not by name, nor by day and amount to the cent", () => {
+test("a charge of its own is no bill: not by name, nor by amount to the cent within a week of its day", () => {
   const two = [bill({ t: "A", amount: 50, day: 10, next: "2027-01-10" })], only = (o: object) => [bill({ amount: 50, next: undefined, day: undefined, ...o })], own = (bills: unknown[], o: object) => at(bills, { own: true, ...o });
-  for (const o of [{ on: "2027-01-10" }, { on: "2027-02-10" }, { on: "2029-12-10" }, { amount: 49.99999999999999 }, { t: "A", on: "2027-01-20" }]) expect(own(two, o)).toStartWith("coming[0]: own: it may be");
-  for (const o of [{ amount: 50.01 }, { on: "2027-01-11" }]) expect(own(two, o)).toBeNull();
+  for (const o of [{ on: "2027-01-10" }, { on: "2027-02-10" }, { on: "2029-12-10" }, { on: "2027-01-11" }, { on: "2027-01-03" }, { on: "2027-01-17" }, { amount: 49.99999999999999 }, { t: "A", on: "2027-01-20" }]) expect(own(two, o)).toStartWith("coming[0]: own: it may be");
+  for (const o of [{ amount: 50.01 }, { on: "2027-01-02" }, { on: "2027-01-18" }]) expect(own(two, o)).toBeNull();
   expect(own(only({ day: 31 }), { on: "2027-02-28" })).toStartWith("coming[0]: own: it may be");
   expect(own(only({ next: "2027-01-10", per: "half" }), { on: "2027-07-10" })).toStartWith("coming[0]: own: it may be");
   for (const over of [{ next: "2027-01-10", per: "half" }, {}]) expect(own(only(over), { on: "2027-04-10" })).toBeNull();
@@ -94,14 +94,64 @@ test("a charge of its own is no bill: not by name, nor by day and amount to the 
 });
 test("the bill a charge names is held against the others, and against its days", () => {
   const bills = [bill({ t: "A", amount: 50, day: 10, next: "2027-01-10" }), bill({ t: "B", amount: 50, day: 10, next: "2027-01-10" }), bill({ t: "D", amount: 20, day: 12, next: "2027-01-12" }), bill({ t: "E", amount: 9, day: undefined, next: undefined })];
-  for (const o of [{ of: "B" }, { of: "D", on: "2027-01-11" }, { of: "D", on: "2027-01-05" }, { of: "D", on: "2027-02-19" }, { of: "E", on: "2027-05-30" }]) expect(at(bills, o)).toBeNull();
-  for (const o of [{ of: "D" }, { of: "B", t: "A" }]) expect(at(bills, o)).toStartWith("coming[0]: of: it may be another");
-  for (const on of ["2027-01-04", "2027-01-20", "2027-02-04"]) expect(at(bills, { of: "D", on })).toStartWith("coming[0]: on: more than a week");
+  for (const o of [{ of: "B" }, { of: "D", on: "2027-01-11" }, { of: "D", on: "2027-02-19" }, { of: "E", on: "2027-05-30" }]) expect(at(bills, o)).toBeNull();
+  for (const o of [{ of: "D" }, { of: "D", on: "2027-01-05" }, { of: "B", t: "A" }]) expect(at(bills, o)).toStartWith("coming[0]: of: it may be another");
+  for (const on of ["2027-01-04", "2027-01-20", "2027-02-04"]) expect(at(bills, { of: "D", amount: 20, on })).toStartWith("coming[0]: on: more than a week");
 });
 test("one charge stands there once, and one turn of a bill has one charge", () => {
   const a = [bill({ t: "A", day: 10, next: "2027-01-10" }), bill({ t: "E", amount: 9, day: undefined, next: undefined })];
-  for (const two of [[{ of: "A" }, { of: "A", t: "D" }], [{ of: "A" }, { of: "A", t: "D", on: "2027-01-12" }], [{ of: "E" }, { of: "E", amount: 7 }], [{ own: true }, { own: true, amount: 7 }]]) expect(at(a, ...two)).toStartWith("coming[1]: on: there already");
-  for (const two of [[{ of: "A" }, { of: "A", on: "2027-02-10" }], [{ of: "E" }, { of: "E", on: "2027-02-10" }], [{ own: true }, { own: true, t: "D" }], [{ own: true }, { own: true, on: "2027-01-11" }]]) expect(at(a, ...two)).toBeNull();
+  for (const two of [[{ of: "A" }, { of: "A", t: "D" }], [{ of: "A" }, { of: "A", t: "D", on: "2027-01-12" }], [{ of: "E" }, { of: "E", amount: 7 }], [{ own: true }, { own: true }]]) expect(at(a, ...two)).toStartWith("coming[1]: on: there already");
+  for (const two of [[{ of: "A" }, { of: "A", on: "2027-02-10" }], [{ of: "E" }, { of: "E", on: "2027-02-10" }], [{ own: true }, { own: true, t: "D" }], [{ own: true }, { own: true, amount: 7 }], [{ own: true }, { own: true, on: "2027-01-11" }]]) expect(at(a, ...two)).toBeNull();
+});
+// Two bills of one amount, of day 10 and day 14: what each charge may be called, alone and beside the other's.
+test("of two bills of one amount, a charge is the nearer one's while that one has none of its own", () => {
+  const two = [bill({ t: "A", amount: 50, day: 10, next: "2027-01-10" }), bill({ t: "B", amount: 50, day: 14, next: "2027-01-14" })], on = (d: number) => `2027-01-${d}`;
+  const may = (d: number, ...more: object[]) => [{ of: "A" }, { of: "B" }, { own: true }].map((o) => at(two, { ...o, on: on(d) }, ...more) === null);
+  expect([11, 12, 13].map((d) => may(d))).toEqual([[true, false, false], [true, true, false], [false, true, false]]);
+  // Once the other's turn has its charge, this one is not that; and with one for each, neither is a charge of its own in doubt.
+  expect([may(13, { t: "D", of: "B", on: on(14) })[0], may(11, { t: "D", of: "A", on: on(10) })[1]]).toEqual([true, true]);
+  for (const d of [10, 12, 14]) expect(at(two, { of: "A", on: on(d) }, { of: "B", t: "D", on: on(d) }, { own: true, t: "E", on: on(d) })).toBeNull();
+  // Another month's charge is no charge of this turn, and the other may stand before it or after it in the file.
+  expect(at(two, { of: "A", on: on(13) }, { t: "D", of: "B", on: "2027-02-14" })).toBe("coming[0]: of: it may be another bill");
+  expect(at(two, { t: "D", of: "B", on: on(14) }, { of: "A", on: on(13) })).toBeNull();
+  // Its bill's own name settles it; another's name does too.
+  expect([at(two, { t: "A", of: "A", on: on(14) }), at(two, { t: "B", of: "A", on: on(10) }), at(two, { t: "B", own: true, on: on(30) })]).toEqual([null, "coming[0]: of: it may be another bill", "coming[0]: own: it may be one of the bills"]);
+  // On the day of both, the amount tells; a day off both, either may be named; and a bill with no day is never the nearer.
+  const near = [bill({ t: "A", amount: 50, day: 10, next: "2027-01-10" }), bill({ t: "D", amount: 20, day: 10, next: "2027-01-10" }), bill({ t: "E", amount: 50, day: undefined, next: undefined })];
+  expect(["A", "D", "E"].map((of) => at(near, { of }))).toEqual([null, "coming[0]: of: it may be another bill", "coming[0]: of: it may be another bill"]);
+  expect(at(near, { of: "D", on: on(11) })).toBeNull();
+  // A later row that is no charge is named for what it is.
+  expect(at(two, { of: "A", on: on(13) }, { of: "B", on: "zebra" })).toStartWith("coming[0]: of: it may be");
+  expect(at(two, { own: true, on: on(30) }, { of: "B", on: "zebra" })).toBe("coming[1]: on: not right");
+});
+// The same over many made-up files, held against a plain reading of the rule that knows no turnOf: every day of a bill written out.
+const dice = (seed: number) => (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) % n;
+const WRITTEN = Array.from({ length: 14 }, (_, i) => new Date(Date.UTC(2026, 10 + i, 1)).toISOString().slice(0, 8));
+const dayAt = (month: string, n: number) => new Date(Date.parse(`${month}01`) + (n - 1) * 86_400_000).toISOString().slice(0, 10);
+test("for any two bills and any charges, it is refused exactly when the rule says", () => {
+  const roll = dice(629), wrong: unknown[] = [], seen = new Set<string>();
+  for (let n = 0; n < 3000; n++) {
+    const bills = [["A", 50], ["B", 50], ["D", 20]].slice(0, 2 + roll(2)).map(([t, amount]) => bill({ t, amount, day: 1 + roll(28), next: undefined }) as Bill);
+    const coming = Array.from({ length: 1 + roll(4) }, (_, i): Coming => ({ t: roll(6) ? `C${i}` : ["A", "B"][roll(2)]!, amount: roll(5) ? 50 : 20, on: dayAt(WRITTEN[2 + roll(2)]!, 1 + roll(28)), ...(roll(4) ? { of: bills[roll(bills.length)]!.t } : { own: true }) }));
+    const turn = (b: Bill, on: string) => WRITTEN.map((mo) => dayAt(mo, b.day!)).find((d) => Math.abs(daysTo(d, on)) <= 7) ?? null;
+    const far = (b: Bill, on: string) => (turn(b, on) ? Math.abs(daysTo(turn(b, on)!, on)) : 99);
+    for (const b of bills) for (const c of coming) if (turn(b, c.on) !== turnOf(b, c.on)) wrong.push(["turn", b.day, c.on]);
+    const open = (b: Bill, c: Coming) => b.amount === c.amount && far(b, c.on) <= 7 && !coming.some((o) => o.of === b.t && turn(b, o.on) === turn(b, c.on));
+    let want: string | null = null;
+    for (const [i, c] of coming.entries()) {
+      const mine = bills.find((b) => b.t === c.of), before = coming.slice(0, i), others = bills.filter((b) => b !== mine);
+      const why = !mine ? (bills.some((b) => b.t === c.t || open(b, c)) ? "own: it may be" : null)
+        : c.t !== mine.t && others.some((b) => b.t === c.t || (open(b, c) && (far(b, c.on) < far(mine, c.on) || (far(b, c.on) === 0 && far(mine, c.on) === 0 && mine.amount !== c.amount)))) ? "of: it may be"
+        : !turn(mine, c.on) ? "on: more than a week" : null;
+      const again = before.some((o) => (mine ? o.of === c.of && turn(mine, o.on) === turn(mine, c.on) : o.own && o.t === c.t && o.on === c.on && o.amount === c.amount));
+      if ((want = why ? `coming[${i}]: ${why}` : again ? `coming[${i}]: on: there already` : null)) break;
+    }
+    const got = at(bills, ...coming);
+    seen.add(want?.slice(11) ?? "fine");
+    if (want ? !got?.startsWith(want) : got) wrong.push([want, got, bills.map((b) => [b.t, b.amount, b.day]), coming]);
+  }
+  expect(wrong.slice(0, 2)).toEqual([]);
+  expect([...seen].sort()).toEqual(["fine", "of: it may be", "on: more than a week", "on: there already", "own: it may be"]);
 });
 test("a bill's next day stands near its day of the month, or one of them is wrong", () => {
   for (const [day, next] of [[9, "2027-01-14"], [31, "2027-02-28"], [31, "2027-03-01"], [1, "2026-12-30"], [30, "2027-02-28"]] as const) expect(at([bill({ day, next })])).toBeNull();
