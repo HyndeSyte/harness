@@ -25,6 +25,7 @@ export const PURPOSE_LIFE = "heycain-life";
 export const THINGS_MAX = 400; // past it, or past the size, the least pressing stay home, counted in `more`
 export const DUTIES_MAX = 40;
 export const LIFE_MORE_MAX = 9999;
+export const NEXT_MAX = 90; // the words of a next step, which a tap writes too (act.ts)
 // The record takes a file of at most 200,000 bytes, its ids and proofs included, so what one holds fits here.
 export const LIFE_BYTES_MAX = 192 * 1024;
 export const LIFE_PARCEL_MAX = 288 * 1024;
@@ -117,7 +118,7 @@ const THING = {
   k: [(v) => typeof v === "string" && /^[A-Za-z0-9_-]{22}$/.test(v), "not a key minted at home"],
   t: line(28), a: among(AREAS), who: among(WHO), whom: line(60), when: among(WHEN),
   by: DAY, guess: TRUE, back: DAY,
-  about: line(160), next: line(90), mine: line(90), can: line(160), cost: SUMS, time: SUMS, ends: line(120),
+  about: line(160), next: line(NEXT_MAX), mine: line(90), can: line(160), cost: SUMS, time: SUMS, ends: line(120),
   choice: [isPlainObject, "not a choice"],
   moved: DAY, from: line(90), on: DAY, end: among(ENDS), ended: DAY,
   shows: among(SHOWS),
@@ -157,6 +158,8 @@ function markProblem(whole: unknown, rule: Rule): string | null {
   if (all && [whole, ...(has(c, "opts") && Array.isArray(c.opts) ? c.opts : [])].some((o) => isPlainObject(o) && o.cost !== undefined)) return "shows: all, on one with a cost";
   return /\p{Sc}/u.test(JSON.stringify(all ? whole : whole.t)) ? "shows: over a currency sign" : null;
 }
+/** Whether a thing has a mark, and one that can be true of it. Over which words it was set, only home knows (record/marks.ts). */
+export const markFits = (t: Thing): boolean => t.shows !== undefined && !markProblem(knownThing(t), THING.shows);
 function thingProblem(t: unknown, last: string): string | null {
   const p = fieldsProblem(t, THING, ["k", "t", "a", "who", "when"]);
   if (p || !isPlainObject(t)) return p;

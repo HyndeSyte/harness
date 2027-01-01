@@ -6,17 +6,23 @@
 //   it: the host can't tell which thing it was, nor what he did.
 // - `shown` is a digest of the whole thing as the page had it. A thing that has changed since is left as it is.
 // - It changes the one thing it names. It never spends, books, writes to anyone or deletes.
-// - An ended thing takes only `back` and `undo`.
+// - An ended thing takes only `back` and `undo`. `step` ends nothing: he did his part, and what comes next is Cain's.
+// - After a step or a pick nothing is left of what Cain could have done before. Only a take ends a wait on someone, as
+//   he hands it over whole: a pick says nothing of whether they answered, so it is refused while they still owe one.
+// - A mark (`shows`) stands for the words it was set over. A step keeps those, with ours around them or ours alone, so a
+//   mark that can be true of the thing is set again with it. Every other act that changes words takes the mark off.
+// - A thing put off or parked can be stepped, picked and taken, and stays put off: only `back` brings it back, or its day.
 // - Its shape is its own, never a calendar tap's (tap.ts): neither can be read as the other.
 // - The host may read only ACT_SAID of how it ended, which names neither. The fuller words (ACT_WHY) are the page's own.
 import { signWithDevice } from "./answer";
 import { canonical, hex, isPlainObject } from "./canonical";
 import { dayNumber, isDay } from "./sealed";
-import type { Thing } from "./life";
+import { markFits, NEXT_MAX, type Thing } from "./life";
+import { isText } from "./plain";
 import { shownOf } from "./tap";
 
 export const PURPOSE_ACT = "heycain-life-act";
-export const ACTS = ["done", "gone", "later", "take", "pick", "back", "undo"] as const;
+export const ACTS = ["done", "step", "gone", "later", "take", "pick", "back", "undo"] as const;
 export const ACT_DAYS_MAX = 731; // `later` reaches two years out, no farther
 export const UNDO_DAYS = 30; // how long a tap can be undone
 
@@ -46,7 +52,8 @@ const SHAPES: Record<Exclude<keyof Act, "v" | "purpose" | "act" | "day" | "pick"
   k: /^[A-Za-z0-9_-]{22}$/,
   shown: /^[0-9a-f]{64}$/,
 };
-const WITH: Partial<Record<Act["act"], readonly [field: "day" | "pick" | "undoes", ok: (v: unknown) => boolean]>> = {
+// The one field that goes with some acts, and its shape.
+export const ACT_WITH: Partial<Record<Act["act"], readonly [field: "day" | "pick" | "undoes", ok: (v: unknown) => boolean]>> = {
   later: ["day", isDay],
   pick: ["pick", (v) => typeof v === "string" && /^([0-3]|none)$/.test(v)],
   undo: ["undoes", (v) => typeof v === "string" && HEX32.test(v)],
@@ -57,7 +64,7 @@ export function actProblem(s: unknown): string | null {
   const t = s.t;
   if (!isPlainObject(t) || t.v !== 1 || t.purpose !== PURPOSE_ACT) return "not a version 1 act";
   for (const [k, shape] of Object.entries(SHAPES)) if (typeof t[k] !== "string" || !shape.test(t[k] as string)) return `${k}: not one`;
-  const act = ACTS.find((a) => a === t.act), more = act && WITH[act];
+  const act = ACTS.find((a) => a === t.act), more = act && ACT_WITH[act];
   if (!act) return "act: not one";
   if (more && !more[1](t[more[0]])) return `${more[0]}: not one`;
   return Object.keys(t).length === (more ? 9 : 8) ? null : "a field that doesn't belong";
@@ -66,7 +73,7 @@ export function actProblem(s: unknown): string | null {
 /** What an act says of what was shown: a digest of every field of the thing, as the page had it. */
 export const actShown = (thing: Thing): Promise<string> => shownOf([canonical(thing)]);
 
-export type ActOn = { act: "done" | "gone" | "take" | "back" } | { act: "later"; day: string } | { act: "pick"; pick: string } | { act: "undo"; undoes: string };
+export type ActOn = { act: "done" | "step" | "gone" | "take" | "back" } | { act: "later"; day: string } | { act: "pick"; pick: string } | { act: "undo"; undoes: string };
 export async function signAct(key: CryptoKey, device: string, on: ActOn, thing: Thing, now = new Date()): Promise<SignedAct> {
   const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
   const t: Act = { v: 1, purpose: PURPOSE_ACT, device, at: now.toISOString(), nonce, k: thing.k, ...on, shown: await actShown(thing) };
@@ -83,17 +90,34 @@ export const ACT_WHY = {
   cant: "There is no part of this Cain can do.",
   his: "Cain has this already.",
   option: "That choice isn't there any more.",
+  choose: "This waits on your choice. Pick one first.",
+  waits: "Someone still owes an answer on this. Pick once it is in.",
+  step: "There is no step of yours on this now.",
 } as const;
 export type ActNo = keyof typeof ACT_WHY;
 
-// What the act changes: the fields to set, null for one that goes. `today` is the day in the list's time zone. An undo is
-// not judged here: only home knows what the thing was before. No fields: nothing to write, Cain only hears of it.
-export type ActSet = { [F in "who" | "when" | "back" | "next" | "choice" | "end" | "ended"]?: string | null };
+// The next step once he did his: what he did stays in it where that fits, and is never cut.
+export const STEP_NEXT = "Cain works out what comes next.";
+const AFTER = "Cain works out what comes after: ";
+const afterStep = (did: string) => { const w = AFTER + did; return isText(w, NEXT_MAX) ? w : STEP_NEXT; };
+/** Still the words a step he did left: nobody has written what comes next. */
+export const unwritten = (next: unknown) => typeof next === "string" && (next === STEP_NEXT || next.startsWith(AFTER));
+
+// What the act changes: the fields to set, null for one that goes. `t` has no mark that isn't in force. `today` is the day
+// in the list's time zone. An undo is not judged here: only the record keeper knows what the thing was before. No fields:
+// nothing to write, Cain only hears of it.
+export type ActSet = { [F in "who" | "whom" | "can" | "when" | "back" | "next" | "mine" | "choice" | "end" | "ended" | "shows"]?: string | null };
+const CAINS = { who: "cain", whom: null } as const; // a thing that waits on nobody now
 export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: string): { no: ActNo } | { set: ActSet } {
   if (a.act === "back") return t.end === undefined && t.back === undefined && t.when !== "later" && t.when !== "parked" ? { no: "open" } : { set: { end: null, ended: null, back: null, when: "now" } };
   if (t.end !== undefined) return { no: "ended" };
   if (a.act === "done" || a.act === "gone") return { set: { end: a.act } };
-  if (a.act === "take") return t.who === "cain" ? { no: "his" } : t.can === undefined ? { no: "cant" } : { set: { who: "cain" } };
+  if (a.act === "step") {
+    if (t.who === "cain") return { no: "his" };
+    if (t.choice) return { no: "choose" };
+    return t.who !== "me" || t.next === undefined || unwritten(t.next) ? { no: "step" } : { set: { ...CAINS, next: afterStep(t.next), mine: null, can: null, shows: markFits(t) ? t.shows! : null } };
+  }
+  if (a.act === "take") return t.who === "cain" ? { no: "his" } : t.can === undefined ? { no: "cant" } : { set: CAINS };
   if (a.act === "later") {
     const day = a.day ?? "";
     if (!isDay(day) || day < today) return { no: "past" };
@@ -103,7 +127,8 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (a.act !== "pick" || !t.choice) return { no: "option" };
   if (a.pick === "none") return { set: {} };
   const o = t.choice.opts[Number(a.pick)];
-  return o ? { set: { next: o.t, choice: null } } : { no: "option" };
+  if (!o) return { no: "option" };
+  return t.who === "wait" ? { no: "waits" } : { set: { ...CAINS, next: o.t, choice: null, mine: null, can: null, shows: null } };
 }
 
 // How it ended, as the host may read it. A tap with no word yet is still on its way (ACT_SENDING, then ACT_TRYING).
