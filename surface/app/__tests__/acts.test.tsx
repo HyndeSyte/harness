@@ -268,7 +268,7 @@ describe("on the pages", () => {
     await said("tap-line", "Undone. It is as it was.");
     // The line a reader listens to, and that has the focus, is the one that was there.
     expect(screen.getByTestId("tap-line")).toBe(line);
-    expect(line.parentElement!.contains(document.activeElement)).toBe(true);
+    expect(line.parentElement!.parentElement!.contains(document.activeElement)).toBe(true);
     expect([screen.getByTestId("step").textContent, !!screen.getByTestId("act-step")]).toEqual([`Next step${t.next}`, true]);
   }, 20_000);
   test("set aside: bring back and let go in the row", async () => {

@@ -20,7 +20,7 @@ jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({
 // - a no goes only once he saw it or as beyond the newest UNSEEN_MAX nobody saw, and it counts as seen only while its own line, by
 //   its own name, stands in view. Until then the page or the bar says it or counts it, and nothing of a held-back one while shut.
 const turn = jest.requireActual<typeof import("timers")>("timers").setImmediate, MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, T0 = Date.UTC(2026, 9, 1, 12);
-const g = globalThis as { mockAway?: (e: Element) => boolean; mockOver?: (e: Element) => boolean; mockScroll?: () => void };
+const g = globalThis as { mockAway?: (e: Element) => boolean; mockOver?: (e: Element) => boolean };
 let busy = 0; // what the browser is at: its lock and its sealing
 const counted = <T,>(p: Promise<T>): Promise<T> => (busy++, p.finally(() => busy--));
 const idle = async () => { for (let n = 0; n < 6; n = busy ? 0 : n + 1) await new Promise<void>((f) => void turn(f)); };
@@ -81,7 +81,7 @@ async function run(seed: number, steps: number, many = 0) {
   }
   const site = () => <Site body={life} got={answers} />;
   const page = render(site());
-  const go = (f: () => unknown) => act(async () => { drawnOpen = open(); await f(); drawnOpen = false; page.rerender(site()); await idle(); g.mockScroll!(); }); // the browser tells of a line that another one moved, too
+  const go = (f: () => unknown) => act(async () => { drawnOpen = open(); await f(); drawnOpen = false; page.rerender(site()); await idle(); }); // the browser tells of a line that another one moved, too
   const check = () => {
     const now = new Map(live.all.map((r) => [r.id, r])), unseen = live.all.filter((r) => r.state === "refused" && !seen.has(r.id));
     for (const r of now.values()) if (r.shown !== undefined && !seen.has(r.id)) fail(`${r.thing.t} counts as seen`);
@@ -139,7 +139,7 @@ async function run(seed: number, steps: number, many = 0) {
     open: () => go(() => unlock(async () => true)),
     shut: () => go(shut),
     page: () => go(() => void ((mockPath = mockPath === "/taps" ? "/load" : "/taps"), (from = 0))),
-    scroll: () => go(() => void ((from = rnd(6)), g.mockScroll!())),
+    scroll: () => go(() => void (from = rnd(6))),
     over: () => go(() => void (over = turned(over))),
     away: () => go(() => void ((away = turned(away)), document.dispatchEvent(new Event("visibilitychange")))),
     net: () => go(() => void (net = !turned(!net))),

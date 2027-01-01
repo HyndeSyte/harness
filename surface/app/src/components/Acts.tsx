@@ -3,7 +3,7 @@
 // No button is drawn for a thing that isn't whole on the page: its sheet has the way to open it, and then they are there.
 import { usePathname, useRouter } from "expo-router";
 import { createElement, useContext, useRef, useState, type ComponentProps, type ReactNode, type Ref } from "react";
-import { Platform, StyleSheet, View, type HostInstance } from "react-native";
+import { Platform, StyleSheet, View, type HostInstance, type StyleProp, type ViewStyle } from "react-native";
 import type { ActOn } from "../../../shared/act";
 import { canUndo, isUnseen, type Kept, undone, UNSEEN_MAX } from "../act-keep";
 import { ALL_DONE, dayNo, DID, FAILED, hasStep, isFresh, named, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
@@ -31,13 +31,20 @@ const wentDark = (acts: Acts, lock: State, k?: string, old = false): Kept | null
   return (old ? of : of.slice(0, 1)).find((r) => acts.now - (r.state === "refused" ? r.shown ?? acts.now : r.heard ?? r.at) < 2 * 60_000 && acts.went(r)) ?? null;
 };
 
-/** The words for how a tap stands. `of`: the one they are about, where they name it: then a refusal is seen here (useSeen). */
-export const Told = ({ of, ...rest }: ComponentProps<typeof Say> & { of?: Kept | null }) => <Say ref={useSeen(of)} role="status" aria-live="polite" accessibilityLiveRegion="polite" {...rest} />;
+/** The words for how a tap stands. `of`: the one they are about: then a refusal is seen here (useSeen). Its name has to be in this box
+ *  with them: over them, as `name`, or in the words. */
+export const Told = ({ of, name, style, ...rest }: Omit<ComponentProps<typeof Say>, "style"> & { of?: Kept | null; name?: string; style?: StyleProp<ViewStyle> }) => (
+  <View ref={useSeen(of)} style={[styles.told, style]}>
+    {name ? <Say as="ask">{name}</Say> : null}
+    <Say role="status" aria-live="polite" accessibilityLiveRegion="polite" {...rest} />
+  </View>
+);
 // Kept on the page from the start, so a screen reader hears each change of it, and takes the focus of a button that went.
-function Line({ children, of, under, boxRef, testID }: { children?: string | null; of?: Kept | null; under?: ReactNode; boxRef?: Ref<HostInstance>; testID: string }) {
+// A no is said with the name over it here too, as the page's title may have scrolled away.
+function Line({ children, of, name, under, boxRef, testID }: { children?: string | null; of?: Kept | null; name?: string; under?: ReactNode; boxRef?: Ref<HostInstance>; testID: string }) {
   return (
     <View ref={boxRef} tabIndex={-1} style={children ? styles.line : null}>
-      <Told of={of} as="strong" style={children ? styles.words : null} testID={testID}>
+      <Told of={of} name={of?.state === "refused" ? name : undefined} as="strong" style={children ? styles.words : null} testID={testID}>
         {children ?? ""}
       </Told>
       {under}
@@ -110,11 +117,11 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   };
   return (
     <View testID="thing-acts">
-      <Line boxRef={line} of={fail ? null : show} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
+      <Line boxRef={line} of={fail ? null : show} name={name} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
         {fail ? FAILED[fail.kind] : show && show === led && show.state === "applied" && !undone(show, acts.all) ? "Cain has it." : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
       </Line>
       {older.map((r) => (
-        <Line key={r.id} of={r} testID="tap-older">
+        <Line key={r.id} of={r} name={name} testID="tap-older">
           {`An earlier tap: ${tapLine(r, acts.all, acts.now, today, t, open)}`}
         </Line>
       ))}
@@ -291,6 +298,7 @@ export function TapsRow() {
 const styles = StyleSheet.create({
   line: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12, marginTop: 14 },
   words: { flexGrow: 1, flexShrink: 1, flexBasis: 160 },
+  told: { gap: 2 },
   brief: { flexGrow: 1, flexShrink: 1, flexBasis: 110 },
   acts: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 12 },
   picks: { gap: 10, marginTop: 16, maxWidth: 420 },

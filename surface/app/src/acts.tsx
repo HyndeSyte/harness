@@ -42,7 +42,7 @@ export interface Acts {
   shut: (was: Thing) => boolean;
   /** Whether a tap was made on a thing that is whole with the lock shut, and that thing is held back since. */
   went: (r: Kept) => boolean;
-  /** The line of a refusal stood where he could see it (`useSeen`). */
+  /** A refusal stood where he could see it, by name (`useSeen`). */
   drew: (id: string) => void;
   tap: (on: ActOn, k: string) => Promise<Tapped | "locked">;
   /** Taking back one still here: true, or false when it may have gone, or "stays" when this device couldn't. Else a tap, or
@@ -56,28 +56,47 @@ const quiet = () => undefined; // a try that failed: what it was for is still ke
 export const ACTS_OFF: Acts = { on: false, all: NONE, now: 0, today: "", fail: null, trouble: FINE, held: () => true, short: () => true, shut: () => true, went: () => false, drew: () => undefined, tap: async () => "waits", undo: async () => false };
 export const ActsContext = createContext<Acts>(ACTS_OFF);
 export const useActs = (): Acts => useContext(ActsContext);
-const LOOK_MS = 250, MOST = 0.875;
-/** For the one line that says how `r` stands, by name: give what is returned to it as its ref. A refusal counts as seen once that
- *  line itself stood before him: all but a sliver of it in the window and in what scrolls around it, on the page in front, with no
- *  sheet, no lock's cover and nothing else over it, in a tab he looks at, at two looks in a row. Decided only here. */
+const LOOK_MS = 250, MOST = 0.875, STEP = 2;
+/** Whether all of `el` stands clear in the window: near each edge and in its middle, what he'd touch there is its own. So nothing lies
+ *  over it, a page's top bar neither, and nothing cuts it off. One taller than the room it scrolls in never fits: it has to fill most
+ *  of what is free of that room, from the first point of it that shows to the last. */
+function isClear(el: Element): boolean {
+  const { left, right, top, bottom } = el.getBoundingClientRect(), mid = (left + right) / 2;
+  const own = (y: number) => [left + 1, mid, right - 1].every((x) => el.contains(document.elementFromPoint(x, y)));
+  if ([top + 1, (top + bottom) / 2, bottom - 1].every(own)) return true;
+  let room = el.parentElement;
+  while (room && !(room.scrollHeight > room.clientHeight && /auto|scroll/.test(getComputedStyle(room).overflowY))) room = room.parentElement;
+  const box = (room ??= document.documentElement).getBoundingClientRect(), from = Math.max(0, box.top), to = Math.min(window.innerHeight, box.bottom);
+  if (bottom - top <= (to - from) / 2) return false; // it would fit: with less than half of the room free, something lies over it
+  let first = NaN, last = NaN, mine = 0;
+  for (let y = from + 1; y < to; y += STEP) {
+    if (!room.contains(document.elementFromPoint(mid, y))) continue;
+    if (Number.isNaN(first)) first = y;
+    last = y;
+    if (own(y)) mine += STEP;
+  }
+  const free = last - first + STEP;
+  return free >= (to - from) / 2 && bottom - top > free && mine >= MOST * free;
+}
+/** For what says how `r` stands: give what is returned to the one box that holds its name and the words, as its ref. A refusal counts
+ *  as seen only when the whole of that, the name and the words together, stood clear before him at two looks in a row: on the page in
+ *  front, with no sheet, no lock's cover and nothing else over it, in a tab he looks at. Decided only here. */
 export function useSeen(r: Kept | null | undefined): (el: HostInstance | null) => void {
   const { drew, now } = useActs();
   const { open } = useSheet(), front = useIsFocused() && !open;
   const [el, ref] = useState<HostInstance | null>(null);
   const id = r && front && isUnseen(r, now) ? r.id : "";
   useEffect(() => {
-    if (!id || typeof IntersectionObserver === "undefined" || !(el instanceof Element)) return;
+    if (!id || typeof document === "undefined" || !(el instanceof Element)) return;
     const line = el;
-    let within = false, stood = false;
-    const eye = new IntersectionObserver((es) => void (within = es[es.length - 1].intersectionRatio >= MOST), { threshold: MOST });
-    eye.observe(line);
+    let stood = false;
     const t = setInterval(() => {
-      const { left, top, width, height } = line.getBoundingClientRect();
-      const clear = within && visible() && !document.getElementById("cover") && line.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+      // No touch lands on a toast, so it is asked for by name.
+      const clear = visible() && !document.querySelector("#cover, #toast") && isClear(line);
       if (clear && stood) clearInterval(t), drew(id);
       stood = clear;
     }, LOOK_MS);
-    return () => (eye.disconnect(), clearInterval(t));
+    return () => clearInterval(t);
   }, [id, el, drew]);
   return ref;
 }
