@@ -430,6 +430,8 @@ const siteLife = new SiteLife({ host: SITE_HOST, now: Date.now, fetch, tokens: s
   alarm: (cause) => { raiseAlarm(cause, capLog, "site-list"); link.relayLine(lifeLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitelist") });
 // His taps on them (act.ts), filed with the record keeper: record/main.ts reads the same two folders (record/site.ts siteDir).
 const siteActs = new SiteActs({ dir: DIR, queue: siteDir(process.env.RECORD_QUEUE ?? "/data/record-queue"), outcomes: process.env.RECORD_OUTCOMES ?? "/data/record-outcomes",
+  record: RECORD, holds: HOLDS,
+  taken: () => { try { return JSON.parse(readFileSync("/data/surface-feed/state.json", "utf8")).last?.answers; } catch { return null; } },   // feed/main.ts State.last
   read: () => { const b = openThings(); return typeof b === "string" ? null : Buffer.from(b).toString("utf8"); },
   keep: () => siteStore.key(), now: Date.now, sleep: (ms) => Bun.sleep(ms), tell: (line) => link.relayLine(line), sent: () => siteLife.look(),
   log: (line) => console.log(`[cain] link: ${line}`) });
@@ -446,7 +448,7 @@ const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.no
   clearAlarm: () => clearAlarm(capLog, "sitehouse") }),
   () => capLog("his home's readings couldn't be set up, so none are taken; the rest of the link goes on"),
   () => raiseAlarm(HOUSE_BROKEN, capLog, "site-house"), () => link.relayLine(houseLine(HOUSE_BROKEN)));
-const site: SiteAnswers = new SiteAnswers({ link, handTap, act: (t, first, still, on) => siteActs.take(t, first, still, on), acts: (say) => siteActs.round(say), load, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,
+const site: SiteAnswers = new SiteAnswers({ link, handTap, acts: siteActs, load, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
   clearAlarm: () => clearAlarm(capLog, "siteanswers") });

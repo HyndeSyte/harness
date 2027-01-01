@@ -2240,6 +2240,23 @@ describe("0.28.0: answering from the site", () => {
     expect(await r.tick()).toBe("up to date");
   });
 
+  test("the answers his site took are noted once it took them, and never those of an upload that failed", async () => {
+    const r = await enabled(), one = [{ nonce: NONCE(1), state: "applied", why: null }], two = [{ nonce: NONCE(2), state: "expired", why: "Too late" }, ...one];
+    const taken = () => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8")).last.answers;
+    links(r);
+    writeSite(r, { answers: one });
+    expect(await r.tick()).toBe("uploaded");
+    expect(taken()).toEqual(one);
+    writeSite(r, { seq: 2, answers: two });
+    r.ctl({ put: 3 });
+    expect(await r.tick()).toBe("the upload failed");
+    expect(taken()).toEqual(one);
+    r.ctl({});
+    r.advance(C.HOUR);
+    expect(await r.tick()).toBe("uploaded");
+    expect(taken()).toEqual(two);
+  });
+
   test("the overdue promises go up only once the link has seen the server read version 8; a change uploads at the next tick, and no words of one leave", async () => {
     const r = await enabled();
     links(r);

@@ -53,7 +53,7 @@ async function setup(text: string | null = file()) {
     read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), tell: (l) => void told.push(l), hush: () => s.hush,
     alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
   const life = make();
-  const answers = (page: SiteLife, calendar?: any, house?: any, act?: any) => new SiteAnswers({ ...base, act, link: r.link as any, load: () => r.state(), store, life: page, calendar, house });
+  const answers = (page: SiteLife, calendar?: any, house?: any, acts?: any) => new SiteAnswers({ ...base, acts, link: r.link as any, load: () => r.state(), store, life: page, calendar, house });
   const site = answers(life, { devices: () => { throw new Error("the other page's own fault"); } });
   store.markLive(s.now); store.markTalkLive(s.now);
   const add = async (id: string) => {
@@ -344,11 +344,11 @@ test("the list says taps are taken only while home takes them, the word alone se
   expect(await had()).toEqual([undefined, puts + 2]);
 });
 test("home takes them only while the site's answers have somewhere to hand one on", async () => {
-  for (const act of [undefined, async () => ({ state: "applied" })]) {
-    const x = await setup(), page: SiteLife = x.make({ acts: () => site.takesActs }), site: SiteAnswers = x.answers(page, undefined, undefined, act), one = await x.add(A);
+  for (const acts of [undefined, { since: null, words: () => ({ due: [], had: [], mine: new Set() }), round: async () => {} }]) {
+    const x = await setup(), page: SiteLife = x.make({ acts: () => site.takesActs }), site: SiteAnswers = x.answers(page, undefined, undefined, acts), one = await x.add(A);
     page.devices({ [A]: x.store.devices()[0]!.box! });
     await x.look(page, MIN);
-    expect((await x.open(one)).acts).toBe(act && true);
+    expect((await x.open(one)).acts).toBe(acts && true);
   }
 });
 test("a list that fills the room is trimmed with that word in it, and is still one the site opens", async () => {
@@ -396,7 +396,7 @@ test("its alarm: after 20 minutes, not while the calendar's already says it, a r
 
 test("the App: the record's own file, its own alarm, and words that ask nothing of him", () => {
   const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
-  for (const line of ["acts: () => site.takesActs", "act: (t, first, still, on) => siteActs.take(t, first, still, on)", "acts: (say) => siteActs.round(say)", "readLife(`${RECORD}/${LIFE_FILE}`)", "life: siteLife", "setInterval(() => siteLife.look(), LOOK_MS)", 'raiseAlarm(cause, capLog, "site-list")', 'clearAlarm(capLog, "sitelist")', "hush: () => siteCalendar.stands()"])
+  for (const line of ["acts: () => site.takesActs", "acts: siteActs", "last?.answers", "readLife(`${RECORD}/${LIFE_FILE}`)", "life: siteLife", "setInterval(() => siteLife.look(), LOOK_MS)", 'raiseAlarm(cause, capLog, "site-list")', 'clearAlarm(capLog, "sitelist")', "hush: () => siteCalendar.stands()"])
     expect(main.split(line)).toHaveLength(2);
   const notice = join(import.meta.dir, "../rootfs/opt/cain/notice.sh");
   for (const cause of [LIFE_LATE, LIFE_BROKEN, LIFE_REMOVED, LIFE_UNSURE, UNREAD])
