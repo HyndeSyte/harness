@@ -131,6 +131,7 @@ def over(ledger, device: str, label: str | None) -> str:
         return PAUSED_HERE.format(n=pause.get("n") or LIMIT)
     else:
         pause = {"n": LIMIT, "label": label, **pause, "id": pause.get("id") or secrets.token_hex(8), "told": None}
+    ledger.pauses_told = False             # Guard.tick
     with ledger.tx() as db:
         ledger.set_meta(key, json.dumps(pause), db)
     return PAUSED_HERE.format(n=pause["n"])
@@ -168,8 +169,9 @@ class Guard:
             job, self.ledger.get_meta(f"job_parent:{job}") or job)) if d), "")
 
     def tick(self) -> None:
-        """Each turn: he hears of a pause until Discord took the message."""
-        if self._next and timedelta(0) < self._next - self.ledger.now() <= AGAIN:
+        """Each turn: he hears of a pause until Discord took the message. Looked for after a start and after a pause
+        (over), so a turn with none costs no read."""
+        if getattr(self.ledger, "pauses_told", False) or self._next and timedelta(0) < self._next - self.ledger.now() <= AGAIN:
             return
         for key, _ in self.ledger.db.execute(
                 "SELECT key, value FROM meta WHERE key>='site_pause:' AND key<'site_pause;'").fetchall():
@@ -187,6 +189,7 @@ class Guard:
                 return
             with self.ledger.tx() as db:
                 self.ledger.set_meta(key, json.dumps({**pause, "told": self.ledger.now().isoformat()}), db)
+        self.ledger.pauses_told = True
 
     def press(self, p: dict) -> tuple[str, str] | None:
         """His tap on one of these buttons, also while everything is stopped. None: not one of them."""
