@@ -16,7 +16,7 @@ import { isLocked, useLock } from "../../lock";
 import { useLook } from "../../look";
 import { asideOf, isPart } from "../../part";
 
-// What is set aside, in one part or in all of them: what comes back first, then what has no day. It asks for nothing.
+// What is set aside, in one part or in all of them: what has a day near or before it comes back, then what comes back, then what has no day.
 export default function AsidePage() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const look = useLook();
@@ -34,7 +34,7 @@ export default function AsidePage() {
   const lane = isPart(id, every);
   if (!lane && id !== "all") return <Page finding="There is no part by that name" testID="aside-page">{null}</Page>;
   const { finding, sub, early, back, still } = asideOf(every, lane?.a ?? null, today);
-  const rows = (list: readonly One[], moveSaid = false) => list.map((t, i) => <Row key={t.k} t={t} today={today} onThing={goThing} moveSaid={moveSaid} gone dot={!lane} last={i === list.length - 1} />);
+  const rows = (list: readonly One[]) => list.map((t, i) => <Row key={t.k} t={t} today={today} onThing={goThing} moveSaid={!t.back} gone dot={!lane} last={i === list.length - 1} />);
   // Health isn't named beside the others: its own page leads to its own.
   const chips = lane?.a === "health" ? [] : [{ id: "all", name: "All" }, ...every.filter((l) => l.a !== "health" && l.aside.length).map((l) => ({ id: l.a as string, name: `${l.name} ${l.aside.length}` }))];
   return (
@@ -56,7 +56,7 @@ export default function AsidePage() {
       ) : null}
       {early.length ? (
         <View testID="early">
-          <Head>Last day comes first</Head>
+          <Head>Look at these first</Head>
           {rows(early)}
         </View>
       ) : null}
@@ -71,7 +71,7 @@ export default function AsidePage() {
           <View style={two && back.length ? styles.col : null} testID="still">
             <Head>No date yet</Head>
             {lane
-              ? rows(still, true)
+              ? rows(still)
               : every.map((l) => {
                   const list = still.filter((t) => t.a === l.a);
                   return list.length ? (
@@ -83,7 +83,7 @@ export default function AsidePage() {
                           {shown === l.a ? "Hide" : "Show"}
                         </Say>
                       </Press>
-                      {shown === l.a ? <View style={styles.inner}>{rows(list, true)}</View> : null}
+                      {shown === l.a ? <View style={styles.inner}>{rows(list)}</View> : null}
                     </View>
                   ) : null;
                 })}

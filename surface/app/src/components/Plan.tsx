@@ -5,7 +5,7 @@ import { Platform, StyleSheet, View } from "react-native";
 import Svg, { Path, Rect } from "react-native-svg";
 import { monthShort, weekday } from "../calendar";
 import { useLook } from "../look";
-import { CLOSE, DAWN, hourOf, span, type PlanDay, type WeekAhead } from "../plan";
+import { CLOSE, DAWN, span, type PlanDay, type WeekAhead } from "../plan";
 import { Press } from "./Press";
 import { Say } from "./Say";
 
@@ -24,7 +24,8 @@ export function hatch(x: number, y: number, w: number, h: number, step = 7): str
 }
 
 const hours = (n: number) => (n === 1 ? "1 hour" : `${n} hours`);
-export function WeekPlaces({ week, width, shown, onDay }: { week: readonly PlanDay[]; width: number; shown: string | null; onDay: (day: string) => void }) {
+// loose: something that may be in the way isn't known, so a place only looks free.
+export function WeekPlaces({ week, loose, width, shown, onDay }: { week: readonly PlanDay[]; loose: boolean; width: number; shown: string | null; onDay: (day: string) => void }) {
   const look = useLook();
   const w = width - NAME;
   return (
@@ -36,8 +37,8 @@ export function WeekPlaces({ week, width, shown, onDay }: { week: readonly PlanD
           </Say>
         ))}
       </View>
-      {week.map(({ day, busy, slots }) => {
-        const [a, z] = [hourOf(day, DAWN), hourOf(day, CLOSE)];
+      {week.map(({ day, busy, slots, view }) => {
+        const [a, z] = view;
         const x = (ms: number) => ((Math.min(Math.max(ms, a), z) - a) / (z - a)) * w;
         const box = (from: number, to: number) => ({ x: x(from), y: 3, width: Math.max(0, x(to) - x(from) - 1), height: TALL - 6 });
         const said = slots.length ? slots.map((s) => `${span(s)}${s.why ? " might work" : ""}`).join(", ") : "no place that long";
@@ -73,8 +74,8 @@ export function WeekPlaces({ week, width, shown, onDay }: { week: readonly PlanD
         );
       })}
       <View style={styles.key} testID="key">
-        <Keyed name="sure" fill={look.sun} edge={look.dark ? look.sun : look.area.home} />
-        <Keyed name="maybe" edge={look.dark ? look.sun : look.area.home} slant />
+        <Keyed name={loose ? "looks free" : "sure"} fill={look.sun} edge={look.dark ? look.sun : look.area.home} />
+        <Keyed name="might work" edge={look.dark ? look.sun : look.area.home} slant />
         <Keyed name="yours" fill={look.area.family} />
         <Keyed name="work calendar" fill={look.area.work} />
       </View>

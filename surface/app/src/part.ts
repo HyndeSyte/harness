@@ -1,8 +1,12 @@
 // One part of his life as its own page says it, and what is set aside. Plain functions over the same rows Load draws from.
-import { bindDay, byDay, hasBack, isAside, isOpen, onDay, timeOf, TIMES, type Lane, type One, type TimeId } from "./life";
+import { CLOCK_WRONG, TOO_OLD, UNSHOWN, aged, cap, dayHere, daySpan, late, over, plusDays, readOf, stamp, weekday, type Entry } from "./calendar";
+import type { Calendar } from "./calendar-live";
+import { bindDay, byDay, hasBack, isAside, isOpen, nextDay, onDay, timeOf, TIMES, type Lane, type One, type TimeId } from "./life";
 import type { AreaId } from "./look";
+import { NO_NAME, type Job } from "./sums";
 import { word, words } from "./time";
 
+const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
 const Cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 export const isPart = (id: string | undefined, rows: readonly Lane[]) => rows.find((l) => l.a === id) ?? null;
 
@@ -54,17 +58,21 @@ export interface Aside {
   finding: string;
   sub: string;
   look: string | null; // when the first of those early ones needs a look
-  early: One[]; // the day that binds it comes before it does, or it has no day to come back
+  early: One[]; // its day comes before it does, or is within two weeks, or it has no day to come back
   back: One[]; // with a day to come back, the soonest first
   still: One[];
 }
+const SOON = 14; // days
 // One part's, or every part's together. Health's is only ever shown on its own page, so it isn't in the rest.
 export function asideOf(rows: readonly Lane[], a: AreaId | null, today: string): Aside {
   const all = rows.filter((l) => (a ? l.a === a : l.a !== "health")).flatMap((l) => l.aside.filter((t) => isOpen(t) && isAside(t, today)));
-  const early = all.filter((t) => bindDay(t) && !(hasBack(t, today) && t.back! <= bindDay(t)!)).sort(byDay);
+  const soon = plusDays(today, SOON);
+  // A guessed day counts only when it is near: it may be right.
+  const due = (t: One) => bindDay(t) ?? (t.by && t.by >= today && t.by <= soon ? t.by : null);
+  const early = all.filter((t) => due(t) && (due(t)! <= soon || !(hasBack(t, today) && t.back! <= due(t)!))).sort(byDay);
   const back = all.filter((t) => hasBack(t, today) && !early.includes(t)).sort((x, y) => x.back!.localeCompare(y.back!));
   // One whose last day has come is no longer aside, so every one here is still ahead.
-  const look = early.length ? `${Cap(word(early.length))} ${early.length === 1 ? "needs a look" : "need a look, the first"} by ${onDay(bindDay(early[0])!, today)}.` : null;
+  const look = early.length ? `${Cap(word(early.length))} ${early.length === 1 ? "needs a look" : "need a look, the first"} ${bindDay(early[0]) ? "by" : "around"} ${onDay(due(early[0])!, today)}.` : null;
   const name = a ? `${rows.find((l) => l.a === a)!.name}: ` : "";
   const said = all.length ? `${word(all.length)} set aside` : "nothing set aside";
   return {
@@ -82,4 +90,76 @@ export function asideOf(rows: readonly Lane[], a: AreaId | null, today: string):
     back,
     still: all.filter((t) => !hasBack(t, today) && !early.includes(t)),
   };
+}
+
+// --- coming up ----------------------------------------------------------------------------------------------------------
+
+export interface Ahead {
+  k: string;
+  day: string;
+  name: string;
+  under: string;
+  at?: number; // when it starts, if it has a time
+  t?: One; // a thing on his list
+  e?: string; // an event, by its key
+}
+const inDays = (a: Ahead, b: Ahead) => a.day.localeCompare(b.day) || (a.at ?? 0) - (b.at ?? 0) || a.name.localeCompare(b.name);
+// The jobs that carry a day of the year, each at its next one; one just gone by stays two weeks, since nothing says it was done.
+// A 29th of February is the 28th in a year without one.
+export function yearly(duties: readonly Job[], today: string): Ahead[] {
+  const on = (year: number, day: string) => (day === "02-29" && new Date(Date.UTC(year, 1, 29)).getUTCMonth() !== 1 ? `${year}-02-28` : `${year}-${day}`);
+  return duties
+    .flatMap((d, i) => {
+      if (!d.day || d.cut === "shut") return [];
+      const year = Number(today.slice(0, 4));
+      const day = [year - 1, year, year + 1].map((y) => on(y, d.day!)).find((x) => x >= plusDays(today, -SOON))!;
+      return [{ k: `year-${i}`, day, name: d.t, under: `${day < today ? "Was due" : "By"} ${onDay(day, today)}` }];
+    })
+    .sort(inDays);
+}
+// The next two weeks of one part, in date order: its sure days and the days things come back, its yearly jobs, and the events
+// the calendar itself puts there. Only the Family calendar says which part it is. told: what already stands above on the page.
+// named: each event's title as Plan shows it, by its key; its own title only tells one from another.
+// Every event of those days but a drive has its own row, by its key and not its words, is a later day of its series', or is all said by one of the list.
+export function comingUp({ lane, all, named, told, today, now }: { lane: Lane; all: readonly Entry[]; named: ReadonlyMap<string, string>; told: ReadonlySet<One>; today: string; now: Date }): Ahead[] {
+  const soon = plusDays(today, SOON);
+  const due = new Set<string>(); // what a row of the list says is by a day: that title, all of that day, is said
+  const things = [...lane.his, ...lane.waits, ...lane.cain, ...lane.aside].flatMap((t): Ahead[] => {
+    if (t.cut === "shut") return [];
+    const first = nextDay(t, today);
+    const day = told.has(t) ? bindDay(t) : [first, hasBack(t, today) ? t.back! : null].filter((d): d is string => !!d && d >= today).sort()[0];
+    if (!day || day >= soon) return [];
+    const by = !t.guess && t.by === day;
+    if (by) due.add(`${day} ${t.t.toLowerCase()}`);
+    return told.has(t) ? [] : [{ k: t.k, day, name: t.t, under: `${day !== first ? "Back" : by ? "By" : "Decide by"} ${onDay(day, today)}`, t }];
+  });
+  const series = new Map<string, { row: Ahead; last: string }[]>();
+  const events = (lane.a === "family" ? [...all] : []).sort((a, b) => a.from - b.from || a.to - b.to || a.k.localeCompare(b.k)).flatMap((e): Ahead[] => {
+    const [a, z] = e.allDay ?? [dayHere(e.from), dayHere(Math.max(e.from, e.to - 1))];
+    const day = a < today ? today : a;
+    if (!e.family || e.trip || over(e, now) || day >= soon) return [];
+    const name = e.title.toLowerCase();
+    const on = !e.allDay && e.from <= now.getTime();
+    const at = e.allDay ? "" : `, ${stamp(e.from, { day: a })}`;
+    const under = e.allDay && a < z ? daySpan(a, z) : on ? `On now, until ${stamp(e.to, { day: dayHere(now.getTime()) })}` : `${onDay(day, today)}${at}${a < z ? `, to ${onDay(z, today)}` : ""}`;
+    const row = { k: e.k, day, name: named.get(e.k) ?? NO_NAME.family, under: cap(under), at: e.allDay ? 0 : e.from, e: e.k };
+    if (e.title === UNSHOWN) return [row]; // nothing tells two of them apart
+    if (e.allDay && a === z && due.delete(`${day} ${name}`)) return []; // the list's row says it whole, and stands for one
+    if (!e.series || on || a < z) return [row];
+    // A series has one row for each weekday, start and end by the clock, with its later day in it. Two on one day are two.
+    const each = `${weekday(day)} ${e.allDay ? "all day" : `${clock(e.from)} ${clock(e.to)}`} ${name}`;
+    const rows = series.get(each) ?? [];
+    const next = rows.find((r) => r.last < day);
+    if (!next) return series.set(each, [...rows, { row, last: day }]), [row];
+    next.row.under += `, and ${onDay(day, today)}`;
+    next.last = day;
+    return [];
+  });
+  return [...things, ...events, ...yearly(lane.duties, today).filter((d) => d.day < soon)].sort(inDays);
+}
+// What the Family page can't say of its calendar: it isn't here, is old, or Family itself wasn't read lately.
+export function comingNote({ state, days }: Pick<Calendar, "state" | "days">, now: Date): string | null {
+  if (!days) return state === "opening" ? null : state === "old" ? `${TOO_OLD}.` : state === "clock" ? `${CLOCK_WRONG}, so your calendar doesn't show.` : "Your calendar isn't here, so nothing from it is.";
+  if (late(days, now)) return `Your calendar here is ${aged(days, now).replace(/^A/, "a")}`;
+  return readOf(days, now).family ? null : "Some of Family may be missing.";
 }

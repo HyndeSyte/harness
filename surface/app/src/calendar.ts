@@ -24,6 +24,7 @@ export interface Entry {
   leave: number | null;
   place: string | null;
   trip: boolean; // a drive or a school run with a line of its own
+  series?: true; // one of a series, as its calendar says
 }
 
 // What a clock on the wall at home shows then, as if it were UTC. A parcel in a zone this browser doesn't know never opens.
@@ -40,11 +41,16 @@ function wall(ms: number, tz: string): number {
 }
 const nameOf = (utc: number) => new Date(utc).toISOString().slice(0, 10);
 const utcOf = (day: string) => Date.parse(`${day}T00:00:00Z`);
-export function midnight(day: string, tz: string): number {
-  const t = utcOf(day);
-  const near = 2 * t - wall(t, tz);
-  return t - (wall(near, tz) - near);
+export const midnight = (day: string, tz: string) => clockAt(day, 0, tz);
+// When a clock at home says so many hours on that day, before the clocks change as after it: the first time it does. An hour the
+// clocks skip is counted by the clock from before, so 2:15 is then 3:15.
+export function clockAt(day: string, h: number, tz: string): number {
+  const t = utcOf(day) + Math.round(h * 3600) * 1000; // whole seconds, as the clock is read back
+  const [before, after] = [-24, 24].map((n) => t + (t + n * HOUR - wall(t + n * HOUR, tz)));
+  return wall(before, tz) !== t && wall(after, tz) === t ? after : before;
 }
+// Whether the clocks skip that time on that day.
+export const isSkipped = (day: string, h: number, tz: string) => wall(clockAt(day, h, tz), tz) !== utcOf(day) + Math.round(h * 3600) * 1000;
 export const plusDays = (day: string, n: number) => nameOf(utcOf(day) + n * 24 * HOUR);
 export const todayAt = (days: Pick<DaysAhead, "tz">, now: Date) => nameOf(wall(now.getTime(), days.tz));
 // Whose clock the times are on, said when this device's isn't home's.
@@ -64,7 +70,7 @@ export function entries(days: DaysAhead): Entry[] {
   const line = (e: DayEvent) =>
     out.set(e.k, {
       k: e.k, title: e.t, from: at(e, e.s), to: at(e, e.e), allDay: allDay(e) ? [e.s, e.e > e.s ? plusDays(e.e, -1) : e.s] : null, family: e.c === "family", work: false, his: e.c === "family" ? e.h === true : e.c !== "me" || e.f !== true,
-      leave: null, place: e.p ?? null, trip: e.c === "drive" || e.c === "school",
+      leave: null, place: e.p ?? null, trip: e.c === "drive" || e.c === "school", ...(e.r && { series: true }),
     });
   for (const e of days.events) if (!trips.has(e)) line(e);
   for (const t of trips) {
@@ -234,6 +240,11 @@ export function nothing({ read, blocked }: Day, when: string, more = false, at =
   return on.length ? `Nothing${more ? " else" : ""}${at ? " to be at" : ""} on ${on.length > 2 ? "your calendar" : on.join(" or ")} ${when}` : `Some of ${when.replace(/^on /, "")} may be missing`;
 }
 
+// An all-day entry leads a day only when its shape says something he can use: it is somewhere, or it is Family's and marked
+// his. Any other says no hour, no place and nothing to do, and stays in the day's list.
+const tells = (e: Entry) => !!e.place || (e.family && e.his);
+/** Whether all that is left of a day is entries like that, so what comes after it may lead. */
+export const onlyNotes = (day: Day, now: Date) => day.list.some((e) => whole(e, day)) && day.list.every((e) => (whole(e, day) ? !tells(e) && e.title !== UNSHOWN : over(e, now)));
 // `when`: "today", or its date where this device's today may be another day.
 export function dayHeading(day: Day, when: string, now: Date): string {
   const next = nextOf(day, now);
@@ -244,7 +255,9 @@ export function dayHeading(day: Day, when: string, now: Date): string {
   const left = timed.filter((e) => !over(e, now));
   if (left.some((e) => e.family)) return `${day.read.me && day.read.work && !on.some((e) => e.his) && left.every((e) => e.family) ? "Only " : ""}Family events left ${when}`;
   if (on.some((e) => e.title === UNSHOWN)) return UNSHOWN;
-  if (on.length) return on.length === 1 ? `All day: ${cut(on[0].title)}` : `${cap(things(on.length))} all day`;
+  const led = on.filter(tells);
+  if (led.length) return led.length === 1 ? `All day: ${cut(led[0].title)}` : `${cap(things(led.length))} all day`;
+  if (on.length) return `Nothing ${timed.length > left.length ? "else " : ""}${left.length ? "to be at" : "with a time"} ${when}${sure(day) ? "" : ", but some may be missing"}`;
   return nothing(day, when, timed.length > left.length, free.some((e) => !over(e, now)));
 }
 
