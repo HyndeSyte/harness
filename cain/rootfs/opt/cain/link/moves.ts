@@ -1,9 +1,9 @@
-// His workouts for his site, from the training log in the record's copy (projects/train/log/): the day, which one and how long,
-// and what follows in the round. It goes up inside his open things (link/life.ts), so it has no page or parcel of its own.
+// His workouts for his site, from the training log in the record's copy (projects/train/log/): the day, which one and how
+// long. It goes up inside his open things (link/life.ts), so it has no page or parcel of its own.
 //
 // What always holds:
 // - All of the log or none of it. A session file that is missing or can't be used is named by its count, never passed over: a
-//   gap would make the next one wrong and the history short.
+//   gap would make the history short.
 // - The log is only as new as the date in its first line, the day it was last copied whole. No date, no history.
 // - Only what surface/shared/life.ts names is read out: the site shows this without its lock. A session of a kind not named
 //   below goes as "old" from before the round's first day, else as "other", so none is missing without a word. The log's own word for it is in nothing sent or logged.
@@ -18,31 +18,37 @@ const INDEX_MAX = 1024 * 1024, SESSION_MAX = 64 * 1024, FILES_MAX = 2000; // a r
 const AEROBIC = "Engine"; // the training app's name for it
 const NAMED = /^\d{4}-\d\d-\d\d-[\w-]+\.md$/;
 
-type Round = (typeof ROUND)[number];
-interface Session { did: Did; core: Round | null; at: string }
+// A moment with its time and its own offset. Without one it would be read as this machine's, and could move the day.
+const MOMENT = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)$/;
+interface Session { did: Did; at: string; odd: boolean }
 // One file's own facts, or null when they can't be used.
 function sessionOf(text: string, tz: string): Session | "deleted" | null {
   let p: Record<string, unknown>;
   try { p = JSON.parse(/^## Properties\n+```json\n([\s\S]*?)\n```$/m.exec(text.replaceAll("\r", ""))![1]); } catch { return null; }
   if (!p || typeof p !== "object") return null;
   if (p.Deleted === "__YES__") return "deleted";
-  const kind = String(p["Session Type"]), date = p["date:Date:start"], ended = p["date:Completed At:start"], m = p["Duration (min)"];
+  const kind = p["Session Type"], mark = p["Core Complete"], date = p["date:Date:start"], ended = p["date:Completed At:start"], m = p["Duration (min)"];
+  if (typeof kind !== "string" || !kind.trim()) return null;
   if (p.Deleted !== "__NO__" || !isDay(date) || !["Completed", "Partial", "Stopped"].includes(String(p.Status))) return null;
   // Older sessions carry their day in another time zone, one late for an evening here. The moment it ended settles that.
-  const local = typeof ended === "string" && Number.isFinite(Date.parse(ended)) ? dayAt(tz)?.(ended) : undefined;
+  const end = typeof ended === "string" && MOMENT.test(ended) && Number.isFinite(Date.parse(ended)) ? new Date(ended).toISOString() : "";
+  const local = end ? dayAt(tz)?.(end) : undefined;
   const d = local && local === new Date(Date.parse(`${date}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10) ? local : (date as string);
-  const core = p["Core Complete"] === "__YES__", at = `${d} ${typeof ended === "string" ? ended : ""}`;
   const round = ROUND.find((r) => r === kind);
   const n: Did["n"] = round ?? (kind === "MVS" ? kind : kind === AEROBIC ? "aerobic" : "other");
+  const marked = !!round || n === "MVS", core = mark === "__YES__";
+  if (marked && !core && mark !== "__NO__") return null;
   // Done is only one whose main part was. The rest go up as part done, so none is missing without a word. Only the
   // round and the short one always have that mark, so for any other the session's own Completed stands.
-  const part = !core && !(!round && n !== "MVS" && p.Status === "Completed");
-  const did: Did = { d, n, ...(part && { part }), ...(Number.isSafeInteger(m) && (m as number) > 0 && (m as number) <= 300 && { m: m as number }) };
-  return { did, core: core && round ? round : null, at };
+  const part = !core && (marked || p.Status !== "Completed");
+  // Minutes no workout has are left out, and said: the day and the name still stand.
+  const odd = m !== undefined && m !== null && !(typeof m === "number" && m >= 0 && m <= 300), whole = odd ? 0 : Math.round((m as number | null) ?? 0);
+  const did: Did = { d, n, ...(part && { part }), ...(whole && { m: whole }) };
+  return { did, at: `${d} ${end}`, odd };
 }
 
-// The log, or why it can't be used; null when there is none.
-export function readMoves(dir: string, tz: string): Moves | string | null {
+// The log, or why it can't be used; null when there is none. odd: told how many of a whole log's durations were left out.
+export function readMoves(dir: string, tz: string, odd?: (n: number) => void): Moves | string | null {
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return null;
   const index = readNoFollow(join(dir, "log.md"), INDEX_MAX);
   if (typeof index === "string") return `log.md: ${index}`;
@@ -63,6 +69,6 @@ export function readMoves(dir: string, tz: string): Moves | string | null {
   all.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   const first = all.findLast((s) => ROUND.some((r) => r === s.did.n))?.did.d;
   for (const { did } of all) if (did.n === "other" && first && did.d < first) did.n = "old";
-  const last = all.find((s) => s.core)?.core;
-  return { whole: whole as string, next: last ? ROUND[(ROUND.indexOf(last) + 1) % ROUND.length] : ROUND[0], did: all.map((s) => s.did).slice(0, DID_MAX) };
+  odd?.(all.filter((s) => s.odd).length);
+  return { whole: whole as string, did: all.map((s) => s.did).slice(0, DID_MAX) };
 }

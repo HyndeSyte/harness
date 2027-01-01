@@ -149,6 +149,8 @@ export class SealedSender<B extends { made: string }, D extends SenderDeps = Sen
     return { days: this.page.none(made), boxes: {}, key: "none" };
   }
 
+  // The site just took these. Never throws.
+  protected took(_days: B): void {}
   // Sends until the site holds what is wanted. One at a time: a change while one is on its way goes next. Never throws.
   send(): Promise<void> {
     if (!this.busy) { this.busy = true; this.last = this.loop(); }
@@ -163,7 +165,7 @@ export class SealedSender<B extends { made: string }, D extends SenderDeps = Sen
         if (w.key === this.waits) break;
         const why = await this.one(w).catch(() => "it couldn't be sealed or noted");
         if (why === AGAIN) continue;
-        if (why === null) { this.sent = w.key; this.stepped = false; this.settled(true); continue; }
+        if (why === null) { this.took(w.days); this.sent = w.key; this.stepped = false; this.settled(true); continue; }
         this.failed(why, w);
       }
     } catch {

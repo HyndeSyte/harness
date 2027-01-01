@@ -2027,6 +2027,9 @@ its own. What always holds:
 - One bad thing never costs the list: `cleanLife` leaves it out and counts it in `more`, and tells the sender the field and
   the place, never the words. Nothing is cut short, since half a sum would be a wrong one. A field that is empty or null is
   one left out. A bad duty is left out too, and isn't counted.
+- Beside the list go his workouts (`Moves`), and of them only this: the day the training log was copied, which the history
+  shows, and for each session its day, which one from a fixed list, its minutes, and whether its main part was left
+  unfinished.
 - A list too long leaves the least pressing home (`fitLife`): his oldest workouts first, then, counted, what has ended, then
   put away, then the farthest off.
 - Text may hold money and days. A link, an email address or a hidden character is refused. A street address isn't

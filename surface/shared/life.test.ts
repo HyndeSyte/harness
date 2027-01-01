@@ -202,17 +202,17 @@ describe("the sealed parcel", () => {
 });
 
 describe("his workouts, beside the list", () => {
-  const moves = (over: object = {}): Moves => ({ whole: "2027-01-07", next: "B", did: [{ d: "2027-01-06", n: "A", m: 41 }, { d: "2027-01-05", n: "aerobic", m: 30 }, { d: "2026-12-30", n: "old", part: true }], ...over });
+  const moves = (over: object = {}): Moves => ({ whole: "2027-01-07", did: [{ d: "2027-01-06", n: "A", m: 41 }, { d: "2027-01-05", n: "aerobic", m: 30 }, { d: "2026-12-30", n: "old", part: true }], ...over });
   const did = (over: object) => moves({ did: [{ d: "2027-01-06", n: "A", ...over }] });
   test("they reach a device whole, and a word beside them stays home", async () => {
     const { pi, one, inbox, boxes } = await set();
-    const sent = moves({ note: "zebra", did: [{ d: "2027-01-06", n: "A", m: 41, note: "zebra" }] });
+    const sent = moves({ note: "zebra", next: "B", did: [{ d: "2027-01-06", n: "A", m: 41, note: "zebra" }] });
     const got = await openLife(one.privateKey, inbox, DEV, await sealLife(pi.privateKey, life({ moves: sent }), boxes, N));
     expect((got as Life).moves).toEqual(moves({ did: [{ d: "2027-01-06", n: "A", m: 41 }] }));
   });
   test("a kind it doesn't know is another one: its word never leaves home, and one from a newer home costs this page nothing", async () => {
     const { pi, one, inbox, boxes } = await set();
-    const sent = life({ moves: moves({ next: "zebra", did: [{ d: "2027-01-06", n: "zebra", m: 20, part: true }, { d: "2027-01-05", n: "A" }] }) });
+    const sent = life({ moves: moves({ did: [{ d: "2027-01-06", n: "zebra", m: 20, part: true }, { d: "2027-01-05", n: "A" }] }) });
     const read = { whole: "2027-01-07", did: [{ d: "2027-01-06", n: "other", m: 20, part: true }, { d: "2027-01-05", n: "A" }] } as Moves;
     expect(onlyKnownLife(sent).moves).toEqual(read); // what is sealed
     const newer = await sealed.seal({ ...LIFE, known: (d: Life) => d }, pi.privateKey, sent, boxes, N); // a home that knows it
@@ -249,7 +249,7 @@ describe("his workouts, beside the list", () => {
   });
   test("bad ones are named by place, left out, and never cost him the list", async () => {
     const { pi, one, inbox, boxes } = await set();
-    const bad: [string, unknown][] = [["not what", "zebra"], ["whole:", moves({ whole: "zebra" })], ["next:", moves({ next: 7 })], ["did:", moves({ did: Array(201).fill({ d: "2027-01-06", n: "A" }) })], ["did[0]: n:", did({ n: 7 })], ["did[0]: n:", did({ n: undefined })], ["did[0]: d:", did({ d: "zebra" })], ["did[0]: m:", did({ m: "41" })], ["did[0]: part:", did({ part: false })]];
+    const bad: [string, unknown][] = [["not what", "zebra"], ["whole:", moves({ whole: "zebra" })], ["did:", moves({ did: Array(201).fill({ d: "2027-01-06", n: "A" }) })], ["did[0]: n:", did({ n: 7 })], ["did[0]: n:", did({ n: undefined })], ["did[0]: d:", did({ d: "zebra" })], ["did[0]: m:", did({ m: "41" })], ["did[0]: part:", did({ part: false })]];
     for (const [where, m] of bad) {
       expect(movesProblem(m)).toStartWith(where);
       let left: string[] = [];

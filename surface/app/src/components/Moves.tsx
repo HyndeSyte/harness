@@ -49,7 +49,7 @@ export function MoveButtons({ band }: { band?: boolean }) {
       <View role="status" aria-live="polite" accessibilityLiveRegion="polite" testID="move-shut">
         {failed ? (
           <Say as="quiet" color={band ? look.muteSky : look.mute} style={styles.shut}>
-            If nothing opened, try again.
+            If nothing opened, open the training app on your iPhone.
           </Say>
         ) : null}
       </View>

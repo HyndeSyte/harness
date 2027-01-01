@@ -51,7 +51,7 @@ async function setup(text: string | null = file()) {
   const make = () => new SiteLife({ ...base, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
     store: { calendarFor: () => store.lifeFor(), saveCalendarFor: (k) => store.saveLifeFor(k) },
     signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }),
-    read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), moves: (tz) => (s.moves === undefined ? null : readMoves(s.moves, tz)), had: () => store.movesSent(), mark: () => store.markMovesSent(s.now), tell: (l) => void told.push(l), hush: () => s.hush,
+    read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), moves: (tz, odd) => (s.moves === undefined ? null : readMoves(s.moves, tz, odd)), had: () => store.movesSent(), mark: () => store.markMovesSent(s.now), odd: () => store.movesOdd(), saveOdd: (n) => store.saveMovesOdd(n), tell: (l) => void told.push(l), hush: () => s.hush,
     alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
   const life = make();
   const answers = (page: SiteLife, calendar?: any) => new SiteAnswers({ ...base, link: r.link as any, load: () => r.state(), store, life: page, calendar });
@@ -97,10 +97,10 @@ const logAt = (day: string, all: ReturnType<typeof session>[], dir = mkdtempSync
 };
 const TZ = "America/New_York";
 
-test("the training log: what each session is, its day at home, what follows, and only what the site may know", () => {
+test("the training log: what each session is, its day at home, and only what the site may know", () => {
   const dir = logAt("2027-01-05", [
     session(1, "Stripe", "2026-10-01", { "Core Complete": "__NO__", "Duration (min)": 301, Status: "Partial" }), // of no kind it names, before the round: an earlier one
-    session(2, "Zebra", "2026-12-29"), session(13, "Zebra", "2026-12-31", { "Core Complete": "__NO__" }), // since the round began, its first day too: another one, never the next
+    session(2, "Zebra", "2026-12-29"), session(13, "Zebra", "2026-12-31", { "Core Complete": "__NO__" }), // since the round began, its first day too: another one
     session(3, "Engine", "2026-12-02", { "Core Complete": "__NO__" }), session(12, "Engine", "2026-12-03", { "Core Complete": "__NO__", Status: "Stopped", "Duration (min)": 5 }),
     session(4, "C", "2026-12-29"),
     session(5, "A", "2027-01-03", { "date:Completed At:start": "2027-01-03T01:30:00.000Z" }), // the evening before, here
@@ -111,15 +111,14 @@ test("the training log: what each session is, its day at home, what follows, and
     session(7, "MVS", "2027-01-05", { "Duration (min)": 14 }),
     session(8, "B", "2027-01-05", { Deleted: "__YES__" }),
   ]);
-  expect(readMoves(dir, TZ)).toEqual({ whole: "2027-01-05", next: "B", did: [
+  expect(readMoves(dir, TZ)).toEqual({ whole: "2027-01-05", did: [
     { d: "2027-01-05", n: "MVS", m: 14 }, { d: "2027-01-04", n: "B", m: 9, part: true }, { d: "2027-01-03", n: "B", m: 12, part: true }, { d: "2027-01-02", n: "A", m: 41 },
     { d: "2026-12-31", n: "other", m: 41 }, { d: "2026-12-30", n: "C", m: 41 }, { d: "2026-12-29", n: "other", m: 41 }, { d: "2026-12-29", n: "C", m: 41 }, { d: "2026-12-28", n: "old", m: 41 }, { d: "2026-12-03", n: "aerobic", m: 5, part: true }, { d: "2026-12-02", n: "aerobic", m: 41 }, { d: "2026-10-01", n: "old", part: true },
   ] });
-  expect(readMoves(logAt("2027-01-05", [session(1, "C", "2027-01-01")]), TZ)).toMatchObject({ next: "A" });
-  expect(readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-03"), session(2, "Engine", "2027-01-05")]), TZ)).toEqual({ whole: "2027-01-05", next: "B", did: [{ d: "2027-01-05", n: "aerobic", m: 41 }, { d: "2027-01-03", n: "A", m: 41 }] });
-  for (const kind of ["Zebra", "old", "aerobic", "other"]) expect(readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-03"), session(2, kind, "2027-01-05")]), TZ)).toMatchObject({ next: "B", did: [{ n: "other" }, { n: "A" }] });
-  expect(readMoves(logAt("2027-01-05", [session(1, "Zebra", "2027-01-03"), session(2, "MVS", "2027-01-05")]), TZ)).toMatchObject({ next: "A", did: [{ n: "MVS" }, { n: "other" }] }); // no round yet
-  expect(readMoves(logAt("2027-01-05", []), TZ)).toEqual({ whole: "2027-01-05", next: "A", did: [] });
+  expect(readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-03"), session(2, "Engine", "2027-01-05")]), TZ)).toEqual({ whole: "2027-01-05", did: [{ d: "2027-01-05", n: "aerobic", m: 41 }, { d: "2027-01-03", n: "A", m: 41 }] });
+  for (const kind of ["Zebra", "old", "aerobic", "other"]) expect(readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-03"), session(2, kind, "2027-01-05")]), TZ)).toMatchObject({ did: [{ n: "other" }, { n: "A" }] });
+  expect(readMoves(logAt("2027-01-05", [session(1, "Zebra", "2027-01-03"), session(2, "MVS", "2027-01-05")]), TZ)).toMatchObject({ did: [{ n: "MVS" }, { n: "other" }] }); // no round yet
+  expect(readMoves(logAt("2027-01-05", []), TZ)).toEqual({ whole: "2027-01-05", did: [] });
   expect(readMoves(join(dir, "none"), TZ)).toBeNull();
 });
 test("the training log is all there or not used: a gap, a bad file, or no day", () => {
@@ -130,8 +129,63 @@ test("the training log is all there or not used: a gap, a bad file, or no day", 
   const extra = logAt("2027-01-05", [good]);
   writeFileSync(join(extra, session(2, "B", "2027-01-04").name), "x");
   expect(readMoves(extra, TZ)).toBe("1 of its sessions are only in log.md or only a file");
-  for (const bad of [{ ...good, text: "zebra" }, session(1, "A", "2027-01-03", { Deleted: "zebra" }), session(1, "A", "2027-01-03", { Status: "zebra" })]) expect(readMoves(logAt("2027-01-05", [bad]), TZ)).toBe("1 of its session files can't be used");
+  for (const bad of [{ ...good, text: "zebra" }, session(1, "A", "2027-01-03", { Deleted: "zebra" }), session(1, "A", "2027-01-03", { Status: "zebra" }),
+    // No kind, and a main part neither done nor not where that is always said: what it was can't be told.
+    session(1, "", "2027-01-03"), session(1, " ", "2027-01-03"), session(1, "A", "2027-01-03", { "Session Type": undefined }), session(1, "A", "2027-01-03", { "Session Type": ["A"] }),
+    session(1, "A", "2027-01-03", { "Core Complete": undefined }), session(1, "B", "2027-01-03", { "Core Complete": "zebra" }), session(1, "MVS", "2027-01-03", { "Core Complete": true })]) expect(readMoves(logAt("2027-01-05", [bad]), TZ)).toBe("1 of its session files can't be used");
   expect(readMoves(logAt("once", [good]), TZ)).toBe("log.md: its first line doesn't end in the day it was copied");
+});
+test("the day moves only on a moment with its own offset, and minutes are rounded, or left out and counted", () => {
+  const day = (end: unknown) => (readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-04", { "date:Completed At:start": end })]), TZ) as any).did[0].d;
+  expect(["2027-01-04T01:30:00Z", "2027-01-04T03:30:00.000+02:00", "2027-01-04", "2027-01-03T20:30", "2027-01-03", "zebra", 7].map(day)).toEqual(["2027-01-03", "2027-01-03", ...Array(5).fill("2027-01-04")]);
+  let odd = -1;
+  const all = [41.5, 0.2, 0, 300, 300.4, 301, -5, "41", null].map((m, i) => session(i + 1, "A", `2027-01-0${i + 1}`, { "Duration (min)": m }));
+  expect((readMoves(logAt("2027-01-10", all), TZ, (n) => (odd = n)) as any).did.map((x: any) => x.m).reverse()).toEqual([42, undefined, undefined, 300, ...Array(5).fill(undefined)]);
+  expect(odd).toBe(4);
+});
+test("minutes left out: Cain is told how many once, over a restart too, and again only when there are more", async () => {
+  const x = await setup(), one = await x.add(A), bad = { "Duration (min)": 999 }, ok = session(1, "A", "2027-01-04"), dir = logAt("2027-01-05", [ok, session(2, "B", "2027-01-05", bad)]);
+  x.s.moves = dir;
+  for (let i = 0; i < 3; i++) await x.look(x.life, MIN);
+  expect((await x.open(one)).moves!.did).toEqual([{ d: "2027-01-05", n: "B" }, { d: "2027-01-04", n: "A", m: 41 }]);
+  expect(x.told).toEqual([expect.stringContaining("1 of his workouts has no minutes")]);
+  const again = x.make(); x.answers(again).refresh();
+  await x.look(again, MIN);
+  expect(x.told).toHaveLength(1);
+  logAt("2027-01-06", [ok, session(2, "B", "2027-01-05", bad), session(3, "C", "2027-01-06", bad)], dir);
+  await x.look(again, MIN); await x.look(again, MIN);
+  expect([x.told.length, x.told[1]]).toEqual([2, expect.stringContaining("2 of his workouts have no minutes")]);
+});
+test("a log wrong in a new way at each look is one fault: gone from the site at the second, told once, and a new one only after a good read", async () => {
+  const x = await setup(), one = await x.add(A), good = [session(1, "A", "2027-01-05")], dir = logAt("2027-01-05", good);
+  const shown = async () => "moves" in (await x.open(one));
+  const wrong = async (i: number, n = 1) => { writeFileSync(join(dir, "log.md"), i % 2 ? "zebra" : `# Zebra 2027-01-05\n${"[x](gone.md)\n[x](also.md)"}\n`); for (; n--; ) await x.look(x.life, MIN); };
+  x.s.moves = dir; await x.look();
+  await wrong(0); expect([await shown(), x.told.length]).toEqual([true, 0]);
+  await wrong(1); expect([await shown(), x.told.length]).toEqual([false, 1]);
+  for (let i = 2; i < 8; i++) await wrong(i);
+  expect(x.told).toHaveLength(1);
+  logAt("2027-01-05", good, dir); await x.look(x.life, MIN);
+  expect(await shown()).toBe(true);
+  await wrong(1, 3);
+  expect([await shown(), x.told.length, (await x.open(one)).things.length]).toEqual([false, 2, 2]);
+});
+test("started again beside a log being changed: the site keeps his workouts for one look, and the note that they went is written as they go", async () => {
+  const x = await setup(), one = await x.add(A), good = [session(1, "A", "2027-01-05")], dir = logAt("2027-01-05", good);
+  x.s.moves = dir; await x.look();
+  expect([x.s.puts, x.store.movesSent()]).toEqual([1, true]); // at that same look
+  writeFileSync(join(dir, "log.md"), "zebra");
+  const again = x.make(); x.answers(again).refresh();
+  await x.look(again, MIN);
+  expect([x.s.puts, "moves" in (await x.open(one))]).toEqual([1, true]);
+  logAt("2027-01-05", good, dir); await x.look(again, MIN);
+  expect([x.s.puts, "moves" in (await x.open(one)), x.told]).toEqual([2, true, []]);
+  // Still wrong at the next look: the list goes without them.
+  writeFileSync(join(dir, "log.md"), "zebra");
+  const third = x.make(); x.answers(third).refresh();
+  await x.look(third, MIN); await x.look(third, MIN);
+  const got = await x.open(one);
+  expect([x.s.puts, "moves" in got, got.things.length, x.told.length]).toEqual([3, false, 2, 1]);
 });
 test("from empty: the list goes alone, then with his workouts at the next hand-over, and a broken log costs only them", async () => {
   const x = await setup();
@@ -140,7 +194,7 @@ test("from empty: the list goes alone, then with his workouts at the next hand-o
   expect("moves" in (await x.open(one))).toBe(false);
   x.s.moves = logAt("2027-01-05", [session(1, "A", "2027-01-05")]);
   await x.look(x.life, MIN);
-  expect((await x.open(one)).moves).toEqual({ whole: "2027-01-05", next: "B", did: [{ d: "2027-01-05", n: "A", m: 41 }] });
+  expect((await x.open(one)).moves).toEqual({ whole: "2027-01-05", did: [{ d: "2027-01-05", n: "A", m: 41 }] });
   const puts = x.s.puts;
   await x.look(x.life, MIN);
   expect(x.s.puts).toBe(puts);                     // nothing changed, nothing sent
@@ -155,7 +209,7 @@ test("from empty: the list goes alone, then with his workouts at the next hand-o
   expect(x.alarms.raised).toEqual([]);
   logAt("2027-01-06", [session(1, "A", "2027-01-05"), session(2, "B", "2027-01-06")], x.s.moves);
   await x.look(x.life, MIN);
-  expect((await x.open(one)).moves).toMatchObject({ whole: "2027-01-06", next: "C" });
+  expect((await x.open(one)).moves).toMatchObject({ whole: "2027-01-06", did: [{ n: "B" }, { n: "A" }] });
   expect(new Set(x.s.sizes).size).toBe(1);
   expect([x.logs.join("\n"), x.told.join("\n"), x.files()].filter((t) => PRIVATE.test(t))).toEqual([]);
 });
@@ -193,7 +247,7 @@ test("the log's folder gone: quiet before any workouts went, kept for one look a
 });
 test("a session file past its own limit can't be used, and no look sets more aside for one", () => {
   const big = session(1, "A", "2027-01-03"), pad = (n: number) => logAt("2027-01-05", [{ ...big, text: big.text + "x".repeat(n - Buffer.byteLength(big.text)) }]);
-  expect(readMoves(pad(64 * 1024), TZ)).toMatchObject({ next: "B" });
+  expect(readMoves(pad(64 * 1024), TZ)).toMatchObject({ did: [{ n: "A" }] });
   expect(readMoves(pad(64 * 1024 + 1), TZ)).toBe("1 of its session files can't be used");
 });
 
@@ -201,7 +255,7 @@ test("a session of a kind not named here goes as another one, its word nowhere, 
   const x = await setup(), one = await x.add(A), good = x.s.text;
   x.s.moves = logAt("2027-01-05", [session(1, "A", "2027-01-04"), session(2, "Zebra", "2027-01-05", { "Core Complete": "__NO__", Status: "Stopped" })]);
   await x.look();
-  expect((await x.open(one)).moves).toEqual({ whole: "2027-01-05", next: "B", did: [{ d: "2027-01-05", n: "other", m: 41, part: true }, { d: "2027-01-04", n: "A", m: 41 }] });
+  expect((await x.open(one)).moves).toEqual({ whole: "2027-01-05", did: [{ d: "2027-01-05", n: "other", m: 41, part: true }, { d: "2027-01-04", n: "A", m: 41 }] });
   logAt("2027-01-06", [session(1, "A", "2027-01-04"), session(2, "Zebra", "2027-01-05"), session(3, "B", "2027-01-06")], x.s.moves);
   x.s.text = JSON.stringify({ v: 2, tz: TZ });      // read, but no list can be made of it
   const puts = x.s.puts;

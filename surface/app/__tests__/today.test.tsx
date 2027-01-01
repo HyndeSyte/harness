@@ -333,7 +333,7 @@ describe("the page", () => {
 });
 
 describe("his workout's row", () => {
-  const life = { ...makeLife(now), moves: { whole: "2027-01-05", next: "A" as const, did: [{ d: "2027-01-05", n: "A" as const, m: 41 }] } };
+  const life = { ...makeLife(now), moves: { whole: "2027-01-05", did: [{ d: "2027-01-05", n: "A" as const, m: 41 }] } };
   const inside = (id: string) => screen.getByTestId(id).contains(screen.getByTestId("move"));
   const after = (id: string) => !!(screen.getByTestId(id).compareDocumentPosition(screen.getByTestId("move")) & Node.DOCUMENT_POSITION_FOLLOWING);
   const size = (w: number) => act(() => void ((mockWidth = w), window.dispatchEvent(new Event("resize"))));

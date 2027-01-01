@@ -24,7 +24,7 @@ import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
 const TODAY = "2027-01-05";
-const moves = (over: Partial<Moves> = {}): Moves => ({ whole: TODAY, next: "B", did: [{ d: "2027-01-04", n: "A", m: 41 }, { d: "2027-01-03", n: "MVS", m: 14 }], ...over });
+const moves = (over: Partial<Moves> = {}): Moves => ({ whole: TODAY, did: [{ d: "2027-01-04", n: "A", m: 41 }, { d: "2027-01-03", n: "MVS", m: 14 }], ...over });
 const at = (h: number, m = 0) => momentOf(new Date(2027, 0, 5, h, m).getTime());
 const made = momentOf(now.getTime() - 60_000);
 const ev = (s: string, e: string, over: Partial<DayEvent> = {}): DayEvent => ({ k: `k${s}`, t: "Thing", s, e, c: "me", ...over });
@@ -112,7 +112,7 @@ test("if the page is still in front, one line says what to do if nothing opened,
     wait(1900);
     expect(text("move-shut")).toBe("");
     wait(200);
-    expect(text("move-shut")).toBe("If nothing opened, try again.");
+    expect(text("move-shut")).toBe("If nothing opened, open the training app on your iPhone.");
     wait(8000);
     expect(text("move-shut")).toBe("");
     // Again: the line of the first tap doesn't stand for the second.
@@ -121,7 +121,7 @@ test("if the page is still in front, one line says what to do if nothing opened,
     act(() => void fireEvent.click(screen.getByTestId("move-short")));
     expect(text("move-shut")).toBe("");
     wait(2100);
-    expect(text("move-shut")).toBe("If nothing opened, try again.");
+    expect(text("move-shut")).toBe("If nothing opened, open the training app on your iPhone.");
     cleanup();
     jest.useRealTimers();
   }
@@ -140,7 +140,7 @@ test("when it did open there is no line, then or when he comes back, however lat
   // The phone's own question stood until after the line came, then he said yes.
   tap();
   wait(2100);
-  expect(text("move-shut")).toBe("If nothing opened, try again.");
+  expect(text("move-shut")).toBe("If nothing opened, open the training app on your iPhone.");
   front("hidden");
   front("visible");
   expect(text("move-shut")).toBe("");
