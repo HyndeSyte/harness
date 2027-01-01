@@ -126,7 +126,6 @@ test("with no readings it says why, and still shows what is open at home", () =>
 test("no amount of money is on the page", () => {
   show("house");
   expect(screen.getByTestId("house").textContent).not.toMatch(/[$€£]|dollars/);
-  expect(text("has-money")).toMatch(/No balances yet\.$/);
 });
 
 test("a day's line leaves its gap open, and says it in words", () => {

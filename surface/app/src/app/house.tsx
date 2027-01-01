@@ -6,6 +6,7 @@ import { Trace } from "../components/Chart";
 import { Row } from "../components/Lane";
 import { LockedRows } from "../components/Lock";
 import { NoList, OldList } from "../components/NoList";
+import { MoneyFirst } from "../components/Money";
 import { Head, OpenRow, Page, useContent } from "../components/Page";
 import { Press } from "../components/Press";
 import { Say } from "../components/Say";
@@ -19,13 +20,14 @@ import { useLook } from "../look";
 import { READINGS } from "../no-list";
 
 // Money and home. The home side: the one finding, what is off, every room and plug at a glance, then what is open at home.
-// It shows and never controls. Money has no number here: it opens its own part.
+// It shows and never controls. Money comes first and has no number here: it opens its own part.
 export default function House() {
   const live = useHouse();
   const now = useNow();
   if (!live.body)
     return (
       <NoList live={live} name="Money and home" words={READINGS} testID="house">
+        <First />
         <Open />
       </NoList>
     );
@@ -33,6 +35,7 @@ export default function House() {
   return (
     <Page finding={head.finding} sub={head.sub} testID="house">
       <OldList live={live} body={live.body} now={now} words={READINGS} />
+      <First />
       {live.body.reads.length ? <Glance h={live.body} now={now} /> : null}
       <Open />
     </Page>
@@ -123,6 +126,13 @@ function RoomTile({ t, h, now, width, onPress }: { t: Tile; h: Readings; now: Da
   );
 }
 
+function First() {
+  const now = useNow();
+  const router = useRouter();
+  const { live } = useThings();
+  return <MoneyFirst body={live.body} today={live.body ? todayAt(live.body, now) : ""} onPress={() => router.push("/part/money")} />;
+}
+
 const FEW = 3;
 // What is open at home, from his list, and the way to the two parts. It is here whether or not a reading ever came.
 function Open() {
@@ -139,8 +149,7 @@ function Open() {
       <Head>{some.length ? "Open at home" : "More"}</Head>
       {live.body ? <OldList live={live} body={live.body} now={now} /> : null}
       {today ? some.map((t) => <Row key={t.k} t={t} today={today} onThing={goThing} />) : null}
-      <OpenRow name="All of home" under={more ? `${more} more of yours, and what is set aside` : "What is open and what is set aside, cars and gear too"} onPress={() => router.push("/part/home")} testID="has-home" />
-      <OpenRow name="Money" under="Bills, days and choices. No balances yet." last onPress={() => router.push("/part/money")} testID="has-money" />
+      <OpenRow name="All of home" under={more ? `${more} more of yours, and what is set aside` : "What is open and what is set aside, cars and gear too"} last onPress={() => router.push("/part/home")} testID="has-home" />
       <LockedRows n={some.filter((t) => t.cut === "shut").length} />
     </View>
   );

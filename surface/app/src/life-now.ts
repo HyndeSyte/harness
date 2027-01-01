@@ -23,9 +23,9 @@ export function useSample(): Live<Life> {
 }
 const useList: () => Live<Life> = config.fixture ? useSample : useLife;
 
-type Shown = Omit<Life, "things"> & { things: One[] };
+type Shown = Omit<Life, "things"> & { things: One[]; moneyShut?: true }; // moneyShut: home sent his money, and it is behind the lock
 export interface Things {
-  live: Live<Life>;
+  live: Live<Shown>;
   things: One[] | null; // null: this device has no list, whatever the reason
 }
 // all: this page may show the whole of every thing, and does while the lock is open. Anywhere else a thing not marked "all"
@@ -42,8 +42,9 @@ export function useThings(all = false): Things {
   const body = useMemo((): Shown | null => {
     if (!list.body || !today) return null;
     const things: readonly One[] = overlaid(list.body.things, taps, list.body).map((t) => (toldNone(t, taps, today) ? { ...t, told: true as const } : t));
-    return clear ? { ...list.body, things: [...things] } : { ...list.body, things: things.map((t) => hidden(t, cut)), duties: list.body.duties.map((d) => hiddenDuty(d, cut)) };
-  }, [list.body, clear, cut, taps, today]);
+    const { money, ...rest } = list.body, body: Omit<Shown, "things"> = lock === "open" || !money ? list.body : { ...rest, moneyShut: true };
+    return clear ? { ...body, things: [...things] } : { ...body, things: things.map((t) => hidden(t, cut)), duties: list.body.duties.map((d) => hiddenDuty(d, cut)) };
+  }, [list.body, lock, clear, cut, taps, today]);
   return useMemo(() => ({ live: { ...list, body }, things: body && body.things }), [list, body]);
 }
 // What his list has under Health, as it was written, only to find it in his calendar's titles and leave those out

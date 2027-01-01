@@ -6,6 +6,7 @@ import { cap, todayAt } from "../../calendar";
 import { Block, Dot, Jobs, Key, Row } from "../../components/Lane";
 import { LockedBlock, LockedPage, LockedSums } from "../../components/Lock";
 import { MoveButtons, MoveLog, moveSub } from "../../components/Moves";
+import { MoneyMissing, MoneyTop } from "../../components/Money";
 import { NoList, NoListBlock, NoListNote, OldList } from "../../components/NoList";
 import { Head, OpenRow, Page, useContent } from "../../components/Page";
 import { Say } from "../../components/Say";
@@ -68,7 +69,9 @@ export default function Part() {
   return (
     <Page finding={head.finding} sub={head.sub} testID="part">
       <OldList live={live} body={live.body} now={now} />
-      <Whole key={lane.a} lane={lane} money={lane.a === "money" ? moneyOf(things, today) : null} short={[...(lane.a === "money" ? things.filter((t) => t.a !== "health") : things.filter((t) => t.a === lane.a)), ...lane.duties]} today={today} />
+      {id === "money" ? <MoneyTop body={live.body} today={today} /> : null}
+      <Whole key={lane.a} lane={lane} money={lane.a === "money" ? moneyOf(things, today) : null} short={id === "money" && live.body.moneyShut ? [] : [...(lane.a === "money" ? things.filter((t) => t.a !== "health") : things.filter((t) => t.a === lane.a)), ...lane.duties]} today={today} />
+      {id === "money" ? <MoneyMissing m={live.body.money} /> : null}
     </Page>
   );
 }

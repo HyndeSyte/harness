@@ -82,7 +82,7 @@ test("all eight have the page, and one with nothing of his opens on what Cain ha
   expect(screen.queryByTestId("next")).toBeNull();
   cleanup();
   show("part", "money");
-  expect(text("part-note")).toBe("Bills, days and choices here come from your list. Balances, paid bills and spending aren't here, and won't be until a bank link is chosen.");
+  expect(text("part-note")).toBe("Bills, days and choices here come from your list. No bank is linked, so what was paid and what is spent in stores aren't here.");
   cleanup();
   show("part", "nothing");
   expect(text("finding")).toBe("There is no part by that name");
