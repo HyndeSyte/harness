@@ -17,6 +17,7 @@ import { DayStrip } from "../components/Strip";
 import { BigOnes } from "../components/Track";
 import { useGoNeed, useGoThing } from "../go";
 import { firstNeeds, goodFor, moreLine, nearOnes, restful, needLine, type Need } from "../life";
+import { sumless } from "../lock";
 import { isHeld, isShut, risks } from "../sums";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
@@ -37,7 +38,8 @@ export default function Today() {
   const { openEvent } = useSheet();
   const { start } = useDoor();
   const goThing = useGoThing();
-  const big = nearOnes(useThings(true).things ?? [], today); // his big projects alone, whole or not at all, as on Load
+  // His big projects alone, whole or not at all, as on Load, but for amounts. Money has one row here and no more.
+  const big = nearOnes(useThings(true).things ?? [], today).filter((t) => t.a !== "money").map(sumless);
   const goNeed = useGoNeed(things);
   const { two } = useContent();
   const aloud = useAloud();
@@ -70,11 +72,17 @@ export default function Today() {
         };
   const rest = list.filter((n) => !few.includes(n));
   const risky = things ? risks(things, shown, today) : [];
-  // A project that has a row above is told there.
-  const rowOf = (t: { k: string }) => shown.some((n) => n.from === "thing" && n.ref === t.k);
-  const tracks = big.filter((t) => !rowOf(t) && !risky.some((r) => r.t?.k === t.k)).slice(0, Math.max(0, 3 - big.filter(rowOf).length));
-  const good = (sky.empty && things ? goodFor(things, list, today) : []).filter((t) => !tracks.some((b) => b.k === t.k));
-  const left = sky.day ? sky.day.list.filter((e) => (two || whole(e, sky.day!)) && !over(e, now)) : [];
+  // What is already on this page, his list's things and events: each part adds its own, and none draws one again.
+  const on = new Set(sky.named);
+  const told = new Set([...shown.flatMap((n) => [...(n.from === "thing" ? [n.ref] : []), ...(n.with ?? [])]), ...risky.flatMap((r) => r.t?.k ?? [])]);
+  const fresh = <T extends { k: string }>(had: Set<string>, of: readonly T[], most = of.length) => {
+    const mine = of.filter((t) => !had.has(t.k)).slice(0, Math.max(0, most));
+    for (const t of mine) had.add(t.k);
+    return mine;
+  };
+  const tracks = fresh(told, big, 3 - big.filter((t) => told.has(t.k)).length);
+  const good = fresh(told, sky.empty && things ? goodFor(things, list, today) : []);
+  const left = fresh(on, sky.day ? sky.day.list.filter((e) => (two || whole(e, sky.day!)) && !over(e, now)) : []);
 
   const asking = (
     <View testID="needs">
@@ -135,7 +143,7 @@ export default function Today() {
       </View>
     ) : null;
   // The days after it, and the calendar itself always one tap away.
-  const coming = days ? aheadOf(days, now) : [];
+  const coming = days ? aheadOf(days, now, on) : [];
   const ahead = days ? (
     <View testID="ahead">
       {coming.length ? <Head>Coming up</Head> : null}

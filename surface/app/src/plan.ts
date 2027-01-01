@@ -7,7 +7,7 @@ import type { DaysAhead } from "../../shared/calendar";
 import type { Duty, Life } from "../../shared/life";
 import { UNSHOWN, boundsOf, clockAt, daySpan, dayOf, isSkipped, late, plusDays, todayAt, weekday, whole, type Day, type Entry } from "./calendar";
 import { bindDay, bindLine, holder, isAside, isOpen, nextDay, onDay, type One } from "./life";
-import type { Job } from "./sums";
+import { hiddenDuty, type Job } from "./sums";
 import { clock, word } from "./time";
 
 const HOUR = 3_600_000;
@@ -63,9 +63,8 @@ const falls = (yearly: string, day: string) => day.slice(5) === yearly || (yearl
 // The jobs with no hours given. One with a day may be in the way on that day alone, any other on every day of the week. Work's
 // are on its own calendar.
 const isLoose = (j: Duty) => !j.hours && j.a !== "work";
-export const looseJobs = (jobs: readonly Duty[]) => jobs.filter((j) => isLoose(j) && !j.day).length;
-// Those and the locked ones with none, so the number is one and the same shut and open. Health's are in neither.
-const looseIn = (jobs: readonly Job[], locked: Locked | null) => looseJobs(jobs.filter((d) => d.cut !== "shut" && d.a !== "health")) + (locked?.loose ?? 0);
+// Health's are never told of, so never counted.
+export const looseJobs = (jobs: readonly Duty[]) => jobs.filter((j) => isLoose(j) && !j.day && j.a !== "health").length;
 // How much of from..to is taken, an hour under two things counted once.
 export function taken(busy: readonly Busy[], from: number, to: number): number {
   let [sum, at] = [0, from];
@@ -152,13 +151,13 @@ export function placesOn(d: Day, busy: readonly Busy[], need: number, old: boole
 // whose. Of Health's only touches answers, so nothing tells that there is one with no hours.
 export interface Locked {
   touches: (day: string, from: number, to: number) => boolean; // whether one falls in from..to of that day
-  loose: number; // how many locked ones have no hours and no day
+  loose: number; // how many of all but Health's have no hours and no day, so the number is one and the same shut and open
 }
 export function lockedOf(duties: readonly Duty[], tz: string, open: boolean): Locked {
-  const its = duties.filter((d) => d.a === "health" || (!open && d.shows !== "all"));
+  const its = duties.filter((d) => d.a === "health" || (!open && hiddenDuty(d) !== d));
   // With a day and no hours it is all of that day.
   const held = its.map((j) => (isLoose(j) && j.day ? { ...j, hours: [{ from: "00:00", to: "24:00" }] } : j));
-  return { touches: (day, from, to) => near(held, day, tz).some((b) => b.from < to && b.to > from), loose: looseJobs(its.filter((d) => d.a !== "health")) };
+  return { touches: (day, from, to) => near(held, day, tz).some((b) => b.from < to && b.to > from), loose: looseJobs(duties) };
 }
 // On another clock, one of the day before or after may reach into this one.
 const near = (jobs: readonly Duty[], day: string, tz: string) => [-1, 0, 1].flatMap((m) => jobsOn(jobs, plusDays(day, m), tz));
@@ -167,7 +166,7 @@ const IN_THE_WAY = "Something may be in the way."; // true locked and open
 export function weekPlaces(days: DaysAhead, all: Entry[], busy: readonly Busy[], need: number, live: Date | null, now: Date, jobs: readonly Job[] = [], tz = days.tz, locked: Locked | null = null): PlanDay[] {
   const today = todayAt(days, now);
   // One with no hours may be on any of the days, so none of them has a place that is free for sure.
-  const loose = looseIn(jobs, locked);
+  const loose = locked?.loose ?? looseJobs(jobs);
   const unset = loose ? `Nothing is on the calendar then, but ${noHoursYet(loose)} here.` : null;
   const drove = new Set(days.events.flatMap((e) => (e.c === "drive" && e.o ? [e.o] : [])));
   return [0, 1, 2, 3, 4, 5, 6].flatMap((n) => {
@@ -194,7 +193,7 @@ export interface Doubt {
   zone: boolean; // the list and the calendars are on two clocks
 }
 export const doubtOf = (list: (Pick<Life, "made" | "more" | "tz"> & { duties: readonly Job[] }) | null, days: Pick<DaysAhead, "made" | "tz">, shut: boolean, now: Date, locked: Locked | null = null): Doubt => {
-  return { loose: list && looseIn(list.duties, locked), old: !!list && late(list, now), more: list?.more ?? 0, shut, late: late(days, now), zone: !!list && list.tz !== days.tz };
+  return { loose: list && (locked?.loose ?? looseJobs(list.duties)), old: !!list && late(list, now), more: list?.more ?? 0, shut, late: late(days, now), zone: !!list && list.tz !== days.tz };
 };
 export const isFirm = (d: Doubt) => d.loose === 0 && !d.old && !d.more && !d.shut && !d.late && !d.zone;
 const unknown = ({ loose, old, more, shut, late: stale, zone }: Doubt) =>

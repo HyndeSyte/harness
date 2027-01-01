@@ -9,7 +9,7 @@
 // for the questions on them (src/asks.ts), and what is opened or said of an item (told).
 import { useSyncExternalStore } from "react";
 import { fromBase64url, RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
-import { HELD } from "./life";
+import { HELD, SHORT, type One } from "./life";
 import { NO_NAME } from "./sums";
 
 export const isLocked = (area: string | null | undefined) => area === "health";
@@ -53,8 +53,15 @@ export { HELD };
 // The board's own trade words are never shown: a sentence with one is left out.
 const TRADE = /\b(?:[Ss]hip cards?|PRs?|CI|pull requests?)\b/;
 export const plain = (words?: string | null): string | null => (words ?? "").split(/(?<=[.!?])\s+/).filter((s) => !TRADE.test(s)).join(" ").trim() || null;
+export const inWords = (words: string | null | undefined, none = "") => plain(words) ?? (words?.trim() ? "No plain words for it yet" : none);
+// A big project as Today has it, where anyone may look: the lock open or not, no amount of money is in it.
+export const sumless = (t: One): One => {
+  const less = (s: string) => (quotes(s) ? SHORT : s);
+  const name = quotes(t.t) ? NO_NAME[t.a] : t.t;
+  return { ...t, t: name, choice: t.choice && { ...t.choice, q: quotes(t.choice.q) ? name : t.choice.q }, next: t.next && less(t.next), whom: quotes(t.whom) ? undefined : t.whom, steps: t.steps?.map((s) => ({ ...s, t: less(s.t) })) };
+};
 export function told(i: Words, open: boolean): { title: string; status: string | null; waits: string | null; held: boolean } {
-  if (open || !isHeld(i)) return { title: i.title, status: plain(i.status), waits: plain(i.waits), held: false };
+  if (open || !isHeld(i)) return { title: i.title, status: plain(i.status), waits: inWords(i.waits) || null, held: false };
   const bare = (NO_NAME as Record<string, string>)[i.area] ?? "Something locked";
   return { title: isKept(i) || names(i) ? bare : i.title, status: null, waits: null, held: true };
 }

@@ -10,7 +10,7 @@ import { aged, directions, entries, eventAway, eventDrive, eventWhen, isStreet, 
 import { useCalendar } from "../calendar-live";
 import { useBoard, useNow } from "../data";
 import { gotLine, textProblem, type Line } from "../conversation";
-import { isTold, plain, useLock } from "../lock";
+import { inWords, isTold, useLock } from "../lock";
 import { movedLine, whenLine } from "../model";
 import type { Board, Item } from "../snapshot";
 import { TapOffer } from "./TapOffer";
@@ -109,7 +109,6 @@ export function EventSheet({ k }: { k: string }) {
   );
 }
 
-const inWords = (words: string | null | undefined, none = "") => plain(words) ?? (words?.trim() ? "No plain words for it yet" : none);
 // `board`: the snapshot the item was opened from, so its chip and proof line follow the one proof rule
 // (model.ts, isMoving and movedLine), as its row did.
 export function ItemSheet({ item, board, now, onTalk }: { item: Item; board: Board; now: Date; onTalk: (item: Item) => void }) {

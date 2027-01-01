@@ -1053,7 +1053,7 @@ and none is over a day old; otherwise the page names the ones that weren't. A co
 empty day is said only when every calendar was read. Read out uses only a voice kept on the device, has no button where there is none, and leaves out money, health
 and every event's name, since a name may be a doctor's. Tomorrow's events are read as a count.
 "Coming up" is the next five events, his and Family's by the Calendar page's own rule (`aheadOf`), with the row to Calendar always under it.
-Up to three big projects with his move or a day within two weeks are drawn with Load's steps, each once on the page. No row is a bare name
+Up to three big projects with his move or a day within two weeks are drawn with Load's steps, with no amount of money (`sumless`) and none of Money's. What the title or a row above names isn't drawn again. No row is a bare name
 (`needLine`). The page that was here is now what Cain is doing, at `/cain`.
 
 ### Load
@@ -1131,7 +1131,7 @@ goes by the mark alone. No code reads his words to look for an amount.
   the day alone, with no "Decide by".
 - **What is short takes no tap** but the one that opens it. That is asked where the button is drawn and again as he taps.
 - **Today, Load and the house page stay short after it opened**, and so does what is read aloud. A row there opens the thing's own
-  sheet, which has the rest. Load's and Today's big projects alone are drawn whole there; while it is shut the locked line stands where
+  sheet, which has the rest. Load's big projects, and Today's but for amounts, are drawn whole there; while it is shut the locked line stands where
   one is missing, and all that is known of it is that it has steps. The money page, a part's page, what is set aside, a decision and a sheet have all of it while it is open.
 - **On Today a mail says who it is from and what it waits for**. Its words are on the Mail page.
 

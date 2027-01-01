@@ -226,8 +226,16 @@ describe("what needs him today", () => {
   });
   test("money and health give one line each, with no word, sum or day of theirs, and nothing to read aloud", () => {
     const got = needs({ things: [thing("a", { a: "money", when: "now", t: "Secret bill", mine: "Pay $90" }), thing("b", { a: "money", by: "2027-03-11", t: "Other bill" }), thing("c", { a: "health", when: "now", t: "Blood test" })], today: TODAY });
-    expect(got.map((n) => [n.id, n.title, n.line, n.aloud])).toEqual([["private-money", "Money needs a look", "Tap for the details", ""], ["private-health", "Something private needs a look", "Tap for the details", ""]]);
+    expect(got.map((n) => [n.id, n.title, n.line, n.aloud])).toEqual([["private-money", "Money needs a look", null, ""], ["private-health", "Something private needs a look", null, ""]]);
     expect(JSON.stringify(got)).not.toMatch(/bill|90|Blood|Health/);
+  });
+  test("a danger of money's or health's is on its one row, whichever of them comes first and whatever is locked", () => {
+    for (const a of ["money", "health"] as const)
+      for (const cut of [undefined, "open", "shut"] as const)
+        for (const at of [0, 1]) {
+          const two = [0, 1].map((n) => ({ ...thing(`${n}`, { a, when: "now", ...(n === at ? { danger: true } : null) }), cut }) as One);
+          expect(needs({ things: two, today: TODAY }).map((n) => [n.line, n.hurts])).toEqual([["Someone could get hurt", [`${at}`]]]);
+        }
   });
   test("with several of money's just past, its one row stands where the newest of them would, whichever comes first in the list", () => {
     const [old, late, farm] = [thing("a", { a: "money", by: "2027-02-20" }), thing("b", { a: "money", by: "2027-03-08" }), thing("f", { by: "2027-03-05" })];

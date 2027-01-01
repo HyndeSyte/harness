@@ -5,8 +5,8 @@ import type { Duty, Life } from "../../shared/life";
 import { CALENDAR_OFF } from "../src/calendar-live";
 import { makeLife, sampleDays } from "../src/dev/fixture";
 import { shut, unlock } from "../src/lock";
-import { lockedOf, looseJobs, weekPlaces } from "../src/plan";
-import { NO_NAME } from "../src/sums";
+import { doubtOf, lockedOf, looseJobs, weekPlaces } from "../src/plan";
+import { hiddenDuty, NO_NAME } from "../src/sums";
 
 // What a page gets of a locked job, and what Plan makes of it: the real way from the list to the page, over made-up lists.
 jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "k" }), usePathname: () => "/plan" }));
@@ -45,7 +45,7 @@ const randomJobs = (days: readonly string[]): Duty[] =>
     return { a: (["farm", "home", "money", "health"] as const)[rnd(4)], t: `Zebra ${i}`, how: "Zebra", hours, day: rnd(3) ? undefined : days[rnd(days.length)].slice(5), shows: rnd(3) ? undefined : "all" };
   });
 const week = (from: string) => [0, 1, 2, 3, 4, 5, 6].map((n) => new Date(Date.parse(`${from}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10));
-const isLocked = (d: Duty) => d.shows !== "all";
+const isLocked = (d: Duty) => d.shows !== "all" || d.a === "money";
 const isUnshown = (d: Duty) => isLocked(d) || d.a === "health"; // on Plan
 
 test("what a page gets of a locked job has no day and no hours, whichever page asks", () => {
@@ -79,7 +79,7 @@ test.each(["2027-01-08", "2027-03-12", "2027-11-05"])("the week from %s has the 
   let [hit, free] = [0, 0];
   for (let i = 0; i < 60; i++) {
     const duties = randomJobs(week(from));
-    const places = (of: Duty[], locked = lockedOf([], days.tz, false)) => weekPlaces(days, [], [], 1, now, now, of, days.tz, locked).flatMap((d) => d.slots);
+    const places = (of: Duty[], locked: ReturnType<typeof lockedOf> | null = null) => weekPlaces(days, [], [], 1, now, now, of, days.tz, locked).flatMap((d) => d.slots);
     const seen = duties.filter((d) => !isUnshown(d));
     const hidden = duties.filter(isUnshown);
     const [whole, closed, without] = [places(duties), places(seen, lockedOf(duties, days.tz, false)), places(seen.filter((d) => d.hours || d.day))];
@@ -96,6 +96,24 @@ test.each(["2027-01-08", "2027-03-12", "2027-11-05"])("the week from %s has the 
     for (const s of whole) expect(closed.some((c) => c.from <= s.from && s.to <= c.to)).toBe(true);
   }
   expect(Math.min(hit, free)).toBeGreaterThan(50);
+});
+test("whatever a job's part and mark, Plan counts the same ones without hours shut and open, and no place is sure shut that isn't open", () => {
+  const [from, now] = ["2027-01-08", new Date("2027-01-08T11:00:00Z")];
+  const read = now.toISOString();
+  const days: DaysAhead = { v: 1, made: read, tz: "America/New_York", from, to: "2027-01-28", read: { me: read, family: read, work: read }, events: [], work: [] };
+  const when = [{}, { day: "01-10" }, { hours: [{ from: "09:00", to: "12:00" }] }, { day: "01-10", hours: [{ from: "09:00", to: "12:00" }] }];
+  const every = (Object.keys(NO_NAME) as Duty["a"][]).flatMap((a) => ([undefined, "name", "all"] as const).flatMap((shows) => when.map((w) => ({ a, t: "Zebra", how: "Zebra", shows, ...w }) as Duty)));
+  for (const d of [...every.map((d) => [d]), every]) {
+    const [shut, open] = [false, true].map((open) => {
+      const [jobs, locked] = [d.map((j) => (open ? j : hiddenDuty(j))), lockedOf(d, days.tz, open)];
+      // As plan.tsx gives them: Health's are never among them.
+      const mine = jobs.filter((j) => j.a !== "health");
+      const sure = weekPlaces(days, [], [], 1, now, now, mine, days.tz, locked).flatMap((w) => w.slots.filter((s) => !s.why).map((s) => [s.from, s.to]));
+      return { sure, loose: doubtOf({ made: read, more: 0, tz: days.tz, duties: jobs }, days, false, now, locked).loose };
+    });
+    expect([d, shut.loose]).toEqual([d, open.loose]);
+    for (const s of shut.sure) expect(open.sure).toContainEqual(s);
+  }
 });
 test("on the day the clocks change a locked job is in the way at its own hour, and so is one of Health's, locked or open", () => {
   const job = (a: Duty["a"]): Duty => ({ a, t: "Zebra", how: "daily", hours: [{ from: "09:00", to: "10:00" }] });

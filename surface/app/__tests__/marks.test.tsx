@@ -217,7 +217,7 @@ test("Today, Load, Plan and the house page stay short after it opened, and so do
   expect([near(said, SECRET), near(said, HEALTH)]).toEqual([undefined, undefined]);
 });
 
-test("a big project with a cost: while shut nothing says there is one, and open it is drawn whole on Load and on Today", async () => {
+test("a big project with a cost: while shut nothing says there is one, and open it is drawn whole on Load, and on Today with no amount", async () => {
   mockBoard = boardOf([]);
   const steps = [{ t: `Ask ${WORD}`, s: "done" as const }, { t: `Pay ${NUM}`, s: "now" as const }];
   const big = (k: string) => ({ ...of(k), next: undefined, steps });
@@ -238,7 +238,8 @@ test("a big project with a cost: while shut nothing says there is one, and open 
   expect(kept()).toEqual(["big-name-money-now", "big-none-home-now"]);
   expect([text("big-none-home-now").includes(`Step 2 of 2Next: Pay ${NUM}`), has("locked-sums"), near(given(), HEALTH)]).toEqual([true, false, undefined]);
   await show(<Today />, "/");
-  expect([given().includes(`Next: Pay ${NUM}`), near(given(), HEALTH)]).toEqual([true, undefined]);
+  expect(screen.getAllByTestId("bar")).toHaveLength(1);
+  expect([given().includes("Step 2 of 2Due todayTap for the details"), given().includes(NUM), near(given(), HEALTH)]).toEqual([true, false, undefined]);
   act(shut);
   expect([has("bar"), near(given(), SECRET), near(given(), HEALTH)]).toEqual([false, undefined, undefined]);
 }, 60_000);

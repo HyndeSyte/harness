@@ -113,7 +113,7 @@ export const placeSay = (t: One, i = (t.steps ?? []).findIndex((s) => s.s === "n
 export function nextSay(t: One, today: string): string | null {
   const on = nowStep(t)?.t;
   const next = turnOf(t, today) === "his" && t.next && !saysSame(t.next, on) ? t.next : on;
-  return next ? `Next: ${next}` : null;
+  return next === SHORT ? next : next ? `Next: ${next}` : null;
 }
 // What a screen reader hears for the mark: where it is and whose move, which the eye has from the colour.
 export function stepSay(t: One, today: string, i = (t.steps ?? []).findIndex((s) => s.s === "now")): string {
@@ -334,7 +334,7 @@ export interface NeedsOf {
 // What is under its name there, never nothing: no row is a bare name. `step`: its next step in place of his part, for the row
 // whose button says he did that.
 export const HELD = "Details locked";
-const SHORT = "Tap for the details"; // the lock is open, and the rest is on its own sheet
+export const SHORT = "Tap for the details"; // the lock is open, and the rest is on its own sheet
 const heldLine = (cut: One["cut"]) => (cut === "shut" ? HELD : cut ? SHORT : null);
 export function needLine(t: One, today: string, step = false): string {
   const day = bindLine(t, today), words = t.choice ? null : step ? t.next : (t.mine ?? t.next);
@@ -416,7 +416,7 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
       const line = had?.line ?? dangerLine(t);
       const hurts = [...(had?.hurts ?? []), ...(t.danger ? [t.k] : [])];
       if (had) Object.assign(had, { line, hurts }, late && { late });
-      if (first) shut.set(t.a, { ...(late ? { late: true } : null), id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line: line ?? heldLine(t.cut) ?? SHORT, hurts, due, aloud: "", ...place });
+      if (first) shut.set(t.a, { ...(late ? { late: true } : null), id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line, hurts, due, aloud: "", ...place });
       continue;
     }
     const day = t.choice ? null : bindLine(t, today);

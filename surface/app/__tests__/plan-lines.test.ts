@@ -159,7 +159,7 @@ describe("where hours could go", () => {
     const whys = (w: ReturnType<typeof week>) => w.filter((d) => [SAT, "2027-01-10"].includes(d.day.day)).map((d) => d.slots[0].why);
     const TWO = "Nothing is on the calendar then, but two regular jobs have no hours here.";
     // Both told of, and one of them locked.
-    for (const w of [week([feed, { ...feed, t: "Eggs" }], 0), week([feed, { ...feed, cut: "shut" }], 1)]) {
+    for (const w of [week([feed, { ...feed, t: "Eggs" }], 2), week([feed, { ...feed, cut: "shut" }], 2)]) {
       expect(whys(w)).toEqual([TWO, TWO]);
       expect(head(w, 3, { loose: 2 })).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^Two regular jobs have no hours yet\. \w+ might work\.$/) });
     }
