@@ -6,7 +6,7 @@ import type { Choice, Life, Thing } from "../../shared/life";
 import type { Pending } from "../src/answers";
 import { makeFixture, makeLife, sampleDays } from "../src/dev/fixture";
 import { lockNow, shut, unlock } from "../src/lock";
-import { askId } from "../src/model";
+import { askId, liveAsks } from "../src/model";
 import { toBoard, type Board, type Row } from "../src/snapshot";
 
 // Every mark a thing can have, on every page that names one, with the lock shut and open. What must not be seen is a made-up
@@ -254,12 +254,13 @@ test("Today counts the same on one list, shut and open: what is short still coun
     const [head, rows] = [said(), screen.queryAllByTestId(/^need-/)];
     expect(head).toMatch(/need/);
     // One button there opens what is locked, and it says how many of the rows it stands under are: all but those that say it all.
-    const plain = rows.filter((r) => !/Something private|Money needs a look|Cain (has|is|asks)/.test(r.textContent!)).map((r) => r.dataset.testid!);
+    const plain = rows.map((r) => r.dataset.testid!).filter((id) => life.things.some((t) => `need-thing-${t.k}` === id));
+    const away = rows.some((r) => r.dataset.testid === "need-ask-locked") && !liveAsks(board).length ? 1 : 0; // it is on Needs you, and no lock opens it here
     const locked = text("locked-rows");
     expect(screen.getAllByTestId("unlock")).toHaveLength(1);
     await open();
     const whole = plain.filter((id) => !isShut(hidden(life.things.find((t) => `need-thing-${t.k}` === id)!))).length;
-    expect(locked).toMatch(new RegExp(`^${cap(word(rows.length - whole))} of these (is|are) locked`));
+    expect(locked).toMatch(new RegExp(`^${cap(word(rows.length - whole - away))} of these (is|are) locked`));
     expect([said(), has("locked-rows")]).toEqual([head, false]);
   }
   expect(said()).toMatch(/^Three/);

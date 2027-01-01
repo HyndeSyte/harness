@@ -437,7 +437,7 @@ describe("where he finds what his step needs", () => {
   });
   test("so does an option's day or whose it is: the option stays with all else it says", () => {
     const choice = { q: "Which?", opts: [{ t: "Red", day: "2026-12-01", who: "cain", good: "Lasts" }, { t: "Blue", day: true, who: "me" }] };
-    const d = put([GOOD[0]]), sent = { ...d, things: [{ ...d.things[0]!, choice }] } as unknown as Life, plain = { q: "Which?", opts: [{ t: "Red", good: "Lasts" }, choice.opts[1]!] };
+    const d = put([GOOD[0]]), sent: Life = JSON.parse(JSON.stringify({ ...d, things: [{ ...d.things[0]!, choice }] })), plain = { q: "Which?", opts: [{ t: "Red", good: "Lasts" }, choice.opts[1]!] };
     const { list, left } = cleanLife(sent);
     expect([list.things[0]!.choice, left.length]).toEqual([plain, 1]);
     expect(left[0]).toMatch(/opts\[0\]: day: .*opts\[0\]: who: /);
