@@ -729,6 +729,29 @@ def test_a_finished_request_with_no_write_of_its_own_isnt_said_to_be_on_its_way(
     assert kind._outcome(kind._row(nonce_of(site))).word == word
 
 
+def test_a_yes_an_earlier_write_took_the_place_of_points_to_discord_and_not_under_his_message(s, monkeypatch):
+    from test_site_end import done, ends
+    done(s, LUNCH)
+    cc, led = s.m.c.calendar_change, s.m.c.ledger
+    old = led.db.execute("SELECT proposal_id FROM calendar_changes").fetchone()[0]
+    with led.tx() as db:
+        db.execute("UPDATE calendar_changes SET state='lapsed'")
+    s.types("add the dentist 3 to 4 today", DENTIST)
+    id = nonce_of(s.card()["site"])
+    with monkeypatch.context() as mp:
+        mp.setattr(cc, "_approved", lambda: [])                  # his yes is in, and its run hasn't begun
+        assert s.taps()["status"] == "sending"
+    new = led.db.execute("SELECT proposal_id FROM approvals WHERE nonce=?", (id,)).fetchone()[0]
+    monkeypatch.setattr(cc, "family_members", lambda pid: [old, new])
+    cc._done_after_all(old, {"parts": []}, [])                   # the earlier one is on the calendar after all
+    s.turn(5)
+    s.m.c.outbox.flush()
+    kind = s.m.c.site_taps.kinds["change"]
+    out = kind._outcome(kind._row(id))
+    assert not ends(s, id) and not s.events()                   # nothing is said under that card, and it never ran
+    assert (out.word, out.him) == ("error", site_change.ENDED) and "under your message" not in out.him and "Discord" in out.him
+
+
 DISCORD_ONLY = "On your site this card can't be answered: it has {}. Its buttons here in Discord work as ever."
 
 

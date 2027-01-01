@@ -46,7 +46,8 @@ NOT_DONE = "That tap didn't go through and nothing changed. The card is still op
 FAILED = ("That change didn't go through as asked, or your calendar doesn't show it. What came of it is said under your "
           "message, and nothing is written again by itself.")
 NOT_FIRST = "That tap wasn't taken: another tap on this card was being looked at, and it didn't go through."
-ENDED = "That change is closed. What came of it is said under your message."
+ENDED = ("Nothing was written from that card: an earlier write or a newer card took its place. The newest word on it is in "
+         "Discord.")
 CHECKING = ("sending", "settling", "unverified", "lapsed")     # calendar_changes: written or being written, still read for
 HELD = "Not taken: that card is being answered from his site right now. Nothing more was done."
 UNSIGNED = ("Not taken: on his site this card is answered only with Do it or Not now under his message, which his "
