@@ -141,12 +141,12 @@ class LinkChat:
         except LinkError as e:
             raise _err(e) from None
 
-    def site_result(self, callback_id: str, press: str) -> None:
+    def site_result(self, callback_id: str, press: str, said: str = "") -> None:
         """Cain 0.28.0 review round 2: a site press's result, sent once it has one when its reply went before it
-        (handover.Inbox.site_late): "ok", or the refusal's reason. No words for him; the link settles the answer."""
+        (handover.Inbox.site_late): "ok", or the refusal's reason, and what the card would have said (`said`). The link settles the answer."""
         if not press or not callback_id.startswith("site:"):
             return
         try:
-            self.link.answer(callback_id, "", press=press)
+            self.link.answer(callback_id, "", press=press, **({"said": said} if said else {}))
         except LinkError as e:
             raise _err(e) from None

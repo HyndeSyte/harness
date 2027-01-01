@@ -1,13 +1,17 @@
 """An ordinary button pressed on his site is held to what a signed tap is held to (site_press.py): the device it came from
 was added and still stands, has his thumbs up for changes, isn't paused, and counts toward the hour. Cain's link, Discord,
 his calendar and his devices are fakes. All names, keys and ids are invented."""
+import importlib
+import inspect
 import json
 import queue
+import re
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 
-from harness import calendar_change, choices, commands, meaning_live, site_guard, site_press as press
+from harness import calendar_change, choices, commands, meaning, meaning_live, site_guard, site_press as press
 from harness.calendar_change import CalendarChange
 from harness.config import Config
 from harness.controller import Controller
@@ -26,7 +30,11 @@ from test_site_guard_pause import full
 from test_site_press import SITE_ID, dentist_card, site_press
 
 pytestmark = pytest.mark.cain_builds
-SAID = {"no_device": press.NO_DEVICE[1], "removed": press.REMOVED[1], "thumbs_up": press.THUMBS_UP[1], "paused": press.PAUSED[1]}
+SAID = {"device_unknown": press.NO_DEVICE[1], "device_removed": press.REMOVED[1], "device_thumbs_up": press.THUMBS_UP[1],
+        "device_paused": press.PAUSED[1]}
+
+CODES = {"no_device": "device_unknown", "removed": "device_removed", "thumbs_up": "device_thumbs_up",
+         "paused": "device_paused"}
 
 # Every kind of button, on purpose: what it can do. A new kind fails test_every_kind until it is placed here.
 WRITES = {"calendar_change_add_anyway", "calendar_change_conform_again", "calendar_change_fast_on",
@@ -35,11 +43,11 @@ WRITES = {"calendar_change_add_anyway", "calendar_change_conform_again", "calend
           "stopped_redo", "tap_reconfirm", "invite_test", "calendar_change_which", "calendar_change_propose_again",
           "calendar_change_try_again", "calendar_change_restart"}
 UNDOS = {"calendar_change_undo", "mail_dates_undo", "family_add_undo", "drive_undo"}
-NOTHINGS = {"mail_dates_skip", "mail_dates_move_leave", "mail_dates_gmail", "place_skip", "drive_skip", "drive_keep",
-            "stopped_drop", "family_add_keep", "family_add_enable", "rule_undo", "rule_approve", "rule_decline",
-            "rule_keep_new", "rule_keep_old", "settings_approve", "settings_decline", "migration_check",
-            "migration_override", "migration_restore", "migration_clock", "calendar_change_fast_keep",
-            "calendar_change_fast_off", "cain_question", "meaning_undo"}
+NOTHINGS = {"mail_dates_skip", "mail_dates_move_leave", "place_skip", "drive_skip", "drive_keep", "stopped_drop",
+            "family_add_keep", "rule_decline", "settings_decline"}
+CHECKED = {"rule_undo", "rule_approve", "rule_keep_new", "rule_keep_old", "settings_approve", "family_add_enable",
+           "migration_check", "migration_override", "migration_restore", "migration_clock", "calendar_change_fast_keep",
+           "calendar_change_fast_off", "mail_dates_gmail", "cain_question", "meaning_undo"}
 TARGETS = {"invite_test": "run mail"}
 
 
@@ -87,8 +95,11 @@ def pauses(g, monkeypatch, limit=2):
 
 
 def test_every_kind_of_button_is_placed_on_purpose(g):
-    assert WRITES | UNDOS | NOTHINGS == choices.KINDS
-    for kinds, does in ((WRITES, "write"), (UNDOS, "undo"), (NOTHINGS, "nothing")):
+    tables = ((WRITES, press.WRITES, "write"), (UNDOS, press.UNDOS, "undo"), (CHECKED, press.CHECKEDS, "checked"),
+              (NOTHINGS, press.NOTHINGS, "nothing"))
+    assert sorted(k for _, table, _ in tables for k in table) == sorted(choices.KINDS)       # each in one table, none in two
+    for kinds, table, does in tables:
+        assert kinds == set(table)
         for kind in kinds:
             assert press.what(g.m.c.ledger, minted(g, kind)["custom_id"][2:]) == does, kind
     what = lambda kind, target: press.what(g.m.c.ledger, minted(g, kind, target)["custom_id"][2:])   # noqa: E731
@@ -98,6 +109,29 @@ def test_every_kind_of_button_is_placed_on_purpose(g):
     assert what("invite_test", "open") == "nothing"
     assert press.what(g.m.c.ledger, "a:abc") == "write" and press.what(g.m.c.ledger, "d:abc") == "nothing"
     assert press.what(g.m.c.ledger, "c:unknown") == "write"          # what the App can't place is a write
+
+
+GUARD = re.compile(r"site_guard\.(?:before|gone|why|why_button|undo_gone)\(|self\._undo_gone\(")
+
+
+def test_every_button_that_writes_names_where_it_is_checked_again_and_it_is(g):
+    """What is written on a later tick is checked there; the rest is done inside the press check() has just let through."""
+    inside = {k for k, where in press.WRITES.items() if not where}
+    assert inside == {"calendar_change_fast_on", "calendar_change_gate_open", "calendar_change_smoke_clear",
+                      "calendar_change_step_start", "family_add_loosen", "school_runs_rule"} and all(press.UNDOS.values())
+    for where in {w for table in (press.WRITES, press.UNDOS) for named in table.values() for w in named.split()}:
+        module, cls, name = where.split(".")
+        found = getattr(getattr(importlib.import_module(f"harness.{module}"), cls), name)
+        assert GUARD.search(inspect.getsource(found)), where
+
+
+def test_every_button_the_app_makes_is_one_the_check_knows():
+    """A button's data is a choice (choices.KINDS, placed above), or one of these few."""
+    source = [p.read_text(encoding="utf-8") for p in Path(press.__file__).parent.rglob("*.py")]
+    minted = {k for s in source for call in re.findall(r"choices\.mint\((.*?)ttl_s", s, re.S)
+              for k in re.findall(r'kind="(\w+)"', call)}
+    assert len(minted) > 25 and minted <= choices.KINDS
+    assert {d for s in source for d in re.findall(r"""["']k:([a-z][a-z:]*)""", s)} == {"a:", "stop", "resume", "dev:off:", "dev:on:"}
 
 
 @pytest.mark.parametrize("why", ["no_device", "removed", "thumbs_up", "paused"])
@@ -112,15 +146,16 @@ def test_every_button_against_a_device_that_may_not(g, monkeypatch, why):
     if why == "thumbs_up":
         sends(g, minted(g, "mail_dates_family"), dev)                # Discord asks him once
     restart(g)
-    stops = {"no_device": WRITES | UNDOS, "removed": choices.KINDS, "thumbs_up": WRITES | UNDOS,
-             "paused": WRITES}[why]
+    full_check = WRITES | UNDOS | CHECKED
+    stops = {"no_device": full_check, "removed": choices.KINDS, "thumbs_up": full_check, "paused": WRITES | CHECKED}[why]
+    code = CODES[why]
     for kind in sorted(choices.KINDS):
         body = minted(g, kind)
         got = sends(g, body, dev)
-        stopped = got["press"] == why
+        stopped = got["press"] == code
         assert stopped == (kind in stops), (kind, got)
         if stopped:
-            assert got["said"] == SAID[why]
+            assert got["said"] == SAID[code]
             nonce = choices.parse(body["custom_id"][2:])
             assert g.m.c.ledger.db.execute("SELECT consumed_at FROM choices WHERE nonce=?", (nonce,)).fetchone()[0] is None
 
@@ -144,7 +179,7 @@ def test_presses_and_signed_taps_fill_the_same_hour(g, monkeypatch):
     assert on_site(g, "Add anyway")["press"] == "ok"
     assert g.does(*adds(1, 1))["status"] == "sending"
     assert g.does(LUNCH)["status"] == "refused" and len(g.buttons("Go on")) == 1
-    assert sends(g, minted(g, "calendar_change_undo"), g.dev)["press"] != "paused"
+    assert sends(g, minted(g, "calendar_change_undo"), g.dev)["press"] != "device_paused"
     g.press(g.buttons("Go on")[0])
     assert g.taps()["status"] == "sending" and site_guard.written(g.m.c.ledger, g.dev.id) <= 1
 
@@ -165,7 +200,7 @@ def test_a_card_from_discord_writes_nothing_for_such_a_device_and_stays_open_in_
     if why == "no_device":
         body.pop("device")
     out = g.m.send(Handover(kind="press", press=body))
-    assert out["press"] == why and out["said"] == SAID[why]
+    assert out["press"] == CODES[why] and out["said"] == SAID[CODES[why]]
     g.turn(5)
     assert len(g.events()) == n
     assert g.m.tap("Add anyway")["press"] == "ok" and len(g.events()) == n + 1     # his tap in Discord is never held up
@@ -333,6 +368,33 @@ def test_an_answer_from_his_site_fills_his_calendar_only_while_its_device_stands
     assert g.m.tap("Yes")["press"] == "ok" and asks.blocks() == ["confirmed"] and learned() == 1    # asked again, in Discord
 
 
+def test_an_answer_cut_off_while_it_is_learned_is_learned_once_or_not_at_all(g, asks, monkeypatch):
+    learned = lambda: g.m.c.ledger.db.execute("SELECT count(*) FROM meaning_examples WHERE source='answer'").fetchone()[0]  # noqa: E731
+    assert on_site(g, "Yes")["press"] == "ok"
+    event = meaning.rejudge_for
+
+    def cut(*a, **kw):
+        event(*a, **kw)
+        raise SystemExit
+    monkeypatch.setattr(meaning, "rejudge_for", cut)
+    with pytest.raises(SystemExit):
+        asks.blocks()
+    monkeypatch.setattr(meaning, "rejudge_for", event)
+    assert learned() == 0                                            # nothing of it is kept, so the removal counts
+    g.m.c.site_guard._remove(g.dev.id)
+    asks.blocks()
+    assert learned() == 0 and g.m.c.ledger.get_meta("meaning_revived") in (None, "2")
+
+
+def test_an_answer_the_question_no_longer_holds_is_not_learned(g, asks):
+    assert on_site(g, "Yes")["press"] == "ok"
+    db = g.m.c.ledger.db
+    db.execute("UPDATE meaning_questions SET state='open', answer=''")
+    asks.blocks()
+    assert db.execute("SELECT count(*) FROM meaning_examples WHERE source='answer'").fetchone()[0] == 0
+    assert not db.execute("SELECT 1 FROM meta WHERE key LIKE ?", (meaning_live.TAKEN + "%",)).fetchone()
+
+
 def left(g, tmp_path, label):
     """His press was written down and the App stopped before it was done; it starts again and takes it."""
     path = str(tmp_path / "taps.jsonl")
@@ -419,3 +481,11 @@ def test_the_device_comes_through_the_apps_own_door_and_only_with_a_press_from_t
         srv.shutdown()
     [h] = inbox.take()
     assert h.press["device"] == names(g.dev)
+
+
+def test_a_press_taken_up_again_keeps_that_its_device_isnt_known(g):
+    L = g.m.c.ledger
+    press.again(L, SITE_ID + 7, -5)                                # a press from his site nothing is kept of any more
+    assert site_guard._press(L, -5)["device"] == ""
+    press.again(L, None, -6)                                       # his tap in Discord
+    assert site_guard._press(L, -6) == {}

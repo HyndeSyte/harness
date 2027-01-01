@@ -4852,15 +4852,19 @@ export class Link {
     }
     mark(false);
     if (typeof b.press === "string") it.site.press = b.press;
-    const said = typeof r?.body?.said === "string" ? r.body.said.replace(/\s+/g, " ").trim().replace(/[.]+$/, "") : "";
-    const why = said ? `the calendar specialist said: ${said.slice(0, 120)}` : "the calendar specialist didn't take it";
     this.log(`an answer from his site on card ${card} wasn't taken by the specialist (${r!.status})`);
-    return `refused: ${why}`;
+    return `refused: ${this.pressSaid(r?.body?.said)}`;
+  }
+
+  // The specialist's own sentence about a press it turned away. Its code for why ("press") is never shown as words.
+  private pressSaid(said: unknown): string {
+    const line = typeof said === "string" ? said.replace(/\s+/g, " ").trim().replace(/[.]+$/, "") : "";
+    return line ? `the calendar specialist said: ${line.slice(0, 120)}` : "the calendar specialist didn't take it";
   }
 
   // Review round 2: the specialist's word on a site press whose reply didn't carry it (its site:<id> note, with the
   // press's result). "ok" is applied; anything else is its refusal. The card offers again either way.
-  private async siteSettle(id: string, press: string): Promise<void> {
+  private async siteSettle(id: string, press: string, said?: unknown): Promise<void> {
     const s = this.d.load();
     const p = s.sitePresses?.[id];
     if (!p) { this.log("the specialist's word came on a site answer the link no longer waits on; nothing recorded"); return; }
@@ -4874,7 +4878,7 @@ export class Link {
     if (applied) await this.siteNote(p.card, siteLine(p.label));
     try {
       await this.d.siteSettled?.({ nonce: p.nonce, card: p.card, label: p.label, state: applied ? "applied" : "refused",
-        why: applied ? null : `the calendar specialist said: ${press.replace(/\s+/g, " ").slice(0, 120)}`, open, press });
+        why: applied ? null : this.pressSaid(said), open, press });
     } catch (e) { this.log(`couldn't record a site answer's outcome: ${reason(e)}`); }
   }
 
@@ -4980,12 +4984,13 @@ export class Link {
 
   // press (review round 2): on a site press's note, the press's own result, sent when its reply came before the outcome
   // (busy past its wait): "ok", or the refusal's reason. It settles that answer; the note's text, if any, goes as before.
-  async followup(callback: string, text: string, press?: string): Promise<void> {
+  // said: what the card would have said about a refusal, as in the reply to a press that wasn't late.
+  async followup(callback: string, text: string, press?: string, said?: unknown): Promise<void> {
     const [app, token] = [callback.split(":")[0], callback.split(":").slice(1).join(":")];
     // 0.28.0: a press from his site has no interaction token: the specialist's note goes out as a plain DM line, quietly.
     if (app === "site") {
       if (text) await this.sitePost(this.ownWords("answer", "specialist", text));
-      if (typeof press === "string" && press && token) await this.siteSettle(token, press);
+      if (typeof press === "string" && press && token) await this.siteSettle(token, press, said);
       return;
     }
     if (!app || !token || !text) return;

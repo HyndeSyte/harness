@@ -132,6 +132,7 @@ def _on_stopped_undo(ledger: Ledger, kind: str, key: str, undo: Callable[[str, s
         ledger.event("stopped_redone", {"job": key}, db=db)
         db.execute("DELETE FROM meta WHERE key=?", (UNDO_WORDS + key,))
         for pid in target.split():
+            site_guard.undoing(ledger, pid, db)
             db.execute(f"UPDATE {_UNDO_TABLES[which]} SET undo_state='requested', updated_at=?"
                        " WHERE proposal_id=? AND undo_state='open'", (iso(ledger.now()), pid))
     return undo(which, target) if undo is not None else "Undoing it now."

@@ -601,39 +601,41 @@ class MeaningLive:
             return self.drive_cards.on_choice(kind, target)
         return "Nothing changed."
 
-    def _example(self, f: dict, source: str, types: list[str], **kw) -> str:
+    def _example(self, f: dict, source: str, types: list[str], db=None, **kw) -> str:
         eid, new = meaning.add_example(self.ledger, source=source, said=" ".join(f["words"]),
                                        words=frozenset(f["words"]), who=f.get("who", ""),
                                        series=f.get("series", ""), types=types,
-                                       month=f.get("month"), **kw)
+                                       month=f.get("month"), db=db, **kw)
         if new:
-            meaning.rejudge_for(self.ledger, [eid])
+            meaning.rejudge_for(self.ledger, [eid], db=db)
             if self.shadow is not None:
                 self.shadow.poke()
         return eid
 
-    def _learn(self, q, code: str) -> None:
+    def _learn(self, q, code: str, db=None) -> None:
         """His answer about one occurrence, kept for the kind: what it means next time."""
         f = json.loads(q["features"])
         if q["each"]:
             return
         if code == "no":
-            self._example(f, "answer", [])
+            self._example(f, "answer", [], db)
         elif q["ask"] == "presence":
-            self._example(f, "answer", ["presence"], scope="part" if code == "part" else "")
+            self._example(f, "answer", ["presence"], db, scope="part" if code == "part" else "")
         else:
-            self._example(f, "answer", [q["ask"]], place=f.get("place", "none"))
+            self._example(f, "answer", [q["ask"]], db, place=f.get("place", "none"))
 
     def _taken(self) -> None:
         """Right before his calendar is filled in from his answers: each new one from his site whose device still stands
-        counts from now on; one whose device was removed or paused since is taken back, and its question comes again."""
+        counts from now on; one whose device was removed or paused since is taken back, and its question comes again. It is
+        learned in the write that says it was used, and only while the question still holds that very answer."""
         for m in self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE ?", (TAKEN + "%",)).fetchall():
             qid, code = m["key"][len(TAKEN):], m["value"]
-            q = self.ledger.db.execute("SELECT * FROM meaning_questions WHERE id=?", (qid,)).fetchone()
-            no = q is not None and site_guard.why_button(self.ledger, "meaning_answer", f"{qid}:{code}")
-            if q is not None and not no:
-                self._learn(q, code)
             with self.ledger.tx() as db:
+                q = db.execute("SELECT * FROM meaning_questions WHERE id=? AND state='answered' AND answer=?",
+                               (qid, code)).fetchone()
+                no = q is not None and site_guard.why_button(self.ledger, "meaning_answer", f"{qid}:{code}")
+                if q is not None and not no:
+                    self._learn(q, code, db)
                 db.execute("DELETE FROM meta WHERE key=?", (m["key"],))
                 if no:
                     db.execute("DELETE FROM meaning_questions WHERE id=?", (qid,))

@@ -90,7 +90,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import caldav, calendar_feed, drive, drive_cards, family_rules, google_cal, ical, render, school_rule
+from . import caldav, calendar_feed, drive, drive_cards, family_rules, google_cal, ical, render, school_rule, \
+    site_guard
 from .family_copy import (_SKIP, _STAY, AHEAD_DAYS, GIVE_UP_READS, HOLD_READS, MAX_REMOVALS_AT_ONCE,
                           READS_BEFORE_REMOVING, _same, confirm_soon)
 from .ledger import Ledger, iso
@@ -2635,6 +2636,9 @@ class FamilyGmail:
         if address is None or not self.google.configured():
             return
         for key in waiting:
+            if site_guard.undo_gone(self.ledger, key):
+                self.live.drive_cards.undo_stopped(key, self.live.chat_id)
+                continue
             if not self._drop_legs(address, key):
                 return                     # tried again next tick
             self.live.drive_cards.removed(key)

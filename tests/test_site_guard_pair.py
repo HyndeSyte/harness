@@ -16,7 +16,7 @@ from test_plain_commands import Morning
 from test_site_change import BOT, DENTIST, LUNCH
 from test_site_guard import Guarded
 from test_site_press import dentist_card
-from test_site_press_device import NOTHINGS, UNDOS, WRITES, restart
+from test_site_press_device import CHECKED, NOTHINGS, UNDOS, WRITES, restart
 
 BUN = shutil.which("bun")
 pytestmark = [pytest.mark.cain_builds, pytest.mark.skipif(not BUN, reason="needs bun for the link's half")]
@@ -179,13 +179,14 @@ def test_a_discord_cards_button_tapped_on_his_site_writes_only_for_a_device_that
 @pytest.mark.parametrize("how", ["good", "removed", "paused", "no thumbs up"])
 def test_every_kind_of_button_as_the_link_really_presses_it(p, monkeypatch, how):
     stands(p, how, monkeypatch)
-    stops = {"good": set(), "removed": choices.KINDS, "paused": WRITES, "no thumbs up": WRITES | UNDOS}[how]
-    assert stops | NOTHINGS | UNDOS | WRITES == choices.KINDS
+    stops = {"good": set(), "removed": choices.KINDS, "paused": WRITES | CHECKED,
+             "no thumbs up": WRITES | UNDOS | CHECKED}[how]
+    assert NOTHINGS | UNDOS | WRITES | CHECKED == choices.KINDS
     for kind in sorted(choices.KINDS):
         nonce = choices.mint(p.m.c.ledger, kind=kind, target="run mail" if kind == "invite_test" else "x", chat_id=OWNER, ttl_s=3600)
         n = len(p.events("Dentist")) + len(p.events("Lunch"))
         p.button_there(0, "Do it", minted=f"k:{choices.callback_data(nonce)}")
-        stopped = p.press_word in ("removed", "paused", "thumbs_up")
+        stopped = p.press_word in ("device_removed", "device_paused", "device_thumbs_up")
         assert stopped == (kind in stops), (kind, p.press_word)
         assert len(p.events("Dentist")) + len(p.events("Lunch")) == n
 

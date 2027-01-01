@@ -238,6 +238,21 @@ class DriveCards:
         return [r["key"] for r in self.ledger.db.execute(
             "SELECT key FROM drive_cards WHERE receipt='removing' ORDER BY key")]
 
+    def undo_stopped(self, key: str, chat_id: int | None) -> None:
+        """That Undo was asked for on a device he has removed since: nothing more comes off, and he is told with the
+        button again. With no chat to say it in, it waits."""
+        if chat_id is None:
+            return
+        rid, row = secrets.token_hex(8), self._row(key)
+        with self.ledger.tx() as db:
+            nonce = choices.mint(self.ledger, kind="drive_undo", target=rid, chat_id=chat_id, ttl_s=CARD_TTL_S, db=db)
+            self.ledger.enqueue(chat_id=chat_id, kind="reply", db=db, text=render.fit(
+                f"I stopped taking the drive blocks for {render.escape(row['said'])} off your Gmail: {site_guard.REMOVED}. "
+                "Undo takes them off."), buttons=[[("Undo", choices.callback_data(nonce))]],
+                binds=[{"type": "choice", "nonce": nonce}])
+            db.execute("UPDATE drive_cards SET receipt='shown', rid=?, updated_at=? WHERE key=?",
+                       (rid, iso(self.ledger.now()), key))
+
     def removed(self, key: str) -> None:
         self._set(key, receipt="undone")
 
@@ -403,7 +418,10 @@ class DriveCards:
                                          (target or "",)).fetchone()
             if row is None or row["receipt"] != "shown":
                 return "Already done."
-            self._set(row["key"], receipt="removing")
+            with self.ledger.tx() as db:
+                site_guard.undoing(self.ledger, row["key"], db)
+                db.execute("UPDATE drive_cards SET receipt='removing', updated_at=? WHERE key=?",
+                           (iso(self.ledger.now()), row["key"]))
             return (f"Taking the drive blocks for {render.escape(row['said'])} off your Gmail. "
                     "They stay off for that event.")
         if kind == "drive_skip":
