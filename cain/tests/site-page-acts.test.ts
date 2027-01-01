@@ -117,8 +117,9 @@ async function world(things: object[] = THINGS) {
   const home = async () => { w.now += 1000; await up.site.tick(); await up.site.tick(); };
   // Cain started again: only what is on disk is known.
   const restart = async () => { up = make(); await up.site.talkRefresh(); up.site.refresh(); };
+  const board = () => new Date(w.now).toISOString(); // when home made the one its words are on
   // Home takes what came, and the page reads its word and then the list again.
-  const round = async (page: ActKeep) => { await home(); w.now += 1000; const again = await page.heard(store.site().answers); if (again) await read(); return again; };
+  const round = async (page: ActKeep) => { await home(); w.now += 1000; const again = await page.heard(store.site().answers, board()); if (again) await read(); return again; };
   // A tap is written as sent before it goes, and left alone for 45 seconds from then: only a new time says that the post is over.
   const going = (x: Kept) => x.state === "waiting" && (!x.sends.length || x.next === x.sends[x.sends.length - 1].at + 45_000);
   const sent = async (page: ActKeep) => { for (let i = 0; i < 400 && page.list().some(going); i++) await Bun.sleep(5); await page.look(); };
@@ -135,7 +136,7 @@ async function world(things: object[] = THINGS) {
   const checked = (id: string): Thing => asSent(listOf(file(), store.key()!, new Date(w.now).toISOString().replace(/\.\d+Z$/, "Z"), true) as Life).list.things.find((x) => x.k === keyOf(store.key()!, id))!;
   // What Cain hears: from the site's side, and from the record keeper.
   const heard = () => [...told, ...r.relayed().split(" / ").filter(Boolean)];
-  return { w, r, ls, sender, told: heard, checked, open, thing, tap, round, sent, home, restart, read, kept, all: () => list!, words: () => store.site().answers };
+  return { w, r, ls, sender, told: heard, checked, open, thing, tap, round, sent, home, restart, read, kept, all: () => list!, words: () => store.site().answers, board };
 }
 
 describe("from the page's own code to Cain's, and back", () => {
@@ -360,7 +361,7 @@ describe("one tap acts once", () => {
     await again.look();
     await again.work();
     await t.home();
-    for (const p of [one, two, again]) { await p.heard(t.words()); expect(p.list()).toHaveLength(1); expect(p.list()[0].state).toBe("applied"); }
+    for (const p of [one, two, again]) { await p.heard(t.words(), t.board()); expect(p.list()).toHaveLength(1); expect(p.list()[0].state).toBe("applied"); }
     expect(t.w.posts).toBe(1);
     expect(t.words()).toHaveLength(1);
     // A page still on the older list can't do it a second time.
@@ -406,10 +407,10 @@ describe("a second copy of a tap, against what became of the first", () => {
       expect(page.list()[0].sends.map((s) => s.t)).toEqual([new Date(page.list()[0].at).toISOString(), new Date(t.w.now).toISOString()]);
       if (firstLast) first[0].seq = second[0].seq + 1;
       await give(firstLast ? second : first);
-      await page.heard(t.words());
+      await page.heard(t.words(), t.board());
       expect(page.list()[0].state).toBe(firstLast ? "applied" : "waiting");
       await give(firstLast ? first : second);
-      await page.heard(t.words());
+      await page.heard(t.words(), t.board());
       expect(page.list()[0].state).toBe("applied");
       expect(t.words().map((a) => a.state).sort()).toEqual(["applied", "expired"]);
       expect([t.kept("P11").end, acted()]).toEqual(["done", 1]);
@@ -424,11 +425,11 @@ describe("a second copy of a tap, against what became of the first", () => {
     await give(await again(61 * MIN));
     const now = t.words().filter((a) => !old.some((o) => o.nonce === a.nonce));
     expect(now).toMatchObject([{ state: "refused", why: ACT_SAID.not }]);
-    await page.heard(now);
+    await page.heard(now, t.board());
     expect(page.list()[0]).toMatchObject({ state: "refused", why: NO_WORD });
     expect(acted()).toBe(1);
     // It comes after all: the tap went through, and can be undone.
-    await page.heard(old);
+    await page.heard(old, t.board());
     expect(page.list()[0].state).toBe("applied");
     await t.read();
     expect(await page.undo(page.list()[0].id, t.thing("P11"))).toBe("kept");
@@ -443,12 +444,12 @@ describe("a second copy of a tap, against what became of the first", () => {
     await give(first);
     await t.restart();
     await give(await again());
-    await page.heard(t.words());
+    await page.heard(t.words(), t.board());
     expect([page.list()[0].state, acted()]).toEqual(["waiting", 0]);
     t.w.keeper = true;
     await t.restart();
     for (let i = 0; i < 3; i++) { t.w.now += MIN; await t.home(); }
-    await page.heard(t.words());
+    await page.heard(t.words(), t.board());
     expect(page.list()[0].state).toBe("applied");
     expect([t.kept("P11").end, acted()]).toEqual(["done", 1]);
   }, 60_000);
@@ -459,7 +460,7 @@ describe("a second copy of a tap, against what became of the first", () => {
     await give(await again(61 * MIN));
     await t.restart();
     await give(first);
-    await page.heard(t.words());
+    await page.heard(t.words(), t.board());
     expect([page.list()[0].state, t.told().length]).toEqual(["applied", 1]);
   }, 60_000);
   test("a post that threw may have gone: it can't be taken back, and is undone once home has it", async () => {
@@ -467,7 +468,7 @@ describe("a second copy of a tap, against what became of the first", () => {
     const { id } = page.list()[0];
     expect([canUndo(page.list()[0], page.list(), t.w.now), await page.back(id)]).toEqual([null, false]);
     await give(first);
-    await page.heard(t.words());
+    await page.heard(t.words(), t.board());
     expect(canUndo(page.list()[0], page.list(), t.w.now)).toBe("undo");
   }, 60_000);
 });

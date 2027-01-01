@@ -316,6 +316,14 @@ describe("on the pages", () => {
   const rec = (t: Thing, o: Partial<Kept> = {}): Kept => kept({ id: t.k, thing: t, at: Date.now(), state: "waiting", ...o });
   const acts = (...all: Kept[]): Acts => ({ ...ACTS_OFF, on: true, all, now: Date.now(), today: new Date().toISOString().slice(0, 10), held: () => false, short: (r) => isBlind(hidden(r.thing)), shut: (t) => t.a === "health" || isBlind(hidden(t)) });
   const open = () => act(() => unlock(async () => true));
+  test("a pick's button is another one once its words are: a finger on it as a new list comes picks nothing", () => {
+    const page = (...opts: string[]) => wrap(<ThingActs t={{ ...farm, end: undefined, choice: { q: "Which?", opts: opts.map((t) => ({ t })) } } as Thing} today={TODAY} choose />, acts());
+    const { rerender } = render(page("Small", "Big")), at = () => screen.getByTestId("pick-1"), was = at();
+    rerender(page("Small", "Big"));
+    expect(at()).toBe(was);
+    rerender(page("Big", "Small"));
+    expect(at()).not.toBe(was);
+  });
   // Everything on the screen or given to a reader: text, labels, and what is spoken as it changes.
   const given = () => [document.body.textContent!, ...[...document.body.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label")!)].join("\n");
   test("a health tap is nowhere while the lock is shut, and here once it is open", async () => {

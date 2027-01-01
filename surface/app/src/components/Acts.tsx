@@ -120,8 +120,9 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
         <>
           {picks.length ? (
             <View style={styles.picks} testID="picks">
-              {picks.map((_, i) => (
-                <Button key={i} name={called(i)} label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? first : "soft"} onPress={() => go({ act: "pick", pick: String(i) })} testID={`pick-${i}`} />
+              {/* By its words too: a finger on one as a new list comes must not come up on another. */}
+              {picks.map((o, i) => (
+                <Button key={`${i} ${o.t}`} name={called(i)} label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? first : "soft"} onPress={() => go({ act: "pick", pick: String(i) })} testID={`pick-${i}`} />
               ))}
               <Button name="None of these" label="None of these: Cain looks again" onPress={() => go({ act: "pick", pick: "none" })} testID="pick-none" />
             </View>
