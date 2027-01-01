@@ -716,7 +716,7 @@ class Controller:
         for row in self.handovers.journaled():
             if self.site_guard.repeats(row, bool(getattr(self, "restored_at_start", False))):
                 self.site_guard.tapped(row["press"])
-        self._removals_read = True
+        self._removals_read = self.handovers.readable()      # a journal that can't be read now is read next turn
 
     def _fence(self) -> None:
         """Fourteenth round: a staged restore fences the ledger (a mode flag: every write but the outbox's
@@ -802,28 +802,32 @@ class Controller:
                 log.error("an unknown tap's next read couldn't be written to the tap journal; it's read at the "
                           "next start")
 
-    DEVICE_TAP = ("That hit an error in Harness (logged). It's tried again by itself, and you hear when it's done. "
+    DEVICE_TAP = ("That isn't done yet (the reason is in the log). It's tried again by itself, and you hear when it's done. "
                   "Nothing to do.")
     REMOVE_TAP = " Until then that device can't change your calendar."
 
     def _device_tap(self, h) -> bool:
         """One of site_guard.py's two buttons: no read of the calendar says whether it went, and it is safe to do
-        twice. So it is taken again on CHECK_BACKOFF_S (_settle_unknown) until it is done. He's told once it waits."""
-        row = self.handovers.row_for(h.press) if self.handovers is not None else None
-        if row is None or not self.site_guard.repeats(row):
+        twice. So it is taken again on CHECK_BACKOFF_S (_recheck_taps) until it is done. He's told once it waits. When is
+        also kept in memory: the journal may be what fails."""
+        if self.handovers is None or not h.journaled or h.press.get("app") == handover.SITE_APP:
             return False
+        row = self.handovers.row_for(h.press) or {"press": h.press, "state": "unknown", "checks": 0, "told_check": False}
+        if not self.site_guard.repeats(row):
+            return False
+        tries, key = self.__dict__.setdefault("_device_tries", {}), self.handovers.key(h.press)
+        n, _, told, _ = tries.get(key) or (row["checks"], 0, row["told_check"], None)
         text = self.DEVICE_TAP + (self.REMOVE_TAP if str(h.press.get("custom_id")).startswith(site_guard.OFF) else "")
         h.finish("error", text, outcome="unknown")
-        if not row["told_check"]:
-            self.handovers.tell(h, text)
-        n = row["checks"] + 1
-        if not self.handovers.journal_check(
-                h.press, n, self._clock() + self.CHECK_BACKOFF_S[min(n, len(self.CHECK_BACKOFF_S)) - 1], True):
-            log.error("a device button's next try couldn't be written to the tap journal; it's taken at the next start")
+        n, told = n + 1, told or self.handovers.tell(h, text)
+        at = self._clock() + self.CHECK_BACKOFF_S[min(n, len(self.CHECK_BACKOFF_S)) - 1]
+        tries[key] = (n, at, told, h.press)
+        if not self.handovers.journal_check(h.press, n, at, told):
+            log.error("a device button's next try couldn't be written to the tap journal; it's kept in memory too")
         return True
 
-    def _take_again(self, p: dict) -> None:
-        again = handover.Handover(kind="press", press=p, journaled=True)
+    def _take_again(self, p: dict, again: bool = False) -> None:
+        again = handover.Handover(kind="press", press=p, journaled=True, again=again)
         if p.get("app") == handover.SITE_APP:
             # Cain 0.28.0 review round 2: its reply was lost with the last run, so its result goes to the
             # link by itself once it has one.
@@ -846,7 +850,10 @@ class Controller:
         """Fifteenth round: a queued tap's one terminal refusal. Sixteenth round: durable. Its outcome and note are
         appended (fsynced) to the journal before the note is posted (Inbox.notify), and its delivery after; it's
         struck off only once he's been told. A note that can't be posted now stays in the journal and goes at the
-        next start, once; a tap with a terminal outcome is never taken again."""
+        next start, once; a tap with a terminal outcome is never taken again. One of site_guard.py's two buttons
+        that is taken again isn't refused, whatever failed: what he was told of it still holds (_device_tap)."""
+        if self._device_tap(h):
+            return
         self.site_guard.untapped(h.press)
         h.finish(status, text, **extra)
         if self.handovers is None:
@@ -958,7 +965,7 @@ class Controller:
                 continue
             if self.site_guard.repeats(row, boundary):
                 log.warning("a tap about a device that the last run didn't finish is taken again")
-                self._take_again(p)
+                self._take_again(p, again=row["state"] != "not_started" or bool(row["checks"]))
                 continue
             if row["state"] != "unknown" and not self._due(mem.get(self.handovers.key(p)), now):
                 # Twenty-fifth round: put off at its own boundary; resumed later. Twenty-sixth round: at its due time.
@@ -1360,7 +1367,7 @@ class Controller:
         for row in rows:
             p, op = row["press"], row.get("op") or {}
             if self.site_guard.repeats(row):    # not for him to settle: taken again, in this turn or the next
-                self._take_again(p)
+                self._take_again(p, again=True)
                 continue
             # Twenty-fifth round: a tap whose relist the records refused is tried again with the verdict its last
             # read gave, so the calendar isn't read again for it. Twenty-sixth round: for as long as it's put off
@@ -1551,7 +1558,12 @@ class Controller:
         now = self._clock()
         try:
             queued = self.handovers.queued_keys()
-            rows = [r for r in self.handovers.journaled() if self.handovers.key(r["press"]) not in queued]
+            tries = self.__dict__.setdefault("_device_tries", {})
+            for key, (_, at, _, press) in tries.items():
+                if at <= now and key not in queued:
+                    self._take_again(press, again=True)
+            rows = [r for r in self.handovers.journaled()
+                    if self.handovers.key(r["press"]) not in queued and self.handovers.key(r["press"]) not in tries]
             # Twenty-second round: a tap with a strike pending in the records has its card; it's only struck.
             flags = self._flags(self.STRIKE_FLAG)
             rereads = self._flags(self.REREAD_FLAG)
@@ -3300,7 +3312,11 @@ class Controller:
         # Fourteenth round: answered (and struck off the tap journal) only once what it did is committed.
         # Fifteenth round: the commit is written in the journal itself first, so a replay never acts twice, even
         # after the ledger is put back from a backup that predates it. Sixteenth round: its result is checked.
+        tries, key = self.__dict__.setdefault("_device_tries", {}), handover.Inbox.key(p)
+        tries.pop(key, None)
         if journaled and not self.handovers.journal_commit(p):
+            if self.site_guard.repeats({"press": p, "state": "unknown"}):
+                tries[key] = (0, float("inf"), True, p)      # done: only the next start looks at it again
             log.error("a tap was carried out but its outcome couldn't be written to the tap journal")
             told = self.handovers.tell(h, self.COMMIT_UNRECORDED)
             h.finish("ok", self.COMMIT_UNRECORDED, journal_commit=False, told=told, press=got)
@@ -3322,7 +3338,8 @@ class Controller:
         self.callbacks.site_said = ""          # review round 4: cleared at the start of each press, nothing carried over
         if not cid.startswith(DISCORD_PREFIX):
             return None, ""
-        took = self.site_guard.press(p)        # before anything a stop holds up: removing a device always works
+        # Before anything a stop holds up: removing a device always works.
+        took = self.site_guard.press(p, getattr(h, "again", False))
         if took:
             return took
         no = site_change.refusal(self.ledger, p, signed)

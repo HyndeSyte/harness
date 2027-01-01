@@ -1,6 +1,7 @@
 """His "Remove this device" and "Go on" in Discord, stopped or failing at every line from the tap to the last save: the App
 carries the tap out again by itself (site_guard.Guard.repeats). He hears it once, gets no card about it, and a removed
 device counts as off all the while. Cain's link, Discord, his calendar and his devices are fakes. All ids are invented."""
+import copy
 import gc
 import os
 import sqlite3
@@ -9,10 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from harness import controller, handover, ledger, site_guard, site_words
+from harness import controller, drive_cards, family_gmail, handover, ledger, site_guard, site_words
 from harness.handover import Handover
 from fake_caldav import no_network  # noqa: F401  (autouse)
-from test_site_change import DENTIST
+from test_meaning_live import CLINIC, blocks, drives_rig, go, mine, quiet_family, when
+from test_site_change import DENTIST, LUNCH
 from test_site_guard import g  # noqa: F401
 from test_site_guard_pause import full
 from test_site_press_device import restart
@@ -47,7 +49,7 @@ class At:
 
     def __exit__(self, kind, e, tb):
         sys.settrace(None)
-        self.hit = self.hit or isinstance(e, self.what)
+        self.hit = self.hit or isinstance(self.what, type) and isinstance(e, self.what)
         return isinstance(e, Stop)
 
     def _call(self, frame, event, arg):
@@ -62,7 +64,10 @@ class At:
             self.lines[frame.f_code.co_filename, frame.f_lineno, frame.f_back.f_code.co_name, frame.f_back.f_lineno] = self.n
             if self.n == self.stop:
                 self.hit = True
-                raise self.what("here")
+                if not isinstance(self.what, type):
+                    self.what()                              # something else happens right then
+                else:
+                    raise self.what("here")
         return self._line
 
 
@@ -99,22 +104,29 @@ class Tap:
 
     def again(self, files, n=None, what=Stop):
         """Back at the start, and the tap comes in at the door and is taken, up to that line."""
+        self.fresh()
+        with At(files, n, what) as at:
+            self.g.m.c._take_handovers()
+        if at.hit:
+            gc.collect()                                     # as is a file its frames still held
+        return at
+
+    def fresh(self):
         Path(self.journal).unlink(missing_ok=True)
         self.back()
         self.restart()
         self.turns(1)
         c, self.notes = self.g.m.c, []
         c.handovers.tell = lambda h, text: self.notes.append(text) or True
-        h = Handover(kind="press", press={"id": "1300000000000000555", "token": "t", "app": "999",
+        self.comes()
+
+    def comes(self, id="1300000000000000555"):
+        c = self.g.m.c
+        h = Handover(kind="press", press={"id": id, "token": "t", "app": "999",
                                           "custom_id": self.button[1], "message_id": self.button[0]})
         assert c.handovers.journal_add(h)
         c.handovers.tapped(h.press)
         c.handovers.queue.put(h)
-        with At(files, n, what) as at:
-            c._take_handovers()
-        if at.hit:
-            gc.collect()                                     # as is a file its frames still held
-        return at
 
     def back(self):
         self.start.backup(self.L.db)
@@ -133,9 +145,12 @@ class Tap:
     def off(self):
         return site_guard._devices(self.L).is_off(self.g.dev.id)
 
-    def ended_right(self, at):
-        said = [r[0] for r in self.L.db.execute("SELECT text FROM outbox WHERE id>? ORDER BY id", (self.last,))]
-        assert len(said) == 1, (at, said)
+    def said(self):
+        return [r[0] for r in self.L.db.execute("SELECT text FROM outbox WHERE id>? ORDER BY id", (self.last,))]
+
+    def ended_right(self, at, lines=1):
+        said = self.said()
+        assert len(said) == lines, (at, said)
         assert said[0].startswith("Removed. ") if self.which != "Go on" else "answer invitations again." in said[0], at
         assert self.off() == (self.which != "Go on") and not self.L.removing, at
         assert not site_guard._json(self.L, f"site_pause:{self.g.dev.id}"), at
@@ -177,8 +192,114 @@ def test_a_line_that_fails_is_tried_again_by_itself_until_it_is_done(tap, part):
     for n in places(tap.again(SAVES), part, True):
         assert tap.again(SAVES, n, Broken).hit, n
         assert tap.off() == (tap.which != "Go on"), n
-        tap.turns(6, 61)
+        fails_next(tap, "journal_intent")                    # and the journal turns down a line of the next try too
+        tap.turns(1, 61)
+        assert tap.off() == (tap.which != "Go on"), n
+        tap.turns(6, 121)
         tap.ended_right(n)
+
+
+def fails_next(tap, name, times=1, out=False):
+    left, real = [times], getattr(tap.g.m.c.handovers, name)
+
+    def fails(*a, **kw):
+        left[0] -= 1
+        return out if left[0] >= 0 else real(*a, **kw)
+    setattr(tap.g.m.c.handovers, name, fails)
+
+
+@pytest.mark.parametrize("which", ["journal_intent", "_append"])
+@pytest.mark.parametrize("times", [1, 9])
+def test_a_journal_that_turns_down_its_lines_loses_no_tap(tap, which, times, monkeypatch):
+    real = handover.Inbox._append if which == "_append" else handover.Inbox.journal_intent
+    left = [times]
+
+    def fails(self, *a, **kw):
+        left[0] -= 1
+        return False if left[0] >= 0 else real(self, *a, **kw)
+    tap.fresh()
+    monkeypatch.setattr(handover.Inbox, which, fails)
+    for _ in range(12):
+        tap.turns(1, 61)
+        assert tap.off() == (tap.which != "Go on")
+    tap.turns(24, 1900)
+    assert len(tap.notes) == 1
+    if tap.which != "Go on":
+        tap.ended_right(times)
+    else:                                                    # not begun, and he's told so: still paused, his to tap again
+        assert tap.notes == [handover.UNRECORDED_TAP] and site_guard._json(tap.L, f"site_pause:{tap.g.dev.id}")
+
+
+@pytest.mark.parametrize("then", ["a stop", "the records closed", "a second tap turned down", "he can't be told"])
+def test_what_comes_between_a_failed_try_and_the_next_lets_no_removed_device_back(tap, monkeypatch, then):
+    tap.again(SAVES, 1, Broken)
+    c, on = tap.g.m.c, tap.which == "Go on"
+    assert len(tap.notes) == 1 and tap.off() != on
+    if then == "a stop":
+        fails_next(tap, "journal_intent", 99)
+        tap.turns(3, 61)
+        tap.restart()
+        fails_next(tap, "journal_intent")
+        tap.turns(1)
+    elif then == "the records closed":
+        h = Handover(kind="press", press=c.handovers.journaled()[0]["press"], journaled=True)
+        c._refuse_tap(h, "Not now.")
+    elif then == "a second tap turned down":
+        h = Handover(kind="press", press={**c.handovers.journaled()[0]["press"], "id": "1300000000000000556"})
+        c.handovers.tapped(h.press)
+        c._refuse_tap(h, "Not taken.")
+    else:
+        tap.fresh()
+        tap.g.m.c.handovers.tell = lambda h, text: tap.notes.append(text) or len(tap.notes) > 2
+        monkeypatch.setattr(tap.g.m.c.site_guard, "press", lambda *a: 1 / 0)
+        tap.turns(6, 1900)
+        monkeypatch.undo()
+        assert len(tap.notes) == 3                           # until one of them got to him, and never after
+    assert tap.off() != on
+    tap.turns(6, 1900)
+    tap.ended_right(then)
+
+
+def test_taps_that_cant_be_read_at_the_start_hold_once_they_can_be_and_are_done_at_the_next_one(tap, monkeypatch):
+    assert tap.again(STEPS, 30).hit
+    tap.restart()
+    monkeypatch.setattr(handover.Inbox, "readable", lambda self: False)
+    monkeypatch.setattr(handover.Inbox, "_journal_lines", lambda self: [])
+    tap.turns(2)
+    monkeypatch.undo()
+    tap.turns(1)
+    assert tap.off() == (tap.which != "Go on")
+    tap.restart()
+    tap.turns()
+    tap.ended_right("read later")
+
+
+def test_tapped_twice_the_first_one_cut_off_says_nothing_after_the_second(tap):
+    for n in places(tap.again(SAVES), 0, False)[::4]:
+        tap.again(SAVES, n, Broken)
+        had = len(tap.said())                                # cut off after its word: then each tap has one of its own
+        tap.comes("1300000000000000556")
+        tap.turns(8, 61)
+        tap.ended_right(n, had + 1)
+
+
+def test_a_later_try_closes_only_what_was_open_when_he_removed_it(tap, monkeypatch):
+    if tap.which == "Go on":
+        pytest.skip("it closes nothing")
+    guard, L = site_guard.Guard, tap.L
+    monkeypatch.setattr(guard, "_from", lambda self, job: "")     # whose it is can't be read
+    tap.g.types("add lunch 12 to 1 today", LUNCH)
+    tap.L.db.backup(tap.start)
+    real = guard._close_one
+    monkeypatch.setattr(guard, "_close_one", lambda self, *a: 1 / 0)
+    tap.fresh()
+    tap.turns(1)
+    first = [r[0] for r in L.db.execute("SELECT id FROM proposals WHERE state='proposed'")]
+    tap.g.types("add supper 6 to 7 today", LUNCH)
+    monkeypatch.setattr(guard, "_close_one", real)
+    tap.turns(4, 61)
+    left = [r[0] for r in L.db.execute("SELECT id FROM proposals WHERE state='proposed'")]
+    assert first and len(left) == 1 and left[0] not in first
 
 
 def test_one_that_keeps_failing_is_said_once_and_the_device_stays_off(tap, monkeypatch):
@@ -190,11 +311,71 @@ def test_one_that_keeps_failing_is_said_once_and_the_device_stays_off(tap, monke
     monkeypatch.setattr(c.site_guard, "_remove", broken)
     monkeypatch.setattr(c.site_guard, "_go_on", broken)
     tap.turns(30, 600)
-    assert tap.notes == ["That hit an error in Harness (logged). It's tried again by itself, and you hear when it's done. "
-                         "Nothing to do." + (" Until then that device can't change your calendar." if tap.off() else "")]
+    assert tap.notes == ["That isn't done yet (the reason is in the log). It's tried again by itself, and you hear when "
+                         "it's done. Nothing to do." + (" Until then that device can't change your calendar." if tap.off() else "")]
     assert tap.off() == (tap.which != "Go on")
     [row] = c.handovers.journaled()
     assert row["checks"] > 5 and row["state"] == "unknown"
     monkeypatch.undo()
     tap.turns(8, 1000)
     tap.ended_right("after a while")
+
+
+# -- his Undo of two drives, with the device it came from removed at any line of it -------------------
+
+UNDO = {Path(family_gmail.__file__).name: ("_drive_undo", "_drop_legs"), Path(site_guard.__file__).name: ("undo_gone",),
+        Path(drive_cards.__file__).name: ("undo_stopped", "removed")}
+
+
+@pytest.mark.parametrize("how", ["removed right then", "the App stops there, and it is removed"])
+def test_what_a_stopped_undo_said_is_off_stays_off_and_undo_takes_off_the_rest(tmp_path, how, monkeypatch):
+    rig = drives_rig(tmp_path / "drives")
+    quiet_family(rig)
+    mine(rig, "Dentist", when(rig, days=3, hour=10), CLINIC)
+    go(rig)
+    go(rig)
+    assert rig.gm.send_drive_receipts() == 1
+    rig.tick()
+    [key] = [x[0] for x in rig.ledger.db.execute("SELECT key FROM drive_cards WHERE receipt='shown'")]
+    card = rig.with_button("Undo")
+    start, events = sqlite3.connect(":memory:"), copy.deepcopy(rig.google.events)
+    rig.ledger.db.backup(start)
+
+    def removed():
+        if key in rig.gm.live.drive_cards.removals():
+            rig.ledger.set_meta(f"site_undo:{key}", "ab" * 8)
+
+    def undo(n=None):
+        """His Undo on a card with two drives, up to that line; then the device is removed, and his calendar is read."""
+        start.backup(rig.ledger.db)
+        rig.google.events = copy.deepcopy(events)
+        rig.bot.sent.clear()
+        with At(UNDO, n, removed if how == "removed right then" else Stop) as at:
+            rig.press(card, "Undo")
+            rig.tick()
+        if n is not None:
+            removed()
+            for _ in range(3):
+                go(rig)                                      # the next reads of his calendar
+        return at
+
+    lines = {k[:2]: n for k, n in undo().lines.items()}
+    told = 0
+    for n in sorted(lines.values()):
+        assert undo(n).hit, n
+        said, on = [x for x in rig.bot.sent if "I stopped taking" in x[1]], [b[0] for b in blocks(rig)]
+        assert len(said) <= 1, n
+        if not said:
+            assert on == [], n
+            continue
+        told += 1
+        for which in ("there", "back"):
+            if f"The drive {which} is off already" in said[0][1]:
+                assert f"Busy (drive {which})" not in on and len(on) == 1, n
+        assert on or "off already" not in said[0][1], n
+        rig.press(said[0], "Undo")
+        go(rig)
+        go(rig)
+        assert blocks(rig) == [], n
+        assert len([x for x in rig.bot.sent if "I stopped taking" in x[1]]) == 1, n
+    assert told > 10

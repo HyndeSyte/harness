@@ -2640,12 +2640,17 @@ class FamilyGmail:
             return
         for key in waiting:
             gone = lambda: site_guard.undo_gone(self.ledger, key)   # noqa: B023, E731: asked within this turn only
-            if not gone() and self._drop_legs(address, key, gone):
+            if self._drop_legs(address, key, gone):     # nothing is on any more, also when its device went since
                 self.live.drive_cards.removed(key)
             elif gone():                   # before the first, or between the two: what came off is said
-                on = {which: self.ledger.db.execute("SELECT state FROM family_gmail WHERE key=?",
-                                                    (leg_key(key, which),)).fetchone() for which in ("there", "back")}
-                self.live.drive_cards.undo_stopped(key, self.live.chat_id, {w: r["state"] for w, r in on.items() if r})
+                legs = {}
+                for which in ("there", "back"):
+                    row = self.ledger.db.execute("SELECT * FROM family_gmail WHERE key=?", (leg_key(key, which),)).fetchone()
+                    if row is not None and row["state"] in ("cancelled", "lost"):
+                        self._set(row, "undone")       # he is told it's off, so no read writes it again (_add_new)
+                    if row is not None:
+                        legs[which] = "undone" if row["state"] in ("cancelled", "lost", "removed") else row["state"]
+                self.live.drive_cards.undo_stopped(key, self.live.chat_id, legs)
             else:
                 return                     # tried again next tick
 
@@ -2974,9 +2979,13 @@ class FamilyGmail:
         if len(ready) > MAX_REMOVALS_AT_ONCE and thin:
             return (f"Blocks on Gmail from Family: {len(ready)} blocks look cancelled at once. "
                     "That looks like a bad read, so I left them on Gmail.")
+        undoing = {leg_key(k, w) for k in (self.live.drive_cards.removals() if self.live is not None else ())
+                   for w in ("there", "back")}
         for n, (row, block) in enumerate(ready):
             if not self._room():
                 return self._capped([(r["title"], self._when(r["start"])) for r, _ in ready[n:]])
+            if row["key"] in undoing:
+                continue                   # his Undo takes it off, and looks at its device first (_drive_undo)
             card = getattr(self, "_approved_by", {}).get(row["key"])
             if card and self.live.drive_cards.approved_at(card) is None:
                 continue                   # the device he said yes on was removed meanwhile: the next read asks again

@@ -1664,9 +1664,77 @@ def test_an_undo_of_drives_stops_between_the_two_once_its_device_is_removed_and_
     said = [x for x in drives.bot.sent if "I stopped taking" in x[1]]
     assert len(said) == 1 and said[0][1].endswith(
         "any more. The drive there is off already, the drive back is still on. Undo takes it off.")
+    for _ in range(4):
+        go(drives)                                                  # the next reads leave off what he was told is off
+    assert [b[0] for b in blocks(drives)] == ["Busy (drive back)"]
     drives.press(said[0], "Undo")                                   # his tap in Discord
     drives.tick()
     assert blocks(drives) == []
+    go(drives)
+    assert blocks(drives) == [] and len([x for x in drives.bot.sent if "I stopped taking" in x[1]]) == 1
+
+
+def test_an_undo_whose_device_goes_once_both_drives_are_off_offers_no_other_undo(drives, monkeypatch):
+    quiet_family(drives)
+    mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    assert drives.gm.send_drive_receipts() == 1
+    drives.tick()
+    [key] = [x[0] for x in drives.ledger.db.execute("SELECT key FROM drive_cards WHERE receipt='shown'")]
+    real, calls = drives.gm.live.drive_cards.removed, []
+
+    def cut_off(k):
+        calls.append(k)
+        if len(calls) == 1:                                         # both are off; its last save isn't made
+            raise OSError("no")
+        real(k)
+    monkeypatch.setattr(drives.gm.live.drive_cards, "removed", cut_off)
+    drives.press(drives.with_button("Undo"), "Undo")
+    for _ in range(3):
+        if calls:
+            break
+        try:
+            drives.tick()
+        except OSError:
+            pass
+    assert calls and blocks(drives) == []
+    drives.ledger.set_meta(f"site_undo:{key}", "ab" * 8)
+    for _ in range(4):
+        go(drives)
+    assert blocks(drives) == [] and not [x for x in drives.bot.sent if "I stopped taking" in x[1]]
+
+
+def test_a_stopped_undo_still_works_once_the_appointment_has_moved(drives, monkeypatch):
+    quiet_family(drives)
+    o = mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    assert drives.gm.send_drive_receipts() == 1
+    drives.tick()
+    [key] = [x[0] for x in drives.ledger.db.execute("SELECT key FROM drive_cards WHERE receipt='shown'")]
+    after_the_first_removal(drives, monkeypatch, lambda: drives.ledger.set_meta(f"site_undo:{key}", "ab" * 8))
+    drives.press(drives.with_button("Undo"), "Undo")
+    drives.tick()
+    drives.tick()
+    [said] = [x for x in drives.bot.sent if "I stopped taking" in x[1]]
+    drives.feeds.window.occurrences.remove(o)
+    mine(drives, "Dentist", when(drives, days=3, hour=13), CLINIC)
+    for _ in range(3):
+        go(drives)
+    assert [b[0] for b in blocks(drives)] == ["Busy (drive back)"]
+    drives.press(said, "Undo")
+    for _ in range(3):
+        go(drives)
+    assert blocks(drives) == []
+
+
+def test_an_undo_still_to_do_keeps_its_device_when_its_event_gets_a_new_key(drives):
+    cards = drives.gm.live.drive_cards
+    cards._upsert("k1", "own", "the dentist", drives.ledger.now() + timedelta(days=1))
+    drives.ledger.set_meta("site_undo:k1", "ab" * 8)
+    cards.rekey("k1", "k2")
+    assert drives.ledger.get_meta("site_undo:k2") == "ab" * 8 and drives.ledger.get_meta("site_undo:k1") is None
 
 
 def test_a_moved_appointments_drives_get_a_moved_card(drives):

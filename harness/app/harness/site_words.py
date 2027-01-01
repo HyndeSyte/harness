@@ -116,7 +116,7 @@ class Devices:
             and (not changes or row.get("gives") == ASKS and GIVES in str(row.get("text")))
 
     def _going(self, device: str) -> bool:
-        return device in getattr(self.ledger, "removing", ())
+        return any(d == device for d, _ in tuple(getattr(self.ledger, "removing", ())))
 
     def _move(self, device: str, event: str, to: Callable[[dict], dict | None], **meta) -> bool:
         """Changes a row to what `to` makes of it as it is now, with `meta` beside it. Not when that is None, or it is off."""

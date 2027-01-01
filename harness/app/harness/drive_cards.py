@@ -172,6 +172,8 @@ class DriveCards:
             return
         with self.ledger.tx() as db:
             db.execute("UPDATE drive_cards SET key=?, updated_at=? WHERE key=?", (new, iso(self.ledger.now()), old))
+            # An Undo still to do is that device's under the new key too (site_guard.undo_gone).
+            db.execute("UPDATE OR REPLACE meta SET key=? WHERE key=?", (f"site_undo:{new}", f"site_undo:{old}"))
 
     def written(self, key: str, what: str) -> None:
         """Its drives were added or moved on Gmail: a receipt waits for a read that finds them. One
@@ -240,17 +242,19 @@ class DriveCards:
 
     def undo_stopped(self, key: str, chat_id: int | None, legs: dict[str, str]) -> None:
         """That Undo was asked for on a device he has removed since: nothing more comes off, and he is told with the
-        button again, and which of the two (`legs`: their states) came off already. With no chat to say it in, it waits."""
+        button again, and which of the two (`legs`: their states) is off already ("undone": it stays off, whatever the next
+        read wants). With no chat to say it in, it waits."""
         if chat_id is None:
             return
         rid, row = secrets.token_hex(8), self._row(key)
-        off, on = ([w for w, state in legs.items() if state == x] for x in ("cancelled", "live"))
+        off, on = ([w for w, state in legs.items() if state == x] for x in ("undone", "live"))
         split = f"The drive {off[0]} is off already, the drive {on[0]} is still on. " if off and on else ""
         with self.ledger.tx() as db:
             nonce = choices.mint(self.ledger, kind="drive_undo", target=rid, chat_id=chat_id, ttl_s=CARD_TTL_S, db=db)
             self.ledger.enqueue(chat_id=chat_id, kind="reply", db=db, text=render.fit(
                 f"I stopped taking the drive blocks for {render.escape(row['said'])} off your Gmail: {site_guard.REMOVED}. "
-                f"{split}Undo takes {'it' if split else 'them'} off."), buttons=[[("Undo", choices.callback_data(nonce))]],
+                f"{split}Undo takes {'it' if len(on) == 1 else 'them'} off."),
+                buttons=[[("Undo", choices.callback_data(nonce))]],
                 binds=[{"type": "choice", "nonce": nonce}])
             db.execute("UPDATE drive_cards SET receipt='shown', rid=?, updated_at=? WHERE key=?",
                        (rid, iso(self.ledger.now()), key))
@@ -418,7 +422,7 @@ class DriveCards:
         if kind == "drive_undo":
             row = self.ledger.db.execute("SELECT * FROM drive_cards WHERE rid=? AND rid!=''",
                                          (target or "",)).fetchone()
-            if row is None or row["receipt"] != "shown":
+            if row is None or row["receipt"] not in ("shown", "written", "new"):     # moved since: on all the same
                 return "Already done."
             with self.ledger.tx() as db:
                 site_guard.undoing(self.ledger, row["key"], db)
