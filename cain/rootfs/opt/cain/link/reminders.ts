@@ -45,6 +45,7 @@ export const NONE_MS = 2 * DAYS_MS; // in a dry run, with no reminder settings
 export const LATE_MS = 10 * MIN;
 const SAVE_MS = 5 * MIN;
 const KEPT_MS = 24 * 60 * MIN; // how old his settings from disk may be, to count as read
+const AHEAD_MS = 5 * MIN;      // how far past the site's time a read of his settings may say it was: two clocks are never quite one
 const LOOK_MS = 20 * MIN; // in which a new event's own minutes are read while the script looks (each 15 minutes at most)
 const SOON_MS = 60 * MIN; // one with nothing to go by that starts within this is said at once
 const BACK_MS = 2 * SAVE_MS; // a run whose last sign of life is older was not cut off just now
@@ -100,20 +101,25 @@ export function withCalendar(d: Omit<RemindersDeps, "up">, c: Omit<CalendarDeps,
 }
 type Reply = { status: number; body: any } | string; // a string: why there is none
 
+// His reminder settings as of one read of them. They come and go together: what one read said is never kept under another's time.
+interface Settings {
+  read: string;                                    // when that was, by Google's clock: his script says it, not home
+  asOf: number;                                    // the same by the steady count: then at the latest
+  usual?: number | null;                           // his usual minutes; left out: never said
+  a: Map<string, DayEvent["a"]>;                   // each event's
+  aged: boolean;                                   // they were once over a day old: so until they are read again
+}
+
 export class Reminders {
   private tz = "UTC";
   private due: Due[] = [];
-  private minutes: Map<string, DayEvent["a"]> | null = null; // each event's, as last read
-  private given = new Map<string, number>();       // by event, the minutes its reminder goes by
-  private old: Map<string, DayEvent["a"]> | null = null; // those of the run before, until this one's first days
-  private aged = false;                            // his settings, as last read, were once over a day old: so until they are read again
-  private usual: number | null | undefined;        // his usual ones, as last read; undefined: never said
+  private last: Settings | null = null;            // those last read, or of the run before; only accept() writes it
+  private had = false;                             // whether this run had days it could work out
+  private given = new Map<string, DayEvent["a"]>(); // by event, the minutes its reminder goes by
   private kept: string | null = null;              // what `keep` is to have on disk, and what it has
   private disked = "";
-  private read: string | null = null;              // when his settings were last read, by Google's clock: his script says it, not home
-  private asOf = 0;                                // the same by the steady count: then at the latest
   private flag = false;                            // what `told` said of the switch when his phone's copy was last sent for it
-  private lacks = false;                           // the days came without them
+  private lacks = false;                           // the days came without his settings, or with a read of them that is refused
   private partial = false;                         // the days came without all of a calendar
   private came: number | null = null;              // when the older of his calendars was last read whole, by the steady clock
   private unsaid: number | null = null;            // since when an off that only makes sure isn't taken
@@ -168,7 +174,7 @@ export class Reminders {
   private busy: Promise<void> | null = null;
   private file: string;
   constructor(private d: RemindersDeps) {
-    this.asOf = this.began = this.done = d.steady(); this.file = join(d.dir, "reminders-told");
+    this.began = this.done = d.steady(); this.file = join(d.dir, "reminders-told");
     try { this.before(readFileSync(join(d.dir, "reminders-well"), "utf8")); } catch { /* none, or none known */ }
     this.good = this.well ?? this.began;
     try { this.again(readFileSync(join(d.dir, "reminders-minutes"), "utf8")); } catch { /* none, or none that can be read */ }
@@ -193,49 +199,52 @@ export class Reminders {
       this.partial = age > READ_MS;
       if (this.partial) return;
       this.came = this.d.steady() - age;
-      if (usual !== undefined) this.usual = usual;
-      const lacks = days.read.alerts == null, known = this.minutes ?? this.old;
-      // One new or changed just now comes without its minutes until they are read: it keeps the last known. null: he chose none.
-      const minutes = lacks ? known : new Map(days.events.map((e) => [e.k, e.a === undefined ? known?.get(e.k) : e.a]));
+      // A refused read gives its calendar only. One new or changed just now comes without its minutes until they are read: it
+      // keeps the last known. null: he chose none.
+      const at = this.fits(days.read.alerts), known = this.last;
+      const last = !at ? known : { ...at, usual: usual === undefined ? known?.usual : usual, a: new Map(days.events.map((e) => [e.k, e.a === undefined ? known?.a.get(e.k) : e.a])) };
       this.takes++;
-      if (!minutes) return;
+      if (!last) return;
       // With none known it goes by his usual ones, so he gets an alert, at worst at that time: none is only ever his own word,
       // for the event or as his usual. One guess, so the list and his phone's copy have the same, over a restart too.
-      const unread = days.events.filter((e) => e.c !== "drive" && e.s.length > 10 && minutes.get(e.k) === undefined);
-      const all = days.events.map((e) => ({ ...e, a: unread.includes(e) ? this.usual : minutes.get(e.k) }));
+      const unread = days.events.filter((e) => e.c !== "drive" && e.s.length > 10 && last.a.get(e.k) === undefined);
+      const all = days.events.map((e) => ({ ...e, a: unread.includes(e) ? last.usual : last.a.get(e.k) }));
       this.due = dueOf(all);
-      this.given = new Map(all.flatMap((e) => (e.a == null ? [] : [[e.k, e.a]])));
-      const anew = this.later(days.read.alerts), aged = this.aged && !anew;
-      if (anew) this.asOf = this.d.steady();
-      this.read = anew ? days.read.alerts : this.read ?? days.read.alerts;
+      this.given = new Map(all.map((e) => [e.k, e.a]));
       this.unread = new Map(unread.map((e) => [e.k, [Date.parse(e.s), this.unread.get(e.k)?.[1] ?? this.d.steady()]]));
-      if (!lacks) this.kept = JSON.stringify({ read: this.read, usual: this.usual, a: Object.fromEntries(minutes), aged: aged || undefined });
-      Object.assign(this, { minutes, lacks, tz: days.tz, aged, fresh: this.state !== "off" }); // off has no minutes
+      if (at) this.accept(last);
+      Object.assign(this, { had: true, lacks: !at, tz: days.tz, fresh: this.state !== "off" }); // off has no minutes
     });
     if (!read) this.partial = true;                // days it can't work out are as good as none
     void this.tick();
   }
-  // Whether his settings were read after the last time known here: the same read sent again is no newer, nor is one from before it.
-  // A last one that is no time, or is ahead of the site's, can't be right, so any read that can be is later.
-  private later(at: string | null): boolean {
-    const is = Date.parse(at ?? ""), was = Date.parse(this.read ?? ""), heard = this.run?.heard, now = heard ? this.time(heard) : Infinity;
-    return !Number.isNaN(is) && !(is <= was && (was <= now || is > now));
+  // The one writer of his settings, and so of what the disk is to have.
+  private accept(last: Settings): void {
+    this.last = last; this.kept = JSON.stringify({ read: last.read, usual: last.usual, a: Object.fromEntries(last.a), aged: last.aged || undefined });
+  }
+  // How old his settings are with a read of this time taken; null: it is refused. The same read sent again may have more events
+  // but is no newer. One from before the last is refused, one with no time, and one ahead of the site's, once that was heard.
+  // A last one that proves to be ahead itself can't be right, so any read that can be takes its place.
+  private fits(read: unknown): Pick<Settings, "read" | "asOf" | "aged"> | null {
+    if (!isMoment(read)) return null;
+    const is = Date.parse(read), { last } = this, was = last ? Date.parse(last.read) : -Infinity, heard = this.run?.heard, most = heard ? this.time(heard) + AHEAD_MS : Infinity;
+    if (last && is === was) return { read: last.read, asOf: last.asOf, aged: last.aged };
+    return is <= most && (is > was || was > most) ? { read, asOf: this.d.steady(), aged: false } : null;
   }
   // When each event starts, of those ahead, that goes by a guess he is to hear of, or has nothing to go by. Of each while his
   // settings can't be read, since it may be an event of his made anew, with its own minutes lost, and of each that has no usual
   // ones to go by. Else its own are read within minutes, and he hears of one whose aren't: the script may have stopped looking.
   private unset = (now: number): number[] => [...this.unread.values()].filter(([s, since]) => s > now && s < now + WEEK_MS
-    && (this.lacks || this.usual === undefined || this.d.steady() - since >= LOOK_MS)).map(([s]) => s);
+    && (this.lacks || this.last?.usual === undefined || this.d.steady() - since >= LOOK_MS)).map(([s]) => s);
   // From a backup, or a script long silent: each event still goes by these, but he hears that none came. Only settings read
   // anew end it, no clock that is set and no restart: so it is kept with them. Looked at each tick, days or none. They
   // are as old as the site's clock says, once it was heard, and no less than this run has counted since the read or its start.
-  // Home's clock has no say. A read later than the site's now only shows that a clock was off: it counts as now.
+  // Home's clock has no say. A read later than the site's now, taken before the site was heard, counts as now.
   private age(): void {
-    if (this.aged || !this.kept) return;
-    const t = this.d.steady(), heard = this.run?.heard;
-    if (heard) this.asOf = Math.min(this.asOf, t - (Math.max(0, this.time(heard) - Date.parse(this.read!)) || 0));
-    if (t - this.asOf <= KEPT_MS) return;
-    this.aged = true; this.kept = JSON.stringify({ ...JSON.parse(this.kept), aged: true });
+    const { last } = this, t = this.d.steady(), heard = this.run?.heard;
+    if (!last || last.aged) return;
+    const asOf = heard ? Math.min(last.asOf, t - Math.max(0, this.time(heard) - Date.parse(last.read))) : last.asOf, aged = t - asOf > KEPT_MS;
+    if (aged || asOf !== last.asOf) this.accept({ ...last, asOf, aged });
   }
   // His phone's copy. One at a time: the calendar sends what is newest when its turn comes, so a turn waits for the one under way.
   // Its end goes to the turn that waits; how it went is noted here, whether or not it is asked again.
@@ -251,11 +260,11 @@ export class Reminders {
   // Whether the site may send one: by its word in this run, and before that by the one on disk.
   private may = () => (this.run ? remindOf(this.run.known) : this.perhaps());
   // These days as his phone is to have them. While the site may send one they say so, and each event has the minutes its
-  // reminder goes by, also when they weren't read this time: so the phone finds the event that a push is for.
+  // reminder goes by, also when they weren't read this time or that read is refused: so the phone finds the event that a push is for.
   told(days: DaysAhead): DaysAhead {
     if (!this.may()) return days;
-    const a = (k: string) => this.given.get(k), events = days.events.map((e) => (e.a === undefined && a(e.k) !== undefined ? { ...e, a: a(e.k) } : e));
-    return { ...days, read: { ...days.read, alerts: days.read.alerts ?? this.read }, events, remind: true };
+    const events = days.events.map((e) => { const a = this.given.get(e.k); return this.given.has(e.k) && (e.a !== undefined || a != null) ? { ...e, a } : e; });
+    return { ...days, read: { ...days.read, alerts: this.last?.read ?? (this.partial ? days.read.alerts : null) }, events, remind: true };
   }
   idle = async () => { await this.busy; await this.shown.idle(); await this.telling; };
   // Every few seconds; asks the site nothing unless something is due. Never two at once, never throws.
@@ -283,9 +292,9 @@ export class Reminders {
       try { await this.list(state, run); } catch { this.failed("an error of its own"); }
       this.part("the minutes it keeps", () => this.age());   // the site may just have been heard: before its word ends his alert
       const now = this.time(run.heard), unset = this.unset(now);
-      soon = on && this.usual === undefined && unset.some((s) => s <= now + SOON_MS);
+      soon = on && this.last?.usual === undefined && unset.some((s) => s <= now + SOON_MS);
       his = !run.kept || this.why === NO_WORD ? NO_WORD : state === "off" ? null : this.partial || (this.came !== null && this.d.steady() - this.came > READ_MS) ? NO_CALENDAR : !on ? null : refused ? NO_KEEP : unset.length ? NO_MINUTES
-        : (!this.minutes || this.aged) && (this.d.steady() - this.began >= DAYS_MS || this.blind() >= DAYS_MS + LATE_MS) ? NO_DAYS : null;
+        : (!this.had || this.last?.aged) && (this.d.steady() - this.began >= DAYS_MS || this.blind() >= DAYS_MS + LATE_MS) ? NO_DAYS : null;
       why = this.why ?? his;
     }
     const t = this.d.steady(), now = this.time(this.run?.heard ?? null), { known } = this.run ?? {};
@@ -295,11 +304,11 @@ export class Reminders {
     const down = t - (this.since ?? t), long = soon || down >= LATE_MS || (his === NO_DAYS && t - this.began >= DAYS_MS), past = Math.max(down, this.gap());
     // The list the site has may be an old one: he hears of that once a reminder of his came due meanwhile.
     this.missed = !!why && (this.missed || this.due.some(({ at }) => at * MIN > now - past && at * MIN <= now));
-    if (this.run && (this.choice || (on && long))) this.heed(this.choice ?? "on", this.run, settled && !(on && (why || this.aged || !this.shown.hears())), (long || this.ripe(down)) && (!!his || this.missed));
+    if (this.run && (this.choice || (on && long))) this.heed(this.choice ?? "on", this.run, settled && !(on && (why || this.last?.aged || !this.shown.hears())), (long || this.ripe(down)) && (!!his || this.missed));
     if (why ? long : settled) this.is("late", !!why, lateLine(why ?? ""), STEP_LINE);
     // While his choice isn't known these stand as they were.
     if (state) {
-      this.is("none", choice === "dry" && !this.minutes && t - this.began >= NONE_MS, NONE_LINE);
+      this.is("none", choice === "dry" && !this.had && t - this.began >= NONE_MS, NONE_LINE);
       this.is("lacks", state !== "off" && this.lacks, MINUTES_LINE);
       this.is("unsaid", this.unsaid !== null && t - this.unsaid >= AGAIN_MIN * MIN, OFF_LINE);
     }
@@ -337,9 +346,8 @@ export class Reminders {
     this.disked = text;
     const { read, usual, a, aged } = JSON.parse(text), ok = (n: unknown) => n === null || isMinutes(n);
     if (!isMoment(read) || !isPlainObject(a) || !Object.values(a).every(ok)) return;
-    this.kept = text; this.aged = aged === true;   // kept: an off takes the file, and an on after it writes it again
-    this.read = read; this.old = new Map(Object.entries(a) as [string, number | null][]);
-    if (ok(usual)) this.usual = usual;
+    // Kept: an off takes the file, and an on after it writes it again.
+    this.accept({ read, asOf: this.d.steady(), usual: ok(usual) ? usual : undefined, a: new Map(Object.entries(a) as [string, number | null][]), aged: aged === true });
   }
   // The last good time of the run before, by this one's steady clock. Only of one that was cut off just now: an App that was
   // off, or a file from a backup, is no outage. One that was good to its last sign of life was so for up to SAVE_MS more. That
@@ -369,7 +377,7 @@ export class Reminders {
   // Where he looks for one that his phone hasn't confirmed: by its event's start, as these days have it. The site's own end
   // isn't that for one at the start itself, or over a day ahead. Not in these days: by the reminder's minute.
   private words(at: number, end: number): [start: number, words: string] | null {
-    if (!this.minutes) return this.d.steady() - this.began < UNHEARD_MIN * MIN ? null : [0, ""]; // no days, so no time zone; just started, they may come
+    if (!this.had) return this.d.steady() - this.began < UNHEARD_MIN * MIN ? null : [0, ""]; // no days, so no time zone; just started, they may come
     const say = (m: number, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { timeZone: this.tz, ...o }).format(m * MIN).replace(/\s/g, " ");
     const day = (m: number) => say(m, { weekday: "long", month: "long", day: "numeric" }), today = day(minuteOf(this.time(this.run?.heard ?? null)));
     const when = (m: number) => `${say(m, { hour: "numeric", minute: "2-digit" })}${day(m) === today ? "" : ` on ${day(m)}`}`;
@@ -451,7 +459,7 @@ export class Reminders {
     // Off, and nothing here says otherwise. But the word may be lost with its folder, or be an old one from a backup, so the
     // site is asked with an off all the same: once in each run, then hourly until it says so. If it says on, that is known.
     if (this.rests(step)) { this.why = null; if (step.known.sure) return; }
-    if (state !== "off" && !this.minutes) return;
+    if (state !== "off" && !this.had) return;
     const { heard } = step, now = this.time(heard);
     const waits = state === "on" && (heard ? waiting(this.due, heard, this.holding, now) : dueNow(momentsOf(this.due, now), now, []).length > 0);
     const soon = waits || (state === "off" && hears(state, step.known) === "him" && this.d.steady() - this.bad < AGAIN_MIN * MIN);

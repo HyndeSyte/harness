@@ -14,7 +14,8 @@
 ## 0.35.52
 
 - This readies reminders for your calendar. They stay off until you turn them on, in the settings of Cain's App.
-- Once they're on and your site takes them, each device with your site's alerts on is reminded before an event. The alert shows the event's name and place, on a locked screen too, unless you set the device to hide it.
+- Once they're on and your site takes them, reminders go to the devices where you turned on your site's alerts.
+- An alert shows the event's name and place, on a locked screen too, unless you set the device to hide it. It can come without them when the latest copy of your calendar hasn't reached your site.
 - A new event goes by your usual minutes until its own are read. If the two differ, it can alert twice.
 - A restart of Cain's App keeps the minutes it read last.
 - You're told when your reminder settings can't be read or are over a day old, and when an event is close and has no minutes to go by.
