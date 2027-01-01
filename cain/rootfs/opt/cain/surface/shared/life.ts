@@ -80,6 +80,7 @@ export interface Thing {
   next?: string; // the next step, at most 90
   mine?: string; // his part in it, at most 90; left out when he has none
   can?: string; // what Cain would do if he took it, and where he stops; left out when he can do no part
+  where?: string[]; // where he finds what his step needs, one to three: an https address, or plain words ("in your Gmail drafts")
   cost?: string;
   time?: string;
   ends?: string; // what finished looks like
@@ -147,11 +148,17 @@ const CHOICE = {
   lacks: [(v) => Array.isArray(v) && v.length <= 3 && v.every(line(120)[0]), "not at most 3 plain lines"],
 } satisfies Record<keyof Choice, Rule>;
 const STEP = { t: line(40), s: among(STEP_STATES), who: among(WHO), on: DAY, note: line(60) } satisfies Record<keyof Step, Rule>;
+// An address his step opens: https and a plain host, lower case. None with a name or a port in it, nor one spelled to look
+// like another (xn--), nor a sign that is money's or an address's ($, @).
+const LINK = /^https:\/\/(?!.*xn--)(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}(?:[/?#][\w./?#!&()*+,;=:%~-]*)?$/;
+export const isLink = (s: unknown): s is string => typeof s === "string" && s.length <= 300 && LINK.test(s);
+const PLACE = line(60)[0];
+const WHERE: Rule = [(v) => Array.isArray(v) && v.length >= 1 && v.length <= 3 && v.every((x) => isLink(x) || PLACE(x)), "not one to three https addresses or plain lines"];
 const THING = {
   k: [(v) => typeof v === "string" && /^[A-Za-z0-9_-]{22}$/.test(v), "not a key minted at home"],
   t: line(28), a: among(AREAS), who: among(WHO), whom: line(60), when: among(WHEN),
   by: DAY, guess: TRUE, back: DAY,
-  about: line(160), next: line(NEXT_MAX), mine: line(90), can: line(160), cost: SUMS, time: SUMS, ends: line(120),
+  about: line(160), next: line(NEXT_MAX), mine: line(90), can: line(160), where: WHERE, cost: SUMS, time: SUMS, ends: line(120),
   choice: [isPlainObject, "not a choice"],
   steps: [(v) => Array.isArray(v) && v.length >= 3 && v.length <= 7, "not three to seven"],
   moved: DAY, from: line(90), on: DAY, end: among(ENDS), ended: DAY,
@@ -235,7 +242,8 @@ export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end"> & { mine?
   if (on?.who && (t.next === undefined || saysSame(t.next, on.t))) return on.who;
   return t.who === "cain" && t.mine !== undefined && (t.next === undefined || saysSame(t.next, t.mine)) ? "me" : t.who;
 }
-const trackless = (t: unknown): unknown => pick(t, THING_FIELDS.filter((f) => f !== "steps"));
+const without = (t: unknown, gone: keyof Thing): unknown => pick(t, THING_FIELDS.filter((f) => f !== gone));
+const whereProblem = (t: unknown) => (has(t, "where") && t.where !== undefined && !WHERE[0](t.where) ? `where: ${WHERE[1]}` : null);
 const knownDuty = (d: unknown) => pick(d, Object.keys(DUTY));
 const dutyProblem = (d: unknown) => fieldsProblem(d, DUTY, ["a", "t", "how"]) ?? markProblem(knownDuty(d), DUTY.shows);
 
@@ -312,6 +320,10 @@ function neat(o: unknown, rules: Rules): unknown {
 function neatThing(v: unknown): unknown {
   const t = neat(v, THING);
   if (has(t, "steps")) t.steps = each(t.steps, (s) => neat(s, STEP));
+  if (has(t, "where") && Array.isArray(t.where)) {
+    t.where = t.where.map((x) => (typeof x === "string" ? spaced(x) : x)).filter((x) => x !== "" && x !== null);
+    if (!(t.where as unknown[]).length) delete t.where;
+  }
   if (!isPlainObject(t) || !isPlainObject(t.choice)) return t;
   const c = neat(t.choice, CHOICE) as Record<string, unknown>;
   if (Array.isArray(c.opts)) c.opts = c.opts.map((o) => neat(o, OPTION));
@@ -338,11 +350,11 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
   const keys = new Set<string>();
   const things: Thing[] = [];
   for (const [i, raw] of d.things.entries()) {
-    const whole = neatThing(raw), track = isPlainObject(whole) ? stepsProblem(whole.steps, last) : null;
-    const [t, mark] = unmark((track ? trackless(whole) : whole) as Thing, THING.shows);
+    const neatly = neatThing(raw), lost = whereProblem(neatly), whole = lost ? without(neatly, "where") : neatly, track = isPlainObject(whole) ? stepsProblem(whole.steps, last) : null;
+    const [t, mark] = unmark((track ? without(whole, "steps") : whole) as Thing, THING.shows);
     const p = thingProblem(t, last) ?? (keys.has(t.k) ? "k: a key twice" : null);
     if (p) { left.push(`things[${i}]: ${p}`); continue; }
-    for (const why of [track, mark]) if (why) left.push(`things[${i}]: ${why}`);
+    for (const why of [lost, track, mark]) if (why) left.push(`things[${i}]: ${why}`);
     keys.add(t.k);
     const who = whoOf(t), on = who === "me" && t.next === undefined ? stepOn(t) : undefined, { whom, ...rest } = on ? { ...t, next: on.t } : t;
     if (who !== t.who) odd.push(`things[${i}]: who: ${t.who}, and its next step says ${who}`);
@@ -380,11 +392,11 @@ export function fitLife(d: Life): Life {
 // The words that may grow. One this page doesn't know yet, in the shape of a word, is a newer home's, no fault.
 const GROW: [string, readonly string[]][] = [["a", AREAS], ["who", WHO], ["when", WHEN], ["end", ENDS]];
 const newer = (o: unknown) => isPlainObject(o) && GROW.some(([f, list]) => typeof o[f] === "string" && /^[a-z]{1,16}$/.test(o[f]) && !list.includes(o[f]));
-// A track this page finds unsound, for a newer home's longer one too, goes alone.
+// A track or a place (`where`) this page finds unsound, for a newer home's longer one too, goes alone.
 function readable(d: unknown): unknown {
   if (!isPlainObject(d) || !Array.isArray(d.things) || !Array.isArray(d.duties)) return d;
   const day = isMoment(d.made) ? dayAt(d.tz) : null, last = day?.(d.made as string);
-  const things = d.things.filter((t) => !newer(t)).map((t) => (last && has(t, "steps") && stepsProblem(t.steps, last) ? trackless(t) : t)), duties = d.duties.filter((t) => !newer(t));
+  const things = d.things.filter((t) => !newer(t)).map((t) => (last && has(t, "steps") && stepsProblem(t.steps, last) ? without(t, "steps") : t)).map((t) => (whereProblem(t) ? without(t, "where") : t)), duties = d.duties.filter((t) => !newer(t));
   return { ...d, things, duties, more: addMore(d.more as number, d.things.length - things.length + d.duties.length - duties.length) };
 }
 // Each opened thing, as home sent it: beside the list and never in it, so nothing here is shown or sealed.

@@ -33,7 +33,7 @@ const THINGS = [
   stamped({ id: "N8", t: "Mend the fence", a: "farm", who: "me", when: "week", next: "Walk the line", mine: "The far side", shows: "all" }),
   stamped({ id: "N9", t: "Mend the pump", a: "farm", who: "wait", whom: "The pump shop", when: "week", can: "Call the shop", shows: "all" }),
   stamped({ id: "N10", t: "Sell the trailer", a: "farm", who: "me", when: "week", can: "Write the ad", shows: "all" }),
-  { id: "N12", t: "Pick a stall", a: "farm", who: "me", when: "later", back: dayOn(9), by: dayOn(20), guess: true, choice: { q: "Which stall?", opts: [{ t: "Measure the big one", day: true, who: "me" }, { t: "Ask for the small one", day: true }] } },
+  { id: "N12", t: "Pick a stall", a: "farm", who: "me", when: "later", back: dayOn(9), by: dayOn(20), guess: true, where: ["https://shop.example/stalls", "in the shed"], choice: { q: "Which stall?", opts: [{ t: "Measure the big one", day: true, who: "me" }, { t: "Ask for the small one", day: true }] } },
   { id: "N7", t: "Pick a shed", a: "farm", who: "me", when: "week", by: "2099-01-01", choice: { q: "Which shed?", opts: [{ t: "The small one" }, { t: "The big one" }] } },
 ];
 const made: string[] = [];

@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { CALENDAR } from "./calendar";
 import { fromBase64 } from "./canonical";
-import { asItCame, cleanLife, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, type Moves, movesProblem, NO_WORDS, onlyKnownLife, openLife, sealLife, type Thing, type Step, THINGS_MAX } from "./life";
+import { asItCame, cleanLife, isLink, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, type Moves, movesProblem, NO_WORDS, onlyKnownLife, openLife, sealLife, type Thing, type Step, THINGS_MAX } from "./life";
 import { MAIL } from "./mail";
 import * as sealed from "./sealed";
 import { KEYS_MAX, makeBoxPair, rawOf } from "./talk";
@@ -385,6 +385,30 @@ describe("his workouts, beside the list", () => {
       expect(left[0]).not.toContain("zebra");
       expect(got.things).toHaveLength(life().things.length);
       expect("moves" in got).toBe(false);
+    }
+  });
+});
+
+describe("where he finds what his step needs", () => {
+  const put = (where: unknown): Life => ({ v: 1, made: "2026-11-11T15:00:00Z", tz: "America/New_York", things: [{ k: "A".repeat(22), t: "Order the feed", a: "farm", who: "me", when: "now", where } as Thing], duties: [], more: 0 });
+  const GOOD = ["https://shop.example", "https://a.shop.example/cart?a=1&b=2#top", "https://mail.example/mail/u/0/#drafts"];
+  const BAD = ["http://shop.example", "javascript:alert(1)", "https://me@shop.example", "https://shop.example:8080/", "https://SHOP.example", "https://xn--shp-example.example/", "https://10.0.0.1/", "https://shop", "https://shop.example/a b", "https://shop.example/$40", "https://shop.example/\"x", `https://shop.example/${"a".repeat(300)}`];
+  test("an https address with a plain host is one, and nothing else is", () => {
+    for (const s of GOOD) expect([s, isLink(s)]).toEqual([s, true]);
+    for (const s of BAD) expect([s, isLink(s)]).toEqual([s, false]);
+  });
+  test("one to three, of addresses and plain words; an empty one is none", () => {
+    for (const w of [GOOD, ["in your Gmail drafts"]]) expect([cleanLife(put(w)).left, lifeProblem(put(w))]).toEqual([[], null]);
+    expect(cleanLife(put([" in the\nshed ", "", null])).list.things[0]!.where).toEqual(["in the shed"]);
+    expect("where" in cleanLife(put([])).list.things[0]!).toBe(false);
+  });
+  test("an unsound one goes alone, at home and on a page whose home sent it: the thing stays, and a tap signs it as it came", () => {
+    for (const w of [...BAD.map((s) => [GOOD[0], s]), "in the shed", [...GOOD, "a"], [7], ["a".repeat(61)]]) {
+      const { list, left } = cleanLife(put(w));
+      expect([list.things.length, list.things[0]!.where, list.more, left]).toEqual([1, undefined, 0, [expect.stringMatching(/^things\[0\]: where: /)]]);
+      expect(LIFE.problem(put(w))).toBeNull();
+      const got = LIFE.known(put(w)).things[0]!;
+      expect([got.t, got.where, asItCame(got).where]).toEqual(["Order the feed", undefined, w]);
     }
   });
 });

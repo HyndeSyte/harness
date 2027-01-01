@@ -223,10 +223,10 @@ test("a choice he made clears his part, and Cain hears that it was there; taken 
 });
 
 test("a choice with a day: home keeps both, Cain hears whose it is now, and undone it is as it was", () => {
-  const LAST = new Date(T0.getTime() + 20 * 86_400_000).toISOString().slice(0, 10), f = list(thing("P11", { ...MINE, choice: { q: "Which one?", opts: [{ t: "Ring the county", day: true, who: "me" }, { t: "Write to them", day: true }] } }));
+  const LAST = new Date(T0.getTime() + 20 * 86_400_000).toISOString().slice(0, 10), f = list(thing("P11", { ...MINE, where: ["in your drafts"], choice: { q: "Which one?", opts: [{ t: "Ring the county", day: true, who: "me" }, { t: "Write to them", day: true }] } }));
   for (const [pick, who, words] of [["0", "me", "his own to do, so leave it with him"], ["1", "cain", "start on it"]]) {
     const out = tap("pick", "P11", f, { pick, day: LAST }), now = after(f, out), t = thingOf(now, "P11");
-    expect([t.who, t.by, out.tell.includes(`for the day he named (by): ${words}.`)]).toEqual([who, LAST, true]);
+    expect([t.who, t.by, t.where, out.tell.includes(`for the day he named (by): ${words}.`)]).toEqual([who, LAST, undefined, true]);
     same(after(now, undoOf("P11", out, now)), f);
   }
   expect(tap("pick", "P11", f, { pick: "0" }).state).not.toBe("ok");

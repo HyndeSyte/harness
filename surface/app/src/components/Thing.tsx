@@ -21,6 +21,7 @@ import { LockedBlock, LockedSums } from "./Lock";
 import { OpenRow } from "./Page";
 import { Steps } from "./Track";
 import { Say, SHEET_TITLE_ID } from "./Say";
+import { Where } from "./Where";
 
 export function ThingSheet({ k }: { k: string }) {
   const look = useLook();
@@ -84,6 +85,7 @@ export function ThingSheet({ k }: { k: string }) {
           {move}
         </Say>
       )}
+      <Where t={t} />
       {moved ? <Say color={look.mute}>{moved}</Say> : null}
       {(t.end ? [] : dayLines(t, today)).map((l) => <Say key={l}>{l}</Say>)}
       {t.about ? <Say style={styles.gap}>{t.about}</Say> : null}
