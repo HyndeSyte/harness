@@ -270,7 +270,7 @@ test("his home's readings stop: from nothing set up, through the App's own door 
   const w = world({ ha: false }), note = join(w.d, "heard"), clock = { at: Date.parse("2027-01-05T14:00:00Z") }, now = () => clock.at;
   const page = { look: () => {} } as unknown as InstanceType<typeof house.SiteHouse>;
   const start = () => {
-    const quiet = new HouseQuiet({ now, steady: now, tz: "America/New_York", log: () => {}, read: () => house.readHouse(note), keep: (t) => writeFileSync(note, t),
+    const quiet = new HouseQuiet({ now, steady: now, tz: "America/New_York", log: () => {}, read: () => house.readHouse(note), keep: (t) => writeFileSync(note, t), raised: () => null,
       alarm: (cause) => void w.run("tell", "site-quiet", cause), clearAlarm: () => void w.run("clear", "sitequiet") });
     const door = new HouseIn({ key: () => KEY, now, steady: now, log: () => {}, take: () => quiet.heard() });
     return { door, tick: house.houseTick(page, () => door, () => 0, () => {}, quiet) };
@@ -306,7 +306,7 @@ test("his home's readings, every order of silence, steady refusals, a way in tha
   for (const a of what) for (const b of what) for (const c of what) for (const hour of ["silence", "odd"] as const) {
     if (hour === "odd" && [a, b, c].includes("shut")) continue;   // house-quiet.test.ts has more orders
     const w = world({ ha: false }), note = join(w.d, "heard"), s = { at: Date.parse("2027-01-05T14:00:00Z") }; w.env.NOTICE_HOUR = "12";
-    const start = () => new HouseQuiet({ now: () => s.at, steady: () => s.at, tz: "America/New_York", log: () => {}, read: () => house.readHouse(note), keep: (t) => writeFileSync(note, t),
+    const start = () => new HouseQuiet({ now: () => s.at, steady: () => s.at, tz: "America/New_York", log: () => {}, read: () => house.readHouse(note), keep: (t) => writeFileSync(note, t), raised: () => null,
       alarm: (cause) => void w.run("tell", "site-quiet", cause), clearAlarm: () => {} });
     // `held`: refused posts that came steadily, as house-in.ts says it; null for some that didn't.
     let app = start(), held: number | null | undefined; app.heard();

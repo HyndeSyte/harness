@@ -33,6 +33,7 @@ export interface QuietDeps {
   keep: (text: string) => void;
   tz: string;
   log: (line: string) => void;
+  raised: () => number | null;                     // when what stands of this alarm was last written, null when nothing does
   alarm: (cause: string) => void;
   clearAlarm: () => void;
 }
@@ -60,7 +61,8 @@ export class HouseQuiet {
     const [, at, up] = text.match(/^(\S+)(?: (\d{1,2}))?$/) ?? [];
     if (at && isMoment(at)) this.at = Date.parse(at);
     this.before = this.kept = Math.min(Number(up ?? 0) * 60_000, MOST_MS);
-    if (this.at !== null && up === "0" && !this.told) this.ends = true;   // written as one was taken: the run before may have ended first
+    // Written as one was taken, and after the alarm: the run before ended before it said so. An older one is only behind, as when writes fail.
+    try { const raised = this.d.raised(); if (this.at !== null && up === "0" && !this.told && raised !== null && this.at > raised) this.ends = true; } catch { /* the next one taken ends it */ }
   }
   // A post was taken. Never throws, and says nothing yet: Home Assistant waits for its answer.
   heard(): void {

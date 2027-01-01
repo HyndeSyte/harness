@@ -90,8 +90,8 @@ const PAGE: Page<House> = {
 
 // at: when one last spoke, by its own time; null when that isn't known. While it stays the same it was silent all through, posts
 // or none. from: since when it is known to be silent: that time, or the post that first missed it after a stop. seen: the last post,
-// and t: when that came by the steady clock. gone: it wasn't in that. holes: its silences before, in order.
-interface Spoke { kind: Heard["kind"]; at: number | null; from: number; seen: number; t: number; gone: boolean; holes: [number, number][] }
+// and t: when that came by the steady clock. holes: its silences before, in order.
+interface Spoke { kind: Heard["kind"]; at: number | null; from: number; seen: number; t: number; holes: [number, number][] }
 // What the house said, for the readings on the list alone.
 export interface Said {
   heard: number | null;                            // the last post in which one of them said something current
@@ -210,14 +210,16 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
       const b = post.past?.get(k), was = said.past.get(k), old = was?.kind === kind && (h?.kind !== kind || !h.deg || h.deg === was.deg) ? was : undefined;
       if (old) past.set(k, old);
       // What the clock showed at the last post, as it runs now: earlier than it did once it was set back. A time past that is from
-      // before, and says nothing now; silences that ended by then stay known.
+      // before, and says nothing now; silences that began by then stay known, up to there.
       const t = this.fed, w = said.spoke.get(k), mine = w?.kind === kind ? w : undefined, seen = mine ? Math.min(mine.seen, post.at - (t - mine.t)) : post.at, late = seen + AHEAD_MS;
-      const holes = (mine?.holes ?? []).filter(([, end]) => end > post.at - DAYS_SENT * DAY_MS && end <= late), at = mine && mine.at !== null && mine.at <= late ? mine.at : null;
-      const s: Spoke = mine && at === mine.at && mine.from <= late ? { ...mine, seen, holes } : { kind, at, from: post.at, seen: post.at, t, gone: false, holes };
-      const gone = h?.kind !== kind || !h.said, on = (post.at - s.seen <= REFUSED_GAP_MS && t - s.t <= REFUSED_GAP_MS) || (gone && s.gone);   // posts went on since, or it is gone as before
+      const holes = (mine?.holes ?? []).map(([from, end]): [number, number] => [from, Math.min(end, seen)]).filter(([from, end]) => end > Math.max(from, post.at - DAYS_SENT * DAY_MS)), at = mine && mine.at !== null && mine.at <= late ? mine.at : null;
+      const s: Spoke = mine && at === mine.at && mine.from <= late ? { ...mine, seen, holes } : { kind, at, from: post.at, seen: post.at, t, holes };
+      const gone = h?.kind !== kind || !h.said;
+      // Posts went on since the last, or this one says by the sensor's own time that it is unavailable since before that.
+      const on = (post.at - s.seen <= REFUSED_GAP_MS && t - s.t <= REFUSED_GAP_MS) || (gone && h?.kind === kind && h.at > 0 && h.at <= s.seen);
       // The one place a silence becomes a gap, however it ended: only one long enough that the page said so.
       const ended = (to: number) => { if (to > s.from && isStale(kind, momentOf(s.from), to)) holes.push([s.from, to]); };
-      if (gone) { if (!on) { ended(s.seen); s.from = post.at; } Object.assign(s, { seen: post.at, t, gone }); }
+      if (gone) { if (!on) { ended(s.seen); s.from = post.at; } Object.assign(s, { seen: post.at, t }); }
       spoke.set(k, s);
       if (h?.kind !== kind) continue;
       off--;
@@ -230,7 +232,7 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
       if (!h.said) continue;
       if (h.at > (s.at ?? 0)) ended(on ? h.at : Math.min(h.at, s.seen));   // it spoke again
       const last = Math.max(s.at ?? 0, h.at);
-      spoke.set(k, { kind, at: last, from: last, seen: post.at, t, gone, holes });
+      spoke.set(k, { kind, at: last, from: last, seen: post.at, t, holes });
       if (!isStale(kind, momentOf(h.at), now)) { said.heard = post.at; said.on = this.d.steady(); }
     }
     said.past = past; said.spoke = spoke;

@@ -96,7 +96,7 @@ import { feedEnable } from "./feedtap";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
-import { capPaths, clearAlarm, NOTICE, raiseAlarm, selfCheck } from "../capfiles";
+import { alarmAt, capPaths, clearAlarm, NOTICE, raiseAlarm, selfCheck } from "../capfiles";
 import { countStarts, recordStart } from "../other-cap";
 import { guard, paths as guardPaths } from "../guard";
 import { gatewayHealthy, writeGatewayMark } from "./health-gate";
@@ -447,7 +447,7 @@ site.start();
 siteLife.look();
 setInterval(() => siteLife.look(), LOOK_MS);
 // The one way in for the house (house-in.ts), on a port of its own so nothing else of the link is behind it.
-const houseQuiet = new HouseQuiet({ now: Date.now, steady: () => performance.now(), read: () => readHouse(`${DIR}/house-heard`), keep: (text) => writeSecret(`${DIR}/house-heard`, text),
+const houseQuiet = new HouseQuiet({ now: Date.now, steady: () => performance.now(), read: () => readHouse(`${DIR}/house-heard`), keep: (text) => writeSecret(`${DIR}/house-heard`, text), raised: () => alarmAt("sitequiet"),
   tz: process.env.CHECKIN_TZ ?? "America/New_York", log: capLog, alarm: (cause) => { raiseAlarm(cause, capLog, "site-quiet"); link.relayLine(quietLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitequiet") });
 const tickHouse = houseTick(siteHouse, () => new HouseIn({ key: () => houseKey(`${DIR}/house-key`, (p) => readNoFollow(p, 256), capLog, (line) => link.relayLine(line)), now: Date.now, steady: () => performance.now(), log: capLog, take: (post) => { siteHouse?.take(post); houseQuiet.heard(); } }), openHouse, capLog, houseQuiet);
 tickHouse();

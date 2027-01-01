@@ -1,8 +1,9 @@
 // His home's readings have stopped coming (link/house-quiet.ts), through the way in itself (house-in.ts). Made-up values only.
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { alarmAt } from "../rootfs/opt/cain/capfiles";
 import { houseTick, readHouse, type SiteHouse } from "../rootfs/opt/cain/link/house";
 import { CORE, HOUSE_HEADER, HouseIn } from "../rootfs/opt/cain/link/house-in";
 import { HouseQuiet, LISTEN_MS, QUIET_ALARM_MS, quietLine, STEP_MS } from "../rootfs/opt/cain/link/house-quiet";
@@ -14,12 +15,12 @@ const OFF = "Home Assistant is off; its automation is off", REFUSED = "what your
 
 // One App after another over the same note on disk. `up` moves time while it runs, `down` while it doesn't.
 function home(note?: string) {
-  const file = join(mkdtempSync(join(tmpdir(), "house-quiet-")), "heard"), s = { wall: NOW, t: 5e6, full: false, open: true, blind: false, said: [] as string[], logs: [] as string[] };
+  const file = join(mkdtempSync(join(tmpdir(), "house-quiet-")), "heard"), s = { wall: NOW, t: 5e6, full: false, open: true, blind: false, up: null as number | null, said: [] as string[], logs: [] as string[] };
   if (note !== undefined) writeFileSync(file, note);
   const start = () => {
     const log = (l: string) => void s.logs.push(l), clock = { now: () => s.wall, steady: () => s.t, log };
-    const quiet = new HouseQuiet({ ...clock, tz: "America/New_York", read: () => { if (s.blind) throw new Error("zebra"); return readHouse(file); }, keep: (text) => { if (s.full) throw new Error("zebra"); writeFileSync(file, text); },
-      alarm: (c) => void s.said.push(c), clearAlarm: () => void s.said.push("back") });
+    const quiet = new HouseQuiet({ ...clock, tz: "America/New_York", read: () => { if (s.blind) throw new Error("zebra"); return readHouse(file); }, keep: (text) => { if (s.full) throw new Error("zebra"); writeFileSync(file, text); }, raised: () => s.up,
+      alarm: (c) => { s.up ??= s.wall; s.said.push(c); }, clearAlarm: () => { s.up = null; s.said.push("back"); } });
     const door = new HouseIn({ ...clock, key: () => KEY, take: () => quiet.heard() });
     return { door, quiet, tick: houseTick({ look: () => {} } as unknown as SiteHouse, () => door, () => { if (!s.open) throw new Error("zebra"); }, log, quiet) };
   };
@@ -56,7 +57,7 @@ test("a restart forgets no silence: it goes on from the last post, 5 minutes aft
   x.down(1); await x.up(4); expect(x.news()).toEqual([]); await x.up(1); expect(x.news()).toEqual([`${SINCE}. Possible causes: ${OFF}`]);
   x.down(1); await x.up(4); await x.post(); await x.up(1); expect(x.news()).toEqual(["back"]);
   // The App itself down for a day took nothing: a home that sends again within 30 minutes was never silent.
-  x.down(24 * 60); await x.up(29); await x.post(); await x.up(1); expect(x.news()).toEqual(["back", "back"]);   // the first as it starts: the run before may have ended before it said so
+  x.down(24 * 60); await x.up(29); await x.post(); await x.up(1); expect(x.news()).toEqual(["back"]);
 });
 
 test("restarts every 20 minutes, every 6, or every 4 or 2, still raise it, and with a note that can't be read too", async () => {
@@ -83,7 +84,7 @@ test("a post whose note failed is written as the App stops, before the next look
   const x = home(); await x.post(); await x.up(50); x.news();
   x.s.full = true; await x.post(); const last = iso(x.s.wall); x.s.full = false; x.stop();
   expect(readFileSync(x.file, "utf8")).toBe(`${last} 0\n`);
-  x.down(1); await x.up(20); expect(x.news()).toEqual(["back"]);
+  x.down(1); await x.up(20); expect(x.news()).toEqual([]);
 });
 
 test("a nightly backup of 25 minutes raises nothing, night after night, with the App restarted in it at any minute", async () => {
@@ -165,6 +166,12 @@ test("the App restarted right after a post was taken, before its next look: the 
   await x.up(70); expect(x.news()).toEqual([`since Jan 5, ${new Date(last - 5 * 3600_000).getUTCHours() - 12}:${String(new Date(last).getUTCMinutes()).padStart(2, "0")} PM. Possible causes: ${OFF}`]);
 });
 
+test("a note that is behind, as its writes failed, ends no alarm at a restart while nothing comes", async () => {
+  const x = home(); await x.post(); await x.up(1); x.news(); x.s.full = true; await x.up(70); expect(x.news()).toEqual([`${SINCE}. Possible causes: ${OFF}`]);
+  x.down(1); await x.up(300); expect(x.news()).not.toContain("back");
+  x.s.full = false; await x.post(); await x.up(1); expect(x.news()).toEqual(["back"]);
+});
+
 test("a note that can't be read counts from this start; a clock set back neither hides a silence nor makes one", async () => {
   const x = home("zebra"); await x.up(59); expect(x.news()).toEqual([]); await x.up(1); expect(x.news()).toEqual([`for over an hour. Possible causes: ${OFF}`]);
   const y = home(iso(NOW + 9 * 3600_000)); await y.up(59); expect(y.news()).toEqual([]); await y.up(1); expect(y.news()).toEqual([`for over an hour. Possible causes: ${OFF}`]);
@@ -178,8 +185,10 @@ test("a note that can't be kept costs no post and is said once; nothing said hol
 
 test("the App: wired once, looked at even when the page couldn't be set up, and no word of it is cut", () => {
   const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
-  for (const line of ["read: () => readHouse(`${DIR}/house-heard`)", "writeSecret(`${DIR}/house-heard`, text)", 'raiseAlarm(cause, capLog, "site-quiet")', 'clearAlarm(capLog, "sitequiet")', "houseQuiet.stop();"])
+  for (const line of ["read: () => readHouse(`${DIR}/house-heard`)", "writeSecret(`${DIR}/house-heard`, text)", 'raiseAlarm(cause, capLog, "site-quiet")', 'clearAlarm(capLog, "sitequiet")', "houseQuiet.stop();", 'raised: () => alarmAt("sitequiet")'])
     expect([line, main.split(line).length]).toEqual([line, 2]);
+  const kept = mkdtempSync(join(tmpdir(), "house-quiet-")), env = { NOTICE_DIR: kept }; expect(alarmAt("sitequiet", env)).toBe(null);
+  writeFileSync(join(kept, "sitequiet"), "kind site-quiet\n"); utimesSync(join(kept, "sitequiet"), NOW / 1000, NOW / 1000); expect(alarmAt("sitequiet", env)).toBe(NOW);
   const did: unknown[] = []; houseTick(undefined, () => { throw new Error("zebra"); }, () => 0, () => {}, { look: (...a) => void did.push(a) })(); expect(did).toEqual([[false, []]]);
   expect([QUIET_ALARM_MS, LISTEN_MS, STEP_MS]).toEqual([60 * MIN, 30 * MIN, 5 * MIN]);
   // notice.sh keeps 160 letters of a cause.

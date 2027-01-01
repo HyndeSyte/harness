@@ -381,8 +381,8 @@ here, and one Home Assistant couldn't write is never sent: both are only in Home
   reading's history, with nothing in it that can be shown, or with another kind for it, leaves the one that reading had; one whose degrees
   or kind on the list changed, or that left the list, starts again. A silent sensor's history ends when it last
   reported, and that gap stays once it reports again, until the App restarts: then it is drawn with the last value carried on. A stop
-  in the posts doesn't break a silence: the sensor's own time tells. Only when that time moved over a stop of more than 11 minutes, or the
-  sensor is gone since after a silence too short to be a gap, is what its history holds from the stop shown as it was sent. A restart of Home Assistant may give a dead
+  in the posts doesn't break a silence: the sensor's own time tells, also while it is unavailable. Only when that time moved over a stop of
+  more than 11 minutes, or isn't sent, is what its history holds from the stop shown as it was sent. After a clock is set back, a gap goes up to where the clock then was. A restart of Home Assistant may give a dead
   sensor a new time, and then it counts as having reported.
 - Your site gets the last 2 days and 5 weeks, sealed for the devices you added, once each quarter hour. After a start the
   page your site has stays, and shows its age, until every reading on the list but the units has a history with something in it.
@@ -396,8 +396,8 @@ here, and one Home Assistant couldn't write is never sent: both are only in Home
 - If the App has taken no post at all for an hour, the alarm is `sitequiet`. It is apart from the one above, so both can stand. When
   a post was last taken is kept in `/data/link/house-heard`, so a restart doesn't forget it, with the
   minutes the App was up since: 30 of them are needed, and 5 after each start. Only a post that is taken ends it. To stop sending for good, delete that file once the alarm came and restart the App: with no such file and no post, nothing is said. By hand, `/opt/cain/notice.sh clear sitequiet`.
-  While no cause is established it names the likely ones, what was seen first. Only refusals that were steady from the start of the silence establish one. That follows once, without a push, and says as of when it was so.
-  A way in that is shut is always named as a possible cause. If the App restarts after readings returned and before it said so, it says that they are back as it starts.
+  While no cause is established it names the likely ones, what was seen first. Only refusals that go on steadily for 20 minutes or more establish one, also when they begin after the first alert. That follows once, without a push, and says as of when it was so.
+  A way in that is shut is always named as a possible cause. If the App restarts after readings returned and before it said so, it says that they are back as it starts, if the time it kept is later than the alert.
   (surface/README.md, The house.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when

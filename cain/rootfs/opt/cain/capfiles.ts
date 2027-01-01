@@ -15,7 +15,7 @@
 // (0.19.0: the rollback's armed state is no longer a file here: the link reads it from the keeper App,
 // link/cap.ts keeperArmed.)
 // A file that is wrong turns the cap and guard features off and raises one alarm naming it.
-import { lstatSync, readFileSync, type Stats } from "node:fs";
+import { lstatSync, readFileSync, statSync, type Stats } from "node:fs";
 
 export const TEST_MODE_VAR = "CAIN_TEST_MODE";
 export function testMode(env: Record<string, string | undefined> = process.env): boolean { return env[TEST_MODE_VAR] === "1"; }
@@ -90,6 +90,10 @@ export const NOTICE = "/opt/cain/notice.sh";
 export function clearAlarm(log: (m: string) => void = console.log, group = "review"): void {
   try { Bun.spawnSync(["timeout", "-k", "2", "40", NOTICE, "clear", group], { stdout: "inherit", stderr: "inherit" }); }
   catch (e) { log(`couldn't clear the alarm (${group}): ${String(e).slice(0, 80)}`); }
+}
+// When notice.sh last wrote what it keeps of a group's alarm, never before that was raised; null when it keeps none.
+export function alarmAt(group: string, env: Record<string, string | undefined> = process.env): number | null {
+  return statSync(`${env.NOTICE_DIR ?? `${env.NOTICE_DATA ?? "/data"}/c1/notice.d`}/${group}`, { throwIfNoEntry: false })?.mtimeMs ?? null;
 }
 // kind (round 3): "review-files" (this check), "review-decisions" (his decisions file moved aside) or
 // "review-holds" (the guard-hold route's caps).
