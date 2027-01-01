@@ -20,10 +20,10 @@
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { isPlainObject } from "../surface/shared/canonical";
-import { type DayEvent, type DaysAhead, isMinutes, isMoment } from "../surface/shared/calendar";
+import { type DayEvent, type DaysAhead, isMinutes, isMoment, momentOf } from "../surface/shared/calendar";
 import { type Due, dueOf } from "../surface/shared/due";
 import { AGAIN_MIN, dueNow, hears, isAnswer, LinkStep, minuteOf, type Moments, MOMENTS_PATH, momentsBytes, momentsOf, remindOf } from "../surface/shared/moments";
-import { type SignedMoments, siteNow, skewed, type State, stuck, waiting, type WordDisk } from "../surface/shared/moments";
+import { type SignedMoments, siteNow, SKEW_MIN, skewed, type State, stuck, waiting, type WordDisk } from "../surface/shared/moments";
 import { writeSynced } from "./auth";
 import { type CalendarDeps, type Signer, SiteCalendar, timer, type Went } from "./calendar";
 import { closes, START_MAX_MIN, STATES, UNHEARD_MIN } from "../surface/shared/moments";
@@ -50,7 +50,7 @@ const SOON_MS = 60 * MIN; // one with nothing to go by that starts within this i
 const BACK_MS = 2 * SAVE_MS; // a run whose last sign of life is older was not cut off just now
 export const LINES_MAX = 50; // that wait for Cain; past it the oldest goes
 
-const COPY = { failed: "his calendar didn't go up before the list", slow: "his calendar was still going up when the list went", unknown: "nobody can tell if his calendar went up before the list" };
+const COPY = { failed: "an upload of his calendar failed", slow: "his calendar was still going up when the list went", unknown: "nobody can tell if his calendar went up before the list" };
 
 export interface RemindersDeps {
   host: string;
@@ -111,7 +111,9 @@ export class Reminders {
   private kept: string | null = null;              // what `keep` is to have on disk, and what it has
   private disked = "";
   private read: string | null = null;              // when his settings were last read
-  private asOf: number | null = null;              // the same by the steady count, once the site was heard
+  private at: number | null = null;                // the same by the site's clock, once it was heard; kept with them
+  private asOf = 0;                                // the same by the steady count: at the latest then, and then exactly once `sure`
+  private sure = false;
   private flag = false;                            // what `told` said of the switch when his phone's copy was last sent for it
   private lacks = false;                           // the days came without them
   private partial = false;                         // the days came without all of a calendar
@@ -168,7 +170,7 @@ export class Reminders {
   private busy: Promise<void> | null = null;
   private file: string;
   constructor(private d: RemindersDeps) {
-    this.began = this.done = d.steady(); this.file = join(d.dir, "reminders-told");
+    this.asOf = this.began = this.done = d.steady(); this.file = join(d.dir, "reminders-told");
     try { this.before(readFileSync(join(d.dir, "reminders-well"), "utf8")); } catch { /* none, or none known */ }
     this.good = this.well ?? this.began;
     try { this.again(readFileSync(join(d.dir, "reminders-minutes"), "utf8")); } catch { /* none, or none that can be read */ }
@@ -207,7 +209,8 @@ export class Reminders {
       this.given = new Map(all.flatMap((e) => (e.a == null ? [] : [[e.k, e.a]])));
       this.read = days.read.alerts ?? this.read;
       this.unread = new Map(unread.map((e) => [e.k, [Date.parse(e.s), this.unread.get(e.k)?.[1] ?? this.d.steady()]]));
-      if (!lacks) { this.asOf = null; this.kept = JSON.stringify({ read: this.read, usual: this.usual, a: Object.fromEntries(minutes) }); }
+      if (!lacks) { this.sure = true; this.at = null; this.asOf = this.d.steady() - (Math.max(0, this.d.now() - Date.parse(this.read!)) || 0);  // no time to read there counts as now
+        this.kept = JSON.stringify({ read: this.read, usual: this.usual, a: Object.fromEntries(minutes) }); }
       Object.assign(this, { minutes, lacks, tz: days.tz, aged: this.aged && lacks, fresh: this.state !== "off" }); // off has no minutes
     });
     if (!read) this.partial = true;                // days it can't work out are as good as none
@@ -219,21 +222,27 @@ export class Reminders {
   private unset = (now: number): number[] => [...this.unread.values()].filter(([s, since]) => s > now && s < now + WEEK_MS
     && (this.lacks || this.usual === undefined || this.d.steady() - since >= LOOK_MS)).map(([s]) => s);
   // From a backup, or a script long silent: each event still goes by these, but he hears that none came. Only settings read
-  // anew end it, no clock that is set and no restart: so it is kept with them. Looked at each tick, days or none. Home's clock
-  // may be days off, also when it stamped them: they are as old as it or the site says, the less, and from then on no clock counts.
+  // anew end it, no clock that is set and no restart: so it is kept with them. Looked at each tick, days or none. What
+  // this run has counted since the read, or since its start, is the least they can be old, with no site and whatever the clocks
+  // do. Those from before a start are as old as the site's clock says, by its own time of the read; with none kept, by
+  // home's, which is no word on it while the two clocks differ.
   private age(): void {
-    const heard = this.run?.heard, t = this.d.steady();
-    if (this.aged || !this.kept || !heard) return;
-    this.asOf ??= t - Math.min(...[this.d.now(), this.time(heard)].map((now) => Math.abs(now - Date.parse(this.read!))));
+    if (this.aged || !this.kept) return;
+    const t = this.d.steady(), heard = this.run?.heard;
+    if (heard && !(this.sure && this.at)) {
+      const site = this.time(heard);
+      if (!this.sure && (this.at || Math.abs(this.d.now() - site) <= SKEW_MIN * MIN)) { this.sure = true; this.asOf = Math.min(this.asOf, t - (Math.abs(site - (this.at ?? Date.parse(this.read!))) || 0)); }
+      if (this.sure && !this.at) { this.at = site - (t - this.asOf); this.kept = JSON.stringify({ ...JSON.parse(this.kept), at: momentOf(this.at) }); }
+    }
     if (t - this.asOf <= KEPT_MS) return;
     this.aged = true; this.kept = JSON.stringify({ ...JSON.parse(this.kept), aged: true });
   }
   // His phone's copy. One at a time: the calendar sends what is newest when its turn comes, so a turn waits for the one under way.
-  // Its end goes to the turn that waits; with none, one that failed is noted all the same.
+  // Its end goes to the turn that waits; one that failed is noted here, whether or not it is asked again.
   private up(): void {
     if (this.going) return;
     this.going = { at: this.d.steady(), takes: this.takes };
-    void (async () => this.d.up())().catch(() => "failed" as const).then((went) => { this.going = null; if (this.waiter) this.waiter(went); else if (went !== "up") this.fared(went); });
+    void (async () => this.d.up())().catch(() => "failed" as const).then((went) => { this.going = null; if (went !== "up") this.fared(went); this.waiter?.(went); });
   }
   private fared(copy: Went | "slow"): void {
     if (copy !== "up" && copy !== this.copy) this.log(`${COPY[copy]}, so an alert may not name its event; the calendar goes on by itself`);
@@ -272,6 +281,7 @@ export class Reminders {
       run.turn(state, this.d.steady());            // a file that can be read again is read
       this.part("the day's count", () => this.daily(state, run));
       try { await this.list(state, run); } catch { this.failed("an error of its own"); }
+      this.part("the minutes it keeps", () => this.age());   // the site may just have been heard: before its word ends his alert
       const now = this.time(run.heard), unset = this.unset(now);
       soon = on && this.usual === undefined && unset.some((s) => s <= now + SOON_MS);
       his = !run.kept || this.why === NO_WORD ? NO_WORD : state === "off" ? null : this.partial || (this.came !== null && this.d.steady() - this.came > READ_MS) ? NO_CALENDAR : !on ? null : refused ? NO_KEEP : unset.length ? NO_MINUTES
@@ -325,10 +335,10 @@ export class Reminders {
   }
   private again(text: string): void {
     this.disked = text;
-    const { read, usual, a, aged } = JSON.parse(text), ok = (n: unknown) => n === null || isMinutes(n);
+    const { read, at, usual, a, aged } = JSON.parse(text), ok = (n: unknown) => n === null || isMinutes(n);
     if (!isMoment(read) || !isPlainObject(a) || !Object.values(a).every(ok)) return;
     this.kept = text; this.aged = aged === true;   // kept: an off takes the file, and an on after it writes it again
-    this.read = read; this.old = new Map(Object.entries(a) as [string, number | null][]);
+    this.read = read; this.at = isMoment(at) ? Date.parse(at) : null; this.old = new Map(Object.entries(a) as [string, number | null][]);
     if (ok(usual)) this.usual = usual;
   }
   // The last good time of the run before, by this one's steady clock. Only of one that was cut off just now: an App that was
@@ -464,7 +474,7 @@ export class Reminders {
           copy = await new Promise<Went | "slow">((done) => { end = this.waiter = done; }); end = this.waiter = null;
         }
         if ((this.fresh || (copy !== "slow" && takes !== this.takes)) && ups < UPS_MAX) { ups++; i--; continue; }  // days came meanwhile: the list is of those
-        this.fared(copy);
+        if (copy === "up" || copy === "slow") this.fared(copy);
       }
       const r = !signer ? "the signing key can't be read" : !tokens ? "the site's tokens aren't set up" : !sent ? NO_WORD : await this.put(sent, signer, tokens);
       const { status, body } = typeof r === "string" ? { status: 0, body: null } : r;
