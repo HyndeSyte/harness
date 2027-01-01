@@ -280,7 +280,7 @@ def test_the_ordinary_list_reaches_the_links_card_body_empty_or_not():
 def test_a_late_site_press_sends_its_own_result_once_it_has_one(m):
     dentist_card(m)
     got = []
-    m.c.handovers.site_result = lambda callback, press: got.append((callback, press))
+    m.c.handovers.site_result = lambda callback, press, said: got.append((callback, press))
     first = site_press(m, "Add anyway")
     h = Handover(kind="press", press=first)
     h.on_late = m.c.handovers.site_late
@@ -297,7 +297,7 @@ def test_a_late_site_press_sends_its_own_result_once_it_has_one(m):
 
 def test_a_press_that_isnt_late_sends_nothing_and_an_unknown_outcome_never_goes(tmp_path):
     got = []
-    inbox = handover.Inbox.for_tests(lambda: TOKEN, site_result=lambda callback, press: got.append((callback, press)))
+    inbox = handover.Inbox.for_tests(lambda: TOKEN, site_result=lambda callback, press, said: got.append((callback, press)))
     press = {"id": str(SITE_ID), "token": "", "app": "site", "custom_id": "hx:1", "message_id": "5"}
     on_time = Handover(kind="press", press=press, on_late=inbox.site_late)
     on_time.finish("ok", "", press="ok")
@@ -319,7 +319,7 @@ def test_the_202_marks_a_site_press_late_and_its_outcome_follows(tmp_path, monke
     allow_loopback(monkeypatch)
     monkeypatch.setattr(handover, "PRESS_WAIT_S", 0.05)
     got = []
-    inbox = handover.Inbox.for_tests(lambda: TOKEN, site_result=lambda callback, press: got.append((callback, press)))
+    inbox = handover.Inbox.for_tests(lambda: TOKEN, site_result=lambda callback, press, said: got.append((callback, press)))
     srv = handover.serve(inbox, port=0, host="127.0.0.1", wait_s=30)
     try:
         status, body = post(srv.server_address[1], "/press", {"id": str(SITE_ID), "token": "", "app": "site",

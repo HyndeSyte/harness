@@ -886,6 +886,42 @@ def test_undo_with_a_lost_answer_is_read_and_said_undone(on):
     assert on.icloud.methods().count("DELETE") == 1 and not on.icloud.family()
 
 
+@pytest.mark.parametrize("when", ["before it", "after a delete whose answer was lost"])
+def test_an_undo_sends_nothing_more_once_its_device_is_removed_and_is_offered_again(on, when):
+    """Nobody tapped on a device kept here under that id, as after he removed it."""
+    card = on.add_one()
+    asked, on.ledger.pressing = on.fa.on_choice, None
+
+    def on_site(*a, **kw):
+        on.ledger.pressing = "ab" * 8
+        try:
+            return asked(*a, **kw)
+        finally:
+            on.ledger.pressing = None
+    on.fa.on_choice = on_site
+    if when != "before it":
+        gone, site_guard.undo_gone = site_guard.undo_gone, lambda *a: ""
+        on.icloud.force_status = 500               # not deleted, and the answer says nothing
+        try:
+            on.press(card, "Undo")
+        finally:
+            site_guard.undo_gone = gone
+    else:
+        on.press(card, "Undo")
+    on.advance(minutes=1)
+    on.tick()
+    sent = on.icloud.methods().count("DELETE")
+    assert sent == (0 if when == "before it" else 1) and len(on.icloud.family()) == 1
+    _, text, buttons, _ = card = on.last()
+    assert "Not undone:" in text and "a device that may not change your calendar any more" in text and buttons
+    on.advance(minutes=5)
+    on.tick()
+    assert on.last() == card and on.icloud.methods().count("DELETE") == sent       # said once
+    on.fa.on_choice = asked
+    on.press(card, "Undo")                         # asked for again where he reads it
+    assert not on.icloud.family() and "Undone" in on.texts()[-1]
+
+
 def test_undo_whose_delete_never_landed_deletes_once_more(on):
     card = on.add_one()
     on.icloud.force_status = 500               # not deleted, and the answer says nothing

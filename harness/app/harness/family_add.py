@@ -805,6 +805,7 @@ class FamilyAdd:
                                  (iso(self.ledger.now()), target))
                 if cur.rowcount != 1:
                     return "There's nothing to undo there."
+                site_guard.undoing(self.ledger, target, db, cur.rowcount)
                 self._setback(db, "you undid an event")   # whatever happens next
             return "Undoing it now."
         return "Nothing changed."
@@ -1183,6 +1184,10 @@ class FamilyAdd:
                                            self._undo_words(row), db)
                 self._say(db, self.chat_id, row["job_id"], STOPPED_UNDO)
             return
+        no = site_guard.undo_gone(self.ledger, row["proposal_id"])
+        if no:
+            self._reoffer(row, f"<b>Not undone:</b> {no}. Nothing changed.")
+            return
         with self.ledger.tx() as db:
             db.execute("UPDATE family_adds SET undo_state='deleting', updated_at=? WHERE"
                        " proposal_id=?", (iso(self.ledger.now()), row["proposal_id"]))
@@ -1348,8 +1353,10 @@ class FamilyAdd:
         state = _settling(row)
         now = iso(self.ledger.now())
         href = self.client.href_for(row["uid"])
-        if state.get("retried"):
-            refused = state.get("refused", "")      # why the one more was turned down, if it was
+        gone = "" if state.get("retried") else site_guard.undo_gone(self.ledger, row["proposal_id"])
+        if gone or state.get("retried"):            # only read from here: nothing more is sent
+            # why the one more was turned down, if it was, or never went
+            refused = f"<b>Not undone:</b> {gone}. It's still on the Family calendar." if gone else state.get("refused", "")
             kind = self._where(row, *self.client.fetch(href), there="refused" if refused else "still")
         else:
             state.pop("refused", None)              # a new try: an earlier refusal says nothing of it

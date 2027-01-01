@@ -479,7 +479,7 @@ class Inbox:
     def __init__(self, token_fn: Callable[[], str], wake: threading.Event | None = None, *, journal: str,
                  staged: Callable[[], bool] | None = None,
                  answer: Callable[[str, str], None] | None = None, refusing: str = "",
-                 site_result: Callable[[str, str], None] | None = None,
+                 site_result: Callable[[str, str, str], None] | None = None,
                  _journal_less: bool = False):
         # Sixteenth round: the tap journal is a required argument. Only the no-ledger degraded start (which refuses
         # every tap at once and queues nothing) and tests (Inbox.for_tests) may go without one.
@@ -500,6 +500,8 @@ class Inbox:
         # Cain 0.28.0 review round 2: a late site press's result to the link, (callback, press) (the link's /answer
         # with "press"); see site_late.
         self.site_result = site_result
+        self.tapped: Callable[[dict], None] | None = None   # hears of a tap as it comes in (site_guard.Guard.tapped)
+        self.untapped: Callable[[dict], None] | None = None   # and of one that wasn't queued after all
         # Fifteenth round: the no-ledger degraded start: every tap is refused at once with DEGRADED_TAP, and he
         # hears it through the link's answer route; never queued.
         self.refusing = refusing
@@ -550,7 +552,14 @@ class Inbox:
         return bool(token) and bool(presented) and hmac.compare_digest(key_for(token), presented)
 
     def submit(self, h: Handover) -> None:
-        self.queue.put(h)
+        try:
+            if h.kind == "press" and self.tapped is not None:
+                self.tapped(h.press)               # a Remove holds from here
+            self.queue.put(h)
+        except BaseException:
+            if h.kind == "press" and self.untapped is not None:
+                self.untapped(h.press)             # no one will take it, so it holds nothing
+            raise
         if self.wake is not None:
             self.wake.set()
 
@@ -1148,7 +1157,7 @@ class Inbox:
         if self.site_result is None:
             log.info("a late site press's result has nowhere to go; the link's own wait stands")
             return
-        self.site_result(f"{SITE_APP}:{h.press.get('id', '')}", press)
+        self.site_result(f"{SITE_APP}:{h.press.get('id', '')}", press, str(r.get("said") or ""))
 
     def take(self) -> list[Handover]:
         with self._lock:

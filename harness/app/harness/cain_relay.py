@@ -193,9 +193,11 @@ class CainLink:
         """His days ahead (site_days.py), for the link to seal for his devices. A link from before that refuses it."""
         self._call("POST", "/calendar", days, deadline=SEND_DEADLINE_S)
 
-    def answer(self, callback: str, text: str, press: str | None = None) -> None:
-        """`press` (Cain 0.28.0 review round 2): a site press's own result, for an answer whose reply went first."""
-        self._call("POST", "/answer", {"callback": callback, "text": text, **({"press": press} if press else {})})
+    def answer(self, callback: str, text: str, press: str | None = None, said: str = "") -> None:
+        """`press` (Cain 0.28.0 review round 2): a site press's own result, for an answer whose reply went first, and the
+        sentence about it (`said`): its code is never shown as words."""
+        self._call("POST", "/answer", {"callback": callback, "text": text, **({"press": press} if press else {}),
+                                       **({"said": said} if said else {})})
 
     def card_of(self, message_id: str) -> int | None:
         try:

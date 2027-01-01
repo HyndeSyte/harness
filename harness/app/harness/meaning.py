@@ -46,6 +46,7 @@ import logging
 import os
 import re
 from concurrent.futures import Executor, Future
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Callable, Iterable
@@ -497,14 +498,14 @@ def revive_answers(ledger: Ledger) -> list[str]:
 
 def add_example(ledger: Ledger, *, source: str, said: str, words: frozenset[str], who: str = "",
                 series: str = "", types: list[str], place: str = "none", month: int | None = None,
-                trusted: bool = True, scope: str = "", said_on: str = "") -> tuple[str, bool]:
+                trusted: bool = True, scope: str = "", said_on: str = "", db=None) -> tuple[str, bool]:
     """A confirmed example from his own answer (a tap, an Undo, or what he told Cain). The
     newest word for a kind of event wins: any other active example for the same kind (same
     words, or the same series) is overruled, never deleted. One he said before something newer
-    that's already here comes in overruled. Returns (id, whether it is new)."""
+    that's already here comes in overruled. Returns (id, whether it is new). `db`: in this open transaction."""
     eid = _example_id(f"{source}|{series}|{int(trusted)}|{scope}", words, types)
     now = iso(ledger.now())
-    with ledger.tx() as db:
+    with nullcontext(db) if db is not None else ledger.tx() as db:
         if db.execute("SELECT 1 FROM meaning_examples WHERE id=?", (eid,)).fetchone():
             return eid, False
         state = "active"
@@ -528,7 +529,7 @@ def add_example(ledger: Ledger, *, source: str, said: str, words: frozenset[str]
     return eid, True
 
 
-def rejudge_for(ledger: Ledger, example_ids: Iterable[str], *, only_unseen: bool = False) -> int:
+def rejudge_for(ledger: Ledger, example_ids: Iterable[str], *, only_unseen: bool = False, db=None) -> int:
     """Mark for judging again every stored judgment whose candidates include one of these
     examples, now or when it was judged. The judging itself runs under the usual limits.
     A judgment already waiting to be judged again is flagged once, not on every pass: it is
@@ -539,7 +540,7 @@ def rejudge_for(ledger: Ledger, example_ids: Iterable[str], *, only_unseen: bool
         return 0
     examples = active_examples(ledger)
     n = 0
-    with ledger.tx() as db:
+    with nullcontext(db) if db is not None else ledger.tx() as db:
         for row in db.execute("SELECT key, features, candidates FROM meaning_judgments"
                               " WHERE stale=0").fetchall():
             try:

@@ -30,10 +30,10 @@ def test_approve_and_try_again_too(g, monkeypatch):
     _gmail_refuses_every_fence(g.m, monkeypatch)
     card_for(g.m, "haircut moved to 10:30 today", ask(MOVE_HAIRCUT))
     g.m.clock.advance(minutes=20)
-    assert on_site(g, "Approve", g.other)["press"] == "thumbs_up"
+    assert on_site(g, "Approve", g.other)["press"] == "device_thumbs_up"
     assert on_site(g, "Approve")["press"] == "ok" and "Try again" in labels_of(last_card(g.m))
     monkeypatch.setattr(g.m.gmail, "change", real[0])
     monkeypatch.setattr(g.m.gmail, "drop", real[1])
-    assert on_site(g, "Try again", g.other)["press"] == "thumbs_up"
+    assert on_site(g, "Try again", g.other)["press"] == "device_thumbs_up"
     assert on_site(g, "Try again")["press"] == "ok" and haircut_at(g.m) == "10:00"
     assert on_site(g, "Approve")["press"] == "ok" and haircut_at(g.m) == "10:30"

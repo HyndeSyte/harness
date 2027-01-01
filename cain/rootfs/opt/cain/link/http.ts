@@ -42,7 +42,7 @@ export function linkRoutes(d: RouteDeps) {
       switch (url.pathname) {
         case "/card": return json({ id: await link.addCard({ text: String(b.text ?? ""), rows: b.rows ?? [], kind: b.kind, expires: b.expires, after: b.after, req: reqId, role: b.role, ordinary: b.ordinary, site: b.site }) });
         case "/buttons": await link.editButtons(Number(b.card), b.rows ?? [], b.role, b.ordinary); return json({ status: "ok" });
-        case "/answer": await link.followup(String(b.callback ?? ""), String(b.text ?? ""), typeof b.press === "string" ? b.press.slice(0, 200) : undefined); return json({ status: "ok" });
+        case "/answer": await link.followup(String(b.callback ?? ""), String(b.text ?? ""), typeof b.press === "string" ? b.press.slice(0, 200) : undefined, b.said); return json({ status: "ok" });
         case "/relay": { const t = String(b.text ?? "").trim(); if (t) link.relayLine(t); return json({ status: "ok" }); }
         case "/show": return json(await link.showCard(Number(b.id), { item: b.item, question: b.question, replyTo: b.reply_to }));
         case "/ask": return json(await link.ask({ text: String(b.text ?? ""), options: list(b.options),

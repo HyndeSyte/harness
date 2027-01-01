@@ -227,10 +227,10 @@ export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first
   unread: "Couldn't be read at home", undelivered: "Couldn't be delivered", full: `${DEVICES_MAX} devices are already added` } as const;
 export const UNREAD = "it couldn't be read at home";   // 0.29.0: a message that doesn't open with the Pi's inbox key
 export const UNDELIVERED = "it couldn't be delivered to Cain";   // review round 1: a message past its last try
-// Why the calendar App turned away a tap for the device it came from (its site_press.py): its word for it, and what his
-// site shows. The App's fuller line goes under the card in Discord.
-export const PRESS_WHYS: Record<string, string> = { no_device: "Answer this one in Discord", removed: "You removed this device in Discord",
-  thumbs_up: "This device needs your thumbs up in Discord first", paused: "This device is paused. Answer in Discord", unread: "Discord couldn't be read. Tap again in a minute" };
+// Why the calendar App turned away a tap for the device it came from (its site_press.py): its code, the same on both
+// sides (tests/test_site_press_codes.py), and what his site shows. The App's fuller line goes under the card in Discord.
+export const PRESS_WHYS: Record<string, string> = { device_unknown: "Answer this one in Discord", device_removed: "You removed this device in Discord",
+  device_thumbs_up: "This device needs your thumbs up in Discord first", device_paused: "This device is paused. Answer in Discord", device_unread: "Discord couldn't be read. Tap again in a minute" };
 export function siteWhy(state: AnswerResult["state"], detail: string | null, press?: string): string | null {
   if (state === "applied") return null;
   if (press && Object.hasOwn(PRESS_WHYS, press)) return PRESS_WHYS[press];
