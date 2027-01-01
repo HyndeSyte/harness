@@ -732,13 +732,15 @@ describe("the real provider", () => {
 
   const later = (d: Date, min: number) => new Date(d.getTime() + min * 60_000).toISOString();
   test.each<[string, boolean, string | null, string | null, "no" | "offer"]>([
-    ["his No in Discord, seen waiting or not", true, "refused", "you said No in Discord", "no"],
-    ["a No while the page was hidden, or no room", false, "refused", "10 devices are already added", "no"],
-    ["no reason given", false, "refused", null, "no"],
+    ["his No in Discord", true, "refused", "you said No in Discord", "no"],
+    ["his No, whatever home calls it", true, "refused", null, "no"],
+    ["a phone's card is still up", false, "refused", "another device is waiting to be added: answer that card in Discord first", "offer"],
+    ["no room", false, "refused", "10 devices are already added", "offer"],
+    ["refused with no card seen here, in any words", false, "refused", "you said No in Discord", "offer"],
     ["no word of it from home in time", false, null, null, "offer"],
     ["no word of it, once seen waiting", true, null, null, "offer"],
     ["its time ran out", true, "expired", "the card in Discord wasn't answered in time.", "offer"],
-  ])("how it ends without him adding it: %s. Only home's refusal ends the offer", async (_, held, state, why, mark) => {
+  ])("how it ends without him adding it: %s. Only his own No, once its card was up, ends the offer", async (_, held, state, why, mark) => {
     const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
     await x.go();
     const { id, code, nonce = "" } = x.kept.next!;
@@ -751,7 +753,7 @@ describe("the real provider", () => {
     expect([x.kept, x.ls.getItem(MOVE)]).toEqual([{ this: x.first, next: null }, mark]);
     const line = `The new key wasn't added, so nothing changed.${why ? ` Home says: ${why.replace(/\.$/, "")}.` : state ? "" : " No word of it came from home."}`;
     expect([text("answer-move-line"), text("answer-move-go"), x.has("answer-move-no"), x.has("answer-move-error")]).toEqual([line, "Try again", false, false]);
-    // Until he leaves the page. Then offered as before, or never again after a refusal, whatever answers.
+    // Until he leaves the page. Then offered as before, or never again after his No, whatever answers.
     mockPath = "/days";
     await x.show({});
     mockPath = "/";

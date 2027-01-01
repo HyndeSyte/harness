@@ -120,7 +120,7 @@ const SEEN = "cain-answers-enrolled";
 const COMPUTER = "cain-answers-computer"; // the device id, and whether its row there says a computer
 const TIP = "cain-answers-home-tip";
 const SENT = "cain-answers-enroll-sent"; // the device whose kept enrollment has gone
-// Whether to offer a key made on this computer: "offer"; "sent", one waits for home; "no", he said no, or home did.
+// Whether to offer a key made on this computer: "offer"; "sent", one waits for home; "no", he said no.
 const MOVE = "cain-answers-move";
 const OLD = "cain-answers-old"; // the device the new one took the place of. "kept <id>": he keeps both
 const OLD_FLOOR = "cain-calendar-floor";
@@ -398,9 +398,9 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       if (held.current !== was) return;
       hold(s);
       if (todo === "drop") {
-        // Only a no ends the offer: home's, or his in another tab.
+        // Only his no ends the offer. Once its card was up here, home refuses for nothing else.
         const line = `The new key wasn't added, so nothing changed.${word?.why ? ` Home says: ${word.why.replace(/\.$/, "")}.` : word ? "" : " No word of it came from home."}`;
-        mark(word?.state === "refused" || marked() === "no" ? "no" : alone ? null : "offer");
+        mark((word?.state === "refused" && ownSeen === was.next?.id) || marked() === "no" ? "no" : alone ? null : "offer");
         if (alone) return setError(line);
         setTold({ line, again: true, had: flags.had });
       }
