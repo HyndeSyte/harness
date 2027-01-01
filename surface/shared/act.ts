@@ -4,20 +4,20 @@
 // What always holds:
 // - It goes only inside the sealed words of an ordinary message (talk.ts), padded to one length, with fixed words beside
 //   it: the host can't tell which thing it was, nor what he did.
-// - `shown` is a digest of the whole thing as the page had it. A thing that has changed since is left as it is.
+// - `shown` is a digest of the whole thing as home sent it, also of what an older page left out. A thing that has changed since is left as it is.
 // - It changes the one thing it names. It never spends, books, writes to anyone or deletes.
 // - An ended thing takes only `back` and `undo`. `step` ends nothing: he did his part, and what comes next is Cain's.
 // - What goes to Cain leaves nothing of its old state behind: nobody it waited on, and after a step or a pick nothing
 //   of what Cain could have done before.
 // - A mark (`shows`) stands for the words it was set over. A step keeps those, with ours around them or ours alone, so a
-//   mark that can be true of the thing is set again with it. Every other act that changes words leaves the mark off.
+//   mark that can be true of the thing is set again with it, and so does giving Cain the step that is on. Every other act that changes words leaves it off.
 // - A thing put off or parked can be stepped, picked and taken, and stays put off: only `back` brings it back, or its day.
 // - Its shape is its own, never a calendar tap's (tap.ts): neither can be read as the other.
 // - The host may read only ACT_SAID of how it ended, which names neither. The fuller words (ACT_WHY) are the page's own.
 import { signWithDevice } from "./answer";
 import { canonical, hex, isPlainObject } from "./canonical";
 import { dayNumber, isDay } from "./sealed";
-import { markFits, NEXT_MAX, type Thing } from "./life";
+import { markFits, NEXT_MAX, saysSame, type Step, type Thing, whoOf } from "./life";
 import { isText } from "./plain";
 import { shownOf } from "./tap";
 
@@ -102,21 +102,42 @@ const afterStep = (did: string) => { const w = AFTER + did; return isText(w, NEX
 /** Still the words a step he did left: nobody has written what comes next. */
 export const unwritten = (next: unknown) => typeof next === "string" && (next === STEP_NEXT || next.startsWith(AFTER));
 
+/**
+ * His track once he did the step that is on: that one done today, and the one written after it on. The order is the
+ * track's own, so nothing is guessed; whose move it is then, Cain still says. Undefined, and nothing moves, with no track,
+ * or when what he tapped under (`did`) says anything else: that may be a part of it.
+ */
+function afterDone(steps: Thing["steps"], did: string, today: string): Step[] | undefined {
+  const i = Array.isArray(steps) ? steps.findIndex((x) => x?.s === "now") : -1;
+  if (i < 0 || !saysSame(did, steps![i].t)) return undefined;
+  return steps!.map((x, n) => (n === i ? { ...x, s: "done", on: today } : n === i + 1 ? { ...x, s: "now" } : x));
+}
+
 // What the act changes: the fields to set, null for one that goes. `t` has no mark that isn't in force. `today` is the day
 // in the list's time zone. An undo is not judged here: only the record keeper knows what the thing was before. No fields:
 // nothing to write, Cain only hears of it.
-export type ActSet = { [F in "who" | "whom" | "can" | "when" | "back" | "next" | "mine" | "choice" | "end" | "ended" | "shows"]?: string | null };
+export type ActSet = { [F in "who" | "whom" | "can" | "when" | "back" | "next" | "mine" | "choice" | "end" | "ended" | "shows"]?: string | null } & { steps?: Step[] };
 const CAINS = { who: "cain", whom: null } as const; // a thing that waits on nobody now
+// The mark over words the act leaves as true as they were: his own with ours around them, or a step with another `who`.
+const marked = (t: Thing): ActSet => (markFits(t) ? { shows: t.shows } : {});
+// The track of a thing that goes to Cain with `next`. Where its step would still say it is another's (whoOf), it is his too.
+const given = (t: Thing, next = t.next): ActSet => (whoOf({ ...t, who: "cain", next }) === "cain" ? {} : { steps: t.steps!.map((x) => (x.s === "now" ? { ...x, who: "cain" } : x)) });
 export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: string): { no: ActNo } | { set: ActSet } {
   if (a.act === "back") return t.end === undefined && t.back === undefined && t.when !== "later" && t.when !== "parked" ? { no: "open" } : { set: { end: null, ended: null, back: null, when: "now" } };
   if (t.end !== undefined) return { no: "ended" };
+  const who = whoOf(t);
   if (a.act === "done" || a.act === "gone") return { set: { end: a.act } };
   if (a.act === "step") {
-    if (t.who === "cain") return { no: "his" };
+    if (who === "cain") return { no: "his" };
     if (t.choice) return { no: "choose" };
-    return t.who !== "me" || t.next === undefined || unwritten(t.next) ? { no: "step" } : { set: { ...CAINS, next: afterStep(t.next), mine: null, can: null, ...(markFits(t) ? { shows: t.shows } : {}) } };
+    if (who !== "me" || t.next === undefined || unwritten(t.next)) return { no: "step" };
+    const steps = afterDone(t.steps, t.next, today);
+    return { set: { ...CAINS, next: afterStep(t.next), mine: null, can: null, ...(steps && { steps }), ...marked(t) } };
   }
-  if (a.act === "take") return t.who === "cain" ? { no: "his" } : t.can === undefined ? { no: "cant" } : { set: CAINS };
+  if (a.act === "take") {
+    const track = given(t);
+    return who === "cain" ? { no: "his" } : t.can === undefined ? { no: "cant" } : { set: { ...CAINS, ...track, ...(track.steps && marked(t)) } };
+  }
   if (a.act === "later") {
     const day = a.day ?? "";
     if (!isDay(day) || day < today) return { no: "past" };
@@ -126,7 +147,7 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (a.act !== "pick" || !t.choice) return { no: "option" };
   if (a.pick === "none") return { set: {} };
   const o = t.choice.opts[Number(a.pick)];
-  return o ? { set: { ...CAINS, next: o.t, choice: null, mine: null, can: null } } : { no: "option" };
+  return o ? { set: { ...CAINS, ...given(t, o.t), next: o.t, choice: null, mine: null, can: null } } : { no: "option" };
 }
 
 // How it ended, as the host may read it. A tap with no word yet is still on its way (ACT_SENDING, then ACT_TRYING).
