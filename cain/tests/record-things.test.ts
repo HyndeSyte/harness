@@ -247,7 +247,7 @@ describe("the thing op", () => {
     expect(kept(run([add("P50"), set("P50", { ...GOOD, shows: "all" })])).P50.shows).toBe("all");
     const why = (o: object) => { const out = run([{ op: "thing", item: "P11", set: { shows: "all" }, ...o }]); return [out.state, out.reason]; };
     expect(why({ over: { t: "x", zebra: "x" } })).toEqual(["rejected", "thing P11: field 2 of over isn't one a thing has"]);
-    for (const o of [{ over: "x" }, { over: null }, { over: ["x"] }, { set: { t: "x" }, over: { t: "x" } }]) expect(why(o)).toEqual(["rejected", "thing P11: over is the thing's words as read, and goes with shows in set"]);
+    for (const o of [{ over: "x" }, { over: null }, { over: ["x"] }, { set: { t: "x" }, over: { t: "x" } }]) expect(why(o)).toEqual(["rejected", "thing P11: over is the thing's words as read, and goes with shows or steps in set"]);
   });
   test("a mark stands only for the words it was set over, and the outcome names what has none", () => {
     const choice = { q: "Now?", opts: [{ t: "Yes" }, { t: "No" }] };

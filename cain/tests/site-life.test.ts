@@ -317,11 +317,12 @@ test("a bad thing stays home, counted, and its place and field are said once to 
 
 test("a thing whose step says another has the move goes up with the step's word, and Cain hears which", async () => {
   const steps = [{ t: "Ask the maker", s: "done" }, { t: "Await zebra paint", s: "now", who: "wait" }, { t: "Hang it", s: "later" }];
-  const x = await setup(file([thing(1), thing(2, "Zebra gate", { steps, next: "Await zebra paint" }), thing(3, "Zebra barn", { steps, next: "Ring them" })])), d = await x.add(A);
+  const x = await setup(file([thing(1), thing(2, "Zebra gate", { steps, next: "Await zebra paint" }), thing(3, "Zebra barn", { steps, next: "Ring them" }), thing(4, "Zebra shed", { steps, next: "Ask the maker" })])), d = await x.add(A);
   for (let i = 0; i < 3; i++) await x.look(x.life, 60 * MIN);
   const got = await x.open(d);
-  expect([got.things.map((t) => t.who), got.more]).toEqual([["me", "wait", "me"], 0]);
-  expect(x.told).toEqual([expect.stringMatching(/^Whose move it is goes by .*1 at odds with its own step: things\[1\]: who: me, and its step that is on says wait\)\. Put that right/)]);
+  expect([got.things.map((t) => t.who), got.more]).toEqual([["me", "wait", "me", "wait"], 0]);
+  expect(got.things[3]!.next).toBeUndefined();
+  expect(x.told).toEqual([expect.stringMatching(/^Whose move it is goes by .*2 at odds with its own step: things\[1\]: who: me, and its step that is on says wait; things\[3\]: who: me, and its step that is on says wait, next: a step already done\)\. Put that right/)]);
   expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l))).toEqual([]);
 });
 

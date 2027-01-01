@@ -2028,11 +2028,12 @@ its own. What always holds:
   left out there and counted in `more`.
 - A big thing may carry its track (`steps`): three to seven in order, those done, the one now, those later. A track that
   isn't sound, at home or by the page's own rules, is left out alone and its thing stays. What a page left out of a thing it
-  still has as it came (`asItCame`), to sign his taps over. Whose move the thing is, the step that is on says, unless the thing's next step is another one
-  (`whoOf`): home sends it that way, and names one that says otherwise to whoever writes the list. When it is his and no
+  still has as it came (`asItCame`), to sign his taps over. Whose move the thing is, the step that is on says, unless the thing's next step is another one,
+  still to do (`whoOf`): home sends it that way, and names one that says otherwise to whoever writes the list. When it is his and no
   next step is written, home sends that step's words as `next`, so he can say he did it. The record itself stays as it was.
   Its buttons are drawn under the step that is on, so what ends all of it always stands apart under "The whole thing", whoever has it, and no row says Done of it.
-- A list too long leaves the least pressing home, counted (`fitLife`): what has ended, then put away, then the farthest off.
+- A list too long leaves the least pressing home, counted (`fitLife`): what has ended, then put away, then the farthest off. Its
+  tracks go before any thing does: their notes first, then whole ones, in that same order.
 - Text may hold money and days. A link, an email address or a hidden character is refused. A street address isn't
   something a check can tell from other words, so whoever writes a thing leaves it out.
 - `shows` is the writer's mark for what may be seen while the page is locked: `all` says no amount of money is anywhere in

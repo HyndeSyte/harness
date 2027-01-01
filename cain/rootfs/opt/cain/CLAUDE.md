@@ -1141,6 +1141,9 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      `next` true to its `now`: with `next` in its own words, his site goes by the step's `who`, not the thing's.
      When the `now` step is his, `next` is that step's own words, copied: only then does his tap on his site mark it done and
      the one after it `now`, and his page says it once. More about it ("to come and look") goes in the step's `note`.
+     When his tap leaves every step `done`, check what ends the thing: end it, or add the step that is missing and set it `now`.
+     Never set a `done` step back to `now`. Changing a track it has, send it as you read it too, `"over": {"steps": [...]}`: if his
+     tap moved it since, nothing lands, so read it again.
      Leave `mine` out unless it is something else he owes. Give another `next` only when it is truly a smaller part of
      the step; the track is yours to move then.
      `shows` is your mark for what he may see while his page is locked: `all` when no amount of money is anywhere in

@@ -28,6 +28,7 @@ import { type Outcome } from "../record/core";
 import { asShown, SITE, siteSummary, takenName } from "../record/site";
 import { readLife, thingHash } from "../record/things";
 import { type Act, ACT_SAID, type ActSaid, actShown, UNDO_DAYS } from "../surface/shared/act";
+import { lighter } from "../surface/shared/life";
 import { canonical } from "../surface/shared/canonical";
 import { writeSynced } from "./auth";
 import { keyOf } from "./life";
@@ -198,7 +199,8 @@ export class SiteActs {
       const was = this.load()[t.undoes!];
       return was?.did && was.k === t.k && this.d.now() - was.at <= UNDO_DAYS * 86_400_000 ? { op: { ...op, undoes: was.did } } : { end: "not" };
     }
-    if ((await actShown(shown)) !== t.shown) return { end: "changed" };
+    // He may have had it with less of its track (lighter), and never with another: every other field is still compared.
+    if (!(await Promise.all([shown, ...lighter(shown)].map(actShown))).includes(t.shown)) return { end: "changed" };
     return { op: { ...op, ...(t.day ? { day: t.day } : {}), ...(t.pick ? { pick: t.pick } : {}) } };
   }
 

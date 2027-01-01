@@ -197,16 +197,24 @@ function thingProblem(t: unknown, last: string): string | null {
   const c = t.choice === undefined ? null : choiceProblem(t.choice as Record<string, unknown>);
   return c ? `choice.${c}` : stepsProblem(t.steps, last) ?? markProblem(knownThing(t), THING.shows);
 }
-const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/['\u2018\u2019]/g, "").replace(/[\p{P}\s]+/gu, " ").trim();
-/** Whether two lines say the same, word for word: only case and punctuation may differ. Two with no word don't. */
+// Signs that belong to a number stay: one between two figures (1.5, 4,000, 10:30), a percent, and a minus.
+const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/\p{P}/gu, (c, at: number, all: string) => {
+  const figure = (x = "") => /\d/.test(x), before = all[at - 1], ofNumber = figure(all[at + 1]) && (figure(before) || (c === "-" && !before?.trim()));
+  return ofNumber || /[%\u2030]/.test(c) ? c : /['\u2018\u2019]/.test(c) ? "" : " ";
+}).replace(/\s+/g, " ").trim();
+/** Whether two lines say the same, word for word: only case, and punctuation that is no part of a number, may differ. Two with no word don't. */
 export const saysSame = (a: string | undefined, b: string | undefined): boolean => bare(a) !== "" && bare(a) === bare(b);
 const stepOn = (t: Pick<Thing, "steps" | "end">) => (t.end === undefined && Array.isArray(t.steps) ? t.steps.find((s) => s?.s === "now") : undefined);
-/** Whose move a thing is. The step that is on says so, unless the thing's next step is another one: then the thing does. */
+// A next step that is one of those already done is an old one, and says nothing of whose move it is.
+const oldNext = (t: Pick<Thing, "next" | "steps" | "end">) => { const on = stepOn(t); return on !== undefined && !saysSame(t.next, on.t) && t.steps!.some((s) => s.s === "done" && saysSame(t.next, s.t)); };
+/** Whose move a thing is. The step that is on says so, unless the thing's next step is another one, still to do: then the thing does. */
 export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end">): Thing["who"] {
   const on = stepOn(t);
-  return on?.who && (t.next === undefined || saysSame(t.next, on.t)) ? on.who : t.who;
+  return on?.who && (t.next === undefined || saysSame(t.next, on.t) || oldNext(t)) ? on.who : t.who;
 }
 const trackless = (t: unknown): unknown => pick(t, THING_FIELDS.filter((f) => f !== "steps"));
+/** A thing with less of its track, as a page may have it: without the notes (fitLife), and without the track, which an older page doesn't know. */
+export const lighter = ({ steps, ...rest }: Thing): Thing[] => (steps ? [{ ...rest, steps: steps.map(({ note: _, ...s }) => s) }, rest] : []);
 const knownDuty = (d: unknown) => pick(d, Object.keys(DUTY));
 const dutyProblem = (d: unknown) => fieldsProblem(d, DUTY, ["a", "t", "how"]) ?? markProblem(knownDuty(d), DUTY.shows);
 
@@ -275,7 +283,8 @@ function neatThing(v: unknown): unknown {
 // is counted in `more`. `left` says which and why, by place and field, for the sender's log. Nothing is ever cut short: half
 // a sum or half a sentence would say something the record doesn't.
 // A thing whose step says another has the move than it does goes with the step's word (whoOf), so no screen has two of them,
-// and `odd` names it for whoever writes the list. That is no fault: nothing is left out for it.
+// and `odd` names it for whoever writes the list. That is no fault: nothing is left out for it. So does a next step that is
+// one already done, which counts as none. One in its own words is no step of the track: the thing says whose that is.
 // Where the move is his and no next step is written, the step that is on is it: without one he could only end the whole.
 export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] } {
   const left: string[] = [], odd: string[] = [];
@@ -297,9 +306,11 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
     if (p) { left.push(`things[${i}]: ${p}`); continue; }
     for (const why of [track, mark]) if (why) left.push(`things[${i}]: ${why}`);
     keys.add(t.k);
-    const who = whoOf(t), on = who === "me" && t.next === undefined ? stepOn(t) : undefined, { whom, ...rest } = on ? { ...t, next: on.t } : t;
-    if (who !== t.who) odd.push(`things[${i}]: who: ${t.who}, and its step that is on says ${who}`);
-    things.push(who === t.who && !on ? t : { ...rest, who });
+    const who = whoOf(t), old = oldNext(t), next = old || t.next === undefined ? (who === "me" ? stepOn(t)?.t : undefined) : t.next;
+    const says = [who !== t.who && `who: ${t.who}, and its step that is on says ${who}`, old && "next: a step already done"].filter(Boolean);
+    if (says.length) odd.push(`things[${i}]: ${says.join(", ")}`);
+    const { whom, next: _, ...rest } = t;
+    things.push(who === t.who && next === t.next ? t : { ...rest, who, ...(next !== undefined && { next }), ...(who === t.who && whom !== undefined && { whom }) });
   }
   const duties: Duty[] = [];
   for (const [i, raw] of d.duties.entries()) {
@@ -312,20 +323,28 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
 }
 const addMore = (more: number, n: number) => (Number.isSafeInteger(more) && more >= 0 ? Math.min(LIFE_MORE_MAX, more + n) : more);
 
-// What stays home first when the list is too long: what has ended, the oldest first, then by when it is for, the farthest
+// What stays home first when the list is too long: the tracks' notes, then whole tracks, then things, each from the least
+// pressing up. Of more things than a list may hold, the least pressing go before any of that. Least pressing is what has ended, the oldest first, then by when it is for, the farthest
 // first, and at one `when` those with no last day before those with one.
 const LEAST = ["parked", "none", "later", "month", "week", "now"];
 const press = (t: Thing) => (t.ended ? `0 ${t.ended}` : `1 ${LEAST.indexOf(t.when)} ${t.by ? 99_999_999 - Number(t.by.replaceAll("-", "")) : "0"}`);
 export function fitLife(d: Life): Life {
-  const byLeast = d.things.map((t, i) => ({ i, p: press(t), n: bodyBytes(knownThing(t)).length + 1 })).sort((a, b) => (a.p < b.p ? -1 : a.p > b.p ? 1 : b.i - a.i));
-  let size = bodyBytes(known(d)).length;
-  const out = new Set<number>(), longer = () => String(addMore(d.more, out.size)).length - String(d.more).length; // the count itself grows
-  for (const { i, n } of byLeast) {
-    if (d.things.length - out.size <= THINGS_MAX && size + longer() <= LIFE_BYTES_MAX) break;
-    out.add(i);
-    size -= n;
+  const byLeast = d.things.map((t, i) => ({ i, p: press(t) })).sort((a, b) => (a.p < b.p ? -1 : a.p > b.p ? 1 : b.i - a.i)).map((x) => x.i);
+  const things: (Thing | undefined)[] = [...d.things], bytes = (t?: Thing) => (t ? bodyBytes(knownThing(t)).length + 1 : 0);
+  let size = bodyBytes(known(d)).length, gone = 0;
+  const fits = () => size + String(addMore(d.more, gone)).length - String(d.more).length <= LIFE_BYTES_MAX; // the count itself grows
+  const put = (i: number, t?: Thing) => { size += bytes(t) - bytes(things[i]); things[i] = t; if (!t) gone++; };
+  for (const i of byLeast.slice(0, Math.max(0, things.length - THINGS_MAX))) put(i);
+  for (const n of [0, 1]) for (const i of byLeast) {
+    if (fits()) break;
+    const less = lighter(d.things[i]!)[n];
+    if (less && things[i]) put(i, less);
   }
-  return out.size ? { ...d, things: d.things.filter((_, i) => !out.has(i)), more: addMore(d.more, out.size) } : d;
+  for (const i of byLeast) {
+    if (fits()) break;
+    if (things[i]) put(i);
+  }
+  return things.some((t, i) => t !== d.things[i]) ? { ...d, things: things.filter((t) => t !== undefined), more: addMore(d.more, gone) } : d;
 }
 
 // The words that may grow. One this page doesn't know yet, in the shape of a word, is a newer home's, no fault.
