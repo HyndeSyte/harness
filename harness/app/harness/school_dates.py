@@ -108,8 +108,7 @@ _HEAD = {"added": "From school mail, now on Family",
          "unsure": "Not confirmed on Family, so don't count on it",
          "passed": "Its day went by and I never saw it on Family",
          "stuck": "Couldn't take this off Family; it may still be there",
-         "unchecked": "Its day went by while Family couldn't be read, so don't count on it",
-         "device": "Not put on Family, because the device you tapped on was removed or paused"}
+         "unchecked": "Its day went by while Family couldn't be read, so don't count on it"}
 
 
 def proof(raw: bytes) -> str:
@@ -817,17 +816,34 @@ class SchoolDates:
         if got == "ask":                                          # back to a card, by _plan
             self._set(key, state="fam_new", told="", wrote_at="", told_batch="")
             return
+        if got == "device":
+            self._back(row)
+            return
         if got == "unsure" and now - datetime.fromisoformat(row["wrote_at"]) < mail_dates.RETRY_FOR:
             return
-        after = {"done": DONE[state], "there": "known", "device": "skipped"}.get(
+        after = {"done": DONE[state], "there": "known"}.get(
             got, "fam_live" if state == "fam_add" else "fam_theirs")
         if state == "fam_undo" and got == "unsure":             # still live, for a later Undo
             after, got = "fam_live", "stuck"
         self._set(key, state=after, told=row["told"] if got == "done" else "school_" + got if got in _HEAD else "")
 
+    def _back(self, row: dict) -> None:
+        """His Apply came from a device removed or paused since: what it hasn't put on yet is asked again, on one card."""
+        batch, rows = row["told_batch"], self._rows("told_batch=? AND state='fam_add'", row["told_batch"])
+        if not rows:                                              # back already, with another of its dates
+            return
+        with self.ledger.tx() as db:
+            for r in rows:
+                self._set(r["key"], db, state="fam_ask", told="", wrote_at="")
+            self.md._post_card({"key": batch}, "<b>From school mail, for the Family calendar?</b>\n"
+                               + "\n".join(map(self._line, rows)) + "\nThe email says it's from: "
+                               f"{render.escape(row['sender'])}\n{site_guard.BACK} Leave it puts it on no calendar.",
+                               _ASK, db)
+
     def _step(self, row: dict) -> str:
-        """Put on or taken off, read before and after: "done", "there" (already), "theirs" (edited), "unsure", or "ask"
-        when one no tap approved may no longer go on by itself (the option, the sender's trust, or a conflict)."""
+        """Put on or taken off, read before and after: "done", "there" (already), "theirs" (edited), "unsure", "ask"
+        when one no tap approved may no longer go on by itself (the option, the sender's trust, or a conflict), or
+        "device" when his tap's device may not write any more."""
         # One address each, so a lost answer makes no second event.
         uid, day = "hm-" + row["key"], date.fromisoformat(row["day"])
         start = self.md._start_at(row, day)

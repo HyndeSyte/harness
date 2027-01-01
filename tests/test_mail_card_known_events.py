@@ -431,6 +431,29 @@ def test_an_apply_that_cant_be_checked_for_an_hour_goes_back_to_its_card_once(m)
     assert "Appt: Bake sale" not in family_titles(m)
 
 
+def test_his_words_in_discord_count_as_his_whatever_device_tapped_before(m):
+    """He taps Apply on his site, the calendars can't be read and the card comes back; that device is taken off. His
+    "Add it" in Discord is no device's: it's done."""
+    key = found(m, what="Bake sale")
+    card_out(m)
+    with m.ledger.tx() as db:                          # that tap, from a device nothing is known of any more
+        db.execute("UPDATE mail_dates SET state='to_family' WHERE key=?", (key,))
+        db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE kind='mail_dates_family'",
+                   (iso(m.ledger.now()), 2 ** 52 + 5))
+    real = m.client.items_between
+    m.client.items_between = lambda *a, **k: None
+    m.c.tick()
+    m.clock.t += timedelta(minutes=61)
+    m.c.tick()
+    m.c.outbox.flush()
+    assert state(m, key) == "ask"
+    m.client.items_between = real
+    out = he_replies(m, mail_cards(m)[-1], "Add it")
+    assert out["status"] == "ok", out
+    m.c.tick()
+    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) == "family"
+
+
 # -- 4. checked again when it's applied ----------------------------------------------------------------
 
 def test_add_it_on_a_card_whose_event_is_now_on_his_calendars_adds_nothing(m):

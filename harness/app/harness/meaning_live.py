@@ -54,7 +54,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import choices, drive_cards, family_rules, ical, meaning, places, render
+from . import choices, drive_cards, family_rules, ical, meaning, places, render, site_guard
 from .family_gmail import DROP_TITLE, PICK_TITLE, Want, _is_real, _key
 from .ledger import Ledger, iso
 
@@ -65,6 +65,7 @@ SOURCE_CAIN = "dane-via-cain"
 ASK_AHEAD = timedelta(days=14)
 URGENT = timedelta(hours=48)
 MAX_OPEN = 3
+TAKEN = "meaning_site:"                 # + a question: his answer from his site, not used yet (_taken)
 BATCH_FROM = time(7, 0)                 # the day's batch of questions, not before breakfast
 MIN_TTL_S = 3600
 MAX_TTL_S = 14 * 24 * 3600
@@ -410,6 +411,7 @@ class MeaningLive:
         """From the judgments alone, with no model: the same judgment and the same Family give
         the same wants. The usual skips first (his copies, holds, his own name). school: the
         school's street address the school runs drive to, for an event at school with no other."""
+        self._taken()
         evs = meaning.events_of(items, self.tz, self.name_fn())
         examples = {e.id: e for e in meaning.active_examples(self.ledger)}
         answers = self._answers()
@@ -610,30 +612,57 @@ class MeaningLive:
                 self.shadow.poke()
         return eid
 
+    def _learn(self, q, code: str) -> None:
+        """His answer about one occurrence, kept for the kind: what it means next time."""
+        f = json.loads(q["features"])
+        if q["each"]:
+            return
+        if code == "no":
+            self._example(f, "answer", [])
+        elif q["ask"] == "presence":
+            self._example(f, "answer", ["presence"], scope="part" if code == "part" else "")
+        else:
+            self._example(f, "answer", [q["ask"]], place=f.get("place", "none"))
+
+    def _taken(self) -> None:
+        """Right before his calendar is filled in from his answers: each new one from his site whose device still stands
+        counts from now on; one whose device was removed or paused since is taken back, and its question comes again."""
+        for m in self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE ?", (TAKEN + "%",)).fetchall():
+            qid, code = m["key"][len(TAKEN):], m["value"]
+            q = self.ledger.db.execute("SELECT * FROM meaning_questions WHERE id=?", (qid,)).fetchone()
+            no = q is not None and site_guard.why_button(self.ledger, "meaning_answer", f"{qid}:{code}")
+            if q is not None and not no:
+                self._learn(q, code)
+            with self.ledger.tx() as db:
+                db.execute("DELETE FROM meta WHERE key=?", (m["key"],))
+                if no:
+                    db.execute("DELETE FROM meaning_questions WHERE id=?", (qid,))
+                    self.ledger.event("meaning_answer_device", {"question": qid}, db=db)
+                    if self.chat_id is not None:
+                        self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                            f"Your answer about {render.escape(q['said'])} wasn't used: the device you tapped on was "
+                            "removed or paused. I'll ask you once more here."))
+
     def _answer(self, qid: str, code: str) -> str:
         q = self.ledger.db.execute("SELECT * FROM meaning_questions WHERE id=?", (qid,)).fetchone()
         if q is None or q["state"] != "open":
             return "That question is closed. Nothing changed."
         now = iso(self.ledger.now())
-        f = json.loads(q["features"])
         said = render.escape(q["said"])
         with self.ledger.tx() as db:
             db.execute("UPDATE meaning_questions SET state=?, answer=?, updated_at=? WHERE id=?",
                        ("answered" if code != "depends" else "depends", code, now, qid))
+            site = code != "depends" and site_guard.from_site(self.ledger, "meaning_answer", f"{qid}:{code}")
+            if site:                       # from his site: its device is asked about once more before first use (_taken)
+                self.ledger.set_meta(f"{TAKEN}{qid}", code, db)
             if code == "depends":
                 db.execute("INSERT INTO meaning_kinds(kind_key, ask_each_time, updated_at)"
                            " VALUES(?,1,?) ON CONFLICT(kind_key) DO UPDATE SET ask_each_time=1,"
                            " updated_at=excluded.updated_at", (q["kind_key"], now))
         if code == "depends":
             return f"Got it. I'll ask about each {said} as it comes up."
-        if not q["each"]:
-            # His answer about one occurrence, kept for the kind: what it means next time.
-            if code == "no":
-                self._example(f, "answer", [])
-            elif q["ask"] == "presence":
-                self._example(f, "answer", ["presence"], scope="part" if code == "part" else "")
-            else:
-                self._example(f, "answer", [q["ask"]], place=f.get("place", "none"))
+        if not site:
+            self._learn(q, code)
         # What will happen, never a calendar that's already so: the block follows at the next read.
         return {"yes": f"Thanks. I'll put {said} on your calendar as yours.",
                 "all": f"Thanks. I'll put {said} on your calendar as yours.",

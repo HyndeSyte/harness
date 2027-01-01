@@ -11,7 +11,7 @@ from datetime import date, datetime
 
 import pytest
 
-from harness import choices, mail_dates, mail_gate, school_dates
+from harness import choices, mail_dates, mail_gate, school_dates, site_guard
 from harness.mail_dates import MailDates, Mailbox
 from harness.engines import EngineError
 from harness.school_dates import listed
@@ -114,7 +114,7 @@ def s(g, tmp_path):
                      mailbox=lambda a, p: Mailbox(a, p, connect=lambda: g.inbox), family=g.fa.client,
                      data_dir=str(g.data), check_fn=lambda: g.second)
     g.md.bind(1)
-    g.md.to_family = lambda title, day, start: True
+    g.md.to_family = lambda title, day, start, *_: True
     options(g)
     g.icloud.events.clear()
     return g
@@ -961,7 +961,7 @@ def test_r2_7_the_days_cap_counts_writes_after_his_midnight_in_a_zone_ahead_of_u
     assert len(family(s)) == 15 and any("more than I add" in t for t, _ in told(s))
 
 
-def test_apply_from_a_device_taken_off_his_site_since_puts_nothing_on_family_and_says_so(s):
+def test_apply_from_a_device_taken_off_his_site_since_puts_nothing_on_family_and_its_card_comes_back(s):
     get(s, "Oak School news", "Art show Nov 9. Play Nov 10.", item("Art show", "2026-11-09"), item("Play", "2026-11-10"),
         frm="m.reed@oak.example")
     only_a_card(s)
@@ -971,4 +971,10 @@ def test_apply_from_a_device_taken_off_his_site_since_puts_nothing_on_family_and
     s.md.on_choice = choose                     # the tap came from his site, from a device nothing is known of any more
     tap(s, "Apply")
     assert family(s) == []
-    assert any("Not put on Family, because the device you tapped on was removed or paused" in text for text, _ in told(s))
+    [(text, buttons)] = told(s)                 # one card for both, told once
+    assert site_guard.BACK in text and "Art show" in text and "Play" in text and buttons == ["Apply", "Leave it"]
+    s.md.on_choice = lambda kind, target: (took(kind, target), s.ledger.db.execute(
+        "UPDATE choices SET consumed_at=?, consumed_update_id=7 WHERE kind=? AND target=? AND consumed_at IS NULL",
+        (s.ledger.now().isoformat(), kind, target)))[0]
+    tap(s, "Apply")                             # his tap in Discord
+    assert len(family(s)) == 2 and any("now on Family" in text for text, _ in told(s))
