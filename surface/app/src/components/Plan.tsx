@@ -5,7 +5,7 @@ import { Platform, StyleSheet, View } from "react-native";
 import Svg, { Path, Rect } from "react-native-svg";
 import { monthShort, weekday } from "../calendar";
 import { useLook } from "../look";
-import { CLOSE, DAWN, hourOf, span, type PlanDay, type WeekAhead } from "../plan";
+import { CLOSE, DAWN, span, type PlanDay, type WeekAhead } from "../plan";
 import { Press } from "./Press";
 import { Say } from "./Say";
 
@@ -37,8 +37,8 @@ export function WeekPlaces({ week, loose, width, shown, onDay }: { week: readonl
           </Say>
         ))}
       </View>
-      {week.map(({ day, busy, slots }) => {
-        const [a, z] = [hourOf(day, DAWN), hourOf(day, CLOSE)];
+      {week.map(({ day, busy, slots, view }) => {
+        const [a, z] = view;
         const x = (ms: number) => ((Math.min(Math.max(ms, a), z) - a) / (z - a)) * w;
         const box = (from: number, to: number) => ({ x: x(from), y: 3, width: Math.max(0, x(to) - x(from) - 1), height: TALL - 6 });
         const said = slots.length ? slots.map((s) => `${span(s)}${s.why ? " might work" : ""}`).join(", ") : "no place that long";

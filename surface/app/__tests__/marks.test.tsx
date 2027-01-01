@@ -320,7 +320,7 @@ test("a locked row has no line that says it is locked: each list page says it on
     await show(page, path, id);
     unfold();
     expect([path, screen.queryAllByTestId("unlock").length]).toEqual([path, 1]);
-    expect([path, given().match(/Open it for the rest|(rest|this|these) (is|are) locked/g)?.length]).toEqual([path, 1]);
+    expect([path, given().match(/Open it for the rest|(rest|this|these|things?) (is|are) locked/g)?.length]).toEqual([path, 1]);
     await open();
     expect([path, has("unlock")]).toEqual([path, false]);
   }
@@ -369,7 +369,7 @@ test("what is seen of each mark, in words he can act on", async () => {
   expect(has("locked-sums")).toBe(false);
 });
 
-test("a decision not marked for it still has its last safe day on Today, first, shut and open", async () => {
+test("a decision not marked for it is still first on Today by its last safe day, and that day is said only once it is open", async () => {
   mockBoard = boardOf([]);
   for (const mark of ["none", "name"])
     for (const by of [undefined, "2027-03-01", "2027-01-06"]) {
@@ -379,13 +379,14 @@ test("a decision not marked for it still has its last safe day on Today, first, 
         await act(async () => void (await go()));
         await show(<Today />, "/");
         const rows = screen.getAllByTestId(/^need-thing-[a-z-]+$/).map((e) => e.textContent);
-        expect([mark, by, rows.length, rows[0]]).toEqual([mark, by, 2, expect.stringContaining(go === shut ? "Today" : "Decide by today")]);
+        expect([mark, by, rows.length, rows[0]]).toEqual([mark, by, 2, go === shut ? expect.not.stringMatching(/today|January|March/i) : expect.stringContaining("Decide by today")]);
+        expect(screen.getAllByTestId(/^need-thing-[a-z-]+$/)[0].getAttribute("data-testid")).toBe(`need-thing-${t.k}`);
         expect(near(given(), SECRET)).toBeUndefined();
       }
       act(shut);
     }
 });
-test("the last safe day of a choice is the day said, sorted and counted by on every page, shut and open", async () => {
+test("the last safe day of a choice is the day said, sorted and counted by on every page, and what is locked has no day on any", async () => {
   mockBoard = boardOf([]);
   const [SAFE, DUE] = ["Decide by tomorrow", { undefined: "", "2027-03-01": "Due March 1", "2027-01-04": "Was guessed for yesterday" }];
   for (const a of ["money", "home"] as const)
@@ -398,24 +399,23 @@ test("the last safe day of a choice is the day said, sorted and counted by on ev
           const at = [a, mark, by, go === shut ? "shut" : "open"];
           await act(async () => void (await go()));
           await show(<Today />, "/");
-          if (a === "home") expect([at, screen.getAllByTestId(/^need-thing-/).map((e) => [/tomorrow/i.test(e.textContent!), /Decide by/.test(e.textContent!)])]).toEqual([at, [[true, go !== shut || mark === "all"], [false, false]]]);
+          if (a === "home") expect([at, screen.getAllByTestId(/^need-thing-/).map((e) => [/tomorrow/i.test(e.textContent!), /Decide by/.test(e.textContent!)])]).toEqual([at, [[go !== shut || mark === "all", go !== shut || mark === "all"], [false, false]]]);
           else expect([at, has("need-private-money")]).toEqual([at, true]);
-          // What is short has only its day on these.
           const whole = go !== shut || mark === "all";
-          const plain = /^(?!.*decide by).*tomorrow/i;
+          const dayless = expect.not.stringMatching(/tomorrow|March|guessed/i);
           await show(<Load />, "/load");
-          expect([at, text(`lane-${a}`).replace(/\u00a0/g, " ")]).toEqual([at, expect.stringMatching(whole ? /decide by tomorrow/i : plain)]);
+          expect([at, text(`lane-${a}`).replace(/\u00a0/g, " ")]).toEqual([at, whole ? expect.stringMatching(/decide by tomorrow/i) : dayless]);
           await show(<Plan />, "/plan");
-          expect([at, text("last-0")]).toEqual([at, whole ? expect.stringMatching(/tomorrow.*To decide|To decide.*tomorrow/i) : expect.stringMatching(/^(?!.*(Decide|choose)).*tomorrow$/i)]);
+          expect([at, text("last-0")]).toEqual([at, whole ? expect.stringMatching(/tomorrow.*To decide|To decide.*tomorrow/i) : dayless]);
           await show(<Part />, `/part/${a}`, a);
           // The bill of the 8th is after it, wherever its own day is.
-          const rows = screen.getAllByTestId(/^(thing|choose|dated)-/).map((e) => e.textContent!).filter((s) => /Decide by|Due|Tomorrow/.test(s));
-          expect([at, rows[0], rows.length]).toEqual([at, whole ? expect.stringContaining(SAFE) : expect.stringMatching(plain), 2]);
+          const rows = screen.getAllByTestId(/^(thing|choose|dated)-/).map((e) => e.textContent!).filter((s) => /Decide by|Due/.test(s));
+          expect([at, rows[0], rows.length]).toEqual([at, whole ? expect.stringContaining(SAFE) : dayless, whole ? 2 : 1]);
           if (a === "money") expect([at, has("choose")]).toEqual([at, whole]);
           await show(<Decide />, `/decide/${it.k}`, it.k);
-          expect([at, text("finding-sub").includes([go === shut ? "Tomorrow" : SAFE, DUE[`${by}`]].filter(Boolean).join(". "))]).toEqual([at, !whole]);
+          expect([at, screen.queryByTestId("finding-sub")?.textContent ?? ""]).toEqual([at, whole ? expect.not.stringContaining(SAFE) : dayless]);
           await show(<ThingSheet k={it.k} />, "/", it.k);
-          expect([at, text("thing-sheet")]).toEqual([at, expect.stringContaining((whole ? SAFE : "Tomorrow") + DUE[`${by}`])]);
+          expect([at, text("thing-sheet")]).toEqual([at, whole ? expect.stringContaining(SAFE + DUE[`${by}`]) : dayless]);
         }
         act(shut);
       }

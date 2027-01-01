@@ -15,7 +15,7 @@ const cal = (events: DayEvent[] = [], over: Partial<DaysAhead> = {}): DaysAhead 
 const places = (d: DaysAhead, need = 3, live: Date | null = now) => weekPlaces(d, entries(d), busyOf(d, entries(d)), need, live, now);
 const on = (d: DaysAhead, day: string, need = 3, live: Date | null = now) => places(d, need, live).find((x) => x.day.day === day)!.slots.map((s) => [(s.from - Date.parse(`${day}T05:00:00Z`)) / 3_600_000, (s.to - Date.parse(`${day}T05:00:00Z`)) / 3_600_000, s.why]);
 const [SAT, MON] = ["2027-01-09", "2027-01-11"];
-const known: Doubt = { loose: 0, old: false, more: 0, shut: false, late: false, zone: false };
+const known: Doubt = { loose: 0, hid: 0, old: false, more: 0, shut: false, late: false, zone: false };
 const head = (week: Parameters<typeof placesHead>[0], need: number, doubt: Partial<Doubt> = {}) => placesHead(week, need, { ...known, ...doubt });
 const thing = (t: string, over: Partial<One> = {}): One => ({ k: t, t, a: "farm", who: "me", when: "week", ...over });
 
@@ -148,6 +148,7 @@ describe("where hours could go", () => {
   test("while a regular job has no hours no place is called good or sure, and the headline says what isn't counted", () => {
     const week = places(cal());
     expect(head(week, 3, { loose: 21 })).toEqual({ finding: "Two places look free for three hours, but 21 regular jobs have no hours yet", sub: expect.stringMatching(/^\w+ more might work\.$/) });
+    expect([head(week, 3, { hid: 2 }).finding, isFirm({ ...known, hid: 2 })]).toEqual(["Two places look free for three hours, but a locked thing may be in the way", false]);
     expect(head(places(cal(), 3, null), 3, { loose: 1 })).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^One regular job has no hours yet\. \w+ might work\.$/) });
     // Without his list, or with something locked, it is never more than that either.
     expect([head(week, 3, { loose: null }).finding, head(week, 3, { shut: true }).finding]).toEqual(["Two places look free for three hours, but your regular jobs aren't known yet", "Two places look free for three hours this week"]);
@@ -288,7 +289,7 @@ test("a choice's last safe day counts as the last day here too, gone by or befor
   const list = [thing("Gone", { choice: of("2027-01-05"), by: "2027-01-20" }), thing("Bare", { choice: of("2027-01-06") }), thing("Off", { choice: of("2027-01-10"), back: "2027-01-15" }), thing("After", { choice: of("2027-01-14"), by: "2027-01-12" })];
   const lines = (l: Parameters<typeof misfits>[0]) => misfits(l, [], today, now, () => "").list.map((m) => m.line);
   expect(lines(list)).toEqual(["The last safe day was Tuesday. Due January 20.", "The last safe day was Wednesday.", "Decide by Sunday, but it only comes back January 15."]);
-  expect(lines(list.map((t) => hidden(t)))).toEqual(["Was Tuesday. Due January 20.", "Was Wednesday.", "Sunday, but it only comes back January 15."]);
+  expect(lines(list.map((t) => hidden(t, "open")))).toEqual(lines(list));
   // A day to choose by that is after the thing's own last day binds nothing, until that one has gone by.
   const ahead = thing("Ahead", { choice: of("2027-01-14"), by: "2027-01-05" });
   expect(lastDays([...list, ahead], today).map((l) => [l.t.t, l.day, l.choose])).toEqual([["Off", "2027-01-10", true], ["After", "2027-01-12", false], ["Ahead", "2027-01-14", true], ["Gone", "2027-01-20", false]]);

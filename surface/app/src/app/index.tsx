@@ -118,7 +118,7 @@ export default function Today() {
       {shown.map((n, i) => (
         <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} thing={n.from === "thing" ? things?.find((t) => t.k === n.ref) : undefined} today={today} last={i === shown.length - 1 && !rest.length} />
       ))}
-      {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
+      {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest.map((n) => (unlocked || !isShut(n) ? n : { ...n, due: null })), today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
       {/* What is only in Discord or on the older list can't be read here, open or not: a row of nothing else is none that opens. */}
       {unlocked ? null : <LockedRows n={shown.filter((n) => isShut(n) && (n.ref !== LOCKED || rows.length)).length} />}
       {unlocked && more && board?.dmLink ? <OpenRow name={shareLine(more, count)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}

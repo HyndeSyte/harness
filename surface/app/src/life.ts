@@ -65,8 +65,9 @@ export function dueLine(t: Thing, today: string): string | null {
 const safeLine = (t: One, safe: string, today: string) =>
   t.cut === "shut" ? (safe < today ? `Was ${onDay(safe, today)}` : Cap(onDay(safe, today))) : `${safe < today ? "The last safe day was" : "Decide by"} ${onDay(safe, today)}`;
 // The day that binds, in words, then its own last day when that is another. A choice's day says what to do by it, and is named
-// too where it is the next one with its own last day gone by.
+// too where it is the next one with its own last day gone by. Of a locked thing no day is said, here or below.
 export function dayLines(t: One, today: string): string[] {
+  if (t.cut === "shut") return [];
   const safe = safeDay(t);
   const first = safe && (bindDay(t) === safe || nextDay(t, today) === safe) ? safeLine(t, safe, today) : null;
   return [first, t.by === safe ? null : dueLine(t, today)].filter((l): l is string => !!l);
@@ -74,12 +75,12 @@ export function dayLines(t: One, today: string): string[] {
 // In a row, where there is room for one. One gone by leaves room for the next, which is still to come.
 export const bindLine = (t: One, today: string): string | null => dayLines(t, today).slice(0, (bindDay(t) ?? today) < today ? 2 : 1).join(". ") || null;
 // Only for a thing that is aside. Any other has no such line.
-export const backLine = (t: One, today: string) => (!isAside(t, today) ? null : t.back ? `Back ${onDay(t.back, today)}` : "No date yet");
+export const backLine = (t: One, today: string) => (!isAside(t, today) ? null : t.cut === "shut" ? "Set aside" : t.back ? `Back ${onDay(t.back, today)}` : "No date yet");
 // Right after his tap: he did his part, and Cain hasn't read it yet.
 const ON_CAIN = "Waiting on Cain";
 // Whose move it is, with what the move is when the record has it.
 export function moveLine(t: One, today: string): string {
-  if (t.end) return `${t.end === "done" ? "Done" : "Let go"}${t.ended ? ` ${onDay(t.ended, today)}` : ""}`;
+  if (t.end) return `${t.end === "done" ? "Done" : "Let go"}${t.ended && t.cut !== "shut" ? ` ${onDay(t.ended, today)}` : ""}`;
   const back = backLine(t, today);
   if (back) return back;
   if (t.who === "wait") return `Waiting on ${t.whom ?? "someone else"}`;
@@ -167,7 +168,7 @@ export function lanes(things: readonly One[], duties: readonly Duty[], today: st
     const [his, waits, cain] = (["me", "wait", "cain"] as const).map((w) => live.filter((t) => t.who === w));
     const mine = duties.filter((d) => d.a === a);
     const next = (t: One) => nextDay(t, today)!;
-    const dated = his.filter(bindDay).sort((x, y) => next(x).localeCompare(next(y)));
+    const dated = his.filter((t) => t.cut !== "shut" && bindDay(t)).sort((x, y) => next(x).localeCompare(next(y)));
     return {
       a,
       name: AREA_NAMES[a],

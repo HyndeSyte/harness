@@ -72,7 +72,9 @@ export function asideOf(rows: readonly Lane[], a: AreaId | null, today: string):
   const early = all.filter((t) => due(t) && (due(t)! <= soon || !(hasBack(t, today) && t.back! <= due(t)!))).sort(byDay);
   const back = all.filter((t) => hasBack(t, today) && !early.includes(t)).sort((x, y) => x.back!.localeCompare(y.back!));
   // One whose last day has come is no longer aside, so every one here is still ahead.
-  const look = early.length ? `${Cap(word(early.length))} ${early.length === 1 ? "needs a look" : "need a look, the first"} ${bindDay(early[0]) ? "by" : "around"} ${onDay(due(early[0])!, today)}.` : null;
+  // With a locked one among them no day is said: its own is locked, and another's may not be the first.
+  const first = (l: One[], said: string) => (l.some((t) => t.cut === "shut") ? "" : said);
+  const look = early.length ? `${Cap(word(early.length))} ${early.length === 1 ? "needs" : "need"} a look${first(early, `${early.length === 1 ? "" : ", the first"} ${bindDay(early[0]) ? "by" : "around"} ${onDay(due(early[0])!, today)}`)}.` : null;
   const name = a ? `${rows.find((l) => l.a === a)!.name}: ` : "";
   const said = all.length ? `${word(all.length)} set aside` : "nothing set aside";
   return {
@@ -82,7 +84,7 @@ export function asideOf(rows: readonly Lane[], a: AreaId | null, today: string):
     sub: [
       look,
       all.length && !early.length ? "They ask for nothing." : null,
-      back.length ? `${Cap(word(back.length))} ${back.length === 1 ? "comes" : "come"} back on a day, starting ${onDay(back[0].back!, today)}.` : null,
+      back.length ? `${Cap(word(back.length))} ${back.length === 1 ? "comes" : "come"} back on a day${first(back, `, starting ${onDay(back[0].back!, today)}`)}.` : null,
     ]
       .filter(Boolean)
       .join(" "),
