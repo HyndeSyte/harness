@@ -46,7 +46,7 @@ async function home(things: { id: string }[] = THINGS) {
   const dir = mkdtempSync(join(tmpdir(), "cain-act-"));
   made.push(r.root, dir);
   const h = {
-    now: T0.getTime(), logs: [] as string[], relays: [] as string[], lists: 0, posts: 0, entries: [] as { seq: number; received: string; body: unknown }[],
+    now: T0.getTime(), logs: [] as string[], lists: 0, posts: 0, entries: [] as { seq: number; received: string; body: unknown }[],
     keeper: true, hide: false, seq: 1_700_000_000_000,
     pause: (() => {}) as () => void,                  // run once at the first wait for the keeper
   };
@@ -54,7 +54,7 @@ async function home(things: { id: string }[] = THINGS) {
   const start = () => {
     const acts = new SiteActs({ dir, queue: r.cfg.queue, outcomes: r.cfg.outcomes, read: () => (h.hide ? null : file()), keep: () => store.key(), now: () => h.now,
       sleep: async () => { const p = h.pause; h.pause = () => {}; p(); r.at(new Date(h.now)); if (h.keeper && queued().length) cycle(r.cfg); },
-      tell: (l) => h.relays.push(l), sent: () => { h.lists++; }, log: (l) => h.logs.push(l) });
+      sent: () => { h.lists++; }, log: (l) => h.logs.push(l) });
     return new SiteAnswers({
       link: { siteTap: async () => { throw new Error("no"); }, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { h.posts++; throw new Error("no post for a tap"); } },
       load: () => ({ cards: {}, messages: {} }) as any, store, now: () => h.now, log: (l) => h.logs.push(l), act: (t, f, s) => acts.take(t, f, s),
@@ -380,7 +380,7 @@ describe("its device goes while the tap is with the keeper", () => {
       t.h.keeper = true;
       cycle(t.r.cfg);
       await again(t);
-      expect([t.text(F), t.said(a.n), t.h.relays, t.store.devices()]).toEqual([was, word, [], []]);
+      expect([t.text(F), t.said(a.n), t.store.devices()]).toEqual([was, word, []]);
     }, 60_000);
     test(`${name}, claimed: nothing is said until the keeper's word, then that it went in, and it can be taken back`, async () => {
       const t = await home(), d = await t.pin(), other = await t.pin(), was = t.thing("P11");
@@ -396,14 +396,12 @@ describe("its device goes while the tap is with the keeper", () => {
       for (const half of [null, JSON.stringify({ id: `site-${a.act.t.nonce}-1`, state: "waiting" }), '{"id":"site-']) {
         if (half) writeFileSync(out, half);
         await again(t);
-        expect([t.said(a.n), t.queued(), t.h.relays]).toEqual([null, taken, []]);
+        expect([t.said(a.n), t.queued()]).toEqual([null, taken]);
       }
       t.restart();
       t.h.keeper = true;
       await again(t);
-      expect([t.said(a.n), t.thing("P11").end, t.queued(), t.h.relays.length]).toEqual(["applied", "done", [], 1]);
-      expect(t.h.relays[0]).toContain("P11");
-      expect(t.h.relays[0]).not.toContain("gate");
+      expect([t.said(a.n), t.thing("P11").end, t.queued()]).toEqual(["applied", "done", []]);
       expect(t.store.devices().find((x) => x.id === d.id)?.last_used).toBe(last!);
       expect((await t.tap(other, { act: "undo", undoes: a.act.t.nonce }, "P11")).said).toBe("applied");
       expect(t.thing("P11")).toEqual(was);
@@ -413,7 +411,7 @@ describe("its device goes while the tap is with the keeper", () => {
     const t = await home(), d = await t.pin();
     t.h.pause = () => { remove(t, d); };                              // and the keeper runs before the link looks again
     const a = await t.tap(d, { act: "done" }, "P11");
-    expect([a.said, t.thing("P11").end, t.h.relays.length]).toEqual(["applied", "done", 1]);
+    expect([a.said, t.thing("P11").end]).toEqual(["applied", "done"]);
   }, 60_000);
   test("claimed, and it can't be done: that is said, and nothing is filed again for a device that is gone", async () => {
     const t = await home(), d = await t.pin();
@@ -424,22 +422,21 @@ describe("its device goes while the tap is with the keeper", () => {
     await t.tick();
     const id = `site-${act.t.nonce}-1`, f = t.queued()[0];
     rmSync(join(t.r.cfg.queue, f));
-    // Out of the queue, with a word that can't be read whole: not said as refused, and the keeper is asked for it again.
+    // Out of the queue, with a word that can't be read whole: not said as refused.
     writeFileSync(join(t.r.cfg.outcomes, `${id}.json`), '{"id":"site-');
     await again(t);
-    expect([t.said(n), t.queued()]).toEqual([null, [`${id}.json`]]);
-    rmSync(join(t.r.cfg.queue, `${id}.json`));
+    expect([t.said(n), t.queued()]).toEqual([null, []]);
     writeFileSync(join(t.r.cfg.outcomes, `${id}.json`), JSON.stringify({ id, state: "conflict", why: "moved" }));
     await again(t);
-    expect([t.said(n), t.queued(), t.thing("P11"), t.h.relays]).toEqual(["Not applied", [], a0, []]);
+    expect([t.said(n), t.queued(), t.thing("P11")]).toEqual(["Not applied", [], a0]);
   }, 60_000);
-  test("none of the choices, and the device goes while it is checked: Cain hears nothing", async () => {
-    const t = await home(), d = await t.pin(), lines: string[] = [], text = t.text(F);
+  test("none of the choices, and the device goes while it is checked: nothing is filed", async () => {
+    const t = await home(), d = await t.pin(), text = t.text(F);
     let his = true;
     const acts = new SiteActs({ dir: t.dir, queue: t.r.cfg.queue, outcomes: t.r.cfg.outcomes, read: () => { his = false; return text; }, keep: () => t.store.key(),
-      now: () => t.h.now, sleep: async () => {}, tell: (l) => lines.push(l), sent: () => {}, log: () => {} });
+      now: () => t.h.now, sleep: async () => {}, sent: () => {}, log: () => {} });
     expect(await acts.take((await t.sign(d, { act: "pick", pick: "none" }, "N7")).t, t.h.now, () => his)).toEqual({ gone: true });
-    expect([lines, t.queued()]).toEqual([[], []]);
+    expect(t.queued()).toEqual([]);
   }, 60_000);
 });
 
@@ -462,22 +459,20 @@ describe("no word is lost, and none is said that isn't so", () => {
     expect(t.thing("P11")).toEqual(was);
   }, 60_000);
   for (const [name, half] of [["damaged", '{"id":"site-'], ["gone", null]] as const)
-    test(`its word is ${name} and stays so for a day: he is told home can't tell, and Cain to look, once`, async () => {
+    test(`its word is ${name} and stays so for a day: he is told home can't tell`, async () => {
       const t = await home(), d = await t.pin();
       t.h.keeper = false;
       const a = await t.tap(d, { act: "done" }, "P11"), id = t.queued()[0];
       claim(t);
       if (half) writeFileSync(join(t.r.cfg.outcomes, id), half);
       await again(t);
-      expect([t.said(a.n), t.h.relays]).toEqual([null, []]);
+      expect(t.said(a.n)).toBe(null);
       t.h.now += ACT_KEEP_MS;
       t.restart();
       await t.tick();
       expect(t.said(a.n)).toBe(null);                                  // home has only just started: its keeper may have too
       await again(t); await again(t); await again(t);
-      expect([t.said(a.n), t.h.relays.length]).toEqual([ACT_SAID.lost, 1]);
-      expect(t.h.relays[0]).toContain("P11");
-      expect(t.h.relays[0]).not.toContain("gate");
+      expect(t.said(a.n)).toBe(ACT_SAID.lost);
     }, 60_000);
   test("filed, and found nowhere a day on: not said as unsaved", async () => {
     const t = await home(), d = await t.pin();
@@ -486,7 +481,7 @@ describe("no word is lost, and none is said that isn't so", () => {
     rmSync(join(t.r.cfg.queue, t.queued()[0]));
     t.h.now += ACT_KEEP_MS;
     await t.tick();
-    expect([t.said(a.n), t.h.relays.length]).toEqual([ACT_SAID.lost, 1]);
+    expect(t.said(a.n)).toBe(ACT_SAID.lost);
   }, 60_000);
   for (const [name, call, on] of [
     ["the claimed file", "lstatSync", (p: string) => p.endsWith(".taken.json")],
@@ -502,12 +497,12 @@ describe("no word is lost, and none is said that isn't so", () => {
       t.store.saveDevices([]);                                          // and nothing is waited for on its device's account
       errs(call, on);
       await again(t);
-      expect([t.said(a.n), t.h.relays]).toEqual([null, []]);
+      expect(t.said(a.n)).toBe(null);
       mended();
       if (call === "unlinkSync") claim(t);
       cycle(t.r.cfg);
       await again(t);
-      expect([t.said(a.n), t.thing("P11").end, t.h.relays.length]).toEqual(["applied", "done", 1]);
+      expect([t.said(a.n), t.thing("P11").end]).toEqual(["applied", "done"]);
     }, 60_000);
   for (const [name, call] of [["what became of it can't be written to his site", "saveSite"], ["home stops before its nonce is spent", "saveState"]] as const)
     test(`${name}: the next try says the same, and it went in once`, async () => {
@@ -525,7 +520,7 @@ describe("no word is lost, and none is said that isn't so", () => {
       expect([t.said(n), t.text(P).split("his tap on his site").length]).toEqual(["applied", 2]);
       expect((await t.tap(d, { act: "undo", undoes: act.t.nonce }, "P11")).said).toBe("applied");
     }, 60_000);
-  test("its end can't be saved: Cain is told only once it is", async () => {
+  test("its end can't be saved: nothing is said until it is", async () => {
     const t = await home(), d = await t.pin(), act = await t.sign(d, { act: "done" }, "P11"), n = await t.send(d, act);
     t.h.keeper = false;
     t.h.pause = () => claim(t);
@@ -534,10 +529,10 @@ describe("no word is lost, and none is said that isn't so", () => {
     t.h.keeper = true;
     fs.mkdirSync(join(t.dir, "acts.json.tmp"));                         // so no file of that name can be opened
     await again(t);
-    expect([t.said(n), t.thing("P11").end, t.h.relays]).toEqual([null, "done", []]);
+    expect([t.said(n), t.thing("P11").end]).toEqual([null, "done"]);
     rmSync(join(t.dir, "acts.json.tmp"), { recursive: true });
     await again(t); await again(t);
-    expect([t.said(n), t.h.relays.length]).toEqual(["applied", 1]);
+    expect(t.said(n)).toBe("applied");
   }, 60_000);
 });
 
@@ -648,7 +643,7 @@ describe("refused, and nothing changes", () => {
   }, 60_000);
   test("a device removed while its tap is being checked sends nothing", async () => {
     const t = await home(), d = await t.pin(), was = t.text(F), acts = new SiteActs({ dir: t.dir, queue: t.r.cfg.queue, outcomes: t.r.cfg.outcomes,
-      read: () => was, keep: () => t.store.key(), now: () => t.h.now, sleep: async () => {}, tell: () => {}, sent: () => {}, log: () => {} });
+      read: () => was, keep: () => t.store.key(), now: () => t.h.now, sleep: async () => {}, sent: () => {}, log: () => {} });
     expect(await acts.take((await t.sign(d, { act: "done" }, "P11")).t, t.h.now, () => false)).toEqual({ gone: true });
     expect([t.queued(), existsSync(acts.path)]).toEqual([[], false]);
   }, 60_000);

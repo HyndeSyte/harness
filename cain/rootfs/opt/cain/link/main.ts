@@ -430,7 +430,7 @@ const siteLife = new SiteLife({ host: SITE_HOST, now: Date.now, fetch, tokens: s
 // His taps on them (act.ts), filed with the record keeper: record/main.ts reads the same two folders.
 const siteActs = new SiteActs({ dir: DIR, queue: process.env.RECORD_QUEUE ?? "/data/record-queue", outcomes: process.env.RECORD_OUTCOMES ?? "/data/record-outcomes",
   read: () => { const b = openThings(); return typeof b === "string" ? null : Buffer.from(b).toString("utf8"); },
-  keep: () => siteStore.key(), now: Date.now, sleep: (ms) => Bun.sleep(ms), tell: (line) => link.relayLine(line), sent: () => siteLife.look(),
+  keep: () => siteStore.key(), now: Date.now, sleep: (ms) => Bun.sleep(ms), sent: () => siteLife.look(),
   log: (line) => console.log(`[cain] link: ${line}`) });
 // His home's readings (house.ts): what Home Assistant posts, for the readings the record lists. One alarm: his
 // site doesn't take them, or none can be made (kind site-house, group sitehouse). A house gone silent has its own (house-quiet.ts).

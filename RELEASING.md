@@ -612,13 +612,6 @@ for 2 hours, without which Cain can't start the job.
      The hook still lets the run start only on a valid, unused Ship pass for that pull request and head (a missing,
      invalid or replayed token, or a Stop since his tap, refuses it). Cain's install is Home Assistant's update of
      the Cain App with `backup: true` (the update entity's install with its backup option on), and nothing else.
-     **A backup already running is waited for, for every App this job installs.** Home Assistant makes one backup at a
-     time, and its own nightly one takes about 25 minutes. Right before each install, read
-     `sensor.backup_backup_manager_state` (`ha_get_state`): on `idle`, install; on anything else, read it again each
-     minute, for up to 45 minutes in all. An install answered `Backup manager busy` started nothing: go back to waiting,
-     inside the same 45 minutes, then send that same install again, with its backup. If the 45 minutes run out, end with
-     `<App>: another backup was still running after 45 minutes, nothing installed`. If the sensor is missing or can't be
-     read, send the install as usual. Any other failed backup is the next rule's: stop, no second try.
      If the backup fails, or the update's answer doesn't show it was taken, the Ship job stops there and reports
      `Cain: backup failed, nothing installed` with Home Assistant's answer, installing nothing (not Harness either);
      it never runs the update again without the backup. A bad Cain update is rolled back by hand from that backup

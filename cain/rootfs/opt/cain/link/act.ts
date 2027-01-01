@@ -12,7 +12,7 @@
 // - A tap that landed can be taken back for UNDO_DAYS, by the name of its request: the keeper does it only while the thing
 //   is as that tap left it.
 // - He is told it is done only on the keeper's word that it is in the record. While that word is out he is told nothing. A
-//   word that can't be read is asked for again; after a day he is told that home can't tell, and Cain is told to look.
+//   word that can't be read is asked for again; after a day he is told that home can't tell.
 // - An end is on disk before anyone is told of it. Only "not found" means a file isn't there: any other error is looked at again.
 // - It goes only if the device is still his at that moment (`still`). Once filed it is taken back only while the
 //   keeper hasn't claimed it (record/site.ts takenName): a claimed one is waited for, and its end stands and can be undone.
@@ -40,7 +40,6 @@ interface Kept {
   act: Act["act"];
   k: string;
   sent?: { id: string; body: string; n: number };    // the request the keeper has, until its outcome is read
-  id?: string;                                       // the item, for what Cain is told
   did?: string;                                      // the request that landed: an undo names it
   end?: "applied" | ActSaid | "device";              // device: taken back, its device gone
 }
@@ -52,7 +51,6 @@ export interface ActDeps {
   keep: () => Uint8Array | null;                     // the Pi-only key of `k`
   now: () => number;
   sleep: (ms: number) => Promise<unknown>;
-  tell: (line: string) => void;                      // a line for Cain
   sent: () => void;                                  // the list goes to his site again
   log: (line: string) => void;
 }
@@ -89,11 +87,10 @@ export class SiteActs {
     if (kept && kept.tap !== tap) return { end: "not" };
     if (kept?.end) return kept.end === "device" ? { gone: true } : { end: kept.end };
     let k: Kept = kept ?? { at: this.d.now(), tap, act: t.act, k: t.k };
-    const end = (e: "applied" | ActSaid | "device", tell?: string): ActEnd => {
+    const end = (e: "applied" | ActSaid | "device"): ActEnd => {
       const { sent: _, ...rest } = k;
       this.save(t.nonce, e === "applied" ? { ...rest, end: e } : { at: k.at, tap, act: k.act, k: k.k, end: e }, e === "applied" ? t.undoes : undefined);
       this.d.log(`a tap on his list (${t.act}): ${e === "applied" ? "done" : e === "device" ? "taken back, its device gone" : ACT_SAID[e].toLowerCase()}`);
-      if (tell) this.d.tell(tell);
       return e === "device" ? { gone: true } : { end: e };
     };
     for (let n = k.sent?.n ?? 1; ; n++) {
@@ -104,18 +101,17 @@ export class SiteActs {
         if ("end" in m) return end(m.end);
         if ("retry" in m) return this.d.now() - first >= ACT_READ_MS ? end("home") : m;
         const id = `site-${t.nonce}-${n}`;
-        k = { ...k, id: String(m.op.item), sent: { id, n, body: JSON.stringify({ id, from: SITE, kind: "change", summary: siteSummary(t.act), ops: [m.op] }) } };
+        k = { ...k, sent: { id, n, body: JSON.stringify({ id, from: SITE, kind: "change", summary: siteSummary(t.act), ops: [m.op] }) } };
         this.save(t.nonce, k);
       }
       const o = await this.outcome(k.sent!, k.at, still, fresh);
       if (!o) return { retry: "the record keeper hasn't said what became of it" };
-      const id = k.id!;
       if (o === "never") return end(still() ? "home" : "device");
-      if (o === "lost") return end("lost", `Nobody can say what became of Dane's tap (${t.act}) on ${id}: the record keeper's word on it is gone or can't be read. Look at ${id} in state/life.json, put it right, and tell him.`);
+      if (o === "lost") return end("lost");
       if (o.state === "done") {
         // Taking a tap back is not itself taken back: the row it put back would not move with it.
         if (t.act !== "undo") k = { ...k, did: o.id };
-        const e = end("applied", still() ? undefined : `A tap on ${id} from his site went in, though its device was removed or ran out before he was told. Tell him, and put it back if he asks.`);
+        const e = end("applied");
         this.d.sent();
         return e;
       }
@@ -161,7 +157,7 @@ export class SiteActs {
     const file = join(this.d.queue, `${r.id}.json`), word = this.said(r.id), again = word === "unread";
     const late = () => this.d.now() - since >= ACT_KEEP_MS, over = () => !again && (!still() || late());
     let filed = !fresh;
-    if ((again || (!word && !over())) && this.gone(file) && this.gone(takenName(file))) {
+    if ((again || !word) && still() && !late() && this.gone(file) && this.gone(takenName(file))) {
       // Cain's session writes in this folder too: a new file under a name nobody could have put a link at.
       const tmp = join(this.d.queue, `.site-${randomBytes(8).toString("hex")}`);
       const fd = openSync(tmp, "wx", 0o600);

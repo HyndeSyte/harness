@@ -9,7 +9,6 @@
 - A list that is suddenly empty, or less than half as long, is read twice before your site shows it.
 - Things that ended long ago are let go when the list is full, and Cain is told which.
 - A damaged file behind your answers is set aside, never written over. If one can't be read, your answers wait and one alarm comes after 10 minutes.
-- An install you tap while Home Assistant is making its nightly backup now waits for it instead of giving up.
 
 ## 0.35.50
 
