@@ -460,6 +460,11 @@ def side_keeps(data: dict) -> bool:
                 or data.get("lost_all"))
 
 
+def _kept(press: dict) -> dict:
+    """A tap as the journal keeps it: each field as text, but the device whole, so a replay knows whose it was."""
+    return {k: v if k == "device" and isinstance(v, dict) else str(v) for k, v in press.items()}
+
+
 def _row_key(r: dict, key: Callable[[dict], str]) -> str:
     """The tap a journal line belongs to."""
     if isinstance(r.get("press"), dict):
@@ -780,7 +785,7 @@ class Inbox:
         written whole: fifteenth round, a tap that wasn't is refused, never queued."""
         if not self.journal:
             return False
-        if not self._append({"press": {k: str(v) for k, v in h.press.items()}, "at": time.time()}):
+        if not self._append({"press": _kept(h.press), "at": time.time()}):
             return False
         h.journaled = True
         return True
@@ -996,7 +1001,7 @@ class Inbox:
         for r in rows:
             if isinstance(r.get("press"), dict):
                 k = self.key(r["press"])
-                taps.setdefault(k, {"press": {a: str(b) for a, b in r["press"].items()}, "at": r.get("at"),
+                taps.setdefault(k, {"press": _kept(r["press"]), "at": r.get("at"),
                                     "intent": False, "op": {}, "committed": False, "outcome": "", "note": "",
                                     "delivered": False, "checks": 0, "next_check": None, "told_check": False,
                                     "hold_checks": 0, "last_kind": "", "last_seen": "", "error_checks": 0,

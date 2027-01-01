@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from . import approvals, choices, commands, effects, policy, prompts, provenance, render, rules, schema
+from . import approvals, choices, commands, effects, policy, prompts, provenance, render, rules, schema, site_guard
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
 from .config import Config
 from .engines import CallOutcome, Engine, EngineError, EngineResult, call_with_retries
@@ -953,7 +953,7 @@ class Runner:
                 found += 1
                 continue
             if self._again(p, "you tapped Propose again after Harness updated, so this is your request from "
-                              "before, on a new card."):
+                              "before, on a new card.", site_guard.button(self.ledger, kind, target)):
                 n += 1
         if not n:
             return "Already on the calendar, so nothing to bring back." if found else "Nothing to bring back there."
@@ -975,13 +975,14 @@ class Runner:
         return sent, later if ok else None
 
     def recard(self, p, changes: list, why: str, keep_versions: bool = False, keys: list[str] | None = None,
-               fresh: bool = False) -> str:
+               fresh: bool = False, press: str | None = None) -> str:
         """A change on a fresh card for the same message (sixth round): one the calendar refused for
         its version (calendar_change._finish), read anew so the card is bound to the event's version
         now, never to the old card's; or one that waited on a card while writes were paused
         (calendar_change._resume_paused), keeping the version its card was bound to. Its request's id,
         or "" when there's none to offer. Twentieth round: `keys`, the keys of the fixed ids it must
-        write to (a retry's, from its first offer): set with its proposal, and its preview read at them."""
+        write to (a retry's, from its first offer): set with its proposal, and its preview read at them. `press`: the
+        press it is made on (site_guard.button); none: it is still whoever's that took the change before."""
         old = self.ledger.job(p["job_id"])
         if old is None or not changes:
             return ""
@@ -990,7 +991,8 @@ class Runner:
         decide = ("Apply", "Leave it") if fresh and self.words_match is not None \
             and self.calendar_change.asked(old["id"]) else None
         return self._offer_new(old, {"changes": list(changes)}, why, replaced=True if keep_versions else False,
-                               keep_versions=keep_versions, keys=keys, decide=decide)
+                               keep_versions=keep_versions, keys=keys, decide=decide,
+                               press=f"of:{p['id']}" if press is None else press)
 
     def script_card(self, chat_id: int, text: str, params: dict, own: Callable[[str, Any], None]) -> str:
         """A smoke run's step, from its own script (tenth round): a request the specialist makes itself
@@ -1006,7 +1008,7 @@ class Runner:
                     keep_versions=False, new_family=True)
         return new
 
-    def start_again(self, p, changes: list, why: str) -> str:
+    def start_again(self, p, changes: list, why: str, press: str = "") -> str:
         """His Try again or Start again from now (eighth round): the change on a new card for the same
         message, read anew and bound to the event as it is now, as a new change family: it inherits no
         fixed ids or versions, so it has its own one fresh card. Its request's id, or ""."""
@@ -1014,16 +1016,16 @@ class Runner:
         if old is None or not changes:
             return ""
         return self._offer_new(old, {"changes": list(changes)}, why, replaced=False, keep_versions=False,
-                               new_family=True)
+                               new_family=True, press=press)
 
-    def _again(self, p, why: str) -> str:
+    def _again(self, p, why: str, press: str) -> str:
         """One earlier request's change, as a new request of the same message, on a card."""
         old = self.ledger.job(p["job_id"])
         try:
             params = json.loads(p["params_json"])
         except (ValueError, TypeError):
             return ""
-        return self._offer_new(old, params, why, replaced=False) if old is not None else ""
+        return self._offer_new(old, params, why, replaced=False, press=press) if old is not None else ""
 
     def card_instead(self, p, why: str) -> None:
         """A change that was going through with no tap, found at the moment of its write to need
@@ -1087,6 +1089,7 @@ class Runner:
         if n < 1:
             return []
         root = self.ledger.get_meta(f"job_parent:{job['id']}") or job["id"]
+        press = self.ledger.get_meta(f"site_press_job:{job['id']}") or ""
         known = json.loads(self.ledger.get_meta(f"job_parts:{root}") or "[]")
         # Parts it already has and that are open again (a rerun) are used before new ones.
         # A part still on an open card isn't reused: that card stands (_address_open).
@@ -1103,6 +1106,7 @@ class Runner:
                     others.append(jid)
                 else:
                     others.append(self.ledger.part_job(job["id"], db=db))
+                self.ledger.set_meta(f"site_press_job:{others[-1]}", press, db)
             self.ledger.set_meta(f"job_parts:{root}", json.dumps(list(dict.fromkeys(known + others))), db)
         return [self.ledger.job(jid) for jid in others]
 
@@ -1390,10 +1394,10 @@ class Runner:
         job = self.ledger.job(data["job"])
         if job is None:
             return "Nothing changed."
-        params = {"changes": [data["change"]]}
+        params, press = {"changes": [data["change"]]}, site_guard.button(self.ledger, "calendar_change_which", target)
         if index < 0:
             self._offer_new(job, params, "you said the newer note corrects none of the earlier cards, so this "
-                                         "is a card of its own and they stand.", replaced=False)
+                                         "is a card of its own and they stand.", replaced=False, press=press)
             return "Put on a card of its own; the other cards stay as they are."
         pid = data["cards"][index] if index < len(data["cards"]) else ""
         with self.ledger.tx() as db:
@@ -1405,19 +1409,21 @@ class Runner:
                     self.ledger.transition(p[0], "cancelled", db=db, receipt=json.dumps({"reason": "replaced"}))
         why = ("you picked the card this corrects, so it replaces that one." if won else
                "your tap on the card it corrects came first; this one is checked against what that does.")
-        self._offer_new(job, params, why, replaced=won)
+        self._offer_new(job, params, why, replaced=won, press=press)
         return "The correction is on a new card." + (" That card is off." if won else "")
 
-    def _offer_new(self, src, params: dict, why: str, *, replaced: bool, keep_versions: bool = True,
+    def _offer_new(self, src, params: dict, why: str, *, press: str, replaced: bool, keep_versions: bool = True,
                    new_family: bool = False, keys: list[str] | None = None,
                    decide: tuple[str, str] | None = None) -> str:
         """A change for the same message as `src` (its quote, flags and fixed ids kept), as a new
-        request, on a card: never applied without his tap. Its request's id."""
+        request, on a card: never applied without his tap. One Cain handed over is his request already, so it is done
+        with no card (CalendarChange.asked), on `press`: the press that asked for it. Its request's id."""
         root = self.ledger.get_meta(f"job_parent:{src['id']}") or src["id"]
         with self.ledger.tx() as db:
             new = self.ledger.made_job(src["chat_id"], self.ledger.job_text(src["id"]), kind="message_again",
                                        db=db, reply_to=src["reply_to_message_id"], created_at=src["created_at"])
             self.ledger.set_meta(f"job_parent:{new}", root, db)
+            self.ledger.set_meta(f"site_press_job:{new}", press, db)
             flags = self.ledger.get_meta(f"job_flags:{src['id']}") or self.ledger.get_meta(f"job_flags:{root}")
             if flags:
                 self.ledger.set_meta(f"job_flags:{new}", flags, db)
