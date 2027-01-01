@@ -104,6 +104,52 @@ test("an older row and what his list says of it are one row in all, the same num
   await act(() => unlock(async () => true));
   expect(look()).toEqual(due);
 });
+describe("Cain's corner, what the board says he is on", () => {
+  const item = (id: string, over: object) => ({ ...mockState.board!.items.find((i) => i.move === "cain")!, id, title: `Job ${id}`, held: false, fresh: true, ...over });
+  const MOVED = { move: "cain", last_moved: "2027-01-05T09:00:00Z" };
+  const IDLE = { move: "cain", last_moved: "2026-12-20T09:00:00Z" };
+  const corner = (items: object[], things: Thing[]) => {
+    mockState = { ...mockState, board: { ...mockState.board!, asks: {}, items: items as never } };
+    mockLive.body!.things = things;
+    draw(<Cain />);
+  };
+  const times = (t: string) => screen.queryAllByText(t).length;
+  test("is there once each, with a thing for it or with none, and nothing of his is said to be nothing", () => {
+    corner([item("W1", MOVED), item("W2", MOVED), item("S1", IDLE), item("S2", IDLE)], [thing("w", { who: "cain", row: "W1" }), thing("s", { who: "wait", row: "S1" })]);
+    expect(["Thing w", "Job W1", "Job W2", "Thing s", "Job S1", "Job S2"].map(times)).toEqual([1, 0, 1, 1, 0, 1]);
+    expect(text("list-cain")).toMatch(/Thing w.*Job W2/);
+    expect(text("list-waits")).toMatch(/Thing s.*Job S2/);
+    cleanup();
+    corner([item("W2", MOVED)], []);
+    expect(text("list-cain")).toContain("Job W2");
+    expect(all()).not.toContain("Nothing just now");
+    cleanup();
+    // The thing has ended, or is said to be his, and Cain is still on it.
+    for (const over of [{ end: "done" }, { who: "me" }] as Partial<Thing>[]) {
+      corner([item("W1", MOVED)], [thing("w", { row: "W1", ...over })]);
+      expect(text("list-cain")).toContain("Job W1");
+      cleanup();
+    }
+    // Health's is never named here, and isn't nothing either.
+    corner([item("W1", MOVED)], [thing("w", { a: "health", who: "cain", row: "W1" })]);
+    expect(text("list-cain")).toMatch(/Only something in Health\.$/);
+    expect(all()).not.toMatch(/Job W1|Thing w/);
+    cleanup();
+    corner([], []);
+    expect(text("list-cain")).toMatch(/Nothing just now\.$/);
+  });
+  test("one the board can't date is counted, and with no board his list is still there", () => {
+    corner([item("U1", { move: "cain", last_moved: null })], []);
+    expect(text("list-cain")).toContain("Can't tell just now.");
+    expect(text("more-unknown")).toContain("1 can't be checked");
+    cleanup();
+    mockState = { ...mockState, board: null, condition: "offline" as never };
+    mockLive.body!.things = [thing("w", { who: "cain" })];
+    draw(<Cain />);
+    expect(text("list-cain")).toContain("Thing w");
+    expect(screen.queryByTestId("roadmap-row")).toBeNull();
+  });
+});
 test("the locked box says how many of the rows it is for, while others are in sight", () => {
   mockLive.body!.things = [thing("a")];
   draw(<NeedsYou />);

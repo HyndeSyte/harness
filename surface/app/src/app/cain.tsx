@@ -7,7 +7,7 @@ import { AsksPage } from "../components/Asks";
 import { Head, LineRow, OpenRow } from "../components/Page";
 import { Say } from "../components/Say";
 import { useGoThing } from "../go";
-import { byTime, lanes, thingLine, type One } from "../life";
+import { byTime, isOpen, lanes, thingLine, type One } from "../life";
 import { useThings } from "../life-now";
 import { HELD, isHeld, told, useLock } from "../lock";
 import { useLook } from "../look";
@@ -27,13 +27,13 @@ export default function Cain() {
 const WORKING = 5;
 const WAITING = 3;
 
-function Work({ board, now }: { board: Board; now: Date }) {
+function Work({ board, now }: { board: Board | null; now: Date }) {
   const look = useLook();
   const router = useRouter();
   const { live, things } = useThings();
   const mail = useOwed();
-  const late = overdueLine(board, now);
-  const oldest = overdueOldest(board, now);
+  const late = board && overdueKnown(board) ? overdueLine(board, now) : null;
+  const oldest = board && overdueOldest(board, now);
   // The mail he owes: only on a device that holds the list or once did.
   const owes = mail.body ? homeRow(mail.body, now, mail.seen) : mail.lost ? AWAY : null;
   const quiet = (words: string, testID: string) => (
@@ -43,10 +43,10 @@ function Work({ board, now }: { board: Board; now: Date }) {
   );
   return (
     <>
-      {things ? <FromList things={things} today={live.body ? todayAt(live.body, now) : ""} /> : <FromBoard board={board} now={now} />}
+      {things ? <FromList things={things} today={live.body ? todayAt(live.body, now) : ""} board={board} now={now} /> : board ? <FromBoard board={board} now={now} /> : null}
       <View style={{ height: 26 }} />
-      <OpenRow name="Roadmap" under={roadmapLine(board, now)} label={`Roadmap. ${roadmapLine(board, now)}`} onPress={() => router.push("/roadmap")} testID="roadmap-row" />
-      {!overdueKnown(board) ? null : oldest ? <OpenRow name={late} under={oldest} label={`${late}. ${oldest}`} onPress={() => router.push("/overdue")} testID="overdue-row" /> : quiet(late, "overdue-none")}
+      {board ? <OpenRow name="Roadmap" under={roadmapLine(board, now)} label={`Roadmap. ${roadmapLine(board, now)}`} onPress={() => router.push("/roadmap")} testID="roadmap-row" /> : null}
+      {!late ? null : oldest ? <OpenRow name={late} under={oldest} label={`${late}. ${oldest}`} onPress={() => router.push("/overdue")} testID="overdue-row" /> : quiet(late, "overdue-none")}
       {!owes ? null : owes.link ? <OpenRow name={owes.title} under={owes.line} label={[owes.title, owes.line].filter(Boolean).join(". ")} onPress={() => router.push("/owed")} testID="mail-row" /> : quiet(owes.title, "mail-row")}
       <Alerts />
     </>
@@ -55,7 +55,6 @@ function Work({ board, now }: { board: Board; now: Date }) {
 
 // The same from Cain's board, where his own list isn't on this device.
 function FromBoard({ board, now }: { board: Board; now: Date }) {
-  const router = useRouter();
   const look = useLook();
   const { working, waiting, unknown } = workingOn(board);
   const at = motionAsOf(board, now); // an old board: the headings say when it was true, and no row gives a time that would read as now
@@ -78,23 +77,35 @@ function FromBoard({ board, now }: { board: Board; now: Date }) {
           <Lines items={waiting} most={WAITING} what="waiting" row={(i, waits) => ({ words: waitKnown(board, i) ? waits : null, time: at ? null : idleFor(board, i) })} board={board} now={now} />
         </>
       ) : null}
-      {unknown.length ? <OpenRow name={`${unknown.length} can't be checked`} under="No step the board can date." last onPress={() => router.push("/in-motion")} testID="more-unknown" /> : null}
+      <Unknown n={unknown.length} />
     </>
   );
 }
+const Unknown = ({ n }: { n: number }) => {
+  const router = useRouter();
+  return n ? <OpenRow name={`${n} can't be checked`} under="No step the board can date." last onPress={() => router.push("/in-motion")} testID="more-unknown" /> : null;
+};
 
 // What his own list says Cain has, and what waits on someone: each by its next step, and each opens as the thing it is. Never
-// one of Health's, which only that page shows.
-function FromList({ things, today }: { things: readonly One[]; today: string }) {
+// one of Health's, which only that page shows. What the board says Cain is on and no thing shown here stands for comes under them.
+function FromList({ things, today, board, now }: { things: readonly One[]; today: string; board: Board | null; now: Date }) {
   const look = useLook();
   const router = useRouter();
   const goThing = useGoThing();
-  const rows = lanes(things, [], today).filter((l) => l.a !== "health");
-  const some = (name: string, all: One[], most: number, id: string, none: string | null) =>
-    all.length || none ? (
+  const every = lanes(things, [], today);
+  const rows = every.filter((l) => l.a !== "health");
+  const on = board ? workingOn(board) : { working: [], waiting: [], unknown: [] };
+  // A row being worked on is told by Cain's own thing; one that isn't, by any thing still open.
+  const here = new Set(every.flatMap((l) => [...l.cain, ...l.waits]));
+  const loose = (items: Item[], by: (t: One) => boolean) => items.filter((i) => !things.some((t) => t.row === i.id && (t.a === "health" || by(t))));
+  const working = loose(on.working, (t) => here.has(t));
+  const unknown = loose(on.unknown, isOpen).length;
+  const at = board && motionAsOf(board, now);
+  const some = (name: string, all: One[], items: Item[], most: number, id: string, none: string | null) =>
+    all.length || items.length || none ? (
       <View testID={`list-${id}`}>
         <Head>{name}</Head>
-        {all.length ? null : (
+        {all.length || items.length ? null : (
           <Say as="quiet" color={look.mute} style={{ paddingVertical: 10 }}>
             {none}
           </Say>
@@ -103,12 +114,16 @@ function FromList({ things, today }: { things: readonly One[]; today: string }) 
           <OpenRow key={t.k} name={t.t} under={thingLine(t, today)} onPress={() => goThing(t)} testID={`list-${t.k}`} />
         ))}
         {all.length > most ? <OpenRow name={`${cap(word(all.length - most))} more`} last onPress={() => router.push("/load")} testID={`list-${id}-more`} /> : null}
+        {board ? (
+          <Lines items={items} most={Math.max(0, most - all.length)} what={none ? "being worked on" : "waiting"} row={(i, waits) => ({ words: !none && waitKnown(board, i) ? waits : null, time: at ?? (none ? agoOf(board, i) : idleFor(board, i)) })} board={board} now={now} />
+        ) : null}
       </View>
     ) : null;
   return (
     <>
-      {some("Cain is moving", rows.flatMap((l) => l.cain), WORKING, "cain", "Nothing just now.")}
-      {some("Waiting on someone", rows.flatMap((l) => l.waits), WAITING, "waits", null)}
+      {some("Cain is moving", rows.flatMap((l) => l.cain), working, WORKING, "cain", unknown ? "Can't tell just now." : every.some((l) => l.cain.length) ? "Only something in Health." : "Nothing just now.")}
+      {some("Waiting on someone", rows.flatMap((l) => l.waits), loose(on.waiting, isOpen), WAITING, "waits", null)}
+      <Unknown n={unknown} />
     </>
   );
 }

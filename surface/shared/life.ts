@@ -361,7 +361,8 @@ function neatThing(v: unknown): unknown {
 // a sum or half a sentence would say something the record doesn't.
 // A thing whose step says another has the move than it does goes with the step's word (whoOf), so no screen has two of them,
 // and `odd` names it for whoever writes the list. That is no fault: nothing is left out for it. So does a next step that is
-// one already done, which counts as none.
+// one already done, which counts as none. Of things that claim one row of the board the first one open has it, the others
+// go without, and `odd` names those too.
 // Where the move is his and no next step is written, the step that is on is it: without one he could only end the whole.
 export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] } {
   const left: string[] = [], odd: string[] = [];
@@ -375,7 +376,7 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
     return [rest as T, why];
   };
   const keys = new Set<string>();
-  const things: Thing[] = [];
+  const things: Thing[] = [], at: number[] = [];
   for (const [i, raw] of d.things.entries()) {
     const [neatly, opts] = plainOpts(neatThing(raw)), lost = whereProblem(neatly), whole = lost ? without(neatly, "where") : neatly, track = isPlainObject(whole) ? stepsProblem(whole.steps, last) : null;
     const [t, mark] = unmark((track ? without(whole, "steps") : whole) as Thing, THING.shows);
@@ -388,6 +389,14 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
     if (says.length) odd.push(`things[${i}]: ${says.join(", ")}`);
     const { whom, next: _, ...rest } = t;
     things.push(who === t.who && next === t.next ? t : { ...rest, who, ...(next !== undefined && { next }), ...(who === t.who && whom !== undefined && { whom }) });
+    at.push(i);
+  }
+  const same = (t: Thing) => things.filter((o) => o === t || (t.row !== undefined && o.row === t.row));
+  const firsts = things.map((t) => things.indexOf(same(t).find((o) => !o.end) ?? same(t)[0]!));
+  for (const [n, first] of firsts.entries()) {
+    if (first === n) continue;
+    odd.push(`things[${at[n]}]: row: the one things[${at[first]}] has`);
+    things[n] = without(things[n]!, "row") as Thing;
   }
   const duties: Duty[] = [];
   for (const [i, raw] of d.duties.entries()) {
