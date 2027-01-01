@@ -96,7 +96,7 @@ import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
-import { judgeChecks, WINDOWS_CHECK, type AddedStep, type Facts, type HeadChecks, type Landed, type OnlyMain, type Unclean } from "./merge";
+import { judgeChecks, WINDOWS_CHECK, type AddedStep, type Facts, type HeadChecks, type Landed, type Limited, type OnlyMain, type Unclean } from "./merge";
 import { asksChoice, listedInNeedsYou } from "../feed/core";
 import { isLine } from "../surface/shared/canonical";
 import { type Offer, offerOf } from "../surface/shared/talk";
@@ -1030,7 +1030,7 @@ export interface Deps {
   onlyMain?: (pr: string, reviewed: string, head: string) => Promise<OnlyMain | null>;
   landed?: (ship: { pr: string; head: string }) => Promise<boolean | null>;   // that head in main now; null: can't tell
   facts?: (pr: string, head?: string) => Promise<Facts | null>;    // what GitHub says the pull request changes (its Apps' versions read at head)
-  checkRuns?: (pr: string, head: string) => Promise<HeadChecks | "missing" | null>;
+  checkRuns?: (pr: string, head: string) => Promise<HeadChecks | Limited | "missing" | null>;
   gateWatch?: (pr: string) => string[] | { unknown: string } | { owed: string };     // every unsuperseded head a ship_gate watch of this pull request accepted, the gate state unknown, or (twenty-eighth round) an acceptance with a supersede owed (shipgate.ts gateState)
   // 0.12.2: the pull request's head as the gate reads it (shipgate.ts gateHeadRead, through its curl wrapper), within ms:
   // the head, or the gate's state unknown, named. Absent (the tests' rig): the facts' head is used, as before.
@@ -1201,9 +1201,10 @@ export const CUT_EARLIER = "The cut check was of the cut head, and this head onl
 // exactly the cut head and passed. 0.28.9: head is always the card's own head (the cut head, or a head that only adds
 // main to it), never borrowed from the cut head. An empty list, one missing a required check, or one that can't be read refuses it;
 // a failed check is named as failed, never as still running.
-export function cutChecksRefusal(review: string, head: string, runs: HeadChecks | "missing" | null, merged: boolean): string | null {
+export function cutChecksRefusal(review: string, head: string, runs: HeadChecks | Limited | "missing" | null, merged: boolean): string | null {
   if (merged) return `cut check ${review} stands only for an unmerged cut head whose checks passed: this head is merged already`;
-  if (!runs || runs === "missing" || !Array.isArray(runs.runs))
+  if (runs && runs !== "missing" && "limit" in runs) return `${runs.limit}, and a cut check counts only once every required check on it has passed: show the card again once the limit is back`;
+  if (!runs || runs === "missing" || !("runs" in runs) || !Array.isArray(runs.runs))
     return "the checks on the cut head can't be read from GitHub just now, and a cut check counts only once every required check on it has passed: show the card again in a minute";
   // A run that names another commit isn't the cut head's.
   const own = runs.runs.filter((r) => r && (r.head_sha === undefined || String(r.head_sha).toLowerCase() === head.toLowerCase()));
@@ -3314,7 +3315,7 @@ export class Link {
       throw new Refusal("GitHub says it's merged, but main doesn't have that head (a squash or a rebase?), so a Ship tap can't install it");
     try {
       if (!merged && runs === "missing") throw new Refusal("GitHub doesn't have that commit: show the card for its head as it is now");
-      const checks = !merged && runs && runs !== "missing" && Array.isArray(runs.runs) ? judgeChecks(runs.runs, runs.windows === true) : null;
+      const checks = !merged && runs && runs !== "missing" && "runs" in runs && Array.isArray(runs.runs) ? judgeChecks(runs.runs, runs.windows === true) : null;
       // 0.26.0, review round 2: a cut check's pass counts only once every required check is on exactly the cut head and
       // passed, read here from GitHub (never from the brief or the seat), before anything else is judged.
       if (cutLines) { const why = cutChecksRefusal(review!, head, runs, merged); if (why) throw new Refusal(why); }
