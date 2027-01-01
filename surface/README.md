@@ -1201,23 +1201,44 @@ before, and what is still missing. It shows and never pays, moves or changes any
 
 - Every number is the file's or a sum of the file's. What nobody has seen (`sure: "guess"`) says "about", is named as guessed and is
   drawn thin with a broken edge, the farm's too. What no paper shows is "The rest", never money left over.
-- The part is right or it is left out whole, since a sum with a line missing is wrong, and it takes only the room his things leave.
+- The part is right or it is left out whole, since a sum with a line missing is wrong (a coming charge is in no
+  such sum), and it takes only the room his things leave.
   Left out, Cain is told why, the list says `moneyOff` and the page and `/house` say it couldn't be used. Only the named fields leave home, so
   where a number was read does not.
-- A charge the file names says whose it is: `of` and its bill's name, or `own: true` when it is none of them, never both or neither.
-  One of a bill stands for the turn due within a week of it, before or after (`turnOf`), and takes that turn's place in Coming and
-  as the bill's next day; every other turn stays. So each turn is there once.
-- The part is refused when a charge names no bill, one it is more than a week from, one whose place another charge has, or another
-  bill's name, day or amount; when one said to be its own may be a bill (by name, by day and amount, or as a card's once a card is a
-  bill); when a bill's `next` is more than five days from its `day`; and when an amount is no whole cents.
+- A charge the file names in `coming` says whose it is, and nothing is worked out from a name, an amount or a near day. `of` is its
+  bill's exact name, and `turn` which time of that bill it pays: the day that one was due ("2027-01-14"), or the month ("2027-01") for
+  a bill with no known day. `own: true` is a charge that is no bill's. `part: true` stands on each of several that pay one turn together.
+- A charge takes its turn's place in Coming and as the bill's next day, on its own day, and every other turn is the bill itself. So
+  each turn is there once.
+- What it says is held against the bills (`unplaced` in `shared/money.ts`): the bill is there, and carries `holds` when the charge does;
+  the turn is a day that bill is due as the page counts it, the month's last day for one of day 29 to 31, or up to five days off it,
+  since its paper may have moved it off a weekend; the charge is within two weeks of it; the turn has one charge, or two or more parts
+  that come to the bill's amount, no less and no more; and the name is no other bill's.
+- One name twice on one day is one charge written twice, and neither is taken (so parts on one day have
+  names of their own). A charge of its own may have `holds` too (a card that is no bill here), under a name no bill has.
+- Each of these is asked of the file as it was written, never of what an earlier step left, so its order says nothing. A charge that isn't
+  well formed is nothing to the others. The charges of one turn stand or fall together: one that is wrong takes the rest of its turn with it.
+  A bill with no known day has all its charges held together: their months are whole periods apart, and one day of the month is within two
+  weeks of each, or none of them is taken.
+- What falls is left out and costs the rest of his money nothing. Cain is told which row and what to write, and the page says how many can't
+  be placed (`unplaced` in what is sent). The bill then stands as due: a bill is never shown as paid on a guess. Only one that is well formed
+  and whose day and turn are both over goes without a word: it is in nothing shown.
+- A bill whose amount changed while its parts add up to the old one loses them, since nobody can say which is old. Cain's line names both.
+- The whole part is refused when a bill's `next` is more than five days from its `day`, and when an amount is no whole cents.
+- What that can't catch: a charge that names the wrong bill and a day that is taken as a turn of that bill, within two weeks of the charge.
+  Two bills due within five days of each other can be named for each other so. The bill it does pay then shows twice, as itself and as the charge, and the one it names is gone for that turn. The same amount tells
+  nothing, and no nearness decides. So where two bills of one amount are due within two weeks of a charge, whoever writes the file takes the
+  name from the paper, never from the day. Nor does it catch a charge called its own that pays a bill under another name (both show), one
+  less than its bill and not marked as a part, or one left out. The file is trusted there.
 - A card that other bills are paid on is marked `holds`, on the bill and on its charge: it is listed on its day, and it is in no sum
   and no bar. Nothing can tell a card whose mark was forgotten.
 - A day that has passed is never coming. A monthly bill with only its `day` is counted on from it, and the page says how many bills
   have no day.
 - When a debt ends is the file's word, or "about" from its balance, rate and payment. Nothing is said when the balance is a guess or
   the payment holds more than the loan (`more`).
-- Which way a debt goes is from the paper before its last one; a guess has none. One at zero is paid off and says no more of paying. Two
-  of one name are numbered, never one.
+- Which way a debt goes is from the balance before its last one, which it says when its line has more; a guess has none, and a line
+  that moved less than a dollar is flat. One at zero says no more of paying: it is paid off when a paper shows it, and "likely" when it
+  is worked out or a guess. Two of one name are numbered by their place in the file, never one.
 - While the lock is shut `useThings` leaves the part out and says only that it is locked; open, the page's title is about his money. `/house` begins with the month's bar
   and no amount, open or not.
 - An app from before it ignores the part, and a home from before it leaves it out.
