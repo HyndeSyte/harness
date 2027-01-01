@@ -92,7 +92,7 @@ function Bills({ rows, id }: { rows: readonly Row[]; id: string }) {
 function Kind({ g, on, onPress }: { g: Group; on: boolean; onPress: () => void }) {
   const look = useLook();
   const [small, setSmall] = useState(false);
-  const color = g.id === "farm" ? look.area.farm : look.area.money, line = g.v ? `${g.guess ? "about " : ""}${round(g.v)}` : "In other bills", seen = (g.v - g.guess) / (g.v || 1);
+  const color = g.id === "farm" ? look.area.farm : look.area.money, line = g.v ? `${g.guess ? "about " : ""}${round(g.v)}` : `Counted in the bills paid on ${g.rows.length > 1 ? "them" : "it"}`, seen = (g.v - g.guess) / (g.v || 1);
   return (
     <View testID={`kind-${g.id}`}>
       <Press onPress={onPress} label={`${g.name}, ${line}${g.v ? " a month" : ""}${g.guess ? ", some of it a guess" : ""}`} expanded={on} testID={`open-${g.id}`} style={styles.kind}>
@@ -100,7 +100,7 @@ function Kind({ g, on, onPress }: { g: Group; on: boolean; onPress: () => void }
           <Say as="strong" style={styles.grow}>
             {g.name}
           </Say>
-          <Say as="quiet">{line}</Say>
+          <Say as="quiet" style={g.v ? null : styles.words}>{line}</Say>
         </View>
         <View {...quiet} style={[styles.bar, { width: `${Math.max(2, g.share * 100)}%` }]}>
           {seen ? <View style={[styles.part, { flexGrow: seen, backgroundColor: color }]} /> : null}
@@ -221,13 +221,14 @@ function Ahead({ m, today }: { m: Money; today: string }) {
   );
 }
 
+const Off = () => <Say testID="money-off">What your papers say about your money couldn't be used, so it isn't here.</Say>;
 type Body = { money?: Money; moneyOff?: true; moneyShut?: true };
 // What the page has before what he must decide, which `todo` leads in. Nothing at all when home has no money.
 export function MoneyTop({ body, today, todo }: { body: Body; today: string; todo: string }) {
   const { two } = useContent();
   const look = useLook();
   const m = body.money;
-  if (!m) return body.moneyShut ? <LockedRest name="What leaves and what is coming are locked" /> : body.moneyOff ? <Say testID="money-off">What your papers say about your money couldn't be used, so it isn't here.</Say> : null;
+  if (!m) return body.moneyShut ? <LockedRest name="What your papers say about your money is locked" /> : body.moneyOff ? <Off /> : null;
   return (
     <View testID="money">
       <View style={two ? styles.split : null} testID="money-two">
@@ -252,8 +253,8 @@ export function MoneyFirst({ body, today, onPress }: { body?: Body | null; today
   return (
     <View testID="money-first">
       <Head>Money</Head>
-      {top ? <MonthBar top={top} /> : null}
-      <OpenRow name="All of money" under={top ? (top.pay === null ? "An ordinary month of bills" : "An ordinary month: bills, then the rest of your pay") : body?.moneyShut ? "What leaves and what is coming" : "Bills, days and choices"} last onPress={onPress} testID="has-money" />
+      {top ? <MonthBar top={top} /> : body?.moneyOff ? <Off /> : null}
+      <OpenRow name="All of money" under={top ? (top.pay === null ? "An ordinary month of bills" : "An ordinary month: bills, then the rest of your pay") : body?.moneyShut ? "What your papers say about your money" : "Bills, days and choices"} last onPress={onPress} testID="has-money" />
     </View>
   );
 }
@@ -274,6 +275,7 @@ const styles = StyleSheet.create({
   key: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 2 },
   swatch: { width: 14, height: 14, borderRadius: 4 },
   grow: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
+  words: { flexShrink: 1, maxWidth: "60%", textAlign: "right" },
   under: { marginTop: 8, gap: 6 },
   kind: { minHeight: 52, paddingVertical: 8, justifyContent: "center", gap: 4 },
   bar: { flexDirection: "row", gap: 2, height: 12 },

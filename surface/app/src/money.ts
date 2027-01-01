@@ -1,6 +1,6 @@
 // His money page in plain values: what leaves each month, what is coming, out of what his papers tell
 // (shared/money.ts). Every number here is one of theirs or a sum of them. What nobody has seen says "about".
-import { type Bill, type Coming, type Kind, type Money, PER, type Pay } from "../../shared/money";
+import { type Bill, type Coming, type Kind, type Money, nextDue, PER, type Pay } from "../../shared/money";
 import { daySpan, longDay, monthShort, plusDays } from "./calendar";
 
 export const AHEAD = 45; // days of Coming
@@ -42,28 +42,11 @@ export function topOf(m: Money, today: string): Top {
   return {
     pay, known, parts, notes: m.in.flatMap((p) => p.note ?? []),
     title: !known ? "What your papers say about your money" : pay === null ? "Your bills, month by month" : over ? "Bills come to more than your pay" : `Bills take about ${Math.max(1, Math.round((known / pay) * 100))}% of your pay`,
-    said: !known ? "No paper here shows a bill yet." : pay === null ? `About ${round(known)} ${to} No paper here shows your pay.` : over ? `About ${round(known)} ${to} That is more than the ${round(pay)} you take home.` : `About ${round(known)} of the ${round(pay)} you take home ${to}`,
+    said: !known ? m.bills.length ? `The only ${m.bills.length > 1 ? "bills here are cards" : "bill here is a card"} that other bills are paid with, so there is no month to add up yet.` : "No paper here shows a bill yet." : pay === null ? `About ${round(known)} ${to} No paper here shows your pay.` : over ? `About ${round(known)} ${to} That is more than the ${round(pay)} you take home.` : `About ${round(known)} of the ${round(pay)} you take home ${to}`,
     old: oldest ? `${oldest.t} is a big part of this, and was last seen ${short(oldest.seen, today)}.` : null,
   };
 }
 
-// The next day a bill is due, today or later, by plain counting on from the one its paper names, or from a monthly one's `day`.
-// null: no paper tells it.
-export function nextDue(b: Bill, today: string, n = 0): string | null {
-  if (!b.next && !(b.day && b.per === "month")) return null;
-  const first = b.next ?? today, [y, mo, d] = first.split("-").map(Number), day = b.day ?? d!;
-  const inMonth = (k: number) => {
-    const at = new Date(Date.UTC(y!, mo! - 1 + k, 1));
-    const last = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 0)).getUTCDate();
-    return `${at.toISOString().slice(0, 8)}${String(Math.min(day, last)).padStart(2, "0")}`;
-  };
-  // March 1 for a bill of the 31st is February's, so the one after it is March 31.
-  const [base] = [0, -1, 1].sort((x, z) => Math.abs(days(first, inMonth(x))) - Math.abs(days(first, inMonth(z))));
-  const on = (k: number) => (k || !b.next ? inMonth((b.next ? base! : 0) + k * PER[b.per]) : b.next);
-  let k = 0;
-  while (on(k) < today) k++;
-  return on(k + n);
-}
 export interface Row { b: Bill; name: string; line: string; facts: string[] }
 export interface Group { id: string; name: string; v: number; share: number; guess: number; rows: Row[]; small: { name: string; line: string; rows: Row[] } | null }
 function rowOf(b: Bill, today: string): Row {
@@ -104,8 +87,9 @@ export function comingOf(m: Money, today: string): Charge[] {
     for (let n = 0, day = nextDue(b, today); day && day <= last; day = nextDue(b, today, ++n)) out.push({ b, day });
     return out;
   });
-  const same = (c: Coming, x: { b: Bill; day: string }) => (c.of ? c.of === x.b.t && Math.abs(days(c.on, x.day)) <= PER[x.b.per] * 15 : c.on === x.day && c.amount === x.b.amount);
-  // One named for a day now gone counts too: a bill paid early isn't due again on its own day.
+  // One named for a day now gone counts too: a bill paid early isn't due again on its own day. That reaches a week, as a payment
+  // is sent a few days ahead and not more, and one from longer ago paid the turn before.
+  const same = (c: Coming, x: { b: Bill; day: string }) => c.of === x.b.t && Math.abs(days(c.on, x.day)) <= (c.on < today ? 7 : PER[x.b.per] * 15);
   for (const c of m.coming) {
     const near = due.filter((x) => same(c, x)).sort((x, y) => Math.abs(days(c.on, x.day)) - Math.abs(days(c.on, y.day)))[0];
     if (near) due.splice(due.indexOf(near), 1);
