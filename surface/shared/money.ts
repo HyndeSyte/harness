@@ -108,10 +108,10 @@ function wrongOf(c: Coming, bills: readonly Bill[]): string | null {
   if (!b) {
     return c.of ? "of: no bill has that name: write its exact name, or own when it pays none"
       : turn || c.part ? `${turn ? "turn" : "part"}: only for a charge with of`
-      : bills.some((x) => x.t === c.t || (c.holds && x.holds)) ? "own: that is one of the bills: write its exact name as of, and the turn it pays" : null;
+      : bills.some((x) => x.t === c.t) ? "own: a bill has this charge's name: write of and turn if it pays that bill, or call the charge something else" : null;
   }
   if (!c.holds !== !b.holds) return "holds: on its bill and not here, or here and not on its bill: write it on both or on neither";
-  if (bills.some((x) => x !== b && x.t === c.t)) return "t: that is another bill's name: write that one as of, or call the charge something else";
+  if (bills.some((x) => x !== b && x.t === c.t)) return "t: that is another bill's name: write that one as of if it pays it, or call the charge something else";
   const days = nextDue(b, c.on) !== null;
   if (!turn || isMonth(turn) === days) return days ? "turn: write the day the bill it pays was due, like 2027-01-14" : "turn: no day of its bill is known: write the month it pays, like 2027-01";
   if (days && !isTurn(b, turn)) return "turn: its bill isn't due that day: write the day its next and day count to";
@@ -135,9 +135,11 @@ function sorted(m: Money): { coming: Coming[]; left: string[] } {
   });
   hold((c, rest) => {
     const paid = [c, ...rest.filter((o) => o.of === c.of && o.turn === c.turn)].reduce((s, o) => s + whole(o.amount), 0);
-    return c.part && paid < whole(m.bills.find((b) => b.t === c.of)!.amount) ? "part: all its parts here come to less than the bill: write the missing one" : null;
+    return c.part && paid !== whole(m.bills.find((b) => b.t === c.of)!.amount) ? "part: all its parts here don't come to the bill: write the one missing, or take out the one too many" : null;
   });
-  return { coming: all.flatMap((x) => (x.why ? [] : [pick<Coming>(COMING)(x.c)])), left: all.flatMap((x, i) => (x.why ? [`coming[${i}]: ${x.why}`] : [])) };
+  // One whose day and turn are both over is in nothing shown: a turn that has passed may have been moved then, and is no fault now.
+  const over = ({ on, turn }: Coming) => on < m.at && !!turn && turn < m.at.slice(0, turn.length);
+  return { coming: all.flatMap((x) => (x.why ? [] : [pick<Coming>(COMING)(x.c)])), left: all.flatMap((x, i) => (x.why && !(x.c && over(x.c)) ? [`coming[${i}]: ${x.why}`] : [])) };
 }
 const placed = (m: Money) => {
   const { coming, left } = sorted(m), n = Math.min(MAX.coming, (m.unplaced ?? 0) + left.length);

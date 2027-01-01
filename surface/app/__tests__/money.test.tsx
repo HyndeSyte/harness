@@ -186,11 +186,11 @@ describe("the sums", () => {
 
   // The one rule (shared/money.ts), over a year of days and through a leap February: whatever day it is looked at, each turn of a
   // bill is there once, as itself or as its charge on the charge's own day, and the bill's words name the same next day.
-  test.each([["month", 5, 1], ["month", 31, 1], ["month", 30, 1], ["month", 29, 1], ["month", 1, 1], ["quarter", 30, 3], ["half", 12, 6]] as const)("each %s of a bill of day %i is there once all year, its charge early, late or not there", (per, day, step) => {
-    const turns = Array.from({ length: Math.floor(24 / step) }, (_, i) => {
+  test.each([["month", 5, 1, 0], ["month", 31, 1, 0], ["month", 30, 1, 0], ["month", 29, 1, 0], ["month", 1, 1, 0], ["quarter", 30, 3, 0], ["half", 12, 6, 0], ["year", 12, 12, 0], ["month", 12, 1, 2], ["month", 1, 1, -2], ["year", 31, 12, 3]] as const)("each %s of a bill of day %i is there once all year, its charge early, late or not there (every %i months, the next one moved by %i)", (per, day, step, moved) => {
+    const turns = Array.from({ length: Math.max(3, 24 / step) }, (_, i) => {
       const last = new Date(Date.UTC(2027, 6 + i * step + 1, 0));
       return new Date(Math.min(Date.UTC(2027, 6 + i * step, day), last.getTime())).toISOString().slice(0, 10);
-    });
+    }).map((t, i) => (i ? t : plusDays(t, moved)));
     const off = [3, null, -14, 14, 0, null, -1, 13, 7, -7, -3, null];
     const wrong: unknown[] = [];
     for (let shift = 0; shift < off.length; shift++) {
@@ -214,9 +214,10 @@ describe("the sums", () => {
     const roll = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) % n;
     const wrong: unknown[] = [], took = { all: 0, some: 0 }, months = [["2027-12", 31], ["2028-01", 31], ["2028-02", 29], ["2028-03", 31], ["2028-04", 30]] as const;
     for (let n = 0; n < 3000; n++) {
-      const days = [1 + roll(31), 1 + roll(31)], due = (i: number, k: number) => `${months[k]![0]}-${String(Math.min(days[i]!, months[k]![1])).padStart(2, "0")}`;
+      // Every third file has a bill whose next was moved off a weekend.
+      const days = [1 + roll(31), 1 + roll(31)], moved = [roll(3) ? 0 : 2, 0], due = (i: number, k: number) => plusDays(`${months[k]![0]}-${String(Math.min(days[i]!, months[k]![1])).padStart(2, "0")}`, k ? 0 : moved[i]!);
       if (days[0] === days[1]) continue;
-      const bills = ["A", "B"].map((t, i) => bill({ t, day: days[i]!, ...(roll(2) && { next: due(i, 0) }) }));
+      const bills = ["A", "B"].map((t, i) => bill({ t, day: days[i]!, ...((moved[i] || roll(2)) && { next: due(i, 0) }) }));
       const real = [0, 1].flatMap((i) => months.map((_, k) => ({ t: `${"AB"[i]}${k}`, amount: 30, on: plusDays(due(i, k), roll(15) - 7), of: "AB"[i]!, turn: due(i, k) }))).filter(() => roll(4));
       const coming = real.flatMap((c): Money["coming"] => {
         const other = c.of === "A" ? "B" : "A", bad = roll(24);

@@ -1212,13 +1212,18 @@ before, and what is still missing. It shows and never pays, moves or changes any
   each turn is there once.
 - What it says is held against the bills (`unplaced` in `shared/money.ts`): the bill is there, and carries `holds` when the charge does;
   the turn is a day that bill is due as the page counts it, the month's last day for one of day 29 to 31; the charge is within two
-  weeks of it; the turn has one charge, or parts that come to the bill; the name is no other bill's; and no name stands twice on one day.
+  weeks of it; the turn has one charge, or parts that come to the bill's amount, no less and no more; the name is no other bill's; and no
+  name stands twice on one day. A charge of its own may have `holds` too (a card that is no bill here), under a name no bill has.
 - A charge that fails is left out alone. Cain is told which row and what to write, and the page says how many can't be placed
   (`unplaced` in what is sent). Of two that can't both be right neither is taken, so the order of the file says nothing. The bill then
-  stands as due: a bill is never shown as paid on a guess.
+  stands as due: a bill is never shown as paid on a guess. One that fails but whose day and turn are both over goes without a word: it is
+  in nothing shown, and its bill's `next` may have been moved off a weekend then, which the file no longer says.
 - The whole part is refused when a bill's `next` is more than five days from its `day`, and when an amount is no whole cents.
-- What that can't catch: a charge called its own that pays a bill under another name (both show), a wrong bill that is due on the very
-  same day, a charge less than its bill and not marked as a part, and a charge left out. The file is trusted there.
+- What that can't catch: a charge that names the wrong bill and a day that bill is due, whenever that day is within two weeks of the charge.
+  The bill it does pay then shows twice, as itself and as the charge, and the one it names is gone for that turn. The same amount tells
+  nothing, and no nearness decides. So where two bills of one amount are due within two weeks of a charge, whoever writes the file takes the
+  name from the paper, never from the day. Nor does it catch a charge called its own that pays a bill under another name (both show), one
+  less than its bill and not marked as a part, or one left out. The file is trusted there.
 - A card that other bills are paid on is marked `holds`, on the bill and on its charge: it is listed on its day, and it is in no sum
   and no bar. Nothing can tell a card whose mark was forgotten.
 - A day that has passed is never coming. A monthly bill with only its `day` is counted on from it, and the page says how many bills
