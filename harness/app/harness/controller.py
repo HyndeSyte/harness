@@ -203,7 +203,7 @@ class Controller:
         self.site_taps.kinds[site_change.UNDO] = site_change.Undo(
             self.ledger, lambda p: self._press_inner(SimpleNamespace(journaled=False), p, signed=True),
             lambda: ZoneInfo(self.config.timezone))
-        # When a device stops being able to change his calendar from there: his button in Discord.
+        # When a device stops being able to change his calendar from there: his button in Discord, or a pause.
         self.site_guard = site_guard.Guard(
             self.ledger, lambda: self.config.owner_user_id,
             lambda text, rows: self.discord.api.send(self.discord.dm(), text, rows),
@@ -531,6 +531,10 @@ class Controller:
                 self.site_taps.tell(self.site_guard.send, self.site_guard.button)
             except Exception as e:                       # noqa: BLE001: tried again next turn; the turn goes on
                 log.error("the lines about taps on his site couldn't be looked at: %s", type(e).__name__)
+            try:
+                self.site_guard.tick()
+            except Exception as e:                       # noqa: BLE001: the same
+                log.error("the devices on his site couldn't be looked at: %s", type(e).__name__)
         self._announce_settings()
         self._beat()
         if self.calendar is not None:
