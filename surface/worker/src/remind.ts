@@ -8,7 +8,7 @@
 // emptied is refused, and no pair fires twice. The sending is the store's alarm's.
 //
 // Fired is written down before a push goes, so it means neither that one went (GET /alerts has `unsent`) nor that a
-// phone showed it. Which no phone has confirmed is kept apart, below, and home reads that (GET /alerts/shown).
+// phone showed it. Which no device has confirmed is kept apart, below, and home reads that (GET /alerts/shown).
 import { fromBase64, isPlainObject, type KeyEntry } from "../../shared/canonical";
 import { type Answer, closed, closes, fire, type Held, mayPush, minuteOf, type Moment, type Moments, momentsBytes, newStore, START_MAX_MIN, take } from "../../shared/moments";
 import { type AlertDeps, devicesOf, noteSends, type PushKey, type Token, tokenFor } from "./alerts";
@@ -28,7 +28,7 @@ interface Kept {
   out: Unsent | null; // the run whose pushes are out: written before they go, so one still here was cut off
   unsent: Unsent | null;
   tokens: Record<string, Token>;
-  open: Row[]; // what no phone has confirmed, and how many ended so
+  open: Row[]; // what no device has confirmed, and how many ended so
   ended: number;
   words: Moment[]; // what a phone said it showed before its row was made
 }
@@ -164,7 +164,7 @@ export async function sendReminders(state: DOState, key: PushKey | null, site: s
   await state.blockConcurrencyWhile(() => note().catch(note).catch(() => deps.log("reminders: what was sent could not be written down")));
 }
 
-// --- what no phone has confirmed --------------------------------------------------------------------------------------
+// --- what no device has confirmed ------------------------------------------------------------------------------------
 // One row a pair, made in the write that says it fired, so before its push, and never anew. It stays until its event
 // starts, or STAY_MIN from its push if that is later: home waits 4 minutes before it tells him. A row ends confirmed by a
 // phone (`seen`), left out by a newer list (`gone`, while the lists lack it), or not confirmed, and counted in `ended`.
@@ -193,8 +193,8 @@ export async function unconfirmed(storage: DOStorage, now: number): Promise<{ op
 }
 
 // A device's word that it showed these pairs, as its own copy of his calendar has them: so an event that moved isn't
-// confirmed by its old time, nor one of two in a minute by the other. Only an iPhone's counts, by the name kept here with
-// its address.
+// confirmed by its old time, nor one of two in a minute by the other. Any device's counts: once one of
+// his showed it, he isn't told that it was missed.
 //
 // One with no row yet is kept as said, by its exact pair, until a row for it would be over: a phone shows what is due by
 // its own copy, whatever the site was told. Its list may still be on the way, reminders be off or dry here, or the alarm
@@ -210,9 +210,8 @@ export async function noteShown(state: DOState, pub: string | undefined, word: u
   if (!Array.isArray(pairs) || !pairs.length || pairs.length > WORD_MAX || !pairs.every(isPair)) return refused(`pairs: not 1 to ${WORD_MAX} pairs of minutes`);
   if (pairs.some(([at, start]) => at > minuteOf(deps.now()) + AHEAD_MIN || start > at + START_MAX_MIN)) return refused("pairs: over a day ahead");
   return state.blockConcurrencyWhile(async () => {
-    const { storage } = state, name = (await devicesOf(storage, pub))[url];
-    if (!name) return refused("url: alerts aren't on for this device");
-    if (!/ on iPhone$/.test(name)) return { result: "noted" };
+    const { storage } = state, on = await devicesOf(storage, pub);
+    if (!on[url]) return refused("url: alerts aren't on for this device");
     const m = minuteOf(deps.now()), k = settled(await keptOf(storage), m), { open } = k;
     const names = (r: Row) => !r.seen && pairs.some((p) => same(p, r.p));
     const words = [...k.words];

@@ -63,7 +63,7 @@ def example():
     ], [want(DRIVE_THERE, visit, u(5, 19, 5), u(5, 19, 30)), want(DRIVE_BACK, visit, u(5, 20, 15), u(5, 20, 45)),
         drop, want(ATTEND, school, u(6, 13), u(6, 20))],
         read={PERSONAL: NOW, FAMILY: NOW - timedelta(minutes=1)},
-        alerts=({visit.key: 30, school.key: None, drop[0]: 0}, NOW - timedelta(minutes=2)))[0]
+        alerts=({visit.key: 30, school.key: None, drop[0]: 0}, NOW - timedelta(minutes=2), 30))[0]
 
 
 def events(body):

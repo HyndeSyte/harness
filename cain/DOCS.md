@@ -426,19 +426,23 @@ here, and one Home Assistant couldn't write is never sent: both are only in Home
   (surface/README.md, The house.)
 
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, `dry` or `on`. With `on` the App works out when
-your site is to remind you and sends it those minutes, and your site reminds you on your iPhone. That works only once your site
-accepts reminders: until then none come, and you are told. With `dry` it sends them marked
+your site is to remind you and sends it those minutes, and your site reminds you on each device where
+its alerts are on. An alert shows your event's name and place, on a locked screen too, unless you set the device to hide it. That
+works only once your site accepts reminders: until then none come, and you are told. With `dry` it sends them marked
 as a dry run and counts them, and no reminder is sent. Saving keeps your choice, and it counts once you restart this App; until
 then the last one goes on. While your choice can't be read, or isn't one of the three, nothing goes.
 Each event has the minutes your own calendar has for it, of several, the one nearest its start. With a drive to it, they
 count back from when you leave, the event's start less the length of the drive, so 0 minutes means "leave now". A drive
 that begins at another time, as for a flight you are early for, brings one more, your minutes before that drive. An event
 you set to no reminder, an all-day one, and the drives themselves get none. One you changed just now keeps the minutes it had until they
-are read again. Two with the same reminder minute and the same start are
+are read again, and a new one goes by your usual ones until its own are read.
+So a new one can alert you twice, at your usual minutes and again at its own, or once though you set it to none. If its own minute is past when it is read, that alert comes at once.
+Two with the same reminder minute and the same start are
 one reminder. A calendar that Harness couldn't read whole changes nothing: the last whole one stands, and Cain hears after 10 minutes.
 The same goes once one was last read whole over 45 minutes ago, whether or not days still come. If your reminder times can't be read, each
-event keeps the ones it had, and one that is gone has none. One the App doesn't know, as when the calendar App gave each a new key, gets
-those of the ones gone from the same start; that is a guess, so with reminders on you hear of it.
+event keeps the ones it had, on your devices too, and one that is gone has none. With reminders on, a restart of the App loses none: the last read are in
+`/data/link/reminders-minutes`, by the events' keys, with no title or time, and with whether they were ever over a day old. One the App doesn't know, as when the calendar App gave each a new key, gets
+your usual ones, and you hear of it. Where your usual ones were never read it has no alert, and you hear of that, also while the other reminder times are read. If your usual is no reminder, it has none.
 
 With `dry` or `on`, beside each calendar and once an hour, the link sends the site a signed list for the next 7 days: for each alert the minute it is due
 and the minute its event starts (or its drive, or a day after the alert, if that is sooner), and nothing else, no title, place or
@@ -455,8 +459,9 @@ hasn't been said sent, from half a minute after its time.
 Two alerts come to your phone. "Reminders may still be on": you turned them off, the word above says they were on at your site, and it hasn't
 said otherwise in 2 minutes; another says when it's done. "Your reminders can't be relied on right now": they are on, and the word above
 can't be read or written, so no list goes (after 2 minutes); or for 10 minutes no list was taken and a reminder came due meanwhile, a
-calendar of yours wasn't read whole, your reminder times can't be read and an event is new, or is gone while another is new (or, after 15 minutes, none were read since
-the start), your choice in the options can't be read, or the site keeps no list. Another says when your site has them again. If the script that sends them fails, it is run again, within minutes and then each hour.
+calendar of yours wasn't read whole, an event is new and your reminder times can't be read, or its own aren't read and your usual ones never were, or its own aren't read for 20 minutes
+(the script that reads them may have stopped), or, at once, one that starts within the hour has no minutes at all to go by (or, 15 minutes after a start, none were read since
+and those on disk are missing, or those read last are over a day old: that stands until they are read again), your choice in the options can't be read, or the site keeps no list. Another says when your site has them again. If the script that sends them fails, it is run again, within minutes and then each hour.
 An error in this part of the App, or a try that hangs, for 10 minutes gets you the same alert, and Cain a line, that one with any choice.
 You get it too after 7 minutes in which your site hasn't said what your phone showed, if a reminder came due in them. A restart of the App
 doesn't start these minutes again: with reminders on it keeps the time all was last well, to 5 minutes, and whether one came due that nobody confirmed, in `/data/link/reminders-well`.
@@ -468,19 +473,20 @@ reminders yet, while `/data/link/reminders-ever` says that no list ever went as 
 with the folder, reminders may have been on, and Cain gets his line. A backup from before they were first on brings the file back
 as it was then: after one is put back, such a site is no fault either, though reminders were on since. With no tokens for a site set up, nothing is asked. After a start no list with minutes goes until your calendar has come with your reminder times, so the site keeps the list it has.
 
-With reminders on, the App asks your site each minute which of them no iPhone of yours has confirmed. One still open 4 minutes after it
-went is told you by Home Assistant and your bot: "Your phone hasn't confirmed a reminder", with the time to look at in your calendar, or without it if the App doesn't know it. It is
+With reminders on, the App asks your site each minute which of them none of your devices has confirmed. One still open 4 minutes after it
+went is told you by Home Assistant and your bot: "None of your devices confirmed a reminder", with the time to look at in your calendar, or without it if the App doesn't know it. A device that couldn't read your calendar showed an alert with no event's name, which confirms none, so the message says that one may have been this. It is
 tried each minute until one of the two takes it or the site closes the reminder, and comes once, but after a restart of the App
-it can come again. It can also come for one you did see, when your phone's word didn't reach the site. The log has no times of these, and Cain hears only how many ended unconfirmed.
+it can come again. It can also come for one you did see, when a device's word didn't reach the site. The log has no times of these, and Cain hears only how many ended unconfirmed.
 
 Cain gets a line when what should be at your site hasn't been taken for 10 minutes, whatever the reason, with the latest one, and another
 when the site has it as you chose it (not if the App restarted in between). With reminders on he gets it for two more: a new event while your
-reminder times can't be read, or one gone then, so that a reminder may be missing or wrong, and, 15 minutes after a start, no calendar with them yet. A line that can't reach him waits and
+reminder times can't be read, your usual ones never were or its own aren't for 20 minutes, so that its reminder may be missing or at the wrong time, and, 15 minutes after a start, no calendar with them yet, or none for over a day. A line that can't reach him waits and
 goes again, after a minute and then slower, so one may reach him twice. Past 50 the oldest goes, an outage's beginning only with its
 end, and neither if he may have the beginning already; the log has each. He gets one too, once each time it begins, when the Pi's clock is over
 2 minutes off the site's, when an error of the App's own stops a part of this, and when your own reminder times (your calendar App's page, Your reminder times) come no more: each
 event then keeps the minutes last read, and a new one may have none. If none have come in a dry run's first half hour, he hears that
-as well. The log has one line of counts for each day of a dry run that had any, and no times. A restart loses the day's count so far.
+as well, and so when your calendar has been going up to your site for 10 minutes and doesn't end: an alert may then not name its event.
+The log has one line of counts for each day of a dry run that had any, and no times. A restart loses the day's count so far.
 
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
 The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in

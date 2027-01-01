@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.52
+## 0.35.53
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,17 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.52
+
+- This readies reminders for your calendar. They stay off until you turn them on, in the settings of Cain's App.
+- Once they're on and your site takes them, reminders go to the devices where you turned on your site's alerts.
+- An alert shows the event's name and place, on a locked screen too, unless you set the device to hide it. It can come without them when the latest copy of your calendar hasn't reached your site.
+- A new event goes by your usual minutes until its own are read. If the two differ, it can alert twice.
+- A restart of Cain's App keeps the minutes it read last.
+- You're told when your reminder settings can't be read or are over a day old, and when an event is close and has no minutes to go by.
+- You're also told when none of your devices confirmed a reminder.
+- A calendar that is slow to reach your site no longer holds up the reminders.
 
 ## 0.35.51
 

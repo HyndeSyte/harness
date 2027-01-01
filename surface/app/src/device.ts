@@ -26,7 +26,7 @@ import { toBase64 } from "../../shared/canonical";
 import { makeBoxPair } from "../../shared/talk";
 import { askFor } from "./lock";
 import { browserOf, challengeNow, DEVICES_PATH, newNonce, postEnvelope, systemOf, type Failure, type Posted } from "./answers";
-import { spent } from "./sealed-keep";
+import { type KeptCalendar, spent } from "./sealed-keep";
 
 // What IndexedDB keeps for this device. The key pair is a CryptoKeyPair (its private half never leaves
 // the browser); the device id and the passkey's credential id are what a tap needs, loaded before any tap.
@@ -141,15 +141,6 @@ export async function clearDevice(idb: IDBFactory): Promise<void> {
 
 // --- the calendar, for the service worker ---------------------------------------------------------
 
-// What the service worker needs to word a reminder with nobody at the site (public/sw.js): the sealed parcel this
-// device last opened and home's public box key, kept beside the device's own record, which holds its id and its box
-// key. The app's own copy is in localStorage (src/data.ts), which a service worker can't read. Sealed here as
-// there: only the box key, which never leaves this browser, opens it.
-export interface KeptCalendar {
-  device: string;
-  inbox: string;
-  parcel: Parcel | null; // null once it was past its time (src/sealed-keep.ts): home's key stays, so a newer one can be read
-}
 const CALENDAR = "calendar";
 const isKept = (v: unknown): v is KeptCalendar => {
   const c = v as KeptCalendar;

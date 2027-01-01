@@ -364,8 +364,8 @@ describe("the service worker", () => {
     const w = workerOf(d);
     await w.fire("push");
     expect([w.told, site.asked]).toEqual([[PLAIN], ["/alerts"]]);
-    // With storage (a stand-in: what one transaction reads and writes): the first push that finds the count is taken for a
-    // question's, and the count is kept, so the next, at the same count, is a reminder's.
+    // With storage (a stand-in: what one transaction reads and writes): the first push that finds the count may be for
+    // either, and the count is kept, so the next, at the same count, is a reminder's.
     const rows = new Map<string, unknown>(), ends: string[] = [];
     const later = <T extends object>(r: T, on = "onsuccess") => (setTimeout(() => (r as Record<string, (() => void) | undefined>)[on]?.(), on === "onsuccess" ? 0 : 5), r);
     const open = (db: string) => {
@@ -397,7 +397,7 @@ describe("the service worker", () => {
     await w.fire("push");
     expect([...rows.keys()].sort()).toEqual(["reminded", "this"]);
     delete (globalThis as { indexedDB?: unknown }).indexedDB;
-    expect(told).toEqual([["Cain has a question for you", { tag: "question", renotify: true, ...ICON, data: { url: "/question" } }], PLAIN]);
+    expect(told).toEqual([["Cain has something for you. Open to see.", { tag: "either", renotify: true, ...ICON, data: { url: "/question" } }], PLAIN]);
     expect(ends.length).toBeGreaterThan(5);
   });
 
