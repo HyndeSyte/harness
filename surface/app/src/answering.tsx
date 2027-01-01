@@ -546,7 +546,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const life = useLifeLive(sealed);
   const house = useHouseLive(sealed);
   const sender = useMemo(() => (phase === "ready" && device?.box ? { id: device.id, key: device.pair.privateKey, box: device.box } : null), [phase, device]);
-  const acts = useActsLive({ sender, ls: env.ls, inbox: board?.talk?.inbox, answers: board?.answers, post: postAct, refetch: q.refetch, life });
+  const acts = useActsLive({ sender, ls: env.ls, inbox: board?.talk?.inbox, answers: board?.answers, board: board?.madeAt, post: postAct, refetch: q.refetch, life });
   return (
     <AnsweringContext.Provider value={value}>
       <TalkingContext.Provider value={talking}>
