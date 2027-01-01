@@ -99,6 +99,14 @@ describe("his things", () => {
     const at = await openLife(one.privateKey, inbox, DEV, await sealLife(pi.privateKey, { ...loose(), things: [{ ...bare, shows: "all" }, { ...bare, k: key(2), shows: "all", cost: "zebra" }], duties: [duty({ shows: "all" })] }, boxes, N)) as Life;
     expect([at.things.map((t) => t.shows), at.duties[0]!.shows]).toEqual([["all", undefined], "all"]);
   });
+  test("two things on one row of the board: the first one open has it, and the others are named", () => {
+    const at = (...ends: boolean[]): Life => ({ ...life(), things: ends.map((end, i) => ({ ...thing({ cost: undefined, choice: undefined }), k: key(i + 1), row: "P7", ...(end && { end: "done" as const, ended: "2027-01-03" }) })) });
+    for (const [ends, first] of [[[false, false], 0], [[true, false, false], 1], [[true, true], 0]] as const) {
+      const sent = at(...ends), { list, left, odd } = cleanLife(sent), rest = ends.map((_, i) => i).filter((i) => i !== first);
+      expect([list.things.map((t) => t.row), left, odd]).toEqual([ends.map((_, i) => (i === first ? "P7" : undefined)), [], rest.map((i) => `things[${i}]: row: the one things[${first}] has`)]);
+      expect(cleanLife(list)).toEqual({ list, left: [], odd: [] });
+    }
+  });
   describe("a track", () => {
     const track = (): Step[] => [{ t: "Measure the zebra barn", s: "done", who: "me", on: "2027-01-03", note: "Forty feet" }, { t: "Ask two builders", s: "done" }, { t: "Pick one", s: "now", who: "me", on: "2027-02-01" }, { t: "They build it", s: "later", who: "wait" }, { t: "Pay the rest", s: "later" }];
     const put = (steps: unknown, over: object = {}): Loose => ({ ...loose(), things: [{ ...thing({ cost: undefined, choice: undefined }), ...over, steps }] });

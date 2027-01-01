@@ -29,7 +29,7 @@ export const NOTHING = "Nothing for you here.";
 const NO_ASKS = "Cain has no questions.";
 
 // first: how many it shows, with one row to the rest; none given is every one. beside: under them, or to their right on a desktop.
-export function AsksPage({ first, beside, testID }: { first?: number; beside?: (board: Board, now: Date) => ReactNode; testID: string }) {
+export function AsksPage({ first, beside, testID }: { first?: number; beside?: (board: Board | null, now: Date) => ReactNode; testID: string }) {
   const look = useLook();
   const { state, things, today, unlocked: open, rows: live, more, old, joined, listed, count, unchecked, about, under, finding: needed } = useNeeds();
   const { board, condition, reason, now, refresh, refreshing } = state;
@@ -95,7 +95,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
     <Page finding={finding} testID={testID}>
       {trouble ? <Note text={trouble.text} name={signin ? "Sign in again" : trouble.action ? "Try again" : null} busy={refreshing} onPress={signin ? reloadPage : () => void refresh()} /> : null}
       <AlertNotes />
-      {board && beside && two ? (
+      {(board || things) && beside && two ? (
         <View style={{ flexDirection: "row", gap: 56 }} testID="split">
           <View style={{ flex: 3, minWidth: 0 }}>
             {asks}
@@ -109,7 +109,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
           {asks}
           {his}
           {todos}
-          {board ? beside?.(board, now) : null}
+          {board || things ? beside?.(board, now) : null}
         </>
       )}
     </Page>

@@ -15,10 +15,14 @@ let mockLive: Live<Life>;
 let mockShort = false;
 jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLive.body && mockLive.body.things.map((t: Thing) => (mockShort ? jest.requireActual("../src/sums").hidden(t) : t)) }) }));
 
+let mockTold: string[] = [];
+jest.mock("../src/alerts", () => ({ ...jest.requireActual("../src/alerts"), alerted: async () => mockTold }));
+
 import Cain from "../src/app/cain";
 import Today from "../src/app/index";
 import Load from "../src/app/load";
 import NeedsYou from "../src/app/needs-you";
+import Question from "../src/app/question";
 import { shut, unlock } from "../src/lock";
 import { SheetProvider } from "../src/sheet";
 import { toBoard } from "../src/snapshot";
@@ -100,6 +104,52 @@ test("an older row and what his list says of it are one row in all, the same num
   await act(() => unlock(async () => true));
   expect(look()).toEqual(due);
 });
+describe("Cain's corner, what the board says he is on", () => {
+  const item = (id: string, over: object) => ({ ...mockState.board!.items.find((i) => i.move === "cain")!, id, title: `Job ${id}`, held: false, fresh: true, ...over });
+  const MOVED = { move: "cain", last_moved: "2027-01-05T09:00:00Z" };
+  const IDLE = { move: "cain", last_moved: "2026-12-20T09:00:00Z" };
+  const corner = (items: object[], things: Thing[]) => {
+    mockState = { ...mockState, board: { ...mockState.board!, asks: {}, items: items as never } };
+    mockLive.body!.things = things;
+    draw(<Cain />);
+  };
+  const times = (t: string) => screen.queryAllByText(t).length;
+  test("is there once each, with a thing for it or with none, and nothing of his is said to be nothing", () => {
+    corner([item("W1", MOVED), item("W2", MOVED), item("S1", IDLE), item("S2", IDLE)], [thing("w", { who: "cain", row: "W1" }), thing("s", { who: "wait", row: "S1" })]);
+    expect(["Thing w", "Job W1", "Job W2", "Thing s", "Job S1", "Job S2"].map(times)).toEqual([1, 0, 1, 1, 0, 1]);
+    expect(text("list-cain")).toMatch(/Thing w.*Job W2/);
+    expect(text("list-waits")).toMatch(/Thing s.*Job S2/);
+    cleanup();
+    corner([item("W2", MOVED)], []);
+    expect(text("list-cain")).toContain("Job W2");
+    expect(all()).not.toContain("Nothing just now");
+    cleanup();
+    // The thing has ended, or is said to be his, and Cain is still on it.
+    for (const over of [{ end: "done" }, { who: "me" }] as Partial<Thing>[]) {
+      corner([item("W1", MOVED)], [thing("w", { row: "W1", ...over })]);
+      expect(text("list-cain")).toContain("Job W1");
+      cleanup();
+    }
+    // Health's is never named here, and isn't nothing either.
+    corner([item("W1", MOVED)], [thing("w", { a: "health", who: "cain", row: "W1" })]);
+    expect(text("list-cain")).toMatch(/Only something in Health\.$/);
+    expect(all()).not.toMatch(/Job W1|Thing w/);
+    cleanup();
+    corner([], []);
+    expect(text("list-cain")).toMatch(/Nothing just now\.$/);
+  });
+  test("one the board can't date is counted, and with no board his list is still there", () => {
+    corner([item("U1", { move: "cain", last_moved: null })], []);
+    expect(text("list-cain")).toContain("Can't tell just now.");
+    expect(text("more-unknown")).toContain("1 can't be checked");
+    cleanup();
+    mockState = { ...mockState, board: null, condition: "offline" as never };
+    mockLive.body!.things = [thing("w", { who: "cain" })];
+    draw(<Cain />);
+    expect(text("list-cain")).toContain("Thing w");
+    expect(screen.queryByTestId("roadmap-row")).toBeNull();
+  });
+});
 test("the locked box says how many of the rows it is for, while others are in sight", () => {
   mockLive.body!.things = [thing("a")];
   draw(<NeedsYou />);
@@ -177,4 +227,38 @@ test("a question says the danger and the day of the one thing it is about where 
   draw(<NeedsYou />);
   expect(text("wait-345-under")).toMatch(/^Someone could get hurt\. Was due yesterday/);
   expect(screen.queryByTestId("need-thing-b")).toBeNull();
+});
+
+test("the page an alert opens says the same of the thing a question is about as the list does, locked and open", async () => {
+  const two = { ...row, text: "Which gate?", link: "https://discord.com/channels/1/2/346", item: "F2" };
+  const late = { a: "home", row: "F1", by: "2027-01-04" } as const;
+  const WORLDS: [Partial<Thing>, RegExp | null][] = [
+    [{ ...late, danger: true }, /^Someone could get hurt\. .*Was due yesterday/],
+    [late, /Was due yesterday/],
+    [{ ...late, by: "2027-01-09" }, /By|Due/],
+    [{ ...late, a: "money", danger: true }, /^Someone could get hurt$/], // of money no day, nor of health
+    [{ ...late, a: "health" }, null],
+    [{ a: "home", row: "F1" }, null],
+  ];
+  const of = (id: string) => screen.queryByTestId(id)?.textContent ?? null;
+  for (const [over, says] of WORLDS) {
+    for (const [told, waiting] of [[["345"], [row]], [["345", "346"], [row, two]]] as const) {
+      mockTold = [...told];
+      mockLive = { ...mockLive, body: { ...mockLive.body!, things: [thing("b", over), thing("x", { row: "F2" })] } };
+      mockState = { ...mockState, board: { ...mockState.board!, waiting: [...waiting] } };
+      for (const [lock, id] of [["shut", "locked-under"], ["open", "wait-345-under"]] as const) {
+        if (lock === "open") await act(() => unlock(async () => true));
+        mockShort = lock === "shut";
+        draw(<NeedsYou />);
+        const list = of(id);
+        cleanup();
+        draw(<Question />);
+        await waitFor(() => expect(screen.queryByTestId("question-looking")).toBeNull());
+        expect([over, lock, told.length, of(id)]).toEqual([over, lock, told.length, list]);
+        if (told.length === 1) expect([over, lock, list]).toEqual([over, lock, says ? expect.stringMatching(says) : null]);
+        cleanup();
+      }
+      act(shut);
+    }
+  }
 });

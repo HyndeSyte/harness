@@ -171,3 +171,13 @@ test("a thing put off is in one place on every day: aside until the day it comes
   const where = (day: string) => lanes([t], [], day).flatMap((l) => [...l.his.map(() => "his"), ...l.aside.map(() => "aside"), ...l.cain.map(() => "cain"), ...l.waits.map(() => "waits")]);
   expect(["2027-02-03", "2027-02-04", "2027-02-05"].map(where)).toEqual([["aside"], ["his"], ["his"]]);
 });
+
+const made = (k: string, over: object = {}) => ({ ...life.things[0], k, t: `Made up ${k}`, a: "farm" as const, choice: undefined, who: "me" as const, whom: undefined, by: undefined, guess: undefined, back: undefined, danger: undefined, ...over });
+test("a danger is never behind a count or a shut row on a part's page", () => {
+  const his = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => made(`h${n}`, { by: `2027-02-0${n}` }));
+  show("part", "farm", { body: { ...life, things: [...his, made("h9", { by: "2027-02-20", danger: true }), made("c1", { who: "cain", danger: true }), made("a1", { when: "parked", danger: true })] } });
+  expect(text("more")).toBe("2 more of yours");
+  expect(text("thing-h9")).toContain("Someone could get hurt");
+  expect(text("fold-cain")).toContain("Someone could get hurt");
+  expect(text("aside")).toContain("Someone could get hurt");
+});

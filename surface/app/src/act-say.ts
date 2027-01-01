@@ -93,10 +93,13 @@ export const FAILED = { tap: NOT_KEPT, back: NOT_BACK, undo: NOT_UNDONE };
 // A kept tap holds its thing as it came. Where its own page isn't, it is named only as far as its mark lets it be, open or
 // shut (cut), as on any page that stays short.
 export const named = (r: Kept, cut?: Cut): string => hidden(r.thing, cut).t;
+const WENT = "Your tap went in.";
 /** Where a tap stands, in words. Nothing is said to be done until home has said so. `t`: the thing as it is now, as
  *  far as this page may show it: what he picked is named only where that still says it. `open`: this is its own page with the
- *  lock open, so it is named anyway. */
-export function tapLine(r: Kept, all: readonly Kept[], now: number, today: string, t?: One, open = false): string {
+ *  lock open, so it is named anyway. `gone`: the lock is shut and the thing isn't on the list, so whether it is held back isn't known.
+ *  While a thing is locked its tap reads the same whatever he tapped: a pick would tell that there was a choice. */
+export function tapLine(r: Kept, all: readonly Kept[], now: number, today: string, t?: One, open = false, gone = false): string {
+  const shut = gone || (!open && t?.cut === "shut");
   if (r.state === "waiting") {
     if (r.failed === "offline") return "You're offline. It goes once you're online with this site open.";
     if (r.failed === "signin") return "Your sign-in ran out. Reload the page to send it.";
@@ -107,9 +110,10 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     const got = t && !isBlind(t) && r.on.act !== "undo" ? actSet(t, r.on, today) : null;
     const why = got && "no" in got ? ACT_WHY[got.no] : r.why ? stop(r.why) : "It didn't reach Cain.";
     // These say for themselves what is known. Any other is a no, in whatever words a home older or newer than this page has.
-    return OWN.includes(r.why ?? "") ? stop(r.why!) : `${r.on.act === "undo" ? "Not undone" : "Not done"}. ${why}`;
+    return OWN.includes(r.why ?? "") ? stop(r.why!) : `${r.on.act === "undo" && !shut ? "Not undone" : "Not done"}. ${why}`;
   }
   if (undone(r, all)) return "Undone.";
+  if (shut) return WENT;
   const on = r.on, at = nowLine(t, today);
   switch (on.act) {
     case "step":
@@ -130,7 +134,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
       return "Undone. It is as it was.";
     case "pick": {
       // That it was a pick is a word of what isn't shown here.
-      if (!open && (!t || isBlind(t))) return "Your tap went in.";
+      if (!open && (!t || isBlind(t))) return WENT;
       if (on.pick === "none") return "You said none of these. Cain has been told.";
       const was = r.thing.choice?.opts[Number(on.pick)]?.t;
       const o = open || (was && (t?.next === was || t?.choice?.opts.some((x) => x.t === was))) ? was : undefined;
@@ -138,9 +142,8 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     }
   }
 }
-/** The same where its thing is held back since that tap and the lock is shut: how the tap stands and where the thing is now,
- *  and nothing of it is named. */
+/** The same where its thing is held back since that tap and the lock is shut: how the tap stands, and nothing of it is named. */
 export const wentLine = (r: Kept, all: readonly Kept[], now: number, today: string): string =>
-  `${tapLine(r, all, now, today)}${r.state === "waiting" ? "" : " Open the lock to see it."}`;
+  `${tapLine(r, all, now, today, undefined, false, true)}${r.state === "waiting" ? "" : " Open the lock to see it."}`;
 // How long a tap's line stays in sight: while it waits, two minutes once it went through, ten when it didn't.
 export const isFresh = (r: Kept, now: number): boolean => r.state === "waiting" || now - (r.heard ?? r.at) < (r.state === "refused" ? 10 : 2) * MIN;

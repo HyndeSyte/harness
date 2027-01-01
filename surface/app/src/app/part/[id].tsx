@@ -11,7 +11,7 @@ import { Head, OpenRow, Page, useContent } from "../../components/Page";
 import { Say } from "../../components/Say";
 import { useNow } from "../../data";
 import { useGoThing } from "../../go";
-import { AREA_NAMES, dutiesLine, lanes, thingLine, type Lane, type One } from "../../life";
+import { AREA_NAMES, dangerLine, dutiesLine, firstFew, hurtsIn, lanes, thingLine, type Lane, type One } from "../../life";
 import { useThings } from "../../life-now";
 import { isLocked, useLock } from "../../lock";
 import { useLook } from "../../look";
@@ -88,7 +88,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
   const told = new Set(money ? [...money.choose, ...money.dated, ...money.costs] : []);
   const [his, waits, cain] = [lane.his, lane.waits, lane.cain].map((l) => l.filter((t) => !told.has(t)));
   const [next, rest] = money ? [undefined, his] : [his[0], his.slice(1)];
-  const some = all || rest.length <= FEW + 1 ? rest : rest.slice(0, FEW);
+  const some = all || rest.length <= FEW + 1 ? rest : firstFew(rest, FEW, dangerLine);
   const rows = (list: readonly One[], more = false) => list.map((t, i) => <Row key={t.k} t={t} today={today} onThing={goThing} last={!more && i === list.length - 1} />);
   // With nothing of his to show, what Cain has and what stands every week are the page, so they start open.
   const fold = (id: string, name: string, inside: ReactNode, under?: string | null) => {
@@ -103,7 +103,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
   const note = PART_NOTE[lane.a];
   const open = lane.his.length + lane.cain.length + lane.waits.length > 0;
   const kept: ReactNode[] = [
-    lane.aside.length ? <OpenRow key="aside" name={`Set aside: ${lane.aside.length}`} under={asideOf([lane], lane.a, today).look} last onPress={() => router.push(`/aside/${lane.a}`)} testID="aside" /> : null,
+    lane.aside.length ? <OpenRow key="aside" name={`Set aside: ${lane.aside.length}`} under={[hurtsIn(lane.aside), asideOf([lane], lane.a, today).look].filter(Boolean).join(". ")} last onPress={() => router.push(`/aside/${lane.a}`)} testID="aside" /> : null,
     lane.ended.length ? fold("ended", `Done or let go: ${lane.ended.length}`, rows(lane.ended)) : null,
   ].filter(Boolean);
   const priced = (name: string, list: readonly One[], id: string, dot = false) =>
@@ -139,7 +139,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
           {rows(waits)}
         </View>
       ) : null}
-      {cain.length ? <View style={styles.gap}>{fold("cain", !money ? `Cain is moving ${cain.length}` : cain.length < lane.cain.length ? "The rest of what Cain is moving" : "What Cain is moving", rows(cain))}</View> : null}
+      {cain.length ? <View style={styles.gap}>{fold("cain", !money ? `Cain is moving ${cain.length}` : cain.length < lane.cain.length ? "The rest of what Cain is moving" : "What Cain is moving", rows(cain), hurtsIn(cain))}</View> : null}
       {money ? priced("What else has a cost", money.costs, "costs", true) : null}
       <LockedSums of={short} />
     </View>

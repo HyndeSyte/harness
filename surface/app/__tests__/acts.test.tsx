@@ -117,7 +117,7 @@ describe("what is offered, and how it is said", () => {
   test("brought back, it says whose move it is", () => {
     const r = kept({ state: "applied", on: { act: "back" } });
     const say = (t?: One) => tapLine(r, [], 2000, TODAY, t);
-    expect([thing(), thing({ who: "cain" }), thing({ who: "wait", whom: "The maker" }), hidden(thing()), hidden(thing({ who: "cain" })), undefined].map(say)).toEqual(["Back on your list.", "Brought back. Cain has it.", "Brought back. It waits on The maker.", "Back on your list.", "Brought back.", "Brought back."]);
+    expect([thing(), thing({ who: "cain" }), thing({ who: "wait", whom: "The maker" }), hidden(thing()), hidden(thing({ who: "cain" })), undefined].map(say)).toEqual(["Back on your list.", "Brought back. Cain has it.", "Brought back. It waits on The maker.", "Your tap went in.", "Your tap went in.", "Brought back."]);
   });
   test("a put-off line never says it comes back where it is back already", () => {
     const r = kept({ state: "applied", on: { act: "later", day: "2027-03-15" } });
@@ -609,6 +609,15 @@ describe("on the pages", () => {
       cleanup();
     }
   });
+  test("a tap on a thing that is no longer on the list reads the same while shut, whatever it was", async () => {
+    const choice = { q: "Which?", opts: [{ t: "Zebrawood" }, { t: "Steel" }] }, lines = new Set<string>();
+    for (const on of [{ act: "done" }, { act: "gone" }, { act: "take" }, { act: "pick", pick: "0" }, { act: "pick", pick: "none" }] as Kept["on"][]) {
+      render(wrap(<Taps />, acts(rec(thing({ k: "y".repeat(22), shows: "all", choice }), { state: "applied", heard: Date.now(), on }))));
+      for (const id of ["tap-0", "tap-bar-line"]) lines.add(screen.getByTestId(id).textContent!.replace(/Tapped.*$/, "").replace(": ", ""));
+      cleanup();
+    }
+    expect([...lines]).toEqual(["Fix the gateYour tap went in."]);
+  });
   test("the line under a page names a thing by its mark, with Undo only on a whole one, and says nothing while shut of one that isn't whole", async () => {
     const tap = (over: Partial<Thing>): Kept => kept({ id: "x", at: Date.now(), state: "applied", heard: Date.now(), thing: thing({ k: "x".repeat(22), about: "Zebrawood", ...over }), sends: [{ m: "m", at: 1, t: "t" }] });
     for (const [shows, name] of [[undefined, "Something for the farm"], ["name", "Fix the gate"], ["all", "Fix the gate"]] as const) {
@@ -619,7 +628,7 @@ describe("on the pages", () => {
           expect([given(), screen.queryByTestId("tap-bar")]).toEqual(["", null]);
           continue;
         }
-        expect([lock, screen.getByTestId("tap-bar-line").textContent, given().match(/zebra/i)]).toEqual([lock, `${name}: Done.`, null]);
+        expect([lock, screen.getByTestId("tap-bar-line").textContent, given().match(/zebra/i)]).toEqual([lock, `${name}: ${lock === "shut" ? "Your tap went in." : "Done."}`, null]); // shut, and no longer on the list: what it was isn't said
         expect(screen.queryByTestId("tap-bar-undo")?.getAttribute("aria-label")).toBe(shows === "all" ? `Undo: ${name}` : undefined);
       }
       act(shut);

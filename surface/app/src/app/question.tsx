@@ -6,10 +6,12 @@ import { useSaw } from "../components/Alerts";
 import { AnswerBlock } from "../components/Answer";
 import { LockedAsks } from "../components/Lock";
 import { Empty, LinkRow, WaitCard } from "../components/Parts";
+import { Say } from "../components/Say";
 import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
 import { useLock } from "../lock";
 import { askId, liveAsks, needCount } from "../model";
+import { useNeeds } from "../needs-live";
 
 // Where a tapped alert lands: the question it was about, alone. The alert itself names none, so the Worker is asked
 // which, beside a fresh view. One no longer waiting goes to Home, which says so; when that can't be known (no view
@@ -36,6 +38,9 @@ export default function Question() {
   const open = board && ids ? liveAsks(board).filter((w) => ids.includes(askId(w))) : [];
   const plain = useLock() === "open" ? open : [];
   useSaw(plain.map(askId), at);
+  // The danger and the day of his thing a question is about, as Needs you says them: over the locked box, or on its card.
+  const { under } = useNeeds();
+  const held = plain.length ? null : under(open.map((w) => w.item), open.length);
   // A view that came since the tap, whole and not old. Any other may be from before the question.
   const known = !!ids && loadedAt >= tapped && condition === "ready" && !board?.waitingMore;
   const [found, setFound] = useState(false);
@@ -59,9 +64,10 @@ export default function Question() {
         open.length || found ? (
           <View style={styles.cards}>
             <AnswerBlock rows={liveAsks(b)} results={b.answers} now={state.now} locked={open.length > plain.length} />
+            {held ? <Say testID="locked-under">{held}</Say> : null}
             <LockedAsks rows={plain.length ? [] : open} dm={b.dmLink} />
             {plain.map((w) => (
-              <WaitCard key={w.link} wait={w} now={state.now} results={b.answers} />
+              <WaitCard key={w.link} under={under([w.item])} wait={w} now={state.now} results={b.answers} />
             ))}
             {open.length ? null : <Empty testID="question-over">Nothing more is needed here.</Empty>}
             {needCount(b) > open.length ? <LinkRow title="Everything that needs you" label="Everything that needs you" onPress={() => router.push("/needs-you")} testID="question-all" /> : null}

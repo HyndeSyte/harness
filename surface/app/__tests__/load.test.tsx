@@ -225,3 +225,13 @@ test("what is set aside with no day to come back is said once, over the list, an
   expect(all.indexOf("Back April 1")).toBeLessThan(all.indexOf("No date yet"));
   expect(screen.getByTestId(`thing-${"one".padEnd(22, "0")}`).textContent).toBe("Aside one");
 });
+
+test("a danger is never behind a crowded part's count, and a fold that holds one says so", () => {
+  const made = (k: string, over: object = {}) => ({ ...life.things[0], k, t: `Made up ${k}`, a: "farm" as const, choice: undefined, who: "me" as const, whom: undefined, by: undefined, guess: undefined, back: undefined, danger: undefined, ...over });
+  const his = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => made(`h${n}`, { by: `2027-02-0${n}` }));
+  show({ body: { ...life, things: [...his, made("h9", { by: "2027-02-20", danger: true }), made("c1", { who: "cain", danger: true })] } });
+  expect(screen.getByTestId("peek-farm").textContent).toContain("Made up h9Someone could get hurt");
+  expect(screen.getByTestId("more-farm").textContent).toBe("6 more of yours");
+  act(() => void fireEvent.click(screen.getByTestId("lane-farm-open")));
+  expect(screen.getByTestId("fold-farm-cain").textContent).toContain("Someone could get hurt");
+});

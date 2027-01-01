@@ -217,6 +217,11 @@ describe("from the page's own code to Cain's, and back", () => {
     expect([t.kept("N8").steps, t.thing("N8").steps, laid().steps]).toEqual([steps, steps, steps]);
   }, 60_000);
 
+  test("a tap on a thing whose row of the board another thing has goes in like any other", async () => {
+    const t = await world([stamped({ ...THINGS[0], row: "P7" }), THINGS[1], stamped({ ...THINGS[2], row: "P7" }), THINGS[3]]), page = t.open(), did = await t.tap(page, { act: "step" }, "N8");
+    expect([t.thing("N8").row, t.kept("N8").row, did.state, t.thing("N8").who]).toEqual([undefined, "P7", "applied", "cain"]);
+  }, 60_000);
+
   test("a step he gives Cain is Cain's, page and home alike, and so is the list sent after it; undo makes it his again", async () => {
     const steps = [{ t: "Buy the wire", s: "done" }, { t: "Walk the line", s: "now", who: "me" }, { t: "String it", s: "later" }];
     const { mine: _, ...whole } = THINGS[2] as Thing, t = await world([...THINGS.slice(0, 2), stamped({ ...whole, can: "Walk it", steps }), THINGS[3]]), page = t.open(), old = t.all(), k = t.thing("N8").k;

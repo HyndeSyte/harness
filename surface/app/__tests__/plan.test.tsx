@@ -263,3 +263,14 @@ test("rows pressed one right after another all open", async () => {
   env.IS_REACT_ACT_ENVIRONMENT = true;
   expect(["times", "said", "later", "backs"].filter((id) => !screen.queryByTestId(id))).toEqual([]);
 });
+
+test("a last day on something that could hurt someone is shown whatever its place, and a shut row says what it holds", () => {
+  const life = makeLife(mockAt);
+  const made = (k: string, over: Partial<Thing>): Thing => ({ ...life.things[0], k, t: `Made up ${k}`, a: "farm", choice: undefined, who: "me", whom: undefined, by: undefined, guess: undefined, back: undefined, danger: undefined, ...over });
+  const things = [1, 2, 3, 4, 5].map((n) => made(`d${n}`, { by: `2027-03-0${n}` }));
+  show({}, { body: { ...life, things: [...things, made("d6", { by: "2027-03-09", danger: true }), made("g1", { by: "2027-04-09", guess: true, danger: true }), made("b1", { back: "2027-05-01", danger: true })] } });
+  expect(text("last-3")).toContain("Made up d6");
+  expect(text("last-3")).toContain("Someone could get hurt");
+  expect(text("fold-later")).toMatch(/Someone could get hurt\. Next is/);
+  expect(text("fold-backs")).toContain("Someone could get hurt");
+});
