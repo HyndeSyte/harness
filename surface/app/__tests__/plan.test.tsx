@@ -110,27 +110,27 @@ test("with no list here, whatever the reason, no place is called good or sure, a
     cleanup();
   }
 });
-test("a health job counts like any other once the lock is open, without its name, and until then one line says it can't", async () => {
+test("nothing tells of a health job, locked or open, and while it is locked one line says so", async () => {
   const life = makeLife(mockAt);
   const all = (a: Thing["a"], hours?: { from: string; to: string }[]) => ({ body: { ...life, duties: [{ a, t: "Made-up exercises", how: "daily", hours }] } });
   const hours = [{ from: "08:00", to: "17:00" }];
   // The same words with one behind it and with none.
   for (const a of ["health", "farm"] as const) {
     show({}, all(a, [{ from: "05:00", to: "06:00" }]));
-    expect([text("finding"), text("shut")]).toEqual(["Two places look free for three hours this week", "Health is locked, so any jobs under it aren't shown here."]);
+    expect([text("finding"), text("shut")]).toEqual(["Two places look free for three hours, but Health is locked", "Health is locked, so any jobs under it aren't shown here."]);
     tap("day-2027-01-09");
     expect(text("day")).toMatch(/looks free/);
     cleanup();
   }
   await open();
-  show({}, all("health", hours));
-  expect([text("finding"), screen.queryByTestId("shut")]).toEqual(["No sure place for three hours this week", null]);
-  tap("day-2027-01-09");
-  expect(text("day")).toMatch(/Something private, 8 AM to 5 PM/);
-  expect(text("plan")).not.toMatch(/exercises/);
-  cleanup();
-  show({}, all("health"));
-  expect(text("finding")).toBe("Two places look free for three hours, but one regular job has no hours yet");
+  for (const held of [hours, undefined]) {
+    show({}, all("health", held));
+    expect([text("finding"), screen.queryByTestId("shut")]).toEqual(["Two good places for three hours this week", null]);
+    tap("day-2027-01-09");
+    expect(text("day")).not.toMatch(/private|5 PM/);
+    expect(text("plan")).not.toMatch(/exercises/);
+    cleanup();
+  }
 });
 test("two jobs of one name at one time are two lines of their day", () => {
   const said = jest.spyOn(console, "error").mockImplementation(() => undefined);

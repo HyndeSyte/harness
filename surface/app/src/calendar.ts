@@ -42,11 +42,12 @@ function wall(ms: number, tz: string): number {
 const nameOf = (utc: number) => new Date(utc).toISOString().slice(0, 10);
 const utcOf = (day: string) => Date.parse(`${day}T00:00:00Z`);
 export const midnight = (day: string, tz: string) => clockAt(day, 0, tz);
-// When a clock at home says so many hours on that day, before the clocks change as after it.
+// When a clock at home says so many hours on that day, before the clocks change as after it: the first time it does. An hour the
+// clocks skip is counted by the clock from before, so 2:15 is then 3:15.
 export function clockAt(day: string, h: number, tz: string): number {
-  const t = utcOf(day) + h * HOUR;
-  const near = 2 * t - wall(t, tz);
-  return t - (wall(near, tz) - near);
+  const t = utcOf(day) + Math.round(h * 3600) * 1000; // whole seconds, as the clock is read back
+  const [before, after] = [-24, 24].map((n) => t + (t + n * HOUR - wall(t + n * HOUR, tz)));
+  return wall(before, tz) !== t && wall(after, tz) === t ? after : before;
 }
 export const plusDays = (day: string, n: number) => nameOf(utcOf(day) + n * 24 * HOUR);
 export const todayAt = (days: Pick<DaysAhead, "tz">, now: Date) => nameOf(wall(now.getTime(), days.tz));

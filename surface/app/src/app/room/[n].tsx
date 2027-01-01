@@ -25,7 +25,7 @@ export default function RoomPage() {
   return (
     <Page finding={head.finding} sub={head.sub} testID="room">
       <OldList live={live} body={live.body} now={now} words={READINGS} />
-      <Whole key={room.name} h={live.body} room={room} now={now} told={head.sub === UNMEASURED} at={spot && room.spots[Number(spot)]?.name === tapped.name ? Number(spot) : -1} />
+      <Whole key={room.name} h={live.body} room={room} now={now} told={head.sub === UNMEASURED} at={spot && tapped.name !== undefined && room.spots[Number(spot)]?.name === tapped.name ? Number(spot) : -1} />
     </Page>
   );
 }
