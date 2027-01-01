@@ -1,5 +1,6 @@
+import { STEP_NEXT } from "../../shared/act";
 import { CHOICE_FIELDS, DUTY_FIELDS, OPTION_FIELDS, THING_FIELDS, type Duty, type Thing } from "../../shared/life";
-import { needs, type One } from "../src/life";
+import { bindLine, dayLines, moveLine, needs, thingLine, turnLine, type One } from "../src/life";
 import { hidden, hiddenDuty, isBlind, moneyOf, NO_NAME } from "../src/sums";
 
 // The marks alone, with no page: what passes of a thing, field by field. The secrets are a made-up word and a made-up number,
@@ -23,12 +24,11 @@ test("every field there is stands in one of the two lists, so a new one has to b
 });
 test("a thing with no mark is its part of life, its days and who has it; one marked name adds its name; one marked all is whole", () => {
   const none = hidden(thing());
-  expect(none).toEqual({ ...PLAIN, t: NO_NAME.farm, decideBy: "2027-02-03", big: true, cut: "shut" });
-  expect([hidden(thing({ a: "health" })).big, hidden(thing({ steps: undefined })).big]).toEqual([undefined, undefined]); // no word of Health's, not even this
-  expect(hidden(thing({ shows: "name" }), "open")).toEqual({ ...PLAIN, t: `Name ${both}`, decideBy: "2027-02-03", big: true, cut: "open" });
+  expect(none).toEqual({ ...PLAIN, t: NO_NAME.farm, cut: "shut" });
+  expect(hidden(thing({ shows: "name" }), "open")).toEqual({ ...PLAIN, t: `Name ${both}`, decideBy: "2027-02-03", cut: "open" });
   // Every field, a new one too, is out unless it is in the list written here.
   const made = Object.fromEntries([...THING_FIELDS, "later"].map((f) => [f, f === "a" ? "home" : both]));
-  expect(kept(hidden(like<Thing>({ ...made, shows: undefined })))).toEqual([...Object.keys(PLAIN), "t", "big", "cut"].sort());
+  expect(kept(hidden(like<Thing>({ ...made, shows: undefined })))).toEqual([...Object.keys(PLAIN), "t", "cut"].sort());
   const whole = thing({ shows: "all" });
   expect(hidden(whole)).toBe(whole);
   expect([none, hidden(thing({ shows: "name" })), whole].map(isBlind)).toEqual([true, true, false]);
@@ -41,8 +41,25 @@ test("a thing with no mark is its part of life, its days and who has it; one mar
   expect(hidden(thing({ shows: "most" })).t).toBe(NO_NAME.farm);
 });
 test("of its choice only the last safe day passes, and only when it is a day", () => {
-  for (const safe of [both, NUM, `2027-02-03 ${NUM}`, "2027-13-99", "", undefined, 73915, ["2027-02-03"]]) expect(hidden(thing({ choice: { ...CHOICE, safe } })).decideBy).toBeUndefined();
-  expect(hidden(thing({ choice: undefined })).decideBy).toBeUndefined();
+  for (const safe of [both, NUM, `2027-02-03 ${NUM}`, "2027-13-99", "", undefined, 73915, ["2027-02-03"]]) for (const cut of ["shut", "open"] as const) expect(hidden(thing({ choice: { ...CHOICE, safe } }), cut)).toMatchObject({ by: PLAIN.by, guess: true });
+  expect(hidden(thing({ choice: undefined }), "open").decideBy).toBeUndefined();
+});
+test("locked, its one day is the one that binds, and nothing tells a choice, its steps or a told one from any other", () => {
+  const today = "2027-01-05";
+  const plain = { back: undefined, end: undefined, ended: undefined, danger: undefined, guess: undefined, choice: undefined, steps: undefined, when: "month" };
+  const page = (over: object) => {
+    const t = hidden(like<One>({ ...thing(plain), ...over }));
+    return [t, dayLines(t, today), bindLine(t, today), thingLine(t, today), moveLine(t, today), turnLine(t, today)];
+  };
+  const safe = (day: string) => ({ choice: { ...CHOICE, safe: day } });
+  for (const [day, words] of [["2027-01-08", "By Friday"], [today, "By today"], ["2027-01-01", "Was due Friday"]]) {
+    expect(page({ by: day })[1]).toEqual([words]);
+    for (const over of [{ by: undefined, ...safe(day) }, { by: "2027-02-20", ...safe(day) }, { by: "2027-01-20", guess: true, ...safe(day) }, { by: day, ...safe("2027-02-20") }, { by: day, steps: WORDS.steps }]) expect(page(over)).toEqual(page({ by: day }));
+  }
+  expect([page({ by: "2027-01-08", guess: true })[2], page({ by: "2027-01-01", guess: true })[2]]).toEqual(["Around Friday", "Was guessed for Friday"]);
+  const cains = page({ who: "cain", mine: undefined, by: "2027-01-08" });
+  expect(cains.slice(2)).toEqual(["By Friday", "By Friday", "Cain has it", "Cain has it"]);
+  for (const over of [{ who: "me", told: true, ...safe("2027-01-06") }, { who: "cain", mine: undefined, next: STEP_NEXT }]) expect(page({ by: "2027-01-08", ...over })).toEqual(cains);
 });
 test("once he said none of them fits, a short one asks nothing more of him, near as its day is", () => {
   const near = { who: "me", when: "now", by: "2027-01-05", guess: undefined, back: undefined, end: undefined, choice: { ...CHOICE, safe: "2027-01-05" } };

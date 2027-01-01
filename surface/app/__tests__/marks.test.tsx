@@ -217,25 +217,28 @@ test("Today, Load, Plan and the house page stay short after it opened, and so do
   expect([near(said, SECRET), near(said, HEALTH)]).toEqual([undefined, undefined]);
 });
 
-test("a big project with a cost: while shut the locked line stands in its place, and open it is drawn whole on Load, and there alone", async () => {
+test("a big project with a cost: while shut nothing says there is one, and open it is drawn whole on Load, and there alone", async () => {
   mockBoard = boardOf([]);
   const steps = [{ t: `Ask ${WORD}`, s: "done" as const }, { t: `Pay ${NUM}`, s: "now" as const }];
   const big = (k: string) => ({ ...of(k), next: undefined, steps });
   mockLife = { ...LIFE, things: [big("none-home-now"), big("name-money-now"), big("none-health-now"), of("none-money-now")] };
-  const kept = () => [...screen.getByTestId("big").querySelectorAll("[data-testid^=big-]")].map((e) => e.getAttribute("data-testid")).sort();
+  const kept = () => [...document.querySelectorAll("[data-testid^=big-]")].map((e) => e.getAttribute("data-testid")).sort();
   await show(<Load />, "/load");
   expect([kept(), near(given(), SECRET)]).toEqual([[], undefined]);
-  expect([screen.getByTestId("big").contains(screen.getByTestId("unlock")), screen.getAllByTestId("locked-sums").length]).toEqual([true, 1]);
+  expect([has("big"), screen.getAllByTestId("locked-sums").length]).toEqual([false, 1]);
+  const page = given();
+  cleanup();
+  mockLife = { ...LIFE, things: mockLife!.things.map((t) => ({ ...t, steps: undefined })) };
+  await show(<Load />, "/load");
+  expect(given()).toBe(page);
+  cleanup();
+  mockLife = { ...LIFE, things: [big("none-home-now"), big("name-money-now"), big("none-health-now"), of("none-money-now")] };
+  await show(<Load />, "/load");
   await open();
   expect(kept()).toEqual(["big-name-money-now", "big-none-home-now"]);
   expect([text("big-none-home-now").includes(`Step 2 of 2Next: Pay ${NUM}`), has("locked-sums"), near(given(), HEALTH)]).toEqual([true, false, undefined]);
   await show(<Today />, "/");
   expect(near(given(), SECRET)).toBeUndefined();
-  // None of those that are locked is a big one: no heading for them, and the line stays under the rows.
-  act(shut);
-  mockLife = { ...LIFE, things: [big("none-health-now"), big("none-home-aside"), of("none-money-now")] };
-  await show(<Load />, "/load");
-  expect([has("big"), has("locked-sums")]).toEqual([false, true]);
 }, 60_000);
 
 test("Today counts the same on one list, shut and open: what is short still counts", async () => {
@@ -396,7 +399,7 @@ test("a decision not marked for it still has its last safe day on Today, first, 
         await act(async () => void (await go()));
         await show(<Today />, "/");
         const rows = screen.getAllByTestId(/^need-thing-[a-z-]+$/).map((e) => e.textContent);
-        expect([mark, by, rows.length, rows[0]]).toEqual([mark, by, 2, expect.stringContaining(go === shut ? "Today" : "Decide by today")]);
+        expect([mark, by, rows.length, rows[0]]).toEqual([mark, by, 2, expect.stringContaining(go === shut ? "By today" : "Decide by today")]);
         expect(near(given(), SECRET)).toBeUndefined();
       }
       act(shut);
@@ -417,7 +420,7 @@ test("the last safe day of a choice is the day said, sorted and counted by on ev
           await show(<Today />, "/");
           if (a === "home") expect([at, screen.getAllByTestId(/^need-thing-/).map((e) => [/tomorrow/i.test(e.textContent!), /Decide by/.test(e.textContent!)])]).toEqual([at, [[true, go !== shut || mark === "all"], [false, false]]]);
           else expect([at, has("need-private-money")]).toEqual([at, true]);
-          // What is short has only its day on these.
+          // What is short has only the one day on these.
           const whole = go !== shut || (mark === "all" && a !== "money");
           const plain = /^(?!.*decide by).*tomorrow/i;
           await show(<Load />, "/load");
@@ -426,13 +429,13 @@ test("the last safe day of a choice is the day said, sorted and counted by on ev
           expect([at, text("last-0")]).toEqual([at, whole ? expect.stringMatching(/tomorrow.*To choose|To choose.*tomorrow/i) : expect.stringMatching(/^(?!.*(Decide|choose)).*tomorrow$/i)]);
           await show(<Part />, `/part/${a}`, a);
           // The bill of the 8th is after it, wherever its own day is.
-          const rows = screen.getAllByTestId(/^(thing|choose|dated)-/).map((e) => e.textContent!).filter((s) => /Decide by|Due|Tomorrow/.test(s));
+          const rows = screen.getAllByTestId(/^(thing|choose|dated)-/).map((e) => e.textContent!).filter((s) => /Decide by|Due|By /.test(s));
           expect([at, rows[0], rows.length]).toEqual([at, whole ? expect.stringContaining(SAFE) : expect.stringMatching(plain), 2]);
           if (a === "money") expect([at, has("choose")]).toEqual([at, whole]);
           await show(<Decide />, `/decide/${it.k}`, it.k);
-          expect([at, text("finding-sub").includes([go === shut ? "Tomorrow" : SAFE, DUE[`${by}`]].filter(Boolean).join(". "))]).toEqual([at, !whole]);
+          expect([at, /(^|\. )By tomorrow$/.test(text("finding-sub"))]).toEqual([at, !whole]);
           await show(<ThingSheet k={it.k} />, "/", it.k);
-          expect([at, text("thing-sheet")]).toEqual([at, expect.stringContaining((whole ? SAFE : "Tomorrow") + DUE[`${by}`])]);
+          expect([at, text("thing-sheet")]).toEqual([at, expect.stringContaining(whole ? SAFE + DUE[`${by}`] : "By tomorrow")]);
         }
         act(shut);
       }

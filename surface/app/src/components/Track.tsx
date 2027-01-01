@@ -33,10 +33,10 @@ function Turn({ t, today }: { t: One; today: string }) {
   );
 }
 
-export function BigOnes({ things, today, two, onThing, locked }: { things: readonly One[]; today: string; two?: boolean; onThing: (t: One) => void; locked?: ReactNode }) {
+export function BigOnes({ things, today, two, onThing }: { things: readonly One[]; today: string; two?: boolean; onThing: (t: One) => void }) {
   const look = useLook();
   const big = bigOnes(things, today);
-  if (!big.length && !locked) return null;
+  if (!big.length) return null;
   const half = two ? Math.ceil(big.length / 2) : big.length;
   const one = (t: One, i: number) => {
     const next = nextSay(t, today);
@@ -80,7 +80,6 @@ export function BigOnes({ things, today, two, onThing, locked }: { things: reado
       <View style={styles.cols}>
         {[big.slice(0, half), big.slice(half)].map((some, c) => some.length ? <View key={c} style={styles.col}>{some.map(one)}</View> : null)}
       </View>
-      {locked}
     </View>
   );
 }

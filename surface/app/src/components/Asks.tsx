@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { View } from "react-native";
 import { needLine } from "../asks";
 import { useGoNeed, useGoThing } from "../go";
-import { canWait, counted, lanes } from "../life";
+import { canWait, counted, DANGER, firstFew, lanes } from "../life";
 import { useLook } from "../look";
 import { askId, needsYou, notice, shareLine } from "../model";
 import { useNeeds } from "../needs-live";
@@ -31,7 +31,7 @@ const NO_ASKS = "Cain has no questions.";
 // first: how many it shows, with one row to the rest; none given is every one. beside: under them, or to their right on a desktop.
 export function AsksPage({ first, beside, testID }: { first?: number; beside?: (board: Board, now: Date) => ReactNode; testID: string }) {
   const look = useLook();
-  const { state, things, today, unlocked: open, rows: live, more, old, joined, listed, count, unchecked, about, finding: needed } = useNeeds();
+  const { state, things, today, unlocked: open, rows: live, more, old, joined, listed, count, unchecked, about, under, finding: needed } = useNeeds();
   const { board, condition, reason, now, refresh, refreshing } = state;
   const goThing = useGoThing();
   const goNeed = useGoNeed(things);
@@ -46,10 +46,12 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
   const kept = things ? 0 : all.length - older.length;
   const total = live.length + more + older.length;
   const shut = open ? 0 : total - more; // what opening the lock shows; its box sets a new device up, and with none of them the page does
-  const rows = open ? live.slice(0, first) : [];
-  const todo = open ? older.slice(0, first && first - rows.length) : [];
+  const hurts = (on: (string | null | undefined)[]) => under(on)?.startsWith(DANGER);
+  const held = open ? null : under([...live.map((w) => w.item), ...older.map((i) => i.id)], total);
+  const rows = open ? firstFew(live, first ?? live.length, (w) => hurts([w.item])) : [];
+  const todo = open ? firstFew(older, first ? Math.max(0, first - rows.length) : older.length, (i) => hurts([i.id])) : [];
   const mine = things ? listed.filter((n) => n.from !== "ask") : [];
-  const few = first ? mine.slice(0, Math.max(0, first - (open ? rows.length + todo.length : total ? 1 : 0))) : mine;
+  const few = first ? firstFew(mine, Math.max(0, first - (open ? rows.length + todo.length : total ? 1 : 0)), (n) => n.hurts?.length) : mine;
   // What isn't shown: how much of it Needs you has, and with none of that, what is only in Discord.
   const afar = first && open ? more : 0;
   const rest = (first && open ? total - rows.length - todo.length : 0) + counted(mine) - counted(few);
@@ -61,13 +63,14 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
   const asks = board ? (
     <View testID="asks">
       <AnswerBlock rows={live} results={board.answers} now={now} gapBelow clear={!first} setup={open || !total} locked={!open && !total} to="Set this device up once to answer here." />
+      {shut && held ? <Say testID="locked-under">{held}</Say> : null}
       {open ? null : <LockedAsks told named={older.every((i) => board.asks?.[i.id]) && (!!things || !!first)} rows={live} older={older.length} more={more} dm={board.dmLink} />}
       {rows.map((w) => (
-        <WaitCard key={w.link} wait={w} now={now} results={board.answers} />
+        <WaitCard key={w.link} under={under([w.item])} wait={w} now={now} results={board.answers} />
       ))}
       {open && !first && more && board.dmLink ? <MoreCard count={more} all={things ? count : total} link={board.dmLink} /> : null}
       {todo.map((i) => (
-        <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={now} onOpen={(it) => (about(it.id) ? goThing(about(it.id)!) : openItem(it, board))} onTalk={openTalk} />
+        <NeedCard key={i.id} under={under([i.id])} item={i} ask={board.asks?.[i.id]} now={now} onOpen={(it) => (about(it.id) ? goThing(about(it.id)!) : openItem(it, board))} onTalk={openTalk} />
       ))}
     </View>
   ) : null;

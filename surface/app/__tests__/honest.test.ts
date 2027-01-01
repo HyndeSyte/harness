@@ -1,6 +1,6 @@
 // What a list says of days gone by, of a danger, and of what Cain may take. Made-up things only.
 import { offered } from "../src/act-say";
-import { bindLine, needs, type One, stepNote, thingLine } from "../src/life";
+import { bindLine, firstFew, firstNeeds, needs, type One, stepNote, thingLine } from "../src/life";
 import { hidden, isShut, risks } from "../src/sums";
 
 const today = "2027-01-06"; // a Wednesday
@@ -52,8 +52,34 @@ test("one that isn't his move is said under it with who has it, and never twice 
   const things = [his, cains, pill, of({ k: "d", danger: true, end: "done", ended: today })];
   const asked = needs({ things, today });
   expect(asked.map((n) => n.ref)).toEqual(["a"]);
-  expect(risks(things, asked, today)).toEqual([{ k: "c", title: "Fix the gate", line: "Cain has it" }, { k: "h", title: "Something private", line: "Waiting on someone else" }]);
-  expect(risks([hidden(pill)], [], today)).toEqual([{ k: "h", title: "Something private", line: "Waiting on someone else" }]);
+  expect(risks(things, asked, today)).toEqual([{ t: cains, title: "Fix the gate", line: "Cain has it", shut: false }, { title: "Something private", line: null, shut: false }]);
+});
+
+test("health's dangers are one row, or the row of his that is there: never who has one, when it is back, or how many", () => {
+  const pill = of({ k: "h", t: "SECRET", a: "health", who: "wait", whom: "The doctor", danger: true }), other = of({ k: "i", a: "health", who: "cain", danger: true, back: "2027-03-01" });
+  const one = [{ title: "Something private", line: null, shut: true }];
+  for (const things of [[pill], [other], [pill, other], [other, pill]]) expect(risks(things.map((t) => hidden(t)), [], today)).toEqual(one);
+  // Beside one of his that is near, that row says it, and comes first.
+  const near = of({ k: "n", a: "health", by: today });
+  for (const list of [[near, pill, other], [pill, near], [other, near]]) {
+    const things = [of({ k: "z", by: today }), ...list].map((t) => hidden(t));
+    const asked = needs({ things, today });
+    expect(asked).toMatchObject([{ id: "private-health", line: "Someone could get hurt" }, { ref: "z" }]);
+    expect(risks(things, asked, today)).toEqual([]);
+  }
+});
+
+test("a danger is never behind a count: every one of his is among the first few", () => {
+  const his = ["p", "q", "r", "s", "t"].map((k) => of({ k, danger: true })), list = needs({ things: [of({ k: "z", by: today }), ...his], today });
+  expect(firstNeeds(list).map((n) => n.ref)).toEqual(["p", "q", "r", "s", "t"]);
+  expect(firstNeeds(list.slice(4)).length).toBe(2);
+  expect(firstFew([1, 2, 3, 4, 5], 2, (n) => n === 4)).toEqual([1, 2, 4]);
+});
+
+test("a last day to answer that has gone is said as his only where the move is his", () => {
+  const choice = { q: "Which?", opts: [{ t: "One" }, { t: "Two" }], safe: "2027-01-01" };
+  const said = (over: Partial<One>) => bindLine(of({ choice, ...over }), "2027-01-05");
+  expect([said({}), said({ who: "cain" }), said({ who: "wait", whom: "the shop" }), said({ who: "wait" })]).toEqual(["Your answer was due Friday", "Cain was to ask you by Friday", "An answer from the shop was due Friday", "Someone else's answer was due Friday"]);
 });
 
 test("only what has something behind it counts as locked", () => {

@@ -208,10 +208,12 @@ const sentences = (...lines: (string | null)[]) =>
 export function NeedCard({
   item,
   ask,
+  under = null,
   now,
   onOpen,
   onTalk,
 }: {
+  under?: string | null; // the danger and the day of his thing this is about
   item: Item;
   ask?: Ask;
   now: Date;
@@ -224,11 +226,12 @@ export function NeedCard({
   const question = item.waits?.trim() || null;
   return (
     <View role="group" aria-label={`Needs you: ${heading}`} testID={`need-${item.id}`} style={useNeedRow()}>
-      <Press onPress={() => onOpen(item)} label={sentences(heading, question)} hint="Opens where it stands" testID={`need-${item.id}-open`} style={{ gap: 4 }}>
+      <Press onPress={() => onOpen(item)} label={sentences(heading, question, under)} hint="Opens where it stands" testID={`need-${item.id}-open`} style={{ gap: 4 }}>
         <Say as="ask" testID={`need-${item.id}-heading`}>
           {heading}
         </Say>
         {question ? <Say testID={`need-${item.id}-question`}>{question}</Say> : null}
+        {under ? <Say testID={`need-${item.id}-under`}>{under}</Say> : null}
         <Say as="quiet" color={useLook().mute} testID={`need-${item.id}-line`}>
           {toDoLine(item, now)}
         </Say>
@@ -249,10 +252,12 @@ export function NeedCard({
 // (components/Answer.tsx); Open in Discord then steps back to a quiet button.
 export function WaitCard({
   wait,
+  under,
   now,
   results,
   open,
 }: {
+  under?: string | null;
   wait: Row;
   now: Date;
   results?: readonly AnswerResult[];
@@ -264,6 +269,7 @@ export function WaitCard({
   return (
     <View role="group" aria-label={`Waiting on your tap: ${wait.text}`} testID={`wait-${id}`} style={useNeedRow()}>
       <Say as="ask">{wait.text}</Say>
+      {under ? <Say testID={`wait-${id}-under`}>{under}</Say> : null}
       <Say as="quiet" color={useLook().mute} testID={`wait-${id}-line`}>
         {waitLine(wait.posted, now)}
       </Say>

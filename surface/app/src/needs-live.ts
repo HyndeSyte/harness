@@ -8,7 +8,7 @@ import { inDiscord, needLine } from "./asks";
 import { stale, todayAt } from "./calendar";
 import { useCalendar } from "./calendar-live";
 import { useBoard } from "./data";
-import { counted, holder, needs, type Need, type One, type Waiting } from "./life";
+import { askLine, counted, holder, needs, type Need, type One, type Waiting } from "./life";
 import { useThings } from "./life-now";
 import { useLock } from "./lock";
 import { askId, liveAsks, moreAsks, needsYou } from "./model";
@@ -83,6 +83,7 @@ export function useNeeds() {
   ].filter((m): m is string => !!m);
   const unchecked = uncheckedLine(missed);
   const known = !!board || !!things;
-  const about = (row: string | null | undefined): One | undefined => (row ? things?.find((t) => t.row === row) : undefined);
-  return { state, calendar, live, things, unlocked, today, ...got, unchecked, known, about, finding: needsHead(got.count, known, !unchecked) };
+  const about = (row: string | null | undefined): One | undefined => (row ? (things?.find((t) => t.row === row && got.joined.includes(t.k)) ?? things?.find((t) => t.row === row)) : undefined);
+  const under = (rows: readonly (string | null | undefined)[], many?: number) => askLine(things ?? [], got.joined, rows, today, many);
+  return { state, calendar, live, things, unlocked, today, ...got, unchecked, known, about, under, finding: needsHead(got.count, known, !unchecked) };
 }
