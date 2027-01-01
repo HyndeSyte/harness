@@ -317,7 +317,7 @@ describe("the thing op", () => {
     const why = (op: unknown) => { const out = run([op]); expect(out.state).toBe("rejected"); expect(out.reason).not.toContain("secret"); return out.reason; };
     expect(why(set("P11", { next: "secret ".repeat(20) }))).toStartWith("thing P11: next: not one plain line");
     expect(why(set("P11", { choice: { q: "secret", opts: [{ t: "one" }] } }))).toBe("thing P11: choice.opts: not two to four");
-    expect(why(set("P11", { nxt: "secret" }))).toBe("thing P11: field 1 of it isn't one a thing has");
+    for (const no of [{ nxt: "secret" }, { slim: true }]) expect(why(set("P11", no))).toBe("thing P11: field 1 of it isn't one a thing has");
     expect(why(set("P11", { when: "now", secret: "x" }))).toBe("thing P11: field 2 of it isn't one a thing has");
     expect(why(set("P11", { id: "P12" }))).toBe("thing P11: field 1 of it isn't one a thing has");
     expect(why(set("P11", {}))).toContain("needs set");

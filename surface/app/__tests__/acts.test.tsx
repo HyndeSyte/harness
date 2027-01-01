@@ -4,7 +4,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Thing } from "../../shared/life";
 import { ACT_SENDING, ACT_TRYING, ACT_WHY } from "../../shared/act";
 import type { Kept } from "../src/act-keep";
-import { dayNo, isFresh, named, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
+import { dayNo, isFresh, named, NOT_TAKEN, NOT_UNDONE, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
 
 // His taps as he sees them. The screens run on the sample list with the sample App (src/dev/acts.tsx), which opens the
 // same sealed message a real one gets, so a tap here goes the whole way. Against Cain's own code: cain/tests/site-page-acts.
@@ -27,6 +27,8 @@ import { ThingSheet } from "../src/components/Thing";
 import { SampleActs } from "../src/dev/acts";
 import { makeLife } from "../src/dev/fixture";
 import { needLine, type One } from "../src/life";
+import { LIFE_OFF } from "../src/life-live";
+import * as lifeNow from "../src/life-now";
 import { shut, unlock } from "../src/lock";
 import { hidden, isBlind } from "../src/sums";
 import { SheetProvider } from "../src/sheet";
@@ -200,7 +202,7 @@ describe("on the pages", () => {
     expect(screen.getByTestId("step").textContent).toContain(t.next);
     await said("tap-line", "You did that. Cain works out what comes next.");
     expect([screen.queryByTestId("act-step"), screen.queryByTestId("act-back"), screen.queryByTestId("step")]).toEqual([null, null, null]);
-    expect(screen.getByTestId("thing-move").textContent).toBe("Waiting on Cain");
+    expect(screen.getByTestId("thing-move").textContent).toBe("With Cain");
     click("tap-undo");
     await waitFor(() => expect(screen.getByTestId("act-step")).toBeTruthy(), { timeout: 5000 });
   }, 20_000);
@@ -384,6 +386,97 @@ describe("on the pages", () => {
     expect(screen.getByTestId("tap-line").textContent).toBe("This device couldn't save a copy, so nothing was sent.");
     expect(screen.getByTestId("act-done")).toBeTruthy();
   });
+  test("on a question's own page a failure on another thing is said under it, and one on its own only there", () => {
+    const other = { ...farm, k: "o".repeat(22) };
+    mockPath = `/decide/${farm.k}`;
+    for (const [thing, says] of [[other, NOT_UNDONE], [farm, ""]] as const) {
+      render(wrap(<ActsLine t={farm} />, { ...acts(rec(farm, { state: "applied", heard: Date.now() })), fail: { kind: "undo", thing } }));
+      expect([thing.k, screen.getByTestId("tap-bar-line").textContent, screen.getByTestId("tap-line").textContent]).toEqual([thing.k, says, says ? "Done." : NOT_UNDONE]);
+      cleanup();
+    }
+  });
+  test("a press that wasn't taken is said of a held-back thing too, with no name", () => {
+    render(wrap(<ActsLine t={hidden({ ...farm, shows: undefined })} />, { ...acts(), fail: { kind: "missed", thing: { k: farm.k } } }));
+    for (const id of ["tap-line", "tap-bar-line"]) expect(screen.getByTestId(id).textContent).toBe(NOT_TAKEN);
+    expect(given()).not.toMatch(/fence/i);
+  });
+  test("the days opened for one thing aren't open on the next, nor when he is back", () => {
+    const page = (k: string) => wrap(<ActsLine t={{ ...farm, k, by: undefined }} />, acts()), { rerender } = render(page("a"));
+    click("act-later");
+    const seen = ["a", "b", "a"].map((k) => (rerender(page(k)), !!screen.queryByTestId("days")));
+    expect(seen).toEqual([true, false, false]);
+  });
+  test("the pick a page leads with: Cain has it only once home took it and while it stands", () => {
+    const at = Date.now() - 3 * 86_400_000, t = { ...farm, who: "cain" as const, choice: undefined, next: "Steel" };
+    const by = (o: Partial<Kept>) => rec({ ...farm, choice: { q: "Which?", opts: [{ t: "Steel" }] } }, { on: { act: "pick", pick: "0" }, at, heard: at, state: "applied", ...o });
+    const says = [by({}), by({ state: "waiting", heard: undefined, sends: [{ m: "m", at, t: "t" }] }), by({ state: "refused", why: "It changed since" })].map((led) => {
+      render(wrap(<ThingActs t={t} today={TODAY} choose led={led} />, acts(led)));
+      const line = screen.getByTestId("tap-line").textContent;
+      cleanup();
+      return line;
+    });
+    expect(says).toEqual(["Cain has it.", ACT_TRYING, "Not done. That choice isn't there any more."]);
+  });
+  test("a button is another one once its words are, on a sheet and in a row: a finger on it does nothing to the new one", () => {
+    const row = (last: boolean) => <span>{`${last}`}</span>;
+    const page = (next: string) => wrap(<><ActsLine t={{ ...farm, next }} /><ActRow t={{ ...farm, next }} today={TODAY} last>{row}</ActRow></>, acts());
+    const ids = ["act-step", `act-${farm.k}`], at = () => ids.map((id) => screen.getByTestId(id)), { rerender } = render(page("Call")), was = at();
+    rerender(page("Call"));
+    expect(at().map((el, i) => el === was[i])).toEqual([true, true]);
+    rerender(page("Pay"));
+    expect(at().map((el, i) => el === was[i])).toEqual([false, false]);
+  });
+  test("a kept tap on what is held back: none of its words on any page while the lock is shut, whether the list still has it or not", () => {
+    const secret = { ...farm, k: "s".repeat(22), t: "Zebrawood", shows: undefined, cost: "$4,321", choice: { q: "Quartz?", opts: [{ t: "Marble", cost: "$4,321" }, { t: "Quillstone" }] } } as Thing;
+    const waits = rec(secret, { on: { act: "pick", pick: "0" } });
+    for (const [k, how] of [farm.k, secret.k].flatMap((k) => [waits, { ...waits, state: "applied" as const, heard: Date.now() }, { ...waits, state: "refused" as const, why: "It changed since" }].map((r) => [k, r] as const)))
+      for (const [path, page] of [["/load", null], ["/taps", <Taps key="t" />], [`/decide/${k}`, <Decide key="d" />]] as const) {
+        [mockPath, mockK] = [path, k];
+        render(wrap(<>{page}<ActsLine t={hidden({ ...secret })} /></>, acts({ ...how, thing: { ...secret, k } })));
+        expect([path, given().match(/zebra|4,321|quartz|marble|quill/i), document.body.innerHTML.match(/zebra|4,321|quartz|marble|quill/i)]).toEqual([path, null, null]);
+        cleanup();
+      }
+  });
+  test("a tap whose thing left the list: no Undo anywhere, and the list of taps says why", () => {
+    const gone = rec({ ...farm, k: "z".repeat(22), shows: "all" }, { state: "applied", heard: Date.now(), done: "x", sends: [{ m: "m", at: 1, t: "t" }] });
+    render(wrap(null, acts(gone)));
+    expect([screen.getByTestId("tap-bar-line").textContent, screen.queryByTestId("tap-bar-undo")]).toEqual([`${farm.t}: Done.`, null]);
+    cleanup();
+    mockPath = "/taps";
+    render(wrap(<Taps />, acts(gone)));
+    expect([screen.queryByTestId("tap-0-undo"), screen.queryByTestId("tap-0-open"), screen.getByTestId("tap-0").textContent]).toEqual([null, null, expect.stringContaining("It isn't in the newest list, so it can't be undone here.")]);
+  });
+  test("refused, and its thing has left the list: its line is drawn all the same, and counts as seen, on the bar and in the list", () => {
+    const no = rec({ ...farm, k: "z".repeat(22), shows: "all" }, { state: "refused", why: "It is off the list" });
+    for (const [path, page, at] of [["/load", null, "tap-bar-line"], ["/taps", <Taps />, "tap-0"]] as const) {
+      const drew = jest.fn();
+      mockPath = path;
+      render(wrap(page, { ...acts(no), drew }));
+      expect([screen.getByTestId(at).textContent, drew.mock.calls]).toEqual([expect.stringContaining("Not done. It is off the list."), [[no.id]]]);
+      cleanup();
+    }
+  });
+  test("how many more he hasn't seen is on the bar, and none of what is held back while the lock is shut", () => {
+    const more = (n: number, over: Partial<Thing> = {}) => {
+      const all = Array.from({ length: n }, (_, i) => rec({ ...farm, k: `${i}`.padStart(22, "m"), ...(i ? over : null) }, { state: "refused", why: "It changed since" }));
+      render(wrap(null, acts(...all)));
+      const says = screen.getByTestId("tap-bar-all").textContent;
+      cleanup();
+      return says;
+    };
+    expect([more(1), more(3), more(3, { a: "health" }), more(50)]).toEqual(["Last taps", "2 more to see", "Last taps", "49+ more to see"]);
+  });
+  test("with no list to show them by, the list of taps says they are kept", () => {
+    const at = (state: "opening" | "none" | "off") => {
+      const list = jest.spyOn(lifeNow, "useThings").mockReturnValue({ live: { ...LIFE_OFF, state }, things: null });
+      const { container } = render(wrap(<Taps />, acts(rec(farm))));
+      const says = /Your taps are kept. They show once the list is back./.test(container.textContent!);
+      cleanup();
+      list.mockRestore();
+      return says;
+    };
+    expect([at("none"), at("opening"), at("off")]).toEqual([true, false, false]);
+  });
   test("a take-back or an undo that failed has its own words, on its sheet and under any page", () => {
     const each = [["back", "This device couldn't take it back, so it may still go."], ["undo", "This device couldn't save the undo, so nothing changed."]] as const;
     for (const [kind, says, path] of each.flatMap(([a, b]) => ["/load", "/taps"].map((p) => [a, b, p] as const))) {
@@ -490,7 +583,7 @@ describe("on the pages", () => {
     }
   });
   test("the line under a page names a thing by its mark, with Undo only on a whole one, and says nothing while shut of one that isn't whole", async () => {
-    const tap = (over: Partial<Thing>): Kept => kept({ id: "x", at: Date.now(), state: "applied", heard: Date.now(), thing: thing({ k: "x".repeat(22), about: "Zebrawood", ...over }), sends: [{ m: "m", at: 1, t: "t" }] });
+    const tap = (over: Partial<Thing>): Kept => kept({ id: "x", at: Date.now(), state: "applied", heard: Date.now(), thing: thing({ k: life.things[0].k, about: "Zebrawood", ...over }), sends: [{ m: "m", at: 1, t: "t" }] });
     for (const [shows, name] of [[undefined, "Something for the farm"], ["name", "Fix the gate"], ["all", "Fix the gate"]] as const) {
       render(wrap(null, acts(tap({ shows, ...(shows ? {} : { t: "Zebrawood" }) }))));
       for (const lock of ["shut", "open"]) {

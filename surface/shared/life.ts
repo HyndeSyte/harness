@@ -83,6 +83,7 @@ export interface Thing {
   ends?: string; // what finished looks like
   choice?: Choice;
   steps?: Step[]; // a big thing's track, three to seven in order: those done, the one now, those later. All done has no now
+  slim?: true; // set by fitLife alone: its track stayed home, as the list was too long
   moved?: string; // the day it last moved
   from?: string; // where this is known from: "your message", "an email from the county"
   on?: string; // the day of that source
@@ -132,6 +133,7 @@ const THING = {
   about: line(160), next: line(NEXT_MAX), mine: line(90), can: line(160), cost: SUMS, time: SUMS, ends: line(120),
   choice: [isPlainObject, "not a choice"],
   steps: [(v) => Array.isArray(v) && v.length >= 3 && v.length <= 7, "not three to seven"],
+  slim: TRUE,
   moved: DAY, from: line(90), on: DAY, end: among(ENDS), ended: DAY,
   shows: among(SHOWS),
 } satisfies Record<keyof Thing, Rule>;
@@ -213,8 +215,8 @@ export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end">): Thing["
   return on?.who && (t.next === undefined || saysSame(t.next, on.t) || oldNext(t)) ? on.who : t.who;
 }
 const trackless = (t: unknown): unknown => pick(t, THING_FIELDS.filter((f) => f !== "steps"));
-/** A thing with less of its track, as a page may have it: without the notes (fitLife), and without the track, which an older page doesn't know. */
-export const lighter = ({ steps, ...rest }: Thing): Thing[] => (steps ? [{ ...rest, steps: steps.map(({ note: _, ...s }) => s) }, rest] : []);
+/** A thing with less of its track, as a page may have it: without the notes, without the track but told so (both fitLife), and without it, as an older page knows none. */
+export const lighter = ({ steps, ...rest }: Thing): Thing[] => (steps ? [{ ...rest, steps: steps.map(({ note: _, ...s }) => s) }, { ...rest, slim: true }, rest] : []);
 const knownDuty = (d: unknown) => pick(d, Object.keys(DUTY));
 const dutyProblem = (d: unknown) => fieldsProblem(d, DUTY, ["a", "t", "how"]) ?? markProblem(knownDuty(d), DUTY.shows);
 

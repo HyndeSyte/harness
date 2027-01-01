@@ -20,6 +20,8 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 import { ACTS_OFF, type Acts, useActs } from "../src/acts";
 import Load from "../src/app/load";
 import { BigOnes, Steps } from "../src/components/Track";
+import { rowOffer } from "../src/act-say";
+import { ThingActs } from "../src/components/Acts";
 import { ThingSheet } from "../src/components/Thing";
 import { SampleActs } from "../src/dev/acts";
 import { makeLife } from "../src/dev/fixture";
@@ -56,6 +58,8 @@ const wrap = (page: React.ReactNode) => (
   </SafeAreaProvider>
 );
 const big = (...things: Thing[]) => render(<BigOnes things={things} today={TODAY} onThing={() => {}} />);
+// Whose move it is on a sheet: beside the step that is on, or by itself where no step is.
+const move = () => (screen.queryByTestId("thing-move") ?? within(screen.getByTestId("steps")).getByTestId("turn")).textContent;
 const text = (id: string) => screen.getByTestId(id).textContent!;
 beforeEach(() => ((mockDark = false), (live = ACTS_OFF)));
 afterEach(() => (cleanup(), act(shut)));
@@ -75,13 +79,19 @@ test("no step word is on a page while its thing is held back, and none is kept b
     cleanup();
   }
 });
+test("health's steps are in no page's hands while the lock is shut, whatever its mark", () => {
+  const t = hidden(thing({ a: "health", t: "Checkup", shows: "all" }));
+  expect([t.t, t.steps]).toEqual(["Checkup", undefined]);
+  const { container } = render(wrap(<><BigOnes things={[t]} today={TODAY} onThing={() => {}} /><ThingActs t={t} today={TODAY} /></>));
+  expect(container.innerHTML).not.toMatch(/Measure|Choose the wood|Build it|Step \d/);
+});
 test("whose move it is, the next step, and when it last moved: only what is known, and no number that scores it", () => {
   big(thing(), thing({ k: "c", who: "cain", moved: "2027-01-08" }), thing({ k: "w", who: "wait", whom: "the mill", moved: "2027-01-08" }), thing({ k: "x", who: "wait" }), thing({ k: "d", steps: ALL_DONE }), thing({ k: "f", who: "cain", steps: ALL_DONE }));
   expect(text("big-a")).toBe("The shedYour moveStep 2 of 3Next: Choose the wood");
-  expect(text("big-c")).toBe("The shedCain has itStep 2 of 3Next: Choose the wood");
+  expect(text("big-c")).toBe("The shedWith CainStep 2 of 3Next: Choose the wood");
   expect(text("big-w")).toMatch(/^The shedWaiting on the millStep 2 of 3Next: Choose the woodLast moved .*January 8/);
   expect(text("big-x")).toBe("The shedWaiting on someone elseStep 2 of 3Next: Choose the wood");
-  expect([text("big-d"), text("big-f")]).toEqual(["The shedYour moveEvery step is done", "The shedCain has itEvery step is done"]); // which of them is his is said there too
+  expect([text("big-d"), text("big-f")]).toEqual(["The shedYour moveEvery step is done", "The shedWith CainEvery step is done"]); // which of them is his is said there too
   expect(screen.getByTestId("big-a").getAttribute("aria-label")).toBe("The shed. Step 2 of 3, needs you. Next: Choose the wood");
   expect(screen.getByTestId("big-d").getAttribute("aria-label")).toBe("The shed. Every step is done, needs you");
   expect(stepSay(thing({ who: "wait", whom: "the mill" }), TODAY)).toBe("Step 2 of 3, waiting on the mill");
@@ -98,7 +108,10 @@ test("a thing that says me while its step waits on someone else, or is with Cain
   const { list } = cleanLife({ ...life, made: "2027-03-10T12:00:00Z", things: [thing({ k: a, steps: steps("wait") }), thing({ k: c, steps: steps("cain") }), thing({ k: n, next: "Ask for two samples", steps: steps("wait") })] });
   big(...list.things);
   expect(list.things.map((t) => t.who)).toEqual(["wait", "cain", "me"]);
-  expect([a, c, n].map((k) => within(screen.getByTestId(`big-${k}`)).getByTestId("turn").textContent)).toEqual(["Waiting on someone else", "Cain has it", "Your move"]);
+  expect([a, c, n].map((k) => within(screen.getByTestId(`big-${k}`)).getByTestId("turn").textContent)).toEqual(["Waiting on someone else", "With Cain", "Your move"]);
+  // The last one is his, and its step isn't: the bar has the step, the label him, and both are heard.
+  expect(getComputedStyle(within(screen.getByTestId(`big-${n}`)).getByTestId("part-now")).borderTopStyle).toBe("dotted");
+  expect(screen.getByTestId(`big-${n}`).getAttribute("aria-label")).toBe("The shed. Step 2 of 3, waiting on someone else. Your move. Next: Ask for two samples");
 });
 test.each([["light", day], ["dark", night]] as const)("%s: filled is done, yellow is his alone, dotted is someone else's, an outline is to come", (name, look) => {
   mockDark = name === "dark";
@@ -128,7 +141,7 @@ test.each([["light", day], ["dark", night]] as const)("%s: every mark stands out
       const t = thing({ a, who }), bg = rgb(look.bg);
       render(<><Steps t={t} today={TODAY} /><BigOnes things={[t]} today={TODAY} onThing={() => {}} /></>);
       const marks = [...screen.getAllByRole("img").filter((el) => el.getAttribute("aria-label")?.startsWith("Step")), ...["part-done", "part-now", "part-later", "turn"].flatMap((id) => screen.queryAllByTestId(id))];
-      expect(marks).toHaveLength(a === "health" ? 3 : 7);
+      expect(marks).toHaveLength(a === "health" ? 4 : 8);
       marks.forEach((el, i) => see(`${el.getAttribute("data-testid") ?? `ring ${i + 1}`} ${who}`, getComputedStyle(el).borderTopColor, bg));
       for (const el of document.querySelectorAll('[data-testid="join"]')) see("join", getComputedStyle(el).backgroundColor, bg);
       const [done, now] = marks.map((el) => getComputedStyle(el).backgroundColor);
@@ -148,14 +161,13 @@ test("over or put off, no step of it asks for him, in colour or in words", () =>
     expect([getComputedStyle(ring).backgroundColor, getComputedStyle(ring).borderTopColor, ring.textContent]).toEqual(["rgba(0, 0, 0, 0)", rgb(day.edge), ""]);
     cleanup();
   }
-  expect(said({ end: "done" })).toEqual(["Step 1 of 3, done", "Step 2 of 3, the whole thing is done", "Step 3 of 3, the whole thing is done"]);
-  expect(said({ end: "gone" })).toEqual(["Step 1 of 3, done", "Step 2 of 3, let go", "Step 3 of 3, let go"]);
+  for (const end of ["done", "gone"] as const) expect(said({ end })).toEqual(["Step 1 of 3, done", "Step 2 of 3, not done", "Step 3 of 3, not done"]); // how the whole of it ended is said once, over them
   expect(said({ when: "parked" })).toEqual(["Step 1 of 3, done", "Step 2 of 3, set aside", "Step 3 of 3, later"]);
   expect(said({ back: TODAY })[1]).toBe("Step 2 of 3, needs you"); // its day came
 });
-test("after his tap nothing says Cain has it until he wrote what comes next", () => {
+test("what Cain has says so in the same words from his tap on", () => {
   big(thing({ who: "cain", next: afterStep("Measure") }), { ...thing({ k: "t" }), told: true } as Thing, thing({ k: "c", who: "cain", next: "Order the wood" }));
-  expect(["a", "t", "c"].map((k) => text(`big-${k}`))).toEqual(["The shedWaiting on Cain", "The shedWaiting on Cain", "The shedCain has it"].map((w) => `${w}Step 2 of 3Next: Choose the wood`));
+  expect(["a", "t", "c"].map((k) => text(`big-${k}`))).toEqual(["The shedWith Cain", "The shedWith Cain", "The shedWith Cain"].map((w) => `${w}Step 2 of 3Next: Choose the wood`));
 });
 test.each([[375, "light"], [375, "dark"], [1280, "light"], [1280, "dark"]] as const)("on Load at %i, %s: the big ones stand first, each a button, and no word of them is cut", (width, name) => {
   mockDark = name === "dark";
@@ -176,16 +188,16 @@ test("opened: each step with its day, his buttons right under the one that is on
   expect(kids.map((c) => !!within(c as HTMLElement).queryByTestId("act-step"))).toEqual([false, false, false, true, false, false]);
   expect(text("step-2")).toMatch(/^Find the day it opens.+\. It opens at noon$/);
   expect(text("thing-sheet").split("Choose the seats")).toHaveLength(2);
-  expect(text("thing-move")).toBe("Your move");
+  expect(move()).toBe("Your move");
   expect(within(screen.getByTestId("step-3")).getByRole("img").getAttribute("aria-label")).toBe("Step 3 of 5, needs you");
   // Done: that step is filled with today's day, the next one is on, and it is Cain's until he says what it takes.
   const acts = screen.getByTestId("thing-acts");
   act(() => void fireEvent.click(screen.getByTestId("act-step")));
   // On its way: how it stands is under the step, in place of the buttons, and no step moves before home has it.
   await waitFor(() => expect(text("tap-line")).toMatch(/^Sending/), { timeout: 5000 });
-  expect([screen.queryByTestId("act-step"), text("thing-move"), within(screen.getByTestId("step-3")).getByRole("img").getAttribute("aria-label"), kids[3].contains(screen.getByTestId("tap-line"))]).toEqual([null, "Your move", "Step 3 of 5, needs you", true]);
-  await waitFor(() => expect(within(screen.getByTestId("step-4")).getByRole("img").getAttribute("aria-label")).toBe("Step 4 of 5, waiting on Cain"), { timeout: 5000 });
-  expect(text("thing-move")).toBe("Waiting on Cain");
+  expect([screen.queryByTestId("act-step"), move(), within(screen.getByTestId("step-3")).getByRole("img").getAttribute("aria-label"), kids[3].contains(screen.getByTestId("tap-line"))]).toEqual([null, "Your move", "Step 3 of 5, needs you", true]);
+  await waitFor(() => expect(within(screen.getByTestId("step-4")).getByRole("img").getAttribute("aria-label")).toBe("Step 4 of 5, with Cain"), { timeout: 5000 });
+  expect(move()).toBe("With Cain");
   expect(text("thing-sheet").split("Choose the seats")).toHaveLength(2); // the step says it, so what the tap left as next doesn't
   expect(within(screen.getByTestId("step-3")).getByRole("img").getAttribute("aria-label")).toBe("Step 3 of 5, done");
   expect(text("step-3")).toMatch(/^Choose the seats.*today/i);
@@ -215,11 +227,11 @@ test("a next step in other words than the step stands in sight over his button, 
   opened({ mine: "Ring the box office", next: "Pick the day" }, async () => {
     expect(["Ring the box office", "Pick the day", "Choose the seats"].map(times)).toEqual([1, 1, 1]);
     expect(text("thing-acts")).toMatch(/Next stepPick the dayI did this/);
-    expect(text("thing-move")).toBe("Your move");
+    expect(move()).toBe("Your move");
     act(() => void fireEvent.click(screen.getByTestId("act-step")));
-    await waitFor(() => expect(text("thing-move")).toBe("Waiting on Cain"), { timeout: 5000 });
+    await waitFor(() => expect(move()).toBe("With Cain"), { timeout: 5000 });
     const marks = ["step-3", "step-4"].map((id) => within(screen.getByTestId(id)).getByRole("img").getAttribute("aria-label"));
-    expect(marks).toEqual(["Step 3 of 5, waiting on Cain", "Step 4 of 5, later"]);
+    expect(marks).toEqual(["Step 3 of 5, with Cain", "Step 4 of 5, later"]);
     expect(times("Pick the day")).toBe(1); // what he did is still said, as no step says it
   }), 20_000);
 const apart = () => ["Later", "All finished", "Let go"].map((n) => within(screen.getByTestId("apart")).queryByRole("button", { name: new RegExp(`^${n}:`) }) !== null);
@@ -233,26 +245,54 @@ test.each<[string, Partial<Thing>]>([
   opened(over, () => {
     expect(screen.queryByRole("button", { name: /^Done/ })).toBeNull();
     expect(text("apart")).toBe("The whole thingAll finishedLet go");
+    expect([screen.getByTestId("steps").contains(screen.getByTestId("apart")), !!(screen.getByTestId("steps").compareDocumentPosition(screen.getByTestId("apart")) & Node.DOCUMENT_POSITION_FOLLOWING)]).toEqual([false, true]);
     expect([apart(), screen.getByTestId("steps").contains(screen.getByTestId("act-later"))]).toEqual([[false, true, true], true]);
   }), 20_000);
 test("his step with nothing written next: I did this stands under the step's own words, and ticks it", () =>
   opened({ mine: undefined, next: undefined }, async () => {
-    expect([text("thing-move"), times("Choose the seats"), apart()]).toEqual(["Your move", 1, [false, true, true]]);
+    expect([move(), times("Choose the seats"), apart()]).toEqual(["Your move", 1, [false, true, true]]);
     expect(screen.getByTestId("step-3").parentElement!.contains(screen.getByTestId("act-step"))).toBe(true);
     act(() => void fireEvent.click(screen.getByRole("button", { name: "I did this: Choose the seats" })));
     await waitFor(() => expect(within(screen.getByTestId("step-3")).getByRole("img").getAttribute("aria-label")).toBe("Step 3 of 5, done"), { timeout: 5000 });
-    expect(text("thing-move")).toBe("Waiting on Cain");
+    expect(move()).toBe("With Cain");
   }), 20_000);
 test("after I did this the two that end it stay apart, and All finished then says so", () =>
   opened({ next: "Choose the seats" }, async () => {
     act(() => void fireEvent.click(screen.getByTestId("act-step")));
     await waitFor(() => expect(text("tap-line")).toMatch(/^Sending/), { timeout: 5000 });
     expect(screen.queryByTestId("act-done")).toBeNull();
-    await waitFor(() => expect(text("thing-move")).toBe("Waiting on Cain"), { timeout: 5000 });
+    await waitFor(() => expect(move()).toBe("With Cain"), { timeout: 5000 });
     await waitFor(() => expect(apart()).toEqual([false, true, true]), { timeout: 5000 });
     act(() => void fireEvent.click(screen.getByTestId("act-done")));
     await waitFor(() => expect(text("tap-line")).toBe("All finished."), { timeout: 5000 });
     expect([screen.queryByTestId("apart"), screen.queryByTestId("act-back") !== null]).toEqual([null, true]);
+  }), 20_000);
+test("how each step stands is in sight: where it is in them, whose the one that is on is, and Done or Later on the rest, each once", () =>
+  opened({ mine: undefined, next: undefined, steps: STEPS }, () => {
+    expect([text("steps-place"), text("step-2"), text("step-3")]).toEqual(["Step 2 of 3", "!Choose the woodYour move", "Build itLater"]);
+    expect(text("step-1")).toMatch(/^MeasureDone .*March 1\. Twice$/);
+    expect([times("Your move"), times("Step 2 of 3"), screen.queryByTestId("thing-move")]).toEqual([1, 1, null]);
+  }), 20_000);
+test("his next step is another than the one that is on, which waits on someone else: that step says so, and the yellow is on his", () =>
+  opened({ mine: undefined, next: "Ask for two samples", steps: STEPS.map((s) => (s.s === "now" ? { ...s, who: "wait" } : s)) }, () => {
+    expect([text("step-2"), text("step")]).toEqual(["Choose the woodWaiting on someone else", "Your moveAsk for two samples"]);
+    const ring = within(screen.getByTestId("step-2")).getByRole("img"), look = (el: Element) => getComputedStyle(el);
+    expect([ring.getAttribute("aria-label"), ring.textContent, look(ring).borderTopStyle, look(ring).backgroundColor]).toEqual(["Step 2 of 3, waiting on someone else", "", "dotted", "rgba(0, 0, 0, 0)"]);
+    expect([look(within(screen.getByTestId("step")).getByTestId("turn")).backgroundColor, screen.getByTestId("act-step").getAttribute("aria-label"), times("Your move")]).toEqual([rgb(day.sun), "I did this: Ask for two samples", 1]);
+  }), 20_000);
+test("a track that had no room says so where it would stand, on its sheet and among the big ones, and its thing is still one of steps", () =>
+  opened({ mine: undefined, next: undefined, steps: undefined, slim: true }, () => {
+    expect([text("slim"), times("didn't fit"), screen.queryByTestId("steps"), screen.queryByTestId("apart") !== null]).toEqual(["Its steps didn't fit.", 1, null, true]);
+    const t = thing({ steps: undefined, slim: true, next: undefined }), sick = thing({ a: "health", steps: undefined, slim: true, shows: "all" });
+    expect([rowOffer(t, TODAY), hidden({ ...t, shows: undefined }).big, hidden(sick).slim, hidden({ ...sick, shows: undefined }).big]).toEqual([null, true, undefined, undefined]);
+    cleanup();
+    render(<BigOnes things={[t]} today={TODAY} onThing={() => {}} />);
+    expect([text("place"), screen.queryByTestId("bar"), screen.getByTestId(`big-${t.k}`).getAttribute("aria-label")]).toEqual(["Its steps didn't fit", null, expect.stringMatching(/Its steps didn't fit, needs you/)]);
+  }), 20_000);
+test("over: how it ended is said once, and no step under it reads as done that wasn't", () =>
+  opened({ mine: undefined, next: undefined, end: "done", ended: TODAY, steps: STEPS }, () => {
+    expect([text("thing-move"), text("step-2"), text("step-3"), screen.queryByTestId("turn")]).toEqual([expect.stringMatching(/^Done /), "Choose the wood", "Build it", null]);
+    expect(within(screen.getByTestId("step-3")).getByRole("img").getAttribute("aria-label")).toBe("Step 3 of 3, not done");
   }), 20_000);
 test("the same words but for case and stops are said once", () =>
   opened({ mine: "Choose the seats!", next: "choose the seats." }, () => {
@@ -262,11 +302,11 @@ test("the same words but for case and stops are said once", () =>
 test("his part and the next step in the same words are said once", () =>
   opened({ mine: "Pick the day.", next: "Pick the day" }, () => expect(times("Pick the day")).toBe(1)), 20_000);
 test("every step done and still his: the sheet says so too", () =>
-  opened({ mine: undefined, next: undefined, steps: ALL_DONE }, () => expect(text("thing-move")).toBe("Your move")), 20_000);
+  opened({ mine: undefined, next: undefined, steps: ALL_DONE }, () => expect(move()).toBe("Your move")), 20_000);
 test("one that waits says who on, and when it last moved, once and in sight", () => {
   const t = of("Farrier's new day");
   render(wrap(<ThingSheet k={t.k} />));
-  expect(text("thing-move")).toBe("Waiting on Sam the farrier");
+  expect(move()).toBe("Waiting on Sam the farrier");
   expect(text("thing-sheet").match(/Last moved/g)).toHaveLength(1);
   expect(within(screen.getByTestId("step-2")).getByRole("img").getAttribute("aria-label")).toBe("Step 2 of 3, waiting on Sam the farrier");
 });

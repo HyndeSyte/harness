@@ -147,7 +147,7 @@ test("the colour for pressing is on what is his alone", () => {
   // With a next step it is on that he did it, and not on what ends the whole thing.
   show({ ...plain, who: "me", next: "Ring the hay man" } as One);
   expect(yellow()).toEqual(["I did this"]);
-  expect(screen.getByTestId("thing-acts").textContent).toMatch(/Next stepRing the hay manI did this.*The whole thingAll finishedLet go/);
+  expect(["thing-acts", "apart"].map((id) => screen.getByTestId(id).textContent)).toEqual([expect.stringMatching(/^Next stepRing the hay manI did this/), "The whole thingAll finishedLet go"]);
 });
 test("two options that read the same are told apart by their place", () => {
   acts = { ...ACTS_OFF, on: true, held: () => false };

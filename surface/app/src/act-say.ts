@@ -1,9 +1,9 @@
 // The buttons a thing has and the words for how a tap stands. What can be done is asked of the shared rules
 // (shared/act.ts), so nothing is offered here that home would turn down.
 import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn } from "../../shared/act";
-import { atCap, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
+import { atCap, isUnseen, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
 import { plusDays } from "./calendar";
-import { isAside, isHis, onDay, type One } from "./life";
+import { hasTrack, isAside, isHis, onDay, type One } from "./life";
 import { hidden, isBlind } from "./sums";
 import type { Thing } from "../../shared/life";
 
@@ -21,7 +21,7 @@ export const hasStep = (t: One, today: string): boolean => can(t, { act: "step" 
 export function offered(t: One, today: string): { first: Offer[]; apart: Offer[] } {
   const fits = (o: Offer) => (o === "later" ? soon(t, today).length > 0 : can(t, { act: o }, today));
   const aside = isAside(t, today);
-  if (!t.end && (t.steps || hasStep(t, today))) return { first: (aside ? (["back", "step", "later", "take"] as const) : (["step", "later", "take"] as const)).filter(fits), apart: (["done", "gone"] as const).filter(fits) };
+  if (!t.end && (hasTrack(t) || hasStep(t, today))) return { first: (aside ? (["back", "step", "later", "take"] as const) : (["step", "later", "take"] as const)).filter(fits), apart: (["done", "gone"] as const).filter(fits) };
   const order: Offer[] = t.end ? ["back"] : aside ? ["back", "gone", "done", "later", "take"] : ["done", "later", "take", "gone"];
   return { first: order.filter(fits), apart: [] };
 }
@@ -31,7 +31,7 @@ export function rowOffer(t: One, today: string): "step" | "done" | "back" | null
   if (t.told || t.who !== "me") return null;
   if (isAside(t, today)) return can(t, { act: "back" }, today) ? "back" : null;
   if (!isHis(t, today) || t.choice) return null;
-  return hasStep(t, today) ? "step" : !t.steps && can(t, { act: "done" }, today) ? "done" : null;
+  return hasStep(t, today) ? "step" : !hasTrack(t) && can(t, { act: "done" }, today) ? "done" : null;
 }
 // A few real days to put it off to. One past its own last day isn't among them.
 export function soon(t: Thing, today: string): { name: string; day: string }[] {
@@ -67,7 +67,8 @@ const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
 export const NOT_KEPT = "This device couldn't save a copy, so nothing was sent.";
 export const NOT_BACK = "This device couldn't take it back, so it may still go.";
 export const NOT_UNDONE = "This device couldn't save the undo, so nothing changed.";
-export const FAILED = { tap: NOT_KEPT, back: NOT_BACK, undo: NOT_UNDONE };
+export const NOT_TAKEN = "Not taken. See how it stands now.";
+export const FAILED = { missed: NOT_TAKEN, tap: NOT_KEPT, back: NOT_BACK, undo: NOT_UNDONE };
 // A kept tap holds its thing as it came. Where its own page isn't, it is named only as far as its mark lets it be, open or
 // shut, as on any page that stays short.
 export const named = (r: Kept): string => hidden(r.thing).t;
@@ -93,7 +94,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     case "step":
       return "You did that. Cain works out what comes next.";
     case "done":
-      return (open ? r.thing : hidden(r.thing)).steps ? `${ALL_DONE}.` : "Done.";
+      return hasTrack(open ? r.thing : hidden(r.thing)) ? `${ALL_DONE}.` : "Done.";
     case "gone":
       return "Let go.";
     case "take":
@@ -118,4 +119,4 @@ export const wentLine = (r: Kept, all: readonly Kept[], now: number, today: stri
   `${tapLine(r, all, now, today)}${r.state === "waiting" ? "" : " Open the lock to see it."}`;
 // How long a tap's line stays in sight: while it waits, two minutes once it went through. When it didn't, until a page he can
 // see has drawn it (ActKeep.drew), and ten minutes from then.
-export const isFresh = (r: Kept, now: number): boolean => r.state === "waiting" || (r.state === "refused" ? r.shown === undefined || now - r.shown < 10 * MIN : now - (r.heard ?? r.at) < 2 * MIN);
+export const isFresh = (r: Kept, now: number): boolean => r.state === "waiting" || (r.state === "refused" ? isUnseen(r, now) || now - r.shown! < 10 * MIN : now - (r.heard ?? r.at) < 2 * MIN);

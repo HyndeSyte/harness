@@ -318,6 +318,8 @@ describe("the size", () => {
     const want = (bare: number, none: number) => kinds.map((_, i) => (least.indexOf(i) < none ? "none" : least.indexOf(i) < bare ? "bare" : "whole"));
     expect(how(fill(0))).toEqual(want(0, 0));
     for (const [over, bare, none] of [[1, 1, 0], [notes, 1, 0], [notes + 1, 2, 0], [5 * notes, 5, 0], [5 * notes + 1, 5, 1], [5 * notes + rest + 1, 5, 2], [5 * (notes + rest), 5, 5]] as const) expect(how(fill(-over))).toEqual(want(bare, none));
+    const short = fitLife(fill(-5 * (notes + rest)));   // each one without its track says so, and an older page, which can't tell, is no worse off
+    expect([short.things.map((t) => t.slim).filter(Boolean), short.things.slice(5).some((t) => t.slim), lifeProblem({ ...short, things: [{ ...short.things[0]!, slim: false }] })]).toEqual([Array(5).fill(true), false, "things[0]: slim: not true or left out"]);
     const past = fitLife(fill(-5 * (notes + rest) - 1));   // then a thing: the one that has ended
     expect([past.more, past.things.slice(0, 4).map((t) => [t.k, t.steps])]).toEqual([1, [0, 1, 2, 3].map((i) => [key(i), undefined])]);
     const many = life({ duties: [], things: [...tracks(0), ...Array.from({ length: THINGS_MAX - 4 }, (_, i): Thing => ({ k: key(100 + i), t: "zebra", a: "home", who: "me", when: "now", by: "2027-01-07" }))] }), out = fitLife(many);

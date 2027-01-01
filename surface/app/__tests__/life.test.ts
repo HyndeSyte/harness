@@ -44,8 +44,8 @@ test("a day is said as what it is: due, gone by, a guess, or none", () => {
 test("whose move it is, never a made-up one", () => {
   const move = (o: Partial<Thing>) => moveLine(thing("a", o), TODAY);
   // Right after his tap Cain hasn't read it, so nothing says that he is at it.
-  expect([STEP_NEXT, afterStep("Ring them"), "Ring them back"].map((next) => move({ who: "cain", next }))).toEqual(["Waiting on Cain", "Waiting on Cain", "Cain is on it"]);
-  expect([move({}), move({ next: "Ring them" }), move({ mine: "Pick a day", next: "Ring them" }), move({ who: "cain" }), move({ who: "wait" }), move({ who: "wait", whom: "the shop" }), move({ end: "done", ended: "2027-03-09" })]).toEqual(["Yours", "Ring them", "Pick a day", "Cain is on it", "Waiting on someone else", "Waiting on the shop", "Done yesterday"]);
+  expect([STEP_NEXT, afterStep("Ring them"), "Ring them back"].map((next) => move({ who: "cain", next }))).toEqual(["With Cain", "With Cain", "With Cain"]);
+  expect([move({}), move({ next: "Ring them" }), move({ mine: "Pick a day", next: "Ring them" }), move({ who: "cain" }), move({ who: "wait" }), move({ who: "wait", whom: "the shop" }), move({ end: "done", ended: "2027-03-09" })]).toEqual(["Yours", "Ring them", "Pick a day", "With Cain", "Waiting on someone else", "Waiting on the shop", "Done yesterday"]);
 });
 
 test("a last day come near wins over the word written beside it", () => {

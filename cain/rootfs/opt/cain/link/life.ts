@@ -15,7 +15,7 @@ import { lstatSync } from "node:fs";
 import { readNoFollow } from "../feed/side";
 import { isMoment, momentOf } from "../surface/shared/calendar";
 import { unstaleAll } from "../record/marks";
-import { cleanLife, LIFE, LIFE_MORE_MAX, LIFE_V, type Life, type LifeParcel, sealLife } from "../surface/shared/life";
+import { cleanLife, fitLife, LIFE, LIFE_MORE_MAX, LIFE_V, type Life, type LifeParcel, sealLife } from "../surface/shared/life";
 import { dayAt, uploadBytes } from "../surface/shared/sealed";
 import { AHEAD_MS, type Page, SealedSender, type SenderDeps } from "./calendar";
 import { ALARM_AFTER_MS } from "./site";
@@ -119,7 +119,7 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       const c = asSent(list);
       // The site is never told his list is empty when all of it is wrong.
       if (list.things.length && !c.list.things.length) return this.wrong(`nothing in it can be used: ${c.left[0]}`);
-      const left = [...c.off, ...c.left], { things, duties } = c.list;
+      const left = [...c.off, ...c.left], { things, duties } = c.list, slim = fitLife(c.list).things.filter((t) => t.slim).length;
       this.readable();
       // Suddenly empty, or less than half of what it was: the same things twice running, whatever their words, before it
       // goes. One that has others at every look never does: past LATE_MS he is told, and the good one stays.
@@ -128,12 +128,12 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       if (less && which !== short) {
         if (!short) this.log("the record's list is much shorter: it goes if the next look finds the same");
         this.short = which;
-        if (left.length) this.leftOut(left, c.odd);
+        if (left.length) this.leftOut(left, c.odd, slim);
         return this.unusable(now);
       }
       this.over();
       if (less) this.d.tell?.(`The list of his open things on his site is much shorter now: ${things.length} things and ${duties.length} duties, from ${t} and ${d}. ${LIFE_FILE} in the record said so twice running. If that isn't meant, put back what is gone.`);
-      this.leftOut(left, c.odd);
+      this.leftOut(left, c.odd, slim);
       this.text = text; this.days = c.list;
       void this.send();
     } catch { this.wrong("an error of its own"); }
@@ -167,14 +167,15 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
     if (this.since !== null) this.d.tell?.(`His open things on his site stay as they were: no list can be made from ${LIFE_FILE} in the record (${what}). ${RIGHT}`);
   }
   // Said once for each set of them.
-  private leftOut(left: string[], odd: string[]): void {
+  private leftOut(left: string[], odd: string[], slim: number): void {
     const few = (l: string[], how: string) => (l.length ? `${l.length} ${how}: ${l.slice(0, 5).join("; ")}${l.length > 5 ? "; and more" : ""}` : "");
-    const gone = few(left, "left out"), two = few(odd, "at odds with its own step"), what = [gone, two].filter(Boolean).join(". ");
+    const gone = few(left, "left out"), two = few(odd, "at odds with its own step"), bare = slim ? `${slim} sent without their steps: the list is too long` : "", what = [gone, two, bare].filter(Boolean).join(". ");
     if (what === this.told) return;
     this.told = what;
     if (!what) return;
     this.log(what);
     this.d.tell?.([gone && `His site shows his open things without some parts that ${LIFE_FILE} in the record has wrong (${gone}).`,
-      two && `Whose move it is goes by the step that is on, and ${LIFE_FILE} in the record says otherwise on the thing itself (${two}).`, RIGHT].filter(Boolean).join(" "));
+      two && `Whose move it is goes by the step that is on, and ${LIFE_FILE} in the record says otherwise on the thing itself (${two}).`,
+      bare && `His site has no room for all of his open things (${bare}). Shorten some, or end those that are over.`, RIGHT].filter(Boolean).join(" "));
   }
 }

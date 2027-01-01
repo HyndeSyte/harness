@@ -13,11 +13,11 @@
 // 3. The question a thing asks is words of the whole thing: it is seen only on one marked "all". A question of Cain's is not
 //    a thing and has no mark: src/asks.ts.
 // 4. A tap is taken only on a thing that is drawn whole (isBlind here; asked again at the tap in src/acts.ts).
-// 5. Health is behind its own lock whatever its marks say.
+// 5. Health is behind its own lock whatever its marks say. Its steps are never in what a page gets while that is shut.
 // A wrong mark shows an amount. Nothing here can tell.
 import type { Duty, Thing } from "../../shared/life";
 import { isDay } from "../../shared/sealed";
-import { bindDay, byDay, isAside, isOpen, restLine, type Cut, type One } from "./life";
+import { bindDay, byDay, hasTrack, isAside, isOpen, restLine, type Cut, type One } from "./life";
 import type { AreaId } from "./shapes";
 
 // All that is said of a thing without a mark, from its part of life alone.
@@ -33,10 +33,10 @@ export const NO_NAME: Record<AreaId, string> = {
 };
 
 export function hidden(t: One, cut: Cut = "shut"): One {
-  if (t.shows === "all") return t;
+  if (t.shows === "all") return t.a === "health" && hasTrack(t) ? { ...t, steps: undefined, slim: undefined } : t;
   const { k, a, who, when, by, guess, back, moved, on, end, ended, told } = t;
   const decideBy = isDay(t.choice?.safe) ? t.choice.safe : undefined;
-  return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who, when, by, guess, back, moved, on, end, ended, told: told === true || undefined, big: (!!t.steps && a !== "health") || undefined, decideBy, cut };
+  return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who, when, by, guess, back, moved, on, end, ended, told: told === true || undefined, big: (hasTrack(t) && a !== "health") || undefined, decideBy, cut };
 }
 // `sure` is a yes or no, and the page says "none confirmed yet" without it.
 export type Job = Duty & { cut?: Cut };
