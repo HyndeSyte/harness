@@ -361,7 +361,7 @@ OFF = "Unfortunately the winter concert is cancelled this year. Bring a smile. {
 
 
 def off(s, subject, what, day):
-    """A school email that says something is called off and gives another day: its line is said (0.29.20), as before."""
+    """A school email that says something is called off and gives another day: its line is said (0.29.21), as before."""
     arrives(s, subject, OFF.format(what, day, day.day), item(what, day.isoformat()))
     return [x for x, b in told_or_kept(s) if not b]
 
@@ -644,7 +644,7 @@ def test_a_mail_the_first_reader_never_answers_on_is_said_with_its_days(s):
 def test_a_mail_not_read_at_night_is_logged_and_never_said(s):
     s.clock.advance(hours=13, minutes=30)                           # 10:30 PM
     arrives(s, "School news", "The play is Nov 9. Rae is upset.", item("Play", "2026-11-09"))
-    assert "Not read" in kept(s)[0][0] and told(s) == []            # 0.29.20: only the log, at once
+    assert "Not read" in kept(s)[0][0] and told(s) == []            # 0.29.21: only the log, at once
     tick(s, hours=9)
     assert told_or_kept(s) == []
 

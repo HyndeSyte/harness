@@ -27,7 +27,7 @@ def comes(s, name, under=SIGN, /, *, at=None, **kw):
     arrives(s, f"{name} news", f"The {name} is on December {n}.\n\n{under}", item(name, f"2026-12-0{n}"),
             sent=f"Wed, 21 Oct 2026 08:{n if at is None else at:02}:00 -0400", **kw)
     [buttons] = [b for _, b in told(s) if b]                                              # a line on a day that was cut off has none
-    s.logged_last = [x for x, _ in kept(s)]                                              # 0.29.20: such a line is only logged
+    s.logged_last = [x for x, _ in kept(s)]                                              # 0.29.21: such a line is only logged
     assert buttons in (["Undo"], ["Apply", "Leave it"]) and any(name in x for x in family(s)) == (buttons == ["Undo"])
     return buttons == ["Undo"]
 
@@ -144,7 +144,7 @@ def test_other_reasons_to_ask_stay_with_a_signature_he_has_had_before(s):
 
 
 def cut_off(s):
-    """The lines on a day in a part that wasn't sent, since the last email came: only logged (0.29.20)."""
+    """The lines on a day in a part that wasn't sent, since the last email came: only logged (0.29.21)."""
     return [x for x in s.logged_last if "a part that isn't sent to be read gives a day too" in x]
 
 

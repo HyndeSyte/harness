@@ -42,7 +42,7 @@ _WHY = {"private": "Not read, as it has something private in it", "failed": "I c
                "none goes on Family without your tap",
         "class": "Left off as an ordinary class"}       # read, and no event or card: said, so it's never lost (judged)
 _READ = ("rest", "off", "class")      # of these the rest of the email was read, and may be on a calendar
-# Not said to him, only written to the App's log and the events (0.29.20). His words: "this is noise". He hears of an email only
+# Not said to him, only written to the App's log and the events (0.29.21). His words: "this is noise". He hears of an email only
 # when it may change his plans: a card, a question naming the days, "off" (something called off or moved) or the class line.
 _QUIET = ("private", "failed", "one", "named", "undated", "below", "rest")
 _LEFT = "mail_class_said"             # which email's days were kept to be said for a _READ reason: a hash each, the last 500
@@ -55,6 +55,7 @@ _IF = re.compile(r"(?i)\b(?:if|unless|whether|until|once|provid(?:ed|ing)|assumi
                  r"plan(?:s|ned|ning)?|aim(?:s|ing)?|intend\w*|tentativ\w*|provisional\w*|draft|(?:rain|snow|back-?up|make-?up) ?(?:date|day)s?|"
                  r"weather|permitting|pending|await\w*|approv\w*|subject to|contingent|pencill?ed|(?:un)?confirm\w*|t\.? ?b\.? ?[acd]|"
                  r"to be (?:announced|determined|decided)|yet|not (?:sure|certain|final))\b")
+LISTED = "listed:"                    # + in a row's `told`: which sentence, and the days in it that are no row (together)
 GROUP = "school:"                     # + a hash: one email from one sender
 NEW = ("fam_new", "fam_moved", "fam_cancel")
 DONE = {"fam_add": "fam_live", "fam_undo": "undone"}
@@ -397,6 +398,19 @@ _ANOTHER = re.compile(rf"(?i)(?:(?<![\w.])\d{{1,2}}(?:st|nd|rd|th)\b|\b(?:the|{_
                       r"\bnext year\b|\bthat week(?:end)?\b|\b(?:\d+|two|three|four|five|six|ten) (?:days|weeks) on\b|\bhours later\b|"
                       r"(?<![\d.])\d{1,2}\.(?:0?[1-9]|1[0-2])\.(?!\d)|"
                       r"\bon (?:halloween|thanksgiving|christmas|new year|election day)")
+# A sentence that lists days, in tokens: any number that could be a day, its month left out ("12", "the 4th"), with what may lead up
+# to it, a whole time of day, a room or grade, and all else that may stand from the first day on. And what makes a list's start a range.
+_BARE = re.compile(r"(?i)(?<![\w$.:#/])(\d{1,2})(?:(st|nd|rd|th)\b(?!,?[ -](?:grade|floor|annual|time|period|place|half|quarter|semester|"
+                   r"street|avenue)\b)|(?![\w%]|[:./]\d| ?-?(?:hour|minute|percent)))")
+_TO_DAY = re.compile(rf"(?i)(\bon\s+)?(?:\b({_WEEKDAY}),?\s+)?(?:\bthe\s+)?$")
+_HOURS = re.compile(rf"(?i)(?:(?<![\w:/.$#])(noon|midnight|\d{{1,2}}(?::[0-5]\d)?(?:\s?[ap]m)?)\s?{_TO}\s?)?({_CLOCK.pattern[4:]})")
+_PLACE = re.compile(r"(?i)\b(grade|age|room|bus|gate|door)s?\s#?(?:\d{1,4}[a-z]?|(?-i:[A-K]))\b(?:\s?[-\u2013]\s?\d{1,4}\b)?|"
+                    r"\bk ?[-\u2013] ?\d\b|\b\d{1,2}(?:st|nd|rd|th)[- ]grade\b")
+_TO_VALUE = re.compile(r"(?i),?\s*(?:\b(?:at|from|in|for)\s+)?$")
+_TOKEN = re.compile(rf"(?i)\s*(?:(?P<join>and\b|&|[,;](?!\s*(?:\(|20\d\d\b|{_WEEKDAY})))|,?\s*(?:(?P<aside>\(|[\u2013\u2014-](?=\s*$))|"
+                    rf"(?P<year>20\d\d)\b|(?P<week>{_WEEKDAY}))|(?P<close>\))|(?P<stop>(?:\.|!+)\s*$)|(?P<other>\S+))")
+_RANGE = re.compile(r"(?i)\b(?:between|from) (?:the )?\0|(?<!\d)20\d\d-\d\d-\d\d(?!\d)")
+_HABIT = re.compile(r"(?i)\b(?:every )?(mon|tues|wednes|thurs|fri|satur|sun)days\b|\bevery (mon|tues|wednes|thurs|fri|satur|sun)day\b")
 # Words that say which week a weekday under them is in.
 _WHICH_WEEK = re.compile(r"(?i)\b(?:(?:next|following) week|week (?:of|after|beginning|starting|commencing)|weeks? from|in \w+ weeks)\b")
 # A line that breaks off goes on in the next: "next / Friday", "Nov 9 / or 10". A date on a line of its own is _known's to tell.
@@ -434,6 +448,11 @@ def _sentences(text: str) -> list[tuple[int, int]]:
     return out
 
 
+def _whole(text: str, start: int, end: int) -> str:
+    """A sentence with the marks that ended it, which _sentences leaves out: "19?" is no plain "19"."""
+    return text[start:end + len(re.match(r"(?:[^\S\n]*[.!?:;,\u2026\u2013\u2014-])*", text[end:])[0])]
+
+
 def _gives(quote: str, m, f, found=(), again: bool = False) -> str | None:
     """None unless the quote itself gives this date's day, at each place it stands in the email: the whole date, or, in a
     sentence that writes none, words that code reckons to the same day. What stands around it can only say no: _settled.
@@ -455,12 +474,15 @@ def _gives(quote: str, m, f, found=(), again: bool = False) -> str | None:
 
 def _settled(text: str, parts: list, at: tuple[int, int], sent: datetime, f, found, again: bool) -> list | None:
     """Where the quoted sentence (or more than one, from `at` to `at`) writes the date's day. None when it's not settled that
-    the day is this date's: it gives another, or its weekday may be another week's. And in an email with a second day: a bare
+    the day is this date's: it gives another (but for a list of class days, _listed), or its weekday may be another week's. And in an email with a second day: a bare
     one is nobody's (_known), or the sentence has no word of the name. The words of the sentence right before count as well, if that
     gives no day."""
     first, last = at
     start, end = parts[first][0], parts[last][1]
     on = _one_day(text[start:end], sent, f.day)
+    if on is None and again and first == last:                   # a class: its sentence may list more of the email's dates
+        days, sure = _listed(_whole(text, start, end), sent, found)
+        on = sure and [(x, y) for x, y, day, _ in days if day == f.day] or None
     if on is None:
         return None
     if not on and any(w["weekday"] for w in mail_gate._SPOKEN.finditer(text[start:end])):       # which week's, one above may say
@@ -525,6 +547,137 @@ def _one_day(text: str, sent: datetime, day: date) -> list | None:
             and {w[:3].title() for w in named} <= {f"{day:%a}"} and {d for d, sure in mail_gate.spoken(text, sent) if sure} <= {day}
             and not any(h["open"] or h["many"] or text[max(0, h.start() - 5):h.start()].lower() == "next " for h in said))
     return [(max(h.start(2), h.start(4), h.start(6)), h.end()) for h in dates] if fits else None      # its weekday may be cut off
+
+
+def _listed(text: str, sent: datetime, found) -> tuple[list, bool]:
+    """The days a sentence gives as dates or as more of a list of them ("Nov 5, 12 and 19", "the 4th and 11th"): from where to
+    where, which day it is, None when code can't tell, and how to say it. And whether it's a plain list of those found or gone
+    by: from its first day to its end it's all days, joins, weekdays, times, rooms and grades, the same for each day."""
+    first, days, dates = sent.date(), {x.day for x in found}, _blank(text)[0]
+    months = {x[:3].lower() for x in re.findall(rf"(?i)\b{_MONTH}", text)}
+    bare, marks, out, loose = list(text), [], [], []
+
+    def value(a: int, b: int, kind: str) -> None:
+        said = re.sub(r"\s|:00", "", re.sub(rf"(?i)\s?{_TO}\s?", "-", text[a:b].lower()))
+        a = _TO_VALUE.search(text[:a]).start()
+        bare[a:b] = " " * (b - a)
+        marks.append((a, b, kind, said))
+
+    def dated(year: int, month: int, n: int) -> date | None:
+        try:
+            return date(year, month, n)
+        except ValueError:
+            return None
+    places = list(_PLACE.finditer(text))
+    for h in places:
+        value(*h.span(), (h[1] or "grade").lower())
+    for c in _HOURS.finditer(text):
+        # "3-4 PM" is one time, and its 3 no day, but not in "5 and 12 - 3 PM" or "November 5 - 3 PM".
+        day = c[1] and (c[1].isdigit() and (int(c[1]) > 12 or re.search(r"(?i)(?:\band|&)\s*$", text[:c.start()]))
+                        or any(h.start() < c.end(1) and c.start() < h.end() for h in dates + places))
+        value(c.start(2) if day else c.start(), c.end(), "time")
+    spans = [h.span() for h in dates] + [h.span() for h in re.finditer(r"(?<!\d)20\d\d-\d\d-\d\d(?!\d)", text)]
+    more = [h for h in _BARE.finditer("".join(bare)) if 0 < int(h[1]) < 32 and not any(a < h.end() and h.start() < b for a, b in spans)]
+    for h in dates + more:
+        to = _TO_DAY.search(text[:h.start()])
+        marks.append((to.start(), h.end(), "", (h, to)))
+    # Each value as (its kind, what it is, which day it goes with); `gap` is what joins the next day to the last.
+    values, gaps, gap, aside, sure, known, at, again = [], [], "", "", True, True, 0, False
+    day_first, last, begin = any(h[4] for h in dates), None, None
+    for a, b, kind, what in [*sorted(marks, key=lambda x: x[:2]), (len(text), len(text), "end", "")]:
+        for t in _TOKEN.finditer(text[at:a]) if last else ():
+            if t["join"]:
+                gap, aside = gap + t["join"].lower().replace("and", "&"), aside if aside == "(" else ""
+            elif t["aside"] or t["close"]:
+                aside = "" if t["close"] else aside if aside == "(" else t["aside"]
+                known = known and not (kind == "end" and aside not in ("", "("))       # a dash has a value after it
+            elif t["other"] or t["stop"] and kind != "end" or last[0] and (
+                    t["year"] and t["year"] != str(last[0].year) or t["week"] and t["week"][:3].title() != f"{last[0]:%a}"):
+                known = False
+        at = max(at, b)
+        if kind:
+            own = aside if last else text.count("(", 0, a) > text.count(")", 0, a)
+            values += [(kind, what, len(out) + len(loose), bool(own))] if kind != "end" else []
+            known = known and not gap                           # a join has a day after it
+            continue
+        h, to = what
+        full, on, named = h in dates, bool(last and known and not aside and re.fullmatch("[,;]?&?", gap) and gap), [to[2]]
+        if full:
+            named, word, year = [to[2], h[1]], h[2] or h[5], h[8] or h[9]
+            month, n = _MONTHS.index(word.lower()[:3]) + 1 if word else int(h[6]), int(h[3] or h[4] or h[7])
+            # With no year it's the first that isn't long gone by.
+            day = next((d for y in ([2000 + int(year)] if year else [first.year - 1, first.year, first.year + 1])
+                        if (d := dated(y, month, n)) and (year or d > first - timedelta(days=60))), None)
+            sure = sure and not (day and day - first > FAR and not year)
+        else:
+            n = int(h[1])
+            if last and dates and not day_first and (on or not h[2]):
+                # It has the month of the day before, but after a higher number no known one.
+                day = dated(last[0].year, last[0].month, n) if last[0] and n > last[1] else None
+                day = day if on or day in days else None
+            else:
+                fits = [d for d in days if d.day == n and d - first <= FAR and (not months or f"{d:%b}".lower() in months)]
+                day = fits[0] if len(fits) == 1 else None
+        sure = (sure and (on or not last) and (day in days or day is not None and day < first) and (not last or last[0] and day > last[0])
+                and all(x[:3].title() == f"{day:%a}" for x in named if x))
+        # "on" or a month said again starts the list over: "5, 12 and November 19".
+        again = again or bool(last and (to[1] or full and not last[2] and not day_first and last[0] and day and last[0].month == day.month))
+        gaps += [gap] if last else []
+        (out if full or on or h[2] or day else loose).append((
+            max(h.start(2), h.start(4), h.start(6)) if full else h.start(), h.end(), day, _day(str(day)) if day else f"the {h[0]}"))
+        begin, last, gap, aside, known = begin if last else a, (day, n, full), "", "", True
+    sure = sure and known and not loose
+    if len({x[3] for x in out}) > 1:                            # beside one day it may be a count ("Nov 5 for 12 children")
+        out += loose
+    out.sort(key=lambda x: x[:2])
+    if not (sure and out):
+        return out, False
+    # A lone value before or after one whole list ("a, b and c") is for each day, else only for the day it stands by, as in brackets.
+    kinds = [x[0] for x in values]
+    *front, end = gaps or [""]
+    comma, n = front[0] if front else end.rstrip("&") if "&" not in end else "", len(out)
+    one = not again and {*front} <= {comma} and "&" not in comma and end in (comma, comma + "&", "&")
+    each = {(k, v, i) for k, v, by, own in values for i in (range(1, n + 1) if one and not own and by in (0, n) and kinds.count(k) == 1 else [by or 1])}
+    # A habit is no day of its own, but each day has to be on it.
+    habit, rest = {(x or y)[:3].title() for x, y in _HABIT.findall(text)}, _HABIT.sub("", text[:begin]) + "\0"
+    return out, (len(each) == n * len({*kinds}) and len({(k, v) for k, v, _ in each}) == len({*kinds})
+                 and not (habit and any(f"{x[2]:%a}" not in habit for x in out))
+                 and not any(x.search(rest) for x in (_RANGE, _BESIDE, _ANOTHER, mail_gate._SPOKEN)))
+
+
+def together(m, answers: list) -> list:
+    """An email's dates with what judged made of each, as (date, None or a date), once each sentence that gives several days is
+    taken as a whole. They're left off only when each of its days is an ordinary class by both readers. Else those of its dates
+    that don't go on by themselves are one card (SchoolDates._ask_listed). Either way every day in the sentence is named."""
+    text, parts = _read(m)
+    found, out = [f for f, _ in answers], list(answers)
+    lists, past = [_listed(_whole(text, a, b), m.sent, found) for a, b in parts], {}
+    gone = [{x[2] for x in days if x[2] and x[2] < m.sent.date()} - {f.day for f in found} for days, _ in lists]
+    said = [{x[2] for x in days} - gone[i] for i, (days, _) in enumerate(lists)]
+
+    def of(i: int, f) -> bool:
+        """Whether a date is one of this sentence's: it gives the day, or a range around it, and names it, or no other does."""
+        days = [d for d in said[i] if d]
+        near = " ".join(text[a:b] for a, b in parts[i - 1 if i and not said[i - 1] else i:i + 1])
+        return (f.day in days or not lists[i][1] and len(days) > 1 and min(days) < f.day < max(days)) and bool(
+            _telling(f.what) & _telling(near) or not any(f.day in x for k, x in enumerate(said) if k != i))
+    again = True
+    while again:                                       # a day may be in two of them
+        again = False
+        for i, (days, _) in enumerate(lists):
+            if len({x[3] for x in days}) < 2:
+                continue
+            mine = [k for k, (f, got) in enumerate(out) if (got is None or not (got.direct or got.listed_with)) and f.school
+                    and not f.change and of(i, f)]
+            if not mine or all(out[k][1] is None for k in mine) and said[i] <= {found[k].day for k in mine}:
+                continue
+            more = list(dict.fromkeys(x[3] for x in days if x[2] not in {found[k].day for k in mine}))
+            for k in mine:
+                out[k] = found[k], replace(found[k], direct=False, listed_with=(i, *more))
+            again = True
+    for i, days in enumerate(gone):                    # a day gone by is no doubt, but it's named with those left off
+        past |= {day: f for day in days for f, got in out if got is None and of(i, f)}
+    return out + [(replace(f, day=day), None) for day, f in past.items()]
 
 
 def _against(m, f, a: dict, found) -> tuple[str, str]:
@@ -629,7 +782,7 @@ class SchoolDates:
         if self.option_on() and self.md.family_on():
             db.execute("UPDATE mail_dates SET state=?, shown=?, told=? WHERE key=? AND state='found'",
                        ("fam_cancel" if f.cancelled else "fam_moved" if f.moved else "fam_new",
-                        "day" if f.whole_day and not f.change else f.was, "unlisted" if not f.listed else "unproven" if f.change and not f.proven else "", key))
+                        "day" if f.whole_day and not f.change else f.was, LISTED + json.dumps(f.listed_with) if f.listed_with else "unlisted" if not f.listed else "unproven" if f.change and not f.proven else "", key))
         elif f.cancelled:
             self._set(key, db, state="skipped")
 
@@ -668,7 +821,7 @@ class SchoolDates:
         """Says each "off" email and the class days left off, once (the rest, _QUIET, only to the log): at once when its day may be today or tomorrow,
         else in the day's one message. While the children's names aren't in the option, he's asked for them once a week instead."""
         kept = json.loads(self.ledger.get_meta(UNREAD) or "[]")
-        if quiet := [u for u in kept if u["why"] in _QUIET]:          # also those kept before 0.29.20: logged once, then dropped
+        if quiet := [u for u in kept if u["why"] in _QUIET]:          # also those kept before 0.29.21: logged once, then dropped
             kept = [u for u in kept if u["why"] not in _QUIET]
             with self.ledger.tx() as db:
                 for u in quiet:
@@ -706,11 +859,12 @@ class SchoolDates:
 
     def _plan(self) -> None:
         self._changed()
+        self._ask_listed()
         now, rows, close, mail = self.ledger.now(), [], [], None
         for row in self._rows(f"state IN {NEW}"):
             if row["day"] < self.today:
                 self._set(row["key"], state="skipped")
-            elif row["state"] != "fam_new":
+            elif row["state"] != "fam_new" or row["told"].startswith(LISTED):
                 continue
             elif mail and _batch(row) != mail:
                 continue  # next tick
@@ -790,6 +944,32 @@ class SchoolDates:
             elif out == "clear" and (names & mine or (slot and start and abs(start - slot) <= mail_dates.NEAR)):
                 out = "unclear"
         return out
+
+    def _ask_listed(self) -> None:
+        """One card for each sentence that gives several days (together). Apply puts on Family those it lists; it says which other
+        days the sentence gives."""
+        rows = self._rows("state='fam_new' AND told LIKE ? AND day>=?", LISTED + "%", self.today)
+        for mail, told in {(_batch(r), r["told"]): 1 for r in rows}:
+            mine = [(r, self._seen(r)) for r in rows if (_batch(r), r["told"]) == (mail, told)]
+            if any(seen is None and self.ledger.now() - datetime.fromisoformat(r["created_at"]) < mail_dates.CHECK_WAIT for r, seen in mine):
+                continue                               # a calendar couldn't be read: the whole card waits
+            (n, *more), ask = json.loads(told[len(LISTED):]), sorted((r for r, seen in mine if seen != "there"), key=lambda r: r["day"])
+            batch = f"{mail}l{n}"
+            with self.ledger.tx() as db:
+                for r, seen in mine:
+                    self._set(r["key"], db, **({"state": "known", "told": ""} if seen == "there" else {
+                        "state": "fam_ask", "batch": batch, "told_batch": batch, "told": "", "wrote_at": ""}))
+                known = ", ".join(_day(r["day"]) for r, seen in mine if seen == "there")
+                if more and not ask:
+                    self._say(f"From school mail: one sentence gives {known}, already on your calendars or settled before, and also "
+                              f"{', '.join(more)}, which I put on no calendar.\nSent from: {render.escape(mine[0][0]['sender'])}", db)
+                if ask:
+                    also = "The email gives these in one sentence, so I'm asking once." if len(ask) > 1 else ""
+                    also += f"\nThe same sentence also gives {render.escape(', '.join(more))}. Apply doesn't add that." if more else ""
+                    also += f"\nAlready on your calendars or settled before: {known}." if known else ""
+                    self.md._post_card({"key": batch}, "<b>From school mail, for the Family calendar?</b>\n"
+                                       + "\n".join(map(self._line, ask)) + f"\nSent from: {render.escape(ask[0]['sender'])}\n"
+                                       + also.strip() + "\nApply puts what's listed on Family. Leave it puts it on no calendar.", _ASK, db)
 
     def _changed(self) -> None:
         """A later mail's moves and cancellations change nothing: one message for each kind says what they are, and Apply

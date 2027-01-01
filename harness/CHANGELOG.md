@@ -1,10 +1,18 @@
 # Changelog
 
-## 0.29.20
+## 0.29.21
 
 - **Fewer messages about your mail.** You no longer get "I couldn't read this email" and the like for mail Harness couldn't use, such as a store card statement, an advertisement or a payment receipt. None of it went on a calendar, and it still doesn't.
 - **You still hear about what may change your plans:** a card with buttons, a question that names the days, a school email that says something is called off or moved when Harness can't tell which day, and the line for ordinary class days left off.
 - **Nothing is lost:** each email you're no longer told about gets one line in the App's log, with the reason, the sender's domain and the subject. The ones already waiting to be said when you update go to the log too, once.
+
+## 0.29.20
+
+- **A school email that lists several class days in one sentence no longer asks you about each day.** With "Pottery is on November 5, 12 and 19", the days are left off like any plain class day, and you're told in one line.
+- **That takes both readers.** The first has to find every day in the sentence, and the second has to call each one a class.
+- **If any of the days is in doubt, you get one card for the sentence,** not one for each day. It names every day in it. Any other word or mark from the first day to the end of the sentence, a time, room or grade that isn't the same for all the days, or a number that could be one more day counts as doubt. *Apply* puts the days it lists on Family, *Leave it* puts them on no calendar.
+- **Other events aren't held up.** One with its own sentence still goes on Family by itself.
+- **Nothing more of an email leaves the Pi than before.**
 
 ## 0.29.19
 

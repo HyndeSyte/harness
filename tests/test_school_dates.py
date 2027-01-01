@@ -115,7 +115,7 @@ def s(g, tmp_path):
                      data_dir=str(g.data), check_fn=lambda: g.second)
     g.md.bind(1)
     g.md.to_family = lambda title, day, start: True
-    g.logged, log_quiet = [], g.md.school._log_quiet          # 0.29.20: what is only logged, never said (kept)
+    g.logged, log_quiet = [], g.md.school._log_quiet          # 0.29.21: what is only logged, never said (kept)
     g.md.school._log_quiet = lambda u, db: (g.logged.append(u), log_quiet(u, db))
     options(g)
     g.icloud.events.clear()
@@ -158,7 +158,7 @@ QUIET = tuple(school_dates._WHY[w] for w in school_dates._QUIET)
 
 
 def kept(s):
-    """0.29.20: each email only written to the log since the last look, as (text, no buttons), in the words its message had before,
+    """0.29.21: each email only written to the log since the last look, as (text, no buttons), in the words its message had before,
     one each. None of those words was sent to him."""
     s.c.outbox.flush()
     assert not [m[1] for m in s.bot.sent if any(w in m[1] for w in QUIET)]
@@ -984,7 +984,7 @@ def test_r2_7_the_days_cap_counts_writes_after_his_midnight_in_a_zone_ahead_of_u
     assert len(family(s)) == 15 and any("more than I add" in t for t, _ in told(s))
 
 
-# -- 0.29.20: mail he needn't act on is only logged -----------------------------------------------------------------------
+# -- 0.29.21: mail he needn't act on is only logged -----------------------------------------------------------------------
 
 def unread(why, subject="Card statement", days=("2026-11-09",), sender="Shop <billing@store.example>", n=1):
     return {"why": why, "id": f"<{n}@store.example>", "sender": sender, "subject": subject, "days": list(days)}
