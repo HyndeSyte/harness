@@ -564,7 +564,7 @@ def test_a_card_whose_short_line_says_more_keeps_it_above_the_plain_words():
     """The same change on two dates in one change: one card, in Discord, with its short line first."""
     from harness.calendar_change import Preview
     c = change("gmail", "add", "Lunch", dates="", start=at(12).isoformat(), end=at(13).isoformat())
-    lines = site_change.card_lines({"changes": [c]}, Preview([], dated=["a warning for one date"]), ["The short line."],
+    lines = site_change.card_lines({"changes": [c]}, Preview([], dated=["a warning for one date"], whole=True), ["The short line."],
                                    HOME, at(9))
     assert lines == ["The short line.", 'Add "Lunch" on Wednesday, Nov 11, 12:00 to 1:00 PM. Gmail calendar.',
                      "Its copy on your other calendar and its block on your work calendar follow in a few minutes, "
@@ -910,6 +910,52 @@ def test_a_repeat_with_an_end_date_is_answered_in_discord_only(s):
     cards = s.m.link.cards
     assert not any("site" in c for c in cards.values())
     only_in_discord(s, "detail")
+
+
+@pytest.mark.parametrize("adds", [
+    (("Feed", "03-13T02:30-05:00", "03-13T02:45-05:00"), ("Feed", "03-14T02:30-05:00", "03-14T02:45-05:00")),
+    (("Feed", "03-13T02:30-05:00", "03-13T02:45-05:00"), ("Walk", "03-14T02:30-05:00", "03-14T02:45-05:00")),
+    (("Shift", "03-12T20:00-05:00", "03-13T02:30-05:00"), ("Shift", "03-13T20:00-05:00", "03-14T02:30-05:00")),
+    (("Feed", "11-06T01:30-04:00", "11-06T01:45-04:00"), ("Feed", "11-07T01:30-04:00", "11-07T01:45-04:00")),
+], ids=["a time that isn't there", "two titles", "a shift that ends then", "a time that comes twice"])
+def test_a_card_with_a_part_that_wont_be_written_is_answered_in_discord(s, adds):
+    s.types("add it both nights", *[
+        change("gmail", "add", title, dates="", start=f"2027-{a[:11]}:00{a[11:]}",
+               end=f"2027-{b[:11]}:00{b[11:]}") for title, a, b in adds])
+    cards = s.m.link.cards
+    text = str(cards[max(cards)]["text"]).replace("\\", "")
+    assert not any("site" in c for c in cards.values()) and "a part that would be left as it is" in text, text
+    assert "not changed" in text and "3:30" not in text, text        # the App's own line for it stays
+
+
+def test_the_same_add_twice_in_one_request_is_refused():
+    with pytest.raises(site_change.Unshown):
+        site_change.said([DENTIST, DENTIST], [], HOME, at(9).date())
+
+
+def test_an_add_already_there_has_no_button_on_his_site_and_the_new_one_beside_it_has(s):
+    s.types("the dentist 3 to 4 today", DENTIST)
+    s.taps()
+    s.turn(5)
+    before = set(s.m.link.cards)
+    s.types("the dentist 3 to 4 today, and lunch", DENTIST, {**DENTIST, "title": "Lunch"})
+    new = [s.m.link.cards[k] for k in set(s.m.link.cards) - before]
+    strings = [c["site"]["strings"] for c in new if "site" in c]
+    assert len(strings) == 1 and 'Add "Lunch"' in strings[0][0] and "Dentist" not in str(strings), strings
+
+
+def test_a_move_on_its_own_day_never_says_from_a_day_to_the_same_day():
+    c = {**DENTIST, "op": "move", "title": "pt", "dates": "2026-11-11"}
+    lines = site_change.said([c], [ev(at(10), at(11), "PT", "gmail")], HOME, at(9).date())
+    assert lines[0].startswith('Move "pt" on Wednesday, Nov 11 to 3:00 PM.') and '"PT"' in lines[1], lines
+
+
+def test_a_repeat_whose_first_day_at_home_is_another_weekday_is_refused(s):
+    # Wednesday 9:00 PM at home, written as Thursday 2:00 in another zone, for Thursdays.
+    late = {**SERIES, "calendar": "gmail", "location": "", "every": "", "days": "TH",
+            "start": "2026-11-12T02:00:00+00:00", "end": "2026-11-12T03:00:00+00:00"}
+    assert s.types("swim every thursday at 9 pm", late)["status"] != "waiting for his tap"
+    assert not any("site" in c for c in s.m.link.cards.values())
 
 
 def test_found_waits_while_the_taps_own_act_is_still_running(s):
