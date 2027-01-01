@@ -38,6 +38,8 @@ _WHY = {"private": "Not read, as it has something private in it", "failed": "I c
                  "signature or a video call's details",
         "rest": "In this email, a part that isn't sent to be read gives a day too, such as a quoted email, what's under "
                 "a closing or a video call's details",
+        "cut_off": "A part of this email that wasn't read says something is called off or moved, such as a quoted email, what's "
+                   "under a closing or a video call's details",       # a "rest" or "below" entry marked off (_said_why)
         "off": "This school email says something is called off or moved, and I couldn't tell which of its days that's about, so "
                "none goes on Family without your tap",
         "class": "Left off as an ordinary class"}       # read, and no event or card: said, so it's never lost (judged)
@@ -52,6 +54,11 @@ _READ = ("rest", "off", "class")      # of these the rest of the email was read,
 # still stays out of the log (_WITHHELD).
 _QUIET = ("failed", "one", "named", "undated", "below", "rest")
 _WITHHELD = ("private", "named")      # their subject may name a child or say something private: never in the log
+
+
+def _said_why(u: dict) -> str:
+    """The line's reason. A "rest" or "below" entry marked off says so, as its part not read may give no day (0.29.22)."""
+    return _WHY["cut_off" if u["why"] in ("rest", "below") and u.get("off") else u["why"]]
 
 
 def quiet(u: dict) -> bool:
@@ -870,7 +877,7 @@ class SchoolDates:
                 self.ledger.set_meta(_ASKED, iso(self.ledger.now()), db)
                 self._say(_UNSET, db)
             for some in (now[i:i + 4] for i in range(0, len(now), 4)):        # as many as fit in one message
-                say = [(u["why"] in _READ, f"<b>{_WHY[u['why']]}:</b> {render.escape(u['subject'])}\nFrom: {render.escape(u['sender'])}"
+                say = [(u["why"] in _READ, f"<b>{_said_why(u)}:</b> {render.escape(u['subject'])}\nFrom: {render.escape(u['sender'])}"
                         + (f"\nNot on a calendar: {', '.join(map(_day, u['days']))}." if u["why"] == "class" else
                            f"\nIt writes {', '.join(map(_day, u['days'][:10]))}." if u["days"] else "")) for u in some]
                 none = [x for read, x in say if not read]              # the closing words stand right under these

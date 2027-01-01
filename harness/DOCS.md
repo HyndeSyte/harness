@@ -1551,7 +1551,9 @@ which day that's about, and the line for ordinary class days left off (below). A
 sender in `school_senders`, or one the gate takes for school or naming a child) is still said when it says something is
 cancelled or moved and gives no day, when a part that wasn't sent gives a day to come (also a day a card already has, as a
 second thing can fall on it), or when it couldn't be read. "Says something is cancelled or moved" counts all of the email
-the App holds, the part that wasn't sent included, so a cancellation under "Thanks," is said too. One that stays here because
+the App holds, the part that wasn't sent included, so a cancellation under "Thanks," is said too. When a part that wasn't sent
+is why it's said and the email says something is cancelled or moved, its line says just that (since 0.29.22), with any days that
+part gives after it, not that the part gives a day. One that stays here because
 it names a child or isn't plainly to all families is said, in its usual line, when it says something is cancelled or moved.
 One that stays here for a private word is always said, as before, so a cancellation in it reaches you.
 Those lines come at once when a day may be today or tomorrow, else in one message a day, never at night. While `children` is empty, you're asked for the names once a week.

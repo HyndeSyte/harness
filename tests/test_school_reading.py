@@ -96,8 +96,10 @@ def test_any_words_that_no_reader_is_sent_make_a_card_whatever_they_say(s, monke
     assert lines == [REST_LINE] * ("scrapped" in rest or "Cancelled" in rest)
 
 
-REST_LINE = ("<b>In this email, a part that isn't sent to be read gives a day too, such as a quoted email, what's under a closing or a "
-             "video call's details:</b> Maple School news\nFrom: Maple School &lt;office@maple.example&gt;")
+REST_LINE = ("<b>A part of this email that wasn't read says something is called off or moved, such as a quoted email, what's under a "
+             "closing or a video call's details:</b> Maple School news\nFrom: Maple School &lt;office@maple.example&gt;")   # 0.29.22
+DAY_LINE = ("<b>In this email, a part that isn't sent to be read gives a day too, such as a quoted email, what's under a closing or a "
+            "video call's details:</b> Maple School news\nFrom: Maple School &lt;office@maple.example&gt;")      # not marked off
 
 
 CELL = "555-0199"
@@ -1155,11 +1157,11 @@ def lines_and_cards(s):
     return [x for x, b in said if not b], [x for x, b in said if b]
 
 
-@pytest.mark.parametrize("below", ["The Dec 10 book fair is cancelled", "Early dismissal Dec 10"])
-def test_a_second_thing_under_a_closing_on_the_day_its_card_has_is_said(s, below):
+@pytest.mark.parametrize("below, line", [("The Dec 10 book fair is cancelled", REST_LINE), ("Early dismissal Dec 10", DAY_LINE)])
+def test_a_second_thing_under_a_closing_on_the_day_its_card_has_is_said(s, below, line):
     arrives(s, "Maple School news", f"The winter concert is Dec 10.\n\nThanks,\n{below}", item("Winter concert", "2026-12-10"))
     lines, cards = lines_and_cards(s)
-    assert len(cards) == 1 and family(s) == [] and lines == [f"{REST_LINE}\nIt writes Thu Dec 10."]
+    assert len(cards) == 1 and family(s) == [] and lines == [f"{line}\nIt writes Thu Dec 10."]
 
 
 def test_a_school_cancellation_under_a_closing_with_no_day_is_said(s):
@@ -1171,8 +1173,8 @@ def test_a_school_cancellation_under_a_closing_with_no_day_is_said(s):
 def test_a_school_cancellation_only_in_the_part_not_sent_of_mail_with_no_day_of_its_own_is_said(s):
     arrives(s, "Maple School news", "Dear families,\nHats are fun.\n\nThanks,\nThe play is cancelled next Friday", hello="")
     lines, cards = lines_and_cards(s)
-    assert s.engine.asked == [] and cards == [] and lines == [
-        f"<b>{school_dates._WHY['below']}:</b> Maple School news{SCHOOL_FROM}\n\nNone of this went on a calendar."]
+    assert s.engine.asked == [] and cards == [] and lines == [            # 0.29.22: marked off, so said as called off or moved
+        f"<b>{school_dates._WHY['cut_off']}:</b> Maple School news{SCHOOL_FROM}\n\nNone of this went on a calendar."]
 
 
 def test_an_undated_school_mail_whose_cancellation_is_only_under_the_closing_is_said(s):
