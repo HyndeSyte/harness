@@ -92,7 +92,7 @@ export interface Life {
   more: number; // things that didn't fit and stayed home
   moves?: Moves; // left out while home has no training log to read
 }
-// The finished sessions his training log at home holds, so far: which, on what day, how long. Which one is a choice from a
+// The sessions his training log at home holds, finished or not, so far: which, on what day, how long. Which one is a choice from a
 // list, never words, so nothing else the log says can travel in it. "other" is any kind not on this list. It is what both
 // sides make of a kind they don't know, so none is dropped without a word, and the word for it never leaves home.
 export const MOVES = ["A", "B", "C", "MVS", "aerobic", "old", "other"] as const; // the three he goes round, the short one, an aerobic one, any from before those, any other
@@ -145,7 +145,7 @@ const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE, shows:
 export const DUTY_FIELDS: readonly string[] = Object.keys(DUTY);
 const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more"] as const;
 const NAME: Rule = [(v) => typeof v === "string", "not a name"]; // one it doesn't know is no fault: see knownMoves
-const DID = { d: DAY, n: NAME, m: [(v) => Number.isSafeInteger(v) && (v as number) > 0 && (v as number) <= 300, "not a count of minutes up to 300"], part: TRUE } satisfies Record<keyof Did, Rule>;
+const DID = { d: DAY, n: NAME, m: [(v) => typeof v === "number", "not a number"], part: TRUE } satisfies Record<keyof Did, Rule>;
 const MOVE = { whole: DAY, next: NAME, did: [(v) => Array.isArray(v) && v.length <= DID_MAX, `not at most ${DID_MAX}`] } satisfies Record<keyof Moves, Rule>;
 
 function fieldsProblem(o: unknown, rules: Rules, needs: readonly string[]): string | null {
@@ -230,10 +230,13 @@ function knownThing(v: unknown): unknown {
   const c = pick(t.choice, Object.keys(CHOICE));
   return { ...t, choice: has(c, "opts") ? { ...c, opts: each(c.opts, (o) => pick(o, Object.keys(OPTION))) } : c };
 }
-// A kind this side doesn't know is "other", and a next one it doesn't know isn't said. Both when it is sealed and when it is opened.
+// A kind this side doesn't know is "other", minutes that can't be true are left out, and a next one it doesn't know isn't said. All when it is sealed and when it is opened.
 function knownMoves(v: Moves): Moves {
   const { next, ...m } = pick(v, Object.keys(MOVE)) as Moves;
-  const did = m.did.map((x) => ({ ...(pick(x, Object.keys(DID)) as Did), n: MOVES.includes(x.n) ? x.n : ("other" as const) }));
+  const did = m.did.map((x) => {
+    const { m: min, ...y } = pick(x, Object.keys(DID)) as Did;
+    return { ...y, n: MOVES.includes(x.n) ? x.n : ("other" as const), ...(Number.isSafeInteger(min) && min! > 0 && min! <= 300 && { m: min }) };
+  });
   return { ...m, ...(next && ROUND.includes(next) && { next }), did };
 }
 const known = (d: object) => {
@@ -289,7 +292,7 @@ export function cleanLife(d: Life): { list: Life; left: string[] } {
 }
 const addMore = (more: number, n: number) => (Number.isSafeInteger(more) && more >= 0 ? Math.min(LIFE_MORE_MAX, more + n) : more);
 
-// What stays home first when the list is too long: what has ended, the oldest first, then by when it is for, the farthest
+// What stays home first when the list is too long: his workouts, the oldest first, then what has ended, the oldest first, then by when it is for, the farthest
 // first, and at one `when` those with no last day before those with one.
 const LEAST = ["parked", "none", "later", "month", "week", "now"];
 const press = (t: Thing) => (t.ended ? `0 ${t.ended}` : `1 ${LEAST.indexOf(t.when)} ${t.by ? 99_999_999 - Number(t.by.replaceAll("-", "")) : "0"}`);
@@ -297,12 +300,19 @@ export function fitLife(d: Life): Life {
   const byLeast = d.things.map((t, i) => ({ i, p: press(t), n: bodyBytes(knownThing(t)).length + 1 })).sort((a, b) => (a.p < b.p ? -1 : a.p > b.p ? 1 : b.i - a.i));
   let size = bodyBytes(known({ ...d, more: LIFE_MORE_MAX })).length;
   const out = new Set<number>();
+  const { moves, ...rest } = d;
+  const did = moves && !movesProblem(moves) ? [...knownMoves(moves).did] : [], had = did.length;
   for (const { i, n } of byLeast) {
-    if (d.things.length - out.size <= THINGS_MAX && size <= LIFE_BYTES_MAX) break;
+    if (d.things.length - out.size <= THINGS_MAX) {
+      while (did.length && size > LIFE_BYTES_MAX) size -= bodyBytes(did.pop()!).length + 1;
+      if (size <= LIFE_BYTES_MAX) break;
+    }
     out.add(i);
     size -= n;
   }
-  return out.size ? { ...d, things: d.things.filter((_, i) => !out.has(i)), more: addMore(d.more, out.size) } : d;
+  // With none left there is no history here, which isn't an empty one.
+  const fit: Life = did.length === had ? d : did.length ? { ...d, moves: { ...moves!, did } } : rest;
+  return out.size ? { ...fit, things: d.things.filter((_, i) => !out.has(i)), more: addMore(d.more, out.size) } : fit;
 }
 
 export const LIFE: Road<Life, typeof PURPOSE_LIFE> = {

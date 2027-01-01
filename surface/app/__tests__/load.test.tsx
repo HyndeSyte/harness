@@ -109,8 +109,8 @@ describe("health on Load", () => {
       show({ body: { ...life, things, duties: i ? [] : jobs } });
       const row = screen.getByTestId("lane-health");
       const drawn = [row.outerHTML, document.body.textContent];
-      expect(row.textContent).toBe("Health");
-      expect(screen.getByTestId("lane-health-open").getAttribute("aria-label")).toBe("Health, locked");
+      expect(row.textContent).toBe("Health and fitness");
+      expect(screen.getByTestId("lane-health-open").getAttribute("aria-label")).toBe("Health and fitness, locked");
       expect(document.documentElement.outerHTML).not.toContain("Blood test");
       tap("lane-health-open");
       expect(mockPush).toHaveBeenLastCalledWith("/part/health");
@@ -127,11 +127,11 @@ describe("health on Load", () => {
     expect(row().textContent).toContain("One regular job");
     expect(row().textContent).toContain("Blood test 0, due\u00a0Thursday");
     // Said aloud by the screen reader it is still how many, not which.
-    expect(screen.getByTestId("lane-health-open").getAttribute("aria-label")).toBe("Health. Five yours. One regular job");
+    expect(screen.getByTestId("lane-health-open").getAttribute("aria-label")).toBe("Health and fitness. Five yours. One regular job");
     tap("lane-health-open");
     expect(screen.getByTestId("all-health")).toBeTruthy();
     act(shut);
-    expect(row().textContent).toBe("Health");
+    expect(row().textContent).toBe("Health and fitness");
     expect(document.documentElement.outerHTML).not.toContain("Blood test");
   });
   test.each([false, true])("it is never in the headline or the line under it, even as the only crowded part (open: %s)", async (open) => {

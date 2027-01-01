@@ -1,10 +1,12 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import { todayAt } from "../../calendar";
+import { useAnswering } from "../../answering";
+import { cap, todayAt } from "../../calendar";
 import { Block, Dot, Jobs, Key, Row } from "../../components/Lane";
-import { LockedPage, LockedSums } from "../../components/Lock";
-import { NoList, OldList } from "../../components/NoList";
+import { LockedBlock, LockedPage, LockedSums } from "../../components/Lock";
+import { MoveButtons, MoveLog, moveSub } from "../../components/Moves";
+import { NoList, NoListBlock, OldList } from "../../components/NoList";
 import { Head, OpenRow, Page, useContent } from "../../components/Page";
 import { Say } from "../../components/Say";
 import { useNow } from "../../data";
@@ -17,12 +19,45 @@ import { costLine, moneyOf, type Job, type Money } from "../../sums";
 import { asideOf, PART_NOTE, columns, columnsSpoken, isPart, partHead } from "../../part";
 
 // One part of his life: how much is his, when it is for, the next thing, and the rest a tap down. All eight have this one
-// shape. Health is named here and nowhere before it, and only once the lock is open (src/lock.ts).
+// shape. Health and fitness has his workouts on top, open without the lock; what is medical is under them, and nothing of it
+// is here until the lock is open (src/lock.ts).
 export default function Part() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const now = useNow();
   const { live, things } = useThings(true);
   const lock = useLock();
+  const unread = useAnswering().phase === "loading";
+  const look = useLook();
+  if (id === "health") {
+    const day = todayAt(live.body ?? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, now);
+    const moves = live.body?.moves;
+    const lane = live.body && things ? isPart(id, lanes(things, live.body.duties, day)) : null;
+    const medical = lane && partHead(lane);
+    return (
+      <Page finding={AREA_NAMES.health} sub={moveSub(moves, day)} act={<MoveButtons band />} testID="part">
+        <MoveLog moves={moves} gone={live.state !== "opening"} today={day} />
+        {/* Nothing under this name can be said until this device's keys are read. */}
+        {unread ? null : (
+          <View testID="medical">
+            <Head>Medical</Head>
+            {lock !== "open" ? (
+              <LockedBlock />
+            ) : !lane || !live.body || !things ? (
+              <NoListBlock live={live} name="Opening" />
+            ) : (
+              <>
+                <Say as="quiet" color={look.mute} testID="medical-head">
+                  {`${cap(medical!.finding.slice(lane.name.length + 2))}. ${medical!.sub}`}
+                </Say>
+                <OldList live={live} body={live.body} now={now} />
+                <Whole key={lane.a} lane={lane} money={null} short={[...things.filter((t) => t.a === lane.a), ...lane.duties]} today={day} />
+              </>
+            )}
+          </View>
+        )}
+      </Page>
+    );
+  }
   if (isLocked(id) && lock !== "open") return <LockedPage testID="part" />;
   if (!live.body || !things) return <NoList live={live} name="Opening" testID="part" />;
   const today = todayAt(live.body, now);

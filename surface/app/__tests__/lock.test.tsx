@@ -49,11 +49,11 @@ const show = (page: string) => {
 };
 const press = () => act(async () => void fireEvent.click(screen.getByTestId("unlock")));
 const locked = () => screen.queryByText("This is locked") !== null;
-// Nothing of any health thing, in words, labels or anything else on the page.
-const nothing = () => {
+// Nothing of any health thing, in words, labels or anything else on the page. The area's own page is open for his workouts, so it says its name.
+const nothing = (page = "") => {
   const html = document.documentElement.outerHTML;
   for (const t of mockLife.things.filter((x) => x.a === "health")) for (const s of [t.t, t.k]) expect(html).not.toContain(s);
-  expect(html).not.toContain(mine.name);
+  if (page !== "part") expect(html).not.toContain(mine.name);
 };
 let seen: DocumentState = "visible";
 type DocumentState = "visible" | "hidden";
@@ -108,7 +108,7 @@ test("it asks inside the tap, for the one passkey, verification required, a new 
 test.each(Object.keys(PAGES))("%s: nothing of it is on the page until the lock opens", async (page) => {
   show(page);
   expect(locked()).toBe(true);
-  nothing();
+  nothing(page);
   await press();
   expect(locked()).toBe(false);
   expect(screen.queryByTestId("unlock")).toBeNull();

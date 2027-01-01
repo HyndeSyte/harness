@@ -12,7 +12,7 @@ const ev = (s: string, e: string, over: Partial<DayEvent> = {}): DayEvent => ({ 
 const daysOf = (events: DayEvent[], over: Partial<DaysAhead> = {}): DaysAhead => ({ v: 1, made, tz: "UTC", from: TODAY, to: "2027-02-15", read: { me: made, family: made, work: made }, events, work: [], ...over });
 
 test("this week is one line, from Monday, and says which day it is from, today's copy too: he may have trained since", () => {
-  expect(toldOf(undefined, TODAY)).toEqual({ today: null, asOf: null, week: null, all: [] });
+  expect(toldOf(undefined, TODAY)).toEqual({ today: null, asOf: null, week: null, all: [], ahead: 0 });
   const t = toldOf(moves({ did: [{ d: "2027-01-06", n: "A" }, ...moves().did] }), TODAY);
   expect(t.week).toBe("As of Tuesday, one workout this week, Monday.");
   expect(t.all.map((x) => x.d)).toEqual(["2027-01-04", "2027-01-03"]);
@@ -26,6 +26,13 @@ test("this week is one line, from Monday, and says which day it is from, today's
   expect(week("2027-01-11", "2027-01-10", 4)).toBeNull();
   expect(week(TODAY, "2027-01-06", 4)).toBeNull(); // a copy from a day that hasn't come
   expect(didDay("2026-12-30", TODAY)).toMatch(/December 30, 2026$/);
+});
+test("one cutoff for all of it: what the week leaves out is not done today either, nor in the history, and is counted", () => {
+  const did = [{ d: TODAY, n: "A" as const }, { d: "2027-01-04", n: "A" as const }];
+  const of = (whole: string) => (({ today, week, all, ahead }) => [today?.d ?? null, week, all.length, ahead])(toldOf(moves({ whole, did }), TODAY));
+  expect(of(TODAY)).toEqual([TODAY, "As of Tuesday, two workouts this week, Monday and Tuesday.", 2, 0]);
+  expect(of("2027-01-04")).toEqual([null, "As of Monday, one workout this week, Monday.", 1, 1]); // copied before today
+  expect(of("2027-01-06")).toEqual([null, null, 2, 0]); // from a day that hasn't come
 });
 test("room before the next thing is said when it fits, and never over a calendar that is short or old", () => {
   expect(fits(daysOf([ev(at(16), at(17))]), now)).toBe("Fits before 4:00 PM");
