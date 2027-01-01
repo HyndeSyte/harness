@@ -1,12 +1,22 @@
 # Changelog
 
-## 0.35.51
+## 0.35.52
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once no new one has been added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.51
+
+- If your home's readings stop, the alert now says more of why: sent to the wrong place, sent from the wrong address, or refused.
+- When the cause isn't certain yet, the alert names the likely ones. If the real one becomes clear, it follows once, with the time it was seen, without another buzz.
+- Short restarts of Cain's App, close together, no longer hide that the readings stopped.
+- A sensor that goes silent shows a gap on your site. Its old value is no longer drawn on as if it were new.
+- The gap stays when the sensor speaks again, until Cain's App restarts.
+- One odd message from Home Assistant no longer wipes the history of a reading.
+- If the file of what outside reviews cost is damaged, it is never read as nothing spent.
 
 ## 0.35.50
 
