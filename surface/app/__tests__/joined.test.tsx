@@ -9,7 +9,7 @@ import { toBoard } from "../src/snapshot";
 // One list, read on every page that shows it. Each page was made on its own: together they give a thing the same day and say
 // the same of whose move it is, shut and open.
 let mockId = "money";
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "k" }), useLocalSearchParams: () => ({ id: mockId }), usePathname: () => "/", Redirect: () => null }));
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "k" }), useLocalSearchParams: () => ({ id: mockId, k: mockId }), usePathname: () => "/", Redirect: () => null }));
 const mockAt = new Date(2027, 0, 5, 7, 0); // a Tuesday
 const mockBoard = toBoard(makeFixture(mockAt));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockAt, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockAt }));
@@ -21,14 +21,18 @@ jest.mock("../src/house-live", () => ({ useHouse: () => mockHouse }));
 let mockLife: { body: Life };
 jest.mock("../src/life-live", () => ({ ...jest.requireActual("../src/life-live"), useLife: () => mockLife }));
 
+import Aside from "../src/app/aside/[id]";
+import Decide from "../src/app/decide/[k]";
 import Today from "../src/app/index";
 import Load from "../src/app/load";
+import NeedsYou from "../src/app/needs-you";
 import Part from "../src/app/part/[id]";
 import Plan from "../src/app/plan";
+import { ThingSheet } from "../src/components/Thing";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
-const PAGES = { Plan, Today, Load, Part };
+const PAGES = { Plan, Today, Load, Part, NeedsYou, Aside, Decide, Sheet: () => <ThingSheet k={mockId} /> };
 type Page = keyof typeof PAGES;
 const thing = (k: string, over: Partial<Thing>): Thing => ({ k, a: "home", t: `Heron ${k}`, when: "week", st: "open", who: "me", ...over }) as Thing;
 const things: Thing[] = [
@@ -40,9 +44,9 @@ const things: Thing[] = [
 ];
 const body: Life = { ...makeLife(mockAt), more: 0, things, duties: [] };
 // Every line of a page once its folds are open: what is seen, then what is only heard.
-function read(page: Page, id = ""): { seen: string[]; heard: string[] } {
+function read(page: Page, id = "", list = things): { seen: string[]; heard: string[] } {
   mockId = id;
-  mockLife = { ...mockRest, body } as typeof mockLife;
+  mockLife = { ...mockRest, body: { ...body, things: list } } as typeof mockLife;
   const Shown = PAGES[page];
   render(<SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 375, height: 812 }, insets: { top: 0, bottom: 0, left: 0, right: 0 } }}><ToastProvider><SheetProvider><Shown /></SheetProvider></ToastProvider></SafeAreaProvider>);
   const did = new Set<string>();
@@ -78,6 +82,35 @@ test("shut, each page gives a thing the same day, and none says what it is, what
     }
   const told = [...pages].flatMap(([page, { seen, heard }]) => [...seen, ...heard].filter((s) => /Heron|Otter|412|Ring the|Red|Blue|the form|the man|the slip|to choose|decide by|January 7|Thursday.*private|private.*Thursday|\b(mon|tues|wednes|thurs|fri|satur|sun)day\b/.test(s)).map((s) => `${page}: ${s}`));
   expect(told).toEqual([]);
+}, 120_000);
+
+// Every shape of thing with a day, and the one day it shows while it is locked. A list of them reads as a list of
+// plain things of those days does, word for word: seen or heard, nothing says which has a choice in it, or a second day.
+const pick = (safe: string) => ({ choice: { q: "Red or blue?", safe, opts: [{ t: "Red" }, { t: "Blue" }] } });
+const SHAPES: [string, string, Partial<Thing>][] = [
+  ["a choice", "2027-01-09", pick("2027-01-09")],
+  ["a choice, its day gone", "2027-01-03", pick("2027-01-03")],
+  ["a choice today", "2027-01-05", pick("2027-01-05")],
+  ["a choice before its last day", "2027-01-07", { by: "2027-01-11", ...pick("2027-01-07") }],
+  ["a choice after its last day", "2027-01-07", { by: "2027-01-07", ...pick("2027-01-11") }],
+  ["a choice on its last day", "2027-01-07", { by: "2027-01-07", ...pick("2027-01-07") }],
+  ["a choice gone, its last day ahead", "2027-01-03", { by: "2027-01-11", ...pick("2027-01-03") }],
+  ["its last day gone, a choice ahead", "2027-01-03", { by: "2027-01-03", ...pick("2027-01-11") }],
+  ["both gone", "2027-01-02", { by: "2027-01-03", ...pick("2027-01-02") }],
+  ["a choice and a guess", "2027-01-09", { by: "2027-01-20", guess: true, ...pick("2027-01-09") }],
+  ["a choice gone and a guess", "2027-01-03", { by: "2027-01-20", guess: true, ...pick("2027-01-03") }],
+  ["a choice, with its hours", "2027-01-09", { time: "2 hours", ...pick("2027-01-09") }],
+];
+test.each([["open", {}], ["put off", { back: "2027-01-06" }], ["put off past its day", { back: "2027-02-20" }], ["with Cain", { who: "cain" }]] as [string, Partial<Thing>][])("shut, a choice and a plain last day read the same on every page: %s", (_, over) => {
+  shut();
+  const wide: Page[] = ["Plan", "Today", "Load", "NeedsYou", "Part", "Aside"];
+  const said = (list: Thing[]) => [
+    ...wide.map((p) => [p, read(p, "home", list)]),
+    ...list.flatMap((t, i) => (["Sheet", "Decide"] as Page[]).map((p) => [p, SHAPES[i][0], read(p, t.k, list)])),
+  ];
+  const [odd, plain] = [SHAPES.map(([, , t], i) => thing(`k${i}`, { ...over, ...t })), SHAPES.map(([, by], i) => thing(`k${i}`, { ...over, by }))].map(said);
+  expect(odd).toEqual(plain);
+  expect(JSON.stringify(odd).match(/.{0,30}(\bDue\b|Was due|[Dd]ecide by|safe day|Still open).{0,30}/)?.[0]).toBeUndefined();
 }, 120_000);
 
 test("open, each page gives it the same day and the same one to move, and its own page names it once", async () => {

@@ -413,9 +413,11 @@ test("the last safe day of a choice is the day said, sorted and counted by on ev
           expect([at, rows[0], rows.length]).toEqual([at, whole ? expect.stringContaining(SAFE) : expect.stringMatching(plain), 2]);
           if (a === "money") expect([at, has("choose")]).toEqual([at, whole]);
           await show(<Decide />, `/decide/${it.k}`, it.k);
-          expect([at, text("finding-sub").includes([go === shut ? "Tomorrow" : SAFE, DUE[`${by}`]].filter(Boolean).join(". "))]).toEqual([at, !whole]);
+          expect([at, text("finding-sub").includes([go === shut ? "Tomorrow" : SAFE, go === shut ? "" : DUE[`${by}`]].filter(Boolean).join(". "))]).toEqual([at, !whole]);
           await show(<ThingSheet k={it.k} />, "/", it.k);
-          expect([at, text("thing-sheet")]).toEqual([at, expect.stringContaining((whole ? SAFE : "Tomorrow") + DUE[`${by}`])]);
+          expect([at, text("thing-sheet")]).toEqual([at, expect.stringContaining(whole ? SAFE + DUE[`${by}`] : "Tomorrow")]);
+          // Locked it has one day, and nothing tells of another.
+          if (!whole && by) expect([at, /March 1|yesterday|Due/.test(text("thing-sheet"))]).toEqual([at, false]);
         }
         act(shut);
       }

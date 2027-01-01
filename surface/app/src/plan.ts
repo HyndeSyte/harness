@@ -276,7 +276,7 @@ export function weeksAhead(days: DaysAhead, all: Entry[], busy: readonly Busy[],
     const loose = [...new Set(each.flatMap((d) => d.list.filter((e) => e.his && e.allDay && e.title !== UNSHOWN)))];
     const lasts = fixed.filter((l) => !l.choose && l.day >= from && l.day <= to).map((l) => l.t);
     const ends = each.filter((d) => fixed.some((l) => l.day === d.day)).map((d) => weekday(d.day));
-    const blank = lasts.filter((t) => t.who === "me" && !t.time).length;
+    const blank = lasts.filter(noHours).length;
     out.push({
       from, to, own: sum,
       name: daySpan(from, to),
@@ -348,20 +348,23 @@ export interface LastDay {
 // What this page may speak of. Health is never in it, locked or open: how much there is of it, and when, is on its own page only.
 export const planned = (things: readonly One[]) => things.filter((t) => t.a !== "health");
 // Real last days still to come, whoever has the thing, the soonest first: one row each, by its nearest. A guess never stands
-// among them, and a choice due the day the thing is due is that day.
+// among them, and a choice due the day the thing is due is that day. A locked one has its one day, and not what it is for.
 export function lastDays(things: readonly One[], today: string): LastDay[] {
   return things
     .filter(isOpen)
     .flatMap((t) => {
       const [by, day] = [(!t.guess && t.by) || null, nextDay(t, today)];
+      if (t.cut === "shut") return day && day >= today ? [{ t, day, choose: false, end: null }] : [];
       return day && day >= today ? [{ t, day, choose: day !== by, end: by && by > day ? by : null }] : [];
     })
     .sort((a, b) => a.day.localeCompare(b.day) || a.t.t.localeCompare(b.t.t));
 }
 // Every firm day there is, a thing with two of them twice: for the weeks, where each day counts.
 const firmDays = (things: readonly One[], today: string): LastDay[] => lastDays(things, today).flatMap((l) => (l.end ? [l, { ...l, day: l.end, choose: false }] : [l]));
+// His, with no hours given. Of a locked one that isn't known here.
+const noHours = (t: One) => t.who === "me" && !t.time && t.cut !== "shut";
 // Guessed days still to come, apart from those. One with a firm day to choose by is among the firm ones, and only there.
-export const guesses = (things: readonly One[], today: string) => things.filter((t) => isOpen(t) && t.by && t.guess && t.by >= today && !((nextDay(t, today) ?? "") >= today)).sort((a, b) => a.by!.localeCompare(b.by!));
+export const guesses = (things: readonly One[], today: string) => things.filter((t) => isOpen(t) && t.by && t.guess && t.by >= today && !(t.cut === "shut" ? bindDay(t) : (nextDay(t, today) ?? "") >= today)).sort((a, b) => a.by!.localeCompare(b.by!));
 export const comesBack = (things: readonly One[], today: string) => things.filter((t) => isOpen(t) && t.back && isAside(t, today)).sort((a, b) => a.back!.localeCompare(b.back!));
 export const noDayBack = (things: readonly One[], today: string) => things.filter((t) => isOpen(t) && isAside(t, today) && !t.back).length;
 
@@ -386,5 +389,5 @@ export function misfits(things: readonly One[], busy: readonly Busy[], today: st
     // One thing held on both his calendars is one.
     if (x && name && !own.slice(0, i).some((o) => o.from === b.from && called(o) === called(b))) twice.push({ name, line: `At the same time ${onDay(dayOfTime(b.from), today)}, ${short(b.from)}.`, t: null, e: b.e });
   });
-  return { list: [...late, ...after, ...twice], unknown: firmDays(things, today).filter((l) => !l.choose && l.t.who === "me" && !l.t.time && l.day <= plusDays(today, 6)).length };
+  return { list: [...late, ...after, ...twice], unknown: firmDays(things, today).filter((l) => !l.choose && noHours(l.t) && l.day <= plusDays(today, 6)).length };
 }

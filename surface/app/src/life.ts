@@ -43,8 +43,9 @@ export function bindDay(t: One): string | null {
   return safe && (!by || safe <= by) ? safe : by;
 }
 // The next day it has: the soonest still ahead of that safe day and its own last day, so one gone by never hides the other.
-// With none ahead, the latest gone one.
+// With none ahead, the latest gone one. A locked thing has one day only, the one that binds: a second would hint at a choice.
 export function nextDay(t: One, today: string): string | null {
+  if (t.cut === "shut") return bindDay(t);
   const days = [safeDay(t), t.guess ? null : (t.by ?? null)].filter((d): d is string => !!d).sort();
   return days.find((d) => d >= today) ?? days[days.length - 1] ?? null;
 }
@@ -55,20 +56,26 @@ export const byDay = (a: One, b: One) => (bindDay(a) ?? a.by ?? LAST).localeComp
 export const isAside = (t: One, today: string) => (t.back ? t.back > today : t.when === "parked") && (bindDay(t) ?? LAST) > today;
 export const isHis = (t: One, today: string) => isOpen(t) && t.who === "me" && !isAside(t, today);
 
+const STILL = ". Still open.";
 export function dueLine(t: Thing, today: string): string | null {
   if (!t.by) return null;
   const day = onDay(t.by, today);
-  if (t.by < today) return `${t.guess ? "Was guessed for" : "Was due"} ${day}. Still open.`;
+  if (t.by < today) return `${t.guess ? "Was guessed for" : "Was due"} ${day}${STILL}`;
   return t.guess ? `Around ${day}, a guess` : `Due ${day}`;
 }
-// A choice's safe day. Where what it asks is locked, the day alone.
-const safeLine = (t: One, safe: string, today: string) =>
-  t.cut === "shut" ? (safe < today ? `Was ${onDay(safe, today)}` : Cap(onDay(safe, today))) : `${safe < today ? "The last safe day was" : "Decide by"} ${onDay(safe, today)}`;
+const safeLine = (safe: string, today: string) => `${safe < today ? "The last safe day was" : "Decide by"} ${onDay(safe, today)}`;
+// Locked: its one day, in the same words whatever it is the day of.
+function shutLine(t: One, today: string): string | null {
+  const day = bindDay(t);
+  if (!day) return dueLine(t, today)?.replace(STILL, "") ?? null; // a guess at most
+  return day < today ? `Was ${onDay(day, today)}` : Cap(onDay(day, today));
+}
 // The day that binds, in words, then its own last day when that is another. A choice's day says what to do by it, and is named
 // too where it is the next one with its own last day gone by.
 export function dayLines(t: One, today: string): string[] {
+  if (t.cut === "shut") return [shutLine(t, today)].filter((l): l is string => !!l);
   const safe = safeDay(t);
-  const first = safe && (bindDay(t) === safe || nextDay(t, today) === safe) ? safeLine(t, safe, today) : null;
+  const first = safe && (bindDay(t) === safe || nextDay(t, today) === safe) ? safeLine(safe, today) : null;
   return [first, t.by === safe ? null : dueLine(t, today)].filter((l): l is string => !!l);
 }
 // In a row, where there is room for one. One gone by leaves room for the next, which is still to come.
@@ -206,7 +213,7 @@ export function loadHead(all: readonly Lane[], more = 0): { finding: string; sub
 // Of that one it names the day it was picked by, and no other.
 export function nearLine({ near }: Lane, today: string): string | null {
   const day = near && nextDay(near, today);
-  return !day ? null : day === safeDay(near) ? safeLine(near, day, today) : dueLine(near, today)!.replace(". Still open.", "");
+  return !day ? null : near.cut === "shut" ? shutLine(near, today) : day === safeDay(near) ? safeLine(day, today) : dueLine(near, today)!.replace(STILL, "");
 }
 // The same after a name and a comma. A weekday or a month keeps its capital.
 export const inLine = (s: string) => s.replace(/^(Due|Decide|Was|The|Around|Today|Tomorrow|Yesterday)\b/, (w) => w.toLowerCase());
