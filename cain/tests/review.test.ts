@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BRIEF_FIELDS, HIDDEN_ID, ID_PRIVATE, STORED_BAD, SeatError, UNKNOWN_FIELD, classifyHttp, independent, markBlocked, newReview, outbound, parseBrief,
-  privacyCheck, recordRequest, relayLine, resultJson, reviewedLine, safeId, seatRun, seatsFor, shownId, validateAnswer, waitLine, type Brief, type SeatName,
+  privacyCheck, recordRequest, relayLine, resultJson, estimate, reviewedLine, safeId, seatRun, seatsFor, shownId, validateAnswer, waitLine, type Brief, type SeatName,
 } from "../rootfs/opt/cain/review/core.ts";
 import { keptReviewed, readReviewed, writeReviewed } from "../rootfs/opt/cain/reviewed.ts";
-import { DEFAULTS, Runner, WAIT_TELL_MS, loadReview, saveReview, seatTimeoutS, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
+import { DEFAULTS, GEMINI_AGAIN_OUT, Runner, WAIT_TELL_MS, loadReview, saveReview, seatTimeoutS, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
 import type { SeatAnswer, SeatFn, SeatInput } from "../rootfs/opt/cain/review/seats/common.ts";
 import { geminiSeat } from "../rootfs/opt/cain/review/seats/gemini.ts";
 import { perplexitySeat } from "../rootfs/opt/cain/review/seats/perplexity.ts";
@@ -468,6 +468,86 @@ describe("runner", () => {
     expect(await calls("transient", "network: refused")).toBeGreaterThan(6);
     expect(await calls("transient", "network: closed", 120_000)).toBe(4);
     expect(await calls("bad_output", "the answer ran out of room before it finished")).toBe(4);
+  });
+
+  // The real Gemini seat against a service that answers what `reply` says, with its request bodies kept.
+  const CUT = { candidates: [{ content: { parts: [{ text: '{"verdict"' }] }, finishReason: "MAX_TOKENS" }], usageMetadata: { promptTokenCount: 14_000, thoughtsTokenCount: 32_000, candidatesTokenCount: 768 } };
+  const GOOD = { candidates: [{ content: { parts: [{ text: '{"verdict":"approve","findings":[]}' }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 14_000, candidatesTokenCount: 3_000 } };
+  const wired = (reply: (n: number) => any, over: Partial<RunnerConfig> = {}, others: Partial<Record<SeatName, SeatFn>> = {}) => {
+    const sent: any[] = [];
+    const gemini = geminiSeat({ key: "k-made-up", fetch: async (_u, i) => { sent.push(JSON.parse(String(i.body)).generationConfig); return Response.json(reply(sent.length)); } });
+    return { sent, gemini, t: rig({ openai: spy(), gemini, claude: spy(async () => answer({ cost_usd: 0.45 })), ...others }, over) };
+  };
+  const LONG = brief({ consequential: true, body: "x ".repeat(25_000) });    // the longest diff part
+  const LOW = { thinkingConfig: { thinkingLevel: "LOW" }, maxOutputTokens: GEMINI_AGAIN_OUT };
+
+  test("cut off for room: the next ask has the lowest thinking level and a smaller budget, fits the limit, counts, and the result says so", async () => {
+    const { sent, t } = wired((n) => (n === 1 ? CUT : GOOD));
+    t.submit(LONG);
+    await run(t, 15);
+    expect(sent).toHaveLength(2);
+    expect(sent[0].maxOutputTokens).toBe(32_768); expect(sent[0].thinkingConfig).toBeUndefined();
+    expect(sent[1]).toMatchObject(LOW);
+    const r = t.get(LONG.id), [, verdicts, result] = t.records()[0].ops.map((o: any) => o.content);
+    expect(r.status).toBe("done"); expect(independent(r)).toEqual(["openai", "gemini"]);
+    expect(gem(t)).toMatchObject({ state: "done", attempts: 2, paid_tries: 1, cut_off: "default", effort: "low" });
+    expect(verdicts).toContain("## Gemini: approve\n\nAn earlier answer was cut off for room, so this one was asked for with less thinking");
+    expect(verdicts.match(/cut off for room/g)).toHaveLength(1);
+    expect(JSON.parse(result).seats.map((s: any) => s.less_thinking)).toEqual([undefined, true, undefined]);
+  });
+
+  test("the cost sum: a cut-off try, a $0.45 Claude answer and the smaller ask stay under $1.50, where a full one doesn't; no room, no call", async () => {
+    const out = outbound(LONG), ask = (max: number) => estimate("gemini", "gemini-4-carbon", out, max, "2027-01-01");
+    expect(ask(32_768) + 0.45 + ask(GEMINI_AGAIN_OUT)).toBeLessThan(1.5);
+    expect(ask(32_768) + 0.45 + ask(16_000)).toBeGreaterThan(1.5);
+    const { sent, t } = wired((n) => (n === 1 ? CUT : GOOD), { reviewLimit: 1.4 });
+    t.submit(LONG);
+    await run(t, 120);
+    expect(sent).toHaveLength(1);
+    expect(gem(t).over_limit).toBe(true); expect(t.get(LONG.id).status).toBe("incomplete");
+  });
+
+  test("cut off every time: as many tries as before, then it ends incomplete", async () => {
+    const { sent, t } = wired(() => CUT, { reviewLimit: 20 });
+    t.submit(LONG);
+    await run(t, 11 * 60, 30);
+    expect(sent).toHaveLength(4);
+    for (const s of sent.slice(1)) expect(s).toMatchObject(LOW);
+    expect(t.get(LONG.id).status).toBe("incomplete"); expect(independent(t.get(LONG.id))).toEqual(["openai"]);
+    expect(t.records()[0].ops[1].content).not.toContain("less thinking");
+  });
+
+  test("a restart while another seat's call is still out keeps the cut-off", async () => {
+    const { sent, gemini, t } = wired((n) => (n === 1 ? CUT : GOOD), {}, { claude: () => new Promise(() => {}) });
+    t.submit(LONG);
+    void t.runner.tick();
+    for (let i = 0; i < 200 && gem(t).cut_off === undefined; i++) await new Promise((ok) => setTimeout(ok, 10));
+    expect(gem(t)).toMatchObject({ state: "queued", cut_off: "default" });
+    const later = new Date("2026-11-08T15:10:00Z");
+    await new Runner(t.cfg, { seats: { openai: spy(), gemini, claude: spy() }, now: () => later, rand: () => 0.5, log: () => {} }).tick();
+    expect(sent).toHaveLength(2); expect(sent[1]).toMatchObject(LOW);
+    expect(gem(t).state).toBe("done");
+  });
+
+  test("only a cut-off changes the next ask: not a wrong shape, not one that had the lowest level already, not another seat's", async () => {
+    const shape = wired((n) => (n === 1 ? { ...GOOD, candidates: [{ content: { parts: [{ text: "ran out of room" }] }, finishReason: "STOP" }] } : GOOD));
+    shape.t.submit(LONG);
+    await run(shape.t, 15);
+    expect(shape.sent).toHaveLength(2); expect(shape.sent[1]).toEqual(shape.sent[0]);
+    expect(gem(shape.t).cut_off).toBeUndefined();
+    const low = wired((n) => (n === 1 ? CUT : GOOD));                  // a first review's Gemini is asked with low
+    low.t.submit(brief());
+    await run(low.t, 15);
+    expect(low.sent).toHaveLength(2); expect(low.sent[1]).toEqual(low.sent[0]);
+    expect(low.t.records()[0].ops[1].content).not.toContain("less thinking");
+    const bodies: any[] = [];
+    const claude = claudeSeat({ key: "k-made-up", fetch: async (_u, i) => { bodies.push(JSON.parse(String(i.body))); return Response.json({ stop_reason: "max_tokens", content: [], usage: {} }); } });
+    const other = wired(() => GOOD, {}, { claude });
+    other.t.submit(LONG);
+    await run(other.t, 15);
+    expect(bodies).toHaveLength(2); expect(bodies[1]).toEqual(bodies[0]);
+    expect(other.t.get(LONG.id).seats.find((s) => s.key === "claude")!.cut_off).toBe("high");
+    expect(other.sent).toHaveLength(1); expect(other.sent[0].thinkingConfig).toBeUndefined();
   });
 
   test("still waiting after an hour and a half: Cain is told once, with the seat, why, the tries and his choices", async () => {

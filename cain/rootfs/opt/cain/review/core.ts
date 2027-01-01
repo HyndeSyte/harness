@@ -603,7 +603,8 @@ export class SeatError extends Error {
   // auth_version: the openai seat's auth.json version the run started with (Cain 0.19.6, round 1).
   public auth_version?: string;
   // model: the model that really failed, when it isn't simply the one asked for (0.35.33).
-  constructor(public kind: ErrorKind, message: string, public cost_usd = 0, public model?: string) { super(message); }
+  // cut_off: the service itself said the answer stopped at its size limit.
+  constructor(public kind: ErrorKind, message: string, public cost_usd = 0, public model?: string, public cut_off = false) { super(message); }
 }
 
 export function classifyHttp(status: number, text: string): ErrorKind {
@@ -698,8 +699,14 @@ export type SeatRun = {
   tokens?: { input: number; output: number }; error?: { kind: ErrorKind; detail: string; fix: string };
   // Cain 0.35.9: each call, how long it took and how it ended; and how many of the failed ones may have cost.
   tries?: { at: string; s?: number; why: string }[]; paid_tries?: number;
+  cut_off?: string;    // an answer of this seat was cut off for room: the thinking level that one was asked with
   over_limit?: true;   // what the review has really spent leaves no room for its call (runner.ts overReview): final
 };
+// An answer cut off for room was billed, and asked for again in the same way it is cut off again. So the seat's next asks
+// in this review get the lowest thinking level its model takes. Only Gemini's, and not when it was asked with that already:
+// there is no less to give, and a smaller budget alone would only cut it off sooner.
+export const LEAST_THINKING = "low";
+export const lessThinking = (s: Pick<SeatRun, "seat" | "cut_off">) => s.seat === "gemini" && !!s.cut_off && s.cut_off !== LEAST_THINKING;
 // The trial seat's one call (runner.ts runTrial), kept beside the seats and never among them. name: its model's.
 export type TrialRun = Omit<SeatRun, "seat"> & { seat: "router"; name: string; filed?: boolean };   // filed: it is in the record
 export function trialRun(name: string): TrialRun {
@@ -875,7 +882,8 @@ export function verdictsMd(r: Review): string {
   const listed = (s: Pick<SeatRun, "findings">) => (s.findings ?? []).map((f, i) => `${i + 1}. ${f.severity ? `[${f.severity}] ` : ""}${oneLine(f.problem)} Fix: ${oneLine(f.fix)}`).join("\n") || "No findings.";
   const sections = r.seats.filter((s) => s.state === "done").map((s) => {
     const list = listed(s);
-    return `## ${seatName(s)}: ${human(s.verdict)}\n\n${list}\n`;
+    const less = lessThinking(s) ? "An earlier answer was cut off for room, so this one was asked for with less thinking: weigh it as a quicker read.\n\n" : "";
+    return `## ${seatName(s)}: ${human(s.verdict)}\n\n${less}${list}\n`;
   });
   const ind = independent(r);
   const lines = [
@@ -924,7 +932,7 @@ export function resultJson(r: Review): string {
       findings: r.trial.findings, cost_usd: Number(r.trial.cost_usd.toFixed(4)), tokens: r.trial.tokens, error: r.trial.error } } : {}),
     seats: r.seats.map((s) => ({ key: s.key, seat: s.seat, role: s.role, stands_in_for: s.stands_in_for, state: s.state,
       provider: s.provider, family: s.family, counts_as_independent: s.counts, model: s.model, effort: s.effort, route: s.route, picked: s.picked, attempts: s.attempts,
-      tries: s.tries,
+      tries: s.tries, cut_off: s.cut_off, less_thinking: (s.state === "done" && lessThinking(s)) || undefined,
       verdict: s.verdict, findings: s.findings, cost_usd: Number(s.cost_usd.toFixed(4)), tokens: s.tokens,
       error: s.error ? { kind: s.error.kind, detail: s.error.detail } : undefined })),
   };

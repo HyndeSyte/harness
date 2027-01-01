@@ -684,6 +684,8 @@ updates are shorter than 5 minutes and say nothing.
 3. Caps: `review_limit_usd` per review; `gemini_monthly_usd`, `perplexity_monthly_usd`,
    `anthropic_monthly_usd`, `openrouter_monthly_usd` and `codex_monthly_runs` per month. A consequential review asks a
    reviewer over its month's cap again hourly. One it has no room left for itself isn't asked again, and it ends incomplete.
+   When Gemini's answer is cut off for room, its next asks in that review get the lowest thinking level and a smaller
+   budget, and the verdicts file says so.
 
 A seat with no key or sign-in is simply off; Cain is told once, with the fix. The trial reviewer is off without a word.
 

@@ -91,6 +91,9 @@ function place(p: any, job: string, entries: Entry[]): Place | string {
   if (effort !== undefined && !(USABLE.includes(effort) && (e.efforts.includes(effort) || (p.effort === undefined && !e.efforts.length)))) return "an effort it can't use";
   // A costly-to-undo decision never gets less thought than the table gives it. Where the table sends no effort, the
   // vendor's own default is the least, and nothing here says how high that is: none may be named.
+  // One exception, made by the runner (picks) and never by the list: once an answer was cut off for room, that seat's
+  // next asks in that review get the lowest level, since asked the same way again there would be no answer at all. The first ask
+  // always keeps this rule, and the result says which answer came with less thinking.
   if (job === JOB.consequential && effort !== undefined && (!least || !USABLE.includes(least) || USABLE.indexOf(effort) < USABLE.indexOf(least))) return "less effort than this job needs, or one it can't name";
   return { entry: e, effort };
 }
