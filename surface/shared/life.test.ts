@@ -106,7 +106,7 @@ describe("his things", () => {
     test("says whose move it is, unless the next step is another one, and a thing that says otherwise is named and kept", () => {
       const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
       const got = (step: Step["who"], over: object) => { const { list, left, odd } = cleanLife(put(on(step), over)); return [list.things[0]!.who, list.things[0]!.whom, left.length, odd]; };
-      const says = (thing: string, step: string) => [`things[0]: who: ${thing}, and its step that is on says ${step}`];
+      const says = (thing: string, step: string) => [`things[0]: who: ${thing}, and its next step says ${step}`];
       for (const next of [undefined, "Pick one", "pick one."]) {
         expect(got("wait", { who: "me", next })).toEqual(["wait", undefined, 0, says("me", "wait")]);
         expect(got("cain", { who: "me", next })).toEqual(["cain", undefined, 0, says("me", "cain")]);

@@ -9,9 +9,10 @@ import { OpenRow, Page, useContent } from "../components/Page";
 import { BigOnes } from "../components/Track";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
-import { bigShut, lanes, loadHead } from "../life";
+import { bigShut, lanes, loadSub } from "../life";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
+import { useNeeds } from "../needs-live";
 
 // Load: every part of his life at once, his own share first in each. It counts only what the record holds, and says so
 // where that is less than all of it.
@@ -19,7 +20,8 @@ export default function Load() {
   const look = useLook();
   const router = useRouter();
   const now = useNow();
-  const { live, things } = useThings();
+  const needed = useNeeds();
+  const { live, things } = needed;
   const whole = useThings(true).things; // for the big projects alone
   const goThing = useGoThing();
   const { two } = useContent();
@@ -36,14 +38,13 @@ export default function Load() {
 
   const today = todayAt(body, now);
   const rows = lanes(things, body.duties, today);
-  const head = loadHead(rows, body.more);
   const draw = (some: typeof rows) => some.map((l) => <LaneRow key={l.a} lane={l} today={today} onThing={goThing} onPart={() => router.push(`/part/${l.a}`)} />);
   // Said once, and where a big project is missing if one is.
   const locked = rows.some((l) => l.a !== "health" && [...l.his, ...l.waits, ...l.cain, ...l.aside, ...l.duties].some((t) => "cut" in t && t.cut === "shut")) ? <LockedRest name="Some of this is locked" /> : null;
   const above = bigShut(things, today);
   const half = Math.ceil(rows.length / 2);
   return (
-    <Page finding={head.finding} sub={head.sub} testID="load">
+    <Page finding={needed.finding} sub={[loadSub(rows, today, body.more), needed.unchecked].filter(Boolean).join(" ")} testID="load">
       <OldList live={live} body={body} now={now} />
       <BigOnes things={whole} today={today} two={two} onThing={goThing} locked={above ? locked : null} />
       <Key />

@@ -88,6 +88,7 @@ export interface Thing {
   on?: string; // the day of that source
   end?: (typeof ENDS)[number];
   ended?: string; // the day it ended; with end, and only then
+  row?: string; // the row of Cain's own board that is this same thing, by its id there, so no page shows the two as two
   shows?: (typeof SHOWS)[number]; // the writer's mark
 }
 export interface Duty {
@@ -151,6 +152,7 @@ const THING = {
   choice: [isPlainObject, "not a choice"],
   steps: [(v) => Array.isArray(v) && v.length >= 3 && v.length <= 7, "not three to seven"],
   moved: DAY, from: line(90), on: DAY, end: among(ENDS), ended: DAY,
+  row: [(v) => typeof v === "string" && /^[A-Za-z0-9_-]{1,40}$/.test(v), "not a row's id"],
   shows: among(SHOWS),
 } satisfies Record<keyof Thing, Rule>;
 export const THING_FIELDS: readonly string[] = Object.keys(THING);
@@ -158,7 +160,7 @@ export const CHOICE_FIELDS: readonly string[] = Object.keys(CHOICE);
 export const OPTION_FIELDS: readonly string[] = Object.keys(OPTION);
 export const STEP_FIELDS: readonly string[] = Object.keys(STEP);
 // Of those, the ones that hold no words. Any other is words, a new one too until it is named here.
-export const NO_WORDS: readonly string[] = ["k", "a", "who", "when", "by", "guess", "back", "moved", "on", "end", "ended", "shows"] satisfies (keyof Thing)[];
+export const NO_WORDS: readonly string[] = ["k", "a", "who", "when", "by", "guess", "back", "moved", "on", "end", "ended", "row", "shows"] satisfies (keyof Thing)[];
 const DUTY = { a: among(AREAS), t: line(120), how: line(120), sure: TRUE, shows: among(["all"]) } satisfies Record<keyof Duty, Rule>;
 export const DUTY_FIELDS: readonly string[] = Object.keys(DUTY);
 const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more", "acts"] as const;
@@ -222,10 +224,12 @@ const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/['\u2018\u20
 /** Whether two lines say the same, word for word: only case and punctuation may differ. Two with no word don't. */
 export const saysSame = (a: string | undefined, b: string | undefined): boolean => bare(a) !== "" && bare(a) === bare(b);
 const stepOn = (t: Pick<Thing, "steps" | "end">) => (t.end === undefined && Array.isArray(t.steps) ? t.steps.find((s) => s?.s === "now") : undefined);
-/** Whose move a thing is. The step that is on says so, unless the thing's next step is another one: then the thing does. */
-export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end">): Thing["who"] {
+/** Whose move a thing is. The step that is on says so, unless the thing's next step is another one: then the thing does. One
+ *  said to be Cain's whose only move written down is his part in it (`mine`) is his: nothing says Cain has any other. */
+export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end"> & { mine?: string }): Thing["who"] {
   const on = stepOn(t);
-  return on?.who && (t.next === undefined || saysSame(t.next, on.t)) ? on.who : t.who;
+  if (on?.who && (t.next === undefined || saysSame(t.next, on.t))) return on.who;
+  return t.who === "cain" && t.mine !== undefined && (t.next === undefined || saysSame(t.next, t.mine)) ? "me" : t.who;
 }
 const trackless = (t: unknown): unknown => pick(t, THING_FIELDS.filter((f) => f !== "steps"));
 const knownDuty = (d: unknown) => pick(d, Object.keys(DUTY));
@@ -337,7 +341,7 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
     for (const why of [track, mark]) if (why) left.push(`things[${i}]: ${why}`);
     keys.add(t.k);
     const who = whoOf(t), on = who === "me" && t.next === undefined ? stepOn(t) : undefined, { whom, ...rest } = on ? { ...t, next: on.t } : t;
-    if (who !== t.who) odd.push(`things[${i}]: who: ${t.who}, and its step that is on says ${who}`);
+    if (who !== t.who) odd.push(`things[${i}]: who: ${t.who}, and its next step says ${who}`);
     things.push(who === t.who && !on ? t : { ...rest, who });
   }
   const duties: Duty[] = [];

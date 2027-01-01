@@ -450,7 +450,7 @@ test("a thing whose step says another has the move goes up with the step's word,
   for (let i = 0; i < 3; i++) await x.look(x.life, 60 * MIN);
   const got = await x.open(d);
   expect([got.things.map((t) => t.who), got.more]).toEqual([["me", "wait", "me"], 0]);
-  expect(x.told).toEqual([expect.stringMatching(/^Whose move it is goes by .*1 at odds with its own step: things\[1\]: who: me, and its step that is on says wait\)\. Put that right/)]);
+  expect(x.told).toEqual([expect.stringMatching(/^Whose move it is goes by .*1 at odds with its own step: things\[1\]: who: me, and its next step says wait\)\. Put that right/)]);
   expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l))).toEqual([]);
 });
 

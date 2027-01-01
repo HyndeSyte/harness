@@ -121,7 +121,7 @@ const CAINS = { who: "cain", whom: null } as const; // a thing that waits on nob
 // The mark over words the act leaves as true as they were: his own with ours around them, or a step with another `who`.
 const marked = (t: Thing): ActSet => (markFits(t) ? { shows: t.shows } : {});
 // The track of a thing that goes to Cain with `next`. Where its step would still say it is another's (whoOf), it is his too.
-const given = (t: Thing, next = t.next): ActSet => (whoOf({ ...t, who: "cain", next }) === "cain" ? {} : { steps: t.steps!.map((x) => (x.s === "now" ? { ...x, who: "cain" } : x)) });
+const given = (t: Thing, next = t.next): ActSet => (whoOf({ ...t, who: "cain", next, mine: undefined }) === "cain" ? {} : { steps: t.steps!.map((x) => (x.s === "now" ? { ...x, who: "cain" } : x)) });
 export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: string): { no: ActNo } | { set: ActSet } {
   if (a.act === "back") return t.end === undefined && t.back === undefined && t.when !== "later" && t.when !== "parked" ? { no: "open" } : { set: { end: null, ended: null, back: null, when: "now" } };
   if (t.end !== undefined) return { no: "ended" };
