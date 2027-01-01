@@ -65,9 +65,9 @@ const whole = (t: Thing, all: readonly Kept[], body: Life | null | undefined) =>
 const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
 
 /** One device's taps kept on under another's keys (ActKeep.give). Neither keeper here can send: each only reads and writes. */
-export const passOn = (ls: ActDeps["ls"], from: ActDeps["sender"], to: ActDeps["sender"]): Promise<() => void> => {
+export const passOn = (ls: ActDeps["ls"], from: ActDeps["sender"], to: ActDeps["sender"], must: boolean): Promise<(() => void) | null> => {
   const keep = (sender: ActDeps["sender"]) => new ActKeep({ ls, sender, inbox: () => null, post: async () => ({ ok: false, failure: "other" }), list: () => null, now: () => Date.now(), locks: webLocks() });
-  return keep(from).give(keep(to));
+  return keep(from).give(keep(to), must);
 };
 
 export function useActsLive(args: ActArgs): Acts {

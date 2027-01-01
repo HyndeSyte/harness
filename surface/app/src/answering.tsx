@@ -142,6 +142,7 @@ function moveFloor(ls: Storage | null, id: string) {
 const KEYS: Partial<Record<string, string>> = { Windows: "Windows Hello", Mac: "Touch ID" };
 const keyHere = (env: WebEnv) => KEYS[systemOf(env.ua, env.touchPoints)];
 const ELSEWHERE = (key?: string) => `That key wasn't made on this computer, so it isn't used here. Try again and ${key ? `choose ${key}, not your phone` : "save it on this computer, not on your phone"}.`;
+const NO_ROOM = "Your new key is ready, but this browser has no room to bring your waiting taps along. The old key stays in use until they are sent.";
 const NOT_ADDED = (why?: string | null) => `The new key wasn't added, so nothing changed.${why ? ` Home says: ${why.replace(/\.$/, "")}.` : ""}`;
 // The start of a device's id, or all of it when another's starts the same: what the card that removes one names it by
 // (home's link/core.ts deviceTag).
@@ -364,6 +365,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
   const [told, setTold] = useState<Move["told"]>(null);
+  const [noRoom, setNoRoom] = useState(false);
   const left = useCallback(() => (setTold(null), setMoveError(null)), []);
   // Offered only when the browser says an approval was answered from somewhere else: a failed one says nothing of where.
   // Nor does one by a key this browser no longer uses: the stored one is asked, since another tab may have changed it.
@@ -403,6 +405,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const why = word?.why;
   const late = !!next && enrolled && board?.enrolling?.id !== next.id && Date.parse(board!.madeAt) - Date.parse(next.made) >= ENROLL_TAKE_MS + ENROLL_OPEN_MS;
   const fate = !next ? null : listed ? "listed" : said || late ? "over" : removed ? "alone" : null;
+  const retry = noRoom ? board?.madeAt : null;
   useEffect(() => {
     if (!next || !fate) return;
     if (fate === "over") {
@@ -417,10 +420,13 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       return;
     }
     // His taps are kept under this device's own keys, so they go over first: once the new one is taken up, nothing opens them.
+    // With no room for one that waits, the old one goes on, and each new board tries again. Off his list it can send nothing more.
     const as = (d: StoredDevice | null) => d?.box && { id: d.id, key: d.pair.privateKey, box: d.box };
     const [from, to] = [as(deviceRef.current), as(next)];
-    const given = from && to && from.id !== to.id ? passOn(env.ls, from, to).catch(() => noop) : Promise.resolve(noop);
+    const given = from && to && from.id !== to.id ? passOn(env.ls, from, to, enrolled).catch(() => (enrolled ? null : noop)) : Promise.resolve(noop);
     void given.then(async (drop) => {
+      setNoRoom(!drop);
+      if (!drop) return;
       const d = await env.store.next?.take(next.id);
       if (!d) return;
       drop();
@@ -431,14 +437,14 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       flag(SEEN, fate === "listed" ? d.id : null);
       mark(null);
     }, noop);
-  }, [env, next, fate, said, why, flag, mark]);
+  }, [env, next, fate, said, why, flag, mark, enrolled, retry]);
   const old = row && devices?.find((d) => d.id === get(env.ls, OLD) && d.id !== row.id && d.label === row.label);
   const twice = old ? { line: `The key on this computer is in use now. Your list has ${old.label} more than once: this computer's old one is device ${tagOf(old.id, devices!)}. Ask Cain to remove it.`, again: false } : null;
-  const tell = next || offer === "offer" ? null : (told ?? twice);
+  const tell = next && noRoom ? { line: NO_ROOM, again: false } : next || offer === "offer" ? null : (told ?? twice);
   const move: Move | null =
     phase !== "ready" || !(next || tell || offer === "offer")
       ? null
-      : { step: next ? "waiting" : moving ? "busy" : "offer", code: next && stands === "yours" ? next.code : null, key, error: moveError, told: tell, go: goMove, no: () => mark("no"), left };
+      : { step: next ? "waiting" : moving ? "busy" : "offer", code: next && !noRoom && stands === "yours" ? next.code : null, key, error: moveError, told: tell, go: goMove, no: () => mark("no"), left };
 
   const startOver = useCallback(() => {
     if (deviceRef.current) {

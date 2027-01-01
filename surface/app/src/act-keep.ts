@@ -258,11 +258,15 @@ export class ActKeep {
 
   /** Every tap here goes on under the device that takes this one's place in this browser, each by the nonce home knows it by:
    *  what waits still goes, and what was done can still be undone. Gives back what takes this device's own copies away, for
-   *  when the other is in use: until then this one goes on with them. */
-  give = (to: ActKeep): Promise<() => void> =>
+   *  when the other is in use: until then this one goes on with them. With `must`, null when one that waits found no room:
+   *  then nothing has gone over, and this one is to stay in use. */
+  give = (to: ActKeep, must: boolean): Promise<(() => void) | null> =>
     this.locked(async (all) => {
       const over: Kept[] = [];
-      for (const r of all) if (await to.write(r.state === "waiting" ? { ...r, act: await to.again(r.act, this.d.now()) } : r).catch(() => false)) over.push(r);
+      for (const r of [...all].sort((a, b) => Number(b.state === "waiting") - Number(a.state === "waiting"))) {
+        if (await to.write(r.state === "waiting" ? { ...r, act: await to.again(r.act, this.d.now()) } : r).catch(() => false)) over.push(r);
+        else if (must && r.state === "waiting") return over.forEach((o) => to.drop(o)), null;
+      }
       return () => over.forEach((r) => this.drop(r));
     });
 

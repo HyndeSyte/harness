@@ -849,6 +849,35 @@ describe("the real provider", () => {
     expect([then.list().map((r) => r.thing.t), was.list()]).toEqual([["Mend the gate"], []]);
   });
 
+  test.each([["still on his list", true], ["off his list", false]])("no room for a waiting tap under the new key, the old one %s", async (_, both) => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    x.first.box = await makeBoxPair();
+    const page = (d: StoredDevice) => new ActKeep({ ls: x.ls, sender: { id: d.id, key: d.pair.privateKey, box: d.box! }, inbox: () => null, post: async () => ({ ok: false, failure: "offline" }), list: () => null, now: () => Date.now() });
+    const thing = (k: string, t: string) => ({ k: k.repeat(22), t, a: "farm", who: "me", when: "week" }) as never;
+    const old = page(x.first);
+    expect([await old.tap({ act: "done" }, thing("a", "Mend the gate")), await old.tap({ act: "done" }, thing("b", "Paint the door"))]).toEqual(["kept", "kept"]);
+    await x.go();
+    const next = x.kept.next!, set = x.ls.setItem;
+    const theirs = () => Array.from({ length: x.ls.length }, (_, i) => x.ls.key(i)!).filter((n) => n.startsWith("cain-act:") && n.includes(next.id));
+    // Room for one of the two.
+    x.ls.setItem = (k, v) => {
+      if (k.includes(next.id) && theirs().length && !theirs().includes(k)) throw new Error("full");
+      set(k, v);
+    };
+    const list = listing(...(both ? [x.first.id] : []), next.id);
+    await x.show(list);
+    await waitFor(() => expect(both ? x.has("answer-move-line") && text("answer-move-line") : x.kept.this).toEqual(both ? expect.stringContaining("The old key stays in use until they are sent.") : next));
+    if (!both) return;
+    await old.look();
+    expect([x.kept.this, theirs(), old.list().length, x.has("answer-move-code")]).toEqual([x.first, [], 2, false]);
+    x.ls.setItem = set;
+    await x.show({ ...list, madeAt: new Date(now.getTime() + 60_000).toISOString() });
+    await waitFor(() => expect(x.kept.this).toBe(next));
+    const then = page(next);
+    await Promise.all([then.look(), old.look()]);
+    expect([then.list().length, old.list().length, text("answer-move-line").includes("The old key stays")]).toEqual([2, 0, false]);
+  });
+
   test("the old one taken off his list while the new one waits: the new one goes on alone", async () => {
     const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
     await x.go();
