@@ -2,17 +2,17 @@ import { notifyManager, type QueryClient } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
 
 // Waits until the page has finished what it started, however slow the machine is, never a guessed number of
-// milliseconds or turns: no fetch under way, no WebCrypto call without its answer, and nothing that came still on its
+// milliseconds or turns: no fetch under way, no WebCrypto call or stand-in database (idb.ts) without its answer, and nothing that came still on its
 // way to the page. It looks again after each act, since the effects that open a parcel only start once act has drawn
 // what came. A page that never finishes is said as that, with act closed again, so the tests after it still tell the
 // truth. Its clock is not Date, which some tests move.
 let open = 0;
 let begun = 0;
-const start = () => {
+export const start = () => {
   begun++;
   open++;
 };
-const done = () => void open--;
+export const done = () => void open--;
 export function countCrypto(): void {
   const s = globalThis.crypto.subtle;
   for (const k of ["decrypt", "deriveBits", "deriveKey", "digest", "encrypt", "exportKey", "generateKey", "importKey", "sign", "verify"] as const) {

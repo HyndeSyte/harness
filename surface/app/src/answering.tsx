@@ -38,7 +38,7 @@ import {
 } from "./answers";
 import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, Unread, useNow } from "./data";
-import { clearDevice, dropCalendar, getOptions, keepCalendar, loadDevice, nextStore, saveDevice, setUp as setUpDevice, SetUpError, whereIs, withBox, type StoredDevice } from "./device";
+import { deviceStore, getOptions, setUp as setUpDevice, SetUpError, whereIs, type keepCalendar, type nextStore, type StoredDevice } from "./device";
 import { HouseContext, useHouseLive } from "./house-live";
 import { LifeContext, useLifeLive } from "./life-live";
 import { prove, type Holder } from "./lock";
@@ -159,8 +159,9 @@ export interface WebEnv {
   // addBox: device.ts withBox (none: no box key, as when it can't be made), the box key added in one transaction (null when it couldn't be made or kept).
   store: {
     load: () => Promise<StoredDevice | null>;
-    save: (d: StoredDevice) => Promise<void>;
-    clear: () => Promise<void>;
+    // Both leave another tab's device as it is (device.ts saveDevice, clearDevice). save says which one is kept (none said: d).
+    save: (d: StoredDevice, from: string | null) => Promise<StoredDevice | null | void>;
+    clear: (id: string | null, back?: StoredDevice | null) => Promise<void>;
     addBox?: (d: StoredDevice) => Promise<StoredDevice | null>;
     // The calendar's sealed parcel where a service worker can read it (device.ts keepCalendar, dropCalendar).
     keep?: (c: Parameters<typeof keepCalendar>[1]) => Promise<unknown>;
@@ -185,10 +186,8 @@ function webEnv(): WebEnv | null {
     try {
       ls = w.localStorage;
     } catch {}
-    const idb = indexedDB;
-    const store = { load: () => loadDevice(idb), save: (d: StoredDevice) => saveDevice(idb, d), clear: () => clearDevice(idb), addBox: (d: StoredDevice) => withBox(idb, d), keep: (c: Parameters<typeof keepCalendar>[1]) => keepCalendar(idb, c), drop: (but?: string) => dropCalendar(idb, but), next: nextStore(idb) };
     const builtIn = async () => (await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable?.()) === true;
-    return { credentials: navigator.credentials, store, builtIn, ua: nav.userAgent, touchPoints: nav.maxTouchPoints ?? 0, standalone, ls };
+    return { credentials: navigator.credentials, store: deviceStore(indexedDB), builtIn, ua: nav.userAgent, touchPoints: nav.maxTouchPoints ?? 0, standalone, ls };
   } catch {
     return null;
   }
@@ -336,9 +335,9 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     // Set-up asks for the passkey first thing, inside this tap (device.ts setUp).
     const { store } = env;
     const before = deviceRef.current;
-    setUpDevice({ credentials: env.credentials, ua: env.ua, touchPoints: env.touchPoints, standalone: env.standalone, keep: async (d) => (await store.save(d), d), drop: () => (before ? store.save(before) : store.clear()) })
+    setUpDevice({ credentials: env.credentials, ua: env.ua, touchPoints: env.touchPoints, standalone: env.standalone, keep: async (d) => (await store.save(d, before?.id ?? null)) ?? d, drop: (id) => store.clear(id, before) })
       .then((d) => {
-        if (!d.enroll) setSent(d.id);
+        setSent(d.enroll ? get(env.ls, SENT) : d.id); // another tab's may have gone already
         flag(HAD, d.id);
         flag(SEEN, null);
         mark(null);
@@ -378,7 +377,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     const { add, drop } = env.store.next!;
     setUpDevice({ credentials: env.credentials, ua: env.ua, touchPoints: env.touchPoints, standalone: env.standalone, keep: add, drop })
       .then((d) => {
-        if (!d.enroll) setSent(d.id);
+        setSent(d.enroll ? get(env.ls, SENT) : d.id);
         setNext(d);
         mark("sent");
       })
@@ -429,7 +428,8 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       : { step: next ? "waiting" : moving ? "busy" : "offer", code: next && stands === "yours" ? next.code : null, key, error: moveError, told: tell, go: goMove, no: () => mark("no"), left };
 
   const startOver = useCallback(() => {
-    if (deviceRef.current) forgetFloors(env.ls, deviceRef.current.id);
+    const id = deviceRef.current?.id ?? null;
+    if (id) forgetFloors(env.ls, id);
     put(env.ls, OLD_FLOOR, null);
     put(env.ls, OLD, null);
     forgetSeen(env.ls);
@@ -441,7 +441,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     setOwnSeen(null);
     flag(HAD, null);
     flag(SEEN, null);
-    void env.store.clear();
+    void env.store.clear(id);
   }, [env, flag, mark, left]);
 
   const choose = useCallback(
