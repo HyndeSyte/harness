@@ -197,16 +197,19 @@ function thingProblem(t: unknown, last: string): string | null {
   const c = t.choice === undefined ? null : choiceProblem(t.choice as Record<string, unknown>);
   return c ? `choice.${c}` : stepsProblem(t.steps, last) ?? markProblem(knownThing(t), THING.shows);
 }
-// Signs that belong to a number stay: one between two figures (1.5, 4,000, 10:30), a percent, and a minus.
+// Signs that belong to a number stay: one between two figures (1.5, 4,000, 10:30), a percent, a minus, and the point a number begins with (.5).
 const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/\p{P}/gu, (c, at: number, all: string) => {
-  const figure = (x = "") => /\d/.test(x), before = all[at - 1], ofNumber = figure(all[at + 1]) && (figure(before) || (c === "-" && !before?.trim()));
+  const before = all[at - 1] ?? " ", ofNumber = /^\.?\d/.test(all.slice(at + 1)) && (/\d/.test(before) || (c === "-" && !before.trim()) || (c === "." && !/[\p{L}.]/u.test(before)));
   return ofNumber || /[%\u2030]/.test(c) ? c : /['\u2018\u2019]/.test(c) ? "" : " ";
 }).replace(/\s+/g, " ").trim();
 /** Whether two lines say the same, word for word: only case, and punctuation that is no part of a number, may differ. Two with no word don't. */
 export const saysSame = (a: string | undefined, b: string | undefined): boolean => bare(a) !== "" && bare(a) === bare(b);
 const stepOn = (t: Pick<Thing, "steps" | "end">) => (t.end === undefined && Array.isArray(t.steps) ? t.steps.find((s) => s?.s === "now") : undefined);
-// A next step that is one of those already done is an old one, and says nothing of whose move it is.
-const oldNext = (t: Pick<Thing, "next" | "steps" | "end">) => { const on = stepOn(t); return on !== undefined && !saysSame(t.next, on.t) && t.steps!.some((s) => s.s === "done" && saysSame(t.next, s.t)); };
+// A next step that is one of those already done, and none still to do, is an old one, and says nothing of whose move it is.
+function oldNext(t: Pick<Thing, "next" | "steps" | "end">): boolean {
+  const same = t.end === undefined && Array.isArray(t.steps) ? t.steps.filter((s) => saysSame(t.next, s?.t)) : [];
+  return same.length > 0 && same.every((s) => s.s === "done");
+}
 /** Whose move a thing is. The step that is on says so, unless the thing's next step is another one, still to do: then the thing does. */
 export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end">): Thing["who"] {
   const on = stepOn(t);
@@ -323,8 +326,8 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
 }
 const addMore = (more: number, n: number) => (Number.isSafeInteger(more) && more >= 0 ? Math.min(LIFE_MORE_MAX, more + n) : more);
 
-// What stays home first when the list is too long: the tracks' notes, then whole tracks, then things, each from the least
-// pressing up. Of more things than a list may hold, the least pressing go before any of that. Least pressing is what has ended, the oldest first, then by when it is for, the farthest
+// What stays home first when the list is too long: the tracks' notes, then the things that have ended, then whole tracks, then
+// things, each from the least pressing up. Of more things than a list may hold, the least pressing go before any of that. Least pressing is what has ended, the oldest first, then by when it is for, the farthest
 // first, and at one `when` those with no last day before those with one.
 const LEAST = ["parked", "none", "later", "month", "week", "now"];
 const press = (t: Thing) => (t.ended ? `0 ${t.ended}` : `1 ${LEAST.indexOf(t.when)} ${t.by ? 99_999_999 - Number(t.by.replaceAll("-", "")) : "0"}`);
@@ -335,14 +338,10 @@ export function fitLife(d: Life): Life {
   const fits = () => size + String(addMore(d.more, gone)).length - String(d.more).length <= LIFE_BYTES_MAX; // the count itself grows
   const put = (i: number, t?: Thing) => { size += bytes(t) - bytes(things[i]); things[i] = t; if (!t) gone++; };
   for (const i of byLeast.slice(0, Math.max(0, things.length - THINGS_MAX))) put(i);
-  for (const n of [0, 1]) for (const i of byLeast) {
+  const less = (n: number) => (i: number) => { const t = lighter(d.things[i]!)[n]; if (t) put(i, t); };
+  for (const drop of [less(0), (i: number) => { if (d.things[i]!.end) put(i); }, less(1), (i: number) => put(i)]) for (const i of byLeast) {
     if (fits()) break;
-    const less = lighter(d.things[i]!)[n];
-    if (less && things[i]) put(i, less);
-  }
-  for (const i of byLeast) {
-    if (fits()) break;
-    if (things[i]) put(i);
+    if (things[i]) drop(i);
   }
   return things.some((t, i) => t !== d.things[i]) ? { ...d, things: things.filter((t) => t !== undefined), more: addMore(d.more, gone) } : d;
 }

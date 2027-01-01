@@ -129,7 +129,14 @@ describe("his things", () => {
       expect(got("wait", { who: "wait", whom: "the maker" })).toEqual(["wait", "the maker", undefined, [`things[0]: ${old}`]]);
       for (const next of ["They build it", "Ask two builders again"]) expect(got("wait", { who: "me" }, next)).toEqual(["me", undefined, next, []]);   // another one, still to do
       expect(whoOf({ who: "me", next: "Ask two builders", steps: on("wait") })).toBe("wait");
-      expect(whoOf({ who: "me", next: "Ask two builders", steps: on("wait").slice(0, 2) })).toBe("me");
+      const ends = on("wait").slice(0, 2);
+      expect(whoOf({ who: "me", next: "Ask two builders", steps: ends })).toBe("me");
+      const all = track().map(({ on: _, ...s }) => ({ ...s, s: "done" as const })), last = (next: string, steps: unknown = all) => { const { list, left, odd } = cleanLife(put(steps, { who: "me", next })); expect(left).toEqual([]); return [list.things[0]!.who, list.things[0]!.next, odd]; };
+      expect(last("ask two builders.")).toEqual(["me", undefined, [`things[0]: ${old}`]]);   // every step done
+      expect(last("End it with them")).toEqual(["me", "End it with them", []]);
+      const twice = [...on("wait"), { t: "Ask two builders", s: "later" as const }];   // once more, and that time is still to come
+      expect(last("ask two builders.", twice)).toEqual(["me", "ask two builders.", []]);
+      expect(whoOf({ who: "me", next: "Ask two builders", steps: twice })).toBe("me");
     });
     test("the step that is on is his, with nothing written next: next takes that step's words, and only then", () => {
       const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
@@ -300,7 +307,7 @@ describe("the size", () => {
     expect(out.more).toBe(300 - out.things.length);
     expect(lifeProblem({ ...out, things: [...out.things, long(999)] })).toStartWith("things: over");
   });
-  test("tracks go before any thing: their notes first, then whole ones, each from the least pressing up, and no more than it takes", () => {
+  test("the tracks' notes go first, then what has ended, then whole tracks, then the rest, each from the least pressing up, and no more than it takes", () => {
     const Z = "\u{1F993}", kinds: Partial<Thing>[] = [{ when: "now", by: "2027-01-08" }, { when: "week" }, { when: "month" }, { when: "parked" }, { when: "now", end: "done", ended: "2027-01-02" }], least = [4, 3, 2, 1, 0];
     const steps: Step[] = [..."ddnllll"].map((c) => ({ t: Z.repeat(20), s: ({ d: "done", n: "now", l: "later" } as const)[c as "d"], note: Z.repeat(30) }));
     const size = (d: Life) => sealed.bodyBytes(d).length, tracks = (n: number) => kinds.map((o, i) => thing({ k: key(n + i), by: undefined, guess: undefined, ...o, steps }));
@@ -313,13 +320,13 @@ describe("the size", () => {
       expect([size(d), d.things.length < THINGS_MAX]).toEqual([to, true]);
       return d;
     };
-    const how = (d: Life) => { const out = fitLife(d); expect([lifeProblem(out), out.more, out.things.length]).toEqual([null, 0, d.things.length]); return out.things.slice(0, 5).map((t) => (!t.steps ? "none" : t.steps.some((s) => s.note) ? "whole" : "bare")); };
+    const how = (d: Life) => { const out = fitLife(d); expect([lifeProblem(out), out.things.length]).toEqual([null, d.things.length - out.more]); return [out.more, ...d.things.slice(0, 5).map((x) => out.things.find((t) => t.k === x.k)).map((t) => (!t ? "gone" : !t.steps ? "none" : t.steps.some((s) => s.note) ? "whole" : "bare"))]; };
     const [notes, rest] = [size(life({ things: tracks(0) })) - size(life({ things: tracks(0).map((t) => lighter(t)[0]!) })), size(life({ things: tracks(0).map((t) => lighter(t)[0]!) })) - size(life({ things: tracks(0).map((t) => lighter(t)[1]!) }))].map((n) => n! / 5) as [number, number];
-    const want = (bare: number, none: number) => kinds.map((_, i) => (least.indexOf(i) < none ? "none" : least.indexOf(i) < bare ? "bare" : "whole"));
-    expect(how(fill(0))).toEqual(want(0, 0));
-    for (const [over, bare, none] of [[1, 1, 0], [notes, 1, 0], [notes + 1, 2, 0], [5 * notes, 5, 0], [5 * notes + 1, 5, 1], [5 * notes + rest + 1, 5, 2], [5 * (notes + rest), 5, 5]] as const) expect(how(fill(-over))).toEqual(want(bare, none));
-    const past = fitLife(fill(-5 * (notes + rest) - 1));   // then a thing: the one that has ended
-    expect([past.more, past.things.slice(0, 4).map((t) => [t.k, t.steps])]).toEqual([1, [0, 1, 2, 3].map((i) => [key(i), undefined])]);
+    const lean = tracks(0).map((t) => lighter(t)[0]!), ended = size(life({ things: lean })) - size(life({ things: lean.slice(0, 4) })), all = 5 * notes + ended;
+    const want = (bare: number, none: number, gone: number) => [gone, ...kinds.map((_, i) => (least.indexOf(i) < gone ? "gone" : least.indexOf(i) < none ? "none" : least.indexOf(i) < bare ? "bare" : "whole"))];
+    expect(how(fill(0))).toEqual(want(0, 0, 0));
+    // The one that has ended goes before the track of any that hasn't.
+    for (const [over, bare, none, gone] of [[1, 1, 0, 0], [notes, 1, 0, 0], [notes + 1, 2, 0, 0], [5 * notes, 5, 0, 0], [5 * notes + 1, 5, 0, 1], [all, 5, 0, 1], [all + 1, 5, 2, 1], [all + rest + 1, 5, 3, 1], [all + 4 * rest, 5, 5, 1], [all + 4 * rest + 1, 5, 5, 2]] as const) expect(how(fill(-over))).toEqual(want(bare, none, gone));
     const many = life({ duties: [], things: [...tracks(0), ...Array.from({ length: THINGS_MAX - 4 }, (_, i): Thing => ({ k: key(100 + i), t: "zebra", a: "home", who: "me", when: "now", by: "2027-01-07" }))] }), out = fitLife(many);
     expect([out.things.length, out.things.slice(0, 4)]).toEqual([THINGS_MAX, many.things.slice(0, 4)]);   // one too many costs no track
   });
