@@ -832,6 +832,62 @@ describe("one file for each tap", () => {
     await again(t); t.keep(); await again(t); await again(t);
   };
   const once = (t: Home) => t.text(P).split("his tap on his site").length - 1;
+  // His page signs the same tap again, in a new message.
+  const resent = async (t: Home, d: Dev, act: SignedAct) => t.send(d, (await forged(d, { ...act.t, at: new Date(t.h.now).toISOString() })).sealAct);
+  for (const [what, call] of [["read", "readFileSync"], ["saved", "openSync"]] as const) test(`one tap's file can't be ${what} for good: what he taps behind it goes in, an hour on the queue is empty, and once it can be, so does that one, once`, async () => {
+    const t = await home(), d = await t.pin(), act = await t.sign(d, { act: "done" }, "P11");
+    if (what === "read") { t.h.keeper = false; await t.send(d, act); await t.tick(); t.h.keeper = true; }
+    errs(call, (p) => p.includes(act.t.nonce) && p.includes(t.dir), "EIO");
+    await t.send(d, act);
+    expect((await t.tap(d, { act: "gone" }, "L001")).said).toBe("applied");
+    for (let i = 0; i < 11; i++) await again(t);
+    expect([t.h.entries.length, t.h.alarms.length > 0]).toEqual([0, true]);
+    await resent(t, d, act);
+    await again(t);
+    expect(t.h.entries.length).toBe(0);
+    mended();
+    const n = await resent(t, d, act);
+    await t.tick(); await again(t);
+    expect([t.said(n), t.thing("P11").end, once(t)]).toEqual(["applied", "done", 1]);
+  }, 300_000);
+  test("the save of his tap fails once and its undo comes right behind: both go in, in order, and the thing is as it was", async () => {
+    const t = await home(), d = await t.pin(), act = await t.sign(d, { act: "done" }, "P11"), was = t.thing("P11"), a = await t.send(d, act);
+    const u = await t.send(d, await t.sign(d, { act: "undo", undoes: act.t.nonce }, "P11"));
+    errs("openSync", (p) => p.includes(act.t.nonce));
+    await t.tick();
+    expect([t.said(a), t.said(u), t.h.entries.length]).toEqual([null, null, 2]);
+    mended();
+    await t.tick(); await again(t);
+    expect([t.said(a), t.said(u), t.thing("P11")]).toEqual(["applied", "applied", was]);
+  }, 300_000);
+  for (const call of ["fsyncSync", "renameSync"] as const) test(`what he tapped can't be filed (${call}): nothing of it stays in the folder, and it goes in once it can`, async () => {
+    const t = await home(), d = await t.pin(), act = await t.sign(d, { act: "done" }, "P11");
+    await t.tap(d, { act: "gone" }, "L001");           // the folder is there
+    const real = REAL_FS[call] as (...x: unknown[]) => unknown, opened = new Map<unknown, string>();
+    mock.module("node:fs", () => ({ ...REAL_FS, openSync: (...x: any[]) => { const fd = (REAL_FS.openSync as any)(...x); opened.set(fd, String(x[0])); return fd; },
+      [call]: (...x: unknown[]) => { if (/[\\/]\.site-/.test(opened.get(x[0]) ?? String(x[0]))) throw full(); return real(...x); } }));
+    const n = await t.send(d, act);
+    await t.tick(); await again(t);
+    expect([t.said(n), readdirSync(t.box).filter((x) => x.startsWith(".site-"))]).toEqual([null, []]);
+    mended();
+    await again(t); t.keep(); await again(t);         // filed again; then it is the keeper's turn
+    expect([t.said(n), once(t)]).toEqual(["applied", 1]);
+  }, 300_000);
+  // The messages it came in were in that file alone. His page sends a tap again an hour after home took it with no word
+  // (surface/app act-keep.ts), and then it is told.
+  test("its file is emptied after it was filed: it went in once, and his page's next copy is told so", async () => {
+    const t = await home(), d = await t.pin(), act = await t.sign(d, { act: "done" }, "P11"), n = await t.send(d, act);
+    t.h.keeper = false;
+    await t.tick();
+    writeFileSync(t.own(act.t.nonce), "");
+    t.h.keeper = true;
+    t.keep(); await again(t); await again(t);
+    expect([t.said(n), t.thing("P11").end, t.kept()[act.t.nonce].end]).toEqual([null, "done", "applied"]);
+    t.h.now += 60 * MIN;
+    const m = await resent(t, d, act);
+    await t.tick();
+    expect([t.said(m), once(t), t.h.entries.length]).toEqual(["applied", 1, 0]);
+  }, 300_000);
   for (const order of ORDERS) {
     test(`a disk nearly full for an hour, ${order}: his tap is never let go, and goes in when his device signs it again`, async () => {
       const t = await home(), d = await t.pin(), act = await t.sign(d, { act: "done" }, "P11"), n = await t.send(d, act);

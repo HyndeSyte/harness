@@ -349,7 +349,9 @@ export class SiteActs {
   private file(file: string, body: string): void {
     mkdirSync(this.d.queue, { recursive: true, mode: 0o700 });
     const tmp = join(this.d.queue, `.site-${randomBytes(8).toString("hex")}`), fd = openSync(tmp, "wx", 0o600);
-    try { writeFileSync(fd, body); fsyncSync(fd); } finally { closeSync(fd); }
-    renameSync(tmp, file);
+    try {
+      try { writeFileSync(fd, body); fsyncSync(fd); } finally { closeSync(fd); }
+      renameSync(tmp, file);
+    } catch (e) { try { unlinkSync(tmp); } catch { /* what failed first is told */ } throw e; }
   }
 }
