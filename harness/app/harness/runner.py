@@ -346,12 +346,22 @@ class Runner:
             return
         if cc.refuse(job, receipt, params):
             return
-        from .calendar_change import scope_guard
+        from .calendar_change import SERIES_FROM, scope_guard, series_signal
         his = self.ledger.job_text(job["id"]).split(NOTE_HEAD, 1)[0]
         run, decide, notes = scope_guard(params["changes"], his)
-        if notes:
+        # 0.29.19: a series end his words didn't make reach past the day is a removal of that one day, but still of a
+        # day of the series: kept for the read that finds it (calendar_change._settle_of, _resolve's series_only).
+        # Fix round: only when his own words signal a series or its end (series_signal); else which event is asked.
+        cut = [[c["calendar"], c["title"], c["dates"]] for c in params["changes"]
+               if c["op"] == "end_series" and c not in run and series_signal(c, his)]
+        if notes or cut or self.ledger.get_meta(f"{SERIES_FROM}{job['id']}") is not None:
             with self.ledger.tx() as db:
-                self.ledger.set_meta(f"job_scope_note:{job['id']}", json.dumps(notes), db)
+                if notes:
+                    self.ledger.set_meta(f"job_scope_note:{job['id']}", json.dumps(notes), db)
+                if cut:
+                    self.ledger.set_meta(f"{SERIES_FROM}{job['id']}", json.dumps(cut), db)
+                else:
+                    db.execute("DELETE FROM meta WHERE key=?", (f"{SERIES_FROM}{job['id']}",))
         loose_labels = None
         if run:
             seen = cc.preview(job, receipt, {"changes": run})
@@ -374,6 +384,10 @@ class Runner:
         site = site_change.typed_on_site(self.ledger, job["id"])
         if site and run:
             # Typed on his site: the words prove nothing, so every change waits for his tap.
+            decide, run = run + decide, []
+        held = list(seen.held) if run and seen is not None and not receipt.get("tapped") else []
+        if held:
+            # 0.29.19: a series end narrowed by an id in Cain's note, not in his own reply: his tap, on the card.
             decide, run = run + decide, []
         if not run and not decide:
             cc.refuse_in_words(job, receipt, "there was nothing left to change")
@@ -408,7 +422,7 @@ class Runner:
             sub = {"changes": changes}
             if len(cards) > 1:
                 loose_labels = ("Add anyway", "Leave it") if shown is not None and shown.loose else None
-            why = (match_why if match_why else
+            why = (match_why if match_why else held[0] if held else
                    "an event like it is already at that time, so it's your choice whether to add a second one."
                    if loose_labels else
                    "you typed this on your site, so it waits for your tap on the exact change." if site else
