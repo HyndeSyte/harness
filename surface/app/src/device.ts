@@ -92,7 +92,7 @@ export async function loadDevice(idb: IDBFactory): Promise<StoredDevice | null> 
 
 // Kept in place of `from`, the device this tab knows of (null: none), and says which one is kept: another that is stored
 // by now is another tab's set-up, and stays.
-export const saveDevice = (idb: IDBFactory, d: StoredDevice, from: string | null) =>
+export const saveDevice = (idb: IDBFactory, d: StoredDevice, from: string | null = null) =>
   changeAt(idb, KEY, (cur, s, done) => (cur && cur.id !== from ? done(cur) : (done(d), s.put(d, KEY))));
 
 // This device's record as it stands after `to` had its say: read, changed and written in one transaction, so another
