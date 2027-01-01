@@ -39,10 +39,11 @@ async function make() {
     words: new Map<string, string[]>() };   // words: every end his site was ever told, by nonce
   // Discord, as his DM has it: the same nonce again within ENFORCED_MS is the message already there, and after that a new
   // one. `how` says how each asking goes, the last one on and on: taken, taken with its reply lost, or a plain no.
-  const sent: { n: string; at: number; p: any }[] = [], dm = { how: ["ok"] as ("ok" | "lost" | "no")[] };
+  const sent: { n: string; at: number; p: any }[] = [], dm = { how: ["ok"] as ("ok" | "lost" | "no")[], wait: async () => {} };   // wait: what else home does before Discord replies
   const posts = () => sent;
   const siteTalk = async (text: string, n: string) => {
     const how = dm.how.length > 1 ? dm.how.shift()! : dm.how[0];
+    await dm.wait();
     if (how === "no") throw new Error("discord 403: Missing Access");
     let x = sent.find((y) => y.n === n && r.t.now - y.at < ENFORCED_MS);
     if (!x) sent.push(x = { n, at: r.t.now, p: await r.link.siteTalk(text, n) });
@@ -287,16 +288,19 @@ describe("what a failed write leaves", () => {
     await t.round(1000);
     expect([t.w.entries.length, t.word(a.nonce)?.state, answered(t, card)]).toEqual([0, "applied", true]);
   });
-  test("an hour behind files that can't be read at the start of a poll isn't an hour of failed writes either", async () => {
-    const t = await make(), d = await device(), card = await t.ask(), real = (t.site as any).settle, readable = t.store.readable;
+  for (const [what, set] of [
+    ["files that can't be read at the start of a poll", (t, off) => { t.store.readable = off ? () => { throw new Unread("site.json can't be read"); } : SiteStore.prototype.readable; }],
+    ["a queue that can't be fetched", (t, off) => { t.w.down = off; }],
+  ] as [string, (t: T, off: boolean) => void][]) test(`an hour behind ${what} isn't an hour of failed writes either`, async () => {
+    const t = await make(), d = await device(), card = await t.ask(), real = (t.site as any).settle;
     t.pin(d);
     const a = t.ans(d, card, { at: new Date(t.r.t.now + 65 * MIN).toISOString() });
     (t.site as any).settle = async () => { throw enospc(); };
     t.push(await t.plain(d, a));
     await t.round();
-    t.store.readable = () => { throw new Unread("site.json can't be read"); };
+    set(t, true);
     await t.round(61 * MIN);
-    t.store.readable = readable;
+    set(t, false);
     await t.round(1000);
     expect(t.w.entries.length).toBe(1);
     (t.site as any).settle = real;
@@ -316,6 +320,22 @@ describe("what a failed write leaves", () => {
     t.begin();
     for (const ms of [1000, 20 * MIN, 20 * MIN, 25 * MIN, 1000]) await t.round(ms);
     expect([t.word(m.message.nonce), t.posts().length, t.w.entries.length]).toEqual([undefined, 1, 0]);
+  });
+  test("a plain no, then a try Discord takes while home saves something else, then a stop: no word says it didn't go", async () => {
+    const t = await make(), d = await device();
+    t.pin(d);
+    const m = t.push(await t.message(d, "Call the plumber."));
+    t.dm.how = ["no", "ok", "no"];
+    await t.round();
+    expect([t.posts().length, Object.values(t.store.state().posting ?? {}).map((p) => p.no)]).toEqual([0, [true]]);
+    t.dm.wait = () => t.site.settled({ nonce: nonce(), card: "1", label: "Yes", state: "applied", why: null });
+    failing(t, "state", () => t.posts().length > 0);   // that it was posted isn't saved
+    await t.round(31_000);
+    t.begin();
+    t.dm.wait = async () => {};
+    t.h.fails = () => false;
+    for (let i = 0; i < 12; i++) await t.round(20 * MIN);
+    expect([t.word(m.message.nonce), t.posts().length, t.store.state().stuck]).toEqual([{ nonce: m.message.nonce, state: "expired", why: UNSURE }, 1, {}] as any);
   });
   test("a step saved later brings the ones before it that couldn't be: after a stop it isn't posted again", async () => {
     const t = await make(), d = await device();

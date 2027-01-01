@@ -11,8 +11,7 @@
 //   site-state.json  the queue's cursor, the last seq the Worker took an ack for, the nonces already seen (kept
 //                 NONCE_KEEP_MS), the one enrollment waiting, and what is still to be said on his site (says).
 // The one rule, for whatever he sends, since any write can fail and the entry then comes again: what is decided is saved
-// first, in one write; what is said or posted comes after it; and a retry reads what was decided and only finishes it,
-// never decides anew. The steps of each kind, in order:
+// first, in one write; what is said or posted comes after it; and a retry only finishes it. The steps, in order:
 //   a refusal   in one save: the nonce spent and the words for his site kept (end); then they are said (say).
 //   an answer   its nonce spent; pressed; how it went kept, and said; the quiet line under the card.
 //   a message   its posting marked; posted; each step after that on the mark (step); then the nonce spent and the mark
@@ -88,7 +87,7 @@ interface Pending { id: string; label: string; device_key: string; passkey: { id
 // gives back the message already made) without its clock check. Review round 1: any other envelope gets no such pass.
 // stuck (review round 1): the messages that couldn't be delivered, waiting apart so the queue goes on (SiteAnswers.park).
 type TalkEnvelope = { kind: "message"; message: Message; sig: string } | { kind: "box"; box: BoxNote; sig: string };
-interface Stuck { seq: number; env: TalkEnvelope; tries: number; first: number; next: number; why: string; settled?: true }   // settled: given up, whatever a stop leaves undone (giveUp)
+interface Stuck { seq: number; env: TalkEnvelope; tries: number; first: number; next: number; why: string; settled?: true }   // settled: given up (giveUp)
 // A reply of Cain's that couldn't be noted in the thread, kept and tried again (handOff).
 interface Reply { tool: string; ids: string[]; reply_to?: string }
 interface Handoff extends Reply { since: number }
@@ -130,12 +129,11 @@ export function writeSecret(path: string, text: string | Uint8Array): void {
   chmodSync(tmp, 0o600);
   renameSync(tmp, path);
 }
-// A file of the link's that is there and can't be read now. Nothing is saved over it: what needs it stops, and is tried again.
+// A file of the link's that is there and can't be read now: nothing is saved over it, and what needs it is tried again.
 export class Unread extends Error {}
 const HELD_MS = 3600_000;
 const LOST = "the list of his devices is lost: each has to be added again";
 const HIT = "home hit an error on it";
-// Its bytes; null only when there is none.
 function bytesAt(path: string): Buffer | null {
   try { return readFileSync(path); }
   catch (e) {
@@ -153,8 +151,8 @@ export const readsSeven = (h: string | null): boolean => readsVersion(h, 7);
 
 export class SiteStore {
   constructor(readonly dir: string, private log: (line: string) => void = (line) => console.log(line)) {}
-  // What a file holds, or null when there is none. One that reads but isn't what it should be is set aside as .bad, so
-  // the next save loses nothing; one that can't be read, or set aside, throws.
+  // What a file holds, or null when there is none. A damaged one is set aside as .bad; one
+  // that can't be read, or set aside, throws.
   private kept<T>(path: string, ok: (v: any) => boolean): T | null {
     const b = bytesAt(path), v = parsed(b);
     if (!b || ok(v)) return v as T | null;
@@ -196,7 +194,6 @@ export class SiteStore {
       return (this.keyCache = k);
     } catch { return null; }
   }
-  // Throws while any of the three can't be read.
   readable(): void { this.state(); this.site(); this.kept(this.devicesPath, Array.isArray); }
   devices(): Device[] { return (this.kept<Device[]>(this.devicesPath, Array.isArray) ?? []).filter((x) => isDeviceId(x?.id)); }
   // Damaged and set aside, with no device added since: who his devices are isn't known, so none is "not his".
@@ -828,6 +825,7 @@ export class SiteAnswers {
     let p: Posted;
     if (done) p = done;
     else {
+      this.d.store.did.delete(key);   // this try's mark is newer
       try { p = await this.d.link.siteTalk!(text, key); }
       catch (e) {
         this.failWhy = `his DM didn't take it (${String(e).slice(0, 80)})`;
@@ -960,7 +958,7 @@ export class SiteAnswers {
       // delivered, since the calendar App may act on it or have acted. Only the App's word, or TAP_KEEP_MS, ends it (handTap).
       if (tapWaits(st.posting?.[key])) { wait(); continue; }
       if (tries < TALK_TRIES_MAX || isPosted(st.posting?.[key]?.posted)) { wait(); continue; }
-      // Past its last try: settled for good. That is on disk before his site says it, so a start in between never delivers it.
+      // Settled for good on disk before his site says it, so a start in between never delivers it.
       this.log(`a message from his site couldn't be delivered after ${tries} tries (${this.failWhy.slice(0, 80)}); settled as not delivered`);
       giveUp();
     } catch (e) { this.log(`couldn't save how a waiting message went (${String(e).slice(0, 80)}); tried again at the next poll`); }
@@ -1299,7 +1297,7 @@ export class SiteAnswers {
         this.log(`his site ${eight ? "reads" : "no longer reads"} the overdue promises and what is put off: they ${eight ? "go up from now" : "stay home until it does"}`);
       }
       entries = (list as QueueEntry[]).filter((e) => e && Number.isSafeInteger(e.seq)).sort((x, y) => x.seq - y.seq);
-    } catch (e) { this.failed(String(e)); return 0; }
+    } catch (e) { this.front = null; this.failed(String(e)); return 0; }
     let n = 0;
     const far = this.d.now() + SEQ_AHEAD_MS;
     // While the list of his devices is lost, every entry stays in the queue and the poll counts as failed. Only a set-up is
@@ -1316,9 +1314,8 @@ export class SiteAnswers {
       let r: "done" | "retry";
       try { r = await this.settle(entry); }
       catch (e) {
-        // Not the entry's fault: it stays, the rest wait behind it, and the poll counts as failed, so the alarm follows.
-        // A write that failed (it has a code) is the same, but one that fails alone for an hour lets the others past.
-        // The hour is one of failed writes alone: a file that can't be read starts it again.
+        // Not the entry's fault: it stays, the rest wait behind it, and the poll counts as failed.
+        // A failed write (it has a code) is the same, but after an hour of nothing but those the others get past.
         if (e instanceof Unread) { this.front = null; this.failed(String(e)); return n; }
         if (this.front?.seq !== entry.seq) this.front = { seq: entry.seq, at: this.d.now() };
         if (/^E[A-Z0-9]+$/.test(String((e as { code?: unknown })?.code)) && this.d.now() - this.front.at < HELD_MS) { this.failed(String(e)); return n; }
