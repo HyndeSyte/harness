@@ -13,12 +13,12 @@ import { makeFixture } from "../src/dev/fixture";
 import { backLine, bindDay, bindLine, canWait, counted, firstNeeds, goodFor, holder, isAside, isHis, isPrivate, lanes, needs, onDay, pressing, turnLine, type One } from "../src/life";
 import type { MailOwed } from "../../shared/mail";
 import { gather, LOCKED } from "../src/needs-live";
-import { columns, asideOf } from "../src/part";
+import { asideOf, columns, partHead } from "../src/part";
 import { sorted } from "../src/owed";
 import { misfits } from "../src/plan";
 import { toBoard, type Board } from "../src/snapshot";
 import { hidden, isShut, risks } from "../src/sums";
-import { words } from "../src/time";
+import { word, words } from "../src/time";
 
 const WORLDS = 3000, MADE = "2027-03-10T12:00:00Z";
 const HURT = "Someone could get hurt";
@@ -118,6 +118,14 @@ test("the made-up lists are ones home could send, and hold every kind", () => {
   expect(kinds.filter(([, has]) => !has)).toEqual([]);
 });
 
+// Whose move a thing is, reckoned a second way: the words of the move that is on, and who is named beside those same words.
+const whose = (t: One): Thing["who"] => {
+  const on = t.end ? undefined : t.steps?.find((s) => s.s === "now"), old = on ? t.steps!.filter((s) => s.s === "done").map((s) => s.t) : [];
+  const move = [t.next, on?.t].find((m) => m && !old.includes(m));
+  if (on?.who && move === on.t) return on.who;
+  return t.who === "cain" && !t.end && t.mine && !move ? "me" : t.who;
+};
+
 test("law a: every page counts the same things as his, locked and open", () => {
   laws((w, bad) => {
     const { today } = w;
@@ -133,6 +141,14 @@ test("law a: every page counts the same things as his, locked and open", () => {
       if (`${ks(rows.flatMap((l) => l.his))}` !== `${his}`) bad("Load has another set", view, his);
       if (`${ks(things.filter((t) => pressing(t, today)))}` !== `${press}`) bad("another set presses", view, press);
       if (`${ks(things.filter((t) => turnLine(t, today) === "Your move"))}` !== `${his}`) bad("another set says Your move", view, his);
+      const other = things.filter((t) => holder(t) !== (t.told ? "cain" : whose(t)));
+      if (other.length) bad("whose move it is, reckoned another way", view, other);
+      // A part's own page and Load say the same of how many can wait, those that stand in a question of Cain's among them.
+      for (const l of rows.filter((l) => l.a !== "health")) {
+        const n = l.his.length, sub = partHead(l, today, g.joined).sub, can = canWait([l], today, g.joined)?.split(" more can wait")[0].toLowerCase() ?? null;
+        const needs = Array.from({ length: n }, (_, i) => i + 1).find((m) => new RegExp(`^${word(m)} needs? you now`, "i").test(sub));
+        if (needs ? can !== word(n - needs) : can !== null && can !== word(n)) bad("a part's page and Load say another rest", view, l.a, sub, can);
+      }
       // The count is its parts: each thing of his that presses, money and health as one each, and what Cain's board adds.
       const parts = loose.filter((t) => !isPrivate(t.a)).length + new Set(loose.filter((t) => isPrivate(t.a)).map((t) => t.a)).size + g.rows.length + g.more + g.old.length + letters;
       if (g.count !== parts) bad("the count isn't its parts", view, g.count, parts);

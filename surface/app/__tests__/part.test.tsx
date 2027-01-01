@@ -87,6 +87,16 @@ test("all eight have the page, and one with nothing of his opens on what Cain ha
   show("part", "nothing");
   expect(text("finding")).toBe("There is no part by that name");
 });
+test("a thing a question of Cain's stands for needs him now on its part's page, as Load never has it among what can wait", () => {
+  const row = mockBoard.items[0].id, waiting = mockBoard.waiting, two = (tied?: string) => [0, 1].map((n) => ({ k: `${n}`.repeat(22), t: `Look at ${n}`, a: "home" as const, who: "me" as const, when: "month" as const, ...(n === 0 && tied ? { row: tied } : {}) }));
+  mockBoard.waiting = [{ text: "May I book it?", link: "https://discord.com/channels/@me/1/900000000000000001", posted: mockBoard.madeAt, item: row }];
+  for (const [tied, sub] of [[undefined, "Nothing else is open here."], [row, "One needs you now."]] as const) {
+    show("part", "home", { body: { ...life, things: two(tied) } });
+    expect(text("finding-sub")).toBe(sub);
+    cleanup();
+  }
+  mockBoard.waiting = waiting;
+});
 test("a part with nothing at all says so, and with no list it claims nothing", () => {
   const [bare] = lanes([], [], today);
   expect(partHead(bare, today)).toEqual({ finding: "Family: nothing open is yours", sub: "Nothing is open here." });

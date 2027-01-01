@@ -15,6 +15,7 @@ import { AREA_NAMES, dangerLine, dutiesLine, firstFew, hurtsIn, lanes, thingLine
 import { useThings } from "../../life-now";
 import { isLocked, useLock } from "../../lock";
 import { useLook } from "../../look";
+import { useNeeds } from "../../needs-live";
 import { costLine, moneyOf, type Job, type Money } from "../../sums";
 import { asideOf, PART_NOTE, columns, columnsSpoken, isPart, partHead } from "../../part";
 
@@ -25,6 +26,7 @@ export default function Part() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const now = useNow();
   const { live, things } = useThings(true);
+  const { joined } = useNeeds();
   const lock = useLock();
   const unread = useAnswering().phase === "loading";
   const look = useLook();
@@ -32,7 +34,7 @@ export default function Part() {
     const day = todayAt(live.body ?? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, now);
     const moves = live.body?.moves;
     const lane = live.body && things ? isPart(id, lanes(things, live.body.duties, day)) : null;
-    const medical = lane && partHead(lane, day);
+    const medical = lane && partHead(lane, day, joined);
     return (
       <Page finding={AREA_NAMES.health} sub={moveSub(moves, day)} act={<MoveButtons band />} testID="part">
         {/* What is wrong with the list is wrong with his workouts too, locked or open. */}
@@ -64,7 +66,7 @@ export default function Part() {
   const today = todayAt(live.body, now);
   const lane = isPart(id, lanes(things, live.body.duties, today));
   if (!lane) return <Page finding="There is no part by that name" testID="part">{null}</Page>;
-  const head = partHead(lane, today);
+  const head = partHead(lane, today, joined);
   return (
     <Page finding={head.finding} sub={head.sub} testID="part">
       <OldList live={live} body={live.body} now={now} />

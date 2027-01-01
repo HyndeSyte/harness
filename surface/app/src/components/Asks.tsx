@@ -64,7 +64,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
     <View testID="asks">
       <AnswerBlock rows={live} results={board.answers} now={now} gapBelow clear={!first} setup={open || !total} locked={!open && !total} to="Set this device up once to answer here." />
       {shut && held ? <Say testID="locked-under">{held}</Say> : null}
-      {open ? null : <LockedAsks told named={older.every((i) => board.asks?.[i.id]) && (!!things || !!first)} rows={live} older={older.length} more={more} dm={board.dmLink} />}
+      {open ? null : <LockedAsks told part={!!mine.length} named={older.every((i) => board.asks?.[i.id]) && (!!things || !!first)} rows={live} older={older.length} more={more} dm={board.dmLink} />}
       {rows.map((w) => (
         <WaitCard key={w.link} under={under([w.item])} wait={w} now={now} results={board.answers} />
       ))}
