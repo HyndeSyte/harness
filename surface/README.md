@@ -1201,22 +1201,24 @@ before, and what is still missing. It shows and never pays, moves or changes any
 
 - Every number is the file's or a sum of the file's. What nobody has seen (`sure: "guess"`) says "about", is named as guessed and is
   drawn thin with a broken edge, the farm's too. What no paper shows is "The rest", never money left over.
-- The part is right or it is left out whole, since a sum with a line missing is wrong, and it takes only the room his things leave.
+- The part is right or it is left out whole, since a sum with a line missing is wrong (a coming charge is in no
+  such sum), and it takes only the room his things leave.
   Left out, Cain is told why, the list says `moneyOff` and the page and `/house` say it couldn't be used. Only the named fields leave home, so
   where a number was read does not.
-- A charge the file names says whose it is: `of` and its bill's name, or `own: true` when it is none of them, never both or neither.
-  One of a bill stands for the turn due within a week of it, before or after (`turnOf`), and takes that turn's place in Coming and
-  as the bill's next day; every other turn stays. So each turn is there once.
-- Of two bills of one amount, a charge is the nearer one's (`likelier`). So a charge is refused when another bill of its amount has a
-  turn within a week that is nearer than the named bill's (or on that very day, when the named bill is of another amount) and has no charge of
-  its own in the list. One said to be its own is refused when any bill has such a turn. A charge with its bill's own name is never
-  refused for another bill's amount, so that name, or the other bill's own charge, settles a right one that was refused.
-- The part is also refused when a charge names no bill, one it is more than a week from, one whose turn another charge has, or has
-  another bill's name; when one of its own has a bill's name or is a card's once a card is a bill, or stands there twice, to the cent;
-  when a bill's `next` is more than five days from its `day`; and when an amount is no whole cents.
-- What that can't catch: a charge as near to two bills of its amount and named for the wrong one; one named for the wrong bill, or as
-  its own, when its amount is no longer that of its bill; a wrong one where every turn near it has a charge; and one left out. The file
-  is trusted there.
+- A charge the file names in `coming` says whose it is, and nothing is worked out from a name, an amount or a near day. `of` is its
+  bill's exact name, and `turn` which time of that bill it pays: the day that one was due ("2027-01-14"), or the month ("2027-01") for
+  a bill with no known day. `own: true` is a charge that is no bill's. `part: true` stands on each of several that pay one turn together.
+- A charge takes its turn's place in Coming and as the bill's next day, on its own day, and every other turn is the bill itself. So
+  each turn is there once.
+- What it says is held against the bills (`unplaced` in `shared/money.ts`): the bill is there, and carries `holds` when the charge does;
+  the turn is a day that bill is due as the page counts it, the month's last day for one of day 29 to 31; the charge is within two
+  weeks of it; the turn has one charge, or parts that come to the bill; the name is no other bill's; and no name stands twice on one day.
+- A charge that fails is left out alone. Cain is told which row and what to write, and the page says how many can't be placed
+  (`unplaced` in what is sent). Of two that can't both be right neither is taken, so the order of the file says nothing. The bill then
+  stands as due: a bill is never shown as paid on a guess.
+- The whole part is refused when a bill's `next` is more than five days from its `day`, and when an amount is no whole cents.
+- What that can't catch: a charge called its own that pays a bill under another name (both show), a wrong bill that is due on the very
+  same day, a charge less than its bill and not marked as a part, and a charge left out. The file is trusted there.
 - A card that other bills are paid on is marked `holds`, on the bill and on its charge: it is listed on its day, and it is in no sum
   and no bar. Nothing can tell a card whose mark was forgotten.
 - A day that has passed is never coming. A monthly bill with only its `day` is counted on from it, and the page says how many bills

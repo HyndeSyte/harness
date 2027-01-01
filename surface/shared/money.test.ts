@@ -2,14 +2,14 @@
 // Made-up bills only.
 import { expect, test } from "bun:test";
 import { cleanLife, fitLife, type Life, LIFE_BYTES_MAX, lifeProblem, onlyKnownLife, openLife, LIFE, sealLife } from "./life";
-import { type Bill, type Coming, daysTo, type Money, moneyProblem, turnOf } from "./money";
+import { type Bill, type Coming, knownMoney, type Money, moneyProblem, unplaced } from "./money";
 import * as sealed from "./sealed";
 import { makeBoxPair, rawOf } from "./talk";
 
 const DEV = "0123456789abcdef", N = Date.parse("2027-01-07T14:06:00Z");
 const bill = (over: object = {}) => ({ t: "Zebra feed", amount: 40.25, per: "month", kind: "other", sure: "seen", seen: "2027-01-02", day: 9, next: "2027-01-09", farm: true, note: "Paid by card.", ...over });
 const debt = (over: object = {}) => ({ t: "Zebra barn loan", balance: 900, on: "2027-01-01", sure: "seen", rate: 4.5, pays: 100, ends: "2027-11", history: [{ on: "2026-12-01", balance: 1000 }, { on: "2027-01-01", balance: 900 }], ...over });
-const money = (over: object = {}): Money => ({ at: "2027-01-06", in: [{ t: "Zebra rides", amount: 500, per: "month", seen: "2026-12-31" }], bills: [bill(), bill({ t: "Zebra vet", per: "year", day: undefined, next: undefined, farm: undefined })], owed: [debt(), { t: "A quagga", balance: 0, on: "2027-01-01", sure: "guess" }], coming: [{ t: "The vet comes", amount: 40.25, on: "2027-02-01", of: "Zebra vet" }, { t: "Zebra card", amount: 75, on: "2027-01-20", own: true, holds: true }], missing: ["Nobody knows what hay costs."], ...over }) as Money;
+const money = (over: object = {}): Money => ({ at: "2027-01-06", in: [{ t: "Zebra rides", amount: 500, per: "month", seen: "2026-12-31" }], bills: [bill(), bill({ t: "Zebra vet", per: "year", day: undefined, next: undefined, farm: undefined })], owed: [debt(), { t: "A quagga", balance: 0, on: "2027-01-01", sure: "guess" }], coming: [{ t: "The vet comes", amount: 40.25, on: "2027-02-01", of: "Zebra vet", turn: "2027-02" }, { t: "Zebra card", amount: 75, on: "2027-01-20", own: true, holds: true }], missing: ["Nobody knows what hay costs."], ...over }) as Money;
 const life = (m?: unknown): Life => ({ v: 1, made: "2027-01-07T14:05:00Z", tz: "America/New_York", more: 0, duties: [], things: [{ k: "made-up-key-0000000001", t: "Fix the roof", a: "farm", who: "me", when: "week" }], ...(m === undefined ? {} : { money: m }) }) as Life;
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
 async function through(m: unknown, seal = (pi: CryptoKey, l: Life, boxes: Record<string, string>, left: (l: string[]) => void) => sealLife(pi, l, boxes, N, left)) {
@@ -41,17 +41,17 @@ test("a kind this page doesn't know is another bill, so the sum keeps it", async
   expect(got.money!.bills).toEqual([plain(bill({ kind: "other" }))] as never);
 });
 test("one thing wrong leaves the whole part out, by place and never by word, and his list stands", async () => {
-  const b = (o: object) => money({ bills: [bill(o)], coming: [] }), d = (o: object) => money({ owed: [debt(o)] }), c = (o: object) => money({ coming: [{ t: "Zebra", amount: 5, on: "2027-02-01", own: true, ...o }] });
+  const b = (o: object) => money({ bills: [bill(o)], coming: [] }), d = (o: object) => money({ owed: [debt(o)] });
   const bad: [string, unknown][] = [
     ["not what", "zebra"], ["at:", money({ at: "zebra" })], ["in: not", money({ in: undefined })], ["in[0]: per:", money({ in: [{ t: "Zebra", amount: 5, per: "zebra", seen: "2027-01-01" }] })],
-    ["bills: not", money({ bills: Array(121).fill(bill()) })], ["bills[0]: not", money({ bills: ["zebra"] })], ["bills[1]: not", money({ bills: [bill(), null] })], ["owed[1]: not", money({ owed: [debt(), null] })], ["owed[0]: history[1]: not", d({ history: [{ on: "2027-01-01", balance: 900 }, null] })], ["coming[1]: not", money({ coming: [{ t: "Zebra", amount: 5, on: "2027-02-01", own: true }, null] })], ["coming[0]: own: it may be", c({ t: "Zebra feed" })], ["coming[0]: of: this or own", c({ own: undefined })], ["coming[0]: on: more than", c({ own: undefined, of: "Zebra feed", on: "2027-02-20" })], ["bills[0]: next: not near", b({ day: 20 })], ["can't be read", new Proxy(money(), { ownKeys: () => { throw new Error("zebra"); }, get: () => { throw new Error("zebra"); } })], ["bills[1]: t: twice", money({ bills: [bill(), bill()] })],
+    ["bills: not", money({ bills: Array(121).fill(bill()) })], ["bills[0]: not", money({ bills: ["zebra"] })], ["bills[1]: not", money({ bills: [bill(), null] })], ["owed[1]: not", money({ owed: [debt(), null] })], ["owed[0]: history[1]: not", d({ history: [{ on: "2027-01-01", balance: 900 }, null] })], ["coming: not", money({ coming: null })], ["bills[0]: next: not near", b({ day: 20 })], ["can't be read", new Proxy(money(), { ownKeys: () => { throw new Error("zebra"); }, get: () => { throw new Error("zebra"); } })], ["bills[1]: t: twice", money({ bills: [bill(), bill()] })],
     ["bills[0]: t:", b({ t: "See zebra.example/pay" })], ["bills[0]: t:", b({ t: "zebra@farm.example" })], ["bills[0]: t:", b({ t: "z".repeat(71) })], ["bills[0]: t:", b({ t: null })],
     ["bills[0]: amount:", b({ amount: 0 })], ["bills[0]: amount:", b({ amount: "40" })], ["bills[0]: amount:", b({ amount: 40.255 })], ["bills[0]: amount:", b({ amount: Number.NaN })],
     ["bills[0]: per:", b({ per: "week" })], ["bills[0]: kind:", b({ kind: "Zebra feed" })], ["bills[0]: sure:", b({ sure: "maybe" })], ["bills[0]: seen:", b({ seen: "2027-01" })], ["bills[0]: seen: later", b({ seen: "2027-01-07" })],
     ["bills[0]: day:", b({ day: 32 })], ["bills[0]: next:", b({ next: "the 9th" })], ["bills[0]: farm:", b({ farm: false })], ["bills[0]: note:", b({ note: "z".repeat(241) })],
     ["owed[0]: on:", d({ on: "zebra" })], ["owed[0]: on: later", d({ on: "2027-01-07" })], ["owed[0]: balance:", d({ balance: -1 })], ["owed[0]: rate:", d({ rate: 101 })], ["owed[0]: pays:", d({ pays: 0 })], ["owed[0]: ends:", d({ ends: "2027-13" })],
     ["owed[0]: history", d({ history: [{ on: "2027-01-01" }] })], ["owed[0]: history[1]: on: not after", d({ history: [{ on: "2027-01-01", balance: 900 }, { on: "2026-12-01", balance: 1000 }] })], ["owed[0]: history: doesn't", d({ history: [{ on: "2026-12-01", balance: 1000 }] })],
-    ["coming[0]: of:", c({ own: undefined, of: "No such zebra" })], ["coming[0]: on:", c({ on: null })], ["coming[0]: holds:", c({ holds: "zebra" })], ["missing:", money({ missing: "zebra" })], ["missing[0]:", money({ missing: ["zebra\nzebra"] })],
+    ["missing:", money({ missing: "zebra" })], ["missing[0]:", money({ missing: ["zebra\nzebra"] })],
   ];
   expect([money(), money({ owed: [debt(), debt()] })].map(moneyProblem)).toEqual([null, null]); // two loans may have one name
   for (const [where, m] of bad) {
@@ -66,92 +66,140 @@ test("one thing wrong leaves the whole part out, by place and never by word, and
   expect([got.things.length, "money" in got, got.moneyOff]).toEqual([1, false, true]);
   for (const none of [undefined, null]) expect((await through(none)).got).toEqual(life());
 });
-const at = (bills: unknown[], ...coming: object[]) => moneyProblem(money({ bills, coming: coming.map((c) => ({ t: "C", amount: 50, on: "2027-01-10", ...c })) }));
+const at = (bills: unknown[]) => moneyProblem(money({ bills, coming: [] }));
+// Which charges are left out, as "place: field", and none of it costs the rest of his money.
+const why = (bills: unknown[], ...coming: unknown[]) => {
+  const m = money({ bills, coming: coming.map((c) => (typeof c === "object" && c ? { t: "C", amount: 50, on: "2027-01-10", ...c } : c)) });
+  expect(moneyProblem(m)).toBeNull();
+  return unplaced(m);
+};
+const left = (...a: Parameters<typeof why>) => why(...a).map((w) => w.split(": ").slice(0, 2).join(": "));
+const A = bill({ t: "A", amount: 50, day: 10, next: "2027-01-10" }), B = bill({ t: "B", amount: 50, day: 14, next: "2027-01-14" }), E = bill({ t: "E", amount: 9, day: undefined, next: undefined });
+const jan = (d: number) => `2027-01-${String(d).padStart(2, "0")}`;
+test("a charge that can't be placed costs itself alone, is counted, and is told by place with what to write", async () => {
+  const good = { t: "Zebra day", amount: 5, on: "2027-02-01", own: true };
+  for (const [odd, said] of [[null, "not one"], ["zebra", "not one"], [{ ...good, t: "See zebra.example/pay" }, "t: not right"], [{ ...good, amount: 0 }, "amount: not right"], [{ ...good, on: null }, "on: not right"], [{ ...good, own: false }, "own: not right"], [{ ...good, holds: "zebra" }, "holds: not right"], [{ ...good, turn: "2027-13" }, "turn: not right"], [{ ...good, t: "Zebra feed" }, "own: that is one of the bills"], [{ ...good, own: undefined, of: "No such zebra" }, "of: no bill has that name"]] as const) {
+    const { got, left: told } = await through(money({ coming: [odd, good] }));
+    expect(told).toHaveLength(1);
+    expect(told[0]).toStartWith(`money: coming[0]: ${said}`);
+    expect(told[0]!.toLowerCase()).not.toContain("zebra");
+    expect([got.moneyOff, got.money!.coming, got.money!.unplaced]).toEqual([undefined, [good], 1] as never);
+    // What a device was sent it takes as it is, and the count of an earlier step is kept.
+    expect([unplaced(got.money!), knownMoney(got.money!)]).toEqual([[], got.money!]);
+    expect(knownMoney({ ...money({ coming: [odd, good] }), unplaced: 2 }).unplaced).toBe(3);
+  }
+  for (const n of [0, 61, 1.5, "zebra"]) expect(moneyProblem(money({ unplaced: n }))).toBe("unplaced: not a count");
+  expect(moneyProblem(money({ coming: Array(61).fill(good) }))).toBe("coming: not a list of at most 60");
+});
 test("a charge says whose it is, its bill's or its own, and never neither or both", () => {
-  const one = [bill({ t: "A" })];
-  for (const o of [{}, { of: "A", own: true }]) expect(at(one, o)).toBe("coming[0]: of: this or own, one of the two");
-  for (const o of [{ of: "A" }, { own: true }]) expect(at(one, o)).toBeNull();
-  expect(at(one, { own: false })).toBe("coming[0]: own: not right");
+  expect([left([A], {}), left([A], { of: "A", own: true, turn: jan(10) }), left([A], { of: "A", turn: jan(10) }), left([A], { own: true })]).toEqual([["coming[0]: of"], ["coming[0]: of"], [], []]);
+  expect([left([A], { own: true, turn: jan(10) }), left([A], { own: true, part: true })]).toEqual([["coming[0]: turn"], ["coming[0]: part"]]);
+  // Another bill's name on it, or a bill's on one of its own.
+  expect([left([A, B], { of: "A", t: "B", turn: jan(10) }), left([A, B], { of: "A", t: "A", turn: jan(10) }), left([A], { own: true, t: "A", on: jan(30) })]).toEqual([["coming[0]: t"], [], ["coming[0]: own"]]);
+});
+test("a charge of a bill says which turn it pays, as a day that bill is due", () => {
+  for (const turn of [undefined, "2027-01", jan(9), jan(14), "2027-02-28"]) expect(left([A, B], { of: "A", turn })).toEqual(["coming[0]: turn"]);
+  expect(why([A], { of: "A" })[0]).toBe("coming[0]: turn: write the day the bill it pays was due, like 2027-01-14");
+  // Before the one its paper names too, and in the month's last day for one of day 29 to 31.
+  for (const [day, turn] of [[31, "2026-11-30"], [31, "2027-02-28"], [29, "2027-02-28"], [30, "2028-02-29"], [31, "2028-02-29"], [31, "2027-04-30"], [31, jan(31)]] as const) expect(left([bill({ t: "A", day, next: undefined })], { of: "A", on: turn, turn })).toEqual([]);
+  for (const [day, turn] of [[31, "2027-03-03"], [30, "2027-03-02"], [31, "2027-03-30"], [29, "2028-02-28"]] as const) expect(left([bill({ t: "A", day, next: undefined })], { of: "A", on: turn, turn })).toEqual(["coming[0]: turn"]);
+  const half = bill({ t: "A", per: "half", day: 31, next: "2026-08-31" });
+  expect([left([half], { of: "A", on: "2027-02-27", turn: "2027-02-28" }), left([half], { of: "A", on: jan(31), turn: jan(31) })]).toEqual([[], ["coming[0]: turn"]]);
+  // The very day the paper names, though a weekend moved it.
+  const moved = bill({ t: "A", day: 9, next: jan(11) });
+  expect([left([moved], { of: "A", turn: jan(11) }), left([moved], { of: "A", turn: jan(9) })]).toEqual([[], ["coming[0]: turn"]]);
+  // However far apart two days are, it ends.
+  expect(left([bill({ t: "A", day: 10, next: "1971-01-10" })], { of: "A", on: "9999-12-31", turn: "9999-12-31" })).toEqual(["coming[0]: turn"]);
+});
+test("a charge falls within two weeks of the turn it pays", () => {
+  for (const on of ["2026-12-26", jan(25), "2027-02-10"]) expect(left([A], { of: "A", turn: jan(10), on })).toEqual(["coming[0]: on"]);
+  for (const on of ["2026-12-27", jan(10), jan(24)]) expect(left([A], { of: "A", turn: jan(10), on })).toEqual([]);
+  for (const [on, ok] of [["2027-01-17", false], ["2027-01-18", true], ["2027-02-28", true], ["2027-03-14", true], ["2027-03-15", false]] as const) expect(left([E], { of: "E", turn: "2027-02", on })).toEqual(ok ? [] : ["coming[0]: on"]);
+});
+test("two swapped names are each refused by the turn their own paper gives, whichever stands first", () => {
+  const of31 = bill({ t: "A", amount: 50, day: 31, next: jan(31) }), of2 = bill({ t: "B", amount: 50, day: 2, next: "2027-02-02" });
+  for (const [bills, a, b] of [[[A, B], jan(10), jan(14)], [[of31, of2], jan(31), "2027-02-02"]] as const) {
+    const two = (x: string, y: string) => [{ t: "One", of: x, on: a, turn: a }, { t: "Two", of: y, on: b, turn: b }];
+    expect([left(bills as never, ...two("A", "B")), left(bills as never, ...two("A", "B").reverse())]).toEqual([[], []]);
+    expect([left(bills as never, ...two("B", "A")), left(bills as never, ...two("B", "A").reverse())]).toEqual([["coming[0]: turn", "coming[1]: turn"], ["coming[0]: turn", "coming[1]: turn"]]);
+  }
+});
+test("no other bill's amount, day or paid turn has a say in a charge that names its own", () => {
+  // Nearer the other's day; a turn of the other's already paid, and then the next charge; the same amount on the other's very day.
+  expect(left([A, B], { of: "A", turn: jan(10), on: jan(14) })).toEqual([]);
+  expect(left([A, B], { t: "One", of: "B", turn: jan(14), on: jan(9) }, { t: "Two", of: "A", turn: jan(10), on: jan(13) })).toEqual([]);
+  expect(left([A, E], { of: "E", turn: "2027-01", on: jan(10) })).toEqual([]);
+  expect(left([A], { own: true })).toEqual([]);
+  // A card's payment beside a bill of its amount, both ways.
+  const card = bill({ t: "Card", amount: 50, day: 12, next: jan(12), holds: true });
+  expect(left([A, card], { of: "Card", turn: jan(12), on: jan(10), holds: true }, { t: "D", of: "A", turn: jan(10), on: jan(12) })).toEqual([]);
 });
 test("a card that holds other bills is named by its charge, so its payment can't be there twice", () => {
-  const card = (o: object = {}) => bill({ t: "Zebra card", day: 20, next: "2027-01-20", ...o }), due = (o: object = {}) => ({ t: "Zebra card, January", amount: 75, on: "2027-01-20", ...o });
-  expect(at([card({ holds: true })], due({ holds: true, of: "Zebra card" }))).toBeNull();
-  expect(at([card({ holds: true })])).toBeNull();
-  expect(at([bill()], due({ holds: true, own: true }))).toBeNull(); // a card that is no bill here
-  expect(at([card({ holds: true })], due({ holds: true, of: "Zebra card" }), due({ t: "Another", holds: true, own: true }))).toStartWith("coming[1]: own: it may be");
-  expect(at([card()], due({ holds: true, of: "Zebra card" }))).toStartWith("coming[0]: holds: not as its bill says");
-  expect(at([card({ holds: true })], due({ of: "Zebra card" }))).toStartWith("coming[0]: holds: not as its bill says");
+  const card = (o: object = {}) => bill({ t: "Zebra card", day: 20, next: jan(20), ...o }), due = (o: object = {}) => ({ t: "Zebra card, January", amount: 75, on: jan(20), of: "Zebra card", turn: jan(20), ...o }), own = { own: true, of: undefined, turn: undefined, holds: true };
+  expect([left([card({ holds: true })], due({ holds: true })), left([card({ holds: true })]), left([bill()], due(own))]).toEqual([[], [], []]); // the last is a card that is no bill here
+  expect(left([card({ holds: true })], due({ holds: true }), due({ t: "Another", ...own }))).toEqual(["coming[1]: own"]);
+  expect([left([card()], due({ holds: true })), left([card({ holds: true })], due())]).toEqual([["coming[0]: holds"], ["coming[0]: holds"]]);
 });
-test("a charge of its own is no bill: not by name, nor by amount to the cent within a week of its day", () => {
-  const two = [bill({ t: "A", amount: 50, day: 10, next: "2027-01-10" })], only = (o: object) => [bill({ amount: 50, next: undefined, day: undefined, ...o })], own = (bills: unknown[], o: object) => at(bills, { own: true, ...o });
-  for (const o of [{ on: "2027-01-10" }, { on: "2027-02-10" }, { on: "2029-12-10" }, { on: "2027-01-11" }, { on: "2027-01-03" }, { on: "2027-01-17" }, { amount: 49.99999999999999 }, { t: "A", on: "2027-01-20" }]) expect(own(two, o)).toStartWith("coming[0]: own: it may be");
-  for (const o of [{ amount: 50.01 }, { on: "2027-01-02" }, { on: "2027-01-18" }]) expect(own(two, o)).toBeNull();
-  expect(own(only({ day: 31 }), { on: "2027-02-28" })).toStartWith("coming[0]: own: it may be");
-  expect(own(only({ next: "2027-01-10", per: "half" }), { on: "2027-07-10" })).toStartWith("coming[0]: own: it may be");
-  for (const over of [{ next: "2027-01-10", per: "half" }, {}]) expect(own(only(over), { on: "2027-04-10" })).toBeNull();
-  // However far apart the two days are, it ends.
-  expect(own(only({ next: "1971-01-10" }), { on: "9999-12-31" })).toBeNull();
+test("one turn has one charge, and of two that can't both be right neither is taken", () => {
+  const one = { of: "A", turn: jan(10) }, both = (f: string) => [`coming[0]: ${f}`, `coming[1]: ${f}`];
+  expect([left([A], one, { ...one, t: "D", on: jan(12) }), left([A], one, { ...one, t: "D", on: "2027-02-10", turn: "2027-02-10" })]).toEqual([both("turn"), []]);
+  // One name on one day is one charge, whatever the amounts and whoever it pays; an old guess beside the right amount too.
+  for (const amount of [50, 7]) expect(left([A], { own: true }, { own: true, amount })).toEqual(both("t"));
+  expect(left([A, B], { ...one }, { of: "B", turn: jan(14) })).toEqual(both("t"));
+  expect([left([A], { own: true }, { own: true, t: "D" }), left([A], { own: true }, { own: true, on: jan(11) })]).toEqual([[], []]);
+  // A third that is right stays, and one refused for itself takes no other with it.
+  expect(left([A], one, { ...one, t: "D" }, { own: true, t: "F" })).toEqual(both("turn"));
+  expect(left([A], { ...one, on: "2027-03-10" }, { ...one, t: "D" })).toEqual(["coming[0]: on"]);
+  // A bill with no known day: one a month, and no nearer than it comes.
+  const year = { ...E, per: "year" }, in2 = (a: string, b: string) => [{ of: "E", turn: a, on: `${a}-10` }, { of: "E", turn: b, on: `${b}-10`, t: "D" }];
+  expect([left([E], ...in2("2027-01", "2027-02")), left([E], ...in2("2027-01", "2027-01")), left([year], ...in2("2027-01", "2027-12")), left([year], ...in2("2027-01", "2028-01"))]).toEqual([[], both("turn"), both("turn"), []]);
 });
-test("the bill a charge names is held against the others, and against its days", () => {
-  const bills = [bill({ t: "A", amount: 50, day: 10, next: "2027-01-10" }), bill({ t: "B", amount: 50, day: 10, next: "2027-01-10" }), bill({ t: "D", amount: 20, day: 12, next: "2027-01-12" }), bill({ t: "E", amount: 9, day: undefined, next: undefined })];
-  for (const o of [{ of: "B" }, { of: "D", on: "2027-01-11" }, { of: "D", on: "2027-02-19" }, { of: "E", on: "2027-05-30" }]) expect(at(bills, o)).toBeNull();
-  for (const o of [{ of: "D" }, { of: "D", on: "2027-01-05" }, { of: "B", t: "A" }]) expect(at(bills, o)).toStartWith("coming[0]: of: it may be another");
-  for (const on of ["2027-01-04", "2027-01-20", "2027-02-04"]) expect(at(bills, { of: "D", amount: 20, on })).toStartWith("coming[0]: on: more than a week");
+test("a turn paid in parts says so on each, and they come to the bill", () => {
+  const p = (t: string, amount: number, o: object = {}) => ({ of: "A", turn: jan(10), t, amount, part: true, ...o });
+  expect([left([A], p("1", 30), p("2", 20)), left([A], p("1", 30), p("2", 25, { on: jan(20) })), left([A], p("1", 0.1), p("2", 0.2), p("3", 49.7))]).toEqual([[], [], []]);
+  expect([left([A], p("1", 30)), left([A], p("1", 30), p("2", 19.99)), left([A], p("1", 30), p("2", 20, { part: undefined }))]).toEqual([["coming[0]: part"], ["coming[0]: part", "coming[1]: part"], ["coming[0]: turn", "coming[1]: turn"]]);
+  // A part that can't stand leaves the others short, so the bill is never shown as paid by them.
+  expect(left([A], p("1", 30), p("2", 20, { turn: jan(11) }))).toEqual(["coming[0]: part", "coming[1]: turn"]);
 });
-test("one charge stands there once, and one turn of a bill has one charge", () => {
-  const a = [bill({ t: "A", day: 10, next: "2027-01-10" }), bill({ t: "E", amount: 9, day: undefined, next: undefined })];
-  for (const two of [[{ of: "A" }, { of: "A", t: "D" }], [{ of: "A" }, { of: "A", t: "D", on: "2027-01-12" }], [{ of: "E" }, { of: "E", amount: 7 }], [{ own: true }, { own: true }]]) expect(at(a, ...two)).toStartWith("coming[1]: on: there already");
-  for (const two of [[{ of: "A" }, { of: "A", on: "2027-02-10" }], [{ of: "E" }, { of: "E", on: "2027-02-10" }], [{ own: true }, { own: true, t: "D" }], [{ own: true }, { own: true, amount: 7 }], [{ own: true }, { own: true, on: "2027-01-11" }]]) expect(at(a, ...two)).toBeNull();
-});
-// Two bills of one amount, of day 10 and day 14: what each charge may be called, alone and beside the other's.
-test("of two bills of one amount, a charge is the nearer one's while that one has none of its own", () => {
-  const two = [bill({ t: "A", amount: 50, day: 10, next: "2027-01-10" }), bill({ t: "B", amount: 50, day: 14, next: "2027-01-14" })], on = (d: number) => `2027-01-${d}`;
-  const may = (d: number, ...more: object[]) => [{ of: "A" }, { of: "B" }, { own: true }].map((o) => at(two, { ...o, on: on(d) }, ...more) === null);
-  expect([11, 12, 13].map((d) => may(d))).toEqual([[true, false, false], [true, true, false], [false, true, false]]);
-  // Once the other's turn has its charge, this one is not that; and with one for each, neither is a charge of its own in doubt.
-  expect([may(13, { t: "D", of: "B", on: on(14) })[0], may(11, { t: "D", of: "A", on: on(10) })[1]]).toEqual([true, true]);
-  for (const d of [10, 12, 14]) expect(at(two, { of: "A", on: on(d) }, { of: "B", t: "D", on: on(d) }, { own: true, t: "E", on: on(d) })).toBeNull();
-  // Another month's charge is no charge of this turn, and the other may stand before it or after it in the file.
-  expect(at(two, { of: "A", on: on(13) }, { t: "D", of: "B", on: "2027-02-14" })).toBe("coming[0]: of: it may be another bill");
-  expect(at(two, { t: "D", of: "B", on: on(14) }, { of: "A", on: on(13) })).toBeNull();
-  // Its bill's own name settles it; another's name does too.
-  expect([at(two, { t: "A", of: "A", on: on(14) }), at(two, { t: "B", of: "A", on: on(10) }), at(two, { t: "B", own: true, on: on(30) })]).toEqual([null, "coming[0]: of: it may be another bill", "coming[0]: own: it may be one of the bills"]);
-  // On the day of both, the amount tells; a day off both, either may be named; and a bill with no day is never the nearer.
-  const near = [bill({ t: "A", amount: 50, day: 10, next: "2027-01-10" }), bill({ t: "D", amount: 20, day: 10, next: "2027-01-10" }), bill({ t: "E", amount: 50, day: undefined, next: undefined })];
-  expect(["A", "D", "E"].map((of) => at(near, { of }))).toEqual([null, "coming[0]: of: it may be another bill", "coming[0]: of: it may be another bill"]);
-  expect(at(near, { of: "D", on: on(11) })).toBeNull();
-  // A later row that is no charge is named for what it is.
-  expect(at(two, { of: "A", on: on(13) }, { of: "B", on: "zebra" })).toStartWith("coming[0]: of: it may be");
-  expect(at(two, { own: true, on: on(30) }, { of: "B", on: "zebra" })).toBe("coming[1]: on: not right");
-});
-// The same over many made-up files, held against a plain reading of the rule that knows no turnOf: every day of a bill written out.
+// The same over many made-up files in any order, held against a plain reading of the rule: every due day written out by hand, a
+// short month's last day for 29 to 31, through a leap year.
 const dice = (seed: number) => (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) % n;
-const WRITTEN = Array.from({ length: 14 }, (_, i) => new Date(Date.UTC(2026, 10 + i, 1)).toISOString().slice(0, 8));
-const dayAt = (month: string, n: number) => new Date(Date.parse(`${month}01`) + (n - 1) * 86_400_000).toISOString().slice(0, 10);
-test("for any two bills and any charges, it is refused exactly when the rule says", () => {
-  const roll = dice(629), wrong: unknown[] = [], seen = new Set<string>();
-  for (let n = 0; n < 3000; n++) {
-    const bills = [["A", 50], ["B", 50], ["D", 20]].slice(0, 2 + roll(2)).map(([t, amount]) => bill({ t, amount, day: 1 + roll(28), next: undefined }) as Bill);
-    const coming = Array.from({ length: 1 + roll(4) }, (_, i): Coming => ({ t: roll(6) ? `C${i}` : ["A", "B"][roll(2)]!, amount: roll(5) ? 50 : 20, on: dayAt(WRITTEN[2 + roll(2)]!, 1 + roll(28)), ...(roll(4) ? { of: bills[roll(bills.length)]!.t } : { own: true }) }));
-    const turn = (b: Bill, on: string) => WRITTEN.map((mo) => dayAt(mo, b.day!)).find((d) => Math.abs(daysTo(d, on)) <= 7) ?? null;
-    const far = (b: Bill, on: string) => (turn(b, on) ? Math.abs(daysTo(turn(b, on)!, on)) : 99);
-    for (const b of bills) for (const c of coming) if (turn(b, c.on) !== turnOf(b, c.on)) wrong.push(["turn", b.day, c.on]);
-    const open = (b: Bill, c: Coming) => b.amount === c.amount && far(b, c.on) <= 7 && !coming.some((o) => o.of === b.t && turn(b, o.on) === turn(b, c.on));
-    let want: string | null = null;
-    for (const [i, c] of coming.entries()) {
-      const mine = bills.find((b) => b.t === c.of), before = coming.slice(0, i), others = bills.filter((b) => b !== mine);
-      const why = !mine ? (bills.some((b) => b.t === c.t || open(b, c)) ? "own: it may be" : null)
-        : c.t !== mine.t && others.some((b) => b.t === c.t || (open(b, c) && (far(b, c.on) < far(mine, c.on) || (far(b, c.on) === 0 && far(mine, c.on) === 0 && mine.amount !== c.amount)))) ? "of: it may be"
-        : !turn(mine, c.on) ? "on: more than a week" : null;
-      const again = before.some((o) => (mine ? o.of === c.of && turn(mine, o.on) === turn(mine, c.on) : o.own && o.t === c.t && o.on === c.on && o.amount === c.amount));
-      if ((want = why ? `coming[${i}]: ${why}` : again ? `coming[${i}]: on: there already` : null)) break;
-    }
-    const got = at(bills, ...coming);
-    seen.add(want?.slice(11) ?? "fine");
-    if (want ? !got?.startsWith(want) : got) wrong.push([want, got, bills.map((b) => [b.t, b.amount, b.day]), coming]);
+const WRITTEN = [2026, 2027, 2028, 2029].flatMap((y) => [31, y % 4 ? 28 : 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31].map((long, i) => ({ mo: `${y}-${String(i + 1).padStart(2, "0")}`, long })));
+const dayOf = (i: number, n: number) => `${WRITTEN[i]!.mo}-${String(Math.min(n, WRITTEN[i]!.long)).padStart(2, "0")}`;
+const after = (day: string, n: number) => new Date(Date.parse(day) + n * 86_400_000).toISOString().slice(0, 10);
+test("for any bills and any charges in any order, exactly those the rule refuses are left out", () => {
+  const roll = dice(1110), wrong: unknown[] = [], seen = new Set<string>(), per = { month: 1, quarter: 3, half: 6, year: 12 } as const;
+  for (let n = 0; n < 4000; n++) {
+    const first = 12 + roll(12), due = ["A", "B", "D"].map(() => (roll(3) ? 27 + roll(5) : 1 + roll(31))), each = ["A", "B", "D"].map(() => (["month", "month", "quarter", "half"] as const)[roll(4)]!), dayless = ["A", "B", "D"].map((t) => t === "D" && roll(2) === 0);
+    const bills = ["A", "B", "D"].map((t, i) => bill({ t, amount: 50, per: each[i], day: dayless[i] ? undefined : due[i], next: dayless[i] || (each[i] === "month" && roll(2)) ? undefined : dayOf(first, due[i]!) }) as Bill);
+    const turns = bills.map((_, i) => WRITTEN.flatMap((w, k) => ((k - first) % per[each[i]!] ? [] : [dayless[i] ? w.mo : dayOf(k, due[i]!)])));
+    const coming = Array.from({ length: 1 + roll(5) }, (_, k): Coming => {
+      const i = roll(3), at = turns[i]!.filter((d) => d.slice(0, 7) >= WRITTEN[first]!.mo)[roll(3)]!, is = roll(9) ? i : roll(3), day = at.length === 7 ? `${at}-${10 + roll(18)}` : at;
+      return { t: roll(8) ? `C${k}` : ["A", "C0"][roll(2)]!, amount: [50, 50, 25, 20][roll(4)]!, on: after(day, roll(5) ? roll(29) - 14 : roll(61) - 30), ...(roll(6) ? { of: bills[is]!.t, ...(roll(12) && { turn: roll(12) ? at : after(day, 1) }), ...(!roll(3) && { part: true as const }) } : { own: true as const }) };
+    });
+    const no = new Map<Coming, string>(), still = () => coming.filter((c) => !no.has(c)), on = (f: (c: Coming, all: Coming[]) => string | null | false) => { const all = still(), r = all.map((c) => f(c, all)); all.forEach((c, i) => r[i] && no.set(c, r[i] as string)); };
+    on((c) => {
+      const i = bills.findIndex((b) => b.t === c.of);
+      if (i < 0) return c.t === "A" && "own";
+      if (c.t === "A" && c.of !== "A") return "t";
+      if (!c.turn || !turns[i]!.includes(c.turn) && (!dayless[i] || c.turn.length > 7)) return "turn";
+      const last = c.turn.length === 7 ? WRITTEN.find((w) => w.mo === c.turn)!.long : 0;
+      return (after(c.on, 14) < (last ? `${c.turn}-01` : c.turn) || after(c.on, -14) > (last ? `${c.turn}-${last}` : c.turn)) && "on";
+    });
+    on((c, all) => all.filter((o) => o.t === c.t && o.on === c.on).length > 1 ? "t" : c.of && (() => {
+      const like = all.filter((o) => o.of === c.of), same = like.filter((o) => o.turn === c.turn), i = bills.findIndex((b) => b.t === c.of), k = (o: Coming) => WRITTEN.findIndex((w) => w.mo === o.turn!.slice(0, 7));
+      return ((same.length > 1 && same.some((o) => !o.part || !c.part)) || (dayless[i] && like.some((o) => o.turn !== c.turn && Math.abs(k(o) - k(c)) < per[each[i]!]))) && (same.length > 1 || dayless[i]) && "turn";
+    })() || null);
+    on((c, all) => c.part && all.filter((o) => o.of === c.of && o.turn === c.turn).reduce((s, o) => s + o.amount, 0) < 50 && "part");
+    const want = coming.flatMap((c, i) => (no.has(c) ? [`coming[${i}]: ${no.get(c)}`] : [])), got = left(bills, ...coming);
+    want.concat(got.length ? [] : ["fine"]).forEach((w) => seen.add(w.replace(/.*: /, "")));
+    if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push([want, got, bills.map((b) => [b.t, b.per, b.day, b.next]), coming]);
+    // In another order, the same ones stay.
+    const mixed = coming.map((c) => [roll(1000), c] as const).sort((x, y) => x[0] - y[0]).map(([, c]) => c), stay = knownMoney(money({ bills, coming: mixed }));
+    if (stay.coming.length !== still().length || stay.coming.some((c) => !still().some((o) => JSON.stringify(plain(o)) === JSON.stringify(plain(mixed.find((x) => x.t === c.t && x.on === c.on)))))) wrong.push(["order", coming, mixed]);
   }
   expect(wrong.slice(0, 2)).toEqual([]);
-  expect([...seen].sort()).toEqual(["fine", "of: it may be", "on: more than a week", "on: there already", "own: it may be"]);
+  expect([...seen].sort()).toEqual(["fine", "on", "own", "part", "t", "turn"]);
 });
 test("a bill's next day stands near its day of the month, or one of them is wrong", () => {
   for (const [day, next] of [[9, "2027-01-14"], [31, "2027-02-28"], [31, "2027-03-01"], [1, "2026-12-30"], [30, "2027-02-28"]] as const) expect(at([bill({ day, next })])).toBeNull();
@@ -165,10 +213,10 @@ test("an amount is whole cents, and two are one when their cents are", () => {
 test("what it takes, a device takes too: a field it doesn't know steers nothing", () => {
   expect(moneyProblem(money({ owed: [debt({ on: "2027-01-07", seen: "2020-01-01" })] }))).toBe("owed[0]: on: later than at");
   const odd = { on: "zebra", seen: "9999-01-01", own: "zebra", zebra: 1 }, { on: _o, ...debtOdd } = odd, { seen: _s, own: _w, ...billOdd } = odd;
-  const m = money({ owed: [debt(debtOdd)], bills: [bill(billOdd), bill({ t: "Zebra vet", day: null, next: null, kind: "zoo" })], coming: [{ t: "C", amount: 5, on: "2027-02-09", of: "Zebra feed", own: null, seen: "zebra" }] });
+  const m = money({ owed: [debt(debtOdd)], bills: [bill(billOdd), bill({ t: "Zebra vet", day: null, next: null, kind: "zoo" })], coming: [{ t: "C", amount: 5, on: "2027-02-09", of: "Zebra feed", turn: "2027-02-09", own: null, seen: "zebra" }] });
   expect(moneyProblem(m)).toBeNull();
   const got = onlyKnownLife(cleanLife(life(m)).list);
-  expect([moneyProblem(got.money), got.moneyOff]).toEqual([null, undefined]);
+  expect([moneyProblem(got.money), got.moneyOff, got.money!.coming.length, got.money!.unplaced]).toEqual([null, undefined, 1, undefined]);
 });
 test("with no room for both, his money goes first and whole, his things stay, and it is said by place", async () => {
   const thing = (i: number, n = 160) => ({ k: `made-up-key-${String(i).padStart(10, "0")}`, t: "Fix the roof", a: "farm", who: "me", when: "week", about: "\u{1F993}".repeat(n) });

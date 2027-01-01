@@ -216,6 +216,11 @@ function Ahead({ m, today }: { m: Money; today: string }) {
           {none === 1 ? "One bill isn't in this, since no paper shows when it is next due." : `${none} bills aren't in this, since no paper shows when they are next due.`}
         </Say>
       ) : null}
+      {m.unplaced ? (
+        <Say as="quiet" color={look.mute} style={styles.under} testID="unplaced">
+          {m.unplaced === 1 ? "One charge can't be placed, so it isn't in this. If it paid a bill, that bill may still show here as due." : `${m.unplaced} charges can't be placed, so they aren't in this. A bill one of them paid may still show here as due.`}
+        </Say>
+      ) : null}
     </View>
   );
 }

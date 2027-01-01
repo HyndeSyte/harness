@@ -1,6 +1,6 @@
 // His money page in plain values: what leaves each month, what is coming, what he owes, out of what his papers tell
 // (shared/money.ts). Every number here is one of theirs or a sum of them. What nobody has seen says "about".
-import { type Bill, type Coming, type Debt, type Kind, daysTo as days, type Money, nextDue, PER, type Pay, turnOf } from "../../shared/money";
+import { type Bill, type Coming, type Debt, type Kind, daysTo as days, type Money, nextDue, PER, type Pay } from "../../shared/money";
 import { daySpan, longDay, monthShort, plusDays } from "./calendar";
 
 export const AHEAD = 45; // days of Coming
@@ -52,7 +52,7 @@ export function topOf(m: Money, today: string): Top {
 // When a bill leaves from today to `last`: a turn a charge stands for (shared/money.ts) is that charge, on its own day, and
 // every other is the bill itself. So each turn is there once, whether its charge came early, late or not at all.
 function leaves(m: Money, b: Bill, today: string, last: string): { day: string; c?: Coming }[] {
-  const named = m.coming.filter((c) => c.of === b.t), paid = named.map((c) => turnOf(b, c.on));
+  const named = m.coming.filter((c) => c.of === b.t), paid = named.map((c) => c.turn);
   const out: { day: string; c?: Coming }[] = named.map((c) => ({ day: c.on, c })).filter((x) => x.day >= today && x.day <= last);
   for (let n = 0, day = nextDue(b, today); day && day <= last; day = nextDue(b, today, ++n)) if (!paid.includes(day)) out.push({ day });
   return out.sort((x, y) => x.day.localeCompare(y.day));
