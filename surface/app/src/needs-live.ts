@@ -24,10 +24,10 @@ export interface Tapped {
   at: number;
 }
 /** The older rows that still stand for something of his. A row with a thing is told by that thing only while it says the same:
- *  it is his, in the count or among what can wait, or it is put off and named with its day. Where the thing has ended, or Cain or
- *  someone else has it, the row stays, as one of the two is wrong. Only what he tapped since the board was made is newer than it. */
+ *  it is his: in the count, among what can wait, or put off by him and named with its day. Where the thing has ended, or Cain or
+ *  someone else has it, put off or not, the row stays, as one of the two is wrong. Only what he tapped since the board was made is newer than it. */
 export function rowsLeft(board: Board, things: readonly One[] | null, today: string, taps: readonly Tapped[] = []) {
-  const told = (t: One) => (!t.end && (isAside(t, today) || holder(t) === "me")) || taps.some((r) => r.k === t.k && r.at > Date.parse(board.madeAt));
+  const told = (t: One) => (!t.end && holder(t) === "me") || taps.some((r) => r.k === t.k && r.at > Date.parse(board.madeAt));
   return needsYou(board).filter((i) => board.asks?.[i.id] || !things?.some((t) => t.row === i.id && told(t)));
 }
 // The count and what is in it, from what is here alone.
