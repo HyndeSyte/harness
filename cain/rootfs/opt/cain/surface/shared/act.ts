@@ -5,7 +5,7 @@
 // - It goes only inside the sealed words of an ordinary message (talk.ts), padded to one length, with fixed words beside
 //   it: the host can't tell which thing it was, nor what he did.
 // - `shown` is a digest of the whole thing as home sent it, also of what an older page left out. A thing that has changed since is left as it is.
-//   With less of its track than home has (`lighter` in life.ts) `later`, `back` and `pick` still count. The rest (ACT_WHOLE) don't: he may not have seen all there is to do.
+//   Without the track's notes, which no act goes by, any act counts. Without the track (`lighter` in life.ts) `later`, `back` and `pick` do. The rest (ACT_WHOLE) don't: he may not have seen all there is to do.
 // - It changes the one thing it names. It never spends, books, writes to anyone or deletes.
 // - An ended thing takes only `back` and `undo`. `step` ends nothing: he did his part, and what comes next is Cain's.
 // - What goes to Cain leaves nothing of its old state behind: nobody it waited on, and after a step or a pick nothing

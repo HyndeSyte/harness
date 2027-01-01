@@ -8,7 +8,8 @@ import { hidden, isBlind } from "./sums";
 import type { Thing } from "../../shared/life";
 
 const MIN = 60_000;
-export const can = (t: Thing, on: ActOn, today: string): boolean => on.act !== "undo" && !("no" in actSet(t, on, today));
+// Without its track, none of the four home takes only from all of it.
+export const can = (t: Thing, on: ActOn, today: string): boolean => on.act !== "undo" && !(t.slim && ACT_WHOLE.includes(on.act)) && !("no" in actSet(t, on, today));
 
 // His whole set, the likeliest first. `later` is one button that opens the days. `apart`: what ends the whole thing, where he
 // may have done only its next step: that comes first then, and these stand by themselves. So they do on anything with steps,

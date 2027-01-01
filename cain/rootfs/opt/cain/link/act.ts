@@ -199,9 +199,9 @@ export class SiteActs {
       const was = this.load()[t.undoes!];
       return was?.did && was.k === t.k && this.d.now() - was.at <= UNDO_DAYS * 86_400_000 ? { op: { ...op, undoes: was.did } } : { end: "not" };
     }
-    // He may have had it with less of its track (lighter), and never with another: every other field is still compared. What was left
-    // out may be newer than what he had, so nothing is ended, stepped or given to Cain from such a copy.
-    if (!(await Promise.all([shown, ...(ACT_WHOLE.includes(t.act) ? [] : lighter(shown))].map(actShown))).includes(t.shown)) return { end: "changed" };
+    // He may have had it with less of its track (lighter), and never with another: every other field is still compared. No act goes by
+    // a note, so without them any counts. A track may be newer than what he had, so without it nothing is ended, stepped or given to Cain.
+    if (!(await Promise.all([shown, ...lighter(shown).slice(0, ACT_WHOLE.includes(t.act) ? 1 : undefined)].map(actShown))).includes(t.shown)) return { end: "changed" };
     return { op: { ...op, ...(t.day ? { day: t.day } : {}), ...(t.pick ? { pick: t.pick } : {}) } };
   }
 

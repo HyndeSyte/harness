@@ -210,6 +210,10 @@ const opened = async (over: Partial<Thing>, see: () => void | Promise<void>) => 
     delete (globalThis as { surfaceLife?: unknown }).surfaceLife;
   }
 };
+test("a thing whose steps didn't fit says how to go on, with its next step to read and none of the four buttons home takes only with its track", () =>
+  opened({ mine: undefined, next: "Ask for two samples", steps: undefined, slim: true }, () => {
+    expect([screen.getByTestId("slim").textContent, screen.queryAllByText("Ask for two samples").length, ...["act-step", "act-take", "act-done", "act-gone"].map((id) => screen.queryByTestId(id)), screen.queryByTestId("act-later") !== null]).toEqual(["Its steps didn't fit. Tell Cain what you did, or what you want done.", 1, null, null, null, null, true]);
+  }), 20_000);
 const times = (w: string) => text("thing-sheet").split(w).length - 1;
 test("a next step in other words than the step stands in sight over his button, and his tap on it finishes no step", () =>
   opened({ mine: "Ring the box office", next: "Pick the day" }, async () => {

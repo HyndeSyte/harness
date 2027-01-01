@@ -188,19 +188,17 @@ describe("a tap, from his device to the record and back", () => {
     const { steps: _s, ...away } = t.seen("P11");
     expect([(await from(away, { act: "back" }))[0], t.thing("P11").back, t.thing("P11").steps]).toEqual(["applied", undefined, steps]);
   }, 120_000);
-  test("what ends a thing, does its step or gives it to Cain counts only from all of it: not where its track or a note on the step that is on came after his copy, or stayed home", async () => {
+  test("what ends a thing, does its step or gives it to Cain counts from a copy without its notes, and not from one without its track, whether that came later or stayed home", async () => {
     const steps = [{ t: "Measure it", s: "done" }, { t: "Call the maker", s: "now", who: "me" }, { t: "Hang it", s: "later" }];
-    for (const [had, has] of [[undefined, steps], [steps, steps.map((s, i) => (i ? { ...s, note: "Pay first" } : s))]]) {
-      // Its next step is written, so that no other word of it changes with the track.
-      const t = await home([{ ...THINGS[0], next: "Call the maker", steps: had } as any, ...THINGS.slice(1)]), d = await t.pin(), copy = t.seen("P11");
-      t.cain([{ op: "thing", item: "P11", set: { steps: has }, over: { steps: had } }]);
-      const was = t.thing("P11");
-      for (const act of ["done", "gone", "step", "take"] as const) {
-        const n = await t.send(d, await t.sign(d, { act }, "P11", copy));
-        await t.tick();
-        expect([act, t.said(n), t.thing("P11")]).toEqual([act, ACT_SAID.changed, was]);
-      }
-      expect((await t.tap(d, { act: "step" }, "P11")).said).toBe("applied");
+    // Its next step is written, so that no other word of it changes with the track.
+    const t = await home([{ ...THINGS[0], next: "Call the maker" } as any, ...THINGS.slice(1)]), d = await t.pin(), copy = t.seen("P11");
+    t.cain([{ op: "thing", item: "P11", set: { steps: steps.map((s, i) => (i ? { ...s, note: "Pay first" } : s)) }, over: {} }]);
+    const was = t.thing("P11"), full = t.seen("P11"), bare = { ...full, steps: full.steps!.map(({ note: _, ...s }) => s) };
+    for (const act of ["done", "gone", "step", "take"] as const) {
+      const from = async (on: Thing) => { const a = await t.sign(d, { act }, "P11", on), n = await t.send(d, a); await t.tick(); return [t.said(n), a.t.nonce] as const; };
+      for (const on of [copy, { ...copy, slim: true as const }]) expect([act, (await from(on))[0], t.thing("P11")]).toEqual([act, ACT_SAID.changed, was]);
+      const [said, undoes] = await from(bare);
+      expect([act, said, (await t.tap(d, { act: "undo", undoes }, "P11")).said, t.thing("P11")]).toEqual([act, "applied", "applied", was]);
     }
   }, 120_000);
   test("a step he did: the thing goes to Cain with what he did, nothing ends, and undo gives it back", async () => {

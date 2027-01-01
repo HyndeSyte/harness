@@ -2028,8 +2028,8 @@ its own. What always holds:
   left out there and counted in `more`.
 - A big thing may carry its track (`steps`): three to seven in order, those done, the one now, those later. A track that
   isn't sound, at home or by the page's own rules, is left out alone and its thing stays. What a page left out of a thing it
-  still has as it came (`asItCame`), to sign his taps over. Home takes `done`, `gone`, `step` and `take` only from the whole thing (`ACT_WHOLE`); `later`, `back` and `pick`
-  count also from a copy with less of its track. Whose move the thing is, the step that is on says, unless the thing's next step is another one,
+  still has as it came (`asItCame`), to sign his taps over. Home takes `done`, `gone`, `step` and `take` only from a copy with its track (`ACT_WHOLE`); `later`, `back` and `pick`
+  count also without. No act goes by a track's notes, so any counts from a copy that has none of them. A thing whose track stayed home says so (`slim`), and the page offers none of the four on it. Whose move the thing is, the step that is on says, unless the thing's next step is another one,
   still to do (`whoOf`): home sends it that way, and names one that says otherwise to whoever writes the list. When it is his and no
   next step is written, home sends that step's words as `next`, so he can say he did it. The record itself stays as it was.
   Its buttons are drawn under the step that is on, so what ends all of it always stands apart under "The whole thing", whoever has it, and no row says Done of it.
