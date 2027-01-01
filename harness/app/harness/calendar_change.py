@@ -9560,7 +9560,8 @@ class CalendarChange:
         try:
             changes = json.loads(row["params_json"])["changes"]
             made = self.start_again(row, changes, "you asked to start this again, so it's read from the calendar "
-                                                  "just now")
+                                                  "just now", site_guard.button(
+                self.ledger, "calendar_change_try_again" if again else "calendar_change_restart", pid))
         except (Refuse, ValueError, KeyError, TypeError) as e:
             log.warning("starting a change again failed: %s", type(e).__name__)
             made = ""

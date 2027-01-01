@@ -3097,7 +3097,7 @@ class Controller:
         # ids the write will use, and they're set with its proposal, before it can be approved.
         fixed = [keys[i] if i < len(keys) else f"{pid}:{i}" for i in now_safe if i < len(changes)]
         new_job = self.runner.recard(p, pick, "you asked for the parts that didn't go through to be done again, so "
-                                              "they're on a new card", keys=fixed)
+                                              "they're on a new card", keys=fixed, press=str(self._site_press or ""))
         row = self.ledger.db.execute("SELECT id FROM proposals WHERE job_id=? ORDER BY created_at DESC, rowid DESC"
                                      " LIMIT 1", (new_job,)).fetchone() if new_job else None
         if row is None:
@@ -3425,7 +3425,7 @@ class Controller:
             self._undo_handover(h, str(m["id"]))
             return
         text, flags, reply_to = self._discord_words(m, msgs, owner)
-        if reply_to and self.mail_dates is not None:
+        if reply_to and m in mine and self.mail_dates is not None:
             # 0.28.10: his words on a live Family card from his mail are decided there, from his whole reply: "it's for
             # me" is his Leave it, a plain yes his Apply (checked against his calendars), anything else changes
             # nothing. A change Cain built from those words is never applied.
@@ -3525,6 +3525,7 @@ class Controller:
             return False
         with self.ledger.tx() as db:
             self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
+            self.ledger.set_meta(f"site_press_job:{job_id}", "", db)     # his words now, no earlier device's press
             self.ledger.transition(job_id, "received", db=db)
             db.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"clarify_due:{job_id}", f"job_scope_note:{job_id}"))
             self.ledger.set_meta(f"job_rerun_after:{job_id}", str(db.execute(

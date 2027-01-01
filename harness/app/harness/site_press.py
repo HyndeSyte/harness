@@ -4,11 +4,13 @@ for changes that still stands, not removed, not paused, counted toward the hourl
 and again right before each write (site_guard.why). A tap of his in Discord never comes here.
 
 What a button can do decides, never its words (what): one that can only say no, or that writes nothing, needs no thumbs
-up; an Undo goes on while a device is paused; anything not listed here is a write.
+up; an Undo goes on while a device is paused; anything not listed here is a write. So are the buttons that bring a request
+up again (Propose again, Try again): one Cain handed over is written with no card between.
 
 In the ledger's meta, so a restart forgets nothing:
 - site_press:<press> = "<when> {"device", "label", "counts"}", for KEEP: whose press it was.
-- site_press_job:<job> = the press a job without a card of its own runs on, "" for a tap in Discord."""
+- site_press_job:<job> = the press a job without a card of its own runs on, "" for a tap in Discord, or "of:<proposal>":
+  whoever took that one (site_guard._by)."""
 from __future__ import annotations
 
 import base64
@@ -25,7 +27,7 @@ from .site_words import Signed, same_key
 log = logging.getLogger(__name__)
 KEEP = timedelta(days=40)                  # longer than any card of his waits
 
-NOTHING, UNDO, CARD, WRITE = "nothing", "undo", "card", "write"
+NOTHING, UNDO, WRITE = "nothing", "undo", "write"
 # Every kind is in one of these or is a write (tests/test_site_press_device.py has them all).
 NOTHINGS = frozenset({
     "mail_dates_skip", "mail_dates_move_leave", "mail_dates_gmail", "place_skip", "drive_skip", "drive_keep",
@@ -34,8 +36,6 @@ NOTHINGS = frozenset({
     "migration_restore", "migration_clock", "calendar_change_fast_keep", "calendar_change_fast_off", "cain_question",
     "meaning_undo"})
 UNDOS = frozenset({"calendar_change_undo", "mail_dates_undo", "family_add_undo", "drive_undo"})
-CARDS = frozenset({"calendar_change_which", "calendar_change_propose_again", "calendar_change_try_again",
-                   "calendar_change_restart"})             # each only brings up a card of its own
 
 # (what the link hears, what he reads). The link cuts a line at 120 characters.
 NO_DEVICE = ("no_device", "Answer this one in Discord. Cain's part of your site can't say yet which device you tapped on.")
@@ -62,7 +62,7 @@ def what(ledger, data: str) -> str:
             return WRITE
     if kind == "invite_test" and not target.startswith("run "):
         return NOTHING
-    return NOTHING if kind in NOTHINGS else UNDO if kind in UNDOS else CARD if kind in CARDS else WRITE
+    return NOTHING if kind in NOTHINGS else UNDO if kind in UNDOS else WRITE
 
 
 def device_of(given) -> dict:

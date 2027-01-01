@@ -38,6 +38,8 @@ REMOVE_LABEL, GO_ON_LABEL = "Remove this device", "Go on"
 REMOVED = "it came from a device that may not change your calendar any more"
 PAUSED = (f"it came from a device that is paused: it made {LIMIT} changes or answers within an hour. Tap Go on in my "
           "message about it, then say the change once more")
+# On a card that comes back, when what he tapped can't go on from that device any more.
+BACK = "Not done yet: the device you tapped on was removed or paused. Tap Apply in Discord to do it."
 # Said on his site, under his tap: what he tapped stays open there.
 PAUSED_HERE = ("That tap wasn't taken: this device is paused, because it made {n} changes or answers within an hour. "
                "To go on, tap Go on in my message in Discord. What you tapped is still open, and Undo still works.")
@@ -81,7 +83,10 @@ def _by(ledger, proposal: str) -> dict:
         return by
     if not took:                               # no card of its own: a button elsewhere set it going (carry)
         job = ledger.db.execute("SELECT job_id FROM proposals WHERE id=?", (proposal,)).fetchone()
-        took = [ledger.get_meta(f"site_press_job:{job[0]}") if job else None]
+        press = ledger.get_meta(f"site_press_job:{job[0]}") if job else None
+        if press and press.startswith("of:"):  # the App put an earlier change forward again (runner.recard)
+            return _by(ledger, press[3:])
+        took = [press]
     return next((got for got in (_press(ledger, press) for press in took) if got), {})
 
 
@@ -104,9 +109,19 @@ def _pressed(ledger, kind: str, target: str):
     return r[0] if r else None
 
 
+def button(ledger, kind: str, target: str) -> str:
+    """Whose press used that button last, as a job keeps it (site_press_job)."""
+    return str(_pressed(ledger, kind, target) or "")
+
+
 def carry(ledger, job: str, kind: str, target: str, db) -> None:
     """This job writes on his tap on that button, with no card of its own: whose press it was goes along."""
-    ledger.set_meta(f"site_press_job:{job}", str(_pressed(ledger, kind, target) or ""), db)
+    ledger.set_meta(f"site_press_job:{job}", button(ledger, kind, target), db)
+
+
+def from_site(ledger, kind: str, target: str) -> bool:
+    """Whether the tap that last used that button came from his site."""
+    return bool(_press(ledger, _pressed(ledger, kind, target)))
 
 
 def why_button(ledger, kind: str, target: str) -> str:
