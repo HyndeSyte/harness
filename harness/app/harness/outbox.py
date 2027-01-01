@@ -14,6 +14,7 @@ import html
 import json
 import logging
 import re
+import sqlite3
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -52,6 +53,8 @@ def _plain(text: str) -> str:
 # Eighteenth round: Cain's link refuses a card that tells him to use a button it doesn't carry, with this reason
 # (cain/rootfs/opt/cain/link/core.ts): `the card names "Go ahead", which it doesn't carry`.
 _LINK_REFUSED = re.compile(r"the card names (.+), which it doesn't carry")
+
+END_TRIES = 4      # sends held back while the database can't say what his site is to show; then it goes without
 
 
 def refused_labels(e: ChatError) -> list[str]:
@@ -844,8 +847,9 @@ class Outbox:
             except Exception as e:           # noqa: BLE001: its buttons then run out from their queueing, as before
                 log.warning("couldn't restart the school-runs card's expiry: %s", type(e).__name__)
         mark = self._mark(row)               # its key in the outward record (0.29.0)
-        end = self._end(row)
+        end = None
         try:
+            end = self._end(row)
             # One operation, one id at the link across every retry, though the text may gain its
             # "Delayed" line: the row and when it was written (unique even if the database is new).
             mid = self._deliver(row["chat_id"], text, buttons, row["kind"], self._expires(binds),
@@ -1033,11 +1037,16 @@ class Outbox:
             return []
 
     def _end(self, row) -> dict | None:
-        """The change typed on his site this message says the outcome of (site_change.end), or None."""
+        """The change typed on his site this message says the outcome of (site_change.end), or None. While the
+        database gives no answer the message is tried again, END_TRIES times: then it goes, for Discord alone."""
+        last = row["attempts"] >= END_TRIES
         try:
             from . import site_change
-            return site_change.end(self.ledger, row)
+            end = site_change.end(self.ledger, row)
+            return end and {**end, "last": last}
         except Exception as e:           # noqa: BLE001: the message goes without it, and is read in Discord
+            if isinstance(e, sqlite3.Error) and not last:
+                raise ChatError(0, "the outcome for his site couldn't be read yet") from e
             log.warning("couldn't tie a message to his site (%s)", type(e).__name__)
             return None
 
@@ -1102,7 +1111,10 @@ class Outbox:
             from . import site_change
             try:
                 lapse["end"] = site_change.end_said(self.ledger, end, text, buttons, lapse.get("site"), self.tz)
-            except Exception as e:           # noqa: BLE001: the message goes without it
+            except Exception as e:           # noqa: BLE001: his site is then pointed to the message in Discord
+                if isinstance(e, sqlite3.Error) and not end.get("last"):
+                    raise ChatError(0, "the outcome for his site couldn't be worded yet") from e
+                lapse["end"] = {"id": end["id"], "n": end["n"], "text": site_change.END_UNSAID}
                 log.warning("couldn't word a change's outcome for his site (%s)", type(e).__name__)
         if op:
             lapse["op"] = op

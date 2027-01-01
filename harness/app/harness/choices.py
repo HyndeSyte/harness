@@ -156,6 +156,7 @@ class ChoiceVerdict:
     reason: str
     kind: str | None = None
     target: str | None = None
+    said: str | None = None         # what `taking` did with the tap, in the same write
 
 
 def callback_data(nonce: str) -> str:
@@ -203,7 +204,9 @@ def kind_of(ledger: Ledger, nonce: str) -> str | None:
     return row["kind"] if row else None
 
 
-def verify_and_consume(ledger: Ledger, inc, *, owner_user_id: int) -> ChoiceVerdict:
+def verify_and_consume(ledger: Ledger, inc, *, owner_user_id: int, taking=None) -> ChoiceVerdict:
+    """`taking` (db, choice): carries the tap out in the write that uses its button up, and returns what to say, or None
+    when the choice is carried out afterward."""
     nonce = parse(inc.callback_data)
     if nonce is None:
         return ChoiceVerdict(False, "unrecognized callback")
@@ -230,4 +233,5 @@ def verify_and_consume(ledger: Ledger, inc, *, owner_user_id: int) -> ChoiceVerd
             return ChoiceVerdict(False, "already used")
         ledger.event("choice", {"kind": c["kind"], "target": c["target"],
                                 "update": inc.update_id}, db=db)
-    return ChoiceVerdict(True, c["kind"], c["kind"], c["target"])
+        said = taking(db, c) if taking is not None else None
+    return ChoiceVerdict(True, c["kind"], c["kind"], c["target"], said)

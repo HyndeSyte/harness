@@ -354,6 +354,14 @@ def test_only_part_of_a_change_went_through_and_no_undo_is_offered(s):
     later(s, 2)
     assert s.m.gmail_times(PT_ID) == ("11:30", "12:30")
     assert ends(s, id) and not any(offer for _, offer in ends(s, id)), ends(s, id)
+    assert site_change.NO_UNDO_PART in ends(s, id)[-1][0]                          # and it says why
+
+
+def test_a_finished_change_that_cant_be_put_back_on_his_site_says_why(s, monkeypatch):
+    monkeypatch.setattr(site_change, "undoable", lambda *a: False)
+    id = done(s, DENTIST)
+    (text, offer), = ends(s, id)
+    assert len(s.events()) == 1 and text.startswith("Done.") and offer is None and site_change.NO_UNDO in text
 
 
 def test_undo_is_offered_only_when_every_write_of_it_can_be_put_back(s):
@@ -377,6 +385,45 @@ def test_undo_is_offered_only_when_every_write_of_it_can_be_put_back(s):
         db.execute("UPDATE calendar_changes SET undo_state='open'")
         db.execute("UPDATE proposals SET params_json=? WHERE id=?", (json.dumps({"changes": [PT, PT]}), pid))
     assert not site_change.undoable(led, pid)                                      # wider than one change on one day
+
+
+@pytest.mark.parametrize("calendar", ["gmail", "family"])
+def test_undo_of_an_event_he_added_takes_off_that_very_event_and_no_other(s, calendar):
+    id = done(s, {**DENTIST, "calendar": calendar})
+    assert ends(s, id)[-1][1]["kind"] == "undo"
+    led = s.m.c.ledger
+    pid, steps = led.db.execute("SELECT proposal_id, undo_json FROM calendar_changes").fetchone()
+    step, = json.loads(steps)
+    for other in ({**step, "id": "another"}, {**step, "href": "/x/another.ics"}, {**step, "id": "", "href": ""}):
+        if (calendar == "gmail") == (other.get("id") == step.get("id")):
+            continue                                                               # the other calendar's own way
+        with led.tx() as db:
+            db.execute("UPDATE calendar_changes SET undo_json=?", (json.dumps([other]),))
+        assert not site_change.undoable(led, pid), other
+
+
+def test_a_copy_edited_then_taken_off_since_leaves_both_as_they_are(s, monkeypatch):
+    id = done(s, PT)
+    s.m.icloud.human_edit(s.m.copy_path, "SUMMARY:", "SUMMARY:New ")
+    s.m.icloud.remove(s.m.copy_path)
+    sent = writes(s, monkeypatch)
+    undo(s, id)
+    later(s, 2)
+    text, offer = ends(s, id)[-1]
+    assert s.m.gmail_times(PT_ID) == ("11:30", "12:30") and not sent and "Undone" not in text, text
+
+
+def test_a_stop_right_after_the_button_is_used_still_undoes_it(s, monkeypatch):
+    id, sent = done(s, DENTIST), writes(s, monkeypatch)
+
+    def stops(*a):
+        raise RuntimeError("stopped")
+    with monkeypatch.context() as mp:
+        mp.setattr(s.m.c.calendar_change, "on_choice", stops)                      # used and asked for are one write
+        undo(s, id)
+    later(s, 2)
+    assert s.m.handover(paired=OWNER, message=s.last)["status"] == "undone"
+    assert not s.events() and sent == ["drop"]
 
 
 def test_an_undo_taken_with_no_word_of_its_own_is_never_called_declined(s):
@@ -435,6 +482,8 @@ def test_a_tap_cut_off_is_settled_by_what_the_records_say(s, monkeypatch):
     s.m.clock.advance(seconds=5)
     undo(s, id)
     kind.press = press
+    with s.m.c.ledger.tx() as db:                                                  # the change was looked at since
+        db.execute("UPDATE calendar_changes SET updated_at=?", (site_change_now(s),))
     out = s.m.handover(paired=OWNER, message=s.last)
     assert (out["status"], out["him"]) == ("error", site_change.UNDO_NOT_BEGUN), out
     later(s)
