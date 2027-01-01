@@ -20,7 +20,7 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 import { ACTS_OFF, type Acts, useActs } from "../src/acts";
 import Load from "../src/app/load";
 import { BigOnes, Steps } from "../src/components/Track";
-import { rowOffer } from "../src/act-say";
+import { offered, rowOffer } from "../src/act-say";
 import { ThingActs } from "../src/components/Acts";
 import { ThingSheet } from "../src/components/Thing";
 import { SampleActs } from "../src/dev/acts";
@@ -282,8 +282,11 @@ test("his next step is another than the one that is on, which waits on someone e
   }), 20_000);
 test("a track that had no room says so where it would stand, on its sheet and among the big ones, and its thing is still one of steps", () =>
   opened({ mine: undefined, next: undefined, steps: undefined, slim: true }, () => {
-    expect([text("slim"), times("didn't fit"), screen.queryByTestId("steps"), screen.queryByTestId("apart") !== null]).toEqual(["Its steps didn't fit.", 1, null, true]);
+    expect([text("slim"), times("didn't fit"), screen.queryByTestId("steps"), screen.queryByTestId("apart"), screen.queryByTestId("act-done"), screen.queryByTestId("act-later") !== null]).toEqual(["Its steps didn't fit. To end it, tell Cain.", 1, null, null, null, true]);
     const t = thing({ steps: undefined, slim: true, next: undefined }), sick = thing({ a: "health", steps: undefined, slim: true, shows: "all" });
+    // Home ends a thing only from all of it, so that isn't offered here. What ends nothing is.
+    const all = (o: Partial<Thing>) => { const { first, apart } = offered({ ...t, ...o }, TODAY); return [...first, ...apart]; };
+    expect([all({}), all({ next: "Call" }), all({ when: "parked" }), all({ slim: undefined })]).toEqual([["later"], ["step", "later"], ["back", "later"], ["done", "later", "gone"]]);
     expect([rowOffer(t, TODAY), hidden({ ...t, shows: undefined }).big, hidden(sick).slim, hidden({ ...sick, shows: undefined }).big]).toEqual([null, true, undefined, undefined]);
     cleanup();
     render(<BigOnes things={[t]} today={TODAY} onThing={() => {}} />);

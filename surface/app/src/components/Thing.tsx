@@ -89,7 +89,7 @@ export function ThingSheet({ k }: { k: string }) {
       {moved ? <Say color={look.mute}>{moved}</Say> : null}
       {(t.end ? [] : dayLines(t, today)).map((l) => <Say key={l}>{l}</Say>)}
       {t.about ? <Say style={styles.gap}>{t.about}</Say> : null}
-      {t.slim ? <Say as="quiet" color={look.mute} testID="slim">{`${placeSay(t)}.`}</Say> : null}
+      {t.slim ? <Say as="quiet" color={look.mute} testID="slim">{`${placeSay(t)}.${t.end ? "" : " To end it, tell Cain."}`}</Say> : null}
       {steps ? (
         <ThingActs t={t} today={today} under={inSteps(t.next)} around={(acts, whole) => <Steps t={t} today={today} after={whole}>{acts}</Steps>} />
       ) : (
