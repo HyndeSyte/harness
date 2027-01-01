@@ -5,8 +5,7 @@
 import { DEVICE_HEADER, openCalendar, replaces, type DayEvent, type DaysAhead, type Parcel } from "../../shared/calendar";
 import { dueOf, type Due } from "../../shared/due";
 import { closed, closes, dueNow, minuteOf, type Moment, momentsOf, SHOWN_PAIRS_MAX, SHOWN_PATH, type Shown } from "../../shared/moments";
-import type { KeptCalendar } from "./device";
-import { spent } from "./sealed-keep";
+import { type KeptCalendar, spent } from "./sealed-keep";
 
 export interface Note {
   title: string;
