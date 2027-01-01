@@ -1000,7 +1000,7 @@ def keep(s, *new):
 
 
 @pytest.mark.parametrize("u", [
-    unread("named", school=True), unread("one", school=True), unread("undated", days=(), school=True, off=False), unread("failed", school=False), unread("below", school=False),
+    unread("undated", days=(), school=True, off=False), unread("failed", school=False), unread("below", school=False),
     unread("rest", school=False), unread("below", days=(), school=True, off=False), unread("rest", days=(), school=True, off=False),
     unread("one", school=True, off=False), unread("named", school=True, off=False)],
     ids=lambda u: f"{u['why']}-{'school' if u['school'] else 'other'}{'-no day' if not u['days'] else ''}")
@@ -1059,28 +1059,31 @@ def test_a_mixed_batch_sends_only_what_may_change_his_plans(s, caplog):
 
 
 def test_lines_kept_before_the_switch_are_sorted_once_by_the_new_rule(s, caplog):
-    """One kept before 0.29.21 has no school flag: it counts as from school, and an undated one as called off (toward saying);
-    so does a rest one with no days (second round), which is said. A named one has no off flag: still only logged."""
+    """One kept before 0.29.22 has no school flag: it counts as from school, and an undated one as called off (toward saying);
+    so does a rest one with no days (second round), which is said. A named or one entry has no off flag: it counts as called off,
+    so it's said too, exactly once."""
     caplog.set_level("INFO", logger="harness.school_dates")
     s.clock.advance(hours=14)                                               # 11 PM: nothing is said at night, but the log is written
     s.ledger.set_meta(school_dates.UNREAD, json.dumps([
-        unread("named", "Picnic", n=1), unread("undated", "No class today", [], SCHOOL, n=2), unread("failed", "Receipt", n=3),
+        unread("named", "Picnic", [], n=1), unread("undated", "No class today", [], SCHOOL, n=2), unread("failed", "Receipt", n=3),
         unread("rest", "Book fair", ["2026-12-17"], n=4), unread("rest", "Bake sale", [], n=5),
-        unread("class", "Pottery news", ["2026-12-10"], SCHOOL, n=6)]))
+        unread("class", "Pottery news", ["2026-12-10"], SCHOOL, n=6), unread("one", "Practice", [], SCHOOL, n=7)]))
     tick(s)
-    assert told(s) == [] and quiet_lines(caplog) == ["mail not said to him: named, from store.example: (subject withheld)"]
-    assert [u["why"] for u in json.loads(s.ledger.get_meta(school_dates.UNREAD))] == ["undated", "failed", "rest", "rest", "class"]
+    assert told(s) == [] and quiet_lines(caplog) == []
+    assert [u["why"] for u in json.loads(s.ledger.get_meta(school_dates.UNREAD))] == ["named", "undated", "failed", "rest", "rest",
+                                                                                        "class", "one"]
     tick(s, hours=10)
     said = "".join(x for x, _ in told(s))
-    assert all(f":</b> {x}\n" in said for x in ("No class today", "Receipt", "Book fair", "Bake sale", "Pottery news"))
-    assert "Picnic" not in said and json.loads(s.ledger.get_meta(school_dates.UNREAD)) == []
+    assert all(said.count(f":</b> {x}\n") == 1 for x in ("Picnic", "No class today", "Receipt", "Book fair", "Bake sale", "Pottery news",
+                                                          "Practice"))
+    assert json.loads(s.ledger.get_meta(school_dates.UNREAD)) == []
     tick(s, hours=24)
-    assert told(s) == [] and len(quiet_lines(caplog)) == 1                  # once only
+    assert told(s) == [] and quiet_lines(caplog) == []                      # once only
 
 
 def test_a_childs_name_in_the_subject_never_reaches_the_log(s, caplog):
     caplog.set_level("DEBUG")
-    keep(s, unread("named", "Wren's picnic", n=1, school=True), unread("private", "Otis is unwell", n=2, school=True))
+    keep(s, unread("named", "Wren's picnic", (), n=1, school=True, off=False), unread("private", "Otis is unwell", n=2, school=True))
     tick(s)
     assert quiet_lines(caplog) == ["mail not said to him: named, from store.example: (subject withheld)"]
     [(said, _)] = told(s)                                                   # 0.29.22: a private one is said to him, as before

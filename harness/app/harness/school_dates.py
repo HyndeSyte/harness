@@ -70,8 +70,8 @@ def quiet(u: dict) -> bool:
         return not school
     if why in ("rest", "below"):               # a day to come, or called off or moved where code can't place the day
         return not (school and (u["days"] or u.get("off", True)))
-    if why in ("one", "named"):                # in their own words, when called off or moved; kept before 0.29.21: quiet
-        return not u.get("off", False)
+    if why in ("one", "named"):                # in their own words, when called off or moved; kept before 0.29.22 (no "off"): said
+        return not u.get("off", True)
     return why in _QUIET                       # private, off, class, unset: said
 
 

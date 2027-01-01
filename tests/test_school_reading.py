@@ -1231,7 +1231,8 @@ def test_a_private_subject_reaches_no_log_line_of_any_entry_of_that_email(s, cap
 def test_a_childs_name_in_the_subject_reaches_no_log_line_of_any_entry_of_that_email(s, caplog, flag):
     caplog.set_level("DEBUG")
     sender, day = "Shop <orders@store.example>", ["2026-12-17"]
-    hold(s, {"why": "named", "id": "<1@store.example>", "sender": sender, "subject": "Wren's order", "days": day, "school": True, **flag},
+    hold(s, {"why": "named", "id": "<1@store.example>", "sender": sender, "subject": "Wren's order", "days": [], "school": True, "off": False,
+             **flag},
          {"why": "rest", "id": "<1@store.example>", "sender": sender, "subject": "Wren's order", "days": day, "school": False, **flag},
          {"why": "rest", "id": "<2@store.example>", "sender": sender, "subject": "Hat order", "days": day, "school": False})
     tick(s)
