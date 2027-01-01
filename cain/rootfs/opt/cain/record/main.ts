@@ -209,18 +209,32 @@ export function startStallKey(cfg: Config): string {
 
 const jsonNames = (d: string) => readdirSync(d).filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort();
 
-// His taps (./site.ts siteDir).
+// His taps (./site.ts siteDir). null: others could have put something there.
+function tapNames(cfg: Config): string[] | null {
+  const dir = siteDir(cfg.queue), me = process.getuid?.();
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const st = lstatSync(dir), own = st.isDirectory() && (me === undefined || (st.uid === me && !(st.mode & 0o022)));
+    return own && readdirSync(dir, { withFileTypes: true }).every((f) => f.isFile()) ? jsonNames(dir) : null;
+  } catch { return null; }
+}
+let shut = false;   // Cain has heard it
 function taps(cfg: Config): Pending[] {
-  const out: Pending[] = [], dir = siteDir(cfg.queue);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const names = jsonNames(dir);
+  const out: Pending[] = [], dir = siteDir(cfg.queue), all = tapNames(cfg), names = all ?? [];
+  if (!all && !shut) relay(cfg, `His taps on his site wait: ${dir} must be a folder only root can write, with only plain files in it. Get it put right.`);
+  shut = !all;
   for (const name of names) {
     const taken = takenName(name), local = join(dir, taken);
-    if (taken !== name && names.includes(taken)) continue;   // one claimed is never written over: this waits a round
+    if (taken !== name && names.includes(taken)) continue;   // never over a claimed one
     try { if (taken !== name) renameSync(join(dir, name), local); }
     catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; throw e; }   // the link took it back
     const r = readRequest(local);
     out.push({ ...r, ...(r.req && (r.req.from !== SITE || !SITE_ID.test(r.req.id)) ? { error: "only his taps come in here" } : {}), local, name });
+  }
+  // A tap goes before the one that takes it back.
+  for (const p of [...out]) {
+    const i = out.indexOf(p), of = (p.req?.ops as any)?.[0]?.undoes, t = of ? out.findIndex((q) => q.req?.id === of) : -1;
+    if (t > i) out.splice(t, 0, ...out.splice(i, 1));
   }
   return out;
 }
@@ -268,7 +282,7 @@ function pending(cfg: Config): Pending[] {
 
 // Cain's queue has something in it (cheap: no git).
 export function queued(cfg: Config): boolean {
-  return [cfg.queue, siteDir(cfg.queue)].some((d) => existsSync(d) && jsonNames(d).length > 0);
+  return existsSync(cfg.queue) && jsonNames(cfg.queue).length > 0 || !!tapNames(cfg)?.length;
 }
 
 // Every request id in log/requests, with the last outcome logged for it.
@@ -581,8 +595,10 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       // His answers and taps, as the link recorded them, read once a round that has requests, and again
       // (relink) when one isn't there yet: a tap logged after this round's read.
       let link: LinkRecords | undefined;
-      const ctx = (at: Date, keyed = false) => ({ at, ...(keyed ? { keyed } : {}), holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null, before: (id: string) => book.get(id) ?? outcomes.find((o) => o?.id === id) ?? undefined,
+      const ctx = (at: Date, keyed = false) => ({ at, ...(keyed ? { keyed } : {}), holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null,
+        before: (id: string) => book.get(id) ?? outcomes.find((o) => o?.id === id) ?? undefined,
         undone: (id: string) => [...book.values(), ...outcomes].some((o) => o?.state === "done" && o.undoes === id),
+        wrote: (id: string, since: string) => { const s = git(cfg, ["log", "-1", `--since=${since}`, "--format=%s", "-G", `^\\| *${id} *\\|`, "--", PENDING_PATH, LATER_FILE]); return s && (/, from (.+)\)$/.exec(s)?.[1] ?? "someone"); },
         get link() { return link === undefined ? (link = linkRecords(cfg)) : link; }, relink: () => (link = linkRecords(cfg)) });
       const outcomeOf = (req: Request, at: Date) => ({ id: req.id, from: clean(req.from, 80), kind: req.kind, summary: clean(req.summary, 200), at: at.toISOString() });
       // A planned change: its files, then its holds. A failed write, the holds' included,
@@ -606,12 +622,15 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         // or the .next record a later start honours only when its commit landed), so a round undone after
         // planning never makes the real store look shrunken.
         const said = [p.note, p.made && `new: ${p.made.join(", ")}`, p.unmarked && `no mark (shows): ${p.unmarked.join(", ")}`].filter(Boolean).join("; ");
-        return { ...base, state: "done", ...(said ? { reason: said } : {}), ...(p.owed ? { owed: p.owed } : {}), ...(p.things ? { things: p.things } : {}), ...(p.tapped ? { tapped: p.tapped } : {}), ...(p.tell ? { tell: p.tell } : {}) };
+        return { ...base, state: "done", ...(said ? { reason: said } : {}), ...(p.owed ? { owed: p.owed } : {}), ...(p.things ? { things: p.things } : {}) };
       };
       // keyed: an inbox request with the stall check's good mark. A take that waits is planned again unkeyed.
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">, keyed = false): Outcome => {
         const p = plan(req, t, ctx(new Date(base.at), keyed));
-        if (p.state === "ok") return apply(p, req.from === SITE ? { ...base, undoes: (req.ops as any)[0].undoes } : base);
+        if (p.state === "ok") {
+          const o = apply(p, base);
+          return o.state === "done" && req.from === SITE ? { ...o, undoes: (req.ops as any)[0].undoes, tapped: p.tapped, tell: p.tell } : o;
+        }
         if (p.state === "waiting") st.waiting.push({ req, since: base.at, local });
         return { ...base, state: p.state, reason: clean(p.reason) };
       };

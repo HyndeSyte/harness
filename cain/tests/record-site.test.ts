@@ -1,9 +1,9 @@
 // A tap on his own list, as the keeper takes it (record/site.ts): what it changes, the row that goes with it, and what
 // taking it back needs. Every item and thing here is invented.
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { MAX_BYTES, parseRequest, plan, type Hold, type Tree } from "../rootfs/opt/cain/record/core.ts";
+import { MAX_BYTES, parseRequest, plan, rowHash, type Hold, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { thingHash } from "../rootfs/opt/cain/record/things.ts";
 import { sameWords, stamped, unstale } from "../rootfs/opt/cain/record/marks.ts";
 import { NOT_SENT, siteDir, siteProblem, siteSummary } from "../rootfs/opt/cain/record/site.ts";
@@ -151,11 +151,17 @@ describe("taking a tap back", () => {
   const AGAIN = "Dane took back his tap on P11 on his site. Its row isn't open (it's in Done): open it again.";
   test("a row that moved since, or whose columns did, is left, the thing still comes back, and Cain is told what to do", () => {
     const line = out.tapped.row.done as string, { head } = out.tapped.row, turned = head.split("|").toReversed().join("|");
-    for (const [from, to, told] of [[now[P]!, PENDING, "as it was before. Its row had moved since, so it was left."], [line, line.replace("his tap", "a new look, his tap"), AGAIN], [line, `${line}\n${line}`, AGAIN], [head, turned, AGAIN]]) {
+    for (const [from, to, told] of [[now[P]!, PENDING, "on his site, but its row had moved since, so it was left. Read it again before your next step on it."], [line, line.replace("his tap", "a new look, his tap"), AGAIN], [line, `${line}\n${line}`, AGAIN], [head, turned, AGAIN]]) {
       const files = { ...now, [P]: now[P]!.replace(from, to) }, u = undo(files);
       expect([files[P] === now[P], u.writes.has(P), thingOf(after(files, u), "P11").end]).toEqual([false, false, undefined]);
       expect(u.tell).toContain(told);
     }
+  });
+  test("a session that holds the item reads in its note too that the row was left, and that all is as it was only when it is", () => {
+    const note = (files: Files) => send(request("undo", "P11", out.tapped.now, { undoes: TAP }), files, { P11: hold("laptop:abc") }, () => out).writes.get("state/notes/P11.md") as string;
+    expect(note({ ...now, [P]: PENDING })).toContain("but its row had moved since, so it was left. Read it again");
+    expect(note({ ...now, [P]: PENDING })).not.toContain("as it was before");
+    expect(note(now)).toContain(": it is as it was before. Read it again");
   });
   test("a row the tap left alone is looked at too: whoever has it hears what it needs, never that all is as it was", () => {
     const end = (t: object) => ({ ...THINGS[0], ...t, end: "done", ended: "2026-11-01" }), off = { [L]: LATER.replaceAll("L001", "P11"), [P]: now[P]! };
@@ -387,7 +393,7 @@ describe("through the keeper", () => {
   // tap: one the link files, in the folder only root can write.
   const keeper = (files = FILES) => {
     const r = rig(files as Record<string, string>), dir = siteDir(r.cfg.queue);
-    mkdirSync(dir);
+    mkdirSync(dir, { mode: 0o700 });
     return { ...r, dir, left: () => readdirSync(dir), tap: (q: any, name = `${q.id}.json`) => writeFileSync(join(dir, name), JSON.stringify(q)) };
   };
   // What the record's own log keeps of it, which no outcome file does.
@@ -458,6 +464,54 @@ describe("through the keeper", () => {
     r.tap(request("undo", "P11", thingHash(JSON.parse(r.upstream(F)!).things[0]), { undoes: id(8) }, id(6)));
     cycle(r.cfg);
     expect(r.outcome(id(6))).toMatchObject({ state: "rejected" });
+  }, 120_000);
+  test("a tap and its undo in one round: the tap goes first, whatever their files are called, also after a stop at the first rename", () => {
+    for (const [a, b] of [["a.json", "b.json"], ["b.json", "a.json"], ["b.taken.json", "a.json"], ["b.json", "a.taken.json"]] as const) {
+      const r = keeper(), t = request("done", "P11", thingHash(THINGS[0]), {}, id(7));
+      r.tap(t, a);
+      r.tap(request("undo", "P11", tap("done", "P11").tapped.now, { undoes: id(7) }, id(8)), b);
+      cycle(r.cfg);
+      expect([a, r.outcome(id(7))?.state, r.outcome(id(8))?.state, rows(r.upstream(P)!, "P11"), r.left()]).toEqual([a, "done", "done", rows(PENDING, "P11"), []]);
+      same({ [F]: r.upstream(F)! }, FILES);
+    }
+  }, 120_000);
+  test("a row changed after he tapped closes with the tap, whole, and whoever changed it last is told; one changed before is nobody's news", () => {
+    for (const [from, told, later] of [["cain", 1, false], ["laptop:abc", 1, false], ["laptop:abc", 0, true]] as const) {
+      const r = keeper(), row = { op: "row", item: "P11", base: rowHash(rows(PENDING, "P11")[0]!), set: { "Next step": "Call the county again" } };
+      const edit = { id: "other-0001", from, summary: "s", kind: "change", ops: from === "cain" ? [row] : [{ op: "take", item: "P11", for: "a chat" }, row, { op: "release", item: "P11" }] };
+      if (from === "cain") r.cain(edit); else r.inbox(["a.json", edit]);
+      cycle(r.cfg);
+      expect(rows(r.upstream(P)!, "P11")[0]).toContain("Call the county again");
+      const q = request("done", "P11", thingHash(THINGS[0]), later ? { at: new Date(Date.now() + 60_000).toISOString() } : {});
+      r.tap(q);
+      cycle(r.cfg);
+      expect(r.outcome(req.id)).toMatchObject({ state: "done" });
+      expect(rows(r.upstream(P)!, "P11")[0]).toContain("his tap on his site");
+      expect(kept(r).tapped.row.line).toContain("Call the county again");
+      expect([from, r.relayed().match(new RegExp(`closed the row of P11, which ${from} had changed since`, "g"))?.length ?? 0, (r.upstream("state/notes/P11.md") ?? "").includes("closed the row of P11")]).toEqual([from, told, told === 1 && from !== "cain"]);
+      if (told) expect(sh(["git", "log", "-1", "-p", `--grep=${/--grep="([^"]+)"/.exec(r.relayed())![1]}`], r.cfg.dir)).toContain("Call the county again");
+    }
+  }, 120_000);
+  test("while their folder isn't root's own with only plain files in it, his taps wait: all else goes on, and Cain hears it once", () => {
+    const bad: [string, (r: ReturnType<typeof keeper>) => void, (r: ReturnType<typeof keeper>) => void][] = [
+      ["a file there", (r) => { rmSync(r.dir, { recursive: true }); writeFileSync(r.dir, "x"); }, (r) => { rmSync(r.dir); mkdirSync(r.dir); }],
+      ["a link", (r) => { renameSync(r.dir, `${r.dir}-2`); symlinkSync(`${r.dir}-2`, r.dir, "junction"); }, (r) => { unlinkSync(r.dir); renameSync(`${r.dir}-2`, r.dir); }],
+      ["a folder in it", (r) => mkdirSync(join(r.dir, "x.json")), (r) => rmSync(join(r.dir, "x.json"), { recursive: true })],
+    ];
+    if (process.getuid) bad.push(["others can write", (r) => chmodSync(r.dir, 0o770), (r) => chmodSync(r.dir, 0o700)]);
+    for (const [name, spoil, mend] of bad) {
+      const r = keeper(), waits = () => r.relayed().match(/His taps on his site wait/g)?.length ?? 0;
+      r.tap(req);
+      spoil(r);
+      for (const n of [1, 2]) {
+        r.cain({ id: `cain-000${n}`, ops: [{ op: "note", item: "P44", text: "x" }] });
+        expect([name, queued(r.cfg), cycle(r.cfg).ok, r.outcome(`cain-000${n}`)?.state, r.outcome(req.id), queued(r.cfg), waits()]).toEqual([name, true, true, "done", null, false, 1]);
+      }
+      mend(r);
+      r.tap(req);
+      cycle(r.cfg);
+      expect([name, r.outcome(req.id)?.state, waits()]).toEqual([name, "done", 1]);
+    }
   }, 120_000);
   test("none of the choices, taken back once: a second time, in the same round or later, is a conflict, and Cain hears one line", () => {
     const f = list(thing("P11", CHOICE)), r = keeper(f), base = thingHash(thingOf(f, "P11"));

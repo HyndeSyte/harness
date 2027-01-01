@@ -1995,16 +1995,15 @@ where root alone can write), `laptop:<session id>` (stamped by `record-send.ts`)
 write, recorded as such, but can't hold anything.
 
 `site` is a tap you made on your own list, once the link has checked your device's
-signature (`record/site.ts`). It may change one thing, read at a base, and nothing else
-but that item's own row: Done and Let go close it, with "his tap on his site" and the
-time as the evidence, and taking that tap back puts the row where it was, as long as
-nothing but its mark (what may show on a locked page) has changed since. If a session
-holds the row, a commitment on it is still out, or it has moved since, your tap still
-counts, the row stays as it is, and Cain (and the session, by a note) is told what is
-left to do. So is whoever holds one you put off with Not now until, to stop until then.
-Cain also hears of a Take or a Pick, so he starts, of a step you did, so he writes what
-comes next or ends it (a session that holds the item gets the note instead), and of old
-things a full list let go, to tell you.
+signature (`record/site.ts`). It may change one thing, read at a base, and that item's own
+row, nothing else. Done and Let go close the row as it stands, with "his tap on his site"
+and the time as the evidence, even if it changed after you tapped: you ended that item,
+the row is kept whole, and whoever changed it last is told. Taking a tap back puts both
+back, unless the thing (but for its mark) or the closed row changed since. If a session
+holds the row, or a commitment on it is still out, your tap counts but the row stays open,
+and whoever has it hears what is left to do. Whoever holds one you put off hears to stop
+until then. Cain also hears of a Take, a Pick or a step you did, to go on from there, and
+of old things a full list let go.
 
 Who a request says it is from is taken as said. Anything that can push to the
 record's inbox could claim to be any laptop session, though never Cain. Holds stop

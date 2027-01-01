@@ -4,12 +4,13 @@
 // What must always be true:
 //   - Only the folder root alone can write speaks for `site` (main.ts taps). It says which thing, as read when, and what he
 //     tapped; what becomes of it is worked out here, by his page's own rules (act.ts), today being the keeper's.
-//   - It changes that one thing and that item's own row. A row that can't move with it (held, a commitment still out,
-//     moved since) stays, and whoever has it is told.
-//   - Taking a tap back names its request, and restores what that tap changed, all of it and no other, while the thing is
-//     as it left it but for its mark. A Done row goes only when it is the very one the tap wrote, and a row goes back only
-//     under the columns it had. Taking one back is not itself taken back: that row would not move with it.
-//   - What a thing was (Tapped) stays in the record's log: never in an outcome file, nor in what a process logs.
+//   - It changes that one thing and that item's own row. Done and Let go close the row as it stands, even if it
+//     changed after he tapped: it is kept whole, and whoever changed it last is told. One that is held, or has a
+//     commitment still out, stays, and whoever has it is told.
+//   - Taking a tap back names its request, and restores what that tap changed and no more, while the thing is as it left
+//     it but for its mark. Only the very Done row it wrote goes, and a row goes back only under the columns it had. No
+//     undo is itself taken back.
+//   - What a thing was (Tapped) stays in the record's log: never in an outcome file or a process's log.
 //   - Cain is told the item and the tap, never the thing's words; and of words of his part (`mine`) that no field still
 //     says, where the record has them.
 import { dirname, join } from "node:path";
@@ -30,14 +31,14 @@ export const siteDir = (queue: string) => join(dirname(queue), "record-site");
 // only one of the two can happen.
 export const takenName = (file: string) => file.replace(/(\.taken)?\.json$/, ".taken.json");
 export const TAP_EVIDENCE = "his tap on his site, ";
-const ITEM_THING = /^P\d+$/;   // one put off (L) or with no item (N) has no open row
+const ITEM_THING = /^P\d+$/;   // no other has an open row
 
 type Fields = Record<string, unknown>;
 const unmarked = (t: Fields) => thingHash(stamped({ ...t, shows: undefined }));   // but for its mark
 type List = NonNullable<ReturnType<typeof readLife>["list"]>;
 // The row a tap moved: its line, the line over its columns, and the Done row that tap wrote.
 export type RowWas = { list: "open" | "later"; line: string; head: string; done?: string };
-// For taking a tap back: the thing's hash as the tap left it (unmarked), each field it changed as it was (null: not there), and that row.
+// For taking a tap back: the thing's hash as the tap left it (unmarked), the fields it changed as they were (null: not there), its row.
 export type Tapped = { now: string; was: Fields; row?: RowWas };
 export type SiteOp = Pick<Act, "act" | "at" | "day" | "pick"> & { op: "thing"; item: string; base: string; undoes?: string };   // undoes: that tap's request
 
@@ -85,6 +86,12 @@ export function tappedOf(was: Fields, now: Fields, row?: RowWas): Tapped {
 const when = (iso: string, tz: string) => new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: tz })
   .format(new Date(iso)).replace(/\u202f/g, " ");
 
+// For whoever changed the row after he tapped.
+export const closedOver = (o: SiteOp, req: string, by: string): SiteRows => {
+  const tell = `His tap on his site (${o.act}) closed the row of ${o.item}, which ${by} had changed since. The row is in that tap's commit (git log -1 -p --grep="request ${req},"): what is still to do there needs a row of its own.`;
+  return by === "cain" ? { tell } : { note: tell, tell: `${tell} They have a note.` };
+};
+
 const START = "It's still among those put off: start it.";
 export type SiteRows = {
   pending?: string; later?: string; row?: RowWas;   // the lists with the row moved
@@ -127,7 +134,7 @@ export function siteRows(o: SiteOp, set: Fields, req: string, first: Outcome | u
     const put = row && !open.length && !off ? putBack(row.list === "open" ? pending : later, id, row) : null;
     const fix = put !== null ? "" : set.end ? (open.length ? "Its row is open: close it." : off ? "It's still among those put off: take it out." : "")
       : off ? (set.when === "later" ? "" : START) : open.length || !(row || ITEM_THING.test(id)) ? "" : late ? "Its row isn't among those put off: put it back." : shut;
-    const said = `Dane took back his tap on ${id} on his site${fix ? "" : ": it is as it was before"}`, now = fix || `${row && put === null ? "Its row had moved since, so it was left. " : ""}Read it again before your next step on it.`;
+    const said = `Dane took back his tap on ${id} on his site${fix ? "" : row && put === null ? ", but its row had moved since, so it was left" : ": it is as it was before"}`, now = fix || "Read it again before your next step on it.";
     return { ...(put === null ? {} : { [late ? "later" : "pending"]: put }), ...(h ? holder(said, now) : { tell: `${said}. ${now}` }) };
   }
   if (o.act === "later") return h ? holder(`Dane put ${id} off until ${o.day} on his site`, "You hold it: stop until then.") : {};

@@ -13,7 +13,7 @@ import { LATER_COLUMNS } from "../surface/export/lib.ts";
 import { LATER_FILE, SURFACE_COLUMNS, SURFACE_FILE, linePrivate, lineProblem, markedPrivate, normalise, openTable, surfaceLines, tables, type SurfaceLine } from "../surface/export/lib.ts";
 import { changeThings, laterRows, LIFE_PATH, NO_LIFE, readLife, thingOpProblem, thingsOff, type Rows, type ThingOp } from "./things.ts";
 import { highestN, noIdRows } from "./things.ts";
-import { SITE, siteChange, siteProblem, siteRows, TAP_EVIDENCE, tappedOf, thingOf, type RowWas, type SiteOp, type SiteRows, type Tapped } from "./site.ts";
+import { closedOver, SITE, siteChange, siteProblem, siteRows, TAP_EVIDENCE, tappedOf, thingOf, type RowWas, type SiteOp, type SiteRows, type Tapped } from "./site.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
 export const LINE_FIELDS = ["Area", "Theme", "Title", "Status", "Waits", "Done", "Move", "Asked"];
@@ -1115,6 +1115,7 @@ export type PlanContext = {
   storeSeen?: StoreSeen | null; // what the keeper last saw of the commitments store (its /data state)
   before?: (id: string) => Outcome | undefined;   // an earlier request's outcome
   undone?: (id: string) => boolean;   // it was taken back
+  wrote?: (item: string, since: string) => string | undefined;   // who last changed its row after that time
   keyed?: boolean;        // main.ts: this inbox request is from the stall check and carries its good mark (stallMark)
 };
 // The nightly stall check (build-and-ship design, section 8) runs outside every session, so it can't
@@ -1255,7 +1256,8 @@ function lendProblem(o: { item: string; base: string; set: Record<string, string
 
 // lent: held rows the stall check changed under the rule above, each with its holder (main.ts tells Cain of his).
 export type Plan =
-  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; things?: Owed; made?: string[]; unmarked?: string[]; note?: string; tapped?: Tapped; tell?: string }
+  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; things?: Owed; made?: string[]; unmarked?: string[]; note?: string }
+    & { tapped?: Tapped; tell?: string }
   | { state: "conflict" | "rejected" | "refused" | "waiting"; reason: string };
 
 // Checks a change against the record and returns the files to write, or why not.
@@ -1323,16 +1325,19 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   };
 
   const tap = sender === SITE ? (req.ops as unknown as SiteOp[])[0] : null;
-  let moved: SiteRows = {}, change: { op: ThingOp; was: Record<string, unknown> } | undefined;
+  let moved: SiteRows = {}, had: Record<string, unknown> = {};
   if (tap) {
     const text = tree.read(LIFE_PATH), life = text === null ? { fault: NO_LIFE } : readLife(text, at), first = tap.undoes ? ctx.before?.(tap.undoes) : undefined;
     if (first?.tapped && ctx.undone?.(tap.undoes!)) return conflict(`thing ${tap.item}: that tap was taken back already`);
     const c = life.list ? siteChange(tap, life.list, first?.tapped, at) : { rejected: `${LIFE_PATH}: ${life.fault}` };
     if ("rejected" in c) return rejected(c.rejected);
     if ("conflict" in c) return conflict(c.conflict);
-    change = c;
+    had = c.was;
+    req = { ...req, ops: [c.op] };
     explicit = true;
     moved = siteRows(tap, c.op.set, req.id, first, tree.read(PENDING_PATH), tree.read(LATER_FILE), holds, readStore(), at, tz, c.was);
+    const by = moved.row && ctx.wrote?.(tap.item, tap.at);
+    if (by && by !== SITE) moved = { ...moved, ...closedOver(tap, req.id, by) };
     if (moved.pending !== undefined) writes.set(PENDING_PATH, moved.pending);
     if (moved.later !== undefined) writes.set(LATER_FILE, moved.later);
     const np = notesPath(tap.item);
@@ -1645,7 +1650,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   // His open things, last: each thing op, then an end for the thing of every item this request closed or took out of
   // state/later.md. A thing op that ends one put off takes its row out too. No file, or none that can be read or has room,
   // stops nothing: the thing ops are set aside. What the request itself writes must be a file his site takes whole.
-  const thingOps = change ? [change.op] : (req.ops ?? []).filter((o): o is ThingOp => o.op === "thing"), asked = thingOps.map((o) => ("item" in o ? o.item : "a new one"));
+  const thingOps = (req.ops ?? []).filter((o): o is ThingOp => o.op === "thing"), asked = thingOps.map((o) => ("item" in o ? o.item : "a new one"));
   let things: Owed | undefined, thingsLeft: string[] = [], lifeAside = "", made: string[] = [], none: string[] = [], unmarked: string[] = [];
   let tapped: Tapped | undefined, unmarks = false, dropped: string[] = [];
   if (thingOps.length || [PENDING_PATH, SURFACE_FILE, LATER_FILE, LIFE_PATH].some((p) => writes.has(p))) {
@@ -1674,8 +1679,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         const lack = unmarked.filter((u) => u.includes("("));   // why, when a mark was all it sent
         if (lack.length && !writes.size && !explicit && store === undefined && !setAside.length) return rejected(`changes nothing; no mark (shows): ${lack.join(", ")}`);
         const t = tap && thingOf(list, tap.item);
-        unmarks = !!change?.was.shows && !t?.shows;
-        if (t && tap.act !== "undo") tapped = tappedOf(change!.was, t, moved.row);
+        unmarks = !!had.shows && !t?.shows;
+        if (t && tap.act !== "undo") tapped = tappedOf(had, t, moved.row);
       }
       const before = was === null ? undefined : readLife(was, at).list, off = new Set(before ? thingsOff(before, rowsWere) : []);
       const row = new Set(changedBetween(origOpen, openRows(current(PENDING_PATH))).map((id) => id.toUpperCase()));
@@ -1747,8 +1752,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     if (left.size) owed = { ...owedOf([...left]), ...(setAside.length ? { why: aside } : {}) };
   }
   const lack = tap && [owed && owedText(owed), things && thingsText(things)].filter(Boolean).join("; ");
-  const room = dropped.length && `let go to make room, ended long ago: ${dropped.slice(0, OWED_MAX).join(", ")}${dropped.length > OWED_MAX ? ` and ${dropped.length - OWED_MAX} more (all are in its commit: git log -1 -p --grep="request ${req.id}," -- ${LIFE_PATH})` : ""}`;
-  const tell = [moved.tell, tap && unmarks && `That took off its mark (shows), as its words changed: read it and set it again.`, tap && room && `His list was full. Tell him what his tap on ${tap.item} ${room}.`, lack && `After his tap on ${tap.item} the record still needs ${lack}.`].filter(Boolean).join(" ");
+  const room = dropped.length && `let go to make room, ended long ago: ${dropped.slice(0, OWED_MAX).join(", ")}${dropped.length > OWED_MAX ? ` and ${dropped.length - OWED_MAX} more` : ""}`;
+  const tell = [moved.tell, tap && unmarks && `That took off its mark (shows), as its words changed: read it and set it again.`, tap && room && `His list was full. Tell him what his tap on ${tap.item} ${room}${dropped.length > OWED_MAX ? ` (all are in its commit: git log -1 -p --grep="request ${req.id}," -- ${LIFE_PATH})` : ""}.`, lack && `After his tap on ${tap.item} the record still needs ${lack}.`].filter(Boolean).join(" ");
   const note = [off.note, none.length ? `${none.join(", ")}: no thing to end` : "", room].filter(Boolean).join("; ");
   return { state: "ok", ...(tapped ? { tapped } : {}), ...(tell ? { tell } : {}), writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(things ? { things } : {}), ...(made.length ? { made } : {}), ...(unmarked.length ? { unmarked } : {}), ...(note ? { note } : {}) };
 }
