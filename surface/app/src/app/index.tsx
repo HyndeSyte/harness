@@ -29,7 +29,7 @@ import { needsHead, skyOf, spoken, troubleOf } from "../today";
 export default function Today() {
   const look = useLook();
   const router = useRouter();
-  const { state, calendar, live, things, unlocked, today, rows, plain, more, todo, locked, afar, listed, count, unchecked, known } = useNeeds();
+  const { state, calendar, live, things, unlocked, today, rows, plain, more, old, todo, locked, afar, listed, count, unchecked, known } = useNeeds();
   const answering = useAnswering();
   const { openEvent } = useSheet();
   const { start } = useDoor();
@@ -74,7 +74,8 @@ export default function Today() {
           {unchecked}
         </Say>
       ) : null}
-      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow locked={!!locked} /> : null}
+      {/* The older list is read on Needs you, so a device set up here would open none of it. */}
+      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow locked={locked > old.length} /> : null}
       {shown.map((n, i) => (
         <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} thing={n.from === "thing" ? things?.find((t) => t.k === n.ref) : undefined} today={today} last={i === shown.length - 1 && !rest.length} />
       ))}
