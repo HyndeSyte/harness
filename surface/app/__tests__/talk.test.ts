@@ -109,7 +109,7 @@ describe("this device's box key", () => {
   test("a device set up before gets one the first time it loads, added to the stored record; one it has is kept", async () => {
     const idb = fakeIdb();
     const old = await oldDevice();
-    await saveDevice(idb.factory, old, null);
+    await saveDevice(idb.factory, old);
     const d = await withBox(idb.factory, old);
     expect(d?.box?.privateKey.extractable).toBe(false);
     expect(d).toMatchObject({ id: old.id, code: old.code, credential: old.credential });
@@ -121,7 +121,7 @@ describe("this device's box key", () => {
   test("withBox: two at once end with one box key, the same one both return", async () => {
     const idb = fakeIdb();
     const old = await oldDevice();
-    await saveDevice(idb.factory, old, null);
+    await saveDevice(idb.factory, old);
     const [a, b] = await Promise.all([withBox(idb.factory, old), withBox(idb.factory, old)]);
     expect(a?.box).toBeDefined();
     expect(b?.box).toBe(a?.box);
@@ -171,13 +171,13 @@ describe("this device's box key", () => {
   test("withBox writes nothing after clearDevice, or once the device was replaced", async () => {
     const idb = fakeIdb();
     const old = await oldDevice();
-    await saveDevice(idb.factory, old, null);
+    await saveDevice(idb.factory, old);
     await clearDevice(idb.factory, old.id);
     expect(await withBox(idb.factory, old)).toBeNull();
     expect(await loadDevice(idb.factory)).toBeNull();
     expect(idb.puts()).toBe(1);
     const other = { ...(await oldDevice()), id: "fedcba9876543210" };
-    await saveDevice(idb.factory, other, null);
+    await saveDevice(idb.factory, other);
     expect(await withBox(idb.factory, old)).toBeNull();
     expect(await loadDevice(idb.factory)).toEqual(other);
     expect(idb.puts()).toBe(2);

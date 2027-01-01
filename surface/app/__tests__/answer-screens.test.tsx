@@ -923,7 +923,7 @@ describe("the real provider", () => {
 
   test("Start over in a tab whose device another tab has replaced leaves the new one", async () => {
     const store = deviceStore(fakeIdb());
-    const [d, other] = [await storedDevice(), { ...(await storedDevice()), id: "fedcba9876543210" }];
+    const [d, other] = [await storedDevice(), { ...(await storedDevice()), id: "f".repeat(16) }];
     await store.save(d, null);
     live({ store }, boardOf({ enrolling: { id: "0".repeat(16), code: "000 000" } }));
     await flush();
