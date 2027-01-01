@@ -80,9 +80,9 @@ export interface Move {
   code: string | null; // the code its card in Discord shows, while home holds this very one
   key?: string; // what answers on this computer. none: it has no name we know
   error: string | null;
-  told: { line: string; again: boolean } | null; // how it ended, said until he leaves the page, or his list no longer has the old one. again: one Try again beside it
+  told: { line: string; again: boolean } | null; // how it ended, said until he leaves the page, with one Try again (again), or that his list has the old one too, until it has not or he keeps both
   go: () => void;
-  no: () => void;
+  no: () => void; // keep using the phone, or keep both
   left: () => void; // he has left the page that said it
 }
 
@@ -124,7 +124,7 @@ const SENT = "cain-answers-enroll-sent"; // the device whose kept enrollment has
 // it wasn't added, since home's word can't tell his No from another refusal. Other open tabs hear of each change and
 // take the new key up by their own boards. One that hears nothing goes on with the old key, which home still takes.
 const MOVE = "cain-answers-move";
-const OLD = "cain-answers-old"; // the device a new one here took the place of, to name it while his list has both
+const OLD = "cain-answers-old"; // the device a new one here took the place of, to name it while his list has both. "kept <id>": he keeps both
 const OLD_FLOOR = "cain-calendar-floor";
 // An earlier version kept one number for the whole browser. Parcels are numbered by home's clock, the same for every device
 // and only rising, so it holds for whichever device is here. Moved once, before the calendar is asked for.
@@ -232,8 +232,11 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const [next, setNext] = useState<StoredDevice | null>(null);
   const [offer, setOffer] = useState(() => get(env.ls, MOVE));
   const mark = useCallback((v: string | null) => (put(env.ls, MOVE, v), setOffer(v)), [env]);
+  const [oldId, setOldId] = useState(() => get(env.ls, OLD));
+  const setOld = useCallback((v: string | null) => (put(env.ls, OLD, v), setOldId(v)), [env]);
   useEffect(() => {
     const told = (e: StorageEvent) => {
+      if (e.key === OLD) setOldId(e.newValue);
       if (e.key !== MOVE) return;
       setOffer(e.newValue);
       void env.store.next?.load().then((d) => d && setNext(d));
@@ -411,27 +414,28 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     }
     void env.store.next?.take(next.id).then((d) => {
       if (!d) return;
-      if (deviceRef.current && deviceRef.current.id !== d.id) put(env.ls, OLD, deviceRef.current.id);
+      const was = deviceRef.current?.id;
+      if (was && was !== d.id && get(env.ls, OLD) !== `kept ${was}`) setOld(was); // he may have said so in another tab
       setNext(null);
       setDevice(d);
       flag(HAD, d.id);
       flag(SEEN, fate === "listed" ? d.id : null);
       mark(null);
     }, noop);
-  }, [env, next, fate, said, why, flag, mark]);
-  const old = row && devices?.find((d) => d.id === get(env.ls, OLD) && d.id !== row.id && d.label === row.label);
+  }, [env, next, fate, said, why, flag, mark, setOld]);
+  const old = row && devices?.find((d) => d.id === oldId && d.id !== row.id && d.label === row.label);
   const twice = old ? { line: `The key on this computer is in use now. Your list has ${old.label} more than once: this computer's old one is device ${tagOf(old.id, devices!)}. Ask Cain to remove it.`, again: false } : null;
   const tell = next || offer === "offer" ? null : (told ?? twice);
   const move: Move | null =
     phase !== "ready" || !(next || tell || offer === "offer")
       ? null
-      : { step: next ? "waiting" : moving ? "busy" : "offer", code: next && stands === "yours" ? next.code : null, key, error: moveError, told: tell, go: goMove, no: () => mark("no"), left };
+      : { step: next ? "waiting" : moving ? "busy" : "offer", code: next && stands === "yours" ? next.code : null, key, error: moveError, told: tell, go: goMove, no: () => (old && tell === twice ? setOld(`kept ${old.id}`) : mark("no")), left };
 
   const startOver = useCallback(() => {
     const id = deviceRef.current?.id ?? null;
     if (id) forgetFloors(env.ls, id);
     put(env.ls, OLD_FLOOR, null);
-    put(env.ls, OLD, null);
+    setOld(null);
     forgetSeen(env.ls);
     setDevice(null);
     setNext(null);
@@ -442,7 +446,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     flag(HAD, null);
     flag(SEEN, null);
     void env.store.clear(id);
-  }, [env, flag, mark, left]);
+  }, [env, flag, mark, left, setOld]);
 
   const choose = useCallback(
     (row: Row, index: number) => {

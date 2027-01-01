@@ -815,6 +815,25 @@ describe("the real provider", () => {
     expect(x.has("answer-move")).toBe(false);
   });
 
+  test("Keep both puts the line about two away for good: in each open tab, after a reload, and in a tab that takes up the new key later", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" }, 3);
+    const heard = async (key: string) => (await act(async () => void window.dispatchEvent(new StorageEvent("storage", { key, newValue: x.ls.getItem(key) }))), await flush());
+    await x.go();
+    await heard(MOVE);
+    const both = listing(x.first.id, x.kept.next!.id);
+    await x.show(both, x.drawn.slice(0, 2));
+    expect([0, 1].map((t) => [x.has("answer-move-keep", t), x.has("answer-move-no", t)])).toEqual([[true, false], [true, false]]);
+    fireEvent.click(within(x.drawn[0].container).getByText("Keep both"));
+    await heard("cain-answers-old");
+    await x.show(both);
+    expect([0, 1, 2].map((t) => x.has("answer-move", t))).toEqual([false, false, false]);
+    x.drawn[0].unmount();
+    x.drawn[0] = live(x.drawn[0].env, boardOf(both));
+    await flush();
+    await x.show(both);
+    expect([x.has("answer-move"), x.has("answer-setup"), x.ls.getItem(MOVE)]).toEqual([false, false, null]);
+  });
+
   test("the page closes after the post and before its answer: opened again, the same new key and code wait", async () => {
     const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
     let answer = (_: unknown) => {};

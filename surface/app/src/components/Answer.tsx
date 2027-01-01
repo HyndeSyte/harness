@@ -128,7 +128,13 @@ export function MoveCard({ move: m, id = "answer" }: { move: Move; id?: string }
           {m.error}
         </T>
       ) : null}
-      {m.step === "waiting" || (m.told && !m.told.again) ? null : (
+      {m.step === "waiting" ? null : m.told && !m.told.again ? (
+        <View style={styles.acts}>
+          <Press onPress={m.no} label="Keep both" testID={`${id}-move-keep`} style={[styles.btn, { backgroundColor: theme.soft }]}>
+            <T variant="subheadStrong">Keep both</T>
+          </Press>
+        </View>
+      ) : (
         <View style={styles.acts}>
           <Press onPress={m.go} disabled={busy} label={m.told ? "Try again" : "Make a key here"} testID={`${id}-move-go`} style={[styles.btn, { backgroundColor: theme.soft }]}>
             <T variant="subheadStrong">{busy ? "Setting up…" : m.told ? "Try again" : "Make a key here"}</T>
