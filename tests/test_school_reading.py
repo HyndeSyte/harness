@@ -817,7 +817,7 @@ def test_class_days_listed_in_one_sentence_are_left_off_and_said_in_one_line(s, 
     ("Pottery is on November 5, 3-4 AM, 12, 3-4 PM, and 19, 3-4 PM.", (5, 12, 19), ""),
     ("Pottery is on November 5 at noon, November 12 at 1 PM and November 19 at 1 PM.", (5, 12, 19), ""),
     ("Pottery is on November 5, 3-4 PM, November 12, 3-4 PM, and November 19, 3-5 PM.", (5, 12, 19), ""),
-    ("Pottery starts November 5 and runs through November 19.", (5, 12, 19), ""), ("Pottery is on October 21, November 5 and 12.", (5, 12), "Wed Oct 21")])
+    ("Pottery starts November 5 and runs through November 19.", (5, 12, 19), ""), ("Pottery is on October 20, November 5 and 12.", (5, 12), "Tue Oct 20")])
 def test_a_sentence_with_any_day_in_doubt_is_one_card_that_names_each_of_its_days(s, text, days, also):
     [(said, buttons)] = listing(s, text, *(item("Pottery", NOV[d]) for d in days))
     assert buttons == ["Apply", "Leave it"] and days_of(said) == [f"Thu Nov {d}" for d in days] and family(s) == []
@@ -897,8 +897,7 @@ def test_a_day_already_on_family_is_named_but_not_added_again(s):
 
 
 def test_a_day_the_first_reader_missed_is_named_when_the_others_are_already_on_family(s):
-    for d in ("20261105", "20261112"):
-        t.seed(s, "Pottery", f"DTSTART;VALUE=DATE:{d}", f"DTEND;VALUE=DATE:{int(d) + 1}", uid=f"p{d}")
+    t.seed(s, "Pottery", "DTSTART;VALUE=DATE:20261105", "DTEND;VALUE=DATE:20261106\r\nRRULE:FREQ=WEEKLY;COUNT=2")
     [(said, buttons)] = listing(s, PLAIN, *(item("Pottery", NOV[d]) for d in (5, 12)))
     assert buttons == [] and "one sentence gives Thu Nov 5, Thu Nov 12, already on" in said and "and also Thu Nov 19, which I put on no calendar" in said
     tick(s, hours=24)
