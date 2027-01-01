@@ -13,7 +13,8 @@
 // 3. The question a thing asks is words of the whole thing: it is seen only on one marked "all". A question of Cain's is not
 //    a thing and has no mark: src/asks.ts.
 // 4. A tap is taken only on a thing that is drawn whole (isBlind here; asked again at the tap in src/acts.ts).
-// 5. Health is behind its own lock whatever its marks say.
+// 5. Of money while the lock is shut, and of health on every page that stays short, open or not, a mark changes nothing:
+//    only which part of his life it is and when are said, never its name or another word of it (isOwn).
 // A wrong mark shows an amount. Nothing here can tell.
 import { whoOf, type Duty, type Thing } from "../../shared/life";
 import { isDay } from "../../shared/sealed";
@@ -37,21 +38,23 @@ const MORE = ["whom", "about", "next", "mine", "can", "where", "cost", "time", "
 const isBare = (t: One) => t.shows === "name" && MORE.every((f) => t[f] === undefined);
 /** Held back here with something behind it: what a page counts as locked. */
 export const isShut = (t: One) => t.cut === "shut" && !t.bare;
+const isOwn = (a: AreaId, cut: Cut) => a === "health" || (a === "money" && cut === "shut");
 export function hidden(t: One, cut: Cut = "shut"): One {
-  if (t.shows === "all") return t;
+  const own = isOwn(t.a, cut);
+  if (t.shows === "all" && !own) return t;
   const { k, a, row, when, by, guess, back, moved, on, end, ended, danger, told } = t;
   const decideBy = isDay(t.choice?.safe) ? t.choice.safe : undefined;
   // Whose it is is settled here, while what settles it is still on the thing: shut and open, every page counts the same.
-  return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who: whoOf(t), row, when, by, guess, back, moved, on, end, ended, danger, told: told === true || undefined, bare: isBare(t) || undefined, big: (!!t.steps && a !== "health") || undefined, decideBy, cut };
+  return { k, t: t.shows === "name" && !own ? t.t : NO_NAME[a], a, who: whoOf(t), row, when, by, guess, back, moved, on, end, ended, danger, told: told === true || undefined, bare: (!own && isBare(t)) || undefined, big: (!!t.steps && a !== "health") || undefined, decideBy, cut };
 }
 // What could hurt someone and isn't asked of him above: who has it now. It is said and never counted, since it isn't his move.
-// Of health and money neither its name nor who it waits on is said here, whatever its mark says.
+// Of health and money it says only what `hidden` leaves, open or not and whatever the mark.
 export const risks = (things: readonly One[], asked: readonly Need[], today: string): { k: string; title: string; line: string }[] =>
-  things.filter((t) => dangerLine(t) && !asked.some((n) => n.ref === (n.from === "private" ? t.a : t.k) && pressing(t, today))).map((t) => ({ k: t.k, title: isPrivate(t.a) ? NO_NAME[t.a] : t.t, line: turnLine(isPrivate(t.a) ? { ...t, whom: undefined } : t, today) }));
+  things.filter((t) => dangerLine(t) && !asked.some((n) => n.ref === (n.from === "private" ? t.a : t.k) && pressing(t, today))).map((t) => (isPrivate(t.a) ? hidden(t) : t)).map((t) => ({ k: t.k, title: t.t, line: turnLine(t, today) }));
 // `sure` is a yes or no, and the page says "none confirmed yet" without it.
 export type Job = Duty & { cut?: Cut };
 export function hiddenDuty(d: Duty, cut: Cut = "shut"): Job {
-  return d.shows === "all" ? d : { a: d.a, t: NO_NAME[d.a], how: "", sure: d.sure, cut };
+  return d.shows === "all" && !isOwn(d.a, cut) ? d : { a: d.a, t: NO_NAME[d.a], how: "", sure: d.sure, cut };
 }
 // Whether some of it isn't here. Nothing on it can be tapped then but what opens it.
 export const isBlind = (t: One | Job): boolean => !!t.cut;

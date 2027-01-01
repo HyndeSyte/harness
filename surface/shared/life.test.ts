@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { CALENDAR } from "./calendar";
 import { fromBase64 } from "./canonical";
-import { asItCame, cleanLife, isLink, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, type Moves, movesProblem, NO_WORDS, onlyKnownLife, openLife, sealLife, type Thing, type Step, THINGS_MAX } from "./life";
+import { asItCame, cleanLife, isLink, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, type Moves, movesProblem, NO_WORDS, onlyKnownLife, openLife, saysSame, sealLife, type Thing, type Step, THINGS_MAX, whoOf } from "./life";
 import { MAIL } from "./mail";
 import * as sealed from "./sealed";
 import { KEYS_MAX, makeBoxPair, rawOf } from "./talk";
@@ -118,6 +118,27 @@ describe("his things", () => {
       expect(got("wait", { who: "me", next: "Pick one", end: "done", ended: "2027-01-03" })).toEqual(["me", undefined, 0, []]);
       expect(cleanLife(put("zebra", { who: "me" })).odd).toEqual([]);
       expect(lifeProblem(cleanLife(put(on("me"), { who: "wait", whom: "the maker", next: "Pick one" })).list)).toBeNull();
+    });
+    test("a next step that is one already done counts as none, and is named, whoever has the one that is on", () => {
+      const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
+      const got = (step: Step["who"], over: object, next = "ask two builders.") => { const { list, left, odd } = cleanLife(put(on(step), { next, ...over })), t = list.things[0]!; expect([left, lifeProblem(list), cleanLife(list)]).toEqual([[], null, { list, left: [], odd: [] }]); return [t.who, t.whom, t.next, odd]; };
+      const old = "next: a step already done";
+      expect(got("wait", { who: "me" })).toEqual(["wait", undefined, undefined, [`things[0]: who: me, and its next step says wait, ${old}`]]);
+      expect(got("me", { who: "cain" })).toEqual(["me", undefined, "Pick one", [`things[0]: who: cain, and its next step says me, ${old}`]]);
+      for (const step of ["me", undefined] as const) expect(got(step, { who: "me" })).toEqual(["me", undefined, "Pick one", [`things[0]: ${old}`]]);
+      expect(got("wait", { who: "wait", whom: "the maker" })).toEqual(["wait", "the maker", undefined, [`things[0]: ${old}`]]);
+      for (const next of ["They build it", "Ask two builders again"]) expect(got("wait", { who: "me" }, next)).toEqual(["me", undefined, next, []]);   // another one, still to do
+      expect(whoOf({ who: "me", next: "Ask two builders", steps: on("wait") })).toBe("wait");
+      expect(whoOf({ who: "me", next: "Ask two builders", steps: on("wait").slice(0, 2) })).toBe("me");
+    });
+    test("Cain's own whose only move written is his part in it is his, and one whose step that is on is another is Cain's", () => {
+      const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
+      const got = (over: Partial<Thing>) => whoOf({ who: "cain", mine: "Sign for it", ...over });
+      expect([{}, { next: "Sign for it." }, { next: "Ring the mill" }, { steps: on() }, { steps: on("me") }, { steps: on(), next: "Sign for it" }].map(got)).toEqual(["me", "me", "cain", "cain", "me", "me"]);
+    });
+    test("two lines are the same only word for word, and a number in them is never read as another", () => {
+      for (const [a, b] of [["Pick one", " pick  ONE. "], ["Don't wait", "Don\u2019t wait!"], ["Pay 1.5 tons", "pay 1.5 tons."]] as const) expect(saysSame(a, b)).toBe(true);
+      for (const [a, b] of [["Pay 1.5 tons", "Pay 15 tons"], ["Set it to -5", "Set it to 5"], ["Take 5%", "Take 5"], ["", "."], [undefined, undefined], ["Pick one", "Pick"]] as const) expect(saysSame(a, b)).toBe(false);
     });
     test("the step that is on is his, with nothing written next: next takes that step's words, and only then", () => {
       const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
@@ -391,14 +412,17 @@ describe("his workouts, beside the list", () => {
 
 describe("where he finds what his step needs", () => {
   const put = (where: unknown): Life => ({ v: 1, made: "2026-11-11T15:00:00Z", tz: "America/New_York", things: [{ k: "A".repeat(22), t: "Order the feed", a: "farm", who: "me", when: "now", where } as Thing], duties: [], more: 0 });
-  const GOOD = ["https://shop.example", "https://a.shop.example/cart?a=1&b=2#top", "https://mail.example/mail/u/0/#drafts"];
-  const BAD = ["http://shop.example", "javascript:alert(1)", "https://me@shop.example", "https://shop.example:8080/", "https://SHOP.example", "https://xn--shp-example.example/", "https://10.0.0.1/", "https://shop", "https://shop.example/a b", "https://shop.example/$40", "https://shop.example/\"x", `https://shop.example/${"a".repeat(300)}`];
+  const GOOD = ["https://shop.example", "https://a.shop.example/cart?a=1&b=2#top", "https://mail.example/mail/u/0/#drafts", "https://wiki.example/wiki/Help:Home?at=10:30", "https://t.co.example/a"];
+  const BAD = ["http://shop.example", "javascript:alert(1)", "https://me@shop.example", "https://shop.example:8080/", "https://SHOP.example", "https://xn--shp-example.example/", "https://10.0.0.1/", "https://shop", "https://shop.example/a b", "https://shop.example/$40", "https://shop.example/\"x", `https://shop.example/${"a".repeat(300)}`,
+    "https://shop.example/?who=me%40mail.example", "https://shop.example/?who=me%2540mail.example", // a mail address in it
+    "https://go.example/?u=https://other.example", "https://go.example/?u=https%3A%2F%2Fother.example", "https://go.example/?u=//other.example", "https://go.example/?u=%2f%2fother.example", "https://go.example/?u=www.other.example", "https://bit.ly/abc", "https://t.co", // opens somewhere else
+    "https://printer.local/", "https://box.home.arpa/a", "https://nas.lan"]; // on a network at home
   test("an https address with a plain host is one, and nothing else is", () => {
     for (const s of GOOD) expect([s, isLink(s)]).toEqual([s, true]);
     for (const s of BAD) expect([s, isLink(s)]).toEqual([s, false]);
   });
   test("one to three, of addresses and plain words; an empty one is none", () => {
-    for (const w of [GOOD, ["in your Gmail drafts"]]) expect([cleanLife(put(w)).left, lifeProblem(put(w))]).toEqual([[], null]);
+    for (const w of [GOOD.slice(0, 3), ["in your Gmail drafts"]]) expect([cleanLife(put(w)).left, lifeProblem(put(w))]).toEqual([[], null]);
     expect(cleanLife(put([" in the\nshed ", "", null])).list.things[0]!.where).toEqual(["in the shed"]);
     expect("where" in cleanLife(put([])).list.things[0]!).toBe(false);
   });
@@ -410,5 +434,15 @@ describe("where he finds what his step needs", () => {
       const got = LIFE.known(put(w)).things[0]!;
       expect([got.t, got.where, asItCame(got).where]).toEqual(["Order the feed", undefined, w]);
     }
+  });
+  test("so does an option's day or whose it is: the option stays with all else it says", () => {
+    const choice = { q: "Which?", opts: [{ t: "Red", day: "2026-12-01", who: "cain", good: "Lasts" }, { t: "Blue", day: true, who: "me" }] };
+    const d = put([GOOD[0]]), sent = { ...d, things: [{ ...d.things[0]!, choice }] } as unknown as Life, plain = { q: "Which?", opts: [{ t: "Red", good: "Lasts" }, choice.opts[1]!] };
+    const { list, left } = cleanLife(sent);
+    expect([list.things[0]!.choice, left.length]).toEqual([plain, 1]);
+    expect(left[0]).toMatch(/opts\[0\]: day: .*opts\[0\]: who: /);
+    expect(LIFE.problem(sent)).toBeNull();
+    const got = LIFE.known(sent).things[0]!;
+    expect([got.choice, asItCame(got).choice]).toEqual([plain, choice]);
   });
 });

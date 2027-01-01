@@ -5,7 +5,7 @@ import { momentOf, type DaysAhead } from "../../shared/calendar";
 import type { Choice, Life, Thing } from "../../shared/life";
 import type { Pending } from "../src/answers";
 import { makeFixture, makeLife, sampleDays } from "../src/dev/fixture";
-import { shut, unlock } from "../src/lock";
+import { lockNow, shut, unlock } from "../src/lock";
 import { askId } from "../src/model";
 import { toBoard, type Board, type Row } from "../src/snapshot";
 
@@ -81,22 +81,30 @@ const PLACES: Record<string, Partial<Thing>> = {
   ended: { who: "me", when: "week", end: "done", ended: "2027-01-04" },
   pick: { who: "me", when: "now", by: "2027-01-06" },
 };
+// What could hurt someone, whoever has it, and one with steps and a place to look. Only the lock's first test needs them.
+const ALSO: Record<string, Partial<Thing>> = {
+  risk: { who: "cain", when: "now", danger: true },
+  hurt: { who: "wait", when: "now", danger: true },
+  ask: { who: "me", when: "now", by: "2027-01-06", danger: true },
+  steps: { who: "cain", when: "week" },
+};
 const choice = (s: string, cost?: string): Choice => ({ q: `Which ${s}?`, opts: [{ t: `Wide ${s}`, good: `Good ${s}`, bad: `Bad ${s}`, crowds: `Out ${s}`, time: `Days ${s}`, ...(cost ? { cost } : {}) }, { t: `Slim ${s}`, ...(cost ? { cost } : {}) }], pick: 0, why: `As ${s}`, lacks: [`If ${s}`] });
 const words = (s: string, cost?: string) => ({ about: `Said ${s}`, next: `Send ${s}`, mine: `Bring ${s}`, can: `Order ${s}`, time: `Days ${s}`, ends: `Sent ${s}`, from: `A note on ${s}`, ...(cost ? { cost } : {}) });
 const PARTS = ["money", "home", "health"] as const;
-const all: Thing[] = PARTS.flatMap((a) =>
-  Object.entries(PLACES).flatMap(([place, over]) =>
+const made = (places: Record<string, Partial<Thing>>): Thing[] => PARTS.flatMap((a) =>
+  Object.entries(places).flatMap(([place, over]) =>
     (["none", "name", "all"] as const).map((mark): Thing => {
       const s = mark === "all" ? `${SEEN} ${a} ${place}` : `${WORD} ${NUM} ${a} ${place}${mark === "name" ? " too" : ""}`;
       const cost = mark === "all" ? undefined : NUM;
-      return { k: `${mark}-${a}-${place}`, a, t: mark === "name" ? `Named ${a} ${place}` : `Thing ${s}`, who: "me", when: "week", ...over, ...words(s, cost), ...(over.who === "wait" ? { whom: `Shop ${s}` } : {}), ...(place === "pick" ? { choice: choice(s, cost) } : {}), ...(mark === "none" ? {} : { shows: mark }) };
+      return { k: `${mark}-${a}-${place}`, a, t: mark === "name" ? `Named ${a} ${place}` : `Thing ${s}`, who: "me", when: "week", ...over, ...words(s, cost), ...(over.who === "wait" ? { whom: `Shop ${s}` } : {}), ...(["pick", "ask"].includes(place) ? { choice: choice(s, cost) } : {}), ...(place === "steps" ? { steps: [{ t: `Call ${s}`, s: "done" }, { t: `Sign ${s}`, s: "now", note: `Note ${s}` }, { t: `Post ${s}`, s: "later" }], where: [`https://${mark === "all" ? SEEN : WORD}-${a}-${place}.example/`] } : {}), ...(mark === "none" ? {} : { shows: mark }) };
     }),
   ),
 );
+const all = made(PLACES), also = made(ALSO);
 const of = (k: string) => all.find((t) => t.k === k)!;
 const LIFE: Life = {
   v: 1, made: momentOf(mockNow.getTime()), tz: "UTC", more: 0, things: all,
-  duties: PARTS.flatMap((a) => [{ a, t: `Job ${WORD}`, how: `${NUM} a month` }, { a, t: `Job ${SEEN}`, how: "Daily", shows: "all" as const }]),
+  duties: PARTS.flatMap((a) => [{ a, t: `Job ${WORD}`, how: `${NUM} a month` }, { a, t: `Job ${SEEN} ${a} duty`, how: "Daily", shows: "all" as const }]),
 };
 // Cain's questions: one for each choice there is, one that is nobody's, and one whose answers aren't quite the thing's.
 const card = (n: number) => String(200000000000000000n + BigInt(n));
@@ -108,7 +116,7 @@ const askOf = (n: number, k: string) => row(n, of(k).choice!.q, of(k).choice!.op
 const good = askOf(1, "all-home-pick");
 const bad = [askOf(2, "none-home-pick"), askOf(3, "name-home-pick"), row(4, `Ship ${WORD}?`, [`Yes ${NUM}`, "Not needed"]), row(5, of("all-money-pick").choice!.q, [`Wide ${NUM}`, "Not needed"])];
 const priv = askOf(6, "all-health-pick"); // its words are its own, so they are looked for by themselves
-const HEALTH = /health (now|week|late|later|aside|cain|wait|ended|pick)/;
+const HEALTH = /health[ -](now|week|late|later|aside|cain|wait|ended|pick|risk|hurt|ask|steps|duty)/;
 const boardOf = (waiting: Row[], items: Board["items"] = []): Board => ({ ...toBoard({ ...makeFixture(mockNow), waiting }), items, answers: [], devices: [] });
 beforeEach(() => {
   mockLife = LIFE;
@@ -128,7 +136,7 @@ afterEach(() => (cleanup(), act(shut)));
 // acts-live.test.tsx; here it is what a page draws and says.
 const tapOn = (t: Thing, n = 0): Kept => ({ id: t.k, n, thing: t, on: t.choice ? { act: "pick", pick: "0" } : { act: "later", day: "2027-02-01" }, at: mockNow.getTime() - 1000, set: 0, next: 0, late: 0, heard: mockNow.getTime(), made: "2027-01-04T00:00:00Z", done: `x${t.k}`, state: "applied", sends: [{ m: "m", at: 1, t: "t" }] }) as Kept;
 const mockTap = jest.fn();
-const actsOf = (...ts: readonly Thing[]): Acts => ({ ...ACTS_OFF, on: true, now: mockNow.getTime(), today: "2027-01-05", all: ts.map(tapOn), held: () => false, short: (r) => isBlind(hidden(r.thing)), shut: (t) => t.a === "health" || isBlind(hidden(t)), tap: mockTap, undo: mockTap });
+const actsOf = (...ts: readonly Thing[]): Acts => ({ ...ACTS_OFF, on: true, now: mockNow.getTime(), today: "2027-01-05", all: ts.map(tapOn), held: () => false, short: (r) => isBlind(hidden(r.thing, lockNow() === "open" ? "open" : "shut")), shut: (t) => t.a === "health" || isBlind(hidden(t)), tap: mockTap, undo: mockTap });
 let taps: Acts = ACTS_OFF;
 const show = async (page: React.JSX.Element, path: string, id = "") => {
   cleanup();
@@ -171,17 +179,27 @@ const PAGES: [string, React.JSX.Element, string][] = [
 ];
 const own = (ts: readonly Thing[]): [string, React.JSX.Element, string][] => ts.flatMap((t): [string, React.JSX.Element, string][] => [["/", <ThingSheet key={`s${t.k}`} k={t.k} />, t.k], ["/decide", <Decide key={`d${t.k}`} />, t.k]]);
 
+// Of money and health not one word while it is shut, whatever the mark and wherever the thing stands. So every word of theirs
+// has its part of life beside it here, and that pair is looked for.
+const PRIVATE = /(money|health)[ -](now|week|late|later|aside|cain|wait|ended|pick|risk|hurt|ask|steps|duty)/;
 test("while it is shut no page, sheet, label or voice has a word of what isn't marked for it", async () => {
+  for (const [path, page, id] of [...PAGES, ...own(also)]) {
+    mockLife = { ...LIFE, things: also };
+    await show(page, path, id);
+    unfold();
+    expect([path, id, near(given(), SECRET), near(given(), PRIVATE)]).toEqual([path, id, undefined, undefined]);
+  }
+  mockLife = LIFE;
   for (const [path, page, id] of [...PAGES, ...own(all)]) {
     await show(page, path, id);
     unfold();
     if (path === "/" && has("read-out")) fireEvent.click(screen.getByTestId("read-out"));
     const said = given();
-    expect([path, id, near(said, SECRET), near(said, HEALTH)]).toEqual([path, id, undefined, undefined]);
+    expect([path, id, near(said, SECRET), near(said, PRIVATE)]).toEqual([path, id, undefined, undefined]);
   }
   expect(mockSaid).toHaveBeenCalledTimes(1);
   const said = mockSaid.mock.calls[0][0];
-  expect([near(said, SECRET), near(said, HEALTH)]).toEqual([undefined, undefined]);
+  expect([near(said, SECRET), near(said, PRIVATE)]).toEqual([undefined, undefined]);
   expect(said).toContain(SEEN);
 }, 60_000);
 
@@ -360,12 +378,11 @@ test("what is seen of each mark, in words he can act on", async () => {
   act(shut);
   await show(<Part />, "/part/money", "money");
   expect(has("locked-sums")).toBe(true);
-  mockLife = { ...LIFE, things: [of("all-money-now")], duties: [LIFE.duties[0]] };
-  await show(<Part />, "/part/money", "money");
-  expect(has("locked-sums")).toBe(true);
-  mockLife = { ...LIFE, things: [of("all-money-now")], duties: [] };
-  await show(<Part />, "/part/money", "money");
-  expect(has("locked-sums")).toBe(false);
+  for (const [a, job, locked] of [["home", true, true], ["home", false, false], ["money", false, true]] as const) {
+    mockLife = { ...LIFE, things: [of(`all-${a}-now`)], duties: job ? LIFE.duties.filter((d) => d.a === a && !d.shows) : [] };
+    await show(<Part />, `/part/${a}`, a);
+    expect([a, has("locked-sums")]).toEqual([a, locked]); // money's is locked whatever its mark
+  }
 });
 
 test("a decision not marked for it still has its last safe day on Today, first, shut and open", async () => {
@@ -400,7 +417,7 @@ test("the last safe day of a choice is the day said, sorted and counted by on ev
           if (a === "home") expect([at, screen.getAllByTestId(/^need-thing-/).map((e) => [/tomorrow/i.test(e.textContent!), /Decide by/.test(e.textContent!)])]).toEqual([at, [[true, go !== shut || mark === "all"], [false, false]]]);
           else expect([at, has("need-private-money")]).toEqual([at, true]);
           // What is short has only its day on these.
-          const whole = go !== shut || mark === "all";
+          const whole = go !== shut || (mark === "all" && a !== "money");
           const plain = /^(?!.*decide by).*tomorrow/i;
           await show(<Load />, "/load");
           expect([at, text(`lane-${a}`).replace(/\u00a0/g, " ")]).toEqual([at, expect.stringMatching(whole ? /decide by tomorrow/i : plain)]);
@@ -473,7 +490,7 @@ test("a thing's own sheet and page have its buttons only while it is whole, and 
   for (const t of all.filter((t) => !t.end && t.who === "me")) {
     for (const [path, page, id] of own([t])) {
       await show(page, path, id);
-      const whole = t.shows === "all" && t.a !== "health";
+      const whole = t.shows === "all" && !["health", "money"].includes(t.a);
       // The line under every page is about the last tap, not about this thing.
       const its = () => buttons().filter((b) => !b.startsWith("tap-bar")).length > 0;
       expect([path, id, its()]).toEqual([path, id, whole]);
@@ -502,12 +519,12 @@ test("no page, sheet or question draws a button of a tap when the list doesn't s
     }
     expect(drawn).toBeGreaterThan(5);
   }
-}, 120_000);
+}, 300_000);
 test("while shut nothing says a thing that is held back was tapped: no waiting line, refusal, undo, notice or what he said to it", async () => {
   // The choices have no last day near, or "none of these" would be over and say nothing anyway.
   const things = all.map((t): Thing => (t.choice ? { ...t, by: undefined, choice: { ...t.choice, safe: "2027-02-01" } } : t));
   mockLife = { ...LIFE, things };
-  const back = things.filter((t) => t.a === "health" || t.shows !== "all"), now = mockNow.getTime(), made = "9999";
+  const back = things.filter((t) => t.a !== "home" || t.shows !== "all"), now = mockNow.getTime(), made = "9999";
   const kinds: ((t: Thing) => Partial<Kept>)[] = [
     () => ({ state: "waiting", sends: [] }),
     () => ({ state: "refused", why: "It changed since you looked" }),
@@ -541,17 +558,17 @@ test("a question he said none of these to isn't counted or shown as his, and com
 test("the line under a page and the list of taps name each only as its mark allows, and none that is held back while shut", async () => {
   const name = { none: { money: "Something about money", home: "Something for the house", health: "Something private" }, name: null, all: null };
   for (const t of all) {
-    const mark = t.shows ?? "none", said = mark === "none" ? name.none[t.a as (typeof PARTS)[number]] : t.t;
+    const mark = t.shows ?? "none", said = mark === "none" || t.a === "health" ? name.none[t.a as (typeof PARTS)[number]] : t.t;
     taps = actsOf(t);
     for (const lock of ["shut", "open"]) {
       for (const [path, page] of [["/load", <i key="i" />], ["/taps", <Taps key="t" />]] as const) {
         await show(page, path);
         if (lock === "open") await open();
-        const gone = lock === "shut" && (t.a === "health" || mark !== "all");
+        const gone = lock === "shut" && (t.a !== "home" || mark !== "all");
         const now = given();
         expect([t.k, lock, path, near(now, SECRET), now.includes(said)]).toEqual([t.k, lock, path, undefined, !gone]);
-        if (gone) expect([t.k, path, near(now, HEALTH), has("tap-bar"), has("tap-0")]).toEqual([t.k, path, undefined, false, false]);
-        else expect([t.k, lock, path, buttons().length]).toEqual([t.k, lock, path, mark === "all" ? 1 : 0]);
+        if (gone) expect([t.k, path, near(now, PRIVATE), has("tap-bar"), has("tap-0")]).toEqual([t.k, path, undefined, false, false]);
+        else expect([t.k, lock, path, buttons().length]).toEqual([t.k, lock, path, mark === "all" && t.a !== "health" ? 1 : 0]);
         act(shut);
       }
     }

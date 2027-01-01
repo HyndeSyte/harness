@@ -39,7 +39,7 @@ export default function Taps() {
     <Page finding={list.length ? "Your last taps" : "No taps to show"} sub="Your taps on this device show here for a while." testID="taps-page">
       <View style={styles.list}>
         {list.map((r, i) => {
-          const name = named(r), thing = things.find((t) => t.k === r.thing.k);
+          const name = named(r, lock === "open" ? "open" : "shut"), thing = things.find((t) => t.k === r.thing.k);
           return (
             <View key={r.id} style={[styles.row, { borderColor: look.line, borderBottomWidth: i === list.length - 1 ? 0 : 1 }]} role="group" aria-label={name} testID={`tap-${i}`}>
               <View style={styles.words}>

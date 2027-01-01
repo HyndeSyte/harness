@@ -19,7 +19,7 @@ import { ACT_WHY, ACT_WITH, ACTS, type Act, actSet, dayGoes, STEP_NEXT } from ".
 import { canonical } from "../surface/shared/canonical.ts";
 import { cleanLife, LIFE_V, type Life } from "../surface/shared/life.ts";
 import { dayAt } from "../surface/shared/sealed.ts";
-import { closeRow, inDone, openAnyCase, putBack, shortDate, type Commitments, type Holds, type Outcome } from "./core.ts";
+import { closeRow, headOf, inDone, openAnyCase, putBack, shortDate, type Commitments, type Holds, type Outcome } from "./core.ts";
 import { sameWords, SHOWS_OF, stamped, unstale } from "./marks.ts";
 import { laterRows, type readLife, thingHash, type ThingOp } from "./things.ts";
 
@@ -34,8 +34,8 @@ const ITEM_THING = /^P\d+$/;                            // one put off (L) or wi
 type Fields = Record<string, unknown>;
 const unmarked = (t: Fields) => thingHash(stamped({ ...t, shows: undefined }));   // its hash but for its mark
 type List = NonNullable<ReturnType<typeof readLife>["list"]>;
-// The row a tap moved, as its line stood, and the Done row that tap wrote.
-export type RowWas = { list: "open" | "later"; line: string; done?: string };
+// The row a tap moved, as its line stood under which columns (head), and the Done row that tap wrote.
+export type RowWas = { list: "open" | "later"; line: string; head: string; done?: string };
 // For taking a tap back: the thing's hash as it now stands (unmarked), each field the tap changed as it was (null: not there), and that row.
 export type Tapped = { now: string; was: Fields; row?: RowWas };
 export type SiteOp = Pick<Act, "act" | "at" | "day" | "pick"> & { op: "thing"; item: string; base: string; undoes?: string };   // undoes: the request of the tap it takes back
@@ -117,14 +117,14 @@ export function siteRows(o: SiteOp, set: Fields, req: string, first: Outcome | u
   }
   if (o.act === "done" || o.act === "gone") {
     // One put off: its line leaves state/later.md with the thing's end (core.ts).
-    if (!open.length) return off ? { row: { list: "later", line: later!.split("\n")[off.line].replace(/\r$/, "") } } : {};
+    if (!open.length) return off ? { row: { list: "later", line: later!.split("\n")[off.line].replace(/\r$/, ""), head: headOf(later!, "later") } } : {};
     const said = `Dane ended ${id} on his site (${o.act})`;
     if (h) return holder(said, "Its row is still open because you hold it: stop, and close it.", "Its row stays open until they close it. ");
     const why = !store ? "its commitments can't be read" : store.list.some((c) => c.item === id && c.state === "outstanding") ? "it still holds a commitment" : "";
     const evidence = `${TAP_EVIDENCE}${when(o.at, tz)}`, e = why ? null : closeRow(pending!, id, evidence, shortDate(now, tz));
     if (!e || !("text" in e)) return { tell: `${said}, but its row is still open: ${why || "the keeper couldn't close it"}. Settle that and close it.` };
     const done = e.text.split("\n").find((l) => l.startsWith(`| ${id} `) && l.includes(evidence));   // newest first
-    return { pending: e.text, row: { list: "open", line: open[0], ...(done ? { done: done.replace(/\r$/, "") } : {}) } };
+    return { pending: e.text, row: { list: "open", line: open[0], head: headOf(pending!, "open"), ...(done ? { done: done.replace(/\r$/, "") } : {}) } };
   }
   if (o.act === "undo") {
     const { was: had, row } = first!.tapped!;

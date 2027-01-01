@@ -255,7 +255,7 @@ export function TapBar() {
   const fail = acts.fail && (lock === "open" || !acts.shut(acts.fail.thing)) ? acts.fail : null;
   const own = open || (path === "/taps" && !fail && !dark) || (!!last && path === `/decide/${last.thing.k}`);
   const shown = !own && (last || fail);
-  const name = last ? named(last) : "";
+  const name = last ? named(last, lock === "open" ? "open" : "shut") : "";
   return (
     <View style={shown ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }] : null} testID={shown ? "tap-bar" : undefined}>
       <Say as="quiet" role="status" aria-live="polite" accessibilityLiveRegion="polite" style={shown ? styles.brief : null} testID="tap-bar-line">

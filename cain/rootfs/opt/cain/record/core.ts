@@ -489,19 +489,23 @@ export function closeRow(text: string, id: string, evidence: string, date: strin
   return { text: lines.join("\n") };
 }
 
+function tableOf(text: string, list: RowWas["list"]): Span | null {
+  const { open, lines } = parsePending(text);
+  if (list === "open") return open;
+  const head = laterRows(text) ? lines.findIndex((l) => LATER_COLUMNS.every((c) => cells(l.toLowerCase()).includes(c))) : -1;
+  let end = head + 2;
+  while (head >= 0 && lines[end]?.startsWith("|")) end++;
+  return head < 0 ? null : { head, body: head + 2, end };
+}
+// The line over a list's columns.
+export const headOf = (text: string, list: RowWas["list"]) => text.split("\n")[tableOf(text, list)?.head ?? -1]?.trimEnd() ?? "";
+
 // A row his tap took out of a list, at the end of it again; the Done row that tap wrote goes.
-// null, and nothing written: it doesn't fit any more, or that Done row isn't there once.
+// null, and nothing written: the columns are others now, it doesn't fit, or that Done row isn't there once.
 export function putBack(text: string | null, id: string, row: RowWas): string | null {
   if (text === null || row.line.includes(ESCAPED_PIPE)) return null;
-  const d = parsePending(text), lines = d.lines;
-  let table: Span | null = d.open;
-  if (row.list === "later") {
-    const head = laterRows(text) ? lines.findIndex((l) => LATER_COLUMNS.every((c) => cells(l.toLowerCase()).includes(c))) : -1;
-    let end = head + 2;
-    while (head >= 0 && lines[end]?.startsWith("|")) end++;
-    table = head < 0 ? null : { head, body: head + 2, end };
-  }
-  if (!table) return null;
+  const d = parsePending(text), lines = d.lines, table = tableOf(text, row.list);
+  if (!table || headOf(text, row.list) !== row.head) return null;
   const cols = cells(lines[table.head]).map((c) => c.toLowerCase()), cs = cells(row.line);
   if (cs.length !== cols.length || cs[cols.indexOf("id")]?.toUpperCase() !== id) return null;
   lines.splice(table.end, 0, row.line.trimEnd() + (lines[table.end - 1].endsWith("\r") ? "\r" : ""));
@@ -1667,7 +1671,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         if (out.size) writes.set(LATER_FILE, laterText!.split("\n").filter((_, i) => !out.has(i)).join("\n"));
         for (const id of c.ended) rows.later?.delete(id);
         const now = c.text === undefined ? f : readLife(c.text, at);
-        if (now.fault && !f.fault && thingOps.length) return rejected(`${LIFE_PATH}: ${now.fault}`);
+        // One of his that is taken back may put back what was unsound before it (things.ts).
+        if (now.fault && !f.fault && thingOps.length && !change) return rejected(`${LIFE_PATH}: ${now.fault}`);
         if (c.text !== undefined) { writes.set(LIFE_PATH, c.text); list = now.list!; }
         ({ made, none, dropped, unmarked } = c);
         const lack = unmarked.filter((u) => u.includes("("));   // why, when a mark was all it sent

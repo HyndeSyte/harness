@@ -149,9 +149,13 @@ const CHOICE = {
 } satisfies Record<keyof Choice, Rule>;
 const STEP = { t: line(40), s: among(STEP_STATES), who: among(WHO), on: DAY, note: line(60) } satisfies Record<keyof Step, Rule>;
 // An address his step opens: https and a plain host, lower case. None with a name or a port in it, nor one spelled to look
-// like another (xn--), nor a sign that is money's or an address's ($, @).
+// like another (xn--), nor a sign that is money's or an address's ($, @). Kept out too, as what he reads on it is its host:
+// - one with a mail address in it, encoded: that is a name, and the other side would read it;
+// - one that carries another address, or is a short link: it opens somewhere else than it says;
+// - a host of a network at home: it opens nowhere else, and names what stands there.
 const LINK = /^https:\/\/(?!.*xn--)(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}(?:[/?#][\w./?#!&()*+,;=:%~-]*)?$/;
-export const isLink = (s: unknown): s is string => typeof s === "string" && s.length <= 300 && LINK.test(s);
+const NO_LINK = /%(?:25)*40|.https?(?::|%(?:25)*3a)|[^:]\/\/|%(?:25)*2f%(?:25)*2f|=www\.|^https:\/\/(?:(?:www\.)?(?:bit\.ly|t\.co|tinyurl\.com|goo\.gl|lnkd\.in)|[^/?#]+\.(?:local|localhost|internal|intranet|lan|home|arpa))(?:[/?#]|$)/i;
+export const isLink = (s: unknown): s is string => typeof s === "string" && s.length <= 300 && LINK.test(s) && !NO_LINK.test(s);
 const PLACE = line(60)[0];
 const WHERE: Rule = [(v) => Array.isArray(v) && v.length >= 1 && v.length <= 3 && v.every((x) => isLink(x) || PLACE(x)), "not one to three https addresses or plain lines"];
 const THING = {
@@ -231,16 +235,24 @@ function thingProblem(t: unknown, last: string): string | null {
   const c = t.choice === undefined ? null : choiceProblem(t.choice as Record<string, unknown>);
   return c ? `choice.${c}` : stepsProblem(t.steps, last) ?? markProblem(knownThing(t), THING.shows);
 }
-const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/['\u2018\u2019]/g, "").replace(/[\p{P}\s]+/gu, " ").trim();
-/** Whether two lines say the same, word for word: only case and punctuation may differ. Two with no word don't. */
+// Signs that belong to a number stay: one between two figures (1.5, 4,000, 10:30), a percent, and a minus.
+const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/\p{P}/gu, (c, at: number, all: string) => {
+  const figure = (x = "") => /\d/.test(x), before = all[at - 1], ofNumber = figure(all[at + 1]) && (figure(before) || (c === "-" && !before?.trim()));
+  return ofNumber || /[%\u2030]/.test(c) ? c : /['\u2018\u2019]/.test(c) ? "" : " ";
+}).replace(/\s+/g, " ").trim();
+/** Whether two lines say the same, word for word: only case, and punctuation that is no part of a number, may differ. Two with no word don't. */
 export const saysSame = (a: string | undefined, b: string | undefined): boolean => bare(a) !== "" && bare(a) === bare(b);
 const stepOn = (t: Pick<Thing, "steps" | "end">) => (t.end === undefined && Array.isArray(t.steps) ? t.steps.find((s) => s?.s === "now") : undefined);
-/** Whose move a thing is. The step that is on says so, unless the thing's next step is another one: then the thing does. One
- *  said to be Cain's whose only move written down is his part in it (`mine`) is his: nothing says Cain has any other. */
+// A next step that is one of those already done is an old one, and says nothing of whose move it is.
+const oldNext = (t: Pick<Thing, "next" | "steps" | "end">) => { const on = stepOn(t); return on !== undefined && !saysSame(t.next, on.t) && t.steps!.some((s) => s.s === "done" && saysSame(t.next, s.t)); };
+/** Whose move a thing is. The step that is on says so, unless the thing's next step is another one, still to do: then the
+ *  thing does. One said to be Cain's whose only move written down is his part in it (`mine`) is his: nothing says Cain has
+ *  any other. */
 export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end"> & { mine?: string }): Thing["who"] {
-  const on = stepOn(t);
-  if (on?.who && (t.next === undefined || saysSame(t.next, on.t))) return on.who;
-  return t.who === "cain" && t.mine !== undefined && (t.next === undefined || saysSame(t.next, t.mine)) ? "me" : t.who;
+  const on = stepOn(t), next = oldNext(t) ? undefined : t.next;
+  if (on?.who && (next === undefined || saysSame(next, on.t))) return on.who;
+  const move = next ?? on?.t;
+  return t.who === "cain" && t.mine !== undefined && (move === undefined || saysSame(move, t.mine)) ? "me" : t.who;
 }
 const without = (t: unknown, gone: keyof Thing): unknown => pick(t, THING_FIELDS.filter((f) => f !== gone));
 const whereProblem = (t: unknown) => (has(t, "where") && t.where !== undefined && !WHERE[0](t.where) ? `where: ${WHERE[1]}` : null);
@@ -317,6 +329,13 @@ function neat(o: unknown, rules: Rules): unknown {
   }
   return out;
 }
+// An option's `day` or `who` this side can't take goes alone: it never costs him the thing. [the thing, what went]
+function plainOpts(t: unknown): [unknown, string | null] {
+  if (!has(t, "choice") || !has(t.choice, "opts") || !Array.isArray(t.choice.opts)) return [t, null];
+  const gone: string[] = [];
+  const opts = t.choice.opts.map((o, i) => ["day", "who"].reduce((x, f) => (has(x, f) && x[f] !== undefined && !OPTION[f as "day" | "who"][0](x[f]) ? (gone.push(`choice.opts[${i}]: ${f}: ${OPTION[f as "day" | "who"][1]}`), pick(x, OPTION_FIELDS.filter((g) => g !== f))) : x), o as unknown));
+  return gone.length ? [{ ...t, choice: { ...t.choice, opts } }, gone.join("; ")] : [t, null];
+}
 function neatThing(v: unknown): unknown {
   const t = neat(v, THING);
   if (has(t, "steps")) t.steps = each(t.steps, (s) => neat(s, STEP));
@@ -334,7 +353,8 @@ function neatThing(v: unknown): unknown {
 // is counted in `more`. `left` says which and why, by place and field, for the sender's log. Nothing is ever cut short: half
 // a sum or half a sentence would say something the record doesn't.
 // A thing whose step says another has the move than it does goes with the step's word (whoOf), so no screen has two of them,
-// and `odd` names it for whoever writes the list. That is no fault: nothing is left out for it.
+// and `odd` names it for whoever writes the list. That is no fault: nothing is left out for it. So does a next step that is
+// one already done, which counts as none.
 // Where the move is his and no next step is written, the step that is on is it: without one he could only end the whole.
 export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] } {
   const left: string[] = [], odd: string[] = [];
@@ -350,15 +370,17 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
   const keys = new Set<string>();
   const things: Thing[] = [];
   for (const [i, raw] of d.things.entries()) {
-    const neatly = neatThing(raw), lost = whereProblem(neatly), whole = lost ? without(neatly, "where") : neatly, track = isPlainObject(whole) ? stepsProblem(whole.steps, last) : null;
+    const [neatly, opts] = plainOpts(neatThing(raw)), lost = whereProblem(neatly), whole = lost ? without(neatly, "where") : neatly, track = isPlainObject(whole) ? stepsProblem(whole.steps, last) : null;
     const [t, mark] = unmark((track ? without(whole, "steps") : whole) as Thing, THING.shows);
     const p = thingProblem(t, last) ?? (keys.has(t.k) ? "k: a key twice" : null);
     if (p) { left.push(`things[${i}]: ${p}`); continue; }
-    for (const why of [lost, track, mark]) if (why) left.push(`things[${i}]: ${why}`);
+    for (const why of [opts, lost, track, mark]) if (why) left.push(`things[${i}]: ${why}`);
     keys.add(t.k);
-    const who = whoOf(t), on = who === "me" && t.next === undefined ? stepOn(t) : undefined, { whom, ...rest } = on ? { ...t, next: on.t } : t;
-    if (who !== t.who) odd.push(`things[${i}]: who: ${t.who}, and its next step says ${who}`);
-    things.push(who === t.who && !on ? t : { ...rest, who });
+    const who = whoOf(t), old = oldNext(t), next = old || t.next === undefined ? (who === "me" ? stepOn(t)?.t : undefined) : t.next;
+    const says = [who !== t.who && `who: ${t.who}, and its next step says ${who}`, old && "next: a step already done"].filter(Boolean);
+    if (says.length) odd.push(`things[${i}]: ${says.join(", ")}`);
+    const { whom, next: _, ...rest } = t;
+    things.push(who === t.who && next === t.next ? t : { ...rest, who, ...(next !== undefined && { next }), ...(who === t.who && whom !== undefined && { whom }) });
   }
   const duties: Duty[] = [];
   for (const [i, raw] of d.duties.entries()) {
@@ -392,11 +414,11 @@ export function fitLife(d: Life): Life {
 // The words that may grow. One this page doesn't know yet, in the shape of a word, is a newer home's, no fault.
 const GROW: [string, readonly string[]][] = [["a", AREAS], ["who", WHO], ["when", WHEN], ["end", ENDS]];
 const newer = (o: unknown) => isPlainObject(o) && GROW.some(([f, list]) => typeof o[f] === "string" && /^[a-z]{1,16}$/.test(o[f]) && !list.includes(o[f]));
-// A track or a place (`where`) this page finds unsound, for a newer home's longer one too, goes alone.
+// A track, a place (`where`) or an option's `day` or `who` this page finds unsound, for a newer home's too, goes alone.
 function readable(d: unknown): unknown {
   if (!isPlainObject(d) || !Array.isArray(d.things) || !Array.isArray(d.duties)) return d;
   const day = isMoment(d.made) ? dayAt(d.tz) : null, last = day?.(d.made as string);
-  const things = d.things.filter((t) => !newer(t)).map((t) => (last && has(t, "steps") && stepsProblem(t.steps, last) ? without(t, "steps") : t)).map((t) => (whereProblem(t) ? without(t, "where") : t)), duties = d.duties.filter((t) => !newer(t));
+  const things = d.things.filter((t) => !newer(t)).map((t) => (last && has(t, "steps") && stepsProblem(t.steps, last) ? without(t, "steps") : t)).map((t) => plainOpts(whereProblem(t) ? without(t, "where") : t)[0]), duties = d.duties.filter((t) => !newer(t));
   return { ...d, things, duties, more: addMore(d.more as number, d.things.length - things.length + d.duties.length - duties.length) };
 }
 // Each opened thing, as home sent it: beside the list and never in it, so nothing here is shown or sealed.

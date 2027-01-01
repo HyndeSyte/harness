@@ -98,7 +98,7 @@ describe("what may be sent as his site", () => {
 describe("done and let go", () => {
   test("close the row with his tap as the evidence, and taking it back puts both as they were", () => {
     const out = tap("done", "P11"), now = after(FILES, out);
-    expect(out).toMatchObject({ state: "ok", tapped: { row: { list: "open", line: rows(PENDING, "P11")[0] } } });
+    expect(out).toMatchObject({ state: "ok", tapped: { row: { list: "open", line: rows(PENDING, "P11")[0], head: PENDING.split("\n").find((l) => l.startsWith("| ID |")) } } });
     expect(rows(now[P], "P11")).toHaveLength(1);
     expect(rows(now[P], "P11")[0]).toMatch(/: his tap on his site, [A-Z][a-z]{2} \d+, .*\d:\d\d [AP]M \|/);
     expect(out.tapped.now).toBe(thingHash(bare(thingOf(now, "P11"))));
@@ -112,7 +112,10 @@ describe("done and let go", () => {
   test("one put off leaves that list, and comes back to it", () => {
     const out = tap("gone", "L001"), now = after(FILES, out);
     expect(rows(now[L], "L001")).toEqual([]);
-    expect(out.tapped.row).toEqual({ list: "later", line: rows(LATER, "L001")[0] });
+    expect(out.tapped.row).toEqual({ list: "later", line: rows(LATER, "L001")[0], head: LATER.split("\n")[2] });
+    // Under other columns the row would say another thing, so it isn't put back by itself.
+    const other = { ...now, [L]: now[L]!.replace("| Asked | Written |", "| Written | Asked |") };
+    expect(rows(after(other, undoOf("L001", out, other))[L], "L001")).toEqual([]);
     const back = after(now, undoOf("L001", out, now));
     expect(back[L]!.split("\n").sort()).toEqual(LATER.split("\n").sort());
     expect(thingOf(back, "L001")).toEqual(THINGS[2]);
@@ -322,6 +325,18 @@ describe("the step he did", () => {
       }
       const op = { op: "thing", item: "P11", set: { when: "now" } };
       expect(send({ id: "cain-1", from: "cain", kind: "change", summary: "Sooner", ops: [op] }, f)).toMatchObject({ state: "rejected", reason: expect.stringMatching(/^thing P11: steps/) });
+    }
+  });
+  test("nor is a place, an option or a mark that was never sound: every tap is taken, and can be taken back", () => {
+    const choice = { q: "Which?", opts: [{ t: "Red", who: "wait" }, { t: "Blue" }] };
+    for (const odd of [{ where: ["http://shop.example"] }, { where: "in the shed" }, { choice }, { shows: "some" }] as Fields[]) {
+      const f = marked({ ...odd, can: "Call them", mine: undefined });
+      for (const [act, more] of [...("choice" in odd ? [["pick", { pick: "0" }] as const] : [["step"] as const]), ["take"], ["done"], ["later", { day: "2026-12-01" }]] as const) {
+        const out = tap(act, "P11", f, more), now = after(f, out);
+        expect([act, out.state, out.reason]).toEqual([act, "ok", undefined]);
+        if (act !== "done" && act !== "later") expect(thingOf(now, "P11").who).toBe("cain");
+        same(after(now, undoOf("P11", out, now)), f);
+      }
     }
   });
   test("one not over its words, or gone, isn't made again", () => {

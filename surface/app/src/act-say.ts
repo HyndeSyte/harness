@@ -3,7 +3,7 @@
 import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn } from "../../shared/act";
 import { atCap, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
 import { plusDays } from "./calendar";
-import { backLine, holder, isAside, isHis, onDay, type One } from "./life";
+import { backLine, holder, isAside, isHis, onDay, type Cut, type One } from "./life";
 import { hidden, isBlind } from "./sums";
 import type { Thing } from "../../shared/life";
 
@@ -81,8 +81,8 @@ export const NOT_BACK = "This device couldn't take it back, so it may still go."
 export const NOT_UNDONE = "This device couldn't save the undo, so nothing changed.";
 export const FAILED = { tap: NOT_KEPT, back: NOT_BACK, undo: NOT_UNDONE };
 // A kept tap holds its thing as it came. Where its own page isn't, it is named only as far as its mark lets it be, open or
-// shut, as on any page that stays short.
-export const named = (r: Kept): string => hidden(r.thing).t;
+// shut (cut), as on any page that stays short.
+export const named = (r: Kept, cut?: Cut): string => hidden(r.thing, cut).t;
 /** Where a tap stands, in words. Nothing is said to be done until home has said so. `t`: the thing as it is now, as
  *  far as this page may show it: what he picked is named only where that still says it. `open`: this is its own page with the
  *  lock open, so it is named anyway. */
