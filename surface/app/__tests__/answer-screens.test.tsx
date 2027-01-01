@@ -623,6 +623,7 @@ describe("the real provider", () => {
   // --- a passkey that is on his phone, on a computer --------------------------------------------
   const buf = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
   const MOVE = "cain-answers-move";
+  const SENT_MARK = "cain-answers-enroll-sent";
   // A computer already added, `tabs` of it open. `used`: where the browser says each answer came from.
   async function computer(used: string | null | Error, over: Partial<WebEnv> = {}, seed: Record<string, string> = {}, tabs = 1) {
     const spki = await crypto.subtle.exportKey("spki", ((await crypto.subtle.generateKey(P256, true, ["sign"])) as CryptoKeyPair).publicKey);
@@ -640,7 +641,8 @@ describe("the real provider", () => {
       return x.kept.this.id === id ? x.kept.this : null;
     };
     const next = { load: async () => x.kept.next, add: async (d: StoredDevice) => (x.kept.next ??= d), drop: async () => (x.kept.next = null), take };
-    const store: WebEnv["store"] = { load: async () => x.kept.this, save: async () => {}, clear: async () => {}, next };
+    const stay = async (id: string) => void (x.kept.this.id === id && (x.kept = { ...x.kept, this: { ...x.kept.this, stay: true } }));
+    const store: WebEnv["store"] = { load: async () => x.kept.this, save: async () => {}, clear: async () => {}, next, stay };
     const env = { credentials: like<CredentialsContainer>({ create, get }), store, ls, ...over };
     const drawn = Array.from({ length: tabs }, () => live(env, board()));
     await flush();
@@ -661,7 +663,12 @@ describe("the real provider", () => {
     const go = async () => (fireEvent.click(at(0).getByTestId("answer-move-go")), await flush());
     const askedFor = () => new TextDecoder().decode(new Uint8Array(get.mock.calls.at(-1)![0].publicKey!.allowCredentials![0].id as ArrayBuffer));
     const has = (id: string, tab = 0) => !!at(tab).queryByTestId(id);
-    return Object.assign(x, { first, create, ls, drawn, show, approve, go, askedFor, has, now: () => new Date(Date.parse(x.kept.next!.made)) });
+    const reload = async () => {
+      drawn[0].unmount();
+      drawn[0] = live(env, board());
+      await flush();
+    };
+    return Object.assign(x, { reload, first, create, ls, drawn, show, approve, go, askedFor, has, now: () => new Date(Date.parse(x.kept.next!.made)) });
   }
   // Another tab wrote a mark: what is in storage now.
   const heard = async (key = MOVE) => (await act(async () => void window.dispatchEvent(new StorageEvent("storage", { key }))), await flush());
@@ -738,11 +745,12 @@ describe("the real provider", () => {
     ["his No, whatever home calls it", true, "refused", null, "no"],
     ["a phone's card is still up", false, "refused", "another device is waiting to be added: answer that card in Discord first", "offer"],
     ["no room", false, "refused", "10 devices are already added", "offer"],
-    ["refused with no card seen here, in any words", false, "refused", "you said No in Discord", "offer"],
-    ["no word of it from home in time", false, null, null, "offer"],
-    ["no word of it, once seen waiting", true, null, null, "offer"],
+    ["refused with no card seen here, in any words", false, "refused", "you said No in Discord", "no"],
+    ["refused for no reason given, its card not seen here", false, "refused", null, "no"],
+    ["no word of it from home in time", false, null, null, "no"],
+    ["no word of it, once seen waiting", true, null, null, "no"],
     ["its time ran out", true, "expired", "the card in Discord wasn't answered in time.", "offer"],
-  ])("how it ends without him adding it: %s. Only his own No, once its card was up, ends the offer", async (_, held, state, why, mark) => {
+  ])("how it ends without him adding it: %s. Offered again only when it surely wasn't his No", async (_, held, state, why, mark) => {
     const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
     await x.go();
     const { id, code, nonce = "" } = x.kept.next!;
@@ -752,7 +760,7 @@ describe("the real provider", () => {
     for (const m of [2, 13, 41]) await x.show({ madeAt: later(made, m), enrolling: null });
     expect([x.kept.next?.id, x.has("answer-move-go")]).toEqual([id, false]);
     await x.show(state ? { enrolling: null, answers: [{ nonce, state: state as "refused", why }] } : { madeAt: later(made, 42), enrolling: null });
-    expect([x.kept, x.ls.getItem(MOVE)]).toEqual([{ this: x.first, next: null }, mark]);
+    expect([x.kept, x.ls.getItem(MOVE)]).toEqual([{ this: mark === "no" ? { ...x.first, stay: true } : x.first, next: null }, mark]);
     const line = `The new key wasn't added, so nothing changed.${why ? ` Home says: ${why.replace(/\.$/, "")}.` : state ? "" : " No word of it came from home."}`;
     expect([text("answer-move-line"), text("answer-move-go"), x.has("answer-move-no"), x.has("answer-move-error")]).toEqual([line, "Try again", false, false]);
     // Until he leaves the page. Then offered as before, or never again after his No, whatever answers.
@@ -773,7 +781,7 @@ describe("the real provider", () => {
     for (const m of [0, 1, 41]) await x.show({ madeAt: later(new Date(at), m) });
     expect([x.kept.next?.id, x.has("answer-move-go")]).toEqual([id, false]);
     await x.show({ madeAt: later(new Date(at), 42) });
-    expect([x.kept.next, text("answer-move-go"), x.ls.getItem(MOVE)]).toEqual([null, "Try again", "offer"]);
+    expect([x.kept.next, text("answer-move-go"), x.ls.getItem(MOVE)]).toEqual([null, "Try again", "no"]);
   });
 
   // The posts made again by themselves, each run by hand.
@@ -862,7 +870,7 @@ describe("the real provider", () => {
       await x.go();
       x.kept.next = null;
       await again.next();
-      expect([posts().filter(([u]) => u === "/devices").length, x.has("answer-move-code"), x.has("answer-move-go")]).toEqual([1, false, true]);
+      expect([posts().filter(([u]) => u === "/devices").length, x.has("answer-move-code"), x.has("answer-move")]).toEqual([1, false, false]);
     } finally {
       again.done();
     }
@@ -1132,7 +1140,7 @@ describe("the real provider", () => {
     const id = x.kept.next!.id;
     take.mockRejectedValueOnce(new Error("disk"));
     await x.show({ ...listing(x.first.id, id), madeAt: later(x.now(), 4) });
-    expect([x.kept.this, text("answer-move-line")]).toEqual([x.first, expect.stringContaining("Everything works as before")]);
+    expect([x.kept.this, text("answer-move-line")]).toEqual([{ ...x.first, stay: true }, expect.stringContaining("Everything works as before")]);
     await x.show({ ...listing(x.first.id, id), madeAt: later(new Date(), 5) });
     expect(x.kept.this.id).toBe(id);
   });
@@ -1211,7 +1219,7 @@ describe("the real provider", () => {
     expect([x.kept.this.id, x.kept.next, x.askedFor()]).toEqual([id, null, "new-1"]);
   });
 
-  test("one said to wait with none there: offered again, but not while it can't be read", async () => {
+  test("one said to wait with none there may have had his No: not offered again, and nothing is said of it while it can't be read", async () => {
     const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
     x.drawn[0].unmount();
     for (const [k, v] of [[MOVE, "sent"], ["cain-answers-device", x.first.id]]) x.ls.setItem(k, v);
@@ -1220,7 +1228,7 @@ describe("the real provider", () => {
     await flush();
     expect([x.has("answer-move"), x.ls.getItem(MOVE)]).toEqual([false, "sent"]);
     await x.show({ madeAt: later(new Date(), 1) });
-    expect([x.has("answer-move-go"), x.ls.getItem(MOVE)]).toEqual([true, "offer"]);
+    expect([x.has("answer-move"), x.ls.getItem(MOVE)]).toEqual([false, "no"]);
   });
 
   test("Start over that couldn't clear says so and changes nothing; once it has, what to do with the card still up", async () => {
@@ -1236,15 +1244,75 @@ describe("the real provider", () => {
     expect([x.kept.next, text("answer-setup-error")]).toEqual([null, "If Discord still shows a card for the set-up before, tap No on it."]);
   });
 
-  test("a browser that keeps no marks: his no holds while the page is open", async () => {
-    const ls = { ...memoryStorage(), setItem: () => { throw new Error("full"); } };
-    const x = await computer("cross-platform", { ls });
+  test("a browser that keeps no marks gets no offer: his answer to it couldn't be kept", async () => {
+    const x = await computer("cross-platform", { ls: { ...memoryStorage(), setItem: () => { throw new Error("full"); } } });
     await x.approve();
+    expect([posts().length, x.has("answer-move")]).toEqual([1, false]);
+  });
+
+  test.each([["written", []], ["not written", ["setItem"]], ["neither written nor taken away", ["setItem", "removeItem"]]] as [string, ("setItem" | "removeItem")[]][])("his no holds after a reload, its mark %s", async (_, refused) => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    const were = refused.map((f) => [f, x.ls[f]] as const);
+    for (const f of refused) x.ls[f] = () => { throw new Error("refused"); };
     fireEvent.click(screen.getByTestId("answer-move-no"));
-    const { nonce } = JSON.parse(posts()[0][1].body as string).answer;
-    await x.show({ answers: [{ nonce, state: "refused", why: null }] });
+    await flush();
+    await heard(SENT_MARK); // another mark is heard of: the offer still stored is not news
+    expect(x.has("answer-move")).toBe(false);
+    for (const again of [0, 1]) {
+      if (again) for (const [f, real] of were) x.ls[f] = real as never; // the browser takes marks again
+      if (again) x.ls.setItem("cain-answers-pending", "[]"); // the card is up again
+      await x.reload();
+      await x.approve();
+      expect([again, x.has("answer-move")]).toEqual([again, false]);
+    }
+  });
+
+  test("his No in Discord holds after a reload, with its card seen before it and not since", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    await x.go();
+    const { id, code, nonce = "" } = x.kept.next!;
+    await x.show({ enrolling: { id, code } });
+    await x.reload();
+    await x.show({ enrolling: null, answers: [{ nonce, state: "refused", why: "you said No in Discord" }] });
+    expect(x.ls.getItem(MOVE)).toBe("no");
+    await x.reload();
     await x.approve();
-    expect([posts().length, x.has("answer-move")]).toEqual([2, false]);
+    expect([x.kept.next, x.has("answer-move")]).toEqual([null, false]);
+  });
+
+  test("two reads of the keys at once: the one begun last has the word, whichever lands first", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    const { store } = x.drawn[0].env;
+    const late: (() => void)[] = [];
+    const made = { ...(await storedDevice()), enroll: undefined };
+    jest.spyOn(store.next!, "load").mockImplementation(() => { const now = x.kept.next; return new Promise((r) => late.push(() => r(now))); });
+    await heard();
+    x.kept = { ...x.kept, next: made }; // another tab's, after the first read began
+    await heard();
+    for (const land of late) await act(async () => land());
+    await flush();
+    expect([late.length, text("answer-move-line")]).toEqual([2, expect.stringContaining("Everything works as before")]);
+  });
+
+  test.each([["added", "take", null], ["his No", "drop", "no"]] as const)("how it ended is written down though a later read has the keys first: %s", async (_, how, mark) => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    await x.go();
+    const { id, nonce = "" } = x.kept.next!;
+    const { next } = x.drawn[0].env.store;
+    const real = next![how] as (id: string) => Promise<StoredDevice | null>;
+    let land = () => {};
+    jest.spyOn(next!, how).mockImplementation((async (k: string) => {
+      const out = await real(k);
+      await new Promise<void>((r) => (land = r));
+      return out;
+    }) as never);
+    await x.show(how === "take" ? listing(x.first.id, id) : { enrolling: null, answers: [{ nonce, state: "refused", why: "you said No in Discord" }] });
+    await heard(SENT_MARK); // done in the store, not said yet: this read has it first
+    await act(async () => land());
+    await flush();
+    const marks = [MOVE, "cain-answers-old", "cain-answers-device"].map((k) => x.ls.getItem(k));
+    expect(marks).toEqual(how === "take" ? [mark, x.first.id, id] : [mark, null, marks[2]]);
+    if (how === "drop") expect(text("answer-move-line")).toContain("The new key wasn't added");
   });
 
   test("a browser that doesn't say where it saved the key: the card that waits says so, and only then", async () => {

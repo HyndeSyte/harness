@@ -42,6 +42,7 @@ export interface StoredDevice {
   enroll?: Envelope; // kept before it is posted, to send it again as it is until home surely has it
   home?: string; // home's own time as it was made: this computer's clock may be off
   nonce?: string; // its enrollment's, which home answers by
+  stay?: true; // he said no to another key on this computer. Kept here too: the browser may not keep the mark of it
   here?: string[]; // only for a passkey the browser said it made on this device: its transports, exactly as given
 }
 
@@ -213,6 +214,7 @@ export const deviceStore = (idb: IDBFactory) => ({
   save: (d: StoredDevice, from: string | null) => saveDevice(idb, d, from),
   clear: (id: string | null, back?: StoredDevice | null) => clearDevice(idb, id, back),
   addBox: (d: StoredDevice) => withBox(idb, d),
+  stay: (id: string) => changeDevice(idb, id, (cur) => ({ ...cur, stay: true })),
   keep: (c: Parameters<typeof keepCalendar>[1]) => keepCalendar(idb, c),
   drop: (but?: string) => dropCalendar(idb, but),
   next: nextStore(idb),

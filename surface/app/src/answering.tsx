@@ -172,6 +172,7 @@ export interface WebEnv {
     save: (d: StoredDevice, from: string | null) => Promise<StoredDevice | null | void>;
     clear: (id: string | null, back?: StoredDevice | null) => Promise<void>;
     addBox?: (d: StoredDevice) => Promise<StoredDevice | null>;
+    stay?: (id: string) => Promise<unknown>; // his no, kept with the device
     // The calendar's sealed parcel where a service worker can read it (device.ts keepCalendar, dropCalendar).
     keep?: (c: Parameters<typeof keepCalendar>[1]) => Promise<unknown>;
     drop?: (but?: string) => Promise<unknown>;
@@ -215,6 +216,14 @@ const put = (ls: Storage | null, k: string, v: string | null) => {
   } catch {}
 };
 
+// A mark that can't be written is taken away: the one before it is no longer true.
+const swap = (ls: Storage | null, k: string, v: string | null) => {
+  put(ls, k, v);
+  if (v !== null && get(ls, k) !== v) put(ls, k, null);
+};
+// Why home turned a key away when it wasn't him. Anything else, or no word of one that was sent, may have been his No.
+const NOT_HIM = /^(another device is waiting|\d+ devices are already|its code matches)/;
+
 const postAct = (e: Envelope) => postTimed(postEnvelope, e);
 
 // env: only tests hand one in (a stand-in browser); the app reads the real one.
@@ -228,6 +237,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const [slots, setSlots] = useState<Slots>({ device: undefined, next: undefined });
   const held = useRef(slots);
   const hold = useCallback((s: Slots) => setSlots((held.current = s)), []);
+  const reads = useRef(0);
   const [slow, setSlow] = useState(false);
   const [tries, setTries] = useState(0);
   const [busy, setBusy] = useState<"here" | "beside" | null>(null);
@@ -242,14 +252,23 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const boardRef = useRef<Board | undefined>(undefined);
   const [offer, setOffer] = useState(() => get(env.ls, MOVE));
   const said = useRef(offer); // for a browser that won't keep it
-  const mark = useCallback((v: string | null) => (put(env.ls, MOVE, v), setOffer((said.current = v))), [env]);
-  const marked = useCallback(() => get(env.ls, MOVE) ?? said.current, [env]);
+  // In doubt there is no offer: none where the browser wouldn't keep his answer to it, and a no outlasts an offer still stored.
+  const mark = useCallback((v: string | null) => (swap(env.ls, MOVE, v), setOffer((said.current = v === "offer" && get(env.ls, MOVE) !== v ? null : v))), [env]);
+  const marked = useCallback(() => {
+    const v = get(env.ls, MOVE) ?? said.current;
+    return v === "offer" && said.current === "no" ? "no" : v;
+  }, [env]);
+  const never = useCallback((id?: string) => {
+    mark("no");
+    if (id) void env.store.stay?.(id).catch(noop);
+  }, [env, mark]);
   const [oldId, setOldId] = useState(() => get(env.ls, OLD));
-  const setOld = useCallback((v: string | null) => (put(env.ls, OLD, v), setOldId(v)), [env]);
+  const setOld = useCallback((v: string | null) => (swap(env.ls, OLD, v), setOldId(v)), [env]);
 
   // As stored now. What this tab did meanwhile is newer.
   const read = useCallback(async () => {
     const was = held.current;
+    const nth = ++reads.current;
     const sent = marked() === "sent";
     const now = found(was, await readSlots(env.store), boardRef.current);
     if (now.device === undefined || now.next === undefined) setSlow(true);
@@ -257,10 +276,11 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     const d = now.device;
     if (d && !d.box) now.device = (await (env.store.addBox?.(d) ?? Promise.resolve(null)).catch(() => null)) ?? d;
     if (now.device) moveFloor(env.ls, now.device.id);
-    if (held.current !== was) return;
+    if (held.current !== was || nth !== reads.current) return; // a later read has the word
+    if (now.device?.stay && !now.next) mark("no");
     hold(now);
-    // "sent" with none there: its end was broken off.
-    if (sent && now.next === null && now.device !== undefined && marked() === "sent") mark(now.device?.id === get(env.ls, HAD) && isComputer(env.ua, env.touchPoints) ? "offer" : null);
+    // "sent" with none there: its end was broken off, and may have been his No.
+    if (sent && now.next === null && now.device !== undefined && marked() === "sent") mark(now.device?.id === get(env.ls, HAD) && isComputer(env.ua, env.touchPoints) ? "no" : null);
   }, [env, hold, mark, marked]);
   useEffect(() => {
     const limit = setTimeout(() => setSlow(true), KEYS_MS);
@@ -272,14 +292,14 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     const told = (e: StorageEvent) => {
       if (![MOVE, OLD, HAD, SENT].includes(e.key!)) return;
       setSent(get(env.ls, SENT));
-      setOffer((said.current = get(env.ls, MOVE)));
+      setOffer((said.current = get(env.ls, MOVE) && marked()));
       setOldId(get(env.ls, OLD));
       setFlags((f) => ({ ...f, had: get(env.ls, HAD) }));
       void read();
     };
     window.addEventListener("storage", told);
     return () => window.removeEventListener("storage", told);
-  }, [env, read]);
+  }, [env, marked, read]);
   useEffect(() => writePending(env.ls, pending), [env, pending]);
 
   const flag = useCallback(
@@ -414,12 +434,16 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       const s = await carry(env.store, was, todo).catch(() => null);
       if (!s) return; // not saved: both keep their taps, and the next board tries again
       if (s.device?.id === was.next?.id) drop();
-      if (held.current !== was) return;
-      hold(s);
+      // How it ended is written down for these keys also when a later read has the slots already; not once he did something else.
+      const at = held.current, [mine, its] = [was.device?.id, was.next?.id];
+      if (at === was) hold(s);
+      else if (todo === "take" ? ![at.device?.id, at.next?.id].includes(its) : at.device?.id !== mine || (at.next && at.next.id !== its)) return;
       if (todo === "drop") {
-        // Only his no ends the offer. Once its card was up here, home refuses for nothing else.
+        // Offered again only when it surely wasn't his No. Once its card was up here, home refuses for nothing else.
         const line = `The new key wasn't added, so nothing changed.${word?.why ? ` Home says: ${word.why.replace(/\.$/, "")}.` : word ? "" : " No word of it came from home."}`;
-        mark((word?.state === "refused" && ownSeen === was.next?.id) || marked() === "no" ? "no" : alone ? null : "offer");
+        const his = word ? word.state === "refused" && (ownSeen === its || !NOT_HIM.test(word.why ?? "")) : !(was.next && unsent(was.next, sent));
+        if (marked() === "no" || (his && !alone)) never(mine);
+        else mark(alone ? null : "offer");
         if (alone) return setError(line);
         setTold({ line, again: true, had: flags.had });
       }
@@ -438,7 +462,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const move: Move | null =
     phase !== "ready" || next === undefined || !(next || (isComputer(env.ua, env.touchPoints) && (tell || offer === "offer")))
       ? null
-      : { step: next ? "waiting" : busy ? "busy" : "offer", code: next && !noRoom && stands === "yours" ? next.code : null, key: keyHere(env), error: next || tell?.again === false ? null : moveError, unsent: !!next && unsent(next, sent), told: tell, go: () => begin("beside"), no: () => (old && tell === twice ? setOld(`kept ${old.id}`) : mark("no")), left };
+      : { step: next ? "waiting" : busy ? "busy" : "offer", code: next && !noRoom && stands === "yours" ? next.code : null, key: keyHere(env), error: next || tell?.again === false ? null : moveError, unsent: !!next && unsent(next, sent), told: tell, go: () => begin("beside"), no: () => (old && tell === twice ? setOld(`kept ${old.id}`) : never(slots.device?.id)), left };
 
   const startOver = useCallback(() => void (async () => {
     // Only the new one, if the one before may still be good.

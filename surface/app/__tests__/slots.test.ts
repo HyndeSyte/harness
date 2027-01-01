@@ -179,3 +179,16 @@ test("random orders: the key that works is never lost, no passkey is given up th
   spy.mockRestore();
   for (const n of all) expect(n).toBeGreaterThan(200); // they get somewhere: added, given up, and refused but kept
 }, 300_000);
+
+test("his no to another key is kept on the key he has, and goes with it when a new one takes its place", async () => {
+  const store = deviceStore(fakeIdb(new Map()));
+  const key = (id: string) => ({ id, pair: { privateKey: {} }, credential: id, code: "123456", made: "2026-01-01T00:00:00.000Z" }) as StoredDevice;
+  await store.save(key("a"), null);
+  await store.stay("b"); // not the one here
+  expect((await store.load())?.stay).toBeUndefined();
+  await store.stay("a");
+  expect(await store.load()).toMatchObject({ id: "a", code: "123456", stay: true });
+  await store.next.add(key("b"), "a");
+  await store.next.take("b");
+  expect(await store.load()).toEqual(key("b"));
+});
