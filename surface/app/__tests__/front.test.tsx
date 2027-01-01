@@ -208,6 +208,34 @@ test("nor one that would fit, were it not for what lies over it, though it fills
   lay({ bar: 52 });
   expect(await seen()).toEqual(["1"]);
 });
+test("zoomed in with two fingers it counts only inside the part he sees, one taller than the room too", async () => {
+  await at("/taps", [no("1", other!)]);
+  const see = (o: object) => Object.defineProperty(window, "visualViewport", { configurable: true, value: { offsetLeft: 0, offsetTop: 0, width: 375, height: 700, ...o } });
+  try {
+    lay({ top: 400 }); // it ends at 467, and goes from 20 to 320 across
+    for (const part of [{ height: 350 }, { height: 440 }, { offsetTop: 420, height: 250 }, { width: 200 }, { offsetLeft: 100, width: 275 }]) {
+      see(part);
+      expect([part, await seen()]).toEqual([part, []]);
+    }
+    lay({ top: 100, name: 50, words: 900 }); // 600 of the 648 free, of which he sees half
+    see({ height: 350 });
+    expect(await seen()).toEqual([]);
+    see({});
+    expect(await seen()).toEqual(["1"]);
+  } finally {
+    Reflect.deleteProperty(window, "visualViewport");
+  }
+}, 20_000);
+test("and zoomed in, with all of it inside that part, it counts", async () => {
+  await at("/taps", [no("1", other!)]);
+  Object.defineProperty(window, "visualViewport", { configurable: true, value: { offsetLeft: 10, offsetTop: 390, width: 320, height: 90 } });
+  try {
+    lay({ top: 400 });
+    expect(await seen()).toEqual(["1"]);
+  } finally {
+    Reflect.deleteProperty(window, "visualViewport");
+  }
+});
 test("nor behind a toast, which no touch lands on", async () => {
   const toast = document.body.appendChild(Object.assign(document.createElement("div"), { id: "toast" }));
   await at("/taps", [no("1", other!)]);

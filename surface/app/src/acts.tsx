@@ -59,11 +59,14 @@ export const useActs = (): Acts => useContext(ActsContext);
 const LOOK_MS = 250, MOST = 0.875, STEP = 2;
 /** Whether all of `el` stands clear in the window: near each edge and in its middle, what he'd touch there is its own. So nothing lies
  *  over it, a page's top bar neither, and nothing cuts it off. One taller than the room it scrolls in never fits: it has to fill most
- *  of what is free of that room, from the first point of it that shows to the last. */
+ *  of what is free of that room, from the first point of it that shows to the last. Zoomed in with two fingers he sees only a part
+ *  of the window: the box, or that free room, has to lie inside it. */
 function isClear(el: Element): boolean {
   const { left, right, top, bottom } = el.getBoundingClientRect(), mid = (left + right) / 2;
   const own = (y: number) => [left + 1, mid, right - 1].every((x) => el.contains(document.elementFromPoint(x, y)));
-  if ([top + 1, (top + bottom) / 2, bottom - 1].every(own)) return true;
+  const part = window.visualViewport;
+  const sees = (from: number, to: number) => !part || (Math.min(left - part.offsetLeft, from - part.offsetTop) >= -1 && Math.max(right - part.offsetLeft - part.width, to - part.offsetTop - part.height) <= 1);
+  if ([top + 1, (top + bottom) / 2, bottom - 1].every(own)) return sees(top, bottom);
   let room = el.parentElement;
   while (room && !(room.scrollHeight > room.clientHeight && /auto|scroll/.test(getComputedStyle(room).overflowY))) room = room.parentElement;
   const box = (room ??= document.documentElement).getBoundingClientRect(), from = Math.max(0, box.top), to = Math.min(window.innerHeight, box.bottom);
@@ -76,7 +79,7 @@ function isClear(el: Element): boolean {
     if (own(y)) mine += STEP;
   }
   const free = last - first + STEP;
-  return free >= (to - from) / 2 && bottom - top > free && mine >= MOST * free;
+  return free >= (to - from) / 2 && bottom - top > free && mine >= MOST * free && sees(first, last);
 }
 /** For what says how `r` stands: give what is returned to the one box that holds its name and the words, as its ref. A refusal counts
  *  as seen only when the whole of that, the name and the words together, stood clear before him at two looks in a row: on the page in
