@@ -1,9 +1,11 @@
 // Answering from the site, as drawn: the one-time set-up ("Set up this device"), a row's choice buttons and
 // its answer's line, "Clear these" for a choice several rows offer, and the lines of answers whose rows have
 // left. Plain words only; every control is at least 44 points tall (Press).
+import { usePathname } from "expo-router";
+import { useEffect, useRef } from "react";
 import { StyleSheet, View } from "react-native";
 import { batchGroups, gone, rowStatus, statusOf, type Enrollment, type Group } from "../answers";
-import { useAnswering, type Answering } from "../answering";
+import { useAnswering, type Answering, type Move } from "../answering";
 import type { AnswerResult, Row } from "../snapshot";
 import { lockNow, useLock } from "../lock";
 import { RADIUS, TAP_MAIN, elevate, useTheme } from "../theme";
@@ -50,6 +52,12 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "
             {WAITING_LINES[a.enrollment === "yours" ? "home" : a.enrollment]}
           </T>
         )}
+        {a.vague ? <Vague id={id} /> : null}
+        {a.error ? (
+          <T variant="subhead" color={theme.muted} role="alert" testID={`${id}-setup-error`}>
+            {a.error}
+          </T>
+        ) : null}
         {a.homeTip ? <HomeTip id={id} /> : null}
         <View style={styles.acts}>
           <Press onPress={a.startOver} label="Start set-up over" testID={`${id}-start-over`} style={[styles.btn, { backgroundColor: theme.soft }]}>
@@ -94,6 +102,64 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "
         </Press>
       </View>
     </View>
+  );
+}
+
+// His key is on his phone: a quiet way to make one here.
+export function MoveCard({ move: m, vague, id = "answer" }: { move: Move; vague?: boolean; id?: string }) {
+  const theme = useTheme();
+  const busy = m.step === "busy";
+  const go = !m.told ? "Make a key here" : m.told.again ? "Try again" : null;
+  const no = m.told ? "Keep both" : "Keep using my phone";
+  // How it ended is said until he leaves this page: another over it, or this one gone.
+  const path = usePathname();
+  const here = useRef(path).current === path;
+  const left = m.told && here ? m.left : undefined;
+  useEffect(() => left, [left]);
+  return (
+    <View role="group" aria-label={m.step === "waiting" ? "The new key" : "Make a key on this computer"} testID={`${id}-move`} style={[styles.card, elevate(theme, 0)]}>
+      <T variant="subhead" role="status" aria-live="polite" accessibilityLiveRegion="polite" testID={`${id}-move-line`}>
+        {m.told
+          ? m.told.line
+          : m.step !== "waiting"
+            ? `This computer asks for your phone to approve. Make a key here, and ${m.key ?? "this computer"} is enough.`
+            : `${m.code ? "Check Discord: tap Add it on the card showing this same code." : m.unsent ? "The new key hasn't gone out yet, or no answer came back. It's sent again by itself." : "Your code shows here in a minute or two, to check against the card in Discord."} Everything works as before until you tap Add it.`}
+      </T>
+      {m.code ? (
+        <T variant="title" style={styles.code} testID={`${id}-move-code`}>
+          {m.code}
+        </T>
+      ) : null}
+      {vague && m.step === "waiting" ? <Vague id={id} /> : null}
+      {m.error ? (
+        <T variant="subhead" color={theme.muted} role="alert" testID={`${id}-move-error`}>
+          {m.error}
+        </T>
+      ) : null}
+      {m.step === "waiting" ? null : (
+        <View style={styles.acts}>
+          {go ? (
+            <Press onPress={m.go} disabled={busy} label={go} testID={`${id}-move-go`} style={[styles.btn, { backgroundColor: theme.soft }]}>
+              <T variant="subheadStrong">{busy ? "Setting up…" : go}</T>
+            </Press>
+          ) : null}
+          {m.told?.again ? null : (
+            <Press onPress={m.no} label={no} testID={`${id}-move-no`} style={styles.btn}>
+              <T variant="subhead" color={theme.muted}>{no}</T>
+            </Press>
+          )}
+        </View>
+      )}
+    </View>
+  );
+}
+
+function Vague({ id }: { id: string }) {
+  const theme = useTheme();
+  return (
+    <T variant="subhead" color={theme.muted} testID={`${id}-vague`}>
+      Your browser didn't say where it saved this key. If it's on your phone, you'll need your phone to approve.
+    </T>
   );
 }
 
@@ -257,10 +323,11 @@ export function AnswerBlock({
   const setup = asks && ((a.phase === "waiting" && !!a.enrollment) || ((a.phase === "none" || a.phase === "busy") && (locked || offered(rows))));
   const notes = gone(rows, a.pending, now).length > 0;
   const clearable = !!clear && open && a.phase === "ready" && clearGroups(rows, a.pending, results, now).length > 0;
-  if (!setup && !notes && !clearable) return null;
+  if (!setup && !notes && !clearable && !a.move) return null;
   return (
     <View style={[styles.block, gapBelow ? { marginTop: 18, marginBottom: 10 } : null]} testID="answer-block">
       {setup ? <SetupCard rows={rows} force={locked} noneLine={locked ? to : undefined} /> : null}
+      {a.move ? <MoveCard move={a.move} vague={a.vague} /> : null}
       {clearable ? <ClearCard rows={rows} results={results} now={now} /> : null}
       <AnsweredCard rows={rows} results={results} now={now} />
     </View>

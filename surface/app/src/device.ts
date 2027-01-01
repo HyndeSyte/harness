@@ -40,6 +40,7 @@ export interface StoredDevice {
   // messages to the Pi. Absent on a device set up before Cain 0.29.0 until withBox adds it.
   box?: CryptoKeyPair;
   enroll?: Envelope; // kept before it is posted, to send it again as it is until home surely has it
+  home?: string; // home's own time as it was made: this computer's clock may be off
   nonce?: string; // its enrollment's, which home answers by
   here?: string[]; // only for a passkey the browser said it made on this device: its transports, exactly as given
 }
@@ -81,19 +82,16 @@ const isStored = (v: unknown): v is StoredDevice => {
     typeof d.code === "string" && typeof d.made === "string" && (d.box === undefined || (!!d.box && !!d.box.privateKey && !!d.box.publicKey));
 };
 
+// Rejects when it can't be read: that is not the same as none.
 export async function loadDevice(idb: IDBFactory): Promise<StoredDevice | null> {
-  try {
-    const v = await withStore(idb, "readonly", (s) => s.get(KEY));
-    return isStored(v) ? v : null;
-  } catch {
-    return null;
-  }
+  const v = await withStore(idb, "readonly", (s) => s.get(KEY));
+  return isStored(v) ? v : null;
 }
 
 // Kept in place of `from`, the device this tab knows of (null: none), and says which one is kept: another that is stored
 // by now is another tab's set-up, and stays.
 export const saveDevice = (idb: IDBFactory, d: StoredDevice, from: string | null = null) =>
-  changeAt(idb, KEY, (cur, s, done) => (cur && cur.id !== from ? done(cur) : (done(d), s.put(d, KEY))));
+  keepAt(idb, KEY, d, from);
 
 // This device's record as it stands after `to` had its say: read, changed and written in one transaction, so another
 // tab's change is never undone. `to` gives null to leave it. Null, with nothing written, when it can't be read or
@@ -144,11 +142,17 @@ async function changeAt(idb: IDBFactory, at: string, fn: (cur: StoredDevice | nu
   });
   return out;
 }
+// The first one that waits stays: home holds one at a time. So does one another tab keeps in place of `from`.
+const keepAt = (idb: IDBFactory, at: string, d: StoredDevice, from: string | null) =>
+  changeAt(idb, NEXT, (cur, s, done) => {
+    if (cur) return done(cur);
+    const r = s.get(KEY);
+    r.onsuccess = () => (isStored(r.result) && r.result.id !== from ? done(r.result) : (done(d), s.put(d, at)));
+  });
 // The set-up that waits beside the device in use.
 export const nextStore = (idb: IDBFactory) => ({
-  load: () => changeAt(idb, NEXT, (cur, _, done) => done(cur)).catch(() => null),
-  // The first one stays: home holds one at a time, the first it was sent.
-  add: (d: StoredDevice) => changeAt(idb, NEXT, (cur, s, done) => (done(cur ?? d), cur ?? s.put(d, NEXT))),
+  load: () => changeAt(idb, NEXT, (cur, _, done) => done(cur)),
+  add: (d: StoredDevice, from: string | null) => keepAt(idb, NEXT, d, from),
   drop: (id: string) => changeAt(idb, NEXT, (cur, s) => cur?.id === id && s.delete(NEXT)),
   // It becomes this device, in place of the one before, or did in another tab. Null when it is neither.
   take: (id: string) =>
@@ -165,7 +169,7 @@ export async function clearDevice(idb: IDBFactory, id: string | null, back?: Sto
     if (cur && cur.id !== id) return;
     if (back) return void (cur && s.put(back, KEY));
     for (const k of [CALENDAR, NEXT, KEY]) s.delete(k);
-  }).catch(() => null);
+  });
 }
 
 // --- the calendar, for the service worker ---------------------------------------------------------
@@ -220,6 +224,7 @@ export const deviceStore = (idb: IDBFactory) => ({
   addBox: (d: StoredDevice) => withBox(idb, d),
   keep: (c: Parameters<typeof keepCalendar>[1]) => keepCalendar(idb, c),
   drop: (but?: string) => dropCalendar(idb, but),
+  next: nextStore(idb),
 });
 
 // --- set-up -------------------------------------------------------------------------------------
@@ -232,7 +237,6 @@ export interface SetUpEnv {
   post?: (path: string, env: Envelope) => Promise<Posted>;
   // Puts it in this browser before it is posted, and says which one waits there: another tab's may be first.
   keep?: (d: StoredDevice) => Promise<StoredDevice | null>;
-  drop?: (id: string) => Promise<unknown>; // takes it out again, once it surely didn't go
   now?: () => Date;
 }
 
@@ -268,6 +272,7 @@ const transportsOf = (c: Told): string[] => {
 };
 export function whereIs(cred: unknown): Where {
   const c = (cred ?? {}) as Told;
+  if (!browsersOwn(c)) return "unknown"; // a password manager's own object can say anything
   if (c.authenticatorAttachment === "platform") return "here";
   if (c.authenticatorAttachment === "cross-platform") return browsersOwn(c) ? "elsewhere" : "unknown";
   const by = transportsOf(c);
@@ -352,11 +357,10 @@ async function enrollWith(env: SetUpEnv, pair: CryptoKeyPair, passkey: Enroll["p
   return { raw, enroll, envelope };
 }
 const post = (env: SetUpEnv, e: Envelope) => (env.post ?? ((p, x) => postEnvelope(p, x)))(DEVICES_PATH, e);
-// Why it surely didn't go. With no answer home may have it, so what was sent is kept, and its card says where that stands.
-const refusal = (p: Posted): Failure | null => (p.ok || p.failure === "unconfirmed" || p.failure === "offline" ? null : p.failure);
 
 // Makes both keys and the enrollment signed by the device key, keeps them, then posts it to /devices: a page closed before
-// the answer finds the same key and code when it opens again. Nothing stays kept when the post surely didn't go.
+// the answer finds the same key and code when it opens again. Once kept it stays, and is
+// sent again, whatever the site says: only a passkey never kept is given up.
 export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
   const { passkey, here } = await makePasskey(env);
   try {
@@ -373,13 +377,8 @@ export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
     const d: StoredDevice = { pair, id: await deviceIdOf(raw), credential: passkey.id, code: await enrollCode(enroll), made: enroll.at, nonce: enroll.nonce, box, ...(here ? { here } : {}), enroll: envelope };
     const waits = await env.keep?.(d);
     if (waits && waits.id !== d.id) return disown(passkey.id), waits;
-    const posted = await post(env, envelope);
-    const no = refusal(posted);
-    if (no) {
-      await env.drop?.(d.id).catch(() => {});
-      throw new SetUpError(no);
-    }
-    return posted.ok ? { ...d, enroll: undefined } : d;
+    const posted = await post(env, envelope).catch(() => null);
+    return posted?.ok ? { ...d, enroll: undefined } : d;
   } catch (e) {
     disown(passkey.id);
     throw e;

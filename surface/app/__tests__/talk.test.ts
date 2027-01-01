@@ -19,7 +19,7 @@ import {
   writeSent,
   type Sent,
 } from "../src/conversation";
-import { clearDevice, loadDevice, nextStore, saveDevice, setUp, SetUpError, withBox, type StoredDevice } from "../src/device";
+import { clearDevice, deviceStore, loadDevice, nextStore, saveDevice, setUp, SetUpError, withBox, type StoredDevice } from "../src/device";
 import { boxEnvelope, messageEnvelope, send } from "../src/talk";
 
 // The fallback: where the real path can't go, Send copies "About <title>: <message>" and opens his Discord link.
@@ -136,18 +136,22 @@ describe("this device's box key", () => {
     const next = nextStore(factory);
     await saveDevice(factory, old, null);
     const now = async () => [(await loadDevice(factory))?.id ?? null, (await next.load())?.id ?? null];
-    expect((await Promise.all([next.add(a), next.add(b)])).map((d) => d?.id)).toEqual([a.id, a.id]); // the first stays
+    expect((await Promise.all([next.add(a, old.id), next.add(b, old.id)])).map((d) => d?.id)).toEqual([a.id, a.id]); // the first stays
     expect(await now()).toEqual([old.id, a.id]);
     await next.drop(b.id);
     expect([await next.take(b.id), await now()]).toEqual([null, [old.id, a.id]]);
     expect((await Promise.all([next.take(a.id), next.take(a.id)])).map((d) => d?.id)).toEqual([a.id, a.id]);
     expect(await now()).toEqual([a.id, null]);
-    await next.add(b);
+    expect([(await next.add(b, old.id))?.id, await now()]).toEqual([a.id, [a.id, null]]); // from a tab that doesn't know of a
+    await next.add(b, a.id);
     await next.drop(b.id);
     expect(await now()).toEqual([a.id, null]);
-    await next.add(b);
+    await next.add(b, a.id);
     await clearDevice(factory, a.id);
     expect(await now()).toEqual([null, null]);
+    // Started over, then set up in two tabs at once, one of which still knew of the old one: whichever is first stays.
+    await next.add(b, a.id);
+    expect([(await saveDevice(factory, a, null))?.id, await now()]).toEqual([b.id, [null, b.id]]);
   });
 
   test("one tab's save, undo and clearing leave what another tab has done", async () => {

@@ -76,13 +76,13 @@ describe("where a passkey is", () => {
     }
   });
   // A password manager that answers in the page: an object of its own, made to look like the browser's.
-  test.each([["cross-platform", ["internal", "hybrid"]], ["cross-platform", ["hybrid"]], ["cross-platform", null], [null, ["hybrid"]]])("a password manager on this computer that says %s, %j: never refused", async (said, transports) => {
+  test.each([["cross-platform", ["internal", "hybrid"]], ["cross-platform", ["hybrid"]], ["cross-platform", null], [null, ["hybrid"]], ["platform", ["internal"]], [null, ["internal"]]])("a password manager on this computer that says %s, %j: never refused, and never taken as this computer's own", async (said, transports) => {
     const { rawId, response } = like<{ rawId: ArrayBuffer; response: object }>(await passkey(said, transports));
     const cred = like<Credential>(Object.setPrototypeOf({ rawId, response }, BrowsersOwn.prototype));
     Object.defineProperty(cred, "authenticatorAttachment", { value: said });
     expect(whereIs(cred)).toBe("unknown");
     const { out, post } = await made(cred, WINDOWS);
-    expect([like<StoredDevice>(out).credential, post.mock.calls.length, signal.mock.calls.length]).toEqual(["Bw", 1, 0]);
+    expect([like<StoredDevice>(out).credential, like<StoredDevice>(out).here, post.mock.calls.length, signal.mock.calls.length]).toEqual(["Bw", undefined, 1, 0]);
   });
   test("a browser without that getter: what it says is not sure enough to refuse", async () => {
     const cred = await passkey("cross-platform", ["hybrid"]);

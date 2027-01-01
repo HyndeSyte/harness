@@ -133,9 +133,13 @@ export function useSealedLive<B, P extends keyof typeof PAGES>(road: Road<B, P>,
     return () => window.removeEventListener("storage", on);
   }, [road, id]);
   // Just added: this page saw home's list take it. Timed by the page, since this device's clock may be wrong.
-  const added = useRef({ waiting: false, at: -Infinity });
+  // So is a new set-up in the last one's place.
+  const added = useRef({ waiting: false, at: -Infinity, id });
   if (phase === "waiting" && board) added.current.waiting = true;
-  else if (phase === "ready" && added.current.waiting) added.current = { waiting: false, at: performance.now() };
+  else if (phase === "ready") {
+    const { waiting, id: last } = added.current;
+    added.current = { waiting: false, at: waiting || (last && last !== id) ? performance.now() : added.current.at, id };
+  }
   const joining = () => performance.now() - added.current.at < JOIN_MS;
   const q = useQuery({
     queryKey: key,
