@@ -8,6 +8,7 @@ import type { AnswerResult } from "../src/snapshot";
 // What a page keeps of his taps, sends and says of them, with home's words made up here. Against Cain's own code see
 // cain/tests/site-page-acts.
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, T0 = Date.UTC(2026, 9, 1, 12);
+const BOARD = new Date(T0 + 5 * MIN + 400).toISOString(); // when home made the board its word is on, by its own clock
 const thing = (k = "a".repeat(22)): Thing => ({ k, t: "Fix the gate", a: "farm", who: "me", when: "week" }) as Thing;
 const OFF: Sent = { ok: false, failure: "offline" };
 
@@ -64,7 +65,7 @@ describe("what may have gone isn't called back", () => {
       expect(await p.back(r.id)).toBe(how === "back");
       expect(p.list()).toHaveLength(how ? 0 : 1);
       if (how) return;
-      await p.heard([word(t.w.posts[0], "applied")]);
+      await p.heard([word(t.w.posts[0], "applied")], BOARD);
       expect(canUndo(p.list()[0], p.list(), t.w.now)).toBe("undo");
     });
 });
@@ -75,9 +76,9 @@ describe("one name for life", () => {
     t.w.net = async () => ({ ok: false, failure: "unconfirmed" });
     const p = await t.tapped(), first = p.list()[0].act.t;
     for (let i = 2; i <= SENDS_MAX; i++) {
-      // The signal comes and goes, so each goes at once.
-      t.w.now += 11 * MIN;
-      await p.work(true);
+      // The clock is set back each time, so each goes at once.
+      t.w.now -= 11 * MIN;
+      await p.work();
       await t.settled(p, i);
     }
     const r = p.list()[0], sent = t.w.now;
@@ -91,7 +92,7 @@ describe("one name for life", () => {
     expect(tapLine(p.list()[0], p.list(), t.w.now, "2026-10-02")).toBe("No word from Cain after many tries. It is kept here.");
     expect(p.due()).toBe(r.at + 7 * DAY);
     // Home's word for the oldest of them is still his.
-    await p.heard([word(t.w.posts[0], "applied")]);
+    await p.heard([word(t.w.posts[0], "applied")], BOARD);
     expect(p.list()[0].state).toBe("applied");
   }, 20_000);
   test("at the most, one home never judged makes room for another", async () => {
@@ -99,16 +100,32 @@ describe("one name for life", () => {
     t.w.net = async () => ({ ok: false, failure: "unconfirmed" });
     const p = await t.tapped();
     for (let i = 2; i <= SENDS_MAX; i++) {
-      t.w.now += 11 * MIN;
-      await p.work(true);
+      t.w.now -= 11 * MIN;
+      await p.work();
       await t.settled(p, i);
     }
-    await p.heard([word(t.w.posts[0], "expired", "too late")]);
-    t.w.now += 11 * MIN;
-    await p.work(true);
+    await p.heard([word(t.w.posts[0], "expired", "too late")], BOARD);
+    t.w.now -= 11 * MIN;
+    await p.work();
     await t.settled(p, SENDS_MAX + 1);
     expect(p.list()[0].sends.map((s) => s.m)).toEqual(t.w.posts.slice(1));
   }, 20_000);
+  test("each look at the page sends again what never left, and not one that may have gone", async () => {
+    for (const [failure, most] of [["offline", 6], ["unconfirmed", 1], ["fault", 1]] as [string, number][]) {
+      const t = await world();
+      t.w.net = async () => ({ ok: false, failure }) as Sent;
+      const p = await t.tapped();
+      for (let i = 2; i <= 6; i++) {
+        await p.work(true);
+        await t.settled(p, Math.min(i, most));
+      }
+      expect([failure, t.w.posts.length]).toEqual([failure, most]);
+      t.w.now = p.due()!;
+      await p.work();
+      await t.settled(p, most + 1);
+      expect(t.w.posts).toHaveLength(most + 1);
+    }
+  });
   test("left alone with no word, the copies it may make last the week it is kept", async () => {
     const t = await world(), p = await t.tapped();
     for (let i = 2; p.due()! < T0 + 7 * DAY; i++) {
@@ -127,16 +144,16 @@ describe("one name for life", () => {
       t.w.now += HOUR;
       await p.work();
       await t.settled(p, 2);
-      await p.heard([word(t.w.posts[1], "refused", why)]);
+      await p.heard([word(t.w.posts[1], "refused", why)], BOARD);
       expect(p.list()[0]).toMatchObject({ state: "refused", why: says });
-      expect(await p.heard([word(t.w.posts[0], "applied")])).toBe(true);
+      expect(await p.heard([word(t.w.posts[0], "applied")], BOARD)).toBe(true);
       expect(p.list()[0]).toMatchObject({ state: "applied", done: p.list()[0].act.t.nonce });
     });
   test("too late is no answer: the same tap goes again, and three times is told", async () => {
     const t = await world(), p = await t.tapped();
     for (let i = 0; i < 3; i++) {
       expect(p.list()[0].state).toBe("waiting");
-      await p.heard([word(t.w.posts[i], "expired", "too late")]);
+      await p.heard([word(t.w.posts[i], "expired", "too late")], BOARD);
       if (i < 2) { await p.work(); await t.settled(p, i + 2); }
     }
     expect(p.list()[0]).toMatchObject({ state: "refused", why: "too late" });
@@ -159,7 +176,7 @@ describe("the clock and the end", () => {
   });
   test("a clock set back an hour strands nothing, and the last tap is still the last", async () => {
     const t = await world(), p = await t.tapped(), one = p.list()[0].id;
-    await p.heard([word(t.w.posts[0], "applied")]);
+    await p.heard([word(t.w.posts[0], "applied")], BOARD);
     t.w.now -= HOUR;
     t.w.net = async () => ({ ok: false, failure: "unconfirmed" });
     expect(await p.undo(one)).toBe("kept");
@@ -245,7 +262,7 @@ describe("what can't be read or written", () => {
     await t.settled(p, 3);
     const [two, was] = p.list();
     expect([two.sends.length, was.sends.length, p.trouble().unsaved]).toEqual([1, 0, [one]]);
-    await p.heard([word(t.w.posts[2], "applied")]);
+    await p.heard([word(t.w.posts[2], "applied")], BOARD);
     expect([p.list()[0].state, p.trouble().unsaved]).toEqual(["applied", [one]]);
     // Given up in its own time too, with the other there.
     t.w.now = T0 + 8 * DAY;
@@ -294,29 +311,31 @@ describe("what can't be read or written", () => {
 });
 
 describe("what home did, on a list that is still older", () => {
-  test("home's word before any list: the first one gives it its time, and the change is laid over it", async () => {
-    const t = await world(), p = await t.tapped(), { made } = t.list;
-    t.list.made = "";
-    await p.heard([word(t.w.posts[0], "applied")]);
-    await p.listed();
-    expect(p.list()[0].made).toBe("");
-    t.list.made = made;
-    await p.listed();
-    expect(p.list()[0].made).toBe(made);
-    expect(overlaid(t.list.things, p.list(), t.list)[0].end).toBe("done");
-  });
-  test("a first list made after that word has the change in it, so nothing is laid over it", async () => {
-    const t = await world(), p = await t.tapped();
-    t.list.made = "";
-    await p.heard([word(t.w.posts[0], "applied")]);
-    t.list.made = new Date(T0 + HOUR).toISOString();
-    await p.listed();
-    expect(overlaid(t.list.things, p.list(), t.list)[0].end).toBeUndefined();
+  const ends = (t: Awaited<ReturnType<typeof world>>, p: ActKeep, made: string) => overlaid(t.list.things, p.list(), { ...t.list, made })[0].end;
+  // By his own clock the tap may be hours from home's: it has no say in this.
+  for (const off of [0, -3 * HOUR, 3 * HOUR])
+    test(`a newer list that home made before its word may be without the change: it stays laid over (his clock ${off / HOUR} hours off)`, async () => {
+      const t = await world();
+      t.w.now += off;
+      const p = await t.tapped();
+      await p.heard([word(t.w.posts[0], "applied")], BOARD);
+      // The one he tapped on, one made before the tap, one after it but before home did it, and one in the word's own second.
+      for (const made of [t.list.made, "2026-10-01T11:59:00Z", "2026-10-01T12:04:00Z", "2026-10-01T12:05:00Z"]) expect([made, ends(t, p, made)]).toEqual([made, "done"]);
+      // The first one after the word has what home did, and is drawn as it came.
+      expect(ends(t, p, "2026-10-01T12:05:01Z")).toBeUndefined();
+    });
+  test("home's word before any list, and a home clock set back: still over the list he has, and not the next", async () => {
+    for (const held of ["", "2026-10-01T12:30:00Z"]) {
+      const t = await world(), p = await t.tapped();
+      t.list.made = held;
+      await p.heard([word(t.w.posts[0], "applied")], BOARD);
+      expect([ends(t, p, held || "2026-10-01T11:00:00Z"), ends(t, p, "2026-10-01T12:30:01Z")]).toEqual(["done", undefined]);
+    }
   });
   test("the day is the one home did it on, however late it is heard of or drawn", async () => {
     const t = await world(), p = await t.tapped();
     t.w.now = T0 + 2 * DAY;
-    await p.heard([word(t.w.posts[0], "applied")]);
+    await p.heard([word(t.w.posts[0], "applied")], BOARD);
     expect(overlaid(t.list.things, p.list(), t.list)[0]).toMatchObject({ end: "done", ended: "2026-10-01" });
   });
 });
@@ -338,11 +357,11 @@ test("none of these holds until Cain changes it, he undoes it, or a last day is 
   expect(await p.tap({ act: "pick", pick: "none" }, ask)).toBe("kept");
   await t.settled(p, 1);
   expect(toldNone(ask, p.list(), "2026-10-01")).toBe(false); // home hasn't said so yet
-  await p.heard([word(t.w.posts[0], "applied")]);
+  await p.heard([word(t.w.posts[0], "applied")], BOARD);
   const on = (over: object, day = "2026-10-01") => toldNone({ ...ask, ...over } as Thing, p.list(), day);
   expect([on({}), on({}, "2026-10-06"), on({}, "2026-10-07"), on({ next: "Ask again" })]).toEqual([true, true, false, false]);
   await p.undo(p.list()[0].id, ask);
   await t.settled(p, 2);
-  await p.heard([word(t.w.posts[1], "applied")]);
+  await p.heard([word(t.w.posts[1], "applied")], BOARD);
   expect(on({})).toBe(false);
 });
