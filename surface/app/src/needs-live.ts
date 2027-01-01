@@ -8,7 +8,7 @@ import { inDiscord, needLine } from "./asks";
 import { stale, todayAt } from "./calendar";
 import { useCalendar } from "./calendar-live";
 import { useBoard } from "./data";
-import { counted, holder, isAside, needs, type Need, type One, type Waiting } from "./life";
+import { counted, holder, needs, type Need, type One, type Waiting } from "./life";
 import { useThings } from "./life-now";
 import { useLock } from "./lock";
 import { askId, liveAsks, moreAsks, needsYou } from "./model";
