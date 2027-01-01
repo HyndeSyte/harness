@@ -5,14 +5,14 @@ import { didDay, didLine, fits, toldOf } from "../src/moves";
 // What is said of his workouts, before any page shows it. Made-up ones only.
 const now = new Date(2027, 0, 5, 9, 0); // a Tuesday
 const TODAY = "2027-01-05";
-const moves = (over: Partial<Moves> = {}): Moves => ({ whole: TODAY, did: [{ d: "2027-01-04", n: "A", m: 41 }, { d: "2027-01-03", n: "MVS", m: 14 }], ...over });
+const moves = (over: Partial<Moves> = {}): Moves => ({ whole: TODAY, next: "B", did: [{ d: "2027-01-04", n: "A", m: 41 }, { d: "2027-01-03", n: "MVS", m: 14 }], ...over });
 const at = (h: number, m = 0) => momentOf(new Date(2027, 0, 5, h, m).getTime());
 const made = momentOf(now.getTime() - 60_000);
 const ev = (s: string, e: string, over: Partial<DayEvent> = {}): DayEvent => ({ k: `k${s}`, t: "Thing", s, e, c: "me", ...over });
 const daysOf = (events: DayEvent[], over: Partial<DaysAhead> = {}): DaysAhead => ({ v: 1, made, tz: "UTC", from: TODAY, to: "2027-02-15", read: { me: made, family: made, work: made }, events, work: [], ...over });
 
 test("this week is one line, from Monday, and says which day it is from, today's copy too: he may have trained since", () => {
-  expect(toldOf(undefined, TODAY)).toEqual({ today: null, asOf: null, week: null, all: [], ahead: 0 });
+  expect(toldOf(undefined, TODAY)).toEqual({ today: null, asOf: null, week: null, all: [], next: null, ahead: 0 });
   const t = toldOf(moves({ did: [{ d: "2027-01-06", n: "A" }, ...moves().did] }), TODAY);
   expect(t.week).toBe("As of Tuesday, one workout this week, Monday.");
   expect(t.all.map((x) => x.d)).toEqual(["2027-01-04", "2027-01-03"]);

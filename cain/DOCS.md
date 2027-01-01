@@ -329,8 +329,8 @@ the devices you added, and sends it to the site when it changes and about once a
 stay home. A file that is gone, broken or can't be read sends nothing: the site keeps the last list with its time showing,
 the log says why once, Cain, who writes the file, is told, and after 20 minutes so are you. Only a file that was never there is quiet. A thing the site wouldn't take is left out
 and counted, and Cain is told its place and field, never its words. His workouts go up inside the same list: each
-one's day, its name, its minutes and whether its main part was left unfinished, and the day the training log (`projects/train/log`) was copied into the
-record. The newest 200 go, finished or not, and fewer when the list is full; a deleted one never does. One of a kind the App doesn't name goes only as "an earlier workout", from before the round he is on, or "another session", and the log's own word for it stays home. They are only as new as that copy. A log that isn't all
+one's day, its name, its minutes and whether its main part was left unfinished, the day the training log (`projects/train/log`) was copied into the
+record (`whole`), and which one that log says is next (`next`), left out when the log can't settle it. The newest 200 go, finished or not, and fewer when the list is full; a deleted one never does. One of a kind the App doesn't name goes only as "an earlier workout", from before the round he is on, or "another session", and the log's own word for it stays home. They are only as new as that copy. A log that isn't all
 there, or has a session file that can't be used, sends no workouts from the second look in a row, whatever is wrong at each, and Cain is told once until it reads
 whole again. The list goes all the same; only the first one after a restart waits one look for the log. Minutes outside 0 to 300 are left out, and Cain is told how many. All that is said above of the calendar's sending, its
 alarm and a removed device holds here too, with three differences: the note is `/data/link/life-for.json`, the alarm is

@@ -115,10 +115,10 @@ test("the training log: what each session is, its day at home, and only what the
     { d: "2027-01-05", n: "MVS", m: 14 }, { d: "2027-01-04", n: "B", m: 9, part: true }, { d: "2027-01-03", n: "B", m: 12, part: true }, { d: "2027-01-02", n: "A", m: 41 },
     { d: "2026-12-31", n: "other", m: 41 }, { d: "2026-12-30", n: "C", m: 41 }, { d: "2026-12-29", n: "other", m: 41 }, { d: "2026-12-29", n: "C", m: 41 }, { d: "2026-12-28", n: "old", m: 41 }, { d: "2026-12-03", n: "aerobic", m: 5, part: true }, { d: "2026-12-02", n: "aerobic", m: 41 }, { d: "2026-10-01", n: "old", part: true },
   ] });
-  expect(readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-03"), session(2, "Engine", "2027-01-05")]), TZ)).toEqual({ whole: "2027-01-05", did: [{ d: "2027-01-05", n: "aerobic", m: 41 }, { d: "2027-01-03", n: "A", m: 41 }] });
-  for (const kind of ["Zebra", "old", "aerobic", "other"]) expect(readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-03"), session(2, kind, "2027-01-05")]), TZ)).toMatchObject({ did: [{ n: "other" }, { n: "A" }] });
+  expect(readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-03"), session(2, "Engine", "2027-01-05")]), TZ)).toEqual({ whole: "2027-01-05", next: "B", did: [{ d: "2027-01-05", n: "aerobic", m: 41 }, { d: "2027-01-03", n: "A", m: 41 }] });
+  for (const kind of ["Zebra", "old", "aerobic", "other"]) expect(readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-03"), session(2, kind, "2027-01-05")]), TZ)).toMatchObject({ next: "B", did: [{ n: "other" }, { n: "A" }] });
   expect(readMoves(logAt("2027-01-05", [session(1, "Zebra", "2027-01-03"), session(2, "MVS", "2027-01-05")]), TZ)).toMatchObject({ did: [{ n: "MVS" }, { n: "other" }] }); // no round yet
-  expect(readMoves(logAt("2027-01-05", []), TZ)).toEqual({ whole: "2027-01-05", did: [] });
+  expect(readMoves(logAt("2027-01-05", []), TZ)).toEqual({ whole: "2027-01-05", next: "A", did: [] });
   expect(readMoves(join(dir, "none"), TZ)).toBeNull();
 });
 test("the training log is all there or not used: a gap, a bad file, or no day", () => {
@@ -134,6 +134,26 @@ test("the training log is all there or not used: a gap, a bad file, or no day", 
     session(1, "", "2027-01-03"), session(1, " ", "2027-01-03"), session(1, "A", "2027-01-03", { "Session Type": undefined }), session(1, "A", "2027-01-03", { "Session Type": ["A"] }),
     session(1, "A", "2027-01-03", { "Core Complete": undefined }), session(1, "B", "2027-01-03", { "Core Complete": "zebra" }), session(1, "MVS", "2027-01-03", { "Core Complete": true })]) expect(readMoves(logAt("2027-01-05", [bad]), TZ)).toBe("1 of its session files can't be used");
   expect(readMoves(logAt("once", [good]), TZ)).toBe("log.md: its first line doesn't end in the day it was copied");
+});
+test("which is next: after the last of the round whose main part was done, and nothing where the log can't settle it", () => {
+  const next = (...all: ReturnType<typeof session>[]) => (readMoves(logAt("2027-01-05", all), TZ) as any).next;
+  const ended = (h: number) => ({ "date:Completed At:start": `2027-01-04T${h}:00:00Z` }), part = { "Core Complete": "__NO__", Status: "Partial" }, gone = { Deleted: "__YES__" };
+  expect(["A", "B", "C"].map((k) => next(session(1, k, "2027-01-04")))).toEqual(["B", "C", "A"]);
+  // One begun and left, the short one and any other leave the round where it was. One stopped after its main part turns it.
+  expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-04", part), session(3, "MVS", "2027-01-05"), session(4, "Engine", "2027-01-05"))).toBe("B");
+  expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-04", { Status: "Stopped" }))).toBe("C");
+  // Two on a day: by the later, when both say when they ended.
+  expect(next(session(1, "B", "2027-01-04", ended(20)), session(2, "A", "2027-01-04", ended(14)))).toBe("C");
+  expect(next(session(1, "B", "2027-01-04", ended(20)), session(2, "A", "2027-01-04"))).toBeUndefined();
+  expect(next(session(1, "B", "2027-01-04", ended(20)), session(2, "A", "2027-01-04", ended(14)), session(3, "C", "2027-01-04"))).toBeUndefined();
+  // Deleting one doesn't turn the app's round back.
+  expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-04", gone))).toBeUndefined();
+  expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-04", { ...gone, "date:Date:start": null }))).toBeUndefined();
+  expect(next(session(1, "A", "2027-01-04"), session(2, "B", "2027-01-02", gone))).toBe("B");
+  expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-04", { ...gone, "Core Complete": "__NO__" }), session(3, "MVS", "2027-01-04", gone))).toBe("B");
+  // None of the round yet: its first, as the app does. One deleted may have turned it.
+  expect([next(), next(session(1, "MVS", "2027-01-04")), next(session(1, "A", "2027-01-04", part))]).toEqual(["A", "A", "A"]);
+  expect(next(session(1, "A", "2027-01-04", gone))).toBeUndefined();
 });
 test("the day moves only on a moment with its own offset, and minutes are rounded, or left out and counted", () => {
   const day = (end: unknown) => (readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-04", { "date:Completed At:start": end })]), TZ) as any).did[0].d;
@@ -194,7 +214,7 @@ test("from empty: the list goes alone, then with his workouts at the next hand-o
   expect("moves" in (await x.open(one))).toBe(false);
   x.s.moves = logAt("2027-01-05", [session(1, "A", "2027-01-05")]);
   await x.look(x.life, MIN);
-  expect((await x.open(one)).moves).toEqual({ whole: "2027-01-05", did: [{ d: "2027-01-05", n: "A", m: 41 }] });
+  expect((await x.open(one)).moves).toEqual({ whole: "2027-01-05", next: "B", did: [{ d: "2027-01-05", n: "A", m: 41 }] });
   const puts = x.s.puts;
   await x.look(x.life, MIN);
   expect(x.s.puts).toBe(puts);                     // nothing changed, nothing sent
@@ -255,7 +275,7 @@ test("a session of a kind not named here goes as another one, its word nowhere, 
   const x = await setup(), one = await x.add(A), good = x.s.text;
   x.s.moves = logAt("2027-01-05", [session(1, "A", "2027-01-04"), session(2, "Zebra", "2027-01-05", { "Core Complete": "__NO__", Status: "Stopped" })]);
   await x.look();
-  expect((await x.open(one)).moves).toEqual({ whole: "2027-01-05", did: [{ d: "2027-01-05", n: "other", m: 41, part: true }, { d: "2027-01-04", n: "A", m: 41 }] });
+  expect((await x.open(one)).moves).toEqual({ whole: "2027-01-05", next: "B", did: [{ d: "2027-01-05", n: "other", m: 41, part: true }, { d: "2027-01-04", n: "A", m: 41 }] });
   logAt("2027-01-06", [session(1, "A", "2027-01-04"), session(2, "Zebra", "2027-01-05"), session(3, "B", "2027-01-06")], x.s.moves);
   x.s.text = JSON.stringify({ v: 2, tz: TZ });      // read, but no list can be made of it
   const puts = x.s.puts;

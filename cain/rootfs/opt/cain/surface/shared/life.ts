@@ -106,6 +106,7 @@ export interface Did {
 }
 export interface Moves {
   whole: string; // the day the log was copied. Not its hour, so what he did later that same day may not be here
+  next?: (typeof ROUND)[number]; // what follows in the round, by that log. Left out when it can't tell. Said as the log's word: he may have picked another in the app
   did: Did[]; // the newest first
 }
 
@@ -145,7 +146,7 @@ export const DUTY_FIELDS: readonly string[] = Object.keys(DUTY);
 const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more"] as const;
 const NAME: Rule = [(v) => typeof v === "string", "not a name"]; // one it doesn't know is no fault: see knownMoves
 const DID = { d: DAY, n: NAME, m: [(v) => typeof v === "number", "not a number"], part: TRUE } satisfies Record<keyof Did, Rule>;
-const MOVE = { whole: DAY, did: [(v) => Array.isArray(v) && v.length <= DID_MAX, `not at most ${DID_MAX}`] } satisfies Record<keyof Moves, Rule>;
+const MOVE = { whole: DAY, next: NAME, did: [(v) => Array.isArray(v) && v.length <= DID_MAX, `not at most ${DID_MAX}`] } satisfies Record<keyof Moves, Rule>;
 
 function fieldsProblem(o: unknown, rules: Rules, needs: readonly string[]): string | null {
   if (!isPlainObject(o)) return "not what belongs there";
@@ -229,14 +230,14 @@ function knownThing(v: unknown): unknown {
   const c = pick(t.choice, Object.keys(CHOICE));
   return { ...t, choice: has(c, "opts") ? { ...c, opts: each(c.opts, (o) => pick(o, Object.keys(OPTION))) } : c };
 }
-// A kind this side doesn't know is "other", and minutes that can't be true are left out. Both when it is sealed and when it is opened.
+// A kind this side doesn't know is "other", minutes that can't be true are left out, and a next one it doesn't know isn't said. All when it is sealed and when it is opened.
 function knownMoves(v: Moves): Moves {
-  const m = pick(v, Object.keys(MOVE)) as Moves;
+  const { next, ...m } = pick(v, Object.keys(MOVE)) as Moves;
   const did = m.did.map((x) => {
     const { m: min, ...y } = pick(x, Object.keys(DID)) as Did;
     return { ...y, n: MOVES.includes(x.n) ? x.n : ("other" as const), ...(Number.isSafeInteger(min) && min! > 0 && min! <= 300 && { m: min }) };
   });
-  return { ...m, did };
+  return { ...m, ...(next && ROUND.includes(next) && { next }), did };
 }
 const known = (d: object) => {
   const o = pick(d, LIFE_FIELDS) as Record<string, unknown>;

@@ -1,6 +1,7 @@
 // His workouts as the site says them: which is next, what he did, and where Start leads. His training app is its own app and
 // knows all of this first. What is here is home's copy of its log, which carries its day and not its hour. So nothing is said as
-// true of now: what he did this week is "as of" that day, and which one is next is his training app's to say. Nothing here is late, counted against him or said to be missed.
+// true of now: what he did this week is "as of" that day, and which one is next is
+// what today's log says, said as that: he may have trained since, or picked another in the app, which settles it. Nothing here is late, counted against him or said to be missed.
 import type { DaysAhead } from "../../shared/calendar";
 import type { Did, Moves } from "../../shared/life";
 import { systemOf } from "./answers";
@@ -28,6 +29,7 @@ export interface Told {
   asOf: string | null; // the copy's day. null: none, or one that hasn't come yet, so how new it is isn't known
   week: string | null; // what he did since Monday, in one line. null: nothing done, or that day isn't known or is before this week
   all: Did[]; // up to the copy's day, or today where that isn't known: the newest first
+  next: Did["n"] | null; // what its log says is next, on the copy's own day alone: a day later he may have done it
   ahead: number; // how many are dated after that
 }
 // A workout done: finished, and of a kind known to be one. What another session was isn't known, so it stands in the history alone.
@@ -42,6 +44,7 @@ export function toldOf(moves: Moves | undefined, today: string): Told {
     asOf,
     week: asOf && asOf >= monday ? weekLine(all.filter((x) => x.d >= monday).reverse(), asOf) : null,
     all,
+    next: (asOf === today && all.length === did.length && moves?.next) || null,
     ahead: did.length - all.length,
   };
 }
@@ -53,6 +56,7 @@ function weekLine(since: Did[], asOf: string): string | null {
   const on = days.length > 1 ? `${days.slice(0, -1).join(", ")} and ${days.at(-1)}` : days[0];
   return `As of ${weekday(asOf)}, ${word(did.length)} ${did.length === 1 ? "workout" : "workouts"} this week, ${on}.`;
 }
+export const nextLine = (told: Told) => told.next && `Next by today's log: ${MOVE_NAMES[told.next]}`;
 export const didLine = (x: Did) => [MOVE_NAMES[x.n], x.part && "part done", x.m && `${x.m} ${x.m === 1 ? "minute" : "minutes"}`].filter(Boolean).join(", ");
 const dated = (d: string, today: string) => `${longDay(d)}${d.slice(0, 4) === today.slice(0, 4) ? "" : `, ${d.slice(0, 4)}`}`;
 export const dayAlone = (d: string, today: string) => dated(d, today).replace(/^\w+day, /, "");

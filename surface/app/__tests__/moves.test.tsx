@@ -24,7 +24,7 @@ import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
 const TODAY = "2027-01-05";
-const moves = (over: Partial<Moves> = {}): Moves => ({ whole: TODAY, did: [{ d: "2027-01-04", n: "A", m: 41 }, { d: "2027-01-03", n: "MVS", m: 14 }], ...over });
+const moves = (over: Partial<Moves> = {}): Moves => ({ whole: TODAY, next: "B", did: [{ d: "2027-01-04", n: "A", m: 41 }, { d: "2027-01-03", n: "MVS", m: 14 }], ...over });
 const at = (h: number, m = 0) => momentOf(new Date(2027, 0, 5, h, m).getTime());
 const made = momentOf(now.getTime() - 60_000);
 const ev = (s: string, e: string, over: Partial<DayEvent> = {}): DayEvent => ({ k: `k${s}`, t: "Thing", s, e, c: "me", ...over });
@@ -98,7 +98,7 @@ test("on any other device the row keeps its place and says where workouts are, w
     expect(text("move")).toBe("WorkoutFits before 12:00 PM, on your iPhone");
     cleanup();
     page({ ...makeLife(now), moves: moves() });
-    expect(text("finding-sub")).toBe("Workouts start on your iPhone.");
+    expect(text("finding-sub")).toBe("Next by today's log: Hinge and press. Workouts start on your iPhone.");
     expect([screen.queryByTestId("move-start"), screen.queryByTestId("move-short")]).toEqual([null, null]);
     expect(text("did-0")).toContain("Squat and pull");
     cleanup();
@@ -187,7 +187,7 @@ test("one he didn't finish isn't a workout done: Start and Short stay, and the h
   expect(screen.getByTestId("move-short")).toBeTruthy();
   cleanup();
   page({ ...makeLife(now), moves: half });
-  expect(text("finding-sub")).toBe("Start opens your training app.");
+  expect(text("finding-sub")).toBe("Next by today's log: Hinge and press. Start opens your training app.");
   expect(screen.queryByTestId("move-week")).toBeNull();
   expect(text("did-0")).toBe("TodayHinge and press, part done, 12 minutes");
 });
@@ -232,7 +232,7 @@ test("with only another session today, the history has it, the week's line doesn
   page({ ...makeLife(now), moves: m });
   expect(text("move-week")).toBe("As of Tuesday, one workout this week, Monday.");
   expect(text("did-0")).toBe("TodayAnother session, 20 minutes");
-  expect(text("finding-sub")).toBe("Start opens your training app.");
+  expect(text("finding-sub")).toBe("Next by today's log: Hinge and press. Start opens your training app.");
   cleanup();
   row(m);
   expect(text("move-open")).toBe("Workout");
@@ -243,7 +243,7 @@ test("with only another session today, the history has it, the week's line doesn
 test("locked, the page has his workouts and nothing medical", () => {
   page({ ...makeLife(now), moves: moves() });
   expect(text("finding")).toBe("Health and fitness");
-  expect(text("finding-sub")).toBe("Start opens your training app.");
+  expect(text("finding-sub")).toBe("Next by today's log: Hinge and press. Start opens your training app.");
   expect(screen.getByTestId("move-start")).toBeTruthy();
   expect(text("move-week")).toBe("As of Tuesday, one workout this week, Monday.");
   expect(text("move-history")).toBe("History as of January 5");
@@ -285,6 +285,21 @@ test("an old copy says its day, one from a day not come says it isn't known, and
   page({ ...makeLife(now), moves: moves({ whole: "2027-01-06" }) });
   expect(text("move-history")).toBe("History");
   expect(screen.getByText("How new it is isn't known")).toBeTruthy();
+});
+test("which is next stands on his page beside Start, by today's log alone, and is never said to be owed", () => {
+  const sub = (m?: Moves) => {
+    page({ ...makeLife(now), moves: m });
+    const said = screen.queryByTestId("finding-sub") && text("finding-sub");
+    expect(screen.getByTestId("move-start")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/\b(due|missed|behind|overdue)\b/i);
+    cleanup();
+    return said;
+  };
+  const alone = "Start opens your training app.";
+  expect([sub(moves({ next: "A" })), sub(moves({ next: "C" }))]).toEqual([`Next by today's log: Squat and pull. ${alone}`, `Next by today's log: Lateral and push. ${alone}`]);
+  expect(sub(moves({ did: [{ d: TODAY, n: "A", m: 41 }] }))).toBe("Done today: Squat and pull. Next by today's log: Hinge and press.");
+  // Yesterday's copy, one from a day to come, one that can't tell, one with a session dated ahead, and none at all.
+  for (const m of [moves({ whole: "2027-01-04" }), moves({ whole: "2027-01-06" }), moves({ next: undefined }), moves({ did: [{ d: "2027-01-06", n: "A" }] }), undefined]) expect(sub(m)).toBe(alone);
 });
 test("a copy nine days old: the row and the page offer a start, say nothing of today or this week, and the history says its day", () => {
   const old = moves({ whole: "2026-12-27", did: [{ d: "2026-12-27", n: "A", m: 41 }, { d: "2026-12-25", n: "C", part: true }] });
