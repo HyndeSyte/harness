@@ -18,6 +18,7 @@
 // A thing says only what the record says. A day is given only when the record has it: `by` is a real last day unless
 // `guess` says it is not. A field with nothing behind it is left out, and the page says so in words, never a stand-in.
 import { isPlainObject } from "./canonical";
+import { knownMoney, type Money, moneyProblem } from "./money";
 import { isText, read, spaced } from "./plain";
 import { bodyBytes, dayAt, isDay, isMoment, open, seal, type Road, type Sealed } from "./sealed";
 
@@ -106,6 +107,7 @@ export interface Life {
   more: number; // things left out: too many to fit, or not fit to show
   acts?: true; // home takes his taps on these things (act.ts); left out by one that doesn't
   moves?: Moves; // left out while home has no training log to read
+  money?: Money; // what his papers tell of his money (money.ts); left out while home has none
 }
 // The finished sessions his training log at home holds, so far: which, on what day, how long. Which one is a choice from a
 // list, never words, so nothing else the log says can travel in it. "other" is any kind not on this list. It is what both
@@ -285,7 +287,8 @@ const known = (d: object) => {
   const o = pick(d, LIFE_FIELDS) as Record<string, unknown>;
   // Workouts this side can't take are left out, on either side: they never cost him his list.
   const m = has(d, "moves") && !movesProblem(d.moves) ? knownMoves(d.moves as Moves) : null;
-  return { ...o, things: each(o.things, knownThing), duties: each(o.duties, knownDuty), ...(m && { moves: m }) };
+  const money = has(d, "money") && !moneyProblem(d.money) ? knownMoney(d.money as Money) : null;
+  return { ...o, things: each(o.things, knownThing), duties: each(o.duties, knownDuty), ...(m && { moves: m }), ...(money && { money }) };
 };
 // Only the fields named above, at every level: what is sealed. Call it on a list lifeProblem passed.
 export const onlyKnownLife = (d: Life): Life => known(d) as Life;
@@ -349,6 +352,8 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
   }
   const wrong = d.moves === undefined ? null : movesProblem(d.moves);
   if (wrong) left.push(`moves: ${wrong}`);
+  const off = (d.money ?? null) !== null ? moneyProblem(d.money) : null;
+  if (off) left.push(`money: ${off}`);
   return { list: { ...d, things, duties, more: addMore(d.more, d.things.length - things.length) }, left, odd };
 }
 const addMore = (more: number, n: number) => (Number.isSafeInteger(more) && more >= 0 ? Math.min(LIFE_MORE_MAX, more + n) : more);

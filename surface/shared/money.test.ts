@@ -1,0 +1,67 @@
+// His money beside the list (money.ts): the shape, what stays home, and that a wrong part costs him nothing else.
+// Made-up bills only.
+import { expect, test } from "bun:test";
+import { cleanLife, type Life, onlyKnownLife, openLife, LIFE, sealLife } from "./life";
+import { type Money, moneyProblem } from "./money";
+import * as sealed from "./sealed";
+import { makeBoxPair, rawOf } from "./talk";
+
+const DEV = "0123456789abcdef", N = Date.parse("2027-01-07T14:06:00Z");
+const bill = (over: object = {}) => ({ t: "Zebra feed", amount: 40.25, per: "month", kind: "other", sure: "seen", seen: "2027-01-02", day: 9, next: "2027-01-09", farm: true, note: "Paid by card.", ...over });
+const debt = (over: object = {}) => ({ t: "Zebra barn loan", balance: 900, on: "2027-01-01", sure: "seen", rate: 4.5, pays: 100, ends: "2027-11", history: [{ on: "2026-12-01", balance: 1000 }, { on: "2027-01-01", balance: 900 }], ...over });
+const money = (over: object = {}): Money => ({ at: "2027-01-06", in: [{ t: "Zebra rides", amount: 500, per: "month", seen: "2026-12-31" }], bills: [bill(), bill({ t: "Zebra vet", per: "year", day: undefined, next: undefined, farm: undefined })], owed: [debt(), { t: "A quagga", balance: 0, on: "2027-01-01", sure: "guess" }], coming: [{ t: "The vet comes", amount: 40.25, on: "2027-02-01", of: "Zebra vet" }, { t: "Zebra card", amount: 75, on: "2027-01-20", holds: true }], missing: ["Nobody knows what hay costs."], ...over }) as Money;
+const life = (m?: unknown): Life => ({ v: 1, made: "2027-01-07T14:05:00Z", tz: "America/New_York", more: 0, duties: [], things: [{ k: "made-up-key-0000000001", t: "Fix the roof", a: "farm", who: "me", when: "week" }], ...(m === undefined ? {} : { money: m }) }) as Life;
+const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
+async function through(m: unknown, seal = (pi: CryptoKey, l: Life, boxes: Record<string, string>, left: (l: string[]) => void) => sealLife(pi, l, boxes, N, left)) {
+  const pi = await makeBoxPair(), one = await makeBoxPair();
+  let left: string[] = [];
+  const parcel = await seal(pi.privateKey, life(m), { [DEV]: await rawOf(one.publicKey) }, (l) => (left = l));
+  return { got: (await openLife(one.privateKey, await rawOf(pi.publicKey), DEV, parcel)) as Life, left };
+}
+
+test("it reaches a device to the cent, and where a number was read stays home", async () => {
+  const sent = money({ bills: [bill({ from: "a quagga's mail" })], owed: [debt({ from: "a quagga's mail", history: [{ on: "2027-01-01", balance: 900, from: "quagga" }] })], coming: [], from: "quagga" });
+  const { got, left } = await through(sent);
+  expect(left).toEqual([]);
+  expect(got.money).toEqual(plain(money({ bills: [bill()], owed: [debt({ history: [{ on: "2027-01-01", balance: 900 }] })], coming: [] })));
+  expect(JSON.stringify(onlyKnownLife(life(sent)))).not.toContain("quagga's");
+});
+test("a list without it is as it was", async () => {
+  const { got, left } = await through(undefined);
+  expect([got, left]).toEqual([life(), []]);
+});
+test("a part an older page doesn't know, as this one is to it, costs that page nothing", async () => {
+  const pi = await makeBoxPair(), one = await makeBoxPair();
+  const parcel = await sealed.seal({ ...LIFE, known: (d: Life) => d }, pi.privateKey, { ...life(money()), quagga: { all: [1] } } as Life, { [DEV]: await rawOf(one.publicKey) }, N);
+  expect(await openLife(one.privateKey, await rawOf(pi.publicKey), DEV, parcel)).toEqual(plain(life(money())));
+});
+test("a kind this page doesn't know is another bill, so the sum keeps it", async () => {
+  const newer = (pi: CryptoKey, l: Life, boxes: Record<string, string>) => sealed.seal({ ...LIFE, known: (d: Life) => d }, pi, l, boxes, N);
+  const { got } = await through(plain(money({ bills: [bill({ kind: "zoo" })], coming: [] })), newer as never);
+  expect(got.money!.bills).toEqual([plain(bill({ kind: "other" }))] as never);
+});
+test("one thing wrong leaves the whole part out, by place and never by word, and his list stands", async () => {
+  const b = (o: object) => money({ bills: [bill(o)], coming: [] }), d = (o: object) => money({ owed: [debt(o)] }), c = (o: object) => money({ coming: [{ t: "Zebra", amount: 5, on: "2027-02-01", ...o }] });
+  const bad: [string, unknown][] = [
+    ["not what", "zebra"], ["at:", money({ at: "zebra" })], ["in: not", money({ in: undefined })], ["in[0]: per:", money({ in: [{ t: "Zebra", amount: 5, per: "zebra", seen: "2027-01-01" }] })],
+    ["bills: not", money({ bills: Array(121).fill(bill()) })], ["bills[0]: not", money({ bills: ["zebra"] })], ["bills[1]: t: twice", money({ bills: [bill(), bill()] })],
+    ["bills[0]: t:", b({ t: "See zebra.example/pay" })], ["bills[0]: t:", b({ t: "zebra@farm.example" })], ["bills[0]: t:", b({ t: "z".repeat(71) })], ["bills[0]: t:", b({ t: null })],
+    ["bills[0]: amount:", b({ amount: 0 })], ["bills[0]: amount:", b({ amount: "40" })], ["bills[0]: amount:", b({ amount: 40.255 })], ["bills[0]: amount:", b({ amount: Number.NaN })],
+    ["bills[0]: per:", b({ per: "week" })], ["bills[0]: kind:", b({ kind: "Zebra feed" })], ["bills[0]: sure:", b({ sure: "maybe" })], ["bills[0]: seen:", b({ seen: "2027-01" })], ["bills[0]: seen: later", b({ seen: "2027-01-07" })],
+    ["bills[0]: day:", b({ day: 32 })], ["bills[0]: next:", b({ next: "the 9th" })], ["bills[0]: farm:", b({ farm: false })], ["bills[0]: note:", b({ note: "z".repeat(241) })],
+    ["owed[0]: on:", d({ on: "zebra" })], ["owed[0]: on: later", d({ on: "2027-01-07" })], ["owed[0]: balance:", d({ balance: -1 })], ["owed[0]: rate:", d({ rate: 101 })], ["owed[0]: pays:", d({ pays: 0 })], ["owed[0]: ends:", d({ ends: "2027-13" })],
+    ["owed[0]: history", d({ history: [{ on: "2027-01-01" }] })], ["owed[0]: history[1]: on: not after", d({ history: [{ on: "2027-01-01", balance: 900 }, { on: "2026-12-01", balance: 1000 }] })], ["owed[0]: history: doesn't", d({ history: [{ on: "2026-12-01", balance: 1000 }] })],
+    ["coming[0]: of:", c({ of: "No such zebra" })], ["coming[0]: on:", c({ on: null })], ["coming[0]: holds:", c({ holds: "zebra" })], ["missing:", money({ missing: "zebra" })], ["missing[0]:", money({ missing: ["zebra\nzebra"] })],
+  ];
+  expect(moneyProblem(money())).toBeNull();
+  for (const [where, m] of bad) {
+    expect(moneyProblem(m)).toStartWith(where);
+    const { list, left } = cleanLife(life(m)), got = onlyKnownLife(list);
+    expect(left).toHaveLength(1);
+    expect(left[0]).toStartWith(`money: ${where}`);
+    expect(left[0]!.toLowerCase()).not.toContain("zebra");
+    expect([got.things.length, "money" in got]).toEqual([1, false]);
+  }
+  const { got } = await through(bad[5]![1]); // and sealed and opened, the same
+  expect([got.things.length, "money" in got]).toEqual([1, false]);
+});

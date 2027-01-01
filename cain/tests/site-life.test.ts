@@ -160,6 +160,25 @@ test("the training log is all there or not used: a gap, a bad file, or no day", 
   for (const bad of [{ ...good, text: "zebra" }, session(1, "A", "2027-01-03", { Deleted: "zebra" }), session(1, "A", "2027-01-03", { Status: "zebra" })]) expect(readMoves(logAt("2027-01-05", [bad]), TZ)).toBe("1 of its session files can't be used");
   expect(readMoves(logAt("once", [good]), TZ)).toBe("log.md: its first line doesn't end in the day it was copied");
 });
+// What his papers tell of his money is a part of the same file, and this home's old reading is the file without it.
+const MONEY = { at: "2027-01-05", in: [], bills: [{ t: "Quagga rent", amount: 90.5, per: "month", kind: "home", sure: "seen", seen: "2027-01-04", from: "zebra mail" }], owed: [], coming: [], missing: ["Zebra hay"] };
+test("from empty: the list goes alone, then with his money, and a wrong one costs only itself and is told by place", async () => {
+  const x = await setup(), one = await x.add(A);
+  await x.look();
+  expect("money" in (await x.open(one))).toBe(false);
+  x.s.text = file(undefined, { money: MONEY });
+  await x.look(x.life, MIN);
+  const { from: _, ...bill } = MONEY.bills[0]!;
+  expect((await x.open(one)).money).toEqual({ ...MONEY, bills: [bill] } as never);
+  expect(x.told).toEqual([]);
+  x.s.text = file(undefined, { money: { ...MONEY, bills: [{ ...bill, amount: "90 zebras" }] } });
+  for (let i = 0; i < 3; i++) await x.look(x.life, MIN);
+  const got = await x.open(one);
+  expect([got.things.length, "money" in got]).toEqual([2, false]);
+  expect(x.told).toHaveLength(1);
+  expect(x.told[0]).toContain("money: bills[0]: amount");
+  expect([...x.told, ...x.logs, x.files()].join("\n")).not.toMatch(PRIVATE);
+});
 test("from empty: the list goes alone, then with his workouts at the next hand-over, and a broken log costs only them", async () => {
   const x = await setup();
   const one = await x.add(A);

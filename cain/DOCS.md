@@ -329,7 +329,7 @@ the devices you added, and sends it to the site when it changes and about once a
 stay home. A file that is gone, broken or can't be read sends nothing: the site keeps the last list with its time showing,
 the log says why once, Cain, who writes the file, is told, and after 20 minutes so are you. Only a file that was never there is quiet. A list that is suddenly empty, or less than half as long, goes only when the next look, a minute
 later, finds the same. A thing the site wouldn't take is left out
-and counted, and Cain is told its place and field, never its words. His workouts go up inside the same list: each
+and counted, and Cain is told its place and field, never its words. What your papers say of your money may stand in the same file (`money`): it goes whole or, when something in it is wrong, not at all, and Cain is told where. His workouts go up inside the same list: each
 one's day, its name, its minutes and whether its main part was left unfinished, the next one, and the day the training log (`projects/train/log`) was copied into the
 record. Every session in the log goes; one of a kind the App doesn't name goes only as "another session", and the log's own word for it stays home. They are only as new as that copy. A log that isn't all
 there sends no workouts, never holds the list back, and Cain is told once. All that is said above of the calendar's sending, its
