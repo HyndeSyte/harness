@@ -129,6 +129,24 @@ def test_a_pause_message_discord_did_not_take_goes_later_and_once(g, monkeypatch
     assert len(g.buttons("Go on")) == 1
 
 
+def test_a_turn_with_no_pause_to_tell_reads_nothing_and_a_start_looks_once(g, monkeypatch):
+    guard, ledger, reads = g.m.c.site_guard, g.m.c.ledger, []
+    g.turn(1)
+    ledger.db.set_trace_callback(reads.append)
+    guard.tick()
+    ledger.db.set_trace_callback(None)
+    assert not reads
+    full(g, monkeypatch)
+    monkeypatch.setattr(guard, "tick", lambda: None)             # the App stops before its next turn
+    g.does(DENTIST)
+    monkeypatch.undo()
+    assert not g.buttons("Go on")
+    del ledger.pauses_told                                       # and starts again: nothing of the last run is in memory
+    g.turn(5)
+    g.turn(5)
+    assert len(g.buttons("Go on")) == 1
+
+
 def test_a_pause_that_cant_be_read_is_a_pause(g):
     L = g.m.c.ledger
     L.set_meta(f"site_pause:{g.dev.id}", "{torn")
