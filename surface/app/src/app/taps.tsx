@@ -1,6 +1,6 @@
 import { StyleSheet, View } from "react-native";
 import { canUndo } from "../act-keep";
-import { named, tapLine } from "../act-say";
+import { NO_UNDO, named, tapLine } from "../act-say";
 import { useActs } from "../acts";
 import { todayAt } from "../calendar";
 import { inSight, Told } from "../components/Acts";
@@ -18,7 +18,6 @@ import { useLook } from "../look";
 // What he tapped here in the last month, and for a day what was turned down, newest first, each with its way back for as long as there is one. One on a
 // thing that is held back is here only while the lock is open; that there may be some is said the same way whether there are any or not. Each is named
 // only as its mark allows, open or not, and one that is short here is undone on its own sheet.
-// Home undoes nothing that left the list.
 export default function Taps() {
   const acts = useActs();
   const goThing = useGoThing();
@@ -26,8 +25,6 @@ export default function Taps() {
   const lock = useLock();
   const now = useNow();
   const { live, things } = useThings();
-  // One that was undone says so in its own place, so the undo itself isn't a second row.
-  const list = live.body && things ? inSight(acts, lock).filter((r) => r.on.act !== "undo" || r.state !== "applied") : [];
   if (!live.body || !things)
     return (
       <NoList live={live} name="Your last taps" testID="taps-page">
@@ -36,6 +33,8 @@ export default function Taps() {
     );
   const { tz } = live.body;
   const today = todayAt(live.body, now);
+  // One that was undone says so in its own place, so the undo itself isn't a second row.
+  const list = inSight(acts, lock).filter((r) => r.on.act !== "undo" || r.state !== "applied");
   const when = (at: number) => {
     const day = new Date(at).toLocaleDateString("en-CA", { timeZone: tz });
     const time = new Date(at).toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
@@ -46,7 +45,6 @@ export default function Taps() {
       <View style={styles.list}>
         {list.map((r, i) => {
           const name = named(r), thing = things.find((t) => t.k === r.thing.k);
-          const can = acts.on && canUndo(r, acts.all, acts.now);
           return (
             <View key={r.id} style={[styles.row, { borderColor: look.line, borderBottomWidth: i === list.length - 1 ? 0 : 1 }]} role="group" aria-label={name} testID={`tap-${i}`}>
               <View style={styles.words}>
@@ -57,11 +55,12 @@ export default function Taps() {
                   {`Tapped ${when(r.at)}`}
                 </Say>
               </View>
-              {/* One that isn't in this list may still be in home's: only home says that it can't be undone. */}
-              {!can ? null : thing && acts.short(r) ? (
+              {!acts.on || !canUndo(r, acts.all, acts.now) ? null : !acts.short(r) ? (
+                <Button name="Undo" label={`Undo: ${name}`} onPress={() => void acts.undo(r)} testID={`tap-${i}-undo`} />
+              ) : thing ? (
                 <Button name="Open it" label={`Open it: ${name}`} onPress={() => goThing(thing)} testID={`tap-${i}-open`} />
               ) : (
-                <Button name="Undo" label={`Undo: ${name}`} onPress={() => void acts.undo(r)} testID={`tap-${i}-undo`} />
+                <Say as="quiet" testID={`tap-${i}-no-undo`}>{NO_UNDO}</Say>
               )}
             </View>
           );
