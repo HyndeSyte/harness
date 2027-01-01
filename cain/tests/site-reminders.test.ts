@@ -282,7 +282,7 @@ test("what his phone is told: reminders are on while the site may send one, and 
   const bare = days([un("a", "15:00"), un("none", "14:55"), un("new", "15:10")]), told = s.r.told(bare);
   expect([told.remind, told.read.alerts, told.events.map((e) => e.a)]).toEqual([true, read, [30, undefined, undefined]]); expect(bare.remind).toBeUndefined();
   // One with a new key goes by his usual minutes in both.
-  s.w.usual = 20; await s.give([un("n1", "14:45")], null); expect([last(), s.r.told(days([un("n1", "14:45")])).events[0].a]).toEqual([[[min("14:25"), min("14:45")]], 20]);
+  s.w.usual = 20; await s.give([un("a", "15:00")], read); await s.give([un("n1", "14:45")], null); expect([last(), s.r.told(days([un("n1", "14:45")])).events[0].a]).toEqual([[[min("14:25"), min("14:45")]], 20]);
   s.restart(); expect(s.r.told(bare).remind).toBe(true);                 // by the word on disk, before the site's answer
   for (const to of ["off", "dry"]) { s.restart(to); await s.give([ev("a", "15:00", "17:00")]); await s.tick(); expect([to, s.r.told(bare) === bare]).toEqual([to, true]); }
 });
@@ -506,14 +506,42 @@ test("an older read passed on before the site is heard makes his settings no new
   }
 });
 
-test("the last read's stamp is ahead, or no time at all: a true read still counts, at the latest once the site says the time", async () => {
-  for (const bad of [iso(setup().t.now + 9 * DAY), "x"]) {
-    const s = setup("on"), old = () => !!keptIn(s).aged, ahead = bad !== "x"; s.w.silent = true; await s.give([FAR], bad); s.t.now += 25 * 60 * MIN; await s.tick(); expect([bad, old()]).toEqual([bad, true]);
-    if (!ahead) { await s.give([FAR], "y"); expect(old()).toBe(true); }
-    const at = iso(s.t.now); await s.give([FAR], at); expect([bad, old()]).toEqual([bad, ahead]);          // not yet told from an older one
-    s.w.silent = false; s.t.now += 30 * MIN; await s.tick(); await s.tick(); await s.give([FAR], bad); expect([bad, old()]).toEqual([bad, ahead]);
-    await s.give([FAR], at); expect([bad, old(), keptIn(s).read]).toEqual([bad, false, at]);
+test("the last read was taken before the site was heard, and its stamp is days ahead: a true read counts once the site says the time", async () => {
+  const s = setup("on"), old = () => !!keptIn(s).aged, bad = iso(s.t.now + 9 * DAY); s.w.silent = true; await s.give([FAR], bad); s.t.now += 25 * 60 * MIN; await s.tick(); expect(old()).toBe(true);
+  const at = iso(s.t.now); await s.give([FAR], at); expect(old()).toBe(true);                              // not yet told from an older one
+  s.w.silent = false; s.t.now += 30 * MIN; await s.tick(); await s.tick(); await s.give([FAR], bad); expect(old()).toBe(true);
+  await s.give([FAR], at); expect([old(), keptIn(s).read]).toEqual([false, at]);
+});
+
+test("an older read sent again changes his calendar and none of his minutes, in the list, on his phone and over a restart", async () => {
+  const s = setup("on"), last = () => s.lists().at(-1)![1], a = (from: string, m?: number | null, k = "a") => ev(k, from, "17:00", { a: m }), old = iso(s.t.now);
+  s.w.usual = 5; await s.give([a("15:30", 45), a("15:30", 45, "none")], old); s.t.now += MIN; const read = iso(s.t.now); s.w.usual = 20; await s.give([a("15:30", 10), a("15:30", null, "none")], read);
+  // It comes again with one moved and one that is new: the new one goes by his usual, and none is as that read had it.
+  const again = [a("15:00", 45), a("15:30", 45, "none"), a("16:00", 45, "new")], due = [[min("14:50"), min("15:00")], [min("15:40"), min("16:00")]];
+  s.w.usual = 5; for (const n of [1, 2]) {
+    await s.give(again, old); const told = s.r.told(s.days(again, old)); expect([last(), told.read.alerts, told.events.map((e) => e.a)]).toEqual([due, read, [10, null, 20]] as any);
+    expect(keptIn(s)).toEqual({ read, usual: 20, a: { a: 10, none: null } }); expect(s.health).toEqual(Array(n).fill(MINUTES_LINE)); s.restart();
   }
+  await s.give([a("15:00"), a("16:00", undefined, "new")], null); await s.run("15:45", MIN); expect(s.w.fires).toEqual(["14:50 at 14:50", "15:40 at 15:40"]);
+});
+
+test("a first read with no time, or one that is no time, gives no minutes: none are kept, and he hears as if none came", async () => {
+  for (const bad of [null, "x"]) {
+    const s = setup("on"), events = [ev("a", "15:30", "17:00", { a: 30 })]; s.w.usual = 20; await s.tick(); await s.tick(); await s.give(events, bad);
+    expect([bad, s.lists().some(([, due]) => due.length), existsSync(join(s.dir, "reminders-minutes")), (s.r as any).last]).toEqual([bad, false, false, null]);
+    await s.run("14:16", MIN); expect([bad, s.x.him]).toEqual([bad, ["stuck"]]); await s.give(events); await s.run("14:20", MIN); expect([bad, s.lists().at(-1)![1], s.x.him.at(-1)]).toEqual([bad, [[min("15:00"), min("15:30")]], "end"]);
+    // The same while the site is on by the word on disk: nor does his phone's copy count them as read.
+    rmSync(join(s.dir, "reminders-minutes")); s.restart(); await s.tick(); await s.tick(); await s.give(events, bad); const told = s.r.told(s.days(events, bad)); expect([bad, told.remind, told.read.alerts]).toEqual([bad, true, null]);
+  }
+});
+
+test("with the site heard, a read over five minutes ahead of its time is refused, and an older true one after it is no newer", async () => {
+  const s = setup("on"), H = 60 * MIN, at = s.t.now, by = (a: number) => [{ ...FAR, a }], has = () => { const { read, a } = keptIn(s); return [read, a.a]; }; await s.tick(); await s.tick(); await s.give(by(10), iso(at));
+  s.t.now += 20 * H; await s.give(by(20), iso(s.t.now + 6 * MIN)); expect(has()).toEqual([iso(at), 10]);
+  await s.give(by(30), iso(at - H)); expect(has()).toEqual([iso(at), 10]); s.t.now += 5 * H; await s.give(by(30), iso(at - H)); expect([...has(), keptIn(s).aged]).toEqual([iso(at), 10, true]);
+  const near = iso(s.t.now + 4 * MIN); await s.give(by(40), near); expect([...has(), !!keptIn(s).aged]).toEqual([near, 40, false]);   // two clocks are never quite one
+  // Not heard in this run: nothing says it is ahead.
+  s.w.silent = true; s.restart(); const far = iso(s.t.now + 9 * DAY); await s.give(by(50), far); expect(has()).toEqual([far, 50]);
 });
 
 // Against the true age. His script stamps the read by a right clock, and home's is off, set and put right at random. Old is
@@ -532,7 +560,7 @@ test("his settings' age in any order of things: never old within a day, old once
       if (op === "read") read = s.t.now;
       if (op === "read" || op === "again") await s.give([FAR], iso(read)); else if (op === "older") await s.give([FAR], iso(read - 180 * MIN)); else await s.give([FAR_BARE], null);
       s.t.now += MIN; await s.tick(); await s.tick(); past.push(`${op} ${s.t.ahead / MIN} ${s.w.silent ? "-" : "+"}`);
-      const age = s.t.now - read, { aged, run } = s.r as any, told = s.t.now - began > DAY || !!run?.heard;
+      const age = s.t.now - read, { run } = s.r as any, aged = (s.r as any).last.aged, told = s.t.now - began > DAY || !!run?.heard;
       if (age <= DAY || told) expect([seed, past, aged]).toEqual([seed, past, age > DAY]);
       if (aged) expect([seed, past, s.x.him.filter((h) => h === "end").length]).toEqual([seed, past, ends]);
       if (aged && s.t.now - began > 20 * MIN) expect([seed, past, s.x.him.at(-1)]).toEqual([seed, past, "stuck"]);
@@ -553,7 +581,7 @@ test("days it can't work out: Cain hears once, and the list before stands", asyn
   const s = setup(); await s.give([ev("a", "14:35", "15:00")]); const n = s.lists().length; for (const _ of [1, 2]) { s.take({ v: 1, tz: "America/New_York", read: { me: "x", family: "x", alerts: "x" }, events: null } as unknown as DaysAhead); await s.tick(); }
   expect([s.health, s.logs, s.lists().length]).toEqual([[OWN_LINE("the days")], [logged(OWN_LINE("the days"))], n]);
   await s.give([]); expect(s.lists().at(-1)![1]).toEqual([]); s.take({} as DaysAhead); await s.tick(); expect(s.health).toHaveLength(2);  // each time it begins
-  s.take({ v: 1, tz: "No/Zone", read: { me: "x", family: "x", alerts: "x" }, events: [ev("a", "14:35", "15:00")] } as unknown as DaysAhead); await s.tick(); expect([s.lists().at(-1)![1].length, s.health.slice(2)]).toEqual([1, [OWN_LINE("the day's count")]]);
+  s.take({ v: 1, tz: "No/Zone", read: { me: "x", family: "x", alerts: iso(s.t.now) }, events: [ev("a", "14:35", "15:00")] } as unknown as DaysAhead); await s.tick(); expect([s.lists().at(-1)![1].length, s.health.slice(2)]).toEqual([1, [OWN_LINE("the day's count")]]);
 });
 
 test("a list that didn't go: how often it is tried; new days wait", async () => {
