@@ -33,7 +33,7 @@ async function setup(text: string | null = file()) {
   const list = [{ id: keyIdOf(pem), raw: new Uint8Array(pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32)), retired: false }];
   const kept = new Map<string, unknown>();
   const state = { storage: { get: async (k: string) => kept.get(k), put: async (k: string, v: unknown) => void kept.set(k, v), delete: async (k: string) => kept.delete(k) }, blockConcurrencyWhile: <T,>(f: () => Promise<T>) => f() };
-  const s = { now: NOW, text, no: NONE, key: true, down: 0, hush: false, moves: undefined as string | undefined, held: null as LifeParcel | null, sizes: [] as number[], puts: 0 };
+  const s = { now: NOW, text, no: NONE, key: true, down: 0, hush: false, mute: false, noNote: false, moves: undefined as string | undefined, held: null as LifeParcel | null, sizes: [] as number[], puts: 0 };
   let timers: (() => void)[] = [];
   const fetch = async (url: any, init: any) => {
     const path = new URL(String(url)).pathname;
@@ -51,7 +51,7 @@ async function setup(text: string | null = file()) {
   const make = () => new SiteLife({ ...base, host: "ingest.example.com", key: async () => store.talk.key(store.talkLive()),
     store: { calendarFor: () => store.lifeFor(), saveCalendarFor: (k) => store.saveLifeFor(k) },
     signer: () => ({ key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") }),
-    read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), moves: (tz, odd) => (s.moves === undefined ? null : readMoves(s.moves, tz, odd)), had: () => store.movesSent(), mark: () => store.markMovesSent(s.now), odd: () => store.movesOdd(), saveOdd: (n) => store.saveMovesOdd(n), tell: (l) => void told.push(l), hush: () => s.hush,
+    read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), moves: (tz, odd) => (s.moves === undefined ? null : readMoves(s.moves, tz, odd)), had: () => store.movesSent(), mark: () => store.markMovesSent(s.now), said: () => store.movesSaid(), saveSaid: (m) => { if (s.noNote) throw new Error("full"); store.saveMovesSaid(m); }, tell: (l) => { if (s.mute) throw new Error("full"); told.push(l); }, hush: () => s.hush,
     alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
   const life = make();
   const answers = (page: SiteLife, calendar?: any) => new SiteAnswers({ ...base, link: r.link as any, load: () => r.state(), store, life: page, calendar });
@@ -151,6 +151,15 @@ test("which is next: after the last of the round whose main part was done, and n
   expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-04", { ...gone, "date:Date:start": null }))).toBeUndefined();
   expect(next(session(1, "A", "2027-01-04"), session(2, "B", "2027-01-02", gone))).toBe("B");
   expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-04", { ...gone, "Core Complete": "__NO__" }), session(3, "MVS", "2027-01-04", gone))).toBe("B");
+  // Two that ended at one moment, in either order of their files.
+  for (const [a, b] of [["A", "B"], ["B", "A"]]) expect(next(session(1, a, "2027-01-04", ended(20)), session(2, b, "2027-01-04", ended(20)))).toBeUndefined();
+  // With no moment it may have been the day before, where another is. Two days apart it can't.
+  for (const [i, j] of [[1, 2], [2, 1]]) expect(next(session(i, "A", "2027-01-04", ended(20)), session(j, "B", "2027-01-05"))).toBeUndefined();
+  expect(next(session(1, "A", "2027-01-03"), session(2, "B", "2027-01-05"))).toBe("C");
+  // A deleted one of no kind that can be read may have turned it, unless its main part wasn't done or it was surely before.
+  for (const kind of ["", " ", 7, null]) for (const mark of ["__YES__", null]) expect(next(session(1, "A", "2027-01-02"), session(2, "B", "2027-01-04", { ...gone, "Session Type": kind, "Core Complete": mark }))).toBeUndefined();
+  expect(next(session(1, "A", "2027-01-02"), session(2, "", "2027-01-04", { ...gone, "Core Complete": "__NO__" }))).toBe("B");
+  expect(next(session(1, "A", "2027-01-04"), session(2, "", "2027-01-02", gone))).toBe("B");
   // None of the round yet: its first, as the app does. One deleted may have turned it.
   expect([next(), next(session(1, "MVS", "2027-01-04")), next(session(1, "A", "2027-01-04", part))]).toEqual(["A", "A", "A"]);
   expect(next(session(1, "A", "2027-01-04", gone))).toBeUndefined();
@@ -158,12 +167,12 @@ test("which is next: after the last of the round whose main part was done, and n
 test("the day moves only on a moment with its own offset, and minutes are rounded, or left out and counted", () => {
   const day = (end: unknown) => (readMoves(logAt("2027-01-05", [session(1, "A", "2027-01-04", { "date:Completed At:start": end })]), TZ) as any).did[0].d;
   expect(["2027-01-04T01:30:00Z", "2027-01-04T03:30:00.000+02:00", "2027-01-04", "2027-01-03T20:30", "2027-01-03", "zebra", 7].map(day)).toEqual(["2027-01-03", "2027-01-03", ...Array(5).fill("2027-01-04")]);
-  let odd = -1;
+  let odd: string[] = [];
   const all = [41.5, 0.2, 0, 300, 300.4, 301, -5, "41", null].map((m, i) => session(i + 1, "A", `2027-01-0${i + 1}`, { "Duration (min)": m }));
-  expect((readMoves(logAt("2027-01-10", all), TZ, (n) => (odd = n)) as any).did.map((x: any) => x.m).reverse()).toEqual([42, undefined, undefined, 300, ...Array(5).fill(undefined)]);
-  expect(odd).toBe(4);
+  expect((readMoves(logAt("2027-01-10", all), TZ, (files) => (odd = files)) as any).did.map((x: any) => x.m).reverse()).toEqual([42, undefined, undefined, 300, ...Array(5).fill(undefined)]);
+  expect(odd).toEqual([4, 5, 6, 7].map((i) => all[i].name));
 });
-test("minutes left out: Cain is told how many once, over a restart too, and again only when there are more", async () => {
+test("minutes left out: Cain is told once for each session, over a restart too, and one put right is forgotten", async () => {
   const x = await setup(), one = await x.add(A), bad = { "Duration (min)": 999 }, ok = session(1, "A", "2027-01-04"), dir = logAt("2027-01-05", [ok, session(2, "B", "2027-01-05", bad)]);
   x.s.moves = dir;
   for (let i = 0; i < 3; i++) await x.look(x.life, MIN);
@@ -175,6 +184,17 @@ test("minutes left out: Cain is told how many once, over a restart too, and agai
   logAt("2027-01-06", [ok, session(2, "B", "2027-01-05", bad), session(3, "C", "2027-01-06", bad)], dir);
   await x.look(again, MIN); await x.look(again, MIN);
   expect([x.told.length, x.told[1]]).toEqual([2, expect.stringContaining("2 of his workouts have no minutes")]);
+  // One put right, silently. Then as many as before, but another one: told, at the first look where telling works.
+  logAt("2027-01-06", [ok, session(2, "B", "2027-01-05"), session(3, "C", "2027-01-06", bad)], dir);
+  await x.look(again, MIN);
+  expect([x.told.length, x.store.movesSaid().odd.length]).toEqual([2, 1]);
+  x.s.mute = true;
+  logAt("2027-01-06", [session(1, "A", "2027-01-04", bad), session(2, "B", "2027-01-05"), session(3, "C", "2027-01-06")], dir);
+  await x.look(again, MIN); await x.look(again, MIN);
+  expect([x.told.length, (await x.open(one)).moves!.did.map((m) => m.m)]).toEqual([2, [41, 41, undefined]]);
+  x.s.mute = false;
+  await x.look(again, MIN); await x.look(again, MIN);
+  expect(x.told).toHaveLength(3);
 });
 test("a log wrong in a new way at each look is one fault: gone from the site at the second, told once, and a new one only after a good read", async () => {
   const x = await setup(), one = await x.add(A), good = [session(1, "A", "2027-01-05")], dir = logAt("2027-01-05", good);
@@ -189,6 +209,27 @@ test("a log wrong in a new way at each look is one fault: gone from the site at 
   expect(await shown()).toBe(true);
   await wrong(1, 3);
   expect([await shown(), x.told.length, (await x.open(one)).things.length]).toEqual([false, 2, 2]);
+});
+test("a notice that can't go never keeps the old history up, and is owed until it goes; one that can't be noted is said once a run", async () => {
+  const x = await setup(), one = await x.add(A), good = [session(1, "A", "2027-01-05")], dir = logAt("2027-01-05", good), log = join(dir, "log.md");
+  const shown = async () => "moves" in (await x.open(one)), noted = () => x.logs.filter((l) => l.includes("couldn't be noted")).length;
+  x.s.moves = dir; await x.look();
+  x.s.mute = true; writeFileSync(log, "zebra");
+  for (let i = 0; i < 3; i++) await x.look(x.life, MIN);
+  expect([await shown(), x.told.length]).toEqual([false, 0]);
+  x.s.mute = false; x.s.noNote = true;
+  for (let i = 0; i < 3; i++) await x.look(x.life, MIN);
+  expect([x.told.length, noted(), x.store.movesSaid().fault]).toEqual([1, 1, false]);
+  x.s.noNote = false; await x.look(x.life, MIN);
+  expect([x.told.length, x.store.movesSaid().fault]).toEqual([1, true]);
+  // Started again with it still wrong: not told again. Read whole, then wrong: a new one.
+  const again = x.make(); x.answers(again).refresh();
+  for (let i = 0; i < 3; i++) await x.look(again, MIN);
+  expect([await shown(), x.told.length]).toEqual([false, 1]);
+  logAt("2027-01-05", good, dir); await x.look(again, MIN);
+  expect([await shown(), x.store.movesSaid().fault]).toEqual([true, false]);
+  writeFileSync(log, "zebra"); await x.look(again, MIN); await x.look(again, MIN);
+  expect([await shown(), x.told.length]).toEqual([false, 2]);
 });
 test("started again beside a log being changed: the site keeps his workouts for one look, and the note that they went is written as they go", async () => {
   const x = await setup(), one = await x.add(A), good = [session(1, "A", "2027-01-05")], dir = logAt("2027-01-05", good);

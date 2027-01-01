@@ -332,7 +332,7 @@ and counted, and Cain is told its place and field, never its words. His workouts
 one's day, its name, its minutes and whether its main part was left unfinished, the day the training log (`projects/train/log`) was copied into the
 record (`whole`), and which one that log says is next (`next`), left out when the log can't settle it. The newest 200 go, finished or not, and fewer when the list is full; a deleted one never does. One of a kind the App doesn't name goes only as "an earlier workout", from before the round he is on, or "another session", and the log's own word for it stays home. They are only as new as that copy. A log that isn't all
 there, or has a session file that can't be used, sends no workouts from the second look in a row, whatever is wrong at each, and Cain is told once until it reads
-whole again. The list goes all the same; only the first one after a restart waits one look for the log. Minutes outside 0 to 300 are left out, and Cain is told how many. All that is said above of the calendar's sending, its
+whole again, over a restart too. The list goes all the same; only the first one after a restart waits one look for the log. Minutes outside 0 to 300 are left out, and Cain is told how many, once for each such session. All that is said above of the calendar's sending, its
 alarm and a removed device holds here too, with three differences: the note is `/data/link/life-for.json`, the alarm is
 `sitelist` (`/opt/cain/notice.sh clear sitelist`), and a late update is told after 20 minutes, not 10, and only while the
 calendar's alarm isn't already up, so a site that is down is one message. (surface/README.md, His open things.)
