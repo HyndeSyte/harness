@@ -849,15 +849,30 @@ def test_a_number_after_a_higher_one_has_no_known_month(text, found, also):
     "Pottery meets November 5, 12 and 19, 9 AM to noon.", "Pottery meets Thursday the 5th, Thursday the 12th and Thursday the 19th.",
     "Pottery meets Nov 5 (Thursday), Nov 12 (Thursday) and Nov 19 (Thursday).", "Pottery meets November 5; November 12; November 19.",
     "Pottery meets November 5 (3-4 PM), November 12 (3-4 PM) and November 19 (3-4 PM).", "Bring a smock to pottery on November 5, 12, and 19!",
-    "In November, pottery meets on the 5th, 12th and 19th at 3 PM.", "Pottery for grades 3-5 meets Thursdays, November 5, 12 & 19, 2026."]), (False, [
+    "In November, pottery meets on the 5th, 12th and 19th at 3 PM.", "Pottery for grades 3-5 meets Thursdays, November 5, 12 & 19, 2026.",
+    "Pottery meets Nov 5, 12 and Dec 3 at 10 AM.", "Pottery meets Nov 5, 12, and Dec 3 at 10 AM.", "Pottery meets November 5, 12, 19, December 3 and 10.",
+    "Pottery meets November 5, 12 and 19, December 3, and December 10.", "Pottery meets at 10 AM on November 5, 12 and December 3.",
+    "Pottery meets Nov 5, 12 and Dec 3 in Room 4, 9 AM to noon."]), (False, [
+    *(f"Pottery is on November 5 and 12{x}." for x in (", and December 3 at 5 PM", " and December 3 at 5 PM", ", December 3 at 5 PM", ", and December 3 in Room 6",
+        ", and December 3 with the parents", ", and December 3 and 10 at 5 PM", ", 19 at 5 PM")),
+    "Pottery is on November 5, and December 3 at 5 PM.", "Pottery is on November 5, 12; December 3 at 5 PM.", "Pottery is on November 5, 12 and December 3 the parents come.",
+    "Pottery is at 5 PM on November 5, and December 3 and 10.",
     "Pottery is on November 5, 12 and November 19 the parents come.", "Pottery is on November 5, 12 and 19 through December.",
     "Pottery is on November 5 and 12 in Room 4 and 19 at 5 PM.", "Pottery is on November 5, 12 and 19, the show at 5 PM and doors at 4 PM.",
     "Pottery is between November 5 and November 19.", "November 5 and 12 are pottery, November 19 the party.", "Pottery is on November 5 and 12, and 19 at 5 PM.",
     "Pottery is on November 5, 12, and 19 is the party.", "Pottery is on November 5, 12 (Friday) and 19.", "Pottery is on November 5, 12 and 19, 2027.",
     "Pottery is on November 5, 12 and 19 for 12 children."])])
 def test_only_a_list_whose_whole_shape_is_known_is_plain(plain, texts):
-    found = [SimpleNamespace(day=date.fromisoformat(d)) for d in NOV.values()]
+    found = [SimpleNamespace(day=date.fromisoformat(d)) for d in EIGHT]
     assert [x for x in texts if school_dates._listed(x, datetime(2026, 10, 20, 8), found)[1] != plain] == []
+
+
+@pytest.mark.parametrize("text, buttons", [("Pottery is on November 5 and 12, and December 3 at 5 PM.", ["Apply", "Leave it"]),
+                                           ("Pottery is on Nov 5, 12 and Dec 3 at 10 AM.", [])])
+def test_a_day_in_another_month_that_stands_apart_from_its_list_asks(s, text, buttons):
+    days = (NOV[5], NOV[12], "2026-12-03")
+    [(said, got)] = listing(s, text, *(item("Pottery", d) for d in days))
+    assert got == buttons and family(s) == [] and all(school_dates._day(d) in said for d in days)
 
 
 def test_a_word_for_moved_anywhere_in_the_email_makes_one_card_and_the_line_that_says_so(s):

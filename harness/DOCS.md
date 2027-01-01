@@ -1655,7 +1655,8 @@ want either of these on.
 first reader found each of them as a date and the second calls each a class, and the sentence is a plain list. Between two
 days it has only commas, "and", a weekday that fits, a time, a room or a grade, and it gives one time for all the days,
 start and end, or none. Anything else makes one card for the sentence, not one for each day: other words between two days, a
-day the first reader missed, a day given twice, a list that starts over ("5 and 12, and on the 19th"), a second time, or a number
+day the first reader missed, a day given twice, a list that starts over ("5 and 12, and on the 19th"), a day
+that stands apart with its own time, place or words, in any month ("5 and 12, and December 3 at 5 PM"), a second time, or a number
 that could be a day, also a count ("for 12 children"). A number after a higher one has no
 known month, so "December 17, 31 and 7" asks and says "the 7". The card names every day the sentence gives, and so does the
 line, with a day that has gone by (before the day the email was sent). If all the days the first reader found are already on

@@ -566,7 +566,7 @@ def _listed(text: str, sent: datetime, found) -> tuple[list, bool]:
     plain = "".join(plain)
     spans = [h.span() for h in dates] + [h.span() for h in re.finditer(r"(?<!\d)20\d\d-\d\d-\d\d(?!\d)", text)]
     more = [h for h in _BARE.finditer(plain) if 0 < int(h[1]) < 32 and not any(a < h.end() and h.start() < b for a, b in spans)]
-    day_first, last, sure, ands, rooms, begin = any(h[4] for h in dates), None, True, False, False, 0
+    day_first, last, sure, ands, rooms, begin, gaps = any(h[4] for h in dates), None, True, False, False, 0, []
     for h in sorted(dates + more, key=lambda x: x.start()):     # last: the day before, where it ends, its number, if it's a full date
         full, week = h in dates, re.search(rf"(?i)\b({_WEEKDAY}),? (?:the )?$", plain[:h.start()])
         start, named = (week.start() if week else h.start()), [week and week[1]] + ([h[1]] if full else [])
@@ -593,6 +593,7 @@ def _listed(text: str, sent: datetime, found) -> tuple[list, bool]:
         sure = (sure and (day in days or day is not None and day < first) and day not in {x[2] for x in out}
                 and all(x[:3].title() == f"{day:%a}" for x in [*named, after and after[1]] if x)
                 and (not last or bool(on) and not (on[2] or same and (on[1] and ands or full and not last[3] and not day_first))))
+        gaps += [on] if on else []
         ands, rooms = bool(on and same and (on[1] or ands)), rooms or bool(last and re.search(r"(?i)\w", re.sub(
             _JOIN, "", text[last[1]:start])))
         (out if full or on or h[2] or day else loose).append((
@@ -603,6 +604,14 @@ def _listed(text: str, sent: datetime, found) -> tuple[list, bool]:
         out += loose
     out.sort(key=lambda x: x[:2])
     if not (sure and out):
+        return out, False
+    # A part that stands apart has what goes with it for itself, in any month: after the list's "and" ("5 and 12, and December 3
+    # at 5 PM"), by a comma the others don't have, or by a semicolon. So may the last day when it's in another month.
+    apart = (any(g[1] for g in gaps[:-1]) or len({";" in g[0] for g in gaps}) > 1
+             or any(g[1] and "," in g[0] and not (i and "," in gaps[i - 1][0]) for i, g in enumerate(gaps)))
+    after = re.sub(r"(?<!\d)20\d\d(?!\d)", "", text[last[1]:])
+    if apart and (times or rooms or re.search(r"\w", after)) or (
+            len({x[2].month for x in out}) > 1 and re.match(r"\s*\w", plain[last[1]:])):
         return out, False
     # A time is for all only before or after the whole list, or the same by each day.
     by, n = [sum(x[0] < a for x in out) for a, _ in times], len(out)
