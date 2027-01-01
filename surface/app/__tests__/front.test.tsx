@@ -138,9 +138,9 @@ test("a list of them: only a line that stood in view, with nothing over it, not 
   expect(await seen()).toEqual(["0"]);
   from = 3;
   expect(await seen()).toEqual(["0", "3", "4"]);
-  // Clear at one look only, which asks at nine points, it was passing.
+  // Clear at one look only, which asks at twelve points, it was passing.
   let asked = 0;
-  g.mockOver = (e) => row(e) === 2 && asked++ >= 9;
+  g.mockOver = (e) => row(e) === 2 && asked++ >= 12;
   from = 2;
   expect(await seen()).toEqual(["0", "3", "4"]);
 });
@@ -153,8 +153,8 @@ test("a thing's own page and its sheet say an older one he hasn't seen, under th
 });
 
 // Where things lie, in points from the top of the window. The page scrolls from there down to `end`, under a top bar that ends at `bar`.
-// The refusal's name starts at `top`, with its words right under it.
-const LIE = { top: 100, name: 25, words: 42, bar: 52, end: 700 };
+// The refusal's name starts at `top`, with its words right under it. `over`: where a bar of 20 lies over the page.
+const LIE = { top: 100, name: 25, words: 42, bar: 52, end: 700, over: NaN };
 let lie = LIE;
 beforeEach(() => void (lie = LIE));
 const lay = (over: Partial<typeof LIE> = {}) => {
@@ -169,7 +169,7 @@ const lay = (over: Partial<typeof LIE> = {}) => {
   });
   jest.spyOn(document, "elementFromPoint").mockImplementation((_x, y) => {
     const from = y - lie.top;
-    return y < lie.bar || y >= lie.end ? document.body : from < 0 || from >= lie.name + lie.words ? scrolls : from < lie.name ? w.previousElementSibling : w;
+    return y < lie.bar || y >= lie.end || (y >= lie.over && y < lie.over + 20) ? document.body : from < 0 || from >= lie.name + lie.words ? scrolls : from < lie.name ? w.previousElementSibling : w;
   });
 };
 test("with its name under the top bar it isn't seen, though the words are clear: it is with both", async () => {
@@ -194,21 +194,21 @@ test("nor with its last line cut off at the bottom", async () => {
   lay({ top: 633 });
   expect(await seen()).toEqual(["1"]);
 });
-test("one taller than the room there is counts once it fills most of that, not before", async () => {
+test("nor with a bar over one line in the middle, clear as its top, middle and bottom are", async () => {
   await at("/taps", [no("1", other!)]);
-  lay({ top: 200, name: 50, words: 900 }); // 500 of the 648 free
+  lay({ name: 25, words: 125, over: 200 }); // from 100 to 250: the bar lies from 200 to 220
   expect(await seen()).toEqual([]);
-  lay({ top: 100 }); // 600 of the 648
+  lay({ over: NaN });
   expect(await seen()).toEqual(["1"]);
 });
-test("nor one that would fit, were it not for what lies over it, though it fills all that is left", async () => {
+test("one taller than the room there is never counts, wherever it is scrolled to, and is still said", async () => {
   await at("/taps", [no("1", other!)]);
-  lay({ top: 60, name: 50, words: 590, bar: 400 });
-  expect(await seen()).toEqual([]);
-  lay({ bar: 52 });
-  expect(await seen()).toEqual(["1"]);
-});
-test("zoomed in with two fingers it counts only inside the part he sees, one taller than the room too", async () => {
+  for (const top of [200, 100, 52, 0, -100, -200, -250, -300]) { // 950 tall, in the 648 from 52 to 700
+    lay({ top, name: 50, words: 900 });
+    expect([top, await seen(), screen.getByTestId("tap-0").textContent]).toEqual([top, [], expect.stringContaining("It changed since")]);
+  }
+}, 20_000);
+test("zoomed in with two fingers it counts only inside the part he sees", async () => {
   await at("/taps", [no("1", other!)]);
   const see = (o: object) => Object.defineProperty(window, "visualViewport", { configurable: true, value: { offsetLeft: 0, offsetTop: 0, width: 375, height: 700, ...o } });
   try {
@@ -217,9 +217,6 @@ test("zoomed in with two fingers it counts only inside the part he sees, one tal
       see(part);
       expect([part, await seen()]).toEqual([part, []]);
     }
-    lay({ top: 100, name: 50, words: 900 }); // 600 of the 648 free, of which he sees half
-    see({ height: 350 });
-    expect(await seen()).toEqual([]);
     see({});
     expect(await seen()).toEqual(["1"]);
   } finally {

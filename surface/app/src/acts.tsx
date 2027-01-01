@@ -56,30 +56,18 @@ const quiet = () => undefined; // a try that failed: what it was for is still ke
 export const ACTS_OFF: Acts = { on: false, all: NONE, now: 0, today: "", fail: null, trouble: FINE, held: () => true, short: () => true, shut: () => true, went: () => false, drew: () => undefined, tap: async () => "waits", undo: async () => false };
 export const ActsContext = createContext<Acts>(ACTS_OFF);
 export const useActs = (): Acts => useContext(ActsContext);
-const LOOK_MS = 250, MOST = 0.875, STEP = 2;
-/** Whether all of `el` stands clear in the window: near each edge and in its middle, what he'd touch there is its own. So nothing lies
- *  over it, a page's top bar neither, and nothing cuts it off. One taller than the room it scrolls in never fits: it has to fill most
- *  of what is free of that room, from the first point of it that shows to the last. Zoomed in with two fingers he sees only a part
- *  of the window: the box, or that free room, has to lie inside it. */
+const LOOK_MS = 250, STEP = 2;
+/** Whether all of `el` stands clear in the window: all the way down, at its left, center and right, what he'd touch there is its own.
+ *  So nothing lies over it, a page's top bar neither, and nothing cuts it off. One taller than the room it has never does, so it
+ *  keeps being said. Zoomed in with two fingers he sees only a part of the window: the box has to lie inside it. */
 function isClear(el: Element): boolean {
   const { left, right, top, bottom } = el.getBoundingClientRect(), mid = (left + right) / 2;
-  const own = (y: number) => [left + 1, mid, right - 1].every((x) => el.contains(document.elementFromPoint(x, y)));
-  const part = window.visualViewport;
-  const sees = (from: number, to: number) => !part || (Math.min(left - part.offsetLeft, from - part.offsetTop) >= -1 && Math.max(right - part.offsetLeft - part.width, to - part.offsetTop - part.height) <= 1);
-  if ([top + 1, (top + bottom) / 2, bottom - 1].every(own)) return sees(top, bottom);
-  let room = el.parentElement;
-  while (room && !(room.scrollHeight > room.clientHeight && /auto|scroll/.test(getComputedStyle(room).overflowY))) room = room.parentElement;
-  const box = (room ??= document.documentElement).getBoundingClientRect(), from = Math.max(0, box.top), to = Math.min(window.innerHeight, box.bottom);
-  if (bottom - top <= (to - from) / 2) return false; // it would fit: with less than half of the room free, something lies over it
-  let first = NaN, last = NaN, mine = 0;
-  for (let y = from + 1; y < to; y += STEP) {
-    if (!room.contains(document.elementFromPoint(mid, y))) continue;
-    if (Number.isNaN(first)) first = y;
-    last = y;
-    if (own(y)) mine += STEP;
+  for (let y = top + 1; ; y = Math.min(y + STEP, bottom - 1)) {
+    if (![left + 1, mid, right - 1].every((x) => el.contains(document.elementFromPoint(x, y)))) return false;
+    if (y >= bottom - 1) break;
   }
-  const free = last - first + STEP;
-  return free >= (to - from) / 2 && bottom - top > free && mine >= MOST * free && sees(first, last);
+  const part = window.visualViewport;
+  return !part || (Math.min(left - part.offsetLeft, top - part.offsetTop) >= -1 && Math.max(right - part.offsetLeft - part.width, bottom - part.offsetTop - part.height) <= 1);
 }
 /** For what says how `r` stands: give what is returned to the one box that holds its name and the words, as its ref. A refusal counts
  *  as seen only when the whole of that, the name and the words together, stood clear before him at two looks in a row: on the page in
