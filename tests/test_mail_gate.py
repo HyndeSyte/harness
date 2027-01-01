@@ -369,14 +369,16 @@ def test_the_childrens_names_are_never_shown_or_logged(s, caplog):
     assert "Wren" not in str(told(s)) and "Wren" not in caplog.text and "Otis" not in caplog.text
 
 
-def test_a_childs_name_in_the_subject_of_mail_that_is_only_logged_never_reaches_the_log(s, caplog):
+def test_a_childs_name_in_the_subject_of_mail_kept_here_never_reaches_the_log(s, caplog):
     caplog.set_level("DEBUG")
-    arrives(s, "Wren and the picnic", "Dear Room 4 families,\nThe picnic is next Friday.", hello="")   # no day code can place: logged
+    arrives(s, "Wren and the picnic", "Dear Room 4 families,\nThe picnic is next Friday.", hello="")   # 0.29.23: a day in words, said
     arrives(s, "Otis at the nurse", "Dear Room 4 families,\nThe nurse will call on Nov 9.", hello="")
-    assert [x.split(":</b>")[0] for x, _ in kept(s)] == ["<b>" + school_dates._WHY["named"]]
+    [(said, _)] = told(s)
+    assert kept(s) == [] and f"<b>{school_dates._WHY['named']}:</b> Wren and the picnic\n" in said and "Otis" not in said
+    tick(s, hours=24)
     [(said, _)] = told(s)                                           # 0.29.22: a private one is said to him, as before
     assert said.startswith(f"<b>{school_dates._WHY['private']}:</b> Otis at the nurse\n") and "Wren" not in said
-    assert "Wren" not in caplog.text and "Otis" not in caplog.text and "(subject withheld)" in caplog.text
+    assert "Wren" not in caplog.text and "Otis" not in caplog.text
 
 
 OFF = "Unfortunately the winter concert is cancelled this year. Bring a smile. {} is still {:%b} {}."
@@ -399,11 +401,11 @@ def test_a_days_lines_come_as_one_message_but_one_for_today_or_tomorrow_at_once(
     assert "It writes Tue Nov 10." in said and "It writes Thu Nov 12." in said and "None of this" not in said
 
 
-def test_a_days_lines_that_are_only_logged_are_logged_at_once_and_never_said(s):
-    for subject, text in (("Hats", "Can we talk next Friday?"), ("Rain", "Can we talk next Monday?")):     # no day code can place
+def test_a_days_lines_in_words_code_cant_place_are_said_not_only_logged(s):
+    for subject, text in (("Hats", "Can we talk next Friday?"), ("Rain", "Can we talk next Monday?")):     # 0.29.23: said, not logged
         arrives(s, subject, text, hello="Hi Dana,")
-        [(said, _)] = kept(s)
-        assert f":</b> {subject}\n" in said and told(s) == []
+        [(said, _)] = told(s)
+        assert f"<b>{school_dates._WHY['one']}:</b> {subject}\n" in said and kept(s) == []
     tick(s, hours=24)
     assert told_or_kept(s) == []
 
