@@ -71,14 +71,16 @@ export function listOf(text: string, key: Uint8Array, made: string): Life | stri
   return { v: LIFE_V, made, tz: f.tz, things, duties: f.duties ?? [], more: f.more ?? 0 } as Life;
 }
 
+// fault: it can't be used. odd: the session files whose minutes are left out.
+export interface MovesSaid { fault: boolean; odd: string[] }
 export interface LifeDeps extends SenderDeps {
   read: () => Uint8Array | string;    // readLife
   keep: () => Uint8Array | null;      // the Pi-only key `k` is made with
-  moves?: (tz: string, odd: (n: number) => void) => Moves | string | null; // moves.ts: his workouts, why they can't be read, or null with no log
+  moves?: (tz: string, odd: (files: string[]) => void) => Moves | string | null; // moves.ts: his workouts, why they can't be read, or null with no log
   had?: () => boolean;                // whether the site ever took a list with them in it
   mark?: () => void;                  // it did
-  odd?: () => number;                 // how many durations left out Cain was told of
-  saveOdd?: (n: number) => void;
+  said?: () => MovesSaid;             // what Cain was told of that log
+  saveSaid?: (s: MovesSaid) => void;
   tell?: (line: string) => void;      // to Cain, who writes the file
 }
 
@@ -94,6 +96,8 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   private moved = false;  // they changed since the last list made
   private gaps = 0;       // looks in a row at which the log couldn't be used, whatever the reason
   private wait = false;   // the first list of this run waits for one more look at it
+  private toldOf: MovesSaid | null = null; // what Cain was told of the log, this run's own copy
+  private unnoted = false; // it couldn't be written down
   constructor(d: LifeDeps) {
     super(d, PAGE);
     // While the file can't be used, nothing that goes up ends the alarm.
@@ -139,40 +143,50 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   // Whether they changed since the last look. Trouble with the log is never trouble with the list: at the second look in a row
   // the site is sent none, so it says its history isn't there, and Cain is told, once until the log is read whole again.
   private workouts(text: string): boolean {
-    let got: Moves | string | null | undefined, tz: string, odd = 0;
+    let got: Moves | string | null | undefined, tz: string, odd: string[] = [];
     this.wait = false;
     try { tz = (JSON.parse(text) as { tz: string }).tz; new Intl.DateTimeFormat("en", { timeZone: tz }); } catch { return false; } // the list's own fault, said below
     const had = this.noted();
-    try { got = this.d.moves?.(tz, (n) => (odd = n)); } catch { got = "an error of its own"; }
+    try { got = this.d.moves?.(tz, (files) => (odd = files)); } catch { got = "an error of its own"; }
     // No log is no fault until they were once sent: then its folder is gone, or the copy is being changed.
     if (got === null && had) got = "its folder is missing";
     if (typeof got === "string") {
       // After a restart nothing read before stands in for it: the site keeps what it holds for that one look.
       if (++this.gaps === 1) this.wait = had && !this.text;
-      if (this.gaps !== 2) return false;
-      this.log(`the record's training log isn't sent: ${got}`);
-      this.d.tell?.(`His site shows no workout history: the training log in the record (${MOVES_DIR}) can't be used (${got}). ${RIGHT}`);
-      got = null;
-    } else {
-      this.gaps = 0;
-      if (got) this.oddMinutes(odd);
-    }
-    const at = got ? JSON.stringify(got) : "";
-    if (at === this.movesAt) return false;
+      if (this.gaps < 2) return false;
+      if (this.gaps === 2) this.log(`the record's training log isn't sent: ${got}`);
+    } else this.gaps = 0;
+    // The history is changed first: no trouble with telling may leave an old one up.
+    const moves = typeof got === "string" ? null : (got ?? null), at = moves ? JSON.stringify(moves) : "", changed = at !== this.movesAt;
     this.movesAt = at;
-    this.moves = got ?? null;
+    this.moves = moves;
+    if (this.unnoted) this.noteTold({});
+    const said = (this.toldOf ??= this.d.said?.() ?? { fault: false, odd: [] });
+    if (typeof got === "string") {
+      if (!said.fault) this.noteTold({ fault: true }, `His site shows no workout history: the training log in the record (${MOVES_DIR}) can't be used (${got}). ${RIGHT}`);
+    } else {
+      if (said.fault) this.noteTold({ fault: false });
+      if (moves) this.oddMinutes(odd, said.odd);
+    }
+    return changed;
+  }
+  // Told first and noted after, so a line that didn't go is owed at the next look. One that went is not said again this run,
+  // noted or not. A note that couldn't be written is tried again each look.
+  private noteTold(what: Partial<MovesSaid>, line?: string): boolean {
+    try { if (line) this.d.tell?.(line); } catch { return false; }
+    this.toldOf = { ...this.toldOf!, ...what };
+    try { this.d.saveSaid?.(this.toldOf); this.unnoted = false; } catch {
+      if (!this.unnoted) this.log("what Cain was told of the training log couldn't be noted: after a restart he may be told again");
+      this.unnoted = true;
+    }
     return true;
   }
-  // An old one may never be put right, so it is said once for each number of them, over a restart too.
-  private oddMinutes(n: number): void {
-    try {
-      const told = this.d.odd?.() ?? 0;
-      if (n === told) return;
-      this.d.saveOdd?.(n);
-      if (n < told) return;
+  // An old one may never be put right, so each file is said once, over a restart too. One put right is forgotten without a word.
+  private oddMinutes(odd: string[], told: string[]): void {
+    const n = odd.length;
+    if (odd.every((f) => told.includes(f))) return void (n < told.length && this.noteTold({ odd }));
+    if (this.noteTold({ odd }, `On his site ${n} of his workouts ${n === 1 ? "has" : "have"} no minutes: in the training log in the record (${MOVES_DIR}) "Duration (min)" isn't between 0 and 300 there. The rest of the history is right.`))
       this.log(`minutes left out of ${n} in the training log: not between 0 and 300`);
-      this.d.tell?.(`On his site ${n} of his workouts ${n === 1 ? "has" : "have"} no minutes: in the training log in the record (${MOVES_DIR}) "Duration (min)" isn't between 0 and 300 there. The rest of the history is right.`);
-    } catch { /* not noted, so not said: at the next look */ }
   }
   // It can be used: the next fault is a new one.
   private well(): void {
