@@ -12,7 +12,7 @@ import { asSent, keyOf, listOf } from "../rootfs/opt/cain/link/life";
 import { SiteAnswers, SiteStore, siteWhy, TAP_NOT_SENDER } from "../rootfs/opt/cain/link/site";
 import { cycle } from "../rootfs/opt/cain/record/main";
 import { stamped } from "../rootfs/opt/cain/record/marks";
-import { takenName } from "../rootfs/opt/cain/record/site";
+import { siteDir, takenName } from "../rootfs/opt/cain/record/site";
 import { ACT_SAID, ACT_TEXT, type ActOn, signAct, type SignedAct, UNDO_DAYS } from "../rootfs/opt/cain/surface/shared/act";
 import { DEVICE_LAPSE_MS, deviceIdOf, signWithDevice } from "../rootfs/opt/cain/surface/shared/answer";
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
@@ -45,6 +45,7 @@ async function home(things: { id: string }[] = THINGS) {
   cycle(r.cfg);
   const dir = mkdtempSync(join(tmpdir(), "cain-act-"));
   made.push(r.root, dir);
+  const box = siteDir(r.cfg.queue);                   // not there until the first tap
   const h = {
     now: T0.getTime(), logs: [] as string[], relays: [] as string[], lists: 0, posts: 0, entries: [] as { seq: number; received: string; body: unknown }[],
     keeper: true, hide: false, deaf: false, seq: 1_700_000_000_000,
@@ -53,7 +54,7 @@ async function home(things: { id: string }[] = THINGS) {
   };
   const store = new SiteStore(dir), file = () => readFileSync(join(r.cfg.dir, F), "utf8");
   const start = () => {
-    const acts = new SiteActs({ dir, queue: r.cfg.queue, outcomes: r.cfg.outcomes, read: () => (h.hide ? null : file()), keep: () => store.key(), now: () => h.now,
+    const acts = new SiteActs({ dir, queue: box, outcomes: r.cfg.outcomes, read: () => (h.hide ? null : file()), keep: () => store.key(), now: () => h.now,
       sleep: async () => { h.slept++; const p = h.pause; h.pause = () => {}; p(); r.at(new Date(h.now)); if (h.keeper && queued().length) cycle(r.cfg); },
       tell: (l) => { if (h.deaf) throw new Error("home stops here"); h.relays.push(l); }, sent: () => { h.lists++; }, log: (l) => h.logs.push(l) });
     return new SiteAnswers({
@@ -78,7 +79,7 @@ async function home(things: { id: string }[] = THINGS) {
     store.saveDevices([...store.devices(), { id: d.id, label: "Safari on iPhone", device_key: d.b64, passkey: { id: "cred", key: "spki" }, count: 0, added: h.now, last_used: h.now } as any]);
     return d;
   };
-  const queued = () => readdirSync(r.cfg.queue).filter((n) => n.endsWith(".json"));
+  const queued = () => (existsSync(box) ? readdirSync(box).filter((n) => n.endsWith(".json")) : []);
   // The thing as his page has it now.
   const seen = (id: string) => {
     const key = store.key()!, l = listOf(file(), key, momentOf(h.now));
@@ -104,12 +105,15 @@ async function home(things: { id: string }[] = THINGS) {
   const said = (n: string) => { const a = store.site().answers.find((x) => x.nonce === n); return a ? (a.why ?? a.state) : null; };
   const tap = async (d: Dev, on: ActOn, id: string) => { const act = await sign(d, on, id), n = await send(d, act); await tick(); return { act, n, said: said(n) }; };
   const thing = (id: string) => JSON.parse(file()).things.find((x: { id: string }) => x.id === id);
-  // Cain changes the record himself, through the same keeper.
+  // Cain changes the record himself, through the same keeper, with any tap still on its way there.
   const cain = (ops: unknown[]) => {
     writeFileSync(join(r.cfg.queue, "a-cain.json"), JSON.stringify({ id: `c-${randomBytes(4).toString("hex")}`, from: "cain", kind: "change", summary: "a change", ops }));
+    const on = existsSync(box), away = `${box}-away`;
+    if (on) renameSync(box, away);
     r.at(new Date(h.now)); cycle(r.cfg);
+    if (on) { rmSync(box, { recursive: true }); renameSync(away, box); }
   };
-  return { r, h, store, dir, pin, seen, opened, sign, send, tick, said, tap, thing, cain, queued, restart: () => { site = start(); },
+  return { r, h, store, dir, box, pin, seen, opened, sign, send, tick, said, tap, thing, cain, queued, restart: () => { site = start(); },
     text: (p: string) => readFileSync(join(r.cfg.dir, p), "utf8") };
 }
 type Home = Awaited<ReturnType<typeof home>>;
@@ -377,7 +381,7 @@ describe("its device goes while the tap is with the keeper", () => {
   const remove = (t: Home, d: Dev) => t.store.saveDevices(t.store.devices().filter((x) => x.id !== d.id));
   const lapse = (t: Home, d: Dev) => t.store.saveDevices(t.store.devices().map((x) => (x.id === d.id ? { ...x, last_used: t.h.now - DEVICE_LAPSE_MS - 1 } : x)));
   // The keeper's claim alone, as record/main.ts makes it: it has read nothing yet.
-  const claim = (t: Home) => { const f = join(t.r.cfg.queue, t.queued()[0]); renameSync(f, takenName(f)); };
+  const claim = (t: Home) => { const f = join(t.box, t.queued()[0]); renameSync(f, takenName(f)); };
   const again = async (t: Home) => { t.h.now += 6 * MIN; await t.tick(); };
   for (const [name, off, word] of [["removed", remove, "Not applied"], ["lapsed", lapse, "Too late"]] as const) {
     test(`${name}, not claimed: it is taken back and said, and the keeper finds nothing`, async () => {
@@ -434,12 +438,11 @@ describe("its device goes while the tap is with the keeper", () => {
     t.h.pause = () => { claim(t); remove(t, d); };
     await t.tick();
     const id = `site-${act.t.nonce}-1`, f = t.queued()[0];
-    rmSync(join(t.r.cfg.queue, f));
-    // Out of the queue, with a word that can't be read whole: not said as refused, and the keeper is asked for it again.
+    rmSync(join(t.box, f));
+    // Out of the queue, with a word that can't be read whole: not said as refused, and not filed again.
     writeFileSync(join(t.r.cfg.outcomes, `${id}.json`), '{"id":"site-');
     await again(t);
-    expect([t.said(n), t.queued()]).toEqual([null, [`${id}.json`]]);
-    rmSync(join(t.r.cfg.queue, `${id}.json`));
+    expect([t.said(n), t.queued()]).toEqual([null, []]);
     writeFileSync(join(t.r.cfg.outcomes, `${id}.json`), JSON.stringify({ id, state: "conflict", why: "moved" }));
     await again(t);
     expect([t.said(n), t.queued(), t.thing("P11"), t.h.relays]).toEqual(["Not applied", [], a0, []]);
@@ -447,7 +450,7 @@ describe("its device goes while the tap is with the keeper", () => {
   test("none of the choices, and the device goes while it is checked: Cain hears nothing", async () => {
     const t = await home(), d = await t.pin(), lines: string[] = [], text = t.text(F);
     let his = true;
-    const acts = new SiteActs({ dir: t.dir, queue: t.r.cfg.queue, outcomes: t.r.cfg.outcomes, read: () => { his = false; return text; }, keep: () => t.store.key(),
+    const acts = new SiteActs({ dir: t.dir, queue: t.box, outcomes: t.r.cfg.outcomes, read: () => { his = false; return text; }, keep: () => t.store.key(),
       now: () => t.h.now, sleep: async () => {}, tell: (l) => lines.push(l), sent: () => {}, log: () => {} });
     expect(await acts.take((await t.sign(d, { act: "pick", pick: "none" }, "N7")).t, t.h.now, () => his, {} as any)).toEqual({ gone: true });
     expect([lines, t.queued()]).toEqual([[], []]);
@@ -457,7 +460,7 @@ describe("its device goes while the tap is with the keeper", () => {
 // What goes wrong between the change and his being told of it.
 describe("no word is lost, and none is said that isn't so", () => {
   const again = async (t: Home) => { t.h.now += 6 * MIN; await t.tick(); };
-  const claim = (t: Home) => { const f = join(t.r.cfg.queue, t.queued()[0]); renameSync(f, takenName(f)); };
+  const claim = (t: Home) => { const f = join(t.box, t.queued()[0]); renameSync(f, takenName(f)); };
   test("the keeper's word is damaged: it is asked for again, nothing is done twice, and undo works", async () => {
     const t = await home(), d = await t.pin(), was = t.thing("P11");
     t.h.keeper = false;
@@ -472,13 +475,13 @@ describe("no word is lost, and none is said that isn't so", () => {
     expect((await t.tap(d, { act: "undo", undoes: a.act.t.nonce }, "P11")).said).toBe("applied");
     expect(t.thing("P11")).toEqual(was);
   }, 60_000);
-  for (const [name, half] of [["damaged", '{"id":"site-'], ["gone", null]] as const)
+  for (const [name, half] of [["damaged", () => '{"id":"site-'], ["gone", null], ["one this App doesn't know", (id: string) => JSON.stringify({ id, state: "held" })]] as const)
     test(`its word is ${name} and stays so for a day: he is told home can't tell, and Cain to look, once`, async () => {
       const t = await home(), d = await t.pin();
       t.h.keeper = false;
       const a = await t.tap(d, { act: "done" }, "P11"), id = t.queued()[0];
       claim(t);
-      if (half) writeFileSync(join(t.r.cfg.outcomes, id), half);
+      if (half) writeFileSync(join(t.r.cfg.outcomes, id), half(id.slice(0, -5)));
       await again(t);
       expect([t.said(a.n), t.h.relays]).toEqual([null, []]);
       t.h.now += ACT_KEEP_MS;
@@ -564,7 +567,7 @@ describe("no word is lost, and none is said that isn't so", () => {
     const t = await home(), d = await t.pin();
     t.h.keeper = false;
     const a = await t.tap(d, { act: "done" }, "P11");
-    rmSync(join(t.r.cfg.queue, t.queued()[0]));
+    rmSync(join(t.box, t.queued()[0]));
     t.h.now += ACT_KEEP_MS;
     await t.tick();
     expect([t.said(a.n), t.h.relays.length]).toEqual([ACT_SAID.lost, 1]);
@@ -633,7 +636,8 @@ describe("no word is lost, and none is said that isn't so", () => {
     expect(["P11", "L001", "N7"].map((id) => t.thing(id).end)).toEqual(["gone", "gone", "gone"]);
   }, 60_000);
   test("what a stop left half filed is cleared at the start, and nothing else is", async () => {
-    const t = await home(), q = t.r.cfg.queue, mine = `.site-${"0a".repeat(8)}`;
+    const t = await home(), q = t.box, mine = `.site-${"0a".repeat(8)}`;
+    fs.mkdirSync(q, { recursive: true });
     for (const n of [mine, ".site-note", "other.txt"]) writeFileSync(join(q, n), "{");
     t.restart();
     expect([mine, ".site-note", "other.txt"].map((n) => existsSync(join(q, n)))).toEqual([false, true, true]);
@@ -692,10 +696,32 @@ describe("a damaged file is not an empty one: what it held is looked for in what
     expect((await t.tap(d, { act: "undo", undoes: a.act.t.nonce }, "P11")).said).toBe("applied");
     expect(t.thing("P11")).toEqual(was);
   }, 60_000);
+  test("a stop with half of that noted, the queue past it: it is found again and ends", async () => {
+    const t = await home(), d = await t.pin();
+    t.h.hide = true;
+    const a = await t.tap(d, { act: "done" }, "P11"), s = t.store.state();
+    expect([t.h.entries.length, Object.keys(s.posting!).length, Object.keys(s.stuck!).length]).toEqual([0, 1, 1]);
+    t.store.saveState({ ...s, stuck: {} });
+    t.restart();
+    t.h.hide = false;
+    await t.tick(); await again(t);
+    expect([t.said(a.n), t.thing("P11").end]).toEqual(["applied", "done"]);
+    expect([t.store.state().posting, t.store.state().stuck]).toEqual([{}, {}]);
+  }, 60_000);
+  for (const [where, on] of [["the queue", "-3.json"], ["the claimed ones", "-2.taken.json"], ["the answers", "-1.json"]])
+    test(`a new tap, and ${where} can't be looked at for a moment: nothing is made up of it, and it goes in once`, async () => {
+      const t = await home(), d = await t.pin();
+      errs("lstatSync", (p) => p.endsWith(on) && (where !== "the answers" || p.startsWith(t.r.cfg.outcomes)));
+      const a = await t.tap(d, { act: "done" }, "P11");
+      expect([a.said, existsSync(join(t.dir, "acts.json"))]).toEqual([null, false]);
+      mended();
+      await again(t);
+      expect([t.said(a.n), t.thing("P11").end, t.text(P).split("his tap on his site").length]).toEqual(["applied", "done", 2]);
+    }, 60_000);
   for (const where of ["queued", "claimed", "answered"]) test(`what his taps changed, with one ${where}: its end is the keeper's word`, async () => {
     const t = await home(), d = await t.pin();
     t.h.keeper = false;
-    const a = await t.tap(d, { act: "done" }, "P11"), f = join(t.r.cfg.queue, t.queued()[0]);
+    const a = await t.tap(d, { act: "done" }, "P11"), f = join(t.box, t.queued()[0]);
     if (where === "claimed") renameSync(f, takenName(f));
     if (where === "answered") cycle(t.r.cfg);
     spoil(t, "acts.json");
@@ -710,7 +736,7 @@ describe("a damaged file is not an empty one: what it held is looked for in what
   test("filed twice and answered, its device then removed: the second is taken back, and the answer stands", async () => {
     const t = await home(), d = await t.pin();
     t.h.keeper = false;
-    const a = await t.tap(d, { act: "done" }, "P11"), f = join(t.r.cfg.queue, t.queued()[0]), body = readFileSync(f);
+    const a = await t.tap(d, { act: "done" }, "P11"), f = join(t.box, t.queued()[0]), body = readFileSync(f);
     cycle(t.r.cfg);
     writeFileSync(f, body);
     t.store.saveDevices([]);
@@ -721,7 +747,7 @@ describe("a damaged file is not an empty one: what it held is looked for in what
   test("a line Cain has isn't told again while its going can't be saved", async () => {
     const t = await home(), d = await t.pin();
     t.h.keeper = false;
-    t.h.pause = () => { const f = join(t.r.cfg.queue, t.queued()[0]); renameSync(f, takenName(f)); };
+    t.h.pause = () => { const f = join(t.box, t.queued()[0]); renameSync(f, takenName(f)); };
     await t.tap(d, { act: "done" }, "P11");
     t.store.saveDevices([]);
     t.h.deaf = t.h.keeper = true;
@@ -779,7 +805,7 @@ describe("the thing as he saw it, or not at all", () => {
     t.h.keeper = false;
     const u = await t.sign(d, { act: "undo", undoes: first.act.t.nonce }, "P11");
     await t.send(d, u); await t.tick();
-    const [name] = t.queued(), sent = JSON.parse(readFileSync(join(t.r.cfg.queue, name), "utf8"));
+    const [name] = t.queued(), sent = JSON.parse(readFileSync(join(t.box, name), "utf8"));
     expect(sent.ops).toEqual([{ op: "thing", item: "P11", base, act: "undo", at: u.t.at, undoes: `site-${first.act.t.nonce}-1` }]);
     expect(readFileSync(join(t.dir, "acts.json"), "utf8")).not.toMatch(/gate|note 12|two makers/);
   }, 60_000);
@@ -838,7 +864,7 @@ describe("refused, and nothing changes", () => {
     expect([t.text(F), t.queued()]).toEqual([was, []]);
   }, 60_000);
   test("a device removed while its tap is being checked sends nothing", async () => {
-    const t = await home(), d = await t.pin(), was = t.text(F), acts = new SiteActs({ dir: t.dir, queue: t.r.cfg.queue, outcomes: t.r.cfg.outcomes,
+    const t = await home(), d = await t.pin(), was = t.text(F), acts = new SiteActs({ dir: t.dir, queue: t.box, outcomes: t.r.cfg.outcomes,
       read: () => was, keep: () => t.store.key(), now: () => t.h.now, sleep: async () => {}, tell: () => {}, sent: () => {}, log: () => {} });
     expect(await acts.take((await t.sign(d, { act: "done" }, "P11")).t, t.h.now, () => false, {} as any)).toEqual({ gone: true });
     expect([t.queued(), Object.values<any>(JSON.parse(readFileSync(acts.path, "utf8")).acts).map((k) => k.end)]).toEqual([[], ["device"]]);

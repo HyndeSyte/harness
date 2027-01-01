@@ -53,18 +53,19 @@ test("the words a step leaves are told from a next step somebody wrote, those th
 
 describe("the mark a step he did keeps", () => {
   const open: Thing = { k: ON.k, t: "Fix the gate", a: "home", who: "me", when: "week", next: "Call a maker", mine: "The call" };
-  const mark = (t: Thing, act: Act["act"] = "step") => { const a = actSet(t, { act, day: EXAMPLES.today, pick: "0" }, EXAMPLES.today); return "no" in a ? a.no : a.set.shows; };
+  // As home and the page write it: the thing with the set laid over it, a field left out staying as it was.
+  const mark = (t: Thing, act: Act["act"] = "step") => { const a = actSet(t, { act, day: EXAMPLES.today, pick: "0" }, EXAMPLES.today); return "no" in a ? a.no : { ...t, ...a.set }.shows ?? undefined; };
   test("the one it had, for words that fit and for words that don't", () => {
     for (const next of ["Call a maker", "Call a maker ".repeat(6).trim()]) for (const shows of ["all", "name"] as const) expect(mark({ ...open, next, shows })).toBe(shows);
     expect(mark({ ...open, shows: "name", cost: "40 zebras" })).toBe("name");
   });
   test("none where there was none, or none that could be true", () => {
     expect(mark(open)).toBeUndefined();
-    for (const bad of [{ shows: "yes" as "all" }, { shows: "all", cost: "40 zebras" }, { shows: "all", about: "It is \u20ac40" }, { shows: "name", t: "The \u20ac40 gate" }] as Partial<Thing>[]) expect(mark({ ...open, ...bad }), JSON.stringify(bad)).toBeUndefined();
+    for (const bad of [{ shows: "yes" as "all" }, { shows: "all", cost: "40 zebras" }, { shows: "all", about: "It is \u20ac40" }, { shows: "name", t: "The \u20ac40 gate" }, { shows: "all", can: "Pay \u20ac40" }] as Partial<Thing>[]) expect(mark({ ...open, ...bad }), JSON.stringify(bad)).toBeUndefined();
   });
   test("by a step alone", () => {
     const all: Thing = { ...open, shows: "all", can: "Call them" };
-    for (const act of ["done", "gone", "later", "take", "back"] as const) expect(mark(all, act)).not.toBe("all");
+    for (const act of ["done", "gone", "later", "take"] as const) { const a = actSet(all, { act, day: EXAMPLES.today }, EXAMPLES.today); expect("set" in a && "shows" in a.set, act).toBe(false); }
     expect(mark({ ...all, choice: { q: "Which?", opts: [{ t: "One" }, { t: "Two" }] } }, "pick")).toBeUndefined();
   });
 });

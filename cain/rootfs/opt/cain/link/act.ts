@@ -21,7 +21,7 @@
 //   is kept here whole from its first moment to its end, so site.ts finishes it from this file alone (round). With this
 //   file gone, the keeper's folders are asked for its requests first (found).
 // - Nothing logged holds a word or an id of the thing: only the act's name and how it ended.
-import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { type Outcome } from "../record/core";
@@ -72,6 +72,8 @@ export interface ActDeps {
 const isRaw = (v: unknown): v is Raw => !!v && typeof v === "object" && !Array.isArray(v);
 const missing = (e: unknown) => (e as { code?: string }).code === "ENOENT";
 
+// The keeper's last words. Any other, or one this App doesn't know, isn't an end.
+const FINAL: Outcome["state"][] = ["done", "conflict", "rejected", "refused", "relayed"];
 // The keeper's word as an end; and what taking a tap back needs once it went in. Taking one back is not itself taken back:
 // the row it put back would not move with it.
 const endOf = (o: Outcome) => (o.state === "done" ? "applied" : o.state === "conflict" ? "changed" : o.state === "rejected" ? "not" : "home");
@@ -135,11 +137,11 @@ export class SiteActs {
   // Its thing, for Cain. Its id went with a damaged file: then by its request, which the record's log has.
   private named(k: Kept): string { return k.id ?? `the item of request ${k.sent!.id}`; }
   // A request of a tap this file knows nothing of, looked for in the order it moves: queued, claimed, answered. Its body is
-  // gone with the file, so it is only waited for, never filed again.
+  // gone with the file, so it is only waited for, never filed again. An error says neither: it is thrown, with nothing saved.
   private found(nonce: string): Kept["sent"] {
     for (let n = ACT_TRIES; n; n--) {
       const id = `site-${nonce}-${n}`, file = join(this.d.queue, `${id}.json`);
-      if (!this.gone(file) || !this.gone(takenName(file)) || this.said(id)) return { id, n, body: "" };
+      if (this.there(file) || this.there(takenName(file)) || this.there(join(this.d.outcomes, `${id}.json`))) return { id, n, body: "" };
     }
   }
 
@@ -202,11 +204,12 @@ export class SiteActs {
     return { op: { ...op, ...(t.day ? { day: t.day } : {}), ...(t.pick ? { pick: t.pick } : {}) } };
   }
 
+  private there(path: string): boolean { try { lstatSync(path); return true; } catch (e) { if (missing(e)) return false; throw e; } }
   // Only what is surely not there: an error that says anything else is no answer.
-  private gone(path: string): boolean { try { lstatSync(path); return false; } catch (e) { return missing(e); } }
+  private gone(path: string): boolean { try { return !this.there(path); } catch { return false; } }
   // The keeper's word so far: null is none, "unread" one that isn't final or can't be read whole.
   private said(id: string): Outcome | "unread" | null {
-    try { const o = JSON.parse(readFileSync(join(this.d.outcomes, `${id}.json`), "utf8")) as Outcome; return o.id === id && typeof o.state === "string" && o.state !== "waiting" ? o : "unread"; }
+    try { const o = JSON.parse(readFileSync(join(this.d.outcomes, `${id}.json`), "utf8")) as Outcome; return o.id === id && FINAL.includes(o.state) ? o : "unread"; }
     catch (e) { return missing(e) ? null : "unread"; }
   }
   // "never": it is out of the queue, unclaimed, with no word on it from before. Where it isn't there, looked for in the order it moves: claimed, answered.
@@ -222,8 +225,9 @@ export class SiteActs {
     const file = join(this.d.queue, `${r.id}.json`), word = this.said(r.id), again = word === "unread";
     const late = () => this.d.now() - since >= ACT_KEEP_MS, over = () => !again && (!still() || late());
     let filed = !fresh;
-    if (r.body && (again || (!word && !over())) && this.gone(file) && this.gone(takenName(file))) {
-      // Cain's session writes in this folder too: a new file under a name nobody could have put a link at.
+    if (r.body && (again || !word) && still() && !late() && this.gone(file) && this.gone(takenName(file))) {
+      // Under a name the keeper doesn't read, until it is whole. The first tap makes the folder (record/site.ts siteDir).
+      mkdirSync(this.d.queue, { recursive: true, mode: 0o700 });
       const tmp = join(this.d.queue, `.site-${randomBytes(8).toString("hex")}`);
       const fd = openSync(tmp, "wx", 0o600);
       try { writeFileSync(fd, r.body); fsyncSync(fd); } finally { closeSync(fd); }
