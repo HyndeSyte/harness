@@ -361,7 +361,7 @@ const link = new Link({
       return { status: r.status, body: await r.json().catch(() => null) };
     } catch { return null; }
   },
-  siteEnroll: (id, yes, since) => site ? site.enrollAnswer(id, yes, since) : { ok: false, why: "home can't keep devices right now" },
+  siteEnroll: (id, yes, nonce) => site ? site.enrollAnswer(id, yes, nonce) : { ok: false, why: "home can't keep devices right now" },
   siteForget: (id) => site ? site.forgetAnswer(id) : { ok: false, why: "home can't change its devices right now" },
   // Review round 2: a site answer pressed earlier, settled by the specialist's own word on it (site.ts settled).
   siteSettled: (x) => site?.settled(x),
