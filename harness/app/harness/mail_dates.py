@@ -72,7 +72,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import caldav, choices, drive, google_cal, imip, mail_gate, net, policy, render, school_dates, signatures, site_guard
+from . import caldav, choices, drive, google_cal, handover, imip, mail_gate, net, policy, render, school_dates, signatures, site_guard
 from .engines import CallOutcome, call_with_retries
 from .ledger import Ledger, iso
 
@@ -242,6 +242,7 @@ STALE_EVERY = timedelta(minutes=10)   # how often a live Family card is checked 
 CARD_KINDS = ("mail_dates_family", "mail_dates_skip", "mail_dates_gmail")
 CHECK_WAIT = timedelta(hours=1)       # an Apply whose calendars can't be read this long goes back to its card
 ADDING = "mail_adding_at:"            # + a row's key: when his Apply moved it to to_family
+HANDED = "mail_handed:"               # + a row's key: his site's Apply was handed on, so it can't be left off any more
 # His whole reply, trimmed, saying the date is his own: his Leave it, never a write anywhere.
 _MINE_REPLIES = frozenset({"it's for me", "that's for me", "this is for me", "it's mine", "that's mine", "mine",
                            "it's my appointment", "that's my appointment", "my own"})
@@ -2391,8 +2392,8 @@ class MailDates:
 
     def _offers(self, db, key: str, message_id: int, kind: str | None = None) -> bool:
         """Review round 2: whether this posted message is the date's live card (his chat, not used up, not expired),
-        offering this choice when one is named. Read in the transaction that acts on it. A card a tap used up counts too
-        while its date isn't settled and no newer card asks: what he says here is later than that tap."""
+        offering this choice when one is named. Read in the transaction that acts on it. A card a tap on his site used up
+        counts too while its date isn't settled and no newer card asks: what he says here is later than that tap."""
         kinds = (kind,) if kind else CARD_KINDS
         marks = ",".join("?" * len(kinds))
         now = self.ledger.now()
@@ -2407,8 +2408,8 @@ class MailDates:
         return newest is not None and tuple(newest) == (self.chat_id, message_id) and db.execute(
             f"SELECT 1 FROM choices c JOIN mail_dates m ON m.key=c.target WHERE c.target=? AND c.chat_id=? AND c.message_id=?"
             f" AND c.kind IN ({marks}) AND m.state IN ('ask','to_family') AND EXISTS (SELECT 1 FROM choices t WHERE"
-            " t.target=c.target AND t.message_id=c.message_id AND t.consumed_update_id IS NOT NULL)",
-            (key, self.chat_id, message_id, *kinds)).fetchone() is not None
+            " t.target=c.target AND t.message_id=c.message_id AND t.consumed_update_id>=? AND t.consumed_update_id<?)",
+            (key, self.chat_id, message_id, *kinds, handover.SITE_ID_MIN, handover.SITE_ID_MAX)).fetchone() is not None
 
     def on_words(self, message_id: int, text: str):
         """0.28.10: his word reply to a Family card from his mail (handed over by Cain): (status, what to say), or None
@@ -2435,7 +2436,8 @@ class MailDates:
             with self.ledger.tx() as db:
                 if not self._offers(db, row["key"], message_id, "mail_dates_skip"):
                     return "not a change", NOT_CURRENT
-                if not any(self._move_state(row["key"], was, "skipped", db) for was in ("ask", "to_family")):
+                handed = self.ledger.get_meta(HANDED + row["key"]) is not None      # it goes on Family now, whatever he says
+                if not any(self._move_state(row["key"], was, "skipped", db) for was in ("ask", "to_family")[:2 - handed]):
                     return "not a change", render.plain(self._outcome(row["key"]))
                 db.execute("DELETE FROM meta WHERE key=?", (ADDING + row["key"],))
                 self._retire_card(row["key"], db)
@@ -2509,7 +2511,7 @@ class MailDates:
                 with self.ledger.tx() as db:
                     if not self._move_state(key, "to_family", "known", db):
                         continue
-                    db.execute("DELETE FROM meta WHERE key=?", (ADDING + key,))
+                    db.execute("DELETE FROM meta WHERE key IN (?,?)", (ADDING + key, HANDED + key))
                     self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1], "at": "apply"}, db=db)
                     if self.chat_id is not None:
                         self.ledger.enqueue(chat_id=self.chat_id, kind="reply",
@@ -2520,10 +2522,16 @@ class MailDates:
                 self._back_to_ask(row, f, site_guard.BACK, "mail_date_device")
                 continue
             start = self._start_at(row, f.day) if f.at else None
+            if site_guard.from_site(self.ledger, *button):
+                with self.ledger.tx() as db:
+                    if not db.execute("SELECT 1 FROM mail_dates WHERE key=? AND state='to_family'",
+                                      (key,)).fetchone():
+                        continue                       # he said it's his since
+                    self.ledger.set_meta(HANDED + key, "1", db)
             if self.to_family(title(f), f.day, start, button):
                 with self.ledger.tx() as db:
                     self._move_state(key, "to_family", "family", db)
-                    db.execute("DELETE FROM meta WHERE key=?", (ADDING + key,))
+                    db.execute("DELETE FROM meta WHERE key IN (?,?)", (ADDING + key, HANDED + key))
 
     def _unchecked(self, row, f: Found) -> None:
         """An Apply whose calendars can't be read: it waits; after CHECK_WAIT it goes back to ask, once, with its
@@ -2546,7 +2554,7 @@ class MailDates:
         with self.ledger.tx() as db:
             if not self._move_state(key, "to_family", "ask", db):
                 return
-            db.execute("DELETE FROM meta WHERE key=?", (ADDING + key,))
+            db.execute("DELETE FROM meta WHERE key IN (?,?)", (ADDING + key, HANDED + key))
             self._retire_card(key, db)
             self._post_card(row, f"<b>From your mail, for the Family calendar?</b>\n{named}\n{why}",
                             (("Apply", "mail_dates_family"), ("Leave it", "mail_dates_skip")), db)
@@ -2557,11 +2565,10 @@ class MailDates:
         rows = self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='undo'").fetchall()
         if not rows or not address or not self.google.configured():
             return
-        stopped = {r["key"] for r in rows if site_guard.undo_gone(self.ledger, r["key"])}
-        if stopped:
-            self._undo_stopped(address, [r for r in rows if r["key"] in stopped])
+        stopped = []
         for row in rows:
-            if row["key"] in stopped:
+            if site_guard.undo_gone(self.ledger, row["key"]):      # asked right before each: a removal can land midway
+                stopped.append(row)
                 continue
             f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"])
             out = self.google.remove_note(address, row["event_id"], title(f), f.day,
@@ -2572,11 +2579,14 @@ class MailDates:
             elif out.kind == "changed":
                 self._set(row["key"], "hands_off")     # he edited it: his now
             else:
-                return
+                break
+        if stopped:
+            self._undo_stopped(address, stopped)
 
     def _undo_stopped(self, address: str, rows: list) -> None:
         """An Undo asked for on a device he has removed since: nothing more comes off. What a read still finds is live
-        again, named in one message with its own Undo; unread, or with no chat to say it in, it waits."""
+        again, named in one message with its own Undo and with what did come off; unread, or with no chat to say it in, it
+        waits."""
         left = []
         for row in rows:
             kind, cur = self.google.look(address, row["event_id"])
@@ -2586,15 +2596,22 @@ class MailDates:
                 left.append(row)
         if not left or self.chat_id is None:
             return
-        batch = secrets.token_hex(8)
-        lines = [f"{d:%a %b} {d.day}{_clock(_at(r))}: {render.escape(title(Found(r['what'], d, r['kind'])))}"
-                 for r in left for d in [date.fromisoformat(r["day"])]]
+        batch, sets = secrets.token_hex(8), {r[k] for r in left for k in ("batch", "told_batch") if r[k]}
+        off = [r for r in self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='undone' ORDER BY day").fetchall()
+               if sets & {r["batch"], r["told_batch"]} and site_guard.undo_gone(self.ledger, r["key"])]
+
+        def named(those) -> str:
+            return "".join(f"\n{d:%a %b} {d.day}{_clock(_at(r))}: {render.escape(title(Found(r['what'], d, r['kind'])))}"
+                           for r in those for d in [date.fromisoformat(r["day"])])
+
         with self.ledger.tx() as db:
             db.executemany("UPDATE mail_dates SET state='live', told_batch=? WHERE key=?", [(batch, r["key"]) for r in left])
+            db.executemany("DELETE FROM meta WHERE key=?", [(f"site_undo:{r['key']}",) for r in off])      # said once
             nonce = choices.mint(self.ledger, kind="mail_dates_undo", target=batch, chat_id=self.chat_id,
                                  ttl_s=UNDO_TTL_S, db=db)
             self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
-                f"<b>Not undone:</b> {site_guard.REMOVED}. Still on your Gmail calendar:\n" + "\n".join(lines)),
+                f"<b>{'Partly' if off else 'Not'} undone:</b> {site_guard.REMOVED}. Still on your Gmail calendar:{named(left)}"
+                + (f"\nTaken off:{named(off)}" if off else "")),
                 buttons=[[("Undo these" if len(left) > 1 else "Undo", choices.callback_data(nonce))]],
                 binds=[{"type": "choice", "nonce": nonce}])
 
