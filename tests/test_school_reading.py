@@ -3,10 +3,11 @@ code sends them and does with their answers. How the real models read is measure
 counts). All mail is made up. Today is Wed Oct 21, 2026, 9 AM."""
 import ast
 import json
+import random
 import re
 import time
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -790,7 +791,7 @@ def listing(s, text, *items, **says):
     ("Pottery is on 11/5, 11/12, and 11/19 in Room 4.", NOV.values()), 
     ("Pottery is on October 15 and November 5 and 12.", ["2026-10-15", *EIGHT[1:3]]),                                # one gone by is named
     ("Pottery is on 5, 12 and 19 November.", NOV.values()), ("Pottery is on November 5, 12 and 19 from 3-4 PM in Room 12.", NOV.values()),
-    ("Pottery for grade 3 is on November 5, 12, and 19 at 3:15 PM.", NOV.values()), ("Pottery is on November 5 (Room 5), 12 (Room 5) and 19 (Room 6).", NOV.values()),
+    ("Pottery for grade 3 is on November 5, 12, and 19 at 3:15 PM.", NOV.values()), ("Pottery is on November 5 (Room 5), 12 (Room 5) and 19 (Room 5).", NOV.values()),
     ("Pottery is on November 5 at 3 PM, November 12 at 3 PM and November 19 at 3:00 PM.", NOV.values()),
     ("Pottery is on November 5 for 20 children.", EIGHT[1:2]), ("Pottery is on November 5, 6-8 PM.", EIGHT[1:2]),
     (f"{PLAIN} If you have questions, email me.", NOV.values())])
@@ -812,6 +813,8 @@ def test_class_days_listed_in_one_sentence_are_left_off_and_said_in_one_line(s, 
     ("Pottery is on October 15 and November 5 and 12.", (5,), "Thu Oct 15, Thu Nov 12"), ("Pottery is on November 5, then 12, then 19.", (5, 12, 19), ""),
     ("Pottery is on November 5 and 12 at 3 PM and the 19th at 5 PM.", (5, 12, 19), ""), ("Pottery is on November 5 and 12, 3-4 PM, and November 19, 5-6 PM.", (5, 12, 19), ""),
     ("Pottery is on Friday, November 5, 12 and 19.", (5, 12, 19), ""), ("Pottery is on November 5, 12 and 19, and no school January 7.", (5, 12, 19), "Thu Jan 7"),
+    *((f"Pottery is on November 5, 12{x}.", (5, 12, 19), "") for x in (" in Room 6 and 19", " and 19 (Room 6)", " and 19 (5 PM)",
+        " (Room 5) and 19 (Room 6)", " and 19 (family exhibition)", " and 19 with a family exhibition")),
     *((f"Pottery is on November 5 and 12, and {x}.", (5, 12, 19), "") for x in (
         "the pottery party is on November 19", "on November 19 at 5 PM", "on the 19th the parents come", "not on November 12 but the 19th")),
     ("Pottery is on November 5, 3-4 AM, 12, 3-4 PM, and 19, 3-4 PM.", (5, 12, 19), ""),
@@ -845,7 +848,7 @@ def test_a_number_after_a_higher_one_has_no_known_month(text, found, also):
 
 
 @pytest.mark.parametrize("plain, texts", [(True, [
-    "Pottery meets November 5, 12 and 19, 3 to 4 PM.", "Pottery meets from 3 to 4 PM on November 5, 12 and 19.", "November 5, 12 and 19 are pottery days.",
+    "Pottery meets November 5, 12 and 19, 3 to 4 PM.", "Pottery meets from 3 to 4 PM on November 5, 12 and 19.",
     "Pottery meets November 5, 12 and 19, 9 AM to noon.", "Pottery meets Thursday the 5th, Thursday the 12th and Thursday the 19th.",
     "Pottery meets Nov 5 (Thursday), Nov 12 (Thursday) and Nov 19 (Thursday).", "Pottery meets November 5; November 12; November 19.",
     "Pottery meets November 5 (3-4 PM), November 12 (3-4 PM) and November 19 (3-4 PM).", "Bring a smock to pottery on November 5, 12, and 19!",
@@ -861,7 +864,8 @@ def test_a_number_after_a_higher_one_has_no_known_month(text, found, also):
     "Pottery is on November 5 and 12 in Room 4 and 19 at 5 PM.", "Pottery is on November 5, 12 and 19, the show at 5 PM and doors at 4 PM.",
     "Pottery is between November 5 and November 19.", "November 5 and 12 are pottery, November 19 the party.", "Pottery is on November 5 and 12, and 19 at 5 PM.",
     "Pottery is on November 5, 12, and 19 is the party.", "Pottery is on November 5, 12 (Friday) and 19.", "Pottery is on November 5, 12 and 19, 2027.",
-    "Pottery is on November 5, 12 and 19 for 12 children."])])
+    "Pottery is on November 5, 12 and 19 for 12 children.", "November 5, 12 and 19 are pottery days.",
+    "At 3 PM on November 5, 12 and 19 we have pottery."])])
 def test_only_a_list_whose_whole_shape_is_known_is_plain(plain, texts):
     found = [SimpleNamespace(day=date.fromisoformat(d)) for d in EIGHT]
     assert [x for x in texts if school_dates._listed(x, datetime(2026, 10, 20, 8), found)[1] != plain] == []
@@ -873,6 +877,61 @@ def test_a_day_in_another_month_that_stands_apart_from_its_list_asks(s, text, bu
     days = (NOV[5], NOV[12], "2026-12-03")
     [(said, got)] = listing(s, text, *(item("Pottery", d) for d in days))
     assert got == buttons and family(s) == [] and all(school_dates._day(d) in said for d in days)
+
+
+def made_up(rng):
+    """A plain sentence, and that sentence with one thing in it changed. Words are put in from its first day on: before it any may stand."""
+    days = sorted(rng.sample([date(2026, 11, 2) + timedelta(days=n) for n in range(58)], rng.randint(2, 6)))
+    full, sep = rng.random() < 0.4, rng.choice([",", ",", ";"])
+    joins = [sep] * (len(days) - 2) + [rng.choice([" and", " &", sep] + [sep + " and"] * (len(days) > 2))]
+    style = rng.choice(["{0:%B} {1}", "{0:%b} {1}", "{0:%A}, {0:%B} {1}", "{0:%b} {1} ({0:%A})"])
+    said = [(style if full else "{0:%B} {1}" if not i or d.month != days[i - 1].month else rng.choice(["{1}", "{1}th"] if 3 < d.day < 21 else ["{1}"])
+             ).format(d, d.day) for i, d in enumerate(days)]
+    kinds = {"time": ["3 PM", "3-4 PM", "9 AM to noon", "3:15 to 4:15", "noon"], "room": ["Room 4", "Room 12", "Room 204"],
+             "grade": ["grade 3", "grades 3-5", "3rd grade"]}
+    lead, where = {"time": " at ", "room": " in ", "grade": " for "}, {k: rng.choice(["", "", "before", "after", "each", "beside"]) for k in kinds}
+    what = {k: rng.choice(v) for k, v in kinds.items()}
+    put = {k: " ({})" if where[k] == "beside" else rng.choice([lead[k] + "{}", ", {}"]) if where[k] == "after" else lead[k] + "{}" for k in kinds}
+
+    def built(said=said, one=None, drop=None, extra=(), bracket=None):
+        """`one`: a kind and the place where its value is another. `extra`: a place and what stands there."""
+        def val(k, i):
+            return put[k].format(next(x for x in kinds[k] if x != what[k]) if one == (k, i) else what[k])
+        out = ["Pottery" + "".join(val(k, -1) for k in kinds if where[k] == "before") + " is on "]
+        for i, d in enumerate(said):
+            out += [d] + [val(k, i) for k in kinds if where[k] in ("each", "beside") and drop != (k, i)]
+            out += [joins[i] + " "] if i < len(joins) else []
+        out += [f" ({what[k]})" if bracket == k else val(k, -1) for k in kinds if where[k] == "after"]
+        for at, x in extra:
+            out.insert(2 + at % (len(out) - 1), x)
+        return "".join(out) + "."
+    n = rng.randrange(len(days))
+    word = rng.choice(["the pottery party", "with parents", "(family exhibition)", "or", "then", "not", "is", "the show", "Chess", "maybe", "25 children",
+                       "until", "/", "?", "every week", "to"])
+    odd = [built(extra=[(rng.randrange(99), f" {word} ")]), built().rstrip(".") + f" {word}."]
+    for k, w in where.items():
+        if w in ("each", "beside"):
+            odd += [built(one=(k, n))] + [built(drop=(k, n))] * (n > 0 or len(days) > 2)   # with two, "5 and 12 in Room 4" is plain
+        else:                                                                  # a value for one day only, also where all have another
+            other = next(x for x in kinds[k] if x != what[k])
+            odd += [built(said=[x + f" ({other})" * (i == n) for i, x in enumerate(said)])]
+            odd += [built(said=[x + f"{lead[k]}{other}" * (i == n) for i, x in enumerate(said)])] if n < len(days) - 1 else []
+        odd += [built(bracket=k)] if w == "after" else []
+    wrong = [x if i != n else f"{'October' if n else 'January'} {days[n].day}" for i, x in enumerate(said)]
+    odd += [built(said=wrong), built(said=[x if i != n else f"{days[n] + timedelta(days=1):%A}, {days[n]:%B} {days[n].day}" for i, x in enumerate(said)])]
+    return days, built(), odd
+
+
+def test_one_thing_changed_anywhere_in_a_plain_list_is_never_silent():
+    """Made-up sentences from a fixed seed: each plain one is left off, and with one word, room, time, bracket, month or weekday changed it asks."""
+    rng, asks, silent, seen = random.Random(597), [], [], 0
+    for _ in range(3000):
+        days, plain, odd = made_up(rng)
+        found, sent = [SimpleNamespace(day=d) for d in days], datetime(2026, 10, 20, 8)
+        asks += [plain] * (not school_dates._listed(plain, sent, found)[1])
+        silent += [(plain, x) for x in odd if school_dates._listed(x, sent, found)[1]]
+        seen += len(odd)
+    assert seen > 15000 and asks[:8] == [] and silent[:8] == [], (len(asks), len(silent))
 
 
 def test_a_word_for_moved_anywhere_in_the_email_makes_one_card_and_the_line_that_says_so(s):

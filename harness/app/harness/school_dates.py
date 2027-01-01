@@ -395,14 +395,18 @@ _ANOTHER = re.compile(rf"(?i)(?:(?<![\w.])\d{{1,2}}(?:st|nd|rd|th)\b|\b(?:the|{_
                       r"\bnext year\b|\bthat week(?:end)?\b|\b(?:\d+|two|three|four|five|six|ten) (?:days|weeks) on\b|\bhours later\b|"
                       r"(?<![\d.])\d{1,2}\.(?:0?[1-9]|1[0-2])\.(?!\d)|"
                       r"\bon (?:halloween|thanksgiving|christmas|new year|election day)")
-# In a sentence that lists days: any number that could be one, its month left out ("12", "the 4th"), all that may stand between two
-# days, a time of day whole, what goes with a time or a room, and what may not stand around the list.
+# A sentence that lists days, in tokens: any number that could be a day, its month left out ("12", "the 4th"), with what may lead up
+# to it, a whole time of day, a room or grade, and all else that may stand from the first day on. And what makes a list's start a range.
 _BARE = re.compile(r"(?i)(?<![\w$.:#/])(\d{1,2})(?:(st|nd|rd|th)\b(?!,?[ -](?:grade|floor|annual|time|period|place|half|quarter|semester|"
                    r"street|avenue)\b)|(?![\w:%]|[./]\d| ?-?(?:hour|minute|percent)))")
-_JOIN = re.compile(r"(?i)[\s,;]*(and\b|&)?[\s,]*(on\b)?\s*(?:the\b)?\s*")
+_TO_DAY = re.compile(rf"(?i)(\bon\s+)?(?:\b({_WEEKDAY}),?\s+)?(?:\bthe\s+)?$")
 _HOURS = re.compile(rf"(?i)(?:(?<![\w:/.$#])(noon|midnight|\d{{1,2}}(?::[0-5]\d)?(?:\s?[ap]m)?)\s?{_TO}\s?)?({_CLOCK.pattern[4:]})")
-_WITH = re.compile(r"(?i)(?:[(\u2013\u2014-]\s?)?(?:\b(?:at|from|in|for)\s+)?$")
-_AROUND = re.compile(r"(?i)\b(?:between|from) (?:the )?\0|\0 (?:is|isn['\u2019]t|was|has)\b|(?<!\d)20\d\d-\d\d-\d\d(?!\d)")
+_PLACE = re.compile(r"(?i)\b(grade|age|room|bus|gate|door)s?\s#?(?:\d{1,4}[a-z]?|(?-i:[A-K]))\b(?:\s?[-\u2013]\s?\d{1,4}\b)?|"
+                    r"\bk ?[-\u2013] ?\d\b|\b\d{1,2}(?:st|nd|rd|th)[- ]grade\b")
+_TO_VALUE = re.compile(r"(?i),?\s*(?:\b(?:at|from|in|for)\s+)?$")
+_TOKEN = re.compile(rf"(?i)\s*(?:(?P<join>and\b|&|[,;](?!\s*(?:\(|20\d\d\b|{_WEEKDAY})))|,?\s*(?:(?P<aside>[(\u2013\u2014-])|(?P<year>20\d\d)\b|"
+                    rf"(?P<week>{_WEEKDAY}))|(?P<close>\))|[.!]+\s*$|(?P<other>\S+))")
+_RANGE = re.compile(r"(?i)\b(?:between|from) (?:the )?\0|(?<!\d)20\d\d-\d\d-\d\d(?!\d)")
 _HABIT = re.compile(r"(?i)\b(?:every )?(mon|tues|wednes|thurs|fri|satur|sun)days\b|\bevery (mon|tues|wednes|thurs|fri|satur|sun)day\b")
 # Words that say which week a weekday under them is in.
 _WHICH_WEEK = re.compile(r"(?i)\b(?:(?:next|following) week|week (?:of|after|beginning|starting|commencing)|weeks? from|in \w+ weeks)\b")
@@ -540,39 +544,56 @@ def _one_day(text: str, sent: datetime, day: date) -> list | None:
 def _listed(text: str, sent: datetime, found) -> tuple[list, bool]:
     """The days a sentence gives as dates or as more of a list of them ("Nov 5, 12 and 19", "the 4th and 11th"): from where to
     where, which day it is, None when code can't tell, and how to say it. And whether it's a plain list of those found or gone
-    by: nothing between two days but what joins a list, its weekday, a time, a room or a grade, and one time for all or none."""
+    by: from its first day to its end it's all days, joins, weekdays, times, rooms and grades, the same for each day."""
     first, days, dates = sent.date(), {x.day for x in found}, _blank(text)[0]
-    months = {x[:3].lower() for x in re.findall(rf"(?i)\b(?=(?-i:[A-Z])){_MONTH}", text)}
-    plain, times, out, loose = list(text), [], [], []
+    months = {x[:3].lower() for x in re.findall(rf"(?i)\b{_MONTH}", text)}
+    bare, marks, out, loose = list(text), [], [], []
 
-    def hide(a: int, b: int) -> None:
-        a, b = _WITH.search(text[:a]).start(), b + (text[b:b + 1] == ")")
-        plain[a:b] = " " * (b - a)
+    def value(a: int, b: int, kind: str) -> None:
+        said = re.sub(r"\s|:00", "", re.sub(rf"(?i)\s?{_TO}\s?", "-", text[a:b].lower()))
+        a = _TO_VALUE.search(text[:a]).start()
+        bare[a:b] = " " * (b - a)
+        marks.append((a, b, kind, said))
 
     def dated(year: int, month: int, n: int) -> date | None:
         try:
             return date(year, month, n)
         except ValueError:
             return None
+    places = list(_PLACE.finditer(text))
+    for h in places:
+        value(*h.span(), (h[1] or "grade").lower())
     for c in _HOURS.finditer(text):
         # "3-4 PM" is one time, and its 3 no day, but not in "5 and 12 - 3 PM" or "November 5 - 3 PM".
         day = c[1] and (c[1].isdigit() and (int(c[1]) > 12 or re.search(r"(?i)(?:\band|&)\s*$", text[:c.start()]))
-                        or any(h.start() < c.end(1) and c.start() < h.end() for h in dates))
-        a = c.start(2) if day else c.start()
-        times.append((a, re.sub(r"\s|:00", "", re.sub(rf"(?i)\s?{_TO}\s?", "-", text[a:c.end()].lower()))))
-        hide(a, c.end())
-    for h in _GRADES.finditer(text):                            # "Room 5 & 12" may go on with a day
-        hide(h.start(), h.start() + len(h[0].split("&")[0].rstrip()))
-    plain = "".join(plain)
+                        or any(h.start() < c.end(1) and c.start() < h.end() for h in dates + places))
+        value(c.start(2) if day else c.start(), c.end(), "time")
     spans = [h.span() for h in dates] + [h.span() for h in re.finditer(r"(?<!\d)20\d\d-\d\d-\d\d(?!\d)", text)]
-    more = [h for h in _BARE.finditer(plain) if 0 < int(h[1]) < 32 and not any(a < h.end() and h.start() < b for a, b in spans)]
-    day_first, last, sure, ands, rooms, begin, gaps = any(h[4] for h in dates), None, True, False, False, 0, []
-    for h in sorted(dates + more, key=lambda x: x.start()):     # last: the day before, where it ends, its number, if it's a full date
-        full, week = h in dates, re.search(rf"(?i)\b({_WEEKDAY}),? (?:the )?$", plain[:h.start()])
-        start, named = (week.start() if week else h.start()), [week and week[1]] + ([h[1]] if full else [])
-        on = last and _JOIN.fullmatch(plain[last[1]:start])
+    more = [h for h in _BARE.finditer("".join(bare)) if 0 < int(h[1]) < 32 and not any(a < h.end() and h.start() < b for a, b in spans)]
+    for h in dates + more:
+        to = _TO_DAY.search(text[:h.start()])
+        marks.append((to.start(), h.end(), "", (h, to)))
+    # Each value as (its kind, what it is, which day it goes with); `gap` is what joins the next day to the last.
+    values, gaps, gap, aside, sure, known, at, again = [], [], "", "", True, True, 0, False
+    day_first, last, begin = any(h[4] for h in dates), None, None
+    for a, b, kind, what in [*sorted(marks, key=lambda x: x[:2]), (len(text), len(text), "end", "")]:
+        for t in _TOKEN.finditer(text[at:a]) if last else ():
+            if t["join"]:
+                gap, aside = gap + t["join"].lower().replace("and", "&"), aside if aside == "(" else ""
+            elif t["aside"] or t["close"]:
+                aside = "" if t["close"] else aside if aside == "(" else t["aside"]
+            elif t["other"] or last[0] and (t["year"] and t["year"] != str(last[0].year) or t["week"] and t["week"][:3].title() != f"{last[0]:%a}"):
+                known = False
+        at = max(at, b)
+        if kind:
+            own = aside if last else text.count("(", 0, a) > text.count(")", 0, a)
+            values += [(kind, what, len(out) + len(loose), bool(own))] if kind != "end" else []
+            known = known and not gap                           # a join has a day after it
+            continue
+        h, to = what
+        full, on, named = h in dates, bool(last and known and not aside == "(" and re.fullmatch("[,;]?&?", gap) and gap), [to[2]]
         if full:
-            word, year = h[2] or h[5], h[8] or h[9]
+            named, word, year = [to[2], h[1]], h[2] or h[5], h[8] or h[9]
             month, n = _MONTHS.index(word.lower()[:3]) + 1 if word else int(h[6]), int(h[3] or h[4] or h[7])
             # With no year it's the first that isn't long gone by.
             day = next((d for y in ([2000 + int(year)] if year else [first.year - 1, first.year, first.year + 1])
@@ -582,47 +603,36 @@ def _listed(text: str, sent: datetime, found) -> tuple[list, bool]:
             n = int(h[1])
             if last and dates and not day_first and (on or not h[2]):
                 # It has the month of the day before, but after a higher number no known one.
-                day = dated(last[0].year, last[0].month, n) if last[0] and n > last[2] else None
+                day = dated(last[0].year, last[0].month, n) if last[0] and n > last[1] else None
                 day = day if on or day in days else None
             else:
                 fits = [d for d in days if d.day == n and d - first <= FAR and (not months or f"{d:%b}".lower() in months)]
                 day = fits[0] if len(fits) == 1 else None
-        after = re.match(rf"(?i),? ?\(({_WEEKDAY})\)", plain[h.end():])
-        end, same = h.end() + (after.end() if after else 0), last and last[0] and day and last[0].month == day.month
-        # A list that starts over may be about something else: "5 and 12, and on the 19th", "5, 12 and November 19".
-        sure = (sure and (day in days or day is not None and day < first) and day not in {x[2] for x in out}
-                and all(x[:3].title() == f"{day:%a}" for x in [*named, after and after[1]] if x)
-                and (not last or bool(on) and not (on[2] or same and (on[1] and ands or full and not last[3] and not day_first))))
-        gaps += [on] if on else []
-        ands, rooms = bool(on and same and (on[1] or ands)), rooms or bool(last and re.search(r"(?i)\w", re.sub(
-            _JOIN, "", text[last[1]:start])))
+        sure = (sure and (on or not last) and (day in days or day is not None and day < first) and (not last or last[0] and day > last[0])
+                and all(x[:3].title() == f"{day:%a}" for x in named if x))
+        # "on" or a month said again starts the list over: "5, 12 and November 19".
+        again = again or bool(last and (to[1] or full and not last[2] and not day_first and last[0] and day and last[0].month == day.month))
+        gaps += [gap] if last else []
         (out if full or on or h[2] or day else loose).append((
             max(h.start(2), h.start(4), h.start(6)) if full else h.start(), h.end(), day, _day(str(day)) if day else f"the {h[0]}"))
-        begin, last = begin if last else start, (day, end, n, full)
-    sure = sure and not loose
+        begin, last, gap, aside, known = begin if last else a, (day, n, full), "", "", True
+    sure = sure and known and not loose
     if len({x[3] for x in out}) > 1:                            # beside one day it may be a count ("Nov 5 for 12 children")
         out += loose
     out.sort(key=lambda x: x[:2])
     if not (sure and out):
         return out, False
-    # A part that stands apart has what goes with it for itself, in any month: after the list's "and" ("5 and 12, and December 3
-    # at 5 PM"), by a comma the others don't have, or by a semicolon. So may the last day when it's in another month.
-    apart = (any(g[1] for g in gaps[:-1]) or len({";" in g[0] for g in gaps}) > 1
-             or any(g[1] and "," in g[0] and not (i and "," in gaps[i - 1][0]) for i, g in enumerate(gaps)))
-    after = re.sub(r"(?<!\d)20\d\d(?!\d)", "", text[last[1]:])
-    if apart and (times or rooms or re.search(r"\w", after)) or (
-            len({x[2].month for x in out}) > 1 and re.match(r"\s*\w", plain[last[1]:])):
-        return out, False
-    # A time is for all only before or after the whole list, or the same by each day.
-    by, n = [sum(x[0] < a for x in out) for a, _ in times], len(out)
-    if times and (len({x for _, x in times}) > 1 or by not in ([*range(n)], [*range(1, n + 1)]) and (by not in ([0], [n]) or rooms)):
-        return out, False
+    # A lone value before or after one whole list ("a, b and c") is for each day, else only for the day it stands by, as in brackets.
+    kinds = [x[0] for x in values]
+    *front, end = gaps or [""]
+    comma, n = front[0] if front else end.rstrip("&") if "&" not in end else "", len(out)
+    one = not again and {*front} <= {comma} and "&" not in comma and end in (comma, comma + "&", "&")
+    each = {(k, v, i) for k, v, by, own in values for i in (range(1, n + 1) if one and not own and by in (0, n) and kinds.count(k) == 1 else [by or 1])}
     # A habit is no day of its own, but each day has to be on it.
-    habit = {(x or y)[:3].title() for x, y in _HABIT.findall(text)}
-    rest = _HABIT.sub("", f"{text[:begin]}\0{text[last[1]:]}")
-    return out, not (habit and any(f"{x[2]:%a}" not in habit for x in out) or months - {f"{x[2]:%b}".lower() for x in out}
-                     or {*re.findall(r"(?<!\d)20\d\d(?!\d)", text)} - {str(x[2].year) for x in out}
-                     or any(x.search(rest) for x in (_AROUND, _BESIDE, _ANOTHER, mail_gate._SPOKEN)))
+    habit, rest = {(x or y)[:3].title() for x, y in _HABIT.findall(text)}, _HABIT.sub("", text[:begin]) + "\0"
+    return out, (len(each) == n * len({*kinds}) and len({(k, v) for k, v, _ in each}) == len({*kinds})
+                 and not (habit and any(f"{x[2]:%a}" not in habit for x in out))
+                 and not any(x.search(rest) for x in (_RANGE, _BESIDE, _ANOTHER, mail_gate._SPOKEN)))
 
 
 def together(m, answers: list) -> list:

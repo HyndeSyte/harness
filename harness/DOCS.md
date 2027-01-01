@@ -1652,12 +1652,13 @@ told. Homework, tests and due dates go on like the rest. A day with no school is
 want either of these on.
 
 **Several days in one sentence** ("Pottery is on November 5, 12 and 19") are left off, in that same one line, only when the
-first reader found each of them as a date and the second calls each a class, and the sentence is a plain list. Between two
-days it has only commas, "and", a weekday that fits, a time, a room or a grade, and it gives one time for all the days,
-start and end, or none. Anything else makes one card for the sentence, not one for each day: other words between two days, a
-day the first reader missed, a day given twice, a list that starts over ("5 and 12, and on the 19th"), a day
-that stands apart with its own time, place or words, in any month ("5 and 12, and December 3 at 5 PM"), a second time, or a number
-that could be a day, also a count ("for 12 children"). A number after a higher one has no
+first reader found each of them as a date and the second calls each a class, and the sentence is a plain list. From its
+first day to its end a plain list has only days in order, commas, "and", weekdays that fit, times, rooms and grades, and each
+day has the same time, room and grade, or none. One that stands before or after the whole list, outside brackets, counts for
+all its days; else it counts only for the day beside it. Anything else makes one card for the sentence, not one for each day:
+any other word ("and 19 with a family exhibition"), another room or time for one day ("5, 12 and 19 (5 PM)"), a day the first
+reader missed, a list that starts over with a time ("5 and 12, and December 3 at 5 PM"), or a count ("for 12 children").
+A number after a higher one has no
 known month, so "December 17, 31 and 7" asks and says "the 7". The card names every day the sentence gives, and so does the
 line, with a day that has gone by (before the day the email was sent). If all the days the first reader found are already on
 your calendars, one line names the ones it missed. *Apply* puts the days it lists on Family, *Leave it* puts them on no calendar.
