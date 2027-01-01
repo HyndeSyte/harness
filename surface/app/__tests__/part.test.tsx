@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import type { DaysAhead } from "../../shared/calendar";
 import type { Life } from "../../shared/life";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import { lanes } from "../src/life";
@@ -19,6 +20,8 @@ jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: m
 const mockNow = new Date(2027, 0, 5, 9, 0);
 const mockBoard = toBoard(makeFixture(mockNow));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));
+let mockDays: DaysAhead | null = null;
+jest.mock("../src/calendar-live", () => ({ ...jest.requireActual("../src/calendar-live"), useCalendar: () => ({ days: mockDays }) }));
 let mockLive: Live<Life>;
 jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLive.body?.things ?? null }) }));
 
@@ -52,7 +55,39 @@ const show = (page: "part" | "aside", id: string, over: Partial<Live<Life>> = {}
 const tap = (id: string) => act(() => void fireEvent.click(screen.getByTestId(id)));
 const text = (id: string) => screen.getByTestId(id).textContent!;
 beforeEach(() => void (mockPush.mockClear(), mockReplace.mockClear()));
-afterEach(() => (cleanup(), shut(), (taken = false)));
+afterEach(() => (cleanup(), shut(), (mockDays = null), (taken = false)));
+
+test("a part has what is coming up in date order, from its own calendar and the list, with nothing said twice", () => {
+  const on = (day: number, h: number) => new Date(2027, 0, day, h).toISOString();
+  const ev = (k: string, t: string, s: string, e: string, c: "family" | "me" | "drive" = "family") => ({ k, t, s, e, c });
+  const events = [
+    ev("swim", "Swimming", on(5, 7), on(5, 8)),
+    ev("swim2", "Swimming", on(12, 17), on(12, 18)),
+    ev("swim3", "Swimming", on(19, 17), on(19, 18)),
+    ev("club", "Art club", on(12, 19), on(12, 20)),
+    ev("fair", "School fair", "2027-01-09", "2027-01-11"),
+    ev("mine", "Barber", on(7, 9), on(7, 10), "me"),
+    ev("dup", "Recital tickets", on(8, 9), on(8, 10)),
+  ];
+  mockDays = { v: 1, made: mockNow.toISOString(), tz: life.tz, from: "2027-01-05", to: "2027-02-15", read: { me: null, family: null, work: null }, events, work: [] } as DaysAhead;
+  const body: Life = {
+    ...life,
+    things: [...life.things, { ...of("Kayak rack"), k: "tent", a: "family", t: "Bigger tent", back: "2027-01-15" }, { ...of("Library card renewal"), k: "pass", t: "Passports", by: "2027-01-10" }],
+    duties: [...life.duties, { a: "family", t: "Smoke alarms", how: "once a year", day: "01-11" }],
+  };
+  show("part", "family", { body });
+  const said = () => screen.getAllByTestId(/^coming-\d/).map((r) => r.textContent!.replace(/\s/g, " "));
+  expect(said()).toEqual(["School fairJanuary 9 to 10", "PassportsBy Sunday", "Smoke alarmsBy Monday", expect.stringMatching(/^SwimmingJanuary 12, \d/), expect.stringMatching(/^Art clubJanuary 12, \d/), "Bigger tentBack January 15"]);
+  // Opened above, it is no longer said here.
+  tap("fold-cain");
+  expect(said().join()).not.toContain("Passports");
+  cleanup();
+  show("part", "farm", { body });
+  expect(text("coming")).toBe("Coming upSeed orderBy January 31");
+  cleanup();
+  show("part", "self", { body: { ...life, things: life.things.filter((t) => t.t !== "Kayak rack") } });
+  expect(screen.queryByTestId("coming")).toBeNull();
+});
 
 test("everything set aside says what it is and has the same buttons, whoever has it", () => {
   const body: Life = { ...life, acts: true, things: [

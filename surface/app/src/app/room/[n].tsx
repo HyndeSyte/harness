@@ -1,5 +1,5 @@
 import { useLocalSearchParams } from "expo-router";
-import { useState } from "react";
+import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { StyleSheet, View } from "react-native";
 import { silentAt, type House, type HouseRead } from "../../../../shared/house";
 import { Chart } from "../../components/Chart";
@@ -8,14 +8,14 @@ import { Head, Page, useContent } from "../../components/Page";
 import { Press } from "../../components/Press";
 import { Say } from "../../components/Say";
 import { useNow } from "../../data";
-import { UNMEASURED, isAir, isPlug, isUnmeasured, outOf, quiet, roomAt, roomHead, say, series, silentLine, unitLine, unmeasuredLine, usedLine, usual, type Range, type Room, type Shown, type Spot } from "../../house";
+import { UNMEASURED, hasMonth, isAir, isPlug, isUnmeasured, outOf, quiet, roomAt, roomHead, say, series, silentLine, unitLine, unmeasuredLine, usedLine, usual, type Range, type Room, type Shown, type Spot } from "../../house";
 import { useHouse } from "../../house-live";
 import { useLook } from "../../look";
 import { READINGS } from "../../no-list";
 
-// One room: what each thing in it says now, and its last day or week as a line. No controls.
+// One room: what each thing in it says now, and its last day, week or month as a line. No controls.
 export default function RoomPage() {
-  const { n } = useLocalSearchParams<{ n: string }>();
+  const { n, spot } = useLocalSearchParams<{ n: string; spot?: string }>(); // spot: which thing in it was tapped, by its place
   const live = useHouse();
   const now = useNow();
   if (!live.body) return <NoList live={live} name="Opening" words={READINGS} testID="room" />;
@@ -25,7 +25,7 @@ export default function RoomPage() {
   return (
     <Page finding={head.finding} sub={head.sub} testID="room">
       <OldList live={live} body={live.body} now={now} words={READINGS} />
-      <Whole key={room.name} h={live.body} room={room} now={now} told={head.sub === UNMEASURED} />
+      <Whole key={room.name} h={live.body} room={room} now={now} told={head.sub === UNMEASURED} at={Number(spot ?? -1)} />
     </Page>
   );
 }
@@ -33,15 +33,17 @@ export default function RoomPage() {
 const RANGES: { id: Range; name: string }[] = [
   { id: "day", name: "Last day" },
   { id: "week", name: "Last week" },
+  { id: "month", name: "Last month" },
 ];
 const NAMES: Record<Shown, string> = { temp: "Temperature", humid: "Humidity", power: "Power", energy: "Used each day" };
 
 // told: the line at the top already says that the plug here measured nothing.
-function Whole({ h, room, now, told }: { h: House; room: Room; now: Date; told: boolean }) {
+function Whole({ h, room, now, told, at }: { h: House; room: Room; now: Date; told: boolean; at: number }) {
   const look = useLook();
   const { width, two } = useContent();
   const [range, setRange] = useState<Range>("day");
   const each = two ? Math.floor((width - 56) / 2) : width;
+  const ranges = hasMonth(h, room.spots.flatMap((s) => [s.temp, s.humid, s.power, s.energy].flatMap((r) => r ?? [])), now) ? RANGES : RANGES.slice(0, 2);
   const lined = room.spots.some((s) => isAir(s) || (isPlug(s) && !isUnmeasured(s)));
   const several = room.spots.filter((s) => isAir(s) || isPlug(s)).length > 1;
   // The line at the top says what the units do, unless nothing here is from now.
@@ -62,7 +64,7 @@ function Whole({ h, room, now, told }: { h: House; room: Room; now: Date; told: 
       )}
       {lined ? (
         <View role="tablist" style={[styles.tabs, { backgroundColor: look.soft }]}>
-          {RANGES.map((r) => (
+          {ranges.map((r) => (
             <Press key={r.id} role="tab" selected={range === r.id} onPress={() => setRange(r.id)} label={r.name} testID={`range-${r.id}`} containerStyle={styles.tab} style={[styles.tabIn, range === r.id && { backgroundColor: look.act }]}>
               <Say as="strong" color={range === r.id ? look.onAct : look.ink}>
                 {r.name}
@@ -71,19 +73,25 @@ function Whole({ h, room, now, told }: { h: House; room: Room; now: Date; told: 
           ))}
         </View>
       ) : null}
-      {room.spots.map((s, i) => (isAir(s) || isPlug(s) ? <Lines key={i} h={h} s={s} range={range} now={now} width={each} named={several || s.name !== room.name} told={told} /> : null))}
+      {room.spots.map((s, i) => (isAir(s) || isPlug(s) ? <Lines key={i} h={h} s={s} range={range} now={now} width={each} named={several || s.name !== room.name} told={told} at={i === at} /> : null))}
     </View>
   );
 }
 
-function Lines({ h, s, range, now, width, named, told }: { h: House; s: Spot; range: Range; now: Date; width: number; named: boolean; told: boolean }) {
+function Lines({ h, s, range, now, width, named, told, at }: { at: boolean; h: House; s: Spot; range: Range; now: Date; width: number; named: boolean; told: boolean }) {
   const look = useLook();
+  const top = useRef<ComponentRef<typeof View>>(null);
+  // Opened from this thing's own tile, the page starts here. On the web a view is its element.
+  useEffect(() => {
+    const box: unknown = top.current;
+    if (at && typeof HTMLElement !== "undefined" && box instanceof HTMLElement) box.scrollIntoView?.({ block: "start" });
+  }, [at]);
   const blank = isUnmeasured(s); // its plug has no watts, meter or line to draw; what else is by its name does
   if (blank && told && !named) return null;
   const meter = s.energy && silentAt(h, s.energy, now.getTime()) ? `Meter: ${silentLine(h, s.energy, now)!.toLowerCase()}.` : null;
-  const shown: [Shown, HouseRead | undefined][] = [["temp", s.temp], ["humid", s.humid], ["power", blank ? undefined : s.power], ["energy", !blank && range === "week" ? s.energy : undefined]];
+  const shown: [Shown, HouseRead | undefined][] = [["temp", s.temp], ["humid", s.humid], ["power", blank ? undefined : s.power], ["energy", !blank && range !== "day" ? s.energy : undefined]];
   return (
-    <View testID={`spot-${s.name}`}>
+    <View ref={top} testID={`spot-${s.name}`}>
       {named ? <Head>{s.name}</Head> : null}
       {blank ? <Say style={{ marginTop: named ? 0 : 18 }} testID="blank">{[`${silentLine(h, s.power!, now) ?? unmeasuredLine(s)}.`, meter, UNMEASURED].filter(Boolean).join(" ")}</Say> : null}
       {s.energy && !blank ? (
@@ -113,9 +121,9 @@ function Lines({ h, s, range, now, width, named, told }: { h: House; s: Spot; ra
 }
 
 const styles = StyleSheet.create({
-  tabs: { flexDirection: "row", alignSelf: "flex-start", borderRadius: 14, padding: 4, marginTop: 22 },
+  tabs: { flexDirection: "row", flexWrap: "wrap", maxWidth: "100%", alignSelf: "flex-start", borderRadius: 14, padding: 4, marginTop: 22 },
   tab: { borderRadius: 11 },
-  tabIn: { paddingHorizontal: 18, alignItems: "center", justifyContent: "center", borderRadius: 11 },
+  tabIn: { paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: 11 },
   unit: { marginTop: 18 },
   lines: { flexDirection: "row", flexWrap: "wrap", columnGap: 56 },
 });

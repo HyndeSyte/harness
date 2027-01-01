@@ -9,7 +9,8 @@ import { toBoard } from "../src/snapshot";
 // Money and home, and the page of one room, over a made-up house.
 const mockPush = jest.fn();
 let mockN = "1";
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: mockPush, back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "here" }), useLocalSearchParams: () => ({ n: mockN }), usePathname: () => `/room/${mockN}` }));
+let mockSpot: string | undefined;
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: mockPush, back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "here" }), useLocalSearchParams: () => ({ n: mockN, spot: mockSpot }), usePathname: () => `/room/${mockN}` }));
 const at = new Date(2027, 0, 5, 14, 7);
 let mockNow = at;
 const mockBoard = toBoard(makeFixture(at));
@@ -28,6 +29,7 @@ jest.mock("../src/house-live", () => ({ useHouse: () => mockHouse }));
 
 import HousePage from "../src/app/house";
 import RoomPage from "../src/app/room/[n]";
+import { usePageWidth } from "../src/frame";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
@@ -94,6 +96,67 @@ test("a room opens by its place in the list, so no name is in the address", () =
   tap("plug-0");
   tap("off-0");
   expect(mockPush.mock.calls).toEqual([["/room/4"], ["/room/7"], ["/room/3"]]);
+});
+
+test("a tent opens its room at the tent, and the room's first thing opens it at the top", () => {
+  const body: House = { ...house, reads: house.reads.map((r) => (r.name === "Seed shelf" ? { ...r, room: "Study" } : r)) };
+  show("house", { body });
+  tap("tile-Seed shelf");
+  tap("tile-Study");
+  expect(mockPush.mock.calls.map(([to]) => to)).toEqual(["/room/2?spot=2", "/room/2"]);
+  cleanup();
+  const went: (string | null)[] = [];
+  HTMLElement.prototype.scrollIntoView = function () { went.push(this.getAttribute("data-testid")); };
+  mockSpot = "2";
+  show(2, { body });
+  expect(went).toEqual(["spot-Seed shelf"]);
+  cleanup();
+  mockSpot = undefined;
+  show(2, { body });
+  expect(went.length).toBe(1);
+});
+
+test("a resting unit is named as the unit, whatever it is called", () => {
+  const body: House = { ...house, reads: house.reads.map((r) => (r.kind === "unit" && r.room === "Front room" ? { ...r, name: "Front room", state: "idle", val: 66 } : r)) };
+  show("house", { body });
+  expect(text("tile-Front room")).toMatch(/humidityUnit resting, set at 66°$/);
+});
+
+test("the last month is offered where the readings reach past a week, and says where they start", () => {
+  show(2);
+  tap("range-month");
+  expect(text("chart-r4-said")).toMatch(/over the last month\. Nothing came on January 2\.$/);
+  expect(text("chart-r4")).toMatch(/Dec 6Dec 16Dec 26Today/);
+  tap("chart-r4-all");
+  expect(within(screen.getByTestId("chart-r4-values")).getAllByRole("listitem").length).toBe(31);
+  cleanup();
+  const from = (n: number): House => ({ ...house, reads: house.reads.map((r) => ({ ...r, days: r.days.map((d, i) => (i < r.days.length - n ? null : d)) })) });
+  show(1, { body: from(12) });
+  tap("range-month");
+  expect(text("chart-r1-said")).toMatch(/Nothing before December 25\.$/);
+  cleanup();
+  show(1, { body: from(7) });
+  expect([screen.queryByTestId("range-month"), !!screen.queryByTestId("range-week")]).toEqual([null, true]);
+});
+
+test("what has to be done at home once a year stands in date order, and is not there without a day", () => {
+  show("house");
+  expect(screen.queryByTestId("upkeep")).toBeNull();
+  cleanup();
+  const job = (t: string, day: string, a: "home" | "farm" = "home") => ({ a, t, how: "once a year", day, shows: "all" as const });
+  mockLife = { ...mockLife, body: { ...life, duties: [...life.duties, job("Gutters", "01-04"), job("Chimney", "02-29"), job("Hay barn", "03-01", "farm"), job("Filters", "01-20")] } };
+  show("house");
+  expect(screen.getAllByTestId(/^upkeep-/).map((r) => r.textContent)).toEqual(["FiltersBy January 20", "ChimneyBy February 28", "GuttersBy January 4, 2028"]);
+});
+
+test("a page's width leaves out what the scrollbar takes", () => {
+  const Wide = () => <>{usePageWidth()}</>;
+  const wide = () => Number(render(<Wide />).container.textContent);
+  const none = wide();
+  jest.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(60);
+  const some = wide();
+  jest.restoreAllMocks();
+  expect(none - some).toBe(60);
 });
 
 test("old readings say when they are from, and nothing in them is shown as now", () => {

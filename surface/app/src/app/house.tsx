@@ -3,6 +3,7 @@ import { StyleSheet, View } from "react-native";
 import { silentAt, type House as Readings, type HouseRead } from "../../../shared/house";
 import { todayAt } from "../calendar";
 import { Trace } from "../components/Chart";
+import { Soon } from "../components/Coming";
 import { Row } from "../components/Lane";
 import { LockedRows } from "../components/Lock";
 import { NoList, OldList } from "../components/NoList";
@@ -11,12 +12,13 @@ import { Press } from "../components/Press";
 import { Say } from "../components/Say";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
-import { houseHead, isUnmeasured, offOf, outOf, plugs, rooms, say, series, silentLine, tiles, unitLine, unmeasuredLine, usual, type Shown, type Tile } from "../house";
+import { houseHead, isUnmeasured, offOf, outOf, plugs, rooms, say, series, silentLine, tiles, unitLine, unmeasuredLine, usual, type Room, type Shown, type Spot, type Tile } from "../house";
 import { useHouse } from "../house-live";
 import { lanes } from "../life";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
 import { READINGS } from "../no-list";
+import { yearly } from "../part";
 
 // Money and home. The home side: the one finding, what is off, every room and plug at a glance, then what is open at home.
 // It shows and never controls. Money has no number here: it opens its own part.
@@ -49,21 +51,25 @@ function Glance({ h, now }: { h: Readings; now: Date }) {
   const measured = plugs(all);
   const across = Math.max(2, Math.floor((width + GAP) / (210 + GAP)));
   const each = Math.floor((width - GAP * (across - 1)) / across);
-  const go = (n: number) => router.push(`/room/${n}`);
+  // A thing further down its room's page opens the page there.
+  const go = (room: Room, spot: Spot) => {
+    const i = room.spots.indexOf(spot);
+    router.push(i > 0 ? `/room/${room.n}?spot=${i}` : `/room/${room.n}`);
+  };
   return (
     <View>
       {off.length ? (
         <View testID="off">
           <Head>What is off</Head>
           {off.map((o, i) => (
-            <OpenRow key={i} name={o.name} under={o.line} last={i === off.length - 1} onPress={() => go(o.room.n)} testID={`off-${i}`} />
+            <OpenRow key={i} name={o.name} under={o.line} last={i === off.length - 1} onPress={() => go(o.room, o.spot)} testID={`off-${i}`} />
           ))}
         </View>
       ) : null}
       <Head>Rooms</Head>
       <View style={styles.tiles}>
         {tiles(all).map((t, i) => (
-          <RoomTile key={i} t={t} h={h} now={now} width={each} onPress={() => go(t.room.n)} />
+          <RoomTile key={i} t={t} h={h} now={now} width={each} onPress={() => go(t.room, t.spot)} />
         ))}
       </View>
       {measured.length ? (
@@ -72,7 +78,7 @@ function Glance({ h, now }: { h: Readings; now: Date }) {
           {measured.map(({ room, spot }, i) => {
             const r = spot.power ?? spot.energy!;
             const silent = silentLine(h, r, now);
-            return <OpenRow key={i} name={spot.name} under={room.name === spot.name ? null : room.name} line={silent ?? (isUnmeasured(spot) ? `${unmeasuredLine(spot)}, on or off not known` : spot.power ? say("power", r.val!) : "Its meter only")} last={i === measured.length - 1} onPress={() => go(room.n)} testID={`plug-${i}`} />;
+            return <OpenRow key={i} name={spot.name} under={room.name === spot.name ? null : room.name} line={silent ?? (isUnmeasured(spot) ? `${unmeasuredLine(spot)}, on or off not known` : spot.power ? say("power", r.val!) : "Its meter only")} last={i === measured.length - 1} onPress={() => go(room, spot)} testID={`plug-${i}`} />;
           })}
         </View>
       ) : null}
@@ -94,10 +100,10 @@ function RoomTile({ t, h, now, width, onPress }: { t: Tile; h: Readings; now: Da
   const gone = [temp, humid].filter((r) => r !== undefined && !speaks(r));
   // Both halves silent is one fact, said once; one half alone is named.
   const silent = gone.length ? main ? `${gone[0] === temp ? "Temperature" : "Humidity"}: ${silentLine(h, gone[0]!, now)!.replace(/^./, (c) => c.toLowerCase())}` : silentLine(h, gone[0]!, now) : null;
-  // "Off" alone could be the room, on a page of what is off.
+  // "Off" or "Resting" alone could be the room, under its name and its temperature.
   const units = t.units.map((u) => {
     const line = unitLine(h, u.unit!, now);
-    return u.name === t.spot.name ? line : t.units.length > 1 ? `${u.name}: ${line}` : line === "Off" ? "Unit off" : line;
+    return t.units.length > 1 && u.name !== t.spot.name ? `${u.name}: ${line}` : (temp || humid) && /^(Off|Resting)\b/.test(line) ? `Unit ${line.replace(/^./, (c) => c.toLowerCase())}` : line;
   });
   const said = [side, ...[warm, damp].map((r) => r && outOf(r)).map((o) => o && o[0].toUpperCase() + o.slice(1)), silent, ...units].filter((l) => !!l);
   // The unit and the room last heard at one time is said once too.
@@ -134,6 +140,7 @@ function Open() {
   const home = live.body && things && today ? lanes(things, live.body.duties, today).find((l) => l.a === "home") : null;
   const some = home?.his.slice(0, FEW) ?? [];
   const more = home ? home.his.length - some.length : 0;
+  const upkeep = home && today ? yearly(home.duties, today) : [];
   return (
     <View testID="open">
       <Head>{some.length ? "Open at home" : "More"}</Head>
@@ -142,6 +149,7 @@ function Open() {
       <OpenRow name="All of home" under={more ? `${more} more of yours, and what is set aside` : "What is open and what is set aside, cars and gear too"} onPress={() => router.push("/part/home")} testID="has-home" />
       <OpenRow name="Money" under="Bills, days and choices. No balances yet." last onPress={() => router.push("/part/money")} testID="has-money" />
       <LockedRows n={some.filter((t) => t.cut === "shut").length} />
+      <Soon name="Once a year" list={upkeep} testID="upkeep" />
     </View>
   );
 }
