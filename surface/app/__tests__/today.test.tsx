@@ -12,7 +12,7 @@ import { OwedContext, OWED_OFF } from "../src/owed-live";
 import { toBoard } from "../src/snapshot";
 import { DayStrip } from "../src/components/Strip";
 import { FontScale } from "../src/components/Text";
-import { PILL, skyOf, spoken, stripOf, troubleOf } from "../src/today";
+import { aheadOf, PILL, skyOf, spoken, stripOf, tomorrowSay, troubleOf } from "../src/today";
 
 // Today on the days it is easy to get wrong: nothing on, a thing with no place, an old copy, no signal, no calendar.
 const mockPush = jest.fn();
@@ -385,5 +385,47 @@ describe("his workout's row", () => {
   test("on the phone it is under what needs him, so it never pushes that down", () => {
     show(daysOf(withDrive), { life, live: { body: life } });
     expect(after("needs")).toBe(true);
+  });
+});
+
+describe.each([375, 1280])("what is ahead, at %i wide", (width) => {
+  beforeEach(() => void (mockWidth = width));
+  afterEach(() => void ((mockWidth = 390), act(shut)));
+  const before = (a: string, b: string) => !!(screen.getByTestId(a).compareDocumentPosition(screen.getByTestId(b)) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const shed = (k: string, over: object = {}) => ({ k, t: `Shed ${k}`, a: "home" as const, who: "me" as const, when: "week" as const, shows: "all" as const, next: "Pick the wood", steps: [{ t: "Measure", s: "done" as const }, { t: "Pick the wood", s: "now" as const }], ...over });
+  const put = (things: object[], days: DaysAhead | null = null) => show(days, { life: { ...makeLife(now), things } as Life });
+  test("the next five by day, his own and the family's, each opening as on Calendar; work isn't in it", () => {
+    const six = [ev("b", at(8, 0, 6), at(9, 0, 6)), ev("f", at(17, 0, 6), at(18, 0, 6), { c: "family" }), ...[9, 10, 11, 12].map((d) => ev(`n${d}`, at(8, 0, d), at(9, 0, d)))];
+    show(daysOf([...withDrive, ...six], { work: [[at(9, 0, 7), at(17, 0, 7)]] }));
+    expect(text("ahead")).toBe("Coming upTomorrowThing b8:00 AM to 9:00Thing f5:00 PM to 6:00SaturdayThing n98:00 AM to 9:00SundayThing n108:00 AM to 9:00MondayThing n118:00 AM to 9:00Calendar");
+    expect(before("needs", "ahead")).toBe(true);
+    fireEvent.click(screen.getByTestId("ahead-b"));
+    expect(text("event-when")).toMatch(/8:00 AM/);
+    fireEvent.click(screen.getByTestId("calendar"));
+    expect(mockPush).toHaveBeenLastCalledWith("/days");
+  });
+  test("nothing ahead is the one row; no calendar is no row; what lasts all of today is on the page", () => {
+    show(daysOf([ev("h", "2027-01-05", "2027-01-06")]));
+    expect([text("ahead"), has("left-h")]).toEqual(["Calendar", true]);
+    show(null);
+    expect([has("ahead"), has("calendar")]).toEqual([false, false]);
+    expect(aheadOf(daysOf([ev("b", at(8, 0, 6), at(9, 0, 6))], { made: momentOf(now.getTime() - 25 * 3_600_000) }), now)).toEqual([]);
+  });
+  test("aloud it is how many and when, never a name", () => {
+    expect(tomorrowSay(daysOf([ev("b", at(8, 0, 6), at(9, 0, 6)), ev("f", at(17, 0, 6), at(18, 0, 6))]), now)).toBe("Tomorrow you have two things on your calendar.");
+    expect(tomorrowSay(daysOf([]), now)).toBeNull();
+  });
+  test("his projects stand here once each with their steps, three at most, and a row to Load", () => {
+    // With his move, or with a day close by; Cain's with neither stays on Load.
+    put([shed("a", { when: "now", by: "2027-01-05" }), shed("b"), shed("c", { who: "cain", next: undefined, by: "2027-01-15" }), shed("d", { who: "cain", next: undefined }), shed("e"), shed("f")], daysOf(withDrive));
+    for (const k of "abcdef") expect([k, screen.queryAllByText(`Shed ${k}`).length]).toEqual([k, k === "d" || k === "c" || k === "f" ? 0 : 1]);
+    expect(screen.getByTestId("need-thing-a").textContent).toContain("Pick the wood");
+    expect(before("needs", "projects")).toBe(true);
+    fireEvent.click(screen.getByTestId("to-load"));
+    expect(mockPush).toHaveBeenLastCalledWith("/load");
+    put([shed("c", { who: "cain", next: undefined, by: "2027-01-15" }), shed("d", { who: "cain", next: undefined })]);
+    expect([has("big-c"), has("big-d")]).toEqual([true, false]);
+    put([{ ...shed("a"), steps: undefined }]);
+    expect(has("projects")).toBe(false);
   });
 });

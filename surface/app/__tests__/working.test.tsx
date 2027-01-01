@@ -196,9 +196,9 @@ describe("the lock over an item's words", () => {
     }).join("");
   test.each<[string, () => ReactNode, string[]]>([
     ["Cain's page", Cain, ["ReasonH1", "NameH2", "ReasonM1"]],
-    ["In motion", InMotion, ["StatusH1", "NameH5", "StatusM2"]],
+    ["In motion", InMotion, ["NameH1", "NameH5", "NameM2"]],
     ["the Roadmap", Roadmap, ["ReasonH1", "NameH6", "NameH5", "ReasonM1"]],
-    ["Overdue", Overdue, ["StatusH1", "NameH4", "NameH5", "StatusM2"]],
+    ["Overdue", Overdue, ["NameH1", "NameH4", "NameH5", "NameM2"]],
   ])("%s says nothing held while shut, and says it open", async (_n, Page, said) => {
     expect(whole(Page).match(/(Name|Status|Reason)H\d|(Status|Reason)M\d|4,500|350|60 dollars|1,200/g)).toBeNull();
     await open();
@@ -254,8 +254,12 @@ describe("the lock over an item's words", () => {
       for (const words of list)
         for (const at of ["title", "status", "waits", "done"]) {
           const i = { ...row("T1", { title: "Plain", status: "Plain", waits: null, done: "" }), [at]: words };
-          expect([words, at, isHeld(i), told(i, false).held, JSON.stringify(told(i, false)).includes(words)]).toEqual([words, at, held, held, !held && at !== "done"]);
+          expect([words, at, isHeld(i), told(i, false).held, JSON.stringify(told(i, false)).includes(words)]).toEqual([words, at, held, held, !held && at !== "done" && (at === "title" || !/PR/.test(words))]);
         }
+  });
+  test("the board's own trade words are left out, locked or open, and the rest of what it says stays", () => {
+    for (const open of [false, true])
+      expect(told(row("T1", { title: "Plain", status: "Its Ship card is up. The gate is hung.", waits: "PR 564 to merge" }), open)).toMatchObject({ status: "The gate is hung.", waits: null });
   });
   test("the list of words shows nothing it hid before", () => {
     const pay = ["Pay", "Owe Mark", "the rent", "Refund", "Quoted", "Budget", "Fine", "Tax", "It works", "PR", "Issue", "Fixed issue"];

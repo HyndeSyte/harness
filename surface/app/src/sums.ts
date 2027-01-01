@@ -4,8 +4,8 @@
 //
 // What always holds:
 // 1. Only a page that asks (useThings(true)) gets the whole of a thing not marked "all", and only while the lock is open.
-//    Today, Plan, the house page and what is read aloud never ask, so they have the short form, open or not. Load asks for
-//    its big projects alone, which are drawn whole or not at all.
+//    Plan, the house page and what is read aloud never ask, so they have the short form, open or not. Today and Load ask for
+//    the big projects alone, which are drawn whole or not at all.
 // 2. The short form is built from the fields named in `hidden`, never by taking some away: a new field is hidden by itself.
 //    None of them holds words but `t`, and that is his own only under "name". Shut, a thing has one day, the next
 //    it has, and no word of whether a choice's last safe day set it or of a day before it: two that differ only in what is held
