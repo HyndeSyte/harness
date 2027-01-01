@@ -6,6 +6,7 @@
 // A tap is taken only on a thing that may be drawn whole (src/sums.ts, rule 4). Every tap, and every taking back, goes
 // through here and names its thing only by key, so that is asked of the thing as it came, at the moment of the tap: no
 // button left over from before the lock shut, and no page that forgot to ask, gets past it.
+import { useIsFocused } from "expo-router";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ActOn } from "../../shared/act";
 import type { Life, Thing } from "../../shared/life";
@@ -14,6 +15,7 @@ import { ActKeep, type ActDeps, canUndo, type Kept, isOlder, isUnseen, overlaid,
 import { useNow } from "./data";
 import { isLocked, lockNow } from "./lock";
 import type { Live } from "./sealed-live";
+import { useSheet } from "./sheet";
 import type { AnswerResult } from "./snapshot";
 import { hidden, isBlind } from "./sums";
 
@@ -21,9 +23,9 @@ const POLL_MS = 5_000; // the board while a tap waits on home's word
 const LIST_MS = 15_000; // the list while it is older than what home just did
 const HURRY_MS = 10 * 60_000;
 
-/** A press that did nothing, and on which thing. missed: it wasn't taken, as the lock had shut or the thing had moved on. The rest this
- *  device couldn't write down. tap: so it wasn't sent. back: taking one back, so that one still waits and may go. undo: the undo of
- *  one home has, so nothing changed. */
+/** What this device couldn't write down, and of which thing. tap: so it wasn't sent. back: taking one back, so that one still
+ *  waits and may go. undo: the undo of one home has, so nothing changed. */
+// missed: a press that wasn't taken, as the lock had shut or the thing had moved on.
 export type Fail = { kind: "tap" | "back" | "undo"; thing: Thing } | { kind: "missed"; thing: { k: string } };
 export interface Acts {
   on: boolean; // taps are taken: whether a button may be drawn, and whether anything goes
@@ -54,18 +56,25 @@ const quiet = () => undefined; // a try that failed: what it was for is still ke
 export const ACTS_OFF: Acts = { on: false, all: NONE, now: 0, today: "", fail: null, trouble: FINE, held: () => true, short: () => true, shut: () => true, went: () => false, drew: () => undefined, tap: async () => "waits", undo: async () => false };
 export const ActsContext = createContext<Acts>(ACTS_OFF);
 export const useActs = (): Acts => useContext(ActsContext);
-/** A refusal counts as told from when its line stands on a page that is looked at, not on one in a tab behind: every place that
- *  draws such lines says which. */
+/** A refusal counts as told from when he can see its line. Every place that draws such lines says which, and only here is it decided
+ *  whether he can: on the page in front (one under it stays drawn), no sheet or lock's cover over it, in a tab he looks at. */
 export function useDrew(rs: readonly (Kept | null | undefined)[]): void {
   const { drew, now } = useActs();
-  const ids = rs.map((r) => (r && isUnseen(r, now) ? r.id : "")).filter(Boolean).join(" ");
+  const { open } = useSheet(), front = useIsFocused() && !open;
+  const ids = rs.map((r) => (r && front && isUnseen(r, now) ? r.id : "")).filter(Boolean).join(" ");
   useEffect(() => {
     if (!ids) return;
-    const say = () => visible() && ids.split(" ").forEach((id) => drew(id));
+    let next = 0;
+    const say = () => {
+      cancelAnimationFrame(next);
+      if (!visible()) return;
+      if (typeof document !== "undefined" && document.getElementById("cover")) next = requestAnimationFrame(say);
+      else ids.split(" ").forEach((id) => drew(id));
+    };
     say();
     if (typeof document === "undefined") return;
     document.addEventListener("visibilitychange", say);
-    return () => document.removeEventListener("visibilitychange", say);
+    return () => (cancelAnimationFrame(next), document.removeEventListener("visibilitychange", say));
   }, [ids, drew]);
 }
 
@@ -100,8 +109,8 @@ export function useActsLive(args: ActArgs): Acts {
   const [now, setNow] = useState(() => Date.now());
   const clock = useNow(); // each minute, and when the page is looked at again
   const [unkept, setUnkept] = useState<{ of: ActKeep; id?: string; at: number; fail: Fail } | null>(null);
-  // One of taking a tap back is said only while that tap still waits, or still stands. A tap that wasn't kept: as long as a refusal. A
-  // press that wasn't taken: for a minute, as he can press again.
+  // One of taking a tap back is said only while that tap still waits, or still stands. A tap that wasn't kept: as long as a refusal.
+  // One that wasn't taken: for a minute, as he can press again.
   const stands = (r: Kept) => r.id === unkept?.id && r.state === (unkept.fail.kind === "back" ? "waiting" : "applied") && !undone(r, all);
   const fail = unkept && unkept.of === keep && (unkept.id ? all.some(stands) : now - unkept.at < (unkept.fail.kind === "missed" ? 60_000 : HURRY_MS)) ? unkept.fail : null;
   const on = !!keep && !!inbox && life.body?.acts === true;

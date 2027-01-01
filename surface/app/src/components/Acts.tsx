@@ -25,10 +25,9 @@ const DAY = 86_400_000;
 export const inSight = (acts: Acts, lock: State): readonly Kept[] => (lock === "open" ? acts.all : acts.all.filter((r) => !acts.shut(r.thing)));
 // But for the last one, for two minutes, when it was made on a whole thing that is held back since, as a pick takes the mark
 // off: the thing goes dark under his finger, so how the tap stands is said, unnamed, and where the thing is. A no waits to be seen.
-const wentDark = (acts: Acts, lock: State, k?: string): Kept | null => {
-  const last = lock === "open" ? undefined : acts.all.find((r) => !k || r.thing.k === k);
-  const from = last && (last.state === "refused" ? last.shown ?? acts.now : last.heard ?? last.at);
-  return last && acts.now - from! < 2 * 60_000 && acts.went(last) ? last : null;
+const wentDark = (acts: Acts, lock: State, k?: string, old = false): Kept | null => {
+  const of = lock === "open" ? [] : acts.all.filter((r) => (old ? r.state === "refused" : !k || r.thing.k === k));
+  return (old ? of : of.slice(0, 1)).find((r) => acts.now - (r.state === "refused" ? r.shown ?? acts.now : r.heard ?? r.at) < 2 * 60_000 && acts.went(r)) ?? null;
 };
 
 // Kept on the page from the start, so a screen reader hears each change of it, and takes the focus of a button that went.
@@ -106,7 +105,6 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   const step = acts.on && hasStep(t, today) ? t.next : null;
   const button = (o: Exclude<Offer, "later">, kind: "go" | "soft" | "quiet") => {
     const says = o === "done" && apart.length ? ALL_DONE : OFFER[o];
-    // By its words too: a finger on it as a new list comes must not come up on another.
     return <Button key={`${o} ${o === "step" ? t.next : name}`} name={says} label={`${says}: ${o === "step" ? t.next : name}`} kind={kind} onPress={() => go({ act: o })} testID={`act-${o}`} />;
   };
   return (
@@ -126,6 +124,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
         <>
           {picks.length ? (
             <View style={styles.picks} testID="picks">
+              {/* By its words too: a finger on one as a new list comes must not come up on another. */}
               {picks.map((o, i) => (
                 <Button key={`${i} ${o.t}`} name={called(i)} label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? first : "soft"} onPress={() => go({ act: "pick", pick: String(i) })} testID={`pick-${i}`} />
               ))}
@@ -252,8 +251,10 @@ export function TapBar() {
   const router = useRouter();
   const { open } = useSheet();
   const { things } = useThings();
-  const dark = wentDark(acts, lock);
-  const last = dark ?? inSight(acts, lock).find((r) => isFresh(r, acts.now));
+  const fresh = inSight(acts, lock).find((r) => isFresh(r, acts.now));
+  // An older no on one that went dark is only counted behind a newer tap, but said on the list of taps, which leaves it out.
+  const dark = wentDark(acts, lock) ?? (fresh && path !== "/taps" ? null : wentDark(acts, lock, "", true));
+  const last = dark ?? fresh;
   // A sheet lies over it. The question's own page says what is of its own thing, and the list of taps all but one that failed.
   const fail = acts.fail && (lock === "open" || acts.fail.kind === "missed" || !acts.shut(acts.fail.thing)) ? acts.fail : null;
   const of = (fail ?? last)?.thing.k, here = things?.find((t) => t.k === last?.thing.k);
@@ -261,7 +262,7 @@ export function TapBar() {
   const shown = !own && (last || fail);
   useDrew([shown && !fail ? last : null]);
   const name = last ? named(last) : "";
-  const more = inSight(acts, lock).filter((r) => r !== last && isUnseen(r, acts.now)).length, count = `${more}${more < UNSEEN_MAX - 1 ? "" : "+"} more to see`;
+  const more = acts.all.filter((r) => r !== last && isUnseen(r, acts.now) && (lock === "open" || !acts.shut(r.thing) || acts.went(r))).length, count = `${more}${more < UNSEEN_MAX - 1 ? "" : "+"} more to see`;
   return (
     <View style={shown ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }] : null} testID={shown ? "tap-bar" : undefined}>
       <Say as="quiet" role="status" aria-live="polite" accessibilityLiveRegion="polite" style={shown ? styles.brief : null} testID="tap-bar-line">

@@ -15,7 +15,7 @@ let mockPath = "/part/farm";
 const mockBack = jest.fn();
 let mockStack: { key?: string; name: string; params?: object }[] = [];
 const mockNav = { getState: () => ({ routes: mockStack, index: mockStack.length - 1 }) };
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: mockReplace, back: mockBack, canGoBack: () => mockStack.length > 1 }), useNavigation: () => mockNav, useRoute: () => ({ key: "here" }), useLocalSearchParams: () => ({ id: mockId }), usePathname: () => mockPath, Redirect: () => null }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: mockPush, replace: mockReplace, back: mockBack, canGoBack: () => mockStack.length > 1 }), useNavigation: () => mockNav, useRoute: () => ({ key: "here" }), useLocalSearchParams: () => ({ id: mockId }), usePathname: () => mockPath, Redirect: () => null }));
 const mockNow = new Date(2027, 0, 5, 9, 0);
 const mockBoard = toBoard(makeFixture(mockNow));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));

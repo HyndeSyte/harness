@@ -16,7 +16,7 @@ import { type Things, useThings } from "../src/life-now";
 import { shut, unlock } from "../src/lock";
 import type { AnswerResult } from "../src/snapshot";
 
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), usePathname: () => "/load" }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: jest.fn() }), usePathname: () => "/load" }));
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 
 // How a tap joins the pages: useActsLive beside the list, and useThings, which every page reads. Home's word is made up

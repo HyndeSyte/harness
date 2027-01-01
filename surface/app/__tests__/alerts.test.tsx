@@ -9,7 +9,7 @@ import { toBoard } from "../src/snapshot";
 
 let mockPath = "/";
 const mockRouter = { push: jest.fn(), replace: jest.fn(), dismissTo: jest.fn(), setParams: jest.fn(), back: jest.fn(), canGoBack: () => true };
-jest.mock("expo-router", () => ({ useRouter: () => mockRouter, usePathname: () => mockPath, useLocalSearchParams: () => ({}) }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => mockRouter, usePathname: () => mockPath, useLocalSearchParams: () => ({}) }));
 let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState }));
 const mockSheet = { open: false, openEvent: jest.fn() };

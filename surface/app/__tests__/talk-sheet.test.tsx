@@ -23,7 +23,7 @@ import { boxRetryMs, postTimed, TALK_POST_MS, TALK_TIMING } from "../src/talking
 // Send again); on a device not added yet Send offers set-up with Open Discord instead; while the device loads,
 // has no box key, or home hasn't confirmed its box key, Send waits, the sheet says why, and Open Discord instead
 // is its own tap; only with no talk in the snapshot (a Pi not updated yet) does Send copy and open Discord.
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: jest.fn() }), useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
 let mockState: BoardState;
 // The board and the app's one clock (a row reads only the clock: useNow).
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));

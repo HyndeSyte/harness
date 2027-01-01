@@ -10,7 +10,7 @@ import { dayNo, isFresh, named, NOT_TAKEN, NOT_UNDONE, offered, picked, rowOffer
 // same sealed message a real one gets, so a tap here goes the whole way. Against Cain's own code: cain/tests/site-page-acts.
 const mockPush = jest.fn();
 let mockPath = "/load", mockK = "";
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({ k: mockK, id: mockK }), usePathname: () => mockPath, Redirect: () => null }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: mockPush, replace: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({ k: mockK, id: mockK }), usePathname: () => mockPath, Redirect: () => null }));
 jest.mock("../src/config", () => ({ config: { ...jest.requireActual("../src/config").config, fixture: true } }));
 
 const mockBoard = { board: null, condition: "ready", reason: null, refreshing: false, refresh: async () => {} };
@@ -550,6 +550,25 @@ describe("on the pages", () => {
       cleanup();
     }
     for (const a of [dark(r, at + 3 * 60_000), dark({ ...r, state: "waiting", heard: undefined }, at + 3 * 60_000), dark({ ...r, thing: { ...all, shows: undefined } })]) (render(wrap(null, a)), expect(bar()).toBe(""), cleanup());
+  });
+  test("a no on one that went dark is counted behind a newer tap, and has its turn after it or on the list of taps, never by name", () => {
+    const at = Date.now(), gate = { ...farm, k: "gate".padStart(22, "0"), t: "Zebrawood", shows: "all" as const };
+    const no = rec(gate, { state: "refused", why: "It changed since" }), yes = rec(farm, { state: "applied", heard: at, done: "x" });
+    const drew = jest.fn();
+    const bar = (path: string, now = at, older = no) => {
+      mockPath = path;
+      drew.mockClear();
+      const { container } = render(wrap(null, { ...acts(yes, older), now, shut: (t) => t.k === gate.k, short: (r) => ("thing" in r ? r.thing : r).k === gate.k, went: (r) => r.thing.k === gate.k && r.thing.shows === "all", drew }));
+      const says = [screen.getByTestId("tap-bar-line").textContent, screen.queryByTestId("tap-bar-all")?.textContent, drew.mock.calls.length];
+      expect(container.innerHTML).not.toContain("Zebra");
+      cleanup();
+      return says;
+    };
+    const told = ["Not done. It changed since. Open the lock to see it.", "Last taps", 1];
+    expect(bar("/load").slice(1)).toEqual(["1 more to see", 0]);
+    expect([bar("/taps"), bar("/load", at + 3 * 60_000)]).toEqual([told, told]);
+    // Never whole here: nothing says it is there.
+    expect([bar("/load", at, { ...no, thing: { ...gate, shows: undefined } })[1], bar("/taps", at, { ...no, thing: { ...gate, shows: undefined } })[0]]).toEqual(["Last taps", ""]);
   });
   test("a step home would turn down says why in his words, from the thing as it is now", () => {
     const no = (over: Partial<Thing>) => {

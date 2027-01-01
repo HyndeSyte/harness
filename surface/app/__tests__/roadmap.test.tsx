@@ -7,7 +7,7 @@ import { laterByArea, roadmap } from "../src/model";
 import { toBoard, type Board, type Item } from "../src/snapshot";
 
 const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: () => true };
-jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), usePathname: () => "/roadmap" }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => mockRouter, useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), usePathname: () => "/roadmap" }));
 let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 
