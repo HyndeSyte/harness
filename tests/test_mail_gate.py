@@ -132,14 +132,16 @@ UNDATED = ("<b>This email from school or about a child says something on today o
            "its own words give no day to come:</b> ")
 
 
-@pytest.mark.parametrize("text", [
-    "No class today.", "School closes early on Oct 21, as it snows.", "Hats start next week.", "We begin again this week.",
-    "The party is on Halloween.", "The winter concert is cancelled.", "Sadly we had to call the concert off.", "The concert won\u2019t be held.", "The play has moved to next week."])
-def test_a_school_mail_with_no_day_to_come_that_says_something_on_when_stays_here_and_is_said(s, text):
+@pytest.mark.parametrize("text, said", [
+    ("No class today.", False), ("School closes early on Oct 21, as it snows.", False), ("Hats start next week.", False),
+    ("We begin again this week.", False), ("The party is on Halloween.", False), ("The winter concert is cancelled.", True),
+    ("Sadly we had to call the concert off.", True), ("The concert won\u2019t be held.", True), ("The play has moved to next week.", True),
+    ("The play is cancelled.", True)])
+def test_a_school_mail_with_no_day_to_come_that_says_something_on_when_stays_here_and_is_said_when_called_off_or_moved(s, text, said):
+    """0.29.21: only the called off or moved ones reach him; the rest of "undated" is in the log."""
     arrives(s, "A note from school", text)
-    [(said, buttons)] = told_or_kept(s)
-    assert s.engine.asked == [] and not buttons and said == (
-        f"{UNDATED}A note from school\nFrom: Maple School &lt;office@maple.example&gt;\n\nNone of this went on a calendar.")
+    line = f"{UNDATED}A note from school\nFrom: Maple School &lt;office@maple.example&gt;\n\nNone of this went on a calendar."
+    assert s.engine.asked == [] and told(s) == ([(line, [])] if said else []) and kept(s) == ([] if said else [(line, [])])
 
 
 BELOW = ("<b>Only a part of this email that isn't sent to be read gives a day, such as a quoted email, a signature or a "
@@ -152,17 +154,18 @@ BELOW = ("<b>Only a part of this email that isn't sent to be read gives a day, s
     ("Re: Our order", "orders@shop.example", "Shop", "Will it come by 2026-11-09?", "\nIt writes Mon Nov 9."),
     ("Re: Our order", "orders@shop.example", "Shop", "Is it Monday the 9th?", "\nIt writes Mon Nov 9."),
     ("Re: Our order", "orders@shop.example", "Shop", "Will it come within 30 days?", ""), ("Re: Our order", "orders@shop.example", "Shop", "Is it Friday?", "")])
-def test_a_reply_whose_only_day_is_in_the_mail_it_quotes_stays_here_and_is_said_whoever_wrote_it(s, subject, frm, name, asked, days):
+def test_a_reply_whose_only_day_is_in_the_mail_it_quotes_stays_here_and_is_said_only_from_school(s, subject, frm, name, asked, days):
+    """0.29.21: from school, with a day to come, he's told; from anyone else, or with no day code can name, only the log."""
     arrives(s, subject, f"Yes, that one!\n\nOn Mon, Oct 19, Ana wrote:\n> {asked}", frm=frm, name=name, hello="Hi Dana,")
-    [(said, buttons)] = told_or_kept(s)
-    assert s.engine.asked == [] and not buttons and said == (
-        f"{BELOW}{subject}\nFrom: {name} &lt;{frm}&gt;{days}\n\nNone of this went on a calendar.")
+    line = (f"{BELOW}{subject}\nFrom: {name} &lt;{frm}&gt;{days}\n\nNone of this went on a calendar.", [])
+    said = frm == OFFICE and bool(days)
+    assert s.engine.asked == [] and told(s) == [line] * said and kept(s) == [line] * (not said)
 
 
-def test_a_mail_not_about_school_whose_only_day_is_beside_a_video_calls_link_is_said(s):
+def test_a_mail_not_about_school_whose_only_day_is_beside_a_video_calls_link_is_only_logged(s):
     arrives(s, "Your appointment", "Your visit is Monday at https://zoom.us/j/8123?pwd=lilac7.", frm="desk@clinic.example", name="Desk", hello="Hi Dana,")
-    [(said, buttons)] = told_or_kept(s)
-    assert s.engine.asked == [] and not buttons and said.startswith(f"{BELOW}Your appointment\n") and "lilac7" not in said
+    [(said, buttons)] = kept(s)
+    assert s.engine.asked == [] and not buttons and said.startswith(f"{BELOW}Your appointment\n") and "lilac7" not in said and told(s) == []
 
 
 @pytest.mark.parametrize("text", [
@@ -357,6 +360,14 @@ def test_the_childrens_names_are_never_shown_or_logged(s, caplog):
     assert "Wren" not in str(told(s)) and "Wren" not in caplog.text and "Otis" not in caplog.text
 
 
+def test_a_childs_name_in_the_subject_of_mail_that_is_only_logged_never_reaches_the_log(s, caplog):
+    caplog.set_level("DEBUG")
+    arrives(s, "Wren and the picnic", "Dear Room 4 families,\nThe picnic is Nov 9.", hello="")
+    arrives(s, "Otis at the nurse", "Dear Room 4 families,\nThe nurse will call on Nov 9.", hello="")
+    assert [x.split(":</b>")[0] for x, _ in kept(s)] == ["<b>" + school_dates._WHY["named"], "<b>" + school_dates._WHY["private"]]
+    assert told(s) == [] and "Wren" not in caplog.text and "Otis" not in caplog.text and "(subject withheld)" in caplog.text
+
+
 OFF = "Unfortunately the winter concert is cancelled this year. Bring a smile. {} is still {:%b} {}."
 
 
@@ -378,12 +389,19 @@ def test_a_days_lines_come_as_one_message_but_one_for_today_or_tomorrow_at_once(
 
 
 def test_a_days_lines_that_are_only_logged_are_logged_at_once_and_never_said(s):
-    for subject, text in (("Hats", "Can we talk on Nov 9?"), ("Rain", "Can we talk tomorrow?"), ("Play", "The play is cancelled.")):
+    for subject, text in (("Hats", "Can we talk on Nov 9?"), ("Rain", "Can we talk tomorrow?")):
         arrives(s, subject, text, hello="Hi Dana,")
         [(said, _)] = kept(s)
         assert f":</b> {subject}\n" in said and told(s) == []
     tick(s, hours=24)
     assert told_or_kept(s) == []
+
+
+def test_a_school_mail_that_says_a_thing_is_cancelled_with_no_day_is_said_at_once(s):
+    s.ledger.set_meta("mail_unread_folded", "2026-10-21")                          # the day's one message is out
+    arrives(s, "Play", "The play is cancelled.", hello="Hi Dana,")
+    assert told(s) == [(f"{UNDATED}Play\nFrom: Maple School &lt;office@maple.example&gt;\n\nNone of this went on a calendar.", [])]
+    assert kept(s) == []
 
 
 def test_many_lines_waiting_are_all_said(s):
@@ -522,8 +540,10 @@ def test_a_passcode_on_the_next_line_of_a_wrapped_sentence_never_leaves():
 
 
 def test_a_day_only_beside_a_video_calls_link_stays_here_and_is_said(s):
+    """From school (0.29.21: still said), with no link, number or passcode in it."""
     arrives(s, "School family night", "Join us Nov 9 at https://zoom.us/j/81234567890?pwd=lilac7. Wear a hat.")
-    [(said, buttons)] = told_or_kept(s)
+    [(said, buttons)] = told(s)
+    assert not any(x in said for x in ("zoom", "81234567890", "lilac7", "pwd"))
     assert s.engine.asked == [] and not buttons and said == (
         f"{BELOW}School family night\nFrom: Maple School &lt;office@maple.example&gt;\nIt writes Mon Nov 9.\n\nNone of this went on a calendar.")
 
@@ -581,7 +601,7 @@ def test_one_bad_mail_in_the_middle_is_passed_over_and_the_ones_after_it_are_rea
     s.inbox.mail = {1: t.raw(1, "Maple School news", CONCERT_TEXT), 2: t.raw(2, "Hats", "Hat day is Nov 9."),
                     3: t.raw(3, "School play", "The play is Nov 9.")}
     reads(s, 8)
-    said = str(told_or_kept(s))
+    said = str(told(s))                                             # 0.29.21: from school, still said
     assert [x for x in s.engine.asked if x != "Hats"] == ["Maple School news", "School play"]
     assert "Winter concert" in said and "On: Play" in said and said.count("I couldn't read this email:</b> Hats") == 1
 
@@ -626,7 +646,7 @@ def test_a_mail_gmail_wont_give_is_passed_over_after_three_tries_and_said_once(s
         arrives(s, "Maple School news", CONCERT_TEXT, CONCERT)
         reads(s, 12)
         assert got == ["1"] * mail_dates.MAX_TRIES
-    [(text, buttons)] = told_or_kept(s)
+    [(text, buttons)] = told(s)                                     # 0.29.21: from school, still said
     assert "<b>I couldn't read this email:</b> Maple School news\n" in text and not buttons
     assert text.endswith("\n\nNone of this went on a calendar.")
     arrives(s, "School hats", "Hat day is Nov 9.", item("Hat day", "2026-11-09"))
@@ -637,8 +657,26 @@ def test_a_mail_the_first_reader_never_answers_on_is_said_with_its_days(s):
     s.engine.complete = lambda **k: (_ for _ in ()).throw(EngineError("retryable", "quota"))
     arrives(s, "Maple School news", CONCERT_TEXT, CONCERT)
     reads(s, 12)
-    [(text, _)] = told_or_kept(s)
+    [(text, _)] = told(s)                                           # 0.29.21: from school, still said
     assert "<b>I couldn't read this email:</b> Maple" in text and "It writes Thu Dec 10.\n\nNone of this went on a calendar." in text
+    assert kept(s) == []
+
+
+def test_a_mail_not_about_school_the_first_reader_never_answers_on_is_only_logged(s):
+    s.engine.complete = lambda **k: (_ for _ in ()).throw(EngineError("retryable", "quota"))
+    arrives(s, "Your order", "Return it by Nov 9.", frm="orders@shop.example", name="Shop", hello="Hi Dana,")
+    reads(s, 12)
+    [(text, _)] = kept(s)
+    assert "<b>I couldn't read this email:</b> Your order\n" in text and told(s) == []
+
+
+def test_a_mail_not_about_school_gmail_wont_give_is_only_logged(s, monkeypatch):
+    with monkeypatch.context() as m:
+        fetching(s, m, ("NO", [None]))
+        arrives(s, "Your order", "Return it by Nov 9.", frm="orders@shop.example", name="Shop", hello="Hi Dana,")
+        reads(s, 12)
+    [(text, _)] = kept(s)
+    assert "<b>I couldn't read this email:</b> Your order\n" in text and told(s) == []
 
 
 def test_a_mail_not_read_at_night_is_logged_and_never_said(s):

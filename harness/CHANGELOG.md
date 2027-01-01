@@ -2,9 +2,10 @@
 
 ## 0.29.21
 
-- **Fewer messages about your mail.** You no longer get "I couldn't read this email" and the like for mail Harness couldn't use, such as a store card statement, an advertisement or a payment receipt. None of it went on a calendar, and it still doesn't.
-- **You still hear about what may change your plans:** a card with buttons, a question that names the days, a school email that says something is called off or moved when Harness can't tell which day, and the line for ordinary class days left off.
-- **Nothing is lost:** each email you're no longer told about gets one line in the App's log, with the reason, the sender's domain and the subject. The ones already waiting to be said when you update go to the log too, once.
+- **Fewer messages about your mail.** You no longer get "I couldn't read this email" and the like for mail that isn't from school or about a child, such as a store card statement, an advertisement or a payment receipt.
+- **You still hear about what may change your plans:** a card with buttons, a question that names the days, the line for ordinary class days left off, and a school or child email that is cancelled or moved (with or without a day), has a date in a part that wasn't read, or couldn't be read.
+- **An email that stays unread still puts nothing on a calendar.** When only part of an email was read, that part can still get a card or an event as before.
+- **Nothing is lost:** each email you're no longer told about gets one line in the App's log, with the reason, the sender's domain and the subject cut short (withheld when the email has a private word or a child's name). The ones already waiting when you update are sorted once by the same rule: said if the rule says them, else logged.
 
 ## 0.29.20
 

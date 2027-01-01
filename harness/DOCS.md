@@ -1547,28 +1547,32 @@ Any email from a sender in `school_senders` is looked at whatever its subject.
 
 **What you're told.** Since 0.29.21 you hear about an email only when it may change your plans and needs you: a card with
 buttons, a question that names the days, a school email that says something is called off or moved when Harness can't tell
-which day that's about, and the line for ordinary class days left off (below). Those lines come at once when a day may be
-today or tomorrow, else in one message a day, never at night. While `children` is empty, you're asked for the names once a
-week.
+which day that's about, and the line for ordinary class days left off (below). An email from school or about a child (from a
+sender in `school_senders`, or one the gate takes for school or naming a child) is still said when it says something is
+cancelled or moved and gives no day, when a part that wasn't sent gives a day to come that no card, question or event
+already has, or when it couldn't be read. Those lines come at once when a day may be today or tomorrow, else in one message a
+day, never at night. While `children` is empty, you're asked for the names once a week.
 
-**What you're not told.** An email that stays here, one whose only day is in a part that's taken out below, one from school or
-about a child that gives no day to come, and one that was read while a part that wasn't sent also gives a day: none of these
-sends you a message any more, and nothing from them goes on a calendar. A store card statement, an advertisement or a receipt
-was mostly this. Each is only in the App's log, one line with the reason, the sender's domain and the subject cut to 80
-characters.
+**What you're not told.** An email that stays here (it has a private word, names a child or isn't plainly to all families),
+and, from any other sender, one whose only day is in a part that's taken out below, one that was read while a part that
+wasn't sent also gives a day, or one that couldn't be read; and from school, one that gives no day to come and says nothing
+is cancelled or moved. None of these sends you a message. An email that stays here puts nothing on a calendar; the part of
+one that was read may still get a card or an event as usual. A store card statement, an advertisement or a receipt was mostly
+this. Each is only in the App's log, one line with the reason, the sender's domain and the subject cut to 80 characters
+(for an email with a private word or a child's name, "(subject withheld)"). The days themselves aren't in the log.
 
 What is sent is the subject, the day it was sent and the email's own words, up to 5,000 characters.
 A longer one is cut after a line, a sentence or a word, never inside a day or a time. Who sent it, email addresses, links,
 attachments, a disclaimer and an older email quoted below are taken out first, and so is any sentence with
 a video call's link, number or passcode. Nothing under "--" is sent, and nothing under a short closing line, like "Thanks," or
 "Thanks, Ana". Any other name inside the email's own sentences is sent, and so are a name and a phone number at the end of
-an email with no such line. An email that opens "Thank you for your order" ends there, so it isn't a card; its day is only in the log.
+an email with no such line. An email that opens "Thank you for your order" ends there, so it isn't a card; from school it gets a line with its day.
 
 With `mail_dates` off, no email is read for dates and none is sent. Turned on again, it carries on from the last email
 it had read. (Judging what each email asks of you is a different option, `mail_judge`, off unless you turn it on.)
 
-An email Gmail won't give, or that the model doesn't answer on, is tried three times, then passed over, and you get
-one line about it. A dropped connection doesn't count as a try.
+An email Gmail won't give, or that the model doesn't answer on, is tried three times, then passed over. For one from school
+or about a child you get one line about it; any other is only in the App's log. A dropped connection doesn't count as a try.
 
 **The kids' dates go on Family, never your Gmail.** A date from the kids' school, a teacher, a
 coach or the kids' doctor, in an email that may leave the Pi (above), gets its own card naming the Family calendar, with
@@ -1703,8 +1707,9 @@ line last came: 40 lines for each of 40 senders. If that's lost or damaged, the 
 learned.
 
 When a school email has a word like "cancelled" and none of the dates found in it is a change, the day's one message says so,
-once for each email. When an email was read but a part that wasn't sent gives a day to come, like a second date under
-"Thank you for your support!", that's only in the log.
+once for each email. When an email from school or about a child was read but a part that wasn't sent gives a day to come
+that nothing from it has, like a second date under "Thank you for your support!", it says so too; from anyone else that's only
+in the log.
 
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and
