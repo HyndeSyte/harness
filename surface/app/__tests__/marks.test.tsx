@@ -46,6 +46,7 @@ let mockIds: string[] = [];
 jest.mock("../src/alerts", () => ({ ...jest.requireActual("../src/alerts"), alerted: async () => mockIds }));
 
 import type { Kept } from "../src/act-keep";
+import { NOT_KEPT } from "../src/act-say";
 import { ACTS_OFF, ActsContext, type Acts } from "../src/acts";
 import Aside from "../src/app/aside/[id]";
 import Cain from "../src/app/cain";
@@ -521,8 +522,9 @@ test("while shut nothing says a thing that is held back was tapped: no waiting l
       await show(page, path, id);
       unfold();
       const undo = buttons().filter((b) => /undo/.test(b));
-      expect([path, id, given().match(/sending|still trying|changed since|put off\.|none of these|couldn't save|can't save|can't be read|tapped/i)?.[0], undo]).toEqual([path, id, undefined, []]);
-      expect([path, id, ["tap-bar", "tap-trouble", "tap-0", "taps"].filter(has)]).toEqual([path, id, []]);
+      // That one couldn't be written down is said, as any press that did nothing, and names nothing.
+      expect([path, id, given().replaceAll(NOT_KEPT, "").match(/sending|still trying|changed since|put off\.|none of these|couldn't save|can't save|can't be read|tapped/i)?.[0], undo]).toEqual([path, id, undefined, []]);
+      expect([path, id, ["tap-bar-undo", "tap-bar-all", "tap-trouble", "tap-0", "taps"].filter(has)]).toEqual([path, id, []]);
     }
   }
 }, 120_000);
@@ -560,7 +562,7 @@ test("the line under a page and the list of taps name each only as its mark allo
   // One that couldn't be kept or read is said with no name at all.
   taps = { ...actsOf(of("none-home-now")), fail: { kind: "tap", thing: of("none-home-now") }, trouble: { unread: ["x"], unsaved: [] } };
   await show(<i />, "/load");
-  expect([has("tap-trouble"), has("tap-bar")]).toEqual([false, false]);
+  expect([has("tap-trouble"), screen.getByTestId("tap-bar").textContent, near(given(), SECRET)]).toEqual([false, NOT_KEPT, undefined]);
   await open();
   expect([has("tap-trouble"), near(given(), SECRET)]).toEqual([true, undefined]);
 }, 60_000);
