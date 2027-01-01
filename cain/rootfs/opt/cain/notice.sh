@@ -1016,7 +1016,7 @@ case "${1:-}" in tell|tells|clear|tick|probe|login-move) ;; text) alarm "${2:-}"
     if [ "$rc" = 0 ]; then echo "[cain] a line went to his bot"; exit 0; fi
     echo "[cain] a line didn't reach his bot: its caller keeps it and tries again" >&2
     [ "$rc" = 28 ] && exit 28; exit 1 ;;
-  *) echo "usage: notice.sh tell <alarm> [cause] [ref] | tells <alarm> <cause> [<alarm> <cause> ...] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | login-move | tick | probe | proven | hooked | say <line> [quiet] | text <alarm> [cause] | dm <alarm> [cause]" >&2; exit 2 ;; esac
+  *) echo "usage: notice.sh tell <alarm> [cause] [ref] | tells <alarm> <cause> [<alarm> <cause> ...] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd|siteanswers|sitecalendar|sitelist|sitehouse|sitequiet|remindersoff | login-move | tick | probe | proven | hooked | say <line> [quiet] | text <alarm> [cause] | dm <alarm> [cause]" >&2; exit 2 ;; esac
 # One writer at a time: the start, the check and the ticks may all call it, and none goes on
 # without the lock.
 mkdir -p "$DIR" 2>/dev/null && exec 9>"$DIR/.lock" \
