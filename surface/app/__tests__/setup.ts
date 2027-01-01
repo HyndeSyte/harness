@@ -9,6 +9,13 @@ if (typeof g.TextDecoder === "undefined") g.TextDecoder = TextDecoder;
 // jsdom's crypto has no subtle; every browser the site runs in has WebCrypto, and Node's stands in for it
 // (answering from the site signs with it: src/answers.ts, shared/answer.ts).
 if (!(g.crypto as Crypto | undefined)?.subtle) Object.defineProperty(globalThis, "crypto", { configurable: true, value: require("crypto").webcrypto });
+// The clock starts at noon of today and runs on from there, so a run over midnight never leaves a file with one day in
+// its list and another on its page.
+{
+  const real = Date.now, ahead = new Date(real()).setUTCHours(12, 0, 0, 0) - real(), now = () => real() + ahead;
+  Date.now = now;
+  g.Date = new Proxy(Date, { construct: (D, args, as) => Reflect.construct(D, args.length ? args : [now()], as), apply: () => new Date(now()).toString() });
+}
 // jsdom has no matchMedia (react-native-web reads the colour scheme and reduced motion through it). A test that
 // sets globalThis.mockDark is on a dark phone.
 if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
