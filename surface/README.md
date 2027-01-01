@@ -1196,18 +1196,20 @@ back on a day, then the rest by part. Health's are left out of the list of all a
 
 `/part/money` leads with what his own papers tell, when his list carries it: the optional part `money` of `state/life.json`
 (`shared/money.ts`). `app/src/money.ts` works the page out and `app/src/components/Money.tsx` draws it. Top to bottom: an ordinary
-month against his take-home, what leaves by kind with the farm apart, the next 45 days, what he owes, then his things under Money as
-before, and what no paper shows. It shows and never pays, moves or changes anything, and what is tapped opens in place.
+month against his take-home, what leaves by kind with the farm apart, the next 45 days, then his things under Money as
+before, and what is still missing. It shows and never pays, moves or changes anything, and what is tapped opens in place.
 
-- Every number is the file's or a sum of the file's. What nobody has seen (`sure: "guess"`) says "about" and is drawn thin with a
-  broken edge. What no paper shows is "Not seen here", never money left over.
-- The part is right or it is left out whole, since a sum with a line missing is wrong; his things go on without it, and Cain is told
-  the place and the field. Only the named fields leave home, so where a number was read does not.
-- A charge the file names by itself takes its bill's place (`of`, or the same day and amount), so nothing is there twice. A day
-  that has passed is never coming.
-- When a debt ends is the file's word, or "about" from its balance, rate and payment. Nothing is said when the balance is a guess or
-  the payment holds more than the loan (`more`).
-- While the lock is shut `useThings` leaves the part out and says only that it is locked. `/house` begins with the month's bar
+- Every number is the file's or a sum of the file's. What nobody has seen (`sure: "guess"`) says "about", is named as guessed and is
+  drawn thin with a broken edge, the farm's too. What no paper shows is "The rest", never money left over.
+- The part is right or it is left out whole, since a sum with a line missing is wrong, and it takes only the room his things leave.
+  Left out, Cain is told why, the list says `moneyOff` and the page says it couldn't be used. Only the named fields leave home, so
+  where a number was read does not.
+- A charge the file names by itself takes its bill's place (`of`, or the same day and amount), early or late. A card that other
+  bills are paid on is marked `holds`, on the bill and on its charge: it is shown, and it is in no sum. Nothing can tell a card whose
+  mark was forgotten.
+- A day that has passed is never coming. A monthly bill with only its `day` is counted on from it, and the page says how many bills
+  have no day.
+- While the lock is shut `useThings` leaves the part out and says only that it is locked; open, the page's title is about his money. `/house` begins with the month's bar
   and no amount, open or not.
 - An app from before it ignores the part, and a home from before it leaves it out.
 

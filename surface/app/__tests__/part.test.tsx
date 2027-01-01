@@ -73,7 +73,7 @@ test("all eight have the page, and one with nothing of his opens on what Cain ha
   await act(async () => unlock(async () => true));
   for (const l of rows) {
     show("part", l.a);
-    expect(text("finding").startsWith(l.a === "health" ? l.name : `${l.name}: `)).toBe(true);
+    expect(text("finding").startsWith(l.a === "health" ? l.name : l.a === "money" ? "Bills take about " : `${l.name}: `)).toBe(true);
     cleanup();
   }
   show("part", "cain");

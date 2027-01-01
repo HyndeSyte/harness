@@ -1,11 +1,10 @@
-// His money page: one bar for an ordinary month, what leaves by kind, the next 45 days, and what he owes. It shows and never
+// His money page: one bar for an ordinary month, what leaves by kind, and the next 45 days. It shows and never
 // pays, moves or changes anything. What is tapped opens in place, so no name or amount is ever in an address. It is drawn only
 // from what the lock lets through (src/life-now.ts).
 import { useState } from "react";
 import { Platform, StyleSheet, View } from "react-native";
-import Svg, { Circle, Path } from "react-native-svg";
-import type { Money, Point } from "../../../shared/money";
-import { AHEAD, type Charge, comingOf, exact, type Group, groupsOf, type Owe, owedLine, oweOf, round, type Row, short, topOf, type Top, weeksOf } from "../money";
+import type { Money } from "../../../shared/money";
+import { AHEAD, type Charge, comingOf, dayless, type Group, groupsOf, round, type Row, short, topOf, type Top, weeksOf } from "../money";
 import { longDay, plusDays, weekday } from "../calendar";
 import { thin, useLook, type Look } from "../look";
 import { LockedRest } from "./Lock";
@@ -15,15 +14,17 @@ import { Say } from "./Say";
 
 const quiet = Platform.OS === "web" ? { "aria-hidden": true } : { accessibilityElementsHidden: true };
 // Seen is full colour; a guess is thin with a broken edge; what no paper shows is empty.
-const fill = (look: Look, id: Top["parts"][number]["id"]) =>
-  id === "bills" ? { backgroundColor: look.area.money } : id === "farm" ? { backgroundColor: look.area.farm }
-  : { backgroundColor: id === "guess" ? thin(look.area.money, look.bg, 0.3) : "transparent", borderWidth: 1.5, borderStyle: "dashed" as const, borderColor: id === "guess" ? look.area.money : look.edge };
+const guessed = (look: Look, color: string) => ({ backgroundColor: thin(color, look.bg, 0.3), borderWidth: 1.5, borderStyle: "dashed" as const, borderColor: color });
+const fill = (look: Look, id: Top["parts"][number]["id"]) => {
+  const color = id.startsWith("farm") ? look.area.farm : look.area.money;
+  return id === "rest" ? { ...guessed(look, look.edge), backgroundColor: "transparent" } : id.endsWith("guess") ? guessed(look, color) : { backgroundColor: color };
+};
 
 // said: false on a page where no amount stands even while it is open.
 export function MonthBar({ top, said }: { top: Top; said?: boolean }) {
   const look = useLook();
   return (
-    <View role="img" aria-label={said ? top.said : "How much of a month's pay leaves in known bills"} style={styles.month} testID="month-bar">
+    <View role="img" aria-label={said ? top.said : top.pay === null ? "Bills in an ordinary month" : "How much of your pay goes to bills"} style={styles.month} testID="month-bar">
       {top.parts.map((p) => (
         <View key={p.id} style={[styles.part, { flexGrow: p.share }, fill(look, p.id)]} testID={`part-${p.id}`} />
       ))}
@@ -62,11 +63,11 @@ function Month({ m, today }: { m: Money; today: string }) {
           <Say as="quiet" style={styles.grow}>
             {p.name}
           </Say>
-          <Say as="quiet">{round(p.v)}</Say>
+          <Say as="quiet">{p.line}</Say>
         </View>
       ))}
       <View style={styles.under}>
-        {[top.parts.some((p) => p.id === "rest") ? "Not seen here means no paper shows where it goes. It isn't money left over." : null, top.old, ...top.notes].map((s) =>
+        {[top.parts.some((p) => p.id === "rest") ? "No paper shows where the rest goes. It isn't money left over." : null, top.old, ...top.notes].map((s) =>
           s ? (
             <Say key={s} as="quiet" color={look.mute}>
               {s}
@@ -80,20 +81,21 @@ function Month({ m, today }: { m: Money; today: string }) {
 
 function Bills({ rows, id }: { rows: readonly Row[]; id: string }) {
   const [on, tap] = useOne();
+  // By its name, not its place: a newer list may have another bill there.
   return rows.map((r, i) => (
-    <View key={i}>
-      <OpenRow name={r.name} line={r.line} expanded={on === String(i)} last={i === rows.length - 1 || on === String(i)} onPress={tap(String(i))} testID={`bill-${id}-${i}`} />
-      {on === String(i) ? <Facts list={r.facts} testID={`facts-${id}-${i}`} /> : null}
+    <View key={r.name}>
+      <OpenRow name={r.name} line={r.line} expanded={on === r.name} last={i === rows.length - 1 || on === r.name} onPress={tap(r.name)} testID={`bill-${id}-${i}`} />
+      {on === r.name ? <Facts list={r.facts} testID={`facts-${id}-${i}`} /> : null}
     </View>
   ));
 }
 function Kind({ g, on, onPress }: { g: Group; on: boolean; onPress: () => void }) {
   const look = useLook();
   const [small, setSmall] = useState(false);
-  const color = g.id === "farm" ? look.area.farm : look.area.money, line = `${g.guess ? "about " : ""}${round(g.v)}`, seen = (g.v - g.guess) / g.v;
+  const color = g.id === "farm" ? look.area.farm : look.area.money, line = g.v ? `${g.guess ? "about " : ""}${round(g.v)}` : "In other bills", seen = (g.v - g.guess) / (g.v || 1);
   return (
     <View testID={`kind-${g.id}`}>
-      <Press onPress={onPress} label={`${g.name}, ${line} a month${g.guess ? ", some of it a guess" : ""}`} expanded={on} testID={`open-${g.id}`} style={styles.kind}>
+      <Press onPress={onPress} label={`${g.name}, ${line}${g.v ? " a month" : ""}${g.guess ? ", some of it a guess" : ""}`} expanded={on} testID={`open-${g.id}`} style={styles.kind}>
         <View style={styles.key}>
           <Say as="strong" style={styles.grow}>
             {g.name}
@@ -102,7 +104,7 @@ function Kind({ g, on, onPress }: { g: Group; on: boolean; onPress: () => void }
         </View>
         <View {...quiet} style={[styles.bar, { width: `${Math.max(2, g.share * 100)}%` }]}>
           {seen ? <View style={[styles.part, { flexGrow: seen, backgroundColor: color }]} /> : null}
-          {g.guess ? <View style={[styles.part, { flexGrow: 1 - seen, backgroundColor: thin(color, look.bg, 0.3), borderWidth: 1.5, borderStyle: "dashed", borderColor: color }]} testID={`guess-${g.id}`} /> : null}
+          {g.guess ? <View style={[styles.part, { flexGrow: 1 - seen }, guessed(look, color)]} testID={`guess-${g.id}`} /> : null}
         </View>
       </Press>
       {on ? (
@@ -150,7 +152,7 @@ const drawn = (look: Look, as: Charge["as"]) =>
 function Ahead({ m, today }: { m: Money; today: string }) {
   const look = useLook();
   const [shown, setShown] = useState<readonly string[]>(["0"]);
-  const list = comingOf(m, today), last = plusDays(today, AHEAD - 1);
+  const list = comingOf(m, today), none = dayless(m, today), last = plusDays(today, AHEAD - 1);
   const days = Array.from({ length: AHEAD }, (_, i) => list.filter((c) => c.day === plusDays(today, i)));
   const most = Math.max(...days.map((d) => d.reduce((s, c) => s + c.v, 0)), 1), big = list.reduce((x, c) => (c.v > x.v ? c : x), list[0]!);
   return (
@@ -210,69 +212,22 @@ function Ahead({ m, today }: { m: Money; today: string }) {
       ) : (
         <Say color={look.mute}>{`No paper here names a charge in the next ${AHEAD} days.`}</Say>
       )}
-    </View>
-  );
-}
-
-// His balance over its days, from its lowest to its highest: the words beside it say by how much.
-function Going({ points, width }: { points: readonly Point[]; width: number }) {
-  const look = useLook();
-  const H = 34, t = points.map((p) => Date.parse(p.on)), v = points.map((p) => p.balance), low = Math.min(...v), span = Math.max(...v) - low;
-  const xy = points.map((_, i) => [4 + ((t[i]! - t[0]!) / (t.at(-1)! - t[0]!)) * (width - 8), span ? 4 + (1 - (v[i]! - low) / span) * (H - 8) : H / 2] as const);
-  return (
-    <View {...quiet} style={styles.trace} testID="trace">
-      <Svg width={width} height={H}>
-        <Path d={xy.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ")} fill="none" stroke={look.area.money} strokeWidth={2.4} strokeLinejoin="round" strokeLinecap="round" />
-        {xy.map(([x, y]) => (
-          <Circle key={x} cx={x} cy={y} r={3} fill={look.area.money} />
-        ))}
-      </Svg>
-    </View>
-  );
-}
-function Debt({ o, width, top }: { o: Owe; width: number; top: boolean }) {
-  const look = useLook();
-  return (
-    <View role="listitem" style={[styles.debt, { width, borderColor: look.line, borderTopWidth: top ? 1 : 0 }]}>
-      <View style={styles.key}>
-        <Say as="strong" style={styles.grow}>
-          {o.d.t}
-        </Say>
-        <Say as="strong">{o.line}</Say>
-      </View>
-      <Say as="small" color={look.mute}>
-        {o.when}
-      </Say>
-      {o.trend ? <Going points={o.d.history!} width={width} /> : null}
-      {[o.trend, ...o.facts].filter((s): s is string => !!s).length ? <Say as="quiet">{[o.trend, ...o.facts].filter(Boolean).join(" ")}</Say> : null}
-      {o.d.note ? (
-        <Say as="quiet" color={look.mute}>
-          {o.d.note}
+      {none ? (
+        <Say as="quiet" color={look.mute} style={styles.under} testID="dayless">
+          {none === 1 ? "One bill isn't in this, since no paper shows its day." : `${none} bills aren't in this, since no paper shows their day.`}
         </Say>
       ) : null}
     </View>
   );
 }
-function Owed({ m, today }: { m: Money; today: string }) {
-  const { width, two } = useContent();
-  return m.owed.length ? (
-    <View testID="owed">
-      <Head>What you owe</Head>
-      <Say testID="owed-said">{owedLine(m, today)}</Say>
-      <View role="list" style={styles.debts}>
-        {oweOf(m, today).map((o, i) => (
-          <Debt key={i} o={o} width={two ? Math.floor((width - GAP) / 2) : width} top={two || i > 0} />
-        ))}
-      </View>
-    </View>
-  ) : null;
-}
 
-// What the page has before what he must decide. Nothing at all when home sent no money.
-export function MoneyTop({ body, today }: { body: { money?: Money; moneyShut?: true }; today: string }) {
+type Body = { money?: Money; moneyOff?: true; moneyShut?: true };
+// What the page has before what he must decide, which `todo` leads in. Nothing at all when home has no money.
+export function MoneyTop({ body, today, todo }: { body: Body; today: string; todo: string }) {
   const { two } = useContent();
+  const look = useLook();
   const m = body.money;
-  if (!m) return body.moneyShut ? <LockedRest name="What leaves, what is coming and what you owe are locked" /> : null;
+  if (!m) return body.moneyShut ? <LockedRest name="What leaves and what is coming are locked" /> : body.moneyOff ? <Say testID="money-off">What your papers say about your money couldn't be used, so it isn't here.</Say> : null;
   return (
     <View testID="money">
       <View style={two ? styles.split : null} testID="money-two">
@@ -284,18 +239,21 @@ export function MoneyTop({ body, today }: { body: { money?: Money; moneyShut?: t
           <Ahead m={m} today={today} />
         </View>
       </View>
-      <Owed m={m} today={today} />
+      <Head>Choices and days</Head>
+      <Say as="quiet" color={look.mute} testID="todo">
+        {todo}
+      </Say>
     </View>
   );
 }
 // Money first on "Money, home": the month's bar while it is open, and never an amount.
-export function MoneyFirst({ body, today, onPress }: { body?: { money?: Money; moneyShut?: true } | null; today: string; onPress: () => void }) {
-  const m = body?.money;
+export function MoneyFirst({ body, today, onPress }: { body?: Body | null; today: string; onPress: () => void }) {
+  const top = body?.money && topOf(body.money, today);
   return (
     <View testID="money-first">
       <Head>Money</Head>
-      {m ? <MonthBar top={topOf(m, today)} /> : null}
-      <OpenRow name="All of money" under={m ? "An ordinary month: known bills first, then what isn't seen here" : body?.moneyShut ? "What leaves, what is coming and what you owe" : "Bills, days and choices"} last onPress={onPress} testID="has-money" />
+      {top ? <MonthBar top={top} /> : null}
+      <OpenRow name="All of money" under={top ? (top.pay === null ? "An ordinary month of bills" : "An ordinary month: bills, then the rest of your pay") : body?.moneyShut ? "What leaves and what is coming" : "Bills, days and choices"} last onPress={onPress} testID="has-money" />
     </View>
   );
 }
@@ -303,7 +261,7 @@ export function MoneyMissing({ m }: { m?: Money }) {
   const [on, setOn] = useState(false);
   return m?.missing.length ? (
     <View style={styles.missing} testID="not-seen">
-      <OpenRow name="Not seen here" under="What no paper shows yet" line={on ? "Hide" : "Show"} label="Not seen here, what no paper shows yet" expanded={on} last onPress={() => setOn(!on)} testID="open-missing" />
+      <OpenRow name="What is still missing" under="What no paper shows yet" line={on ? "Hide" : "Show"} label="What is still missing, what no paper shows yet" expanded={on} last onPress={() => setOn(!on)} testID="open-missing" />
       {on ? <Facts list={m.missing} testID="missing-list" /> : null}
     </View>
   ) : null;
@@ -326,9 +284,6 @@ const styles = StyleSheet.create({
   day: { flex: 1, minWidth: 0 },
   charge: { flexDirection: "row", gap: 12, paddingVertical: 7 },
   when: { width: 84 },
-  trace: { height: 34, marginVertical: 6 },
-  debt: { paddingVertical: 12, gap: 2 },
-  debts: { flexDirection: "row", flexWrap: "wrap", columnGap: GAP, marginTop: 8 },
   missing: { marginTop: 18 },
   split: { flexDirection: "row", gap: GAP },
   col: { flex: 1, minWidth: 0 },

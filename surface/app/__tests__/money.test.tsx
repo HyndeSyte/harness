@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Life } from "../../shared/life";
-import { type Bill, type Debt, type Money, moneyProblem } from "../../shared/money";
+import { type Bill, type Money, moneyProblem } from "../../shared/money";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import type { Live } from "../src/sealed-live";
 import { toBoard } from "../src/snapshot";
@@ -25,35 +25,42 @@ jest.mock("../src/house-live", () => ({ useHouse: () => ({ state: "add", body: n
 import Part from "../src/app/part/[id]";
 import HousePage from "../src/app/house";
 import { shut, unlock } from "../src/lock";
-import { comingOf, endOf, groupsOf, nextDue, owedLine, oweOf, topOf, weeksOf } from "../src/money";
+import { comingOf, dayless, groupsOf, nextDue, topOf, weeksOf } from "../src/money";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
 const today = "2027-01-05";
 const life = makeLife(mockNow), money = life.money!;
 const bill = (over: Partial<Bill>): Bill => ({ t: "Made-up bill", amount: 30, per: "month", kind: "other", sure: "seen", seen: "2026-12-20", ...over });
-const debt = (over: Partial<Debt>): Debt => ({ t: "Made-up loan", balance: 1000, on: "2026-12-20", sure: "seen", ...over });
 const all = (over: Partial<Money>): Money => ({ at: today, in: [], bills: [], owed: [], coming: [], missing: [], ...over });
 const pay = { t: "Made-up pay", amount: 1000, per: "month", seen: "2026-12-20" } as const;
 
 describe("the sums", () => {
   test("the sample passes the strict check", () => expect(moneyProblem(money)).toBeNull());
 
-  test("a month: known bills against pay, the rest not seen, never free or left over", () => {
-    const m = all({ in: [pay], bills: [bill({ amount: 300 }), bill({ t: "B", amount: 120, per: "year" }), bill({ t: "C", amount: 90, per: "quarter" }), bill({ t: "D", amount: 50, sure: "guess" }), bill({ t: "E", amount: 60, farm: true })] });
+  test("a month: bills against pay, every guess apart and named, the rest never free or left over", () => {
+    const m = all({ in: [pay], bills: [bill({ amount: 300 }), bill({ t: "B", amount: 120, per: "year" }), bill({ t: "C", amount: 90, per: "quarter" }), bill({ t: "D", amount: 50, sure: "guess" }), bill({ t: "E", amount: 40, farm: true }), bill({ t: "F", amount: 20, farm: true, sure: "guess" })] });
     const top = topOf(m, today);
-    expect(top.parts.map((p) => [p.id, p.v])).toEqual([["bills", 340], ["guess", 50], ["farm", 60], ["rest", 550]]);
+    expect(top.parts.map((p) => [p.name, p.line])).toEqual([["Bills", "$340"], ["Guessed bills", "about $50"], ["The farm", "$40"], ["The farm, guessed", "about $20"], ["The rest", "$550"]]);
     expect(top.parts.reduce((s, p) => s + p.share, 0)).toBeCloseTo(1);
-    expect(top.parts.at(-1)!.name).toBe("Not seen here");
-    expect(top.said).toBe("About $450 of the $1,000 you take home leaves in bills that are known.");
+    expect([top.title, top.said]).toEqual(["Bills take about 45% of your pay", "About $450 of the $1,000 you take home goes to bills, $70 of it guessed."]);
     // More than the pay leaves no rest; and with no pay there is nothing to hold it against.
-    expect(topOf({ ...m, in: [{ ...pay, amount: 400 }] }, today)).toMatchObject({ said: expect.stringContaining("more than the $400 you take home"), parts: [{ id: "bills" }, { id: "guess" }, { id: "farm" }] });
-    expect(topOf({ ...m, in: [] }, today)).toMatchObject({ pay: null, said: expect.stringMatching(/No paper here shows your pay\.$/), parts: [{ id: "bills" }, { id: "guess" }, { id: "farm" }] });
+    expect(topOf({ ...m, in: [{ ...pay, amount: 400 }] }, today)).toMatchObject({ title: "Bills come to more than your pay", said: expect.stringContaining("more than the $400 you take home"), parts: [{ id: "bills" }, { id: "guess" }, { id: "farm" }, { id: "farm-guess" }] });
+    expect(topOf({ ...m, in: [] }, today)).toMatchObject({ pay: null, title: "Your bills, month by month", said: expect.stringMatching(/No paper here shows your pay\.$/), parts: [{ id: "bills" }, { id: "guess" }, { id: "farm" }, { id: "farm-guess" }] });
+  });
+
+  test("a card other bills are paid on is listed and on its day, and in no sum", () => {
+    const m = all({ in: [pay], bills: [bill({ amount: 300 }), bill({ t: "Card", amount: 200, kind: "debt", next: "2027-01-09", holds: true, sure: "guess", seen: "2026-01-09" })] });
+    expect(moneyProblem(m)).toBeNull();
+    expect(topOf(m, today)).toMatchObject({ known: 300, old: null, said: "About $300 of the $1,000 you take home goes to bills." });
+    const [, card] = groupsOf(m, today);
+    expect([card!.v, card!.guess, card!.rows[0]!.facts]).toEqual([0, 0, expect.arrayContaining(["Other bills here are paid with this card, so it isn't counted in the month."])]);
+    expect(comingOf(m, today)[0]).toMatchObject({ name: "Card", as: "holds", under: "Other bills here are paid with this card" });
   });
 
   test("the oldest big number is said once it is old, and a small or a fresh one is not", () => {
     const old = (over: Partial<Bill>) => topOf(all({ in: [pay], bills: [bill({ t: "Made-up rent", amount: 400, seen: "2026-09-20", ...over })] }), today).old;
-    expect(old({})).toBe("The oldest big number in this is Made-up rent, from Sep 20, 2026.");
+    expect(old({})).toBe("Made-up rent is a big part of this, and was last seen Sep 20, 2026.");
     expect([old({ amount: 20 }), old({ seen: "2026-12-01" }), old({ per: "year", amount: 4800 })]).toEqual([null, null, null]);
   });
 
@@ -63,6 +70,19 @@ describe("the sums", () => {
     expect(nextDue(bill({ next: "2026-11-10", per: "quarter" }), today)).toBe("2027-02-10");
     expect(nextDue(bill({ next: today }), today)).toBe(today);
     expect(nextDue(bill({}), today)).toBeNull();
+    // February's 31st fell on March 1, and March has one of its own; January's 1st was taken on December 30.
+    expect([0, 1, 2].map((n) => nextDue(bill({ next: "2027-03-01", day: 31 }), today, n))).toEqual(["2027-03-01", "2027-03-31", "2027-04-30"]);
+    expect([0, 1].map((n) => nextDue(bill({ next: "2026-12-30", day: 1 }), "2026-12-30", n))).toEqual(["2026-12-30", "2027-02-01"]);
+  });
+
+  test("a monthly bill with only its day is counted on from it, and one with no day at all is told by number", () => {
+    expect([0, 1].map((n) => nextDue(bill({ day: 3 }), today, n))).toEqual(["2027-02-03", "2027-03-03"]);
+    expect(nextDue(bill({ day: 31 }), "2027-02-02")).toBe("2027-02-28");
+    const yearly = bill({ t: "Yearly", per: "year", day: 9 });
+    expect(nextDue(yearly, today)).toBeNull();
+    expect(groupsOf(all({ bills: [yearly] }), today)[0]!.rows[0]!.facts).toContain("Leaves around day 9, but no paper here says which month.");
+    const m = all({ bills: [bill({ day: 3 }), yearly, bill({ t: "None" }), bill({ t: "Named" }), bill({ t: "Was named" })], coming: [{ t: "N", amount: 30, on: "2027-01-08", of: "Named" }, { t: "W", amount: 30, on: "2027-01-02", of: "Was named" }] });
+    expect(dayless(m, today)).toBe(3);
   });
 
   test("kinds go biggest first with the farm apart, a yearly bill is shown as such, and small subscriptions fold", () => {
@@ -84,41 +104,23 @@ describe("the sums", () => {
 
   test("coming: 45 days, today counts, the past never, and nothing twice", () => {
     const m = all({
-      bills: [bill({ t: "Monthly", next: "2026-12-07", amount: 10 }), bill({ t: "Cover", per: "half", next: "2027-01-20", amount: 600 }), bill({ t: "Same", next: "2027-01-12", amount: 75 }), bill({ t: "Dayless", day: 9 }), bill({ t: "Today", next: today, amount: 5 }), bill({ t: "Paid early", per: "year", next: "2027-01-10", amount: 90 })],
-      coming: [{ t: "Cover, the new amount", amount: 620, on: "2027-01-22", of: "Cover" }, { t: "The same one", amount: 75, on: "2027-01-12" }, { t: "Gone", amount: 40, on: "2027-01-04" }, { t: "Far", amount: 40, on: "2027-02-19" }, { t: "Last", amount: 40, on: "2027-02-18", holds: true }, { t: "Paid", amount: 90, on: "2027-01-03", of: "Paid early" }],
+      bills: [bill({ t: "Monthly", next: "2026-12-07", amount: 10 }), bill({ t: "Cover", per: "half", next: "2027-01-20", amount: 600 }), bill({ t: "Same", next: "2027-01-12", amount: 75 }), bill({ t: "Dayless" }), bill({ t: "Today", next: today, amount: 5 }), bill({ t: "Paid early", per: "year", next: "2027-01-10", amount: 90 }), bill({ t: "Early too", next: "2027-01-08", day: 8, amount: 20 })],
+      coming: [{ t: "Cover, the new amount", amount: 620, on: "2027-01-22", of: "Cover" }, { t: "The same one", amount: 75, on: "2027-01-12" }, { t: "Gone", amount: 40, on: "2027-01-04" }, { t: "Far", amount: 40, on: "2027-02-19" }, { t: "Last", amount: 40, on: "2027-02-18", holds: true }, { t: "Paid", amount: 90, on: "2027-01-03", of: "Paid early" }, { t: "Paid too", amount: 20, on: "2027-01-03", of: "Early too" }],
     });
-    expect(comingOf(m, today).map((c) => [c.day, c.name])).toEqual([["2027-01-05", "Today"], ["2027-01-07", "Monthly"], ["2027-01-12", "The same one"], ["2027-01-22", "Cover, the new amount"], ["2027-02-05", "Today"], ["2027-02-07", "Monthly"], ["2027-02-12", "Same"], ["2027-02-18", "Last"]]);
-    expect(weeksOf(comingOf(m, today), today).map((w) => w.rows.length).reduce((s, n) => s + n)).toBe(8);
-  });
-
-  test("when a debt ends: the file's word, or about, and only with its balance, rate and payment", () => {
-    expect(endOf(debt({ ends: "2030-04" }), today)).toBe("Paid off in April 2030.");
-    expect(endOf(debt({ rate: 0, pays: 100 }), today)).toBe("At this rate it is paid off about October 2027.");
-    expect(endOf(debt({ rate: 12, pays: 100 }), today)).toBe("At this rate it is paid off about November 2027.");
-    // No rate, no payment, a payment its interest eats or that holds more than the loan, or a guessed balance: nothing is said.
-    expect([endOf(debt({ pays: 100 }), today), endOf(debt({ rate: 5 }), today), endOf(debt({ rate: 24, pays: 20 }), today), endOf(debt({ rate: 5, pays: 100, more: true }), today), endOf(debt({ rate: 5, pays: 100, sure: "guess" }), today)]).toEqual([null, null, null, null, null]);
-    expect(oweOf(all({ owed: [debt({ rate: 5, pays: 100, more: true })] }), today)[0]!.facts[0]).toBe("You pay $100 a month, and some of it isn't for the loan.");
-  });
-
-  test("a debt says its day, how old that is, a guess, and which way it goes", () => {
-    const [a, b, c] = oweOf(all({ owed: [debt({ history: [{ on: "2026-09-20", balance: 1300 }, { on: "2026-12-20", balance: 1000 }] }), debt({ t: "B", balance: 900, on: "2026-10-01" }), debt({ t: "C", balance: 800, sure: "guess" })] }), today);
-    expect([a!.when, a!.trend]).toEqual(["On Dec 20, 2026", "Down $300 since Sep 20, 2026."]);
-    expect(b!.when).toBe("On Oct 1, 2026, about 3 months ago, so it has likely changed");
-    expect([c!.line, c!.when, c!.trend]).toEqual(["about $800", "A guess from Dec 20, 2026", null]);
-    expect(owedLine(all({ owed: [a!.d, b!.d, c!.d] }), today)).toBe("$2,700 in all, with a guess in it. The oldest balance is from Oct 1, 2026.");
+    expect(comingOf(m, today).map((c) => [c.day, c.name])).toEqual([["2027-01-05", "Today"], ["2027-01-07", "Monthly"], ["2027-01-12", "The same one"], ["2027-01-22", "Cover, the new amount"], ["2027-02-05", "Today"], ["2027-02-07", "Monthly"], ["2027-02-08", "Early too"], ["2027-02-12", "Same"], ["2027-02-18", "Last"]]);
+    expect(weeksOf(comingOf(m, today), today).map((w) => w.rows.length).reduce((s, n) => s + n)).toBe(9);
   });
 });
 
-const show = (page: "part" | "house" = "part", body: Life = life) => {
-  mockList = { state: "open", body, reason: null, offline: false, busy: false, refresh: async () => {} };
-  render(
-    <SafeAreaProvider>
-      <ToastProvider>
-        <SheetProvider>{page === "part" ? <Part /> : <HousePage />}</SheetProvider>
-      </ToastProvider>
-    </SafeAreaProvider>,
-  );
-};
+const tree = (page: "part" | "house") => (
+  <SafeAreaProvider>
+    <ToastProvider>
+      <SheetProvider>{page === "part" ? <Part /> : <HousePage />}</SheetProvider>
+    </ToastProvider>
+  </SafeAreaProvider>
+);
+const listOf = (body: Life) => void (mockList = { state: "open", body, reason: null, offline: false, busy: false, refresh: async () => {} });
+const show = (page: "part" | "house" = "part", body: Life = life) => (listOf(body), render(tree(page)));
 const open = () => act(async () => void (await unlock(async () => true)));
 const tap = (id: string) => act(() => void fireEvent.click(screen.getByTestId(id)));
 const text = (id: string) => screen.getByTestId(id).textContent!;
@@ -126,13 +128,18 @@ beforeEach(() => void (mockPush.mockClear(), (mockWide = false)));
 afterEach(() => (cleanup(), act(shut)));
 
 describe("the page", () => {
-  test("top to bottom: the month, what leaves, what is coming, what he owes, his choices, what isn't seen", async () => {
+  test("top to bottom: the month, what leaves, what is coming, his choices, what is missing", async () => {
     await open();
     show();
-    const order = ["month", "leaves", "coming", "owed", "when", "not-seen"].map((id) => screen.getByTestId(id));
+    const order = ["month", "leaves", "coming", "todo", "part-note", "not-seen"].map((id) => screen.getByTestId(id));
     for (let i = 1; i < order.length; i++) expect(order[i - 1]!.compareDocumentPosition(order[i]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByTestId("month-bar").getAttribute("aria-label")).toBe(text("month-said"));
     expect(text("month")).toContain("It isn't money left over.");
+    // The title is about money, and no sentence stands twice.
+    expect(text("finding")).toMatch(/^Bills take about \d+% of your pay$/);
+    expect(screen.queryByTestId("finding-sub")).toBeNull();
+    expect(text("part").split(text("month-said"))).toHaveLength(2);
+    expect(text("todo")).toMatch(/yours/);
     expect(screen.getByTestId("part").textContent).not.toMatch(/free|spare|available/i);
     expect(text("month")).toContain("A new amount may start next month.");
   });
@@ -166,15 +173,14 @@ describe("the page", () => {
     expect(screen.queryByTestId("guess-phones")).toBeNull();
   });
 
-  test("the first week stands open, the others open at a tap, and a line of history only where there are two points", async () => {
+  test("the first week stands open, the others open at a tap", async () => {
     await open();
     show();
     expect(text("charges-0")).toContain("Sample mortgage");
     expect(screen.queryByTestId("charges-2")).toBeNull();
     tap("week-2");
-    expect(text("charges-2")).toContain("Some of the bills here are paid on it");
+    expect(text("charges-2")).toContain("Other bills here are paid with this card");
     expect(text("charges-0")).toBeTruthy();
-    expect(screen.getAllByTestId("trace")).toHaveLength(2);
     tap("open-missing");
     expect(within(screen.getByTestId("missing-list")).getByText("No paper shows what groceries cost.")).toBeTruthy();
   });
@@ -200,16 +206,54 @@ describe("the page", () => {
     await open();
     const { money: _, ...rest } = life;
     show("part", rest);
-    expect(["money", "not-seen", "locked-sums"].map((id) => screen.queryByTestId(id))).toEqual([null, null, null]);
-    expect(text("when")).toBeTruthy();
+    expect(["money", "not-seen", "locked-sums", "money-off"].map((id) => screen.queryByTestId(id))).toEqual([null, null, null, null]);
+    expect(text("finding")).toMatch(/^Money: /);
+    expect(text("part-note")).toBeTruthy();
+  });
+
+  test("money that can't be used is said once it is open, and shut it is only locked", async () => {
+    const { money: _, ...rest } = life;
+    show("part", { ...rest, moneyOff: true });
+    expect(screen.queryByTestId("money-off")).toBeNull();
+    await open();
+    expect(text("money-off")).toContain("couldn't be used");
+    expect(text("part-note")).toBeTruthy();
+  });
+
+  test("the strip of boxes stands only over four things or more", async () => {
+    await open();
+    const some = life.things.find((t) => t.a === "money")!;
+    const of = (n: number) => ({ ...life, things: Array.from({ length: n }, (_, i) => ({ ...some, k: `made-${i}`, t: `Made-up ${i}` })) });
+    show("part", of(3));
+    expect(screen.queryByTestId("when")).toBeNull();
+    cleanup();
+    // Wide, his things then take the left, which the strip would have had.
+    mockWide = true;
+    show("part", of(3));
+    expect(screen.getByTestId("dated").compareDocumentPosition(screen.getByTestId("part-note")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    cleanup();
+    mockWide = false;
+    show("part", of(4));
+    expect(screen.getByTestId("when")).toBeTruthy();
+  });
+
+  test("a bill that is open stays the one open when a newer list puts another in its place", async () => {
+    await open();
+    const two = [bill({ t: "First", amount: 50 }), bill({ t: "Second", amount: 40 })];
+    const page = show("part", { ...life, money: all({ bills: two }) });
+    tap("open-other");
+    tap("bill-other-0");
+    listOf({ ...life, money: all({ bills: [bill({ t: "New", amount: 90 }), ...two] }) });
+    page.rerender(tree("part"));
+    expect([0, 1].map((i) => !!screen.queryByTestId(`facts-other-${i}`))).toEqual([false, true]);
   });
 
   test("with a little of it, it says what there is", async () => {
     await open();
-    show("part", { ...life, money: all({}) });
+    show("part", { ...life, money: all({ bills: [bill({})] }) });
     expect(text("month-said")).toContain("No paper here shows your pay.");
+    expect(text("dayless")).toBe("One bill isn't in this, since no paper shows its day.");
     expect(text("coming")).toContain("No paper here names a charge in the next 45 days.");
-    expect(screen.queryByTestId("owed")).toBeNull();
   });
 });
 
@@ -222,7 +266,7 @@ describe("behind the lock", () => {
     show(page);
     const none = () => {
       for (const w of words) expect(told()).not.toContain(w);
-      expect(told()).not.toMatch(/\$\s?\d/);
+      expect(told()).not.toMatch(/\$\s?\d|% of your pay/);
       expect(["money", "month-bar", "not-seen"].map((id) => screen.queryByTestId(id))).toEqual([null, null, null]);
     };
     none();
@@ -240,7 +284,7 @@ describe("behind the lock", () => {
     await open();
     show("house");
     expect(screen.getByTestId("money-first").compareDocumentPosition(screen.getByTestId("open")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByTestId("month-bar").getAttribute("aria-label")).not.toMatch(/\d/);
+    expect(screen.getByTestId("month-bar").getAttribute("aria-label")).toBe("How much of your pay goes to bills");
     expect(text("house")).not.toMatch(/\$\s?\d/);
     tap("has-money");
     expect(mockPush.mock.calls).toEqual([["/part/money"]]);
