@@ -3,19 +3,24 @@
 // true of now: what he did this week is "as of" that day, and which one is next is his training app's to say. Nothing here is late, counted against him or said to be missed.
 import type { DaysAhead } from "../../shared/calendar";
 import type { Did, Moves } from "../../shared/life";
+import { systemOf } from "./answers";
 import { dayOf, entries, late, longDay, missing, over, plusDays, stamp, todayAt, weekday, whole } from "./calendar";
 import { config } from "./config";
 import { word } from "./time";
+import { isTrainLink } from "./train-link";
 
 export const MOVE_NAMES: Record<Did["n"], string> = { A: "Squat and pull", B: "Hinge and press", C: "Lateral and push", MVS: "Short workout", aerobic: "Aerobic", old: "Earlier workout", other: "Another session" };
 
 // The one place that says where a workout opens. The training app shows the asked one, or the one he is in the middle of, and
-// begins nothing by itself. A phone app's own link goes here when there is one.
-export function trainLink(start: "next" | "MVS", base = config.trainUrl): string | null {
-  if (!/^https:\/\//.test(base) || !URL.canParse(base)) return null;
-  const url = new URL(base);
-  url.searchParams.set("start", start);
-  return url.href;
+// begins nothing by itself. A setting train-link.ts refuses is no link.
+export const trainLink = (start: "next" | "MVS", base = config.trainUrl): string | null => (isTrainLink(base) ? `${base}?start=${start}` : null);
+
+// His training app is on his iPhone alone. An iPhone that asks for the desktop site calls itself a Mac with a touch screen, as
+// an iPad does: the screen tells them apart (the widest iPhone is 440 points across, the smallest iPad 744).
+export function onIphone(): boolean {
+  const { userAgent: ua, maxTouchPoints } = navigator;
+  const system = systemOf(ua, maxTouchPoints);
+  return system === "iPhone" || (system === "iPad" && !/iPad/.test(ua) && Math.min(window.screen.width, window.screen.height) < 600);
 }
 
 export interface Told {

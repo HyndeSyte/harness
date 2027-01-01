@@ -1,14 +1,15 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { Linking } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { momentOf, type DayEvent, type DaysAhead } from "../../shared/calendar";
 import type { Life, Moves } from "../../shared/life";
 import { ANSWERING_OFF, AnsweringContext } from "../src/answering";
-import { MoveRow } from "../src/components/Moves";
+import { MoveRow, rowShown } from "../src/components/Moves";
 import { config } from "../src/config";
 import { makeLife } from "../src/dev/fixture";
 import { shut, unlock } from "../src/lock";
-import { trainLink } from "../src/moves";
+import { onIphone, trainLink } from "../src/moves";
 import type { Live } from "../src/sealed-live";
 
 // His workouts: what is said of them, on Today and on their page, with home's half there and without it. Made-up ones only.
@@ -28,9 +29,17 @@ const at = (h: number, m = 0) => momentOf(new Date(2027, 0, 5, h, m).getTime());
 const made = momentOf(now.getTime() - 60_000);
 const ev = (s: string, e: string, over: Partial<DayEvent> = {}): DayEvent => ({ k: `k${s}`, t: "Thing", s, e, c: "me", ...over });
 const daysOf = (events: DayEvent[], over: Partial<DaysAhead> = {}): DaysAhead => ({ v: 1, made, tz: "UTC", from: TODAY, to: "2027-02-15", read: { me: made, family: made, work: made }, events, work: [], ...over });
-const open = jest.spyOn(Linking, "openURL");
-beforeEach(() => void (config.trainUrl = "https://train.example/?x=1", open.mockReset().mockResolvedValue(undefined)));
-afterEach(() => (cleanup(), shut()));
+const open = jest.spyOn(window, "open");
+const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+const HOME = IPHONE.replace(/ Version.*/, " Mobile/15E148"); // from the Home Screen
+const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
+const WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const set = (o: object, k: string, value: unknown) => Object.defineProperty(o, k, { value, configurable: true });
+const device = (ua: string, touch: number, [w, h]: [number, number]) => (set(navigator, "userAgent", ua), set(navigator, "maxTouchPoints", touch), set(window.screen, "width", w), set(window.screen, "height", h));
+const front = (state: "visible" | "hidden") => act(() => (set(document, "visibilityState", state), void document.dispatchEvent(new Event("visibilitychange"))));
+const wait = (ms: number) => act(() => void jest.advanceTimersByTime(ms));
+beforeEach(() => void (config.trainUrl = "example.train://open", open.mockReset().mockReturnValue(null), device(IPHONE, 5, [390, 844])));
+afterEach(() => (cleanup(), shut(), jest.useRealTimers(), set(document, "visibilityState", "visible")));
 const text = (id: string) => screen.getByTestId(id).textContent!;
 const row = (m?: Moves, days: DaysAhead | null = null) => render(<MoveRow moves={m} days={days} today={TODAY} now={now} onPress={() => {}} />);
 const page = (body: Life | null, over: Partial<Live<Life>> = {}) => {
@@ -46,18 +55,112 @@ const page = (body: Life | null, over: Partial<Live<Life>> = {}) => {
   );
 };
 
-test("the address comes from the build, and only a secure one leads anywhere", () => {
-  expect(trainLink("next")).toBe("https://train.example/?x=1&start=next");
-  expect(trainLink("MVS", "https://train.example/app")).toBe("https://train.example/app?start=MVS");
-  for (const bad of ["", "http://train.example", "javascript:alert(1)", "https://"]) expect(trainLink("next", bad)).toBeNull();
+test("the address comes from the build, and only an app's own link leads anywhere", () => {
+  expect(trainLink("next")).toBe("example.train://open?start=next");
+  expect(trainLink("MVS", "other-app://open")).toBe("other-app://open?start=MVS");
+  const web = ["http", "https", "HTTPS", "javascript", "data", "file", "blob", "about", "ftp", "ws", "wss", "vbscript", "filesystem", "view-source", "mailto", "tel", "sms", "intent"].map((s) => `${s}://open`);
+  const shape = ["", "open", "://open", "example.train:", "example.train://", "example.train:open", "example.train://open/", "example.train://open?x=1", "example.train://open#x", "example.train://other", " example.train://open", "example.train://open\n", "1a://open", "https://train.example/", "javascript:alert(1)"];
+  for (const bad of [...web, ...shape]) expect([bad, trainLink("next", bad)]).toEqual([bad, null]);
+});
+test("a refused address gives no buttons and no row, like none at all", () => {
+  config.trainUrl = "https://train.example/";
+  row(moves());
+  expect(screen.queryByTestId("move")).toBeNull();
+  expect(rowShown(moves(), TODAY)).toBe(false);
+});
+test("only his iPhone is taken for one: not an iPad that says it is a Mac, and an iPhone that says so still is", () => {
+  for (const [ua, touch, size, is] of [
+    [IPHONE, 5, [390, 844], true],
+    [HOME, 5, [440, 956], true],
+    [MAC, 5, [390, 844], true], // asked for the desktop site
+    [MAC, 5, [844, 390], true],
+    [MAC, 5, [744, 1133], false], // the smallest iPad
+    [MAC, 5, [1032, 1376], false],
+    ["Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", 5, [820, 1180], false],
+    [MAC, 0, [1440, 900], false],
+    [WINDOWS, 0, [1920, 1080], false],
+    [WINDOWS, 10, [480, 800], false],
+    ["Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36", 5, [412, 915], false],
+  ] as [string, number, [number, number], boolean][]) {
+    device(ua, touch, size);
+    expect([ua, size, onIphone()]).toEqual([ua, size, is]);
+  }
+});
+test("on any other device the row keeps its place and says where workouts are, with no button, and his page too", () => {
+  for (const [ua, touch, size] of [[MAC, 5, [820, 1180]], [WINDOWS, 0, [1920, 1080]]] as [string, number, [number, number]][]) {
+    device(ua, touch, size);
+    row(moves());
+    expect(rowShown(moves(), TODAY)).toBe(true);
+    expect(text("move")).toBe("WorkoutOn your iPhone");
+    expect([screen.queryByTestId("move-start"), screen.queryByTestId("move-short")]).toEqual([null, null]);
+    cleanup();
+    row(moves(), daysOf([ev(at(12), at(13))]));
+    expect(text("move")).toBe("WorkoutFits before 12:00 PM, on your iPhone");
+    cleanup();
+    page({ ...makeLife(now), moves: moves() });
+    expect(text("finding-sub")).toBe("Workouts start on your iPhone.");
+    expect([screen.queryByTestId("move-start"), screen.queryByTestId("move-short")]).toEqual([null, null]);
+    expect(text("did-0")).toContain("Squat and pull");
+    cleanup();
+  }
+});
+test("if the page is still in front, one line says what to do if nothing opened, by the button, on Today and on his page, and goes by itself", () => {
+  for (const show of [() => void row(), () => page({ ...makeLife(now), moves: moves() })]) {
+    jest.useFakeTimers();
+    show();
+    act(() => void fireEvent.click(screen.getByTestId("move-start")));
+    wait(1900);
+    expect(text("move-shut")).toBe("");
+    wait(200);
+    expect(text("move-shut")).toBe("If nothing opened, try again.");
+    wait(8000);
+    expect(text("move-shut")).toBe("");
+    // Again: the line of the first tap doesn't stand for the second.
+    act(() => void fireEvent.click(screen.getByTestId("move-short")));
+    wait(2100);
+    act(() => void fireEvent.click(screen.getByTestId("move-short")));
+    expect(text("move-shut")).toBe("");
+    wait(2100);
+    expect(text("move-shut")).toBe("If nothing opened, try again.");
+    cleanup();
+    jest.useRealTimers();
+  }
+});
+test("when it did open there is no line, then or when he comes back, however late the phone told the page", () => {
+  jest.useFakeTimers();
+  row();
+  const tap = () => act(() => void fireEvent.click(screen.getByTestId("move-start")));
+  tap();
+  wait(500);
+  front("hidden");
+  wait(60_000);
+  front("visible");
+  wait(60_000);
+  expect(text("move-shut")).toBe("");
+  // The phone's own question stood until after the line came, then he said yes.
+  tap();
+  wait(2100);
+  expect(text("move-shut")).toBe("If nothing opened, try again.");
+  front("hidden");
+  front("visible");
+  expect(text("move-shut")).toBe("");
+  // The page was put to sleep with no word of it: its clock says so when it wakes.
+  tap();
+  jest.setSystemTime(Date.now() + 600_000);
+  wait(2100);
+  expect(text("move-shut")).toBe("");
+});
+test("the site's content policy has nothing that stops a link to an app", () => {
+  const csp = /Content-Security-Policy: (.*)/.exec(readFileSync(join(__dirname, "../public/_headers"), "utf8"))![1];
+  expect(csp).not.toMatch(/navigate-to|sandbox/);
 });
 test("Today's row is there from the first day with both buttons, and a full day leaves it", async () => {
   row();
   expect(text("move-open")).toBe("Workout");
   await act(async () => void fireEvent.click(screen.getByTestId("move-start")));
-  expect(open).toHaveBeenLastCalledWith("https://train.example/?x=1&start=next");
+  expect(open).toHaveBeenLastCalledWith("example.train://open?start=next", "_self");
   await act(async () => void fireEvent.click(screen.getByTestId("move-short")));
-  expect(open).toHaveBeenLastCalledWith("https://train.example/?x=1&start=MVS");
+  expect(open).toHaveBeenLastCalledWith("example.train://open?start=MVS", "_self");
   cleanup();
   row(moves(), daysOf([ev(at(9), at(17))]));
   expect(text("move-open")).toBe("Workout");

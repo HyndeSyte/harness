@@ -9,8 +9,8 @@ export const config = {
   publicKey: process.env.EXPO_PUBLIC_SURFACE_PUBLIC_KEY || "",
   // Where Send takes him after copying his message: Cain's Discord DM. A placeholder until set.
   talkUrl: process.env.EXPO_PUBLIC_SURFACE_TALK_URL || "https://discord.com/channels/@me",
-  // Where Start and Short open his training app (src/moves.ts is the one place that uses it). Empty: neither is shown.
-  // Never set on the live site until his phone's training app and this address share one history (surface/README.md).
+  // His iPhone training app's own link, <scheme>://open, for Start and Short (src/moves.ts is the one place that uses it).
+  // Empty, or anything else such as a web address: neither is shown. The real one is never written in this repository.
   trainUrl: process.env.EXPO_PUBLIC_SURFACE_TRAIN_URL || "",
   // Dev only: EXPO_PUBLIC_SURFACE_FIXTURE=1 shows the sample fixture (src/dev/fixture.ts),
   // unsigned, instead of reading the snapshot. A production build ignores it and never contains the
