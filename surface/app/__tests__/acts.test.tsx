@@ -456,7 +456,10 @@ describe("on the pages", () => {
     for (const [path, page, at] of [["/load", null, "tap-bar-line"], ["/taps", <Taps />, "tap-0"]] as const) {
       const drew = jest.fn();
       mockPath = path;
+      jest.useFakeTimers();
       render(wrap(page, { ...acts(no), drew }));
+      act(() => void jest.advanceTimersByTime(600));
+      jest.useRealTimers();
       expect([screen.getByTestId(at).textContent, drew.mock.calls]).toEqual([expect.stringContaining("Not done. It is off the list."), [[no.id]]]);
       cleanup();
     }
@@ -483,7 +486,7 @@ describe("on the pages", () => {
     expect([at("none"), at("opening"), at("off")]).toEqual([true, false, false]);
   });
   test("a take-back or an undo that failed has its own words, on its sheet and under any page", () => {
-    const each = [["back", "This device couldn't take it back, so it may still go."], ["undo", "This device couldn't save the undo, so nothing changed."]] as const;
+    const each = [["back", "Not taken back. It may still go."], ["undo", "This device couldn't save the undo, so nothing changed."]] as const;
     for (const [kind, says, path] of each.flatMap(([a, b]) => ["/load", "/taps"].map((p) => [a, b, p] as const))) {
       cleanup();
       mockPath = path;
@@ -551,24 +554,27 @@ describe("on the pages", () => {
     }
     for (const a of [dark(r, at + 3 * 60_000), dark({ ...r, state: "waiting", heard: undefined }, at + 3 * 60_000), dark({ ...r, thing: { ...all, shows: undefined } })]) (render(wrap(null, a)), expect(bar()).toBe(""), cleanup());
   });
-  test("a no on one that went dark is counted behind a newer tap, and has its turn after it or on the list of taps, never by name", () => {
+  test("a no on one that went dark is counted behind a newer tap, and has its turn after it or on the list of taps, never by name: that is no seeing of it", () => {
     const at = Date.now(), gate = { ...farm, k: "gate".padStart(22, "0"), t: "Zebrawood", shows: "all" as const };
     const no = rec(gate, { state: "refused", why: "It changed since" }), yes = rec(farm, { state: "applied", heard: at, done: "x" });
     const drew = jest.fn();
+    jest.useFakeTimers();
     const bar = (path: string, now = at, older = no) => {
       mockPath = path;
       drew.mockClear();
       const { container } = render(wrap(null, { ...acts(yes, older), now, shut: (t) => t.k === gate.k, short: (r) => ("thing" in r ? r.thing : r).k === gate.k, went: (r) => r.thing.k === gate.k && r.thing.shows === "all", drew }));
+      act(() => void jest.advanceTimersByTime(600));
       const says = [screen.getByTestId("tap-bar-line").textContent, screen.queryByTestId("tap-bar-all")?.textContent, drew.mock.calls.length];
       expect(container.innerHTML).not.toContain("Zebra");
       cleanup();
       return says;
     };
-    const told = ["Not done. It changed since. Open the lock to see it.", "Last taps", 1];
+    const told = ["Not done. It changed since. Open the lock to see it.", "Last taps", 0];
     expect(bar("/load").slice(1)).toEqual(["1 more to see", 0]);
     expect([bar("/taps"), bar("/load", at + 3 * 60_000)]).toEqual([told, told]);
     // Never whole here: nothing says it is there.
     expect([bar("/load", at, { ...no, thing: { ...gate, shows: undefined } })[1], bar("/taps", at, { ...no, thing: { ...gate, shows: undefined } })[0]]).toEqual(["Last taps", ""]);
+    jest.useRealTimers();
   });
   test("a step home would turn down says why in his words, from the thing as it is now", () => {
     const no = (over: Partial<Thing>) => {

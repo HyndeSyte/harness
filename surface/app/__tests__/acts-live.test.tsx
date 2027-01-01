@@ -5,7 +5,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import type { Life } from "../../shared/life";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { ACT_KEY, type ActDeps, forgetActs } from "../src/act-keep";
-import { FAILED, NOT_TAKEN } from "../src/act-say";
+import { FAILED, NOT_BACK, NOT_TAKEN } from "../src/act-say";
 import { type Acts, ACTS_OFF, ActsContext, useActs, useActsLive } from "../src/acts";
 import { TapBar } from "../src/components/Acts";
 import { Button } from "../src/components/Page";
@@ -62,7 +62,7 @@ const word = (state: "applied" | "refused", why: string | null = null) => act(as
 beforeEach(() => ((nonces = []), (away = false), (bar = false), (drawn = []), localStorage.clear()));
 afterEach(() => (jest.restoreAllMocks(), cleanup(), act(shut)));
 
-// A refusal he hasn't seen is kept (act-keep.ts) until the page says he has (useDrew): neither does anything without the other.
+// A refusal he hasn't seen is kept (act-keep.ts) until the page says he has (useSeen): neither does anything without the other.
 test("turned down while the page is hidden: a day and more later it is there when he looks, and ten minutes after that it goes", async () => {
   bar = true;
   const t = await open();
@@ -372,6 +372,45 @@ test("a take-back that failed isn't said as one that may have gone, and is over 
   await act(async () => void expect(await acts.undo(acts.all[0])).toBe("unsaved"));
   full.mockRestore();
   expect([acts.fail?.kind, FAILED[acts.fail!.kind], acts.all[0].state, nonces.length]).toEqual(["undo", "This device couldn't save the undo, so nothing changed.", "applied", 1]);
+}, 20_000);
+
+test("an Undo of one that waits that did nothing says so, with the lock shut too, and what is true of it by then", async () => {
+  bar = true;
+  const t = await open(list({ things: [thing("b")] } as Partial<Life>)), says = () => screen.getByTestId("tap-bar-line").textContent;
+  await waitFor(() => expect(acts.on).toBe(true));
+  await act(async () => void (await unlock(async () => true)));
+  const undo = (r = acts.all[0]) => act(async () => void (await acts.undo(r)));
+  away = true;
+  await act(async () => void (await acts.tap({ act: "done" }, "b".repeat(22))));
+  await waitFor(() => expect(acts.all[0].failed).toBe("offline"));
+  const was = acts.all[0];
+  act(shut);
+  await undo();
+  expect([says(), acts.all[0].state]).toEqual([NOT_BACK, "waiting"]);
+  // Pressed as it went.
+  away = false;
+  await act(async () => void (await unlock(async () => true)));
+  await act(async () => void window.dispatchEvent(new Event("online")));
+  await waitFor(() => expect(nonces).toHaveLength(1));
+  await undo(was);
+  expect(says()).toBe(NOT_BACK);
+  await act(async () => void (await acts.tap({ act: "gone" }, "b".repeat(22)))); // another press than the one on its way
+  expect(says()).toBe(NOT_TAKEN);
+  await word("refused", "It changed since you saw it");
+  await waitFor(() => expect(acts.all[0].state).toBe("refused"));
+  await undo(was);
+  expect([says(), acts.fail?.kind]).toEqual([NOT_TAKEN, "missed"]);
+  await t.again();
+  // Twice by one finger, on one written down and never sent: the first says how it went.
+  const write = Storage.prototype.setItem;
+  let wrote = 0;
+  jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+    if (k.startsWith(ACT_KEY) && ++wrote > 1) throw new Error("full");
+    write.call(this, k, v);
+  });
+  await act(async () => void (await acts.tap({ act: "done" }, "b".repeat(22))));
+  await act(async () => void (await Promise.all([acts.undo(acts.all[0]), acts.undo(acts.all[0])])));
+  expect([acts.fail, acts.all.map((r) => r.state)]).toEqual([null, ["refused"]]);
 }, 20_000);
 
 // The buttons here are of a page that never asks whether a thing is whole, as a new one might forget to.

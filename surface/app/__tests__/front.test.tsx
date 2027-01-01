@@ -32,6 +32,7 @@ const drew = jest.fn<void, [string]>();
 const no = (id: string, thing: Kept["thing"], over: Partial<Kept> = {}) => ({ id, thing, on: { act: "later", day: plusDays(today, 5) }, at: Date.now() - 1000, state: "refused", why: "It changed since", sends: [], ...over }) as Kept;
 const taken = () => no("taken", plain, { state: "applied", on: { act: "done" }, heard: Date.now() });
 
+const g = globalThis as { mockAway?: (e: Element) => boolean; mockOver?: (e: Element) => boolean; mockScroll?: () => void };
 let sheet: ReturnType<typeof useSheet>, bar = false;
 function Spy() {
   const s = useSheet();
@@ -56,12 +57,13 @@ const at = async (to: string, first: Kept[]) => {
   await act(async () => {});
 };
 const go = (f: () => void) => act(async () => f());
-const seen = () => [...new Set(drew.mock.calls.map(([id]) => id))];
+/** What he has seen, once each line had its time to stand before him. */
+const seen = async () => (await act(async () => void (await new Promise((f) => setTimeout(f, 600)))), [...new Set(drew.mock.calls.map(([id]) => id))]);
 const look = (state: "hidden" | "visible") => go(() => { jest.spyOn(document, "visibilityState", "get").mockReturnValue(state); document.dispatchEvent(new Event("visibilitychange")); });
 
 beforeAll(() => void (window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }));
 beforeEach(async () => { bar = false; drew.mockClear(); await act(() => unlock(async () => true)); });
-afterEach(() => { cleanup(); act(() => shut()); jest.restoreAllMocks(); });
+afterEach(() => { cleanup(); act(() => shut()); jest.restoreAllMocks(); g.mockAway = g.mockOver = undefined; });
 
 test("on a page under another it isn't seen, and it is once he comes back to that page", async () => {
   await at("/taps", []);
@@ -69,44 +71,44 @@ test("on a page under another it isn't seen, and it is once he comes back to tha
   await more([no("1", other!)]);
   expect(screen.getByTestId("taps-page").textContent).toContain("It changed since"); // drawn, under the question
   expect(screen.getByTestId("decide")).toBeTruthy();
-  expect(seen()).toEqual([]);
+  expect(await seen()).toEqual([]);
   await go(() => router.back());
   expect(screen.queryByTestId("decide")).toBeNull();
-  expect(seen()).toEqual(["1"]);
+  expect(await seen()).toEqual(["1"]);
 });
 test("on the page in front it is, and the same question's page under another says nothing seen", async () => {
   await at(`/decide/${ask!.k}`, [no("1", ask!)]);
-  expect(seen()).toEqual(["1"]);
+  expect(await seen()).toEqual(["1"]);
   await go(() => router.push(`/decide/${other!.k}`));
   await more([no("2", ask!)]);
-  expect(seen()).toEqual(["1"]);
+  expect(await seen()).toEqual(["1"]);
   await more([no("3", other!), no("2", ask!)]);
-  expect(seen()).toEqual(["1", "3"]);
+  expect(await seen()).toEqual(["1", "3"]);
 });
 test("under a sheet it isn't, in the sheet it is, and once the sheet is gone it is on the page", async () => {
   await at("/taps", []);
   await go(() => sheet.openThing(plain));
   await more([no("2", plain), no("1", other!)]);
-  expect(seen()).toEqual(["2"]);
+  expect(await seen()).toEqual(["2"]);
   jest.useFakeTimers();
   await go(() => sheet.close());
   await act(async () => void jest.advanceTimersByTime(1000));
   jest.useRealTimers();
-  expect(seen()).toEqual(["2", "1"]);
+  expect(await seen()).toEqual(["2", "1"]);
 });
 test("in the bar it is, on any page, but not under a sheet", async () => {
   bar = true;
   await at("/", []);
   await more([no("1", other!)]);
   expect(screen.getByTestId("tap-bar-line").textContent).toContain("It changed since");
-  expect(seen()).toEqual(["1"]);
+  expect(await seen()).toEqual(["1"]);
   await go(() => router.push(`/decide/${ask!.k}`));
   await more([no("2", other!)]);
-  expect(seen()).toEqual(["1", "2"]);
+  expect(await seen()).toEqual(["1", "2"]);
   await more([taken()]);
   await go(() => sheet.openThing(plain));
   await more([no("3", other!)]);
-  expect(seen()).toEqual(["1", "2"]);
+  expect(await seen()).toEqual(["1", "2"]);
 });
 test("nor in a tab behind, or while the lock's cover lies over the page: it is when that is off", async () => {
   bar = true;
@@ -120,10 +122,34 @@ test("nor in a tab behind, or while the lock's cover lies over the page: it is w
   await look("visible");
   await frame();
   expect(document.getElementById("cover")).toBeTruthy();
-  expect(seen()).toEqual([]);
+  expect(await seen()).toEqual([]);
   await frame();
   await frame();
   expect(document.getElementById("cover")).toBeNull();
-  expect(seen()).toEqual(["1"]);
+  expect(await seen()).toEqual(["1"]);
   stop();
+});
+test("a list of them: only a line that stood in view, with nothing over it, not the rest of the list", async () => {
+  const row = (e: Element) => Number(e.closest('[role="group"]')!.getAttribute("data-testid")!.slice(4));
+  let from = 0;
+  g.mockAway = (e) => row(e) < from || row(e) > from + 1;
+  g.mockOver = (e) => row(e) === 1;
+  await at("/taps", ["0", "1", "2", "3", "4"].map((id) => no(id, other!)));
+  expect(await seen()).toEqual(["0"]);
+  from = 3;
+  await go(() => g.mockScroll!());
+  expect(await seen()).toEqual(["0", "3", "4"]);
+  // Clear at one look only, it was passing.
+  let looks = 0;
+  g.mockOver = (e) => row(e) === 2 && looks++ > 0;
+  from = 2;
+  await go(() => g.mockScroll!());
+  expect(await seen()).toEqual(["0", "3", "4"]);
+});
+test("a thing's own page and its sheet say an older one he hasn't seen, under the newest", async () => {
+  await at(`/decide/${ask!.k}`, [no("2", ask!, { shown: Date.now() - 60_000 }), no("1", ask!)]);
+  expect([screen.getByTestId("tap-older").textContent, await seen()]).toEqual([expect.stringMatching(/^An earlier tap: Not done/), ["1"]]);
+  await go(() => sheet.openThing(plain));
+  await more([taken(), no("3", plain)]);
+  expect([screen.getByTestId("tap-older").textContent, await seen()]).toEqual([expect.stringMatching(/^An earlier tap: Not done/), ["1", "3"]]);
 });

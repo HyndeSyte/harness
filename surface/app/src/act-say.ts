@@ -66,7 +66,7 @@ const OWN: readonly string[] = [NO_WORD, NOT_SENT, ACT_SAID.lost];
 const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
 // What this device couldn't write down (src/acts.tsx, Fail), said beside its thing.
 export const NOT_KEPT = "This device couldn't save a copy, so nothing was sent.";
-export const NOT_BACK = "This device couldn't take it back, so it may still go.";
+export const NOT_BACK = "Not taken back. It may still go.";
 export const NOT_UNDONE = "This device couldn't save the undo, so nothing changed.";
 // These count only from all of the thing (link/act.ts), and home can't say which it was: so what he can do.
 const NOT_ALL = "It changed, or you didn't have all of it here. Look again, or tell Cain.";
@@ -120,6 +120,6 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
  *  and nothing of it is named. */
 export const wentLine = (r: Kept, all: readonly Kept[], now: number, today: string): string =>
   `${tapLine(r, all, now, today)}${r.state === "waiting" ? "" : " Open the lock to see it."}`;
-// How long a tap's line stays in sight: while it waits, two minutes once it went through. When it didn't, until a page he can
-// see has drawn it (ActKeep.drew), and ten minutes from then.
+// How long a tap's line stays in sight: while it waits, two minutes once it went through. When it didn't, until he
+// has seen it (ActKeep.drew), and ten minutes from then.
 export const isFresh = (r: Kept, now: number): boolean => r.state === "waiting" || (r.state === "refused" ? isUnseen(r, now) || now - r.shown! < 10 * MIN : now - (r.heard ?? r.at) < 2 * MIN);

@@ -1,9 +1,9 @@
 import { StyleSheet, View } from "react-native";
 import { canUndo } from "../act-keep";
 import { named, tapLine } from "../act-say";
-import { useActs, useDrew } from "../acts";
+import { useActs } from "../acts";
 import { todayAt } from "../calendar";
-import { inSight } from "../components/Acts";
+import { inSight, Told } from "../components/Acts";
 import { LockedRest } from "../components/Lock";
 import { NoList } from "../components/NoList";
 import { Button, Page } from "../components/Page";
@@ -28,7 +28,6 @@ export default function Taps() {
   const { live, things } = useThings();
   // One that was undone says so in its own place, so the undo itself isn't a second row.
   const list = live.body && things ? inSight(acts, lock).filter((r) => r.on.act !== "undo" || r.state !== "applied") : [];
-  useDrew(list);
   if (!live.body || !things)
     return (
       <NoList live={live} name="Your last taps" testID="taps-page">
@@ -52,7 +51,7 @@ export default function Taps() {
             <View key={r.id} style={[styles.row, { borderColor: look.line, borderBottomWidth: i === list.length - 1 ? 0 : 1 }]} role="group" aria-label={name} testID={`tap-${i}`}>
               <View style={styles.words}>
                 <Say as="ask">{name}</Say>
-                <Say role="status" aria-live="polite">{tapLine(r, acts.all, acts.now, today, thing)}</Say>
+                <Told of={r}>{tapLine(r, acts.all, acts.now, today, thing)}</Told>
                 <Say as="quiet" color={look.mute}>
                   {`Tapped ${when(r.at)}`}
                 </Say>

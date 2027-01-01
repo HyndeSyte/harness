@@ -1,6 +1,6 @@
 import { ACT_SAID } from "../../shared/act";
 import type { Life, Thing } from "../../shared/life";
-import { makeBoxPair, rawOf } from "../../shared/talk";
+import { agreed, enc, makeBoxPair, rawOf, sealWith } from "../../shared/talk";
 import { ACT_KEY, ActKeep, type ActDeps, atCap, canUndo, changed, forgetActs, GONE_KEY, NO_WORD, NOT_SENT, overlaid, type Sent, SENDS_MAX, SHOWN_KEY, UNSEEN_MAX, toldNone } from "../src/act-keep";
 import { isFresh, tapLine } from "../src/act-say";
 import type { AnswerResult } from "../src/snapshot";
@@ -116,7 +116,7 @@ describe("a no stays until he could see it", () => {
       await p.look();
       expect([p.list(), t.ls.m.size]).toEqual([[], 0]);
     });
-  test("one he didn't see goes once a later tap on the same thing was seen or went through, and not before", async () => {
+  test("one he didn't see stays, though a later tap on the same thing was seen or went through", async () => {
     for (const how of ["seen", "applied"]) {
       const t = await world(), p = await t.tapped();
       await p.heard([word(t.w.posts[0], "refused", ACT_SAID.changed)], BOARD);
@@ -130,7 +130,8 @@ describe("a no stays until he could see it", () => {
         expect(p.list()).toHaveLength(2);
         await p.heard([word(t.w.posts[1], "applied")], BOARD);
       }
-      expect(p.list().map((r) => r.id === first)).toEqual([false]);
+      await p.look();
+      expect(p.list().map((r) => r.id === first)).toEqual([false, true]);
     }
   });
   test("so many that nobody saw: the oldest go, and a new tap is still kept", async () => {
@@ -175,6 +176,46 @@ describe("a no stays until he could see it", () => {
       t.w.now += 10 * MIN;
       expect(isFresh(p.list()[0], t.w.now)).toBe(false);
     }
+  });
+  test("a mark from a clock that was ahead counts for less than what this tab saw, and a record from before marks keeps its own time", async () => {
+    const t = await world(), p = await t.tapped(), { id } = p.list()[0], mark = `${SHOWN_KEY}${t.me.id}:${id}`;
+    await p.heard([word(t.w.posts[0], "refused", ACT_SAID.changed)], BOARD);
+    await p.drew(id);
+    for (const at of [t.w.now + DAY, "x"]) {
+      t.ls.m.set(mark, String(at));
+      await p.look();
+      expect(p.list()[0].shown).toBe(t.w.now);
+    }
+    // As the site wrote it before: the time inside.
+    const name = ACT_KEY + `${t.me.id}:${id}`, { box } = t.me, key = await agreed(box.privateKey, await rawOf(box.publicKey), enc.encode("heycain-act-kept"), "heycain-act-kept");
+    t.ls.m.set(name, JSON.stringify({ w: t.w.now, ...(await sealWith(key, enc.encode(JSON.stringify({ ...p.list()[0], shown: t.w.now - HOUR })), enc.encode(name))) }));
+    for (const at of [t.w.now + DAY, null]) {
+      if (at) t.ls.m.set(mark, String(at));
+      else t.ls.m.delete(mark);
+      const two = t.open();
+      for (const _ of [1, 2]) await two.look(), expect(two.list()[0].shown).toBe(t.w.now - HOUR);
+    }
+  });
+  test("one that goes by its time as another tab writes it again stays as that tab wrote it", async () => {
+    const t = await world(), p = await t.tapped(), { id } = p.list()[0], name = ACT_KEY + `${t.me.id}:${id}`;
+    await p.heard([word(t.w.posts[0], "refused", ACT_SAID.changed)], BOARD);
+    await p.drew(id);
+    const was = t.ls.m.get(name)!;
+    await p.heard([word(t.w.posts[0], "applied")], BOARD);
+    const then = t.ls.m.get(name)!;
+    t.ls.m.set(name, was);
+    t.w.locks = false;
+    t.w.now += DAY + MIN;
+    const open = crypto.subtle.decrypt.bind(crypto.subtle), two = t.open();
+    const spy = jest.spyOn(crypto.subtle, "decrypt").mockImplementationOnce(async (...a) => {
+      const got = await open(...a);
+      t.ls.m.set(name, then);
+      return got;
+    });
+    await two.look();
+    await two.look();
+    spy.mockRestore();
+    expect(two.list().map((r) => r.state)).toEqual(["applied"]);
   });
   test("home's late word that it went through lays nothing over his list: something else may have been done since", async () => {
     const t = await world(), p = await t.tapped();
