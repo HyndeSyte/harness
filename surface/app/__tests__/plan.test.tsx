@@ -110,22 +110,23 @@ test("with no list here, whatever the reason, no place is called good or sure, a
     cleanup();
   }
 });
-test("nothing tells of a health job, locked or open, and while it is locked one line says so", async () => {
+test("nothing tells of a health job, locked or open, and one line always says where they are", async () => {
   const life = makeLife(mockAt);
   const all = (a: Thing["a"], hours?: { from: string; to: string }[]) => ({ body: { ...life, duties: [{ a, t: "Made-up exercises", how: "daily", hours }] } });
   const hours = [{ from: "08:00", to: "17:00" }];
+  const LINE = "Health's regular jobs are never listed here. They are on its own page.";
   // The same words with one behind it and with none.
   for (const a of ["health", "farm"] as const) {
     show({}, all(a, [{ from: "05:00", to: "06:00" }]));
-    expect([text("finding"), text("shut")]).toEqual(["Two places look free for three hours, but Health is locked", "Health is locked, so any jobs under it aren't shown here."]);
+    expect([text("finding"), text("unlisted")]).toEqual(["Two places look free for three hours, but Health is locked", LINE]);
     tap("day-2027-01-09");
     expect(text("day")).toMatch(/looks free/);
     cleanup();
   }
   await open();
-  for (const held of [hours, undefined]) {
-    show({}, all("health", held));
-    expect([text("finding"), screen.queryByTestId("shut")]).toEqual(["Two good places for three hours this week", null]);
+  for (const body of [all("health", hours), all("health"), all("farm", [{ from: "05:00", to: "06:00" }])]) {
+    show({}, body);
+    expect([text("finding"), text("unlisted")]).toEqual(["Two good places for three hours this week", LINE]);
     tap("day-2027-01-09");
     expect(text("day")).not.toMatch(/private|5 PM/);
     expect(text("plan")).not.toMatch(/exercises/);

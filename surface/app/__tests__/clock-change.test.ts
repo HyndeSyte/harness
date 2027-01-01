@@ -1,9 +1,52 @@
 import { spawnSync } from "child_process";
 import type { DaysAhead } from "../../shared/calendar";
-import { clockAt, midnight, type Entry } from "../src/calendar";
+import { clockAt, midnight, plusDays, type Entry } from "../src/calendar";
 import { lanes } from "../src/life";
 import { comingUp } from "../src/part";
 import { jobsOn, weekPlaces } from "../src/plan";
+
+// Every five minutes of the clock on the days the clocks change, here and elsewhere, held to what a clock there shows.
+const MIN = 60_000;
+test.each([
+  ["America/New_York", "2027-03-14", 60],
+  ["America/New_York", "2027-11-07", -60],
+  ["Europe/Berlin", "2027-03-28", 60],
+  ["Europe/Berlin", "2027-10-31", -60],
+  ["Pacific/Auckland", "2027-09-26", 60],
+  ["Pacific/Auckland", "2027-04-04", -60],
+  ["America/Santiago", "2027-09-05", 60], // midnight itself is skipped
+  ["America/Santiago", "2027-04-03", -60],
+  ["Australia/Lord_Howe", "2027-10-03", 30],
+  ["Australia/Lord_Howe", "2027-04-04", -30],
+])("in %s each time on %s is the first moment a clock shows it, and a skipped one is as much later as the clocks moved", (tz, day, moved) => {
+  const there = new Intl.DateTimeFormat("en-CA", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const shown = (ms: number) => there.format(ms).split(", ");
+  const ahead = (ms: number) => (Date.parse(`${shown(ms).join("T")}:00Z`) - ms) / MIN;
+  const [from, to] = [-16, 40].map((h) => Date.parse(`${day}T00:00:00Z`) + h * 60 * MIN);
+  const gap = ahead(to) - ahead(from);
+  expect(gap).toBe(moved);
+  const first = new Map<number, number>();
+  for (let at = from; at < to; at += 5 * MIN) {
+    const [on, clock] = shown(at);
+    const m = Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3));
+    if (on === day && !first.has(m)) first.set(m, at);
+  }
+  expect(first.size).toBe((1440 - Math.max(0, gap)) / 5);
+  for (let m = 0; m < 1440; m += 5) expect([m, clockAt(day, m / 60, tz)]).toEqual([m, first.get(m) ?? first.get(m + gap)]);
+  expect([midnight(day, tz), clockAt(day, 24, tz)]).toEqual([clockAt(day, 0, tz), midnight(plusDays(day, 1), tz)]);
+});
+test.each([
+  ["Europe/Berlin", "2027-03-28", ["27T23:00", "28T01:30", "28T01:00"], 2.5, 3],
+  ["Europe/Berlin", "2027-10-31", ["30T22:00", "31T00:30", "31T02:00"], 2.5, 3],
+  ["Pacific/Auckland", "2027-09-26", ["25T12:00", "25T14:30", "25T14:00"], 2.5, 3],
+  ["Pacific/Auckland", "2027-04-04", ["03T11:00", "03T13:30", "03T15:00"], 2.5, 3],
+  ["America/Santiago", "2027-09-05", ["05T04:00", "05T04:30", "05T04:00"], 0.5, 1],
+  ["America/Santiago", "2027-04-03", ["03T03:00", "04T02:30", "04T04:00"], 23.5, 24],
+  ["Australia/Lord_Howe", "2027-10-03", ["02T13:30", "02T15:45", "02T15:30"], 2.25, 2.5],
+  ["Australia/Lord_Howe", "2027-04-04", ["03T13:00", "03T14:45", "03T15:30"], 1.75, 2],
+] as const)("in %s on %s midnight and two times by the change are these moments", (tz, day, want, a, z) => {
+  expect([midnight(day, tz), clockAt(day, a, tz), clockAt(day, z, tz)].map((ms) => new Date(ms).toISOString().slice(8, 16))).toEqual(want);
+});
 
 // The tests run in UTC, which never changes its clocks. This file runs itself again where they do: New York, in March and November.
 const THERE = "America/New_York";
@@ -43,37 +86,27 @@ else {
     }
     expect(rows(today, on(first, 14, 15), on(next, 14, 16))).toHaveLength(2); // one is longer
   });
-  // Every five minutes of the clock on both days, held to what a clock there shows from one midnight to the next.
   const minute = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-  const shows = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
-  test.each([["2027-03-14", 12], ["2027-11-07", 0]])("each time on %s is the first moment a clock there shows it, and one the clocks skip is an hour later by them", (day, skips) => {
-    const start = new Date(`${day}T00:00`).getTime();
-    const first = new Map<string, number>();
-    for (let at = start; new Date(at).getDate() === new Date(start).getDate(); at += 300_000) if (!first.has(shows(at))) first.set(shows(at), at);
-    let skipped = 0;
-    for (let m = 0; m < 1440; m += 5) {
-      const there = first.get(minute(m));
-      if (there === undefined) skipped++;
-      expect([minute(m), clockAt(day, m / 60, THERE)]).toEqual([minute(m), there ?? first.get(minute(m + 60))]);
-    }
-    expect(skipped).toBe(skips);
-    expect([midnight(day, THERE), clockAt(day, 24, THERE)]).toEqual([start, new Date(start).setHours(24)]);
-  });
   test.each([
-    ["2027-03-14", "01:45", "02:15", "06:45", "07:15"],
+    ["2027-03-14", "01:45", "02:15", "06:45", "07:00"], // no clock there shows its end: it is over when they pass it
     ["2027-03-14", "02:00", "02:30", "07:00", "07:30"],
-    ["2027-03-14", "02:30", "03:00", "07:30", "08:00"], // its end is before its start by the clock there: it keeps its length
+    ["2027-03-14", "02:30", "03:00", "07:30", "08:00"], // no clock there shows its start: it keeps its length
+    ["2027-03-14", "02:30", "03:45", "07:30", "08:45"],
+    ["2027-03-14", "01:00", "05:00", "06:00", "09:00"],
     ["2027-11-07", "01:30", "02:30", "05:30", "07:30"],
   ])("a job on %s from %s to %s ends after it starts", (day, from, to, a, z) => {
     expect(jobsOn([{ a: "farm", t: "Rounds", how: "daily", hours: [{ from, to }] }], day, THERE).map((b) => [b.from, b.to].map((ms) => new Date(ms).toISOString().slice(11, 16)))).toEqual([[a, z]]);
   });
-  test.each(["2027-03-14", "2027-11-07"])("no job on %s, from any quarter hour to any later one, ends before it starts", (day) => {
+  test.each(["2027-03-14", "2027-11-07"])("no job on %s, from any quarter hour to any later one, ends before it starts, and a later end is never earlier", (day) => {
     const bad: string[] = [];
-    for (let a = 0; a < 1440; a += 15)
+    for (let a = 0; a < 1440; a += 15) {
+      let last = 0;
       for (let z = a + 15; z <= 1440; z += 15) {
         const [b] = jobsOn([{ a: "farm", t: "Rounds", how: "daily", hours: [{ from: minute(a), to: minute(z) }] }], day, THERE);
-        if (b.to <= b.from) bad.push(`${minute(a)} to ${minute(z)}`);
+        if (b.to <= b.from || b.to < last) bad.push(`${minute(a)} to ${minute(z)}`);
+        last = b.to;
       }
+    }
     expect(bad).toEqual([]);
   });
   // Plan's picture, its places and a daily job's hours, by the clock on each day of the week the clocks change in.

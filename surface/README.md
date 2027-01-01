@@ -1190,8 +1190,8 @@ back on a day, then the rest by part. Health's are left out of the list of all a
 - With a calendar unread, or an old copy, no week is said to be all there is: "but some may be missing".
 - **Health** is one row that leads to its own page, always there, whatever it holds. Nothing here says it has a day, a count or a
   regular job, locked or open: none is listed, counted or said to be due. A place one touches only might work, with the
-  same "Something may be in the way" in both, which doesn't say whose it is. That one with no hours and no day is there isn't said either, so
-  a place can be called good with the lock open while one is. A thing not marked `all` is short, as on Load. An event shows as his calendar names it, but
+  same "Something may be in the way" in both, which doesn't say whose it is. One line under the picture, the same locked and open and whether or not
+  there are any, says that they are never listed here and are on its own page. A thing not marked `all` is short, as on Load. An event shows as his calendar names it, but
   one with a Health thing's name anywhere in its title is only "Something private" there, and so is a drive to it. While his
   list isn't there (still opening, missing or failed) nothing says which those are, so no title shows: each is "Something of yours",
   "Something on Family", "A drive" or "A school run", with its hours. A tap opens the event whole.

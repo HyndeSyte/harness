@@ -5,7 +5,7 @@
 // everything that has hours was read and stays clear of it; any other is drawn hatched, says why, and is never counted.
 import type { DaysAhead } from "../../shared/calendar";
 import type { Duty, Life } from "../../shared/life";
-import { UNSHOWN, boundsOf, clockAt, daySpan, dayOf, late, plusDays, todayAt, weekday, whole, type Day, type Entry } from "./calendar";
+import { UNSHOWN, boundsOf, clockAt, daySpan, dayOf, isSkipped, late, plusDays, todayAt, weekday, whole, type Day, type Entry } from "./calendar";
 import { bindDay, bindLine, isAside, isOpen, nextDay, onDay, type One } from "./life";
 import type { Job } from "./sums";
 import { clock, word } from "./time";
@@ -48,8 +48,13 @@ function hoursOf(days: DaysAhead, e: Entry): [number, number][] {
 export function jobsOn(jobs: readonly Duty[], day: string, tz: string): Busy[] {
   const hour = (c: string) => Number(c.slice(0, 2)) + Number(c.slice(3)) / 60;
   const at = (c: string) => clockAt(day, hour(c), tz);
-  // One that starts in the hour the clocks skip may have its end before its start by the clock: it keeps its length.
-  const end = (from: string, to: string) => (at(to) > at(from) ? at(to) : at(from) + (hour(to) - hour(from)) * HOUR);
+  // One that starts at a time the clocks skip keeps its length. An end they skip is when they pass it.
+  const end = (from: string, to: string) => {
+    if (isSkipped(day, hour(from), tz)) return at(from) + (hour(to) - hour(from)) * HOUR;
+    let h = hour(to);
+    while (isSkipped(day, h, tz)) h += 1 / 60;
+    return clockAt(day, h, tz);
+  };
   const n = String(new Date(`${day}T00:00:00Z`).getUTCDay());
   return jobs.flatMap((j) => (j.hours ?? []).filter((h) => (j.day ? falls(j.day, day) : (h.on?.includes(n) ?? true))).map((h) => ({ from: at(h.from), to: end(h.from, h.to), work: false, e: null, job: j.t })));
 }

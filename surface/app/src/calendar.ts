@@ -49,6 +49,8 @@ export function clockAt(day: string, h: number, tz: string): number {
   const [before, after] = [-24, 24].map((n) => t + (t + n * HOUR - wall(t + n * HOUR, tz)));
   return wall(before, tz) !== t && wall(after, tz) === t ? after : before;
 }
+// Whether the clocks skip that time on that day.
+export const isSkipped = (day: string, h: number, tz: string) => wall(clockAt(day, h, tz), tz) !== utcOf(day) + Math.round(h * 3600) * 1000;
 export const plusDays = (day: string, n: number) => nameOf(utcOf(day) + n * 24 * HOUR);
 export const todayAt = (days: Pick<DaysAhead, "tz">, now: Date) => nameOf(wall(now.getTime(), days.tz));
 // Whose clock the times are on, said when this device's isn't home's.

@@ -108,7 +108,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
         ))}
       </View>
       <WeekPlaces week={week} loose={!firm} width={wide} shown={shown} onDay={(d) => setShown(shown === d ? null : d)} />
-      {shut ? quiet("Health is locked, so any jobs under it aren't shown here.", "shut") : null}
+      {quiet("Health's regular jobs are never listed here. They are on its own page.", "unlisted")}
       {day ? (
         <View testID="day" style={[styles.card, { backgroundColor: look.soft }]}>
           <Say as="strong" role="heading" aria-level={3}>
