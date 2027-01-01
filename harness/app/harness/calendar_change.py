@@ -1575,6 +1575,7 @@ class Preview:
     # 0.26.2: what settled which event it means, as read for this card (_settle_of): the run plans from it, so the
     # card and the write find the same event.
     settle: dict = field(default_factory=dict)
+    whole: bool = False                # every part has a write this tap makes
 
 
 @dataclass(frozen=True)
@@ -1751,7 +1752,9 @@ class CalendarChange:
                 lines.append(p.loose)
         summary, dated = self._summary(parts)
         return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose],
-                       summary, dated, self._runs_listed(parts), dict(settle or {}))
+                       summary, dated, self._runs_listed(parts), dict(settle or {}),
+                       # No step: left as it is, or already there.
+                       whole=bool(parts) and all(p.steps and (not p.loose or len(parts) == 1) for p in parts))
 
     def _runs_listed(self, parts: list[Part]) -> list[str]:
         """0.25.0: for each removal of school runs whose dates are too many for the card's line, every block it takes
@@ -2290,7 +2293,7 @@ class CalendarChange:
             self.ledger.set_meta(f"calendar_change_summary:{proposal_id}", json.dumps(summary), db)
         if seen is not None:
             kept = {"bound": seen.bound, "already": sum(1 for x in seen.lines if x.startswith("Already there")),
-                    "loose": list(seen.loose)}
+                    "loose": list(seen.loose), "whole": seen.whole}
             if seen.settle:
                 kept["settle"] = seen.settle      # 0.26.2: the run plans from the card's own read of it (settle_kept)
             self.ledger.set_meta(f"calendar_change_bound:{proposal_id}", json.dumps(kept), db)
@@ -9565,8 +9568,8 @@ class CalendarChange:
 
     def _reopen(self, row, words: str, tries: str = "", again: bool = True, left: list = (), tail: str = "") -> None:
         """Undo offered again, as a new request: its tries start over (_undo_attempt). `again`: it could work.
-        `tries`: what asking again does. Only where the button is does it say so of Undo: without one he hears what is
-        `left` and what to type. `tail`: said last."""
+        `tries`: what asking again does, said of Undo only where the button is; without one he hears what is `left`
+        and what to type."""
         plan = _plan(row)
         plan.pop("undo", None)                       # its reads are over: a later undo starts afresh
         with self.ledger.tx() as db:
@@ -10303,7 +10306,7 @@ class CalendarChange:
 
     def _as_removed(self, cur: dict, step: dict) -> bool:
         """A Gmail event that's there reads as the one a removal took off: its title, start, end, place, notes and how
-        it repeats. An event put back some other way and changed is not what an Undo leaves."""
+        it repeats."""
         was = step.get("fields") or {}
         return self._as_written(cur, {k: was.get(k) for k in ("summary", "start", "end", "location", "description",
                                                               "recurrence") if k in was or k not in ("start", "end")})

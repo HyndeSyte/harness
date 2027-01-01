@@ -298,7 +298,7 @@ def test_a_move_says_the_old_hour_the_new_one_and_the_length():
     # An event that isn't just as the change names it is never folded in: it has a line of its own.
     for odd in ({**was, "title": "Dentist, new"}, {**was, "calendar": "gmail"}, ev(jan(7, 14), jan(7, 15))):
         lines = say(move, odd)
-        assert len(lines) == 2 and lines[0].startswith('Move "Dentist" on Tuesday, Jan 5 to Tuesday, Jan 5, 3:00 PM.')
+        assert len(lines) == 2 and lines[0].startswith('Move "Dentist" on Tuesday, Jan 5 to 3:00 PM.')
         assert lines[1].startswith(f'The event as it is now: "{odd["title"]}", ') and "2:00 to 3:00 PM" in lines[1], lines
     with pytest.raises(site_change.Unshown, match="event"):      # two of that name that day: which one isn't sure
         say(move, was, ev(jan(5, 8), jan(5, 9)))
@@ -622,6 +622,42 @@ def test_a_repeat_with_an_end_date_is_answered_in_discord_only(s):
     cards = s.m.link.cards
     assert not any("site" in c for c in cards.values())
     assert "it has a detail your site can't show yet" in str(cards[max(cards)]["text"]).replace("\\", "")
+
+
+@pytest.mark.parametrize("adds", [
+    (("Feed", "03-13T02:30-05:00", "03-13T02:45-05:00"), ("Feed", "03-14T02:30-05:00", "03-14T02:45-05:00")),
+    (("Feed", "03-13T02:30-05:00", "03-13T02:45-05:00"), ("Walk", "03-14T02:30-05:00", "03-14T02:45-05:00")),
+    (("Shift", "03-12T20:00-05:00", "03-13T02:30-05:00"), ("Shift", "03-13T20:00-05:00", "03-14T02:30-05:00")),
+    (("Feed", "11-06T01:30-04:00", "11-06T01:45-04:00"), ("Feed", "11-07T01:30-04:00", "11-07T01:45-04:00")),
+], ids=["a time that isn't there", "two titles", "a shift that ends then", "a time that comes twice"])
+def test_a_card_with_a_part_that_wont_be_written_is_answered_in_discord(s, adds):
+    s.types("add it both nights", *[
+        change("gmail", "add", title, dates="", start=f"2027-{a[:11]}:00{a[11:]}",
+               end=f"2027-{b[:11]}:00{b[11:]}") for title, a, b in adds])
+    cards = s.m.link.cards
+    text = str(cards[max(cards)]["text"]).replace("\\", "")
+    assert not any("site" in c for c in cards.values()) and "a part that would be left as it is" in text, text
+    assert "not changed" in text and "3:30" not in text, text        # the App's own line for it stays
+
+
+def test_the_same_add_twice_in_one_request_is_refused():
+    with pytest.raises(site_change.Unshown):
+        site_change.said([DENTIST, DENTIST], [], HOME, at(9).date())
+
+
+def test_an_add_already_there_beside_a_new_one_is_answered_in_discord(s):
+    s.types("the dentist 3 to 4 today", DENTIST)
+    s.taps()
+    s.turn(5)
+    before = set(s.m.link.cards)
+    s.types("the dentist 3 to 4 today, and lunch", DENTIST, {**DENTIST, "title": "Lunch"})
+    assert not any("site" in s.m.link.cards[k] for k in set(s.m.link.cards) - before)
+
+
+def test_a_move_on_its_own_day_never_says_from_a_day_to_the_same_day():
+    c = {**DENTIST, "op": "move", "title": "pt", "dates": "2026-11-11"}
+    lines = site_change.said([c], [ev(at(10), at(11), "PT", "gmail")], HOME, at(9).date())
+    assert lines[0].startswith('Move "pt" on Wednesday, Nov 11 to 3:00 PM.') and '"PT"' in lines[1], lines
 
 
 def test_found_waits_while_the_taps_own_act_is_still_running(s):
