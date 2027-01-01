@@ -1,21 +1,26 @@
 // What needs him, as one page: Cain's own page shows the first few with the rest of it under them, and Needs you shows every
-// one. The finding counts them, so nothing under it counts them again. While the lock is shut they are one box with the way
-// to open it, and nothing of them is drawn.
+// one. The finding counts them, so nothing under it counts them again. Cain's questions are first. While the lock is shut they
+// are one box with the way to open it, and nothing of them is drawn. Under them is what needs him from his own list and his
+// mail (src/needs-live.ts): with that list here the older rows' things to do are not shown, so no thing is there twice.
 import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
 import { View } from "react-native";
 import { needLine } from "../asks";
-import { useBoard } from "../data";
-import { useLock } from "../lock";
-import { askId, liveAsks, moreAsks, needsYou, notice, shareLine } from "../model";
+import { useGoNeed, useGoThing } from "../go";
+import { canWait, counted, lanes } from "../life";
+import { useLook } from "../look";
+import { askId, needsYou, notice, shareLine } from "../model";
+import { useNeeds } from "../needs-live";
 import { useSheet } from "../sheet";
 import type { Board } from "../snapshot";
 import { AlertNotes, useSaw } from "./Alerts";
 import { AnswerBlock } from "./Answer";
-import { LockedAsks } from "./Lock";
+import { LockedAsks, LockedRows } from "./Lock";
+import { NeedRow } from "./Need";
 import { Note } from "./NoList";
 import { OpenRow, Page, useContent } from "./Page";
 import { MoreCard, NeedCard, WaitCard } from "./Parts";
+import { Say } from "./Say";
 import { reloadPage } from "./Screen";
 
 export const NOTHING = "Nothing for you here.";
@@ -23,42 +28,60 @@ const NO_ASKS = "Cain has no questions.";
 
 // first: how many it shows, with one row to the rest; none given is every one. beside: under them, or to their right on a desktop.
 export function AsksPage({ first, beside, testID }: { first?: number; beside?: (board: Board, now: Date) => ReactNode; testID: string }) {
-  const { board, condition, reason, now, refresh, refreshing } = useBoard();
+  const look = useLook();
+  const { state, things, today, unlocked: open, rows: live, more, listed, count, unchecked, about, finding: needed } = useNeeds();
+  const { board, condition, reason, now, refresh, refreshing } = state;
+  const goThing = useGoThing();
+  const goNeed = useGoNeed(things);
   const { openItem, openTalk } = useSheet();
   const router = useRouter();
-  const open = useLock() === "open";
   const { two } = useContent();
-  const live = board ? liveAsks(board) : [];
   const all = board ? needsYou(board) : [];
   // Without a question of Cain's it is a thing to do. Cain's page only counts those, in a row that leads to Needs you, which
   // names them all.
   const asked = all.filter((i) => board?.asks?.[i.id]);
-  const older = first ? asked : all;
-  const kept = all.length - older.length;
-  const more = board ? moreAsks(board) : 0;
+  const older = things || first ? asked : all;
+  const kept = things ? 0 : all.length - older.length;
   const total = live.length + more + older.length;
   const shut = open ? 0 : total - more; // what opening the lock shows; its box sets a new device up, and with none of them the page does
   const rows = open ? live.slice(0, first) : [];
   const todo = open ? older.slice(0, first && first - rows.length) : [];
-  const rest = first && open ? total - rows.length - todo.length : 0;
+  const mine = things ? listed.filter((n) => n.from !== "ask") : [];
+  const few = first ? mine.slice(0, Math.max(0, first - (open ? rows.length + todo.length : total ? 1 : 0))) : mine;
+  const rest = (first && open ? total - rows.length - todo.length : 0) + counted(mine) - counted(few);
   useSaw(rows.map(askId));
   const trouble = notice(condition, reason, board?.madeAt ?? null, now);
   const signin = trouble?.action === "signin";
-  const finding = board ? (total ? `${needLine(live.length + more + asked.length, older.length - asked.length)}.` : kept ? NO_ASKS : NOTHING) : condition === "loading" ? "Getting what Cain has…" : "Nothing to show yet.";
+  const finding = things ? needed : board ? (total ? `${needLine(live.length + more + asked.length, older.length - asked.length)}.` : kept ? NO_ASKS : NOTHING) : condition === "loading" ? "Getting what Cain has…" : "Nothing to show yet.";
   const asks = board ? (
     <View testID="asks">
       <AnswerBlock rows={live} results={board.answers} now={now} gapBelow clear={!first} setup={open || !total} locked={!open && !total} to="Set this device up once to answer here." />
-      {open ? null : <LockedAsks told rows={live} older={older.length} more={more} dm={board.dmLink} />}
+      {open ? null : <LockedAsks told named={!!things || !!first} rows={live} older={older.length} more={more} dm={board.dmLink} />}
       {rows.map((w) => (
         <WaitCard key={w.link} wait={w} now={now} results={board.answers} />
       ))}
-      {open && !first && more && board.dmLink ? <MoreCard count={more} all={total} link={board.dmLink} /> : null}
+      {open && !first && more && board.dmLink ? <MoreCard count={more} all={things ? count : total} link={board.dmLink} /> : null}
       {todo.map((i) => (
-        <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
+        <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={now} onOpen={(it) => (about(it.id) ? goThing(about(it.id)!) : openItem(it, board))} onTalk={openTalk} />
       ))}
-      {rest > 0 ? <OpenRow name={rest === more ? shareLine(more, total) : `${rest} more`} label={rest === more ? shareLine(more, total) : `${rest} more that need you`} last onPress={() => router.push("/needs-you")} testID="show-all" /> : null}
     </View>
   ) : null;
+  const wait = things && !first ? canWait(lanes(things, [], today), today) : null;
+  const his = (
+    <View testID="his">
+      {things && unchecked && condition !== "loading" ? (
+        <Say as="quiet" color={look.mute} testID="unchecked">
+          {unchecked}
+        </Say>
+      ) : null}
+      {few.map((n, i) => (
+        <NeedRow key={n.id} need={n} now={now} open={goNeed(n)} thing={things?.find((t) => n.from === "thing" && t.k === n.ref)} today={today} last={i === few.length - 1 && !rest && !wait} />
+      ))}
+      {open || shut ? null : <LockedRows n={few.filter((n) => n.from === "private" || things?.some((t) => t.k === n.ref && t.cut)).length} />}
+      {wait ? <OpenRow name={wait} last onPress={() => router.push("/load")} testID="can-wait" /> : null}
+      {rest > 0 ? <OpenRow name={rest === more ? shareLine(more, things ? count : total) : `${rest} more`} label={rest === more ? shareLine(more, things ? count : total) : `${rest} more that need you`} last onPress={() => router.push("/needs-you")} testID="show-all" /> : null}
+    </View>
+  );
   const todos = kept ? <OpenRow name="Your to-dos with Cain" line={`${kept}`} label={`Your to-dos with Cain, ${kept}`} last onPress={() => router.push("/needs-you")} testID="todos-row" /> : null;
   return (
     <Page finding={finding} testID={testID}>
@@ -68,6 +91,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
         <View style={{ flexDirection: "row", gap: 56 }} testID="split">
           <View style={{ flex: 3, minWidth: 0 }}>
             {asks}
+            {his}
             {todos}
           </View>
           <View style={{ flex: 2, minWidth: 0 }}>{beside(board, now)}</View>
@@ -75,6 +99,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
       ) : (
         <>
           {asks}
+          {his}
           {todos}
           {board ? beside?.(board, now) : null}
         </>

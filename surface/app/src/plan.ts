@@ -5,7 +5,7 @@
 // everything that has hours was read and stays clear of it; any other is drawn hatched, says why, and is never counted.
 import type { DaysAhead } from "../../shared/calendar";
 import { UNSHOWN, boundsOf, daySpan, dayOf, late, plusDays, todayAt, weekday, whole, type Day, type Entry } from "./calendar";
-import { bindDay, bindLine, isAside, isOpen, nextDay, onDay, type One } from "./life";
+import { bindDay, bindLine, holder, isAside, isOpen, nextDay, onDay, type One } from "./life";
 import { clock, word } from "./time";
 
 const HOUR = 3_600_000;
@@ -214,7 +214,7 @@ export function weeksAhead(days: DaysAhead, all: Entry[], busy: readonly Busy[],
     const loose = [...new Set(each.flatMap((d) => d.list.filter((e) => e.his && e.allDay && e.title !== UNSHOWN)))];
     const lasts = fixed.filter((l) => !l.choose && l.day >= from && l.day <= to).map((l) => l.t);
     const ends = each.filter((d) => fixed.some((l) => l.day === d.day)).map((d) => weekday(d.day));
-    const blank = lasts.filter((t) => t.who === "me" && !t.time).length;
+    const blank = lasts.filter((t) => holder(t) === "me" && !t.time).length;
     out.push({
       from, to, own: sum,
       name: daySpan(from, to),
@@ -309,7 +309,7 @@ export interface Misfit {
 }
 export function misfits(things: readonly One[], busy: readonly Busy[], today: string, now: Date, dayOfTime: (ms: number) => string, titles: ReadonlyMap<string, string> = new Map()): { list: Misfit[]; unknown: number } {
   const open = things.filter(isOpen);
-  const late = open.filter((t) => t.who === "me" && (bindDay(t) ?? today) < today).map((t) => ({ name: t.t, line: `${bindLine(t, today)!.replace(/\.$/, "")}.`, t, e: null }));
+  const late = open.filter((t) => holder(t) === "me" && (bindDay(t) ?? today) < today).map((t) => ({ name: t.t, line: `${bindLine(t, today)!.replace(/\.$/, "")}.`, t, e: null }));
   const after = open.filter((t) => t.back && t.back > today && (bindDay(t) ?? "") >= today && t.back > bindDay(t)!).map((t) => ({ name: t.t, line: `${bindLine(t, today)}, but it only comes back ${onDay(t.back!, today)}.`, t, e: null }));
   const own = busy.filter((b): b is Busy & { e: Entry } => !!b.e && !b.work && b.to > now.getTime());
   const twice: Misfit[] = [];
@@ -320,5 +320,5 @@ export function misfits(things: readonly One[], busy: readonly Busy[], today: st
     // One thing held on both his calendars is one.
     if (x && name && !own.slice(0, i).some((o) => o.from === b.from && called(o) === called(b))) twice.push({ name, line: `At the same time ${onDay(dayOfTime(b.from), today)}, ${short(b.from)}.`, t: null, e: b.e });
   });
-  return { list: [...late, ...after, ...twice], unknown: lastDays(things, today).filter((l) => !l.choose && l.t.who === "me" && !l.t.time && l.day <= plusDays(today, 6)).length };
+  return { list: [...late, ...after, ...twice], unknown: lastDays(things, today).filter((l) => !l.choose && holder(l.t) === "me" && !l.t.time && l.day <= plusDays(today, 6)).length };
 }

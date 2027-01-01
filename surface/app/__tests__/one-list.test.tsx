@@ -1,0 +1,87 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import type { Life, Thing } from "../../shared/life";
+import type { BoardState } from "../src/data";
+import { makeFixture } from "../src/dev/fixture";
+import type { Live } from "../src/sealed-live";
+
+// Every page that says what needs him says the same number, from his own list, and no thing is on one twice.
+const mockPush = jest.fn();
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
+let mockState: BoardState;
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
+let mockLive: Live<Life>;
+let mockShort = false;
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLive.body && mockLive.body.things.map((t: Thing) => (mockShort ? jest.requireActual("../src/sums").hidden(t) : t)) }) }));
+
+import Cain from "../src/app/cain";
+import Today from "../src/app/index";
+import Load from "../src/app/load";
+import NeedsYou from "../src/app/needs-you";
+import { shut, unlock } from "../src/lock";
+import { SheetProvider } from "../src/sheet";
+import { toBoard } from "../src/snapshot";
+import { ToastProvider } from "../src/toast";
+
+const now = new Date("2027-01-05T15:00:00.000Z");
+const thing = (k: string, over: Partial<Thing> = {}): Thing => ({ k, t: `Thing ${k}`, a: "farm", who: "me", when: "now", ...over });
+const THINGS = [
+  thing("a", { mine: "Measure the gate" }),
+  thing("b", { a: "home", row: "F1" }), // the same as the board's own row
+  thing("c", { a: "home", who: "cain", mine: "Sign the form" }), // said to be Cain's, and the only step is his
+  thing("d", { who: "cain", next: "Ring the mill", mine: "Be there for it" }),
+  thing("e", { when: "later" }),
+  thing("h", { a: "health" }),
+];
+const draw = (page: ReactElement) => render(<SafeAreaProvider><ToastProvider><SheetProvider>{page}</SheetProvider></ToastProvider></SafeAreaProvider>);
+const all = () => document.body.textContent!;
+const text = (id: string) => screen.getByTestId(id).textContent!;
+const PAGES: [string, ReactElement][] = [["Today", <Today />], ["Needs you", <NeedsYou />], ["Cain's corner", <Cain />], ["Load", <Load />]];
+const numbers = () => PAGES.map(([, page]) => {
+  draw(page);
+  const said = all().match(/(\w+) things need you/)?.[1];
+  cleanup();
+  return said;
+});
+const row = { text: "Which paint?", link: "https://discord.com/channels/1/2/345", posted: now.toISOString(), item: "F1" };
+beforeEach(() => {
+  mockPush.mockClear();
+  mockShort = false;
+  mockLive = { state: "open", body: { v: 1, made: now.toISOString(), tz: "UTC", things: THINGS, duties: [], more: 0 } as Life, reason: null, offline: false, busy: false, refresh: async () => {} };
+  mockState = { board: { ...toBoard(makeFixture(now)), waiting: [] }, now, condition: "ready", reason: null, refreshing: false, refresh: async () => {} };
+});
+afterEach(() => (cleanup(), act(shut)));
+
+test("one number on every page, the same with the lock shut, open, and with what is private left out", async () => {
+  expect(numbers()).toEqual(["Four", "Four", "Four", "Four"]);
+  mockShort = true;
+  expect(numbers()).toEqual(["Four", "Four", "Four", "Four"]);
+  mockShort = false;
+  // Cain asks about one of them: it is the question's row now, and no fifth.
+  mockState = { ...mockState, board: { ...mockState.board!, waiting: [row] } };
+  expect(numbers()).toEqual(["Four", "Four", "Four", "Four"]);
+  await act(() => unlock(async () => true));
+  expect(numbers()).toEqual(["Four", "Four", "Four", "Four"]);
+});
+test("Needs you has each once, from his list, each opening as the thing it is, and what can wait in one line", () => {
+  draw(<NeedsYou />);
+  expect(["Thing a", "Thing b", "Thing c", "Something private needs a look"].map((t) => screen.queryAllByText(t).length)).toEqual([1, 1, 1, 1]);
+  expect(all()).not.toMatch(/Bike tune-up|Thing d|Thing h/);
+  fireEvent.click(screen.getByTestId("need-thing-a"));
+  expect(screen.getByTestId("thing-sheet")).toBeTruthy();
+  expect(text("can-wait")).toContain("One more can wait, not counting health");
+});
+test("Cain's corner says what he is moving by his own step, never by the part that is for Dane", () => {
+  draw(<Cain />);
+  expect(text("list-cain")).toContain("Thing dRing the mill");
+  expect(text("list-cain")).not.toMatch(/Be there|Thing c/);
+  fireEvent.click(screen.getByTestId("list-d"));
+  expect(text("thing-sheet")).toMatch(/Yours, laterBe there for it.*Cain's next stepRing the mill/);
+});
+test("with no list on this device the older rows are still what needs him", () => {
+  mockLive = { ...mockLive, state: "off", body: null };
+  draw(<NeedsYou />);
+  expect(text("needs-you")).toMatch(/needs? you/);
+  expect(screen.queryByTestId("can-wait")).toBeNull();
+});

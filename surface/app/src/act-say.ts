@@ -3,7 +3,7 @@
 import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn } from "../../shared/act";
 import { atCap, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
 import { plusDays } from "./calendar";
-import { isAside, isHis, onDay, type One } from "./life";
+import { holder, isAside, isHis, onDay, type One } from "./life";
 import { hidden, isBlind } from "./sums";
 import type { Thing } from "../../shared/life";
 
@@ -28,7 +28,7 @@ export function offered(t: One, today: string): { first: Offer[]; apart: Offer[]
 // A row's one button, or none: on what is his to do, Did it for its next step, or Done where it has none and is no thing of steps; Bring back on what he set aside. A question is answered where its
 // options are, and what Cain or someone else has gets none.
 export function rowOffer(t: One, today: string): "step" | "done" | "back" | null {
-  if (t.told || t.who !== "me") return null;
+  if (holder(t) !== "me") return null;
   if (isAside(t, today)) return can(t, { act: "back" }, today) ? "back" : null;
   if (!isHis(t, today) || t.choice) return null;
   return hasStep(t, today) ? "step" : !t.steps && can(t, { act: "done" }, today) ? "done" : null;
@@ -54,7 +54,7 @@ export function dayNo(t: Thing, day: string, today: string): string | null {
  *  one that is short here, nor once Cain or he has changed it since. `q`, what was asked, is this device's own copy and no
  *  longer among the thing's words: only with the lock open (`open`), whatever the thing's mark is by now. */
 export function picked(t: One, all: readonly Kept[], open = false): { by: Kept; name: string; q?: string } | null {
-  if (t.cut || t.end || t.choice || t.who !== "cain") return null;
+  if (t.cut || t.end || t.choice || holder(t) !== "cain") return null;
   const by = all.find((r) => r.thing.k === t.k && r.state === "applied" && r.on.act !== "undo" && !undone(r, all));
   const c = by?.on.act === "pick" && by.on.pick !== "none" ? by.thing.choice : undefined;
   const name = by?.on.act === "pick" ? c?.opts[Number(by.on.pick)]?.t : undefined;
