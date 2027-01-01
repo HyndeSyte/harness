@@ -345,6 +345,11 @@ With the `calendar_changes` option on, a change you ask for (move, take off, add
 straight away when it's clear, with one receipt and an *Undo* button: "Moved PT to 11:30 to
 12:30 today (Gmail and Family)", "Took off today's 8:00 drop-off". No Approve tap.
 
+`calendar_changes_from_site` (off by default) is for a change you type on your site instead of in
+Discord. While it's off, Harness turns such a change down as it comes in: no card, nothing of it is
+kept, and Cain tells you to say it in Discord. What you ask for in Discord, and the buttons on cards
+that are already there, go on as before.
+
 - **Clear** means every event you name is found as exactly one event on that day, and every
   time is plain. Your words match a title either way round: "PT" finds "PT - Clinic", and
   "physical therapy" finds "PT". A time you give ("the 8:00 drop-off") says which one.

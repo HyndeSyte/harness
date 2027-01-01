@@ -262,3 +262,10 @@ def receive(ledger, updates, owner=424242, screen=None):
     (decisions, new job ids)."""
     decisions = [decide(parse(u), owner, screen) for u in updates]
     return decisions, ledger.ingest(decisions)
+
+
+def used(ledger, kind, target):
+    """His tap in Discord used this button up, as Controller keeps it before the button's own part runs."""
+    ledger.db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=7 WHERE kind=? AND target=?",
+                      (ledger.now().isoformat(), kind, target))
+    return kind, target

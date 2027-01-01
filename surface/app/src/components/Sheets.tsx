@@ -324,11 +324,13 @@ export function unavailableLine(mode: TalkMode, box: BoxState | null): string {
 // The conversation, oldest first: his lines on the right, Cain's on the left, each named for a screen reader;
 // a line this device can't open says so; a message on its way says where it stands, with Send again when it
 // didn't arrive.
-// `items`: the board's, while the lock is shut. A line about anything but what they tell of openly has no name and no words.
+// `items`: the board's, while the lock is shut. A line about anything but what they tell of openly has no name and no words,
+// and neither has a card he can answer, nor his answer on its way.
 function Thread({ lines, items, onAgain, canAgain }: { lines: Line[]; items: readonly Item[] | null; onAgain: (nonce: string) => void; canAgain: boolean }) {
   const kept = lines.map((l) => {
     const about = l.kind === "closed" ? null : l.kind === "sent" ? l.sent.about : l.about;
-    return !!items && !!about && !isTold(about, items);
+    const card = l.kind === "entry" ? l.offer : l.kind === "sent" && l.sent.tap;
+    return !!items && (!!card || (!!about && !isTold(about, items)));
   });
   return (
     <View role="list" aria-label="Your conversation with Cain" testID="talk-thread" style={styles.thread}>

@@ -61,6 +61,7 @@ options:
   family_school: ""
   family_school_address: ""
   calendar_changes: false
+  calendar_changes_from_site: false
   mail_dates: false
   school_dates: true
   school_senders: ""
@@ -82,6 +83,7 @@ schema:
   family_school: str?
   family_school_address: str?
   calendar_changes: bool?
+  calendar_changes_from_site: bool?
   mail_dates: bool?
   school_dates: bool?
   school_senders: str?

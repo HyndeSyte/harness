@@ -101,7 +101,7 @@ class Morning:
                             creds_stamp=self.vault.family_stamp)
         self.gmail = Gmail()
         self.cc = CalendarChange(ledger, self.client, self.gmail, enabled=lambda: True,
-                                 address=lambda: GMAIL, tz=TZ)
+                                 address=lambda: GMAIL, tz=TZ, from_site=lambda: True)
         self.claude = FakeEngine("claude")
         self.d = FakeDiscord()
         self.link = FakeLink()

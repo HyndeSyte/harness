@@ -476,7 +476,7 @@ def test_a_date_that_can_only_be_a_card_is_not_put_to_the_second_reader(s, subje
 
 def test_a_proven_date_that_does_not_go_on_by_itself_is_a_card_and_its_apply_puts_it_on_family(s):
     handed = []
-    s.md.to_family = lambda title, day, start: handed.append((title, str(day))) or True
+    s.md.to_family = lambda title, day, start, *_: handed.append((title, str(day))) or True
     get(s, "Re: Hello", CONCERT_TEXT, CONCERT)
     assert only_a_card(s) and handed == []
     tap(s, "Apply")

@@ -29,6 +29,16 @@ async function device(): Promise<Dev> {
   return { id: await deviceIdOf(raw), key: k.privateKey, raw, b64: toBase64(raw), count: 0,
     passkey: { id: toBase64url(randomBytes(16)), key: toBase64(spki), priv: p.privateKey } };
 }
+// The specialist's codes for turning a tap away for its device, and what his site shows for each.
+const TURNED_AWAY: [string, string][] = [
+  ["device_unknown", "Answer this one in Discord"],
+  ["device_removed", "You removed this device in Discord"],
+  ["device_thumbs_up", "This device needs your thumbs up in Discord first"],
+  ["device_paused", "This device is paused. Answer in Discord"],
+  ["device_unread", "Discord couldn't be read. Tap again in a minute"],
+  ["device_something_new", "Not applied"],     // one this link doesn't know yet
+  ["paused", "Not applied"],                   // another word for it isn't one of them
+];
 // WebCrypto signs r||s; WebAuthn sends DER.
 function der(p1363: Uint8Array): Uint8Array {
   const int = (v: Uint8Array) => { let i = 0; while (i < v.length - 1 && v[i] === 0) i++; let x = v.slice(i); if (x[0] & 0x80) x = new Uint8Array([0, ...x]); return [0x02, x.length, ...x]; };
@@ -385,7 +395,8 @@ describe("Cain 0.28.0: a specialist's card from the site", () => {
     const a = t.ans(d, id, 0, "Approve");
     t.q.push(await t.plain(d, a));
     await t.site.tick();
-    expect(pressed).toEqual([{ id: String(siteIdOf(a.nonce)), token: "", app: "site", custom_id: "k:c:a1", message_id: card }]);
+    expect(pressed).toEqual([{ id: String(siteIdOf(a.nonce)), token: "", app: "site", custom_id: "k:c:a1", message_id: card,
+      device: { id: d.id, key: d.b64, label: "Safari on iPhone" } }]);       // which device tapped: the App decides whether it may
     expect(t.answers()[0]).toEqual({ nonce: a.nonce, state: "applied", why: null });
     expect(t.r.state().messages[id].sitePending).toBeUndefined();
     const line = Object.values(t.r.posted).find((m: any) => m.message_reference?.message_id === id) as any;
@@ -394,6 +405,54 @@ describe("Cain 0.28.0: a specialist's card from the site", () => {
     // The specialist's own note, with no interaction token, goes out as a plain line.
     await t.r.link.followup(`site:${siteIdOf(a.nonce)}`, "Moved.");
     expect(t.r.last().content).toContain("Moved.");
+  });
+
+  test("turned away for the device it came from: his site says what to do in plain words, and the card is offered again", async () => {
+    for (const [press, why] of TURNED_AWAY) {
+      const t = await setup({ extra: { press: async () => ({ status: 200, body: { status: "ok", press, said: "A longer line." } }) } });
+      const id = await t.r.link.show(await t.r.link.addCard({ text: "Move the dentist to 3 PM?", rows, kind: "card", ordinary: ["k:c:a1", "k:c:d1"] }), { item: "none" });
+      const d = await device();
+      t.pin(d);
+      const a = t.ans(d, id, 0, "Approve");
+      t.q.push(await t.plain(d, a));
+      await t.site.tick();
+      expect(t.answers()[0]).toEqual({ nonce: a.nonce, state: "refused", why });
+      expect(why).not.toMatch(/card/i);
+      expect(offersOf(t.r.state(), t.store.key(), t.r.t.now)[id]).toBeDefined();
+    }
+  });
+
+  test("the device a press names is the signer's as it is kept here, whatever the message says, and a replay is no second press", async () => {
+    const pressed: any[] = [], told: any[] = [];
+    const t = await setup({ extra: { press: async (b: any) => { pressed.push(b); return { status: 200, body: { status: "ok", press: "ok" } }; },
+      toHarness: async (path: string, b: any) => { if (path === "/press") told.push(b); return true; } } });
+    const phone = await device(), laptop = await device();
+    t.pin(phone);
+    t.pin(laptop, { label: "Chrome on Windows" });
+    const card = async () => t.r.link.show(await t.r.link.addCard({ text: "Move the dentist to 3 PM?", rows, kind: "card", ordinary: ["k:c:a1", "k:c:d1"] }), { item: "none" });
+    const first = await card();
+    const sent = await t.plain(phone, t.ans(phone, first, 0, "Approve"));
+    // A device named beside the answer: the whole message is turned down.
+    t.q.push({ ...sent, device: { id: laptop.id, key: laptop.b64, label: "x" } });
+    await t.site.tick();
+    expect(pressed).toEqual([]);
+    t.q.push(sent);
+    await t.site.tick();
+    t.q.push(sent);
+    await t.site.tick();
+    expect(pressed.length).toBe(1);
+    const second = await card();
+    t.q.push(await t.plain(laptop, t.ans(laptop, second, 0, "Approve")));
+    // Signed by one and naming the other: nobody's.
+    t.q.push(await t.plain(phone, t.ans(laptop, await card(), 0, "Approve")));
+    await t.site.tick();
+    expect(pressed.map((p) => p.device)).toEqual([{ id: phone.id, key: phone.b64, label: "Safari on iPhone" },
+      { id: laptop.id, key: laptop.b64, label: "Chrome on Windows" }]);
+    // A tap in Discord carries none.
+    const chat = await card();
+    expect(await t.r.tap(snap(t.r.msg(chat)), t.r.ids(chat)[0])).toBe("to specialist");
+    expect(pressed.length).toBe(2);
+    expect(Object.keys(told[0]).sort()).toEqual(["app", "custom_id", "id", "message_id", "token"]);
   });
 
   test("refused by the specialist: the card is offered again and the answer recorded refused", async () => {
@@ -668,6 +727,25 @@ describe("Cain 0.28.0 review round 2: a specialist's press with no word yet", ()
     expect(wasntUsed(t, id).length).toBe(1);
     t.site.refresh();
     expect(t.store.site().offers[id]).toBeTruthy();
+  });
+  test("turned away for its device only after a 202: the same words as at once, and never the code", async () => {
+    for (const [code, why] of TURNED_AWAY) {
+      const { t, id, a } = await pressed(async () => ({ status: 202, body: { status: "working", queued: true } }));
+      expect(t.answers()).toEqual([]);
+      await t.r.link.followup(`site:${siteIdOf(a.nonce)}`, "", code, "That one waits for you. Tap it in Discord.");
+      expect(t.answers()[0]).toEqual({ nonce: a.nonce, state: "refused", why });
+      const [line, ...more] = wasntUsed(t, id) as any[];
+      expect(more).toEqual([]);
+      expect(line.content).toContain("the calendar specialist said: That one waits for you. Tap it in Discord");
+      expect(line.content).not.toContain(`said: ${code}`);
+      expect(line.content).not.toContain("device_");
+      t.site.refresh();
+      expect(t.store.site().offers[id]).toBeTruthy();
+    }
+    // An App that sends no sentence yet: the plain line, and still not the code.
+    const { t, id, a } = await pressed(async () => ({ status: 202, body: { status: "working", queued: true } }));
+    await t.r.link.followup(`site:${siteIdOf(a.nonce)}`, "", "device_paused");
+    expect((wasntUsed(t, id)[0] as any).content).toContain("the calendar specialist didn't take it");
   });
   test("a reply whose outcome the specialist can't tell is not a refusal either", async () => {
     const { t, id } = await pressed(async () => ({ status: 200, body: { status: "error", outcome: "unknown" } }));

@@ -54,6 +54,25 @@ def test_one_tap_one_mail_one_line_however_often_it_is_handed_over(road):
     assert w.g.mails == [("dinner1", "accepted")] and st(w) == ["sent"] and his(w) == "accepted" and len(w.r.told()) == 1
 
 
+def test_a_thumbs_up_that_names_no_changes_still_lets_a_device_answer(road, monkeypatch):
+    w = road  # noqa: F811
+    with monkeypatch.context() as was:
+        was.setattr(site_words, "ask_text", lambda s: f"This device's ID: {site_words.code(s.device)}. The older words.")
+        cleared(w)
+    assert w.r.hands(tap(w, "yes"))["status"] == "sending" and len(w.r.asked()) == 1
+
+
+def test_a_removed_device_is_told_so_on_the_page_and_no_message_goes(road):
+    w = road  # noqa: F811
+    cleared(w)
+    w.m.c.site_taps.devices().turn_off(w.r.dev.id)
+    for _ in range(2):
+        out = w.r.hands(tap(w, "yes"))
+        assert (out["status"], out["him"]) == ("refused", site_taps.REMOVED)
+        w.clock.advance(minutes=20)
+    assert w.g.patches == 0 and len(w.r.asked()) == 1
+
+
 def test_a_tap_not_taken_says_why_and_leaves_no_line(road):
     w = road  # noqa: F811
     cleared(w)

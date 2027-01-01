@@ -40,12 +40,12 @@ def test_config_denies_every_api_and_mapping():
     # One setting that isn't secret, and no key ever: Home Assistant can read and rewrite these.
     text = (ADDON / "config.yaml").read_text()
     assert text.split("options:\n")[1] == ('  family_copy_name: ""\n  family_to_gmail: ""\n  family_school: ""\n'
-                                           '  family_school_address: ""\n  calendar_changes: false\n'
+                                           '  family_school_address: ""\n  calendar_changes: false\n  calendar_changes_from_site: false\n'
                                            '  mail_dates: false\n  school_dates: true\n  school_senders: ""\n  children: ""\n  mail_judge: false\n  invitations: "auto"\n  meaning_shadow: false\n  meaning_live: false\n'
                                            '  home_location: ""\n  own_drive_days: 3\n  own_drive_dry_run: true\n  remove_all_blocks: false\n'
                                            '  his_calendar: ""\n  sync_mode: "shadow"\n  work_hours: "Mon-Fri 08:00-18:00"\nschema:\n'
                                            "  family_copy_name: str?\n  family_to_gmail: str?\n  family_school: str?\n"
-                                           "  family_school_address: str?\n  calendar_changes: bool?\n"
+                                           "  family_school_address: str?\n  calendar_changes: bool?\n  calendar_changes_from_site: bool?\n"
                                            "  mail_dates: bool?\n  school_dates: bool?\n  school_senders: str?\n  children: str?\n  mail_judge: bool?\n  invitations: list(auto|off)?\n  meaning_shadow: bool?\n  meaning_live: bool?\n"
                                            "  home_location: str?\n  own_drive_days: int(1,60)?\n  own_drive_dry_run: bool?\n"
                                            "  remove_all_blocks: bool?\n  his_calendar: str?\n  sync_mode: list(shadow|off)?\n  work_hours: str?\n")
@@ -3107,8 +3107,8 @@ def test_taps_and_reactions_reach_cain_with_the_relay_key():
     # close Cain's questions; those are Cain's, from this machine, with his own key.
     # /site-proof is its one read beside those: for a message the link itself posted for a tap on his site, the tap as
     # his device signed it, which the App checks for itself before it acts (site_taps.py). It reads nothing else there,
-    # and changes nothing.
-    assert ('SPECIALIST_ROUTES = new Set(["/card", "/buttons", "/answer", "/relay", "/card-of", "/site-proof"])' in auth)
+    # and changes nothing. /site-from is the other: which added device words from his site were typed on, or none.
+    assert ('SPECIALIST_ROUTES = new Set(["/card", "/buttons", "/answer", "/relay", "/card-of", "/site-proof", "/site-from"])' in auth)
     assert ('CAIN_ROUTES = new Set(["/show", "/ask", "/morning", "/ship", "/answered", "/replied", "/stopped",\n'
             '  "/look", "/cards", "/check", "/reply", "/key-note", "/replay", "/connector", "/guard-hold", "/guard-count", "/review-grant", "/ship-pass", "/drill-arm",\n'
             '  "/site-devices", "/site-forget"])'

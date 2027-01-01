@@ -706,6 +706,19 @@ describe("the look-up in his DM never misses into a second message", () => {
     expect(r.buttons(lost)).toEqual(["Stop"]);
   });
 
+  test("a button about a device of his, under a line the App posted: every tap of his goes to the App and the line keeps it; nobody else's does", async () => {
+    const r = evening({ holds: null });
+    const id = r.snowflake(), off = `k:dev:off:${"a".repeat(16)}`;
+    r.posted[id] = { id, content: "From your site on Chrome on Windows", author: { id: BOT },
+      components: [{ type: 1, components: [{ type: 2, style: 4, label: "Remove this device", custom_id: off }] }] };
+    const before = r.harness.length;
+    expect(await r.tap(snap(r.posted[id]), off, { user: { id: "333" } })).toContain("not the owner");
+    expect(r.harness.length).toBe(before);
+    for (const _ of [1, 2]) expect(await r.tap(snap(r.posted[id]), off)).toBe("to specialist");
+    expect(r.harness.slice(before)).toMatchObject([["/press", { custom_id: off, message_id: 0 }], ["/press", { custom_id: off, message_id: 0 }]]);
+    expect(r.buttons(id)).toEqual(["Remove this device"]);
+  });
+
   test("(x) a tap on the card's message while its post never heard back is that card's tap; another unknown message gets today's answer", async () => {
     const r = evening({ holds: null });
     await r.link.sweep();
