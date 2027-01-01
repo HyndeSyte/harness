@@ -40,7 +40,7 @@ export function geminiSeat(o: GeminiOptions): SeatFn {
     const output_t = Number(u.candidatesTokenCount ?? 0) + Number(u.thoughtsTokenCount ?? 0);
     const cost = tokenCost(model, input.day, input_t, output_t, input.use?.price);
     const label = modelLabel(model, j?.modelVersion);
-    if (cand?.finishReason === "MAX_TOKENS") throw new SeatError("bad_output", "the answer ran out of room before it finished", cost, label);
+    if (cand?.finishReason === "MAX_TOKENS") throw new SeatError("bad_output", "the answer ran out of room before it finished", cost, label, true);
     if (!text.trim()) throw new SeatError("bad_output", `an empty answer (${String(cand?.finishReason ?? "no reason given").slice(0, 40)})`, cost, label);
     const v = validateAnswer(text);
     if (!v.answer) throw new SeatError("bad_output", v.error!, cost, label);

@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BRIEF_FIELDS, HIDDEN_ID, ID_PRIVATE, STORED_BAD, SeatError, UNKNOWN_FIELD, classifyHttp, independent, markBlocked, newReview, outbound, parseBrief,
-  privacyCheck, recordRequest, relayLine, resultJson, reviewedLine, safeId, seatRun, seatsFor, shownId, validateAnswer, waitLine, type Brief, type SeatName,
+  privacyCheck, recordRequest, relayLine, resultJson, estimate, reviewedLine, safeId, seatRun, seatsFor, shownId, validateAnswer, waitLine, type Brief, type SeatName,
 } from "../rootfs/opt/cain/review/core.ts";
 import { keptReviewed, readReviewed, writeReviewed } from "../rootfs/opt/cain/reviewed.ts";
 import { DEFAULTS, Runner, WAIT_TELL_MS, loadReview, saveReview, seatTimeoutS, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
+import { AGAIN_LEAST, AGAIN_MOST } from "../rootfs/opt/cain/review/picker.ts";
 import type { SeatAnswer, SeatFn, SeatInput } from "../rootfs/opt/cain/review/seats/common.ts";
 import { geminiSeat } from "../rootfs/opt/cain/review/seats/gemini.ts";
 import { perplexitySeat } from "../rootfs/opt/cain/review/seats/perplexity.ts";
@@ -468,6 +469,203 @@ describe("runner", () => {
     expect(await calls("transient", "network: refused")).toBeGreaterThan(6);
     expect(await calls("transient", "network: closed", 120_000)).toBe(4);
     expect(await calls("bad_output", "the answer ran out of room before it finished")).toBe(4);
+  });
+
+  // The real Gemini seat against a service that answers what `reply` says, with its request bodies kept.
+  const CUT = { candidates: [{ content: { parts: [{ text: '{"verdict"' }] }, finishReason: "MAX_TOKENS" }], usageMetadata: { promptTokenCount: 14_000, thoughtsTokenCount: 32_000, candidatesTokenCount: 768 } };
+  const GOOD = { candidates: [{ content: { parts: [{ text: '{"verdict":"approve","findings":[]}' }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 14_000, candidatesTokenCount: 3_000 } };
+  // The list has Gemini's model with its levels, unless `efforts` says others.
+  const wired = (reply: (n: number) => any, over: Partial<RunnerConfig> = {}, others: Partial<Record<SeatName, SeatFn>> = {}, efforts: string[] = ["low", "medium", "high"]) => {
+    const sent: any[] = [], dir = mkdtempSync(join(tmpdir(), "levels-")), name = "Gemini Made Up";
+    writeFileSync(join(dir, "models.json"), JSON.stringify({ format: 1, read_on: "2026-11-01", sets: { "costly-to-undo decision": [{ model: name }] },
+      models: [{ name, vendor: "gemini", family: "google", route: "gemini-api", id: "gemini-4-carbon", status: "use", read_on: "2026-11-01", efforts, prices: [{ in: 4, out: 20 }] }] }));
+    const gemini = geminiSeat({ key: "k-made-up", fetch: async (_u, i) => { sent.push(JSON.parse(String(i.body)).generationConfig); return Response.json(await reply(sent.length)); } });
+    return { sent, gemini, t: rig({ openai: spy(), gemini, claude: spy(async () => answer({ cost_usd: 0.45 })), ...others }, { modelsFile: join(dir, "models.json"), modelsState: join(dir, "state.json"), ...over }) };
+  };
+  const LONG = brief({ consequential: true, body: "x ".repeat(25_000) });    // the longest diff part
+  const level = (c: any) => c.thinkingConfig?.thinkingLevel ?? "default";
+  const CUT_USD = (14_000 * 4 + 32_768 * 20) / 1e6, GOOD_USD = (14_000 * 4 + 3_000 * 20) / 1e6;
+  const spent = (t: ReturnType<typeof rig>) => { const g = t.spend()["2026-11"].gemini; return [g.runs, g.usd]; };
+  const tries = (t: ReturnType<typeof rig>) => gem(t).tries!.map((x) => (x.cut_off ? "cut" : x.why === "answered" ? "answered" : x.why.includes("restart") ? "stopped" : "other"));
+  const usd = (...n: number[]) => Number(n.reduce((a, b) => a + b, 0).toFixed(6));
+
+  test("cut off for room: the next ask has the lowest thinking level and a budget that fits the limit, counts, and the result says so", async () => {
+    const { sent, t } = wired((n) => (n === 1 ? CUT : GOOD));
+    t.submit(LONG);
+    await run(t, 15);
+    expect(sent.map(level)).toEqual(["default", "LOW"]);
+    expect(sent[0].maxOutputTokens).toBe(32_768);
+    const max = sent[1].maxOutputTokens, out = outbound(LONG);
+    expect(max).toBeGreaterThan(AGAIN_LEAST); expect(max).toBeLessThan(AGAIN_MOST);
+    expect(CUT_USD + 0.45 + estimate("gemini", "gemini-4-carbon", out, max, "2027-01-01")).toBeLessThanOrEqual(1.5);
+    expect(CUT_USD + 0.45 + estimate("gemini", "gemini-4-carbon", out, 32_768, "2027-01-01")).toBeGreaterThan(1.5);
+    const r = t.get(LONG.id), [, verdicts, result] = t.records()[0].ops.map((o: any) => o.content);
+    expect(r.status).toBe("done"); expect(independent(r)).toEqual(["openai", "gemini"]);
+    expect(gem(t)).toMatchObject({ state: "done", attempts: 2, paid_tries: 1, effort: "low", less_thinking: true });
+    expect(gem(t).tries![0].cut_off).toBe("default"); expect(tries(t)).toEqual(["cut", "answered"]); expect(gem(t).ask_less).toBeUndefined();
+    expect(verdicts).toContain("## Gemini: approve\n\nAn earlier answer was cut off for room, so this one was asked for with less thinking");
+    expect(verdicts.match(/cut off for room/g)).toHaveLength(1);
+    expect(JSON.parse(result).seats.map((s: any) => s.less_thinking)).toEqual([undefined, true, undefined]);
+  });
+
+  test("no room for even the smallest budget: no second ask; a brief of the full length still gets one", async () => {
+    const tight = wired((n) => (n === 1 ? CUT : GOOD), { reviewLimit: 1.3 });
+    tight.t.submit(LONG);
+    await run(tight.t, 120);
+    expect(tight.sent).toHaveLength(1);
+    expect(gem(tight.t).over_limit).toBe(true); expect(tight.t.get(LONG.id).status).toBe("incomplete");
+    const full = wired((n) => (n === 1 ? { ...CUT, usageMetadata: { ...CUT.usageMetadata, promptTokenCount: 20_500 } } : GOOD));
+    full.t.submit(brief({ consequential: true, body: "x ".repeat(29_900) }));
+    await run(full.t, 15);
+    expect(full.sent.map(level)).toEqual(["default", "LOW"]); expect(gem(full.t).state).toBe("done");
+  });
+
+  test("the exception is for one ask: after a wrong shape the next is normal again; a new cut-off gives one more; the tries are counted as before", async () => {
+    const shape = { ...GOOD, candidates: [{ content: { parts: [{ text: "no verdict here" }] }, finishReason: "STOP" }] };
+    const once = wired((n) => [CUT, shape, GOOD][n - 1], { reviewLimit: 20 });
+    once.t.submit(LONG);
+    await run(once.t, 180, 30);
+    expect(once.sent.map(level)).toEqual(["default", "LOW", "default"]); expect(once.sent[2]).toEqual(once.sent[0]);
+    expect(gem(once.t)).toMatchObject({ state: "done", attempts: 3, paid_tries: 2 }); expect(gem(once.t).less_thinking).toBeUndefined();
+    expect(once.t.records()[0].ops[1].content).not.toContain("less thinking");
+    const always = wired(() => CUT, { reviewLimit: 20 });
+    always.t.submit(LONG);
+    await run(always.t, 11 * 60, 30);
+    expect(always.sent).toHaveLength(4); expect(always.sent.map(level)).toEqual(["default", "LOW", "LOW", "LOW"]);
+    expect(gem(always.t).tries!.map((x) => x.cut_off)).toEqual(["default", "low", "low", "low"]);
+    expect(always.t.get(LONG.id).status).toBe("incomplete"); expect(independent(always.t.get(LONG.id))).toEqual(["openai"]);
+    expect(always.t.records()[0].ops[1].content).not.toContain("less thinking");
+  });
+
+  test("a model that lists no level below its own is asked again as always", async () => {
+    for (const efforts of [[], ["high"], ["medium", "high"]]) {
+      const { sent, t } = wired((n) => (n === 1 ? CUT : GOOD), { reviewLimit: 20 }, {}, efforts);
+      t.submit(LONG);
+      await run(t, 15);
+      expect(sent).toHaveLength(2); expect(sent[1]).toEqual(sent[0]);
+      expect(gem(t).less_thinking).toBeUndefined(); expect(t.records()[0].ops[1].content).not.toContain("less thinking");
+    }
+  });
+
+  // One Gemini seat, stopped or refused a write at each step between the cut-off and the answer. `next` is the process after it.
+  const steps = (reply: (n: number, w: any) => any, openai: SeatFn = spy()) => {
+    const w: any = { bad: false, logs: [] as string[] }, x = wired((n) => reply(n, w), { reviewLimit: 20 });
+    const dir = x.t.cfg.queueDir, blocked = join(mkdtempSync(join(tmpdir(), "blocked-")), "a-file");
+    writeFileSync(blocked, "");
+    Object.defineProperty(x.t.cfg, "queueDir", { get: () => (w.bad ? join(blocked, "q") : dir) });
+    x.t.submit({ ...LONG, seats: ["gemini"] });
+    let at = Date.parse("2026-11-08T15:00:00Z");
+    const next = () => { at += 10 * 60_000; const now = new Date(at); return new Runner(x.t.cfg, { seats: { openai, gemini: x.gemini, claude: spy() }, now: () => now, rand: () => 0.5, log: (l) => { w.logs.push(l); } }); };
+    return { ...x, w, next, cost: () => usd(gem(x.t).cost_usd) };
+  };
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 300 && !ok(); i++) await new Promise((go) => setTimeout(go, 10)); expect(ok()).toBe(true); };
+  const never = () => new Promise(() => {});
+
+  test("a stop after the cut-off is kept: one paid try, its cost and its mark are there, and the next ask has less thinking", async () => {
+    const { sent, t, next, cost } = steps((n) => (n === 1 ? CUT : GOOD));
+    await next().tick();
+    expect(gem(t)).toMatchObject({ state: "queued", attempts: 1, paid_tries: 1, ask_less: "gemini-4-carbon" }); expect(tries(t)).toEqual(["cut"]);
+    expect(cost()).toBe(usd(CUT_USD)); expect(spent(t)).toEqual([1, usd(CUT_USD)]);
+    await next().tick();
+    expect(sent.map(level)).toEqual(["default", "LOW"]);
+    expect(gem(t)).toMatchObject({ state: "done", attempts: 2, paid_tries: 1, less_thinking: true }); expect(tries(t)).toEqual(["cut", "answered"]);
+    expect(cost()).toBe(usd(CUT_USD, GOOD_USD)); expect(spent(t)).toEqual([2, usd(CUT_USD, GOOD_USD)]);
+  });
+
+  test("a stop while another seat's call is still out keeps the cut-off too", async () => {
+    const { sent, gemini, t } = wired((n) => (n === 1 ? CUT : GOOD), {}, { claude: never as any });
+    t.submit(LONG);
+    void t.runner.tick();
+    await until(() => gem(t).ask_less !== undefined);
+    expect(gem(t)).toMatchObject({ state: "queued", attempts: 1, paid_tries: 1 }); expect(spent(t)).toEqual([1, usd(CUT_USD)]);
+    await new Runner(t.cfg, { seats: { openai: spy(), gemini, claude: spy() }, now: () => new Date("2026-11-08T15:10:00Z"), rand: () => 0.5, log: () => {} }).tick();
+    expect(sent.map(level)).toEqual(["default", "LOW"]);
+    expect(gem(t)).toMatchObject({ state: "done", attempts: 2, paid_tries: 1 }); expect(tries(t)).toEqual(["cut", "answered"]);
+    expect(spent(t)).toEqual([2, usd(CUT_USD, GOOD_USD)]);
+  });
+
+  test("the cut-off can't be written, then a stop: it is logged, the try still counts, its spend is kept, and the next ask is a normal one", async () => {
+    const { sent, t, w, next } = steps((n, w) => { if (n === 1) w.bad = true; return n === 1 ? CUT : GOOD; });
+    await next().tick().catch(() => {});
+    expect(w.logs.join("\n")).toContain("a cut-off answer of Gemini wasn't saved yet");
+    w.bad = false;
+    expect(gem(t)).toMatchObject({ state: "running", attempts: 1 }); expect(spent(t)).toEqual([1, usd(CUT_USD)]);
+    await next().tick(); await next().tick();
+    expect(sent.map(level)).toEqual(["default", "default"]);
+    expect(gem(t)).toMatchObject({ state: "done", attempts: 2, paid_tries: 1 }); expect(tries(t)).toEqual(["stopped", "answered"]);
+    expect(gem(t).less_thinking).toBeUndefined(); expect(spent(t)).toEqual([2, usd(CUT_USD, GOOD_USD)]);
+  });
+
+  test("the spending of it can't be written: nothing is sent or counted, and the next ask still has less thinking", async () => {
+    const { sent, t, w, next, cost } = steps((n) => (n === 1 ? CUT : GOOD));
+    await next().tick();
+    const r = t.get(LONG.id), stuck = next();
+    w.bad = true;
+    await expect(stuck.runSeat(r, r.seats.find((x) => x.key === "gemini")!)).rejects.toThrow();
+    w.bad = false;
+    expect(r.seats.find((x) => x.key === "gemini")!.ask_less).toBe("gemini-4-carbon"); expect(sent).toHaveLength(1);
+    expect(gem(t)).toMatchObject({ state: "queued", attempts: 1, paid_tries: 1, ask_less: "gemini-4-carbon" }); expect(spent(t)).toEqual([1, usd(CUT_USD)]);
+    await next().tick();
+    expect(sent.map(level)).toEqual(["default", "LOW"]);
+    expect(gem(t)).toMatchObject({ state: "done", attempts: 2, paid_tries: 1 }); expect(cost()).toBe(usd(CUT_USD, GOOD_USD));
+  });
+
+  test("the spending of it can't be written, and another seat's answer is written after that: a restart finds the seat as it was", async () => {
+    let asked = 0, answerNow = () => {};
+    const openai: SeatFn = async () => {
+      if (++asked === 1) throw new SeatError("transient", "HTTP 503: the service had an error");
+      await new Promise<void>((go) => { answerNow = go; });
+      return answer();
+    };
+    const { sent, t, w, next, cost } = steps((n) => (n === 1 ? CUT : GOOD), openai);
+    await next().tick();
+    const r = t.get(LONG.id), stuck = next(), before = gem(t), seat = (k: string) => r.seats.find((x) => x.key === k)!;
+    const other = stuck.runSeat(r, seat("openai"));
+    await until(() => asked === 2);
+    w.bad = true;
+    await expect(stuck.runSeat(r, seat("gemini"))).rejects.toThrow();
+    w.bad = false;
+    answerNow(); await other;
+    expect(t.get(LONG.id).seats.find((x) => x.key === "openai")!.state).toBe("done");
+    expect(gem(t)).toStrictEqual(before); expect(before).toMatchObject({ state: "queued", attempts: 1, paid_tries: 1, ask_less: "gemini-4-carbon" });
+    await next().tick();
+    expect(sent.map(level)).toEqual(["default", "LOW"]); expect(tries(t)).toEqual(["cut", "answered"]);
+    expect(gem(t)).toMatchObject({ state: "done", attempts: 2, paid_tries: 1 });
+    expect(cost()).toBe(usd(CUT_USD, GOOD_USD)); expect(spent(t)).toEqual([2, usd(CUT_USD, GOOD_USD)]);
+  });
+
+  test("a stop while the ask with less thinking is out: it was used and counts as a paid try, and the next ask is a normal one", async () => {
+    const { sent, t, next, cost } = steps((n) => (n === 1 ? CUT : n === 2 ? never() : GOOD));
+    await next().tick();
+    void next().tick();
+    await until(() => sent.length === 2);
+    expect(gem(t)).toMatchObject({ state: "running", attempts: 2, paid_tries: 1, less_thinking: true }); expect(gem(t).ask_less).toBeUndefined();
+    await next().tick(); await next().tick();
+    expect(sent.map(level)).toEqual(["default", "LOW", "default"]);
+    expect(gem(t)).toMatchObject({ state: "done", attempts: 3, paid_tries: 2 }); expect(tries(t)).toEqual(["cut", "stopped", "answered"]);
+    expect(gem(t).less_thinking).toBeUndefined();
+    expect(cost()).toBe(usd(CUT_USD, GOOD_USD)); expect(spent(t)).toEqual([2, usd(CUT_USD, GOOD_USD)]);
+  });
+
+  test("only Gemini's cut-off changes the next ask: not a wrong shape, not one that had the lowest level already, not another seat's", async () => {
+    const shape = wired((n) => (n === 1 ? { ...GOOD, candidates: [{ content: { parts: [{ text: "ran out of room" }] }, finishReason: "STOP" }] } : GOOD));
+    shape.t.submit(LONG);
+    await run(shape.t, 15);
+    expect(shape.sent).toHaveLength(2); expect(shape.sent[1]).toEqual(shape.sent[0]);
+    expect(gem(shape.t).tries![0].cut_off).toBeUndefined();
+    const low = wired((n) => (n === 1 ? CUT : GOOD));                  // a first review's Gemini is asked with low
+    low.t.submit(brief());
+    await run(low.t, 15);
+    expect(low.sent.map(level)).toEqual(["LOW", "LOW"]); expect(low.sent[1]).toEqual(low.sent[0]);
+    expect(low.t.records()[0].ops[1].content).not.toContain("less thinking");
+    const bodies: any[] = [];
+    const claude = claudeSeat({ key: "k-made-up", fetch: async (_u, i) => { bodies.push(JSON.parse(String(i.body))); return Response.json({ stop_reason: "max_tokens", content: [], usage: {} }); } });
+    const other = wired(() => GOOD, {}, { claude });
+    other.t.submit(LONG);
+    await run(other.t, 15);
+    expect(bodies).toHaveLength(2); expect(bodies[1]).toEqual(bodies[0]);
+    expect(other.t.get(LONG.id).seats.find((s) => s.key === "claude")!.tries![0].cut_off).toBe("high");
+    expect(other.sent.map(level)).toEqual(["default"]);
   });
 
   test("still waiting after an hour and a half: Cain is told once, with the seat, why, the tries and his choices", async () => {
