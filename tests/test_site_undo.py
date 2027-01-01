@@ -182,6 +182,29 @@ def test_undo_says_all_of_what_it_puts_back_or_takes_off():
         say(off, {**b, "print": {"start": "2027-01-05"}})
 
 
+def test_undo_keeps_events_apart_and_says_the_night_the_clocks_change_as_it_is():
+    say = lambda c, *bound: site_change._put_back(c, list(bound), HOME, date(2026, 10, 30))   # noqa: E731
+    def b(calendar, start, end, title="Shift"):
+        return {"calendar": calendar, "title": title, "start": start, "op": "remove", "scope": "event",
+                "print": {"start": start, "end": end}}
+    off = change("gmail", "remove", "Shift", dates="2026-11-01")
+    first, second, end = "2026-11-01T01:30:00-04:00", "2026-11-01T01:30:00-05:00", "2026-11-01T03:00:00-05:00"
+    # In the fall 1:30 comes twice: an hour apart, so never one line.
+    both = say(off, b("gmail", first, end), b("family", second, end))
+    assert len(both) == 2 and "EDT" in both[0] and "EST" in both[1], both
+    assert len(say(off, b("gmail", first, end), b("family", "2026-11-01T05:30:00+00:00", end))) == 1
+    # In the spring 2:00 never comes.
+    spring = say(off, b("gmail", "2027-03-14T01:30:00-05:00", "2027-03-14T03:30:00-04:00"))
+    assert spring == ['Put "Shift" back to Sunday, Mar 14, 2027, 1:30 to 3:30 AM. Gmail calendar.']
+    with pytest.raises(site_change.Unshown):                     # two of one name at one time on one calendar
+        say(off, b("gmail", first, end), b("gmail", first, end))
+    # A title can't close its quotes and read as more of the card.
+    odd = 'A" back to noon.\nPut "B'
+    assert say(off, b("gmail", second, end, odd))[0].startswith("""Put "A' back to noon. Put 'B" back to """)
+    add = {"op": "add", "calendar": "gmail", "title": odd, "start": "2026-11-12", "end": "2026-11-12"}
+    assert say(add) == ["""Take "A' back to noon. Put 'B" off Thursday, Nov 12, all day. Gmail calendar."""]
+
+
 def back_otherwise(s, uid, **fields):
     """Put back from another app since, and changed there."""
     s.m.gmail.events[uid].update({"status": "confirmed", **fields})
