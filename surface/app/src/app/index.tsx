@@ -29,7 +29,7 @@ import { needsHead, skyOf, spoken, troubleOf } from "../today";
 export default function Today() {
   const look = useLook();
   const router = useRouter();
-  const { state, calendar, live, things, unlocked, today, rows, plain, more, old, todo, locked, afar, listed, count, unchecked, known } = useNeeds();
+  const { state, calendar, live, things, unlocked, today, rows, plain, more, old, todo, joined, locked, afar, listed, count, unchecked, known } = useNeeds();
   const answering = useAnswering();
   const { openEvent } = useSheet();
   const { start } = useDoor();
@@ -63,7 +63,7 @@ export default function Today() {
           if (!afar) start();
         };
   const rest = list.slice(FIRST);
-  const good = sky.empty && things ? goodFor(things, list, today) : [];
+  const good = sky.empty && things ? goodFor(things, list, today, joined) : [];
   const left = sky.day ? sky.day.list.filter((e) => !over(e, now) && !whole(e, sky.day!)) : [];
 
   const asking = (

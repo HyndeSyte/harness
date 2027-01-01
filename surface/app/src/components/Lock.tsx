@@ -86,7 +86,7 @@ export const LockedRest = ({ name = "The rest is locked" }: { name?: string }) =
 // message, or his conversation (dm). It stands where the lock can't be opened, and always while any are only there. told: the
 // page's finding has counted them, so the box says only which of them are locked and which are only in Discord.
 const DISCORD = "https://discord.com/channels/@me";
-export function LockedAsks({ rows, older = 0, more = 0, dm, told, named }: { told?: boolean; named?: boolean; rows: readonly Row[]; older?: number; more?: number; dm?: string | null }) {
+export function LockedAsks({ rows, older = 0, more = 0, dm, told, named, part }: { told?: boolean; named?: boolean; part?: boolean; rows: readonly Row[]; older?: number; more?: number; dm?: string | null }) {
   const look = useLook();
   const { button } = useDoor();
   const a = useAnswering();
@@ -96,8 +96,8 @@ export function LockedAsks({ rows, older = 0, more = 0, dm, told, named }: { tol
   if (!n) return null;
   const shut = n - more; // what opening the lock shows
   const there = inDiscord(more, n);
-  // named: every one is a question of Cain's, and nothing over it says so.
-  const all = named ? (more ? `${cap(word(shut))} of Cain's questions ${shut > 1 ? "are" : "is"} locked` : n === 1 ? "Cain's question is locked" : `Cain's ${word(n)} questions are locked`) : more ? `${cap(word(shut))} ${shut > 1 ? "are" : "is"} locked` : n === 1 ? "It is locked" : n === 2 ? "Both are locked" : `All ${word(n)} are locked`;
+  // named: every one is a question of Cain's, and nothing over it says so. part: the page counts more than these.
+  const all = named ? (more ? `${cap(word(shut))} of Cain's questions ${shut > 1 ? "are" : "is"} locked` : n === 1 ? "Cain's question is locked" : `Cain's ${word(n)} questions are locked`) : more || part ? `${cap(word(shut))} ${part ? "of these " : ""}${shut > 1 ? "are" : "is"} locked` : n === 1 ? "It is locked" : n === 2 ? "Both are locked" : `All ${word(n)} are locked`;
   const waits = !!told && a.phase === "waiting" && settable(a); // a set-up's code is in sight whatever else is here
   const quiet = (name: string, onPress: () => void, testID: string, disabled = false) => (
     <Press onPress={onPress} disabled={disabled} testID={testID} style={styles.quiet}>
