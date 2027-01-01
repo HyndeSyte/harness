@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from harness import site_guard
+from harness import commands, site_guard
 from harness.calendar_change import Stopped
 from harness.ledger import iso
 from fake_caldav import no_network  # noqa: F401  (autouse)
@@ -190,6 +190,34 @@ def test_an_undo_keeps_the_device_of_the_tap_that_asked_last(g):
     for device, no in ((g.dev.id, ""), ("", site_guard.REMOVED), ("ab" * 8, site_guard.REMOVED), (None, "")):
         L.pressing = device
         with L.tx() as db:
-            site_guard.undoing(L, "x", db)
+            site_guard.undoing(L, "x", db, 1)
+        L.pressing = "cd" * 8                                      # a press that took nothing up changes nothing of that
+        with L.tx() as db:
+            site_guard.undoing(L, "x", db, 0)
         L.pressing = None
         assert site_guard.undo_gone(L, "x") == no, device
+
+
+def test_a_press_on_an_undo_he_asked_for_already_doesnt_change_who_asked(g, monkeypatch):
+    """Both see it open; his tap in Discord takes it first."""
+    was = both(g)
+    g.does(MOVE_PT)
+    L, cc, pid = g.m.c.ledger, g.m.c.calendar_change, newest(g)["id"]
+    g.turn(70)
+    cc._undo = lambda *a, **kw: None
+
+    def his(ledger, real=commands.is_paused):                                   # asked between that read and the write
+        monkeypatch.setattr(commands, "is_paused", real)
+        L.pressing = None
+        assert g.m.tap("Undo")["press"] == "ok" and state(g)[1] == "requested"
+        L.pressing = g.dev.id
+        return False
+    monkeypatch.setattr(commands, "is_paused", his)
+    L.pressing = g.dev.id                                                       # the same button, from his site
+    assert cc.on_choice("calendar_change_undo", pid) == "There's nothing to undo there."
+    L.pressing = None
+    del cc._undo
+    goes(g, lambda: g.m.c.site_guard._remove(g.dev.id), "undo")                 # that device goes off between its writes
+    for _ in range(3):
+        g.turn(5)
+    assert both(g) == was and L.get_meta(f"site_undo:{pid}") in (None, "")

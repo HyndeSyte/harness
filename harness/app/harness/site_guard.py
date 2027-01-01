@@ -185,8 +185,11 @@ def _why(ledger, by: dict, paused: bool = True) -> str:
     return PAUSED if paused and ledger.get_meta(f"site_pause:{by['device']}") is not None else ""
 
 
-def undoing(ledger, what: str, db) -> None:
-    """His Undo of this is asked for now: kept with the device it was tapped on (Controller._press_inner says)."""
+def undoing(ledger, what: str, db, took: int) -> None:
+    """His Undo of this is asked for now: kept with the device it was tapped on (Controller._press_inner says). `took`: how
+    many rows that same write took up. With none, it was asked for before, and whose that was stays as it is."""
+    if not took:
+        return
     device = ledger.pressing
     if device is None:
         db.execute("DELETE FROM meta WHERE key=?", (f"site_undo:{what}",))

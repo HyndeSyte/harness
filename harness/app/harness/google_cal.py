@@ -279,6 +279,14 @@ def note_as_written(event: dict, title: str, day: date, start: datetime | None =
             and (event.get("transparency") != "transparent") == busy)
 
 
+def same_span(event: dict, want: dict) -> bool:
+    """The same start and end, however they are written."""
+    try:
+        return all(_when(event[k]) == _when(want[k]) for k in ("start", "end"))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
 def _a_note(event: dict) -> bool:
     private = (event.get("extendedProperties") or {}).get("private") or {}
     return bool(_ID_RE.fullmatch(str(event.get("id", "")))) and private.get("harness") == NOTE_MARK["harness"]
