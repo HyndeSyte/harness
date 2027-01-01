@@ -379,9 +379,19 @@ def _end(text: str) -> int:
 
 
 def _unread(why: str, m: "Message", days) -> dict:
-    """An email, or some days of one, for school_dates.hold to keep and _unread to say."""
+    """An email, or some days of one, for school_dates.hold to keep and _unread to say. "school": from school or about a child
+    (unknown counts as so); "off", for one that may be said for it: the whole text the App holds, the part not sent included,
+    says something is called off or moved, for "rest" the part not sent alone, as the rest was read and may be on a card (0.29.22);
+    "withheld": its subject never goes in the log (school_dates.quiet, _log_quiet)."""
+    school = getattr(m, "school", None)
+    text = getattr(m, "rest", "") if why == "rest" else f"{getattr(m, 'own', '')}\n{getattr(m, 'rest', '')}"
+    off = mail_gate.off("" if why == "rest" else m.subject, text) if why in _OFF_SAID else None
     return {"why": why, "id": m.message_id or f"uid:{m.uid}", "sender": m.sender[:80], "subject": m.subject[:100],
-            "days": sorted(d.isoformat() for d in days)}
+            "days": sorted(d.isoformat() for d in days), "school": school is not False,
+            "withheld": bool(getattr(m, "withheld", False)) or why in ("private", "named"), **({"off": off} if off is not None else {})}
+
+
+_OFF_SAID = ("undated", "rest", "below", "one", "named")     # said when something is called off or moved (school_dates.quiet)
 
 
 @dataclass
@@ -400,6 +410,8 @@ class Message:
     under: list | tuple = ()              # the lines under its signature, when only they make it `cut` (signatures.py)
     rest: str = ""                        # what was cut off, those lines too
     unread: list[date] | None = None      # the days to come it gives, if the rest was read (_days)
+    school: bool | None = None            # from school or about a child, as the gate judged it (_days); None: not judged
+    withheld: bool = False                # a private word, a child's name, or no names set: its subject never goes in the log (_unread)
 
 
 @dataclass(frozen=True)
@@ -1225,8 +1237,10 @@ class MailDates:
                         r.signed.learn(m)              # used first, learned after: signatures.py
                     if why:
                         r.unread += (_unread(why, m, days),)
-                    if m.unread or m.unread is not None and not why:       # one that stays is named above: only days to add
-                        r.unread += (_unread("rest", m, m.unread),)
+                    off = m.school is not False and mail_gate.off("", m.rest)      # a school thing called off in the part not sent
+                    if m.unread or not why and (m.unread is not None or off):       # one that stays is named above: only days to add
+                        had = {f.day for f in found} if m.school is False else set()   # a day a card, a question or an event has
+                        r.unread += (_unread("rest", m, [d for d in m.unread or () if d not in had]),)
                     r.found += [(m.message_id, m, f) for f in found]
                 r.last_uid = m.uid
             else:
@@ -1260,6 +1274,11 @@ class MailDates:
             if _mailbox_down(e):
                 raise
             log.warning("an email couldn't be read: %s", type(e).__name__)
+            children = self.school.children()
+            m.withheld = m.withheld or not children or mail_gate.private(m.subject) or mail_gate.names(m.subject, children)
+            if m.school is None and (self.school.lists(m) or mail_gate.about_school(m.sender, m.subject, "")
+                                     or mail_gate.names(m.subject, children)):
+                m.school = True                # else left unknown, which counts as school: its body never came
             return False, "failed", []
 
     def _days(self, m: Message, today: date) -> tuple[bool, str, list[date]]:
@@ -1271,6 +1290,8 @@ class MailDates:
         if mail_gate.private(below) or mail_gate.names(below, children):
             m.under = ()                       # so it stays `cut`, known or not, and teaches nothing
         school = self.school.lists(m) or mail_gate.about_school(m.sender, m.subject, whole)
+        m.school = bool(school or mail_gate.names(f"{m.subject}\n{whole}", children))
+        m.withheld = bool(not children or mail_gate.private(f"{m.subject}\n{whole}") or mail_gate.names(f"{m.subject}\n{whole}", children))
         days, given = mail_gate.ahead(f"{title}\n{m.own}", m.sent, today)
         if given:                              # and stays all the same: mail_gate.py
             words = f"{m.subject}\n{whole}"

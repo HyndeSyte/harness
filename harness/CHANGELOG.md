@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.29.22
+
+- **Fewer messages about your mail.** You no longer get "I couldn't read this email" and the like for mail that isn't from school or about a child, such as a store card statement, an advertisement or a payment receipt.
+- **You still hear about what may change your plans:** a card with buttons, a question that names the days, the line for ordinary class days left off, and a school or child email that is cancelled or moved (with or without a day), has a date in a part that wasn't read, or couldn't be read.
+- **A cancellation is heard wherever it is in the email.** A school or child email that says something is cancelled or moved is said also when those words are only under its closing, like "Thanks," with no day code can place. A date there is said even when a card already has that day, since it can be a second thing on it.
+- **School mail kept on the Pi that gives a date, or cancels or moves something, is still said.** One that names a child or isn't plainly to all families gets its usual line when it gives a date, like "the recital is Dec 10", or says something is called off or moved; otherwise it's only logged.
+- **Honest words for a cancellation in the part that wasn't read.** Its line now says that part of the email says something is called off or moved, with any days after it, instead of saying it gives a day.
+- **No second line for a change that already has its card.** When the part of an email that was read says something is cancelled or moved, a signature under its closing no longer makes an extra line; only that unread part saying so does.
+- **An email from school with a private word in it is still said,** so a cancellation in it reaches you.
+- **An email that stays unread still puts nothing on a calendar.** When only part of an email was read, that part can still get a card or an event as before.
+- **Nothing is lost:** each email you're no longer told about gets one line in the App's log, with the reason, the sender's domain and the subject cut short (withheld when the email has a private word or a child's name, and always while no children's names are set). The ones already waiting when you update are sorted once by the same rule: said if the rule says them, else logged.
+
 ## 0.29.21
 
 - This readies reminders for your calendar. They stay off until you turn them on, in the settings of Cain's App.
