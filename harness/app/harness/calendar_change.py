@@ -418,7 +418,6 @@ def set_fast_path(ledger: Ledger, on: bool, smoke=None, by: str = "", db=None) -
 
 _MADE_GMAIL = re.compile(r"cm[0-9a-f]{32}")
 _MADE_FAMILY = re.compile(r"(?:^|/)hm-[0-9a-f]{32}\.ics$")
-UNDO_PART = " Undo puts back the part that went through."
 STOPPED_UNDO = "I'm stopped, so I didn't undo that. It comes back as its own card after you turn me back on."
 RULE_WORDS = {"me": "are yours: Busy on Gmail and at work, unless you're already busy then",
               "kids": "mean you have the kids: Busy (watching kids) on Gmail and at work",
@@ -4728,11 +4727,10 @@ class CalendarChange:
             words = (f"<b>Not confirmed:</b> {_safe(said)}. It was approved when Harness updated, and a read of "
                      "the calendar after the update doesn't show it done, so nothing of it was written again."
                      + (" I'll read the calendar for it again, and you'll hear if it shows up."
-                        if plan.get("recheck") else "")
-                     + (UNDO_PART if undo else ""))
+                        if plan.get("recheck") else ""))
         buttons, binds = self._undo_button(db, p["id"], whole=verdict == "done") if undo else (None, None)
         why = site_change.no_undo(self.ledger, p["id"], verdict == "done", db) if undo and not buttons else ""
-        words = f"{words.removesuffix(UNDO_PART)} {why}" if why else words
+        words += f" {why}" if why else " Undo puts back the part that went through." if undo and verdict != "done" else ""
         self._say(db, self.chat_id, p, words, buttons=buttons, binds=binds)
 
     def in_flight(self, proposal_id: str) -> bool:
@@ -6462,7 +6460,7 @@ class CalendarChange:
             db.execute("DELETE FROM meta WHERE key=?", (PROBLEM,))
             self.ledger.event("calendar_change_confirmed_later", {"proposal": row["proposal_id"]}, db=db)
             buttons, binds = self._undo_button(db, row["proposal_id"], whole=True) if self.taps_off else (None, None)
-            why = "" if buttons else site_change.no_undo(self.ledger, row["proposal_id"], True, db)
+            why = site_change.no_undo(self.ledger, row["proposal_id"], True, db) if self.taps_off and not buttons else ""
             self._say(db, self.chat_id, row, "<b>Confirmed.</b> A later read of the calendar "
                       "shows it as asked: " + "; ".join(part["will"] for part in parts) + "."
                       + (f" {why}" if why else ""), buttons=buttons,

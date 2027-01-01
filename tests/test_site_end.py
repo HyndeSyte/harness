@@ -141,6 +141,31 @@ def test_a_database_that_never_answers_keeps_no_outcome_from_discord(s, monkeypa
     assert [text for text, _ in ends(s, id)] == ([] if name == "end" else [site_change.END_UNSAID])
 
 
+@pytest.mark.parametrize("name", ["end", "end_said"])
+def test_sends_the_link_turned_away_are_not_counted_as_the_database_giving_no_answer(s, monkeypatch, name):
+    card = s.m.link.card
+
+    def away(*a, **kw):
+        if "**Done.**" in str((a, kw)):
+            raise LinkError(0, "ConnectionRefusedError")
+        return card(*a, **kw)
+    with monkeypatch.context() as mp:
+        mp.setattr(s.m.link, "card", away)
+        id = done(s, DENTIST)
+        for _ in range(outbox.END_TRIES + 1):
+            s.turn(600)
+            s.m.c.outbox.flush()
+    assert s.m.c.ledger.db.execute("SELECT MAX(attempts) FROM outbox WHERE state='queued'").fetchone()[0] >= outbox.END_TRIES
+    with monkeypatch.context() as mp:
+        no_answer(mp, name)
+        s.turn(600)
+        s.m.c.outbox.flush()
+    s.turn(600)
+    s.m.c.outbox.flush()
+    (text, offer), = ends(s, id)
+    assert "Done." in text and text != site_change.END_UNSAID, text
+
+
 def another_yes(s):
     """A later change of the same request, said yes to and with nothing to write: its card's own id."""
     with s.m.c.ledger.tx() as db:

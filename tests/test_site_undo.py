@@ -364,6 +364,19 @@ def test_a_finished_change_that_cant_be_put_back_on_his_site_says_why(s, monkeyp
     assert len(s.events()) == 1 and text.startswith("Done.") and offer is None and site_change.NO_UNDO in text
 
 
+@pytest.mark.parametrize("front,can,says", [(False, True, False), (False, False, False), (True, True, False), (True, False, True)])
+def test_a_change_confirmed_later_blames_itself_for_no_undo_only_when_that_is_why(s, monkeypatch, front, can, says):
+    id = done(s, DENTIST)
+    monkeypatch.setattr(site_change, "undoable", lambda *a: can)
+    cc = s.m.c.calendar_change
+    row = s.m.c.ledger.db.execute("SELECT * FROM calendar_changes").fetchone()
+    cc.taps_off = front
+    cc._confirmed(row, json.loads(row["settle_json"]), [{"will": "Dentist added"}])
+    s.m.c.outbox.flush()
+    text = ends(s, id)[-1][0]
+    assert "Confirmed." in text and (site_change.NO_UNDO in text) == says, text
+
+
 def test_undo_is_offered_only_when_every_write_of_it_can_be_put_back(s):
     done(s, PT)
     led = s.m.c.ledger
