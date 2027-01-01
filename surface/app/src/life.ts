@@ -104,7 +104,7 @@ export const movedLine = (t: One, today: string) => (t.moved ? `Last moved ${onD
 // How a step stands, its day and its note. Of the one that is on, its label says how (Turn in components/Track.tsx).
 export const stepNote = (s: Step, over: boolean, today: string) => {
   const day = s.on && onDay(s.on, today);
-  return [s.s === "done" ? ["Done", day].filter(Boolean).join(" ") : s.s === "later" && !over ? "Later" : null, s.s !== "done" && day && Cap(day), s.note].filter(Boolean).join(". ") || null;
+  return [s.s === "done" ? ["Done", day].filter(Boolean).join(" ") : over ? "Not done" : s.s === "later" ? "Later" : null, s.s !== "done" && day && Cap(day), s.note].filter(Boolean).join(". ") || null;
 };
 // Where it stands in its steps, in words: seen beside the bar, and heard.
 export const placeSay = (t: One, i = (t.steps ?? []).findIndex((s) => s.s === "now")) => (!t.steps ? "Its steps didn't fit" : i < 0 ? "Every step is done" : `Step ${i + 1} of ${t.steps.length}`);
@@ -114,10 +114,11 @@ export function nextSay(t: One, today: string): string | null {
   const next = turnOf(t, today) === "his" && t.next && !saysSame(t.next, on) ? t.next : on;
   return next ? `Next: ${next}` : null;
 }
+const low = (s: string) => s[0].toLowerCase() + s.slice(1);
 // What a screen reader hears for the mark: where it is and whose move, which the eye has from the colour.
 export function stepSay(t: One, today: string, i = (t.steps ?? []).findIndex((s) => s.s === "now")): string {
   const turn = i < 0 ? turnOf(t, today) : stepTurn(t, today);
-  const how = turn === "his" ? "needs you" : turn === "still" ? (t.end ? "not done" : "set aside") : turnLine(t, today, turn).replace(/^W/, "w");
+  const how = turn === "his" ? "needs you" : turn === "still" ? (!t.end ? "set aside" : i < 0 ? low(moveLine(t, today)) : "not done") : low(turnLine(t, today, turn));
   if (i < 0) return `${placeSay(t)}, ${how}`;
   const s = t.steps![i].s;
   return `${placeSay(t, i)}, ${s === "now" || (s === "later" && t.end) ? how : s}`;

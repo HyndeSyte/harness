@@ -38,15 +38,17 @@ export function BigOnes({ things, today, two, onThing, locked }: { things: reado
   if (!big.length && !locked) return null;
   const half = two ? Math.ceil(big.length / 2) : big.length;
   const one = (t: One, i: number) => {
-    const next = nextSay(t, today);
+    const next = nextSay(t, today), of = stepTurn(t, today);
+    // Where his move is another than the step that is on, each is said beside its own words, in sight and heard.
+    const split = of !== turnOf(t, today), apart = split && !!t.next;
     const moved = turnOf(t, today) === "waits" ? movedLine(t, today) : null;
     return (
-      <Press key={t.k} onPress={() => onThing(t)} label={[t.t, stepSay(t, today), stepTurn(t, today) === turnOf(t, today) ? null : turnLine(t, today), next, moved].filter(Boolean).join(". ")} style={[styles.one, i ? { borderTopWidth: 1, borderColor: look.line } : null]} testID={`big-${t.k}`}>
+      <Press key={t.k} onPress={() => onThing(t)} label={[t.t, stepSay(t, today), split ? turnLine(t, today) : null, next, moved].filter(Boolean).join(". ")} style={[styles.one, i ? { borderTopWidth: 1, borderColor: look.line } : null]} testID={`big-${t.k}`}>
         <View style={styles.name}>
           <Say as="ask" style={styles.title}>
             {t.t}
           </Say>
-          <Turn t={t} today={today} />
+          {apart ? null : <Turn t={t} today={today} />}
         </View>
         <View style={styles.where}>
           {t.steps ? (
@@ -56,14 +58,17 @@ export function BigOnes({ things, today, two, onThing, locked }: { things: reado
               ))}
             </View>
           ) : null}
-          <Say as="small" color={look.mute} testID="place">
-            {placeSay(t)}
+          <Say as="small" color={look.mute} style={styles.shrink} testID="place">
+            {split ? `${placeSay(t)}. ${turnLine(t, today, of)}` : placeSay(t)}
           </Say>
         </View>
         {next ? (
-          <Say as="quiet" color={look.mute}>
-            {next}
-          </Say>
+          <View style={styles.name}>
+            <Say as="quiet" color={look.mute} style={styles.title}>
+              {next}
+            </Say>
+            {apart ? <Turn t={t} today={today} /> : null}
+          </View>
         ) : null}
         {moved ? (
           <Say as="quiet" color={look.mute}>
@@ -148,8 +153,9 @@ const styles = StyleSheet.create({
   title: { flexGrow: 1, flexShrink: 1 }, // the label goes under a name it doesn't fit beside
   words: { flex: 1, minWidth: 0 },
   pill: { borderWidth: 1.5, borderRadius: 10, paddingHorizontal: 9, paddingVertical: 1, maxWidth: "100%" },
-  where: { flexDirection: "row", alignItems: "center", gap: 12 },
-  bar: { flex: 1, flexDirection: "row", gap: 4 },
+  where: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 12, rowGap: 6 },
+  bar: { flexGrow: 1, flexShrink: 1, flexBasis: 120, flexDirection: "row", gap: 4 }, // words too long to stand beside it go under it
+  shrink: { flexShrink: 1 },
   part: { flex: 1, height: 9, borderRadius: 5, borderWidth: 1.5 },
   steps: { marginTop: 18 },
   place: { marginBottom: 10 },

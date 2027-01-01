@@ -342,6 +342,14 @@ test("tracks that don't fit: their things say so, and the log and Cain hear how 
   expect([(await x.open(d)).things.some((t) => t.slim), x.told.length]).toEqual([false, 1]);
   x.s.text = list(n); await x.look(x.life, MIN); await x.look(x.life, MIN);
   expect([x.told.length, [...x.logs, ...x.told].filter((l) => PRIVATE.test(l))]).toEqual([2, []]);
+  // A much shorter list isn't sent at its first look, so nothing is said to have gone without its steps until it is.
+  const y = await setup(file([thing(1)])), short = JSON.parse(list(n)) as { things: unknown[] };
+  await y.add(A); await y.look();
+  y.s.text = JSON.stringify({ ...short, duties: [], things: [...short.things, thing(999, "ok", { a: "zebra" })] });
+  await y.look(y.life, MIN);
+  expect([y.logs.some((l) => l.includes("much shorter")), y.told]).toEqual([true, [expect.not.stringContaining("without their steps")]]);
+  await y.look(y.life, MIN);
+  expect(y.told.at(-1)).toContain("without their steps");
 }, 60_000);
 
 test("a mark goes up only over the words it was set over, a duty's too; any other is off, said once, and its hash stays home", async () => {

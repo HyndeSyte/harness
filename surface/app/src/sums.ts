@@ -13,7 +13,8 @@
 // 3. The question a thing asks is words of the whole thing: it is seen only on one marked "all". A question of Cain's is not
 //    a thing and has no mark: src/asks.ts.
 // 4. A tap is taken only on a thing that is drawn whole (isBlind here; asked again at the tap in src/acts.ts).
-// 5. Health is behind its own lock whatever its marks say. Its steps are never in what a page gets while that is shut.
+// 5. Health is behind its own lock whatever its marks say. Neither its steps, nor his part or
+//    the next step, which can be in the same words, are in what a page gets while that is shut.
 // A wrong mark shows an amount. Nothing here can tell.
 import type { Duty, Thing } from "../../shared/life";
 import { isDay } from "../../shared/sealed";
@@ -33,7 +34,7 @@ export const NO_NAME: Record<AreaId, string> = {
 };
 
 export function hidden(t: One, cut: Cut = "shut"): One {
-  if (t.shows === "all") return t.a === "health" && hasTrack(t) ? { ...t, steps: undefined, slim: undefined } : t;
+  if (t.shows === "all") return t.a === "health" && hasTrack(t) ? { ...t, steps: undefined, next: undefined, mine: undefined } : t;
   const { k, a, who, when, by, guess, back, moved, on, end, ended, told } = t;
   const decideBy = isDay(t.choice?.safe) ? t.choice.safe : undefined;
   return { k, t: t.shows === "name" ? t.t : NO_NAME[a], a, who, when, by, guess, back, moved, on, end, ended, told: told === true || undefined, big: (hasTrack(t) && a !== "health") || undefined, decideBy, cut };

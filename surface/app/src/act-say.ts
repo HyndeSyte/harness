@@ -3,7 +3,7 @@
 import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHOLE, ACT_WHY, actSet, type ActOn } from "../../shared/act";
 import { atCap, isUnseen, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
 import { plusDays } from "./calendar";
-import { isAside, isHis, onDay, type One } from "./life";
+import { isAside, isHis, ON_CAIN, onDay, type One } from "./life";
 import { hidden, isBlind } from "./sums";
 import type { Thing } from "../../shared/life";
 
@@ -101,7 +101,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     case "gone":
       return "Let go.";
     case "take":
-      return "Cain has it.";
+      return "Cain took it.";
     case "back":
       return "Back on your list.";
     case "later":
@@ -112,7 +112,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
       if (on.pick === "none") return "You said none of these. Cain has been told.";
       const was = r.thing.choice?.opts[Number(on.pick)]?.t;
       const o = open || (was && (t?.next === was || t?.choice?.opts.some((x) => x.t === was))) ? was : undefined;
-      return `${o ? `You picked: ${stop(o)}` : "You picked one."} Cain has it.`;
+      return `${o ? `You picked: ${stop(o)}` : "You picked one."} ${ON_CAIN}.`;
     }
   }
 }

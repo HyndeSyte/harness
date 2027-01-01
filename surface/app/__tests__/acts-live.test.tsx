@@ -342,6 +342,46 @@ test("a first read that failed is tried again when he comes back to the page", a
   await waitFor(() => expect(acts.all.map((r) => r.state)).toEqual(["waiting"]));
   store.mockRestore();
 }, 20_000);
+test("what a press says that did nothing isn't cleared by an earlier press that took longer, a failed Undo included", async () => {
+  const [a, b] = [K, "b".repeat(22)];
+  await open(list({ things: [thing("a", { shows: "all" }), thing("b", { shows: "all" })] } as Partial<Life>));
+  await waitFor(() => expect(acts.on).toBe(true));
+  await act(async () => void (await acts.tap({ act: "done" }, b)));
+  await waitFor(() => expect(nonces).toHaveLength(1), { timeout: 5000 });
+  await word("applied");
+  await waitFor(() => expect(acts.all[0].state).toBe("applied"));
+  const was = acts.all[0];
+  // The first press waits for the store; the next one is over before it.
+  const slow = async (first: () => Promise<unknown>, next: () => Promise<unknown>) => {
+    let free = () => undefined as void;
+    const held = new Promise<void>((f) => (free = f));
+    jest.spyOn(navigator.locks, "request").mockImplementationOnce((async (_name: string, run: () => Promise<unknown>) => (await held, run())) as never);
+    let one: Promise<unknown>, two: unknown;
+    await act(async () => ((one = first()), (two = await next())));
+    const said = acts.fail?.kind;
+    await act(async () => (free(), void expect(await one).toBe("kept")));
+    return [two, said, acts.fail?.kind];
+  };
+  expect(await slow(() => acts.tap({ act: "done" }, a), () => acts.tap({ act: "done" }, "z".repeat(22)))).toEqual(["waits", "missed", "missed"]);
+  await waitFor(() => expect(nonces).toHaveLength(2), { timeout: 5000 }); // that one has gone, so it can't be taken back
+  expect(await slow(() => acts.undo(was), () => acts.undo(acts.all.find((r) => r.thing.k === a)!))).toEqual([false, "back", "back"]);
+  await waitFor(() => expect(nonces).toHaveLength(3), { timeout: 5000 }); // its post is over before the next test
+}, 20_000);
+test("what a press says that did nothing stays when a press on another thing is kept, and goes when one on its own is", async () => {
+  const [a, b] = [K, "b".repeat(22)];
+  await open(list({ things: [thing("a", { shows: "all" }), thing("b", { shows: "all" })] } as Partial<Life>));
+  await waitFor(() => expect(acts.on).toBe(true));
+  const write = Storage.prototype.setItem;
+  const full = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+    if (k.startsWith(ACT_KEY)) throw new Error("full");
+    write.call(this, k, v);
+  });
+  await act(async () => void expect(await acts.tap({ act: "done" }, a)).toBe("full"));
+  full.mockRestore();
+  const said = async (k: string) => (await act(async () => void expect(await acts.tap({ act: "done" }, k)).toBe("kept")), acts.fail && [acts.fail.kind, acts.fail.thing.k]);
+  expect([await said(b), await said(a)]).toEqual([["tap", a], null]);
+  await waitFor(() => expect(nonces).toHaveLength(2), { timeout: 5000 }); // their posts are over before the next test
+}, 20_000);
 test("a take-back that failed isn't said as one that may have gone, and is over once its tap is", async () => {
   await open();
   await waitFor(() => expect(acts.on).toBe(true));

@@ -119,7 +119,7 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       const c = asSent(list);
       // The site is never told his list is empty when all of it is wrong.
       if (list.things.length && !c.list.things.length) return this.wrong(`nothing in it can be used: ${c.left[0]}`);
-      const left = [...c.off, ...c.left], { things, duties } = c.list, slim = fitLife(c.list).things.filter((t) => t.slim).length;
+      const left = [...c.off, ...c.left], { things, duties } = c.list;
       this.readable();
       // Suddenly empty, or less than half of what it was: the same things twice running, whatever their words, before it
       // goes. One that has others at every look never does: past LATE_MS he is told, and the good one stays.
@@ -128,12 +128,12 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       if (less && which !== short) {
         if (!short) this.log("the record's list is much shorter: it goes if the next look finds the same");
         this.short = which;
-        if (left.length) this.leftOut(left, c.odd, slim);
+        if (left.length) this.leftOut(left, c.odd, 0); // how many go without their steps is known once this one is taken
         return this.unusable(now);
       }
       this.over();
       if (less) this.d.tell?.(`The list of his open things on his site is much shorter now: ${things.length} things and ${duties.length} duties, from ${t} and ${d}. ${LIFE_FILE} in the record said so twice running. If that isn't meant, put back what is gone.`);
-      this.leftOut(left, c.odd, slim);
+      this.leftOut(left, c.odd, fitLife(c.list).things.filter((t) => t.slim).length);
       this.text = text; this.days = c.list;
       void this.send();
     } catch { this.wrong("an error of its own"); }

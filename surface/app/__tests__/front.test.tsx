@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { ExpoRoot, router, Stack } from "expo-router";
 import { inMemoryContext } from "expo-router/build/testing-library/context-stubs";
 import { type ReactNode, useEffect, useState } from "react";
@@ -32,7 +32,7 @@ const drew = jest.fn<void, [string]>();
 const no = (id: string, thing: Kept["thing"], over: Partial<Kept> = {}) => ({ id, thing, on: { act: "later", day: plusDays(today, 5) }, at: Date.now() - 1000, state: "refused", why: "It changed since", sends: [], ...over }) as Kept;
 const taken = () => no("taken", plain, { state: "applied", on: { act: "done" }, heard: Date.now() });
 
-const g = globalThis as { mockAway?: (e: Element) => boolean; mockOver?: (e: Element) => boolean; mockScroll?: () => void };
+const g = globalThis as { mockAway?: (e: Element) => boolean; mockOver?: (e: Element) => boolean };
 let sheet: ReturnType<typeof useSheet>, bar = false;
 function Spy() {
   const s = useSheet();
@@ -137,13 +137,11 @@ test("a list of them: only a line that stood in view, with nothing over it, not 
   await at("/taps", ["0", "1", "2", "3", "4"].map((id) => no(id, other!)));
   expect(await seen()).toEqual(["0"]);
   from = 3;
-  await go(() => g.mockScroll!());
   expect(await seen()).toEqual(["0", "3", "4"]);
-  // Clear at one look only, it was passing.
-  let looks = 0;
-  g.mockOver = (e) => row(e) === 2 && looks++ > 0;
+  // Clear at one look only, which asks at twelve points, it was passing.
+  let asked = 0;
+  g.mockOver = (e) => row(e) === 2 && asked++ >= 12;
   from = 2;
-  await go(() => g.mockScroll!());
   expect(await seen()).toEqual(["0", "3", "4"]);
 });
 test("a thing's own page and its sheet say an older one he hasn't seen, under the newest", async () => {
@@ -152,4 +150,102 @@ test("a thing's own page and its sheet say an older one he hasn't seen, under th
   await go(() => sheet.openThing(plain));
   await more([taken(), no("3", plain)]);
   expect([screen.getByTestId("tap-older").textContent, await seen()]).toEqual([expect.stringMatching(/^An earlier tap: Not done/), ["1", "3"]]);
+});
+
+// Where things lie, in points from the top of the window. The page scrolls from there down to `end`, under a top bar that ends at `bar`.
+// The refusal's name starts at `top`, with its words right under it. `over`: where a bar of 20 lies over the page.
+const LIE = { top: 100, name: 25, words: 42, bar: 52, end: 700, over: NaN };
+let lie = LIE;
+beforeEach(() => void (lie = LIE));
+const lay = (over: Partial<typeof LIE> = {}) => {
+  lie = { ...lie, ...over };
+  const w = [...document.querySelectorAll('[role="status"]')].find((e) => e.textContent!.includes("It changed since"))!;
+  const scrolls = (() => { let e = w.parentElement!; while (e.parentElement && !/auto|scroll/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e; })();
+  Object.defineProperty(scrolls, "scrollHeight", { configurable: true, value: 5000 });
+  const rect = (top: number, height: number) => ({ left: 20, right: 320, width: 300, top, height, bottom: top + height }) as DOMRect;
+  jest.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const both = lie.top + lie.name;
+    return this === scrolls ? rect(0, lie.end) : this === w ? rect(both, lie.words) : lie.name && this === w.previousElementSibling ? rect(lie.top, lie.name) : this === w.parentElement ? rect(lie.top, lie.name + lie.words) : rect(0, 0);
+  });
+  jest.spyOn(document, "elementFromPoint").mockImplementation((_x, y) => {
+    const from = y - lie.top;
+    return y < lie.bar || y >= lie.end || (y >= lie.over && y < lie.over + 20) ? document.body : from < 0 || from >= lie.name + lie.words ? scrolls : from < lie.name ? w.previousElementSibling : w;
+  });
+};
+test("with its name under the top bar it isn't seen, though the words are clear: it is with both", async () => {
+  await at("/taps", [no("1", other!)]);
+  lay({ top: 30, name: 25, words: 42 });
+  expect(await seen()).toEqual([]);
+  lay({ top: 60 });
+  expect(await seen()).toEqual(["1"]);
+});
+test("nor with half of its first line under the bar, though its middle is clear", async () => {
+  bar = true;
+  await at("/", [no("1", other!)]);
+  lay({ top: 40, name: 0, words: 42 });
+  expect(await seen()).toEqual([]);
+  lay({ top: 52 });
+  expect(await seen()).toEqual(["1"]);
+});
+test("nor with its last line cut off at the bottom", async () => {
+  await at("/taps", [no("1", other!)]);
+  lay({ top: 638, name: 25, words: 42 });
+  expect(await seen()).toEqual([]);
+  lay({ top: 633 });
+  expect(await seen()).toEqual(["1"]);
+});
+test("nor with a bar over one line in the middle, clear as its top, middle and bottom are", async () => {
+  await at("/taps", [no("1", other!)]);
+  lay({ name: 25, words: 125, over: 200 }); // from 100 to 250: the bar lies from 200 to 220
+  expect(await seen()).toEqual([]);
+  lay({ over: NaN });
+  expect(await seen()).toEqual(["1"]);
+});
+test("one taller than the room there is never counts, wherever it is scrolled to, and is still said", async () => {
+  await at("/taps", [no("1", other!)]);
+  for (const top of [200, 100, 52, 0, -100, -200, -250, -300]) { // 950 tall, in the 648 from 52 to 700
+    lay({ top, name: 50, words: 900 });
+    expect([top, await seen(), screen.getByTestId("tap-0").textContent]).toEqual([top, [], expect.stringContaining("It changed since")]);
+  }
+}, 20_000);
+test("zoomed in with two fingers it counts only inside the part he sees", async () => {
+  await at("/taps", [no("1", other!)]);
+  const see = (o: object) => Object.defineProperty(window, "visualViewport", { configurable: true, value: { offsetLeft: 0, offsetTop: 0, width: 375, height: 700, ...o } });
+  try {
+    lay({ top: 400 }); // it ends at 467, and goes from 20 to 320 across
+    for (const part of [{ height: 350 }, { height: 440 }, { offsetTop: 420, height: 250 }, { width: 200 }, { offsetLeft: 100, width: 275 }]) {
+      see(part);
+      expect([part, await seen()]).toEqual([part, []]);
+    }
+    see({});
+    expect(await seen()).toEqual(["1"]);
+  } finally {
+    Reflect.deleteProperty(window, "visualViewport");
+  }
+}, 20_000);
+test("and zoomed in, with all of it inside that part, it counts", async () => {
+  await at("/taps", [no("1", other!)]);
+  Object.defineProperty(window, "visualViewport", { configurable: true, value: { offsetLeft: 10, offsetTop: 390, width: 320, height: 90 } });
+  try {
+    lay({ top: 400 });
+    expect(await seen()).toEqual(["1"]);
+  } finally {
+    Reflect.deleteProperty(window, "visualViewport");
+  }
+});
+test("nor behind a toast, which no touch lands on", async () => {
+  const toast = document.body.appendChild(Object.assign(document.createElement("div"), { id: "toast" }));
+  await at("/taps", [no("1", other!)]);
+  lay();
+  expect(await seen()).toEqual([]);
+  toast.remove();
+  expect(await seen()).toEqual(["1"]);
+});
+test("a refusal on a thing's own page and sheet has its name in the box that is looked at", async () => {
+  const told = (on: string) => ["tap-line", "tap-older"].map((id) => within(screen.getByTestId(on)).getByTestId(id).parentElement!.textContent);
+  await at(`/decide/${ask!.k}`, [no("2", ask!), no("1", ask!)]);
+  for (const s of told("decide")) expect(s!.startsWith(ask!.t)).toBe(true);
+  await go(() => sheet.openThing(plain));
+  await more([no("4", plain), no("3", plain)]);
+  for (const s of told("thing-sheet")) expect(s!.startsWith(plain.t)).toBe(true);
 });
