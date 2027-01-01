@@ -72,6 +72,7 @@ export function SampleActs({ children }: { children: ReactNode }) {
     }
     return { ok: true as const };
   }, [keys, life.body]);
-  const acts = useActsLive({ sender: keys?.sender ?? null, ls, inbox: keys?.inbox, answers, post, refetch: () => undefined, life });
+  const board = useMemo(() => new Date().toISOString(), [answers]);
+  const acts = useActsLive({ sender: keys?.sender ?? null, ls, inbox: keys?.inbox, answers, board, post, refetch: () => undefined, life });
   return <ActsContext.Provider value={acts}>{children}</ActsContext.Provider>;
 }

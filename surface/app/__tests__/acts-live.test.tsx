@@ -21,7 +21,7 @@ jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({
 // here; against Cain's own code see cain/tests/site-page-acts.
 const K = "a".repeat(22);
 const list = (over: Partial<Life> = {}): Life => ({ made: new Date(Date.now() - 60_000).toISOString().replace(/\.\d+Z$/, "Z"), tz: "UTC", things: [{ k: K, t: "Fix the gate", a: "farm", who: "me", when: "week", shows: "all" }], duties: [], acts: true, ...over }) as Life;
-let acts: Acts, seen: Things, nonces: string[], answer: (a: AnswerResult) => void, drawn: number[], away = false;
+let acts: Acts, seen: Things, nonces: string[], answer: (a: AnswerResult) => void, asked = 0, drawn: number[], away = false;
 function Spy() {
   acts = useActs();
   drawn.push(acts.all.length);
@@ -29,7 +29,7 @@ function Spy() {
   return <>{seen.things?.map((t) => <Button key={t.k} name={t.t} onPress={() => void acts.tap(t.choice ? { act: "pick", pick: "1" } : { act: "done" }, t.k)} testID={`go-${t.k[0]}`} />)}</>;
 }
 function Page({ life: body, sender, inbox, children }: { life: Life; sender: ActDeps["sender"]; inbox?: string; children: ReactNode }) {
-  const life = useMemo(() => ({ ...LIFE_OFF, state: "open" as const, body }), [body]);
+  const life = useMemo(() => ({ ...LIFE_OFF, state: "open" as const, body, refresh: async () => void asked++ }), [body]);
   const [answers, setAnswers] = useState<readonly AnswerResult[]>([]);
   answer = (a) => setAnswers((all) => [...all, a]);
   const [post] = useState(() => async (e: Parameters<ActDeps["post"]>[0]) => {
@@ -38,7 +38,8 @@ function Page({ life: body, sender, inbox, children }: { life: Life; sender: Act
     return { ok: true as const };
   });
   const [refetch] = useState(() => () => undefined);
-  const live = useActsLive({ sender, ls: localStorage, inbox, answers, post, refetch, life });
+  const board = useMemo(() => new Date().toISOString(), [answers]);
+  const live = useActsLive({ sender, ls: localStorage, inbox, answers, board, post, refetch, life });
   return <LifeContext.Provider value={life}><ActsContext.Provider value={live}>{children}</ActsContext.Provider></LifeContext.Provider>;
 }
 const device = async (id = "d") => ({ id: id.repeat(16), key: (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])).privateKey, box: await makeBoxPair() });
@@ -85,6 +86,35 @@ test("the inbox or the word that taps are taken lost for a moment: what home did
     await t.again();
     expect([acts.on, seen.things![0].end]).toEqual([true, "done"]);
   }
+}, 20_000);
+test("a list home made after the one he tapped on and before it did that: what he did stays, and the list is asked for until it has it", async () => {
+  const life = list(), t = await open(life);
+  await tapped();
+  await new Promise((f) => setTimeout(f, 20)); // newer than the tap itself
+  const next = { ...life, made: new Date().toISOString() };
+  await new Promise((f) => setTimeout(f, 20));
+  const set = jest.spyOn(globalThis, "setInterval"), cleared = jest.spyOn(globalThis, "clearInterval");
+  const asking = () => set.mock.calls.flatMap(([run, ms], i) => (ms === 15_000 && !cleared.mock.calls.some(([id]) => id === set.mock.results[i].value) ? [run as () => void] : []));
+  await word("applied");
+  await waitFor(() => expect(seen.things![0].end).toBe("done"));
+  await t.again(t.sender, null, { life: next });
+  expect([seen.things![0].end, acts.held(K), asking().length]).toEqual(["done", true, 1]);
+  const was = asked;
+  asking()[0]();
+  expect(asked).toBe(was + 1);
+  // One that has it, though home made it just before the board with the word.
+  await t.again(t.sender, null, { life: { ...next, things: [{ ...life.things[0], end: "done", ended: acts.today }] } as Life });
+  expect([seen.things![0].end, acts.held(K), asking().length]).toEqual(["done", false, 0]);
+}, 20_000);
+test("a pick is of the option that was drawn, not of what a list that came in that moment has in its place", async () => {
+  const two = [{ t: "Small" }, { t: "Big" }], of = (opts: object[]) => list({ things: [{ ...list().things[0], choice: { q: "Which plan?", opts } }] } as Partial<Life>);
+  const t = await open(of(two));
+  await waitFor(() => expect(acts.on).toBe(true));
+  const { tap } = acts;
+  await t.again(t.sender, null, { life: of([...two].reverse()) });
+  await act(async () => void expect(await tap({ act: "pick", pick: "1" }, K)).toBe("kept"));
+  expect(acts.all.map((r) => r.thing.choice?.opts[1].t)).toEqual(["Big"]);
+  await waitFor(() => expect(nonces).toHaveLength(1), { timeout: 5000 }); // its post is over before the next test
 }, 20_000);
 test("a refusal changes nothing on the list and keeps home's reason", async () => {
   await open();
@@ -158,6 +188,20 @@ test("a tap kept here isn't sent to an App that takes none, and goes once one do
   await act(async () => new Promise((f) => setTimeout(f, 500)));
   later.mockRestore();
   expect(nonces).toHaveLength(2);
+}, 20_000);
+test("that a tap wasn't kept is said for ten minutes, as a refusal is", async () => {
+  const t = await open();
+  await waitFor(() => expect(acts.on).toBe(true));
+  const broken = jest.spyOn(Storage.prototype, "key").mockImplementation(() => { throw new Error("no store"); });
+  await act(async () => void expect(await acts.tap({ act: "done" }, K)).toBe("full"));
+  broken.mockRestore();
+  const from = Date.now(), said = [];
+  for (const min of [0, 9, 11]) {
+    jest.spyOn(Date, "now").mockReturnValue(from + min * 60_000);
+    await t.again(t.sender, new Date(from + min * 60_000));
+    said.push(acts.fail?.kind);
+  }
+  expect(said).toEqual(["tap", "tap", undefined]);
 }, 20_000);
 test("a store that throws: the tap isn't kept, he is told so, and nothing is left unhandled", async () => {
   const lost: unknown[] = [], on = (e: unknown) => void lost.push(e);

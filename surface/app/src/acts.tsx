@@ -56,6 +56,7 @@ export interface ActArgs extends Pick<ActDeps, "ls" | "post"> {
   sender: ActDeps["sender"] | null; // null: this device can't send yet
   inbox: string | undefined;
   answers: readonly AnswerResult[] | undefined;
+  board: string | undefined; // when home made the board they are on
   refetch: () => unknown;
   life: Live<Life>; // as it came, with nothing taken out: home checks a digest of the whole thing
 }
@@ -68,7 +69,7 @@ export function useActsLive(args: ActArgs): Acts {
   const last = useRef(args);
   last.current = args;
   const may = useRef(false); // whether anything may go
-  const { sender, ls, inbox, answers, refetch, life } = args;
+  const { sender, ls, inbox, answers, board, refetch, life } = args;
   const keep = useMemo(() => {
     if (!sender) return null;
     return new ActKeep({
@@ -81,10 +82,10 @@ export function useActsLive(args: ActArgs): Acts {
   const trouble = useSyncExternalStore(keep?.hear ?? nothing, () => keep?.trouble() ?? FINE, () => FINE);
   const [now, setNow] = useState(() => Date.now());
   const clock = useNow(); // each minute, and when the page is looked at again
-  const [unkept, setUnkept] = useState<{ of: ActKeep; id?: string; fail: Fail } | null>(null);
-  // One of taking a tap back is said only while that tap still waits, or still stands.
+  const [unkept, setUnkept] = useState<{ of: ActKeep; id?: string; at: number; fail: Fail } | null>(null);
+  // One of taking a tap back is said only while that tap still waits, or still stands. A tap that wasn't kept: as long as a refusal.
   const stands = (r: Kept) => r.id === unkept?.id && r.state === (unkept.fail.kind === "back" ? "waiting" : "applied") && !undone(r, all);
-  const fail = unkept && unkept.of === keep && (!unkept.id || all.some(stands)) ? unkept.fail : null;
+  const fail = unkept && unkept.of === keep && (unkept.id ? all.some(stands) : now - unkept.at < HURRY_MS) ? unkept.fail : null;
   const on = !!keep && !!inbox && life.body?.acts === true;
   may.current = on;
 
@@ -125,14 +126,13 @@ export function useActsLive(args: ActArgs): Acts {
   // gets no newer board to start it.
   useEffect(() => {
     if (!keep || !answers) return;
-    void keep.heard(answers).then((ended) => (ended ? last.current.life.refresh() : undefined)).catch(quiet);
-  }, [keep, answers, all, clock]);
-  const made = life.body?.made;
-  useEffect(() => {
-    if (made) void keep?.listed().catch(quiet);
-  }, [keep, made, all, clock]);
+    void keep.heard(answers, board).then((ended) => (ended ? last.current.life.refresh() : undefined)).catch(quiet);
+  }, [keep, answers, board, all, clock]);
+  const body = life.body;
   const waits = all.some((r) => r.state === "waiting" && r.sends.length > 0 && now - r.at < HURRY_MS);
-  const behind = !!made && all.some((r) => r.state === "applied" && !!r.made && made <= r.made && now - (r.heard ?? 0) < HURRY_MS);
+  // Until a list has it: one may be newer than the one he tapped on, and still from before home did it.
+  const late = (k: string) => !!body?.things.some((t) => t.k === k && isOlder(t, all, body));
+  const behind = all.some((r) => r.state === "applied" && now - (r.heard ?? 0) < HURRY_MS && late(r.thing.k));
   useEffect(() => {
     if (!waits) return;
     const t = setInterval(() => void (visible() && refetch()), POLL_MS);
@@ -151,14 +151,17 @@ export function useActsLive(args: ActArgs): Acts {
     return () => clearInterval(t);
   }, [ticks]);
 
+  // The thing as it was drawn with the button he pressed, not as a list that came in that moment has it: an option is known by its
+  // place alone. Home says so if it has changed. What may be seen is asked of the newest too.
   const tap = useCallback(async (act: ActOn, k: string): Promise<Tapped | "locked"> => {
-    const thing = last.current.life.body?.things.find((t) => t.k === k);
+    const of = (b: typeof body) => b?.things.find((t) => t.k === k);
+    const thing = of(body), newest = last.current.life.body;
     if (!keep || !thing || !may.current) return "waits";
-    if (!whole(thing, keep.list(), last.current.life.body)) return "locked";
+    if (!whole(thing, keep.list(), body) || !whole(of(newest) ?? thing, keep.list(), newest)) return "locked";
     const got = await keep.tap(act, thing).catch((): Tapped => "full"); // a store that can't even be read
-    setUnkept(got === "full" ? { of: keep, fail: { kind: "tap", thing } } : null);
+    setUnkept(got === "full" ? { of: keep, at: Date.now(), fail: { kind: "tap", thing } } : null);
     return got;
-  }, [keep]);
+  }, [keep, body]);
   const undo = useCallback(async (r: Kept): Promise<Exclude<Tapped, "full"> | boolean | "stays" | "unsaved" | "locked"> => {
     if (!keep || !may.current) return false;
     const how = canUndo(r, keep.list(), Date.now());
@@ -167,10 +170,9 @@ export function useActsLive(args: ActArgs): Acts {
     if (!whole(thing ?? r.thing, keep.list(), last.current.life.body)) return "locked";
     const got = how === "back" ? await keep.back(r.id).catch(() => "stays" as const) : await keep.undo(r.id, thing).catch((): Tapped => "full");
     const kind = got === "stays" ? "back" : got === "full" ? "undo" : null;
-    setUnkept(kind && { of: keep, id: r.id, fail: { kind, thing: thing ?? r.thing } });
+    setUnkept(kind && { of: keep, id: r.id, at: Date.now(), fail: { kind, thing: thing ?? r.thing } });
     return got === "full" ? "unsaved" : got;
   }, [keep]);
-  const body = life.body;
   const today = body ? todayAt(body, clock) : "";
   const held = useCallback((k: string) => {
     if (all.some((r) => r.thing.k === k && r.state === "waiting")) return true;
