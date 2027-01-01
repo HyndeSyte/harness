@@ -303,17 +303,29 @@ test("days that come while his phone's copy goes up: the list is of those, so on
 });
 
 test("his calendar never holds the list up: one that hangs has 8 seconds in a turn, whatever comes meanwhile, and days that come each time are waited for three times", async () => {
-  const s = setup("on"), d = (s.r as any).d, last = () => s.lists().at(-1)![1], left: [() => void, number][] = []; let ups = 0, meanwhile: null | (() => void) = null;
+  const s = setup("on"), d = (s.r as any).d, last = () => s.lists().at(-1)![1], left: [() => void, number][] = []; let ups = 0, end!: (went: string) => void;
   await s.give([ev("gone", "15:30", "17:00"), ev("same", "16:30", "17:00")]); expect(last()).toHaveLength(2);
-  d.later = (run: () => void, ms: number) => void left.push([run, ms]); d.up = () => { ups++; meanwhile?.(); return new Promise(() => {}); };
+  d.later = (run: () => void, ms: number) => void left.push([run, ms]); d.up = () => { ups++; return new Promise((r) => { end = r; }); };
   s.r.take(s.days([ev("same", "16:30", "17:00")])); const turn = s.r.tick(); while (!left.length) await new Promise((r) => setTimeout(r, 1));
   await new Promise((r) => setTimeout(r, 20)); expect([last().length, left[0][1]]).toEqual([2, 8_000]);
-  meanwhile = () => { meanwhile = null; s.r.take(s.days([])); }; s.r.take(s.days([ev("new", "16:00", "17:00")])); left[0][0](); await turn; await s.r.idle();
-  expect([last(), ups, left.length]).toEqual([[], 3, 1]);                // removed while it hung, too: no second wait
+  s.r.take(s.days([ev("new", "16:00", "17:00")])); left[0][0](); s.r.take(s.days([])); await turn; await s.r.idle();
+  expect([last(), ups, left.length]).toEqual([[], 1, 1]);                // removed while it hung, too: no second wait, and no second upload
   expect(s.logs.filter((l) => l.includes("was still going up when the list went"))).toHaveLength(1);
+  end("up"); await s.tick(); d.up = async () => "up"; await s.give([ev("same", "16:30", "17:00")]);
   // It goes up at once, but new days come each time.
   let n = 0; ups = 0; d.up = async () => { ups++; await null; s.r.take(s.days([ev(`n${++n}`, "16:30", "17:00")])); return "up"; }; const before = s.lists().length;
   s.r.take(s.days([ev("n0", "15:30", "17:00")])); await s.r.tick(); await s.r.idle(); expect([ups, s.lists().length, last()]).toEqual([3, before + 1, [[min("16:00"), min("16:30")]]]);
+  expect(s.logs.filter((l) => l.includes("was still going up when the list went"))).toHaveLength(2);   // that list went past its days' copy: said
+});
+
+test("an upload of his calendar that hangs is one, however many turns wait for it; once it ends, well or not, the next turn asks anew", async () => {
+  for (const ends of ["up", "broken"]) {
+    const s = setup("on"), d = (s.r as any).d, left: (() => void)[] = [], one = (k: string) => [ev(k, "16:30", "17:00")]; let ups = 0, end!: () => void; await s.give([]); const before = s.lists().length;
+    d.later = (run: () => void) => void left.push(run); d.up = () => { ups++; return new Promise((yes, no) => { end = () => (ends === "up" ? yes("up") : no(new Error(ends))); }); };
+    for (let n = 1; n <= 4; n++) { s.r.take(s.days(one(`n${n}`))); while (left.length < n) await new Promise((r) => setTimeout(r, 1)); left[n - 1](); await s.r.idle(); }
+    expect([ends, ups, s.lists().length - before]).toEqual([ends, 1, 4]);
+    end(); await new Promise((r) => setTimeout(r, 1)); d.up = async () => { ups++; return "up"; }; await s.give(one("n5")); expect([ends, ups]).toEqual([ends, 2]);
+  }
 });
 
 test("the minutes in his phone's copy are the list's, for each event, known, new or not read", async () => {
@@ -360,10 +372,10 @@ test("no usual ones known: an event whose minutes aren't read has none, and he h
   await s.give([a, { ...b, a: null }]); await s.tick(); expect([s.lists().at(-1)![1].length, s.x.him]).toEqual([1, ["stuck", "end"]]);
 });
 
-test("his settings can't be read and no usual ones are known: a new event that starts within the hour is said at once; any other after 10 minutes", async () => {
+test("no usual ones are known, his settings read or not: a new event that starts within the hour is said at once; any other after 10 minutes", async () => {
   const a = ev("a", "19:30", "20:00"), b = (from: string) => ev("b", from, "17:00", { a: undefined });
   for (const [what, state, from, usual, read, him] of [["within the hour", "on", "14:50", undefined, false, ["stuck"]], ["later", "on", "15:20", undefined, false, []], ["a usual one", "on", "14:50", 20, false, []],
-    ["his settings read", "on", "14:50", undefined, true, []], ["a dry run", "dry", "14:50", undefined, false, []]] as [string, string, string, number | undefined, boolean, string[]][]) {
+    ["his settings read", "on", "14:50", undefined, true, ["stuck"]], ["his settings read, later", "on", "15:20", undefined, true, []], ["a dry run", "dry", "14:50", undefined, false, []]] as [string, string, string, number | undefined, boolean, string[]][]) {
     const s = setup(state); s.w.usual = usual; await s.give([a]); await s.give([a, b(from)], read ? iso(s.t.now) : null); await s.tick();
     const lines = [...(read ? [] : [MINUTES_LINE]), ...(him.length ? [lateLine(NO_MINUTES)] : [])]; expect([what, s.x.him, [...s.health].sort()]).toEqual([what, him, lines.sort()]);
     if (him.length) { await s.give([a, { ...b(from), a: 10 }]); await s.tick(); expect([s.x.him, s.health.at(-1)]).toEqual([["stuck", "end"], STEP_LINE]); }
@@ -409,8 +421,17 @@ test("his settings on disk are over a day old: each event still goes by them, an
     writeFileSync(file, JSON.stringify({ read: iso(s.t.now - hours * 60 * MIN), usual: 20, a: { a: 30 } })); s.restart(); await s.give([{ ...a, a: undefined }], null); await s.run("14:13"); expect([hours, s.x.him]).toEqual([hours, []]);
     await s.run("14:17"); expect([hours, s.lists().at(-1)![1], s.x.him]).toEqual([hours, [[min("19:00"), min("19:30")]], told]);
     s.restart(); await s.give([{ ...a, a: undefined }], null); await s.run("14:40"); expect([hours, s.x.him]).toEqual([hours, told]);   // and a start more says nothing new
+    // Nor does the clock make them new: those from ahead of it are less than a day off by now.
+    if (told.length) { await s.run("15:20"); s.restart(); await s.give([{ ...a, a: undefined }], null); await s.run("15:40"); expect([hours, s.x.him]).toEqual([hours, told]); }
     await s.give([a]); await s.tick(); expect(s.x.him).toEqual(told.length ? ["stuck", "end"] : []);
   }
+});
+
+test("his settings stop coming for over a day in one run: he hears, whatever the clock does after, until they are read", async () => {
+  const s = setup("on"), a = ev("a", "19:30", "20:00"), bare = { ...a, a: undefined }; await s.give([a]); await s.give([bare], null); await s.run("14:20"); expect(s.x.him).toEqual([]);
+  s.t.ahead = 25 * 60 * MIN; await s.give([bare], null); expect([s.x.him, s.health.includes(lateLine(NO_DAYS))]).toEqual([["stuck"], true]);
+  s.t.ahead = 0; await s.give([bare], null); await s.run("14:40"); expect(s.x.him).toEqual(["stuck"]);
+  await s.give([a]); await s.tick(); expect(s.x.him).toEqual(["stuck", "end"]);
 });
 
 test("one he moved comes without its minutes until they are read again: it keeps the last known, and comes in time; null is none", async () => {

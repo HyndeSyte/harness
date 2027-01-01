@@ -80,6 +80,15 @@ afterEach(() => void jest.restoreAllMocks());
 const at = minuteOf(AT), start = minuteOf(START);
 const NAMED = { title: "Zebra dentist, 2:30 PM", body: "Leave at 2:05 PM. 12 Elm Street.", tag: `r:a1:${at}:${start}`, url: "/days#event=a1" };
 
+test("a reminder's push whose calendar fetch fails never gets the words true of either, whatever the copy kept says", async () => {
+  for (const calendar of [503, {}]) for (const kept of [null, [19, true], [21, true], [19, false], [21, false]] as const) for (const on of [true, false, undefined]) {
+    const p = phone(AT, { on });
+    if (kept) await p.keep(days(AT - kept[0] * MIN, visit(), kept[1]));
+    p.calendar = calendar;
+    expect([calendar, kept, on, await p.push()]).toEqual([calendar, kept, on, [kept?.[0] === 19 && kept[1] ? NAMED : VAGUE]]);
+  }
+});
+
 test("the parcel fetched at the push words the reminder and is kept; the site hears its pair, and nothing else", async () => {
   const p = phone();
   await p.keep(days(AT - 10 * HOUR, []));
