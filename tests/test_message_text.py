@@ -67,6 +67,12 @@ ALLOWED = [
     ("mail_dates.py", "UID ", "an IMAP command to the mail server, never a message"),
 ]
 
+# (file, a button's own name, what it does). The name alone, never a sentence that holds it.
+BUTTONS = [
+    ("site_guard.py", "Remove this device",
+     "the button under a line about a device: his one tap takes it off, and nothing is asked of him after it"),
+]
+
 
 def _strings(tree: ast.AST):
     """(line, text) for each literal he might see; an f-string's values stand in as "{}"."""
@@ -111,7 +117,7 @@ def _allowed(name: str, text: str) -> bool:
 def problems_in(name: str, source: str) -> list[str]:
     out = []
     for line, text in _strings(ast.parse(source)):
-        if _allowed(name, text):
+        if _allowed(name, text) or any((name, text) == b[:2] for b in BUTTONS):
             continue
         shown = text.replace("{}", "3")
         found = []
@@ -144,6 +150,9 @@ def test_every_allowed_literal_is_still_there_and_has_its_reason():
     for name, words, why in ALLOWED:
         texts = [text for _, text in _strings(ast.parse((APP / name).read_text(encoding="utf-8")))]
         assert why and any(words in text for text in texts), (name, words)
+    for name, label, why in BUTTONS:
+        assert why and label in [text for _, text in _strings(ast.parse((APP / name).read_text(encoding="utf-8")))], label
+        assert problems_in(name, f'X = "{label} in Discord."') and problems_in("render.py", f'X = "{label}"')
     every = [text for path in sorted(APP.glob("*.py"))
              for _, text in _strings(ast.parse(path.read_text(encoding="utf-8")))]
     for words, why in ASK_ALLOWED:

@@ -11,12 +11,12 @@ from datetime import date, datetime
 
 import pytest
 
-from harness import choices, mail_dates, mail_gate, school_dates
+from harness import caldav, choices, mail_dates, mail_gate, school_dates, site_guard
 from harness.mail_dates import MailDates, Mailbox
 from harness.engines import EngineError
 from harness.school_dates import listed
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
-from fakes import SyncExecutor
+from fakes import SyncExecutor, used
 from test_family_add import on, rig  # noqa: F401
 from test_family_copy import GMAIL, TZ
 from test_family_gmail import g  # noqa: F401
@@ -114,7 +114,7 @@ def s(g, tmp_path):
                      mailbox=lambda a, p: Mailbox(a, p, connect=lambda: g.inbox), family=g.fa.client,
                      data_dir=str(g.data), check_fn=lambda: g.second)
     g.md.bind(1)
-    g.md.to_family = lambda title, day, start: True
+    g.md.to_family = lambda title, day, start, *_: True
     options(g)
     g.icloud.events.clear()
     return g
@@ -156,7 +156,7 @@ def tap(s, label):
     """His tap on the newest message told() showed with this button."""
     data = next(d for m in reversed(s.last) for row in m[2] or [] for lab, d in row if lab == label)
     c = s.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (choices.parse(data),)).fetchone()
-    said = s.md.on_choice(c["kind"], c["target"])
+    said = s.md.on_choice(*used(s.ledger, *c))
     tick(s, minutes=2)
     tick(s, minutes=2)
     return said
@@ -184,6 +184,21 @@ def test_a_school_date_goes_on_family_with_one_line_and_an_undo_that_is_remember
     assert tap(s, "Undo").startswith("Undoing that on Family now.") and family(s) == []
     get(s, "A reminder", CONCERT_TEXT, CONCERT)                     # a later mail says it again
     assert family(s) == [] and told(s) == []
+
+
+def test_an_undo_leaves_it_on_family_once_its_device_is_removed_and_says_so(s):
+    """Nobody tapped on a device kept here under that id, as after he removed it."""
+    get(s, "Winter concert", CONCERT_TEXT, CONCERT)
+    told(s)
+    s.ledger.pressing = "ab" * 8
+    tap(s, "Undo")
+    s.ledger.pressing = None
+    assert family(s) == PUT
+    [(text, buttons)] = told(s)
+    assert "Not taken off Family: it came from a device that may not change your calendar any more" in text
+    assert buttons == ["Undo"]
+    tap(s, "Undo")
+    assert family(s) == []
 
 
 def whole(day, title):
@@ -959,3 +974,98 @@ def test_r2_7_the_days_cap_counts_writes_after_his_midnight_in_a_zone_ahead_of_u
     assert len(family(s)) == 15
     get(s, "School Mint", "Mint day Jan 27.", item("Mint day", "2027-01-27"))
     assert len(family(s)) == 15 and any("more than I add" in t for t, _ in told(s))
+
+
+def test_apply_from_a_device_taken_off_his_site_since_puts_nothing_on_family_and_its_card_comes_back(s):
+    get(s, "Oak School news", "Art show Nov 9. Play Nov 10.", item("Art show", "2026-11-09"), item("Play", "2026-11-10"),
+        frm="m.reed@oak.example")
+    only_a_card(s)
+    took, choose = s.md.on_choice, lambda kind, target: (took(kind, target), s.ledger.db.execute(
+        "UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE kind=? AND target=?",
+        (s.ledger.now().isoformat(), 2 ** 52 + 5, kind, target)))[0]
+    s.md.on_choice = choose                     # the tap came from his site, from a device nothing is known of any more
+    tap(s, "Apply")
+    assert family(s) == []
+    [(text, buttons)] = told(s)                 # one card for both, told once
+    assert site_guard.BACK in text and "Art show" in text and "Play" in text and buttons == ["Apply", "Leave it"]
+    s.md.on_choice = lambda kind, target: (took(kind, target), s.ledger.db.execute(
+        "UPDATE choices SET consumed_at=?, consumed_update_id=7 WHERE kind=? AND target=? AND consumed_at IS NULL",
+        (s.ledger.now().isoformat(), kind, target)))[0]
+    tap(s, "Apply")                             # his tap in Discord
+    assert len(family(s)) == 2 and any("now on Family" in text for text, _ in told(s))
+
+
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_school_date_whose_answer_was_lost_is_read_before_it_is_asked_again(s, monkeypatch, landed):
+    """Two dates from one Apply; the first was sent and its answer lost, then the device was taken off."""
+    get(s, "Oak School news", "Art show Nov 9. Play Nov 10.", item("Art show", "2026-11-09"), item("Play", "2026-11-10"),
+        frm="m.reed@oak.example")
+    only_a_card(s)
+    client, fate = s.md.family, {"lost": True, "sent": []}
+    put, fetch = client.put_new, client.fetch
+
+    def put_new(href, ics):
+        fate["sent"].append(href)
+        if landed:
+            put(href, ics)
+        fate["down"] = True
+        monkeypatch.setattr(site_guard, "why_button", lambda *a: site_guard.REMOVED)
+        return caldav.Outcome("unknown", "")
+    monkeypatch.setattr(client, "put_new", put_new)
+    monkeypatch.setattr(client, "fetch", lambda href: (caldav.Outcome("unknown", ""), "")
+                        if fate.get("down") and href in fate["sent"] else fetch(href))
+    tap(s, "Apply")
+    tick(s, minutes=2)
+    assert len(fate["sent"]) == 1                                      # the other one was never sent
+    first = told(s)
+    assert any(site_guard.BACK in t and ("Art show" in t) != ("Play" in t) for t, _ in first)   # only the one not sent
+    fate["down"] = False
+    tick(s, minutes=4)
+    tick(s, minutes=6)
+    assert len(family(s)) == (1 if landed else 0) and len(fate["sent"]) == 1
+    now = told(s)
+    if landed:
+        assert any("now on Family" in t and "Undo" in b for t, b in now)
+    else:                                                              # not there: one card for both
+        assert any(site_guard.BACK in t and "Art show" in t and "Play" in t for t, _ in now)
+
+
+def test_a_tap_on_a_card_that_doesnt_name_a_school_date_never_puts_it_on_family(s, monkeypatch):
+    """One Apply on a device for two dates: the first's answer is lost and the device taken off, so the second is asked
+    alone. His Apply on that card in Discord is for the second only, also once the first reads as not there."""
+    get(s, "Oak School news", "Art show Nov 9. Play Nov 10.", item("Art show", "2026-11-09"), item("Play", "2026-11-10"),
+        frm="m.reed@oak.example")
+    only_a_card(s)
+    client, fate, why = s.md.family, {"down": False, "sent": []}, site_guard.why_button
+    put, fetch = client.put_new, client.fetch
+
+    def put_new(href, ics):
+        fate["sent"].append(href)
+        if len(fate["sent"]) > 1:
+            return put(href, ics)
+        fate["down"] = True
+        monkeypatch.setattr(site_guard, "why_button", lambda *a: site_guard.REMOVED)
+        return caldav.Outcome("unknown", "")
+    monkeypatch.setattr(client, "put_new", put_new)
+    monkeypatch.setattr(client, "fetch", lambda href: (caldav.Outcome("unknown", ""), "")
+                        if fate["down"] and href == fate["sent"][0] else fetch(href))
+    tap(s, "Apply")
+    tick(s, minutes=2)
+    [again] = [t for t, b in told(s) if "Apply" in b]
+    second = "Play" if "Play" in again else "Art show"
+    first = {"Play": "Art show", "Art show": "Play"}[second]
+    assert first not in again and family(s) == []
+    monkeypatch.setattr(site_guard, "why_button", why)                 # this tap is in Discord, as tap() keeps it
+    tap(s, "Apply")
+    fate["down"] = False                                               # only now the first reads as not there
+    now, last = told(s), s.last
+    for n in (4, 6, 8):
+        tick(s, minutes=n)
+        now, last = now + told(s), last + s.last
+    assert len(family(s)) == 1 and second in family(s)[0] and len(fate["sent"]) == 2
+    [asked] = [t for t, b in now if "Apply" in b]
+    assert first in asked and second not in asked
+    assert [b for t, b in now if "now on Family" in t and second in t and first not in t]
+    s.last = last
+    tap(s, "Apply")
+    assert len(family(s)) == 2                                         # named on its own card, it goes on his tap

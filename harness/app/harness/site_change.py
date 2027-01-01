@@ -34,7 +34,7 @@ from collections import Counter
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 
-from . import approvals, choices, commands, effects, handover, render
+from . import approvals, choices, commands, effects, handover, render, site_guard
 from .site_days import _line
 from .site_taps import Offer, Tap, Word, digest
 
@@ -889,6 +889,8 @@ class Change:
             return Word("sending")
         if tap.answer == "not":
             return ""
+        if tap.answer == "do":
+            site_guard.mark(self.ledger, a["id"], tap, self._press_id(tap), db)
         changes, kept = _kept(self.ledger, a)
         return self.line + _named(self._says, changes, kept.get("bound") or [])
 
@@ -912,8 +914,12 @@ class Change:
                 return Word("refused", f"That tap wasn't taken: {why}. {self.open_still}")
             if a is None or a["message_id"] is None:
                 return Word("nothing", self.gone)
+            paused = site_guard.over(self.ledger, tap.device, tap.label) if tap.answer == "do" else ""      # never an Undo
+            if paused:
+                return Word("refused", paused)
             got, said = self.press({"id": str(self._press_id(tap)), "token": "", "app": handover.SITE_APP,
-                                    "custom_id": self._button(tap), "message_id": str(a["message_id"])})
+                                    "custom_id": self._button(tap), "message_id": str(a["message_id"]),
+                                    "by": tap.device})
         finally:
             self._acting.discard(tap.nonce)
             self._give_back(tap)

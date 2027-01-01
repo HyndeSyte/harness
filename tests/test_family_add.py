@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from harness import caldav, choices, commands, daily, effects, family_add, prompts, render, schema
+from harness import caldav, choices, commands, daily, effects, family_add, prompts, render, schema, site_guard
 from harness.config import Config
 from fakes import receive, own, TestController as Controller
 from harness.family_add import FamilyAdd
@@ -884,6 +884,42 @@ def test_undo_with_a_lost_answer_is_read_and_said_undone(on):
     _, text, buttons, _ = on.last()
     assert text == "<b>Undone.</b> That event is off the Family calendar." and buttons is None
     assert on.icloud.methods().count("DELETE") == 1 and not on.icloud.family()
+
+
+@pytest.mark.parametrize("when", ["before it", "after a delete whose answer was lost"])
+def test_an_undo_sends_nothing_more_once_its_device_is_removed_and_is_offered_again(on, when):
+    """Nobody tapped on a device kept here under that id, as after he removed it."""
+    card = on.add_one()
+    asked, on.ledger.pressing = on.fa.on_choice, None
+
+    def on_site(*a, **kw):
+        on.ledger.pressing = "ab" * 8
+        try:
+            return asked(*a, **kw)
+        finally:
+            on.ledger.pressing = None
+    on.fa.on_choice = on_site
+    if when != "before it":
+        gone, site_guard.undo_gone = site_guard.undo_gone, lambda *a: ""
+        on.icloud.force_status = 500               # not deleted, and the answer says nothing
+        try:
+            on.press(card, "Undo")
+        finally:
+            site_guard.undo_gone = gone
+    else:
+        on.press(card, "Undo")
+    on.advance(minutes=1)
+    on.tick()
+    sent = on.icloud.methods().count("DELETE")
+    assert sent == (0 if when == "before it" else 1) and len(on.icloud.family()) == 1
+    _, text, buttons, _ = card = on.last()
+    assert "Not undone:" in text and "a device that may not change your calendar any more" in text and buttons
+    on.advance(minutes=5)
+    on.tick()
+    assert on.last() == card and on.icloud.methods().count("DELETE") == sent       # said once
+    on.fa.on_choice = asked
+    on.press(card, "Undo")                         # asked for again where he reads it
+    assert not on.icloud.family() and "Undone" in on.texts()[-1]
 
 
 def test_undo_whose_delete_never_landed_deletes_once_more(on):
@@ -3022,3 +3058,11 @@ def test_a_stopped_undo_says_only_that_it_wasnt_done(on):
     on.press(card, "Undo")
     assert on.texts()[-1] == ("I'm stopped, so I didn't undo that. It comes back as its own card after you "
                               "turn me back on.")
+
+
+def test_an_approve_from_a_device_taken_off_his_site_since_adds_nothing_and_says_so(on, monkeypatch):
+    on.ask()
+    monkeypatch.setattr(site_guard, "_by", lambda ledger, proposal: site_guard.NOBODY)
+    on.press(on.last(), "Approve")
+    assert on.icloud.log == [] and not on.icloud.family()
+    assert on.texts()[-1] == f"Nothing changed, because {site_guard.REMOVED}."

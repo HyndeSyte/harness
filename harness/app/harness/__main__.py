@@ -207,6 +207,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                             calendar_change=CalendarChange(
                                 ledger, client, google,
                                 enabled=lambda: changes_from_options(data_dir),
+                                from_site=lambda: changes_from_options(data_dir, "calendar_changes_from_site"),
                                 address=family_gmail._address, tz=base.timezone),
                             mail_dates=MailDates(
                                 ledger, google, executor, address=family_gmail._address,

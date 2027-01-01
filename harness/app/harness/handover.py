@@ -88,6 +88,8 @@ def site_press_problem(press: dict) -> str:
     except ValueError:
         uid = None
     in_range = uid is not None and SITE_ID_MIN <= uid < SITE_ID_MAX
+    if press.get("device") and press.get("app") != SITE_APP:
+        return "Not taken: only a press from the site names a device."
     if press.get("app") == SITE_APP:
         if press.get("token"):
             return "Not taken: a press from the site carries no token."
@@ -238,6 +240,7 @@ class Handover:
     journaled: bool = False              # /press: written to the tap journal (fourteenth round)
     told: bool = False                   # /press: he was told once that it waits (fourteenth round)
     intent: bool = False                 # /press: its execution intent is in the journal (seventeenth round)
+    again: bool = False                  # /press: taken before, and cut off or failed then (site_guard.Guard.press)
     # Cain 0.28.0 review round 2: a site press whose reply went before its outcome (202 after PRESS_WAIT_S) is "late";
     # once it finishes, its result goes to the link by itself (on_late, Inbox.site_late), so the link settles that
     # answer from what happened instead of guessing.
@@ -458,6 +461,11 @@ def side_keeps(data: dict) -> bool:
                 or data.get("lost_all"))
 
 
+def _kept(press: dict) -> dict:
+    """A tap as the journal keeps it: each field as text, but the device whole, so a replay knows whose it was."""
+    return {k: v if k == "device" and isinstance(v, dict) else str(v) for k, v in press.items()}
+
+
 def _row_key(r: dict, key: Callable[[dict], str]) -> str:
     """The tap a journal line belongs to."""
     if isinstance(r.get("press"), dict):
@@ -472,7 +480,7 @@ class Inbox:
     def __init__(self, token_fn: Callable[[], str], wake: threading.Event | None = None, *, journal: str,
                  staged: Callable[[], bool] | None = None,
                  answer: Callable[[str, str], None] | None = None, refusing: str = "",
-                 site_result: Callable[[str, str], None] | None = None,
+                 site_result: Callable[[str, str, str], None] | None = None,
                  _journal_less: bool = False):
         # Sixteenth round: the tap journal is a required argument. Only the no-ledger degraded start (which refuses
         # every tap at once and queues nothing) and tests (Inbox.for_tests) may go without one.
@@ -493,6 +501,8 @@ class Inbox:
         # Cain 0.28.0 review round 2: a late site press's result to the link, (callback, press) (the link's /answer
         # with "press"); see site_late.
         self.site_result = site_result
+        self.tapped: Callable[[dict], None] | None = None   # hears of a tap as it comes in (site_guard.Guard.tapped)
+        self.untapped: Callable[[dict], None] | None = None   # and of one that wasn't queued after all
         # Fifteenth round: the no-ledger degraded start: every tap is refused at once with DEGRADED_TAP, and he
         # hears it through the link's answer route; never queued.
         self.refusing = refusing
@@ -543,7 +553,14 @@ class Inbox:
         return bool(token) and bool(presented) and hmac.compare_digest(key_for(token), presented)
 
     def submit(self, h: Handover) -> None:
-        self.queue.put(h)
+        try:
+            if h.kind == "press" and self.tapped is not None:
+                self.tapped(h.press)               # a Remove holds from here
+            self.queue.put(h)
+        except BaseException:
+            if h.kind == "press" and self.untapped is not None:
+                self.untapped(h.press)             # no one will take it, so it holds nothing
+            raise
         if self.wake is not None:
             self.wake.set()
 
@@ -581,7 +598,8 @@ class Inbox:
     def key(press: dict) -> str:
         return f"{str((press or {}).get('id', ''))}|{str((press or {}).get('custom_id', ''))}"
 
-    def _journal_lines(self) -> list[dict]:
+    def _journal_lines(self, fail: bool = False) -> list[dict]:
+        """One that can't be read, or not to its end, reads as empty, or with `fail` raises."""
         rows = []
         try:
             with open(self.journal, encoding="utf-8", errors="replace") as f:
@@ -599,6 +617,8 @@ class Inbox:
             return []
         except OSError:
             log.error("the tap journal couldn't be read")
+            if fail:
+                raise
             return []
         return self._unstruck(rows, self._side_tombstones()[0])
 
@@ -778,7 +798,7 @@ class Inbox:
         written whole: fifteenth round, a tap that wasn't is refused, never queued."""
         if not self.journal:
             return False
-        if not self._append({"press": {k: str(v) for k, v in h.press.items()}, "at": time.time()}):
+        if not self._append({"press": _kept(h.press), "at": time.time()}):
             return False
         h.journaled = True
         return True
@@ -981,7 +1001,7 @@ class Inbox:
             self._consumed(upto)
         return True
 
-    def journaled(self) -> list[dict]:
+    def journaled(self, fail: bool = False) -> list[dict]:
         """The taps written down and not yet struck off, oldest first, each {"press", "at", "intent", "op",
         "committed", "outcome", "note", "delivered", "state"}. state: "committed" (its outcome, done, is recorded),
         "refused" or "found" (a terminal outcome other than done), "unknown" (an intent and no outcome: it may or may
@@ -989,12 +1009,12 @@ class Inbox:
         if not self.journal:
             return []
         with self._lock:
-            rows = self._journal_lines()
+            rows = self._journal_lines(fail)
         taps: dict[str, dict] = {}
         for r in rows:
             if isinstance(r.get("press"), dict):
                 k = self.key(r["press"])
-                taps.setdefault(k, {"press": {a: str(b) for a, b in r["press"].items()}, "at": r.get("at"),
+                taps.setdefault(k, {"press": _kept(r["press"]), "at": r.get("at"),
                                     "intent": False, "op": {}, "committed": False, "outcome": "", "note": "",
                                     "delivered": False, "checks": 0, "next_check": None, "told_check": False,
                                     "hold_checks": 0, "last_kind": "", "last_seen": "", "error_checks": 0,
@@ -1141,7 +1161,7 @@ class Inbox:
         if self.site_result is None:
             log.info("a late site press's result has nowhere to go; the link's own wait stands")
             return
-        self.site_result(f"{SITE_APP}:{h.press.get('id', '')}", press)
+        self.site_result(f"{SITE_APP}:{h.press.get('id', '')}", press, str(r.get("said") or ""))
 
     def take(self) -> list[Handover]:
         with self._lock:
@@ -1224,7 +1244,8 @@ def _handler(inbox: Inbox, wait_s: float):
                          change=_change(body.get("change")) if self.path == "/handover" else {},
                          undo=_undo_ref(body.get("undo")) if self.path == "/handover" else "",
                          press={k: str(body.get(k, "")) for k in
-                                ("id", "token", "app", "custom_id", "message_id")})
+                                ("id", "token", "app", "custom_id", "message_id")} | (
+                             {"device": body["device"]} if isinstance(body.get("device"), dict) else {}))
             if h.kind == "press":
                 return self._press(h)
             inbox.submit(h)

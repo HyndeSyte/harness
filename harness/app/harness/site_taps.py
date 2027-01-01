@@ -51,6 +51,7 @@ NO_THING = "That tap wasn't taken: what your page showed isn't what is there now
 NOT_ADDED = "That tap wasn't taken: this device isn't added to your site now."
 NOT_CLEARED = ("That tap wasn't taken: this device needs your thumbs up first. The message in your Discord DM that shows "
                "this device's ID asks for it.")
+REMOVED = "That tap wasn't taken: you removed this device in Discord. My message there says how to have it back."
 NOT_ASKED = ("That tap wasn't taken: this device needs your thumbs up first, on a message in your Discord DM that can't be "
              "sent yet. The first tap on this device in {wait} or later brings that message.")
 TOO_OLD = ("That tap may have been taken: it is more than two days old, and what became of it isn't kept any more. Your "
@@ -220,7 +221,9 @@ class Taps:
             devices.removed(tap.device)
             return self._no(tap, copy, Word("refused", NOT_ADDED))
         try:
-            if not devices.cleared(tap):
+            if devices.is_off(tap.device):
+                return self._no(tap, copy, Word("refused", REMOVED))
+            if not devices.cleared(tap, self._changes(tap)):
                 wait = devices.no_ask(tap)
                 return self._no(tap, copy, Word("refused", NOT_CLEARED if wait is None else NOT_ASKED.format(wait=_in(wait))))
         except DiscordError as e:
@@ -314,6 +317,10 @@ class Taps:
         del self._asked[name]
         return got
 
+    def _changes(self, tap: Tap) -> bool:
+        """Whether his thumbs up has to name changes to his calendar: always, unless the kind says it makes none."""
+        return not getattr(self.kinds.get(tap.kind), "only_answers", False)
+
     def _stands(self, tap: Tap, copy: str, proof_of: Callable[[str], dict | None]) -> str:
         unsure = "I couldn't check that the device it came from is still added to your site"
         try:
@@ -324,7 +331,7 @@ class Taps:
             devices = self.devices()
             if proof.get("added") is not True:
                 devices.removed(tap.device)
-            elif devices.stands(tap.device, tap.key):
+            elif devices.stands(tap.device, tap.key, self._changes(tap)):
                 return ""
             return "the device it came from no longer counts"
         except LinkError:
@@ -332,9 +339,9 @@ class Taps:
         except DiscordError:
             return "I couldn't read your thumbs up for that device in Discord"
 
-    def tell(self, send: Callable[[str], object]) -> None:
+    def tell(self, send: Callable[..., object], button: Callable[[str], object] | None = None) -> None:
         """Each turn: this App's own lines, once their taps are settled, each kept until Discord took it. `late` hears
-        whether any has waited LATE."""
+        whether any has waited LATE. `button`: what goes under the line of this device (site_guard.Guard.button)."""
         wrote, now, left = self._wrote, self.ledger.now(), []
         if wrote == self._read or now < self._next:
             return
@@ -348,7 +355,7 @@ class Taps:
                     continue                                 # settled just now with nothing done: its line went with that
                 if (had is None or had.word in SAID) and now >= self._next:
                     if key not in self._sent:
-                        send(kept["text"])
+                        send(kept["text"], *([button(key.split(":")[1])] if button else []))
                         self._sent.add(key)
                     with self.ledger.tx() as db:
                         db.execute("DELETE FROM meta WHERE key=?", (key,))

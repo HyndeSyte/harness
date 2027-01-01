@@ -28,6 +28,7 @@ import hmac
 import http.client
 import json
 import logging
+import re
 import threading
 import time
 from typing import Callable
@@ -44,6 +45,11 @@ SIG_HEADER = "x-harness-sig"
 # the socket timeout). Well inside the outbox's in-flight lease (outbox.LEASE_S), so a send is never still running
 # when its line is taken back and sent again.
 SEND_DEADLINE_S = 60
+
+
+def device_id(given) -> str:
+    """A device's ID as his site and this App write it, or "" for anything else."""
+    return given if isinstance(given, str) and re.fullmatch("[0-9a-f]{16}", given) else ""
 
 
 def key_for(token: str) -> str:
@@ -187,9 +193,11 @@ class CainLink:
         """His days ahead (site_days.py), for the link to seal for his devices. A link from before that refuses it."""
         self._call("POST", "/calendar", days, deadline=SEND_DEADLINE_S)
 
-    def answer(self, callback: str, text: str, press: str | None = None) -> None:
-        """`press` (Cain 0.28.0 review round 2): a site press's own result, for an answer whose reply went first."""
-        self._call("POST", "/answer", {"callback": callback, "text": text, **({"press": press} if press else {})})
+    def answer(self, callback: str, text: str, press: str | None = None, said: str = "") -> None:
+        """`press` (Cain 0.28.0 review round 2): a site press's own result, for an answer whose reply went first, and the
+        sentence about it (`said`): its code is never shown as words."""
+        self._call("POST", "/answer", {"callback": callback, "text": text, **({"press": press} if press else {}),
+                                       **({"said": said} if said else {})})
 
     def card_of(self, message_id: str) -> int | None:
         try:
@@ -207,6 +215,10 @@ class CainLink:
             if e.code == 404:
                 return None
             raise
+
+    def site_from(self, message_id: str) -> str | None:
+        """The device the words behind this copy were typed on, or None when the link can't tell."""
+        return device_id(self._call("GET", f"/site-from?m={quote(str(message_id))}").get("device")) or None
 
     def status(self, timeout: float | None = None) -> dict | None:
         """Cain's link's own answer to /health, or None when it doesn't answer. Sent with

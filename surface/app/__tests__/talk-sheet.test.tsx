@@ -218,6 +218,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     live({ store: store(d) }, boardOf({ devices: added(d), talk: await confirmedTalk(d, [asks]) }));
     await flush();
     await open();
+    await opened();
     const id = `talk-line-${asks.id}-offer`;
     expect(offer.strings.map((_, i) => text(`${id}-line-${i}`))).toEqual(offer.strings);
     expect([text(`${id}-do`), text(`${id}-not`)]).toEqual(["Do it", "Not now"]);
@@ -243,6 +244,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     const first = live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await confirmedTalk(d, [asks]) }));
     await flush();
     await open();
+    await opened();
     const id = `talk-line-${asks.id}-offer`;
     const hit = (word: string) => screen.getByTestId(`${id}-${word}`).click();   // the raw click: nothing renders between two
     await act(async () => { hit("do"); hit("do"); hit("not"); });
@@ -258,6 +260,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     const again = live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await confirmedTalk(d, [asks]) }));
     await flush();
     await open();
+    await opened();
     expect([disabled(`${id}-do`), disabled(`${id}-not`)]).toEqual([true, true]);
     // Home has his tap but hasn't said what came of it: still off. Once it has (and the card is still open): on again.
     const mine = entry("you", "Do it", taps[0].message.nonce);
@@ -291,6 +294,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
       live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await confirmedTalk(d, [asks]), answers: refused ? [{ nonce, state: "refused", why: "Not applied" }] : [] }));
       await flush();
       await open();
+      await opened();
       const id = `talk-line-${asks.id}-offer`;
       const state = screen.queryByTestId(`${id}-state`)?.textContent ?? null;
       expect([name, disabled(`${id}-do`), disabled(`${id}-not`), state, !!screen.queryByTestId(`${id}-again`)])
@@ -406,6 +410,29 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(await openMessage(inbox.privateKey, env.message)).toEqual({ about: "Bike tune-up", text: "Lost one" });
     expect(text(`talk-sent-${lost}-status`)).toBe("Sent. On its way to Cain.");
     expect(outbox(ls)[lost]).toMatchObject({ nonce: lost, text: "Lost one", state: "sent" });
+  });
+
+  test("while the lock is shut a card he can answer shows nothing of the event, and neither does his tap on it; a tap that raced the shutting sends nothing", async () => {
+    const d = await storedDevice();
+    const offer = { kind: "change", id: "n0nce-1", strings: ["Change your calendar? Add Dentist", "Answers: Do it / Not now"], answers: { do: "Do it", not: "Not now" } };
+    const asks = { ...entry("cain", offer.strings[0]), offer };
+    live({ store: store(d) }, boardOf({ devices: added(d), talk: await confirmedTalk(d, [asks]) }));
+    await flush();
+    await open();
+    const id = `talk-line-${asks.id}-offer`;
+    const dark = () => [document.documentElement.outerHTML.includes("Dentist"), !!screen.queryByTestId(id), !!screen.queryByTestId("locked-sums")];
+    expect(dark()).toEqual([false, false, true]);
+    await opened();
+    expect(dark()).toEqual([true, true, false]);
+    await act(async () => { const it = screen.getByTestId(`${id}-do`); shut(); it.click(); });
+    await flush();
+    expect([dark(), bodies().filter((b) => b.kind === "message").length]).toEqual([[false, false, true], 0]);
+    await opened();
+    fireEvent.click(screen.getByTestId(`${id}-do`));
+    await flush();
+    expect(bodies().filter((b) => b.kind === "message").length).toBe(1);
+    await act(async () => shut());
+    expect([dark(), document.documentElement.outerHTML.includes("Do it")]).toEqual([[false, false, true], false]);
   });
 
   test("while the lock is shut a line is told only when it is about nothing, or about an item that is open", async () => {

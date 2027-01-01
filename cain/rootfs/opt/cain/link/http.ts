@@ -17,7 +17,7 @@ export interface RouteDeps {
   tz?: string;
   shipPass?: (body: any) => Promise<PassAnswer>; // (0.19.0) the hook's one Ship run per token (ship-pass.ts; async since Keeper 0.1.5: the claim)
   // (0.28.0 review round 2) the devices that may answer from his site, and "forget my iPad" (site.ts list, find)
-  site?: { list: () => { id: string; label: string; tag?: string }[]; find: (who: unknown) => { status: string; said: string; device?: { id: string; label: string; tag?: string }; devices?: { id: string; label: string; tag?: string }[] }; proof?: (id: string) => unknown };
+  site?: { list: () => { id: string; label: string; tag?: string }[]; find: (who: unknown) => { status: string; said: string; device?: { id: string; label: string; tag?: string }; devices?: { id: string; label: string; tag?: string }[] }; proof?: (id: string) => unknown; from?: (id: string) => string | null };
 }
 
 // One request, from a caller already proven: refused unless the route is the caller's.
@@ -32,6 +32,8 @@ export function linkRoutes(d: RouteDeps) {
       const p = d.site?.proof?.(url.searchParams.get("m") ?? "") ?? null;
       return p ? json(p) : json({ status: "not found" }, 404);
     }
+    // Which device his words behind that copy were typed on (site.ts from).
+    if (req.method === "GET" && url.pathname === "/site-from") return json({ device: d.site?.from?.(url.searchParams.get("m") ?? "") ?? null });
     if (req.method !== "POST") return json({ status: "not found" }, 404);
     if (raw.length > 16384) return json({ status: "too large" }, 413);
     let b: any = {};
@@ -40,7 +42,7 @@ export function linkRoutes(d: RouteDeps) {
       switch (url.pathname) {
         case "/card": return json({ id: await link.addCard({ text: String(b.text ?? ""), rows: b.rows ?? [], kind: b.kind, expires: b.expires, after: b.after, req: reqId, role: b.role, ordinary: b.ordinary, site: b.site }) });
         case "/buttons": await link.editButtons(Number(b.card), b.rows ?? [], b.role, b.ordinary); return json({ status: "ok" });
-        case "/answer": await link.followup(String(b.callback ?? ""), String(b.text ?? ""), typeof b.press === "string" ? b.press.slice(0, 200) : undefined); return json({ status: "ok" });
+        case "/answer": await link.followup(String(b.callback ?? ""), String(b.text ?? ""), typeof b.press === "string" ? b.press.slice(0, 200) : undefined, b.said); return json({ status: "ok" });
         case "/relay": { const t = String(b.text ?? "").trim(); if (t) link.relayLine(t); return json({ status: "ok" }); }
         case "/show": return json(await link.showCard(Number(b.id), { item: b.item, question: b.question, replyTo: b.reply_to }));
         case "/ask": return json(await link.ask({ text: String(b.text ?? ""), options: list(b.options),

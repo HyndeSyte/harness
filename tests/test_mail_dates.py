@@ -4,12 +4,13 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from harness import choices, google_cal
+from harness import choices, google_cal, render, site_guard
 from harness.engines import EngineResult
-from harness.mail_dates import (MAX_TO_ENGINE, MailDates, Message, clean, parse_items, picked,
+from harness.ledger import iso
+from harness.mail_dates import (MAX_TO_ENGINE, WAITS, MailDates, Message, clean, parse_items, picked,
                                 text_of, title, Found)
 from fake_caldav import no_network  # noqa: F401  (autouse)
-from fakes import own, SyncExecutor
+from fakes import own, SyncExecutor, used
 from test_family_add import on, rig  # noqa: F401
 from test_family_copy import GMAIL, TZ
 from test_family_gmail import g  # noqa: F401
@@ -113,7 +114,7 @@ def apply_move(g):
     assert [label for row in sent[2] for label, _ in row] == ["Apply", "Leave it"]
     data = next(d for row in sent[2] for lab, d in row if lab == "Apply")
     c = g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (choices.parse(data),)).fetchone()
-    assert g.md.on_choice(c["kind"], c["target"]).startswith("Moving ")
+    assert g.md.on_choice(*used(g.ledger, c["kind"], c["target"])).startswith("Moving ")
     g.md.run(paused=False)
 
 
@@ -215,6 +216,64 @@ def test_a_date_lands_free_all_day_with_no_reminder_and_one_undo(g):
     assert g.md.on_choice(kind, batch).startswith("Taking those off")
     g.md.run(paused=False)
     assert g.google.live() == {}
+
+
+def test_an_undo_takes_nothing_off_once_its_device_is_removed_and_is_offered_again(g):
+    """Nobody tapped on a device kept here under that id, as after he removed it."""
+    def tap():
+        g.c.outbox.flush()
+        nonce = choices.parse(g.bot.sent[-1][2][0][0][1])
+        row = g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (nonce,)).fetchone()
+        assert g.md.on_choice(*row).startswith("Taking those off")
+    rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
+    read(g)
+    g.ledger.pressing = "ab" * 8
+    tap()
+    g.ledger.pressing, chat, g.md.chat_id = None, g.md.chat_id, None
+    g.md.run(paused=False)
+    g.c.outbox.flush()
+    n = len(g.bot.sent)
+    assert len(g.google.live()) == 1               # no chat to say it in: kept, and it waits
+    g.md.chat_id = chat
+    for _ in range(3):
+        g.md.run(paused=False)
+        g.c.outbox.flush()
+    [said] = g.bot.sent[n:]
+    assert "Not undone:" in said[1] and "Amazon return: PC parts" in said[1] and len(g.google.live()) == 1
+    tap()
+    g.md.run(paused=False)
+    assert g.google.live() == {}
+
+
+def test_a_removal_landing_midway_in_an_undo_stops_what_is_left_and_both_are_said(g, monkeypatch):
+    rig_mail(g, [msg(1, "Your order of PC parts"), msg(2, "Your electric bill")], {
+        "Your order of PC parts": RETURN, "Your electric bill": [dict(RETURN[0], what="Electric bill due", date="2026-11-27")]})
+    read(g)
+    assert len(g.google.live()) == 2
+    g.c.outbox.flush()
+    nonce = choices.parse(g.bot.sent[-1][2][0][0][1])
+    g.ledger.pressing = "ab" * 8
+    g.md.on_choice(*g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (nonce,)).fetchone())
+    g.ledger.pressing = None
+    off, real = [], g.md.google.remove_note
+    monkeypatch.setattr(site_guard, "undo_gone",
+                        lambda ledger, what: site_guard.REMOVED if off else "")
+
+    def takes_one_off(*a, **k):                        # and his Remove of that device lands right after it
+        off.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(g.md.google, "remove_note", takes_one_off)
+    n = len(g.bot.sent)
+    for _ in range(3):
+        g.md.run(paused=False)
+        g.c.outbox.flush()
+    assert len(off) == 1 and len(g.google.live()) == 1
+    [said] = g.bot.sent[n:]
+    stands, _, went = said[1].partition("Taken off:")
+    assert said[1].startswith("<b>Partly undone:</b>") and {"PC parts" in stands, "lectric" in stands} == {True, False}
+    assert ("PC parts" in went, "lectric" in went) == ("lectric" in stands, "PC parts" in stands)
+    [left] = g.google.live().values()
+    assert ("lectric" in left["summary"]) == ("lectric" in stands)
 
 
 def test_what_lands_is_told_only_once_a_read_finds_it(g, monkeypatch):
@@ -1084,7 +1143,7 @@ def _choice(g, label):
     """The nonce behind a button on the last card, as his tap would bring it."""
     sent = g.bot.sent[-1]
     data = next(d for row in sent[2] for lab, d in row if lab == label)
-    return g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?",
+    return g.ledger.db.execute("SELECT kind, target, nonce FROM choices WHERE nonce=?",
                                (choices.parse(data),)).fetchone()
 
 
@@ -1092,7 +1151,7 @@ def test_a_date_from_school_mail_never_lands_on_gmail_and_its_card_names_family(
     rig_mail(g, [msg(1, "Field trip permission slip", sender="Oak Elementary <office@oak.example>")],
              {"Field trip permission slip": FIELD_TRIP})
     handed = []
-    g.md.to_family = lambda title_, day, start: handed.append((title_, day, start)) or True
+    g.md.to_family = lambda title_, day, start, *_: handed.append((title_, day, start)) or True
     read(g)
     g.md.run(paused=False)
     assert g.google.live() == {}
@@ -1101,8 +1160,8 @@ def test_a_date_from_school_mail_never_lands_on_gmail_and_its_card_names_family(
     assert text.startswith("<b>From your mail, for the Family calendar:</b>") and "not your Gmail" in text
     assert "Due: Field trip form" in text and _buttons(g.bot.sent[-1]) == ["Apply", "Leave it"]
     c = _choice(g, "Apply")
-    assert g.md.on_choice(c["kind"], c["target"]) == ("Putting Due: Field trip form, Fri Nov 20 on "
-                                                      "the Family calendar now.")
+    assert g.md.on_choice(*used(g.ledger, c["kind"], c["target"])) == ("Putting Due: Field trip form, Fri Nov 20 on "
+        "the Family calendar now.")
     g.md.run(paused=False)
     assert handed == [("Due: Field trip form", date(2026, 11, 20), None)] and g.google.live() == {}
     assert g.md.on_choice(c["kind"], c["target"]) == "That one's already settled."
@@ -1214,7 +1273,7 @@ def _asked_move(g, monkeypatch):
     g.c.outbox.flush()
     data = next(d for r in g.bot.sent[-1][2] for lab, d in r if lab == "Apply")
     c = g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (choices.parse(data),)).fetchone()
-    assert g.md.on_choice(c["kind"], c["target"]).startswith("Moving ")
+    assert g.md.on_choice(*used(g.ledger, c["kind"], c["target"])).startswith("Moving ")
     return notes, row["key"], day
 
 
@@ -1256,3 +1315,181 @@ def test_the_mail_connection_checks_gmails_certificate_and_name(monkeypatch):
     assert mail_dates.Mailbox("someone@example.org", "x").connect() == "the session"
     ctx = seen["ssl_context"]
     assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname is True
+
+
+# -- a tap on his site from a device that was taken off since --------------------------------------------------------
+
+def _from_the_site(g, kind):
+    """That tap came from his site, from a device nothing is known of any more (site_guard.why_button)."""
+    g.ledger.db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE kind=?",
+                        (iso(g.ledger.now()), 2 ** 52 + 5, kind))
+
+
+def test_an_apply_for_family_from_a_device_taken_off_since_adds_nothing_and_its_card_comes_back(g):
+    rig_mail(g, [msg(1, "Field trip permission slip", sender="Oak Elementary <office@oak.example>")],
+             {"Field trip permission slip": FIELD_TRIP})
+    handed = []
+    g.md.to_family = lambda title_, day, start, *_: handed.append(title_) or True
+    read(g)
+    g.md.run(paused=False)
+    g.c.outbox.flush()
+    c = _choice(g, "Apply")
+    g.md.on_choice(c["kind"], c["target"])
+    _from_the_site(g, c["kind"])
+    g.md.run(paused=False)
+    g.md.run(paused=False)
+    g.c.outbox.flush()
+    assert handed == [] and g.google.live() == {}
+    assert sum(site_guard.BACK in m[1] for m in g.bot.sent) == 1 and g.bot.sent[-1][1].endswith(site_guard.BACK)
+    c = _choice(g, "Apply")                                            # his tap on it in Discord
+    g.ledger.db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=7 WHERE nonce=?",
+                        (iso(g.ledger.now()), c["nonce"]))
+    g.md.on_choice(c["kind"], c["target"])
+    g.md.run(paused=False)
+    assert handed == ["Due: Field trip form"]
+
+
+def test_an_apply_to_move_from_a_device_taken_off_since_moves_nothing_and_its_card_comes_back(g, monkeypatch):
+    _, key, day = _asked_move(g, monkeypatch)
+    before = {uid: dict(e) for uid, e in g.google.events.items()}
+    _from_the_site(g, "mail_dates_move")
+    assert _move_now(g, key, day) is True
+    g.c.outbox.flush()
+    assert g.google.events == before
+    assert "a new date" in g.bot.sent[-1][1] and g.bot.sent[-1][1].endswith(site_guard.BACK)
+    c = _choice(g, "Apply")                                            # his tap on it in Discord
+    g.ledger.db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=7 WHERE nonce=?",
+                        (iso(g.ledger.now()), c["nonce"]))
+    assert g.md.on_choice(*used(g.ledger, c["kind"], c["target"])).startswith("Moving ")
+    assert _move_now(g, key, day) is True and g.google.events != before
+
+
+@pytest.mark.parametrize("no", [site_guard.REMOVED, site_guard.PAUSED])
+def test_an_apply_to_move_from_such_a_device_waits_unwritten_while_there_is_no_chat(g, monkeypatch, no):
+    _, key, day = _asked_move(g, monkeypatch)
+    before = {uid: dict(e) for uid, e in g.google.events.items()}
+    monkeypatch.setattr(site_guard, "why_button", lambda ledger, kind, target: no)
+    chat, g.md.chat_id = g.md.chat_id, None
+    assert _move_now(g, key, day) == WAITS
+    for _ in range(2):
+        g.md.run(paused=False)
+    assert g.google.events == before
+    assert g.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()[0] == "found"
+    g.md.chat_id = chat                                                # asked again once he can be told
+    assert _move_now(g, key, day) is True and g.google.events == before
+    g.c.outbox.flush()
+    assert g.bot.sent[-1][1].endswith(site_guard.BACK)
+
+
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_move_whose_answer_was_lost_is_read_before_he_is_asked_again(g, monkeypatch, landed):
+    notes, key, day = _asked_move(g, monkeypatch)
+    uid, real = notes["2026-11-13"], g.client.change
+
+    def lost(*a):
+        if landed:
+            real(*a)
+        return google_cal.Outcome("unknown", "")
+    monkeypatch.setattr(g.client, "change", lost)
+    assert _move_now(g, key, day) is None
+    _from_the_site(g, "mail_dates_move")
+    look = g.client.look
+    monkeypatch.setattr(g.client, "look", lambda *a: ("unknown", None))
+    assert _move_now(g, key, day) is None                              # can't be read: it waits
+    monkeypatch.setattr(g.client, "look", look)
+    assert _move_now(g, key, day) is True
+    row = g.ledger.db.execute("SELECT * FROM mail_dates WHERE event_id=?", (uid,)).fetchone()
+    g.c.outbox.flush()
+    asked = g.bot.sent[-1][1].endswith(site_guard.BACK)
+    assert (row["day"], row["told"], asked) == (("2026-11-20", "moved", False) if landed else ("2026-11-13", row["told"], True))
+    if landed:                                                         # with its Undo, as any move
+        g.md.on_choice("mail_dates_undo", row["batch"])
+        monkeypatch.setattr(g.client, "change", real)
+        g.md.run(paused=False)
+        assert uid not in g.google.live()
+
+
+@pytest.mark.parametrize("his", [{}, {"location": "12 Side Street"}, {"transparency": "opaque"}, {"description": "bring it"}])
+def test_an_event_he_moved_himself_after_a_lost_answer_is_his(g, monkeypatch, his):
+    """The move was sent and never landed; he then moved that event to the same day himself."""
+    notes, key, day = _asked_move(g, monkeypatch)
+    uid = notes["2026-11-13"]
+    monkeypatch.setattr(g.client, "change", lambda *a: google_cal.Outcome("unknown", ""))
+    assert _move_now(g, key, day) is None
+    _from_the_site(g, "mail_dates_move")
+    g.google.hand_edit(uid, **{"start": {"date": "2026-11-20"}, "end": {"date": "2026-11-21"}, **his})
+    edited, before = dict(g.google.events[uid]), dict(_by_event(g, uid))
+    assert _move_now(g, key, day) is True
+    g.c.outbox.flush()
+    said, now = g.bot.sent[-1], _by_event(g, uid)
+    if not his:                                               # just as the move would leave it: that is what it is taken for
+        assert now["told"] == "moved"
+        return
+    assert "changed on your calendar since the card, so I left it as it is now" in said[1] and not said[2]
+    assert (now["day"], now["shown"], now["busy"]) == (before["day"], before["shown"], before["busy"])
+    assert g.google.events[uid] == edited
+    assert g.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()[0] == "skipped"
+
+
+def _by_event(g, uid):
+    return g.ledger.db.execute("SELECT * FROM mail_dates WHERE event_id=?", (uid,)).fetchone()
+
+
+def _stopped_undos(g, *names, one=False):
+    """Dates from his mail, each told in its own message, or all in one, and every Undo tapped on a device he removed since."""
+    mail = {f"Your {n}": [dict(RETURN[0], what=f"{n} due", date=f"2026-11-{20 + i}")] for i, n in enumerate(names)}
+    rig_mail(g, [], mail)
+    for i, subject in enumerate(mail):
+        g.box.messages.append(msg(i + 1, subject))
+        if not one or i == len(mail) - 1:
+            read(g)
+            g.c.outbox.flush()
+    assert len(g.google.live()) == len(names)
+    g.ledger.pressing = "ab" * 8
+    for c in g.ledger.db.execute("SELECT kind, target FROM choices WHERE kind='mail_dates_undo'").fetchall():
+        g.md.on_choice(*c)
+    g.ledger.pressing = None
+    return len(g.bot.sent)
+
+
+def _undone(g, n):
+    for _ in range(3):
+        g.md.run(paused=False)
+        g.c.outbox.flush()
+    return g.bot.sent[n:]
+
+
+def test_two_undos_stopped_in_one_turn_each_have_a_message_and_a_button_of_their_own(g):
+    said = _undone(g, _stopped_undos(g, "Water bill", "Power bill"))
+    assert len(said) == 2 and all("Not undone:" in m[1] and m[2] for m in said)
+    assert sorted("water" in m[1].lower() for m in said) == [False, True] == sorted("power" in m[1].lower() for m in said)
+    nonce = choices.parse(next(m for m in said if "water" in m[1].lower())[2][0][0][1])
+    g.md.on_choice(*g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (nonce,)).fetchone())
+    g.md.run(paused=False)
+    [left] = g.google.live().values()
+    assert "power" in left["summary"].lower()
+
+
+def test_a_stopped_undo_is_said_only_once_all_of_its_dates_are_read(g, monkeypatch):
+    n = _stopped_undos(g, "Water bill", "Power bill", one=True)
+    look, dark = g.client.look, _by_event(g, next(iter(g.google.live())))["event_id"]
+    monkeypatch.setattr(g.client, "look", lambda address, uid: ("unknown", None) if uid == dark else look(address, uid))
+    assert _undone(g, n) == []
+    monkeypatch.setattr(g.client, "look", look)
+    [said] = _undone(g, n)
+    assert "water" in said[1].lower() and "power" in said[1].lower() and said[2][0][0][0] == "Undo these" and len(g.google.live()) == 2
+
+
+def test_a_stopped_undo_too_long_for_one_message_has_buttons_only_for_the_dates_each_shows(g, monkeypatch):
+    names = ("Water bill", "Power bill", "Phone bill", "Rent bill", "Heat bill")
+    n = _stopped_undos(g, *names, one=True)
+    monkeypatch.setattr(render, "fits_card", lambda text, *a: text.count("\n") <= 2)
+    said = _undone(g, n)
+    assert len(said) == 3 and sum(any(w[:5].lower() in m[1].lower() for m in said) for w in names) == 5
+    for m in said:
+        nonce = choices.parse(m[2][0][0][1])
+        shown, before = [w for w in names if w[:5].lower() in m[1].lower()], g.google.live()
+        g.md.on_choice(*g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (nonce,)).fetchone())
+        g.md.run(paused=False)
+        went = [e["summary"] for uid, e in before.items() if uid not in g.google.live()]
+        assert len(went) == len(shown) <= 2 and all(any(w[:5].lower() in e.lower() for e in went) for w in shown)

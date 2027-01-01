@@ -17,13 +17,13 @@ import pytest
 
 import json
 
-from harness import caldav, family_gmail, family_rules, google_cal, ical, mail_dates
+from harness import caldav, family_gmail, family_rules, google_cal, ical, mail_dates, site_guard
 from harness.handover import Handover
 from harness.ledger import iso
 from harness.mail_dates import (CANT_COMPARE, CLARIFY, LEFT_OFF, NOT_CURRENT, UNCHECKED, MailDates, says_apply,
                                 says_mine)
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
-from fakes import SyncExecutor
+from fakes import SyncExecutor, used
 from test_discord_keeper import OWNER
 from test_plain_commands import GMAIL, NY, TZ, Morning, plain_prompt  # noqa: F401  (autouse)
 
@@ -431,6 +431,89 @@ def test_an_apply_that_cant_be_checked_for_an_hour_goes_back_to_its_card_once(m)
     assert "Appt: Bake sale" not in family_titles(m)
 
 
+def test_his_words_in_discord_count_as_his_whatever_device_tapped_before(m):
+    """He taps Apply on his site, the calendars can't be read and the card comes back; that device is taken off. His
+    "Add it" in Discord is no device's: it's done."""
+    key = found(m, what="Bake sale")
+    card_out(m)
+    with m.ledger.tx() as db:                          # that tap, from a device nothing is known of any more
+        db.execute("UPDATE mail_dates SET state='to_family' WHERE key=?", (key,))
+        db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE kind='mail_dates_family'",
+                   (iso(m.ledger.now()), 2 ** 52 + 5))
+    real = m.client.items_between
+    m.client.items_between = lambda *a, **k: None
+    m.c.tick()
+    m.clock.t += timedelta(minutes=61)
+    m.c.tick()
+    m.c.outbox.flush()
+    assert state(m, key) == "ask"
+    m.client.items_between = real
+    out = he_replies(m, mail_cards(m)[-1], "Add it")
+    assert out["status"] == "ok", out
+    m.c.tick()
+    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) == "family"
+
+
+@pytest.mark.parametrize("moved_on", [False, True])
+@pytest.mark.parametrize("said", ["Add it", "it's mine"])
+def test_his_words_after_his_own_tap_are_the_latest_even_when_a_restart_fell_between(m, said, moved_on):
+    """His site tap used the button up; the App stopped right there, or right after the date went on its way. What he then
+    says in Discord is what counts, whatever becomes of the device."""
+    key = found(m, what="Bake sale")
+    card_out(m)
+    with m.ledger.tx() as db:
+        db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE kind='mail_dates_family'",
+                   (iso(m.ledger.now()), 2 ** 52 + 5))
+        if moved_on:
+            db.execute("UPDATE mail_dates SET state='to_family' WHERE key=?", (key,))
+    out = he_replies(m, mail_cards(m)[-1], said)
+    assert "no longer" not in out.get("said", "") and NOT_CURRENT not in out.get("said", ""), out
+    m.c.tick()
+    m.c.outbox.flush()
+    assert family_titles(m).count("Appt: Bake sale") == (said == "Add it")
+    assert state(m, key) == ("family" if said == "Add it" else "skipped")
+    assert not any(site_guard.BACK in t for t in m.seen())
+
+
+def test_mine_after_a_tap_in_discord_is_told_the_card_is_settled_as_ever(m):
+    """Nothing his site did: a card a Discord tap used up is no longer current, and what he tapped goes on."""
+    key = found(m, what="Bake sale")
+    card_out(m)
+    assert m.md.on_choice(*used(m.ledger, "mail_dates_family", key)).startswith("Putting")
+    assert he_replies(m, mail_cards(m)[-1], "it's mine") == {"status": "not a change", "said": NOT_CURRENT}
+    m.c.tick()
+    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) == "family"
+
+
+@pytest.mark.parametrize("fails", ["before", "after"])
+def test_mine_once_his_site_tap_was_handed_on_says_it_goes_on_family(m, fails, monkeypatch):
+    """The save right after the hand-over fails (or the hand-over itself does): it goes on Family, so that's what he reads."""
+    key = found(m, what="Bake sale")
+    card_out(m)
+    with m.ledger.tx() as db:
+        db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE kind='mail_dates_family'",
+                   (iso(m.ledger.now()), 2 ** 52 + 5))
+        db.execute("UPDATE mail_dates SET state='to_family' WHERE key=?", (key,))
+    monkeypatch.setattr(site_guard, "why_button", lambda *a: "")
+    monkeypatch.setattr(site_guard, "before", lambda *a: "")
+    monkeypatch.setattr(site_guard, "gone", lambda *a: "")
+    real = m.md.to_family
+
+    def stops(*a):
+        if fails == "after":
+            real(*a)
+        raise OSError("disk full")
+    m.md.to_family = stops
+    with pytest.raises(OSError):
+        m.md._send_to_family()
+    m.md.to_family = real
+    assert state(m, key) == "to_family"
+    assert he_replies(m, mail_cards(m)[-1], "it's mine")["said"] == "It's going on Family now."
+    for _ in range(3):
+        m.c.tick()
+    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) in ("family", "known")
+
+
 # -- 4. checked again when it's applied ----------------------------------------------------------------
 
 def test_add_it_on_a_card_whose_event_is_now_on_his_calendars_adds_nothing(m):
@@ -596,7 +679,7 @@ def test_a_tap_during_the_stale_check_wins_and_the_check_does_nothing(m):
         if not tapped:
             tapped.append(1)
             m.md._on_calendars = lambda r: False       # his tap's own read: nothing there yet
-            assert m.md.on_choice("mail_dates_family", key).startswith("Putting")
+            assert m.md.on_choice(*used(m.ledger, "mail_dates_family", key)).startswith("Putting")
             m.md._on_calendars = slow
         return real(row)
 

@@ -624,6 +624,8 @@ COPY_REVS_PROBLEM = ("Harness's records are missing the counter that tells one w
 
 
 class Ledger:
+    pressing: str | None = None                # the device of the site press being taken now, "" for one that names none
+
     def __init__(self, path: str, clock: Callable[[], datetime] = utcnow):
         self.path = path
         self.clock = clock
