@@ -2025,6 +2025,11 @@ its own. What always holds:
   isn't counted.
 - A list from a newer home still opens on an older page: a thing in an area, or with a word, the page doesn't know yet is
   left out there and counted in `more`.
+- A big thing may carry its track (`steps`): three to seven in order, those done, the one now, those later. A track that
+  isn't sound, at home or by the page's own rules, is left out alone and its thing stays. What a page left out of a thing it
+  still has as it came (`asItCame`), to sign his taps over. Whose move the thing is, the step that is on says, unless the thing's next step is another one
+  (`whoOf`): home sends it that way, and names one that says otherwise to whoever writes the list. When it is his and no
+  next step is written, home sends that step's words as `next`, so he can say he did it. The record itself stays as it was.
 - A list too long leaves the least pressing home, counted (`fitLife`): what has ended, then put away, then the farthest off.
 - Text may hold money and days. A link, an email address or a hidden character is refused. A street address isn't
   something a check can tell from other words, so whoever writes a thing leaves it out.

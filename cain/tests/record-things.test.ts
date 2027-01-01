@@ -157,6 +157,10 @@ describe("the thing op", () => {
     expect(kept(run([set("N7", { end: null })], ended)).N7).toEqual({ ...thing("N7"), moved: day });
     expect(run([set("P11", { when: "week" })])).toMatchObject({ state: "rejected", reason: "changes nothing" });
   });
+  test("a track whose step says another has the move is no reason to refuse, and stays as it was written", () => {
+    const steps = [{ t: "Ask the maker", s: "done" }, { t: "They cut it", s: "now", who: "wait" }, { t: "Hang it", s: "later" }];
+    expect(kept(run([set("P11", { who: "me", next: "They cut it", steps })])).P11).toMatchObject({ who: "me", steps });
+  });
   test("with a base, changes the thing only as it was read, and never says done of one it couldn't write", () => {
     const p44 = THINGS[1], base = thingHash(p44), done = { end: "done" };
     expect(run([set("P44", done, { base })])).toMatchObject({ state: "ok" });

@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { CALENDAR } from "./calendar";
 import { fromBase64 } from "./canonical";
-import { cleanLife, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, NO_WORDS, onlyKnownLife, openLife, sealLife, type Thing, THINGS_MAX } from "./life";
+import { asItCame, cleanLife, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, NO_WORDS, onlyKnownLife, openLife, sealLife, type Thing, type Step, THINGS_MAX } from "./life";
 import { MAIL } from "./mail";
 import * as sealed from "./sealed";
 import { KEYS_MAX, makeBoxPair, rawOf } from "./talk";
@@ -99,6 +99,102 @@ describe("his things", () => {
     const at = await openLife(one.privateKey, inbox, DEV, await sealLife(pi.privateKey, { ...loose(), things: [{ ...bare, shows: "all" }, { ...bare, k: key(2), shows: "all", cost: "zebra" }], duties: [duty({ shows: "all" })] }, boxes, N)) as Life;
     expect([at.things.map((t) => t.shows), at.duties[0]!.shows]).toEqual([["all", undefined], "all"]);
   });
+  describe("a track", () => {
+    const track = (): Step[] => [{ t: "Measure the zebra barn", s: "done", who: "me", on: "2027-01-03", note: "Forty feet" }, { t: "Ask two builders", s: "done" }, { t: "Pick one", s: "now", who: "me", on: "2027-02-01" }, { t: "They build it", s: "later", who: "wait" }, { t: "Pay the rest", s: "later" }];
+    const put = (steps: unknown, over: object = {}): Loose => ({ ...loose(), things: [{ ...thing({ cost: undefined, choice: undefined }), ...over, steps }] });
+    const run = (row: string) => [...row].map((c, i) => ({ t: `Part ${i}`, s: { d: "done", n: "now", l: "later" }[c] }));
+    test("says whose move it is, unless the next step is another one, and a thing that says otherwise is named and kept", () => {
+      const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
+      const got = (step: Step["who"], over: object) => { const { list, left, odd } = cleanLife(put(on(step), over)); return [list.things[0]!.who, list.things[0]!.whom, left.length, odd]; };
+      const says = (thing: string, step: string) => [`things[0]: who: ${thing}, and its step that is on says ${step}`];
+      for (const next of [undefined, "Pick one", "pick one."]) {
+        expect(got("wait", { who: "me", next })).toEqual(["wait", undefined, 0, says("me", "wait")]);
+        expect(got("cain", { who: "me", next })).toEqual(["cain", undefined, 0, says("me", "cain")]);
+        expect(got("me", { who: "wait", whom: "the maker", next })).toEqual(["me", undefined, 0, says("wait", "me")]);
+      }
+      expect(got("wait", { who: "me", next: "Pick one and call them" })).toEqual(["me", undefined, 0, []]);
+      expect(got("wait", { who: "wait", whom: "the maker", next: "Pick one" })).toEqual(["wait", "the maker", 0, []]);
+      expect(got(undefined, { who: "cain", next: "Pick one" })).toEqual(["cain", undefined, 0, []]);
+      expect(got("wait", { who: "me", next: "Pick one", end: "done", ended: "2027-01-03" })).toEqual(["me", undefined, 0, []]);
+      expect(cleanLife(put("zebra", { who: "me" })).odd).toEqual([]);
+      expect(lifeProblem(cleanLife(put(on("me"), { who: "wait", whom: "the maker", next: "Pick one" })).list)).toBeNull();
+    });
+    test("the step that is on is his, with nothing written next: next takes that step's words, and only then", () => {
+      const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
+      const got = (steps: unknown, over: object) => { const { list, left } = cleanLife(put(steps, { next: undefined, ...over })); expect([left, lifeProblem(list), cleanLife(list).list]).toEqual([[], null, list]); return [list.things[0]!.who, list.things[0]!.next]; };
+      expect(got(on("me"), { who: "me" })).toEqual(["me", "Pick one"]);
+      expect(got(on("me"), { who: "wait", whom: "the maker" })).toEqual(["me", "Pick one"]);
+      expect(got(on(), { who: "me", mine: "Call them", shows: "all" })).toEqual(["me", "Pick one"]);
+      expect(got(on("me"), { who: "me", next: "Pick one of them" })).toEqual(["me", "Pick one of them"]);
+      for (const who of ["cain", "wait"] as const) expect(got(on(who), { who: "me" })).toEqual([who, undefined]);
+      expect(got(run("ddd"), { who: "me" })).toEqual(["me", undefined]);
+      expect(got(undefined, { who: "me" })).toEqual(["me", undefined]);
+      expect(got(on("me"), { who: "me", end: "done", ended: "2027-01-03" })).toEqual(["me", undefined]);
+    });
+    test("goes with its thing, and a list with none is as good as before", () => {
+      for (const steps of [track(), run("nll"), run("ddn"), run("ddd"), run("ddddddd"), run("dddnlll")]) {
+        expect(lifeProblem(put(steps))).toBeNull();
+        expect(cleanLife(put(steps))).toEqual({ list: put(steps), left: [], odd: [] });
+        expect(onlyKnownLife(put(steps)).things[0]!.steps).toEqual(steps as Step[]);
+      }
+    });
+    test("one that isn't sound is named by its place and costs only itself, never the thing or the list", () => {
+      const one = (over: object, i = 0) => track().map((s, n) => (n === i ? { ...s, ...over } : s));
+      const bad: [string, unknown][] = [
+        ["steps: not three to seven", "zebra"], ["steps: not three to seven", []], ["steps: not three to seven", run("dn")], ["steps: not three to seven", run("dddnllll")],
+        ...["dnnl", "dll", "ndl", "dnd", "dln", "ldn", "lll"].map((r): [string, unknown] => ["steps: not those done", run(r)]),
+        ["steps[0]: not what", ["zebra", ...track()]], ["steps[0]: not what", [null, ...track()]], ["steps[0]: t:", one({ t: "z".repeat(41) })], ["steps[2]: t:", one({ t: undefined }, 2)], ["steps[0]: t:", one({ t: "zebra.example/pay" })],
+        ["steps[1]: s:", one({ s: "zebra" }, 1)], ["steps[1]: s:", one({ s: undefined }, 1)], ["steps[2]: who:", one({ who: "zebra" }, 2)], ["steps[0]: on:", one({ on: "zebra day" })], ["steps[0]: on: after", one({ on: "2027-01-08" })],
+        ["steps[3]: note:", one({ note: "z".repeat(61) }, 3)], ["steps[3]: note:", one({ note: "zebra@farm.example" }, 3)],
+      ];
+      for (const [says, steps] of bad) {
+        expect(lifeProblem(put(steps))).toStartWith(`things[0]: ${says}`);
+        const { list, left } = cleanLife(put(steps, { shows: "all" }));
+        expect(left).toEqual([expect.stringMatching(/^things\[0\]: /)]);
+        expect(left[0]).toStartWith(`things[0]: ${says}`);
+        expect(left[0]).not.toMatch(/ebra|zzz/);
+        const { steps: _, ...bare } = put(null, { shows: "all" }).things[0];
+        expect([list.things, list.more, lifeProblem(list)]).toEqual([cleanLife({ ...put(null), things: [bare] }).list.things, 0, null]);
+      }
+    });
+    test("its words are words: a sum in one takes the mark `all` off, and only what the rules name is sealed", () => {
+      for (const over of [{ t: "Pay the $40" }, { note: "It was \u20AC40" }]) {
+        const steps = track().map((s, i) => (i ? s : { ...s, ...over }));
+        expect(cleanLife(put(steps, { shows: "all" })).left).toEqual(["things[0]: shows: over a currency sign"]);
+        expect(cleanLife(put(steps, { shows: "name" })).left).toEqual([]);
+      }
+      expect(NO_WORDS).not.toContain("steps");
+      const src = put(track().map((s) => ({ ...s, src: "$4 of zebra proof" })), { shows: "all" });
+      expect(lifeProblem(src)).toBeNull();
+      expect([onlyKnownLife(src).things[0]!.steps, cleanLife(src).list.things[0]!.steps]).toEqual([track(), track()]);
+      expect(cleanLife(put(track().map((s) => ({ ...s, t: ` ${s.t}\n`, note: "" })))).list.things[0]!.steps!.map((s) => [s.t, "note" in s])).toEqual(track().map((s) => [s.t, false]));
+    });
+    test("from a newer home, one this page finds unsound for any reason goes alone: the list opens, and the thing is still there as it came", async () => {
+      const { pi, one, inbox, boxes } = await set(), road = { ...LIFE, problem: () => null, known: (x: Life) => x };
+      const with1 = (over: object) => [{ ...track()[0], ...over }, ...track().slice(1)];
+      for (const steps of [with1({ s: "skipped" }), with1({ who: "robot" }), run("ddnlllll"), run("dn"), run("dnnl"), with1({ note: "z".repeat(70) }), with1({ t: "z".repeat(41) }), with1({ on: "2027-02-01" }), "Zebra", null]) {
+        const { steps: _, ...bare } = put(null).things[0], d = put(steps);
+        const p = await sealed.seal(road, pi.privateKey, d, boxes, N);
+        const at = await openLife(one.privateKey, inbox, DEV, p);
+        if (typeof at === "string") throw new Error(at);
+        expect([at.things, at.more]).toEqual([[JSON.parse(JSON.stringify(bare))], 0]);
+        expect(asItCame(at.things[0]!)).toEqual(JSON.parse(JSON.stringify(d.things[0])));
+      }
+    });
+    test("what this page left out is nowhere in the opened list, and the things beside one it can't take keep their own", async () => {
+      const { pi, one, inbox, boxes } = await set(), road = { ...LIFE, problem: () => null, known: (x: Life) => x };
+      const d = loose();
+      d.things[0].a = "boats"; d.things[1].zebra = "Forty stripes"; d.things[2].steps = run("ddnlllll");
+      const at = await openLife(one.privateKey, inbox, DEV, await sealed.seal(road, pi.privateKey, d, boxes, N));
+      if (typeof at === "string") throw new Error(at);
+      expect(at).toEqual(life({ things: life().things.slice(1), more: 1 }));
+      expect(JSON.stringify(at)).not.toMatch(/stripes|Part/);
+      expect(at.things.map(asItCame)).toEqual(d.things.slice(1));
+      expect(asItCame(thing())).toEqual(thing()); // one that came from nowhere is itself
+      // Sealed again, only what the rules name goes.
+      expect(await openLife(one.privateKey, inbox, DEV, await sealLife(pi.privateKey, at, boxes, N))).toEqual(at);
+    });
+  });
   test("the fields said to hold no words hold none", () => {
     for (const f of NO_WORDS) expect(lifeProblem({ ...loose(), things: [{ ...loose().things[0], [f]: "Forty zebras a week" }] })).toStartWith(`things[0]: ${f}`);
   });
@@ -121,7 +217,7 @@ describe("his things", () => {
   });
   test("something nested past any depth costs only its own thing", () => {
     const deep = (n: number) => { let v: unknown = "zebra"; for (let i = 0; i < n; i++) v = i % 2 ? [v] : { t: v }; return v; };
-    for (const f of ["cost", "choice", "zebra"]) {
+    for (const f of ["cost", "choice", "steps", "zebra"]) {
       const d = loose(); d.things[0][f] = deep(200_000);
       expect(cleanLife(d).left).toEqual(f === "zebra" ? [] : [expect.stringMatching(new RegExp(`^things\\[0\\]: ${f}`))]);
     }
