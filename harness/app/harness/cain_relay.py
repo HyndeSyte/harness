@@ -208,6 +208,11 @@ class CainLink:
                 return None
             raise
 
+    def site_from(self, message_id: str) -> str | None:
+        """The device the words behind this copy were typed on, or None when the link can't tell."""
+        got = self._call("GET", f"/site-from?m={quote(str(message_id))}").get("device")
+        return got if isinstance(got, str) and len(got) == 16 else None
+
     def status(self, timeout: float | None = None) -> dict | None:
         """Cain's link's own answer to /health, or None when it doesn't answer. Sent with
         the key: newer links then also say whether their Discord connection is up

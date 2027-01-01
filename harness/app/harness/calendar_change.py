@@ -60,7 +60,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from . import (caldav, choices, commands, effects, family_copy, family_rules, google_cal, ical, ics_edit,
-               net, provenance, render, school_rule, scrub, site_change)
+               net, provenance, render, school_rule, scrub, site_change, site_guard)
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
 from .canonical import canonical_hash
 from .family_add import GAVE_UP_WORDS, _looks_pasted, gave_up, read_due
@@ -4793,6 +4793,10 @@ class CalendarChange:
         if not self.on():
             self._refused(p, "off", "Changing calendar events is off, so nothing changed.")
             return
+        no = site_guard.why(self.ledger, p["id"])
+        if no:                                       # the device on his site it came from was removed
+            self._refused(p, "device", f"Nothing changed, because {no}.")
+            return
         try:
             checked = effects.REGISTRY[effects.CALENDAR_CHANGE].validate(params)
         except effects.ParamError:
@@ -5125,6 +5129,9 @@ class CalendarChange:
         if self._recording is None:
             return
         pid, plan, rec, guard = self._recording
+        no = site_guard.why(self.ledger, pid)
+        if no:                                 # its device was removed since it started: no more is written
+            raise Stopped("failed", words=no)
         if guard is not None and entry.get("was") != guard:
             # The version moved on since the read that found nothing landed. Not called someone's
             # edit yet: nothing is written, and a read says whose change it is (_settle).

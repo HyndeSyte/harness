@@ -32,7 +32,7 @@ import re
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 
-from . import approvals, choices, commands, effects, handover, render
+from . import approvals, choices, commands, effects, handover, render, site_guard
 from .site_days import _line
 from .site_taps import Offer, Tap, Word, digest
 
@@ -790,6 +790,8 @@ class Change:
             return Word("nothing", self.gone)
         if tap.answer == "not":
             return ""
+        if tap.answer == "do":
+            site_guard.mark(self.ledger, a["id"], tap, self._press_id(tap), db)
         changes, kept = _kept(self.ledger, a)
         return self.line + _named(self._says, changes, kept.get("bound") or [])
 
