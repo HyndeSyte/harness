@@ -670,13 +670,17 @@ def test_a_mail_not_about_school_the_first_reader_never_answers_on_is_only_logge
     assert "<b>I couldn't read this email:</b> Your order\n" in text and told(s) == []
 
 
-def test_a_mail_not_about_school_gmail_wont_give_is_only_logged(s, monkeypatch):
+@pytest.mark.parametrize("subject", ["Your order", "Wren's order"])
+def test_a_mail_gmail_wont_give_from_a_sender_not_listed_is_said_as_its_body_never_came(s, monkeypatch, caplog, subject):
+    """0.29.21, second round: with no body, "not known" is not "not school": a neutral subject, or one naming a child, is said."""
+    caplog.set_level("DEBUG")
     with monkeypatch.context() as m:
         fetching(s, m, ("NO", [None]))
-        arrives(s, "Your order", "Return it by Nov 9.", frm="orders@shop.example", name="Shop", hello="Hi Dana,")
+        arrives(s, subject, "The picnic is Nov 9.", frm="pat@mail.example", name="Pat", hello="Hi Dana,")
         reads(s, 12)
-    [(text, _)] = kept(s)
-    assert "<b>I couldn't read this email:</b> Your order\n" in text and told(s) == []
+    [(text, buttons)] = told(s)
+    assert text.endswith(f"<b>I couldn't read this email:</b> {subject}\nFrom: Pat &lt;pat@mail.example&gt;\n\nNone of this went on a calendar.")
+    assert not buttons and kept(s) == [] and "Wren" not in caplog.text
 
 
 def test_a_mail_not_read_at_night_is_logged_and_never_said(s):
