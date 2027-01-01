@@ -6,6 +6,7 @@ import type { AreaId } from "./look";
 import { NO_NAME, type Job } from "./sums";
 import { word, words } from "./time";
 
+const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
 const Cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 export const isPart = (id: string | undefined, rows: readonly Lane[]) => rows.find((l) => l.a === id) ?? null;
 
@@ -134,19 +135,19 @@ export function comingUp({ lane, all, named, told, today, now }: { lane: Lane; a
   });
   const series = new Map<string, { row: Ahead; last: string }[]>();
   const events = (lane.a === "family" ? [...all] : []).sort((a, b) => a.from - b.from || a.to - b.to || a.k.localeCompare(b.k)).flatMap((e): Ahead[] => {
-    const [a, z] = e.allDay ?? [dayHere(e.from), dayHere(e.from)];
+    const [a, z] = e.allDay ?? [dayHere(e.from), dayHere(Math.max(e.from, e.to - 1))];
     const day = a < today ? today : a;
     if (!e.family || e.trip || over(e, now) || day >= soon) return [];
     const name = e.title.toLowerCase();
     const on = !e.allDay && e.from <= now.getTime();
     const at = e.allDay ? "" : `, ${stamp(e.from, { day: a })}`;
-    const under = a < z ? daySpan(a, z) : on ? `On now, until ${stamp(e.to, { day: dayHere(now.getTime()) })}` : `${onDay(day, today)}${at}`;
+    const under = e.allDay && a < z ? daySpan(a, z) : on ? `On now, until ${stamp(e.to, { day: dayHere(now.getTime()) })}` : `${onDay(day, today)}${at}${a < z ? `, to ${onDay(z, today)}` : ""}`;
     const row = { k: e.k, day, name: named.get(e.k) ?? NO_NAME.family, under: cap(under), at: e.allDay ? 0 : e.from, e: e.k };
     if (e.title === UNSHOWN) return [row]; // nothing tells two of them apart
     if (e.allDay && a === z && due.delete(`${day} ${name}`)) return []; // the list's row says it whole, and stands for one
     if (!e.series || on || a < z) return [row];
-    // A series has one row for each weekday, start and length, with its later day in it. Two on one day are two.
-    const each = `${weekday(day)} ${e.allDay ? "all day" : `${e.from - new Date(e.from).setHours(0, 0, 0, 0)} ${e.to - e.from}`} ${name}`;
+    // A series has one row for each weekday, start and end by the clock, with its later day in it. Two on one day are two.
+    const each = `${weekday(day)} ${e.allDay ? "all day" : `${clock(e.from)} ${clock(e.to)}`} ${name}`;
     const rows = series.get(each) ?? [];
     const next = rows.find((r) => r.last < day);
     if (!next) return series.set(each, [...rows, { row, last: day }]), [row];
