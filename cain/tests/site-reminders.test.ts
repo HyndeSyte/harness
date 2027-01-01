@@ -357,7 +357,7 @@ test("the minutes in his phone's copy are the list's, for each event, known, new
 test("a restart while his settings can't be read loses none: the minutes read last are on disk, by key alone, while on is chosen", async () => {
   const s = setup("on"), file = join(s.dir, "reminders-minutes"), un = (k: string, from: string) => ev(k, from, "17:00", { a: undefined }), last = () => s.lists().at(-1)![1]; s.w.usual = 20;
   await s.give([ev("a", "15:30", "17:00"), ev("none", "15:40", "17:00", { a: null }), un("new", "15:50")]); const read = iso(s.t.now), due = [[min("15:00"), min("15:30")], [min("15:30"), min("15:50")]];
-  expect([last(), JSON.parse(readFileSync(file, "utf8"))]).toEqual([due, { read, at: read, usual: 20, a: { a: 30, none: null } }]);   // a guess isn't kept as read
+  expect([last(), JSON.parse(readFileSync(file, "utf8"))]).toEqual([due, { read, usual: 20, a: { a: 30, none: null } }]);   // a guess isn't kept as read
   s.w.usual = undefined; s.restart(); await s.run("14:02"); await s.give([un("a", "15:30"), un("none", "15:40"), un("new", "15:50")], null);
   const told = s.r.told({ v: 1, made: iso(s.t.now), tz: "America/New_York", from: "2027-01-05", to: "2027-02-15", read: { me: null, family: null, work: null, alerts: null }, events: [un("a", "15:30"), un("none", "15:40"), un("new", "15:50")], work: [] });
   expect([last(), told.read.alerts, told.events.map((e) => e.a)]).toEqual([due, read, [30, undefined, 20]]);
@@ -433,12 +433,11 @@ test("off and on again after a restart, his settings not read since: they are on
 });
 
 test("his settings on disk are over a day old: each event still goes by them, and he hears 15 minutes after the start that none came", async () => {
-  for (const [hours, told] of [[23, []], [25, ["stuck"]], [-25, ["stuck"]]] as [number, string[]][]) {
+  for (const [hours, told] of [[23, []], [25, ["stuck"]], [-25, []]] as [number, string[]][]) {
     const s = setup("on"), file = join(s.dir, "reminders-minutes"), a = ev("a", "19:30", "20:00"); await s.give([a]);
     writeFileSync(file, JSON.stringify({ read: iso(s.t.now - hours * 60 * MIN), usual: 20, a: { a: 30 } })); s.restart(); await s.give([{ ...a, a: undefined }], null); await s.run("14:13"); expect([hours, s.x.him]).toEqual([hours, []]);
     await s.run("14:17"); expect([hours, s.lists().at(-1)![1], s.x.him]).toEqual([hours, [[min("19:00"), min("19:30")]], told]);
     s.restart(); await s.give([{ ...a, a: undefined }], null); await s.run("14:40"); expect([hours, s.x.him]).toEqual([hours, told]);   // and a start more says nothing new
-    // Nor does the clock make them new: those from ahead of it are less than a day off by now.
     if (told.length) { await s.run("15:20"); s.restart(); await s.give([{ ...a, a: undefined }], null); await s.run("15:40"); expect([hours, s.x.him]).toEqual([hours, told]); }
     await s.give([a]); await s.tick(); expect(s.x.him).toEqual(told.length ? ["stuck", "end"] : []);
   }
@@ -459,11 +458,11 @@ test("his settings grow over a day old in one run, with days without them or wit
   }
 });
 
-test("home's clock a day or more off, at a start or in a run, makes no settings old, neither those from before nor those it stamped", async () => {
+test("home's clock a day or more off, at a start or in a run, makes no settings old, neither those from before nor those read then", async () => {
   for (const off of [-3, 3]) {
     const s = setup("on"), a = ev("a", "19:30", "20:00"), bare = { ...a, a: undefined }; await s.give([a]); s.t.ahead = off * 24 * 60 * MIN; s.restart(); await s.tick(); await s.give([bare], null); await s.run("14:20");
     expect([off, s.x.him, s.health.includes(lateLine(NO_DAYS))]).toEqual([off, [], false]); s.t.ahead = 0; await s.run("14:40"); expect([off, s.x.him]).toEqual([off, []]);
-    const r = setup("on"); r.t.ahead = off * 24 * 60 * MIN; for (const t of ["14:00", "14:10", "14:20"]) { await r.run(t); await r.give([a], iso(r.t.now + r.t.ahead)); await r.tick(); } expect([off, r.x.him]).toEqual([off, []]);
+    const r = setup("on"); r.t.ahead = off * 24 * 60 * MIN; for (const t of ["14:00", "14:10", "14:20"]) { await r.run(t); await r.give([a]); await r.tick(); } expect([off, r.x.him]).toEqual([off, []]);
     r.t.ahead = 0; await r.give([bare], null); await r.run("14:40"); expect([off, r.x.him]).toEqual([off, []]);
   }
 });
@@ -472,46 +471,43 @@ const FAR = { ...ev("a", "19:30", "20:00"), s: "2027-02-10T19:30:00Z", e: "2027-
 const keptIn = (s: ReturnType<typeof setup>) => JSON.parse(readFileSync(join(s.dir, "reminders-minutes"), "utf8"));
 
 test("a restart, over a day with no site and home's clock set back: his settings are old all the same, and that is no second alert", async () => {
-  const s = setup("on"); await s.give([FAR]); s.w.silent = true; s.restart(); await s.give([FAR_BARE], null);
-  for (let h = 0; h < 25; h++) { s.t.now += 60 * MIN; await s.give([FAR_BARE], null); }
-  s.t.ahead = -25 * 60 * MIN; await s.tick(); s.w.silent = false; for (let n = 0; n < 30; n++) { s.t.now += MIN; await s.give([FAR_BARE], null); }
-  expect([keptIn(s).aged, s.x.him]).toEqual([true, ["stuck"]]);
-});
-
-test("his settings on disk are three days old and home's clock three days behind: old as soon as that can be told, by the site's time if it was heard when they were read, else once the clocks agree", async () => {
-  for (const sited of [true, false]) {
-    const s = setup("on"); await s.give([FAR]); const { at, ...rest } = keptIn(s), ago = iso(s.t.now - 3 * DAY); writeFileSync(join(s.dir, "reminders-minutes"), JSON.stringify({ ...rest, read: ago, ...(sited ? { at: ago } : {}) }));
-    s.t.ahead = -3 * DAY; s.restart(); await s.give([FAR_BARE], null); await s.run("14:20"); expect([sited, s.x.him]).toEqual([sited, sited ? ["stuck"] : []]);
-    s.t.ahead = 0; await s.run("14:22"); expect([sited, keptIn(s).aged, s.x.him]).toEqual([sited, true, ["stuck"]]); await s.run("15:00"); expect(s.x.him).toEqual(["stuck"]);
+  for (const again of [false, true]) {                 // without his settings, or with the same read sent again
+    const s = setup("on"), at = iso(s.t.now), come = () => (again ? s.give([FAR], at) : s.give([FAR_BARE], null)); await s.give([FAR]); s.w.silent = true; s.restart(); await come();
+    for (let h = 0; h < 25; h++) { s.t.now += 60 * MIN; await come(); }
+    expect([again, keptIn(s).aged]).toEqual([again, true]); s.t.ahead = -25 * 60 * MIN; s.restart(); await come(); expect([again, keptIn(s).aged]).toEqual([again, true]);
+    s.w.silent = false; for (let n = 0; n < 30; n++) { s.t.now += MIN; await come(); } expect([again, keptIn(s).aged, s.x.him]).toEqual([again, true, ["stuck"]]);
   }
 });
 
-test("twenty hours of a run with no site, then its time makes his settings new: the hours counted stand", async () => {
-  const s = setup("on"); await s.give([FAR]); const { at: _, ...rest } = keptIn(s), H = 60 * MIN; writeFileSync(join(s.dir, "reminders-minutes"), JSON.stringify({ ...rest, read: iso(s.t.now + 20 * H) }));
-  s.w.silent = true; s.restart(); await s.give([FAR_BARE], null); s.t.now += 20 * H; await s.tick(); s.w.silent = false; s.t.now += 30 * MIN; await s.tick(); await s.tick();
-  expect([!!keptIn(s).at, !!keptIn(s).aged]).toEqual([true, false]); s.t.now += 4 * H; await s.tick(); expect(keptIn(s).aged).toBe(true);
+test("his settings on disk are three days old and home's clock three days behind: old as soon as that can be told", async () => {
+  const s = setup("on"); await s.give([FAR]); writeFileSync(join(s.dir, "reminders-minutes"), JSON.stringify({ ...keptIn(s), read: iso(s.t.now - 3 * DAY) }));
+  s.t.ahead = -3 * DAY; s.restart(); await s.give([FAR_BARE], null); await s.run("14:20"); expect([keptIn(s).aged, s.x.him]).toEqual([true, ["stuck"]]);
+  s.t.ahead = 0; await s.run("15:00"); expect(s.x.him).toEqual(["stuck"]);
 });
 
-// The age alone, against the true one: whatever the order of restarts, hours with no site, home's clock set, and days with
-// his settings or without. Old is found within the tick once the run is a day old, or the site was heard and either its time
-// of the read is kept or the clocks agree. Nobody can tell the age of some: read while home's clock was off, and a restart
-// before the site was heard. Those are never called old while the clocks differ, and are old after a day of the run.
+test("twenty hours of a run with no site, then its time makes his settings new: the hours counted stand", async () => {
+  const s = setup("on"), H = 60 * MIN; await s.give([FAR]); writeFileSync(join(s.dir, "reminders-minutes"), JSON.stringify({ ...keptIn(s), read: iso(s.t.now + 20 * H) }));
+  s.w.silent = true; s.restart(); await s.give([FAR_BARE], null); s.t.now += 20 * H; await s.tick(); s.w.silent = false; s.t.now += 30 * MIN; await s.tick(); await s.tick();
+  expect([!!(s.r as any).run?.heard, !!keptIn(s).aged]).toEqual([true, false]); s.t.now += 4 * H; await s.tick(); expect(keptIn(s).aged).toBe(true);
+});
+
+// Against the true age. His script stamps the read by a right clock, and home's is off, set and put right at random. Old is
+// found within the tick once the site was heard in the run, or the run is a day old; "again" is the same read sent again.
 test("his settings' age in any order of things: never old within a day, old once it can be told, and then no end before they are read", async () => {
-  for (const seed of [1, 2, 12, 13, 14, 15, 16, 17]) {  // each guard in age() taken away fails one of these or the test above
+  for (let seed = 1; seed <= 8; seed++) {
     let x = seed * 7919; const roll = (n: number) => { x = (x * 48271) % 2147483647; return x % n; };
-    const s = setup("on"), past: string[] = []; await s.give([FAR]); let read = s.t.now, stamped = 0, began = s.t.now, here = true, sited = true, heard = true, lost = false, guess = false;
+    const s = setup("on"), past: string[] = []; await s.give([FAR]); let read = s.t.now, began = s.t.now;
     for (let step = 0; step < 40; step++) {
-      const op = ["wait", "wait", "wait", "restart", "site", "clock", "read"][roll(7)], ends = s.x.him.filter((h) => h === "end").length;
-      if (op === "restart") { if (here && !sited && stamped) lost = true; s.restart(); began = s.t.now; here = heard = false; }
+      const op = ["wait", "wait", "wait", "restart", "site", "clock", "again", "read"][roll(8)], ends = s.x.him.filter((h) => h === "end").length;
+      if (op === "restart") { s.restart(); began = s.t.now; }
       if (op === "site") s.w.silent = !s.w.silent;
-      if (op === "clock") s.t.ahead = [0, 0, 1, -1, 25, -25, 72, -72][roll(8)] * 60 * MIN;
-      if (op === "wait") s.t.now += [5, 20, 120, 420][roll(4)] * MIN;
-      if (op === "read") { await s.give([FAR], iso(s.t.now + s.t.ahead)); read = s.t.now; stamped = s.t.ahead; here = true; sited = lost = guess = false; } else await s.give([FAR_BARE], null);
-      s.t.now += MIN; await s.tick(); await s.tick(); past.push(`${op} ${s.t.ahead / 60 / MIN} ${s.w.silent ? "-" : "+"}`);
-      if ((s.r as any).run?.heard) heard = true;
-      if (heard && (here || s.t.ahead === 0)) { sited = true; guess = lost; }
-      const age = s.t.now - read, aged = (s.r as any).aged as boolean, told = s.t.now - began > DAY || (heard && sited && !lost);
-      if (age <= DAY) { if (!guess) expect([seed, past, aged]).toEqual([seed, past, false]); } else if (told) expect([seed, past, aged]).toEqual([seed, past, true]);
+      if (op === "clock") s.t.ahead = [0, 3, -3, 60, 1500, -1500, 4320, -4320][roll(8)] * MIN;
+      if (op === "wait") s.t.now += [5, 20, 120, 420, 1200][roll(5)] * MIN;
+      if (op === "read") read = s.t.now;
+      if (op === "read" || op === "again") await s.give([FAR], iso(read)); else await s.give([FAR_BARE], null);
+      s.t.now += MIN; await s.tick(); await s.tick(); past.push(`${op} ${s.t.ahead / MIN} ${s.w.silent ? "-" : "+"}`);
+      const age = s.t.now - read, { aged, run } = s.r as any, told = s.t.now - began > DAY || !!run?.heard;
+      if (age <= DAY || told) expect([seed, past, aged]).toEqual([seed, past, age > DAY]);
       if (aged) expect([seed, past, s.x.him.filter((h) => h === "end").length]).toEqual([seed, past, ends]);
       if (aged && s.t.now - began > 20 * MIN) expect([seed, past, s.x.him.at(-1)]).toEqual([seed, past, "stuck"]);
     }
@@ -744,14 +740,14 @@ test("notice.sh gets one call; none when nothing stands and nothing should", asy
 
 test("on: a turn that fails, or doesn't come back, for 10 minutes: he hears, and once it does again; dry or off, only Cain", async () => {
   for (const state of ["on", "dry", "off"]) for (const how of ["throws", "hangs"]) {
-    const s = setup(state); await s.give([]); await s.run("14:05"); const r = s.r as unknown as { list: () => unknown; daily: () => unknown; time: (h: unknown) => number }, { time } = r; let back = () => {};
-    if (how === "throws") r.time = () => { throw new Error("x"); }; else { delete (r as any).list; const { list } = r; r.list = () => new Promise<void>((ok) => { back = () => { r.list = list; ok(); }; }); s.x.stall = false; }
+    const s = setup(state); await s.give([]); await s.run("14:05"); const r = s.r as unknown as { list: () => unknown; daily: () => unknown; unset: (now: number) => number[] }, { unset } = r; let back = () => {};
+    if (how === "throws") r.unset = () => { throw new Error("x"); }; else { delete (r as any).list; const { list } = r; r.list = () => new Promise<void>((ok) => { back = () => { r.list = list; ok(); }; }); s.x.stall = false; }
     const go = async (to: string) => { while (s.t.now < T(to)) { s.t.now += TICK_MS; const t = s.r.tick(); if (how === "throws") await t; else await new Promise((ok) => setTimeout(ok, 0)); } };
     await go("14:14:50"); expect([state, how, s.x.him]).toEqual([state, how, []]); await go("14:20"); expect([state, how, s.x.him]).toEqual([state, how, state === "on" ? ["stuck"] : []]);
     const line = OWN_LINE(how === "hangs" ? "a turn that hangs" : "turn"); expect([state, how, s.health]).toEqual([state, how, [line]]);
     // What else he should hear doesn't wait for its end.
     if (how === "hangs") { (s.r as any).is("x", true, "another line"); await go("14:20:10"); expect(s.health).toEqual([line, "another line"]); }
-    r.time = time; back(); await go("14:21"); await s.r.idle(); expect([state, how, s.x.him]).toEqual([state, how, state === "on" ? ["stuck", "end"] : []]);
+    r.unset = unset; back(); await go("14:21"); await s.r.idle(); expect([state, how, s.x.him]).toEqual([state, how, state === "on" ? ["stuck", "end"] : []]);
   }
   // Failing at its very end: once.
   const f = setup("on"); await f.give([]); Object.assign(f.r, { list: () => new Promise((ok) => setTimeout(ok)) }); Object.defineProperty(f.r, "skew", { get() { throw 1; } }); await f.run("14:20"); expect(f.x.him).toEqual(["stuck"]);

@@ -20,10 +20,10 @@
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { isPlainObject } from "../surface/shared/canonical";
-import { type DayEvent, type DaysAhead, isMinutes, isMoment, momentOf } from "../surface/shared/calendar";
+import { type DayEvent, type DaysAhead, isMinutes, isMoment } from "../surface/shared/calendar";
 import { type Due, dueOf } from "../surface/shared/due";
 import { AGAIN_MIN, dueNow, hears, isAnswer, LinkStep, minuteOf, type Moments, MOMENTS_PATH, momentsBytes, momentsOf, remindOf } from "../surface/shared/moments";
-import { type SignedMoments, siteNow, SKEW_MIN, skewed, type State, stuck, waiting, type WordDisk } from "../surface/shared/moments";
+import { type SignedMoments, siteNow, skewed, type State, stuck, waiting, type WordDisk } from "../surface/shared/moments";
 import { writeSynced } from "./auth";
 import { type CalendarDeps, type Signer, SiteCalendar, timer, type Went } from "./calendar";
 import { closes, START_MAX_MIN, STATES, UNHEARD_MIN } from "../surface/shared/moments";
@@ -110,10 +110,8 @@ export class Reminders {
   private usual: number | null | undefined;        // his usual ones, as last read; undefined: never said
   private kept: string | null = null;              // what `keep` is to have on disk, and what it has
   private disked = "";
-  private read: string | null = null;              // when his settings were last read
-  private at: number | null = null;                // the same by the site's clock, once it was heard; kept with them
-  private asOf = 0;                                // the same by the steady count: at the latest then, and then exactly once `sure`
-  private sure = false;
+  private read: string | null = null;              // when his settings were last read, by Google's clock: his script says it, not home
+  private asOf = 0;                                // the same by the steady count: then at the latest
   private flag = false;                            // what `told` said of the switch when his phone's copy was last sent for it
   private lacks = false;                           // the days came without them
   private partial = false;                         // the days came without all of a calendar
@@ -207,11 +205,11 @@ export class Reminders {
       const all = days.events.map((e) => ({ ...e, a: unread.includes(e) ? this.usual : minutes.get(e.k) }));
       this.due = dueOf(all);
       this.given = new Map(all.flatMap((e) => (e.a == null ? [] : [[e.k, e.a]])));
-      this.read = days.read.alerts ?? this.read;
+      const anew = !lacks && days.read.alerts !== this.read, aged = this.aged && !anew;   // the same read sent again is no newer
+      this.read = days.read.alerts ?? this.read; if (anew) this.asOf = this.d.steady();
       this.unread = new Map(unread.map((e) => [e.k, [Date.parse(e.s), this.unread.get(e.k)?.[1] ?? this.d.steady()]]));
-      if (!lacks) { this.sure = true; this.at = null; this.asOf = this.d.steady() - (Math.max(0, this.d.now() - Date.parse(this.read!)) || 0);  // no time to read there counts as now
-        this.kept = JSON.stringify({ read: this.read, usual: this.usual, a: Object.fromEntries(minutes) }); }
-      Object.assign(this, { minutes, lacks, tz: days.tz, aged: this.aged && lacks, fresh: this.state !== "off" }); // off has no minutes
+      if (!lacks) this.kept = JSON.stringify({ read: this.read, usual: this.usual, a: Object.fromEntries(minutes), aged: aged || undefined });
+      Object.assign(this, { minutes, lacks, tz: days.tz, aged, fresh: this.state !== "off" }); // off has no minutes
     });
     if (!read) this.partial = true;                // days it can't work out are as good as none
     void this.tick();
@@ -222,18 +220,13 @@ export class Reminders {
   private unset = (now: number): number[] => [...this.unread.values()].filter(([s, since]) => s > now && s < now + WEEK_MS
     && (this.lacks || this.usual === undefined || this.d.steady() - since >= LOOK_MS)).map(([s]) => s);
   // From a backup, or a script long silent: each event still goes by these, but he hears that none came. Only settings read
-  // anew end it, no clock that is set and no restart: so it is kept with them. Looked at each tick, days or none. What
-  // this run has counted since the read, or since its start, is the least they can be old, with no site and whatever the clocks
-  // do. Those from before a start are as old as the site's clock says, by its own time of the read; with none kept, by
-  // home's, which is no word on it while the two clocks differ.
+  // anew end it, no clock that is set and no restart: so it is kept with them. Looked at each tick, days or none. They
+  // are as old as the site's clock says, once it was heard, and no less than this run has counted since the read or its start.
+  // Home's clock has no say. A read later than the site's now only shows that a clock was off: it counts as now.
   private age(): void {
     if (this.aged || !this.kept) return;
     const t = this.d.steady(), heard = this.run?.heard;
-    if (heard && !(this.sure && this.at)) {
-      const site = this.time(heard);
-      if (!this.sure && (this.at || Math.abs(this.d.now() - site) <= SKEW_MIN * MIN)) { this.sure = true; this.asOf = Math.min(this.asOf, t - (Math.abs(site - (this.at ?? Date.parse(this.read!))) || 0)); }
-      if (this.sure && !this.at) { this.at = site - (t - this.asOf); this.kept = JSON.stringify({ ...JSON.parse(this.kept), at: momentOf(this.at) }); }
-    }
+    if (heard) this.asOf = Math.min(this.asOf, t - (Math.max(0, this.time(heard) - Date.parse(this.read!)) || 0));
     if (t - this.asOf <= KEPT_MS) return;
     this.aged = true; this.kept = JSON.stringify({ ...JSON.parse(this.kept), aged: true });
   }
@@ -335,10 +328,10 @@ export class Reminders {
   }
   private again(text: string): void {
     this.disked = text;
-    const { read, at, usual, a, aged } = JSON.parse(text), ok = (n: unknown) => n === null || isMinutes(n);
+    const { read, usual, a, aged } = JSON.parse(text), ok = (n: unknown) => n === null || isMinutes(n);
     if (!isMoment(read) || !isPlainObject(a) || !Object.values(a).every(ok)) return;
     this.kept = text; this.aged = aged === true;   // kept: an off takes the file, and an on after it writes it again
-    this.read = read; this.at = isMoment(at) ? Date.parse(at) : null; this.old = new Map(Object.entries(a) as [string, number | null][]);
+    this.read = read; this.old = new Map(Object.entries(a) as [string, number | null][]);
     if (ok(usual)) this.usual = usual;
   }
   // The last good time of the run before, by this one's steady clock. Only of one that was cut off just now: an App that was
