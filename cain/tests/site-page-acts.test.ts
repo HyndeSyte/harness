@@ -17,12 +17,14 @@ import { SiteActs } from "../rootfs/opt/cain/link/act";
 import { asSent, keyOf, listOf, SiteLife } from "../rootfs/opt/cain/link/life";
 import { SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
 import { cycle } from "../rootfs/opt/cain/record/main";
-import { stamped } from "../rootfs/opt/cain/record/marks";
+import { stamped as stampedOver } from "../rootfs/opt/cain/record/marks";
 import { WHO as HOME_WHO } from "../rootfs/opt/cain/surface/shared/life";
 import { deviceIdOf } from "../rootfs/opt/cain/surface/shared/answer";
 import { fromBase64, toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
 import { PENDING, T0, rig } from "./rig";
+// A mark set over what the file keeps: a field that is undefined here is none there.
+const stamped: typeof stampedOver = (t) => stampedOver(JSON.parse(JSON.stringify(t)));
 
 const P = "state/PENDING.md", L = "state/later.md", F = "state/life.json", MIN = 60_000, DAY = 24 * 60 * MIN;
 const LATER = "# Later\n\n| Id | Area | Title | Asked | Written |\n|---|---|---|---|---|\n| L001 | farm | Paint the shed |  | 2026-10-01 |\n";

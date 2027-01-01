@@ -381,10 +381,11 @@ export function moreLine(rest: readonly Need[], today: string): string | null {
 }
 
 // For a day with nothing on it: up to three of his that could be done, none of them already asking for him. A guess at
-// what fits is never made: only what is his, is here whole, has no question open, and isn't money or health.
-export function goodFor(things: readonly One[], asked: readonly Need[], today: string): One[] {
+// what fits is never made: only what is his, is here whole, has no question open, and isn't money or health. `joined`: the
+// rows of the board whose question stands for the thing.
+export function goodFor(things: readonly One[], asked: readonly Need[], today: string, joined: readonly string[] = []): One[] {
   const taken = new Set(asked.filter((n) => n.from === "thing").map((n) => n.ref));
-  return things.filter((t) => isHis(t, today) && !t.cut && !t.choice && !isPrivate(t.a) && !taken.has(t.k)).sort(byPress(today)).slice(0, FIRST);
+  return things.filter((t) => isHis(t, today) && !t.cut && !t.choice && !isPrivate(t.a) && !taken.has(t.k) && !(t.row && joined.includes(t.row))).sort(byPress(today)).slice(0, FIRST);
 }
 // Said only when it is so: nothing of his has its last day today or behind it.
 export const restful = (asked: readonly Need[], today: string) => !asked.some((n) => n.late || (n.due && n.due <= today));

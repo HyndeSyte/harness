@@ -5,12 +5,14 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { MAX_BYTES, owedThings, parseRequest, plan, type Hold, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { thingHash } from "../rootfs/opt/cain/record/things.ts";
-import { sameWords, stamped, unstale } from "../rootfs/opt/cain/record/marks.ts";
+import { sameWords, stamped as stampedOver, unstale } from "../rootfs/opt/cain/record/marks.ts";
 import { siteProblem, siteSummary } from "../rootfs/opt/cain/record/site.ts";
 import { blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
 import { ACT_WHY, actSet, STEP_NEXT } from "../rootfs/opt/cain/surface/shared/act.ts";
 import EXAMPLES from "../../tests/fixtures/site-acts.json";
 import { PENDING, T0, cleanEnv, rig, sh } from "./rig.ts";
+// A mark set over what the file keeps: a field that is undefined here is none there.
+const stamped: typeof stampedOver = (t) => stampedOver(JSON.parse(JSON.stringify(t)));
 
 const P = "state/PENDING.md", L = "state/later.md", F = "state/life.json", C = "state/commitments.json";
 const LATER = "# Later\n\n| Id | Area | Title | Asked | Written |\n|---|---|---|---|---|\n| L001 | farm | Paint the shed |  | 2026-10-01 |\n| L003 | home | Shelves |  |  |\n";
