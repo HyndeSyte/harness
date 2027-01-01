@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import type { DayEvent, DaysAhead } from "../../shared/calendar";
 import type { Life } from "../../shared/life";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import { lanes } from "../src/life";
@@ -19,8 +20,11 @@ jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: m
 const mockNow = new Date(2027, 0, 5, 9, 0);
 const mockBoard = toBoard(makeFixture(mockNow));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));
+let mockDays: DaysAhead | null = null;
+let mockState = "none";
+jest.mock("../src/calendar-live", () => ({ ...jest.requireActual("../src/calendar-live"), useCalendar: () => ({ state: mockDays ? "open" : mockState, days: mockDays }) }));
 let mockLive: Live<Life>;
-jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLive.body?.things ?? null }) }));
+jest.mock("../src/life-now", () => ({ useThings: () => ({ live: mockLive, things: mockLive.body?.things ?? null }), useHealthNames: () => mockLive.body?.things.filter((t) => t.a === "health") ?? null }));
 
 import { ACTS_OFF, ActsContext } from "../src/acts";
 import AsidePage from "../src/app/aside/[id]";
@@ -52,8 +56,88 @@ const show = (page: "part" | "aside", id: string, over: Partial<Live<Life>> = {}
 const tap = (id: string) => act(() => void fireEvent.click(screen.getByTestId(id)));
 const text = (id: string) => screen.getByTestId(id).textContent!;
 beforeEach(() => void (mockPush.mockClear(), mockReplace.mockClear()));
-afterEach(() => (cleanup(), shut(), (taken = false)));
+afterEach(() => (cleanup(), shut(), (mockDays = null), (mockState = "none"), (taken = false)));
 
+test("a part has what is coming up in date order, from its own calendar and the list, with nothing said twice", () => {
+  const on = (day: number, h: number) => new Date(2027, 0, day, h).toISOString();
+  const ev = (k: string, t: string, s: string, e: string, c: "family" | "me" | "drive" = "family") => ({ k, t, s, e, c });
+  const events = [
+    { r: true, ...ev("swim", "Swimming", on(5, 7), on(5, 8)) },
+    { r: true, ...ev("swim2", "Swimming", on(12, 17), on(12, 18)) },
+    { r: true, ...ev("swim3", "Swimming", on(19, 17), on(19, 18)) },
+    ev("club", "Art club", on(12, 19), on(12, 20)),
+    ev("fair", "School fair", "2027-01-09", "2027-01-11"),
+    ev("mine", "Barber", on(7, 9), on(7, 10), "me"),
+    ev("dup", "Recital tickets", on(8, 9), on(8, 10)),
+  ];
+  mockDays = { v: 1, made: mockNow.toISOString(), tz: life.tz, from: "2027-01-05", to: "2027-02-15", read: { me: null, family: null, work: null }, events, work: [] } as DaysAhead;
+  const body: Life = {
+    ...life,
+    things: [...life.things, { ...of("Kayak rack"), k: "tent", a: "family", t: "Bigger tent", back: "2027-01-15" }, { ...of("Library card renewal"), k: "pass", t: "Passports", by: "2027-01-10" }],
+    duties: [...life.duties, { a: "family", t: "Smoke alarms", how: "once a year", day: "01-11" }],
+  };
+  show("part", "family", { body });
+  expect(text("coming-more")).toContain("2 more");
+  tap("coming-more");
+  const said = () => screen.getAllByTestId(/^coming-\d/).map((r) => r.textContent!.replace(/\s/g, " "));
+  expect(said()).toEqual(["Recital ticketsFriday, 9:00 AM", "School fairJanuary 9 to 10", "PassportsBy Sunday", "Smoke alarmsBy Monday", expect.stringMatching(/^SwimmingJanuary 12, \d/), expect.stringMatching(/^Art clubJanuary 12, \d/), "Bigger tentBack January 15"]);
+  // Opened above, it is no longer said here.
+  tap("fold-cain");
+  expect(said().join()).not.toContain("Passports");
+  cleanup();
+  show("part", "farm", { body });
+  expect(screen.queryByTestId("coming")).toBeNull(); // its one day is past the two weeks
+  cleanup();
+  show("part", "farm", { body: { ...body, things: body.things.map((t) => (t.t === "Seed order" ? { ...t, by: "2027-01-18" } : t)) } });
+  expect(text("coming")).toBe("The next two weeksSeed orderBy January 18");
+  cleanup();
+  show("part", "self", { body: { ...life, things: life.things.filter((t) => t.t !== "Kayak rack") } });
+  expect(screen.queryByTestId("coming")).toBeNull();
+});
+
+const family = (events: Omit<DayEvent, "k" | "c">[], over: Partial<DaysAhead> = {}) => {
+  const made = mockNow.toISOString();
+  mockDays = { v: 1, made, tz: life.tz, from: "2027-01-05", to: "2027-02-15", read: { me: made, family: made, work: made }, work: [], events: events.map((e, i) => ({ k: `e${i}`, c: "family", ...e })), ...over };
+};
+const hour = (day: number, h: number) => new Date(2027, 0, day, h).toISOString();
+const coming = () => screen.queryAllByTestId(/^coming-\d/).map((r) => r.textContent!.replace(/\s/g, " "));
+test("two events of one title are both there, a series names each of its days, and the list hides no event with a time", () => {
+  const game = (day: number, h: number, over = {}) => ({ t: "Game", s: hour(day, h), e: hour(day, h + 1), ...over });
+  const things = [{ ...of("Kayak rack"), k: "a", a: "family" as const, t: "Game", back: undefined }, { ...of("Kayak rack"), k: "b", a: "family" as const, t: "Play", back: "2027-01-15" }];
+  const play = (day: number) => ({ t: "Play", s: hour(day, 10), e: hour(day, 11) });
+  family([game(8, 9), game(8, 9), game(13, 15), { ...game(7, 18), t: "Choir", r: true }, { ...game(14, 18), t: "Choir", r: true }, { ...game(16, 9), t: "Choir", r: true }, play(15), play(20)]);
+  show("part", "family", { body: { ...life, duties: [], things } });
+  tap("coming-more");
+  expect(coming()).toEqual(["ChoirThursday, 6:00 PM, and January 14", "GameFriday, 9:00 AM", "GameFriday, 9:00 AM", "GameJanuary 13, 3:00 PM", "PlayBack January 15", "PlayJanuary 15, 10:00 AM", "ChoirJanuary 16, 9:00 AM"]);
+});
+test("one that is still on says until when, and one that Plan hides by name is hidden here too", () => {
+  const body = { ...life, duties: [], things: life.things.filter((t) => t.a === "health") };
+  const hid = body.things[0].t;
+  family([{ t: "Sleepover", s: hour(4, 17), e: hour(5, 11) }, { t: `${hid}, again`, s: hour(6, 9), e: hour(6, 10) }]);
+  show("part", "family", { body });
+  expect(coming()).toEqual(["SleepoverOn now, until 11:00 AM", "Something privateTomorrow, 9:00 AM"]);
+});
+test("Family says when its calendar is missing, old or not read, in one line, and no other part does", () => {
+  const body = { ...life, duties: [], things: [] };
+  const note = (id = "family") => {
+    show("part", id, { body });
+    const n = screen.queryByTestId("coming-note")?.textContent?.replace(/\s/g, " ") ?? null;
+    cleanup();
+    return n;
+  };
+  expect([note(), note("farm")]).toEqual(["Your calendar isn't here, so nothing from it is.", null]);
+  mockState = "old";
+  expect(note()).toBe("Your calendar here is too old to show.");
+  mockState = "opening";
+  expect(note()).toBeNull();
+  family([], { made: hour(5, 6) });
+  expect(note()).toBe("Your calendar here is as of 6:00 AM. Changes since may be missing.");
+  const made = mockNow.toISOString();
+  family([], { read: { me: made, family: null, work: made } });
+  expect(note()).toBe("Some of Family may be missing.");
+  family([]);
+  expect(note()).toBeNull();
+});
 test("everything set aside says what it is and has the same buttons, whoever has it", () => {
   const body: Life = { ...life, acts: true, things: [
     { ...of("Learn to sharpen a saw"), k: "a" },

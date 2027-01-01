@@ -1,5 +1,5 @@
 // The frame round every page: the four places and Cain's corner, which page belongs to which, and the room they leave.
-import { createContext, useContext } from "react";
+import { createContext, useContext, useState } from "react";
 import { useWindowDimensions } from "react-native";
 import { AREA_NAMES } from "./life";
 
@@ -66,4 +66,17 @@ export const PAGE = 1120; // the widest a new page draws
 export const RAIL_AT = 860;
 export const RAIL = 116;
 export const Rail = createContext(0);
-export const usePageWidth = () => useWindowDimensions().width - useContext(Rail);
+// What a scrollbar takes from the page's width, which the window's own width leaves out: none on a phone.
+function barWidth(): number {
+  if (typeof document === "undefined" || !document.body) return 0;
+  const box = document.createElement("div");
+  box.style.cssText = "position:absolute;visibility:hidden;width:60px;height:60px;overflow:scroll";
+  document.body.appendChild(box);
+  const wide = box.offsetWidth - box.clientWidth;
+  box.remove();
+  return wide;
+}
+export function usePageWidth(): number {
+  const [bar] = useState(barWidth);
+  return useWindowDimensions().width - useContext(Rail) - bar;
+}

@@ -128,6 +128,7 @@ function outSince(h: House, r: HouseRead): { ms: number; early: boolean } | null
 
 export interface Off {
   room: Room;
+  spot: Spot;
   name: string; // the thing, as its page and the finding name it
   line: string; // what is off, and since when
   short: string; // the same as the rest of a sentence that starts with the name
@@ -144,7 +145,7 @@ export function offOf(h: House, now: Date, all = rooms(h)): Off[] {
       const since = gone.map((r) => r.at).filter((a) => a !== null).sort();
       const silent: Off[] = gone.length
         ? [{
-            room, name: spot.name,
+            room, spot, name: spot.name,
             line: `${whole ? "" : `${Cap(list(gone.map((r) => KIND[r.kind])))}: `}${since.length ? `${whole ? "S" : "s"}ilent since ${when(since[since.length - 1], now)}` : `${whole ? "N" : "n"}othing has come yet`}`,
             short: `${whole ? "" : `${list(gone.map((r) => KIND[r.kind]))} `}${since.length ? `silent since ${when(since[since.length - 1], now)}` : "with nothing heard yet"}`,
           }]
@@ -154,7 +155,7 @@ export function offOf(h: House, now: Date, all = rooms(h)): Off[] {
         if (!o || r.val === null || !isJudged(r.kind)) return [];
         const s = outSince(h, r);
         const from = s ? ` since ${when(new Date(s.ms).toISOString(), now)}${s.early ? " or before" : ""}` : "";
-        return [{ room, name: spot.name, line: `${say(r.kind, r.val)}, ${o}${from}. ${usual(r)}`, short: `${o}${from}` }];
+        return [{ room, spot, name: spot.name, line: `${say(r.kind, r.val)}, ${o}${from}. ${usual(r)}`, short: `${o}${from}` }];
       });
       return [...silent, ...out];
     }),
@@ -224,7 +225,7 @@ export function roomHead(h: House, room: Room, now: Date): { finding: string; su
 
 // --- lines ----------------------------------------------------------------------------------------------------------
 
-export type Range = "day" | "week";
+export type Range = "day" | "week" | "month";
 export interface Point {
   v: number | null; // null: nothing came
   low: number | null;
@@ -240,9 +241,16 @@ export interface Series {
 }
 const DAY_POINTS = 96;
 const WEEK = 7;
+const DAYS = { week: WEEK, month: 31 } as const;
+const monthDay = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
+// Whether some day before the last week has a reading. A month is offered only then.
+export const hasMonth = (h: House, all: readonly HouseRead[], now: Date) => {
+  const first = dayNumber(todayAt(h, now)) - dayNumber(h.d0) - DAYS.week + 1;
+  return all.some((r) => r.days.some((d, i) => d !== null && i < first && i > first + DAYS.week - 1 - DAYS.month));
+};
 const weekday = (day: string, long: boolean) => new Date(`${day}T12:00:00Z`).toLocaleDateString("en-US", { weekday: long ? "long" : "short", timeZone: "UTC" });
 
-// The last day by quarter hours, or the last week by days, up to now: a copy that is old ends in a gap.
+// The last day by quarter hours, or the last week or month by days, up to now: a copy that is old ends in a gap.
 export function series(h: House, r: HouseRead, range: Range, now: Date): Series {
   const kind: Shown = r.kind === "unit" ? "temp" : r.kind;
   if (range === "day") {
@@ -256,19 +264,19 @@ export function series(h: House, r: HouseRead, range: Range, now: Date): Series 
     return { kind, range, points, ...(r.at ? { heard: at(Date.parse(r.at)) } : {}), ends: [...[0, 1, 2].map((i) => at(start + i * 8 * 4 * QUARTER_MS).replace(/:\d\d/, "")), "Now"] };
   }
   const today = todayAt(h, now);
-  const days = Array.from({ length: WEEK }, (_, i) => plusDays(today, i - WEEK + 1));
+  const days = Array.from({ length: DAYS[range] }, (_, i) => plusDays(today, i - DAYS[range] + 1));
   const last = kind === "energy" && r.at && isOld(h, r, now) ? todayAt(h, new Date(r.at)) : null; // a day it fell silent on isn't whole
   const points = days.map((day): Point => {
     const i = dayNumber(day) - dayNumber(h.d0);
     const d = r.days[i] ?? null;
-    const name = day === today ? "Today so far" : weekday(day, true);
+    const name = day === today ? "Today so far" : range === "week" ? weekday(day, true) : monthDay(day);
     if (kind === "energy") {
       const used = last && day >= last ? null : usedOn(r, i);
       return { v: used, low: used, high: used, name };
     }
     return d ? { v: d[2], low: d[0], high: d[1], name } : { v: null, low: null, high: null, name };
   });
-  return { kind, range, points, ends: days.map((d) => weekday(d, false)) };
+  return { kind, range, points, ends: range === "week" ? days.map((d) => weekday(d, false)) : [0, 10, 20, 30].map((i) => (i === 30 ? "Today" : monthDay(days[i]).replace(/^(\w{3})\w*/, "$1"))) };
 }
 const isOld = (h: House, r: HouseRead, now: Date) => !!quiet(h, now) || !!silentAt(h, r, now.getTime());
 // What went through a meter between two totals. Not known when one is missing, or it started over.
@@ -299,17 +307,17 @@ export function gaps(s: Series): Gap[] {
     else out.push({ from: i, to: i });
   });
   const end = s.points.length - 1;
-  return out.filter((g) => !(s.range === "day" && g.to === end && g.from > end - 2) && !(s.range === "week" && g.from === end));
+  return out.filter((g) => !(s.range === "day" && g.to === end && g.from > end - 2) && !(s.range !== "day" && g.from === end));
 }
 const sum = (all: readonly Point[]) => all.reduce((n, p) => n + (p.v ?? 0), 0);
 export const noValue = (s: Series) => (s.kind === "energy" ? "Not known" : "Nothing came");
 // The line in one plain sentence: shown under it, and what a screen reader has in its place.
 export function spoken(s: Series): string {
   const had = s.points.filter((p) => p.v !== null);
-  const time = s.range === "day" ? "the last day" : "the last week";
+  const time = s.range === "day" ? "the last day" : `the last ${s.range}`;
   if (s.kind === "energy") {
     if (!had.length) return `What it used in ${time} isn't known.`;
-    const all = s.range === "week" ? had.length === s.points.length : !gaps(s).length;
+    const all = s.range !== "day" ? had.length === s.points.length : !gaps(s).length;
     return `${all ? "" : "At least "}${say("energy", sum(had))} in ${time}.${all ? "" : " Part of it isn't known."}`;
   }
   if (!had.length) return `Nothing came in ${time}.`;
@@ -322,13 +330,13 @@ export function spoken(s: Series): string {
   const name = (i: number) => s.points[i].name;
   if (all.length > 1) return `${first} ${Cap(word(all.length))} gaps, where nothing came.`;
   const [g] = all;
-  if (s.range === "week") return `${first} Nothing ${g.from === 0 ? `before ${name(g.to + 1).replace("Today so far", "today")}` : g.to === end ? `since ${name(g.from - 1)}` : g.from === g.to ? `came on ${name(g.from)}` : `came from ${name(g.from)} to ${name(g.to)}`}.`;
+  if (s.range !== "day") return `${first} Nothing ${g.from === 0 ? `before ${name(g.to + 1).replace("Today so far", "today")}` : g.to === end ? `since ${name(g.from - 1)}` : g.from === g.to ? `came on ${name(g.from)}` : `came from ${name(g.from)} to ${name(g.to)}`}.`;
   return `${first} Nothing ${g.from === 0 ? `before ${name(g.to + 1)}` : g.to === end ? `since ${s.heard ?? name(g.from)}` : `came from ${name(g.from)} to ${name(g.to + 1)}`}.`;
 }
-// Every value as words, for the list under a line: each hour of the day, or each day of the week.
+// Every value as words, for the list under a line: each hour of the day, or each day of the week or month.
 export function values(s: Series): { name: string; value: string }[] {
   const said = (low: number | null, high: number | null) => (low === null || high === null ? noValue(s) : say(s.kind, low) === say(s.kind, high) ? say(s.kind, low) : `${say(s.kind, low)} to ${say(s.kind, high)}`);
-  if (s.range === "week") return s.points.map((p) => ({ name: p.name, value: said(p.low, p.high) })).reverse();
+  if (s.range !== "day") return s.points.map((p) => ({ name: p.name, value: said(p.low, p.high) })).reverse();
   return Array.from({ length: s.points.length / 4 }, (_, i) => {
     const four = s.points.slice(i * 4, i * 4 + 4);
     const vs = four.flatMap((p) => (p.v === null ? [] : [p.v]));
@@ -357,7 +365,7 @@ export function drawn(s: Series, w: number, h: number): { runs: string[]; dots: 
   return {
     runs: long.map((r) => line(r.map((i) => [x(i), y(s.points[i].v!)]))),
     dots: (s.range === "week" ? runs.flat() : runs.filter((r) => r.length === 1).flat()).map((i) => [x(i), y(s.points[i].v!)]),
-    band: s.range === "week" && s.kind !== "energy" ? long.map((r) => `${line([...r.map((i): [number, number] => [x(i), y(s.points[i].high!)]), ...[...r].reverse().map((i): [number, number] => [x(i), y(s.points[i].low!)])])}Z`) : [],
+    band: s.range !== "day" && s.kind !== "energy" ? long.map((r) => `${line([...r.map((i): [number, number] => [x(i), y(s.points[i].high!)]), ...[...r].reverse().map((i): [number, number] => [x(i), y(s.points[i].low!)])])}Z`) : [],
     top: high, bottom: low, x, y,
   };
 }
