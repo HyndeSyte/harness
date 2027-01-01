@@ -22,19 +22,22 @@ export interface Told {
   today: Did | null; // done today, the longest
   asOf: string | null; // the copy's day. null: none, or one that hasn't come yet, so how new it is isn't known
   week: string | null; // what he did since Monday, in one line. null: nothing done, or that day isn't known or is before this week
-  all: Did[]; // the newest first
+  all: Did[]; // up to the copy's day, or today where that isn't known: the newest first
+  ahead: number; // how many are dated after that
 }
 // A workout done: finished, and of a kind known to be one. What another session was isn't known, so it stands in the history alone.
 const counts = (x: Did) => !x.part && x.n !== "other";
 export function toldOf(moves: Moves | undefined, today: string): Told {
-  const all = [...(moves?.did ?? [])].filter((x) => x.d <= today).sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0));
-  const monday = plusDays(today, -((new Date(`${today}T12:00:00Z`).getUTCDay() + 6) % 7));
   const asOf = moves && moves.whole <= today ? moves.whole : null;
+  const did = moves?.did ?? [];
+  const all = did.filter((x) => x.d <= (asOf ?? today)).sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0));
+  const monday = plusDays(today, -((new Date(`${today}T12:00:00Z`).getUTCDay() + 6) % 7));
   return {
-    today: all.filter((x) => x.d === today && counts(x)).sort((a, b) => (b.m ?? 0) - (a.m ?? 0))[0] ?? null,
+    today: all.filter((x) => x.d === today && asOf === today && counts(x)).sort((a, b) => (b.m ?? 0) - (a.m ?? 0))[0] ?? null,
     asOf,
-    week: asOf && asOf >= monday ? weekLine(all.filter((x) => x.d >= monday && x.d <= asOf).reverse(), asOf) : null,
+    week: asOf && asOf >= monday ? weekLine(all.filter((x) => x.d >= monday).reverse(), asOf) : null,
     all,
+    ahead: did.length - all.length,
   };
 }
 // None is not said: by the evening it may be false, and it would only nag.

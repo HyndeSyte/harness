@@ -35,7 +35,7 @@ export default function Part() {
     const medical = lane && partHead(lane);
     return (
       <Page finding={AREA_NAMES.health} sub={moveSub(moves, day)} act={<MoveButtons band />} testID="part">
-        <MoveLog moves={moves} gone={!!live.body || ["off", "add", "removed"].includes(live.state)} today={day} />
+        <MoveLog moves={moves} gone={live.state !== "opening"} today={day} />
         {/* Nothing under this name can be said until this device's keys are read. */}
         {unread ? null : (
           <View testID="medical">

@@ -57,7 +57,7 @@ export function MoveLog({ moves, gone, today }: { moves?: Moves; gone: boolean; 
   const look = useLook();
   const [all, setAll] = useState(false);
   const { two } = useContent();
-  const { asOf, week, all: did } = toldOf(moves, today);
+  const { asOf, week, all: did, ahead } = toldOf(moves, today);
   if (!moves)
     return (
       <Say color={look.mute} style={styles.none} testID="move-none">
@@ -84,7 +84,12 @@ export function MoveLog({ moves, gone, today }: { moves?: Moves; gone: boolean; 
           </Say>
         </View>
       ))}
-      {did.length ? null : <Say color={look.mute}>No workouts in it yet</Say>}
+      {moves.did.length ? null : <Say color={look.mute}>No workouts in it yet</Say>}
+      {ahead ? (
+        <Say color={look.mute} testID="move-ahead">
+          {`${ahead} dated after ${dayAlone(asOf ?? today, today)} ${ahead === 1 ? "isn't" : "aren't"} shown`}
+        </Say>
+      ) : null}
       {shown.length < did.length ? <OpenRow name={`${did.length - shown.length} earlier`} last onPress={() => setAll(true)} testID="move-more" /> : null}
     </View>
   );
