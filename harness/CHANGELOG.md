@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.21
+## 0.29.22
 
 - **Fewer messages about your mail.** You no longer get "I couldn't read this email" and the like for mail that isn't from school or about a child, such as a store card statement, an advertisement or a payment receipt.
 - **You still hear about what may change your plans:** a card with buttons, a question that names the days, the line for ordinary class days left off, and a school or child email that is cancelled or moved (with or without a day), has a date in a part that wasn't read, or couldn't be read.
@@ -8,6 +8,12 @@
 - **School mail kept on the Pi that cancels or moves something is still said.** One that names a child or isn't plainly to all families gets its usual line when it says something is called off or moved; otherwise it's only logged.
 - **An email that stays unread still puts nothing on a calendar.** When only part of an email was read, that part can still get a card or an event as before.
 - **Nothing is lost:** each email you're no longer told about gets one line in the App's log, with the reason, the sender's domain and the subject cut short (withheld when the email has a private word or a child's name). The ones already waiting when you update are sorted once by the same rule: said if the rule says them, else logged.
+
+## 0.29.21
+
+- This readies reminders for your calendar. They stay off until you turn them on, in the settings of Cain's App.
+- Your usual reminder minutes now go to Cain's App along with your days. A new event goes by them until its own are read.
+- Nothing new is read from your calendars, and nothing on them changes.
 
 ## 0.29.20
 
