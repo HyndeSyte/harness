@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useEffect } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterStep } from "../../shared/act";
-import { AREAS, cleanLife, type Step, type Thing } from "../../shared/life";
+import { AREAS, cleanLife, saysSame, type Step, type Thing } from "../../shared/life";
 import { bigOnes, stepSay } from "../src/life";
 import { day, night } from "../src/look";
 import { hidden } from "../src/sums";
@@ -300,6 +300,13 @@ test.each([
   opened({ mine: undefined, next: "Ask for two samples", steps: STEPS.map((s) => (s.s === "now" ? { ...s, who: "wait" } : s)), ...over }, () => {
     expect([screen.queryByTestId("act-step"), screen.queryByTestId("thing-move")?.textContent, times("Your move"), times("Waiting on someone else"), text("step-2")]).toEqual([null, "Your move", 1, 1, "Choose the woodWaiting on someone else"]);
   }, as), 20_000);
+test.each([["his own", "Ask for two samples", 1], ["the same step again", "choose the wood.", 0], ["none", undefined, 0]] as const)("among the big ones his move stands by his own next step alone, and by the name of the thing else: %s", (_, next, apart) => {
+  big(thing({ next, steps: STEPS.map((s) => (s.s === "now" ? { ...s, who: "wait" } : s)) }));
+  const row = screen.getByTestId("big-a"), line = screen.getByText(/^Next: /), by = line.parentElement!;
+  expect([screen.getAllByTestId("turn").map((e) => e.textContent), by.querySelectorAll('[data-testid="turn"]').length, line.textContent]).toEqual([["Your move"], apart, `Next: ${apart ? next : "Choose the wood"}`]);
+  // One step never has two owners: that someone else has it is said only where it isn't called his.
+  expect(row.textContent!.includes("Waiting on someone else")).toBe(!saysSame(next, "Choose the wood"));
+});
 test("a track that had no room says so where it would stand, on its sheet and among the big ones, and its thing is still one of steps", () =>
   opened({ mine: undefined, next: undefined, steps: undefined, slim: true }, () => {
     expect([text("slim"), times("didn't fit"), screen.queryByTestId("steps"), screen.queryByTestId("apart"), screen.queryByTestId("act-done"), screen.queryByTestId("act-later") !== null]).toEqual(["Its steps didn't fit. Tell Cain what you did, or what you want done.", 1, null, null, null, true]);
@@ -317,6 +324,8 @@ test("with no step on, a thing that is over says how it ended, not that it isn't
   const say = (o: Partial<Thing>) => stepSay(thing({ steps: ALL_DONE, ended: TODAY, ...o }), TODAY);
   expect([say({ end: "done" }), say({ end: "gone" })]).toEqual([expect.stringMatching(/^Every step is done, done /), expect.stringMatching(/^Every step is done, let go/)]);
   expect(stepSay(thing({ end: "done", ended: TODAY }), TODAY)).toMatch(/, not done$/);
+  // Only one that had steps and lost them for room says they didn't fit.
+  expect([say({ end: "done", steps: undefined }), say({ end: "gone", steps: undefined, slim: true })]).toEqual([expect.stringMatching(/^Done /), expect.stringMatching(/^Its steps didn't fit, let go /)]);
 });
 test("a health thing's steps are in no word of what a page gets while the lock is shut: not as the next step or his part either", () => {
   for (const next of ["Choose the wood", afterStep("Choose the wood"), "Build it"]) expect(JSON.stringify(hidden(thing({ a: "health", shows: "all", next, mine: "Choose the wood" })))).not.toMatch(/Measure|Choose the wood|Build it/);

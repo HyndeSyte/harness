@@ -9,7 +9,7 @@ import { canUndo, isUnseen, type Kept, undone, UNSEEN_MAX } from "../act-keep";
 import { ALL_DONE, can, dayNo, DID, FAILED, hasStep, isFresh, named, NO_UNDO, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
 import { type Acts, type Fail, useActs, useSeen } from "../acts";
 import { plusDays } from "../calendar";
-import { ON_CAIN, onDay, type One, stepTurn, turnOf } from "../life";
+import { moveLine, ON_CAIN, onDay, type One, stepTurn, turnOf } from "../life";
 import { useThings } from "../life-now";
 import { isLocked, useLock, type State } from "../lock";
 import { useLook } from "../look";
@@ -105,10 +105,10 @@ export function ThingActs({ t, today, choose = false, led, under, around = (all,
     void acts.tap(on, t.k);
   };
   const held = !acts.on || acts.held(t.k);
-  // That it is with Cain stands on the thing itself here, so a pick's line doesn't say it again.
+  // Where the thing itself says here that it is with Cain, a pick's line doesn't say it again.
   const said = (r: Kept) => {
     const line = tapLine(r, acts.all, acts.now, today, t, open), end = ` ${ON_CAIN}.`;
-    return t.who === "cain" && !t.end && line.endsWith(end) ? line.slice(0, -end.length) : line;
+    return moveLine(t, today) === ON_CAIN && line.endsWith(end) ? line.slice(0, -end.length) : line;
   };
   const name = t.t;
   const first = t.who === "me" && !t.told ? "go" : "soft";

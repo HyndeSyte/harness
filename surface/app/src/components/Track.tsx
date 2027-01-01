@@ -40,7 +40,7 @@ export function BigOnes({ things, today, two, onThing, locked }: { things: reado
   const one = (t: One, i: number) => {
     const next = nextSay(t, today), of = stepTurn(t, today);
     // Where his move is another than the step that is on, each is said beside its own words, in sight and heard.
-    const split = of !== turnOf(t, today), apart = split && !!t.next;
+    const split = of !== turnOf(t, today), apart = split && next === `Next: ${t.next}`;
     const moved = turnOf(t, today) === "waits" ? movedLine(t, today) : null;
     return (
       <Press key={t.k} onPress={() => onThing(t)} label={[t.t, stepSay(t, today), split ? turnLine(t, today) : null, next, moved].filter(Boolean).join(". ")} style={[styles.one, i ? { borderTopWidth: 1, borderColor: look.line } : null]} testID={`big-${t.k}`}>

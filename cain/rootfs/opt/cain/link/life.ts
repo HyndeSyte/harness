@@ -128,7 +128,7 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       if (less && which !== short) {
         if (!short) this.log("the record's list is much shorter: it goes if the next look finds the same");
         this.short = which;
-        if (left.length) this.leftOut(left, c.odd, 0); // how many go without their steps is known once this one is taken
+        if (left.length) this.leftOut(left, c.odd, held ? fitLife(held).things.filter((t) => t.slim).length : 0); // of the one that stays
         return this.unusable(now);
       }
       this.over();

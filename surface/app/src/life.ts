@@ -119,7 +119,7 @@ const low = (s: string) => s[0].toLowerCase() + s.slice(1);
 export function stepSay(t: One, today: string, i = (t.steps ?? []).findIndex((s) => s.s === "now")): string {
   const turn = i < 0 ? turnOf(t, today) : stepTurn(t, today);
   const how = turn === "his" ? "needs you" : turn === "still" ? (!t.end ? "set aside" : i < 0 ? low(moveLine(t, today)) : "not done") : low(turnLine(t, today, turn));
-  if (i < 0) return `${placeSay(t)}, ${how}`;
+  if (i < 0) return t.end && !hasTrack(t) ? moveLine(t, today) : `${placeSay(t)}, ${how}`;
   const s = t.steps![i].s;
   return `${placeSay(t, i)}, ${s === "now" || (s === "later" && t.end) ? how : s}`;
 }

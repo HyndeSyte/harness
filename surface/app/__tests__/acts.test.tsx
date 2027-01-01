@@ -421,14 +421,14 @@ describe("on the pages", () => {
       return line;
     });
     expect(says).toEqual(["With Cain.", ACT_TRYING, "Not done. That choice isn't there any more."]);
-    // On its own sheet the thing says it is with Cain, so the line doesn't say it again. With someone else's, it does.
-    const own = (["cain", "wait"] as const).map((who) => {
-      render(wrap(<ThingActs t={{ ...t, who }} today={TODAY} />, acts(by({ at: Date.now(), heard: Date.now() }))));
+    // On its own sheet the thing says it is with Cain, so the line doesn't say it again. With someone else's, or one set aside, it does.
+    const own = ([{}, { who: "wait" }, { when: "parked", by: undefined }] as const).map((is) => {
+      render(wrap(<ThingActs t={{ ...t, ...is }} today={TODAY} />, acts(by({ at: Date.now(), heard: Date.now() }))));
       const line = screen.getByTestId("tap-line").textContent;
       cleanup();
       return line;
     });
-    expect(own).toEqual(["You picked: Steel.", "You picked: Steel. With Cain."]);
+    expect(own).toEqual(["You picked: Steel.", "You picked: Steel. With Cain.", "You picked: Steel. With Cain."]);
   });
   test("a button is another one once its words are, on a sheet and in a row: a finger on it does nothing to the new one", () => {
     const row = (last: boolean) => <span>{`${last}`}</span>;

@@ -345,11 +345,16 @@ test("tracks that don't fit: their things say so, and the log and Cain hear how 
   // A much shorter list isn't sent at its first look, so nothing is said to have gone without its steps until it is.
   const y = await setup(file([thing(1)])), short = JSON.parse(list(n)) as { things: unknown[] };
   await y.add(A); await y.look();
-  y.s.text = JSON.stringify({ ...short, duties: [], things: [...short.things, thing(999, "ok", { a: "zebra" })] });
+  y.s.text = JSON.stringify({ ...short, duties: [], things: [thing(999, "ok", { a: "zebra" }), ...short.things] });
   await y.look(y.life, MIN);
   expect([y.logs.some((l) => l.includes("much shorter")), y.told]).toEqual([true, [expect.not.stringContaining("without their steps")]]);
   await y.look(y.life, MIN);
   expect(y.told.at(-1)).toContain("without their steps");
+  // One short read between two whole ones, with the same part wrong: nothing changed on his site, so nothing is said again.
+  const all = y.s.text, { length } = y.told;
+  y.s.text = JSON.stringify({ ...JSON.parse(all), things: JSON.parse(all).things.slice(0, 3) }); await y.look(y.life, MIN);
+  y.s.text = all; await y.look(y.life, MIN);
+  expect(y.told.length).toBe(length);
 }, 60_000);
 
 test("a mark goes up only over the words it was set over, a duty's too; any other is off, said once, and its hash stays home", async () => {
