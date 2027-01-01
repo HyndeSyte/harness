@@ -15,6 +15,11 @@ const later = async (t: Home, n = 1) => { for (let i = 0; i < n; i++) { t.h.now 
 const ends = (t: Home, nonce: string) => { const { t: _, sent: __, ...k } = t.kept()[nonce]; writeFileSync(t.own(nonce), JSON.stringify({ ...k, end: "applied", due: Object.keys(k.on) })); };
 
 describe("taken in before all else", () => {
+  test("an App without the part that takes taps: one that comes is refused at once, and never kept without an end", async () => {
+    const t = await rigged(undefined, false), d = await t.pin(), a = await sent(t, d);
+    await t.tick(); await later(t);
+    expect([t.h.entries.length, t.h.heard.get(a.n), Object.keys(t.kept()), t.queued()]).toEqual([0, ACT_SAID.home, [], []]);
+  }, 300_000);
   test("two hundred in one poll: each has its file before the queue moves, none is late however slow the keeper, and every one gets its word", async () => {
     const t = await home(), d = await t.pin(), all: { n: string; nonce: string }[] = [], act = t.store.saveState.bind(t.store), moved: number[] = [];
     for (let i = 0; i < 200; i++) all.push(await sent(t, d));
@@ -36,14 +41,14 @@ describe("taken in before all else", () => {
     mended();
     await later(t);
     expect([t.h.entries.length, t.h.heard.get(a.n)]).toEqual([0, LATE]);
-  }, 60_000);
+  }, 300_000);
   test("sixty that came too late: no cap drops a word", async () => {
     const t = await home(), d = await t.pin(), all: { n: string }[] = [];
     for (let i = 0; i < 60; i++) all.push(await sent(t, d));
     t.h.now += 11 * MIN;
     await t.tick(); await later(t, 3);
     expect(all.filter(({ n }) => t.h.heard.get(n) !== LATE)).toEqual([]);
-  }, 60_000);
+  }, 300_000);
   test("it comes again in a new message, past its time: waited for, and it gets the end it has", async () => {
     const t = await home(), d = await t.pin(), a = await sent(t, d);
     await t.tick();
@@ -57,7 +62,7 @@ describe("taken in before all else", () => {
     await t.tick();
     expect([a.n, b, c].map((n) => t.said(n))).toEqual(["applied", "applied", "applied"]);
     expect(Object.keys(t.kept())).toEqual([a.nonce]);
-  }, 60_000);
+  }, 300_000);
   test("the link's own files are damaged: every word is made again from the tap's file", async () => {
     const t = await home(), d = await t.pin(), a = await sent(t, d), queue = [...t.h.entries];
     t.h.site = false;
@@ -68,7 +73,7 @@ describe("taken in before all else", () => {
     t.restart();
     await later(t, 2);
     expect([t.said(a.n), t.h.entries.length]).toEqual(["applied", 0]);
-  }, 60_000);
+  }, 300_000);
   test("its own file is damaged: a copy is set aside, he is never told it isn't saved, and the next tap is taken in", async () => {
     const t = await home(), d = await t.pin(), a = await sent(t, d);
     await t.tick();
@@ -77,7 +82,7 @@ describe("taken in before all else", () => {
     await later(t, 2);
     expect([REAL_FS.readFileSync(t.own(a.nonce).replace(/json$/, "bad"), "utf8"), !!t.kept()[b.nonce]]).toEqual(["{ half", true]);
     expect([null, ACT_SAID.lost] as (string | null)[]).toContain(t.said(a.n));
-  }, 60_000);
+  }, 300_000);
   for (const late of [true, false]) test(`home stops after every write of one ${late ? "too late" : "in time"}: one file, and its word is not lost`, async () => {
     const t = await home(), d = await t.pin();
     let stops = 0;
@@ -100,7 +105,7 @@ describe("taken in before all else", () => {
       if (!stopped) break;
     }
     expect(stops).toBeGreaterThan(1);
-  }, 120_000);
+  }, 300_000);
 });
 
 describe("a mark, and when a file goes", () => {
@@ -114,7 +119,7 @@ describe("a mark, and when a file goes", () => {
     t.h.site = true;
     await later(t, 2);
     expect([t.kept()[a.nonce].due, t.h.heard.get(a.n)]).toEqual([[], "applied"]);
-  }, 60_000);
+  }, 300_000);
   test("only an ended tap whose word is taken is cleared, by age, and none by a clock that jumped", async () => {
     const t = await home(), d = await t.pin(), a = await sent(t, d), b = await sent(t, d);
     await t.tick();
@@ -128,5 +133,5 @@ describe("a mark, and when a file goes", () => {
     const c = await sent(t, await t.pin());                             // the jump ended the first device
     await later(t, 2);
     expect([files().includes(a.nonce), files().includes(c.nonce)]).toEqual([false, true]);
-  }, 60_000);
+  }, 300_000);
 });

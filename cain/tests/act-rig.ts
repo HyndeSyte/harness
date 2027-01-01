@@ -38,7 +38,7 @@ export async function device(): Promise<Dev> {
   return { id: await deviceIdOf(raw), key: k.privateKey, b64: toBase64(raw), box, boxRaw: await rawOf(box.publicKey) };
 }
 
-export async function home(things: { id: string }[] = THINGS) {
+export async function home(things: { id: string }[] = THINGS, taps = true) {   // taps: this App was given the part that takes them
   const r = rig({ [P]: PENDING, [L]: LATER, [F]: JSON.stringify({ tz: "America/New_York", things, duties: [] }, null, 1) + "\n" });
   cycle(r.cfg);
   const dir = mkdtempSync(join(tmpdir(), "cain-act-"));
@@ -63,7 +63,7 @@ export async function home(things: { id: string }[] = THINGS) {
       tell: (l) => { if (h.deaf) throw new Error("home stops here"); h.relays.push(l); }, sent: () => { h.lists++; }, log: (l) => h.logs.push(l) } as ActDeps);
     return new SiteAnswers({
       link: { siteTap: async () => { throw new Error("no"); }, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { h.posts++; throw new Error("no post for a tap"); } },
-      alarm: (why: string) => { h.alarms.push(why); }, load: () => ({ cards: {}, messages: {} }) as any, store, now: () => h.now, log: (l) => h.logs.push(l), acts,
+      alarm: (why: string) => { h.alarms.push(why); }, load: () => ({ cards: {}, messages: {} }) as any, store, now: () => h.now, log: (l) => h.logs.push(l), acts: taps ? acts : undefined,
       tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), folder: () => {},
       fetch: (async (url: unknown, init: { body: string }) => {
         const u = new URL(String(url));
