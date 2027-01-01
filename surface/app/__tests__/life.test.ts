@@ -73,6 +73,8 @@ describe("Load", () => {
     expect(sub([...four, ...["f", "g", "h", "i", "j"].map((k) => thing(k, { a: "home" }))])).toContain("Home and Farm are crowded.");
     expect(sub([thing("a", { when: "now" }), thing("e", { who: "cain" })])).toBe("Cain is moving one.");
     expect(sub([], 3)).toBe("Three more stayed home.");
+    // One whose row a question of Cain's is about is in the number by that question, so it isn't counted here as well.
+    expect([[], ["R7"], ["R8"]].map((joined) => loadSub(lanes([thing("a", { row: "R7" }), thing("b")], [], TODAY), TODAY, 0, joined).split(",")[0])).toEqual(["Two more can wait", "One more can wait", "Two more can wait"]);
     // Every one of his is in the number or among those that can wait, and never in both.
     const his = [thing("n", { when: "now" }), thing("w", { by: TODAY }), thing("l"), thing("t", { when: "now", told: true } as Partial<Thing>)];
     expect([his.filter((t) => pressing(t, TODAY)).map((t) => t.k), sub(his)]).toEqual([["n", "w"], "One more can wait, not counting health. Cain is moving one."]);
