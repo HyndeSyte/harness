@@ -1,7 +1,7 @@
 // One part of his life as its own page says it, and what is set aside. Plain functions over the same rows Load draws from.
 import { CLOCK_WRONG, TOO_OLD, UNSHOWN, aged, cap, dayHere, daySpan, late, over, plusDays, readOf, stamp, weekday, type Entry } from "./calendar";
 import type { Calendar } from "./calendar-live";
-import { bindDay, byDay, hasBack, isAside, isOpen, nextDay, onDay, pressing, timeOf, TIMES, type Lane, type One, type TimeId } from "./life";
+import { bindDay, byDay, hasBack, isAside, isOpen, nextDay, onDay, pressing, safeLine, timeOf, TIMES, type Lane, type One, type TimeId } from "./life";
 import type { AreaId } from "./look";
 import { NO_NAME, type Job } from "./sums";
 import { word, words } from "./time";
@@ -134,7 +134,7 @@ export function comingUp({ lane, all, named, told, today, now }: { lane: Lane; a
     if (!day || day >= soon) return [];
     const by = !t.guess && t.by === day;
     if (by) due.add(`${day} ${t.t.toLowerCase()}`);
-    return told.has(t) ? [] : [{ k: t.k, day, name: t.t, under: `${day !== first ? "Back" : by ? "By" : "Decide by"} ${onDay(day, today)}`, t }];
+    return told.has(t) ? [] : [{ k: t.k, day, name: t.t, under: day === first && !by ? safeLine(t, day, today) : `${day !== first ? "Back" : "By"} ${onDay(day, today)}`, t }];
   });
   const series = new Map<string, { row: Ahead; last: string }[]>();
   const events = (lane.a === "family" ? [...all] : []).sort((a, b) => a.from - b.from || a.to - b.to || a.k.localeCompare(b.k)).flatMap((e): Ahead[] => {

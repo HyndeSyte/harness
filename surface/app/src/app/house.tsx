@@ -16,7 +16,7 @@ import { useGoThing } from "../go";
 import { houseHead, isUnmeasured, offOf, outOf, plugs, rooms, say, series, silentLine, tiles, unitLine, unmeasuredLine, usual, tapped, type Room, type Shown, type Spot, type Tile } from "../house";
 import { useHouse } from "../house-live";
 import { dangerLine, firstFew, lanes } from "../life";
-import { isShut } from "../sums";
+import { isHeld, isShut } from "../sums";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
 import type { Job } from "../sums";
@@ -161,7 +161,7 @@ function Open() {
       {live.body ? <OldList live={live} body={live.body} now={now} /> : null}
       {today ? some.map((t) => <Row key={t.k} t={t} today={today} onThing={goThing} />) : null}
       <OpenRow name="All of home" under={more ? `${more} more of yours, and what is set aside` : "What is open and what is set aside, cars and gear too"} last onPress={() => router.push("/part/home")} testID="has-home" />
-      <LockedRows n={some.filter(isShut).length} />
+      <LockedRows n={some.filter(isShut).length} acts={some.filter(isHeld).length} />
       <Soon name="Once a year" list={upkeep} testID="upkeep" />
     </View>
   );

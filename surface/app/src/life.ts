@@ -62,10 +62,11 @@ export function dueLine(t: One, today: string): string | null {
   if (t.by < today) return `${t.guess ? "Was guessed for" : "Was due"} ${day}${STILL}`;
   return t.guess ? `Around ${day}, a guess` : `Due ${day}`;
 }
-// A choice's safe day. Once it has passed, whose day that was: his to answer by, Cain's to have asked him by, or someone else's.
-export function safeLine(t: One, safe: string, today: string, ahead = "Decide by"): string {
+// A choice's safe day, by whose move it is, before and after: his to answer by, Cain's to ask him by, or one that waits on
+// someone else's answer, which he is never blamed for.
+export function safeLine(t: One, safe: string, today: string): string {
   const day = onDay(safe, today);
-  if (safe >= today) return `${ahead} ${day}`;
+  if (safe >= today) return `${holder(t) === "cain" ? "Cain is to ask you by" : "Decide by"} ${day}`;
   return `${{ me: "Your answer was due", cain: "Cain was to ask you by", wait: `${t.whom ? `An answer from ${t.whom}` : "Someone else's answer"} was due` }[holder(t)]} ${day}`;
 }
 // The day that binds, in words, then its own last day when that is another. A choice's day says what to do by it, and is named

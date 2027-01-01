@@ -75,3 +75,12 @@ test("a yearly job just gone by stays two weeks as due, then is next year's", ()
   const at = (day: string) => yearly([job], day).map((d) => `${d.day} ${d.under}`);
   expect([at("2026-12-31"), at("2027-01-14"), at("2027-01-15")].flat()).toEqual(["2026-12-31 By today", "2026-12-31 Was due December 31", "2027-12-31 By December 31, 2027"]);
 });
+
+test("a choice's day says whose move it is, as on every other page", () => {
+  const said = (over: Partial<One>) => {
+    const t = { k: "a", a: "farm", t: "Fix the gate", when: "now", st: "open", who: "me", choice: { q: "Which?", safe: "2027-01-08", opts: [{ t: "Red" }, { t: "Blue" }] }, ...over } as One;
+    const lane = lanes([t], [], today).find((l) => l.a === "farm")!;
+    return comingUp({ lane, all: [], named: new Map(), told: new Set(), today, now }).map((r) => r.under);
+  };
+  expect([said({}), said({ who: "cain" }), said({ who: "cain", by: "2027-01-08" })]).toEqual([["Decide by Friday"], ["Cain is to ask you by Friday"], ["By Friday"]]);
+});

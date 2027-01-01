@@ -148,6 +148,7 @@ const MADE: Row[] = [
   ["stepped", "Sunday", "Sunday", "me", { who: "cain", by: "2027-01-10", steps: [{ t: "Dig", s: "now", who: "me" }, { t: "Fill", s: "later" }, { t: "Rake", s: "later" }] }],
   ["old", "", "", "me", { who: "cain", next: "Dig", mine: "Fill", steps: [{ t: "Dig", s: "done" }, { t: "Rake", s: "done" }, { t: "Fill", s: "done" }] }],
   ["cains", "Thursday", "Thursday", "cain", { who: "cain", by: "2027-01-07" }],
+  ["asks", "January 15", "January 15", "cain", { who: "cain", ...pick("2027-01-15") }],
   ["hurts", "tomorrow", "tomorrow", "cain", { who: "cain", danger: true, by: "2027-01-06" }],
   ["waits", "January 14", "January 14", "wait", { who: "wait", whom: "Otter", by: "2027-01-14" }],
   ["aside", "January 13", "January 13", "aside" as Thing["who"], { when: "later", back: "2027-01-13" }],
@@ -179,6 +180,7 @@ test.each(["shut", "open"] as const)("one list, seven pages, %s: each gives the 
       const days = [...new Set(said.flatMap((s) => s.match(DAYS) ?? []))].sort().join(" ");
       if (days && days !== (how === "shut" ? one : every)) odd.push([page, k, "another day", said]);
       for (const s of of(page, k)) for (const [words, mover] of MOVES) if (words.test(s) && mover !== who) odd.push([page, k, "another has the move", s]);
+      if (k === "asks") for (const s of said) if (/(decide|choose) by|Your answer/i.test(s)) odd.push([page, k, "his to decide, before Cain has asked", s]);
     }
   }
   expect(odd).toEqual([]);

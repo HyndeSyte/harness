@@ -38,6 +38,8 @@ const MORE = ["whom", "about", "next", "mine", "can", "where", "cost", "time", "
 const isBare = (t: One) => t.shows === "name" && MORE.every((f) => t[f] === undefined);
 /** Held back here with something behind it: what a page counts as locked. */
 export const isShut = (t: One) => t.cut === "shut" && !t.bare;
+/** Opening the lock changes what he can do with it here: all of it may be in sight, and still no tap is taken on it. */
+export const isHeld = (t: One) => t.cut === "shut";
 const isOwn = (a: AreaId, cut: Cut) => a === "health" || (a === "money" && cut === "shut");
 // Shut, a thing has one day at most, the next it has (nextDay), and nothing tells whether a choice or a last day set it. One gone by
 // before it still puts the thing among what is for now, open or shut, and still brings it back from aside. A page's list always gives
