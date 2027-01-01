@@ -3751,6 +3751,9 @@ export class Link {
         return out;
       }
     }
+    // The calendar App's buttons about a device of his (its site_guard.py) sit under lines it posts itself, so no card is
+    // known here, and each says all it does: they work for as long as the line is there. Never from his site.
+    if (!rec && cid.startsWith("k:dev:") && !it.site) return this.toSpecialist(it, cid, msgId);
     // Component taps only ever come for the app's own messages, so one the link doesn't
     // know is an old card of ours: take its buttons off.
     if (!rec) return this.deadTap(it, msgId, "not a card the link knows");

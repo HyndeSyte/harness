@@ -375,6 +375,12 @@ export class SiteAnswers {
     return x ? { tap: x.t, sig: x.sig, key: x.key, label: x.label, added: this.listedDevices().some((d) => d.id === x.t.device && d.device_key === x.key) } : null;
   }
 
+  // The added device his words behind the copy `id` were typed on, or null: the one whose tag names their drop.
+  from(id: string): string | null {
+    const e = this.thread().entries.find((x) => x.id === id && x.from === "you" && x.drop);
+    return this.listedDevices().find((d) => e?.nonce && talkTag(d.id, "message", e.nonce) === e.drop)?.id ?? null;
+  }
+
   // -- devices -----------------------------------------------------------------
   // "Forget my iPad": the device goes, with its keys; its next answer is dropped and its next set-up asks again.
   remove(id: string): boolean {
