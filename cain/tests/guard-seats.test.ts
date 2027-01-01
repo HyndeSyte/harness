@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { decide, guard, guardLines, monthOf, onlySeats, seatSpare, seatsLeft, type Settings } from "../rootfs/opt/cain/guard.ts";
 import { SHIP_REPO } from "../rootfs/opt/cain/link/shipgate.ts";
 import type { PlanReading } from "../rootfs/opt/cain/plan-usage.ts";
-import { estimate, newReview, outbound, relayLine, seatsToGuard, waitLine, type Brief, type SeatName } from "../rootfs/opt/cain/review/core.ts";
+import { SeatError, estimate, newReview, outbound, relayLine, seatsToGuard, waitLine, type Brief, type SeatName } from "../rootfs/opt/cain/review/core.ts";
 import { MODELS } from "../rootfs/opt/cain/review/models.ts";
 import { JOB } from "../rootfs/opt/cain/review/picker.ts";
 import { DEFAULTS, Runner, loadReview, maxOutFor, saveReview, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
@@ -37,10 +37,10 @@ function rig(o: { over?: Partial<RunnerConfig>; seats?: Partial<Record<SeatName,
   const calls: string[] = [], down: Partial<Record<SeatName, any>> = {};
   let clock = NOW;
   const seat = (s: SeatName): SeatFn => async (i) => { calls.push(s); return o.seats?.[s] ? o.seats[s]!(i) : { verdict: "approve", findings: [], model: "test-model", cost_usd: 0.01 }; };
-  const runner = new Runner(cfg, { seats: { openai: seat("openai"), gemini: seat("gemini"), perplexity: seat("perplexity"), claude: seat("claude") }, trial: o.trial,
-    now: () => clock, rand: () => 0.5, log: () => {}, plan: () => plan(o.fraction), unavailable: (s) => down[s] ?? null });
+  const start = () => new Runner(cfg, { seats: { openai: seat("openai"), gemini: seat("gemini"), perplexity: seat("perplexity"), claude: seat("claude") }, trial: o.trial,
+    now: () => clock, rand: () => 0.5, log: () => {}, plan: () => plan(o.fraction), unavailable: (s) => down[s] ?? null }), runner = start();
   runner.writeSettings();
-  return { cfg, runner, calls, down, later: (ms: number) => { clock = new Date(clock.getTime() + ms); },
+  return { cfg, runner, start, calls, down, later: (ms: number) => { clock = new Date(clock.getTime() + ms); },
     spend: (of: Parameters<typeof used>[0]) => writeFileSync(cfg.spendFile, used(of)),
     put: (b: Partial<Brief> = {}, set: any = {}) => { const r = Object.assign(newReview(brief(b), clock, 24, set.round_kind), set); saveReview(cfg.queueDir, r); return r; },
     get: (id = "g-1") => loadReview(cfg.queueDir, id)!,
@@ -108,11 +108,12 @@ describe("the usage guard looks at the seats a review needs", () => {
   });
 
   test("Gemini doesn't step in for OpenAI while it is low: Claude does, and it doesn't count", async () => {
-    for (const [label, share, who] of [["other", 0.97, "claude"], ["other", "x", "claude"], ["other", 0.5, "gemini"], ["core", 0.97, "gemini"]] as const) {
+    for (const [label, share, who] of [["other", 0.97, "claude"], ["other", "x", null], ["other", 0.5, "gemini"], ["core", 0.97, "gemini"]] as const) {
       const t = rig(); t.spend({ gemini: share });
       t.down.openai = { kind: "auth", detail: "signed out" };
       t.put({ label }, { round_kind: "fixes", round: 2, earlier: [] });
       await t.runner.tick();
+      if (!who) { expect(t.calls).toEqual([]); continue; }                          // an amount that can't be read: nothing paid goes
       expect(t.calls).toContain(who);
       expect(t.calls.includes("gemini")).toBe(who === "gemini");
       expect(t.get().seats.some((s) => s.stands_in_for === "openai")).toBe(who === "claude");
@@ -254,22 +255,25 @@ describe("a hold by the per-review limit that can't clear is final at once", () 
     }
   });
 
-  test("a cheaper model marked not connected, or one that refused this review, doesn't keep the hold open: neither clears within a review", async () => {
+  test("a cheaper model marked not connected, or one that refused this review, doesn't keep the hold open", async () => {
     const model = (id: string, more = {}) => ({ name: id.toUpperCase(), vendor: "gemini", family: "google", route: "gemini-api", id, status: "use", read_on: "2026-11-20",
       efforts: ["high"], prices: [{ in: 1, out: 1 }], ...more });
     for (const mark of ["none", "not connected", "refused"]) {
-      const t = rig({ over: { reviewLimit: 0.5 } }), dir = join(t.cfg.queueDir, "..");
+      const t = rig({ over: { reviewLimit: 0.5 }, seats: mark === "refused" ? { gemini: async () => { throw new SeatError("refused", "no"); } } : {} }), dir = join(t.cfg.queueDir, "..");
       const models = [model("gemini-dear"), model("gemini-helium", mark === "not connected" ? { route: "none", status: mark } : {})];
       t.cfg.modelsFile = join(dir, "models.json"); t.cfg.modelsState = join(dir, "state.json");
       writeFileSync(t.cfg.modelsFile, JSON.stringify({ format: 1, read_on: "2026-11-20", models, sets: { [JOB.consequential]: models.map((m) => ({ model: m.name })) } }));
       writeFileSync(t.cfg.modelsState, JSON.stringify({ format: 1, told: [], notes: [], vendors: { gemini: { ids: [MODELS.gemini.consequential.model, "gemini-dear", "gemini-helium"] } } }));
-      const r = t.put(full);
-      if (mark === "refused") { r.seats[1].skip = ["gemini-helium"]; saveReview(t.cfg.queueDir, r); }
+      t.put(full);
       await t.runner.tick();
+      if (mark === "refused") {                                                    // it was asked and said no: kept with the review, over a restart
+        expect([t.calls.filter((c) => c === "gemini").length, t.get().status]).toEqual([1, "waiting for seats"]);
+        t.calls.length = 0; t.later(HOUR + 1000); await t.start().tick();
+      }
       const fits = mark === "none";                                                // with no mark it fits, so only the mark decides
       expect([mark, t.get().status, t.calls.includes("gemini")]).toEqual([mark, fits ? "done" : "incomplete", fits]);
       if (fits) continue;
-      expect(t.get().seats[1]).toMatchObject({ seat: "gemini", state: "blocked", over_limit: true });
+      expect(t.get().seats[1]).toMatchObject({ seat: "gemini", state: mark === "refused" ? "substituted" : "blocked", over_limit: true });
       if (mark === "refused") expect(t.get().seats[1].skip).toEqual(["gemini-helium"]);
     }
   });

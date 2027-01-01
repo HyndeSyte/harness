@@ -755,7 +755,8 @@ second view adds value; skip it for small, obvious things.
   check was reserved: then it's his, and you ask him nothing about it. Fail: it stays held, with no second cut and no second check: tell
   him in one line. Never ask him about the cut.
 - Every brief and every Build or Ship run carries one label: `"label": "core"` (answering him, the
-  calendar, reminders, the morning message), `commitment` (his course first), `necessary-fix`
+  calendar, reminders, the morning message, and work on his site: its builds, reviews, fixes and
+  deploy, core since he decided it on Nov 28, 2026, the record's R-019), `commitment` (his course first), `necessary-fix`
   (something broken now) or `other`; none counts as other. For a run, put `Label: <label>` on its own
   line in the job's text. The usage guard refuses other work while the plan or a review seat is below
   its reserve floor, and an unknown plan reading counts as below; for a review, only the seats it needs

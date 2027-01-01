@@ -21,8 +21,9 @@ import { FINAL, JUDGES, LABEL, SEATS, newReview, parseBrief, privacyCheck, resul
 import { configFromEnv } from "./config.ts";
 import { DIFF_ROOM, MAX_ROOM, diffBody, readDiff } from "./diff.ts";
 import { CUT_KIND, admitCut, parseCutBrief, type CutBrief } from "./cut.ts";
-import { atCap, existsReview, loadReview, readTerms, type Ledger, type Health } from "./runner.ts";
+import { atCap, daysFileOf, existsReview, loadReview, readTerms, type Ledger, type Health } from "./runner.ts";
 import { DEFAULT_ROUND_CAP, admit, countedRounds, decisionOf, groupOf, readRounds } from "./rounds.ts";
+import { readSpend, shownSpend } from "./spend.ts";
 import { capWords, grantsFor, grantWords, readGrants } from "./grants.ts";
 import { fetchCounts, guard, guardLines, labelOf, postHold, readSettings, readings } from "../guard.ts";
 
@@ -72,8 +73,8 @@ switch (cmd) {
     // A seat whose monthly cap is reached runs nothing until the month turns (the runner
     // checks before every call). A review whose seats are all there is refused here, at once,
     // and nothing is left (Cain 0.13.0, read here from the spend file his group may read).
-    let ledger: Ledger = {};
-    try { ledger = JSON.parse(readFileSync(cfg.spendFile, "utf8")); } catch { /* none yet */ }
+    // One he can't read refuses nothing here: the runner, which asks again before every call, refuses every paid seat.
+    const ledger: Ledger = readSpend(cfg.spendFile) ?? {};
     const month = new Date().toLocaleDateString("en-CA", { timeZone: cfg.tz }).slice(0, 7);
     const seats = new Set(newReview(b, new Date()).seats.map((s) => s.seat));
     const capped = [...seats].filter((s) => atCap(ledger, month, settings()?.caps ?? cfg.caps, s));
@@ -189,8 +190,7 @@ switch (cmd) {
     break;
   }
   case "spend": {
-    let l: Ledger = {};
-    try { l = JSON.parse(readFileSync(cfg.spendFile, "utf8")); } catch { /* none yet */ }
+    const read = shownSpend(cfg.spendFile, daysFileOf(cfg)), l: Ledger = read ?? {};
     const month = new Date().toLocaleDateString("en-CA", { timeZone: cfg.tz }).slice(0, 7);
     const useful: Record<string, number> = {};
     if (existsSync(usefulFile)) {
@@ -205,7 +205,8 @@ switch (cmd) {
     const cap: Record<SeatName, string> = caps
       ? { openai: `${caps.openaiRuns} runs`, gemini: money(caps.gemini), perplexity: money(caps.perplexity), claude: money(caps.claude) }
       : { openai: "? runs", gemini: "?", perplexity: "?", claude: "?" };
-    for (const s of SEATS) {
+    if (read === null || l[month] === null) out("  the spend file can't be read, so no amount is shown (not a zero)");
+    else for (const s of SEATS) {
       const r = l[month]?.[s] ?? { usd: 0, runs: 0, findings: 0, searches: 0 };
       const u = useful[s] ?? 0;
       out(`  ${LABEL[s]}: ${money(r.usd)} / ${cap[s]}, ${r.runs} runs, ${r.findings} findings, ${u} useful, ${u ? money(r.usd / u) : "-"}`);
