@@ -475,6 +475,45 @@ def test_his_words_after_his_own_tap_are_the_latest_even_when_a_restart_fell_bet
     assert not any(site_guard.BACK in t for t in m.seen())
 
 
+def test_mine_after_a_tap_in_discord_is_told_the_card_is_settled_as_ever(m):
+    """Nothing his site did: a card a Discord tap used up is no longer current, and what he tapped goes on."""
+    key = found(m, what="Bake sale")
+    card_out(m)
+    assert m.md.on_choice(*used(m.ledger, "mail_dates_family", key)).startswith("Putting")
+    assert he_replies(m, mail_cards(m)[-1], "it's mine") == {"status": "not a change", "said": NOT_CURRENT}
+    m.c.tick()
+    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) == "family"
+
+
+@pytest.mark.parametrize("fails", ["before", "after"])
+def test_mine_once_his_site_tap_was_handed_on_says_it_goes_on_family(m, fails, monkeypatch):
+    """The save right after the hand-over fails (or the hand-over itself does): it goes on Family, so that's what he reads."""
+    key = found(m, what="Bake sale")
+    card_out(m)
+    with m.ledger.tx() as db:
+        db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE kind='mail_dates_family'",
+                   (iso(m.ledger.now()), 2 ** 52 + 5))
+        db.execute("UPDATE mail_dates SET state='to_family' WHERE key=?", (key,))
+    monkeypatch.setattr(site_guard, "why_button", lambda *a: "")
+    monkeypatch.setattr(site_guard, "before", lambda *a: "")
+    monkeypatch.setattr(site_guard, "gone", lambda *a: "")
+    real = m.md.to_family
+
+    def stops(*a):
+        if fails == "after":
+            real(*a)
+        raise OSError("disk full")
+    m.md.to_family = stops
+    with pytest.raises(OSError):
+        m.md._send_to_family()
+    m.md.to_family = real
+    assert state(m, key) == "to_family"
+    assert he_replies(m, mail_cards(m)[-1], "it's mine")["said"] == "It's going on Family now."
+    for _ in range(3):
+        m.c.tick()
+    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) in ("family", "known")
+
+
 # -- 4. checked again when it's applied ----------------------------------------------------------------
 
 def test_add_it_on_a_card_whose_event_is_now_on_his_calendars_adds_nothing(m):

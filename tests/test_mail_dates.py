@@ -245,6 +245,37 @@ def test_an_undo_takes_nothing_off_once_its_device_is_removed_and_is_offered_aga
     assert g.google.live() == {}
 
 
+def test_a_removal_landing_midway_in_an_undo_stops_what_is_left_and_both_are_said(g, monkeypatch):
+    rig_mail(g, [msg(1, "Your order of PC parts"), msg(2, "Your electric bill")], {
+        "Your order of PC parts": RETURN, "Your electric bill": [dict(RETURN[0], what="Electric bill due", date="2026-11-27")]})
+    read(g)
+    assert len(g.google.live()) == 2
+    g.c.outbox.flush()
+    nonce = choices.parse(g.bot.sent[-1][2][0][0][1])
+    g.ledger.pressing = "ab" * 8
+    g.md.on_choice(*g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (nonce,)).fetchone())
+    g.ledger.pressing = None
+    off, real = [], g.md.google.remove_note
+    monkeypatch.setattr(site_guard, "undo_gone",
+                        lambda ledger, what: site_guard.REMOVED if off else "")
+
+    def takes_one_off(*a, **k):                        # and his Remove of that device lands right after it
+        off.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(g.md.google, "remove_note", takes_one_off)
+    n = len(g.bot.sent)
+    for _ in range(3):
+        g.md.run(paused=False)
+        g.c.outbox.flush()
+    assert len(off) == 1 and len(g.google.live()) == 1
+    [said] = g.bot.sent[n:]
+    stands, _, went = said[1].partition("Taken off:")
+    assert said[1].startswith("<b>Partly undone:</b>") and {"PC parts" in stands, "lectric" in stands} == {True, False}
+    assert ("PC parts" in went, "lectric" in went) == ("lectric" in stands, "PC parts" in stands)
+    [left] = g.google.live().values()
+    assert ("lectric" in left["summary"]) == ("lectric" in stands)
+
+
 def test_what_lands_is_told_only_once_a_read_finds_it(g, monkeypatch):
     rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN})
     real = g.client.read_back
