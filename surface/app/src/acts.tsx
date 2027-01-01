@@ -68,8 +68,8 @@ export function useSeen(r: Kept | null | undefined): (el: HostInstance | null) =
   const [el, ref] = useState<HostInstance | null>(null);
   const id = r && front && isUnseen(r, now) ? r.id : "";
   useEffect(() => {
-    if (!id || !el || typeof IntersectionObserver === "undefined") return;
-    const line = el as unknown as Element;
+    if (!id || typeof IntersectionObserver === "undefined" || !(el instanceof Element)) return;
+    const line = el;
     let within = false, stood = false;
     const eye = new IntersectionObserver((es) => void (within = es[es.length - 1].intersectionRatio >= MOST), { threshold: MOST });
     eye.observe(line);
