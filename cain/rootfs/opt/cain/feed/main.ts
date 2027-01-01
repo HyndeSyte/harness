@@ -215,11 +215,12 @@ export interface Dry { owner: string; pass: boolean; left: number; vocab?: numbe
 export interface State {
   firstStart: number; keyMade?: boolean; addedMade?: boolean; oldTried?: number; nextLook?: number; fetchedAt?: number; force?: string;
   dryFail?: { key: string; at: number; n: number }; setup?: { why: string; since: number };
+  // answers: those of the link's site file that went, as they stand there: link/act.ts tells by them what his site has.
   // Cain 0.29.1: filter (the filter digest, C.mayCarry) and enabled (the owner's enabled file) as they stood at the
   // upload; held, the stable digests of the rows it held back; noCarry, set for good once a tick saw the enabled file,
   // the filter or the added terms move since (C.endsCarry).
   // Review round 1: basis, as Dry's (point 2); upRows, the stable digests of its rows up, the rows on his site (point 3).
-  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string; filter?: string; enabled?: string; held?: string[]; noCarry?: boolean; basis?: number; upRows?: string[] };
+  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string; filter?: string; enabled?: string; held?: string[]; noCarry?: boolean; basis?: number; upRows?: string[]; answers?: SiteFile["answers"] };
   // Cain 0.29.1: an approval carried to a new exporter (code only moved): the owner's enabled id, the filter and added
   // terms digests it was made under, the new exporter's owner digest, and the dry run id its first check made. Kept
   // only once its upload succeeded; checked on every use (C.carryStands), and any change of those ends it for good.
@@ -594,7 +595,7 @@ export function makeFeed(e: Env) {
   // new enrollment makes an upload due. Review round 2: the `site` field always goes, C.EMPTY_SITE when the
   // site file is missing or malformed, so the snapshot is version 6 whenever rows go up and never falls back to
   // a version 5 the Worker would refuse at a stored version 6's revision.
-  function waiting(now: number, d: Digests): { key: string; file: string | null; records?: string; overdue?: C.Late[] | null; bad?: string; older?: string; held: string[]; offersHeld?: string[] } {
+  function waiting(now: number, d: Digests): { key: string; file: string | null; records?: string; overdue?: C.Late[] | null; bad?: string; older?: string; held: string[]; offersHeld?: string[]; answers?: SiteFile["answers"] } {
     const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
     const r = C.linkRead(rd(e.link), rd(`${e.link}.2`));
     const hold = (why: string) => ({ key: st.live?.key ?? "none", file: null, bad: why, held: [] });
@@ -647,7 +648,7 @@ export function makeFeed(e: Env) {
     // from another run never speaks for these rows.
     const runId = randomBytes(16).toString("hex");
     return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, run: runId, rows, ...(live ? { site } : {}) }), records: C.recordsCopy(r.state, w.dm, now, runId),
-      ...late, held, offersHeld: live ? offersHeld : [], ...(older ? { older } : {}) };
+      ...late, held, offersHeld: live ? offersHeld : [], ...(live && sr.site && policy ? { answers: sr.site.answers } : {}), ...(older ? { older } : {}) };
   }
   // The exporter's rules for live text, on the policy root pinned for this run and the exporter run's own
   // environment (liveFilter).
@@ -1014,7 +1015,7 @@ export function makeFeed(e: Env) {
       return "the upload failed";
     }
     // Round 2, point 2: counted against this upload's own rows up, so none with no line was on the site.
-    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(saved(c) ?? c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key, filter: d2.filter, enabled,
+    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(saved(c) ?? c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key, answers: live.answers, filter: d2.filter, enabled,
       basis: C.BASIS, ...(c.rows ? { held: c.rows.held, upRows: c.rows.up } : {}) };
     st.good = { unread: Math.min(could, unread) };
     // Review round 1, point 1, and round 2, point 5: the words of the dry run he approved are marked so; other words now
