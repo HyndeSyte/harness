@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { bytesOf, challengeOf, deviceIdOf, verifyDeviceSig } from "../../shared/answer";
@@ -8,7 +8,7 @@ import { ENROLL_AGAIN_MS, PENDING_KEY, WRITE_HEADER, type Pending } from "../src
 import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, useAnswering, type Answering, type WebEnv } from "../src/answering";
 import type { BoardState } from "../src/data";
 import { BOARD_KEY } from "../src/data";
-import type { StoredDevice } from "../src/device";
+import { deviceStore, type StoredDevice } from "../src/device";
 import { FIXTURE_ASKS, makeFixture } from "../src/dev/fixture";
 import { toBoard, type Board, type Row } from "../src/snapshot";
 
@@ -25,6 +25,7 @@ import NeedsYou from "../src/app/needs-you";
 import { LockedPage, LockWatch } from "../src/components/Lock";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
+import { fakeIdb } from "./fixtures/idb";
 import { countCrypto, settle } from "./fixtures/settle";
 import { LOCK_KEY, shut, unlock, useLock } from "../src/lock";
 
@@ -568,15 +569,100 @@ describe("the real provider", () => {
     const pk = (await crypto.subtle.generateKey(P256, true, ["sign"])) as CryptoKeyPair;
     const spki = await crypto.subtle.exportKey("spki", pk.publicKey);
     const create = jest.fn(async () => like<Credential>({ rawId: new Uint8Array([7]).buffer, response: { getPublicKey: () => spki } }));
-    const save = jest.fn(async () => {});
-    live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} } }, boardOf());
+    let kept: StoredDevice | null = null;
+    live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => kept, save: async (d) => void (kept = d), clear: async () => void (kept = null) } }, boardOf());
     await flush();
     fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     fireEvent.click(screen.getByTestId("answer-setup-go"));
     await flush();
     expect(text("answer-setup-error")).toBe("An earlier set-up is still waiting for home, or for your OK in Discord. Try again in a few minutes.");
-    expect(save).not.toHaveBeenCalled();
+    expect(kept).toBeNull();
     expect(screen.queryByTestId("answer-code")).toBeNull();
+  });
+
+  // What only a browser makes: its word on where a key is, read by a getter that takes nothing else.
+  class BrowsersOwn {
+    #said: string | null;
+    constructor(said: string | null, rest: object) {
+      this.#said = said;
+      Object.assign(this, rest);
+    }
+    get authenticatorAttachment() {
+      return this.#said;
+    }
+  }
+  beforeAll(() => void Object.defineProperty(globalThis, "PublicKeyCredential", { value: BrowsersOwn, configurable: true }));
+  afterAll(() => void Reflect.deleteProperty(globalThis, "PublicKeyCredential"));
+
+  test.each([
+    ["Windows", {}, "choose Windows Hello, not your phone."],
+    ["Linux", { ua: "Mozilla/5.0 (X11; Linux x86_64) Chrome" }, "save it on this computer, not on your phone."],
+  ])("set-up on a computer (%s) whose new key went to his phone: nothing kept or posted, and what to choose", async (_, over, choose) => {
+    const spki = await crypto.subtle.exportKey("spki", ((await crypto.subtle.generateKey(P256, true, ["sign"])) as CryptoKeyPair).publicKey);
+    const create = jest.fn(async () => like<Credential>(new BrowsersOwn("cross-platform", { rawId: new Uint8Array([9]).buffer, response: { getPublicKey: () => spki } })));
+    const save = jest.fn(async () => {});
+    live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} }, ...over }, boardOf());
+    await flush();
+    fireEvent.click(screen.getByTestId("answer-setup-go"));
+    await flush();
+    expect(text("answer-setup-error")).toBe(`That key wasn't made on this computer, so it isn't used here. Try again and ${choose}`);
+    expect([posts().length, save.mock.calls.length, !!screen.queryByTestId("answer-setup-go")]).toEqual([0, 0, true]);
+  });
+
+  // Two tabs over one browser's real store. The second knows nothing of what the first has done since it opened.
+  async function twoTabs(had: StoredDevice | null = null) {
+    const spki = await crypto.subtle.exportKey("spki", ((await crypto.subtle.generateKey(P256, true, ["sign"])) as CryptoKeyPair).publicKey);
+    let n = 0;
+    const create = jest.fn(async () => like<Credential>({ rawId: new Uint8Array([++n]).buffer, response: { getPublicKey: () => spki } }));
+    const store = deviceStore(fakeIdb(new Map(had ? [["this", had]] : [])));
+    const env = { store, ls: memoryStorage(had ? { "cain-answers-enrolled": had.id } : {}), credentials: like<CredentialsContainer>({ create, get: jest.fn() }) };
+    const gone = boardOf({ devices: [] });
+    const tabs = [live(env, gone), live(env, gone)].map((t) => within(t.container));
+    await flush();
+    const tap = async (tab: number, id: string, status = 202) => {
+      fetchMock.mockResolvedValue({ ok: status < 300, status, type: "basic", redirected: false, json: async () => ({ error: "x" }) });
+      fireEvent.click(tabs[tab].getByTestId(id));
+      await flush();
+      return (await store.load())?.id ?? null;
+    };
+    return { tabs, tap };
+  }
+  const SETUP = "answer-setup-go";
+
+  test.each([
+    [409, false],
+    [429, false],
+    [401, false],
+    [202, false],
+    [409, true],
+    [202, true],
+  ])("set up in one tab, then in another that doesn't know (the site would say %s; an old removed device: %s): the first one's key stays, and both go on with it", async (status, old) => {
+    const had = old ? await storedDevice() : null;
+    const { tabs, tap } = await twoTabs(had);
+    const first = await tap(0, SETUP);
+    expect([first === null, first === had?.id, posts().length]).toEqual([false, false, 1]);
+    expect(await tap(1, SETUP, status)).toBe(first);
+    expect(posts().length).toBe(1); // nothing of the second is sent
+    for (const t of tabs) expect([t.queryByTestId("answer-setup-error"), t.getByTestId("answer-setup-line").textContent]).toEqual([null, expect.stringMatching(/^Your code shows here/)]);
+  });
+
+  test("a set-up the site turns down puts back the one it took the place of, or leaves nothing", async () => {
+    const had = await storedDevice();
+    expect(await (await twoTabs(had)).tap(0, SETUP, 409)).toBe(had.id);
+    cleanup();
+    expect(await (await twoTabs()).tap(0, SETUP, 409)).toBeNull();
+  });
+
+  test("Start over in a tab whose device another tab has replaced leaves the new one", async () => {
+    const store = deviceStore(fakeIdb());
+    const [d, other] = [await storedDevice(), { ...(await storedDevice()), id: "f".repeat(16) }];
+    await store.save(d, null);
+    live({ store }, boardOf({ enrolling: { id: "0".repeat(16), code: "000 000" } }));
+    await flush();
+    await store.save(other, d.id);
+    fireEvent.click(screen.getByTestId("answer-start-over"));
+    await flush();
+    expect((await store.load())?.id).toBe(other.id);
   });
 
   describe("adding a device when its post gets no answer", () => {
@@ -697,6 +783,32 @@ describe("the real provider", () => {
         await x.reopen();
         expect([x.repeating(), x.sent().length]).toEqual([0, 2]);
       } finally {
+        x.done();
+      }
+    });
+
+    test("one the site took is not sent again when the page opens again", async () => {
+      const x = await adding(taken);
+      try {
+        await x.reopen();
+        expect([await x.show({}), x.repeating()]).toEqual([expect.stringMatching(/^Your code shows here/), 0]);
+      } finally {
+        x.done();
+      }
+    });
+
+    test("the page closes after the post and before its answer: opened again, it goes on with the same key and code", async () => {
+      let answer = (_: unknown) => {};
+      const x = await adding(() => new Promise((r) => (answer = r)));
+      try {
+        const { id, code } = x.device();
+        await x.reopen();
+        expect([await x.show({}), x.repeating()]).toEqual([expect.stringMatching(/^Not confirmed yet/), 1]);
+        await x.again(taken);
+        expect([x.sent()[1], x.repeating()]).toEqual([x.sent()[0], 0]);
+        expect([await x.show({ enrolling: { id, code } }), text("answer-code"), x.device().id]).toEqual(["code", expect.stringContaining(code), id]);
+      } finally {
+        answer(await taken());
         x.done();
       }
     });

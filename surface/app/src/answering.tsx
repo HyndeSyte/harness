@@ -26,6 +26,7 @@ import {
   postEnvelope,
   readPending,
   strongEnvelope,
+  systemOf,
   writePending,
   type Enrollment,
   type Failure,
@@ -35,7 +36,7 @@ import {
 } from "./answers";
 import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, Unread, useNow } from "./data";
-import { clearDevice, dropCalendar, getOptions, keepCalendar, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
+import { deviceStore, getOptions, setUp as setUpDevice, SetUpError, type keepCalendar, type StoredDevice } from "./device";
 import { HouseContext, useHouseLive } from "./house-live";
 import { LifeContext, useLifeLive } from "./life-live";
 import { prove, type Holder } from "./lock";
@@ -115,7 +116,9 @@ function moveFloor(ls: Storage | null, id: string) {
   if (floor.get() >= old) put(ls, OLD_FLOOR, null);
 }
 
-const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
+const KEYS: Partial<Record<string, string>> = { Windows: "Windows Hello", Mac: "Touch ID" };
+const ELSEWHERE = (key?: string) => `That key wasn't made on this computer, so it isn't used here. Try again and ${key ? `choose ${key}, not your phone` : "save it on this computer, not on your phone"}.`;
+const SETUP_FAILED: Record<Exclude<SetUpError["failure"], "elsewhere">, string> = {
   cancelled: "Set-up was cancelled. Tap Set up this device to try again.",
   nopasskey: "This browser can't make a passkey here. Answer in Discord instead.",
   full: "The queue is full right now, so set-up didn't send. Try again in a while.",
@@ -132,8 +135,9 @@ export interface WebEnv {
   // addBox: device.ts withBox (none: no box key, as when it can't be made), the box key added in one transaction (null when it couldn't be made or kept).
   store: {
     load: () => Promise<StoredDevice | null>;
-    save: (d: StoredDevice) => Promise<void>;
-    clear: () => Promise<void>;
+    // Both leave another tab's device as it is (device.ts saveDevice, clearDevice). save says which one is kept (none said: d).
+    save: (d: StoredDevice, from: string | null) => Promise<StoredDevice | null | void>;
+    clear: (id: string | null, back?: StoredDevice | null) => Promise<void>;
     addBox?: (d: StoredDevice) => Promise<StoredDevice | null>;
     // The calendar's sealed parcel where a service worker can read it (device.ts keepCalendar, dropCalendar).
     keep?: (c: Parameters<typeof keepCalendar>[1]) => Promise<unknown>;
@@ -156,9 +160,7 @@ function webEnv(): WebEnv | null {
     try {
       ls = w.localStorage;
     } catch {}
-    const idb = indexedDB;
-    const store = { load: () => loadDevice(idb), save: (d: StoredDevice) => saveDevice(idb, d), clear: () => clearDevice(idb), addBox: (d: StoredDevice) => withBox(idb, d), keep: (c: Parameters<typeof keepCalendar>[1]) => keepCalendar(idb, c), drop: (but?: string) => dropCalendar(idb, but) };
-    return { credentials: navigator.credentials, store, ua: nav.userAgent, touchPoints: nav.maxTouchPoints ?? 0, standalone, ls };
+    return { credentials: navigator.credentials, store: deviceStore(indexedDB), ua: nav.userAgent, touchPoints: nav.maxTouchPoints ?? 0, standalone, ls };
   } catch {
     return null;
   }
@@ -289,21 +291,27 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     setError(null);
     setBusy(true);
     // Set-up asks for the passkey first thing, inside this tap (device.ts setUp).
-    setUpDevice({ credentials: env.credentials, ua: env.ua, touchPoints: env.touchPoints, standalone: env.standalone })
-      .then(async (d) => {
-        await env.store.save(d);
+    const { store } = env;
+    const before = deviceRef.current;
+    setUpDevice({ credentials: env.credentials, ua: env.ua, touchPoints: env.touchPoints, standalone: env.standalone, keep: async (d) => (await store.save(d, before?.id ?? null)) ?? d, drop: (id) => store.clear(id, before) })
+      .then((d) => {
+        setSent(d.enroll ? get(env.ls, SENT) : d.id); // another tab's may have gone already
         flag(HAD, d.id);
         flag(SEEN, null);
         if (isAppleTouch(env.ua, env.touchPoints) && !env.standalone) flag(TIP, "shown");
         setDevice(d);
         void (navigator as Navigator & { storage?: { persist?: () => Promise<boolean> } }).storage?.persist?.().catch(() => false);
       })
-      .catch((e) => setError(SETUP_FAILED[e instanceof SetUpError ? e.failure : "other"]))
+      .catch((e) => {
+        const f = e instanceof SetUpError ? e.failure : "other";
+        setError(f === "elsewhere" ? ELSEWHERE(KEYS[systemOf(env.ua, env.touchPoints)]) : SETUP_FAILED[f]);
+      })
       .finally(() => setBusy(false));
   }, [busy, env, flag]);
 
   const startOver = useCallback(() => {
-    if (deviceRef.current) forgetFloors(env.ls, deviceRef.current.id);
+    const id = deviceRef.current?.id ?? null;
+    if (id) forgetFloors(env.ls, id);
     put(env.ls, OLD_FLOOR, null);
     forgetSeen(env.ls);
     setDevice(null);
@@ -311,7 +319,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     setOwnSeen(null);
     flag(HAD, null);
     flag(SEEN, null);
-    void env.store.clear();
+    void env.store.clear(id);
   }, [env, flag]);
 
   const choose = useCallback(
