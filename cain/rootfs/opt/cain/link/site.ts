@@ -711,22 +711,38 @@ export class SiteAnswers {
   }
 
   // -- his taps on his list ----------------------------------------------------
+  private failing = new Map<string, number>();        // since when a tap can't be taken in, by its nonce
   // Every tap in what the queue gave is in its own file (act.ts) before anything else of it is settled, so the clock is
   // judged once, before any wait. in: the entries taken in so. stop: the first that couldn't be, though nothing is wrong
   // with it: the queue's place doesn't move to it, and the poll counts as failed. All others are settled as they are.
-  private async takeIn(entries: QueueEntry[]): Promise<{ in: Set<number>; stop?: { seq: number; why: string } }> {
-    const acts = this.d.acts, done = new Set<number>(), now = this.d.now();
+  // past: those whose tap has failed for an hour while home itself is well. They hold the rest no longer. No word is given
+  // for them, as the tap may be in: what home has of it stays, and his page sends it again.
+  private async takeIn(entries: QueueEntry[]): Promise<{ in: Set<number>; past: Map<number, string>; stop?: { seq: number; why: string } }> {
+    const acts = this.d.acts, done = new Set<number>(), past = new Map<number, string>(), now = this.d.now();
     let stop: { seq: number; why: string } | undefined;
     if (acts) for (const { seq, body } of entries) {
       if ((body as { kind?: unknown } | null)?.kind !== "message" || envelopeProblem(body)) continue;
-      try { if (await this.takeTap(acts, seq, (body as MessageEnvelope).message, (body as MessageEnvelope).sig, now)) done.add(seq); }
-      catch (e) { stop ??= { seq, why: String(e) }; }
+      const { message: m, sig } = body as MessageEnvelope;
+      let of = String(seq);
+      try {
+        const k = await this.d.store.talk.key(false), a = k && (await openMessage(k.priv, m).catch(() => null))?.act;
+        if (!a) continue;
+        of = a.t.nonce;
+        // Its tap may be the one that waits: an undo stays behind it.
+        if (stop && a.t.undoes && !acts.has(a.t.undoes)) continue;
+        if (await this.takeTap(acts, seq, m, sig, a, now)) done.add(seq);
+        this.failing.delete(of);
+      } catch (e) {
+        if (!this.failing.has(of)) this.failing.set(of, now);
+        if (now - this.failing.get(of)! >= HELD_MS && (await this.wellAtHome(acts))) past.set(seq, String(e)); else stop ??= { seq, why: String(e) };
+      }
     }
-    return { in: done, stop };
+    return { in: done, past, stop };
   }
-  private async takeTap(acts: SiteActs, seq: number, m: Message, sig: string, now: number): Promise<boolean> {
-    const k = await this.d.store.talk.key(false), a = k && (await openMessage(k.priv, m).catch(() => null))?.act;
-    if (!a) return false;
+  private async wellAtHome(acts: SiteActs): Promise<boolean> {
+    try { this.d.store.readable(); await this.d.store.talk.key(false); acts.writable(); return true; } catch { return false; }
+  }
+  private async takeTap(acts: SiteActs, seq: number, m: Message, sig: string, a: SignedAct, now: number): Promise<boolean> {
     // One that home has already is its own device's for good, added still or not: it may have gone in. It is looked up before
     // its clock or its device is judged. The act is signed by the device itself, apart from the message it came in.
     const { t } = a, by = acts.signer(t.nonce) ?? this.d.store.devices().find((x) => x.id === m.device)?.device_key;
@@ -831,7 +847,7 @@ export class SiteAnswers {
       }
       const r = this.recheck(dev.id, signer);
       if (r !== "ok") return r === "lapsed" ? lapse() : gone();
-      throw new Unread("a tap on his list waits to be taken in");
+      return refuse("refused", ACT_SAID.not);          // its nonce is another device's tap
     }
     // A tap is the sender's own: one that names another device is no tap of this message, whoever signed it.
     if (!done && said.tap && said.tap.t.device !== dev.id) { this.log(`entry ${seq}: a tap that names another device than its sender; refused`); return refuse("refused", TAP_NOT_SENDER); }
@@ -1363,8 +1379,10 @@ export class SiteAnswers {
       if (entry.seq > far) { this.log(`entry ${entry.seq} is numbered far past the clock; skipped`); continue; }
       if (held && (entry.body as { kind?: unknown } | null)?.kind !== "enroll") continue;
       if (tapped?.stop?.seq === entry.seq) { this.failed(tapped.stop.why); return n; }
+      const past = tapped?.past.get(entry.seq);
+      if (past) this.log(`a tap on his list couldn't be taken in for an hour (${past.slice(0, 80)}); let past`);
       let r: "done" | "retry";
-      try { r = tapped?.in.has(entry.seq) ? "done" : await this.settle(entry); }
+      try { r = past || tapped?.in.has(entry.seq) ? "done" : await this.settle(entry); }
       catch (e) {
         // Not the entry's fault: it stays, the rest wait behind it, and the poll counts as failed, so the alarm follows.
         // A write that failed (it has a code) is the same, but one that fails alone for an hour lets the others past.
