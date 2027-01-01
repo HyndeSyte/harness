@@ -1216,6 +1216,8 @@ before, and what is still missing. It shows and never pays, moves or changes any
   have no day.
 - When a debt ends is the file's word, or "about" from its balance, rate and payment. Nothing is said when the balance is a guess or
   the payment holds more than the loan (`more`).
+- Which way a debt goes is from the paper before its last one; a guess has none. One at zero is paid off and says no more of paying. Two
+  of one name are numbered, never one.
 - While the lock is shut `useThings` leaves the part out and says only that it is locked; open, the page's title is about his money. `/house` begins with the month's bar
   and no amount, open or not.
 - An app from before it ignores the part, and a home from before it leaves it out.

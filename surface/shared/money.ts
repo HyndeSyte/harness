@@ -128,10 +128,10 @@ function problem(m: unknown): string | null {
   };
   return rows(m.in, "in", MAX.in, PAY, late("seen"))
     ?? rows(m.bills, "bills", MAX.bills, BILL, (o, i) => late("seen")(o) ?? twice(m.bills)(o, i) ?? (o.day && (turns(bills[i]!, at)?.off ?? 0) > SHIFT ? "next: not near its day" : null))
-    ?? rows(m.owed, "owed", MAX.owed, DEBT, (o, i) => {
+    ?? rows(m.owed, "owed", MAX.owed, DEBT, (o) => {
       const past = (o.history ?? []) as Obj[];
       const end = past.at(-1);
-      return late("on")(o) ?? twice(m.owed)(o, i) ?? rows(past, "history", MAX.history, POINT, (p, n) => (n && String(past[n - 1]!.on) >= String(p.on) ? "on: not after the one before" : null))
+      return late("on")(o) ?? rows(past, "history", MAX.history, POINT, (p, n) => (n && String(past[n - 1]!.on) >= String(p.on) ? "on: not after the one before" : null))
         ?? (end && (end.on !== o.on || whole(end.balance as number) !== whole(o.balance as number)) ? "history: doesn't end on the balance" : null);
     })
     ?? rows(m.coming, "coming", MAX.coming, COMING, whose)

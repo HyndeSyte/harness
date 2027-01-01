@@ -136,8 +136,26 @@ describe("the sums", () => {
     expect([a!.when, a!.trend]).toEqual(["On Dec 20, 2026", "Down $300 since Sep 20, 2026."]);
     expect(b!.when).toBe("On Oct 1, 2026, about 3 months ago, so it has likely changed");
     expect([c!.line, c!.when, c!.trend]).toEqual(["about $800", "A guess from Dec 20, 2026", null]);
-    expect(owedLine(all({ owed: [a!.d, b!.d, c!.d] }), today)).toBe("$2,700 in all, with a guess in it. The oldest balance is from Oct 1, 2026.");
-    expect(owedLine(all({ owed: [a!.d, { ...b!.d, sure: "worked" }] }), today)).toBe("$1,900 in all, part of it worked out. The oldest balance is from Oct 1, 2026.");
+    expect(owedLine(all({ owed: [a!.d, b!.d, c!.d] }), today)).toBe("About $2,700 in all, $800 of it a guess. The oldest balance is from Oct 1, 2026.");
+    expect(owedLine(all({ owed: [a!.d, { ...b!.d, sure: "worked" }] }), today)).toBe("About $1,900 in all, part of it worked out. The oldest balance is from Oct 1, 2026.");
+    expect(owedLine(all({ owed: [a!.d, { ...b!.d, sure: "worked" }, c!.d] }), today)).toBe("About $2,700 in all, $800 of it a guess, part of it worked out. The oldest balance is from Oct 1, 2026.");
+    expect(owedLine(all({ owed: [a!.d] }), today)).toBe("$1,000 in all. All from Dec 20, 2026.");
+  });
+
+  test("which way a debt goes is from the paper before, about when worked out, and never of a guess or to $0", () => {
+    const at = (balance: number, before: number, over: Partial<Debt> = {}) => oweOf(all({ owed: [debt({ balance, history: [{ on: "2026-08-20", balance: 5000 }, { on: "2026-11-20", balance: before }, { on: "2026-12-20", balance }], ...over })] }), today)[0]!.trend;
+    expect([at(1000, 900), at(1000, 1200), at(1000, 1200, { sure: "worked" }), at(1000, 1200, { sure: "guess" })]).toEqual(["Up $100 since Nov 20, 2026.", "Down $200 since Nov 20, 2026.", "Down about $200 since Nov 20, 2026.", null]);
+    expect([at(1000, 1000), at(1000, 1000.3), at(1000, 999.2), at(1000, 1000, { sure: "worked" })]).toEqual(["The same as on Nov 20, 2026.", "About the same as on Nov 20, 2026.", "About the same as on Nov 20, 2026.", "About the same as on Nov 20, 2026."]);
+    expect(at(1000, 0, { history: [{ on: "2026-12-20", balance: 1000 }] })).toBeNull();
+  });
+
+  test("a debt paid off says that and no more of paying, and two of one name are told apart", () => {
+    const paid = oweOf(all({ owed: [debt({ balance: 0, on: "2026-06-20", rate: 5, pays: 100, ends: "2029-01" }), debt({ t: "B", balance: 0, sure: "guess" })] }), today);
+    expect(paid.map((o) => [o.line, o.when, o.facts])).toEqual([["Paid off", "On Jun 20, 2026", []], ["Likely paid off", "A guess from Dec 20, 2026", []]]);
+    const two = all({ owed: [debt({}), debt({ balance: 3000 }), debt({ t: "B", balance: 2000 })] });
+    expect(moneyProblem(two)).toBeNull();
+    expect(oweOf(two, today).map((o) => [o.name, o.line, o.facts])).toEqual([["Made-up loan, 1 of 2", "$3,000", ["2 debts here share this name."]], ["B", "$2,000", []], ["Made-up loan, 2 of 2", "$1,000", ["2 debts here share this name."]]]);
+    expect(owedLine(two, today)).toMatch(/^\$6,000 in all\./);
   });
 
   // The one rule (shared/money.ts, turnOf), over a year of days: whatever day it is looked at, each turn of a bill is there once,
@@ -153,7 +171,7 @@ describe("the sums", () => {
       const charged = turns.map((t, i) => ({ t, by: off[(i + shift) % off.length]! })).map(({ t, by }) => ({ t, on: by === null ? null : plusDays(t, by) }));
       const m = all({ bills: [bill({ t: "A", per, day, next: turns[0]!, amount: 30 })], coming: charged.flatMap(({ on }) => (on ? [{ t: `Charge of ${on}`, amount: 31, on, of: "A" }] : [])) });
       expect(moneyProblem(m)).toBeNull();
-      for (let n = shift % 4; n < 365; n += 4) { // the twelve of them together look on every day, three times
+      for (let n = 0; n < 365; n++) {
         const now = plusDays("2027-01-01", n), want = charged.map(({ t, on }) => [on ?? t, on ? `Charge of ${on}` : "A"]).filter(([d]) => d! >= now).sort(([x], [y]) => x!.localeCompare(y!));
         const got = comingOf(m, now).map((c) => [c.day, c.name]), last = plusDays(now, 44);
         const same = JSON.stringify(got) === JSON.stringify(want.filter(([d]) => d! <= last)) && groupsOf(m, now)[0]!.rows[0]!.facts.some((f) => f.startsWith(`Next on ${longDay(want[0]![0]!)}`)) && dayless(m, now) === 0;
