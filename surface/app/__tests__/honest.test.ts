@@ -36,6 +36,17 @@ test("a danger is said first, shut and open, and its words name nothing", () => 
   for (const things of [[x, y], [y, x]]) expect(needs({ things, today })).toMatchObject([{ title: "Something private needs a look", line: "Someone could get hurt" }]);
 });
 
+test("one whose row is a question of Cain's is still said, whatever else of its part needs him; only that very thing said as one counts", () => {
+  const [a, b] = [of({ k: "x", t: "Call them", a: "money", row: "P7", by: today, danger: true }), of({ k: "y", t: "Pay it", a: "money", by: today })];
+  for (const things of [[a, b], [hidden(a), hidden(b)]]) {
+    const asked = needs({ things, joined: ["P7"], today });
+    expect(asked).toMatchObject([{ title: "Money needs a look", line: null }]);
+    expect(risks(things, asked, today)).toMatchObject([{ k: "x", line: "Your move" }]);
+    const both = needs({ things, today });
+    expect([both[0].line, risks(things, both, today)]).toEqual(["Someone could get hurt", []]);
+  }
+});
+
 test("one that isn't his move is said under it with who has it, and never twice or counted", () => {
   const his = of({ danger: true }), cains = of({ k: "c", who: "cain", danger: true }), pill = of({ k: "h", t: "SECRET", a: "health", who: "wait", whom: "The doctor", danger: true });
   const things = [his, cains, pill, of({ k: "d", danger: true, end: "done", ended: today })];
