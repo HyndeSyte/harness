@@ -9,6 +9,7 @@ import { BigOnes } from "../components/Track";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
 import { hurtsIn, lanes, loadSub } from "../life";
+import { isShut } from "../sums";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
 import { useNeeds } from "../needs-live";
@@ -39,7 +40,7 @@ export default function Load() {
   const rows = lanes(things, body.duties, today);
   const draw = (some: typeof rows) => some.map((l) => <LaneRow key={l.a} lane={l} today={today} onThing={goThing} onPart={() => router.push(`/part/${l.a}`)} />);
   // Said once, and always where a big project would stand: whether one is missing there is not said.
-  const locked = rows.some((l) => l.a !== "health" && [...l.his, ...l.waits, ...l.cain, ...l.aside, ...l.duties].some((t) => "cut" in t && t.cut === "shut")) ? <LockedRest name="Some of this is locked" /> : null;
+  const locked = rows.some((l) => l.a !== "health" && ([...l.his, ...l.waits, ...l.cain, ...l.aside].some(isShut) || l.duties.some((d) => "cut" in d && d.cut === "shut"))) ? <LockedRest name="Some of this is locked" /> : null;
   const half = Math.ceil(rows.length / 2);
   return (
     <Page finding={needed.finding} sub={[loadSub(rows, today, body.more, needed.joined), needed.unchecked].filter(Boolean).join(" ")} testID="load">

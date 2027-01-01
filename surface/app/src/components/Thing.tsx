@@ -9,7 +9,7 @@ import { todayAt } from "../calendar";
 import { useNow } from "../data";
 import { hasStep } from "../act-say";
 import { useActs } from "../acts";
-import { AREA_NAMES, dayLines, facts, isUp, movedLine, moveLine, nowStep, turnLine, turnOf } from "../life";
+import { AREA_NAMES, dayLines, facts, holder, isUp, movedLine, moveLine, nowStep, turnLine, turnOf } from "../life";
 import { useThings } from "../life-now";
 import { isLocked, useLock } from "../lock";
 import { useLook } from "../look";
@@ -54,10 +54,10 @@ export function ThingSheet({ k }: { k: string }) {
   // thing his tap is about, so it stays in sight.
   const steps = !isBlind(t) && !!t.steps, on = nowStep(t)?.t;
   const line = moveLine(t, today);
-  const inSteps = (says?: string) => saysSame(says, on) || (steps && t.who === "cain" && unwritten(t.next) && t.steps!.some((s) => s.s === "done" && saysSame(says, afterStep(s.t))));
+  const inSteps = (says?: string) => saysSame(says, on) || (steps && holder(t) === "cain" && unwritten(t.next) && t.steps!.some((s) => s.s === "done" && saysSame(says, afterStep(s.t))));
   const move = steps && turnOf(t, today) === "his" && (on || !(t.mine ?? t.next)) ? turnLine(t, today) : line;
   // Said in sight where he would ask it: of a thing with steps, and of one that waits on someone else.
-  const moved = !isBlind(t) && !t.end && (steps || t.who === "wait") ? movedLine(t, today) : null;
+  const moved = !isBlind(t) && !t.end && (steps || holder(t) === "wait") ? movedLine(t, today) : null;
   const known = facts(t, today, move).filter(([label, text]) => !inSteps(text) && (!label.endsWith("ext step") || !step) && (label !== "Your part" || !saysSame(text, t.next)) && (label !== "Last moved" || !moved));
   const behind = isBlind(t) ? [] : known.filter(([label]) => !isUp(label));
   const choose = t.choice && !t.end && path !== `/decide/${k}` ? t.choice.q : null;

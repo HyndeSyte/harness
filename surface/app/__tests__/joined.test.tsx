@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import type { Life, Thing } from "../../shared/life";
+import { cleanLife, type Life, type Thing } from "../../shared/life";
 import { CALENDAR_OFF } from "../src/calendar-live";
 import { makeFixture, makeHouse, makeLife, sampleDays } from "../src/dev/fixture";
 import { shut, unlock } from "../src/lock";
@@ -22,7 +22,9 @@ let mockLife: { body: Life };
 jest.mock("../src/life-live", () => ({ ...jest.requireActual("../src/life-live"), useLife: () => mockLife }));
 
 import Aside from "../src/app/aside/[id]";
+import Cain from "../src/app/cain";
 import Decide from "../src/app/decide/[k]";
+import House from "../src/app/house";
 import Today from "../src/app/index";
 import Load from "../src/app/load";
 import NeedsYou from "../src/app/needs-you";
@@ -32,7 +34,7 @@ import { ThingSheet } from "../src/components/Thing";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
-const PAGES = { Plan, Today, Load, Part, NeedsYou, Aside, Decide, Sheet: () => <ThingSheet k={mockId} /> };
+const PAGES = { Cain, House, Plan, Today, Load, Part, NeedsYou, Aside, Decide, Sheet: () => <ThingSheet k={mockId} /> };
 type Page = keyof typeof PAGES;
 const thing = (k: string, over: Partial<Thing>): Thing => ({ k, a: "home", t: `Heron ${k}`, when: "week", st: "open", who: "me", ...over }) as Thing;
 const things: Thing[] = [
@@ -94,13 +96,15 @@ const SHAPES: [string, string, Partial<Thing>][] = [
   ["a choice before its last day", "2027-01-07", { by: "2027-01-11", ...pick("2027-01-07") }],
   ["a choice after its last day", "2027-01-07", { by: "2027-01-07", ...pick("2027-01-11") }],
   ["a choice on its last day", "2027-01-07", { by: "2027-01-07", ...pick("2027-01-07") }],
-  ["a choice gone, its last day ahead", "2027-01-03", { by: "2027-01-11", ...pick("2027-01-03") }],
-  ["its last day gone, a choice ahead", "2027-01-03", { by: "2027-01-03", ...pick("2027-01-11") }],
-  ["both gone", "2027-01-02", { by: "2027-01-03", ...pick("2027-01-02") }],
+  ["a choice gone, its last day ahead", "2027-01-11", { by: "2027-01-11", ...pick("2027-01-03") }],
+  ["its last day gone, a choice ahead", "2027-01-11", { by: "2027-01-03", ...pick("2027-01-11") }],
+  ["both gone", "2027-01-03", { by: "2027-01-03", ...pick("2027-01-02") }],
   ["a choice and a guess", "2027-01-09", { by: "2027-01-20", guess: true, ...pick("2027-01-09") }],
   ["a choice gone and a guess", "2027-01-03", { by: "2027-01-20", guess: true, ...pick("2027-01-03") }],
   ["a choice, with its hours", "2027-01-09", { time: "2 hours", ...pick("2027-01-09") }],
 ];
+// With one of its days gone by it is for now, and not aside, whatever its other day is: shut and open, every page counts the same.
+const GONE = (t: Partial<Thing>) => [t.choice?.safe, t.guess ? undefined : t.by].some((d) => d !== undefined && d < "2027-01-05");
 test.each([["open", {}], ["put off", { back: "2027-01-06" }], ["put off past its day", { back: "2027-02-20" }], ["with Cain", { who: "cain" }]] as [string, Partial<Thing>][])("shut, a choice and a plain last day read the same on every page: %s", (_, over) => {
   shut();
   const wide: Page[] = ["Plan", "Today", "Load", "NeedsYou", "Part", "Aside"];
@@ -108,9 +112,9 @@ test.each([["open", {}], ["put off", { back: "2027-01-06" }], ["put off past its
     ...wide.map((p) => [p, read(p, "home", list)]),
     ...list.flatMap((t, i) => (["Sheet", "Decide"] as Page[]).map((p) => [p, SHAPES[i][0], read(p, t.k, list)])),
   ];
-  const [odd, plain] = [SHAPES.map(([, , t], i) => thing(`k${i}`, { ...over, ...t })), SHAPES.map(([, by], i) => thing(`k${i}`, { ...over, by }))].map(said);
+  const [odd, plain] = [SHAPES.map(([, , t], i) => thing(`k${i}`, { ...over, ...t })), SHAPES.map(([, by, t], i) => thing(`k${i}`, { ...over, ...(by > "2027-01-05" && GONE(t) ? { back: undefined, when: "now" } : {}), by }))].map(said);
   expect(odd).toEqual(plain);
-  expect(JSON.stringify(odd).match(/.{0,30}(\bDue\b|Was due|[Dd]ecide by|safe day|Still open).{0,30}/)?.[0]).toBeUndefined();
+  expect(JSON.stringify(odd).match(/.{0,30}(\bDue\b|[Dd]ecide by|safe day|Still open|Your answer was due|Cain was to ask).{0,30}/)?.[0]).toBeUndefined();
 }, 120_000);
 
 test("open, each page gives it the same day and the same one to move, and its own page names it once", async () => {
@@ -130,4 +134,86 @@ test("open, each page gives it the same day and the same one to move, and its ow
   expect(rows(pages.get("farm")!.heard, "Heron c")[0]).toContain("Waiting on Otter");
   // A day inside a line keeps its capital.
   expect(pages.get("Load")!.heard.filter((s) => /\b(mon|fri|satur)day\b/.test(s))).toEqual([]);
+}, 120_000);
+
+// Every kind of thing the true list tells apart, each by a name the lock lets through: the one day it has shut, every day it has
+// open, and whose move it is. All of them are of the home; money and Health have one each, whose names it keeps.
+type Row = [string, string, string, Thing["who"], Partial<Thing>];
+const MADE: Row[] = [
+  ["his", "Friday", "Friday", "me", { by: "2027-01-08" }],
+  ["chosen", "Saturday", "Saturday", "me", { ...pick("2027-01-09") }],
+  ["late", "Sunday", "Sunday", "me", { by: "2027-01-03" }],
+  ["both", "Monday", "Monday Sunday", "me", { by: "2027-01-11", ...pick("2027-01-03"), when: "later", back: "2027-01-20" }],
+  ["guessed", "January 12", "January 12", "me", { by: "2027-01-12", guess: true }],
+  ["stepped", "Sunday", "Sunday", "me", { who: "cain", by: "2027-01-10", steps: [{ t: "Dig", s: "now", who: "me" }, { t: "Fill", s: "later" }, { t: "Rake", s: "later" }] }],
+  ["old", "", "", "me", { who: "cain", next: "Dig", mine: "Fill", steps: [{ t: "Dig", s: "done" }, { t: "Rake", s: "done" }, { t: "Fill", s: "done" }] }],
+  ["cains", "Thursday", "Thursday", "cain", { who: "cain", by: "2027-01-07" }],
+  ["hurts", "tomorrow", "tomorrow", "cain", { who: "cain", danger: true, by: "2027-01-06" }],
+  ["waits", "January 14", "January 14", "wait", { who: "wait", whom: "Otter", by: "2027-01-14" }],
+  ["aside", "January 13", "January 13", "aside" as Thing["who"], { when: "later", back: "2027-01-13" }],
+];
+const SENT = cleanLife({ ...body, things: [
+  ...MADE.map(([k, , , , over]) => thing(k, over)), thing("bill", { a: "money", by: "2027-01-08" }), thing("pill", { a: "health", by: "2027-01-07" }),
+].map((t) => ({ ...t, k: t.k.padStart(22, "k"), shows: "name" as const })) });
+const LIST = SENT.list.things; // as home sends it
+const DAYS = /\b(today|tomorrow|yesterday|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|January \d+)\b/g;
+const MOVES: [RegExp, string][] = [[/Your move|Your answer|Yours|needs you/, "me"], [/Cain has it/, "cain"], [/Waiting on/, "wait"]];
+const COUNT = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+const number = (s: string | undefined) => (s === undefined ? -1 : /^\d/.test(s) ? Number(s) : COUNT.indexOf(s.toLowerCase()));
+
+test.each(["shut", "open"] as const)("one list, seven pages, %s: each gives the same number, day, move and name", async (how) => {
+  if (how === "shut") shut();
+  else await act(async () => void (await unlock(async () => true)));
+  const pages = { Today: read("Today", "", LIST), Load: read("Load", "", LIST), "Needs you": read("NeedsYou", "", LIST), Plan: read("Plan", "", LIST), House: read("House", "", LIST), Cain: read("Cain", "", LIST), Home: read("Part", "home", LIST) };
+  const heard = (page: keyof typeof pages) => [...new Set(pages[page].heard)];
+  const of = (page: keyof typeof pages, k: string) => heard(page).filter((s) => new RegExp(`^Heron ${k}([,.]|$)`).test(s));
+  const odd: unknown[] = [...SENT.left];
+  for (const [k, one, every, who] of MADE) {
+    const his = who === "me";
+    // Where it has to stand, by its own name.
+    const on: (keyof typeof pages)[] = [...(one ? ["Plan"] as const : []), ...(his ? ["Today", "Needs you", "Load", "Home"] as const : who === "wait" ? ["Load", "Cain", "Home"] as const : who === "cain" ? ["Cain", "Home"] as const : ["Load"] as const)];
+    for (const page of on) if (!of(page, k).length) odd.push([page, k, "isn't there by its name"]);
+    if (!his) for (const page of ["Needs you", "House"] as const) if (of(page, k).length) odd.push([page, k, "stands as his"]);
+    for (const page of Object.keys(pages) as (keyof typeof pages)[]) {
+      const said = of(page, k).filter((s) => page !== "Today" || k !== "hurts"); // there it is a danger with no day, and its move is asked below
+      const days = [...new Set(said.flatMap((s) => s.match(DAYS) ?? []))].sort().join(" ");
+      if (days && days !== (how === "shut" ? one : every)) odd.push([page, k, "another day", said]);
+      for (const s of of(page, k)) for (const [words, mover] of MOVES) if (words.test(s) && mover !== who) odd.push([page, k, "another has the move", s]);
+    }
+  }
+  expect(odd).toEqual([]);
+  // How many need him: one number, in one place on each page that says it, and Cain's corner shows or counts every one of them.
+  const need = (["Today", "Load", "Needs you", "Cain"] as const).map((p) => number(pages[p].seen.map((s) => /^(\w+) things? needs? you$/.exec(s)?.[1]).find(Boolean)));
+  expect(need).toEqual([10, 10, 10, 10]); // seven at home, money, Health, and a question of Cain's
+  const rest = Number(heard("Cain").map((s) => /^(\d+) more that needs? you$/.exec(s)?.[1]).find(Boolean));
+  expect(rest + heard("Cain").filter((s) => /^(Something private needs|Money needs|Heron (his|chosen|late|both|guessed|stepped|old)\b|Needs you: |Open in Discord$)/.test(s)).length).toBe(10);
+  // How many at home are his.
+  const mine = MADE.filter(([, , , who]) => who === "me").map(([k]) => k);
+  const shown = (p: keyof typeof pages) => mine.filter((k) => of(p, k).length).length;
+  expect({
+    Today: shown("Today"), "Needs you": shown("Needs you"),
+    Load: number(heard("Load").map((s) => /^Home\. (\w+) yours/.exec(s)?.[1]).find(Boolean)),
+    Home: number(pages.Home.seen.map((s) => /^Home: (\w+) things are yours$/.exec(s)?.[1]).find(Boolean)),
+    House: shown("House") + number(heard("House").map((s) => /^All of home, (\w+) more of yours/.exec(s)?.[1]).find(Boolean)),
+  }).toEqual({ Today: 7, "Needs you": 7, Load: 7, Home: 7, House: 7 });
+  // Health is one row while it is shut, with no day, no name and no number; and money keeps its name.
+  if (how === "shut") {
+    const lines = Object.entries(pages).flatMap(([p, { seen, heard: h }]) => [...new Set([...seen, ...h])].filter((s) => /health|private|pill|bill|about money/i.test(s)).map((s) => `${p}: ${s}`)).sort();
+    expect(lines).toEqual([
+      "Cain: Something private needs a look",
+      "Load: Health and fitness",
+      "Load: Health and fitness, locked",
+      "Load: Something about money",
+      "Load: Something about money, By Friday",
+      "Load: Something about money, by Friday",
+      "Needs you: Something private needs a look",
+      "Plan: Health and fitness",
+      "Plan: Health and fitness, On its own page",
+      "Plan: Health's regular jobs are never listed here. They are on its own page.",
+      "Plan: Something about money",
+      "Plan: Something about money, Friday",
+      "Plan: Two places look free for three hours, but Health is locked",
+      "Today: Something private needs a look",
+    ]);
+  }
 }, 120_000);
