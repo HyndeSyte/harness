@@ -8,6 +8,7 @@ import { CORE, HOUSE_HEADER, HouseIn } from "../rootfs/opt/cain/link/house-in";
 import { HouseQuiet, LISTEN_MS, QUIET_ALARM_MS, quietLine, STEP_MS } from "../rootfs/opt/cain/link/house-quiet";
 
 const NOW = Date.parse("2027-01-05T19:05:00Z"), MIN = 60_000, KEY = "k".repeat(43), SINCE = "since Jan 5, 2:05\u202fPM".replace(/\s/g, " ");
+interface Send { key?: string; path?: string; ip?: string; method?: string }
 const iso = (t: number) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
 const OFF = "Home Assistant is off; its automation is off";
 
@@ -23,9 +24,9 @@ function home(note?: string) {
     return { door, tick: houseTick({ look: () => {} } as unknown as SiteHouse, () => door, () => { if (!s.open) throw new Error("zebra"); }, log, quiet) };
   };
   let app = start();
-  const post = (o: { key?: string; path?: string } = {}) => app.door.handle(new Request(`http://app.example:8101${o.path ?? "/house"}`, { method: "POST", headers: { [HOUSE_HEADER]: o.key ?? KEY }, body: JSON.stringify({ v: 2, at: iso(s.wall), read: [] }) }), CORE);
-  const up = async (min: number, send?: { key?: string; path?: string }) => { for (let i = 0; i < min; i++) { if (send && i % 5 === 0) await post(send); app.tick(); s.wall += MIN; s.t += MIN; } app.tick(); };
-  return { s, file, post, up, down: (min: number) => { s.wall += min * MIN; s.t = 1000; app = start(); }, news: () => s.said.splice(0) };
+  const post = (o: Send = {}) => app.door.handle(new Request(`http://app.example:8101${o.path ?? "/house"}`, { method: o.method ?? "POST", headers: { [HOUSE_HEADER]: o.key ?? KEY }, ...(o.method ? {} : { body: JSON.stringify({ v: 2, at: iso(s.wall), read: [] }) }) }), o.ip ?? CORE);
+  const up = async (min: number, send?: Send) => { for (let i = 0; i < min; i++) { if (send && i % 5 === 0) await post(send); app.tick(); s.wall += MIN; s.t += MIN; } app.tick(); };
+  return { s, file, post, up, stop: () => app.quiet.stop(), down: (min: number) => { s.wall += min * MIN; s.t = 1000; app = start(); }, news: () => s.said.splice(0) };
 }
 
 test("an hour with no post taken is told once, with since when, and only the next one taken ends it, once", async () => {
@@ -83,10 +84,13 @@ test("the note is written with each post and at most twelve times more in a sile
   expect(heard()).toBe(`${iso(NOW + 300 * MIN)} 3\n`);
 });
 
-test("the causes: refused while it still is, a wrong path or address only when one came since the last taken, or the App's own way in", async () => {
+test("the causes: refused, a wrong path or a wrong address while that is all that comes, one of those beside the others when it only came once since the last taken, or the App's own way in", async () => {
   const x = home(), causes = () => x.news().at(-1)?.split(". ")[1];
   await x.post({ path: "/" }); await x.post(); await x.up(60); expect(causes()).toBe(`Possible causes: ${OFF}`);
-  await x.post(); await x.up(60, { path: "/other" }); expect(causes()).toBe(`Possible causes: ${OFF}; they go to a wrong address or path`);
+  await x.post(); await x.up(60, { path: "/other" }); expect(causes()).toBe("Possible causes: they go to a wrong path");
+  await x.post(); await x.up(60, { ip: "192.0.2.7" }); expect(causes()).toBe("Possible causes: they come from a wrong address");
+  await x.post(); await x.up(30, { path: "/other" }); await x.up(30); expect(causes()).toBe(`Possible causes: ${OFF}; they go to a wrong path`);
+  await x.post(); await x.up(60, { path: "/other", method: "GET" }); expect(causes()).toBe(`Possible causes: ${OFF}`);   // no post at all
   await x.post(); await x.up(5); await x.up(55, { key: "x".repeat(43) }); expect(causes()).toBe("Possible causes: what your home sends is refused");
   // Refused, then a silence, then one stray refused post: that is silence, not a stream of refused ones.
   await x.post(); await x.up(5); await x.up(25, { key: "x".repeat(43) }); await x.up(29); await x.post({ key: "x".repeat(43) }); await x.up(1); expect(causes()).toBe(`Possible causes: ${OFF}`);
@@ -108,10 +112,10 @@ test("the App: wired once, looked at even when the page couldn't be set up, and 
   const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
   for (const line of ["read: () => readHouse(`${DIR}/house-heard`)", "writeSecret(`${DIR}/house-heard`, text)", 'raiseAlarm(cause, capLog, "site-quiet")', 'clearAlarm(capLog, "sitequiet")'])
     expect([line, main.split(line).length]).toEqual([line, 2]);
-  const did: unknown[] = []; houseTick(undefined, () => { throw new Error("zebra"); }, () => 0, () => {}, { look: (...a) => void did.push(a) })(); expect(did).toEqual([[false, null, 0]]);
+  const did: unknown[] = []; houseTick(undefined, () => { throw new Error("zebra"); }, () => 0, () => {}, { look: (...a) => void did.push(a) })(); expect(did).toEqual([[false, null, []]]);
   expect([QUIET_ALARM_MS, LISTEN_MS, STEP_MS]).toEqual([60 * MIN, 30 * MIN, 5 * MIN]);
   // notice.sh keeps 160 letters of a cause.
-  const longest = `since Dec 25, 12:05 PM. Possible causes: ${OFF}; they go to a wrong address or path`; expect(longest.length).toBeLessThan(160);
+  const longest = `since Dec 25, 12:05 PM. Possible causes: ${OFF}; they go to a wrong path; they come from a wrong address`; expect(longest.length).toBeLessThan(160);
   const text = Bun.spawnSync(["bash", join(import.meta.dir, "../rootfs/opt/cain/notice.sh"), "text", "site-quiet", longest]).stdout.toString();
   expect(text).toBe(`Your home's readings have stopped coming\nYour site has had none ${longest}. Only the readings stop: the rest of your site goes on, and the earlier ones stay on it. You hear when they are back.\n`);
   expect(quietLine("since then")).toStartWith("The App has taken no readings of his home since then.");

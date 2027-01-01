@@ -14,11 +14,12 @@
 // - Nothing here holds or says a reading, a name or a key.
 import { isMoment, momentOf } from "../surface/shared/calendar";
 import { NONE } from "./house";
-import { REFUSED_GAP_MS } from "./house-in";
+import { REFUSED_GAP_MS, type Stray } from "./house-in";
 
 export const QUIET_ALARM_MS = 60 * 60_000;
 export const LISTEN_MS = 30 * 60_000;
 export const STEP_MS = 5 * 60_000;
+const WRONG: Record<Stray["what"], string> = { path: "they go to a wrong path", address: "they come from a wrong address" };
 export const quietLine = (cause: string) => `The App has taken no readings of his home ${cause}. It tells him that itself, and again when they are back. If he asks, that is why his site shows none as now.`;
 
 export interface QuietDeps {
@@ -64,15 +65,17 @@ export class HouseQuiet {
     catch { this.kept = null; this.once("when his home's readings last came can't be kept for a restart. It is tried again each minute"); }
   }
   // Every minute. `ready`: the way in is open and has its secret. `refused`: HouseIn.refusedAt. `strays`: HouseIn.strays. Never throws.
-  look(ready: boolean, refused: number | null, strays: number): void {
+  look(ready: boolean, refused: number | null, strays: readonly Stray[]): void {
     this.keep();
     try {
       if (this.ends) { this.d.clearAlarm(); this.ends = this.told = false; }
       const now = this.d.now(), t = this.d.steady(), up = this.waited();
       if (this.told || !this.setUp || t - this.on < STEP_MS || up < LISTEN_MS) return;
       if (up < QUIET_ALARM_MS && (this.fed || this.at === null || now - this.at < QUIET_ALARM_MS)) return;
-      const is = refused !== null && t - refused <= REFUSED_GAP_MS;
-      const why = [...(is ? ["what your home sends is refused"] : ["Home Assistant is off", "its automation is off"]), ...(strays ? ["they go to a wrong address or path"] : [])];
+      // What still comes steadily is the cause. Without that one stray is only one more that can be.
+      const is = (at: number | null) => at !== null && t - at <= REFUSED_GAP_MS, words = (l: readonly Stray[]) => l.map((s) => WRONG[s.what]);
+      const sure = [...(is(refused) ? ["what your home sends is refused"] : []), ...words(strays.filter((s) => is(s.steady)))];
+      const why = sure.length ? sure : ["Home Assistant is off", "its automation is off", ...words(strays)];
       this.d.alarm(`${this.since(now)}. ${ready ? `Possible causes: ${why.join("; ")}` : "Cain's App can't take any right now"}`);
       this.told = true;
     } catch { this.once("couldn't say that his home's readings stopped, or are back. It is tried again each minute"); }

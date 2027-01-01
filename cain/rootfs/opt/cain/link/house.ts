@@ -4,7 +4,7 @@
 // What always holds:
 // - The name and the room of a reading come from the record alone, never from what was posted.
 // - No reading is saved here. Home Assistant keeps the history and sends it whole: each reading's last is held in memory, and
-//   its next replaces it, unless that shows nothing. It goes when the reading leaves the list or changes kind or degrees.
+//   its next replaces it, unless that shows nothing. It goes when the reading leaves the list, or its kind there or its degrees change.
 // - After a start the site keeps the page it has until each reading has a history, or one has after FIRST_MS. Units have none,
 //   so with units alone a post is enough. Only a site that holds no page gets one without. Posts that go on coming with no
 //   history raise the page's own alarm.
@@ -62,7 +62,7 @@ export function startHouse(make: () => SiteHouse, ...failed: (() => void)[]): Si
 export function houseTick(page: SiteHouse | undefined, door: () => HouseIn, open: (door: HouseIn) => unknown, log: (line: string) => void, quiet?: Pick<import("./house-quiet").HouseQuiet, "look">): () => void {
   let at: HouseIn | null = null, is = false, said = false;
   return () => {
-    if (!page) return quiet?.look(false, null, 0);
+    if (!page) return quiet?.look(false, null, []);
     let ready = false, refused: number | null = null;
     try {
       at ??= door();
@@ -71,7 +71,7 @@ export function houseTick(page: SiteHouse | undefined, door: () => HouseIn, open
       ready = at.keyed(); refused = at.refusedAt();
     } catch { if (!said) { said = true; log("the port his home's readings come to can't be opened. It is tried again each minute"); } }
     page.look(ready ? "" : SHUT, refused);
-    quiet?.look(ready, refused, at?.strays() ?? 0);
+    quiet?.look(ready, refused, at?.strays() ?? []);
   };
 }
 
@@ -191,7 +191,7 @@ export class SiteHouse extends SealedSender<House, HouseDeps> {
     said.now = new Map();
     for (const { k, kind } of list?.read ?? []) {
       let h = post.read.get(k);
-      const b = post.past?.get(k), was = said.past.get(k), old = was?.kind === kind && (!h || (h.kind === kind && (!h.deg || h.deg === was.deg))) ? was : undefined;
+      const b = post.past?.get(k), was = said.past.get(k), old = was?.kind === kind && (h?.kind !== kind || !h.deg || h.deg === was.deg) ? was : undefined;
       if (old) past.set(k, old);
       if (h?.kind !== kind) continue;
       off--;

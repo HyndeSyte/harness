@@ -234,7 +234,7 @@ test("after a restart the page waits for the history of every reading, 30 minute
   expect((await y.x.open(y.d)).reads.map((r) => r.qs.some((v) => v !== null))).toEqual([true, false, true]);
 });
 
-test("each reading's history stands by itself: one number for one wipes no other, and it goes when the reading leaves the list or changes kind or degrees", async () => {
+test("each reading's history stands by itself: one number for one wipes no other, and it goes when the reading leaves the list or changes degrees, not by a post of another kind", async () => {
   const TWO = { ...LIST, read: [...LIST.read, DAMP] }, HALL: Say = ["hall_h", "humid", 41], day = (n: number) => [[Date.parse("2027-01-05T05:00:00Z"), n, n + 2, n + 1]];
   const x = await setup(JSON.stringify(TWO)), d = await x.add(A);
   const has = async (r: Say[] | string, past: Past | null = null) => {
@@ -249,9 +249,8 @@ test("each reading's history stands by itself: one number for one wipes no other
   const old = JSON.parse(wire(x.s.now, [DEN, HALL], { den_t: { m5: [1, 2, 3] } })); old.past.from = iso(pastFrom(x.s.now) - DAY);
   expect(await has(JSON.stringify(old))).toEqual([[70, 64], [44, 30]]);
   expect(await has([HALL])).toEqual([[70, 64], [44, 30]]);
-  // Another kind under the same key, then the first again: its history went with it.
-  expect(await has([DEN, ["hall_h", "power", 9]])).toEqual([[70, 64], [null, null]]);
-  expect(await has([DEN, HALL])).toEqual([[70, 64], [null, null]]);
+  // A post with another kind under the same key, then the first again: nothing of it was shown, and its history is still there.
+  await has([DEN, ["hall_h", "power", 9]]); expect(await has([DEN, HALL])).toEqual([[70, 64], [44, 30]]);
   // The same with degrees, and with the list.
   const cold = JSON.parse(wire(x.s.now, [DEN, HALL], null)); cold.read[0].unit = "\u00b0C"; await has(JSON.stringify(cold));
   expect(await has([DEN, HALL], { hall_h: full.hall_h })).toEqual([[null, null], [40, 30]]);

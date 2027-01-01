@@ -146,6 +146,15 @@ export function postOf(text: string, now: number): Post | Refusal {
   return { at: sent, read, past, wild, wildPast, odd };
 }
 
+// Posts to another path, or from another address, since the last one taken. steady: when the latest came, once they came as
+// refused ones must to count (REFUSED_MS).
+export interface Stray { what: "path" | "address"; steady: number | null }
+interface Run { from: number; to: number; n: number; held: number | null }   // those with no long gap between them; held: the latest of those that were enough
+const onward = (was: Run | undefined, t: number): Run => {
+  const on = was && t - was.to <= REFUSED_GAP_MS ? was : { from: t, n: 0 }, n = on.n + 1;
+  return { from: on.from, to: t, n, held: n >= REFUSED_MIN && t - on.from >= REFUSED_MS ? t : was?.held ?? null };
+};
+
 export interface HouseInDeps {
   key: () => string | null;                        // asked for again while there is none
   now: () => number;
@@ -157,9 +166,7 @@ export interface HouseInDeps {
 export class HouseIn {
   private last = -Infinity;                        // when one was last taken, by the steady clock
   private at = -Infinity;                          // that post's own time
-  private no: { from: number; to: number; n: number } | null = null;   // the refused with no long gap between them, since the last one taken
-  private held: number | null = null;              // the latest of those that were enough, since the last one taken
-  private stray = 0;                               // from another address or to another path, since the last one taken
+  private runs = new Map<"refused" | Stray["what"], Run>();   // since the last one taken
   private key: string | null = null;
   private asked = -Infinity;
   private counts = new Map<Refusal, number>();
@@ -176,13 +183,8 @@ export class HouseIn {
 
   // When the latest was refused, by the steady clock, once posts came for REFUSED_MS and each was; kept until one is taken.
   // A gap over REFUSED_GAP_MS always starts the count over. How long ago it is tells posts still refused from silence since.
-  refusedAt(): number | null { return this.held; }
-  strays(): number { return this.stray; }
-  private refused(): void {
-    const t = this.d.steady(), on = this.no && t - this.no.to <= REFUSED_GAP_MS ? this.no : { from: t, n: 0 };
-    this.no = { from: on.from, to: t, n: on.n + 1 };
-    if (this.no.n >= REFUSED_MIN && t - on.from >= REFUSED_MS) this.held = t;
-  }
+  refusedAt(): number | null { return this.runs.get("refused")?.held ?? null; }
+  strays(): Stray[] { return (["path", "address"] as const).flatMap((what) => { const r = this.runs.get(what); return r ? [{ what, steady: r.held }] : []; }); }
 
   // One request. Never throws. A body is read only with the right secret.
   async handle(req: Request, ip: string | undefined): Promise<Response> {
@@ -191,7 +193,8 @@ export class HouseIn {
       no = this.stranger(req, ip);
       if (!no) { status = 204; no = this.key && sameKey(req.headers.get(HOUSE_HEADER) ?? "", this.key) ? await this.judge(req) : "secret"; }
     } catch { no = "error"; }
-    if (no && status === 204) this.refused(); else if (no) this.stray++;
+    const run = status === 204 ? "refused" : no === "path" || no === "address" ? no : null;
+    if (no && run && req.method === "POST") this.runs.set(run, onward(this.runs.get(run), this.d.steady()));
     if (no) this.counts.set(no, (this.counts.get(no) ?? 0) + 1);
     return new Response(null, { status, headers: { connection: "close" } });
   }
@@ -213,7 +216,7 @@ export class HouseIn {
     // One sent twice, or late behind a newer one. A last time still to come is from before the clock was set back.
     if (post.at <= this.at && this.at <= now + POST_SKEW_MS) return "again";
     this.d.take(post);
-    this.last = t; this.at = post.at; this.no = this.held = null; this.stray = 0;
+    this.last = t; this.at = post.at; this.runs.clear();
     return null;
   }
   // What was refused since the last line, by reason and number alone; at most one line an hour.
