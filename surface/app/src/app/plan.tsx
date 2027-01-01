@@ -80,7 +80,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
   // and never by name.
   const shut = useLock() !== "open";
   const duties = (mine.live.body?.duties ?? []).filter((d) => !(shut && d.a === "health")).map((d) => (d.a === "health" ? { ...d, t: PRIVATE } : d));
-  const week = weekPlaces(days, all, held, need, live, now, duties);
+  const week = weekPlaces(days, all, held, need, live, now, duties, mine.live.body?.tz);
   const doubt = doubtOf(mine.live.body, days, week, shut, now);
   const firm = isFirm(doubt);
   const head = placesHead(week, need, doubt);

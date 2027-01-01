@@ -5,7 +5,7 @@ import { CALENDAR_OFF, type Calendar } from "../src/calendar-live";
 import { makeLife, sampleDays } from "../src/dev/fixture";
 import type { Live } from "../src/sealed-live";
 import { shut, unlock } from "../src/lock";
-import { hidden } from "../src/sums";
+import { hidden, hiddenDuty, NO_NAME } from "../src/sums";
 
 // The Plan page over a made-up week and list: the places first, no button that does nothing, and nothing of Health's.
 const mockPush = jest.fn();
@@ -131,6 +131,19 @@ test("a health job counts like any other once the lock is open, without its name
   cleanup();
   show({}, all("health"));
   expect(text("finding")).toBe("Two places look free for three hours, but one regular job has no hours yet");
+});
+test("a job his lock hides keeps its hours under a plain name, locked and not", async () => {
+  const body = makeLife(mockAt);
+  const duty = { a: "farm" as const, t: "Made-up rounds", how: "daily", hours: [{ from: "08:00", to: "17:00" }] };
+  for (const cut of ["shut", "open"] as const) {
+    if (cut === "open") await open();
+    show({}, { body: { ...body, duties: [hiddenDuty(duty, cut)] } });
+    expect(text("finding")).toBe("No sure place for three hours this week");
+    tap("day-2027-01-09");
+    expect(text("day")).toContain(`${NO_NAME.farm}, 8 AM to 5 PM`);
+    expect(text("plan")).not.toMatch(/rounds/);
+    cleanup();
+  }
 });
 test("a day opens under the picture with what is on it and why a place isn't sure", () => {
   show();

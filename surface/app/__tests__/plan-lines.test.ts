@@ -15,7 +15,7 @@ const cal = (events: DayEvent[] = [], over: Partial<DaysAhead> = {}): DaysAhead 
 const places = (d: DaysAhead, need = 3, live: Date | null = now) => weekPlaces(d, entries(d), busyOf(d, entries(d)), need, live, now);
 const on = (d: DaysAhead, day: string, need = 3, live: Date | null = now) => places(d, need, live).find((x) => x.day.day === day)!.slots.map((s) => [(s.from - Date.parse(`${day}T05:00:00Z`)) / 3_600_000, (s.to - Date.parse(`${day}T05:00:00Z`)) / 3_600_000, s.why]);
 const [SAT, MON] = ["2027-01-09", "2027-01-11"];
-const known: Doubt = { loose: 0, old: false, more: 0, shut: false, late: false };
+const known: Doubt = { loose: 0, old: false, more: 0, shut: false, late: false, zone: false };
 const head = (week: Parameters<typeof placesHead>[0], need: number, doubt: Partial<Doubt> = {}) => placesHead(week, need, { ...known, ...doubt });
 const thing = (t: string, over: Partial<One> = {}): One => ({ k: t, t, a: "farm", who: "me", when: "week", ...over });
 
@@ -154,7 +154,7 @@ describe("where hours could go", () => {
   });
   test("a place is only called good or sure when everything is known, whichever source it is that isn't", () => {
     const job = { a: "farm", t: "Chores", how: "daily" } as const;
-    const list = (over: Partial<Life> = {}) => ({ made: read, duties: [{ ...job, hours: [{ from: "00:00", to: "00:30" }] }], more: 0, ...over });
+    const list = (over: Partial<Life> = {}) => ({ made: read, tz: "America/New_York", duties: [{ ...job, hours: [{ from: "00:00", to: "00:30" }] }], more: 0, ...over });
     const old = "2027-01-06T12:00:00Z";
     const week = places(cal());
     for (const [body, over, shut, firm, says] of [
@@ -178,8 +178,20 @@ describe("where hours could go", () => {
     const week = (j: ReturnType<typeof job>, d = cal(), at = now) => weekPlaces(d, [], [], 3, at, at, [j]);
     expect(week(job("01-10", [{ from: "09:00", to: "12:00" }])).map((d) => d.busy.length)).toEqual([0, 0, 1, 0, 0, 0, 0]);
     expect(["01-10", "11-15"].map((d) => looseJobs([job(d)], week(job(d))))).toEqual([1, 0]);
+    // That day says why it isn't sure, and no other day does.
+    const why = (j: ReturnType<typeof job>) => week(j).map((d) => d.slots.length > 0 && d.slots.every((s) => s.why === "“Shearing” is due by that day, and has no hours yet."));
+    expect(why(job("01-10"))).toEqual([false, false, true, false, false, false, false]);
+    expect([job("11-15"), job("01-10", [{ from: "05:00", to: "06:00" }])].flatMap(why)).not.toContain(true);
     const late = new Date("2027-02-25T13:00:00Z");
     expect(week(job("02-29", [{ from: "09:00", to: "12:00" }]), cal([], { from: "2027-02-25", to: "2027-04-07" }), late).filter((d) => d.busy.length).map((d) => d.day.day)).toEqual(["2027-02-28"]);
+  });
+  test("a job's hours are on its own list's clock, and with two clocks no place is sure", () => {
+    const jobs = [{ a: "farm" as const, t: "Late feed", how: "nightly", hours: [{ from: "22:00", to: "23:00" }] }];
+    const on = (tz?: string) => weekPlaces(cal(), [], [], 3, now, now, jobs, tz).map((d) => d.busy.map((b) => new Date(b.from).toISOString().slice(0, 16)));
+    const [home, west] = [on("America/New_York"), on("America/Los_Angeles")];
+    expect([home, home[2], west[2]]).toEqual([on(), ["2027-01-11T03:00"], ["2027-01-10T06:00"]]);
+    const doubt = doubtOf({ made: read, duties: [], more: 0, tz: "America/Los_Angeles" }, cal(), places(cal()), false, now);
+    expect([isFirm(doubt), head(places(cal()), 3, doubt).finding]).toEqual([false, "Two places look free for three hours, but your list and your calendar are in two time zones"]);
   });
   test("on a day the clocks change, a job before the change is at its own hour too", () => {
     const jobs = [{ a: "farm" as const, t: "Lambs", how: "nightly", hours: [{ from: "01:00", to: "01:30" }, { from: "06:00", to: "07:00" }] }];
