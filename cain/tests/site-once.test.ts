@@ -1,0 +1,314 @@
+// What he sends from his site ends once, whatever write fails on the way (link/site.ts, "The one rule"). A loop fails each
+// write of the link's files in turn, once or for a while, for every kind of entry, with the clock moving past every limit
+// meanwhile; then the disk works again. A fake Worker queue, fake keys and the link rig; no real token or key is read.
+import { afterAll, describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { type Answer, bytesOf, DEVICE_LAPSE_MS, deviceIdOf, type Enroll, signWithDevice } from "../rootfs/opt/cain/surface/shared/answer";
+import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
+import { boxBytes, makeBoxPair, messageBytes, rawOf, sealMessage } from "../rootfs/opt/cain/surface/shared/talk";
+import { revOf, SiteAnswers, SiteStore, Unread } from "../rootfs/opt/cain/link/site";
+import { DM, MIN, PR, rig, SHA1 } from "./link-rig";
+
+const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
+const nonce = () => randomBytes(16).toString("hex");
+const made: string[] = [];
+afterAll(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
+const enospc = () => Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+
+interface Dev { id: string; key: CryptoKey; b64: string; box: CryptoKeyPair; boxRaw: string }
+async function device(): Promise<Dev> {
+  const k = await crypto.subtle.generateKey(P256, true, ["sign", "verify"]), raw = new Uint8Array(await crypto.subtle.exportKey("raw", k.publicKey));
+  const box = await makeBoxPair();
+  return { id: await deviceIdOf(raw), key: k.privateKey, b64: toBase64(raw), box, boxRaw: await rawOf(box.publicKey) };
+}
+
+// `fails(n, file)`: whether the nth write, of that file, fails.
+async function make() {
+  const hold: { site: SiteAnswers } = { site: null as any };
+  const r = rig({ extra: { siteEnroll: (id: string, yes: boolean) => hold.site.enrollAnswer(id, yes), siteSettled: (x: any) => hold.site.settled(x),
+    talkSent: (n: any) => hold.site.captured(n), siteSaid: (id: string) => hold.site.saidOnSite(id), siteRetryMs: 1 } });
+  const dir = mkdtempSync(join(tmpdir(), "cain-once-")), talkIn = join(dir, "site-talk", "in");
+  made.push(dir);
+  const store = new SiteStore(dir, () => {});
+  const w = { entries: [] as any[], seq: 0, down: false };
+  const h = { n: 0, fails: (_n: number, _file: string): boolean => false, logs: [] as string[], alarms: [] as string[],
+    words: new Map<string, string[]>() };   // words: every end his site was ever told, by nonce
+  // By Discord's nonce: the same one sent again after a restart is one message there (enforce_nonce).
+  const posts = () => [...new Map(r.calls.filter((c: any) => c.method === "POST" && c.path === `/channels/${DM}/messages` && String(c.body.content).startsWith("From your site")).map((c: any) => [c.body.nonce, c])).values()];
+  const disk = (file: string, put: () => void) => {
+    if (h.fails(h.n++, file)) throw enospc();
+    put();
+  };
+  store.saveState = (s) => disk("state", () => writeFileSync(store.statePath, JSON.stringify(s)));
+  store.saveDevices = (s) => disk("devices", () => writeFileSync(store.devicesPath, JSON.stringify(s)));
+  store.saveSite = (s) => disk("site", () => {
+    writeFileSync(store.sitePath, JSON.stringify(s));
+    for (const a of s.answers) { const l = h.words.get(a.nonce) ?? []; if (!l.includes(a.state)) h.words.set(a.nonce, [...l, a.state]); }
+  });
+  store.talk.save = (s) => disk("talk", () => writeFileSync(store.talk.path, JSON.stringify(s)));
+  const begin = () => (hold.site = new SiteAnswers({
+    link: { siteTap: (a) => r.link.siteTap(a), siteNote: (c, t) => r.link.siteNote(c, t), enrollCard: (e) => r.link.enrollCard(e),
+      siteTalk: (text, n) => r.link.siteTalk(text, n), siteWords: (id) => r.link.siteWords(id) },
+    load: () => r.state(), store, now: () => r.t.now, log: (l) => { h.logs.push(l); }, talkIn,
+    folder: (d) => { if (h.fails(h.n++, "drop")) throw enospc(); mkdirSync(d, { recursive: true }); },
+    tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }),
+    alarm: (c) => { h.alarms.push(c); }, clearAlarm: () => {}, relay: () => {},
+    fetch: (async (url: any, init: any) => {
+      const u = new URL(String(url));
+      if (w.down) throw new Error("offline");
+      if (u.pathname === "/answers") return Response.json(w.entries.filter((e) => e.seq > Number(u.searchParams.get("after"))), { headers: { "x-surface-reads": "3,4,5,6,7" } });
+      const { through } = JSON.parse(init.body);
+      w.entries = w.entries.filter((e) => e.seq > through);
+      return Response.json({ ok: true });
+    }) as any,
+  }));
+  begin();
+  store.markLive(r.t.now); store.markTalkLive(r.t.now);
+  await hold.site.talkRefresh();
+  const inbox = store.site().talk!.inbox;
+  const iso = (at: number) => new Date(at).toISOString();
+  const t = {
+    r, dir, store, w, h, posts, begin, get site() { return hold.site; },
+    push: (body: unknown) => { w.seq = Math.max(w.seq + 1, r.t.now); w.entries.push({ seq: w.seq, received: iso(r.t.now), body }); return body as any; },
+    pin: (d: Dev, over: Record<string, unknown> = {}) => writeFileSync(store.devicesPath, JSON.stringify([...store.devices(), { id: d.id, label: "Safari on iPhone",
+      device_key: d.b64, passkey: { id: "cred", key: "spki" }, count: 0, added: r.t.now, last_used: r.t.now, ...over }])),
+    ship: async () => ((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message as string,
+    ask: async () => ((await r.link.ask({ text: "Book the plumber for Tuesday?", options: ["Yes", "Not now"], item: "none" })) as any).message as string,
+    ans: (d: Dev, card: string, over: Partial<Answer> = {}) => ({ v: 1, purpose: "heycain-answer", card, rev: revOf(store.key()!, r.state().messages[card].digest), choice: 0, label: "Yes",
+      at: iso(r.t.now), nonce: nonce(), device: d.id, ...over }) as Answer,
+    plain: async (d: Dev, a: Answer) => ({ kind: "answer", answer: a, sig: await signWithDevice(d.key, bytesOf(a)) }),
+    message: async (d: Dev, text: string, at = r.t.now) => {
+      const m = await sealMessage(d.box, d.id, inbox, { about: null, text }, iso(at), nonce());
+      return { kind: "message", message: m, sig: await signWithDevice(d.key, messageBytes(m)) };
+    },
+    boxNote: async (d: Dev) => { const b = { v: 1, purpose: "heycain-box", device: d.id, key: d.boxRaw, at: iso(r.t.now), nonce: nonce() } as any; return { kind: "box", box: b, sig: await signWithDevice(d.key, boxBytes(b)) }; },
+    enroll: async (d: Dev) => {
+      const e = { v: 1, purpose: "heycain-enroll", device_key: d.b64, passkey: { id: "Y3JlZA", key: "c3BraQ==", alg: -7 }, browser: "Safari", system: "iPhone", at: iso(r.t.now), nonce: nonce() } as Enroll;
+      return { kind: "enroll", enroll: e, sig: await signWithDevice(d.key, bytesOf(e)) };
+    },
+    cards: () => r.calls.filter((c: any) => c.method === "POST" && String(c.body?.content).startsWith("Add Safari on iPhone")),
+    word: (n: string) => store.site().answers.find((a) => a.nonce === n),
+    // One poll, as the loop runs it (start).
+    round: async (ms = 0) => { r.later(ms); await hold.site.tick().catch((e) => (hold.site as any).failed(String(e))); await hold.site.talkTick(); try { hold.site.refresh(); } catch { /* the next one writes it */ } },
+  };
+  return t;
+}
+type T = Awaited<ReturnType<typeof make>>;
+// What he does with the set-up's card, once it is up. Only ever once.
+const tapOnce = (t: T, which: 0 | 1) => { let done = false; return async () => {
+  const id = t.r.state() && Object.entries(t.r.state().messages).find(([, m]: any) => m.enroll && !m.outcome)?.[0];
+  if (done || !id) return;
+  done = true;
+  await t.r.tap(JSON.parse(JSON.stringify(t.r.msg(id))), t.r.ids(id)[which]);
+}; };
+
+// Each kind: what is sent, what he does between polls, and what must hold at the end.
+// A restart right between an answer's press and the save of its end leaves it without a word, never with a wrong one: `cut`.
+interface Kind { begin: (t: T) => Promise<{ each?: () => Promise<void>; holds: (cut?: boolean) => void }> }
+const same = (t: T, n: string, card: string, cut?: boolean) => { if (!cut || t.h.words.has(n)) expect(one(t, n) === "applied").toBe(answered(t, card)); };
+const one = (t: T, n: string) => { expect(t.h.words.get(n)?.length).toBe(1); return t.h.words.get(n)![0]; };
+const answered = (t: T, card: string) => t.r.state().messages[card].outcome === "answered";
+const KINDS: Record<string, Kind> = {
+  "an answer": { begin: async (t) => {
+    const d = await device(), card = await t.ask();
+    t.pin(d);
+    const a = t.ans(d, card);
+    t.push(await t.plain(d, a));
+    return { holds: (cut) => same(t, a.nonce, card, cut) };
+  } },
+  "two answers sent together": { begin: async (t) => {
+    const d = await device(), cards = [await t.ask(), await t.ship()];
+    t.pin(d);
+    const answers = cards.map((c, i) => t.ans(d, c, i ? { label: "Ship" } : {})), batch = { v: 1, purpose: "heycain-answers", device: d.id, answers } as any;
+    t.push({ kind: "batch", batch, sig: await signWithDevice(d.key, bytesOf(batch)) });
+    return { holds: (cut) => answers.forEach((a, i) => same(t, a.nonce, cards[i], cut)) };
+  } },
+  "an answer from a device clock ahead": { begin: async (t) => {
+    const d = await device(), card = await t.ask();
+    t.pin(d);
+    const a = t.ans(d, card, { at: new Date(t.r.t.now + 15 * MIN).toISOString() });
+    t.push(await t.plain(d, a));
+    return { holds: (cut) => same(t, a.nonce, card, cut) };
+  } },
+  "a message": { begin: async (t) => {
+    const d = await device();
+    t.pin(d);
+    const m = t.push(await t.message(d, "Call the plumber."));
+    return { holds: () => {
+      const said = t.h.words.get(m.message.nonce) ?? [], kept = t.store.talk.read().entries.filter((e) => e.nonce === m.message.nonce).length;
+      const drops = existsSync(join(t.dir, "site-talk", "in")) ? readdirSync(join(t.dir, "site-talk", "in")).length : 0;
+      expect([said.length, t.posts().length, kept, drops]).toEqual(said.length ? [1, 0, 0, 0] : [0, 1, 1, 1]);
+    } };
+  } },
+  "a message from a device clock ahead": { begin: async (t) => {
+    const d = await device();
+    t.pin(d);
+    const m = t.push(await t.message(d, "Call the plumber.", t.r.t.now + 15 * MIN));
+    return { holds: () => expect([t.h.words.get(m.message.nonce)?.length ?? 0, t.posts().length].sort()).toEqual([0, 1]) };
+  } },
+  "a message that won't open": { begin: async (t) => {
+    const d = await device();
+    t.pin(d);
+    const b = await t.message(d, "Lost.");
+    b.message.ct = toBase64(randomBytes(64));
+    b.sig = await signWithDevice(d.key, messageBytes(b.message));
+    t.push(b);
+    return { holds: () => expect([one(t, b.message.nonce) !== "applied", t.posts().length]).toEqual([true, 0]) };
+  } },
+  "a box note": { begin: async (t) => {
+    const d = await device();
+    t.pin(d);
+    t.push(await t.boxNote(d));
+    // Past 10 minutes it is refused like any entry, and says so in the log alone; his site sends its key with each message too.
+    return { holds: () => expect(t.store.devices()[0].box === d.boxRaw || t.h.logs.some((l) => l.includes("a box note was expired"))).toBe(true) };
+  } },
+  "an answer and a message from a lapsed device": { begin: async (t) => {
+    const d = await device(), e = await device(), card = await t.ask(), over = { last_used: t.r.t.now - DEVICE_LAPSE_MS - 1000 };
+    t.pin(d, over); t.pin(e, over);
+    const a = t.ans(d, card);
+    t.push(await t.plain(d, a));
+    const m = t.push(await t.message(e, "Old."));
+    return { holds: () => expect([one(t, a.nonce), answered(t, card), one(t, m.message.nonce), t.posts().length, t.store.site().devices]).toEqual(["expired", false, "expired", 0, []]) };
+  } },
+};
+for (const [how, which] of [["added", 0], ["answered No", 1], ["never answered", null]] as const) KINDS[`a set-up ${how}`] = { begin: async (t) => {
+  const d = await device(), e = t.push(await t.enroll(d));
+  return { each: which === null ? undefined : tapOnce(t, which), holds: () => {
+    const word = one(t, e.enroll.nonce), on = t.store.devices().some((x) => x.id === d.id), lines = Object.values(t.r.state().messages).filter((m: any) => m.enroll).length;
+    expect([t.cards().length <= 1, lines <= 1, word === "applied", t.store.state().enroll, t.store.site().pending, t.store.site().devices.length]).toEqual([true, true, on, undefined, null, on ? 1 : 0]);
+  } };
+} };
+
+// The waits between polls while the disk is bad, and after it works again.
+const SHORT = [0, 1000, 31_000], LONG = [0, 1000, 31_000, 6 * MIN, 6 * MIN, 20 * MIN, 20 * MIN, 20 * MIN], AFTER = [1000, 31_000, ...Array(4).fill(6 * MIN), 65 * MIN];
+async function through(kind: Kind, fails: (n: number) => boolean, o: { waits?: number[]; restart?: boolean } = {}) {
+  const t = await make();
+  const k = await kind.begin(t);
+  t.h.n = 0; t.h.fails = fails;
+  for (const ms of o.waits ?? SHORT) { await t.round(ms); await k.each?.(); }
+  t.h.fails = () => false;
+  if (o.restart) t.begin();
+  for (const ms of AFTER) { await t.round(ms); await k.each?.(); }
+  return { t, k };
+}
+// The ship card's answer is refused, for it needs his passkey: one of the two goes in and one doesn't.
+describe("each write failing in turn: one end each, his site and home agree, one card, nothing delivered after a refusal", () => {
+  for (const [name, kind] of Object.entries(KINDS)) test(name, async () => {
+    const clean = await through(kind, () => false);
+    clean.k.holds();
+    let wrote = 0;
+    await through(kind, (n) => { wrote = n + 1; return false; });
+    expect(wrote).toBeGreaterThan(1);
+    const bad: string[] = [];
+    for (let i = 0; i < wrote + 2; i++) for (const [how, fails, waits, restart] of [
+      ["once", (n: number) => n === i, SHORT, false], ["once, with a restart after", (n: number) => n === i, [0], true], ["for a minute", (n: number) => n >= i, SHORT, false], ["for over an hour", (n: number) => n >= i, LONG, false]] as const) {
+      const { t, k } = await through(kind, fails, { restart, waits: [...waits] });
+      try {
+        k.holds(restart);
+        for (const [n, l] of t.h.words) if (l.length > 1) throw new Error(`${n} ended as ${l}`);
+        expect([t.w.entries.length, t.store.state().stuck ?? {}]).toEqual([0, {}]);
+      } catch (e) { bad.push(`write ${i} ${how}: ${String((e as Error).message).replace(/\s+/g, " ").slice(0, 300)}`); }
+    }
+    expect(bad).toEqual([]);
+  }, 300_000);
+});
+
+describe("what a failed write leaves", () => {
+  // `fail` is asked at each write of `file`; the rest go well.
+  const failing = (t: T, file: string, fail: () => boolean) => { t.h.fails = (_n, f) => f === file && fail(); };
+  const refusedFirst = async (t: T) => { const d = await device(); t.pin(d); return t.push(await t.message(d, "Call the plumber.", t.r.t.now + 15 * MIN)); };
+
+  test("a refusal whose save failed: once it is on his site it is final, though home's clock catches up", async () => {
+    const t = await make(), m = await refusedFirst(t);
+    let once = true;
+    failing(t, "site", () => once && !(once = false));
+    for (const ms of [0, 1000, 6 * MIN, 6 * MIN, 6 * MIN]) await t.round(ms);
+    expect([t.word(m.message.nonce), t.posts().length, t.w.entries.length]).toEqual([{ nonce: m.message.nonce, state: "refused", why: "Not applied" }, 0, 0] as any);
+  });
+  test("a set-up whose card went up and whose line in the link's record couldn't be saved: one card, which works", async () => {
+    const t = await make(), d = await device(), save = (t.r.link as any).d.save;
+    t.push(await t.enroll(d));
+    let left = 3;
+    (t.r.link as any).d.save = (s: any) => { if (Object.values(s.messages).some((m: any) => m.enroll) && left-- > 0) throw enospc(); save(s); };
+    for (let i = 0; i < 5; i++) await t.round(1000);
+    expect([t.cards().length, left < 0]).toEqual([1, true]);
+    await tapOnce(t, 0)();
+    await t.round(1000);
+    expect([t.cards().length, t.store.devices().map((x) => x.id), t.store.site().pending]).toEqual([1, [d.id], null]);
+  });
+  test("an hour behind a file that can't be read isn't an hour of failed writes", async () => {
+    const t = await make(), d = await device(), card = await t.ask();
+    t.pin(d);
+    const a = t.ans(d, card, { at: new Date(t.r.t.now + 65 * MIN).toISOString() }), real = (t.site as any).settle;
+    let e: unknown = enospc();
+    (t.site as any).settle = async () => { throw e; };
+    t.push(await t.plain(d, a));
+    await t.round();
+    e = new Unread("site.json can't be read");
+    await t.round(61 * MIN);
+    e = enospc();
+    await t.round(1000);
+    expect(t.w.entries.length).toBe(1);
+    (t.site as any).settle = real;
+    await t.round(1000);
+    expect([t.w.entries.length, t.word(a.nonce)?.state, answered(t, card)]).toEqual([0, "applied", true]);
+  });
+  test("an entry settled whose place in the queue can't be kept: the poll has failed, and after 10 minutes he hears", async () => {
+    const t = await make(), d = await device(), card = await t.ask();
+    t.pin(d);
+    const a = t.ans(d, card), save = t.store.saveState;
+    t.push(await t.plain(d, a));
+    t.store.saveState = (s) => { if (s.cursor > 0) throw enospc(); save(s); };
+    for (const ms of [0, 6 * MIN, 6 * MIN]) await t.round(ms);
+    expect([t.site.health().ok, t.h.alarms, t.word(a.nonce)?.state]).toEqual([false, ["for 10 minutes now"], "applied"]);
+    t.store.saveState = save;
+    await t.round(1000);
+    expect([t.site.health().ok, t.w.entries.length]).toEqual([true, 0]);
+  });
+  test("Cain's reply taken while site-state.json can't be read is in it as soon as it reads", async () => {
+    const t = await make(), read = t.store.state.bind(t.store), his = [{ tool: "reply", ids: ["7"], reply_to: "6", since: t.r.t.now }];
+    t.store.saveState({ ...read(), handoffs: his });
+    t.begin();
+    t.store.state = () => { throw new Unread("site-state.json can't be read"); };
+    (t.site as any).hold({ tool: "reply", ids: ["9"], reply_to: "8" });
+    t.store.state = read;
+    (t.site as any).handoffs();
+    expect(read().handoffs?.map((x) => x.ids[0])).toEqual(["7", "9"]);
+    expect(t.h.logs.filter((l) => l.includes("a stop now would lose them")).length).toBe(1);
+  });
+  test("the list of his devices lost: what waited from another device is refused in words once one is added", async () => {
+    const t = await make(), d = await device(), e = await device(), card = await t.ask();
+    t.pin(d); t.pin(e);
+    writeFileSync(t.store.devicesPath, "{cut");
+    const a = t.ans(d, card);
+    t.push(await t.plain(d, a));
+    const m = t.push(await t.message(d, "Still there?"));
+    for (const ms of [0, 6 * MIN, 6 * MIN]) await t.round(ms);
+    expect([t.w.entries.length, t.word(a.nonce), t.h.alarms.length]).toEqual([2, undefined, 1]);
+    const said = Bun.spawnSync(["bash", join(import.meta.dir, "../rootfs/opt/cain/notice.sh"), "text", "site-answers", t.h.alarms[0]]).stdout.toString();
+    expect(said).toContain("Your site no longer knows your devices");
+    expect(said).toContain("add each one again from your site, then send again what you sent since.");
+    t.push(await t.enroll(e));
+    await t.round(1000);
+    await tapOnce(t, 0)();
+    for (const ms of [1000, 1000]) await t.round(ms);
+    const again = { state: "refused", why: "This device has to be added again" };
+    expect([t.word(a.nonce), t.word(m.message.nonce), t.posts().length, answered(t, card), t.w.entries.length])
+      .toEqual([{ nonce: a.nonce, ...again }, { nonce: m.message.nonce, ...again }, 0, false, 0] as any);
+  });
+  test("a waiting message that can't be written off holds up neither the next one nor the alarm", async () => {
+    const t = await make(), d = await device(), now = t.r.t.now;
+    t.pin(d);
+    const envs = [await t.message(d, "One."), await t.message(d, "Two.")], keys = ["k1", "k2"];
+    t.store.saveState({ ...t.store.state(), stuck: Object.fromEntries(envs.map((env, i) => [keys[i], { env, seq: 1, first: now, tries: 1, next: now, why: "", settled: true }])) } as any);
+    failing(t, "state", () => true);
+    for (const ms of [0, 11 * MIN]) await t.round(ms);
+    expect([t.h.logs.filter((l) => l.includes("couldn't save how a waiting message went")).length, t.h.alarms.length > 0]).toEqual([4, true]);
+    t.h.fails = () => false;
+    await t.round(1000);
+    expect([t.store.state().stuck, envs.map((x) => t.word(x.message.nonce)?.why)]).toEqual([{}, ["Couldn't be delivered", "Couldn't be delivered"]] as any);
+  });
+});
