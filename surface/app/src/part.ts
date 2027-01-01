@@ -104,12 +104,12 @@ export interface Ahead {
 }
 const inDays = (a: Ahead, b: Ahead) => a.day.localeCompare(b.day) || (a.at ?? 0) - (b.at ?? 0) || a.name.localeCompare(b.name);
 // The jobs that carry a day of the year, each at its next one; one just gone by stays two weeks, since nothing says it was done.
-// A 29th of February is the 28th in a year without one.
+// A 29th of February is the 28th in a year without one. The page counts the locked ones.
 export function yearly(duties: readonly Job[], today: string): Ahead[] {
   const on = (year: number, day: string) => (day === "02-29" && new Date(Date.UTC(year, 1, 29)).getUTCMonth() !== 1 ? `${year}-02-28` : `${year}-${day}`);
   return duties
     .flatMap((d, i) => {
-      if (!d.day) return [];
+      if (!d.day || d.cut === "shut") return [];
       const year = Number(today.slice(0, 4));
       const day = [year - 1, year, year + 1].map((y) => on(y, d.day!)).find((x) => x >= plusDays(today, -SOON))!;
       return [{ k: `year-${i}`, day, name: d.t, under: `${day < today ? "Was due" : "By"} ${onDay(day, today)}` }];
@@ -119,7 +119,7 @@ export function yearly(duties: readonly Job[], today: string): Ahead[] {
 // The next two weeks of one part, in date order: its sure days and the days things come back, its yearly jobs, and the events
 // the calendar itself puts there. Only the Family calendar says which part it is. told: what already stands above on the page.
 // named: each event's title as Plan shows it, by its key; its own title only tells one from another.
-// Every event of those days but a drive has a row, or is named with its day and time in another's: nothing is left out for a like title.
+// Every event of those days but a drive has its own row, by its key and not its words, is a later day of its series', or is all said by one of the list.
 export function comingUp({ lane, all, named, told, today, now }: { lane: Lane; all: readonly Entry[]; named: ReadonlyMap<string, string>; told: ReadonlySet<One>; today: string; now: Date }): Ahead[] {
   const soon = plusDays(today, SOON);
   const due = new Set<string>(); // what a row of the list says is by a day: that title, all of that day, is said
@@ -132,9 +132,8 @@ export function comingUp({ lane, all, named, told, today, now }: { lane: Lane; a
     if (by) due.add(`${day} ${t.t.toLowerCase()}`);
     return told.has(t) ? [] : [{ k: t.k, day, name: t.t, under: `${day !== first ? "Back" : by ? "By" : "Decide by"} ${onDay(day, today)}`, t }];
   });
-  const said = new Set<string>();
-  const series = new Map<string, Ahead>();
-  const events = (lane.a === "family" ? all : []).flatMap((e): Ahead[] => {
+  const series = new Map<string, { row: Ahead; last: string }[]>();
+  const events = (lane.a === "family" ? [...all] : []).sort((a, b) => a.from - b.from || a.to - b.to || a.k.localeCompare(b.k)).flatMap((e): Ahead[] => {
     const [a, z] = e.allDay ?? [dayHere(e.from), dayHere(e.from)];
     const day = a < today ? today : a;
     if (!e.family || e.trip || over(e, now) || day >= soon) return [];
@@ -144,18 +143,18 @@ export function comingUp({ lane, all, named, told, today, now }: { lane: Lane; a
     const under = a < z ? daySpan(a, z) : on ? `On now, until ${stamp(e.to, { day: dayHere(now.getTime()) })}` : `${onDay(day, today)}${at}`;
     const row = { k: e.k, day, name: named.get(e.k) ?? NO_NAME.family, under: cap(under), at: e.allDay ? 0 : e.from, e: e.k };
     if (e.title === UNSHOWN) return [row]; // nothing tells two of them apart
-    // One that a row already says whole: by the list, or by its own twin.
-    if ((e.allDay && a === z && due.has(`${day} ${name}`)) || said.has(`${under} ${name}`)) return [];
-    said.add(`${under} ${name}`);
+    if (e.allDay && a === z && due.delete(`${day} ${name}`)) return []; // the list's row says it whole, and stands for one
     if (!e.series || on || a < z) return [row];
-    // A series has one row for each weekday and time, with its later days in it.
-    const each = `${weekday(day)}${at} ${name}`;
-    const next = series.get(each);
-    if (!next) series.set(each, row);
-    else next.under += `${next.under.includes(" and ") ? "" : ","} and ${onDay(day, today)}`;
-    return next ? [] : [row];
+    // A series has one row for each weekday, start and length, with its later day in it. Two on one day are two.
+    const each = `${weekday(day)} ${e.allDay ? "all day" : `${e.from - new Date(e.from).setHours(0, 0, 0, 0)} ${e.to - e.from}`} ${name}`;
+    const rows = series.get(each) ?? [];
+    const next = rows.find((r) => r.last < day);
+    if (!next) return series.set(each, [...rows, { row, last: day }]), [row];
+    next.row.under += `, and ${onDay(day, today)}`;
+    next.last = day;
+    return [];
   });
-  return [...things, ...events, ...yearly((lane.duties as readonly Job[]).filter((d) => d.cut !== "shut"), today).filter((d) => d.day < soon)].sort(inDays);
+  return [...things, ...events, ...yearly(lane.duties, today).filter((d) => d.day < soon)].sort(inDays);
 }
 // What the Family page can't say of its calendar: it isn't here, is old, or Family itself wasn't read lately.
 export function comingNote({ state, days }: Pick<Calendar, "state" | "days">, now: Date): string | null {

@@ -28,29 +28,47 @@ const thing = (k: string, all: readonly Entry[]): One => {
   return { k, a: "family", t: like?.title ?? pick(TITLES), when: "now", st: "open", who: pick(["dane", "cain", "wait"]), ...pick<object>([{ by: day }, { by: day, guess: true }, { back: day }, {}]), ...(roll(4) ? {} : { cut: "shut" }) } as One;
 };
 
-test("in any two weeks, every event is there with its day and time, or a row of the list says all it says", () => {
-  let given = 0;
+test("in any order, every event has its own row, is a later day of its series' row, or is all said by one row of the list", () => {
+  const met = { given: 0, later: 0, like: 0 };
   for (let week = 0; week < 1500; week++) {
-    const all = Array.from({ length: roll(12) }, (_, i) => event(`e${i}`)).sort((a, b) => a.from - b.from);
+    const all = Array.from({ length: roll(14) }, (_, i) => event(`e${i}`));
+    // Some come again a week later, and some are of one name and on at one time.
+    for (const e of [...all]) if (e.series && !roll(3)) all.push({ ...e, k: `${e.k}w`, from: e.from + 7 * 86_400_000, to: e.to + 7 * 86_400_000, allDay: e.allDay && [plusDays(e.allDay[0], 7), plusDays(e.allDay[1], 7)] });
+    for (const e of [...all]) if (!roll(4)) all.push({ ...e, k: `${e.k}b`, from: e.allDay ? e.from : e.from - roll(3) * 1_800_000 });
     const things = Array.from({ length: roll(5) }, (_, i) => thing(`t${i}`, all));
     const lane = lanes(things, [], today).find((l) => l.a === "family")!;
     const told = new Set(things.filter(() => !roll(3)));
-    const list = comingUp({ lane, all, named: new Map(all.map((e) => [e.k, e.title])), told, today, now });
-    for (const e of all) {
+    const of = (events: Entry[]) => comingUp({ lane, all: events, named: new Map(all.map((e) => [e.k, e.title])), told, today, now });
+    for (let i = all.length - 1; i > 0; i--) {
+      const j = roll(i + 1);
+      [all[i], all[j]] = [all[j], all[i]];
+    }
+    const list = of(all);
+    expect(of([...all].sort((a, b) => a.from - b.from)).map((r) => [r.k, r.under])).toEqual(list.map((r) => [r.k, r.under]));
+    const fail = (e: Entry) => new Error(`week ${week}: ${e.title}, ${new Date(e.from)}, is not in ${JSON.stringify(list.map((r) => [r.k, r.name, r.under]))}`);
+    const used = new Set<string>();
+    const use = (k: string) => !used.has(k) && !!used.add(k); // it stands for one event alone
+    const shown = all.filter((e) => e.family && !over(e, now) && (e.allDay?.[0] ?? dayHere(e.from)) < plusDays(today, 14));
+    expect(list.filter((r) => r.e && !shown.some((e) => e.k === r.e))).toEqual([]);
+    for (const e of shown) {
       const [a, z] = e.allDay ?? [dayHere(e.from), dayHere(e.from)];
-      if (!e.family || over(e, now) || a >= plusDays(today, 14)) continue;
       const same = (t: string) => t.toLowerCase() === e.title.toLowerCase();
       const words = a < z ? [daySpan(a, z)] : e.allDay ? [onDay(a, today)] : e.from <= now.getTime() ? [stamp(e.to, { day: today })] : [onDay(a, today), stamp(e.from, { day: a })];
-      const rows = list.filter((r) => r.e && same(r.name) && words.every((w) => r.under.toLowerCase().includes(w.toLowerCase())));
-      const twins = all.filter((x) => x.family && x.title === UNSHOWN && e.title === UNSHOWN && x.from === e.from && x.to === e.to).length;
-      const byList = e.allDay && a === z && things.some((t) => t.cut !== "shut" && same(t.t) && t.by === a && !t.guess && (told.has(t) || list.some((r) => r.t === t && r.day === a)));
-      if (!rows.length && byList) given++;
-      else if (rows.length < Math.max(1, twins)) throw new Error(`week ${week}: ${e.title}, ${words.join(" ")}, is not in ${JSON.stringify(list.map((r) => [r.name, r.under]))}`);
+      const own = list.filter((r) => r.e === e.k);
+      if (own.length) {
+        if (own.length > 1 || !same(own[0].name) || !words.every((w) => own[0].under.toLowerCase().includes(w.toLowerCase()))) throw fail(e);
+        if (list.some((r) => r !== own[0] && r.name === own[0].name && r.under === own[0].under)) met.like++;
+        continue;
+      }
+      const start = e.allDay ? "" : stamp(e.from, { day: a });
+      if (e.series && list.some((r) => r.e && same(r.name) && r.day === plusDays(a, -7) && r.under.includes(start) && r.under.endsWith(`, and ${onDay(a, today)}`) && use(r.k))) met.later++;
+      else if (e.allDay && a === z && things.some((t) => t.cut !== "shut" && same(t.t) && t.by === a && !t.guess && (told.has(t) || list.some((r) => r.t === t && r.day === a)) && use(t.k))) met.given++;
+      else throw fail(e);
     }
     expect(list.every((r) => r.day >= today && r.day < plusDays(today, 14) && r.t?.cut !== "shut")).toBe(true);
     expect(new Set(list.map((r) => r.k)).size).toBe(list.length);
   }
-  expect(given).toBeGreaterThan(20); // and the other half was tried too
+  expect(Math.min(...Object.values(met))).toBeGreaterThan(20); // each of them was tried
 });
 test("a yearly job just gone by stays two weeks as due, then is next year's", () => {
   const job = { a: "home", t: "Clean gutters", how: "once a year", day: "12-31", shows: "all" } as Job;

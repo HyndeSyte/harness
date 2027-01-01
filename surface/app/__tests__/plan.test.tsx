@@ -145,6 +145,15 @@ test("a job his lock hides keeps its hours under a plain name, locked and not", 
     cleanup();
   }
 });
+test("two jobs of one name at one time are two lines of their day", () => {
+  const said = jest.spyOn(console, "error").mockImplementation(() => undefined);
+  const duty = { a: "farm" as const, t: "Made-up rounds", how: "daily", hours: [{ from: "08:00", to: "17:00" }] };
+  show({}, { body: { ...makeLife(mockAt), duties: [duty, duty].map((d) => hiddenDuty(d)) } });
+  tap("day-2027-01-09");
+  expect(text("day").split(`${NO_NAME.farm}, 8 AM to 5 PM`).length).toBe(3);
+  expect(said).not.toHaveBeenCalled(); // no two lines with one key
+  said.mockRestore();
+});
 test("a day opens under the picture with what is on it and why a place isn't sure", () => {
   show();
   tap("day-2027-01-06");

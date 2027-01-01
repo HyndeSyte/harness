@@ -7,6 +7,7 @@ import { lanes } from "../src/life";
 import { asideOf, columns, columnsSpoken, partHead } from "../src/part";
 import type { Live } from "../src/sealed-live";
 import { toBoard } from "../src/snapshot";
+import { hiddenDuty } from "../src/sums";
 
 // The page of one part, and what is set aside: one shape for all eight, and health named nowhere but on its own.
 const mockPush = jest.fn();
@@ -107,7 +108,17 @@ test("two events of one title are both there, a series names each of its days, a
   const play = (day: number) => ({ t: "Play", s: hour(day, 10), e: hour(day, 11) });
   family([game(8, 9), game(8, 9), game(13, 15), { ...game(7, 18), t: "Choir", r: true }, { ...game(14, 18), t: "Choir", r: true }, { ...game(16, 9), t: "Choir", r: true }, play(15), play(20)]);
   show("part", "family", { body: { ...life, duties: [], things } });
-  expect(coming()).toEqual(["ChoirThursday, 6:00 PM, and January 14", "GameFriday, 9:00 AM", "GameJanuary 13, 3:00 PM", "PlayBack January 15", "PlayJanuary 15, 10:00 AM", "ChoirJanuary 16, 9:00 AM"]);
+  tap("coming-more");
+  expect(coming()).toEqual(["ChoirThursday, 6:00 PM, and January 14", "GameFriday, 9:00 AM", "GameFriday, 9:00 AM", "GameJanuary 13, 3:00 PM", "PlayBack January 15", "PlayJanuary 15, 10:00 AM", "ChoirJanuary 16, 9:00 AM"]);
+});
+test("a locked yearly job of a part shows neither its name nor its day, and is counted", () => {
+  const job = hiddenDuty({ a: "farm", t: "Zebra wash", how: "once a year", day: "01-11" });
+  for (const [duties, says] of [[[job], "one yearly job too"], [[job, job], "two yearly jobs too"]] as const) {
+    show("part", "farm", { body: { ...life, things: [], duties: [...duties] } });
+    expect([screen.queryByTestId("coming"), text("locked-sums")]).toEqual([null, expect.stringContaining(says)]);
+    expect(document.body.textContent).not.toMatch(/Zebra|January 11|Monday/);
+    cleanup();
+  }
 });
 test("no event goes without a word: two the same day, a series on two weekdays, and one his list names but has no row for", () => {
   const ev = (t: string, day: number, h: number, over = {}) => ({ t, s: hour(day, h), e: hour(day, h + 1), ...over });

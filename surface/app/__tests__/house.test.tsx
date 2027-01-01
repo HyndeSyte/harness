@@ -5,7 +5,7 @@ import type { Life } from "../../shared/life";
 import { makeFixture, makeHouse, makeLife } from "../src/dev/fixture";
 import type { Live } from "../src/sealed-live";
 import { toBoard } from "../src/snapshot";
-import { NO_NAME, hiddenDuty } from "../src/sums";
+import { hiddenDuty } from "../src/sums";
 
 // Money and home, and the page of one room, over a made-up house.
 const mockPush = jest.fn();
@@ -153,13 +153,17 @@ test("what has to be done at home once a year stands in date order, and is not t
   expect(screen.getAllByTestId(/^upkeep-/).map((r) => r.textContent)).toEqual(["GuttersWas due yesterday", "FiltersBy January 20", "ChimneyBy February 28"]);
 });
 
-test("a yearly job at home that is locked keeps its row without its name, and is counted among the locked", () => {
+test("a yearly job at home that is locked shows neither its name nor its day, and is counted among the locked", () => {
   const job = (t: string, day: string) => ({ a: "home" as const, t, how: "once a year", day });
-  const duties = [{ ...job("Gutters", "01-14"), shows: "all" as const }, hiddenDuty(job("Made-up job", "01-20"))];
-  mockLife = { ...mockLife, body: { ...life, things: [], duties } };
-  show("house");
-  expect(screen.getAllByTestId(/^upkeep-/).map((r) => r.textContent)).toEqual(["GuttersBy January 14", `${NO_NAME.home}By January 20`]);
-  expect(screen.getByTestId("locked-rows").textContent).toMatch(/^One of these is locked/);
+  const shut = hiddenDuty(job("Zebra wash", "01-20"));
+  for (const [more, says] of [[[shut], /^One of these is/], [[shut, shut], /^Two of these are/]] as const) {
+    mockLife = { ...mockLife, body: { ...life, things: [], duties: [{ ...job("Gutters", "01-14"), shows: "all" }, ...more] } };
+    show("house");
+    expect(screen.getAllByTestId(/^upkeep-/).map((r) => r.textContent)).toEqual(["GuttersBy January 14"]);
+    expect(screen.getByTestId("locked-rows").textContent).toMatch(says);
+    expect(document.body.textContent).not.toMatch(/Zebra|January 20/);
+    cleanup();
+  }
 });
 
 test("a page's width leaves out what the scrollbar takes", () => {

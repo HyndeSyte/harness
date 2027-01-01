@@ -88,8 +88,8 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
   const day = week.find((d) => d.day.day === shown);
   const weeks = weeksAhead(days, all, held, planned(mine.things ?? []), now);
   const wide = two ? (width - GAP) / 2 : width;
-  const quiet = (text: string, id?: string) => (
-    <Say key={text} as="quiet" color={look.mute} style={styles.gap} testID={id}>
+  const quiet = (text: string, id?: string, key: string | number = text) => (
+    <Say key={key} as="quiet" color={look.mute} style={styles.gap} testID={id}>
       {text}
     </Say>
   );
@@ -115,7 +115,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
           {day.day.list.filter((e) => !e.work).map((e) => (
             <OpenRow key={e.k} name={e.title} line={times(e, day.day).filter(Boolean).join(" ")} onPress={() => openEvent(e)} testID={`on-${e.k}`} />
           ))}
-          {day.busy.map((b) => (b.job ? quiet(`${b.job}, ${span(b)}`) : null))}
+          {day.busy.map((b, i) => (b.job ? quiet(`${b.job}, ${span(b)}`, undefined, i) : null))}
           {[day.day.blocked, workLine(day.day)].map((l) => (l ? quiet(l) : null))}
           {day.slots.map((s) => quiet(`${span(s)}: ${s.why ? `might work. ${s.why}` : firm ? "sure" : "looks free"}`))}
           {day.slots.length ? null : quiet("No place that long is left.")}
