@@ -116,5 +116,6 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
  *  and nothing of it is named. */
 export const wentLine = (r: Kept, all: readonly Kept[], now: number, today: string): string =>
   `${tapLine(r, all, now, today)}${r.state === "waiting" ? "" : " Open the lock to see it."}`;
-// How long a tap's line stays in sight: while it waits, two minutes once it went through, ten when it didn't.
-export const isFresh = (r: Kept, now: number): boolean => r.state === "waiting" || now - (r.heard ?? r.at) < (r.state === "refused" ? 10 : 2) * MIN;
+// How long a tap's line stays in sight: while it waits, two minutes once it went through. When it didn't, until a page he can
+// see has drawn it (ActKeep.drew), and ten minutes from then.
+export const isFresh = (r: Kept, now: number): boolean => r.state === "waiting" || (r.state === "refused" ? r.shown === undefined || now - r.shown < 10 * MIN : now - (r.heard ?? r.at) < 2 * MIN);
