@@ -303,6 +303,7 @@ export interface Need {
   due: string | null; // its next day (nextDay)
   late?: true; // it, or something in a private one, has a last day or a last safe day today or behind it
   aloud: string; // what "read out" may say of it
+  hurts?: string[]; // the things (k) it says someone could get hurt by: one that only shares its part isn't said by it
   many?: number; // how many it counts for, so the count is the same with the lock shut and open
 }
 type Ranked = Need & { rank: number; gone?: string | null }; // gone: the day it is ordered by among what is just past
@@ -347,12 +348,13 @@ export function needs({ things, joined = [], asks = [], mail = null, today }: Ne
       const first = !had || sooner! < 0 || (sooner === 0 && (due ?? LAST) < (had.due ?? LAST));
       const late = had?.late || !!past;
       const line = had?.line ?? dangerLine(t);
-      if (had) Object.assign(had, { line }, late && { late });
-      if (first) shut.set(t.a, { ...(late ? { late: true } : null), id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line, due, aloud: "", rank: r, gone });
+      const hurts = [...(had?.hurts ?? []), ...(t.danger ? [t.k] : [])];
+      if (had) Object.assign(had, { line, hurts }, late && { late });
+      if (first) shut.set(t.a, { ...(late ? { late: true } : null), id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line, hurts, due, aloud: "", rank: r, gone });
       continue;
     }
     const day = bindLine(t, today);
-    out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: needLine(t, today), due, aloud: t.choice?.q ?? [t.t, dangerLine(t), day].filter(Boolean).join(", "), rank: r, gone, ...past });
+    out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: needLine(t, today), due, aloud: t.choice?.q ?? [t.t, dangerLine(t), day].filter(Boolean).join(", "), rank: r, gone, ...past, ...(t.danger ? { hurts: [t.k] } : null) });
   }
   out.push(...shut.values());
   if (mail) {
