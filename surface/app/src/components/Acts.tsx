@@ -9,7 +9,7 @@ import { canUndo, type Kept } from "../act-keep";
 import { ALL_DONE, dayNo, DID, FAILED, hasStep, isFresh, named, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
 import { type Acts, useActs } from "../acts";
 import { plusDays } from "../calendar";
-import { onDay, type One } from "../life";
+import { holder, onDay, type One } from "../life";
 import { useThings } from "../life-now";
 import { useLock, type State } from "../lock";
 import { useLook } from "../look";
@@ -90,7 +90,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   };
   const held = !acts.on || acts.held(t.k);
   const name = t.t;
-  const first = t.who === "me" && !t.told ? "go" : "soft";
+  const first = holder(t) === "me" ? "go" : "soft";
   // Two that read the same are told apart by their place in the row of them.
   const called = (i: number) => (picks.some((o, j) => j !== i && o.t === picks[i].t) ? `Choice ${i + 1}: ${picks[i].t}` : picks[i].t);
   // Once he said none of these, they are Cain's to change: they stay to read, and Undo brings their buttons back.

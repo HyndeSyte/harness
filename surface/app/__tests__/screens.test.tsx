@@ -115,20 +115,12 @@ describe("Home", () => {
     set(fixture({ items: [], themes: [] }));
     show(<Home />);
     expect([text("finding"), text("empty-working"), screen.queryByTestId("sec-waiting")]).toEqual(["Nothing for you here.", "Nothing is being worked on.", null]);
-    expect(["roadmap-row", "fixes-row"].map((id) => !!screen.queryByTestId(id))).toEqual([true, false]);
+    expect(["roadmap-row"].map((id) => !!screen.queryByTestId(id))).toEqual([true]);
   });
 
-  test("Cain's own fixes are counted in one row that opens to what they are about", () => {
+  test("how Cain's own fixes stand is his business: no row, no count and no talk of it in his corner", () => {
     show(<Home />);
-    expect(text("fixes-row")).toMatch(/^Cain's own fixes\d+ open$/);
-    expect(screen.queryByTestId("fixes")).toBeNull();
-    fireEvent.click(screen.getByTestId("fixes-row"));
-    expect([text("theme-installs"), text("theme-checks")]).toEqual([expect.stringContaining("18 open, 3 paused. "), expect.stringContaining("10 open. ")]);
-    expect(screen.queryByTestId("theme-other")).toBeNull(); // it has none
-    expect(text("fixes-foot")).toMatch(/^Paused means a check found a problem/);
-    expect(mockRouter.push).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId("fixes-row"));
-    expect(screen.queryByTestId("fixes")).toBeNull();
+    expect(text("home")).not.toMatch(/fixes|paused|open\b/i);
   });
 
   test("many things that need him: three of them, then one row to the rest", () => {

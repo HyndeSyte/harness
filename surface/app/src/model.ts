@@ -32,16 +32,6 @@ export const MOVE_LABEL: Record<Move, string> = {
 export const NOT_MOVING = "Not moving";
 export const UNKNOWN = "Unknown";
 
-// Dry dock's themes, in plain words, with what each one covers.
-export const THEME_LABEL: Record<Theme, { title: string; about: string }> = {
-  installs: { title: "Installing and recovering on his own", about: "Updates, backups, restarts and safety, so he never needs the laptop or you." },
-  checks: { title: "How his work gets checked", about: "Reviews, tests and watching for better ways of working." },
-  calendars: { title: "Your calendars", about: "Getting the right things onto the right calendar, and easy to read." },
-  discord: { title: "Talking with you on Discord", about: "How Cain's messages to you arrive and read." },
-  app: { title: "This app", about: "How this app shows where everything stands." },
-  other: { title: "Other fixes", about: "Smaller fixes that don't fit the others." },
-};
-
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 // "one thing", "two things", "13 things".
 export const things = (n: number) => `${word(n)} thing${n === 1 ? "" : "s"}`;
@@ -365,9 +355,6 @@ export const unwrittenLine = (b: Board) =>
 export const hiddenLine = (b: Board) => (b.hidden > 0 ? `${b.hidden} more ${b.hidden === 1 ? "isn't" : "aren't"} shown here.` : null);
 
 export const fixesTotal = (b: Board) => b.themes.reduce((n, t) => n + t.count, 0);
-
-// "18 open, 3 paused"
-export const themeCount = (t: { count: number; paused: number }) => `${t.count} open${t.paused > 0 ? `, ${t.paused} paused` : ""}`;
 
 // His own items' last move, by calendar day; one that can't be read says so, never an age made from nothing.
 const lastMove = (item: Item, now: Date) => (Number.isFinite(instant(item.last_moved)) ? `moved ${daysAgo(item.last_moved, now)}` : "last move can't be checked");

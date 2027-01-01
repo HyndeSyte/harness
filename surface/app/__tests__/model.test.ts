@@ -23,8 +23,6 @@ import {
   notice,
   stateLine,
   talkText,
-  THEME_LABEL,
-  themeCount,
   whenLine,
   askLine,
   hiddenLine,
@@ -249,19 +247,6 @@ describe("honest words", () => {
 describe("areas", () => {
   test("the nine areas, in their fixed order", () =>
     expect(AREA_LIST.map((a) => a.name)).toEqual(["Farm", "Family", "Home", "Money", "Health and fitness", "Vehicles", "Outdoors", "Dry dock", "Everything else"]));
-});
-
-describe("Dry dock", () => {
-  test("the themes in plain words, with paused only when there are some", () => {
-    expect(THEME_LABEL.installs.title).toBe("Installing and recovering on his own");
-    expect(THEME_LABEL.checks.title).toBe("How his work gets checked");
-    expect(THEME_LABEL.calendars.title).toBe("Your calendars");
-    expect(THEME_LABEL.discord.title).toBe("Talking with you on Discord");
-    expect(THEME_LABEL.app.title).toBe("This app");
-    expect(THEME_LABEL.other.title).toBe("Other fixes");
-    expect(themeCount({ count: 18, paused: 3 })).toBe("18 open, 3 paused");
-    expect(themeCount({ count: 10, paused: 0 })).toBe("10 open");
-  });
 });
 
 describe("item words", () => {

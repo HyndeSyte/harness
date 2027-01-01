@@ -57,7 +57,7 @@ export function ThingSheet({ k }: { k: string }) {
   const move = steps && turnOf(t, today) === "his" && (on || !(t.mine ?? t.next)) ? turnLine(t, today) : line;
   // Said in sight where he would ask it: of a thing with steps, and of one that waits on someone else.
   const moved = !isBlind(t) && !t.end && (steps || t.who === "wait") ? movedLine(t, today) : null;
-  const known = facts(t, today, move).filter(([label, text]) => !inSteps(text) && (label !== "Next step" || !step) && (label !== "Your part" || !saysSame(text, t.next)) && (label !== "Last moved" || !moved));
+  const known = facts(t, today, move).filter(([label, text]) => !inSteps(text) && (!label.endsWith("ext step") || !step) && (label !== "Your part" || !saysSame(text, t.next)) && (label !== "Last moved" || !moved));
   const behind = isBlind(t) ? [] : known.filter(([label]) => !isUp(label));
   const choose = t.choice && !t.end && path !== `/decide/${k}` ? t.choice.q : null;
   const fact = ([label, text]: [string, string]) => (
