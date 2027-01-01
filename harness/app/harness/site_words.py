@@ -68,8 +68,8 @@ def ask_text(s: Signed) -> str:
 
 def told_text(mark: dict, what: str) -> str:
     """This App's own line in his DM for a change made from his site, so he hears of it whatever the link does."""
-    # `undo` is set by this App alone, on the line about an undo itself (controller._site_tell): there is nothing
-    # left to undo then.
+    # `undo` is set by this App alone, on the line about an undo itself (controller._site_tell) or a tap those
+    # words don't take back (site_taps.Taps._take).
     return (f"From your site on {mark.get('label') or 'a device'} (ID {code(str(mark.get('device') or ''))}): "
             f"{what}"
             + ("" if mark.get("undo") else " If that wasn't you, say \"undo that\" here."))

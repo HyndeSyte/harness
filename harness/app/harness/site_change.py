@@ -4,22 +4,36 @@ Typed words prove nothing: the change Cain hands over for them always waits on a
 card goes to the link with its id and the strings his page shows; his device signs the id, his answer and a digest of
 the strings. This kind finds the open card by that id and takes the tap as a tap in Discord is taken, once. The card
 in Discord stays and closes when either is used. A fresh card (the event changed) has a new id.
+
+What always holds:
+- this App alone builds the lines, from the plan of every write it would make. The id ends in a mark of that plan, the
+  change and the versions of its events (_mark), so his device signs lines and plan together, and the run makes no
+  write that isn't in the plan (calendar_change._drifted);
+- a write, a field or a copy with no line of its own: no button on his site (_covered);
+- one change to a card, and one day of it: a day of a repeat is bound to its series and its original start. Anything
+  wider is answered in Discord (_one_day);
+- what came of a card is looked up before a tap's age or a second use (Change.came): those stop only a first write.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 
 from . import approvals, effects, handover, render
-from .site_taps import Offer, Tap, Word
+from .site_days import _line
+from .site_taps import Offer, Tap, Word, digest
 
 KIND = "change"
 ANSWERS = {"do": "approve", "not": "decline"}
-LINE = "you tapped Do it on your site for the change on the card above."
+LINE = "you tapped Do it on your site: "              # and the change itself, as its card says it (_named)
 GONE = "That tap wasn't taken: that card isn't open any more. A newer card under your message is the one to tap."
 NOT_DONE = "That tap didn't go through and nothing changed. The card is still open."
+FAILED = ("That change didn't go through as asked, or your calendar doesn't show it. What came of it is said under your "
+          "message, and nothing is written again by itself.")
+CHECKING = ("sending", "settling", "unverified", "lapsed")     # calendar_changes: written or being written, still read for
 HELD = "Not taken: that card is being answered from his site right now. Nothing more was done."
 UNSIGNED = ("Not taken: on his site this card is answered only with Do it or Not now under his message, which his "
             "device signs. The card in Discord works as ever. Nothing changed.")
@@ -59,12 +73,19 @@ WHY = {
     "zone": "a time with no zone",
     "detail": "a detail your site can't show yet",
     "event": "the event it is for, which can't be read",
+    "wide": "more than one day in it",
+    "copy": "something it would write that isn't in the lines above",
+    "long": "more in it than your site can show at once",
     "part": "a part that would be left as it is",
 }
+GUESTS = "Other people are invited to this one. I can help you write to them."      # his site changes none of these
+LINES_MAX, LINE_MAX = 40, 600      # what Cain's link takes of a card (surface/shared/talk.ts offerOf; a test ties them)
 
 
 def unshown_line(key=None) -> str:
     """The card's line for it: the App's own fixed words, picked by one of WHY's keys (anything else: the plainest)."""
+    if key == "guests":
+        return GUESTS
     return (f"On your site this card can't be answered: it has {WHY.get(key if isinstance(key, str) else None, WHY['detail'])}. "
             "Its buttons here in Discord work as ever.")
 
@@ -72,7 +93,7 @@ def unshown_line(key=None) -> str:
 def _why(e: Unshown) -> str:
     """Which of WHY's keys it carries; whatever else it holds is never read out."""
     key = e.args[0] if e.args else None
-    return key if isinstance(key, str) and key in WHY else "detail"
+    return key if isinstance(key, str) and key in {*WHY, "guests"} else "detail"
 
 
 # Every field of a change the writer may read (effects._CHANGE_KEYS and "kind", "every"). One not here: Unshown.
@@ -182,9 +203,13 @@ def _times(b: dict, tz) -> tuple:
     return start, end
 
 
+def _moment(at) -> date | datetime:
+    """A time to compare by: in one zone, two times an hour apart can read the same (_twice)."""
+    return at.astimezone(timezone.utc) if isinstance(at, datetime) else at
+
+
 def _moments(b: dict, tz) -> tuple:
-    """_times to compare by: in one zone, two times an hour apart can read the same (_twice)."""
-    return tuple(t.astimezone(timezone.utc) if isinstance(t, datetime) else t for t in _times(b, tz))
+    return tuple(_moment(t) for t in _times(b, tz))
 
 
 def _at(start, end, today: date) -> str:
@@ -360,6 +385,60 @@ def said(changes: list[dict], bound: list[dict], tz, today: date) -> list[str]:
     return out
 
 
+def plan_of(parts) -> list[dict]:
+    """Every write a change would make, as this App would build it: what it does, to which event on which calendar and
+    day, and what it writes there. No version (those are with the bound events) and nothing that differs by read."""
+    return [{**{k: v for k, v in s.spec.items() if k not in ("found", "key", "c", "ended")},
+             **({"c": {k: v for k, v in s.spec["c"].items() if k != "anyway"}} if "c" in s.spec else {}),
+             "found": [[f["calendar"], f["series"], f["instance"]] for f in s.spec.get("found", [])]}
+            for p in parts for s in p.steps]
+
+
+# The writes his site may offer, by the change they are for, with all each may say (plan_of). Any other: no button.
+WRITES = {"add": ({"gmail_add", "family_add"}, {"fn", "found", "c"}),
+          "move": ({"gmail_move", "family_move"}, {"fn", "found", "start", "end"}),
+          "remove": ({"gmail_remove", "family_remove_one", "family_remove_days"}, {"fn", "found"})}
+
+
+def _one_day(changes: list[dict], bound: list[dict]) -> None:
+    """Unshown when it is wider than one change on one day."""
+    c = changes[0] if len(changes) == 1 else {}
+    if c.get("op") not in WRITES or "," in str(c.get("dates")) or any(
+            b.get("scope") not in ("event", "occurrence") for b in bound):
+        raise Unshown("wide")
+    if any(b["scope"] == "occurrence" and not (b.get("series") and b.get("recurrence")) for b in bound):
+        raise Unshown("event")
+
+
+def _covered(c: dict, kept: dict, tz) -> None:
+    """Unshown when the plan has a write the lines don't say. The lines are made from the change and the bound events
+    (said), so each write must be for one of those events, all of them, or be the very event the change adds."""
+    plan, bound = kept.get("plan"), kept.get("bound") or []
+    kinds, may = WRITES[c["op"]]
+    if not isinstance(plan, list) or not all(w.get("fn") in kinds and set(w) <= may for w in plan):
+        raise Unshown("copy")
+    if c["op"] == "add":
+        fine = [w.get("c") for w in plan] == [c] and plan[0]["fn"] == f"{c['calendar']}_add" and not plan[0]["found"]
+    else:
+        named = [[b.get("calendar"), b.get("series"), b.get("instance")] for b in bound]
+        fine = bound and sorted((x for w in plan for x in w["found"]), key=str) == sorted(named, key=str) and all(
+            w["fn"].startswith(f"{x[0]}_") for w in plan for x in w["found"]) and all(
+            _moment(_when(w.get(k), tz)) == _moment(_when(c.get(k), tz)) for w in plan for k in ("start", "end") if c["op"] == "move")
+    if not fine:
+        raise Unshown("copy")
+
+
+def _mark(changes: list[dict], kept: dict) -> str:
+    """What the id of a card ends in: the change, the events it is bound to with their versions, and the plan."""
+    return hashlib.sha256(json.dumps([changes, kept.get("bound"), kept.get("plan")], sort_keys=True).encode()).hexdigest()[:32]
+
+
+def _parts(id: str) -> tuple[str, str]:
+    """The card's own id and the mark."""
+    m = re.fullmatch(r"(.+)-([0-9a-f]{32})", id)
+    return (m[1], m[2]) if m else (id, "")
+
+
 def card_lines(params: dict, seen, summary: list[str], tz, now: datetime) -> list[str]:
     """The lines (HTML-safe) of a card for a change typed on his site, the same in Discord and there. They stand in
     place of the App's own `summary` when that says no more than they do: a line for each change, no date with a
@@ -372,21 +451,63 @@ def card_lines(params: dict, seen, summary: list[str], tz, now: datetime) -> lis
     except Unshown:
         return summary
     # A calendar's own words are made safe for the chat; one that had to change is shown to his site as it is too (offer).
-    lines = [render.family_text(render.defang(x)) for x in lines]
+    lines = [render.family_text(render.defang(render.no_dashes(x))) for x in lines]
     more = len(summary) != len(params["changes"]) or any(c.get("op") not in SAID for c in params["changes"]) or seen.dated or seen.loose
-    return summary + lines if more else lines
+    return (summary + lines if more else lines) + _follows(params["changes"], seen)
+
+
+def _follows(changes: list[dict], seen) -> list[str]:
+    """What the standing copies do after it, in one line. This App doesn't write those itself: they follow."""
+    on = {c.get("calendar") for c in changes} | {b.get("calendar") for b in (seen.bound if seen is not None else [])}
+    return ["Its block on your work calendar follows in a few minutes, where there is one." if {"gmail", "family"} <= on
+            else "Its copy on your other calendar and its block on your work calendar follow in a few minutes, where there "
+                 "is one."]
+
+
+def _kept(ledger, a) -> tuple[list[dict], dict]:
+    """A card's changes, and what was kept with it: its events and its plan."""
+    try:
+        kept = json.loads(ledger.get_meta(f"calendar_change_bound:{a['id']}") or "{}")
+        return json.loads(a["params_json"]).get("changes") or [], kept
+    except ValueError:
+        raise Unshown("event") from None
 
 
 def _exact(ledger, a, tz) -> list[str]:
-    """What an open card's write rests on, from the record (said). Unshown when it can't be read or shown."""
-    try:
-        kept = json.loads(ledger.get_meta(f"calendar_change_bound:{a['id']}") or "{}")
-    except ValueError:
-        raise Unshown("event") from None
+    """What an open card's write rests on, from the record (said). Unshown when it can't be read, shown or answered on
+    his site."""
+    changes, kept = _kept(ledger, a)
+    bound = kept.get("bound") or []
+    if kept.get("guests"):
+        raise Unshown("guests")
     if not kept.get("whole"):
         raise Unshown("part")
-    return said(json.loads(a["params_json"]).get("changes") or [], kept.get("bound") or [], tz, ledger.now().astimezone(tz).date())
+    lines = said(changes, bound, tz, ledger.now().astimezone(tz).date())
+    _one_day(changes, bound)
+    _covered(changes[0], kept, tz)
+    return lines
 
+
+def _fits(strings: list[str]) -> list[str]:
+    """Them, when Cain's link takes them all: it drops the whole offer for one too many or too long, and says nothing."""
+    if len(strings) > LINES_MAX or any(len(x.encode("utf-16-le")) // 2 > LINE_MAX for x in strings):
+        raise Unshown("long")
+    return strings
+
+
+def _named(lines: Callable[[list[dict], list[dict]], list[str]], changes: list[dict], bound: list[dict]) -> str:
+    """What a tap was for, as its card says it (`lines`), for the App's own line in Discord (HTML-safe): on one line, a
+    long title or place shortened as it is on his pages, and none of it a link."""
+    def short(x: dict) -> dict:
+        shown = x.get("print") or {}
+        return {**x, "title": _line(str(x.get("title")), 80) or "(no title)",
+                **({"location": _line(x["location"], 80)} if x.get("location") else {}),
+                **({"print": {**shown, "location": _line(_place(x), 80)}} if shown else {})}
+    try:
+        text = " ".join(lines([short(c) for c in changes], [short(b) for b in bound]))
+    except Unshown:                          # two that only their ends tell apart: whole, as the card had them
+        text = " ".join(lines(changes, bound))
+    return render.family_text(render.defang(render.no_dashes(text)))
 
 def offer(ledger, text: str, buttons, tz) -> dict | str | None:
     """For a card as it goes out: what his site shows for it, or None when it is no card of a change typed there: the
@@ -401,15 +522,16 @@ def offer(ledger, text: str, buttons, tz) -> dict | str | None:
             a = _open(ledger.db, got[1], ledger.now())
             if a is None or not typed_on_site(ledger, a["job_id"]):
                 return None
+            lines = [line.strip() for line in render.plain(text).splitlines() if line.strip()]
             try:
-                exact = _exact(ledger, a, tz)
+                plain = [render.no_dashes(x) for x in _exact(ledger, a, tz)]     # a long dash is a hyphen in all he is shown
+                strings = _fits(lines + [x for x in plain if x not in lines and HEAD + x not in lines]
+                                + ["Answers: " + " / ".join(str(x[0]) for x in row)])
             except Unshown as e:
                 return unshown_line(_why(e))
-            lines = [line.strip() for line in render.plain(text).splitlines() if line.strip()]
-            strings = lines + [x for x in exact if x not in lines and HEAD + x not in lines] \
-                + ["Answers: " + " / ".join(str(x[0]) for x in row)]
             ledger.set_meta(f"site_change:{got[1]}", json.dumps(strings))
-            return {"kind": KIND, "id": got[1], "strings": strings, "answers": sorted(ANSWERS)}
+            return {"kind": KIND, "id": f"{got[1]}-{_mark(*_kept(ledger, a))}", "strings": strings,
+                    "answers": sorted(ANSWERS)}
     return None
 
 
@@ -440,10 +562,13 @@ def _held(ledger, nonce: str) -> bool:
 
 
 class Change:
-    """The kind "change" (site_taps.Kind). `press`: the controller's taking of a tap on a card: (outcome, words)."""
+    """The kind "change" (site_taps.Kind). `press`: the controller's taking of a tap on a card: (outcome, words).
+    `tz`: his home time, asked for at each tap."""
 
-    def __init__(self, ledger, press: Callable[[dict], tuple[str, str]]):
-        self.ledger, self.press = ledger, press
+    by_words = True                          # "undo that" in Discord takes it back (site_taps.Taps._take)
+
+    def __init__(self, ledger, press: Callable[[dict], tuple[str, str]], tz: Callable):
+        self.ledger, self.press, self.tz = ledger, press, tz
         self._acting: set[str] = set()       # taps whose act is running: `found` waits for it
 
     def _strings(self, nonce: str) -> tuple[str, ...] | None:
@@ -453,26 +578,51 @@ class Change:
             return None
         return tuple(got) if isinstance(got, list) and got and all(isinstance(x, str) for x in got) else None
 
+    def _card(self, id: str):
+        """The card an id is of, with its strings: only when its mark is that of what is kept of it now."""
+        nonce, mark = _parts(id)
+        a, strings = _open(self.ledger.db, nonce, self.ledger.now()), self._strings(nonce)
+        try:
+            return (a, strings) if a is not None and strings and mark == _mark(*_kept(self.ledger, a)) else (None, None)
+        except Unshown:
+            return None, None
+
     def find(self, id: str) -> Offer | None:
-        strings = self._strings(id)
-        if strings is None or not _live(_open(self.ledger.db, id, self.ledger.now()), self.ledger.now()):
+        a, strings = self._card(id)
+        return Offer(strings, frozenset(ANSWERS)) if _live(a, self.ledger.now()) else None
+
+    def came(self, tap: Tap) -> Word | None:
+        """What came of the card this tap is for, once it is answered, there or in Discord, however long ago. None while
+        it is open, or when the tap isn't on what the card says. Reads the ledger only."""
+        a, strings = self._card(tap.id)
+        if a is None or digest(strings) != tap.shown or a["consumed_at"] is None or a["outcome"] not in ANSWERS.values():
             return None
-        return Offer(strings, frozenset(ANSWERS))
+        if a["outcome"] == "decline":
+            return Word("declined")
+        row = self.ledger.db.execute("SELECT state, undo_state FROM calendar_changes WHERE proposal_id=?", (a["id"],)).fetchone()
+        if row is None:
+            return Word("error", FAILED) if a["state"] in ("expired", "cancelled", "refused", "failed") else Word("sending")
+        if row["state"] in ("done", "landed_late"):
+            return Word("undone" if row["undo_state"] == "undone" else "done")
+        return Word("sending") if row["state"] in CHECKING else Word("error", FAILED)
 
     def claim(self, tap: Tap, db) -> Word | str:
         """The card is held for this tap in the write that keeps the tap's id: any other answer loses (refusal)."""
-        now = self.ledger.now()
-        if not _live(_open(db, tap.id, now), now):
+        now, nonce = self.ledger.now(), _parts(tap.id)[0]
+        a = _open(db, nonce, now)
+        if not _live(a, now):
             return Word("nothing", GONE)
         # The check and the set are one statement: taken only when no hold stands (none, or one run out).
         took = db.execute(
             "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value "
             "WHERE substr(meta.value, 1, instr(meta.value, ' ') - 1) < ?",
-            (f"site_change_held:{tap.id}", f"{now.isoformat()} {tap.device}:{tap.nonce}",
+            (f"site_change_held:{nonce}", f"{now.isoformat()} {tap.device}:{tap.nonce}",
              (now - HOLD).isoformat())).rowcount == 1
         if not took:
             return Word("nothing", GONE)
-        return LINE if tap.answer == "do" else ""
+        changes, kept = _kept(self.ledger, a)
+        return LINE + _named(lambda cs, bs: said(cs, bs, self.tz(), now.astimezone(self.tz()).date()), changes,
+                             kept.get("bound") or []) if tap.answer == "do" else ""
 
     @staticmethod
     def _press_id(tap: Tap) -> int:
@@ -482,13 +632,14 @@ class Change:
         """The card is open to any answer again, if this tap is the one holding it."""
         with self.ledger.tx() as db:
             db.execute("DELETE FROM meta WHERE key=? AND value LIKE ?",
-                       (f"site_change_held:{tap.id}", f"% {tap.device}:{tap.nonce}"))
+                       (f"site_change_held:{_parts(tap.id)[0]}", f"% {tap.device}:{tap.nonce}"))
 
     def act(self, tap: Tap, stands: Callable[[], str]) -> Word:
         """His answer, taken as a tap in Discord is. The card is always given back: used up, or open again."""
         self._acting.add(tap.nonce)
         try:
-            a = _open(self.ledger.db, tap.id, self.ledger.now())
+            nonce = _parts(tap.id)[0]
+            a = _open(self.ledger.db, nonce, self.ledger.now())
             why = stands()
             if why:
                 return Word("refused", f"That tap wasn't taken: {why}. The card is still open.")
@@ -496,7 +647,7 @@ class Change:
                 return Word("nothing", GONE)
             action = "a" if tap.answer == "do" else "d"
             got, said = self.press({"id": str(self._press_id(tap)), "token": "", "app": handover.SITE_APP,
-                                    "custom_id": f"k:{action}:{tap.id}", "message_id": str(a["message_id"])})
+                                    "custom_id": f"k:{action}:{nonce}", "message_id": str(a["message_id"])})
         finally:
             self._acting.discard(tap.nonce)
             self._give_back(tap)
@@ -509,7 +660,7 @@ class Change:
         write: used up by this tap, it went. Still open: nothing was or will be done, and it is given back."""
         if tap.nonce in self._acting:
             raise RuntimeError("its act is still running")     # asked again: nothing is settled or given back yet
-        a = _open(self.ledger.db, tap.id, self.ledger.now())
+        a = _open(self.ledger.db, _parts(tap.id)[0], self.ledger.now())
         self._give_back(tap)
         if a is not None and a["consumed_at"] is not None and a["consumed_update_id"] == self._press_id(tap) \
                 and a["outcome"] in ANSWERS.values():

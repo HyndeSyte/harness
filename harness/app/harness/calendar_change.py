@@ -60,7 +60,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from . import (caldav, choices, commands, effects, family_copy, family_rules, google_cal, ical, ics_edit,
-               net, provenance, render, school_rule, scrub)
+               net, provenance, render, school_rule, scrub, site_change)
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
 from .canonical import canonical_hash
 from .family_add import GAVE_UP_WORDS, _looks_pasted, gave_up, read_due
@@ -1685,6 +1685,8 @@ class Preview:
     # 0.26.2: what settled which event it means, as read for this card (_settle_of): the run plans from it, so the
     # card and the write find the same event.
     settle: dict = field(default_factory=dict)
+    plan: list[dict] = field(default_factory=list)       # every write it would make (site_change.plan_of)
+    bodies: list[str] = field(default_factory=list)      # the Family events it changes, as read (note_lines)
     # 0.29.19: why a part waits for his tap even when he asked for it (Part.held): the runner puts it on his card.
     held: list[str] = field(default_factory=list)
     whole: bool = False                # every part has a write this tap makes
@@ -1864,7 +1866,9 @@ class CalendarChange:
                 lines.append(p.loose)
         summary, dated = self._summary(parts)
         return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose],
-                       summary, dated, self._runs_listed(parts), dict(settle or {}),
+                       summary, dated, self._runs_listed(parts), dict(settle or {}), site_change.plan_of(parts),
+                       [getattr(x.raw, "data", "") or "" for p in parts if p.found is not None
+                        for x in [p.found, *p.found.copies] if x.calendar == "family"],
                        held=[p.held for p in parts if p.held],
                        # No step: left as it is, or already there.
                        whole=bool(parts) and all(p.steps and (not p.loose or len(parts) == 1) for p in parts))
@@ -2409,6 +2413,11 @@ class CalendarChange:
                     "loose": list(seen.loose), "whole": seen.whole}
             if seen.settle:
                 kept["settle"] = seen.settle      # 0.26.2: the run plans from the card's own read of it (settle_kept)
+            if owner is not None and site_change.typed_on_site(self.ledger, owner["job_id"]):
+                kept["plan"] = seen.plan          # what his device signs with the card's lines (site_change._mark)
+                # His site changes no event with other people in it (site_change._exact). Looked at here alone: any
+                # other change checks which event and version it is first, then its people (_ended_read, ics_edit._check).
+                kept["guests"] = any(ics_edit.people(body) for body in seen.bodies)
             self.ledger.set_meta(f"calendar_change_bound:{proposal_id}", json.dumps(kept), db)
 
     def decline_words(self, proposal_id: str, db) -> str | None:
@@ -2453,6 +2462,9 @@ class CalendarChange:
         # other way round (it's there now) writes nothing, and the receipt names what's there.
         if kept.get("already", 0) > sum(1 for part in parts if part.already):
             return "what's on the calendar in that slot changed since the card."
+        # Typed on his site: no write that wasn't in the plan his card was made from, which his device signed.
+        if "plan" in kept and any(w not in kept["plan"] for w in site_change.plan_of(parts)):
+            return "it would now write something that card didn't say."
         return ""
 
     def _ended_missing(self, proposal_id: str, parts: list[Part]) -> list[str]:
@@ -8092,6 +8104,8 @@ class CalendarChange:
             raise Refuse(f"{day}: {why}")          # round 2: a time a change of clocks skips or repeats
         if c["op"] != "add_series":
             return start, end, ""
+        if _WEEKDAYS[start.astimezone(ZoneInfo(self.tz)).weekday()] not in c["days"]:    # as written, in another zone, it was
+            raise Refuse("the first day of that series isn't one of its days of the week")
         every = int(c.get("every") or 1)
         rule = f"FREQ=WEEKLY;BYDAY={c['days']}" + (f";INTERVAL={every}" if every > 1 else "")
         if not c["until"]:

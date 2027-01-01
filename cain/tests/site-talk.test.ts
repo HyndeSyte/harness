@@ -1780,6 +1780,13 @@ describe("a card he can answer on his site with a signed tap", () => {
     expect(tap.t.shown).toBe(await shownOf(SITE.strings));
   });
 
+  test("an id that ends in the App's mark of the plan has the buttons of its card, and is offered whole", async () => {
+    const id = `n0nce-1-${"0a1b2c3d".repeat(4)}`;
+    const { t } = await offered({ ...SITE, id });
+    expect(t.thread().map((e) => e.offer)).toEqual([{ kind: "change", id, strings: SITE.strings, answers: { do: "Do it", not: "Not now" } }]);
+    for (const other of [`n0nce-2-${"0a1b2c3d".repeat(4)}`, "n0nce-1-0a1b2c3d"]) expect((await offered({ ...SITE, id: other })).t.thread()).toEqual([]);
+  });
+
   test("once the card's buttons come off, the entry stays as words and the offer goes", async () => {
     const { t, d, id } = await offered();
     await t.r.link.editButtons(Number(Object.keys(t.r.state().cards)[0]), []);

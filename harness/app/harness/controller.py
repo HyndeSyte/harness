@@ -198,7 +198,8 @@ class Controller:
         self.site_taps = site_taps.Taps(self.ledger, lambda: site_words.Devices(
             self.ledger, self.discord.api, self.discord.dm, lambda: self.config.owner_user_id), self._site_tap_late)
         self.site_taps.kinds[site_change.KIND] = site_change.Change(
-            self.ledger, lambda p: self._press_inner(SimpleNamespace(journaled=False), p, signed=True))
+            self.ledger, lambda p: self._press_inner(SimpleNamespace(journaled=False), p, signed=True),
+            lambda: ZoneInfo(self.config.timezone))
         # The mutual watch on Cain's add-on (watch.py, set by __main__), and the last
         # thing Cain's link said about itself, for the settings page.
         self.cain_watch = None

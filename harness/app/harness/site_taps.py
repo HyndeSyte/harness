@@ -103,6 +103,12 @@ class Kind(Protocol):
         - Ending in a word of "not", it gives up its claim of the thing first, so he can tap it again.
         - "same" and "declined" say that nothing was written: never after a claim that gave a line (`settle` refuses it)."""
 
+    # A kind whose taps "undo that" in Discord takes back says so with `by_words`: only then does this App's own line
+    # offer it. An Undo has nothing left to undo, and an answer to an invitation isn't undone that way.
+
+    # A kind may also have `came(tap)`: what came of a thing already answered, whichever tap or button did it, or None
+    # while it is open. Reads the ledger only. Asked before a tap's age and before `find`, for a device that counts.
+
     def found(self, tap: Tap) -> Word | None:
         """A tap claimed before a stop: what became of it, or None while that isn't known. Never acts.
         - None ends: within a day at most it says "error" with what he can do. Its words keep to the rules of `act`.
@@ -169,7 +175,7 @@ class Taps:
 
     def _handle(self, copy: str, proof_of: Callable[[str], dict | None]) -> Word | None:
         named = self.ledger.get_meta(f"site_tap_copy:{copy}")
-        had = self._had(named.split(" ", 1)[1]) if named else None
+        had = self._now(named.split(" ", 1)[1]) if named else None
         if had:
             return had
         try:
@@ -189,14 +195,23 @@ class Taps:
         except site_words.NotHis as why:
             log.warning("a tap on his site wasn't taken: %s", why)
             return Word("refused", NOT_HIS)
-        had = self._had(f"{tap.device}:{tap.nonce}")         # before its age: one taken is never told it wasn't
+        had = self._now(f"{tap.device}:{tap.nonce}")         # before its age: one taken is never told it wasn't
         if had:
             return had
+        kind = self.kinds.get(tap.kind)
+        try:                                                 # and what came of the thing itself: age and a second use
+            came = kind.came(tap) if hasattr(kind, "came") else None                        # stop only a first write
+            if came and not (proof.get("added") is True and self.devices().stands(tap.device, tap.key)):
+                came = None
+        except DiscordError as e:
+            log.warning("his thumbs up for a device couldn't be read (%s)", scrub.scrub(e.code))
+            return Word("unread")
+        if came:
+            return self._no(tap, copy, came)
         age = self.ledger.now() - tap.at
         if not -AHEAD <= age <= FRESH:
             log.warning("a tap on his site wasn't taken: its send time is over 5 minutes old, or ahead")
             return Word("error", TOO_OLD) if age >= KEEP - AHEAD else self._no(tap, copy, Word("refused", NOT_NOW))
-        kind = self.kinds.get(tap.kind)
         offer = kind.find(tap.id) if kind is not None else None
         if offer is None or tap.answer not in offer.answers or digest(offer.strings) != tap.shown:
             return self._no(tap, copy, Word("nothing", NO_THING))
@@ -212,6 +227,15 @@ class Taps:
             log.warning("his thumbs up for a device couldn't be read (%s)", scrub.scrub(e.code))
             return Word("unread")
         return self._take(kind, tap, copy, lambda: self._stands(tap, copy, proof_of))
+
+    def _now(self, name: str) -> Word | None:
+        """What a tap taken before was told; one told "sending" hears what came of it since, when its kind can say."""
+        had = self._had(name)
+        if had is None or had.word != "sending":
+            return had
+        kept = json.loads(self.ledger.get_meta(f"site_tap:{name}").split(" ", 1)[1])["tap"]
+        kind = self.kinds.get(kept["kind"])
+        return (kind.came(Tap(**{**kept, "at": datetime.fromisoformat(kept["at"])})) if hasattr(kind, "came") else None) or had
 
     def _no(self, tap: Tap, copy: str, got: Word) -> Word:
         """Not taken, and kept under its one-time id: the same tap can't be taken later, after he was told it wasn't."""
@@ -235,7 +259,8 @@ class Taps:
             got = kind.claim(tap, db)
             self._first(tap, copy, got if isinstance(got, Word) else Word("claimed"), db)
             if isinstance(got, str) and got:
-                text = site_words.told_text({"device": tap.device, "label": tap.label, "undo": True}, got)
+                text = site_words.told_text({"device": tap.device, "label": tap.label,
+                                             "undo": not getattr(kind, "by_words", False)}, got)
                 self.ledger.set_meta(f"site_tap_line:{name}", json.dumps({"text": text, "at": now.isoformat()}), db)
         if isinstance(got, Word):
             return got
