@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 from . import effects, handover, scrub, site_words
 from .cain_relay import LinkError, device_id
 from .discord_api import DiscordError, components
-from .ledger import iso
+from .ledger import LedgerError, iso
 
 log = logging.getLogger(__name__)
 
@@ -438,7 +438,10 @@ class Guard:
                 db.execute("UPDATE approvals SET consumed_at=?, outcome='removed' WHERE consumed_at IS NULL AND proposal_id=?",
                            (now, p["id"]))
                 db.execute("UPDATE proposals SET state='cancelled' WHERE id=?", (p["id"],))
-                self.ledger.transition(p["job_id"], "cancelled", receipt=json.dumps({"reason": "device removed"}), db=db)
+                try:
+                    self.ledger.transition(p["job_id"], "cancelled", receipt=json.dumps({"reason": "device removed"}), db=db)
+                except LedgerError as e:                     # its job has ended already, or is gone: the card closes still
+                    log.warning("a closed card's job stays as it is: %s", e)
                 row = _devices(self.ledger)._row(device)
                 row["closing"] = {**row["closing"], "n": row["closing"]["n"] + 1, "cards": [*row["closing"]["cards"], *cards]}
                 self.ledger.set_meta(f"site_device:{device}", json.dumps(row), db)

@@ -248,6 +248,22 @@ def test_one_that_cant_be_finished_is_tried_again_and_holds_up_nothing_else(g):
     assert g.seen_last().startswith("Removed. ")
 
 
+def test_a_card_whose_job_has_ended_already_closes_still_and_he_hears_it_once(g):
+    g.does(MOVE_PT)
+    g.types("add the dentist 3 to 4 today", DENTIST)
+    g.types("add lunch 12 to 1 today", LUNCH)
+    L = g.m.c.ledger
+    L.db.execute("UPDATE jobs SET state='failed' WHERE id=?", (newest(g)["job_id"],))
+    g.removes()
+    for _ in range(3):
+        g.turn(70)
+    g.m.c.outbox.flush()
+    said = [x for x in g.m.seen() if "Removed." in x or "already off" in x]
+    assert len(said) == 1 and "The 2 changes still waiting for your tap are closed too." in said[0]
+    assert not L.db.execute("SELECT 1 FROM proposals WHERE state='proposed'").fetchone()
+    assert "closing" not in L.get_meta(f"site_device:{g.dev.id}")
+
+
 # -- off is the end -----------------------------------------------------------------------------
 
 def test_a_removal_while_his_thumbs_up_is_looked_at_stands(rig):
