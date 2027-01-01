@@ -85,6 +85,7 @@ def test_what_he_types_on_his_site_always_waits_on_a_card_with_the_exact_change(
 
 def test_typed_on_his_site_then_the_card_then_his_signed_tap_and_one_write(s):
     s.types("add the dentist 3 to 4 today", DENTIST)
+    card = s.card()["site"]
     out = s.taps()
     assert out["status"] == "sending", out
     s.turn(5)
@@ -95,9 +96,9 @@ def test_typed_on_his_site_then_the_card_then_his_signed_tap_and_one_write(s):
         'If that wasn\'t you, say "undo that" here.'), told
     again = s.m.handover(paired=OWNER, message=s.last)                   # the link asks again: the same word
     assert again["status"] == "done" and len(s.events()) == 1            # what came of it since
-    assert s.taps()["status"] == "done"                                  # a second tap on the card now used: the same
-    assert s.taps("not")["status"] == "done"
-    assert s.m.c.site_taps.kinds["change"].find(s.card()["site"]["id"]) is None
+    assert s.taps(site=card)["status"] == "done"                                  # a second tap on the card now used: the same
+    assert s.taps("not", site=card)["status"] == "done"
+    assert s.m.c.site_taps.kinds["change"].find(card["id"]) is None
     s.turn(5)
     assert len(s.events()) == 1
 

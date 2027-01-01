@@ -14,8 +14,15 @@ What always holds:
   wider is answered in Discord (_one_day);
 - what came of a card is looked up before a tap's age or a second use (Change.came): those stop only a first write.
 
-What came of it (`end`) goes to his site with the App's own message about it: every word on a change he tapped yes to,
-the newest one standing, whatever restarted since. It is worked out from the message's own row each time it is sent.
+What came of it (`end`) goes to his site with the App's own message about it, and so does Undo (kind "undo"). Always:
+- Undo is a card like the first: this App builds its lines from the undo record, its result first, and his device signs
+  them with the mark of the change it undoes;
+- it is offered only when the whole change went through and each write of it puts back an event just as the card showed
+  it, on the version it showed (undoable). A change that can't be shown so has none;
+- the event and every copy are read before anything is written, and unless all are as the change left them, none is;
+- it works once: the choice and the change's undo_state are each used in one compare-and-set, so his site, the button in
+  Discord and his words to Cain come to one undo, and a tap is told what came of it, however late (Undo.came);
+- every word on a change he tapped yes to reaches his site, the newest one standing, whatever restarted since.
 """
 from __future__ import annotations
 
@@ -25,7 +32,7 @@ import re
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 
-from . import approvals, effects, handover, render
+from . import approvals, choices, commands, effects, handover, render
 from .site_days import _line
 from .site_taps import Offer, Tap, Word, digest
 
@@ -40,6 +47,18 @@ CHECKING = ("sending", "settling", "unverified", "lapsed")     # calendar_change
 HELD = "Not taken: that card is being answered from his site right now. Nothing more was done."
 UNSIGNED = ("Not taken: on his site this card is answered only with Do it or Not now under his message, which his "
             "device signs. The card in Discord works as ever. Nothing changed.")
+UNDO = "undo"
+UNDO_CHOICE = "calendar_change_undo"
+UNDO_LINE = "you tapped Undo on your site: "
+UNDO_GONE = "That Undo wasn't taken: it was already used, or it isn't open any more. Nothing more was changed."
+UNDO_NOT_DONE = "That Undo didn't go through and nothing changed. It is still open."
+UNDO_NOT_BEGUN = "That Undo didn't start, so nothing changed. Say \"undo that\" to Cain in Discord to ask for it again."
+UNDO_FAILED = ("That Undo didn't go through. What came of it is said under your message, and nothing is written again by "
+               "itself.")
+UNDO_STOPPED = "Changes are stopped, so nothing was undone. Undo is still open for when they are turned back on."
+UNDO_UNSIGNED = ("Not taken: on his site Undo works only under what came of his change, where his device signs it. Undo in "
+                 "Discord works as ever. Nothing changed.")
+UNDO_FOR = "You can undo for 7 days unless the event has changed since."
 IN_DISCORD = "Its buttons are on this message in Discord."
 END_MAX = 3000                    # characters of one entry his page takes (surface/shared/talk.ts ENTRY_TEXT_MAX)
 
@@ -458,12 +477,17 @@ def card_lines(params: dict, seen, summary: list[str], tz, now: datetime) -> lis
     # A calendar's own words are made safe for the chat; one that had to change is shown to his site as it is too (offer).
     lines = [render.family_text(render.defang(render.no_dashes(x))) for x in lines]
     more = len(summary) != len(params["changes"]) or any(c.get("op") not in SAID for c in params["changes"]) or seen.dated or seen.loose
-    return (summary + lines if more else lines) + _follows(params["changes"], seen)
+    lines = (summary + lines if more else lines) + _follows(params["changes"], seen.bound)
+    try:
+        _one_day(params["changes"], seen.bound)
+    except Unshown:
+        return lines                                  # no Undo of those from his site
+    return lines + ([UNDO_FOR] if seen.plan else [])
 
 
-def _follows(changes: list[dict], seen) -> list[str]:
+def _follows(changes: list[dict], bound: list[dict]) -> list[str]:
     """What the standing copies do after it, in one line. This App doesn't write those itself: they follow."""
-    on = {c.get("calendar") for c in changes} | {b.get("calendar") for b in (seen.bound if seen is not None else [])}
+    on = {c.get("calendar") for c in changes} | {b.get("calendar") for b in bound}
     return ["Its block on your work calendar follows in a few minutes, where there is one." if {"gmail", "family"} <= on
             else "Its copy on your other calendar and its block on your work calendar follow in a few minutes, where there "
                  "is one."]
@@ -522,6 +546,9 @@ def offer(ledger, text: str, buttons, tz) -> dict | str | None:
     for row in buttons or []:
         for b in row:
             got = approvals.parse_callback_data(str(b[1])) if len(b) > 1 else None
+            undo = choices.parse(str(b[1])) if len(b) > 1 else None
+            if undo and choices.kind_of(ledger, undo) == UNDO_CHOICE:
+                return _undo_offer(ledger, text, str(b[0]), undo, tz)
             if got is None or got[0] != "approve":
                 continue
             a = _open(ledger.db, got[1], ledger.now())
@@ -548,6 +575,71 @@ def _yes(ledger, column: str, value: str):
         f"p.id=a.proposal_id WHERE {column}=? AND p.effect_type=? AND a.outcome='approve' ORDER BY a.consumed_at DESC, "
         "a.rowid DESC LIMIT 1", (value, effects.CALENDAR_CHANGE)).fetchone()
     return a if a is not None and typed_on_site(ledger, a["job_id"]) else None
+
+
+def undoable(ledger, pid: str, db=None) -> bool:
+    """Whether Undo of a finished change typed on his site is safe, and can be shown, as far as the record says: one
+    change on one day, each write of it with the version it left (or an event taken off with all it was), and each for
+    one event of the card on the very version the card showed, all of them. An ended copy can be left off: never."""
+    row = (db or ledger.db).execute(
+        "SELECT x.job_id, x.undo_state, x.undo_json, p.id, p.params_json FROM calendar_changes x JOIN proposals p ON "
+        "p.id=x.proposal_id WHERE x.proposal_id=?", (pid,)).fetchone()
+    if row is None or row["undo_state"] != "open" or not typed_on_site(ledger, row["job_id"]):
+        return False
+    try:
+        changes, kept = _kept(ledger, row)
+        bound, steps = kept.get("bound") or [], json.loads(row["undo_json"] or "[]")
+        _one_day(changes, bound)
+        _covered(changes[0], kept, timezone.utc)
+    except (Unshown, ValueError):
+        return False
+    if not steps or not all((s.get("etag") or s.get("how") == "restore") and not s.get("changed_since")
+                            and not any(r.get("ended") for r in s.get("rows") or []) for s in steps):
+        return False
+    if changes[0]["op"] == "add":
+        return len(steps) == len(kept["plan"]) == 1 and steps[0].get("how") in ("drop", "delete") \
+            and steps[0].get("cal") == changes[0]["calendar"]
+    back = [(s.get("cal"), str(s.get("id") or s.get("href") or "").rsplit("/", 1)[-1], s.get("was") or None) for s in steps]
+    return sorted(back, key=str) == sorted(((b["calendar"], b.get("id"), b.get("etag")) for b in bound), key=str)
+
+
+def _put_back(c: dict, bound: list[dict], tz, today: date) -> list[str]:
+    """What Undo comes to, a line for each event: the record of the change, read backwards."""
+    if c["op"] == "add":
+        start, end = _when(c["start"], tz), _when(c["end"], tz)      # a whole day's own end is its last day itself
+        end += timedelta(days=not isinstance(end, datetime))
+        return [f'Take "{_plain(c["title"])}" off {_at(start, end, today)}. {_on([c["calendar"]])}']
+    same: dict[tuple, tuple[tuple, list[str]]] = {}
+    for b in bound:
+        on = same.setdefault((_plain(b.get("title")), *_moments(b, tz)), (_times(b, tz), []))[1]
+        if b["calendar"] in on:              # two he couldn't tell apart: never one line
+            raise Unshown("event")
+        on.append(b["calendar"])
+    return [f'Put "{title}" back to {_at(*times, today)}. {_on(on)}' for (title, *_), (times, on) in same.items()]
+
+
+def _undo_offer(ledger, text: str, label: str, nonce: str, tz) -> dict | None:
+    """What his site shows for Undo on a receipt: what Undo comes to, the receipt as sent, the change to the letter and
+    when he said yes to it. None when it isn't the Undo of one change typed there: it is answered in Discord then."""
+    c = ledger.db.execute("SELECT target FROM choices WHERE nonce=?", (nonce,)).fetchone()
+    a = _yes(ledger, "p.id", c["target"]) if c is not None else None
+    if a is None or not undoable(ledger, a["id"]):
+        return None
+    changes, kept = _kept(ledger, a)
+    today = ledger.now().astimezone(tz).date()
+    at = datetime.fromisoformat(a["consumed_at"]).astimezone(tz)
+    lines = [line.strip() for line in render.plain(text).splitlines() if line.strip()]
+    try:
+        strings = _fits([render.no_dashes(x) for x in _put_back(changes[0], kept.get("bound") or [], tz, today)]
+                        + _follows(changes, kept.get("bound") or []) + lines
+                        + [f"The change was: {render.no_dashes(x)}" for x in _exact(ledger, a, tz)] + [
+                            f"You said yes to it on {_day(at, today)}, at {_hour(at.replace(second=0))}.",
+                            "If any of it was changed since, all of it is left as it is.",
+                            f"Answers: {label}"])
+    except Unshown:                      # his site then says its buttons are in Discord (end_said)
+        return None
+    ledger.set_meta(f"site_change:{nonce}", json.dumps(strings))
+    return {"kind": UNDO, "id": f"{nonce}-{_mark(changes, kept)}", "strings": strings, "answers": [UNDO]}
 
 
 def end(ledger, row) -> dict | None:
@@ -582,8 +674,17 @@ def refusal(ledger, press: dict, signed: bool = False) -> str:
     """Why a press on a card can't be taken, or "". `signed`: this file's own press for a tap it claimed, said by
     the caller apart from the press (nothing in a press can say it). A signed tap holds the card (claim): any other answer loses. A press
     from his site on a typed change's card with no signed tap behind it is refused, from the first day."""
-    got = approvals.parse_callback_data(str(press.get("custom_id", ""))[2:])
-    if got is None or signed:
+    data = str(press.get("custom_id", ""))[2:]
+    got, undo = approvals.parse_callback_data(data), choices.parse(data)
+    if signed:
+        return ""
+    if undo and choices.kind_of(ledger, undo) == UNDO_CHOICE:
+        if _held(ledger, undo):
+            return HELD
+        c = ledger.db.execute("SELECT target FROM choices WHERE nonce=?", (undo,)).fetchone()
+        ours = any(_yes(ledger, "p.id", pid) is not None for pid in c["target"].split())
+        return UNDO_UNSIGNED if ours and press.get("app") == handover.SITE_APP else ""
+    if got is None:
         return ""
     if _held(ledger, got[1]):
         return HELD
@@ -608,11 +709,32 @@ class Change:
     """The kind "change" (site_taps.Kind). `press`: the controller's taking of a tap on a card: (outcome, words).
     `tz`: his home time, asked for at each tap."""
 
+    answers, line, gone, not_done, open_still = ANSWERS, LINE, GONE, NOT_DONE, "The card is still open."
     by_words = True                          # "undo that" in Discord takes it back (site_taps.Taps._take)
 
     def __init__(self, ledger, press: Callable[[dict], tuple[str, str]], tz: Callable):
         self.ledger, self.press, self.tz = ledger, press, tz
         self._acting: set[str] = set()       # taps whose act is running: `found` waits for it
+
+    # What the kind "undo" does its own way.
+    def _says(self, changes: list[dict], bound: list[dict]) -> list[str]:
+        return said(changes, bound, self.tz(), self.ledger.now().astimezone(self.tz()).date())
+
+    def _row(self, id: str, db=None):
+        return _open(db or self.ledger.db, id, self.ledger.now())
+
+    def _is_live(self, a) -> bool:
+        return _live(a, self.ledger.now())
+
+    def _button(self, tap: Tap) -> str:
+        return f"k:{'a' if tap.answer == 'do' else 'd'}:{_parts(tap.id)[0]}"
+
+    def _taken(self, a, tap: Tap) -> Word | None:
+        """The word for a card this very tap used up, from the records; None when it didn't."""
+        if a is not None and a["consumed_at"] is not None and a["consumed_update_id"] == self._press_id(tap) \
+                and a["outcome"] in ANSWERS.values():
+            return Word("sending" if a["outcome"] == "approve" else "declined")
+        return None
 
     def _strings(self, nonce: str) -> tuple[str, ...] | None:
         try:
@@ -624,7 +746,7 @@ class Change:
     def _card(self, id: str):
         """The card an id is of, with its strings: only when its mark is that of what is kept of it now."""
         nonce, mark = _parts(id)
-        a, strings = _open(self.ledger.db, nonce, self.ledger.now()), self._strings(nonce)
+        a, strings = self._row(nonce), self._strings(nonce)
         try:
             return (a, strings) if a is not None and strings and mark == _mark(*_kept(self.ledger, a)) else (None, None)
         except Unshown:
@@ -632,13 +754,16 @@ class Change:
 
     def find(self, id: str) -> Offer | None:
         a, strings = self._card(id)
-        return Offer(strings, frozenset(ANSWERS)) if _live(a, self.ledger.now()) else None
+        return Offer(strings, frozenset(self.answers)) if self._is_live(a) else None
 
     def came(self, tap: Tap) -> Word | None:
         """What came of the card this tap is for, once it is answered, there or in Discord, however long ago. None while
         it is open, or when the tap isn't on what the card says. Reads the ledger only."""
         a, strings = self._card(tap.id)
-        if a is None or digest(strings) != tap.shown or a["consumed_at"] is None or a["outcome"] not in ANSWERS.values():
+        return self._outcome(a) if a is not None and digest(strings) == tap.shown else None
+
+    def _outcome(self, a) -> Word | None:
+        if a["consumed_at"] is None or a["outcome"] not in ANSWERS.values():
             return None
         if a["outcome"] == "decline":
             return Word("declined")
@@ -652,9 +777,9 @@ class Change:
     def claim(self, tap: Tap, db) -> Word | str:
         """The card is held for this tap in the write that keeps the tap's id: any other answer loses (refusal)."""
         now, nonce = self.ledger.now(), _parts(tap.id)[0]
-        a = _open(db, nonce, now)
-        if not _live(a, now):
-            return Word("nothing", GONE)
+        a = self._row(nonce, db)
+        if not self._is_live(a):
+            return Word("nothing", self.gone)
         # The check and the set are one statement: taken only when no hold stands (none, or one run out).
         took = db.execute(
             "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value "
@@ -662,10 +787,11 @@ class Change:
             (f"site_change_held:{nonce}", f"{now.isoformat()} {tap.device}:{tap.nonce}",
              (now - HOLD).isoformat())).rowcount == 1
         if not took:
-            return Word("nothing", GONE)
+            return Word("nothing", self.gone)
+        if tap.answer == "not":
+            return ""
         changes, kept = _kept(self.ledger, a)
-        return LINE + _named(lambda cs, bs: said(cs, bs, self.tz(), now.astimezone(self.tz()).date()), changes,
-                             kept.get("bound") or []) if tap.answer == "do" else ""
+        return self.line + _named(self._says, changes, kept.get("bound") or [])
 
     @staticmethod
     def _press_id(tap: Tap) -> int:
@@ -681,21 +807,19 @@ class Change:
         """His answer, taken as a tap in Discord is. The card is always given back: used up, or open again."""
         self._acting.add(tap.nonce)
         try:
-            nonce = _parts(tap.id)[0]
-            a = _open(self.ledger.db, nonce, self.ledger.now())
+            a = self._row(_parts(tap.id)[0])
             why = stands()
             if why:
-                return Word("refused", f"That tap wasn't taken: {why}. The card is still open.")
+                return Word("refused", f"That tap wasn't taken: {why}. {self.open_still}")
             if a is None or a["message_id"] is None:
-                return Word("nothing", GONE)
-            action = "a" if tap.answer == "do" else "d"
+                return Word("nothing", self.gone)
             got, said = self.press({"id": str(self._press_id(tap)), "token": "", "app": handover.SITE_APP,
-                                    "custom_id": f"k:{action}:{nonce}", "message_id": str(a["message_id"])})
+                                    "custom_id": self._button(tap), "message_id": str(a["message_id"])})
         finally:
             self._acting.discard(tap.nonce)
             self._give_back(tap)
         if got == "ok":
-            return Word("sending" if tap.answer == "do" else "declined")
+            return self._taken(self._row(_parts(tap.id)[0]), tap) or Word("sending" if tap.answer == "do" else "declined")
         return Word("refused", f"That tap wasn't taken: {render.plain(said) or 'the card turned it down'}")
 
     def found(self, tap: Tap) -> Word | None:
@@ -703,9 +827,53 @@ class Change:
         write: used up by this tap, it went. Still open: nothing was or will be done, and it is given back."""
         if tap.nonce in self._acting:
             raise RuntimeError("its act is still running")     # asked again: nothing is settled or given back yet
-        a = _open(self.ledger.db, _parts(tap.id)[0], self.ledger.now())
+        a = self._row(_parts(tap.id)[0])
         self._give_back(tap)
-        if a is not None and a["consumed_at"] is not None and a["consumed_update_id"] == self._press_id(tap) \
-                and a["outcome"] in ANSWERS.values():
-            return Word("sending" if a["outcome"] == "approve" else "declined")
-        return Word("error", NOT_DONE if _live(a, self.ledger.now()) else GONE)
+        return self._taken(a, tap) or Word("error", self.not_done if self._is_live(a) else self.gone)
+
+
+class Undo(Change):
+    """The kind "undo": the Undo button on the receipt of one finished change, pressed as in Discord. What came of it
+    is the change's next `end`."""
+
+    answers, line, gone, not_done, open_still = {UNDO: UNDO}, UNDO_LINE, UNDO_GONE, UNDO_NOT_DONE, "Undo is still open."
+    by_words = False                         # nothing is left to undo then
+
+    def _says(self, changes: list[dict], bound: list[dict]) -> list[str]:
+        return _put_back(changes[0], bound, self.tz(), self.ledger.now().astimezone(self.tz()).date())
+
+    def _row(self, id: str, db=None):
+        return (db or self.ledger.db).execute(
+            "SELECT c.message_id, c.expires_at, c.consumed_at, c.consumed_update_id, x.undo_state, x.updated_at, p.id, "
+            "p.params_json FROM choices c JOIN calendar_changes x ON x.proposal_id=c.target JOIN proposals p ON p.id=c.target "
+            "WHERE c.nonce=? AND c.kind=?",
+            (id, UNDO_CHOICE)).fetchone()
+
+    def _is_live(self, a) -> bool:
+        return a is not None and a["consumed_at"] is None and a["message_id"] is not None \
+            and datetime.fromisoformat(a["expires_at"]) > self.ledger.now() and undoable(self.ledger, a["id"])
+
+    def _outcome(self, a) -> Word | None:
+        """What came of the undo, whichever of his ways asked for it. None while this one is open or ran out unused."""
+        if a["undo_state"] in ("requested", "undoing", "settling", "undone"):
+            return Word("undone" if a["undo_state"] == "undone" else "sending")
+        if a["consumed_at"] is None:
+            return None
+        return Word("error", UNDO_FAILED if a["updated_at"] >= a["consumed_at"] else UNDO_NOT_BEGUN)
+
+    def _button(self, tap: Tap) -> str:
+        return f"k:{choices.callback_data(_parts(tap.id)[0])}"
+
+    def _taken(self, a, tap: Tap) -> Word | None:
+        """The button is used up in one write and the undo asked for in the next: a stop between them left the change
+        as it stood when the button was used, and he hears that instead of waiting for an outcome."""
+        if a is None or a["consumed_at"] is None or a["consumed_update_id"] != self._press_id(tap):
+            return None
+        began = a["undo_state"] != "open" or a["updated_at"] >= a["consumed_at"]
+        return Word("sending") if began else Word("error", UNDO_NOT_BEGUN)
+
+    def act(self, tap: Tap, stands: Callable[[], str]) -> Word:
+        if commands.is_paused(self.ledger):          # before the button is used up: it is there afterward
+            self._give_back(tap)
+            return Word("refused", UNDO_STOPPED)
+        return super().act(tap, stands)
