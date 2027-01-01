@@ -41,9 +41,6 @@ export interface StoredDevice {
   box?: CryptoKeyPair;
   enroll?: Envelope; // kept before it is posted, to send it again as it is until home surely has it
   nonce?: string; // its enrollment's, which home answers by
-  // Home's time on the board seen when it was made, and on the first newer one: how long it has waited, by home's clock alone.
-  after?: string;
-  from?: string;
   here?: string[]; // only for a passkey the browser said it made on this device: its transports, exactly as given
 }
 
@@ -84,13 +81,10 @@ const isStored = (v: unknown): v is StoredDevice => {
     typeof d.code === "string" && typeof d.made === "string" && (d.box === undefined || (!!d.box && !!d.box.privateKey && !!d.box.publicKey));
 };
 
+// Rejects when it can't be read: that is not the same as none.
 export async function loadDevice(idb: IDBFactory): Promise<StoredDevice | null> {
-  try {
-    const v = await withStore(idb, "readonly", (s) => s.get(KEY));
-    return isStored(v) ? v : null;
-  } catch {
-    return null;
-  }
+  const v = await withStore(idb, "readonly", (s) => s.get(KEY));
+  return isStored(v) ? v : null;
 }
 
 // Kept in place of `from`, the device this tab knows of (null: none), and says which one is kept: another that is stored
@@ -150,23 +144,15 @@ async function changeAt(idb: IDBFactory, at: string, fn: (cur: StoredDevice | nu
 // The set-up that waits beside the device in use.
 export const nextStore = (idb: IDBFactory) => ({
   load: () => changeAt(idb, NEXT, (cur, _, done) => done(cur)),
-  // The first one stays: home holds one at a time, the first it was sent. So does a device another tab has taken up in
-  // place of `from`, the one this tab knows of.
+  // The first one stays: home holds one at a time. So does one another tab took up in place of `from`.
   add: (d: StoredDevice, from: string | null) =>
     changeAt(idb, NEXT, (cur, s, done) => {
       if (cur) return done(cur);
       const r = s.get(KEY);
       r.onsuccess = () => (isStored(r.result) && r.result.id !== from ? done(r.result) : (done(d), s.put(d, NEXT)));
     }),
-  drop: (id: string) => changeAt(idb, NEXT, (cur, s) => cur?.id === id && s.delete(NEXT)),
-  // A board was seen while it waits (StoredDevice.after, from).
-  saw: (id: string, at: string) =>
-    changeAt(idb, NEXT, (cur, s, done) => {
-      if (cur?.id !== id) return;
-      const d = !cur.after ? { ...cur, after: at } : !cur.from && Date.parse(at) > Date.parse(cur.after) ? { ...cur, from: at } : cur;
-      if (d !== cur) s.put(d, NEXT);
-      done(d);
-    }),
+  // unsent: only if no tab's post of it has reached the site.
+  drop: (id: string, unsent = false) => changeAt(idb, NEXT, (cur, s) => cur?.id === id && (!unsent || cur.enroll) && s.delete(NEXT)),
   // It becomes this device, in place of the one before, or did in another tab. Null when it is neither.
   take: (id: string) =>
     changeAt(idb, NEXT, (cur, s, done) => {
@@ -176,7 +162,7 @@ export const nextStore = (idb: IDBFactory) => ({
     }),
 });
 
-// The site has this set-up's enrollment, so none is left to send again. The one that waits first: it can only move to the other.
+// The site has it, so none is left to send again. The one that waits first: it can only move to the other.
 export async function dropEnroll(idb: IDBFactory, id: string): Promise<void> {
   for (const at of [NEXT, KEY]) await changeAt(idb, at, (cur, s) => cur?.id === id && cur.enroll && s.put({ ...cur, enroll: undefined }, at)).catch(() => null);
 }
@@ -187,7 +173,7 @@ export async function clearDevice(idb: IDBFactory, id: string | null, back?: Sto
     if (cur && cur.id !== id) return;
     if (back) return void (cur && s.put(back, KEY));
     for (const k of [CALENDAR, NEXT, KEY]) s.delete(k);
-  }).catch(() => null);
+  });
 }
 
 // --- the calendar, for the service worker ---------------------------------------------------------

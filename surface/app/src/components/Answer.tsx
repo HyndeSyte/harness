@@ -53,6 +53,11 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "
           </T>
         )}
         {a.vague ? <Vague id={id} /> : null}
+        {a.error ? (
+          <T variant="subhead" color={theme.muted} role="alert" testID={`${id}-setup-error`}>
+            {a.error}
+          </T>
+        ) : null}
         {a.homeTip ? <HomeTip id={id} /> : null}
         <View style={styles.acts}>
           <Press onPress={a.startOver} label="Start set-up over" testID={`${id}-start-over`} style={[styles.btn, { backgroundColor: theme.soft }]}>
@@ -100,7 +105,7 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "
   );
 }
 
-// His key for this computer is on his phone, so each approval asks for a scan: a quiet way to make one here, once.
+// His key is on his phone, so each approval asks for a scan: a quiet way to make one here.
 export function MoveCard({ move: m, vague, id = "answer" }: { move: Move; vague?: boolean; id?: string }) {
   const theme = useTheme();
   const busy = m.step === "busy";

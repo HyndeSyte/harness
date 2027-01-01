@@ -165,17 +165,6 @@ describe("this device's box key", () => {
     expect([(await loadDevice(factory))?.id, (await next.load())?.id]).toEqual([a.id, b.id]);
   });
 
-  test("how long a set-up has waited is kept beside it: the board it was made under, then the first newer one, once", async () => {
-    const { factory } = fakeIdb();
-    const a = { ...(await oldDevice()), id: "a".repeat(16) };
-    const next = nextStore(factory);
-    await next.add(a, null);
-    const at = (h: number) => new Date(Date.UTC(2026, 0, 1, h)).toISOString();
-    for (const h of [3, 3, 2, 5, 6]) await next.saw(a.id, at(h));
-    const { after, from } = (await next.load())!;
-    expect([after, from, await next.saw("b".repeat(16), at(9))]).toEqual([at(3), at(5), null]);
-  });
-
   test("one tab's save, undo and clearing leave what another tab has done", async () => {
     const { factory } = fakeIdb();
     const [old, mine, theirs] = (await Promise.all([oldDevice(), oldDevice(), oldDevice()])).map((d, i) => ({ ...d, id: String(i).repeat(16) }));

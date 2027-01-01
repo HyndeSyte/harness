@@ -249,6 +249,10 @@ function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, e
     ls: memoryStorage(),
     ...env,
   };
+  // What is cleared is gone, as in a browser. A test of two places keeps its own.
+  const { load, clear } = env.store;
+  let gone = false;
+  if (!env.store.next) full.store = { ...env.store, load: async () => (gone ? null : load()), clear: async (id) => void (await clear(id), (gone = true)) };
   const utils = render(
     <QueryClientProvider client={client}>
       <AnsweringProvider env={full}>{frame(el)}</AnsweringProvider>
@@ -323,8 +327,10 @@ describe("whose lock it is", () => {
     };
     let read = (_: StoredDevice | null) => {};
     live({ store: { ...storeOf(null), load: () => new Promise((r) => (read = r)) } }, boardOf(), <Shown />);
+    await flush();
     expect(text("board")).toBe("loading");
     await act(async () => read(null));
+    await flush();
     expect(text("board")).toBe("board");
   });
   test.each(["never come", "fail"])("keys that %s: after five seconds the board shows, what is private stays shut with a way to try again, and a yes is kept", async (how) => {
@@ -630,14 +636,7 @@ describe("the real provider", () => {
       if (x.kept.next?.id === id) x.kept = { this: x.kept.next, next: null };
       return x.kept.this.id === id ? x.kept.this : null;
     };
-    const saw = async (id: string, at: string) => {
-      const d = x.kept.next;
-      if (d?.id !== id) return null;
-      if (!d.after) d.after = at;
-      else if (!d.from && at > d.after) d.from = at;
-      return { ...d };
-    };
-    const next = { saw, load: async () => x.kept.next, add: async (d: StoredDevice) => (x.kept.next ??= d), drop: async () => (x.kept.next = null), take };
+    const next = { load: async () => x.kept.next, add: async (d: StoredDevice) => (x.kept.next ??= d), drop: async () => (x.kept.next = null), take };
     const store: WebEnv["store"] = { load: async () => x.kept.this, save: async () => {}, clear: async () => {}, posted: async (id) => void (x.kept.next?.id === id && (x.kept.next.enroll = undefined)), next };
     const env = { credentials: like<CredentialsContainer>({ create, get }), store, ls, ...over };
     const drawn = Array.from({ length: tabs }, () => live(env, board()));
@@ -661,6 +660,8 @@ describe("the real provider", () => {
     const has = (id: string, tab = 0) => !!at(tab).queryByTestId(id);
     return Object.assign(x, { first, create, ls, drawn, show, approve, go, askedFor, has, now: () => new Date(Date.parse(x.kept.next!.made)) });
   }
+  // Another tab wrote a mark: what is in storage now.
+  const heard = async (key = MOVE) => (await act(async () => void window.dispatchEvent(new StorageEvent("storage", { key }))), await flush());
   const listing = (...ids: string[]) => ({ devices: ids.map((id) => ({ id, label: "Chrome on Windows" })) });
   const PHONE = { ua: "Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome Mobile", touchPoints: 5 };
   const TABLET = { ua: "Mozilla/5.0 (X11; Linux x86_64) Chrome", touchPoints: 5 };
@@ -739,15 +740,14 @@ describe("the real provider", () => {
     ["its time ran out", true, "expired", "the card in Discord wasn't answered in time.", "offer"],
   ])("how it ends without him adding it: %s", async (_, held, state, why, mark) => {
     const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
-    const made = new Date(Date.now() + (held ? 5 : -5) * 3_600_000); // home's clock, hours from this computer's
-    await x.show({ madeAt: later(made, -1) });
     await x.go();
     const { id, code, nonce = "" } = x.kept.next!;
+    const made = x.now(); // home goes by the time signed in it
     if (held) await x.show({ madeAt: later(made, 2), enrolling: { id, code } });
     // None named for a moment is no word, not even as its time runs out: its card may still be up.
-    for (const m of [2, 13, 41, 43]) await x.show({ madeAt: later(made, m), enrolling: null });
+    for (const m of [2, 13, 41]) await x.show({ madeAt: later(made, m), enrolling: null });
     expect([x.kept.next?.id, x.has("answer-move-go")]).toEqual([id, false]);
-    await x.show(state ? { enrolling: null, answers: [{ nonce, state: state as "refused", why }] } : { madeAt: later(made, 44), enrolling: null });
+    await x.show(state ? { enrolling: null, answers: [{ nonce, state: state as "refused", why }] } : { madeAt: later(made, 42), enrolling: null });
     expect([x.kept, x.ls.getItem(MOVE)]).toEqual([{ this: x.first, next: null }, mark ?? "no"]);
     const line = `The new key wasn't added, so nothing changed.${why ? ` Home says: ${why.replace(/\.$/, "")}.` : ""}`;
     if (mark) return expect([text("answer-move-error"), x.has("answer-move-no")]).toEqual([`${line} You can try again.`, true]);
@@ -827,9 +827,8 @@ describe("the real provider", () => {
 
   test("Keep both puts the line about two away for good: in each open tab, after a reload, and in a tab that takes up the new key later", async () => {
     const x = await computer("cross-platform", {}, { [MOVE]: "offer" }, 3);
-    const heard = async (key: string) => (await act(async () => void window.dispatchEvent(new StorageEvent("storage", { key, newValue: x.ls.getItem(key) }))), await flush());
     await x.go();
-    await heard(MOVE);
+    await heard();
     const both = listing(x.first.id, x.kept.next!.id);
     await x.show(both, x.drawn.slice(0, 2));
     expect([0, 1].map((t) => [x.has("answer-move-keep", t), x.has("answer-move-no", t)])).toEqual([[true, false], [true, false]]);
@@ -908,7 +907,6 @@ describe("the real provider", () => {
     await x.go();
     const next = x.kept.next!;
     const no = { answers: [{ nonce: next.nonce!, state: "refused" as const, why: null }] };
-    await x.show({ madeAt: later(x.now(), 0) });
     drop.mockRejectedValueOnce(new Error("disk"));
     await x.show({ ...no, madeAt: later(x.now(), 1) });
     expect([x.kept.next, x.has("answer-move-go"), x.ls.getItem(MOVE)]).toEqual([next, false, "sent"]);
@@ -916,7 +914,6 @@ describe("the real provider", () => {
     expect([x.kept.next, text("answer-move-go")]).toEqual([null, "Try again"]);
     await x.go();
     const id = x.kept.next!.id;
-    await x.show({ madeAt: later(x.now(), 3) });
     take.mockRejectedValueOnce(new Error("disk"));
     await x.show({ ...listing(x.first.id, id), madeAt: later(x.now(), 4) });
     expect([x.kept.this, text("answer-move-line")]).toEqual([x.first, expect.stringContaining("Everything works as before")]);
@@ -926,15 +923,113 @@ describe("the real provider", () => {
 
   test("a new one that ended in another tab: this one's waiting card goes, by what it hears or by what it finds", async () => {
     const x = await computer("cross-platform", {}, { [MOVE]: "offer" }, 3);
-    const heard = async (v: string) => (await act(async () => void window.dispatchEvent(new StorageEvent("storage", { key: MOVE, newValue: v }))), await flush());
     await x.go();
-    await heard("sent");
+    await heard();
     const { id } = x.kept.next!;
     x.kept.next = null;
     await x.show(listing(x.first.id, id), [x.drawn[1]]);
     expect([1, 2].map((t) => x.has("answer-move", t))).toEqual([false, true]);
-    await heard("no");
+    x.ls.setItem(MOVE, "no");
+    await heard();
     expect(x.has("answer-move", 2)).toBe(false);
+  });
+
+  test.each(["its time ran out", "Start over", "he added it"])("two tabs, the old one off his list, and in one of them: %s. The other goes by what is stored", async (how) => {
+    const x = await computer("cross-platform", {}, {}, 2);
+    const tap = async (id: string) => (fireEvent.click(within(x.drawn[0].container).getByTestId(id)), await flush());
+    await x.show(listing());
+    await tap("answer-setup-go");
+    await heard("cain-answers-device"); // whichever of the marks it hears
+    const { id, nonce = "" } = x.kept.next!;
+    expect([x.has("answer-start-over", 1), x.has("answer-setup-go", 1)]).toEqual([true, false]);
+    if (how === "Start over") await tap("answer-start-over");
+    else await x.show(how === "he added it" ? listing(id) : { ...listing(), answers: [{ nonce, state: "expired", why: null }] }, [x.drawn[0]]);
+    expect([x.kept.next, x.ls.getItem(MOVE)]).toEqual([null, null]);
+    await heard();
+    expect([x.has("answer-start-over", 1), x.has("answer-setup-go", 1)]).toEqual(how === "he added it" ? [true, false] : [false, true]);
+    if (how !== "he added it") return expect(x.kept.this).toBe(x.first);
+    await x.show(listing(id), [x.drawn[1]]);
+    await x.approve(1);
+    expect(x.askedFor()).toBe("new-1");
+  });
+
+  test("set up with no line, closed past the time home takes one, opened again: kept until the site has it", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    const real = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation(async (u: string, ...rest: unknown[]) => (u === "/devices" ? Promise.reject(new TypeError("Failed to fetch")) : real?.(u, ...rest)));
+    const turns: (() => void)[] = [];
+    const set0 = globalThis.setInterval;
+    const spy = jest.spyOn(globalThis, "setInterval").mockImplementation(((f: () => void, ms: number) => (ms === ENROLL_AGAIN_MS && turns.push(f), set0(f, ms))) as never);
+    try {
+      await x.go();
+      const { id } = x.kept.next!;
+      x.drawn[0].unmount();
+      x.drawn[0] = live(x.drawn[0].env, boardOf({ ...listing(x.first.id), madeAt: later(x.now(), 50) }));
+      await flush();
+      await x.show({ madeAt: later(x.now(), 60) });
+      expect([x.kept.next?.id, x.has("answer-move-go")]).toEqual([id, false]);
+      fetchMock.mockImplementation(real!);
+      await act(async () => turns.at(-1)!());
+      await flush();
+      const sent = posts().filter(([u]) => u === "/devices").map(([, i]) => i.body);
+      expect([sent.length, new Set(sent).size]).toEqual([2, 1]);
+      // Home has it, and takes none signed this long ago: nothing can come up for it.
+      expect([x.kept.this.id, x.kept.next, text("answer-move")]).toEqual([x.first.id, null, expect.stringContaining("The new key wasn't added")]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test.each(["load", "next"] as const)("one read fails (%s) with the new key on his list and the old one off it: no set-up, and the new one is taken up", async (which) => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    await x.go();
+    const { id } = x.kept.next!;
+    x.drawn[0].unmount();
+    x.ls.setItem("cain-answers-enrolled", x.first.id);
+    const { store } = x.drawn[0].env;
+    jest.spyOn(which === "load" ? store : store.next!, "load").mockRejectedValueOnce(new Error("disk"));
+    x.drawn[0] = live(x.drawn[0].env, boardOf(listing(id)));
+    await flush();
+    expect([x.has("answer-setup-go"), x.has(`wait-${card(2)}-choice-0`), x.ls.getItem(MOVE)]).toEqual([false, which === "load", "sent"]);
+    await x.show({ ...listing(id), madeAt: later(x.now(), 1) });
+    await x.approve();
+    expect([x.kept.this.id, x.kept.next, x.askedFor()]).toEqual([id, null, "new-1"]);
+  });
+
+  test("one said to wait with none there: offered again, but not while it can't be read", async () => {
+    const x = await computer("cross-platform", {}, { [MOVE]: "offer" });
+    x.drawn[0].unmount();
+    for (const [k, v] of [[MOVE, "sent"], ["cain-answers-device", x.first.id]]) x.ls.setItem(k, v);
+    jest.spyOn(x.drawn[0].env.store.next!, "load").mockRejectedValueOnce(new Error("disk"));
+    x.drawn[0] = live(x.drawn[0].env, boardOf(listing(x.first.id)));
+    await flush();
+    expect([x.has("answer-move"), x.ls.getItem(MOVE)]).toEqual([false, "sent"]);
+    await x.show({ madeAt: later(new Date(), 1) });
+    expect([x.has("answer-move-go"), x.ls.getItem(MOVE)]).toEqual([true, "offer"]);
+  });
+
+  test("Start over that couldn't clear says so and changes nothing; once it has, what to do with the card still up", async () => {
+    const x = await computer("cross-platform");
+    const tap = async (id: string) => (fireEvent.click(screen.getByTestId(id)), await flush());
+    await x.show(listing());
+    await tap("answer-setup-go");
+    const was = x.kept;
+    jest.spyOn(x.drawn[0].env.store.next!, "drop").mockRejectedValueOnce(new Error("disk"));
+    await tap("answer-start-over");
+    expect([x.kept, x.ls.getItem(MOVE), text("answer-setup-error")]).toEqual([was, "sent", "That couldn't be cleared. Try again."]);
+    await tap("answer-start-over");
+    expect([x.kept.next, text("answer-setup-error")]).toEqual([null, "If Discord still shows a card for the set-up before, tap No on it."]);
+  });
+
+  test("a browser that keeps no marks: his no holds while the page is open", async () => {
+    const ls = { ...memoryStorage(), setItem: () => { throw new Error("full"); } };
+    const x = await computer("cross-platform", { ls });
+    await x.approve();
+    fireEvent.click(screen.getByTestId("answer-move-no"));
+    const { nonce } = JSON.parse(posts()[0][1].body as string).answer;
+    await x.show({ answers: [{ nonce, state: "refused", why: null }] });
+    await x.approve();
+    expect([posts().length, x.has("answer-move")]).toEqual([2, false]);
   });
 
   test("a browser that doesn't say where it saved the key: the card that waits says so, and only then", async () => {
