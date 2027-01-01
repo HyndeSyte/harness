@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import { LATER_COLUMNS, markedPrivate, tables } from "../surface/export/lib.ts";
 import { canonical } from "../surface/shared/canonical.ts";
 import { unwritten } from "../surface/shared/act.ts";
-import { cleanLife, LIFE_MORE_MAX, LIFE_V, THING_FIELDS, type Life } from "../surface/shared/life.ts";
+import { asideOn, cleanLife, LIFE_MORE_MAX, LIFE_V, THING_FIELDS, type Life } from "../surface/shared/life.ts";
 import { momentOf } from "../surface/shared/calendar.ts";
 import { dayAt } from "../surface/shared/sealed.ts";
 import { sameWords, stamped, unstale } from "./marks.ts";
@@ -115,9 +115,8 @@ export function thingsOff(list: List, rows: Rows): string[] {
 // The ids of Cain's open things that still hold the words a step he did left (surface/shared/act.ts).
 // None he put off, until its day or its last day comes where he is, as his page has it.
 export const stepsLeft = (list: List, at: Date): string[] => {
-  const today = dayAt(list.tz)!(at.toISOString()), ahead = (d: unknown) => typeof d === "string" && d > today;
-  const aside = (t: Thing) => (t.back ? ahead(t.back) : t.when === "parked") && (!t.by || !!t.guess || ahead(t.by));
-  return list.things.filter((t) => t.end === undefined && t.who === "cain" && unwritten(t.next) && !aside(t)).map(idOf).filter((id) => ID.test(id));
+  const today = dayAt(list.tz)!(at.toISOString());
+  return list.things.filter((t) => t.end === undefined && t.who === "cain" && unwritten(t.next) && !asideOn(t, today)).map(idOf).filter((id) => ID.test(id));
 };
 
 // What is wrong with a thing op as sent, before the record is read.
@@ -202,9 +201,9 @@ export function changeThings(was: string, list: List, ops: ThingOp[], closed: (i
     const lack = unread(next, set, ("new" in o ? null : o.over) ?? (i < 0 ? {} : undefined), today);   // no thing there: every word is the op's
     if (lack) next = stamped({ ...next, shows: undefined });
     if (set.shows !== undefined) lacks.set(id, lack);
-    // A track that was off before his tap is left as it was: his site showed the thing without it, and only Cain can mend it.
-    const kept = tap && JSON.stringify(next.steps) === JSON.stringify(before.steps);
-    const why = siteFault(list.tz, [kept ? { ...next, steps: undefined } : next], [], at);
+    // None of these is a reason to refuse his tap. An unsound one stood there before it, or a tap taken back puts it there
+    // again: his site showed the thing without it (life.ts cleanLife), and only Cain can mend it.
+    const why = siteFault(list.tz, [tap ? { ...next, steps: undefined, where: undefined, choice: undefined, shows: undefined } : next], [], at);
     if (why) return { rejected: `thing ${id}: ${why.replace(/^things\[0\]: /, "")}` };
     named.add(id);
     if (next.end !== undefined && before.end === undefined) ended.push(id);

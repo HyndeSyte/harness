@@ -44,7 +44,7 @@ export function useThings(all = false): Things {
     if (!list.body || !today) return null;
     const things: readonly One[] = overlaid(list.body.things, taps, list.body).map((t) => (toldNone(t, taps, today) ? { ...t, told: true as const } : t));
     const { money, moneyOff, ...rest } = list.body, body: Omit<Shown, "things"> = lock === "open" || !(money || moneyOff) ? list.body : { ...rest, moneyShut: true };
-    return clear ? { ...body, things: [...things] } : { ...body, things: things.map((t) => hidden(t, cut)), duties: list.body.duties.map((d) => hiddenDuty(d, cut)) };
+    return clear ? { ...body, things: [...things] } : { ...body, things: things.map((t) => hidden(t, cut, today)), duties: list.body.duties.map((d) => hiddenDuty(d, cut)) };
   }, [list.body, lock, clear, cut, taps, today]);
   return useMemo(() => ({ live: { ...list, body }, things: body && body.things }), [list, body]);
 }

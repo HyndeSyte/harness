@@ -1137,6 +1137,12 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      Write it when the item is made or moves, in plain words for someone who forgot it: who has the next move
      (`who`: me is him, cain, or wait with `whom`), what that move is (`next`), and a day (`by`) only if there is one.
      A field with nothing behind it stays out.
+     `can` only where you could do the whole of it: his site offers you the thing by it. `mine` only where he truly has a
+     part. `where`: one to three places his step needs, each an https address or a few plain words ("in your Gmail drafts").
+     The address is the page's own: no short link, none that holds another address or a mail address, no home-network host.
+     `danger`: true while someone could be hurt by it; his page says so while locked. An option of a `choice` takes
+     `"day": true` when it needs a day from him, and `"who": "me"` when it is then his own to do. Nothing he
+     picks is taken while someone else owes an answer (`who` wait): a `choice` goes with `who` me.
      A big thing may have a track, `steps`: three to seven in order, `{"t": "Pick a builder", "s": "done"}`, those `done`
      (with `on`, the day, if known), one `now`, then `later`; `who` and a short `note` if known. Send the whole track, with `who` and
      `next` true to its `now`: with `next` in its own words, his site goes by the step's `who`, not the thing's.

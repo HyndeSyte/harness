@@ -4,7 +4,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Thing } from "../../shared/life";
 import { ACT_SENDING, ACT_TRYING, ACT_WHY } from "../../shared/act";
 import type { Kept } from "../src/act-keep";
-import { dayNo, isFresh, named, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
+import { afterPick, dayNo, isFresh, named, noLater, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
 
 // His taps as he sees them. The screens run on the sample list with the sample App (src/dev/acts.tsx), which opens the
 // same sealed message a real one gets, so a tap here goes the whole way. Against Cain's own code: cain/tests/site-page-acts.
@@ -102,6 +102,36 @@ describe("what is offered, and how it is said", () => {
     expect([dayNo(near, "2027-03-20", TODAY), dayNo(near, "2027-03-01", TODAY), dayNo(near, TODAY, TODAY)].every((s) => !!s)).toBe(true);
     expect(dayNo(near, "2027-03-12", TODAY)).toBeNull();
   });
+  test("where no day would keep it away Later isn't offered, and the sheet says why and what is left; a guessed day stands in no way", () => {
+    const choice = { q: "Which one?", opts: [{ t: "One" }, { t: "Two" }], safe: "2027-03-08" };
+    const no = (over: Partial<Thing>, choose = false) => [offered(thing(over), TODAY).first.includes("later"), noLater(thing(over), TODAY, choose)];
+    const due = "A day on this is today or has gone by, so it can't be put off.";
+    expect(no({ by: "2027-03-08" })).toEqual([false, `${due} Do it or let it go.`]);
+    expect(no({ choice })).toEqual([false, `${due} Pick one, do it or let it go.`]);
+    expect(no({ choice }, true)).toEqual([false, `${due} Pick one or let it go.`]);
+    expect(no({ by: TODAY, who: "cain" })).toEqual([false, due]);
+    expect(no({ by: "2027-03-08", guess: true })).toEqual([true, null]);
+    expect(no({})).toEqual([true, null]);
+    expect(no({ by: "2027-03-08", end: "done" })).toEqual([false, null]);
+  });
+  test("brought back, it says whose move it is", () => {
+    const r = kept({ state: "applied", on: { act: "back" } });
+    const say = (t?: One) => tapLine(r, [], 2000, TODAY, t);
+    expect([thing(), thing({ who: "cain" }), thing({ who: "wait", whom: "The maker" }), hidden(thing()), hidden(thing({ who: "cain" })), undefined].map(say)).toEqual(["Back on your list.", "Brought back. Cain has it.", "Brought back. It waits on The maker.", "Your tap went in.", "Your tap went in.", "Brought back."]);
+  });
+  test("a put-off line never says it comes back where it is back already", () => {
+    const r = kept({ state: "applied", on: { act: "later", day: "2027-03-15" } });
+    expect(tapLine(r, [], 2000, TODAY, thing({ back: "2027-03-15" }))).toMatch(/^Put off\. It comes back /);
+    expect(tapLine(r, [], 2000, TODAY, thing({ back: "2027-03-15", by: TODAY }))).toBe("It is back on your list.");
+  });
+  test("an older tap's line says where the thing is now, once it has moved on since", () => {
+    const say = (on: Partial<Kept["on"]>, t: Partial<One>) => tapLine(kept({ state: "applied", on: on as Kept["on"] }), [], 2000, TODAY, thing(t));
+    const later = { act: "later", day: "2027-03-15" } as const;
+    expect([say(later, { back: "2027-03-22" }), say(later, { who: "cain" }), say(later, { end: "done", back: "2027-03-15" })].filter((s) => s.startsWith("Put off. It comes back"))).toEqual([]);
+    expect([say({ act: "step" }, { who: "cain", next: "Cain works out what comes next." }), say({ act: "step" }, { who: "cain" })]).toEqual(["You did that. Cain works out what comes next.", "You did that. Cain has it."]);
+    expect([say({ act: "step" }, {}), say({ act: "done" }, {}), say({ act: "gone" }, { who: "cain" })]).toEqual(["You did that. It is yours to do now.", "Done. It is yours to do now.", "Let go. Cain has it."]);
+    expect([say({ act: "done" }, { end: "done" }), say({ act: "gone" }, { end: "gone" })]).toEqual(["Done.", "Let go."]);
+  });
   test("never done before home says so; two minutes with no word is said; offline and refused are said", () => {
     const line = (o: Partial<Kept>, now = 2000) => tapLine(kept(o), [], now, TODAY);
     expect([line({}), line({}, 1000 + 120_000), line({ failed: "offline" })]).toEqual([ACT_SENDING, ACT_TRYING, "You're offline. It goes once you're online with this site open."]);
@@ -111,11 +141,13 @@ describe("what is offered, and how it is said", () => {
   });
   test("a picked option is named only where the thing as it is now says it, whatever its mark was; on its own page, open, it is; the thing itself by its mark", () => {
     const choice = { q: "Which?", opts: [{ t: "The big barrel" }, { t: "Two" }] };
-    const NAMED = "You picked: The big barrel. Cain has it.", NOT = "You picked one. Cain has it.";
-    const pick = (now?: One, open?: boolean) => [undefined, "all" as const].map((shows) => tapLine(kept({ state: "applied", on: { act: "pick", pick: "0" }, thing: thing({ choice, shows }) }), [], 2000, TODAY, now, open));
+    const NAMED = "You picked: The big barrel.", NOT = "You picked one.", WENT = "Your tap went in.";
+    const pick = (now?: One, open?: boolean) => [undefined, "all" as const].map((shows) => tapLine(kept({ state: "applied", on: { act: "pick", pick: "0" }, thing: thing({ choice, shows }) }), [], 2000, TODAY, now, open).replace(" It is yours to do now.", ""));
     const next = "The big barrel";
     expect([thing({ next }), thing({ choice })].map((t) => pick(t))).toEqual([[NAMED, NAMED], [NAMED, NAMED]]);
-    expect([undefined, thing({ shows: "all" }), thing({ next: "Order it", shows: "all" }), hidden(thing({ next }))].map((t) => pick(t))).toEqual([[NOT, NOT], [NOT, NOT], [NOT, NOT], [NOT, NOT]]);
+    expect([undefined, thing({ shows: "all" }), thing({ next: "Order it", shows: "all" }), hidden(thing({ next }))].map((t) => pick(t))).toEqual([[WENT, WENT], [NOT, NOT], [NOT, NOT], [WENT, WENT]]);
+    // Nor that it was a pick at all, none of these and a day too.
+    for (const on of [{ act: "pick", pick: "none" }, { act: "pick", pick: "0", day: TODAY }] as const) expect([undefined, hidden(thing({ next }))].map((t) => tapLine(kept({ state: "applied", on, thing: thing({ choice }) }), [], 2000, TODAY, t))).toEqual([WENT, WENT]);
     expect(pick(undefined, true)).toEqual([NAMED, NAMED]);
     expect([{}, { shows: "name" }, { shows: "all" }].map((o) => named(kept({ thing: thing(o as Partial<Thing>) })))).toEqual(["Something for the farm", "Fix the gate", "Fix the gate"]);
   });
@@ -133,6 +165,27 @@ describe("what is offered, and how it is said", () => {
     expect(picked(now, [kept({ id: "2", state: "applied", on: { act: "undo", undoes: "p" } }), by])).toBeNull();
     expect(picked(now, [{ ...by, state: "waiting" }])).toBeNull();
     expect(picked(now, [{ ...by, on: { act: "pick", pick: "none" } }])).toBeNull();
+  });
+  test("a pick with a day, or one that is his own to do: the day it takes, and whose move it is after", () => {
+    const choice = { q: "Which?", opts: [{ t: "Go and look", day: true as const, who: "me" as const }, { t: "Book one", day: true as const }, { t: "Skip it" }] };
+    const on = (day: string) => ({ act: "pick" as const, pick: "0", day }), asked = thing({ choice, by: "2027-03-12" });
+    // Today can be the day, and a day gone can't. Nor can an option go without its day, or with one it never asked for.
+    expect([dayNo(asked, TODAY, TODAY, on), !!dayNo(asked, "2027-03-09", TODAY, on)]).toEqual([null, true]);
+    expect([asked, { ...asked, by: undefined }].map((t) => soon(t, TODAY, on).length)).toEqual([2, 5]);
+    // A last day that has gone is replaced by the one he names, and holds none of them back.
+    expect([soon({ ...asked, by: "2027-03-01" }, TODAY, on).map((d) => d.name)[0], soon(asked, TODAY).map((d) => d.name)]).toEqual(["Today", ["Tomorrow"]]);
+    const went = (pick: string, day?: string) => kept({ state: "applied", on: day ? { act: "pick", pick, day } : { act: "pick", pick }, thing: asked, done: "p" });
+    // Whose move it is comes from the thing as it is now, never from the option: it may have moved since.
+    const DAY = "The day you picked is tomorrow.", r = went("0", "2027-03-11");
+    const says: [Partial<Thing>, string][] = [[{}, "It is yours to do now."], [{ who: "cain" }, "Cain has it."], [{ who: "wait", whom: "The maker" }, "It waits on The maker."], [{ when: "later", back: "2027-03-20" }, "It is set aside and comes back March 20."], [{ when: "parked" }, "It is set aside, with no day to come back."]];
+    for (const [now, line] of says) expect(afterPick(r, TODAY, thing(now))).toBe(`${DAY} ${line}`);
+    expect([afterPick(r, TODAY), afterPick(r, TODAY, hidden(thing())), afterPick(went("2"), TODAY, thing({ who: "cain" }))]).toEqual(["", "", "Cain has it."]);
+    const took = kept({ state: "applied", on: { act: "take" } });
+    expect([undefined, { who: "cain" as const }, {}].map((now) => tapLine(took, [], 2000, TODAY, now && thing(now)))).toEqual(["You gave it to Cain.", "Cain has it.", "You gave it to Cain. It is yours to do now."]);
+    const his = thing({ who: "me", next: "Go and look", by: "2027-03-11" }), by = went("0", "2027-03-11");
+    expect([picked(his, [by])?.name, picked({ ...his, who: "cain" }, [by])]).toEqual(["Go and look", null]);
+    // Its day moved since, went, or became a guess: it is no longer what he picked.
+    expect([{ by: "2027-03-12" }, { by: undefined }, { guess: true as const }].map((over) => picked({ ...his, ...over }, [by]))).toEqual([null, null, null]);
   });
   test("why home said no is worked out from the whole thing, never from a short one", () => {
     const no = kept({ state: "refused", why: "That can't be done now", on: { act: "take" } });
@@ -168,6 +221,13 @@ beforeEach(() => ((mockPath = "/load"), (live = ACTS_OFF), mockPush.mockClear())
 afterEach(() => (cleanup(), act(shut)));
 
 describe("on the pages", () => {
+  test("a day on it gone by: no Later on its sheet, and why stands where it would", async () => {
+    const t = { ...of("Fence by the gate"), by: "2020-01-01" };
+    render(wrap(<ActsLine t={t} />));
+    await ready();
+    expect(screen.queryByTestId("act-later")).toBeNull();
+    expect(screen.getByTestId("no-later").textContent).toMatch(/can't be put off\. Do it or let it go\.$/);
+  });
   test("a thing: sending in its own place, then the App's word, then undone; two quick taps are one", async () => {
     const t = of("Fence by the gate");
     render(wrap(<ThingSheet k={t.k} />));
@@ -217,6 +277,49 @@ describe("on the pages", () => {
     expect(screen.getByTestId("decide").textContent).toContain(`You picked: ${t.choice!.opts[1].t}${t.choice!.q}`);
     click("tap-undo");
     await waitFor(() => expect(screen.getByTestId("pick-1")).toBeTruthy(), { timeout: 5000 });
+  }, 20_000);
+  test("while someone owes an answer no option is there to tap, and it says why", async () => {
+    render(wrap(<ThingActs t={{ ...of("Winter hay"), who: "wait", whom: "The maker" }} today={TODAY} choose />));
+    await ready();
+    expect(screen.getByTestId("picks").textContent).toBe("Someone still owes an answer on this. Pick once it is in.None of these");
+    expect(screen.queryByTestId("pick-0")).toBeNull();
+  }, 20_000);
+  test("an option that needs a day asks for it, sends nothing before, and says the day after", async () => {
+    const t = of("Winter hay");
+    mockK = t.k;
+    mockPath = `/decide/${t.k}`;
+    render(wrap(<Decide />));
+    await ready();
+    await act(() => unlock(async () => true));
+    const before = live.all.length;
+    click("pick-0");
+    expect(screen.getByTestId("days").textContent).toContain(`${t.choice!.opts[0].t}: which day?`);
+    click("day-put");
+    expect(screen.getByTestId("day-no").textContent).toBe("Pick a day first.");
+    expect([live.all.length, screen.getByTestId("tap-line").textContent]).toEqual([before, ""]);
+    act(() => void fireEvent.click(within(screen.getByTestId("days")).getByText("Tomorrow")));
+    await said("tap-line", /^The day you picked is tomorrow\. Cain has it\.$/);
+    expect([live.all.length, live.all[0].on.act]).toEqual([before + 1, "pick"]);
+    click("tap-undo");
+    await waitFor(() => expect(screen.getByTestId("pick-0")).toBeTruthy(), { timeout: 5000 });
+  }, 20_000);
+  test("the days open for one option close when the choice is another one, and never send the option that took its place", async () => {
+    const t = of("Winter hay"), opts = [{ t: "The barn", day: true as const }, { t: "The shed", day: true as const }], one: One = { ...t, choice: { ...t.choice!, opts } };
+    const page = (now: One) => wrap(<ThingActs t={now} today={TODAY} choose />);
+    const { rerender } = render(page(one));
+    await ready();
+    const days = () => screen.queryByTestId("days")?.textContent ?? null, before = live.all.length;
+    for (const now of [{ ...one, choice: { ...one.choice!, opts: [opts[1], opts[0]] } }, { ...one, choice: { ...one.choice!, q: "Which now?" } }, { ...of("Fence by the gate"), choice: one.choice }]) {
+      click("pick-0");
+      expect(days()).toContain("The barn: which day?");
+      rerender(page({ ...one })); // the same again, as a fresh read brings it
+      expect(days()).toContain("The barn: which day?");
+      rerender(page(now));
+      expect(days()).toBeNull();
+      rerender(page(one));
+      expect(days()).toBeNull();
+    }
+    expect(live.all).toHaveLength(before);
   }, 20_000);
   test("later: a real day in two taps, and a typed day that can't be says why and sends nothing", async () => {
     const t = of("Fence by the gate");
@@ -453,9 +556,10 @@ describe("on the pages", () => {
       // Its last tap is said there, and taken back, only once it is whole.
       const r = kept({ at: Date.now(), heard: Date.now(), state: "applied", on: { act: "later", day: "2099-01-01" }, thing: life.things.find((t) => t.k === k)!, sends: [{ m: "m", at: 1, t: "t" }] });
       render(wrap(<ThingSheet k={k} />, acts(r)));
-      expect([screen.queryByTestId("tap-line"), screen.queryByTestId("tap-undo"), /put off/i.test(given())]).toEqual([null, null, false]);
+      expect([screen.queryByTestId("tap-line"), screen.queryByTestId("tap-undo"), /put (it )?off/i.test(given())]).toEqual([null, null, false]);
       await open();
-      expect(screen.getByTestId("tap-line").textContent).toMatch(/^Put off/);
+      // The list here is as it was before the tap, so its line gives where the thing is by the list.
+      expect(screen.getByTestId("tap-line").textContent).toMatch(/^You put it off\. /);
       expect(screen.queryByTestId("locked-sums")).toBeNull();
       expect([!!screen.getByTestId("tap-undo"), screen.queryAllByTestId(/^act-/).length > 0]).toEqual([true, true]);
       act(shut);
@@ -472,7 +576,7 @@ describe("on the pages", () => {
     for (const path of ["/load", "/taps"]) {
       mockPath = path;
       render(wrap(null, dark(r)));
-      expect([bar(), screen.queryByTestId("tap-bar-undo")]).toEqual(["You picked one. Cain has it. Open the lock to see it.", null]);
+      expect([bar(), screen.queryByTestId("tap-bar-undo")]).toEqual(["Your tap went in. Open the lock to see it.", null]);
       cleanup();
     }
     for (const a of [dark(r, at + 3 * 60_000), dark({ ...r, state: "waiting", heard: undefined }, at + 3 * 60_000), dark({ ...r, thing: { ...all, shows: undefined } })]) (render(wrap(null, a)), expect(bar()).toBe(""), cleanup());
@@ -499,7 +603,7 @@ describe("on the pages", () => {
     expect(there()).toEqual([false, 1]);
   });
   test("one he put off, short: no button in its row; open, one where the page has the whole, and still none on Load", async () => {
-    const hay = of("Winter hay"), day = new Date(Date.now() + 5 * 864e5).toISOString().slice(0, 10);
+    const hay = of("Winter hay"), day = new Date(Date.now() + 864e5).toISOString().slice(0, 10);
     const off = acts(rec(hay, { on: { act: "later", day }, state: "applied", made: "9999", heard: Date.now(), done: "x" }));
     mockK = hay.a;
     for (const page of [<AsidePage key="a" />, <Load key="l" />]) {
@@ -513,6 +617,15 @@ describe("on the pages", () => {
       cleanup();
     }
   });
+  test("a tap on a thing that is no longer on the list reads the same while shut, whatever it was", async () => {
+    const choice = { q: "Which?", opts: [{ t: "Zebrawood" }, { t: "Steel" }] }, lines = new Set<string>();
+    for (const on of [{ act: "done" }, { act: "gone" }, { act: "take" }, { act: "pick", pick: "0" }, { act: "pick", pick: "none" }] as Kept["on"][]) {
+      render(wrap(<Taps />, acts(rec(thing({ k: "y".repeat(22), shows: "all", choice }), { state: "applied", heard: Date.now(), on }))));
+      for (const id of ["tap-0", "tap-bar-line"]) lines.add(screen.getByTestId(id).textContent!.replace(/Tapped.*$/, "").replace(": ", ""));
+      cleanup();
+    }
+    expect([...lines]).toEqual(["Fix the gateYour tap went in."]);
+  });
   test("the line under a page names a thing by its mark, with Undo only on a whole one, and says nothing while shut of one that isn't whole", async () => {
     const tap = (over: Partial<Thing>): Kept => kept({ id: "x", at: Date.now(), state: "applied", heard: Date.now(), thing: thing({ k: "x".repeat(22), about: "Zebrawood", ...over }), sends: [{ m: "m", at: 1, t: "t" }] });
     for (const [shows, name] of [[undefined, "Something for the farm"], ["name", "Fix the gate"], ["all", "Fix the gate"]] as const) {
@@ -523,7 +636,7 @@ describe("on the pages", () => {
           expect([given(), screen.queryByTestId("tap-bar")]).toEqual(["", null]);
           continue;
         }
-        expect([lock, screen.getByTestId("tap-bar-line").textContent, given().match(/zebra/i)]).toEqual([lock, `${name}: Done.`, null]);
+        expect([lock, screen.getByTestId("tap-bar-line").textContent, given().match(/zebra/i)]).toEqual([lock, `${name}: ${lock === "shut" ? "Your tap went in." : "Done."}`, null]); // shut, and no longer on the list: what it was isn't said
         expect(screen.queryByTestId("tap-bar-undo")?.getAttribute("aria-label")).toBe(shows === "all" ? `Undo: ${name}` : undefined);
       }
       act(shut);

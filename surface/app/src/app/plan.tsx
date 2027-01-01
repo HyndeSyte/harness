@@ -13,9 +13,10 @@ import { Say } from "../components/Say";
 import { reloadPage } from "../components/Screen";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
-import { onDay, restLine, type One } from "../life";
+import { dangerLine, firstFew, hurtsIn, isAside, onDay, turnLine, type One } from "../life";
 import { useHealthNames, useLocked, useThings, type Things } from "../life-now";
 import { useLock } from "../lock";
+import { isShut } from "../sums";
 import { useLook } from "../look";
 import { LENGTHS, busyOf, comesBack, doubtOf, guesses, isFirm, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksHold, weeksSaid, type LastDay } from "../plan";
 import { useSheet } from "../sheet";
@@ -239,7 +240,8 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   const today = todayAt(live.body ?? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, now);
   const list = planned(things ?? []);
   const lasts = lastDays(list, today);
-  const some = lasts.slice(0, FEW);
+  const some = firstFew(lasts, FEW, (l) => dangerLine(l.t));
+  const later = lasts.filter((l) => !some.includes(l));
   const around = guesses(list, today);
   const more = lasts.length - some.length;
   const all = comesBack(list, today);
@@ -247,12 +249,12 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   const still = noDayBack(list, today);
   const [nBack, nStill] = words(all.length, still);
   const odd = misfits(list, held, today, now, dayHere, own);
-  const row = (key: string, t: One, line: string, under?: string | null) => <OpenRow key={key} name={t.t} line={line} under={under} onPress={() => goThing(t)} testID={key} />;
+  const row = (key: string, t: One, line: string, under?: string | null) => <OpenRow key={key} name={t.t} line={line} under={[dangerLine(t), under].filter(Boolean).join(". ")} onPress={() => goThing(t)} testID={key} />;
   // One that is locked is its name and its day. That it is locked is said once, under them all, with the button.
-  const who = (t: One) => (t.cut === "shut" ? null : [t.who === "me" ? "Yours" : t.who === "cain" ? "Cain has it" : `Waiting on ${t.whom ?? "someone else"}`, restLine(t)].filter(Boolean).join(". "));
+  const who = (t: One) => (t.cut === "shut" ? null : turnLine(t, today));
   const lastRow = (l: LastDay, i: number) =>
     row(`last-${i}`, l.t, onDay(l.day, today), l.choose ? `To decide by then${l.end ? `, and done by ${onDay(l.end, today)}` : ""}` : who(l.t));
-  const seen: One[] = [...odd.list.flatMap((m) => m.t ?? []), ...some.map((l) => l.t), ...(open.includes("later") ? lasts.slice(FEW).map((l) => l.t) : []), ...(open.includes("around") ? around : []), ...(open.includes("backs") ? backs : [])];
+  const seen: One[] = [...odd.list.flatMap((m) => m.t ?? []), ...some.map((l) => l.t), ...(open.includes("later") ? later.map((l) => l.t) : []), ...(open.includes("around") ? around : []), ...(open.includes("backs") ? backs : [])];
   const unknown = odd.unknown ? (
     <Say as="quiet" color={look.mute} style={styles.gap} testID="unknown">
       {odd.unknown === 1 ? "One of yours is due in the next seven days with no hours given, so whether it fits isn't known." : `${cap(odd.unknown)} of yours are due in the next seven days with no hours given, so whether they fit isn't known.`}
@@ -263,7 +265,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
       {odd.list.length ? (
         <View testID="odd">
           <Head>What doesn't fit</Head>
-          {odd.list.map((m, i) => (m.t ? row(`odd-${i}`, m.t, "", [m.line, restLine(m.t)].filter(Boolean).join(" ")) : <OpenRow key={i} name={m.name} under={m.line} onPress={() => openEvent(m.e!)} testID={`odd-${i}`} />))}
+          {odd.list.map((m, i) => (m.t ? row(`odd-${i}`, m.t, "", m.line) : <OpenRow key={i} name={m.name} under={m.line} onPress={() => openEvent(m.e!)} testID={`odd-${i}`} />))}
           {unknown}
         </View>
       ) : null}
@@ -274,26 +276,26 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
           {some.map(lastRow)}
           {lasts.length ? null : <Say color={look.mute}>None here.</Say>}
           {more ? (
-            <Fold id="later" name={`${cap(more)} more`} under={`Next is ${onDay(lasts[FEW].day, today)}`} open={open} flip={flip}>
-              {lasts.slice(FEW).map((l, i) => lastRow(l, i + FEW))}
+            <Fold id="later" name={`${cap(more)} more`} under={[hurtsIn(later.map((l) => l.t)), `Next is ${onDay(later[0].day, today)}`].filter(Boolean).join(". ")} open={open} flip={flip}>
+              {later.map((l, i) => lastRow(l, i + some.length))}
             </Fold>
           ) : null}
           {around.length ? (
-            <Fold id="around" name={`${cap(around.length)} guessed ${around.length === 1 ? "day" : "days"}`} under={`${around.length === 1 ? "Around" : "The first is around"} ${onDay(around[0].by!, today)}`} open={open} flip={flip}>
+            <Fold id="around" name={`${cap(around.length)} guessed ${around.length === 1 ? "day" : "days"}`} under={[hurtsIn(around), `${around.length === 1 ? "Around" : "The first is around"} ${onDay(around[0].by!, today)}`].filter(Boolean).join(". ")} open={open} flip={flip}>
               {around.map((t, i) => row(`guess-${i}`, t, `Around ${onDay(t.by!, today)}`, who(t)))}
             </Fold>
           ) : null}
           {odd.list.length ? null : unknown}
           <OpenRow name="Health and fitness" line="On its own page" onPress={() => router.push("/part/health")} testID="health" />
           {all.length ? (
-            <Fold id="backs" name={`${Cap(nBack)} set aside, ${all.length === 1 ? "back" : "first back"} ${onDay(all[0].back!, today)}`} open={open} flip={flip}>
-              {backs.map((t, i) => row(`back-${i}`, t, onDay(t.back!, today), restLine(t)))}
+            <Fold id="backs" name={`${Cap(nBack)} set aside, ${all.length === 1 ? "back" : "first back"} ${onDay(all[0].back!, today)}`} under={hurtsIn(all) ?? undefined} open={open} flip={flip}>
+              {backs.map((t, i) => row(`back-${i}`, t, onDay(t.back!, today), null))}
               {all.length > backs.length ? <OpenRow name={`${cap(all.length - backs.length)} more`} last onPress={() => router.push("/aside/all")} testID="back-more" /> : null}
             </Fold>
           ) : null}
-          {still ? <OpenRow name={`${Cap(nStill)} set aside with no date`} last onPress={() => router.push("/aside/all")} testID="aside" /> : null}
+          {still ? <OpenRow name={`${Cap(nStill)} set aside with no date`} under={hurtsIn(list.filter((t) => isAside(t, today) && !t.back))} last onPress={() => router.push("/aside/all")} testID="aside" /> : null}
           {all.length || still ? null : <Say color={look.mute}>Nothing here is set aside.</Say>}
-          <LockedRows n={new Set(seen.filter((t) => t.cut === "shut").map((t) => t.k)).size} />
+          <LockedRows n={new Set(seen.filter(isShut).map((t) => t.k)).size} />
         </>
       ) : live.state === "opening" ? null : (
         <Say as="quiet" color={look.mute} style={styles.gap} testID="no-list">

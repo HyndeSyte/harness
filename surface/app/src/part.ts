@@ -1,7 +1,7 @@
 // One part of his life as its own page says it, and what is set aside. Plain functions over the same rows Load draws from.
 import { CLOCK_WRONG, TOO_OLD, UNSHOWN, aged, cap, dayHere, daySpan, late, over, plusDays, readOf, stamp, weekday, type Entry } from "./calendar";
 import type { Calendar } from "./calendar-live";
-import { bindDay, byDay, hasBack, isAside, isOpen, nextDay, onDay, timeOf, TIMES, type Lane, type One, type TimeId } from "./life";
+import { bindDay, byDay, hasBack, isAside, isOpen, nextDay, onDay, pressing, timeOf, TIMES, type Lane, type One, type TimeId } from "./life";
 import type { AreaId } from "./look";
 import { NO_NAME, type Job } from "./sums";
 import { word, words } from "./time";
@@ -10,10 +10,13 @@ const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
 const Cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 export const isPart = (id: string | undefined, rows: readonly Lane[]) => rows.find((l) => l.a === id) ?? null;
 
-export function partHead(l: Lane): { finding: string; sub: string } {
+// joined: his things a question of Cain's stands for (needs-live.ts). They need him now, so Load never has them among what can wait.
+export function partHead(l: Lane, today: string, joined: readonly string[] = []): { finding: string; sub: string } {
   const n = l.his.length;
   const [waits, cain, aside] = words(l.waits.length, l.cain.length, l.aside.length);
+  const now = l.his.filter((t) => pressing(t, today) || joined.includes(t.k)).length; // as every page counts what needs him
   const parts = [
+    now && now < n ? `${Cap(word(now))} ${now === 1 ? "needs" : "need"} you now.` : null,
     l.waits.length ? `${Cap(waits)} ${l.waits.length === 1 ? "waits" : "wait"} on someone.` : null,
     l.cain.length ? `Cain is moving ${cain}.` : null,
     l.aside.length ? `${Cap(aside)} set aside.` : null,

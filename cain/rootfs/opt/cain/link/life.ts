@@ -256,12 +256,14 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   // Said once for each set of them.
   private leftOut(left: string[], odd: string[]): void {
     const few = (l: string[], how: string) => (l.length ? `${l.length} ${how}: ${l.slice(0, 5).join("; ")}${l.length > 5 ? "; and more" : ""}` : "");
-    const gone = few(left, "left out"), two = few(odd, "at odds with its own step"), what = [gone, two].filter(Boolean).join(". ");
+    const gone = few(left, "left out"), rows = odd.filter((o) => o.includes("]: row: ")), two = few(odd.filter((o) => !rows.includes(o)), "at odds with its own step");
+    const same = few(rows, "on a row another has"), what = [gone, two, same].filter(Boolean).join(". ");
     if (what === this.told) return;
     this.told = what;
     if (!what) return;
     this.log(what);
     this.d.tell?.([gone && `His site shows his open things without some parts that ${LIFE_FILE} in the record has wrong (${gone}).`,
-      two && `Whose move it is goes by the step that is on, and ${LIFE_FILE} in the record says otherwise on the thing itself (${two}).`, RIGHT].filter(Boolean).join(" "));
+      two && `Whose move it is goes by the step that is on, and ${LIFE_FILE} in the record says otherwise on the thing itself (${two}).`,
+      same && `Two things in ${LIFE_FILE} in the record say they are one row of the board, and the first one open stands for it (${same}).`, RIGHT].filter(Boolean).join(" "));
   }
 }

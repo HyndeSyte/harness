@@ -178,7 +178,7 @@ test("a long list is three rows and one that says how many more, and each fold o
   expect(text("fold-around")).toBe("Two guessed daysThe first is around January 15Show");
   tap("fold-around");
   expect(seen()).toBe(9);
-  expect(text("guess-0")).toBe("Row 22YoursAround January 15");
+  expect(text("guess-0")).toBe("Row 22Your moveAround January 15");
   expect(text("fold-backs")).toBe("Six set aside, first back SaturdayShow");
   tap("fold-backs");
   expect(seen()).toBe(14);
@@ -202,8 +202,8 @@ test("a locked row is its name and its day, and one block under them counts the 
   const life = makeLife(mockAt);
   const made = (i: number, over: Partial<Thing>): Thing => ({ k: `row-${i}`, t: `Row ${i}`, a: "farm", who: "me", when: "week", by: `2027-01-${20 + i}`, ...over });
   const health = made(9, { a: "health", by: "2027-01-19" });
-  show({}, { body: { ...life, things: [made(0, { shows: "all" }), made(1, { shows: "name" }), made(2, {}), made(3, {}), made(4, { shows: "name", by: undefined, when: "parked", back: "2027-01-25" }), health].map((t) => hidden(t)) } });
-  expect(text("last-0")).toMatch(/^Row 0Yours/);
+  show({}, { body: { ...life, things: [made(0, { shows: "all" }), made(1, { shows: "name", next: "Call" }), made(2, {}), made(3, {}), made(4, { shows: "name", next: "Call", by: undefined, when: "parked", back: "2027-01-25" }), health].map((t) => hidden(t)) } });
+  expect(text("last-0")).toMatch(/^Row 0Your move/);
   expect(text("last-1")).toMatch(/^Row 1January 21$/);
   expect(text("last-2")).toMatch(/^Something for the farmJanuary 22$/);
   expect(text("locked-rows")).toMatch(/^Two of these are locked/);
@@ -223,6 +223,7 @@ test("a locked row is its name and its day, and one block under them counts the 
   tap("fold-backs");
   const farm = "Something for the farm";
   expect(["last-0", "last-1", "guess-0", "back-0"].map(text)).toEqual([`${farm}January 18`, `${farm}January 26`, `${farm}Around January 27`, `${farm}January 28`]);
+  // The first has two days, and stands on one row with the one that binds, as any other does.
   expect(text("locked-rows")).toMatch(/^Four of these/);
 });
 test("what is due this week with no hours is said with the folds shut, and so is a calendar that wasn't read", () => {
@@ -336,4 +337,15 @@ test("rows pressed one right after another all open", async () => {
   await new Promise((done) => setTimeout(done, 50));
   env.IS_REACT_ACT_ENVIRONMENT = true;
   expect(["times", "said", "later", "backs"].filter((id) => !screen.queryByTestId(id))).toEqual([]);
+});
+
+test("a last day on something that could hurt someone is shown whatever its place, and a shut row says what it holds", () => {
+  const life = makeLife(mockAt);
+  const made = (k: string, over: Partial<Thing>): Thing => ({ ...life.things[0], k, t: `Made up ${k}`, a: "farm", choice: undefined, who: "me", whom: undefined, by: undefined, guess: undefined, back: undefined, danger: undefined, ...over });
+  const things = [1, 2, 3, 4, 5].map((n) => made(`d${n}`, { by: `2027-03-0${n}` }));
+  show({}, { body: { ...life, things: [...things, made("d6", { by: "2027-03-09", danger: true }), made("g1", { by: "2027-04-09", guess: true, danger: true }), made("b1", { back: "2027-05-01", danger: true })] } });
+  expect(text("last-3")).toContain("Made up d6");
+  expect(text("last-3")).toContain("Someone could get hurt");
+  expect(text("fold-around")).toMatch(/Someone could get hurt\. Around/); // a guessed day has its own fold
+  expect(text("fold-backs")).toContain("Someone could get hurt");
 });

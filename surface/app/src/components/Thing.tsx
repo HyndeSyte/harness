@@ -21,6 +21,7 @@ import { LockedBlock, LockedSums } from "./Lock";
 import { OpenRow } from "./Page";
 import { Steps } from "./Track";
 import { Say, SHEET_TITLE_ID } from "./Say";
+import { Where } from "./Where";
 
 export function ThingSheet({ k }: { k: string }) {
   const look = useLook();
@@ -57,7 +58,7 @@ export function ThingSheet({ k }: { k: string }) {
   const move = steps && turnOf(t, today) === "his" && (on || !(t.mine ?? t.next)) ? turnLine(t, today) : line;
   // Said in sight where he would ask it: of a thing with steps, and of one that waits on someone else.
   const moved = !isBlind(t) && !t.end && (steps || t.who === "wait") ? movedLine(t, today) : null;
-  const known = facts(t, today, move).filter(([label, text]) => !inSteps(text) && (label !== "Next step" || !step) && (label !== "Your part" || !saysSame(text, t.next)) && (label !== "Last moved" || !moved));
+  const known = facts(t, today, move).filter(([label, text]) => !inSteps(text) && (!label.endsWith("ext step") || !step) && (label !== "Your part" || !saysSame(text, t.next)) && (label !== "Last moved" || !moved));
   const behind = isBlind(t) ? [] : known.filter(([label]) => !isUp(label));
   const choose = t.choice && !t.end && path !== `/decide/${k}` ? t.choice.q : null;
   const fact = ([label, text]: [string, string]) => (
@@ -84,6 +85,7 @@ export function ThingSheet({ k }: { k: string }) {
           {move}
         </Say>
       )}
+      <Where t={t} />
       {moved ? <Say color={look.mute}>{moved}</Say> : null}
       {(t.end ? [] : dayLines(t, today)).map((l) => <Say key={l}>{l}</Say>)}
       {t.about ? <Say style={styles.gap}>{t.about}</Say> : null}
@@ -107,8 +109,7 @@ export function ThingSheet({ k }: { k: string }) {
           under="See the options side by side"
           last
           onPress={() => {
-            close();
-            router.push(`/decide/${k}`);
+            close(() => router.push(`/decide/${k}`));
           }}
           testID="thing-choose"
         />
@@ -118,8 +119,7 @@ export function ThingSheet({ k }: { k: string }) {
           name={`All of ${AREA_NAMES[t.a]}`}
           last
           onPress={() => {
-            close();
-            router.push(whole);
+            close(() => router.push(whole));
           }}
           testID="thing-part"
         />

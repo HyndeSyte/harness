@@ -14,11 +14,12 @@ import { Head, OpenRow, Page, useContent } from "../../components/Page";
 import { Say } from "../../components/Say";
 import { useNow } from "../../data";
 import { useGoThing } from "../../go";
-import { AREA_NAMES, dutiesLine, lanes, thingLine, type Lane, type One } from "../../life";
+import { AREA_NAMES, dangerLine, dutiesLine, firstFew, hurtsIn, lanes, thingLine, type Lane, type One } from "../../life";
 import { useHealthNames, useThings } from "../../life-now";
 import { isLocked, useLock } from "../../lock";
 import { useLook } from "../../look";
 import { topOf } from "../../money";
+import { useNeeds } from "../../needs-live";
 import { costLine, moneyOf, type Job, type Money } from "../../sums";
 import { told as masked } from "../plan";
 import { asideOf, PART_NOTE, columns, columnsSpoken, comingNote, comingUp, isPart, partHead } from "../../part";
@@ -30,6 +31,7 @@ export default function Part() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const now = useNow();
   const { live, things } = useThings(true);
+  const { joined } = useNeeds();
   const lock = useLock();
   const unread = useAnswering().phase === "loading";
   const look = useLook();
@@ -37,7 +39,7 @@ export default function Part() {
     const day = todayAt(live.body ?? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, now);
     const moves = live.body?.moves;
     const lane = live.body && things ? isPart(id, lanes(things, live.body.duties, day)) : null;
-    const medical = lane && partHead(lane);
+    const medical = lane && partHead(lane, day, joined);
     return (
       <Page finding={AREA_NAMES.health} sub={moveSub(moves, day)} act={<MoveButtons band />} testID="part">
         {/* What is wrong with the list is wrong with his workouts too, locked or open. */}
@@ -69,7 +71,7 @@ export default function Part() {
   const today = todayAt(live.body, now);
   const lane = isPart(id, lanes(things, live.body.duties, today));
   if (!lane) return <Page finding="There is no part by that name" testID="part">{null}</Page>;
-  const head = partHead(lane), money = id === "money" && live.body.money;
+  const head = partHead(lane, today, joined), money = id === "money" && live.body.money;
   return (
     <Page finding={money ? topOf(money, today).title : head.finding} sub={money ? null : head.sub} testID="part">
       <OldList live={live} body={live.body} now={now} />
@@ -97,7 +99,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
   const told = new Set(money ? [...money.choose, ...money.dated, ...money.costs] : []);
   const [his, waits, cain] = [lane.his, lane.waits, lane.cain].map((l) => l.filter((t) => !told.has(t)));
   const [next, rest] = money ? [undefined, his] : [his[0], his.slice(1)];
-  const some = all || rest.length <= FEW + 1 ? rest : rest.slice(0, FEW);
+  const some = all || rest.length <= FEW + 1 ? rest : firstFew(rest, FEW, dangerLine);
   // What the page shows by now, so that none of it is said again.
   const seen = new Set([...told, ...(next ? [next] : []), ...some, ...waits, ...(shown.includes("cain") ? cain : [])]);
   const rows = (list: readonly One[], more = false) => list.map((t, i) => <Row key={t.k} t={t} today={today} onThing={goThing} last={!more && i === list.length - 1} />);
@@ -114,7 +116,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
   const note = PART_NOTE[lane.a];
   const open = lane.his.length + lane.cain.length + lane.waits.length;
   const kept: ReactNode[] = [
-    lane.aside.length ? <OpenRow key="aside" name={`Set aside: ${lane.aside.length}`} under={asideOf([lane], lane.a, today).look} last onPress={() => router.push(`/aside/${lane.a}`)} testID="aside" /> : null,
+    lane.aside.length ? <OpenRow key="aside" name={`Set aside: ${lane.aside.length}`} under={[hurtsIn(lane.aside), asideOf([lane], lane.a, today).look].filter(Boolean).join(". ")} last onPress={() => router.push(`/aside/${lane.a}`)} testID="aside" /> : null,
     lane.ended.length ? fold("ended", `Done or let go: ${lane.ended.length}`, rows(lane.ended)) : null,
   ].filter(Boolean);
   const priced = (name: string, list: readonly One[], id: string, dot = false) =>
@@ -150,7 +152,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
           {rows(waits)}
         </View>
       ) : null}
-      {cain.length ? <View style={styles.gap}>{fold("cain", !money ? `Cain is moving ${cain.length}` : cain.length < lane.cain.length ? "The rest of what Cain is moving" : "What Cain is moving", rows(cain))}</View> : null}
+      {cain.length ? <View style={styles.gap}>{fold("cain", !money ? `Cain is moving ${cain.length}` : cain.length < lane.cain.length ? "The rest of what Cain is moving" : "What Cain is moving", rows(cain), hurtsIn(cain))}</View> : null}
       {money ? priced("What else has a cost", money.costs, "costs", true) : null}
       {/* His money has a list of its own called Coming, further ahead: this one says it is beside it. */}
       <Soon name={money ? "Also in the next two weeks" : "The next two weeks"} note={lane.a === "family" ? comingNote(calendar, now) : null} list={comingUp({ lane, all: days ? entries(days) : [], named: new Map(days && masked(days, names).events.map((e) => [e.k, e.t])), told: seen, today, now })} testID={money ? "soon" : "coming"} />

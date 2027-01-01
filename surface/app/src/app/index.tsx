@@ -3,9 +3,7 @@ import { useState } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { useAloud } from "../aloud";
 import { useAnswering } from "../answering";
-import { asksLine, inDiscord } from "../asks";
-import { cap, directions, homeRow, longDay, over, stale, times, todayAt, whole } from "../calendar";
-import { useCalendar } from "../calendar-live";
+import { cap, directions, homeRow, longDay, over, times, todayAt, whole } from "../calendar";
 import { ActRow, TapsRow } from "../components/Acts";
 import { AlertNotes, useSaw } from "../components/Alerts";
 import { AnswerBlock, settable } from "../components/Answer";
@@ -16,70 +14,38 @@ import { Button, Head, OpenRow, Page, useContent } from "../components/Page";
 import { Say } from "../components/Say";
 import { reloadPage } from "../components/Screen";
 import { DayStrip } from "../components/Strip";
-import { useBoard } from "../data";
-import { useGoThing } from "../go";
-import { FIRST, counted, goodFor, moreLine, needs, restful, dueLine, needLine, type Need, type Waiting } from "../life";
-import { useThings } from "../life-now";
-import { useLock } from "../lock";
+import { useGoNeed, useGoThing } from "../go";
+import { firstNeeds, goodFor, moreLine, restful, dueLine, needLine, type Need } from "../life";
+import { isShut, risks } from "../sums";
 import { useLook } from "../look";
-import { askId, liveAsks, moreAsks, needsYou, shareLine } from "../model";
+import { askId, shareLine } from "../model";
+import { LOCKED, useNeeds } from "../needs-live";
 import { word } from "../time";
-import { useOwed } from "../owed-live";
 import { useSheet } from "../sheet";
-import { needsHead, skyOf, spoken, troubleOf, uncheckedLine } from "../today";
+import { needsHead, skyOf, spoken, troubleOf } from "../today";
 
-const LOCKED = "locked"; // no question's id: those are all digits or an item's own
 // Today: when to leave and for what, his day as a strip, and what needs him. Each part stands without the others: with no
 // calendar it opens on what needs him, and with no list it still says when to leave. What it says can be read aloud, so what
 // is locked stays so here, lock open or not.
 export default function Today() {
   const look = useLook();
   const router = useRouter();
-  const state = useBoard();
-  const calendar = useCalendar();
+  const { state, calendar, live, things, unlocked, today, rows, plain, more, old, todo, joined, locked, afar, listed, count, unchecked, known } = useNeeds();
   const answering = useAnswering();
-  const owed = useOwed();
-  const { live, things } = useThings();
   const { openEvent } = useSheet();
-  const unlocked = useLock() === "open";
   const { start } = useDoor();
   const goThing = useGoThing();
+  const goNeed = useGoNeed(things);
   const { two } = useContent();
   const aloud = useAloud();
   const [all, setAll] = useState(false);
   const { board, now } = state;
   const days = calendar.days;
-  const today = todayAt(days ?? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, now);
-
-  // What waits on him, from everywhere it can. His own list, when this device has it, is what the older list was.
-  const rows = board ? liveAsks(board) : [];
-  const plain = unlocked ? rows : [];
-  const more = board ? moreAsks(board) : 0; // these are only in Discord
-  const old = board && !things ? needsYou(board) : []; // these can't be read here, open or not
-  const older = old.length;
-  const todo = old.filter((i) => !board?.asks?.[i.id]).length; // no question of Cain's
-  const locked = (unlocked ? 0 : rows.length + more) + older;
-  const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text }));
-  // Those that can't be read here are one line, which leads to where they can.
-  const afar = !unlocked && more > 0 && more === locked; // all of them are only in Discord, so opening the lock shows none. Open, those have their own row
-  if (locked) asks.push({ id: LOCKED, title: asksLine(locked), line: afar ? inDiscord(more, locked) : null, bare: true, many: locked });
-  // Mail he may have answered since is not said to need him.
-  const mail = owed.body && !stale(owed.body, now) ? owed.body : null;
-  const listed = needs({ things: things ?? [], asks, mail, today });
-  const count = counted(listed) + (unlocked ? more : 0);
   // With a thing to do among those it says where they open, and how many only when the heading above has more.
   const where = `${locked < count ? `${cap(word(locked))} to open` : `Open ${locked > 1 ? "them" : "it"}`} on Needs you`;
   const list = todo ? listed.map((n) => (n.ref === LOCKED ? { ...n, title: where } : n)) : listed;
-  // What could hold something for him and wasn't looked at, or is more than a day old. A part this site doesn't have is none, and
-  // so is his mail while no list of it ever came and nothing went wrong: that isn't turned on.
-  const missed = [
-    (!board || (state.condition !== "ready" && state.condition !== "stale") || stale({ made: board.madeAt }, now)) && "Cain's questions",
-    live && live.state !== "off" && (!live.body || stale(live.body, now)) && "your list",
-    owed.state !== "off" && !owed.never && !mail && "your mail",
-  ].filter((m): m is string => !!m);
-  const unchecked = uncheckedLine(missed);
-  const known = !!board || !!things;
-  const shown = all ? list : list.slice(0, FIRST);
+  const few = firstNeeds(list);
+  const shown = all ? list : few;
   const seen = new Set(shown.map((n) => n.ref));
   useSaw(plain.map(askId).filter((id) => seen.has(id)));
 
@@ -90,19 +56,16 @@ export default function Today() {
   const again = () => void Promise.all([state.refresh(), calendar.refresh()]).catch(() => undefined);
   const waiting = state.condition === "loading" && !board;
 
-  const isShut = (n: Need) => n.from === "private" || n.ref === LOCKED || (n.from === "thing" && !!things?.find((x) => x.k === n.ref)?.cut);
-  const open = (n: Need): (() => void) | undefined => {
-    if (n.from === "mail") return () => router.push("/owed");
-    if (n.from === "private") return () => router.push(`/part/${n.ref}`);
-    if (n.ref === LOCKED)
-      return () => {
-        router.push("/needs-you");
-        if (!afar) start();
-      };
-    const t = n.from === "thing" ? things?.find((x) => x.k === n.ref) : undefined;
-    return t && (() => goThing(t));
-  };
-  const rest = list.slice(FIRST);
+  const shutHere = (n: Need) => n.from === "private" || n.ref === LOCKED || (n.from === "thing" && !!things?.some((x) => x.k === n.ref && isShut(x)));
+  const open = (n: Need): (() => void) | undefined =>
+    n.ref !== LOCKED
+      ? goNeed(n)
+      : () => {
+          router.push("/needs-you");
+          if (!afar) start();
+        };
+  const rest = list.filter((n) => !few.includes(n));
+  const risky = things ? risks(things, shown, today) : [];
   const good = sky.empty && things ? goodFor(things, list, today) : [];
   const left = sky.day ? sky.day.list.filter((e) => !over(e, now) && !whole(e, sky.day!)) : [];
 
@@ -114,13 +77,18 @@ export default function Today() {
           {unchecked}
         </Say>
       ) : null}
-      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow locked={!!locked} /> : null}
+      {/* The older list is read on Needs you, so a device set up here would open none of it. */}
+      {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow locked={locked > old.length} /> : null}
       {shown.map((n, i) => (
         <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} thing={n.from === "thing" ? things?.find((t) => t.k === n.ref) : undefined} today={today} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
+      {risky.length ? <Head testID="risks">Someone could get hurt</Head> : null}
+      {risky.map((r, i) => (
+        <OpenRow key={r.t?.k ?? "health"} name={r.title} under={r.line} last={i === risky.length - 1} onPress={() => (r.t ? goThing(r.t) : router.push("/part/health"))} testID={`risk-${r.t?.k ?? "health"}`} />
+      ))}
       {/* What is only in Discord or on the older list can't be read here, open or not: a row of nothing else is none that opens. */}
-      {unlocked ? null : <LockedRows n={shown.filter((n) => isShut(n) && (n.ref !== LOCKED || rows.length)).length} />}
+      {unlocked ? null : <LockedRows n={shown.filter((n) => shutHere(n) && (n.ref !== LOCKED || rows.length)).length + risky.filter((r) => r.shut).length} />}
       {unlocked && more && board?.dmLink ? <OpenRow name={shareLine(more, count)} last onPress={() => void Linking.openURL(board.dmLink!).catch(() => undefined)} testID="more-discord" /> : null}
       {waiting ? (
         <Say color={look.mute} style={styles.gap} testID="waiting">
@@ -141,7 +109,7 @@ export default function Today() {
           ))}
         </>
       ) : null}
-      {things && !unchecked && restful(list, today) ? (
+      {things && !unchecked && !risky.length && restful(list, today) ? (
         <Say color={look.mute} style={styles.gap} testID="rest">
           {good.length ? "Or nothing. Nothing is late if you rest." : "Nothing is late if you rest."}
         </Say>
@@ -168,7 +136,7 @@ export default function Today() {
   // Whose day his workouts are on is the list's own to say, as on their page, with a calendar here or none.
   const moveDay = live?.body ? todayAt(live.body, now) : today;
   const move = <MoveRow moves={live?.body?.moves} days={days} today={moveDay} now={now} onPress={() => router.push("/part/health")} />;
-  const words = () => spoken(sky, list, FIRST, known, note?.text ?? null, known ? unchecked : null, count, unlocked ? more : 0);
+  const words = () => spoken(sky, list, few.length, known, note?.text ?? null, known ? unchecked : null, count, unlocked ? more : 0);
   const side = day || free || rowShown(live?.body?.moves, moveDay);
 
   return (

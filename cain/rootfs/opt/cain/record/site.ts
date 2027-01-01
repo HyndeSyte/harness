@@ -15,11 +15,11 @@
 //   - What Cain is told names the item and the tap, never the thing's words. Words of his part (`mine`) that a step or a
 //     choice cleared and no field still says are never lost in silence: he hears it, and where the record has them.
 import { momentOf } from "../surface/shared/calendar.ts";
-import { ACT_WHY, ACT_WITH, ACTS, type Act, actSet, STEP_NEXT } from "../surface/shared/act.ts";
+import { ACT_WHY, ACT_WITH, ACTS, type Act, actSet, dayGoes, STEP_NEXT } from "../surface/shared/act.ts";
 import { canonical } from "../surface/shared/canonical.ts";
 import { cleanLife, LIFE_V, type Life } from "../surface/shared/life.ts";
 import { dayAt } from "../surface/shared/sealed.ts";
-import { closeRow, inDone, openAnyCase, putBack, shortDate, type Commitments, type Holds, type Outcome } from "./core.ts";
+import { closeRow, headOf, inDone, openAnyCase, putBack, shortDate, type Commitments, type Holds, type Outcome } from "./core.ts";
 import { sameWords, SHOWS_OF, stamped, unstale } from "./marks.ts";
 import { laterRows, type readLife, thingHash, type ThingOp } from "./things.ts";
 
@@ -34,8 +34,8 @@ const ITEM_THING = /^P\d+$/;                            // one put off (L) or wi
 type Fields = Record<string, unknown>;
 const unmarked = (t: Fields) => thingHash(stamped({ ...t, shows: undefined }));   // its hash but for its mark
 type List = NonNullable<ReturnType<typeof readLife>["list"]>;
-// The row a tap moved, as its line stood, and the Done row that tap wrote.
-export type RowWas = { list: "open" | "later"; line: string; done?: string };
+// The row a tap moved, as its line stood under which columns (head), and the Done row that tap wrote.
+export type RowWas = { list: "open" | "later"; line: string; head: string; done?: string };
 // For taking a tap back: the thing's hash as it now stands (unmarked), each field the tap changed as it was (null: not there), and that row.
 export type Tapped = { now: string; was: Fields; row?: RowWas };
 export type SiteOp = Pick<Act, "act" | "at" | "day" | "pick"> & { op: "thing"; item: string; base: string; undoes?: string };   // undoes: the request of the tap it takes back
@@ -48,7 +48,7 @@ export function siteProblem(j: any): string | null {
   const o = j.ops?.[0], act = ACTS.find((a) => a === o?.act), more = act && ACT_WITH[act];
   if (j.kind !== "change" || !Array.isArray(j.ops) || j.ops.length !== 1 || o?.op !== "thing") return "site may send one thing op and nothing else";
   if (!act || j.summary !== siteSummary(act)) return "site names the tap, and says no more";   // the summary is logged
-  const odd = Object.keys(j).find((k) => !SENT.includes(k)) ?? Object.keys(o).find((k) => !ASKED.includes(k) && k !== more?.[0]);
+  const odd = Object.keys(j).find((k) => !SENT.includes(k)) ?? Object.keys(o).find((k) => !ASKED.includes(k) && k !== more?.[0] && !(k === "day" && dayGoes(o)));
   if (odd !== undefined) return `site can't send ${/^[A-Za-z]{1,20}$/.test(odd) ? odd : "that"}`;
   if (typeof o.base !== "string" || !/^[0-9a-f]{40}$/.test(o.base)) return "site changes one thing, at its base";
   if (typeof o.at !== "string" || new Date(Date.parse(o.at) || 0).toISOString() !== o.at) return "site gives the tap's time";
@@ -106,7 +106,8 @@ export function siteRows(o: SiteOp, set: Fields, req: string, first: Outcome | u
   const words = (v: unknown) => String(v ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const part = was.mine !== undefined && (o.act === "pick" || words(was.mine) !== words(was.next)) ? ` His own part (mine) was there too and was cleared; ${at}.` : "";
   if (o.act === "pick" && o.pick === "none") return { tell: `Dane wants none of the choices for ${id} on his site.${held} Its question stays open: find him others, or ask him what is missing.` };
-  if (o.act === "pick") return { tell: `Dane chose an answer for ${id} on his site.${held} Its next step in state/life.json is his choice: start on it.${part}` };
+  // What he is told is what his page said: whose it is now, and that a day came with it.
+  if (o.act === "pick") return { tell: `Dane chose an answer for ${id} on his site.${held} Its next step in state/life.json is his choice${o.day ? ", for the day he named (by)" : ""}: ${set.who === "me" ? "his own to do, so leave it with him" : "start on it"}.${part}` };
   if (o.act === "step") {
     const said = `Dane did the step of ${id} with a tap on his site`;
     const did = set.next !== STEP_NEXT ? "What he did is in its next step in state/life.json"
@@ -116,14 +117,14 @@ export function siteRows(o: SiteOp, set: Fields, req: string, first: Outcome | u
   }
   if (o.act === "done" || o.act === "gone") {
     // One put off: its line leaves state/later.md with the thing's end (core.ts).
-    if (!open.length) return off ? { row: { list: "later", line: later!.split("\n")[off.line].replace(/\r$/, "") } } : {};
+    if (!open.length) return off ? { row: { list: "later", line: later!.split("\n")[off.line].replace(/\r$/, ""), head: headOf(later!, "later") } } : {};
     const said = `Dane ended ${id} on his site (${o.act})`;
     if (h) return holder(said, "Its row is still open because you hold it: stop, and close it.", "Its row stays open until they close it. ");
     const why = !store ? "its commitments can't be read" : store.list.some((c) => c.item === id && c.state === "outstanding") ? "it still holds a commitment" : "";
     const evidence = `${TAP_EVIDENCE}${when(o.at, tz)}`, e = why ? null : closeRow(pending!, id, evidence, shortDate(now, tz));
     if (!e || !("text" in e)) return { tell: `${said}, but its row is still open: ${why || "the keeper couldn't close it"}. Settle that and close it.` };
     const done = e.text.split("\n").find((l) => l.startsWith(`| ${id} `) && l.includes(evidence));   // newest first
-    return { pending: e.text, row: { list: "open", line: open[0], ...(done ? { done: done.replace(/\r$/, "") } : {}) } };
+    return { pending: e.text, row: { list: "open", line: open[0], head: headOf(pending!, "open"), ...(done ? { done: done.replace(/\r$/, "") } : {}) } };
   }
   if (o.act === "undo") {
     const { was: had, row } = first!.tapped!;

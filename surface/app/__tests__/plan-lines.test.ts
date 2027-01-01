@@ -258,8 +258,8 @@ describe("the days that matter", () => {
     const list = [thing("Late", { by: "2027-01-02" }), thing("Hay", { by: "2027-01-12", choice }), thing("Guess", { by: "2027-01-10", guess: true }), thing("Over", { by: "2027-01-10", end: "done" })];
     expect(lastDays(list, today).map((l) => [l.t.t, l.day, l.choose])).toEqual([["Hay", "2027-01-09", true]]);
     expect(lastDays(list, today)[0].end).toBe("2027-01-12"); // one thing, one row, both its days
-    // One that came here locked has the day that binds, and no word that it is one to choose by.
-    expect(lastDays(list.map((t) => hidden(t)), today).map((l) => [l.t.t, l.day, l.choose])).toEqual([["Something for the farm", "2027-01-09", false]]);
+    // One that is locked has one day, the next it has, and nothing says that it is a choice's.
+    expect(lastDays(list.map((t) => hidden(t, "shut", today)), today).map((l) => [l.t.t, l.day, l.choose])).toEqual([["Something for the farm", "2027-01-09", false]]);
     // The weeks still mark every day there is.
     expect(weeksAhead(cal(), [], [], list, now)[0].each.filter((d) => d.last).map((d) => d.day)).toEqual(["2027-01-09", "2027-01-12"]);
     expect(guesses(list, today).map((t) => t.t)).toEqual(["Guess"]);
@@ -292,8 +292,9 @@ test("a choice's last safe day counts as the last day here too, gone by or befor
   const of = (safe: string) => ({ q: "Which?", opts: [{ t: "One" }, { t: "Two" }], safe });
   const list = [thing("Gone", { choice: of("2027-01-05"), by: "2027-01-20" }), thing("Bare", { choice: of("2027-01-06") }), thing("Off", { choice: of("2027-01-10"), back: "2027-01-15" }), thing("After", { choice: of("2027-01-14"), by: "2027-01-12" })];
   const lines = (l: Parameters<typeof misfits>[0]) => misfits(l, [], today, now, () => "").list.map((m) => m.line);
-  expect(lines(list)).toEqual(["The last safe day was Tuesday. Due January 20.", "The last safe day was Wednesday.", "Decide by Sunday, but it only comes back January 15."]);
-  expect(lines(list.map((t) => hidden(t)))).toEqual(["Was Tuesday.", "Was Wednesday.", "Sunday, but it only comes back January 15."]);
+  expect(lines(list)).toEqual(["Your answer was due Tuesday. Due January 20.", "Your answer was due Wednesday.", "Decide by Sunday, but it only comes back January 15."]);
+  // Locked, the first has only its day still to come.
+  expect(lines(list.map((t) => hidden(t, "shut", today)))).toEqual(["Was due Wednesday.", "By Sunday, but it only comes back January 15."]);
   // A day to choose by that is after the thing's own last day binds nothing, until that one has gone by.
   const ahead = thing("Ahead", { choice: of("2027-01-14"), by: "2027-01-05" });
   expect(lastDays([...list, ahead], today).map((l) => [l.t.t, l.day, l.choose])).toEqual([["Off", "2027-01-10", true], ["After", "2027-01-12", false], ["Ahead", "2027-01-14", true], ["Gone", "2027-01-20", false]]);

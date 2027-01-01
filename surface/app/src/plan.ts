@@ -6,7 +6,7 @@
 import type { DaysAhead } from "../../shared/calendar";
 import type { Duty, Life } from "../../shared/life";
 import { UNSHOWN, boundsOf, clockAt, daySpan, dayOf, isSkipped, late, plusDays, todayAt, weekday, whole, type Day, type Entry } from "./calendar";
-import { bindDay, bindLine, isAside, isOpen, nextDay, onDay, type One } from "./life";
+import { bindDay, bindLine, holder, isAside, isOpen, nextDay, onDay, type One } from "./life";
 import type { Job } from "./sums";
 import { clock, word } from "./time";
 
@@ -348,13 +348,12 @@ export interface LastDay {
 // What this page may speak of. Health is never in it, locked or open: how much there is of it, and when, is on its own page only.
 export const planned = (things: readonly One[]) => things.filter((t) => t.a !== "health");
 // Real last days still to come, whoever has the thing, the soonest first: one row each, by its nearest. A guess never stands
-// among them, and a choice due the day the thing is due is that day. A locked one has its one day, and not what it is for.
+// among them, and a choice due the day the thing is due is that day. A locked one has one day, and nothing says what it is for.
 export function lastDays(things: readonly One[], today: string): LastDay[] {
   return things
     .filter(isOpen)
     .flatMap((t) => {
       const [by, day] = [(!t.guess && t.by) || null, nextDay(t, today)];
-      if (t.cut === "shut") return day && day >= today ? [{ t, day, choose: false, end: null }] : [];
       return day && day >= today ? [{ t, day, choose: day !== by, end: by && by > day ? by : null }] : [];
     })
     .sort((a, b) => a.day.localeCompare(b.day) || a.t.t.localeCompare(b.t.t));
@@ -362,9 +361,9 @@ export function lastDays(things: readonly One[], today: string): LastDay[] {
 // Every firm day there is, a thing with two of them twice: for the weeks, where each day counts.
 const firmDays = (things: readonly One[], today: string): LastDay[] => lastDays(things, today).flatMap((l) => (l.end ? [l, { ...l, day: l.end, choose: false }] : [l]));
 // His, with no hours given. Of a locked one that isn't known here.
-const noHours = (t: One) => t.who === "me" && !t.time && t.cut !== "shut";
+const noHours = (t: One) => holder(t) === "me" && !t.time && t.cut !== "shut";
 // Guessed days still to come, apart from those. One with a firm day to choose by is among the firm ones, and only there.
-export const guesses = (things: readonly One[], today: string) => things.filter((t) => isOpen(t) && t.by && t.guess && t.by >= today && !(t.cut === "shut" ? bindDay(t) : (nextDay(t, today) ?? "") >= today)).sort((a, b) => a.by!.localeCompare(b.by!));
+export const guesses = (things: readonly One[], today: string) => things.filter((t) => isOpen(t) && t.by && t.guess && t.by >= today && !((nextDay(t, today) ?? "") >= today)).sort((a, b) => a.by!.localeCompare(b.by!));
 export const comesBack = (things: readonly One[], today: string) => things.filter((t) => isOpen(t) && t.back && isAside(t, today)).sort((a, b) => a.back!.localeCompare(b.back!));
 export const noDayBack = (things: readonly One[], today: string) => things.filter((t) => isOpen(t) && isAside(t, today) && !t.back).length;
 
@@ -378,7 +377,7 @@ export interface Misfit {
 }
 export function misfits(things: readonly One[], busy: readonly Busy[], today: string, now: Date, dayOfTime: (ms: number) => string, titles: ReadonlyMap<string, string> = new Map()): { list: Misfit[]; unknown: number } {
   const open = things.filter(isOpen);
-  const late = open.filter((t) => t.who === "me" && (bindDay(t) ?? today) < today).map((t) => ({ name: t.t, line: `${bindLine(t, today)!.replace(/\.$/, "")}.`, t, e: null }));
+  const late = open.filter((t) => holder(t) === "me" && (bindDay(t) ?? today) < today).map((t) => ({ name: t.t, line: `${bindLine(t, today)!.replace(/\.$/, "")}.`, t, e: null }));
   const after = open.filter((t) => t.back && t.back > today && (bindDay(t) ?? "") >= today && t.back > bindDay(t)!).map((t) => ({ name: t.t, line: `${bindLine(t, today)}, but it only comes back ${onDay(t.back!, today)}.`, t, e: null }));
   const own = busy.filter((b): b is Busy & { e: Entry } => !!b.e && !b.work && b.to > now.getTime());
   const twice: Misfit[] = [];

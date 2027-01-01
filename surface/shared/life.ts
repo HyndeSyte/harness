@@ -41,6 +41,8 @@ export const ENDS = ["done", "gone"] as const; // finished, or let go; kept a wh
 export const SHOWS = ["all", "name"] as const;
 
 export interface Option {
+  day?: true; // it is done on a day he names as he picks it: his pick carries that day, and it is the thing's last day then
+  who?: "me"; // picked, it is his own to do; left out, Cain's
   t: string; // its name, at most 40
   cost?: string; // money, in words: "about $1,900". Left out when nobody has looked
   time?: string; // his own hours or days, in words
@@ -79,6 +81,7 @@ export interface Thing {
   next?: string; // the next step, at most 90
   mine?: string; // his part in it, at most 90; left out when he has none
   can?: string; // what Cain would do if he took it, and where he stops; left out when he can do no part
+  where?: string[]; // where he finds what his step needs, one to three: an https address, or plain words ("in your Gmail drafts")
   cost?: string;
   time?: string;
   ends?: string; // what finished looks like
@@ -89,6 +92,8 @@ export interface Thing {
   on?: string; // the day of that source
   end?: (typeof ENDS)[number];
   ended?: string; // the day it ended; with end, and only then
+  row?: string; // the row of Cain's own board that is this same thing, by its id there, so no page shows the two as two
+  danger?: true; // someone could be hurt while it is open. A yes and no more, so it is said with the lock shut too
   shows?: (typeof SHOWS)[number]; // the writer's mark
 }
 // When a regular job is done, by the clock at home. on: the days of the week, 0 for Sunday: "135". Left out, it is every day.
@@ -143,7 +148,7 @@ const among = (list: readonly string[]): Rule => [(v) => typeof v === "string" &
 const DAY: Rule = [isDay, "not a day"];
 const TRUE: Rule = [(v) => v === true, "not true or left out"];
 const SUMS: Rule = line(120); // a sum or a while, with what it hangs on
-const OPTION = { t: line(40), cost: SUMS, time: SUMS, crowds: line(120), good: line(120), bad: line(120) } satisfies Record<keyof Option, Rule>;
+const OPTION = { t: line(40), cost: SUMS, time: SUMS, crowds: line(120), good: line(120), bad: line(120), day: TRUE, who: among(["me"]) } satisfies Record<keyof Option, Rule>;
 const CHOICE = {
   q: line(120),
   opts: [(v) => Array.isArray(v) && v.length >= 2 && v.length <= 4, "not two to four"],
@@ -154,14 +159,26 @@ const CHOICE = {
   lacks: [(v) => Array.isArray(v) && v.length <= 3 && v.every(line(120)[0]), "not at most 3 plain lines"],
 } satisfies Record<keyof Choice, Rule>;
 const STEP = { t: line(40), s: among(STEP_STATES), who: among(WHO), on: DAY, note: line(60) } satisfies Record<keyof Step, Rule>;
+// An address his step opens: https and a plain host, lower case. None with a name or a port in it, nor one spelled to look
+// like another (xn--), nor a sign that is money's or an address's ($, @). Kept out too, as what he reads on it is its host:
+// - one with a mail address in it, encoded: that is a name, and the other side would read it;
+// - one that carries another address, or is a short link: it opens somewhere else than it says;
+// - a host of a network at home: it opens nowhere else, and names what stands there.
+const LINK = /^https:\/\/(?!.*xn--)(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}(?:[/?#][\w./?#!&()*+,;=:%~-]*)?$/;
+const NO_LINK = /%(?:25)*40|.https?(?::|%(?:25)*3a)|[^:]\/\/|%(?:25)*2f%(?:25)*2f|=www\.|^https:\/\/(?:(?:www\.)?(?:bit\.ly|t\.co|tinyurl\.com|goo\.gl|lnkd\.in)|[^/?#]+\.(?:local|localhost|internal|intranet|lan|home|arpa))(?:[/?#]|$)/i;
+export const isLink = (s: unknown): s is string => typeof s === "string" && s.length <= 300 && LINK.test(s) && !NO_LINK.test(s);
+const PLACE = line(60)[0];
+const WHERE: Rule = [(v) => Array.isArray(v) && v.length >= 1 && v.length <= 3 && v.every((x) => isLink(x) || PLACE(x)), "not one to three https addresses or plain lines"];
 const THING = {
   k: [(v) => typeof v === "string" && /^[A-Za-z0-9_-]{22}$/.test(v), "not a key minted at home"],
   t: line(28), a: among(AREAS), who: among(WHO), whom: line(60), when: among(WHEN),
   by: DAY, guess: TRUE, back: DAY,
-  about: line(160), next: line(NEXT_MAX), mine: line(90), can: line(160), cost: SUMS, time: SUMS, ends: line(120),
+  about: line(160), next: line(NEXT_MAX), mine: line(90), can: line(160), where: WHERE, cost: SUMS, time: SUMS, ends: line(120),
   choice: [isPlainObject, "not a choice"],
   steps: [(v) => Array.isArray(v) && v.length >= 3 && v.length <= 7, "not three to seven"],
   moved: DAY, from: line(90), on: DAY, end: among(ENDS), ended: DAY,
+  row: [(v) => typeof v === "string" && /^[A-Za-z0-9_-]{1,40}$/.test(v), "not a row's id"],
+  danger: TRUE,
   shows: among(SHOWS),
 } satisfies Record<keyof Thing, Rule>;
 export const THING_FIELDS: readonly string[] = Object.keys(THING);
@@ -169,7 +186,7 @@ export const CHOICE_FIELDS: readonly string[] = Object.keys(CHOICE);
 export const OPTION_FIELDS: readonly string[] = Object.keys(OPTION);
 export const STEP_FIELDS: readonly string[] = Object.keys(STEP);
 // Of those, the ones that hold no words. Any other is words, a new one too until it is named here.
-export const NO_WORDS: readonly string[] = ["k", "a", "who", "when", "by", "guess", "back", "moved", "on", "end", "ended", "shows"] satisfies (keyof Thing)[];
+export const NO_WORDS: readonly string[] = ["k", "a", "who", "when", "by", "guess", "back", "moved", "on", "end", "ended", "row", "danger", "shows"] satisfies (keyof Thing)[];
 const CLOCK = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const isHours = (h: unknown) =>
   isPlainObject(h) && Object.keys(h).every((k) => ["on", "from", "to"].includes(k)) && [h.from, h.to].every((v) => typeof v === "string" && CLOCK.test(v)) && (h.from as string) < (h.to as string) &&
@@ -242,20 +259,32 @@ const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/\p{P}/gu, (c
 }).replace(/\s+/g, " ").trim();
 /** Whether two lines say the same, word for word: only case, and punctuation that is no part of a number, may differ. Two with no word don't. */
 export const saysSame = (a: string | undefined, b: string | undefined): boolean => bare(a) !== "" && bare(a) === bare(b);
-const stepOn = (t: Pick<Thing, "steps" | "end">) => (t.end === undefined && Array.isArray(t.steps) ? t.steps.find((s) => s?.s === "now") : undefined);
+const stepOn = (t: Pick<Thing, "steps" | "end">) => (t.end == null && Array.isArray(t.steps) ? t.steps.find((s) => s?.s === "now") : undefined);
 // A next step that is one of those already done, and none still to do, is an old one, and says nothing of whose move it is.
 function oldNext(t: Pick<Thing, "next" | "steps" | "end">): boolean {
-  const same = t.end === undefined && Array.isArray(t.steps) ? t.steps.filter((s) => saysSame(t.next, s?.t)) : [];
+  const same = t.end == null && Array.isArray(t.steps) ? t.steps.filter((s) => saysSame(t.next ?? undefined, s?.t)) : [];
   return same.length > 0 && same.every((s) => s.s === "done");
 }
-/** Whose move a thing is. The step that is on says so, unless the thing's next step is another one, still to do: then the thing does. */
-export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end">): Thing["who"] {
-  const on = stepOn(t);
-  return on?.who && (t.next === undefined || saysSame(t.next, on.t) || oldNext(t)) ? on.who : t.who;
+/** Whose move a thing is: the first of these that answers. A field left out and one that is null are the same. */
+export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end"> & { mine?: string }): Thing["who"] {
+  const on = stepOn(t), next = oldNext(t) ? undefined : t.next, move = next ?? on?.t, { mine } = t;
+  if (t.end != null) return t.who; // it has ended: whose it was
+  if (on?.who && (next == null || saysSame(next, on.t))) return on.who; // the step on names him, and no other is next
+  if (t.who !== "cain") return t.who; // said to be his, or to wait on somebody
+  if (move != null && !saysSame(move, mine ?? undefined)) return "cain"; // a move is written, and it isn't his part
+  return mine != null ? "me" : "cain"; // his part is the only move written
 }
-const trackless = (t: unknown): unknown => pick(t, THING_FIELDS.filter((f) => f !== "steps"));
+const without = (t: unknown, gone: keyof Thing): unknown => pick(t, THING_FIELDS.filter((f) => f !== gone));
 /** A thing with less of its track, as a page may have it: without the notes (fitLife), and without the track, which an older page doesn't know. */
 export const lighter = ({ steps, ...rest }: Thing): Thing[] => (steps ? [{ ...rest, steps: steps.map(({ note: _, ...s }) => s) }, rest] : []);
+const whereProblem = (t: unknown) => (has(t, "where") && t.where !== undefined && !WHERE[0](t.where) ? `where: ${WHERE[1]}` : null);
+/** The earliest day that binds a thing: its last day when the record is sure of it, or the last safe day of a choice still open
+ *  in it, whichever is first. A guess never binds. What may be put off, to which day, and what every page sorts and says by
+ *  ask here, so a day he is told is one that holds. `safe`: a page that holds the choice back has its day alone. */
+export const bindsOn = (t: Pick<Thing, "by" | "guess" | "choice">, safe: unknown = t.choice?.safe): string | null => [t.guess ? null : t.by, safe].filter(isDay).sort()[0] ?? null;
+/** Put away, or put off to a day still to come. On that day it is back by itself, and so it is on the day that binds it,
+ *  whichever is first: nothing is out of sight while its last day passes. */
+export const asideOn = (t: Pick<Thing, "by" | "guess" | "choice" | "back" | "when">, today: string, bind = bindsOn(t)): boolean => (t.back ? t.back > today : t.when === "parked") && (!bind || bind > today);
 const knownDuty = (d: unknown) => pick(d, Object.keys(DUTY));
 const dutyProblem = (d: unknown) => fieldsProblem(d, DUTY, ["a", "t", "how"]) ?? markProblem(knownDuty(d), DUTY.shows);
 
@@ -334,9 +363,20 @@ function neat(o: unknown, rules: Rules): unknown {
   }
   return out;
 }
+// An option's `day` or `who` this side can't take goes alone: it never costs him the thing. [the thing, what went]
+function plainOpts(t: unknown): [unknown, string | null] {
+  if (!has(t, "choice") || !has(t.choice, "opts") || !Array.isArray(t.choice.opts)) return [t, null];
+  const gone: string[] = [];
+  const opts = t.choice.opts.map((o, i) => ["day", "who"].reduce((x, f) => (has(x, f) && x[f] !== undefined && !OPTION[f as "day" | "who"][0](x[f]) ? (gone.push(`choice.opts[${i}]: ${f}: ${OPTION[f as "day" | "who"][1]}`), pick(x, OPTION_FIELDS.filter((g) => g !== f))) : x), o as unknown));
+  return gone.length ? [{ ...t, choice: { ...t.choice, opts } }, gone.join("; ")] : [t, null];
+}
 function neatThing(v: unknown): unknown {
   const t = neat(v, THING);
   if (has(t, "steps")) t.steps = each(t.steps, (s) => neat(s, STEP));
+  if (has(t, "where") && Array.isArray(t.where)) {
+    t.where = t.where.map((x) => (typeof x === "string" ? spaced(x) : x)).filter((x) => x !== "" && x !== null);
+    if (!(t.where as unknown[]).length) delete t.where;
+  }
   if (!isPlainObject(t) || !isPlainObject(t.choice)) return t;
   const c = neat(t.choice, CHOICE) as Record<string, unknown>;
   if (Array.isArray(c.opts)) c.opts = c.opts.map((o) => neat(o, OPTION));
@@ -348,7 +388,9 @@ function neatThing(v: unknown): unknown {
 // a sum or half a sentence would say something the record doesn't.
 // A thing whose step says another has the move than it does goes with the step's word (whoOf), so no screen has two of them,
 // and `odd` names it for whoever writes the list. That is no fault: nothing is left out for it. So does a next step that is
-// one already done, which counts as none. One in its own words is no step of the track: the thing says whose that is.
+// one already done, which counts as none. Of things that claim one row of the board the first one open has it, the others
+// go without, and `odd` names those too. One in its own words is no step of the
+// track: the thing says whose that is.
 // Where the move is his and no next step is written, the step that is on is it: without one he could only end the whole.
 export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] } {
   const left: string[] = [], odd: string[] = [];
@@ -362,19 +404,27 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
     return [rest as T, why];
   };
   const keys = new Set<string>();
-  const things: Thing[] = [];
+  const things: Thing[] = [], at: number[] = [];
   for (const [i, raw] of d.things.entries()) {
-    const whole = neatThing(raw), track = isPlainObject(whole) ? stepsProblem(whole.steps, last) : null;
-    const [t, mark] = unmark((track ? trackless(whole) : whole) as Thing, THING.shows);
+    const [neatly, opts] = plainOpts(neatThing(raw)), lost = whereProblem(neatly), whole = lost ? without(neatly, "where") : neatly, track = isPlainObject(whole) ? stepsProblem(whole.steps, last) : null;
+    const [t, mark] = unmark((track ? without(whole, "steps") : whole) as Thing, THING.shows);
     const p = thingProblem(t, last) ?? (keys.has(t.k) ? "k: a key twice" : null);
     if (p) { left.push(`things[${i}]: ${p}`); continue; }
-    for (const why of [track, mark]) if (why) left.push(`things[${i}]: ${why}`);
+    for (const why of [opts, lost, track, mark]) if (why) left.push(`things[${i}]: ${why}`);
     keys.add(t.k);
     const who = whoOf(t), old = oldNext(t), next = old || t.next === undefined ? (who === "me" ? stepOn(t)?.t : undefined) : t.next;
-    const says = [who !== t.who && `who: ${t.who}, and its step that is on says ${who}`, old && "next: a step already done"].filter(Boolean);
+    const says = [who !== t.who && `who: ${t.who}, and its next step says ${who}`, old && "next: a step already done"].filter(Boolean);
     if (says.length) odd.push(`things[${i}]: ${says.join(", ")}`);
     const { whom, next: _, ...rest } = t;
     things.push(who === t.who && next === t.next ? t : { ...rest, who, ...(next !== undefined && { next }), ...(who === t.who && whom !== undefined && { whom }) });
+    at.push(i);
+  }
+  const same = (t: Thing) => things.filter((o) => o === t || (t.row !== undefined && o.row === t.row));
+  const firsts = things.map((t) => things.indexOf(same(t).find((o) => !o.end) ?? same(t)[0]!));
+  for (const [n, first] of firsts.entries()) {
+    if (first === n) continue;
+    odd.push(`things[${at[n]}]: row: the one things[${at[first]}] has`);
+    things[n] = without(things[n]!, "row") as Thing;
   }
   const duties: Duty[] = [];
   for (const [i, raw] of d.duties.entries()) {
@@ -421,11 +471,11 @@ export function fitLife(d: Life): Life {
 // The words that may grow. One this page doesn't know yet, in the shape of a word, is a newer home's, no fault.
 const GROW: [string, readonly string[]][] = [["a", AREAS], ["who", WHO], ["when", WHEN], ["end", ENDS]];
 const newer = (o: unknown) => isPlainObject(o) && GROW.some(([f, list]) => typeof o[f] === "string" && /^[a-z]{1,16}$/.test(o[f]) && !list.includes(o[f]));
-// A track this page finds unsound, for a newer home's longer one too, goes alone.
+// A track, a place (`where`) or an option's `day` or `who` this page finds unsound, for a newer home's too, goes alone.
 function readable(d: unknown): unknown {
   if (!isPlainObject(d) || !Array.isArray(d.things) || !Array.isArray(d.duties)) return d;
   const day = isMoment(d.made) ? dayAt(d.tz) : null, last = day?.(d.made as string);
-  const things = d.things.filter((t) => !newer(t)).map((t) => (last && has(t, "steps") && stepsProblem(t.steps, last) ? trackless(t) : t)), duties = d.duties.filter((t) => !newer(t));
+  const things = d.things.filter((t) => !newer(t)).map((t) => (last && has(t, "steps") && stepsProblem(t.steps, last) ? without(t, "steps") : t)).map((t) => plainOpts(whereProblem(t) ? without(t, "where") : t)[0]), duties = d.duties.filter((t) => !newer(t));
   return { ...d, things, duties, more: addMore(d.more as number, d.things.length - things.length + d.duties.length - duties.length) };
 }
 // Each opened thing, as home sent it: beside the list and never in it, so nothing here is shown or sealed.

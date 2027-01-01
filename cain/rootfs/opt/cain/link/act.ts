@@ -199,9 +199,10 @@ export class SiteActs {
       const was = this.load()[t.undoes!];
       return was?.did && was.k === t.k && this.d.now() - was.at <= UNDO_DAYS * 86_400_000 ? { op: { ...op, undoes: was.did } } : { end: "not" };
     }
-    // He may have had it with less of its track (lighter), and never with another: every other field is still compared. What was left
-    // out may be newer than what he had, so nothing is ended from such a copy.
-    if (!(await Promise.all([shown, ...(ACT_ENDS.includes(t.act) ? [] : lighter(shown))].map(actShown))).includes(t.shown)) return { end: "changed" };
+    // His page may have it with less of its track (lighter), or without its row, where another thing has that row too. Every other
+    // field is still compared. What was left of a track may be newer than what he had, so nothing is ended from such a copy.
+    const same = [shown, ...(ACT_ENDS.includes(t.act) ? [] : lighter(shown))].flatMap((s) => { const { row: _, ...bare } = s; return [s, bare]; });
+    if (!(await Promise.all(same.map(actShown))).includes(t.shown)) return { end: "changed" };
     return { op: { ...op, ...(t.day ? { day: t.day } : {}), ...(t.pick ? { pick: t.pick } : {}) } };
   }
 

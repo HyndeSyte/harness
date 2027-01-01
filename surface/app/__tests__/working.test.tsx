@@ -61,7 +61,7 @@ test("one Cain has that hasn't moved in three days waits, and says so by its tim
 
 test("a board over three hours old is dated beside the heading, with nothing listed too; a newer one is not", () => {
   for (const items of [[row("A1", {})], []])
-    for (const [hours, said] of [[4, "Working on as of "], [2, "Working on"]] as const) {
+    for (const [hours, said] of [[4, "Working on as of "], [2, "Working on"]]as const) {
       show(items, {}, new Date(now.getTime() + hours * 3_600_000));
       expect(text("sec-working")).toMatch(hours > 3 ? new RegExp(`^${said}`) : new RegExp(`^${said}$`));
       cleanup();
@@ -131,14 +131,14 @@ test("five worked on and three waiting are shown; the rest open where they are, 
   expect(screen.queryByTestId("row-B4")).toBeNull();
 });
 
-test("an old update says when it was true in each heading and on the fixes row, and no row gives an age as if it were now", () => {
+test("an old update says when it was true in each heading; no row gives an age as if it were now", () => {
   const items = [row("A1", {}), row("B1", { move: "queued", last_moved: ago(9) }), row("U1", { last_moved: "" })];
   show(items);
-  expect([text("row-A1"), text("row-B1"), text("fixes-row")]).toEqual(["Thing A1a day ago", "Thing B19 days", expect.stringMatching(/\d open$/)]);
+  expect([text("row-A1"), text("row-B1")]).toEqual(["Thing A1a day ago", "Thing B19 days"]);
   cleanup();
   show(items, {}, new Date(now.getTime() + 5 * 86_400_000));
   expect(screen.getAllByRole("heading").map((n) => n.textContent)).toEqual(expect.arrayContaining(["Working on as of Thursday", "Waiting as of Thursday"]));
-  expect([text("row-A1"), text("row-B1"), text("fixes-row")]).toEqual(["Thing A1", "Thing B1", expect.stringMatching(/\d open as of Thursday$/)]);
+  expect([text("row-A1"), text("row-B1")]).toEqual(["Thing A1", "Thing B1"]);
   expect(label("row-B1")).toContain("before this update");
 });
 

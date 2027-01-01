@@ -51,7 +51,7 @@ test("Cain's pick is in the title, marked in the options, with why; no button wh
   expect(screen.getByTestId("opt-0").textContent).toContain("Cain's pick");
   expect(screen.getByTestId("opt-1").textContent).toBe("Bigger bales");
   expect(screen.getByTestId("why").textContent).toContain("It needs no new kit.");
-  expect(screen.getByTestId("whose").textContent).toBe("Last safe day: Saturday");
+  expect(screen.getByTestId("whose").textContent).toBe("Decide by Saturday");
   expect(screen.getAllByRole("button").map((b) => b.getAttribute("data-testid"))).toEqual(expect.arrayContaining(["about"]));
   expect(screen.queryByTestId("thing-acts")).toBeNull();
   act(() => void fireEvent.click(screen.getByTestId("about")));
@@ -68,6 +68,10 @@ test("what is Cain's to prepare is still his to choose, with what Cain is findin
   expect(screen.getAllByTestId(/^bar-cost-/)).toHaveLength(3);
   expect(screen.getByTestId("cost-1").textContent).toBe("$1,500 to $2,100");
   expect(screen.getByTestId("good-1").textContent).toBe("Nothing noted");
+});
+test("whose move it is comes from the step it is at, and from what he just answered", () => {
+  const t = { ...of("Winter hay"), who: "me" as const }, steps = [{ t: "Ask the sellers", s: "now" as const, who: "cain" as const }];
+  expect([t, { ...t, steps }, { ...t, told: true as const }].map((x) => whoseLine(x))).toEqual([null, ...Array(2).fill("The choice is yours. Cain is getting it ready.")]);
 });
 test("each option is a button, then none of these and another day, in the words on the page", () => {
   const did = jest.fn(async () => "kept" as const);
@@ -165,7 +169,7 @@ test("one that ended, or has no question, asks nothing", () => {
 test("who it waits on is said, and a last safe day gone by says so", () => {
   const t = of("Winter hay");
   expect([whoseLine({ ...t, who: "wait", whom: "Sam" }), whoseLine({ ...t, who: "wait" })]).toEqual(["The choice is yours. It waits on Sam first.", "The choice is yours. It waits on someone else first."]);
-  expect(safeLine({ ...t, choice: { ...t.choice!, safe: "2026-12-20" } }, today)).toBe("The last safe day was December 20");
+  expect(safeLine({ ...t, choice: { ...t.choice!, safe: "2026-12-20" } }, today)).toBe("Your answer was due December 20");
   expect(around({ ...t, next: "Ask", choice: { ...t.choice!, lacks: undefined, none: undefined } })).toEqual([{ name: "Next step", lines: ["Ask"], testID: "next" }]);
 });
 test("a bar needs one plain number in every option, all of one kind", () => {

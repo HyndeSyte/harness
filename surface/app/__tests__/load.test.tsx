@@ -51,7 +51,7 @@ afterEach(() => (cleanup(), act(shut)));
 
 test("the crowded part says so and opens to its first two; the rest stay shut", () => {
   show();
-  expect(screen.getByTestId("finding").textContent).toBe("Farm is the crowded one");
+  expect(screen.getByTestId("finding-sub").textContent).toContain("Farm is the crowded one.");
   expect(screen.getByTestId("load").textContent!.match(/box is one thing/g)).toHaveLength(1);
   const farm = within(screen.getByTestId("lane-farm"));
   expect(farm.getAllByTestId("block-his")).toHaveLength(4);
@@ -138,8 +138,8 @@ describe("health on Load", () => {
   test.each([false, true])("it is never in the headline or the line under it, even as the only crowded part (open: %s)", async (open) => {
     show({ body: { ...life, things: [...sick(5), ...sick(2, { who: "cain" })], duties: [] } });
     if (open) await act(() => unlock(async () => true));
-    expect(screen.getByTestId("finding").textContent).toBe("Nothing counted here is yours");
-    expect(screen.getByText("Cain has nothing under way here.")).toBeTruthy();
+    expect(screen.getByTestId("finding").textContent).not.toMatch(/health|sick/i);
+    expect(screen.getByTestId("finding-sub").textContent).toMatch(/^Cain has nothing under way here\./);
   });
 });
 
@@ -224,4 +224,14 @@ test("what is set aside with no day to come back is said once, over the list, an
   expect(all.match(/No date yet/g)).toHaveLength(1);
   expect(all.indexOf("Back April 1")).toBeLessThan(all.indexOf("No date yet"));
   expect(screen.getByTestId(`thing-${"one".padEnd(22, "0")}`).textContent).toBe("Aside one");
+});
+
+test("a danger is never behind a crowded part's count, and a fold that holds one says so", () => {
+  const made = (k: string, over: object = {}) => ({ ...life.things[0], k, t: `Made up ${k}`, a: "farm" as const, choice: undefined, who: "me" as const, whom: undefined, by: undefined, guess: undefined, back: undefined, danger: undefined, ...over });
+  const his = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => made(`h${n}`, { by: `2027-02-0${n}` }));
+  show({ body: { ...life, things: [...his, made("h9", { by: "2027-02-20", danger: true }), made("c1", { who: "cain", danger: true })] } });
+  expect(screen.getByTestId("peek-farm").textContent).toContain("Made up h9Someone could get hurt");
+  expect(screen.getByTestId("more-farm").textContent).toBe("6 more of yours");
+  act(() => void fireEvent.click(screen.getByTestId("lane-farm-open")));
+  expect(screen.getByTestId("fold-farm-cain").textContent).toContain("Someone could get hurt");
 });

@@ -15,7 +15,8 @@ import { useNow } from "../data";
 import { useGoThing } from "../go";
 import { houseHead, isUnmeasured, offOf, outOf, plugs, rooms, say, series, silentLine, tiles, unitLine, unmeasuredLine, usual, tapped, type Room, type Shown, type Spot, type Tile } from "../house";
 import { useHouse } from "../house-live";
-import { lanes } from "../life";
+import { dangerLine, firstFew, lanes } from "../life";
+import { isShut } from "../sums";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
 import type { Job } from "../sums";
@@ -150,7 +151,7 @@ function Open() {
   const { live, things } = useThings();
   const today = live.body ? todayAt(live.body, now) : null;
   const home = live.body && things && today ? lanes(things, live.body.duties, today).find((l) => l.a === "home") : null;
-  const some = home?.his.slice(0, FEW) ?? [];
+  const some = firstFew(home?.his ?? [], FEW, dangerLine);
   const more = home ? home.his.length - some.length : 0;
   const jobs: readonly Job[] = home?.duties.filter((d) => d.day) ?? [];
   const upkeep = today ? yearly(jobs, today) : [];
@@ -160,7 +161,7 @@ function Open() {
       {live.body ? <OldList live={live} body={live.body} now={now} /> : null}
       {today ? some.map((t) => <Row key={t.k} t={t} today={today} onThing={goThing} />) : null}
       <OpenRow name="All of home" under={more ? `${more} more of yours, and what is set aside` : "What is open and what is set aside, cars and gear too"} last onPress={() => router.push("/part/home")} testID="has-home" />
-      <LockedRows n={some.filter((t) => t.cut === "shut").length} />
+      <LockedRows n={some.filter(isShut).length} />
       <Soon name="Once a year" list={upkeep} testID="upkeep" />
     </View>
   );

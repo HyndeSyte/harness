@@ -655,7 +655,15 @@ test("a thing whose step says another has the move goes up with the step's word,
   const got = await x.open(d);
   expect([got.things.map((t) => t.who), got.more]).toEqual([["me", "wait", "me", "wait"], 0]);
   expect(got.things[3]!.next).toBeUndefined();
-  expect(x.told).toEqual([expect.stringMatching(/^Whose move it is goes by .*2 at odds with its own step: things\[1\]: who: me, and its step that is on says wait; things\[3\]: who: me, and its step that is on says wait, next: a step already done\)\. Put that right/)]);
+  expect(x.told).toEqual([expect.stringMatching(/^Whose move it is goes by .*2 at odds with its own step: things\[1\]: who: me, and its next step says wait; things\[3\]: who: me, and its next step says wait, next: a step already done\)\. Put that right/)]);
+  expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l))).toEqual([]);
+});
+
+test("two things on one row of the board go up with one of them on it, and Cain hears which", async () => {
+  const x = await setup(file([thing(1, "Zebra gate", { row: "P7", end: "done", ended: "2026-09-01" }), thing(2, "Zebra barn", { row: "P7" }), thing(3, "Zebra pen", { row: "P7" })])), d = await x.add(A);
+  for (let i = 0; i < 3; i++) await x.look(x.life, 60 * MIN);
+  expect((await x.open(d)).things.map((t) => t.row)).toEqual([undefined, "P7", undefined]);
+  expect(x.told).toEqual([expect.stringMatching(/^Two things in .*2 on a row another has: things\[0\]: row: the one things\[1\] has; things\[2\]: row: the one things\[1\] has\)\. Put that right/)]);
   expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l))).toEqual([]);
 });
 
