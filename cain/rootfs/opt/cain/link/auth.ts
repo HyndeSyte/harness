@@ -19,7 +19,7 @@
 // explicit unknown. So a request someone holds and forwards late runs at most once, and an
 // answer the specialist can't verify is no answer.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { carry, checkpoint, type Clock, markerText, readMarker, ranSince, type Stamp, stamp, systemClock, validStamp } from "./clock";
 
@@ -40,7 +40,7 @@ export function appendSynced(path: string, text: string, sync: (dir: string) => 
   let made = false;
   try { statSync(path); } catch (e: any) { if (e?.code === "ENOENT") made = true; else throw e; }
   const fd = openSync(path, "a", 0o640);
-  try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
   if (made) sync(dirname(path));
 }
 
@@ -49,7 +49,7 @@ export function writeSynced(path: string, body: string, sync: (dir: string) => v
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.tmp`;
   const fd = openSync(tmp, "w", 0o600);
-  try { writeSync(fd, body); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeFileSync(fd, body); fsyncSync(fd); } finally { closeSync(fd); }
   renameSync(tmp, path);
   sync(dirname(path));
 }

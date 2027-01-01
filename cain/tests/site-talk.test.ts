@@ -938,6 +938,25 @@ describe("review round 1: one stuck message can't block the queue", () => {
     await t.site.tick();
     expect(t.store.site().answers.length).toBe(1);
   });
+  test("a stop once his site says it wasn't delivered: it isn't delivered after, and its nonce is spent", async () => {
+    const t = await setup(), d = await device();
+    t.pin(d);
+    const on = stuckOn(t, "Doomed"), env = await t.message(d, "Doomed one."), save = t.store.saveState.bind(t.store);
+    t.q.push(env);
+    await t.site.tick();
+    for (let i = 2; i < TALK_TRIES_MAX; i++) { t.r.later(6 * MIN); await t.site.tick(); }
+    t.store.saveState = (s) => { if (!Object.keys(s.stuck ?? {}).length) throw new Error("home stops here"); save(s); };
+    t.r.later(6 * MIN);
+    await t.site.tick();
+    const said = [{ nonce: env.message.nonce, state: "refused", why: "Couldn't be delivered" }];
+    expect(t.store.site().answers).toEqual(said as any);
+    t.store.saveState = save;
+    on.fail = false;
+    const site = new SiteAnswers({ ...(t.site as any).d });
+    t.q.push({ ...env });
+    for (let i = 0; i < 2; i++) { t.r.later(6 * MIN); await site.tick(); }
+    expect([t.thread(), t.store.site().answers, t.store.state().stuck, t.store.state().posting]).toEqual([[], said, {}, {}] as any);
+  });
 });
 
 describe("review round 1: a thread file that can't be read", () => {

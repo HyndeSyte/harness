@@ -102,6 +102,18 @@ test("his home's readings failing on his devices leaves the calendar and the ope
   expect([lost, x.logs.filter((l) => l.includes("his home's readings couldn't be told his devices")).length, x.logs.join().includes("Zebra")]).toEqual([[], 2, false]);
 });
 
+test("his open things failing on his devices leaves the calendar and his home's readings with the whole list", async () => {
+  const x = await setup(), told: Record<string, string[]> = {}, page = (name: string) => ({ devices: (b: Record<string, string>) => void (told[name] = Object.keys(b)) });
+  await x.add(A); await x.add(B);
+  for (const devices of [() => { throw new Error("Zebra"); }, async () => { throw new Error("Zebra"); }]) {
+    told.calendar = told.house = [];
+    x.answers({ devices } as unknown as SiteLife, page("calendar"), page("house")).refresh();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(told).toEqual({ calendar: [A, B], house: [A, B] });
+  }
+  expect([x.logs.filter((l) => l.includes("his open things couldn't be told his devices")).length, x.logs.join().includes("Zebra")]).toEqual([2, false]);
+});
+
 test("k is the same for the same id, after a restart too, another for another id, and nothing without the key at home", async () => {
   const x = await setup(), key = x.store.key()!;
   expect(keyOf(key, "7")).toMatch(/^[\w-]{22}$/);

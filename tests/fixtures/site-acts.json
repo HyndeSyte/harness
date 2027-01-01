@@ -44,6 +44,7 @@
     {"thing":{"k":"AAAAAAAAAAAAAAAAAAAAAA","t":"Fix the gate","a":"home","who":"wait","whom":"The maker","when":"week","next":"Call a maker"},"act":{"act":"step"},"gives":{"no":"step"}},
     {"thing":{"k":"AAAAAAAAAAAAAAAAAAAAAA","t":"Fix the gate","a":"home","who":"me","when":"week"},"act":{"act":"step"},"gives":{"no":"step"}},
     {"thing":{"k":"AAAAAAAAAAAAAAAAAAAAAA","t":"Fix the gate","a":"home","who":"me","when":"week","next":"Choose","choice":{"q":"Which shed?","opts":[{"t":"The small one"},{"t":"The big one"}]}},"act":{"act":"step"},"gives":{"no":"choose"}},
+    {"thing":{"k":"AAAAAAAAAAAAAAAAAAAAAA","t":"Fix the gate","a":"home","who":"wait","whom":"The maker","when":"week","next":"Choose","choice":{"q":"Which shed?","opts":[{"t":"The small one"},{"t":"The big one"}]}},"act":{"act":"step"},"gives":{"no":"step"}},
     {"thing":{"k":"AAAAAAAAAAAAAAAAAAAAAA","t":"Fix the gate","a":"home","who":"me","when":"week","next":"Call a maker","end":"done","ended":"2026-11-11"},"act":{"act":"step"},"gives":{"no":"ended"}},
     {"thing":{"k":"AAAAAAAAAAAAAAAAAAAAAA","t":"Fix the gate","a":"home","who":"wait","whom":"The maker","when":"week","choice":{"q":"Which shed?","opts":[{"t":"The small one"},{"t":"The big one"}]}},"act":{"act":"pick","pick":"1"},"gives":{"no":"waits"}},
     {"thing":{"k":"AAAAAAAAAAAAAAAAAAAAAA","t":"Fix the gate","a":"home","who":"wait","whom":"The maker","when":"week","choice":{"q":"Which shed?","opts":[{"t":"The small one"},{"t":"The big one"}]}},"act":{"act":"pick","pick":"none"},"gives":{"set":{}}},

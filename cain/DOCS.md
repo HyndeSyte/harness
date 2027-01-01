@@ -495,7 +495,9 @@ tries less often, up to every 5 minutes. The link keeps its files in `/data/link
 only: `site-key` (made once, so a card's tag on your site can't be guessed from its words), `devices.json` (the
 devices you added, with their public keys), `site.json` (what goes to your site: open choices, the last 50
 outcomes, each device's name, never a key, and the device waiting to be added with its code) and
-`site-state.json` (where the reading is, and how far your site has been told it was read). The link's `/health`
+`site-state.json` (where the reading is, and how far your site has been told it was read). One of the last three
+that is damaged is set aside as `.bad` and begun again; while one can't be read, nothing is written over it, your
+answers wait in your site's queue, and the same alarm comes after 10 minutes. The link's `/health`
 shows whether the reading works (`site`).
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
