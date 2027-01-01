@@ -8,6 +8,7 @@
 - A sensor that goes silent shows a gap on your site. Its old value is no longer drawn on as if it were new.
 - The gap stays when the sensor speaks again, until Cain's App restarts.
 - One odd message from Home Assistant no longer wipes the history of a reading.
+- If the file of what outside reviews cost is damaged, it is never read as nothing spent.
 
 ## 0.35.50
 

@@ -161,7 +161,7 @@ test("a dead sensor with a full history is silent, and so is every one when noth
   expect(y.alarms.raised).toEqual([]);
 });
 
-test("a sensor gone after a gap in posts keeps what its history holds from that gap; without one its graph ends when it last spoke", async () => {
+test("a sensor gone after a gap in posts keeps what its history holds from that gap; without one its graph ends when it last spoke, and that is its time in both", async () => {
   for (const gap of [true, false]) {
     const x = await setup(), d = await x.add(A), gone: Say[] = [["den_t", "temp", null], BOTH[1]];
     x.say(BOTH, x.page, { den_t: { m5: Array(573).fill(70) } }); const spoke = x.s.now;
@@ -169,7 +169,7 @@ test("a sensor gone after a gap in posts keeps what its history holds from that 
     // Its last value is from an hour before this post.
     const at = pastFrom(x.s.now), n = Math.floor((x.s.now - HOUR - at) / FIVE_MS); x.say(gone, x.page, { den_t: { m5: Array(n + 1).fill(71) } }); await x.look(x.page, QUARTER_MS);
     const h = await x.open(d), [t] = h.reads, last = Date.parse(h.q0) + t.qs.findLastIndex((v) => v !== null) * QUARTER_MS, end = gap ? at + n * FIVE_MS : spoke;
-    expect([gap, t.silent, t.at, last]).toEqual([gap, true, iso(end), Math.floor(end / QUARTER_MS) * QUARTER_MS]);
+    expect([gap, t.silent, t.at, last]).toEqual([gap, true, iso(spoke), Math.floor(end / QUARTER_MS) * QUARTER_MS]);
   }
 });
 
@@ -204,12 +204,15 @@ test("what is known of a silence stays over the next, over times with no posts, 
   // Two in a row, each its own gap.
   const two = await silences([[14 * H, 0], [5, 14 * H + 5], [14 * H, 14 * H + 5], [5, 28 * H + 10]]);
   expect([two.shown(1, 14), two.shown(15, 28), two.t.val]).toEqual(["none", "none", 70]);
-  // Silent for 14 hours, then no posts for 3, then still silent: only those 3 are not known, and it last spoke before all that.
+  // Silent for 14 hours, then no posts for 3, and its time is still the same: one silence, all through.
   const gap = await silences([[14 * H, 0], [3 * H], [2 * H, 0]]);
-  expect([gap.shown(1, 13.75), gap.shown(14.25, 17), gap.shown(17.5, 18.75), gap.at, gap.t.silent]).toEqual(["none", "all", "none", 0, true]);
-  // No posts while it was not yet silent: what came then may be its own, and the first post after says nothing new of it.
+  expect([gap.shown(1, 18.75), gap.at, gap.t.silent]).toEqual(["none", 0, true]);
+  // The same when posts stopped before it was silent for long.
   const early = await silences([[1 * H, 0], [3 * H], [12 * H, 0], [5, 16 * H + 5]]);
-  expect([early.shown(1.25, 4), early.shown(4.5, 15.75), early.t.val]).toEqual(["all", "none", 70]);
+  expect([early.shown(0.5, 15.75), early.t.val]).toEqual(["none", 70]);
+  // Its time moved while none came: what its past holds from the stop on may be its own.
+  const moved = await silences([[14 * H, 0], [3 * H], [13 * H, 16 * H], [5, 30 * H + 5]]);
+  expect([moved.shown(1, 13.75), moved.shown(14.25, 16), moved.shown(16.5, 29.75)]).toEqual(["none", "all", "none"]);
   // A gap in posts after a silence that had ended.
   const after = await silences([[14 * H, 0], [5, 14 * H + 5], [2 * H], [5, 16 * H + 10]]);
   expect([after.shown(1, 14), after.shown(14.25, 16)]).toEqual(["none", "all"]);
@@ -223,6 +226,41 @@ test("times that go back add nothing, and a silence older than the page goes bac
   // Posts go on past the days the page holds: the next silence takes the place of the first.
   x.s.now += 40 * DAY; say(x.s.now + 5 * MIN); const from = x.s.now; for (let m = 0; m < 14 * 60; m += 5) say(from); say(x.s.now + 5 * MIN);
   expect(held().holes.length).toBe(1);
+});
+
+// The nightly stop of 25 minutes at 3, ten days on end. Home Assistant carries each dead one's value on, everywhere.
+test("ten days with a nightly stop: a dead sensor leaves no day, no quarter hour and no later time than its own, over a restart of the App too", async () => {
+  const names = ["den_t", "hall_t", "live_t"], x = await setup(JSON.stringify({ v: 1, tz: "UTC", deg: "F", read: names.map((k) => ({ k, name: `Zebra ${k}`, kind: "temp" })) })), d = await x.add(A);
+  const t0 = Math.floor(x.s.now / DAY) * DAY + DAY, died = [t0 + 10 * HOUR, t0 + 20 * HOUR]; let page = x.page;
+  x.s.now = t0;
+  const check = async () => {
+    await x.look(page, 0); const h = await x.open(d), d0 = Date.parse(`${h.d0}T00:00:00Z`), q0 = Date.parse(h.q0);
+    h.reads.forEach((r, i) => {
+      const live = i === 2, end = died[i] ?? Infinity, days = r.days.flatMap((v, n) => (v && d0 + n * DAY > end ? [n] : [])), qs = r.qs.flatMap((v, n) => (v !== null && q0 + n * QUARTER_MS > end ? [n] : []));
+      if (live) expect([iso(x.s.now), !!r.silent, r.days.every((v) => v !== null), r.qs.filter((v) => v === null).length < 3]).toEqual([iso(x.s.now), false, true, true]);
+      else expect([r.k, iso(x.s.now), r.silent, r.at, days, qs]).toEqual([r.k, iso(x.s.now), true, iso(end), [], []]);
+    });
+  };
+  for (; x.s.now < t0 + 10 * DAY; x.s.now += 5 * MIN) {
+    const m = (x.s.now - t0) % DAY / MIN, stop = m >= 180 && m < 205, day = Math.floor((x.s.now - t0) / DAY);
+    if (day === 5 && m === 720) page = restart({ ...x, page });
+    if (!stop) { const from = pastFrom(x.s.now), full = { m5: Array(Math.floor((x.s.now - from) / FIVE_MS)).fill(70), day: Array.from({ length: 35 }, (_, i) => [t0 + (day - 34 + i) * DAY, 70, 70, 70]) };
+      x.say(names.map((k, i): Say => [k, "temp", 70, undefined, Math.min(x.s.now, died[i] ?? Infinity)]), page, Object.fromEntries(names.map((k) => [k, full]))); }
+    if (day > 1 && [190, 210, 725, 1430].includes(m)) await check();
+  }
+}, 120_000);
+test("a day that two silences cover together is empty, as when a restart of Home Assistant gives a dead sensor a new time", async () => {
+  const x = await setup(JSON.stringify({ v: 1, tz: "UTC", read: [{ k: "attic_h", name: "Zebra attic", kind: "humid" }] })), d = await x.add(A), t0 = Math.floor(x.s.now / DAY) * DAY + DAY;
+  x.s.now = t0 + 12 * HOUR;
+  for (let at = x.s.now; x.s.now < t0 + 60 * HOUR; x.s.now += 5 * MIN) { if (x.s.now === t0 + 36 * HOUR) at = x.s.now; x.say([["attic_h", "humid", 40, undefined, at]], x.page, null); }
+  x.say([["attic_h", "humid", 41]], x.page, { attic_h: { day: [0, 1, 2].map((i) => [t0 + i * DAY, 40, 41, 40]) } }); await x.look();
+  expect((await x.open(d)).reads[0].days.slice(-3)).toEqual([[40, 41, 40], null, [40, 41, 40]]);
+}, 60_000);
+test("a reading off the list for days starts again, and a time from before the clock was set back is let go", async () => {
+  const one = JSON.parse(JSON.stringify(LIST)) as typeof LIST, x = await setup(), held = () => (x.page as unknown as { home: { spoke: Map<string, { at: number; holes: unknown[] }> } }).home.spoke;
+  x.say(BOTH, x.page, null); expect(held().has("den_t")).toBe(true);
+  x.s.text = JSON.stringify({ ...one, read: one.read.filter((r) => r.k !== "den_t") }); await x.look(x.page, MIN); x.say(BOTH, x.page, null); expect(held().has("den_t")).toBe(false);
+  const u = held().get("attic_u")!.at; x.s.now -= 2 * DAY; x.say(BOTH, x.page, null); expect(held().get("attic_u")!.at).toBeLessThan(u - DAY);
 });
 
 const restart = (x: Awaited<ReturnType<typeof setup>>) => { const next = x.make(); x.answers(next).refresh(); return next; };
