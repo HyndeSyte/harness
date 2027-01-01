@@ -18,7 +18,7 @@
 import { signWithDevice } from "./answer";
 import { canonical, hex, isPlainObject } from "./canonical";
 import { dayNumber, isDay } from "./sealed";
-import { markFits, NEXT_MAX, saysSame, type Step, type Thing, whoOf } from "./life";
+import { bindsOn, markFits, NEXT_MAX, saysSame, type Step, type Thing, whoOf } from "./life";
 import { isText } from "./plain";
 import { shownOf } from "./tap";
 
@@ -91,6 +91,8 @@ export const ACT_WHY = {
   past: "That day has passed.",
   far: "Pick a day in the next two years.",
   late: "That is after its last day.",
+  decide: "That is after the last day to decide.",
+  due: "A day on this is today or has gone by, so it can't be put off.",
   cant: "There is no part of this Cain can do.",
   his: "Cain has this already.",
   part: "Part of this is yours, so Cain can't take all of it.",
@@ -131,9 +133,10 @@ const marked = (t: Thing): ActSet => (markFits(t) ? { shows: t.shows } : {});
 const placeless = (t: Thing): ActSet => (t.where ? { where: null } : {});
 // The track of a thing that goes to `who` with `next`. Where its step would still say it is another's (whoOf), it is theirs too.
 const given = (t: Thing, next = t.next, who: "cain" | "me" = "cain"): ActSet => (whoOf({ ...t, who, next, mine: undefined }) === who ? {} : { steps: t.steps!.map((x) => (x.s === "now" ? { ...x, who } : x)) });
+const dayOut = (day: string, today: string): "past" | "far" | null => (!isDay(day) || day < today ? "past" : dayNumber(day) - dayNumber(today) > ACT_DAYS_MAX ? "far" : null);
 // Why a day he named can't be the one. A last day that has gone holds no pick back: the day he names replaces it.
 const dayNo = (day: string, t: Thing, today: string): "past" | "far" | "late" | null =>
-  !isDay(day) || day < today ? "past" : dayNumber(day) - dayNumber(today) > ACT_DAYS_MAX ? "far" : t.by !== undefined && t.by >= today && !t.guess && day > t.by ? "late" : null;
+  dayOut(day, today) ?? (t.by !== undefined && t.by >= today && !t.guess && day > t.by ? "late" : null);
 export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: string): { no: ActNo } | { set: ActSet } {
   if (a.act === "back") return t.end === undefined && t.back === undefined && t.when !== "later" && t.when !== "parked" ? { no: "open" } : { set: { end: null, ended: null, back: null, when: "now" } };
   if (t.end !== undefined) return { no: "ended" };
@@ -153,7 +156,7 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
     return no ? { no } : { set: { ...CAINS, ...track, ...(track.steps && marked(t)) } };
   }
   if (a.act === "later") {
-    const day = a.day ?? "", no = dayNo(day, t, today) ?? (t.by !== undefined && day > t.by ? "late" : null);
+    const day = a.day ?? "", bind = bindsOn(t), no = dayOut(day, today) ?? (!bind || day <= bind ? null : bind <= today ? "due" : bind === t.by && !t.guess ? "late" : "decide");
     return no ? { no } : { set: { when: "later", back: day } };
   }
   if (a.act !== "pick" || !t.choice) return { no: "option" };

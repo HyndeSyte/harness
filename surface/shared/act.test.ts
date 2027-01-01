@@ -4,7 +4,7 @@ import EXAMPLES from "../../tests/fixtures/site-acts.json";
 import { ACT_BYTES, ACT_SAID, ACT_TEXT, ACT_WHY, type Act, ACTS, actProblem, type ActSet, actSet, actShown, signAct, STEP_NEXT, unwritten } from "./act";
 import { deviceIdOf, verifyDeviceSig } from "./answer";
 import { canonical, fromBase64 } from "./canonical";
-import { lifeProblem, saysSame, type Thing, whoOf } from "./life";
+import { asideOn, lifeProblem, saysSame, type Thing, whoOf } from "./life";
 import { openMessage, rawOf, type Said, saidProblem, sealMessage } from "./talk";
 import { tapProblem } from "./tap";
 
@@ -124,4 +124,16 @@ test("sealed with fixed words and at one length, whatever he tapped", async () =
 test("his words are plain, and the host's say nothing of the thing or the tap", () => {
   for (const w of [...Object.values(ACT_WHY), ...Object.values(ACT_SAID)]) expect(w).toMatch(/^[A-Z][A-Za-z' ,.]+$/);
   for (const w of Object.values(ACT_SAID)) expect(w).not.toMatch(/\b(day|choice|Cain|list|ended|undo)\b/i);
+});
+
+test("put off only to a day it will really stay away until: its last day or its choice's, whichever is first, and never a guess", () => {
+  const t: Thing = { k: ON.k, t: "Fix the gate", a: "home", who: "me", when: "week" }, [today, soon, far] = ["2026-11-12", "2026-11-16", "2026-11-20"];
+  const choice = (safe: string): Thing["choice"] => ({ q: "Which one?", opts: [{ t: "One" }, { t: "Two" }], safe });
+  const on = (more: Partial<Thing>, day = soon) => { const a = actSet({ ...t, ...more }, { act: "later", day }, today); return "no" in a ? a.no : asideOn({ ...t, ...more, ...a.set } as Thing, today); };
+  for (const [more, want] of [
+    [{}, true], [{ by: soon }, true], [{ by: far, choice: choice(soon) }, true], [{ by: "2026-11-15" }, "late"], [{ choice: choice("2026-11-15") }, "decide"], [{ by: far, choice: choice("2026-11-15") }, "decide"],
+    [{ by: today }, "due"], [{ by: "2026-11-01" }, "due"], [{ choice: choice(today) }, "due"], [{ by: far, choice: choice("2026-11-01") }, "due"],
+    [{ by: "2026-11-01", guess: true }, true], [{ by: "2026-11-15", guess: true }, true], [{ by: "2026-11-15", guess: true, choice: choice("2026-11-15") }, "decide"],
+  ] as const) expect([more, on(more)]).toEqual([more, want]);
+  expect([on({}, "2026-11-11"), on({}, "2029-11-12"), on({ by: "2026-11-01" }, "2026-11-11")]).toEqual(["past", "far", "past"]);
 });

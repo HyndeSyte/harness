@@ -6,7 +6,7 @@ import { createElement, useContext, useRef, useState, type ReactNode, type Ref }
 import { Platform, StyleSheet, View, type HostInstance } from "react-native";
 import { ACT_WHY, type ActOn } from "../../../shared/act";
 import { canUndo, type Kept } from "../act-keep";
-import { afterPick, ALL_DONE, dayNo, DID, FAILED, hasStep, isFresh, later, named, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
+import { afterPick, ALL_DONE, dayNo, DID, FAILED, hasStep, isFresh, later, named, noLater, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
 import { type Acts, useActs } from "../acts";
 import { plusDays } from "../calendar";
 import { holder, onDay, type One } from "../life";
@@ -137,6 +137,11 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
               ),
             )}
           </View>
+          {noLater(t, today, choose) ? (
+            <Say as="quiet" color={look.mute} style={styles.can} testID="no-later">
+              {noLater(t, today, choose)}
+            </Say>
+          ) : null}
           {rest.includes("take") && t.can ? (
             <Say as="quiet" color={look.mute} style={styles.can} testID="cain-can">
               {`What Cain can do: ${t.can}`}

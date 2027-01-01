@@ -256,6 +256,13 @@ export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end"> & { mine?
 }
 const without = (t: unknown, gone: keyof Thing): unknown => pick(t, THING_FIELDS.filter((f) => f !== gone));
 const whereProblem = (t: unknown) => (has(t, "where") && t.where !== undefined && !WHERE[0](t.where) ? `where: ${WHERE[1]}` : null);
+/** The earliest day that binds a thing: its last day when the record is sure of it, or the last safe day of a choice still open
+ *  in it, whichever is first. A guess never binds. What may be put off, to which day, and what every page sorts and says by
+ *  ask here, so a day he is told is one that holds. `safe`: a page that holds the choice back has its day alone. */
+export const bindsOn = (t: Pick<Thing, "by" | "guess" | "choice">, safe: unknown = t.choice?.safe): string | null => [t.guess ? null : t.by, safe].filter(isDay).sort()[0] ?? null;
+/** Put away, or put off to a day still to come. On that day it is back by itself, and so it is on the day that binds it,
+ *  whichever is first: nothing is out of sight while its last day passes. */
+export const asideOn = (t: Pick<Thing, "by" | "guess" | "choice" | "back" | "when">, today: string, bind = bindsOn(t)): boolean => (t.back ? t.back > today : t.when === "parked") && (!bind || bind > today);
 const knownDuty = (d: unknown) => pick(d, Object.keys(DUTY));
 const dutyProblem = (d: unknown) => fieldsProblem(d, DUTY, ["a", "t", "how"]) ?? markProblem(knownDuty(d), DUTY.shows);
 

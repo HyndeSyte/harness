@@ -6,7 +6,7 @@
 // calmly and never moved. A thing that came here short (src/sums.ts) says that, and is never guessed about. On Today money
 // is only "needs a look" and health isn't named at all; neither is ever read aloud. On Load health is counted, and none of
 // it is named.
-import { AREAS, saysSame, whoOf, type Duty, type Life, type Step, type Thing } from "../../shared/life";
+import { AREAS, asideOn, bindsOn, saysSame, whoOf, type Duty, type Life, type Step, type Thing } from "../../shared/life";
 import { unwritten } from "../../shared/act";
 import type { MailOwed, Matter } from "../../shared/mail";
 import { plusDays } from "./calendar";
@@ -35,13 +35,10 @@ const LAST = "9999-12-31";
 export const onDay = (day: string, today: string) =>
   `${dayWord(day, today)}${Math.abs(Date.parse(day) - Date.parse(today)) > 300 * 86_400_000 ? `, ${day.slice(0, 4)}` : ""}`;
 export const isOpen = (t: Thing) => !t.end;
-// The earliest day that binds it: its last day when the record is sure of it, or the last safe day of a choice still open in
-// it, whichever is first. A guess never binds. Every page, order and line asks here, so no two of them name another day.
+// The earliest day that binds it (shared/life.ts), but for a choice he has answered or that is over. Every page, order and line
+// asks here, so no two of them name another day.
 const safeDay = (t: One) => (t.end || t.told ? null : (t.choice?.safe ?? t.decideBy ?? null));
-export function bindDay(t: One): string | null {
-  const [by, safe] = [t.guess ? null : (t.by ?? null), safeDay(t)];
-  return safe && (!by || safe <= by) ? safe : by;
-}
+export const bindDay = (t: One): string | null => bindsOn(t, safeDay(t));
 // The next day it has: the soonest still ahead of that safe day and its own last day, so one gone by never hides the other.
 // With none ahead, the latest gone one.
 export function nextDay(t: One, today: string): string | null {
@@ -50,9 +47,8 @@ export function nextDay(t: One, today: string): string | null {
 }
 // The soonest first, by the day that binds, else by a guessed one.
 export const byDay = (a: One, b: One) => (bindDay(a) ?? a.by ?? LAST).localeCompare(bindDay(b) ?? b.by ?? LAST);
-// Put away, or put off to a day still to come. On that day it is back by itself, and so it is on its real last day, whichever
-// is first: nothing is out of sight while its last day passes. Every page and line asks here.
-export const isAside = (t: One, today: string) => (t.back ? t.back > today : t.when === "parked") && (bindDay(t) ?? LAST) > today;
+// Put away, or put off and not back yet. Every page and line asks here.
+export const isAside = (t: One, today: string) => asideOn(t, today, bindDay(t));
 // Whose move it is. Every page, row and count asks here, and nothing asks the thing's own word for it: what its next step says
 // is newer, and what he has just answered is Cain's.
 export const holder = (t: One): Thing["who"] => (t.told ? "cain" : whoOf(t));

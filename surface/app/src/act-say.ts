@@ -51,6 +51,15 @@ export function dayNo(t: Thing, day: string, today: string, on: (day: string) =>
   return "no" in got ? ACT_WHY[got.no] : null;
 }
 
+/** Why it can't be put off at all, and what is left to do with it where it is his; null where it can, or is closed.
+ *  `choose`: on the page with its options. */
+export function noLater(t: One, today: string, choose = false): string | null {
+  const got = actSet(t, { act: "later", day: plusDays(today, 1) }, today);
+  if (!("no" in got) || got.no !== "due") return null;
+  const left = !isHis(t, today) ? "" : !t.choice ? " Do it or let it go." : choose ? " Pick one or let it go." : " Pick one, do it or let it go.";
+  return `${ACT_WHY.due}${left}`;
+}
+
 /** What he picked for a question that is closed by it, while the thing is still as that pick left it and whoever it went to has it. Not of
  *  one that is short here, nor once Cain or he has changed it since. `q`, what was asked, is this device's own copy and no
  *  longer among the thing's words: only with the lock open (`open`), whatever the thing's mark is by now. */
@@ -71,7 +80,7 @@ function nowLine(t: One | undefined, today: string): string {
 }
 /** The day he named with a pick of his, and where the thing is now. */
 export const afterPick = (r: Kept, today: string, t?: One): string =>
-  [r.on.act === "pick" && r.on.day ? `The day you picked is ${onDay(r.on.day, today)}.` : "", nowLine(t, today)].filter(Boolean).join(" ");
+  [r.on.act === "pick" && r.on.day && t && !isBlind(t) ? `The day you picked is ${onDay(r.on.day, today)}.` : "", nowLine(t, today)].filter(Boolean).join(" ");
 
 const OWN: readonly string[] = [NO_WORD, NOT_SENT, ACT_SAID.lost];
 const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
@@ -111,12 +120,15 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     case "take":
       return at === "Cain has it." ? at : `You gave it to Cain. ${at}`.trim();
     case "back":
-      return "Back on your list.";
+      return t && isHis(t, today) ? "Back on your list." : `Brought back. ${t && isAside(t, today) ? "" : at}`.trim();
     case "later":
+      if (t && !t.end && t.back === on.day && !isAside(t, today)) return isHis(t, today) ? "It is back on your list." : `It is back already. ${at}`.trim();
       return `Put off. It comes back ${onDay(on.day, today)}.`;
     case "undo":
       return "Undone. It is as it was.";
     case "pick": {
+      // That it was a pick is a word of what isn't shown here.
+      if (!open && (!t || isBlind(t))) return "Your tap went in.";
       if (on.pick === "none") return "You said none of these. Cain has been told.";
       const was = r.thing.choice?.opts[Number(on.pick)]?.t;
       const o = open || (was && (t?.next === was || t?.choice?.opts.some((x) => x.t === was))) ? was : undefined;
