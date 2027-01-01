@@ -411,7 +411,7 @@ class Message:
     rest: str = ""                        # what was cut off, those lines too
     unread: list[date] | None = None      # the days to come it gives, if the rest was read (_days)
     school: bool | None = None            # from school or about a child, as the gate judged it (_days); None: not judged
-    withheld: bool = False                # a private word or a child's name: its subject never goes in the log (_unread)
+    withheld: bool = False                # a private word, a child's name, or no names set: its subject never goes in the log (_unread)
 
 
 @dataclass(frozen=True)
@@ -1275,7 +1275,7 @@ class MailDates:
                 raise
             log.warning("an email couldn't be read: %s", type(e).__name__)
             children = self.school.children()
-            m.withheld = m.withheld or mail_gate.private(m.subject) or mail_gate.names(m.subject, children)
+            m.withheld = m.withheld or not children or mail_gate.private(m.subject) or mail_gate.names(m.subject, children)
             if m.school is None and (self.school.lists(m) or mail_gate.about_school(m.sender, m.subject, "")
                                      or mail_gate.names(m.subject, children)):
                 m.school = True                # else left unknown, which counts as school: its body never came
@@ -1291,7 +1291,7 @@ class MailDates:
             m.under = ()                       # so it stays `cut`, known or not, and teaches nothing
         school = self.school.lists(m) or mail_gate.about_school(m.sender, m.subject, whole)
         m.school = bool(school or mail_gate.names(f"{m.subject}\n{whole}", children))
-        m.withheld = bool(mail_gate.private(f"{m.subject}\n{whole}") or mail_gate.names(f"{m.subject}\n{whole}", children))
+        m.withheld = bool(not children or mail_gate.private(f"{m.subject}\n{whole}") or mail_gate.names(f"{m.subject}\n{whole}", children))
         days, given = mail_gate.ahead(f"{title}\n{m.own}", m.sent, today)
         if given:                              # and stays all the same: mail_gate.py
             words = f"{m.subject}\n{whole}"

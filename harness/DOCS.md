@@ -1567,7 +1567,8 @@ out below, one that was read while a part that wasn't sent also gives a day, or 
 one that gives no day to come and says nothing is cancelled or moved. None of these sends you a message. An email that stays
 here puts nothing on a calendar; the part of one that was read may still get a card or an event as usual. A store card statement, an advertisement or a receipt was mostly
 this. Each is only in the App's log, one line with the reason, the sender's domain and the subject cut to 80 characters
-(for an email with a private word or a child's name, "(subject withheld)" on each of its lines). The days themselves aren't in the log.
+(for an email with a private word or a child's name, and for every email while `children` is empty, "(subject withheld)" on
+each of its lines). The days themselves aren't in the log.
 
 What is sent is the subject, the day it was sent and the email's own words, up to 5,000 characters.
 A longer one is cut after a line, a sentence or a word, never inside a day or a time. Who sent it, email addresses, links,

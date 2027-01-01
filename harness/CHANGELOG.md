@@ -10,7 +10,7 @@
 - **No second line for a change that already has its card.** When the part of an email that was read says something is cancelled or moved, a signature under its closing no longer makes an extra line; only that unread part saying so does.
 - **An email from school with a private word in it is still said,** so a cancellation in it reaches you.
 - **An email that stays unread still puts nothing on a calendar.** When only part of an email was read, that part can still get a card or an event as before.
-- **Nothing is lost:** each email you're no longer told about gets one line in the App's log, with the reason, the sender's domain and the subject cut short (withheld when the email has a private word or a child's name). The ones already waiting when you update are sorted once by the same rule: said if the rule says them, else logged.
+- **Nothing is lost:** each email you're no longer told about gets one line in the App's log, with the reason, the sender's domain and the subject cut short (withheld when the email has a private word or a child's name, and always while no children's names are set). The ones already waiting when you update are sorted once by the same rule: said if the rule says them, else logged.
 
 ## 0.29.21
 

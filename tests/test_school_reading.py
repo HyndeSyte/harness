@@ -1254,3 +1254,16 @@ def test_a_childs_name_in_the_subject_reaches_no_log_line_of_any_entry_of_that_e
                                    "mail not said to him: rest, from store.example: (subject withheld)",
                                    "mail not said to him: rest, from store.example: Hat order"]
     assert told(s) == [] and "Wren" not in caplog.text
+
+
+@pytest.mark.parametrize("text, why", [("Return it by Nov 9.", "failed"), ("Thanks for your order.\n\nThanks,\nReturn it by Nov 12", "below")])
+def test_while_no_childrens_names_are_set_a_subject_never_reaches_the_log(s, caplog, text, why):
+    """Until the option is filled, no name can be matched, so any subject may name a child: each is withheld from the log."""
+    caplog.set_level("DEBUG")
+    options(s, children="")
+    if why == "failed":
+        s.engine.complete = lambda **k: (_ for _ in ()).throw(EngineError("retryable", "quota"))
+    arrives(s, "Wren's order", text, frm="orders@shop.example", name="Shop", hello="Hi Dana,")
+    reads(s, 12)
+    assert quiet_lines(caplog) == [f"mail not said to him: {why}, from shop.example: (subject withheld)"]
+    assert "Wren" not in caplog.text
