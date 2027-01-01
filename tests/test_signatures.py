@@ -14,7 +14,7 @@ from harness.signatures import KEEP, MAX_LINES, MAX_SENDERS, META, Signatures, s
 from test_family_add import on, rig  # noqa: F401
 from test_family_gmail import g  # noqa: F401
 from test_mail_gate import NOTICE, arrives, reads, spy
-from test_school_dates import TEACHER, family, item, no_network, options, s, told  # noqa: F401
+from test_school_dates import TEACHER, family, item, kept, no_network, options, s, told, told_or_kept  # noqa: F401
 
 SIGN = "-- \nMs. Lane\nRoom 4"
 FROM = '"Dana Lane" <office@maple.example>'
@@ -27,6 +27,7 @@ def comes(s, name, under=SIGN, /, *, at=None, **kw):
     arrives(s, f"{name} news", f"The {name} is on December {n}.\n\n{under}", item(name, f"2026-12-0{n}"),
             sent=f"Wed, 21 Oct 2026 08:{n if at is None else at:02}:00 -0400", **kw)
     [buttons] = [b for _, b in told(s) if b]                                              # a line on a day that was cut off has none
+    s.logged_last = [x for x, _ in kept(s)]                                              # 0.29.20: such a line is only logged
     assert buttons in (["Undo"], ["Apply", "Leave it"]) and any(name in x for x in family(s)) == (buttons == ["Undo"])
     return buttons == ["Undo"]
 
@@ -96,7 +97,7 @@ def test_an_email_that_failed_teaches_nothing(s, monkeypatch):
         m.setattr(s.engine, "complete", lambda **k: (_ for _ in ()).throw(EngineError("retryable", "busy")))
         arrives(s, "Hats", f"Hat day is December 2.\n\n{SIGN}")
         reads(s, 4)
-    assert "couldn't read this email" in str(told(s)) and s.ledger.get_meta("mail_last_uid") == "1" and not s.ledger.get_meta(META)
+    assert "couldn't read this email" in str(told_or_kept(s)) and s.ledger.get_meta("mail_last_uid") == "1" and not s.ledger.get_meta(META)
     assert [comes(s, "book fair"), comes(s, "art show")] == [False, True]
 
 
@@ -143,8 +144,8 @@ def test_other_reasons_to_ask_stay_with_a_signature_he_has_had_before(s):
 
 
 def cut_off(s):
-    """The lines on a day in a part that wasn't sent, since the last email came."""
-    return [x[1] for x in s.last if "a part that isn't sent to be read gives a day too" in x[1]]
+    """The lines on a day in a part that wasn't sent, since the last email came: only logged (0.29.20)."""
+    return [x for x in s.logged_last if "a part that isn't sent to be read gives a day too" in x]
 
 
 def test_a_known_signature_with_a_day_under_it_asks_teaches_nothing_and_the_day_is_said(s):

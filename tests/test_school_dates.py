@@ -11,7 +11,7 @@ from datetime import date, datetime
 
 import pytest
 
-from harness import choices, mail_dates, mail_gate, school_dates
+from harness import choices, mail_dates, mail_gate, render, school_dates
 from harness.mail_dates import MailDates, Mailbox
 from harness.engines import EngineError
 from harness.school_dates import listed
@@ -115,6 +115,8 @@ def s(g, tmp_path):
                      data_dir=str(g.data), check_fn=lambda: g.second)
     g.md.bind(1)
     g.md.to_family = lambda title, day, start: True
+    g.logged, log_quiet = [], g.md.school._log_quiet          # 0.29.20: what is only logged, never said (kept)
+    g.md.school._log_quiet = lambda u, db: (g.logged.append(u), log_quiet(u, db))
     options(g)
     g.icloud.events.clear()
     return g
@@ -150,6 +152,27 @@ def told(s):
     out = [(m[1], [label for row in m[2] or [] for label, _ in row]) for m in s.bot.sent]
     s.last, s.bot.sent[:] = list(s.bot.sent), []
     return out
+
+
+QUIET = tuple(school_dates._WHY[w] for w in school_dates._QUIET)
+
+
+def kept(s):
+    """0.29.20: each email only written to the log since the last look, as (text, no buttons), in the words its message had before,
+    one each. None of those words was sent to him."""
+    s.c.outbox.flush()
+    assert not [m[1] for m in s.bot.sent if any(w in m[1] for w in QUIET)]
+    out = [(f"<b>{school_dates._WHY[u['why']]}:</b> {render.escape(u['subject'])}\nFrom: {render.escape(u['sender'])}"
+            + (f"\nIt writes {', '.join(map(school_dates._day, u['days'][:10]))}." if u["days"] else "")
+            + ("\n\nNone of this went on a calendar." if u["why"] not in school_dates._READ else ""), []) for u in s.logged]
+    s.logged[:] = []
+    return out
+
+
+def told_or_kept(s):
+    """What he's sent, then what is only logged (kept)."""
+    logged = kept(s)
+    return told(s) + logged
 
 
 def tap(s, label):
@@ -310,7 +333,7 @@ def test_made_up_mails(s, name, subject, text, items, frm, kw, lands):
         return
     assert family(s) == lands
     only_a_line = [[]] if "next week" in text else []       # about a week, with no day: he's told, with no button
-    assert [b for _, b in told(s)] == ([["Undo"]] if lands else only_a_line)
+    assert [b for _, b in told_or_kept(s)] == ([["Undo"]] if lands else only_a_line)
 
 
 N = "2026-11-09"                                            # a Monday
@@ -959,3 +982,70 @@ def test_r2_7_the_days_cap_counts_writes_after_his_midnight_in_a_zone_ahead_of_u
     assert len(family(s)) == 15
     get(s, "School Mint", "Mint day Jan 27.", item("Mint day", "2027-01-27"))
     assert len(family(s)) == 15 and any("more than I add" in t for t, _ in told(s))
+
+
+# -- 0.29.20: mail he needn't act on is only logged -----------------------------------------------------------------------
+
+def unread(why, subject="Card statement", days=("2026-11-09",), sender="Shop <billing@store.example>", n=1):
+    return {"why": why, "id": f"<{n}@store.example>", "sender": sender, "subject": subject, "days": list(days)}
+
+
+def quiet_lines(caplog):
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("mail not said to him:")]
+
+
+def keep(s, *new):
+    with s.ledger.tx() as db:
+        s.md.school.hold(new, db)
+
+
+@pytest.mark.parametrize("why", school_dates._QUIET)
+def test_an_email_for_each_quiet_reason_sends_nothing_and_logs_one_line(s, caplog, why):
+    caplog.set_level("INFO", logger="harness.school_dates")
+    keep(s, unread(why, subject="Your statement\nis ready " + "x" * 100))
+    tick(s)
+    [line] = quiet_lines(caplog)
+    assert told(s) == [] and line == f"mail not said to him: {why}, from store.example: Your statement is ready {'x' * 56}"
+    assert json.loads(s.ledger.get_meta(school_dates.UNREAD)) == []
+    [event] = [json.loads(r["detail"]) for r in s.ledger.db.execute("SELECT detail FROM events WHERE kind='mail_unread_quiet'")]
+    assert event == {"why": why, "from": "store.example"}
+    tick(s, hours=24)
+    assert told(s) == [] and len(quiet_lines(caplog)) == 1
+
+
+def test_a_class_line_and_an_off_line_are_still_said_as_before(s, caplog):
+    caplog.set_level("INFO", logger="harness.school_dates")
+    keep(s, unread("class", "Pottery news", ["2026-12-10"], f"Maple School <{OFFICE}>"))
+    tick(s)
+    assert told(s) == [(f"<b>{school_dates._WHY['class']}:</b> Pottery news\nFrom: Maple School &lt;{OFFICE}&gt;\n"
+                        "Not on a calendar: Thu Dec 10.", [])]
+    s.ledger.set_meta(school_dates._FOLDED, "")
+    keep(s, unread("off", "Maple School news", ["2026-11-19"], f"Maple School <{OFFICE}>", n=2))
+    tick(s)
+    assert told(s) == [(f"<b>{school_dates._WHY['off']}:</b> Maple School news\nFrom: Maple School &lt;{OFFICE}&gt;\n"
+                        "It writes Thu Nov 19.", [])] and quiet_lines(caplog) == []
+
+
+def test_a_mixed_batch_sends_only_its_class_and_off_parts(s, caplog):
+    caplog.set_level("INFO", logger="harness.school_dates")
+    keep(s, unread("private", "A note", n=1), unread("class", "Pottery news", ["2026-12-10"], f"Maple School <{OFFICE}>", n=2),
+         unread("below", "Re: Our order", n=3), unread("off", "Maple School news", ["2026-11-19"], f"Maple School <{OFFICE}>", n=4),
+         unread("rest", "Book fair", ["2026-12-17"], n=5), unread("failed", "Receipt", n=6))
+    tick(s)
+    [(said, buttons)] = told(s)
+    assert not buttons and said.count("<b>") == 2 and "Pottery news" in said and "Maple School news" in said
+    assert "None of this went on a calendar." not in said and not any(x in said for x in ("A note", "Re: Our order", "Book fair", "Receipt"))
+    assert [x.split(":")[1].split(",")[0].strip() for x in quiet_lines(caplog)] == ["private", "below", "rest", "failed"]
+
+
+def test_lines_kept_before_the_switch_are_logged_once_and_dropped(s, caplog):
+    caplog.set_level("INFO", logger="harness.school_dates")
+    s.clock.advance(hours=14)                                               # 11 PM: nothing is said at night, but the log is written
+    s.ledger.set_meta(school_dates.UNREAD, json.dumps([unread("named", "Picnic", n=1), unread("undated", "No class today", [], n=2),
+                                                       unread("class", "Pottery news", ["2026-12-10"], f"Maple School <{OFFICE}>", n=3)]))
+    tick(s)
+    assert told(s) == [] and len(quiet_lines(caplog)) == 2
+    assert [u["why"] for u in json.loads(s.ledger.get_meta(school_dates.UNREAD))] == ["class"]
+    tick(s, hours=10)
+    [(said, _)] = told(s)
+    assert "Pottery news" in said and len(quiet_lines(caplog)) == 2 and json.loads(s.ledger.get_meta(school_dates.UNREAD)) == []

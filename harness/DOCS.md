@@ -1545,19 +1545,24 @@ IEP or 504 plan, or an evaluation together with a word for a child. Therapy alon
 
 Any email from a sender in `school_senders` is looked at whatever its subject.
 
-**What you're told.** An email with a day in it that stays here gets a line with its subject, its sender and the days it
-gives, and nothing from it goes on a calendar. The days include those of a part that's taken out below. One from school or
-about a child gets a line too when it gives no day to come but says something is off or moved, or is about today, a week or
-a holiday. So does any email, about school or not, whose only day is in a part that's taken out below. One whose day is
-today or tomorrow, or may be, is said at once. The rest come in one message a day. While `children` is empty, you're asked
-for the names once a week, and that stands for all mail from school or about a child with a day in it.
+**What you're told.** Since 0.29.20 you hear about an email only when it may change your plans and needs you: a card with
+buttons, a question that names the days, a school email that says something is called off or moved when Harness can't tell
+which day that's about, and the line for ordinary class days left off (below). Those lines come at once when a day may be
+today or tomorrow, else in one message a day, never at night. While `children` is empty, you're asked for the names once a
+week.
+
+**What you're not told.** An email that stays here, one whose only day is in a part that's taken out below, one from school or
+about a child that gives no day to come, and one that was read while a part that wasn't sent also gives a day: none of these
+sends you a message any more, and nothing from them goes on a calendar. A store card statement, an advertisement or a receipt
+was mostly this. Each is only in the App's log, one line with the reason, the sender's domain and the subject cut to 80
+characters.
 
 What is sent is the subject, the day it was sent and the email's own words, up to 5,000 characters.
 A longer one is cut after a line, a sentence or a word, never inside a day or a time. Who sent it, email addresses, links,
 attachments, a disclaimer and an older email quoted below are taken out first, and so is any sentence with
 a video call's link, number or passcode. Nothing under "--" is sent, and nothing under a short closing line, like "Thanks," or
 "Thanks, Ana". Any other name inside the email's own sentences is sent, and so are a name and a phone number at the end of
-an email with no such line. An email that opens "Thank you for your order" ends there, so you get a line with its day, not a card.
+an email with no such line. An email that opens "Thank you for your order" ends there, so it isn't a card; its day is only in the log.
 
 With `mail_dates` off, no email is read for dates and none is sent. Turned on again, it carries on from the last email
 it had read. (Judging what each email asks of you is a different option, `mail_judge`, off unless you turn it on.)
@@ -1642,7 +1647,7 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
 
 **What's left off on purpose:** a class or session that meets as usual, with nothing for the family to do or bring. It
 gets no event and no card, since the school days are already on Family. You're still told: one line for each email, with
-its subject and the days left off, in the same one message a day as email that stays on the Pi, or at once when a day is
+its subject and the days left off, in one message a day, or at once when a day is
 today or tomorrow, never at night. That holds when the email's other dates went on or got a card, and the same email
 isn't said twice. So a day taken for a class by mistake, like a term's first, is never lost.
 A class is left off only when the second reader's answer is as clean as for a date that goes on, its quote included, and the
@@ -1686,8 +1691,8 @@ line last came: 40 lines for each of 40 senders. If that's lost or damaged, the 
 learned.
 
 When a school email has a word like "cancelled" and none of the dates found in it is a change, the day's one message says so,
-once for each email. It also says so when an email was read but a part that wasn't sent gives a day to come, like a second
-date under "Thank you for your support!".
+once for each email. When an email was read but a part that wasn't sent gives a day to come, like a second date under
+"Thank you for your support!", that's only in the log.
 
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and

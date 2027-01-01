@@ -42,6 +42,9 @@ _WHY = {"private": "Not read, as it has something private in it", "failed": "I c
                "none goes on Family without your tap",
         "class": "Left off as an ordinary class"}       # read, and no event or card: said, so it's never lost (judged)
 _READ = ("rest", "off", "class")      # of these the rest of the email was read, and may be on a calendar
+# Not said to him, only written to the App's log and the events (0.29.20). His words: "this is noise". He hears of an email only
+# when it may change his plans: a card, a question naming the days, "off" (something called off or moved) or the class line.
+_QUIET = ("private", "failed", "one", "named", "undated", "below", "rest")
 _LEFT = "mail_class_said"             # which email's days were kept to be said for a _READ reason: a hash each, the last 500
 _UNSET = ("What are your children's first names? They go in this App's option <b>children</b>. Until then email with a school word or "
           "a private word stays on the Pi, unread, and nothing from it goes on a calendar. One with neither can still be sent.")
@@ -662,9 +665,15 @@ class SchoolDates:
         self.ledger.set_meta(_LEFT, json.dumps(left[-500:]), db)
 
     def _unread(self) -> None:
-        """Says each email no model read, and the class days left off, once: at once when its day may be today or tomorrow,
+        """Says each "off" email and the class days left off, once (the rest, _QUIET, only to the log): at once when its day may be today or tomorrow,
         else in the day's one message. While the children's names aren't in the option, he's asked for them once a week instead."""
         kept = json.loads(self.ledger.get_meta(UNREAD) or "[]")
+        if quiet := [u for u in kept if u["why"] in _QUIET]:          # also those kept before 0.29.20: logged once, then dropped
+            kept = [u for u in kept if u["why"] not in _QUIET]
+            with self.ledger.tx() as db:
+                for u in quiet:
+                    self._log_quiet(u, db)
+                self.ledger.set_meta(UNREAD, json.dumps(kept), db)
         if not kept or self.local.hour >= 22 or self.local.hour < 7:
             return
         rest, due = [u for u in kept if u["why"] != "unset"], self.ledger.get_meta(_FOLDED) != self.today
@@ -683,6 +692,13 @@ class SchoolDates:
             if now and due:
                 self.ledger.set_meta(_FOLDED, self.today, db)
             self.ledger.set_meta(UNREAD, json.dumps([u for u in rest if u not in now]), db)
+
+    def _log_quiet(self, u: dict, db) -> None:
+        """One line for the operator, never for him: the reason, the sender's domain and the subject, cut to 80."""
+        domain = mail_dates.sender_of(u.get("sender", "")).rpartition("@")[2] or "-"
+        subject = " ".join(str(u.get("subject", "")).split())[:80]
+        log.info("mail not said to him: %s, from %s: %s", u["why"], domain, subject)
+        self.ledger.event("mail_unread_quiet", {"why": u["why"], "from": domain}, db=db)
 
     def _names(self, text: str) -> frozenset[str]:
         """The words that say which thing, and any number (Grade 2 isn't Grade 3)."""

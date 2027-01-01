@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.20
+
+- **Fewer messages about your mail.** You no longer get "I couldn't read this email" and the like for mail Harness couldn't use, such as a store card statement, an advertisement or a payment receipt. None of it went on a calendar, and it still doesn't.
+- **You still hear about what may change your plans:** a card with buttons, a question that names the days, a school email that says something is called off or moved when Harness can't tell which day, and the line for ordinary class days left off.
+- **Nothing is lost:** each email you're no longer told about gets one line in the App's log, with the reason, the sender's domain and the subject. The ones already waiting to be said when you update go to the log too, once.
+
 ## 0.29.19
 
 - **"End the whole series" now ends the series,** even when a single event of the same name sits at the same time on one of its days. Ending a series only ever looks at repeating events, so you aren't asked which of the two you meant, and a single event is never ended in its place.
