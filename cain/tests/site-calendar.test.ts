@@ -6,7 +6,8 @@ import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DaysAhead, openCalendar, type Parcel } from "../rootfs/opt/cain/surface/shared/calendar";
+import { DAYS_BYTES_MAX, type DaysAhead, openCalendar, type Parcel } from "../rootfs/opt/cain/surface/shared/calendar";
+import { canonical } from "../rootfs/opt/cain/surface/shared/canonical";
 import { KEYS_MAX, makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
 import { DEVICES_MAX } from "../rootfs/opt/cain/surface/shared/v6";
 import { AHEAD_MS, bodyMax, CALENDAR_BODY, LATE, REMOVED, RETRY_MAX_MS, RETRY_MS, SiteCalendar, UNREAD, UNSURE } from "../rootfs/opt/cain/link/calendar";
@@ -103,6 +104,37 @@ test("each set of days taken is handed on for the reminders, a refused one isn't
   const s = await setup(), got: string[] = []; await s.add(A); Object.assign((s.calendar as unknown as { d: object }).d, { took: (d: DaysAhead) => { got.push(d.made); throw new Error("theirs"); } });
   expect(s.calendar.take(JSON.stringify(days())).status).toBe(200); expect(s.calendar.take("{}").status).toBe(400); await idle(s.calendar);
   expect([got, s.w.puts.length]).toEqual([[days().made], 1]);
+});
+
+test("his usual minutes, beside the days as Harness posts them, go to the reminders and no further; what is no such number counts as left out", async () => {
+  const s = await setup(), one = await s.add(A), got: unknown[] = []; Object.assign((s.calendar as unknown as { d: object }).d, { took: (d: DaysAhead, usual: unknown) => void got.push(usual, "usual" in d) });
+  const posts = [30, 0, null, undefined, "30", -1, 1.5, 40_321].map((usual) => ({ ...days(), usual }));
+  for (const p of posts) { expect(s.calendar.take(JSON.stringify(p)).status).toBe(200); await idle(s.calendar); }
+  expect(got.filter((_, i) => i % 2 === 0)).toEqual([30, 0, null, ...Array(5).fill(undefined)]); expect(got.includes(true)).toBe(false);
+  expect("usual" in (await s.open(one))).toBe(false);
+  expect(Number.isInteger(JSON.parse(readFileSync(join(import.meta.dir, "../../tests/fixtures/days-ahead.json"), "utf8")).usual)).toBe(true);
+});
+
+test("what goes up is as the reminders tell it once they have the days, again when that changes, and without the minutes when it would be too long, still said to be on", async () => {
+  const s = await setup(), one = await s.add(A), w = { took: "", on: false, long: false }; Object.assign((s.calendar as unknown as { d: object }).d, { took: (d: DaysAhead) => void (w.took = d.made), told: (d: DaysAhead) => (w.took === d.made && w.on ? { ...d, remind: true, ...(w.long ? { events: Array(900).fill({ ...d.events[0], p: "x".repeat(90) }) } : null) } : d) });
+  s.take(days()); await idle(s.calendar); expect(await s.open(one)).toEqual(days());
+  w.on = true; await s.calendar.send(); expect(await s.open(one)).toEqual({ ...days(), remind: true }); await s.calendar.send(); expect(s.w.puts).toHaveLength(2);
+  const next = days("2027-01-05T14:00:01Z"); s.take(next); await idle(s.calendar); expect([await s.open(one), s.w.puts.length]).toEqual([{ ...next, remind: true }, 3]);
+  w.long = true; const last = days("2027-01-05T14:00:02Z"), logs = s.logs.length; s.take(last); for (let i = 0; i < 2; i++) await s.calendar.send(); expect(await s.open(one)).toEqual({ ...last, remind: true }); expect(s.logs.slice(logs)).toEqual([expect.stringContaining("too long with the reminders' minutes")]);
+  // No room for that either: as it came.
+  const full = { ...last, tz: "" }; full.tz = "x".repeat(DAYS_BYTES_MAX - canonical(full).length); const as = (s.calendar as any).asSealed.bind(s.calendar); w.took = full.made; expect([as(full) === full, as({ ...full, tz: full.tz.slice(14) }).remind]).toEqual([true, true]);
+});
+
+test("asked for now, it says whether the site has the newest; one that failed waits for its time, a newer one goes at once", async () => {
+  const s = await setup(), one = await s.add(A), real = (s.calendar as any).d.fetch, w = { down: true }; (s.calendar as any).d.fetch = async (...a: unknown[]) => { if (w.down) throw new Error("no answer"); return real(...a); };
+  expect(await s.calendar.now()).toBe("unknown"); s.take(days()); expect(await s.calendar.now()).toBe("failed");
+  w.down = false; expect([await s.calendar.now(), s.w.puts.length]).toEqual(["failed", 0]);       // that one waits for its time
+  await s.fire(s.calendar); expect([await s.calendar.now(), await s.open(one), await s.calendar.now(), s.w.puts.length]).toEqual(["up", days(), "up", 1]);
+  // Newer days come while one is on its way, and that one fails: they are tried at once, in the same asking.
+  let fail!: () => void; (s.calendar as any).d.fetch = () => new Promise((_, no) => { fail = () => no(new Error("no answer")); });
+  s.take(days("2027-01-05T14:01:00Z")); while (!fail) await Bun.sleep(1); (s.calendar as any).d.fetch = real; s.take(days("2027-01-05T14:02:00Z")); const asked = s.calendar.now(); fail();
+  expect([await asked, await s.open(one)]).toEqual(["up", days("2027-01-05T14:02:00Z")]);
+  s.calendar.devices(null, []); expect(await s.calendar.now()).toBe("unknown");
 });
 
 test("a device he removes drops out at once, with no new post; the last one gone leaves a parcel for none", async () => {
@@ -307,6 +339,16 @@ test("it hears his devices at the link's start and after every poll, though noth
   await Bun.sleep(1_500); site.stop();
   expect(told).toBeGreaterThan(1);
   expect(readFileSync(s.store.sitePath, "utf8")).toBe(before);
+});
+
+test("one that hangs before it is sent is cut off and tried again, and its late end sends nothing; a request under way never has a second beside it", async () => {
+  const s = await setup(), one = await s.add(A); (s.calendar as any).most = 20; let open!: () => void; s.w.keyGate = new Promise((r) => { open = r; });
+  s.take(days()); expect([await s.calendar.now(), s.w.puts.length, s.logs.filter((l) => l.includes("it took too long to seal")).length]).toEqual(["failed", 0, 1]);
+  s.t.now += ALARM_AFTER_MS; await s.fire(s.calendar); await Bun.sleep(40); await s.calendar.now(); expect(s.alarms.raised).toEqual([LATE]);
+  s.w.keyGate = null; (s.calendar as any).most = 30_000; await s.fire(s.calendar); expect([await s.calendar.now(), await s.open(one), s.w.puts.length]).toEqual(["up", days(), 1]);
+  open(); await Bun.sleep(40); expect(s.w.puts).toHaveLength(1);
+  let go!: () => void; s.w.gate = new Promise((r) => { go = r; }); s.take(days("2027-01-05T14:01:00Z")); while (s.w.puts.length < 2) await Bun.sleep(5); s.take(days("2027-01-05T14:02:00Z")); await Bun.sleep(60); expect(s.w.puts).toHaveLength(2);
+  s.w.gate = null; go(); expect([await s.calendar.now(), await s.open(one), s.w.puts.length]).toEqual(["up", days("2027-01-05T14:02:00Z"), 3]);
 });
 
 test("an upload that stays unsent is told once after 10 minutes, each reason logged once, and cleared by the next that goes", async () => {

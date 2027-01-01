@@ -11,7 +11,8 @@ What the App made itself is left out by the ledger's ids and the App's own mark,
 (family_adds) carries the mark too, and is listed. An event that can't be placed never leaves its day looking free: it
 shows as UNSHOWN on its day, or, with no day to be read, its calendar has no time of reading until it reads again.
 Each event he has on Gmail carries the minutes before it at which his own calendar alerts him (reminders.py), for the
-reminders on his phone; a Family event, those of its block there. Never a guess: not known, it carries none.
+reminders on his phone; a Family event, those of its block there. Never a guess: not known, it carries none. His usual
+minutes go beside the days, and the link goes by those until an event's own are known. A link from before drops them.
 Nothing here can hold up or break the sync: it runs after the sync's own turn, any error is caught, and the sending has
 a thread of its own.
 """
@@ -132,20 +133,20 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
           lost=(), days: int = DAYS, me=frozenset(), on: Callable = lambda key: True,
           work=(None, []), guest: str = "", held: dict | None = None,
           invite: Callable = lambda src: None,
-          alerts: tuple[dict, datetime | None] = ({}, None)) -> tuple[dict, int]:
+          alerts: tuple[dict, datetime | None, int | None] = ({}, None, None)) -> tuple[dict, int]:
     """The message, and how many events it couldn't show. `mine(src)`: a block the App made. `test(key)`: the sync's own
     test. `lost`: (calendar, id, day or None) of each event the sync couldn't read. `read(cals)`: when each calendar was
     last read whole, given those with an event that has no one day. `me`: his own addresses. `on(key)`: whether that
     block is really on his calendar; one only planned is not listed. `work`: (when work's busy times were read, the
     stretches). `guest`: the work calendar's address; an event with it as a guest is on work already, never copied.
     `invite(src)`: what the page is told of an invitation (invites.py).
-    `alerts`: by key, the minutes before it he is alerted (None: he isn't), for each one that is known; and when his
-    reminders were last read."""
+    `alerts`: by key, the minutes before it he is alerted (None: he isn't), for each one that is known; when his
+    reminders were last read; and his usual minutes, for an event that isn't among them."""
     zone = ZoneInfo(tz)
     first = now.astimezone(zone).date()
     rows: list[tuple[date, date, dict]] = []             # its first and last day at home, and the event
     bad, seen, nowhere = 0, set(), set()
-    minutes, minutes_at = alerts
+    minutes, minutes_at, usual = alerts
 
     def put(key: str, start, end, title: str, name: str, cal: str, **more) -> None:
         nonlocal bad
@@ -228,7 +229,7 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
                 "read": {**whole, "work": at, "alerts": _moment(minutes_at) if minutes_at else None,
                          **({"work_same": len(near) - len(left)} if len(near) > len(left) else {})},
                 "events": [{f: v for f, v in e.items() if f != "o" or v in keys} for e in events],
-                "work": left}
+                "work": left, **({"usual": usual} if minutes_at else {})}
 
     while True:
         last = first + timedelta(days=days - 1)
@@ -416,8 +417,9 @@ class SiteDays:
             self._going = False
             raise
 
-    def _alerts(self, wants: dict, sources: dict, blocks: dict, now: datetime) -> tuple[dict, datetime | None]:
-        """The minutes of every event, school run and hour with the kids that are known, by key, and when they were read.
+    def _alerts(self, wants: dict, sources: dict, blocks: dict, now: datetime) -> tuple[dict, datetime | None, int | None]:
+        """The minutes of every event, school run and hour with the kids that are known, by key, when they were read, and
+        his usual ones.
         A line that is a block of his has that block's. Any other Family event goes by its own block on Gmail, one that
         starts when it does; with none there he isn't alerted. One that fails has none, and the rest keep theirs. Never raises."""
         lost = []
@@ -429,7 +431,7 @@ class SiteDays:
                 lost.append(type(e).__name__)
                 return reminders.UNKNOWN
 
-        out: tuple[dict, datetime | None] = {}, None
+        out: tuple[dict, datetime | None, int | None] = {}, None, None
         try:
             raws = self.sync.store.source(PERSONAL)
             raw = {rid: r.raw for rid, r in raws.items()}
@@ -454,7 +456,7 @@ class SiteDays:
                 elif want.role not in BLOCKS and s is not None and s.cal == FAMILY and s.start == want.start:
                     found[want.source].append(n)
             out = {k: min((n for n in ns if n is not None), default=None) for k, ns in found.items()
-                    if reminders.UNKNOWN not in ns}, told.made
+                    if reminders.UNKNOWN not in ns}, told.made, told.usual
         except Exception as e:               # noqa: BLE001: his days go all the same, with no minutes
             lost.append(type(e).__name__)
         try:
