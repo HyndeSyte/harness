@@ -41,6 +41,26 @@ test("closed by its button it leaves no entry behind, and where he goes from it 
   expect([window.location.pathname, window.history.state, router.mock.calls.length]).toEqual(["/load", { id: "page" }, 1]);
 });
 
+test("a Back the browser is slow with never takes the next page with it", async () => {
+  sheetUp(() => {});
+  const back = window.history.back.bind(window.history), slow = jest.spyOn(window.history, "back").mockImplementation(() => void setTimeout(back, 900));
+  const went = jest.fn(() => window.history.pushState({ id: "next" }, "", "/part/home"));
+  sheetDown(went);
+  await quiet();
+  expect(went).not.toHaveBeenCalled();
+  await new Promise((r) => setTimeout(r, 1100));
+  slow.mockRestore();
+  expect([went.mock.calls.length, window.location.pathname]).toEqual([1, "/part/home"]);
+  // One that never comes holds nothing up for good.
+  const never = jest.spyOn(window.history, "back").mockImplementation(() => {});
+  sheetUp(() => {});
+  const on = jest.fn();
+  sheetDown(on);
+  await new Promise((r) => setTimeout(r, 5400));
+  never.mockRestore();
+  expect(on).toHaveBeenCalledTimes(1);
+}, 20_000);
+
 test("a word from the browser with the sheet's own entry still on top closes nothing; an older sheet's entry under it is not it", async () => {
   const [a, b] = [jest.fn(), jest.fn()];
   sheetUp(a);

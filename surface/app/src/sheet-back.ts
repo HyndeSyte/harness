@@ -11,7 +11,8 @@ let late: ReturnType<typeof setTimeout> | undefined;
 let heard = false;
 let own = ""; // names its entry, so one left from before is never taken for it
 let page: unknown; // the router's name for the page it is on
-const WAIT_MS = 300; // a browser that never says it went back holds nothing up for longer
+const WAIT_MS = 300; // a browser that went back and never says so holds nothing up for longer
+const MOST_MS = 5000; // nor one that never went. Until then he waits: gone ahead, a Back still to come would take the next page
 
 function gone() {
   clearTimeout(late);
@@ -57,7 +58,9 @@ export function sheetDown(then?: Cb) {
   if (back) {
     going = then ? [then] : [];
     window.history.back();
-    late = setTimeout(gone, WAIT_MS);
+    const at = Date.now();
+    const look = () => (window.history.state?.sheet === own && Date.now() - at < MOST_MS ? (late = setTimeout(look, WAIT_MS)) : gone());
+    late = setTimeout(look, WAIT_MS);
   } else if (going) {
     if (then) going.push(then);
   } else then?.();
