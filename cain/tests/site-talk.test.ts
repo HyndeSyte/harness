@@ -1873,3 +1873,91 @@ describe("a card he can answer on his site with a signed tap", () => {
     expect(t.thread().map((e) => [e.id, e.offer?.id])).toEqual([[id, undefined], [shown, "n0nce-2"]]);
   });
 });
+
+// What came of a change he typed there, and Undo (the calendar App's `end`): under the card he said yes on, in its entry.
+describe("what came of his change, on his site", () => {
+  const btn = (label: string, custom_id: string) => ({ type: 2, style: 2, label, custom_id });
+  const row = (...b: any[]) => [{ type: 1, components: b }];
+  const MARK = "-" + "0f".repeat(16);                                           // both ids end in the App's mark of the plan
+  const ASK = { kind: "change", id: "n0nce-1" + MARK, strings: ["Change your calendar? Add Dentist", "Answers: Do it / Not now"], answers: ["do", "not"] };
+  const UNDO = { kind: "undo", id: "u-1" + MARK, strings: ["Done. Added Dentist", "Answers: Undo"], answers: ["undo"] };
+  const OFFER = { kind: "undo", id: UNDO.id, strings: UNDO.strings, answers: { undo: "Undo" } };
+  const asked = async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.boxNote(d));
+    await t.site.tick();
+    const link = (t.site as any).d.link;
+    link.siteOffers = () => t.r.link.siteOffers();
+    link.siteEnds = () => t.r.link.siteEnds();
+    const card = await t.r.link.addCard({ text: "**Change your calendar?** Add Dentist", rows: row(btn("Do it", "k:a:n0nce-1"), btn("Not now", "k:d:n0nce-1")), kind: "card", ordinary: [], site: ASK });
+    const id = await t.r.link.show(card, { item: "none" });
+    await t.site.talkRefresh();
+    // His yes: the App takes the buttons off, then sends what came of it.
+    await t.r.link.editButtons(card, []);
+    const came = (end: unknown, more: object = {}) => t.r.link.addCard({ text: "**Done.** Added Dentist", rows: [], kind: "reply", end, ...more });
+    const done = (n = 3) => came({ id: "n0nce-1", n, text: "Done. Added Dentist" }, { rows: row(btn("Undo", "k:c:u-1")), ordinary: ["k:c:u-1"], site: UNDO });
+    const entries = async () => { await t.site.talkRefresh(); return (await t.opened(d)).map((e) => [e?.text, e?.offer]); };
+    return { t, d, id, came, done, entries };
+  };
+
+  test("it takes the place of the card's words, sealed, with Undo to sign, before Cain shows the receipt and after", async () => {
+    const { t, id, done, entries } = await asked();
+    const receipt = await done();
+    expect(await entries()).toEqual([["Done. Added Dentist", OFFER]]);
+    expect([t.thread().map((e) => e.id), talkFileProblem(t.store.talk.read())]).toEqual([[id], null]);
+    await t.r.link.show(receipt, { item: "none" });
+    expect(await entries()).toEqual([["Done. Added Dentist", OFFER]]);          // one entry, not a second for the receipt
+    expect(t.r.link.siteOffers()).toEqual([]);
+    await t.r.link.editButtons(receipt, []);                                    // used, there or in Discord
+    expect(await entries()).toEqual([["Done. Added Dentist", undefined]]);
+  });
+
+  test("the newest word stands whatever order they came in, and an Undo that has run out is no offer", async () => {
+    const { t, came, done, entries } = await asked();
+    await came({ id: "n0nce-1", n: 7, text: "Undone. It is back." });
+    await done(3);
+    expect(await entries()).toEqual([["Undone. It is back.", undefined]]);
+    const b = await asked();
+    await b.came({ id: "n0nce-1", n: 3, text: "Done." }, { rows: row(btn("Undo", "k:c:u-1")), ordinary: [], site: UNDO, expires: new Date(b.t.r.t.now + 1000).toISOString() });
+    expect((await b.entries())[0][1]).toEqual(OFFER);
+    b.t.r.later(2000);
+    expect((await b.entries())[0]).toEqual(["Done.", undefined]);
+    expect(t.logs.filter((l) => l.includes("couldn't seal"))).toEqual([]);
+  });
+
+  test("his tap on Undo closes it at once, and words that aren't whole are dropped with the card still sent", async () => {
+    const { t, came, done, entries } = await asked();
+    await done();
+    (t.site as any).answered.add(`undo:${UNDO.id}`);                                    // handTap: at the App, or taken
+    expect(await entries()).toEqual([["Done. Added Dentist", undefined]]);
+    const b = await asked();
+    for (const bad of [7, "x", {}, { id: "a.b", n: 1, text: "x" }, { id: "n0nce-1", n: 1.5, text: "x" }, { id: "n0nce-1", n: 1, text: " " }, { id: "n0nce-1", n: 1, text: "x".repeat(3001) }])
+      expect(typeof (await b.came(bad))).toBe("number");
+    expect(b.t.r.link.siteEnds()).toEqual([]);
+    expect((await b.entries()).map((e) => e[0])).toEqual([ASK.strings[0]]);
+    expect(typeof came).toBe("function");
+  });
+
+  test("an entry no longer kept comes back at the time of its outcome, and leaves for good with that age", async () => {
+    const { t, id, done } = await asked();
+    await done();
+    const f = t.store.talk.read();
+    f.entries = [];
+    t.store.talk.save(f);
+    await t.site.talkRefresh();
+    expect(t.thread().map((e) => [e.id, e.text])).toEqual([[id, "Done. Added Dentist"]]);
+    t.r.later(31 * 86400_000);
+    for (let i = 0; i < 2; i++) { await t.site.talkRefresh(); expect(t.thread()).toEqual([]); }
+  });
+
+  test("it changes his talk by itself, with no wait for the next poll", async () => {
+    const { t, done } = await asked();
+    await t.site.talkRefresh();
+    await done();
+    t.site.soon();
+    await sleep(700);
+    expect(t.thread().map((e) => [e.text, e.offer?.kind])).toEqual([["Done. Added Dentist", "undo"]]);
+  });
+});

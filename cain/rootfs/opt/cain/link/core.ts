@@ -99,7 +99,7 @@ import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type AddedStep, type Facts, type HeadChecks, type Landed, type Limited, type OnlyMain, type Unclean } from "./merge";
 import { asksChoice, listedInNeedsYou } from "../feed/core";
 import { isLine } from "../surface/shared/canonical";
-import { type Offer, offerOf } from "../surface/shared/talk";
+import { ENTRY_TEXT_MAX, type Offer, offerOf } from "../surface/shared/talk";
 import { answerable, greyedComponents, greyedState, greyIds, PAUSE_BOUND_MS, PAUSE_PENDING_GRACE_MS, PAUSE_STUCK_MS, pauseDue, type Paused, type PausedCard,
   type PauseStore, type PauseWhy, shapeOf, stillGreyed, ungreyed } from "./pause";
 const REPLY = 4;                                       // an interaction's answer as a message of its own (ephemeral here)
@@ -457,6 +457,8 @@ const shortPath = (path: string) => path.replace(/\/[^/]{40,}/g, "/…");
 
 export interface Card {
   site?: Offer;
+  yes?: string;                      // the id its yes carries (its button k:a:<id>), kept once its buttons are off
+  end?: { id: string; n: number; text: string };   // what came of the change he said yes to on that card (endOf)
   text: string; rows: any[]; kind: string; created: number; shown: string | null; expires?: number | null;
   due?: number | null;               // when it goes out by itself if Cain hasn't shown it (cards with buttons, from 0.7.2)
   outcome?: "expired";               // its own expiry passed before it went out: it never goes out
@@ -637,13 +639,22 @@ export function excerpt(text: string, n = 150): string {
 // empty, is kept as it is: a specialist that takes presses from his site always sends one (Harness 0.27.2), and only a
 // card that has it is offered there (siteChoices), so an older specialist's card never takes an answer it can't report.
 // The calendar App's offer with a card (site_change.py), each answer labelled by the card's own button. Kept only if offerOf passes.
-const SITE_BUTTON: Record<string, Record<string, string>> = { change: { do: "a", not: "d" } };
+const SITE_BUTTON: Record<string, Record<string, string>> = { change: { do: "a", not: "d" }, undo: { undo: "c" } };
 function siteOf(v: any, comps: any[]): Offer | undefined {
   if (!v || typeof v !== "object" || !Array.isArray(v.answers)) return undefined;
   const buttons = comps.flatMap((r: any) => r?.components ?? []);
-  const card = String(v.id).replace(/-[0-9a-f]{32}$/, "");    // its id ends in the App's mark of the plan (site_change._mark)
+  const card = cardOf(v.id);
   const label = (w: string) => String(buttons.find((b: any) => b?.custom_id === `k:${SITE_BUTTON[v.kind]?.[w]}:${card}`)?.label ?? "").trim();
   return offerOf({ kind: v.kind, id: v.id, strings: v.strings, answers: Object.fromEntries(v.answers.map((w: unknown) => [String(w), label(String(w))])) }) ?? undefined;
+}
+// The card's own id, as its buttons have it: the one his site shows ends in the App's mark of the plan (site_change._mark).
+const cardOf = (id: unknown) => String(id).replace(/-[0-9a-f]{32}$/, "");
+
+// The calendar App's word on a change he typed on his site (site_change.py end): for the card whose yes was `id`, the later
+// `n` standing, in words that go in his talk as they are.
+function endOf(v: any): Card["end"] {
+  return v && typeof v === "object" && typeof v.id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v.id) && Number.isSafeInteger(v.n)
+    && typeof v.text === "string" && v.text.trim() && Array.from(v.text).length <= ENTRY_TEXT_MAX ? { id: v.id, n: v.n, text: v.text } : undefined;
 }
 
 function ordinaryOf(v: unknown, comps: any[]): string[] | undefined {
@@ -1857,6 +1868,9 @@ export class Link {
     const forSite = siteOf(c.site, comps);
     if (c.site != null && !forSite) this.log("a card's offer for his site isn't one; the card goes without it");
     if (forSite) s.cards[String(id)].site = forSite;
+    const yes = buttonIds(comps).find((x) => x.startsWith("k:a:"))?.slice(4), end = endOf(c.end);
+    if (c.end != null && !end) this.log("what a card says came of his change isn't whole; the card goes without it");
+    Object.assign(s.cards[String(id)], yes ? { yes } : {}, end ? { end } : {});
     for (const [k, v] of Object.entries(s.cards)) if (v.created + REMEMBER_MS <= now) delete s.cards[k];
     this.d.save(s);
     if (DIRECT_KINDS.has(kind)) await this.deliverDirect(id, kind);
@@ -1917,9 +1931,26 @@ export class Link {
   // The cards his site may show with answers to tap: each still up with its buttons.
   siteOffers(): { message: string; offer: Offer }[] {
     const s = this.d.load(), now = this.d.now();
-    return Object.values(s.cards).flatMap((c) => {
-      const m = c.site && c.shown ? s.messages[c.shown] : null;
-      return c.site && m && m.buttons === true && !m.outcome && !m.gone && !(m.expires != null && m.expires <= now) ? [{ message: c.shown!, offer: c.site }] : [];
+    return Object.values(s.cards).flatMap((c) => c.site && !c.end && c.shown && this.takes(s, c, now) ? [{ message: c.shown, offer: c.site }] : []);
+  }
+
+  // Whether a card's offer can still be answered: up with its buttons, or not in front of him yet and not run out.
+  private takes(s: State, c: Card, now: number): boolean {
+    const m = c.shown ? s.messages[c.shown] : null;
+    if (!c.shown) return !c.outcome && c.rows.length > 0 && !(c.expires != null && c.expires <= now);
+    return !!m && m.buttons === true && !m.outcome && !m.gone && !(m.expires != null && m.expires <= now);
+  }
+
+  // What came of each change he typed on his site, the newest word of it: under the message of the card he said yes on,
+  // with Undo while it can be tapped. Worked out from the kept cards alone, so a restart or a card out of turn changes nothing.
+  siteEnds(): { message: string; at: number; text: string; offer?: Offer }[] {
+    const s = this.d.load(), now = this.d.now(), of = new Map<string, Card[]>();
+    for (const c of Object.values(s.cards)) if (c.end) of.set(c.end.id, [...(of.get(c.end.id) ?? []), c]);
+    return [...of].flatMap(([id, all]) => {
+      all.sort((a, b) => a.end!.n - b.end!.n);
+      const asked = Object.values(s.cards).find((c) => (c.yes ?? cardOf(c.site?.id)) === id && c.shown), last = all[all.length - 1];
+      const message = asked?.shown ?? all.find((c) => c.shown)?.shown;
+      return message ? [{ message, at: last.created, text: last.end!.text, ...(last.site && this.takes(s, last, now) ? { offer: last.site } : {}) }] : [];
     });
   }
 

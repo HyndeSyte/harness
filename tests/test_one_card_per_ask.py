@@ -460,6 +460,29 @@ def test_undo_skips_a_date_edited_since_and_names_it(m):
     assert "Back the way it was: Fri Nov 13, 27." in said                # round 2: each date's outcome
 
 
+def test_a_date_whose_read_back_never_answered_is_read_again_and_only_then_said_to_be_back(m, monkeypatch):
+    ids = _lab(m, FRIDAYS[:3])
+    _handed_over_late(m, "lab elective at 1:15 on the next three fridays", _moves(FRIDAYS[:3]))
+    m.tap("Approve")
+    edited = m.gmail.events[ids[1]]                          # he moved Nov 20 himself since
+    edited["start"]["dateTime"], edited["etag"] = _at(FRIDAYS[1], 13, 30).isoformat(), '"his"'
+    real, silent = m.cc._undone_reads, [ids[2]]
+    monkeypatch.setattr(m.cc, "_undone_reads", lambda step: "unread" if step["id"] in silent else real(step))
+    m.tap("Undo")
+    said, state = m.seen()[-1], "SELECT undo_state FROM calendar_changes"
+    assert "Back the way it was: Fri Nov 13." in said and "Not confirmed back: Fri Nov 27:" in said, said
+    assert said.endswith("didn't answer. I'm still checking.") and "Undo tries" not in said, said
+    assert m.ledger.db.execute(state).fetchone()[0] == "settling"
+    silent.clear()
+    m.clock.advance(minutes=2)
+    writes = len(m.gmail.log)
+    m.c.tick()
+    said = m.seen()[-1]
+    assert said.startswith("Undone, except Fri Nov 20:") and "Back the way it was: Fri Nov 27." in said, said
+    assert m.ledger.db.execute(state).fetchone()[0] == "undone" and len(m.gmail.log) == writes
+    assert _starts(m, ids) == ["13:00", "13:30", "13:00"]
+
+
 # -- round 2: the rest of the series, days kept out, every field, the clock change, Undo by date ------------
 
 def _written(m):

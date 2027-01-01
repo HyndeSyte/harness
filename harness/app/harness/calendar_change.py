@@ -9767,16 +9767,18 @@ class CalendarChange:
             self.ledger.event(event, {"proposal": row["proposal_id"]}, db=db)
             self._say(db, self.chat_id, row["job_id"], words)
 
-    def _reopen(self, row, words: str, tries: str = "", again: bool = True, left: list = (), tail: str = "") -> None:
-        """Undo offered again, as a new request: its tries start over (_undo_attempt). `again`: it could work.
-        `tries`: what asking again does, said of Undo only where the button is; without one he hears what is `left`
-        and what to type."""
+    def _reopen(self, row, words: str, tries: str = "", again: bool = True, more: list = (), left: list = (),
+                tail: str = "") -> None:
+        """Undo offered again, as a new request: its tries start over (_undo_attempt). `again`: it could work. `more`:
+        steps written that didn't read back, kept with the rest; what they changed in the records is changed already.
+        `tries`: what asking again does. Only where the button is does it say so of Undo: without one he hears what is
+        `left` and what to type. `tail`: said last."""
         plan = _plan(row)
         plan.pop("undo", None)                       # its reads are over: a later undo starts afresh
         with self.ledger.tx() as db:
             cur = db.execute("SELECT undo_json FROM calendar_changes WHERE proposal_id=?",
                              (row["proposal_id"],)).fetchone()
-            steps = json.loads((cur["undo_json"] if cur else "") or "[]")
+            steps = json.loads((cur["undo_json"] if cur else "") or "[]") + self._put_back(more)
             for step in steps:
                 step.pop("undo_tries", None)
             db.execute("UPDATE calendar_changes SET undo_state='open', undo_json=?, settle_json=?, updated_at=?"
@@ -9790,6 +9792,11 @@ class CalendarChange:
                 words += (f" What's left is on {' and '.join(on)}." if on else "") + (
                     f" Say \"undo that\" to Cain in Discord, and it {tries}." if tries else "")
             self._say(db, self.chat_id, row["job_id"], words + tail, buttons=buttons, binds=binds)
+
+    @staticmethod
+    def _put_back(steps: list) -> list[dict]:
+        """Undo steps written but not read back yet, to be read again: what they changed in the records stays."""
+        return [{**{k: v for k, v in step.items() if k not in ("rows", "removed")}, "put_back": True} for step in steps]
 
     def _undo(self, row, paused: bool) -> None:
         """His Undo. Every event is read before anything is written, and what's already back is
@@ -9833,6 +9840,11 @@ class CalendarChange:
         if problem == "rule_changed":
             self._no_undo(row, f"<b>Not undone:</b> {_safe(WORDS['rule_changed'])}. Nothing changed.",
                           event="calendar_change_undo_refused_rule_changed")
+            return
+        if problem is not None and any(st.get("put_back") for st in steps):
+            some = "" if all(st.get("put_back") for st in steps) else "some of "
+            self._reopen(row, f"<b>Not confirmed:</b> I put {some}{self._names(_plan(row))} back, but when I read it "
+                              f"again, {_safe(WORDS.get(problem, 'the calendar refused it'))}.", again=False)
             return
         if problem == "changed" and row["state"] == "landed_late":
             # A late landing's Undo is fenced by the event's version now (sixth round): changed since,
@@ -9930,6 +9942,16 @@ class CalendarChange:
                 back = [self._undone_reads(step) for step in first.values()]
             log.info("undo of %s read back: %s", render.short(row["proposal_id"]), ",".join(back))
             owners = {(st["cal"], st.get("href") or st.get("id") or st.get("said")): g for st, g in zip(steps, groups)}
+            amiss = [step for step, b in zip(first.values(), back) if b != "ok"]          # never kept as undone
+            unread = bool(amiss) and "differs" not in back      # no answer yet: read again on the schedule (_undo_not_yet)
+            told = self._ended_undo_words(family_left, kept_rows)
+            if unread and not failed:
+                for st in amiss:
+                    st.update({"family_left": family_left, "rows_kept": kept_rows})
+                with self.ledger.tx() as db:
+                    db.execute("UPDATE calendar_changes SET undo_json=? WHERE proposal_id=?",
+                               (json.dumps(left + self._put_back(amiss)), row["proposal_id"]))
+                    self._carry_versions(db, row, latest)
             if groups and groups[0][0] == "part" and (edited or failed or any(b != "ok" for b in back)):
                 # Round 2: a set's Undo says each date's outcome: put back, left because it was edited since, or
                 # not put back (or not confirmed back) and why. A date that failed is never said as done.
@@ -9941,40 +9963,44 @@ class CalendarChange:
                 restored = set(groups) - set(edited) - set(failed) - set(unsure)
                 words = self._undo_report(row, restored, edited, failed, unsure)
                 with self.ledger.tx() as db:
-                    if failed or unsure:
+                    if failed or unsure and not unread:
                         self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't finish for every date", db)
                     self._carry_versions(db, row, latest)
-                    if not failed:
+                    if not failed and not amiss:
                         db.execute("UPDATE calendar_changes SET undo_state='undone', settle_json=?, updated_at=?"
                                    " WHERE proposal_id=?", (json.dumps(plan) if plan else "", iso(self.ledger.now()),
                                                             row["proposal_id"]))
-                        self._say(db, self.chat_id, row["job_id"], words + self._ended_undo_words(family_left, kept_rows)
-                                  + self._rcw_words())
-                if failed:
-                    self._reopen(row, words, "tries the dates not put back again", tail=self._rcw_words())
+                        self._say(db, self.chat_id, row["job_id"], words + told + self._rcw_words())
+                if unread and not failed:
+                    self._undo_not_yet(row, words + told, self._rcw_words())
+                elif failed or amiss:
+                    self._reopen(row, words, "tries the dates not put back again", more=amiss, tail=self._rcw_words())
                 return
-            if "differs" in back:
-                words = (f"<b>Not confirmed:</b> I put {self._names(plan)} back, but a read of the calendar "
-                         "doesn't show it the way it was.")
-            elif "unread" in back:
-                words = (f"<b>Undone, not confirmed:</b> I put {self._names(plan)} back, but a read of "
-                         "the calendar afterward didn't answer.")
-            else:
-                words = "<b>Undone.</b> It's back the way it was."
-                plan["undone_at"] = iso(self.ledger.now())          # read back as it was (the smoke run)
-                plan["undone_entries"] = [{"cal": st.get("cal"), "id": st.get("id", ""), "href": st.get("href", "")}
-                                          for st in first.values()]
+            if unread:
+                self._undo_not_yet(row, f"<b>Not confirmed:</b> I put {self._names(plan)} back, but a read of the calendar "
+                                        "afterward didn't answer." + self._runs_rule_words(steps) + told, self._rcw_words())
+                return
+            if amiss:
+                with self.ledger.tx() as db:
+                    self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't read back", db)
+                    self._carry_versions(db, row, latest)
+                self._reopen(row, f"<b>Not confirmed:</b> I put {self._names(plan)} back, but a read of the calendar "
+                                  "doesn't show it the way it was." + self._runs_rule_words(steps) + told,
+                             "reads it again, and leaves it as it is if it was changed", more=amiss, tail=self._rcw_words())
+                return
+            words = "<b>Undone.</b> It's back the way it was."
+            plan["undone_at"] = iso(self.ledger.now())          # read back as it was (the smoke run)
+            plan["undone_entries"] = [{"cal": st.get("cal"), "id": st.get("id", ""), "href": st.get("href", "")}
+                                      for st in first.values()]
             with self.ledger.tx() as db:
                 db.execute("UPDATE calendar_changes SET undo_state='undone', settle_json=?, updated_at=?"
                            " WHERE proposal_id=?", (json.dumps(plan) if plan else "", iso(self.ledger.now()),
                                                     row["proposal_id"]))
                 self._carry_versions(db, row, latest)
-                if words != "<b>Undone.</b> It's back the way it was.":
-                    self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't read back", db)
-                elif family_left:
+                if family_left:
                     words = "<b>Undone on Gmail only.</b>"     # 0.26.3: an ended copy left off Family
-                self._say(db, self.chat_id, row["job_id"], words + self._runs_rule_words(steps)
-                          + self._ended_undo_words(family_left, kept_rows) + self._rcw_words())
+                self._say(db, self.chat_id, row["job_id"], words + self._runs_rule_words(steps) + told
+                          + self._rcw_words())
             return
         if problem == "unknown":
             self._undo_not_yet(row)
@@ -10151,11 +10177,11 @@ class CalendarChange:
         except (ValueError, KeyError, TypeError, AttributeError, ical.Unreadable):
             return "unread"
 
-    def _undo_not_yet(self, row) -> None:
+    def _undo_not_yet(self, row, said: str = "", tail: str = "") -> None:
         """An undo whose reads or answer couldn't say how far it got: run again on the schedule,
         reading first (no Undo button meanwhile: it's still his tap being carried out). Once the
         events are over or a week has passed, he hears it couldn't be confirmed, with Undo, and the
-        reads stop."""
+        reads stop. `said`: all of it was written and only the read back is missing: he hears that now."""
         now = self.ledger.now()
         plan = _plan(row)
         state = plan.setdefault("undo", {})
@@ -10164,14 +10190,17 @@ class CalendarChange:
         if why:
             with self.ledger.tx() as db:
                 self.ledger.set_meta(PROBLEM, "Calendar change: an undo couldn't be confirmed", db)
-            self._reopen(row, f"<b>Not confirmed:</b> reads couldn't tell whether {self._names(plan)} went back, "
-                              f"and {GAVE_UP_WORDS[why]}, so I've stopped reading it.")
+            self._reopen(row, said + f" I won't read it again: {GAVE_UP_WORDS[why]}." if said else
+                         f"<b>Not confirmed:</b> reads couldn't tell whether {self._names(plan)} went back, "
+                         f"and {GAVE_UP_WORDS[why]}, so I've stopped reading it.", tail=tail)
             return
         tell = self._still_due(state, now)
         with self.ledger.tx() as db:
             db.execute("UPDATE calendar_changes SET undo_state='settling', settle_json=?, updated_at=? WHERE"
                        " proposal_id=?", (json.dumps(plan), iso(now), row["proposal_id"]))
-            if tell:
+            if said:
+                self._say(db, self.chat_id, row["job_id"], said + " I'm still checking." + tail)
+            elif tell:
                 self._say(db, self.chat_id, row["job_id"], f"I couldn't confirm yet whether {self._names(plan)} "
                                                             "went back; I'm still checking.")
 
