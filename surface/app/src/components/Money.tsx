@@ -1,10 +1,11 @@
-// His money page: one bar for an ordinary month, what leaves by kind, and the next 45 days. It shows and never
+// His money page: one bar for an ordinary month, what leaves by kind, the next 45 days, and what he owes. It shows and never
 // pays, moves or changes anything. What is tapped opens in place, so no name or amount is ever in an address. It is drawn only
 // from what the lock lets through (src/life-now.ts).
 import { useState } from "react";
 import { Platform, StyleSheet, View } from "react-native";
-import type { Money } from "../../../shared/money";
-import { AHEAD, type Charge, comingOf, dayless, type Group, groupsOf, round, type Row, short, topOf, type Top, weeksOf } from "../money";
+import Svg, { Circle, Path } from "react-native-svg";
+import type { Money, Point } from "../../../shared/money";
+import { AHEAD, type Charge, comingOf, dayless, type Group, groupsOf, type Owe, owedLine, oweOf, round, type Row, short, topOf, type Top, weeksOf } from "../money";
 import { longDay, plusDays, weekday } from "../calendar";
 import { thin, useLook, type Look } from "../look";
 import { LockedRest } from "./Lock";
@@ -221,6 +222,60 @@ function Ahead({ m, today }: { m: Money; today: string }) {
   );
 }
 
+// His balance over its days, from its lowest to its highest: the words beside it say by how much.
+function Going({ points, width }: { points: readonly Point[]; width: number }) {
+  const look = useLook();
+  const H = 34, t = points.map((p) => Date.parse(p.on)), v = points.map((p) => p.balance), low = Math.min(...v), span = Math.max(...v) - low;
+  const xy = points.map((_, i) => [4 + ((t[i]! - t[0]!) / (t.at(-1)! - t[0]!)) * (width - 8), span ? 4 + (1 - (v[i]! - low) / span) * (H - 8) : H / 2] as const);
+  return (
+    <View {...quiet} style={styles.trace} testID="trace">
+      <Svg width={width} height={H}>
+        <Path d={xy.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ")} fill="none" stroke={look.area.money} strokeWidth={2.4} strokeLinejoin="round" strokeLinecap="round" />
+        {xy.map(([x, y]) => (
+          <Circle key={x} cx={x} cy={y} r={3} fill={look.area.money} />
+        ))}
+      </Svg>
+    </View>
+  );
+}
+function Debt({ o, width, top }: { o: Owe; width: number; top: boolean }) {
+  const look = useLook();
+  return (
+    <View role="listitem" style={[styles.debt, { width, borderColor: look.line, borderTopWidth: top ? 1 : 0 }]}>
+      <View style={styles.key}>
+        <Say as="strong" style={styles.grow}>
+          {o.d.t}
+        </Say>
+        <Say as="strong">{o.line}</Say>
+      </View>
+      <Say as="small" color={look.mute}>
+        {o.when}
+      </Say>
+      {o.trend ? <Going points={o.d.history!} width={width} /> : null}
+      {[o.trend, ...o.facts].filter((s): s is string => !!s).length ? <Say as="quiet">{[o.trend, ...o.facts].filter(Boolean).join(" ")}</Say> : null}
+      {o.d.note ? (
+        <Say as="quiet" color={look.mute}>
+          {o.d.note}
+        </Say>
+      ) : null}
+    </View>
+  );
+}
+function Owed({ m, today }: { m: Money; today: string }) {
+  const { width, two } = useContent();
+  return m.owed.length ? (
+    <View testID="owed">
+      <Head>What you owe</Head>
+      <Say testID="owed-said">{owedLine(m, today)}</Say>
+      <View role="list" style={styles.debts}>
+        {oweOf(m, today).map((o, i) => (
+          <Debt key={i} o={o} width={two ? Math.floor((width - GAP) / 2) : width} top={two || i > 0} />
+        ))}
+      </View>
+    </View>
+  ) : null;
+}
+
 const Off = () => <Say testID="money-off">What your papers say about your money couldn't be used, so it isn't here.</Say>;
 type Body = { money?: Money; moneyOff?: true; moneyShut?: true };
 // What the page has before what he must decide, which `todo` leads in. Nothing at all when home has no money.
@@ -240,6 +295,7 @@ export function MoneyTop({ body, today, todo }: { body: Body; today: string; tod
           <Ahead m={m} today={today} />
         </View>
       </View>
+      <Owed m={m} today={today} />
       <Head>Choices and days</Head>
       <Say as="quiet" color={look.mute} testID="todo">
         {todo}
@@ -286,6 +342,9 @@ const styles = StyleSheet.create({
   day: { flex: 1, minWidth: 0 },
   charge: { flexDirection: "row", gap: 12, paddingVertical: 7 },
   when: { width: 84 },
+  trace: { height: 34, marginVertical: 6 },
+  debt: { paddingVertical: 12, gap: 2 },
+  debts: { flexDirection: "row", flexWrap: "wrap", columnGap: GAP, marginTop: 8 },
   missing: { marginTop: 18 },
   split: { flexDirection: "row", gap: GAP },
   col: { flex: 1, minWidth: 0 },

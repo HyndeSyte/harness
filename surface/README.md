@@ -1196,7 +1196,7 @@ back on a day, then the rest by part. Health's are left out of the list of all a
 
 `/part/money` leads with what his own papers tell, when his list carries it: the optional part `money` of `state/life.json`
 (`shared/money.ts`). `app/src/money.ts` works the page out and `app/src/components/Money.tsx` draws it. Top to bottom: an ordinary
-month against his take-home, what leaves by kind with the farm apart, the next 45 days, then his things under Money as
+month against his take-home, what leaves by kind with the farm apart, the next 45 days, what he owes, then his things under Money as
 before, and what is still missing. It shows and never pays, moves or changes anything, and what is tapped opens in place.
 
 - Every number is the file's or a sum of the file's. What nobody has seen (`sure: "guess"`) says "about", is named as guessed and is
@@ -1210,6 +1210,8 @@ before, and what is still missing. It shows and never pays, moves or changes any
   mark was forgotten.
 - A day that has passed is never coming. A monthly bill with only its `day` is counted on from it, and the page says how many bills
   have no day.
+- When a debt ends is the file's word, or "about" from its balance, rate and payment. Nothing is said when the balance is a guess or
+  the payment holds more than the loan (`more`).
 - While the lock is shut `useThings` leaves the part out and says only that it is locked; open, the page's title is about his money. `/house` begins with the month's bar
   and no amount, open or not.
 - An app from before it ignores the part, and a home from before it leaves it out.
