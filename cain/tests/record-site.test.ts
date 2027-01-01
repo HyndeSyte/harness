@@ -188,8 +188,8 @@ describe("taking a tap back", () => {
 });
 
 test("given to Cain, or answered: he hears it in one line that says nothing of the thing", () => {
-  for (const [act, more] of [["take", {}], ["pick", { pick: "0" }]] as const) {
-    const out = tap(act, "P44", list(thing("P44", CHOICE)), more);
+  for (const [act, of, more] of [["take", { who: "me", whom: undefined }, {}], ["pick", CHOICE, { pick: "0" }]] as const) {
+    const out = tap(act, "P44", list(thing("P44", of)), more);
     expect(out.tell).toContain("start on it");
     expect(out.tell).toContain("P44");
     expect(out.tell).not.toMatch(/gate|county/i);
@@ -352,9 +352,9 @@ describe("the step he did", () => {
   });
   test("nor is a place, an option or a mark that was never sound: every tap is taken, and can be taken back", () => {
     const choice = { q: "Which?", opts: [{ t: "Red", who: "wait" }, { t: "Blue" }] };
-    for (const odd of [{ where: ["http://shop.example"] }, { where: "in the shed" }, { choice }, { shows: "some" }] as Fields[]) {
+    for (const odd of [{ where: ["http://shop.example"] }, { where: "in the shed" }, { choice }, { shows: "some" }] as Record<string, unknown>[]) {
       const f = marked({ ...odd, can: "Call them", mine: undefined });
-      for (const [act, more] of [...("choice" in odd ? [["pick", { pick: "0" }] as const] : [["step"] as const]), ["take"], ["done"], ["later", { day: "2026-12-01" }]] as const) {
+      for (const [act, more] of [...("choice" in odd ? [["pick", { pick: "0" }] as const] : [["step"] as const, ["take"] as const]), ["done"], ["later", { day: "2026-12-01" }]] as const) {
         const out = tap(act, "P11", f, more), now = after(f, out);
         expect([act, out.state, out.reason]).toEqual([act, "ok", undefined]);
         if (act !== "done" && act !== "later") expect(thingOf(now, "P11").who).toBe("cain");
