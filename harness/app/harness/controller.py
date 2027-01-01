@@ -683,6 +683,7 @@ class Controller:
             self.handovers.site_result = lambda *a: self.api.site_result(*a)
         if self.handovers is not None:
             self.handovers.tapped = self.site_guard.tapped
+            self._removals_hold()
         if self.ledger.fenced or migrate.restore_staged(self.ledger.path):
             self._fence()
             self._fenced_tick()
@@ -706,6 +707,16 @@ class Controller:
     TAP_REPLAY_S = 14 * 60       # a tap written down this recently is taken at the next start (Discord's 15 minutes)
     BUSY_TAP = ("Your tap is waiting: Harness's records are busy for a moment. It goes through by itself once "
                 "they're free; nothing to do.")
+
+    def _removals_hold(self) -> None:
+        """Once per start, before anything is written: a device whose "Remove this device" the last run didn't finish
+        counts as off from here on, not from when that tap is taken again (_replay_body)."""
+        if self.__dict__.get("_removals_read"):
+            return
+        for row in self.handovers.journaled():
+            if self.site_guard.repeats(row, bool(getattr(self, "restored_at_start", False))):
+                self.site_guard.tapped(row["press"])
+        self._removals_read = True
 
     def _fence(self) -> None:
         """Fourteenth round: a staged restore fences the ledger (a mode flag: every write but the outbox's
@@ -782,12 +793,42 @@ class Controller:
         only at the next start."""
         log.error("a tap was interrupted after its intent was written (%s): its outcome is unknown and it is kept",
                   why)
+        if self._device_tap(h):
+            return
         h.finish("error", self.TAP_UNKNOWN, outcome="unknown")
         if self.handovers is not None:
             self.handovers.tell(h, self.TAP_UNKNOWN)
             if not self.handovers.journal_check(h.press, 1, self._clock() + self.CHECK_BACKOFF_S[0], False):
                 log.error("an unknown tap's next read couldn't be written to the tap journal; it's read at the "
                           "next start")
+
+    DEVICE_TAP = ("That hit an error in Harness (logged). It's tried again by itself, and you hear when it's done. "
+                  "Nothing to do.")
+    REMOVE_TAP = " Until then that device can't change your calendar."
+
+    def _device_tap(self, h) -> bool:
+        """One of site_guard.py's two buttons: no read of the calendar says whether it went, and it is safe to do
+        twice. So it is taken again on CHECK_BACKOFF_S (_settle_unknown) until it is done. He's told once it waits."""
+        row = self.handovers.row_for(h.press) if self.handovers is not None else None
+        if row is None or not self.site_guard.repeats(row):
+            return False
+        text = self.DEVICE_TAP + (self.REMOVE_TAP if str(h.press.get("custom_id")).startswith(site_guard.OFF) else "")
+        h.finish("error", text, outcome="unknown")
+        if not row["told_check"]:
+            self.handovers.tell(h, text)
+        n = row["checks"] + 1
+        if not self.handovers.journal_check(
+                h.press, n, self._clock() + self.CHECK_BACKOFF_S[min(n, len(self.CHECK_BACKOFF_S)) - 1], True):
+            log.error("a device button's next try couldn't be written to the tap journal; it's taken at the next start")
+        return True
+
+    def _take_again(self, p: dict) -> None:
+        again = handover.Handover(kind="press", press=p, journaled=True)
+        if p.get("app") == handover.SITE_APP:
+            # Cain 0.28.0 review round 2: its reply was lost with the last run, so its result goes to the
+            # link by itself once it has one.
+            again.late, again.on_late = True, self.handovers.site_late
+        self.handovers.give_back([again])
 
     def _clock(self) -> float:
         return self.ledger.now().timestamp()
@@ -915,6 +956,10 @@ class Controller:
             if self.handovers.key(p) in queued or self.handovers.key(p) in flags \
                     or self.handovers.key(p) in relists or self.handovers.key(p) in held:
                 continue
+            if self.site_guard.repeats(row, boundary):
+                log.warning("a tap about a device that the last run didn't finish is taken again")
+                self._take_again(p)
+                continue
             if row["state"] != "unknown" and not self._due(mem.get(self.handovers.key(p)), now):
                 # Twenty-fifth round: put off at its own boundary; resumed later. Twenty-sixth round: at its due time.
                 self.__dict__["_replay_put_off"].append(self._due_at(mem.get(self.handovers.key(p)), now))
@@ -941,7 +986,7 @@ class Controller:
                 # relisted: its card says again that the calendar couldn't be read, and it's struck.
                 unverified.append(row)
                 continue
-            if boundary:
+            if boundary and not str(p.get("custom_id", "")).startswith(site_guard.ON):   # no card can take that tap
                 relist.append(row)
                 continue
             if row["state"] == "committed":
@@ -960,12 +1005,7 @@ class Controller:
             age = None if stalled else self._tap_age(row)
             if age is not None and age <= self.TAP_REPLAY_S:
                 log.warning("a tap the last run didn't finish is taken now")
-                again = handover.Handover(kind="press", press=p, journaled=True)
-                if p.get("app") == handover.SITE_APP:
-                    # Cain 0.28.0 review round 2: its reply was lost with the last run, so its result goes to the
-                    # link by itself once it has one.
-                    again.late, again.on_late = True, self.handovers.site_late
-                self.handovers.give_back([again])
+                self._take_again(p)
             else:
                 late.append(p)
                 clock_tap = clock_tap or (stalled and self._choice_kind(p) == "migration_clock")
@@ -1319,6 +1359,9 @@ class Controller:
         now, owner, final, waits, terminal = self._clock(), self.config.owner_user_id, [], [], []
         for row in rows:
             p, op = row["press"], row.get("op") or {}
+            if self.site_guard.repeats(row):    # not for him to settle: taken again, in this turn or the next
+                self._take_again(p)
+                continue
             # Twenty-fifth round: a tap whose relist the records refused is tried again with the verdict its last
             # read gave, so the calendar isn't read again for it. Twenty-sixth round: for as long as it's put off
             # (until it settles or is set aside), not for a time.

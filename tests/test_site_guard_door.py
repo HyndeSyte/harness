@@ -73,7 +73,7 @@ def test_drives_stay_once_the_device_their_undo_came_from_is_removed_and_he_is_a
     cards._set("k1", receipt="shown", rid="r1")
     family = SimpleNamespace(ledger=ledger, live=SimpleNamespace(drive_cards=cards, chat_id=None), _address=lambda: "x",
                              google=SimpleNamespace(configured=lambda: True),
-                             _drop_legs=lambda address, key: dropped.append(key) or True)
+                             _drop_legs=lambda address, key, stop: dropped.append(key) or True)
     ledger.pressing = "ab" * 8                                   # no device kept here has that id, as after he removed it
     cards.on_choice("drive_undo", "r1")
     ledger.pressing = None

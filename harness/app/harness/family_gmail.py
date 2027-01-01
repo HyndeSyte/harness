@@ -86,6 +86,7 @@ import os
 import re
 import shutil
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -1044,6 +1045,7 @@ class FamilyGmail:
         self._own_partial = False
         self._adopt_note = ""
         self._approved_legs: dict[str, list] = {}   # drive key -> [id, title, start, end] as his card listed it
+        self._approved_by: dict[str, str] = {}      # drive key -> that card
         self._spared: list[datetime] = []
         self._runs_now: list[Want] = []    # the school runs the add-on writes at this read (_run_covers)
         self._run_covered: dict[str, datetime] = {}   # drive legs a school run is -> their event's start
@@ -1840,6 +1842,7 @@ class FamilyGmail:
                                                      (leg_key(k, which),)).fetchone()
                         if row is not None and row["event_id"] == leg_id:
                             self._approved_legs[leg_key(k, which)] = [leg_id, title, start, end]
+                            self._approved_by[leg_key(k, which)] = ck(k)
         if not waiting:
             return
         for key, start in waiting.items():
@@ -2636,12 +2639,15 @@ class FamilyGmail:
         if address is None or not self.google.configured():
             return
         for key in waiting:
-            if site_guard.undo_gone(self.ledger, key):
-                self.live.drive_cards.undo_stopped(key, self.live.chat_id)
-                continue
-            if not self._drop_legs(address, key):
+            gone = lambda: site_guard.undo_gone(self.ledger, key)   # noqa: B023, E731: asked within this turn only
+            if not gone() and self._drop_legs(address, key, gone):
+                self.live.drive_cards.removed(key)
+            elif gone():                   # before the first, or between the two: what came off is said
+                on = {which: self.ledger.db.execute("SELECT state FROM family_gmail WHERE key=?",
+                                                    (leg_key(key, which),)).fetchone() for which in ("there", "back")}
+                self.live.drive_cards.undo_stopped(key, self.live.chat_id, {w: r["state"] for w, r in on.items() if r})
+            else:
                 return                     # tried again next tick
-            self.live.drive_cards.removed(key)
 
     def _leg_note(self, failed: set[datetime], not_found: set[datetime], chained: set[datetime],
                   now: datetime) -> str:
@@ -2971,6 +2977,9 @@ class FamilyGmail:
         for n, (row, block) in enumerate(ready):
             if not self._room():
                 return self._capped([(r["title"], self._when(r["start"])) for r, _ in ready[n:]])
+            card = getattr(self, "_approved_by", {}).get(row["key"])
+            if card and self.live.drive_cards.approved_at(card) is None:
+                continue                   # the device he said yes on was removed meanwhile: the next read asks again
             out = self.google.remove(address, block)
             if out.kind in ("ok", "gone"):
                 self._set(row, "cancelled")
@@ -3094,10 +3103,11 @@ class FamilyGmail:
             else:
                 return                         # tried again next tick
 
-    def _drop_legs(self, address: str, key: str) -> bool:
+    def _drop_legs(self, address: str, key: str, stop: Callable[[], str] = str) -> bool:
         """His Undo takes the event's drives off with it, now, not two reads later: the wait is
         for a bad read, and a tap isn't one. A drive he changed is his and stays. False: Google
-        couldn't be reached, so the Undo is tried again next tick."""
+        couldn't be reached, so the Undo is tried again next tick, or `stop`, asked right before each
+        one comes off, said no."""
         for which in ("there", "back"):
             row = self.ledger.db.execute("SELECT * FROM family_gmail WHERE key=? AND state='live'",
                                          (leg_key(key, which),)).fetchone()
@@ -3116,6 +3126,8 @@ class FamilyGmail:
                                        and _same(block.end, end)):
                 self._set(row, "hands_off")
                 continue
+            if stop():
+                return False
             out = self.google.remove(address, block)
             if out.kind in ("ok", "gone"):
                 self._set(row, "cancelled")

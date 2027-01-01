@@ -9,7 +9,8 @@ Always true:
 - What can't be read counts as not allowed: a change whose approval was used up by a site tap is written only when the App
   can read which device's. Only an approval used up outside the range of his site's ids is his tap in Discord.
 - A removal holds from the moment his tap is in (Guard.tapped), is never undone by anything else (site_words.Devices._move),
-  and is finished after a stop ("closing").
+  and is finished after a stop ("closing"). One cut off before that is carried out again by the App (repeats), and holds
+  from the start on. He hears of each tap on these buttons once, however often it is taken.
 - A change that began is never stopped by a pause. A removal between two of its writes puts the first back, and he is told.
 - A pause never stops an Undo, and his tap in Discord always undoes. One asked for on a device he has removed since stops
   before its next write (undo_gone), and he hears what was put back and gets its Undo button again.
@@ -371,16 +372,34 @@ class Guard:
             return None
         if p.get("app") == handover.SITE_APP:
             return "refused", ONLY_DISCORD
-        self._remove(off[1]) if off else self._go_on(on[1], on[2])
+        tap = handover.Inbox.key(p)
+        self._remove(off[1], tap) if off else self._go_on(on[1], on[2], tap)
         return "ok", ""
 
-    def _remove(self, device: str) -> None:
+    @staticmethod
+    def repeats(row: dict, boundary: bool = False) -> bool:
+        """Whether the App itself takes this tap again: one of these buttons, cut off (its row in the tap journal says
+        so). Both are safe to do twice. `boundary`: the records were put back, maybe to before it was carried out."""
+        cid, state = str(row["press"].get("custom_id", "")), row["state"]
+        return cid.startswith((OFF, ON)) and (state == "unknown" or state == "committed" and boundary
+                                              or state == "not_started" and cid.startswith(OFF))
+
+    def _said(self, tap: str) -> bool:
+        return bool(tap) and self.ledger.get_meta(f"outbox_once:{tap}") is not None
+
+    def _remove(self, device: str, tap: str = "") -> None:
         devices = _devices(self.ledger)
         row, paused = devices._row(device), _json(self.ledger, f"site_pause:{device}") or {}
+        if self._said(tap):                                  # carried out already: tick does what is left, if anything
+            self.ledger.removing.discard(device)
+            return
+        closing = row.get("closing") or {"had": row.get("state") != "off", "label": row.get("label") or paused.get("label"),
+                                         "n": 0, "cards": [], "tap": tap}
+        if self._said(closing.get("tap", "")):               # only cards are left of an earlier tap: this one is answered too
+            closing = {**closing, "had": False, "tap": tap}
         self.ledger.pauses_told = False                      # Guard.tick finishes it if this is cut off
         # First, and by itself: from here nothing of it is written. What is left to do is kept with it.
-        devices.turn_off(device, closing=row.get("closing") or {
-            "had": row.get("state") != "off", "label": row.get("label") or paused.get("label"), "n": 0, "cards": []})
+        devices.turn_off(device, closing=closing)
         self.ledger.removing.discard(device)
         self._finished(device)
 
@@ -400,10 +419,10 @@ class Guard:
             return
         with self.ledger.tx() as db:
             db.execute("DELETE FROM meta WHERE key=?", (f"site_pause:{device}",))
-        self._close(device)
+        left = self._close(device)
         row = devices._row(device)
         closing = row.pop("closing")
-        n = closing["n"]
+        n, tap = closing["n"], closing.get("tap") or secrets.token_hex(8)
         for card in closing["cards"]:
             try:
                 self.strip(card)
@@ -413,16 +432,22 @@ class Guard:
         cards = "" if not n else (" The change still waiting for your tap is closed too." if n == 1 else
                                   f" The {n} changes still waiting for your tap are closed too.")
         with self.ledger.tx() as db:
-            self.ledger.set_meta(f"site_device:{device}", json.dumps(row), db)
+            # A card that couldn't be closed is tried again (_finished). What he hears doesn't wait for it, and comes once.
+            self.ledger.set_meta(f"site_device:{device}", json.dumps(
+                {**row, "closing": {**closing, "n": 0, "cards": [], "tap": tap}} if left else row), db)
             self._say(f"{name} was already off: it can't change your calendar.{cards}" if not closing["had"] else
                       f"Removed. {name} can't change your calendar or answer invitations any more.{cards} Your other devices "
                       "work as before. It can't ask for your thumbs up again. It can still open your site: to end that too, ask "
-                      "me here to forget it. After that you can add it again, as a new device.", db)
+                      "me here to forget it. After that you can add it again, as a new device.", tap, db)
+        if left:
+            raise left
 
-    def _go_on(self, device: str, id: str) -> None:
+    def _go_on(self, device: str, id: str, tap: str = "") -> None:
+        if self._said(tap):
+            return
         pause = _json(self.ledger, f"site_pause:{device}")
         if pause is None or pause.get("id") != id or _devices(self.ledger).is_off(device):
-            self._say(f"{_name(device)} isn't on that pause any more, so nothing changed.")
+            self._say(f"{_name(device)} isn't on that pause any more, so nothing changed.", tap)
             return
         with self.ledger.tx() as db:
             db.execute("DELETE FROM meta WHERE key=?", (f"site_pause:{device}",))
@@ -436,30 +461,39 @@ class Guard:
                         said = json.dumps({**kept, "counts": False})
                         self.ledger.set_meta(r["key"], f"{at} {said}".lstrip(), db)
             self._say(f"{_name(device, pause.get('label'))} can change your calendar and answer invitations again. What it was "
-                      "stopped at wasn't done. If its card is still open, its buttons work now. If not, say the change once more.", db)
+                      "stopped at wasn't done. If its card is still open, its buttons work now. If not, say the change once more.",
+                      tap, db)
 
-    def _say(self, text: str, db=None) -> None:
-        self.ledger.enqueue(chat_id=self.owner(), kind="alert", text=text, db=db)
+    def _say(self, text: str, tap: str, db=None) -> None:
+        self.ledger.enqueue(chat_id=self.owner(), kind="alert", text=text, db=db, once=tap or None)
 
-    def _close(self, device: str) -> None:
+    def _close(self, device: str) -> Exception | None:
         """Closes the open cards of changes typed on this device, and those whose device isn't known, and keeps which
-        (_finish). A card that comes up later needs a tap of his own on another device or in Discord, like any other."""
+        (_finish). A card that comes up later needs a tap of his own on another device or in Discord, like any other.
+        Returns why one of them couldn't be closed yet, if any."""
         from .site_change import typed_on_site               # it reads this file too
-        now = iso(self.ledger.now())
+        left = None
         for p in self.ledger.db.execute("SELECT id, job_id FROM proposals WHERE effect_type=? AND state='proposed'",
                                         (effects.CALENDAR_CHANGE,)).fetchall():
-            if not typed_on_site(self.ledger, p["job_id"]) or self._from(p["job_id"]) not in (device, ""):
-                continue
-            with self.ledger.tx() as db:
-                cards = [r[0] for r in db.execute("SELECT message_id FROM approvals WHERE proposal_id=? AND consumed_at IS "
-                                                  "NULL AND message_id IS NOT NULL", (p["id"],)).fetchall()]
-                db.execute("UPDATE approvals SET consumed_at=?, outcome='removed' WHERE consumed_at IS NULL AND proposal_id=?",
-                           (now, p["id"]))
-                db.execute("UPDATE proposals SET state='cancelled' WHERE id=?", (p["id"],))
-                try:
-                    self.ledger.transition(p["job_id"], "cancelled", receipt=json.dumps({"reason": "device removed"}), db=db)
-                except LedgerError as e:                     # its job has ended already, or is gone: the card closes still
-                    log.warning("a closed card's job stays as it is: %s", e)
-                row = _devices(self.ledger)._row(device)
-                row["closing"] = {**row["closing"], "n": row["closing"]["n"] + 1, "cards": [*row["closing"]["cards"], *cards]}
-                self.ledger.set_meta(f"site_device:{device}", json.dumps(row), db)
+            try:
+                if typed_on_site(self.ledger, p["job_id"]) and self._from(p["job_id"]) in (device, ""):
+                    self._close_one(device, p)
+            except Exception as e:                           # noqa: BLE001: the others are closed all the same
+                left = e
+        return left
+
+    def _close_one(self, device: str, p) -> None:
+        now = iso(self.ledger.now())
+        with self.ledger.tx() as db:
+            cards = [r[0] for r in db.execute("SELECT message_id FROM approvals WHERE proposal_id=? AND consumed_at IS "
+                                              "NULL AND message_id IS NOT NULL", (p["id"],)).fetchall()]
+            db.execute("UPDATE approvals SET consumed_at=?, outcome='removed' WHERE consumed_at IS NULL AND proposal_id=?",
+                       (now, p["id"]))
+            db.execute("UPDATE proposals SET state='cancelled' WHERE id=?", (p["id"],))
+            try:
+                self.ledger.transition(p["job_id"], "cancelled", receipt=json.dumps({"reason": "device removed"}), db=db)
+            except LedgerError as e:                         # its job has ended already, or is gone: the card closes still
+                log.warning("a closed card's job stays as it is: %s", e)
+            row = _devices(self.ledger)._row(device)
+            row["closing"] = {**row["closing"], "n": row["closing"]["n"] + 1, "cards": [*row["closing"]["cards"], *cards]}
+            self.ledger.set_meta(f"site_device:{device}", json.dumps(row), db)

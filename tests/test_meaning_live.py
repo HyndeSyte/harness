@@ -1634,6 +1634,41 @@ def test_his_appointments_drives_get_a_card_with_undo(drives):
     assert drives.gm.send_drive_receipts() == 0
 
 
+def after_the_first_removal(rig, monkeypatch, then):
+    """`then` happens right after the first block comes off his Gmail."""
+    remove, off = rig.gm.google.remove, []
+
+    def removes(address, block):
+        out = remove(address, block)
+        off.append(block.title)
+        if len(off) == 1:
+            then()
+        return out
+    monkeypatch.setattr(rig.gm.google, "remove", removes)
+    return off
+
+
+def test_an_undo_of_drives_stops_between_the_two_once_its_device_is_removed_and_both_are_said(drives, monkeypatch):
+    quiet_family(drives)
+    mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    assert drives.gm.send_drive_receipts() == 1
+    drives.tick()
+    [key] = [x[0] for x in drives.ledger.db.execute("SELECT key FROM drive_cards WHERE receipt='shown'")]
+    off = after_the_first_removal(drives, monkeypatch, lambda: drives.ledger.set_meta(f"site_undo:{key}", "ab" * 8))
+    drives.press(drives.with_button("Undo"), "Undo")
+    drives.tick()
+    drives.tick()
+    assert off == ["Busy (drive there)"] and [b[0] for b in blocks(drives)] == ["Busy (drive back)"]
+    said = [x for x in drives.bot.sent if "I stopped taking" in x[1]]
+    assert len(said) == 1 and said[0][1].endswith(
+        "any more. The drive there is off already, the drive back is still on. Undo takes it off.")
+    drives.press(said[0], "Undo")                                   # his tap in Discord
+    drives.tick()
+    assert blocks(drives) == []
+
+
 def test_a_moved_appointments_drives_get_a_moved_card(drives):
     quiet_family(drives)
     start = when(drives, days=3, hour=10)
@@ -3020,8 +3055,9 @@ def test_the_remove_all_blocks_option_is_off_unless_plainly_on(tmp_path, text, o
     assert cleanup_from_options(str(tmp_path)) is on
 
 
-@pytest.mark.parametrize("tap", ["Take them off", "Keep them", "Take them off, on a device taken off his site since"])
-def test_more_than_three_gone_at_once_asks_him_first_and_nothing_comes_off_before_his_go(drives, tap):
+@pytest.mark.parametrize("tap", ["Take them off", "Keep them", "Take them off, on a device taken off his site since",
+                                 "Take them off, on a device taken off his site after the first one came off"])
+def test_more_than_three_gone_at_once_asks_him_first_and_nothing_comes_off_before_his_go(drives, tap, monkeypatch):
     feed_rig(drives)
     quiet_family(drives)
     dentist = vev("dentist", "Dentist", when(drives, days=2, hour=10), place=CLINIC)
@@ -3056,16 +3092,25 @@ def test_more_than_three_gone_at_once_asks_him_first_and_nothing_comes_off_befor
     drives.tick()
     assert len(asked()) == 1 and blocks(drives) == before and len(drives.google.writes()) == written
     drives.press(card, tap.partition(",")[0])
+    removed = lambda: drives.ledger.db.execute(                     # noqa: E731
+        "UPDATE choices SET consumed_update_id=? WHERE kind='drive_remove'", (2 ** 52 + 5,))
     if "since" in tap:                                              # nothing comes off, and he is asked again
-        drives.ledger.db.execute("UPDATE choices SET consumed_update_id=? WHERE kind='drive_remove'", (2 ** 52 + 5,))
+        removed()
+    if "after the first" in tap:                                    # nothing more comes off, and he is asked about the rest
+        after_the_first_removal(drives, monkeypatch, removed)
     fetch(drives, dentist, headers={"etag": '"x1"'})
     fetch(drives, dentist, headers={"etag": '"x2"'})
     drives.tick()
     if tap == "Take them off":
         assert len(blocks(drives)) == 2                             # the dentist's only
+    elif "after the first" in tap:
+        assert len(blocks(drives)) == len(before) - 1
+        fetch(drives, dentist, headers={"etag": '"x3"'})
+        drives.tick()
+        assert len(blocks(drives)) == len(before) - 1
     else:
         assert blocks(drives) == before
-    assert len(asked()) == (2 if "since" in tap else 1)
+    assert len(asked()) == (2 if "device" in tap else 1)
 
 
 def test_a_believed_shrink_asks_before_any_drive_comes_off(drives):
