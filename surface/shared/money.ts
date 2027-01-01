@@ -29,38 +29,52 @@ export interface Debt extends Point {
   history?: Point[];  // oldest first, the balance itself last
   note?: string;
 }
-// One known charge on one day. `of` is the bill it is, so the two are one, and it can't be left out where the charge may be one
-// of the bills: by its name, by its day and amount, or as any card (`holds`) once one is a bill.
-export interface Coming { t: string; amount: number; on: string; of?: string; holds?: true }
+// One known charge on one day, and it always says whose: `of` the bill it is, so the two are one, or `own` when it is none of
+// them. `holds` as on a bill.
+export interface Coming { t: string; amount: number; on: string; of?: string; own?: true; holds?: true }
 export interface Money { at: string; in: Pay[]; bills: Bill[]; owed: Debt[]; coming: Coming[]; missing: string[] }
 
-// The next day a bill is due, today or later, by plain counting on from the one its paper names, or from a monthly one's `day`;
-// n: that many turns after it. null: no paper tells it.
-export function nextDue(b: Bill, today: string, n = 0): string | null {
+export const daysTo = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
+// A bill's due days, by plain counting both ways from the one its paper names, or from a monthly one's `day`. from: a turn
+// shortly before `near`, however old the paper; off: how far the named day stands from its `day`. null: no paper tells one.
+function turns(b: Bill, near: string): { on: (k: number) => string; from: number; off: number } | null {
   if (!b.next && !(b.day && b.per === "month")) return null;
-  const first = b.next ?? today, [y, mo, d] = first.split("-").map(Number), day = b.day ?? d!;
+  const first = b.next ?? near, [y, mo, d] = first.split("-").map(Number), day = b.day ?? d!;
   const inMonth = (k: number) => {
     const at = new Date(Date.UTC(y!, mo! - 1 + k, 1));
     const last = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 0)).getUTCDate();
     return `${at.toISOString().slice(0, 8)}${String(Math.min(day, last)).padStart(2, "0")}`;
   };
-  const off = (k: number) => Math.abs(Date.parse(inMonth(k)) - Date.parse(first));
+  const off = (k: number) => Math.abs(daysTo(first, inMonth(k)));
   // March 1 for a bill of the 31st is February's, so the one after it is March 31.
-  const [base] = [0, -1, 1].sort((x, z) => off(x) - off(z));
-  const on = (k: number) => (k || !b.next ? inMonth((b.next ? base! : 0) + k * PER[b.per]) : b.next);
-  // From just before today, however old the paper, and never on without end.
-  const months = Math.max(0, (Number(today.slice(0, 4)) - y!) * 12 + Number(today.slice(5, 7)) - mo!);
-  let k = Math.max(0, Math.floor(months / PER[b.per]) - 1);
-  while (on(k) < today && k < months + 2) k++;
-  return on(k + n);
+  const base = b.next ? [0, -1, 1].sort((x, z) => off(x) - off(z))[0]! : 0;
+  const months = (Number(near.slice(0, 4)) - y!) * 12 + Number(near.slice(5, 7)) - mo!;
+  return { on: (k) => (k || !b.next ? inMonth(base + k * PER[b.per]) : b.next), from: Math.floor(months / PER[b.per]) - 2, off: b.next ? off(base) : 0 };
+}
+// The next day it is due, today or later and never before the one its paper names; n: that many turns after it.
+export function nextDue(b: Bill, today: string, n = 0): string | null {
+  const t = turns(b, today);
+  if (!t) return null;
+  let k = Math.max(0, t.from);
+  for (const end = k + 6; t.on(k) < today && k < end; ) k++;
+  return t.on(k + n);
+}
+// The one rule for which turn of its bill a charge stands for, as the day that turn is due: the one within a week of it, before
+// or after, since a payment is sent or taken a few days off and not more. No two turns are that near. null: none is.
+const WEEK = 7;
+export function turnOf(b: Bill, on: string): string | null {
+  const t = turns(b, on);
+  return (t && [0, 1, 2, 3, 4, 5].map((k) => t.on(t.from + k)).find((day) => Math.abs(daysTo(on, day)) <= WEEK)) ?? null;
 }
 
 const MAX = { in: 6, bills: 120, owed: 30, coming: 60, missing: 40, history: 60 };
 const NAME = 70, NOTE = 240, MOST = 10_000_000;
+const SHIFT = 5; // days `next` may stand from `day`: a long weekend. Further, one of them is wrong, and counting on would skip a month
 type Obj = Record<string, unknown>;
 const has = (o: Obj, k: string) => o[k] !== undefined && o[k] !== null;
 const line = (max: number) => (v: unknown) => isText(v, max) && !/[^\s@]@[^\s@]/.test(read(v));
-const cents = (least: number) => (v: unknown) => typeof v === "number" && v >= least && v <= MOST && Math.abs(v * 100 - Math.round(v * 100)) < 1e-4;
+const whole = (v: number) => Math.round(v * 100); // two amounts are one when their cents are
+const cents = (least: number) => (v: unknown) => typeof v === "number" && v >= least && v <= MOST && Math.abs(v * 100 - whole(v)) < 1e-6; // no more off than adding cents leaves it
 const among = (list: readonly string[]) => (v: unknown) => typeof v === "string" && list.includes(v);
 const yes = (v: unknown) => v === true;
 type Rule = (v: unknown) => boolean;
@@ -69,7 +83,7 @@ const PAY: Record<string, Rule> = { t: line(NAME), amount: cents(0.01), per: amo
 const BILL: Record<string, Rule> = { ...PAY, kind: (v) => typeof v === "string" && /^[a-z]{1,20}$/.test(v), sure: among(SURE), "day?": (v) => Number.isSafeInteger(v) && Number(v) >= 1 && Number(v) <= 31, "next?": isDay, "farm?": yes, "holds?": yes };
 const POINT: Record<string, Rule> = { on: isDay, balance: cents(0) };
 const DEBT: Record<string, Rule> = { t: line(NAME), ...POINT, sure: among(SURE), "rate?": (v) => typeof v === "number" && v >= 0 && v <= 100, "pays?": cents(0.01), "more?": yes, "ends?": (v) => typeof v === "string" && isDay(`${v}-01`), "history?": Array.isArray, "note?": line(NOTE) };
-const COMING: Record<string, Rule> = { t: line(NAME), amount: cents(0.01), on: isDay, "of?": line(NAME), "holds?": yes };
+const COMING: Record<string, Rule> = { t: line(NAME), amount: cents(0.01), on: isDay, "of?": line(NAME), "own?": yes, "holds?": yes };
 
 function rows(v: unknown, where: string, most: number, rules: Record<string, Rule>, more: (o: Obj, i: number) => string | null = () => null): string | null {
   if (!Array.isArray(v) || v.length > most) return `${where}: not a list of at most ${most}`;
@@ -94,22 +108,33 @@ function problem(m: unknown): string | null {
   if (!isPlainObject(m)) return "not what his papers tell";
   const at = m.at as string;
   if (!isDay(at)) return "at: not a day";
-  const late = (o: Obj) => (String(o.seen ?? o.on) > at ? `${o.seen ? "seen" : "on"}: later than at` : null);
+  const late = (k: "seen" | "on") => (o: Obj) => (String(o[k]) > at ? `${k}: later than at` : null);
   const bills = (Array.isArray(m.bills) ? m.bills : []) as Bill[];
-  const link = (o: Obj) => {
-    const b = bills.find((x) => x.t === o.of);
-    if (has(o, "of")) return !b ? "of: no such bill" : !b.holds !== !o.holds ? "holds: not as its bill says" : null;
-    return bills.some((x) => x.t === o.t || (o.holds && x.holds) || (x.amount === o.amount && nextDue(x, o.on as string) === o.on)) ? "of: left out, and it may be one of the bills" : null;
+  // Whose a coming charge is, held against every bill: a wrong word here would hide one bill or show another twice.
+  const had = new Set<string>();
+  const whose = (_: Obj, i: number) => {
+    const c = pick<Coming>(COMING)((m.coming as Coming[])[i]!), like = (x: Bill) => whole(x.amount) === whole(c.amount) && turnOf(x, c.on) === c.on;
+    if (!c.of === !c.own) return "of: this or own, one of the two";
+    const b = bills.find((x) => x.t === c.of), turn = b ? turnOf(b, c.on) : null, key = JSON.stringify([c.of ?? null, c.own ? c.t : null, turn ?? c.on]);
+    const why = c.own ? (bills.some((x) => x.t === c.t || (c.holds && x.holds) || like(x)) ? "own: it may be one of the bills" : null)
+      : !b ? "of: no such bill"
+      : !c.holds !== !b.holds ? "holds: not as its bill says"
+      : bills.some((x) => x !== b && (x.t === c.t || (like(x) && !like(b)))) ? "of: it may be another bill"
+      : !turn && nextDue(b, c.on) ? "on: more than a week from any day its bill is due"
+      : null;
+    if (!why && had.has(key)) return "on: there already, or its bill has a charge for that turn";
+    had.add(key);
+    return why;
   };
-  return rows(m.in, "in", MAX.in, PAY, late)
-    ?? rows(m.bills, "bills", MAX.bills, BILL, (o, i) => late(o) ?? twice(m.bills)(o, i))
+  return rows(m.in, "in", MAX.in, PAY, late("seen"))
+    ?? rows(m.bills, "bills", MAX.bills, BILL, (o, i) => late("seen")(o) ?? twice(m.bills)(o, i) ?? (o.day && (turns(bills[i]!, at)?.off ?? 0) > SHIFT ? "next: not near its day" : null))
     ?? rows(m.owed, "owed", MAX.owed, DEBT, (o, i) => {
       const past = (o.history ?? []) as Obj[];
       const end = past.at(-1);
-      return late(o) ?? twice(m.owed)(o, i) ?? rows(past, "history", MAX.history, POINT, (p, n) => (n && String(past[n - 1]!.on) >= String(p.on) ? "on: not after the one before" : null))
-        ?? (end && (end.on !== o.on || end.balance !== o.balance) ? "history: doesn't end on the balance" : null);
+      return late("on")(o) ?? twice(m.owed)(o, i) ?? rows(past, "history", MAX.history, POINT, (p, n) => (n && String(past[n - 1]!.on) >= String(p.on) ? "on: not after the one before" : null))
+        ?? (end && (end.on !== o.on || whole(end.balance as number) !== whole(o.balance as number)) ? "history: doesn't end on the balance" : null);
     })
-    ?? rows(m.coming, "coming", MAX.coming, COMING, link)
+    ?? rows(m.coming, "coming", MAX.coming, COMING, whose)
     ?? (!Array.isArray(m.missing) || m.missing.length > MAX.missing ? `missing: not a list of at most ${MAX.missing}` : null)
     ?? ((i) => (i < 0 ? null : `missing[${i}]: not one plain line`))((m.missing as unknown[]).findIndex((s) => !line(NOTE)(s)));
 }

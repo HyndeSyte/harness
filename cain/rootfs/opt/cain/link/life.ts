@@ -75,7 +75,7 @@ export function listOf(text: string, key: Uint8Array, made: string, acts = false
   if (f.more !== undefined && !(Number.isSafeInteger(f.more) && (f.more as number) >= 0 && (f.more as number) <= LIFE_MORE_MAX)) return "more: not a count";
   // 7 and "7" are one id.
   const things = f.things.map((t: unknown) => (isObject(t) && ((typeof t.id === "string" && t.id) || Number.isSafeInteger(t.id)) ? { ...t, k: keyOf(key, String(t.id)) } : isObject(t) ? { ...t, k: undefined } : t));
-  return { v: LIFE_V, made, tz: f.tz, things, duties: f.duties ?? [], more: f.more ?? 0, ...(acts ? { acts } : {}), ...(f.money ? { money: f.money } : {}) } as Life;
+  return { v: LIFE_V, made, tz: f.tz, things, duties: f.duties ?? [], more: f.more ?? 0, ...(acts ? { acts } : {}), ...((f.money ?? null) === null ? {} : { money: f.money }) } as Life;
 }
 
 export interface LifeDeps extends SenderDeps {
