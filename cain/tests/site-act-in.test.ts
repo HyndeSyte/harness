@@ -1,10 +1,12 @@
 // A tap is taken in before anything else of it is settled, and every word it has to hear is kept in its own file until his
 // site has taken it (link/act.ts). The record keeper does nothing here: how a tap ends is site-act.test.ts.
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ACT_SAID, type ActOn, UNDO_DAYS } from "../rootfs/opt/cain/surface/shared/act";
-import { clean, DAY, type Dev, home as rigged, type Home, mended, MIN, REAL_FS } from "./act-rig";
+import { signWithDevice } from "../rootfs/opt/cain/surface/shared/answer";
+import { canonical } from "../rootfs/opt/cain/surface/shared/canonical";
+import { clean, DAY, type Dev, errs, home as rigged, type Home, mended, MIN, REAL_FS } from "./act-rig";
 
 afterEach(clean);
 const home = async () => { const t = await rigged(); t.h.keeper = false; return t; };
@@ -41,6 +43,57 @@ describe("taken in before all else", () => {
     mended();
     await later(t);
     expect([t.h.entries.length, t.h.heard.get(a.n)]).toEqual([0, LATE]);
+  }, 300_000);
+  // One file that can't be read for good, or can't be saved: its own fault, so it holds the rest for an hour at most, and the
+  // same tap sent again by his page holds them no more.
+  for (const [what, call, code] of [["read", "readFileSync", "EIO"], ["saved", "openSync", "EACCES"], ["put in its place", "renameSync", "EPERM"]] as const)
+    test(`one tap's file can't be ${what} for good: an hour, and then it lets the rest past, each time it comes again`, async () => {
+      const t = await home(), d = await t.pin(), act = await t.sign(d, { act: "done" }, "P11");
+      if (call === "readFileSync") { await t.send(d, act); await t.tick(); }
+      errs(call, (p) => p.includes(act.t.nonce), code);
+      await t.send(d, act);
+      const b = await sent(t, d);
+      await t.tick();
+      expect([t.h.entries.length, existsSync(t.own(b.nonce))]).toEqual([2, true]);
+      await later(t, 9);
+      expect(t.h.entries.length).toBe(2);
+      await later(t, 2);
+      expect([t.h.entries.length, t.h.logs.filter((l) => /let past/.test(l)).length]).toEqual([0, 1]);
+      await t.send(d, act);
+      const c = await sent(t, d);
+      await later(t);
+      expect([t.h.entries.length, existsSync(t.own(c.nonce))]).toEqual([0, true]);
+      mended();
+      const n = await t.send(d, act);
+      await t.tick();
+      expect([t.h.entries.length, Object.hasOwn(t.kept()[act.t.nonce].on, n)]).toEqual([0, true]);
+    }, 300_000);
+  test("what fails is home's own, not the tap's: none is let past, however long", async () => {
+    const t = await home(), d = await t.pin(), act = await t.sign(d, { act: "done" }, "P11");
+    await t.send(d, act); await sent(t, d);
+    errs("readFileSync", (p) => /devices\.json$/.test(p), "EIO");
+    await later(t, 12).catch(() => {});
+    expect(t.h.entries.length).toBe(2);
+    mended();
+    await later(t);
+    expect(t.h.entries.length).toBe(0);
+  }, 300_000);
+  test("an undo doesn't overtake its tap: while that can't be saved, both stay in the queue, in order", async () => {
+    const t = await home(), d = await t.pin(), a = await sent(t, d), u = await sent(t, d, { act: "undo", undoes: a.nonce }), b = await sent(t, d);
+    errs("openSync", (p) => p.includes(a.nonce), "ENOSPC");
+    await t.tick();
+    expect([t.h.entries.length, Object.keys(t.kept())]).toEqual([3, [b.nonce]]);
+    mended();
+    await t.tick();
+    expect([t.h.entries.length, t.kept()[u.nonce].undoes, t.kept()[a.nonce].seq < t.kept()[u.nonce].seq]).toEqual([0, a.nonce, true]);
+  }, 300_000);
+  test("another device's tap under a used nonce is refused, and holds nothing", async () => {
+    const t = await home(), d = await t.pin(), other = await t.pin(), a = await sent(t, d);
+    await t.tick();
+    const act = await t.sign(other, { act: "done" }, "L001"), same = { ...act.t, nonce: a.nonce };
+    const n = await t.send(other, { ...act, t: same, sig: await signWithDevice(other.key, new TextEncoder().encode(canonical(same))) }), b = await sent(t, d);
+    await t.tick();
+    expect([t.h.entries.length, t.said(n), t.kept()[a.nonce].by, !!t.kept()[b.nonce]]).toEqual([0, ACT_SAID.not, d.b64, true]);
   }, 300_000);
   test("sixty that came too late: no cap drops a word", async () => {
     const t = await home(), d = await t.pin(), all: { n: string }[] = [];
@@ -119,6 +172,14 @@ describe("a mark, and when a file goes", () => {
     t.h.site = true;
     await later(t, 2);
     expect([t.kept()[a.nonce].due, t.h.heard.get(a.n)]).toEqual([[], "applied"]);
+  }, 300_000);
+  test("one file that can't be saved: the marks of the others still go, and it leaves nothing behind", async () => {
+    const t = await home(), d = await t.pin(), a = await sent(t, d), b = await sent(t, d);
+    await t.tick();
+    ends(t, a.nonce); ends(t, b.nonce);
+    errs("renameSync", (p) => p.includes(a.nonce), "EIO");
+    await later(t, 2);
+    expect([t.kept()[a.nonce].due, t.kept()[b.nonce].due, readdirSync(join(t.dir, "acts")).filter((x) => x.endsWith(".tmp"))]).toEqual([[a.n], [], []]);
   }, 300_000);
   test("only an ended tap whose word is taken is cleared, by age, and none by a clock that jumped", async () => {
     const t = await home(), d = await t.pin(), a = await sent(t, d), b = await sent(t, d);

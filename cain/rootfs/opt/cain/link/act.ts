@@ -4,7 +4,8 @@
 //
 // What must always be true:
 // - Each tap has one file, acts/<its nonce>.json, from its first moment to its end, and nothing of it is kept anywhere else.
-//   It is written whole before the queue moves past the tap. What can't be written stays in the queue, however long.
+//   It is written whole before the queue moves past the tap. What can't be written stays in the queue: however long while
+//   home can write nothing, an hour when it is that one alone. Then it lets the rest past, and his page sends it again.
 // - One tap acts once. Its nonce names its requests, and what is asked is in its file before it is filed: asked again, the
 //   keeper answers from its book. A copy of it gets the end it has, or is waited for, whatever the clock says by then.
 // - A thing changes only while it is as he saw it. Every try reads the list again and names the hash it read, so a change
@@ -136,6 +137,14 @@ export class SiteActs {
   }
 
   // -- taking in (site.ts takeTap) ---------------------------------------------
+  has(nonce: string): boolean { return this.there(this.path(nonce)); }
+  // Throws while home can't keep any tap: a small file is written here, read back, and gone again.
+  writable(): void {
+    const at = this.path("try", "txt"), text = "x".repeat(4096);
+    writeSynced(at, text);
+    if (readFileSync(at, "utf8") !== text) throw new Error("what home writes doesn't read back");
+    unlinkSync(at);
+  }
   // The key that signed the tap home has under this nonce; undefined for none.
   signer(nonce: string): string | undefined { return this.load(nonce)?.by; }
   // A copy of a tap that is here, in message m: it gets the end that tap has, or is waited for. False: there is none, or its
@@ -172,11 +181,13 @@ export class SiteActs {
   private settle(all: [string, Kept][]): void {
     const up = this.d.taken(), has = new Set(Array.isArray(up) ? up.map((a) => canonical(a)) : []);
     const newest = Math.min(this.d.now(), Math.max(...all.map(([, k]) => (k.what ? k.at : 0))));
-    for (const e of all) {
+    let failed: unknown;
+    for (const e of all) try {
       const [nonce, k] = e, due = k.due.filter((m) => !has.has(canonical({ nonce: m, ...wordOf(k, m) })));
       if (due.length < k.due.length) e[1] = this.save(nonce, { ...k, due });
       else if (!isOpen(k) && !due.length && !k.tell && newest - k.at > UNDO_DAYS * 86_400_000) { rmSync(this.path(nonce, "bad"), { force: true }); unlinkSync(this.path(nonce)); }
-    }
+    } catch (x) { failed ??= x; }                     // that one again next round; the others are done
+    if (failed) throw failed;
   }
 
   // -- a round, after every poll -----------------------------------------------

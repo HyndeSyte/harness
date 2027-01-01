@@ -49,8 +49,10 @@ export function writeSynced(path: string, body: string, sync: (dir: string) => v
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.tmp`;
   const fd = openSync(tmp, "w", 0o600);
-  try { writeFileSync(fd, body); fsyncSync(fd); } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  try {
+    try { writeFileSync(fd, body); fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(tmp, path);
+  } catch (e) { try { rmSync(tmp, { force: true }); } catch { /* what failed first is told */ } throw e; }
   sync(dirname(path));
 }
 export const SIG_WINDOW_MS = 60_000;

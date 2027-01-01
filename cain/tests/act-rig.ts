@@ -140,8 +140,8 @@ export const tellsCain = (t: Home) => (existsSync(t.r.cfg.relay) ? readFileSync(
 
 export const REAL_FS = { ...fs };
 // One call of node:fs fails, as a disk that errs does, for the paths named.
-export const errs = (call: "lstatSync" | "readFileSync" | "unlinkSync", on: (p: string) => boolean) => {
+export const errs = (call: "lstatSync" | "readFileSync" | "unlinkSync" | "openSync" | "renameSync", on: (p: string) => boolean, code = "EIO") => {
   const real = REAL_FS[call] as (...a: unknown[]) => unknown;
-  mock.module("node:fs", () => ({ ...REAL_FS, [call]: (...a: unknown[]) => { if (on(String(a[0]))) throw Object.assign(new Error("i/o error"), { code: "EIO" }); return real(...a); } }));
+  mock.module("node:fs", () => ({ ...REAL_FS, [call]: (...a: unknown[]) => { if (on(String(a[0]))) throw Object.assign(new Error(`${code}: i/o error`), { code }); return real(...a); } }));
 };
 export const mended = () => { mock.module("node:fs", () => REAL_FS); };
