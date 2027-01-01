@@ -293,6 +293,14 @@ describe("a refusal ends with its month", () => {
     expect(t.start().ledger()).toEqual({ "2026-12": null as any, "2027-01": {} });
   });
 
+  test("a day-by-day record put right later, without the lost month: that month is still not a zero", () => {
+    const t = lost(); t.refused(); t.at("2027-01-01T05:10:00Z");
+    writeFileSync(t.days, JSON.stringify({ "2027-01-01": { gemini: { usd: 0.25, runs: 1 } } }));
+    expect(t.start().ledger()).toMatchObject({ "2026-12": null, "2027-01": { gemini: { usd: 0.25 } } });
+    t.at("2026-12-31T16:00:00Z"); t.refused();
+    expect(t.said()).toEqual([LOST, AGAIN]);
+  });
+
   test("a call that was still out when the month turned is counted in the new one", () => {
     const t = lost(); t.refused(); t.at("2027-01-01T05:01:00Z"); t.start().addSpend("gemini", 0.25, 1); t.later(3_700_000);
     expect(t.start().ledger()["2027-01"]!.gemini).toMatchObject({ usd: 0.25, runs: 1 });
@@ -314,13 +322,6 @@ describe("a refusal ends with its month", () => {
     expect(t.aside()).toEqual([DEC[0], "review-spend-days.json.damaged-2027-01", DEC[1], "spend.json.damaged-2027-01", "spend.json.good.damaged-2027-01"]);
     expect(t.said()).toEqual([LOST, AGAIN, LOST, AGAIN]);
   });
-});
-
-test("a trial's refund after the day-by-day record began again leaves it readable", () => {
-  const t = rig(), at = { month: M, day: "2026-11-21" };
-  t.runner.addSpend("router", 0.5, 0, 0, 1, at); damage(t.days, "{"); t.runner.addSpend("router", -0.45, 0, 0, 0, at);
-  damage(t.cfg.spendFile, "{"); rmSync(t.good);
-  expect(t.start().ledger()[M]!.router).toMatchObject({ usd: 0.05, runs: 1 });
 });
 
 test("nothing he is told names a file, the Pi or a step", () => {

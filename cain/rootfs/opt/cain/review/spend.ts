@@ -26,7 +26,7 @@ export function readSpend(file: string): Ledger | null | undefined {
 // and no refusal held).
 export function rebuilt(file: string, daysFile: string, month: string, held: boolean): Ledger | null {
   const [main, good, days] = [file, goodCopy(file), daysFile].map(readSpend);
-  if (main?.[month] === null || good?.[month] === null) return null;
+  if (good?.[month] === null) return null;
   if (!days && !good?.[month] && (held || [main, good, days].some((l) => l !== undefined))) return null;
   const l: Ledger = good ?? {}, sums: Ledger = {};
   for (const [day, seats] of Object.entries(days ?? {})) for (const [s, r] of Object.entries(seats)) {   // every month it has: the clock may go back

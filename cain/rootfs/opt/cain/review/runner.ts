@@ -296,12 +296,11 @@ export class Runner {
       this.keepRefusal(this.held);
     }
     try {
-      // A refund of what was spent before the record began again comes off the 1st: no day goes below zero.
-      const d = (days?.[at.day]?.[seat]?.usd ?? 0) + usd < 0 ? `${m}-01` : at.day;
+      const d = at.day;
       if (!days) throw new Error("no record of the month reads");                // one from zero would pass for a whole month
       const r = (days[d] ??= {})[seat] ??= { usd: 0, runs: 0 };
       r.usd = Number((r.usd + usd + extra).toFixed(6)); r.runs += runs;
-      const oldest = new Date(Date.parse(`${at.day}T12:00:00Z`) - DAYS_KEPT * 86_400_000).toISOString().slice(0, 10);
+      const oldest = new Date(Date.parse(`${d}T12:00:00Z`) - DAYS_KEPT * 86_400_000).toISOString().slice(0, 10);
       for (const k of Object.keys(days)) if (k < oldest) delete days[k];
       writeAtomic(file, JSON.stringify(days, null, 1));
     } catch (e) { this.log(`couldn't keep the day's spend: ${(e as Error).message.slice(0, 80)}`); }
