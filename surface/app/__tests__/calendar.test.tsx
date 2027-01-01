@@ -1159,7 +1159,7 @@ describe("this device's copy", () => {
     const env: WebEnv = {
       credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} },
       ua: "Chrome", touchPoints: 0, standalone: false, ls,
-      store: { load: async () => (has ? device : null), save: async () => {}, clear: () => clearDevice(idb), keep: (c) => keepCalendar(idb, c), drop: (but) => dropCalendar(idb, but), next: waits ? { load: async () => waits, add: async (d) => d, take: async () => waits, drop: async () => null } : undefined },
+      store: { load: async () => (has ? device : null), save: async () => {}, clear: (id) => clearDevice(idb, id), keep: (c) => keepCalendar(idb, c), drop: (but) => dropCalendar(idb, but), next: waits ? { load: async () => waits, add: async (d) => d, take: async () => waits, drop: async () => null } : undefined },
     };
     render(<QueryClientProvider client={client}><AnsweringProvider env={env}><Grab />{page(<Days />)}</AnsweringProvider></QueryClientProvider>);
     await flush();

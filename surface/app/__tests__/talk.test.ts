@@ -134,7 +134,7 @@ describe("this device's box key", () => {
     const [old, a, b] = await Promise.all([oldDevice(), oldDevice(), oldDevice()]);
     [a.id, b.id] = ["a".repeat(16), "b".repeat(16)];
     const next = nextStore(factory);
-    await saveDevice(factory, old);
+    await saveDevice(factory, old, null);
     const now = async () => [(await loadDevice(factory))?.id ?? null, (await next.load())?.id ?? null];
     expect((await Promise.all([next.add(a), next.add(b)])).map((d) => d?.id)).toEqual([a.id, a.id]); // the first stays
     expect(await now()).toEqual([old.id, a.id]);
@@ -146,15 +146,33 @@ describe("this device's box key", () => {
     await next.drop(b.id);
     expect(await now()).toEqual([a.id, null]);
     await next.add(b);
-    await clearDevice(factory);
+    await clearDevice(factory, a.id);
     expect(await now()).toEqual([null, null]);
+  });
+
+  test("one tab's save, undo and clearing leave what another tab has done", async () => {
+    const { factory } = fakeIdb();
+    const [old, mine, theirs] = (await Promise.all([oldDevice(), oldDevice(), oldDevice()])).map((d, i) => ({ ...d, id: String(i).repeat(16) }));
+    const now = async () => (await loadDevice(factory))?.id ?? null;
+    await saveDevice(factory, old, null);
+    expect([(await saveDevice(factory, mine, old.id))?.id, await now()]).toEqual([mine.id, mine.id]);
+    await clearDevice(factory, mine.id, old);
+    expect(await now()).toBe(old.id); // undone: the one before is back
+    await saveDevice(factory, mine, old.id);
+    await clearDevice(factory, mine.id); // another tab's Start over
+    await clearDevice(factory, mine.id, old);
+    expect(await now()).toBeNull(); // nothing comes back
+    await saveDevice(factory, theirs, null);
+    await clearDevice(factory, mine.id, old);
+    await clearDevice(factory, mine.id);
+    expect([(await saveDevice(factory, mine, old.id))?.id, await now()]).toEqual([theirs.id, theirs.id]);
   });
 
   test("withBox writes nothing after clearDevice, or once the device was replaced", async () => {
     const idb = fakeIdb();
     const old = await oldDevice();
     await saveDevice(idb.factory, old);
-    await clearDevice(idb.factory);
+    await clearDevice(idb.factory, old.id);
     expect(await withBox(idb.factory, old)).toBeNull();
     expect(await loadDevice(idb.factory)).toBeNull();
     expect(idb.puts()).toBe(1);

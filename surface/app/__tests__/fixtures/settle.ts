@@ -8,11 +8,12 @@ import { act } from "@testing-library/react";
 // truth. Its clock is not Date, which some tests move.
 let open = 0;
 let begun = 0;
-const start = () => {
+// idb.ts counts itself too.
+export const start = () => {
   begun++;
   open++;
 };
-const done = () => void open--;
+export const done = () => void open--;
 export function countCrypto(): void {
   const s = globalThis.crypto.subtle;
   for (const k of ["decrypt", "deriveBits", "deriveKey", "digest", "encrypt", "exportKey", "generateKey", "importKey", "sign", "verify"] as const) {

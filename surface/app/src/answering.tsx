@@ -39,7 +39,7 @@ import {
 } from "./answers";
 import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, Unread, useNow } from "./data";
-import { clearDevice, dropCalendar, getOptions, keepCalendar, loadDevice, nextStore, saveDevice, setUp as setUpDevice, SetUpError, whereIs, withBox, type StoredDevice } from "./device";
+import { deviceStore, getOptions, setUp as setUpDevice, SetUpError, whereIs, type keepCalendar, type nextStore, type StoredDevice } from "./device";
 import { HouseContext, useHouseLive } from "./house-live";
 import { ActsContext, passOn, useActsLive } from "./acts";
 import { forgetActs, TOLD_KEY, webLocks } from "./act-keep";
@@ -84,9 +84,9 @@ export interface Move {
   code: string | null; // the code its card in Discord shows, while home holds this very one
   key?: string; // what answers on this computer. none: it has no name we know
   error: string | null;
-  told: { line: string; again: boolean } | null; // how it ended, said until he leaves the page, or his list no longer has the old one. again: one Try again beside it
+  told: { line: string; again: boolean } | null; // how it ended, said until he leaves the page, with one Try again (again), or that his list has the old one too, until it has not or he keeps both
   go: () => void;
-  no: () => void;
+  no: () => void; // keep using the phone, or keep both
   left: () => void; // he has left the page that said it
 }
 
@@ -128,7 +128,7 @@ const SENT = "cain-answers-enroll-sent"; // the device whose kept enrollment has
 // it wasn't added, since home's word can't tell his No from another refusal. Other open tabs hear of each change and
 // take the new key up by their own boards. One that hears nothing goes on with the old key, which home still takes.
 const MOVE = "cain-answers-move";
-const OLD = "cain-answers-old"; // the device a new one here took the place of, to name it while his list has both
+const OLD = "cain-answers-old"; // the device a new one here took the place of, to name it while his list has both. "kept <id>": he keeps both
 const OLD_FLOOR = "cain-calendar-floor";
 // An earlier version kept one number for the whole browser. Parcels are numbered by home's clock, the same for every device
 // and only rising, so it holds for whichever device is here. Moved once, before the calendar is asked for.
@@ -164,8 +164,9 @@ export interface WebEnv {
   // addBox: device.ts withBox (none: no box key, as when it can't be made), the box key added in one transaction (null when it couldn't be made or kept).
   store: {
     load: () => Promise<StoredDevice | null>;
-    save: (d: StoredDevice) => Promise<void>;
-    clear: () => Promise<void>;
+    // Both leave another tab's device as it is (device.ts saveDevice, clearDevice). save says which one is kept (none said: d).
+    save: (d: StoredDevice, from: string | null) => Promise<StoredDevice | null | void>;
+    clear: (id: string | null, back?: StoredDevice | null) => Promise<void>;
     addBox?: (d: StoredDevice) => Promise<StoredDevice | null>;
     // The calendar's sealed parcel where a service worker can read it (device.ts keepCalendar, dropCalendar).
     keep?: (c: Parameters<typeof keepCalendar>[1]) => Promise<unknown>;
@@ -190,10 +191,8 @@ function webEnv(): WebEnv | null {
     try {
       ls = w.localStorage;
     } catch {}
-    const idb = indexedDB;
-    const store = { load: () => loadDevice(idb), save: (d: StoredDevice) => saveDevice(idb, d), clear: () => clearDevice(idb), addBox: (d: StoredDevice) => withBox(idb, d), keep: (c: Parameters<typeof keepCalendar>[1]) => keepCalendar(idb, c), drop: (but?: string) => dropCalendar(idb, but), next: nextStore(idb) };
     const builtIn = async () => (await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable?.()) === true;
-    return { credentials: navigator.credentials, store, builtIn, ua: nav.userAgent, touchPoints: nav.maxTouchPoints ?? 0, standalone, ls };
+    return { credentials: navigator.credentials, store: deviceStore(indexedDB), builtIn, ua: nav.userAgent, touchPoints: nav.maxTouchPoints ?? 0, standalone, ls };
   } catch {
     return null;
   }
@@ -240,8 +239,11 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const [next, setNext] = useState<StoredDevice | null>(null);
   const [offer, setOffer] = useState(() => get(env.ls, MOVE));
   const mark = useCallback((v: string | null) => (put(env.ls, MOVE, v), setOffer(v)), [env]);
+  const [oldId, setOldId] = useState(() => get(env.ls, OLD));
+  const setOld = useCallback((v: string | null) => (put(env.ls, OLD, v), setOldId(v)), [env]);
   useEffect(() => {
     const told = (e: StorageEvent) => {
+      if (e.key === OLD) setOldId(e.newValue);
       if (e.key !== MOVE) return;
       setOffer(e.newValue);
       void env.store.next?.load().then((d) => d && setNext(d));
@@ -343,9 +345,9 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     // Set-up asks for the passkey first thing, inside this tap (device.ts setUp).
     const { store } = env;
     const before = deviceRef.current;
-    setUpDevice({ credentials: env.credentials, ua: env.ua, touchPoints: env.touchPoints, standalone: env.standalone, keep: async (d) => (await store.save(d), d), drop: () => (before ? store.save(before) : store.clear()) })
+    setUpDevice({ credentials: env.credentials, ua: env.ua, touchPoints: env.touchPoints, standalone: env.standalone, keep: async (d) => (await store.save(d, before?.id ?? null)) ?? d, drop: (id) => store.clear(id, before) })
       .then((d) => {
-        if (!d.enroll) setSent(d.id);
+        setSent(d.enroll ? get(env.ls, SENT) : d.id); // another tab's may have gone already
         flag(HAD, d.id);
         flag(SEEN, null);
         mark(null);
@@ -386,7 +388,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     const { add, drop } = env.store.next!;
     setUpDevice({ credentials: env.credentials, ua: env.ua, touchPoints: env.touchPoints, standalone: env.standalone, keep: add, drop })
       .then((d) => {
-        if (!d.enroll) setSent(d.id);
+        setSent(d.enroll ? get(env.ls, SENT) : d.id);
         setNext(d);
         mark("sent");
       })
@@ -430,30 +432,32 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       const d = await env.store.next?.take(next.id);
       if (!d) return;
       drop();
-      if (deviceRef.current && deviceRef.current.id !== d.id) put(env.ls, OLD, deviceRef.current.id);
+      const was = deviceRef.current?.id;
+      if (was && was !== d.id && get(env.ls, OLD) !== `kept ${was}`) setOld(was); // he may have said so in another tab
       setNext(null);
       setDevice(d);
       flag(HAD, d.id);
       flag(SEEN, fate === "listed" ? d.id : null);
       mark(null);
     }, noop);
-  }, [env, next, fate, said, why, flag, mark, enrolled, retry]);
-  const old = row && devices?.find((d) => d.id === get(env.ls, OLD) && d.id !== row.id && d.label === row.label);
+  }, [env, next, fate, said, why, flag, mark, enrolled, retry, setOld]);
+  const old = row && devices?.find((d) => d.id === oldId && d.id !== row.id && d.label === row.label);
   const twice = old ? { line: `The key on this computer is in use now. Your list has ${old.label} more than once: this computer's old one is device ${tagOf(old.id, devices!)}. Ask Cain to remove it.`, again: false } : null;
   const tell = next && noRoom ? { line: NO_ROOM, again: false } : next || offer === "offer" ? null : (told ?? twice);
   const move: Move | null =
     phase !== "ready" || !(next || tell || offer === "offer")
       ? null
-      : { step: next ? "waiting" : moving ? "busy" : "offer", code: next && !noRoom && stands === "yours" ? next.code : null, key, error: moveError, told: tell, go: goMove, no: () => mark("no"), left };
+      : { step: next ? "waiting" : moving ? "busy" : "offer", code: next && !noRoom && stands === "yours" ? next.code : null, key, error: moveError, told: tell, go: goMove, no: () => (old && tell === twice ? setOld(`kept ${old.id}`) : mark("no")), left };
 
   const startOver = useCallback(() => {
-    if (deviceRef.current) {
-      forgetFloors(env.ls, deviceRef.current.id);
-      void forgetActs(env.ls, deviceRef.current.id, webLocks()).catch(() => undefined); // marked already, so none is written or sent
+    const id = deviceRef.current?.id ?? null;
+    if (id) {
+      forgetFloors(env.ls, id);
+      void forgetActs(env.ls, id, webLocks()).catch(() => undefined); // marked already, so none is written or sent
     }
     put(env.ls, OLD_FLOOR, null);
     put(env.ls, TOLD_KEY, null);
-    put(env.ls, OLD, null);
+    setOld(null);
     forgetSeen(env.ls);
     setDevice(null);
     setNext(null);
@@ -463,8 +467,8 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     setOwnSeen(null);
     flag(HAD, null);
     flag(SEEN, null);
-    void env.store.clear();
-  }, [env, flag, mark, left]);
+    void env.store.clear(id);
+  }, [env, flag, mark, left, setOld]);
 
   const choose = useCallback(
     (row: Row, index: number) => {

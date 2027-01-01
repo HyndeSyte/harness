@@ -90,7 +90,10 @@ export async function loadDevice(idb: IDBFactory): Promise<StoredDevice | null> 
   }
 }
 
-export const saveDevice = (idb: IDBFactory, d: StoredDevice) => withStore(idb, "readwrite", (s) => s.put(d, KEY)).then(() => undefined);
+// Kept in place of `from`, the device this tab knows of (null: none), and says which one is kept: another that is stored
+// by now is another tab's set-up, and stays.
+export const saveDevice = (idb: IDBFactory, d: StoredDevice, from: string | null = null) =>
+  changeAt(idb, KEY, (cur, s, done) => (cur && cur.id !== from ? done(cur) : (done(d), s.put(d, KEY))));
 
 // This device's record as it stands after `to` had its say: read, changed and written in one transaction, so another
 // tab's change is never undone. `to` gives null to leave it. Null, with nothing written, when it can't be read or
@@ -131,34 +134,38 @@ export async function withBox(idb: IDBFactory, d: StoredDevice): Promise<StoredD
   return out?.box && out.credential === d.credential ? out : null;
 }
 
-// The set-up that waits beside the device in use. Each is one transaction, so two tabs never undo each other.
-async function changeNext(idb: IDBFactory, fn: (cur: StoredDevice | null, s: IDBObjectStore, done: (d: StoredDevice | null) => void) => void): Promise<StoredDevice | null> {
+// Each is one transaction, so two tabs never undo each other.
+async function changeAt(idb: IDBFactory, at: string, fn: (cur: StoredDevice | null, s: IDBObjectStore, done: (d: StoredDevice | null) => void) => void): Promise<StoredDevice | null> {
   let out: StoredDevice | null = null;
   await withStore(idb, "readwrite", (s) => {
-    const r = s.get(NEXT);
+    const r = s.get(at);
     r.onsuccess = () => fn(isStored(r.result) ? r.result : null, s, (d) => (out = d));
     return r;
   });
   return out;
 }
+// The set-up that waits beside the device in use.
 export const nextStore = (idb: IDBFactory) => ({
-  load: () => changeNext(idb, (cur, _, done) => done(cur)).catch(() => null),
+  load: () => changeAt(idb, NEXT, (cur, _, done) => done(cur)).catch(() => null),
   // The first one stays: home holds one at a time, the first it was sent.
-  add: (d: StoredDevice) => changeNext(idb, (cur, s, done) => (done(cur ?? d), cur ?? s.put(d, NEXT))),
-  drop: (id: string) => changeNext(idb, (cur, s) => cur?.id === id && s.delete(NEXT)),
+  add: (d: StoredDevice) => changeAt(idb, NEXT, (cur, s, done) => (done(cur ?? d), cur ?? s.put(d, NEXT))),
+  drop: (id: string) => changeAt(idb, NEXT, (cur, s) => cur?.id === id && s.delete(NEXT)),
   // It becomes this device, in place of the one before, or did in another tab. Null when it is neither.
   take: (id: string) =>
-    changeNext(idb, (cur, s, done) => {
+    changeAt(idb, NEXT, (cur, s, done) => {
       if (cur?.id === id) return void (s.put(cur, KEY), s.delete(NEXT), done(cur));
       const r = s.get(KEY);
       r.onsuccess = () => isStored(r.result) && r.result.id === id && done(r.result);
     }),
 });
 
-export async function clearDevice(idb: IDBFactory): Promise<void> {
-  try {
-    await withStore(idb, "readwrite", (s) => (s.delete(CALENDAR), s.delete(NEXT), s.delete(KEY)));
-  } catch {}
+// Takes this tab's device (null: it knows of none) out, or puts back the one it took the place of. Another tab's stays.
+export async function clearDevice(idb: IDBFactory, id: string | null, back?: StoredDevice | null): Promise<void> {
+  await changeAt(idb, KEY, (cur, s) => {
+    if (cur && cur.id !== id) return;
+    if (back) return void (cur && s.put(back, KEY));
+    for (const k of [CALENDAR, NEXT, KEY]) s.delete(k);
+  }).catch(() => null);
 }
 
 // --- the calendar, for the service worker ---------------------------------------------------------
@@ -204,6 +211,17 @@ export const keepCalendar = (idb: IDBFactory, c: KeptCalendar & { parcel: Parcel
   isKept(c) ? changeCalendar(idb, (cur) => (!cur || cur.device !== c.device || replaces(c.parcel, cur.parcel) ? c : undefined)) : Promise.resolve();
 // Wiped with the app's copy: all of it, or with `but` any that isn't that device's, and that device's parcel past its time.
 export const dropCalendar = (idb: IDBFactory, but?: string) => changeCalendar(idb, (cur) => (!cur || cur.device !== but ? null : cur.parcel && spent(cur.parcel.at) ? { ...cur, parcel: null } : undefined));
+
+// This browser's own store, as the page uses it (answering.tsx WebEnv).
+export const deviceStore = (idb: IDBFactory) => ({
+  load: () => loadDevice(idb),
+  save: (d: StoredDevice, from: string | null) => saveDevice(idb, d, from),
+  clear: (id: string | null, back?: StoredDevice | null) => clearDevice(idb, id, back),
+  addBox: (d: StoredDevice) => withBox(idb, d),
+  keep: (c: Parameters<typeof keepCalendar>[1]) => keepCalendar(idb, c),
+  drop: (but?: string) => dropCalendar(idb, but),
+  next: nextStore(idb),
+});
 
 // --- set-up -------------------------------------------------------------------------------------
 
