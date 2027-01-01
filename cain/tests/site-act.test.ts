@@ -596,7 +596,7 @@ describe("a damaged file is not an empty one: what it held is looked for in what
     spoil(t, "devices.json");
     const b = await t.tap(d, { act: "done" }, "P11");
     await again(t); await again(t);
-    expect([b.said, t.h.entries.length, t.h.alarms]).toEqual([null, 1, ["for 10 minutes now"]]);
+    expect([b.said, t.h.entries.length, t.h.alarms]).toEqual([null, 1, [expect.stringContaining("the list of your devices was lost")]]);
     back();
     await t.tick();
     expect([t.said(b.n), t.h.entries.length]).toEqual(["Too late", 0]);
