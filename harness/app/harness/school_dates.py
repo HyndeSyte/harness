@@ -49,7 +49,7 @@ _READ = ("rest", "off", "class")      # of these the rest of the email was read,
 # for mail from school or about a child (the entry's "school"; one kept before 0.29.21 has none and counts as such) these three:
 # "undated" when its words say something is called off or moved ("off" on the entry, from the whole text the App holds),
 # "rest" and "below" when the part not sent gives a day to come ("days"; from anyone else, one no card, question or event has)
-# or the email says something is called off or moved, and "failed"; and "one" and "named" when called off or moved. See quiet().
+# or the email says something is called off or moved (for "rest", its part not sent alone: 0.29.22), and "failed"; and "one" and "named" when called off or moved. See quiet().
 # "private" (kept here for a private word) is always said, as before, so a cancellation in it reaches him; its subject
 # still stays out of the log (_WITHHELD).
 _QUIET = ("failed", "one", "named", "undated", "below", "rest")

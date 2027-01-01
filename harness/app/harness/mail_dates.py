@@ -381,9 +381,11 @@ def _end(text: str) -> int:
 def _unread(why: str, m: "Message", days) -> dict:
     """An email, or some days of one, for school_dates.hold to keep and _unread to say. "school": from school or about a child
     (unknown counts as so); "off", for one that may be said for it: the whole text the App holds, the part not sent included,
-    says something is called off or moved; "withheld": its subject never goes in the log (school_dates.quiet, _log_quiet)."""
+    says something is called off or moved, for "rest" the part not sent alone, as the rest was read and may be on a card (0.29.22);
+    "withheld": its subject never goes in the log (school_dates.quiet, _log_quiet)."""
     school = getattr(m, "school", None)
-    off = mail_gate.off(m.subject, f"{getattr(m, 'own', '')}\n{getattr(m, 'rest', '')}") if why in _OFF_SAID else None
+    text = getattr(m, "rest", "") if why == "rest" else f"{getattr(m, 'own', '')}\n{getattr(m, 'rest', '')}"
+    off = mail_gate.off("" if why == "rest" else m.subject, text) if why in _OFF_SAID else None
     return {"why": why, "id": m.message_id or f"uid:{m.uid}", "sender": m.sender[:80], "subject": m.subject[:100],
             "days": sorted(d.isoformat() for d in days), "school": school is not False,
             "withheld": bool(getattr(m, "withheld", False)) or why in ("private", "named"), **({"off": off} if off is not None else {})}

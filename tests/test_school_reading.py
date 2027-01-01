@@ -1170,6 +1170,21 @@ def test_a_school_cancellation_under_a_closing_with_no_day_is_said(s):
     assert len(cards) == 1 and lines == [REST_LINE]
 
 
+@pytest.mark.parametrize("below", ["Ms. Lane", "Ms. Lane\nOffice hours next Monday"])
+def test_a_move_already_read_and_carded_with_only_a_signature_under_the_closing_says_nothing_more(s, below):
+    """0.29.22: for a part not sent, only that part counts toward called off or moved; the move above it has its card. A day
+    code can't place under the closing keeps that part (an entry with no days), which the move above used to make said."""
+    arrives(s, "Maple School news", f"The concert is moved to Dec 10.\n\nThanks,\n{below}", item("Concert", "2026-12-10", moved=True))
+    lines, cards = lines_and_cards(s)
+    assert len(cards) == 1 and family(s) == [] and lines == []
+
+
+def test_a_move_already_read_with_a_cancellation_under_the_closing_is_still_said(s):
+    arrives(s, "Maple School news", "The concert is moved to Dec 10.\n\nThanks,\nThe play is cancelled.", item("Concert", "2026-12-10", moved=True))
+    lines, cards = lines_and_cards(s)
+    assert len(cards) == 1 and family(s) == [] and lines == [REST_LINE]
+
+
 def test_a_school_cancellation_only_in_the_part_not_sent_of_mail_with_no_day_of_its_own_is_said(s):
     arrives(s, "Maple School news", "Dear families,\nHats are fun.\n\nThanks,\nThe play is cancelled next Friday", hello="")
     lines, cards = lines_and_cards(s)
