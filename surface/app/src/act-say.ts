@@ -3,7 +3,7 @@
 import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHOLE, ACT_WHY, actSet, type ActOn } from "../../shared/act";
 import { atCap, isUnseen, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
 import { plusDays } from "./calendar";
-import { hasTrack, isAside, isHis, onDay, type One } from "./life";
+import { isAside, isHis, onDay, type One } from "./life";
 import { hidden, isBlind } from "./sums";
 import type { Thing } from "../../shared/life";
 
@@ -22,7 +22,7 @@ export const hasStep = (t: One, today: string): boolean => can(t, { act: "step" 
 export function offered(t: One, today: string): { first: Offer[]; apart: Offer[] } {
   const fits = (o: Offer) => (o === "later" ? soon(t, today).length > 0 : can(t, { act: o }, today));
   const aside = isAside(t, today);
-  if (!t.end && (hasTrack(t) || hasStep(t, today))) return { first: (aside ? (["back", "step", "later", "take"] as const) : (["step", "later", "take"] as const)).filter(fits), apart: (["done", "gone"] as const).filter(fits) };
+  if (!t.end && (t.steps || hasStep(t, today))) return { first: (aside ? (["back", "step", "later", "take"] as const) : (["step", "later", "take"] as const)).filter(fits), apart: (["done", "gone"] as const).filter(fits) };
   const order: Offer[] = t.end ? ["back"] : aside ? ["back", "gone", "done", "later", "take"] : ["done", "later", "take", "gone"];
   return { first: order.filter(fits), apart: [] };
 }
@@ -32,7 +32,7 @@ export function rowOffer(t: One, today: string): "step" | "done" | "back" | null
   if (t.told || t.who !== "me") return null;
   if (isAside(t, today)) return can(t, { act: "back" }, today) ? "back" : null;
   if (!isHis(t, today) || t.choice) return null;
-  return hasStep(t, today) ? "step" : !hasTrack(t) && can(t, { act: "done" }, today) ? "done" : null;
+  return hasStep(t, today) ? "step" : !t.steps && can(t, { act: "done" }, today) ? "done" : null;
 }
 // A few real days to put it off to. One past its own last day isn't among them.
 export function soon(t: Thing, today: string): { name: string; day: string }[] {
@@ -97,7 +97,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     case "step":
       return "You did that. Cain works out what comes next.";
     case "done":
-      return hasTrack(open ? r.thing : hidden(r.thing)) ? `${ALL_DONE}.` : "Done.";
+      return (open ? r.thing : hidden(r.thing)).steps ? `${ALL_DONE}.` : "Done.";
     case "gone":
       return "Let go.";
     case "take":

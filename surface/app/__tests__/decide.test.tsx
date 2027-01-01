@@ -127,7 +127,7 @@ test("once he picked, the page leads with that and that Cain has it, with Undo, 
   // With no pick of his known here, Cain still has it.
   acts = { ...ACTS_OFF, on: true, held: () => false };
   show(t);
-  expect(screen.getByTestId("decide").textContent).toContain("Cain has it. There is no question open here.");
+  expect(screen.getByTestId("decide").textContent).toContain("With Cain. There is no question open here.");
   expect(yellow()).toEqual([]);
 });
 test("the colour for pressing is on what is his alone", () => {

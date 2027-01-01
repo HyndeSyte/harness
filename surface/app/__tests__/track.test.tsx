@@ -17,7 +17,7 @@ jest.mock("../src/config", () => ({ config: { ...jest.requireActual("../src/conf
 const mockBoard = { board: null, condition: "ready", reason: null, refreshing: false, refresh: async () => {} };
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ ...mockBoard, now: new Date() }) }));
 
-import { ACTS_OFF, type Acts, useActs } from "../src/acts";
+import { ACTS_OFF, type Acts, ActsContext, useActs } from "../src/acts";
 import Load from "../src/app/load";
 import { BigOnes, Steps } from "../src/components/Track";
 import { offered, rowOffer } from "../src/act-say";
@@ -211,10 +211,10 @@ test("his buttons stand after the step that is on, or after them all",  () => {
   expect([...screen.getByTestId("steps").children].map((c) => !!within(c as HTMLElement).queryByTestId("his"))).toEqual([false, false, false, true]);
 });
 // The sheet of the sample's thing with these words on it, as home sends it.
-const opened = async (over: Partial<Thing>, see: () => void | Promise<void>) => {
+const opened = async (over: Partial<Thing>, see: () => void | Promise<void>, as = (sheet: React.ReactNode) => sheet) => {
   Object.assign(globalThis, { surfaceLife: { ...cleanLife({ ...life, made: `${TODAY}T12:00:00Z`, things: life.things.map((t) => (t.t === "Recital tickets" ? { ...t, ...over } : t)) }).list, made: life.made } });
   try {
-    render(wrap(<ThingSheet k={of("Recital tickets").k} />));
+    render(wrap(as(<ThingSheet k={of("Recital tickets").k} />)));
     await waitFor(() => expect(live.on).toBe(true), { timeout: 5000 });
     await act(() => unlock(async () => true));
     await see();
@@ -280,14 +280,25 @@ test("his next step is another than the one that is on, which waits on someone e
     expect([ring.getAttribute("aria-label"), ring.textContent, look(ring).borderTopStyle, look(ring).backgroundColor]).toEqual(["Step 2 of 3, waiting on someone else", "", "dotted", "rgba(0, 0, 0, 0)"]);
     expect([look(within(screen.getByTestId("step")).getByTestId("turn")).backgroundColor, screen.getByTestId("act-step").getAttribute("aria-label"), times("Your move")]).toEqual([rgb(day.sun), "I did this: Ask for two samples", 1]);
   }), 20_000);
+test.each([
+  ["a question is open in it", { choice: { q: "Which wood?", opts: [{ t: "Oak" }, { t: "Ash" }] } }, undefined],
+  ["taps are off", {}, (sheet: React.ReactNode) => <ActsContext.Provider value={ACTS_OFF}>{sheet}</ActsContext.Provider>],
+] as [string, Partial<Thing>, ((sheet: React.ReactNode) => React.ReactNode) | undefined][])("his move while someone else has the step that is on is said over the steps where no button says it: %s", (_, over, as) =>
+  opened({ mine: undefined, next: "Ask for two samples", steps: STEPS.map((s) => (s.s === "now" ? { ...s, who: "wait" } : s)), ...over }, () => {
+    expect([screen.queryByTestId("act-step"), screen.queryByTestId("thing-move")?.textContent, times("Your move"), times("Waiting on someone else"), text("step-2")]).toEqual([null, "Your move", 1, 1, "Choose the woodWaiting on someone else"]);
+  }, as), 20_000);
+test("a thing whose steps didn't fit shows its next step to read, with no button that says he did it", () =>
+  opened({ mine: undefined, next: "Ask for two samples", steps: undefined, slim: true }, () => {
+    expect([times("Ask for two samples"), ...["act-step", "act-take", "act-done", "act-gone"].map((id) => screen.queryByTestId(id)), screen.queryByTestId("act-later") !== null]).toEqual([1, null, null, null, null, true]);
+  }), 20_000);
 test("a track that had no room says so where it would stand, on its sheet and among the big ones, and its thing is still one of steps", () =>
   opened({ mine: undefined, next: undefined, steps: undefined, slim: true }, () => {
-    expect([text("slim"), times("didn't fit"), screen.queryByTestId("steps"), screen.queryByTestId("apart"), screen.queryByTestId("act-done"), screen.queryByTestId("act-later") !== null]).toEqual(["Its steps didn't fit. To end it, tell Cain.", 1, null, null, null, true]);
+    expect([text("slim"), times("didn't fit"), screen.queryByTestId("steps"), screen.queryByTestId("apart"), screen.queryByTestId("act-done"), screen.queryByTestId("act-later") !== null]).toEqual(["Its steps didn't fit. Tell Cain what you did, or what you want done.", 1, null, null, null, true]);
     const t = thing({ steps: undefined, slim: true, next: undefined }), sick = thing({ a: "health", steps: undefined, slim: true, shows: "all" });
-    // Home ends a thing only from all of it, so that isn't offered here. What ends nothing is.
+    // Home takes these four only from all of it (ACT_WHOLE), so they aren't offered here. The others are.
     const all = (o: Partial<Thing>) => { const { first, apart } = offered({ ...t, ...o }, TODAY); return [...first, ...apart]; };
-    expect([all({}), all({ next: "Call" }), all({ when: "parked" }), all({ slim: undefined })]).toEqual([["later"], ["step", "later"], ["back", "later"], ["done", "later", "gone"]]);
-    expect([rowOffer(t, TODAY), hidden({ ...t, shows: undefined }).big, hidden(sick).slim, hidden({ ...sick, shows: undefined }).big]).toEqual([null, true, undefined, undefined]);
+    expect([all({}), all({ next: "Call" }), all({ when: "parked" }), all({ slim: undefined })]).toEqual([["later"], ["later"], ["back", "later"], ["done", "later", "gone"]]);
+    expect([rowOffer(t, TODAY), rowOffer({ ...t, next: "Call" }, TODAY), hidden({ ...t, shows: undefined }).big, hidden(sick).slim, hidden({ ...sick, shows: undefined }).big]).toEqual([null, null, true, undefined, undefined]);
     cleanup();
     render(<BigOnes things={[t]} today={TODAY} onThing={() => {}} />);
     expect([text("place"), screen.queryByTestId("bar"), screen.getByTestId(`big-${t.k}`).getAttribute("aria-label")]).toEqual(["Its steps didn't fit", null, expect.stringMatching(/Its steps didn't fit, needs you/)]);

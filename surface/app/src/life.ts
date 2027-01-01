@@ -75,7 +75,7 @@ export const bindLine = (t: One, today: string): string | null => dayLines(t, to
 // Only for a thing that is aside. Any other has no such line.
 export const backLine = (t: One, today: string) => (!isAside(t, today) ? null : t.back ? `Back ${onDay(t.back, today)}` : "No date yet");
 // True from his tap on, before Cain has read it and after, and of a thing that is short here.
-const ON_CAIN = "With Cain";
+export const ON_CAIN = "With Cain";
 // Whose move it is, with what the move is when the record has it.
 export function moveLine(t: One, today: string): string {
   if (t.end) return `${t.end === "done" ? "Done" : "Let go"}${t.ended ? ` ${onDay(t.ended, today)}` : ""}`;
