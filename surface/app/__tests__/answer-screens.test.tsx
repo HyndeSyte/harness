@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { ReactElement } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { bytesOf, challengeOf, deviceIdOf, verifyDeviceSig } from "../../shared/answer";
-import { makeBoxPair } from "../../shared/talk";
+import { makeBoxPair, rawOf } from "../../shared/talk";
 import type { Offer } from "../../shared/v6";
 import { ActKeep } from "../src/act-keep";
 import { ENROLL_AGAIN_MS, PENDING_KEY, WRITE_HEADER, type Pending } from "../src/answers";
@@ -867,6 +867,18 @@ describe("the real provider", () => {
     const [then, was] = [page(next), page(x.first)];
     await Promise.all([then.look(), was.look()]);
     expect([then.list().map((r) => r.thing.t), was.list()]).toEqual([["Mend the gate"], []]);
+  });
+
+  test("home's word on a tap is kept with the time of the board it came on, as home gave it", async () => {
+    const box = await makeBoxPair(), d = { ...(await storedDevice()), box };
+    const x = await computer("cross-platform", { store: { load: async () => d, save: async () => {}, clear: async () => {} } });
+    const inbox = await rawOf((await makeBoxPair()).publicKey), at = Date.now();
+    const page = new ActKeep({ ls: x.ls, sender: { id: d.id, key: d.pair.privateKey, box }, inbox: () => inbox, post: async () => ({ ok: true }), list: () => null, now: () => Date.now() });
+    await page.tap({ act: "done" }, { k: "0123456789abcdefABCDEF", t: "Mend the gate", a: "farm", who: "me", when: "week" } as never);
+    await waitFor(() => expect(page.list()[0].sends).toHaveLength(1));
+    const { act: signed, sends } = page.list()[0], madeAt = new Date(at + 7_777_000).toISOString();
+    await x.show({ ...listing(d.id), madeAt, answers: [{ nonce: sends[0].m, state: "applied", why: null, t: signed.t.at }] as never });
+    await waitFor(async () => (await page.look(), expect(page.list()[0]).toMatchObject({ state: "applied", made: madeAt })));
   });
 
   test.each([["still on his list", true], ["off his list", false]])("no room for a waiting tap under the new key, the old one %s", async (_, both) => {
