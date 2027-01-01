@@ -194,9 +194,9 @@ export function lanes(things: readonly One[], duties: readonly Duty[], today: st
 const Cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 // The number over Load is the one every page gives (needs), so what is under it is only the rest: how much of his can wait,
 // where the crowd is, and what Cain has. Health's own count is never in it, locked or open, and it says so.
-// joined: the rows a question of Cain's is about (needs). Those are in that number already, so they are not in the rest.
+// joined: the things a question of Cain's stands for (Need.with). Those are in that number already, so they are not in the rest.
 export const canWait = (rows: readonly Lane[], today: string, joined: readonly string[] = []): string | null => {
-  const n = rows.filter((l) => l.a !== "health").reduce((m, l) => m + l.his.filter((t) => !pressing(t, today) && !(t.row && joined.includes(t.row))).length, 0);
+  const n = rows.filter((l) => l.a !== "health").reduce((m, l) => m + l.his.filter((t) => !pressing(t, today) && !joined.includes(t.k)).length, 0);
   return n ? `${Cap(word(n))} more can wait, not counting health` : null;
 };
 export function loadSub(all: readonly Lane[], today: string, more = 0, joined: readonly string[] = []): string {
@@ -289,6 +289,7 @@ export interface Waiting {
   line?: string | null; // where they are, when that isn't here
   bare?: true; // it says only that there are some, so all of it can be read aloud
   many?: number; // how many it stands for, when that is more than itself
+  rows?: readonly string[]; // the rows of Cain's board it is about
 }
 export interface Need {
   id: string; // unique across what it can come from
@@ -301,15 +302,18 @@ export interface Need {
   aloud: string; // what "read out" may say of it
   hurts?: string[]; // the things (k) it says someone could get hurt by: one that only shares its part isn't said by it
   many?: number; // how many it counts for, so the count is the same with the lock shut and open
+  with?: string[]; // a question's: the things (k) it is about, each one entry with it and counted there
 }
-type Ranked = Need & { rank: number; gone?: string | null }; // gone: the day it is ordered by among what is just past
+interface Place {
+  rank: number;
+  at: string | null; // the day it is ordered by inside its rank
+}
+type Ranked = Need & Place;
 // Inside one rank the order given stands, but by the day where there is one.
-const inRank = (x: Pick<Ranked, "rank" | "due" | "gone">, y: typeof x): number =>
-  x.rank - y.rank || (x.rank === 0 ? x.due!.localeCompare(y.due!) : x.rank === 1 ? (y.gone ?? y.due!).localeCompare(x.gone ?? x.due!) : 0);
+const inRank = (x: Place, y: Place): number => x.rank - y.rank || (x.rank === 0 ? x.at!.localeCompare(y.at!) : x.rank === 1 ? y.at!.localeCompare(x.at!) : 0);
 export interface NeedsOf {
   things: readonly One[];
   asks?: readonly Waiting[];
-  joined?: readonly string[]; // the rows of Cain's board those asks are about: a thing that is one of them is there already
   mail?: MailOwed | null;
   today: string;
 }
@@ -323,34 +327,76 @@ export function pressing(t: One, today: string): boolean {
   const due = nextDay(t, today);
   return isHis(t, today) && (!!t.danger || ["now", "week"].includes(timeOf(t, today)) || (!!due && due <= plusDays(today, 7)));
 }
-export function needs({ things, joined = [], asks = [], mail = null, today }: NeedsOf): Need[] {
-  const week = plusDays(today, 7);
-  const rank = (due: string | null, other: number) => (due && due >= today && due <= week ? 0 : due && due < today ? 1 : other);
-  const out: Ranked[] = asks.map((a) => ({ id: `ask-${a.id}`, from: "ask", ref: a.id, title: a.title, line: a.line ?? null, due: null, aloud: a.bare ? a.title : "A question from Cain", rank: 2, ...(a.many ? { many: a.many } : null) }));
+// The things each question is about: the one open thing of his on a row of its. Where several stand there nobody can say which
+// it means, so each of them is an entry of its own, and so is the question.
+function about(things: readonly One[], asks: readonly Waiting[]): One[][] {
+  const had = new Set<One>();
+  return asks.map((a) =>
+    [...new Set(a.rows)].flatMap((row) => {
+      const his = things.filter((t) => t.row === row && isOpen(t) && holder(t) === "me");
+      if (his.length !== 1 || had.has(his[0])) return [];
+      had.add(his[0]);
+      return his;
+    }),
+  );
+}
+const rank = (due: string | null, today: string, other: number) => (due && due >= today && due <= plusDays(today, 7) ? 0 : due && due < today ? 1 : other);
+function placeOf(t: One, today: string): Place {
+  const [bind, due] = [bindDay(t), nextDay(t, today)];
+  const gone = bind && bind < today && due! >= today ? bind : null; // with both its days past, the latest is the one it goes by
+  // A next day inside the week says more than one just past; one further off says less.
+  const r = t.danger ? -1 : rank(gone && due! > plusDays(today, 7) ? gone : due, today, timeOf(t, today) === "now" ? 4 : 6);
+  return { rank: r, at: r === 1 ? (gone ?? due) : due };
+}
+const isLate = (t: One, today: string) => (bindDay(t) ?? LAST) <= today;
+// A question with the things it is about: its own words, and under them that someone could get hurt, and the nearest day of those, as that thing's row says it.
+// Of money and health no day is said, as in their one row. Its place is the sooner of its own and theirs.
+function askNeed(a: Waiting, of: readonly One[], today: string): Ranked {
+  const his = of.filter((t) => isHis(t, today)).map((t) => ({ t, place: placeOf(t, today) })).sort((x, y) => inRank(x.place, y.place) || (x.place.at ?? LAST).localeCompare(y.place.at ?? LAST));
+  const open = his.find(({ t }) => !isPrivate(t.a) && bindLine(t, today))?.t;
+  const day = open && bindDay(open);
+  const near = open && (a.many ?? 1) > 1 ? day && `One ${day < today ? "was due" : "is due by"} ${onDay(day, today)}` : open && bindLine(open, today);
+  const hurts = his.flatMap(({ t }) => (dangerLine(t) ? [t.k] : []));
+  const line = [hurts.length ? DANGER : null, near].filter(Boolean).join(". ") || null;
+  const place = his[0]?.place.rank < 2 ? his[0].place : { rank: 2, at: null };
+  return {
+    ...place,
+    id: `ask-${a.id}`,
+    from: "ask",
+    ref: a.id,
+    title: a.title,
+    line: a.line && line ? `${a.line.replace(/\.$/, "")}. ${line}` : line || a.line || null,
+    due: (open && nextDay(open, today)) || null,
+    aloud: [a.bare ? a.title : "A question from Cain", line].filter(Boolean).join(a.bare ? ". " : ", "),
+    ...(his.some(({ t }) => isLate(t, today)) ? { late: true } : null),
+    ...(a.many ? { many: a.many } : null),
+    ...(hurts.length ? { hurts } : null),
+    ...(of.length ? { with: of.map((t) => t.k) } : null),
+  };
+}
+export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[] {
+  const of = about(things, asks);
+  const out: Ranked[] = asks.map((a, i) => askNeed(a, of[i], today));
   const shut = new Map<AreaId, Ranked>();
-  const asked = new Set<string | undefined>(joined);
-  asked.delete(undefined);
+  const joined = new Set(of.flat());
   for (const t of things) {
-    if (asked.has(t.row) || !pressing(t, today)) continue;
-    const [bind, due] = [bindDay(t), nextDay(t, today)];
-    const time = timeOf(t, today);
-    const gone = bind && bind < today && due! >= today ? bind : null; // with both its days past, the latest is the one it goes by
-    // A next day inside the week says more than one just past; one further off says less.
-    const r = t.danger ? -1 : rank(gone && due! > week ? gone : due, time === "now" ? 4 : 6);
-    const past = bind && bind <= today ? { late: true as const } : null;
+    if (joined.has(t) || !pressing(t, today)) continue;
+    const due = nextDay(t, today);
+    const place = placeOf(t, today);
+    const past = isLate(t, today) ? { late: true as const } : null;
     if (isPrivate(t.a)) {
       const had = shut.get(t.a);
-      const sooner = had && inRank({ rank: r, due, gone }, had);
+      const sooner = had && inRank(place, had);
       const first = !had || sooner! < 0 || (sooner === 0 && (due ?? LAST) < (had.due ?? LAST));
       const late = had?.late || !!past;
       const line = had?.line ?? dangerLine(t);
       const hurts = [...(had?.hurts ?? []), ...(t.danger ? [t.k] : [])];
       if (had) Object.assign(had, { line, hurts }, late && { late });
-      if (first) shut.set(t.a, { ...(late ? { late: true } : null), id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line, hurts, due, aloud: "", rank: r, gone });
+      if (first) shut.set(t.a, { ...(late ? { late: true } : null), id: `private-${t.a}`, from: "private", ref: t.a, title: t.a === "health" ? "Something private needs a look" : `${AREA_NAMES[t.a]} needs a look`, line, hurts, due, aloud: "", ...place });
       continue;
     }
-    const day = bindLine(t, today);
-    out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: needLine(t, today), due, aloud: t.choice?.q ?? [t.t, dangerLine(t), day].filter(Boolean).join(", "), rank: r, gone, ...past, ...(t.danger ? { hurts: [t.k] } : null) });
+    const day = t.choice ? null : bindLine(t, today);
+    out.push({ id: `thing-${t.k}`, from: "thing", ref: t.k, title: t.choice?.q ?? t.t, line: needLine(t, today), due, aloud: [t.choice?.q ?? t.t, dangerLine(t), day].filter(Boolean).join(", "), ...place, ...past, ...(t.danger ? { hurts: [t.k] } : null) });
   }
   out.push(...shut.values());
   if (mail) {
@@ -359,12 +405,12 @@ export function needs({ things, joined = [], asks = [], mail = null, today }: Ne
       const due = m.by ?? null;
       const other = m.f ? 7 : m.n === "costs" || m.n === "lapses" ? 3 : 5;
       // Who it is from and what kind it is. Its own words can hold an amount, and are on the mail page.
-      out.push({ id: `mail-${m.k}`, from: "mail", ref: m.k, title: `An email from ${m.who}`, line: [WAITS[m.w], byLine(m, today)].filter(Boolean).join(". "), due, aloud: "An email that is waiting on you", rank: m.f ? 7 : rank(due, other) });
+      out.push({ id: `mail-${m.k}`, from: "mail", ref: m.k, title: `An email from ${m.who}`, line: [WAITS[m.w], byLine(m, today)].filter(Boolean).join(". "), due, aloud: "An email that is waiting on you", rank: m.f ? 7 : rank(due, today, other), at: due });
     }
   }
   const order = out.map((n, i) => ({ n, i }));
   order.sort((x, y) => inRank(x.n, y.n) || x.i - y.i);
-  return order.map(({ n: { rank: _r, gone: _g, ...need } }) => need);
+  return order.map(({ n: { rank: _r, at: _a, ...need } }) => need);
 }
 const WAITS: Record<Matter["w"], string> = { person: "Someone is waiting", office: "An office is waiting", account: "It is about one of your accounts" };
 export const counted = (list: readonly Need[]) => list.reduce((n, x) => n + (x.many ?? 1), 0);
@@ -379,7 +425,7 @@ export function moreLine(rest: readonly Need[], today: string): string | null {
 // For a day with nothing on it: up to three of his that could be done, none of them already asking for him. A guess at
 // what fits is never made: only what is his, is here whole, has no question open, and isn't money or health.
 export function goodFor(things: readonly One[], asked: readonly Need[], today: string): One[] {
-  const taken = new Set(asked.filter((n) => n.from === "thing").map((n) => n.ref));
+  const taken = new Set(asked.flatMap((n) => (n.from === "thing" ? [n.ref] : (n.with ?? []))));
   return things.filter((t) => isHis(t, today) && !t.cut && !t.choice && !isPrivate(t.a) && !taken.has(t.k)).sort(byPress(today)).slice(0, FIRST);
 }
 // Said only when it is so: nothing of his has its last day today or behind it.

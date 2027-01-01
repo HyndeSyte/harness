@@ -1,6 +1,6 @@
 // What needs him, worked out in one place for every page that says it: Today, Needs you, Cain's corner and Load. So the number
-// is one number. His list is what counts. Of the older rows those are kept that it doesn't have: a question of Cain's, and where
-// that is about a thing on his list the question is the row and the thing isn't a second one; and a row of his with no thing for
+// is one number. His list is what counts. Of the older rows those are kept that it doesn't have: a question of Cain's, which
+// is one entry with the one thing of his it is about (life.ts, about) and says that thing's day; and a row of his with no thing for
 // it that says so (`row`, rowsLeft), so nothing of his is left out without a word. With no list here, the older rows are all there is.
 import type { MailOwed } from "../../shared/mail";
 import { useActs } from "./acts";
@@ -50,12 +50,12 @@ export function gather({ board, things, mail = null, unlocked, today, taps }: Fr
   const older = old.length;
   const todo = old.filter((i) => !isAsk(i.id)).length; // no question of Cain's
   const locked = (unlocked ? 0 : rows.length + more) + older;
-  const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text }));
+  const asks: Waiting[] = plain.map((r) => ({ id: askId(r), title: r.text, ...(r.item ? { rows: [r.item] } : null) }));
   // Those that can't be read here are one line, which leads to where they can.
   const afar = !unlocked && more > 0 && more === locked; // all of them are only in Discord, so opening the lock shows none. Open, those have their own row
-  if (locked) asks.push({ id: LOCKED, title: needLine(locked - todo, todo), line: afar ? inDiscord(more, locked) : null, bare: true, many: locked });
-  const joined = [...rows.flatMap((r) => (r.item ? [r.item] : [])), ...old.map((i) => i.id)];
-  const listed: Need[] = needs({ things: things ?? [], asks, joined, mail, today });
+  if (locked) asks.push({ id: LOCKED, title: needLine(locked - todo, todo), line: afar ? inDiscord(more, locked) : null, bare: true, many: locked, rows: [...(unlocked ? [] : rows.flatMap((r) => r.item ?? [])), ...old.map((i) => i.id)] });
+  const listed: Need[] = needs({ things: things ?? [], asks, mail, today });
+  const joined = listed.flatMap((n) => n.with ?? []); // his things that are counted in a question
   const count = counted(listed) + (unlocked ? more : 0);
   return { rows, plain, more, old, todo, joined, locked, afar, listed, count };
 }

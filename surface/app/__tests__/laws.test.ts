@@ -9,7 +9,7 @@ import { toldNone, type Kept } from "../src/act-keep";
 import { dayNo, noLater, offered, rowOffer, soon, tapLine, type Offer } from "../src/act-say";
 import { plusDays } from "../src/calendar";
 import { makeFixture } from "../src/dev/fixture";
-import { backLine, bindDay, canWait, counted, goodFor, holder, isAside, isHis, isPrivate, lanes, needs, onDay, pressing, turnLine, type One } from "../src/life";
+import { backLine, bindDay, bindLine, canWait, counted, goodFor, holder, isAside, isHis, isPrivate, lanes, needs, onDay, pressing, turnLine, type One } from "../src/life";
 import { gather, LOCKED } from "../src/needs-live";
 import { columns, asideOf } from "../src/part";
 import { misfits } from "../src/plan";
@@ -115,7 +115,7 @@ test("law a: every page counts the same things as his, locked and open", () => {
     for (const [view, things] of views(w)) {
       const g = gather({ board: w.board, things, unlocked: view !== "shut", today, taps: tapped(w) });
       const rows = lanes(things, [], today);
-      const loose = things.filter((t) => pressing(t, today) && !(t.row && g.joined.includes(t.row)));
+      const loose = things.filter((t) => pressing(t, today) && !g.joined.includes(t.k));
       counts.add(g.count);
       rest.add(canWait(rows, today, g.joined));
       if (`${ks(rows.flatMap((l) => l.his))}` !== `${his}`) bad("Load has another set", view, his);
@@ -141,8 +141,19 @@ test("law b: nothing of his and no danger is left out, and each is said as what 
     for (const [view, things] of views(w)) {
       const g = gather({ board, things, unlocked: view !== "shut", today, taps: tapped(w) });
       const rows = lanes(things, [], today), risky = risks(things, g.listed, today);
-      // Said by Cain's question or an older row about the same thing.
-      const byRow = (t: One) => !!t.row && (g.rows.some((r) => r.item === t.row) || g.old.some((i) => i.id === t.row));
+      // Said by a question of Cain's: only the one open thing of his on that row, and only with its day and its danger said there
+      // as its own row would. Of money and health that is the danger alone. In a line for several, the nearest day.
+      const asked = (row?: string) => !!row && (g.rows.some((r) => r.item === row) || g.old.some((i) => i.id === row && board?.asks?.[i.id]));
+      const alone = (t: One) => things.filter((x) => x.row === t.row && !x.end && holder(x) === "me").length === 1;
+      const byRow = (t: One) => asked(t.row) && alone(t) && g.listed.some((n) => n.from === "ask" && n.with?.includes(t.k));
+      for (const n of g.listed.filter((x) => x.with)) {
+        const of = things.filter((t) => n.with!.includes(t.k)), now = of.filter((t) => isHis(t, today)), line = n.line ?? "", days = now.filter((t) => !isPrivate(t.a) && bindLine(t, today));
+        if (of.some((t) => !asked(t.row) || !alone(t))) bad("a question joined with what it isn't surely about", view, n, of);
+        if (now.some((t) => (bindDay(t) ?? "9") <= today) !== !!n.late) bad("a late one in a question, not said as late", view, n, of);
+        if ((n.many ?? 1) === 1 ? days.some((t) => !line.endsWith(bindLine(t, today)!)) : days.some((t) => bindDay(t)) && !/One (was due|is due by) /.test(line)) bad("a day is lost in a question", view, n, of);
+        if (!days.length && /due|by |Around/i.test(line)) bad("a question says a day of what has none to say", view, n, of);
+      }
+      if (new Set(g.joined).size !== g.joined.length || g.listed.some((n) => n.from === "thing" && g.joined.includes(n.ref))) bad("counted in a question and again", view, g.joined);
       const said = (t: One) => g.listed.some((n) => (n.from === "thing" && n.ref === t.k) || (n.from === "private" && n.ref === t.a));
       const left = rows.filter((l) => l.a !== "health").flatMap((l) => l.his).filter((t) => !pressing(t, today) && !byRow(t)).length;
       const wait = canWait(rows, today, g.joined);
