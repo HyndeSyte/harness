@@ -10,7 +10,7 @@ import { toBoard } from "../src/snapshot";
 // The lock: what opens it, what never does, when it shuts, and that nothing behind it is on the page before then.
 let mockK = "";
 let mockPath = "";
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({ k: mockK, id: "health" }), usePathname: () => mockPath, Redirect: () => null }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({ k: mockK, id: "health" }), usePathname: () => mockPath, Redirect: () => null }));
 const mockNow = new Date(2027, 0, 5, 9, 0);
 const mockBoard = toBoard(makeFixture(mockNow));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));

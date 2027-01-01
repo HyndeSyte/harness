@@ -21,7 +21,7 @@ let mockPath = "";
 let mockId = "money";
 let mockK = "";
 const mockPush = jest.fn();
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: jest.fn(), dismissTo: jest.fn(), canGoBack: () => true, back: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({ id: mockId, k: mockK, at: "1" }), usePathname: () => mockPath, Redirect: () => null }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: mockPush, replace: jest.fn(), dismissTo: jest.fn(), canGoBack: () => true, back: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({ id: mockId, k: mockK, at: "1" }), usePathname: () => mockPath, Redirect: () => null }));
 const mockNow = new Date(2027, 0, 5, 9, 0);
 let mockBoard: Board;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));

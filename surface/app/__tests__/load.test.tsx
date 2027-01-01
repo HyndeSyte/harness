@@ -10,7 +10,7 @@ import { toBoard } from "../src/snapshot";
 
 // Load and a thing's own sheet: what is his comes first, nothing is made up, and no button is drawn that can't be sent.
 const mockPush = jest.fn();
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), useLocalSearchParams: () => ({}), usePathname: () => "/load", Redirect: () => null }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: mockPush }), useLocalSearchParams: () => ({}), usePathname: () => "/load", Redirect: () => null }));
 let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 let mockLive: Live<Life>;

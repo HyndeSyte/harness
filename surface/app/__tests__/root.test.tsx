@@ -19,7 +19,7 @@ jest.mock("expo-router", () => {
     mockClock.shared = useNow() === useBoard().now;
     return <InMotion />;
   };
-  return { Stack, useRouter: () => ({ push: jest.fn(), back: jest.fn(), canGoBack: () => true }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), usePathname: () => "/in-motion", Redirect: () => null };
+  return { Stack, useIsFocused: () => true, useRouter: () => ({ push: jest.fn(), back: jest.fn(), canGoBack: () => true }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), usePathname: () => "/in-motion", Redirect: () => null };
 });
 // The cache starts with the snapshot (as a persisted one would), and the network never answers.
 jest.mock("../src/data", () => {

@@ -5,7 +5,7 @@
 // - It goes only inside the sealed words of an ordinary message (talk.ts), padded to one length, with fixed words beside
 //   it: the host can't tell which thing it was, nor what he did.
 // - `shown` is a digest of the whole thing as home sent it, also of what an older page left out. A thing that has changed since is left as it is.
-//   With less of its track than home has (`lighter` in life.ts) a tap still counts, but none that ends the thing (ACT_ENDS): he may not have seen all there is to do.
+//   With less of its track than home has (`lighter` in life.ts) `later`, `back` and `pick` still count. The rest (ACT_WHOLE) don't: he may not have seen all there is to do.
 // - It changes the one thing it names. It never spends, books, writes to anyone or deletes.
 // - An ended thing takes only `back` and `undo`. `step` ends nothing: he did his part, and what comes next is Cain's.
 // - What goes to Cain leaves nothing of its old state behind: nobody it waited on, and after a step or a pick nothing
@@ -24,7 +24,7 @@ import { shownOf } from "./tap";
 
 export const PURPOSE_ACT = "heycain-life-act";
 export const ACTS = ["done", "step", "gone", "later", "take", "pick", "back", "undo"] as const;
-export const ACT_ENDS: readonly string[] = ["done", "gone"] satisfies (typeof ACTS)[number][];
+export const ACT_WHOLE: readonly string[] = ["done", "gone", "step", "take"] satisfies (typeof ACTS)[number][];
 export const ACT_DAYS_MAX = 731; // `later` reaches two years out, no farther
 export const UNDO_DAYS = 30; // how long a tap can be undone
 

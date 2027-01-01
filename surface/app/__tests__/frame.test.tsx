@@ -8,7 +8,7 @@ let mockPath = "/";
 const mockGo = jest.fn();
 Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => mockWidth });
 Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, get: () => 800 });
-jest.mock("expo-router", () => ({ useRouter: () => ({ navigate: mockGo, push: mockGo }), usePathname: () => mockPath }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ navigate: mockGo, push: mockGo }), usePathname: () => mockPath }));
 
 import House from "../src/app/house";
 import { Frame } from "../src/components/Frame";

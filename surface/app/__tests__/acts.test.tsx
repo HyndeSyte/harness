@@ -10,7 +10,7 @@ import { dayNo, isFresh, named, NOT_TAKEN, NOT_UNDONE, offered, picked, rowOffer
 // same sealed message a real one gets, so a tap here goes the whole way. Against Cain's own code: cain/tests/site-page-acts.
 const mockPush = jest.fn();
 let mockPath = "/load", mockK = "";
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({ k: mockK, id: mockK }), usePathname: () => mockPath, Redirect: () => null }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: mockPush, replace: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({ k: mockK, id: mockK }), usePathname: () => mockPath, Redirect: () => null }));
 jest.mock("../src/config", () => ({ config: { ...jest.requireActual("../src/config").config, fixture: true } }));
 
 const mockBoard = { board: null, condition: "ready", reason: null, refreshing: false, refresh: async () => {} };
@@ -107,9 +107,9 @@ describe("what is offered, and how it is said", () => {
     const line = (o: Partial<Kept>, now = 2000) => tapLine(kept(o), [], now, TODAY);
     expect([line({}), line({}, 1000 + 120_000), line({ failed: "offline" })]).toEqual([ACT_SENDING, ACT_TRYING, "You're offline. It goes once you're online with this site open."]);
     expect(line({ state: "refused", why: "It changed since" })).toBe("Not done. It changed since.");
-    // What ends a thing is taken only from all of it, and home doesn't say which it was: what he can do is said, for those two alone.
-    const ends = "Not done. It changed, or you didn't have all of it here. Look again, or tell Cain.";
-    for (const [on, says] of [[{ act: "done" }, ends], [{ act: "gone" }, ends], [{ act: "step" }, "Not done. It changed since you saw it."], [{ act: "take" }, "Not done. It changed since you saw it."], [{ act: "undo", of: "x" }, "Not undone. It changed since you saw it."]] as [Kept["on"], string][])
+    // These are taken only from all of the thing, and home doesn't say which it was: what he can do is said, for those four alone.
+    const whole = "Not done. It changed, or you didn't have all of it here. Look again, or tell Cain.";
+    for (const [on, says] of [...(["done", "gone", "step", "take"] as const).map((act) => [{ act }, whole]), ...(["back", "later", "pick"] as const).map((act) => [{ act }, "Not done. It changed since you saw it."]), [{ act: "undo", of: "x" }, "Not undone. It changed since you saw it."]] as [Kept["on"], string][])
       expect(line({ on, state: "refused", why: ACT_SAID.changed })).toBe(says);
     expect(line({ state: "refused", why: ACT_SAID.home })).toBe("Not done. Not saved at home.");
     expect(line({ state: "applied" })).toBe("Done.");
@@ -550,6 +550,25 @@ describe("on the pages", () => {
       cleanup();
     }
     for (const a of [dark(r, at + 3 * 60_000), dark({ ...r, state: "waiting", heard: undefined }, at + 3 * 60_000), dark({ ...r, thing: { ...all, shows: undefined } })]) (render(wrap(null, a)), expect(bar()).toBe(""), cleanup());
+  });
+  test("a no on one that went dark is counted behind a newer tap, and has its turn after it or on the list of taps, never by name", () => {
+    const at = Date.now(), gate = { ...farm, k: "gate".padStart(22, "0"), t: "Zebrawood", shows: "all" as const };
+    const no = rec(gate, { state: "refused", why: "It changed since" }), yes = rec(farm, { state: "applied", heard: at, done: "x" });
+    const drew = jest.fn();
+    const bar = (path: string, now = at, older = no) => {
+      mockPath = path;
+      drew.mockClear();
+      const { container } = render(wrap(null, { ...acts(yes, older), now, shut: (t) => t.k === gate.k, short: (r) => ("thing" in r ? r.thing : r).k === gate.k, went: (r) => r.thing.k === gate.k && r.thing.shows === "all", drew }));
+      const says = [screen.getByTestId("tap-bar-line").textContent, screen.queryByTestId("tap-bar-all")?.textContent, drew.mock.calls.length];
+      expect(container.innerHTML).not.toContain("Zebra");
+      cleanup();
+      return says;
+    };
+    const told = ["Not done. It changed since. Open the lock to see it.", "Last taps", 1];
+    expect(bar("/load").slice(1)).toEqual(["1 more to see", 0]);
+    expect([bar("/taps"), bar("/load", at + 3 * 60_000)]).toEqual([told, told]);
+    // Never whole here: nothing says it is there.
+    expect([bar("/load", at, { ...no, thing: { ...gate, shows: undefined } })[1], bar("/taps", at, { ...no, thing: { ...gate, shows: undefined } })[0]]).toEqual(["Last taps", ""]);
   });
   test("a step home would turn down says why in his words, from the thing as it is now", () => {
     const no = (over: Partial<Thing>) => {

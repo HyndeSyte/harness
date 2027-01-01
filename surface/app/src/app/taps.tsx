@@ -17,7 +17,8 @@ import { useLook } from "../look";
 
 // What he tapped here in the last month, and for a day what was turned down, newest first, each with its way back for as long as there is one. One on a
 // thing that is held back is here only while the lock is open; that there may be some is said the same way whether there are any or not. Each is named
-// only as its mark allows, open or not, and one that is short here is undone on its own sheet. Home undoes nothing that left the list.
+// only as its mark allows, open or not, and one that is short here is undone on its own sheet.
+// Home undoes nothing that left the list.
 export default function Taps() {
   const acts = useActs();
   const goThing = useGoThing();
