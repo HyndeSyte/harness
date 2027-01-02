@@ -233,6 +233,19 @@ test("a locked row is its name and its day, and one block under them counts the 
   expect(["last-0", "last-1", "guess-0", "back-0"].map(text)).toEqual([`${farm}January 18`, `${farm}January 26`, `${farm}Around January 27`, `${farm}January 28`]);
   // The first has two days, and stands on one row with the one that binds, as any other does.
   expect(text("locked-rows")).toMatch(/^Four of these/);
+  // That one of them is a choice is not told: it is gone from what the page has, and a short row would not say it if it were there.
+  const held = made(5, { choice: q }), short = hidden(held);
+  expect([short.choice, JSON.stringify(short).includes("hoice")]).toEqual([undefined, false]);
+  cleanup();
+  show({ days: null, state: "none" }, { body: { ...life, things: [{ ...short, by: undefined, choice: q }] } });
+  expect(text("last-0")).toBe(`${farm}January 18`);
+});
+test("a danger that comes back later is never behind the count of those that do", () => {
+  const things = [20, 21, 22, 23, 24, 25, 26, 27, 28].map((n): Thing => ({ k: `row-${n}`, t: `Row ${n}`, a: "farm", who: "me", when: "parked", back: `2027-01-${n}`, ...(n === 28 ? { danger: true } : {}) }));
+  show({}, { body: { ...makeLife(mockAt), things } });
+  tap("fold-backs");
+  expect(document.body.textContent).toContain("Row 28");
+  expect(document.body.textContent).not.toContain("Row 27");
 });
 test("a day to choose by says whose it is while it is to come, and one gone by is never one to choose by then", () => {
   const made = (k: string, over: Partial<Thing>, safe: string): Thing => ({ k, t: `Row ${k}`, a: "farm", who: "me", when: "week", choice: { q: "Which fence?", opts: [{ t: "One" }, { t: "Two" }], safe }, ...over });

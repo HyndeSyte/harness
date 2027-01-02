@@ -8,7 +8,8 @@ import { hidden, isBlind } from "./sums";
 import type { Thing } from "../../shared/life";
 
 const MIN = 60_000;
-export const can = (t: Thing, on: ActOn, today: string): boolean => on.act !== "undo" && !("no" in actSet(t, on, today));
+// Nothing is on a thing that is short here: what would turn it down may be the very part that is held back.
+export const can = (t: One, on: ActOn, today: string): boolean => on.act !== "undo" && !isBlind(t) && !("no" in actSet(t, on, today));
 
 // His whole set, the likeliest first. `later` is one button that opens the days. `apart`: what ends the whole thing, where he
 // may have done only its next step: that comes first then, and these stand by themselves. So they do on anything with steps,
@@ -36,7 +37,7 @@ export function rowOffer(t: One, today: string): "step" | "done" | "back" | null
 }
 export const later = (day: string): ActOn => ({ act: "later", day });
 // A few real days to put it off to, or to name with a pick. One past its own last day isn't among them.
-export function soon(t: Thing, today: string, on: (day: string) => ActOn = later): { name: string; day: string }[] {
+export function soon(t: One, today: string, on: (day: string) => ActOn = later): { name: string; day: string }[] {
   const at = new Date(`${today}T12:00:00Z`).getUTCDay();
   const to = (n: number) => plusDays(today, (n - at + 7) % 7 || 7);
   const [y, m, d] = today.split("-").map(Number);
@@ -56,7 +57,7 @@ export function dayNo(t: Thing, day: string, today: string, on: (day: string) =>
  *  `choose`: on the page with its options. */
 export function noLater(t: One, today: string, choose = false): string | null {
   const got = actSet(t, { act: "later", day: plusDays(today, 1) }, today);
-  if (!("no" in got) || got.no !== "due") return null;
+  if (isBlind(t) || !("no" in got) || got.no !== "due") return null;
   const left = !isHis(t, today) ? "" : !t.choice ? " Do it or let it go." : choose ? " Pick one or let it go." : " Pick one, do it or let it go.";
   return `${ACT_WHY.due}${left}`;
 }
@@ -108,10 +109,13 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     return now - r.at < 2 * MIN ? ACT_SENDING : ACT_TRYING;
   }
   if (r.state === "refused") {
+    // These say for themselves what is known. Any other is a no, in whatever words a home older or newer than this page has,
+    // and while the thing is locked the no is all that is said: why would tell what it holds.
+    if (OWN.includes(r.why ?? "")) return stop(r.why!);
+    if (shut) return r.why ? "Not done." : "Not done. It didn't reach Cain.";
     const got = t && !isBlind(t) && r.on.act !== "undo" ? actSet(t, r.on, today) : null;
     const why = got && "no" in got ? ACT_WHY[got.no] : r.why ? stop(r.why) : "It didn't reach Cain.";
-    // These say for themselves what is known. Any other is a no, in whatever words a home older or newer than this page has.
-    return OWN.includes(r.why ?? "") ? stop(r.why!) : `${r.on.act === "undo" && !shut ? "Not undone" : "Not done"}. ${why}`;
+    return `${r.on.act === "undo" ? "Not undone" : "Not done"}. ${why}`;
   }
   if (undone(r, all)) return "Undone.";
   if (shut) return WENT;

@@ -13,7 +13,7 @@ import { useLook } from "../look";
 import { askId, needsYou, notice, shareLine } from "../model";
 import { useNeeds } from "../needs-live";
 import { useSheet } from "../sheet";
-import type { Board } from "../snapshot";
+import type { Board, Item, Row } from "../snapshot";
 import { AlertNotes, useSaw } from "./Alerts";
 import { AnswerBlock } from "./Answer";
 import { LockedAsks, LockedRows } from "./Lock";
@@ -21,7 +21,7 @@ import { NeedRow } from "./Need";
 import { Note } from "./NoList";
 import { OpenRow, Page, useContent } from "./Page";
 import { MoreCard, NeedCard, WaitCard } from "./Parts";
-import { isHeld, isShut } from "../sums";
+import { isShut } from "../sums";
 import { Say } from "./Say";
 import { reloadPage } from "./Screen";
 
@@ -60,18 +60,20 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
   const trouble = notice(condition, reason, board?.madeAt ?? null, now);
   const signin = trouble?.action === "signin";
   const finding = things ? needed : board ? (total ? `${needLine(live.length + more + asked.length, older.length - asked.length)}.` : kept ? NO_ASKS : NOTHING) : condition === "loading" ? "Getting what Cain has…" : "Nothing to show yet.";
+  // One that says someone could get hurt is on top, whichever of the two it is.
+  const [bad, worst] = [(w: Row) => !!hurts([w.item]), (i: Item) => !!hurts([i.id])];
+  const waits = (w: Row) => <WaitCard key={w.link} under={under([w.item])} wait={w} now={now} results={board?.answers} />;
+  const todos = (i: Item) => <NeedCard key={i.id} under={under([i.id])} item={i} ask={board?.asks?.[i.id]} now={now} onOpen={(it) => (about(it.id) ? goThing(about(it.id)!) : board && openItem(it, board))} onTalk={openTalk} />;
   const asks = board ? (
     <View testID="asks">
       <AnswerBlock rows={live} results={board.answers} now={now} gapBelow clear={!first} setup={open || !total} locked={!open && !total} to="Set this device up once to answer here." />
       {shut && held ? <Say testID="locked-under">{held}</Say> : null}
       {open ? null : <LockedAsks told part={!!mine.length} named={older.every((i) => board.asks?.[i.id]) && (!!things || !!first)} rows={live} older={older.length} more={more} dm={board.dmLink} />}
-      {rows.map((w) => (
-        <WaitCard key={w.link} under={under([w.item])} wait={w} now={now} results={board.answers} />
-      ))}
+      {rows.filter(bad).map(waits)}
+      {todo.filter(worst).map(todos)}
+      {rows.filter((w) => !bad(w)).map(waits)}
       {open && !first && more && board.dmLink ? <MoreCard count={more} all={things ? count : total} link={board.dmLink} /> : null}
-      {todo.map((i) => (
-        <NeedCard key={i.id} under={under([i.id])} item={i} ask={board.asks?.[i.id]} now={now} onOpen={(it) => (about(it.id) ? goThing(about(it.id)!) : openItem(it, board))} onTalk={openTalk} />
-      ))}
+      {todo.filter((i) => !worst(i)).map(todos)}
     </View>
   ) : null;
   const wait = things && !first ? canWait(lanes(things, [], today), today, joined) : null;
@@ -85,12 +87,12 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
       {few.map((n, i) => (
         <NeedRow key={n.id} need={n} now={now} open={goNeed(n)} thing={things?.find((t) => n.from === "thing" && t.k === n.ref)} today={today} last={i === few.length - 1 && !rest && !wait} />
       ))}
-      {open || shut ? null : <LockedRows n={few.filter((n) => n.from === "private" || things?.some((t) => t.k === n.ref && isShut(t))).length} acts={few.filter((n) => n.from === "thing" && things?.some((t) => t.k === n.ref && isHeld(t))).length} />}
+      {open || shut ? null : <LockedRows n={few.filter((n) => n.from === "private" || things?.some((t) => t.k === n.ref && isShut(t))).length} />}
       {wait ? <OpenRow name={wait} last onPress={() => router.push("/load")} testID="can-wait" /> : null}
       {rest > 0 ? <OpenRow name={restLine} label={rest === afar ? restLine : `${restLine} that need you`} last onPress={() => router.push("/needs-you")} testID="show-all" /> : null}
     </View>
   );
-  const todos = kept ? <OpenRow name="Your to-dos with Cain" line={`${kept}`} label={`Your to-dos with Cain, ${kept}`} last onPress={() => router.push("/needs-you")} testID="todos-row" /> : null;
+  const keeps = kept ? <OpenRow name="Your to-dos with Cain" line={`${kept}`} label={`Your to-dos with Cain, ${kept}`} last onPress={() => router.push("/needs-you")} testID="todos-row" /> : null;
   return (
     <Page finding={finding} testID={testID}>
       {trouble ? <Note text={trouble.text} name={signin ? "Sign in again" : trouble.action ? "Try again" : null} busy={refreshing} onPress={signin ? reloadPage : () => void refresh()} /> : null}
@@ -100,7 +102,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
           <View style={{ flex: 3, minWidth: 0 }}>
             {asks}
             {his}
-            {todos}
+            {keeps}
           </View>
           <View style={{ flex: 2, minWidth: 0 }}>{beside(board, now)}</View>
         </View>
@@ -108,7 +110,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
         <>
           {asks}
           {his}
-          {todos}
+          {keeps}
           {board || things ? beside?.(board, now) : null}
         </>
       )}

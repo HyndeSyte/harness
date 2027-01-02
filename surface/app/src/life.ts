@@ -20,7 +20,8 @@ export const isPrivate = (a: AreaId) => a === "money" || a === "health";
 export interface One extends Thing {
   told?: true; // he said none of its choices would do, and nothing has changed since: it is Cain's move (src/life-now.ts)
   cut?: Cut; // most of it was left out before a screen got it (src/sums.ts)
-  bare?: true; // with cut only: nothing more is held of it than is shown
+  bare?: true; // with cut "open" only: nothing more is held of it than is shown
+  placed?: true; // it has places (where) that the lock holds back
   decideBy?: string; // with cut only: the last day its choice is safe, a day and never words
 }
 // Said on every short row, so it never passes for the whole. open: the lock is, but this page never shows the rest.
@@ -344,16 +345,14 @@ export function pressing(t: One, today: string): boolean {
   const due = nextDay(t, today);
   return isHis(t, today) && (!!t.danger || ["now", "week"].includes(timeOf(t, today)) || (!!due && due <= plusDays(today, 7)));
 }
-// The things each question is about: the one open thing of his on a row of its. Where several stand there nobody can say which
-// it means, so each of them is an entry of its own, and so is the question.
+// The things each question is about: the one open thing on a row, where it is his and one question is asked there. With more than
+// one of either nobody can say which goes with which, so each is an entry of its own.
 function about(things: readonly One[], asks: readonly Waiting[]): One[][] {
-  const had = new Set<One>();
+  const all = asks.flatMap((a) => a.rows ?? []);
   return asks.map((a) =>
-    [...new Set(a.rows)].flatMap((row) => {
-      const his = things.filter((t) => t.row === row && isOpen(t) && holder(t) === "me");
-      if (his.length !== 1 || had.has(his[0])) return [];
-      had.add(his[0]);
-      return his;
+    (a.rows ?? []).flatMap((row) => {
+      const on = things.filter((t) => t.row === row && isOpen(t));
+      return on.length === 1 && holder(on[0]) === "me" && all.filter((r) => r === row).length === 1 ? on : [];
     }),
   );
 }
@@ -370,7 +369,8 @@ const isLate = (t: One, today: string) => (bindDay(t) ?? LAST) <= today;
 // Of money and health no day is said, as in their one row. Its place is the sooner of its own and theirs.
 function asked(of: readonly One[], today: string, many = 1) {
   const his = of.filter((t) => isHis(t, today)).map((t) => ({ t, place: placeOf(t, today) })).sort((x, y) => inRank(x.place, y.place) || (x.place.at ?? LAST).localeCompare(y.place.at ?? LAST));
-  const open = his.find(({ t }) => !isPrivate(t.a) && (many > 1 ? bindDay(t) : bindLine(t, today)))?.t; // for several, one with a day that binds
+  // The soonest day that binds, gone by or not; a guessed one only where none does, and for several never.
+  const open = his.map(({ t }) => t).filter((t) => !isPrivate(t.a) && (many > 1 ? bindDay(t) : bindLine(t, today))).sort((x, y) => (bindDay(x) ?? LAST).localeCompare(bindDay(y) ?? LAST))[0];
   const day = open && bindDay(open);
   const near = open && many > 1 ? day && `One ${day < today ? "was due" : "is due by"} ${onDay(day, today)}` : open && bindLine(open, today);
   const hurts = his.flatMap(({ t }) => (dangerLine(t) ? [t.k] : []));
@@ -394,7 +394,7 @@ function askNeed(a: Waiting, of: readonly One[], today: string): Ranked {
     ...(his.some(({ t }) => isLate(t, today)) ? { late: true } : null),
     ...(a.many ? { many: a.many } : null),
     ...(hurts.length ? { hurts } : null),
-    ...(of.length ? { with: of.map((t) => t.k) } : null),
+    ...(his.length ? { with: his.map(({ t }) => t.k) } : null),
   };
 }
 export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[] {
@@ -425,6 +425,8 @@ export function needs({ things, asks = [], mail = null, today }: NeedsOf): Need[
   const health = shut.get("health");
   const others = health ? things.filter((t) => t.a === "health" && dangerLine(t) && ![...out, health].some((n) => n.hurts?.includes(t.k))) : [];
   if (health && others.length) Object.assign(health, { line: DANGER, hurts: [...health.hurts!, ...others.map((t) => t.k)], rank: -1 });
+  // A danger is heard as well as seen, in the words its locked row has. Of one without it nothing is read out.
+  for (const n of shut.values()) if (n.hurts?.length) n.aloud = `${n.title}, ${DANGER}`;
   out.push(...shut.values());
   if (mail) {
     const { first, wait } = sorted(mail);
