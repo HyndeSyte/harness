@@ -572,19 +572,38 @@ describe("what a failed write leaves", () => {
     expect([t.word(newer.enroll.nonce)?.state, t.store.devices().map((x) => x.id)]).toEqual(["applied", [d.id]]);
   });
   test("home's list of what was on its way lost after a press: what the link still has of it is said, or that it can't be told, and he is warned once", async () => {
-    for (const known of [true, false]) {
+    for (const [known, queued] of [[true, false], [false, false], [false, true]]) {   // queued: it stopped before the entry left the queue
       let id = "";
       const t = await make(async (b) => { id = b.id; throw new Error("timed out"); }), d = await device(), card = await t.calendar();
       t.pin(d);
       const a = t.ans(d, card);
       t.push(await t.plain(d, a));
+      const kept = [...t.w.entries];
       await t.round();
+      if (queued) { t.w.entries = kept; t.begin(); }
       if (known) await t.r.link.followup(`site:${id}`, "", "stale" as any);
       writeFileSync(t.store.statePath, "{cut");
       t.store.saveSite({ ...t.store.site(), answers: [] });            // and its word wasn't on his site yet
-      for (const ms of [1000, 3 * MIN, 1000]) await t.round(ms);
+      await t.round(1000);
+      expect([t.word(a.nonce)?.state, t.w.entries.length]).toEqual([known ? "refused" : undefined, 0] as any);
+      for (const ms of [3 * MIN, 1000]) await t.round(ms);
       expect([t.word(a.nonce)?.state, t.word(a.nonce)?.why === SITE_WHYS.unsure, t.h.kinds]).toEqual(known ? ["refused", false, ["site-kept"]] : ["expired", true, ["site-kept"]]);
     }
+  });
+  test("such a card tapped while the newer one's post is on its way: the newer set-up ends, and its words blame no update", async () => {
+    const { t, d } = await setUp();
+    await t.round();
+    const old = cardOf(t), before = t.r.state() as any, kept = t.store.state();
+    delete before.messages[old].enroll.nonce; delete kept.enroll;
+    (t.r.link as any).d.save(before); t.store.saveState(kept);
+    const real = t.r.link.enrollCard.bind(t.r.link);
+    (t.r.link as any).enrollCard = async () => { await press(t, old, 1); throw new Error("timed out"); };
+    const newer = t.push(await t.enroll(d));
+    await t.round(1000);
+    (t.r.link as any).enrollCard = real;
+    await t.round(1000);
+    expect([t.word(newer.enroll.nonce)?.why, t.store.state().enroll]).toEqual([SITE_WHYS.before, undefined]);
+    expect(SITE_WHYS.before).not.toContain("updated");
   });
   test("such a card whose device is on the list says that it is, and ends no newer set-up", async () => {
     const { t, d } = await setUp();

@@ -296,7 +296,7 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 // goes only in its log and in the quiet line under a card still up in Discord.
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
   unread: "Couldn't be read at home", undelivered: "Couldn't be delivered",
-  before: "Home was updated since set-up began. Start it again.",
+  before: "The card you answered couldn't add it. Start set-up again.",
   unasked: "Its question may not have reached Discord. Start set-up again.",
   unsure: "Home can't tell if it went in. Check Discord before you answer again.", full: `${DEVICES_MAX} devices are already added` } as const;
 // His message as it stands in his DM.
@@ -703,6 +703,8 @@ export class SiteAnswers {
     // pressed and waiting on the specialist's word (review round 3). The site makes a new nonce for every tap, so
     // nothing is recorded: a refusal here would overwrite the specialist's later word with "Not applied".
     if (st.nonces[a.nonce] !== undefined) return "done";
+    // Pressed, and home's list of what is spent was lost since: the link still has the press, and leftovers says how it went.
+    if (Object.values(this.d.load().sitePresses ?? {}).some((p) => p.nonce === a.nonce)) return "done";
     if (!Number.isFinite(at) || Math.abs(now - at) > CLOCK_SKEW_MS) {
       const past = Number.isFinite(at) && at < now;
       const why = past ? "it took more than 10 minutes to reach home" : "this device's clock is more than 10 minutes off";
