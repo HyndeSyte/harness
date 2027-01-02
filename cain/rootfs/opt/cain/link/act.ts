@@ -201,7 +201,7 @@ export class SiteActs {
     }
     // His page may have it with less of its track (lighter), or without its row, only where another thing has that row too. Every
     // other field is still compared. What was left of a track may be newer than what he had, so nothing is ended from such a copy.
-    const shared = list.things.some((x) => x !== raw && isRaw(x) && x.row !== undefined && x.row === raw.row);
+    const shared = shown.row !== undefined && list.things.some((x) => x !== raw && isRaw(x) && asShown(x, list.tz, at)?.row === shown.row);
     const same = [shown, ...(ACT_ENDS.includes(t.act) ? [] : lighter(shown))].flatMap((s) => { const { row: _, ...bare } = s; return shared ? [s, bare] : [s]; });
     if (!(await Promise.all(same.map(actShown))).includes(t.shown)) return { end: "changed" };
     return { op: { ...op, ...(t.day ? { day: t.day } : {}), ...(t.pick ? { pick: t.pick } : {}) } };
