@@ -78,7 +78,9 @@
 # Cain 0.24.0: "surfacelock" ("surface-lock", the feed's lock can't be taken; cleared with the failures at the
 # next good upload). Each clear name is its group's name (feed/core.ts GROUPS), "clear surface" the failures'.
 # Since 0.28.0 (review round 2), "siteanswers" (kind "site-answers": the link couldn't fetch the answers he sends from
-# his site for 10 minutes, link/site.ts; cleared once a poll works, "clear siteanswers").
+# his site for 10 minutes, link/site.ts; cleared once a poll works, "clear siteanswers"). "sitedevices" (kind "site-devices":
+# the list of his devices was lost) and "sitekept" ("site-kept": what was on its way was) are their own, so none takes another's
+# words; each ends after a day.
 # Since 0.35.20, "sitecalendar" (kind "site-calendar": his calendar on his site isn't updating, link/calendar.ts;
 # cleared by the next upload the site takes, "clear sitecalendar"). While it stands it is said once in each place, whatever
 # its later causes; only a removed device that is still let in is said again over another cause, and at night.
@@ -177,6 +179,7 @@ GROUPS_ALL+=" usage signinend"   # probe/ahead.ts
 # (0.35.21) A group in this list is one the tick tries again: an alarm not yet through, held for the morning, or whose
 # notification is still to come down. One left out is tried once, at its raise. siteanswers had been left out.
 GROUPS_ALL+=" siteanswers sitecalendar sitelist sitehouse sitequiet remindersoff"   # sitequiet: link/house-quiet.ts
+GROUPS_ALL+=" sitedevices sitekept"
 # What can wait for the morning is neither raised nor retried from 9 PM to 9 AM. The link raises site-calendar once, so
 # that one is kept, and the tick says it at 9 (tell); not when a removed device is still let in (let_in): that never waits.
 # site_page <kind>: a page sealed at home for his devices, his calendar or his open things (link/life.ts).
@@ -240,6 +243,7 @@ group_of() {
     surface-dryrun) echo surfacedry ;;
     surface-stopped) echo surfacewd ;;
     site-answers) echo siteanswers ;;
+    site-devices|site-kept) echo "${1/-/}" ;;
     site-calendar) echo sitecalendar ;;
     site-list) echo sitelist ;;
     site-house) echo sitehouse ;;
@@ -393,8 +397,9 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     site-answers) T="Answers from your site are waiting"
       M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS"
       # link/site.ts's other causes are said as they are.
-      case "${2:-}" in "a message you"*|"something you"*|"a tap on"*|"an answer from"*|"the conversation"*) T="A message on your site may be stuck"; M="${2^}." ;;
-        "the list of your devices"*) T="Your site no longer knows your devices"; M="${2^}." ;; esac ;;
+      case "${2:-}" in "a message you"*|"something you"*|"a tap on"*|"an answer from"*|"the conversation"*) T="A message on your site may be stuck"; M="${2^}." ;; esac ;;
+    site-devices) T="Your site no longer knows your devices"; M="${2^}." ;;
+    site-kept) T="Something from your site may be lost"; M="${2^}." ;;
     surface-stopped) T="Your site isn't being updated"
       M="Your site keeps its last snapshot with its time showing${c}. If it waits on an OK of yours, that came in a message of its own. The App keeps trying, and says so once your site is up to date. $DETAILS" ;;
     usage-most) T="Cain has used most of the week's Claude allowance"
@@ -455,6 +460,8 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
       [ "$kind" != reminders-stuck ] || { CT="Your site has your reminders again"; CM="Your site has your reminders again."; }
       [ "$cause" != changed ] || { CT="Ignore the last reminders alert"; CM="It no longer applies."; } ;;
     siteanswers) CT="Answers from your site reach home again"; CM="Cain's App fetches the answers you send from your site again." ;;
+    sitedevices) CT="The alert about your site's devices is over"; CM="Nothing more has come from a device your site doesn't know." ;;
+    sitekept) CT="The alert about what you sent from your site is over"; CM="Home's list of what you send from your site works again." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
 }
 # A cause, as it may go to him: one line, plain, short.
@@ -835,7 +842,7 @@ tell_heals() {   # tell_heals <group> <cause> <ref>: 0 once delivered, 5 kept bu
 clear_groups() {   # clear_groups running|switched|screen|delivered|phone
   local groups g rc=0 bad was
   case "$1" in running) groups="stop session" ;; switched) groups="stop session switch" ;; screen) groups="screen" ;;
-    usage|signinend|sitequiet) groups="$1" ;;
+    usage|signinend|sitequiet|sitedevices|sitekept) groups="$1" ;;
     delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; login) groups="login" ;; restarts) groups="restarts" ;;
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;

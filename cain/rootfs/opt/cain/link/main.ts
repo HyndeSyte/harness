@@ -450,8 +450,8 @@ const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.no
   () => raiseAlarm(HOUSE_BROKEN, capLog, "site-house"), () => link.relayLine(houseLine(HOUSE_BROKEN)));
 const site: SiteAnswers = new SiteAnswers({ link, handTap, acts: siteActs, load, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
-  alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
-  clearAlarm: () => clearAlarm(capLog, "siteanswers") });
+  alarm: (cause, kind) => raiseAlarm(cause, capLog, kind ?? "site-answers"),
+  clearAlarm: (kind) => clearAlarm(capLog, (kind ?? "site-answers").replace("-", "")) });
 siteWrite = () => site.soon();
 site.start();
 siteLife.look();

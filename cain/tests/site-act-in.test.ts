@@ -105,16 +105,6 @@ describe("taken in before all else", () => {
     await tick().catch(() => {});
     expect(t.said(b.n)).toBe(LATE);
   }, 300_000);
-  test("a tap on his list that waits apart holds no message he types after it", async () => {
-    const t = await home(), d = await t.pin(), act = await t.sign(d, { act: "done" }, "P11");
-    errs("openSync", (p) => p.includes(act.t.nonce), "EACCES");
-    const a = await t.send(d, act);
-    await t.tick();
-    expect([apart(t), t.h.posts]).toEqual([[a], 0]);
-    await t.send(d, "what is next?");
-    await t.tick();
-    expect([t.h.entries.length, t.h.posts]).toEqual([0, 1]);   // its post was tried (the rig's Discord refuses it)
-  }, 300_000);
   test("a good tap whose device wasn't on the list at the first look is judged again, not refused as another's", async () => {
     const t = await home(), d = await t.pin(), a = await sent(t, d), read = t.store.devices.bind(t.store);
     let first = true;

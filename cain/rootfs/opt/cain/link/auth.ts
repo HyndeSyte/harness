@@ -19,7 +19,7 @@
 // explicit unknown. So a request someone holds and forwards late runs at most once, and an
 // answer the specialist can't verify is no answer.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, truncateSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { carry, checkpoint, type Clock, markerText, readMarker, ranSince, type Stamp, stamp, systemClock, validStamp } from "./clock";
 
@@ -44,13 +44,23 @@ export function writeAll(fd: number, text: string, write: (fd: number, b: Uint8A
   }
 }
 
-// Lines added durably: written, synced, and the folder synced when the file is new.
-export function appendSynced(path: string, text: string, sync: (dir: string) => void = syncFolder): void {
-  let made = false;
-  try { statSync(path); } catch (e: any) { if (e?.code === "ENOENT") made = true; else throw e; }
-  const fd = openSync(path, "a", 0o640);
-  try { writeAll(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
-  if (made) sync(dirname(path));
+// Lines added durably: written, synced, and the folder synced when the file is new. It throws when any of that fails, and the
+// file is then cut back to what it was. Where even that failed, the next one begins on a line of its own: what was reported
+// as kept is never joined to half a line.
+export function appendSynced(path: string, text: string, sync: (dir: string) => void = syncFolder, write?: (fd: number, b: Uint8Array) => number): void {
+  let size = -1;
+  try { size = statSync(path).size; } catch (e: any) { if (e?.code !== "ENOENT") throw e; }
+  const fd = openSync(path, "a+", 0o640);
+  try {
+    const last = Buffer.alloc(1);
+    const torn = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
+    writeAll(fd, (torn ? "\n" : "") + text, write);
+    fsyncSync(fd);
+    if (size < 0) sync(dirname(path));
+  } catch (e) {
+    try { truncateSync(path, Math.max(size, 0)); fsyncSync(fd); } catch { /* the next one starts a new line */ }
+    throw e;
+  } finally { closeSync(fd); }
 }
 
 // A small file written whole and durably: a temp file, fsync, rename, fsync of the folder.

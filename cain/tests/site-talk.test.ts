@@ -233,7 +233,7 @@ describe("0.29.0: a message from his site, settled", () => {
     t.r.failing.add(`POST /channels/${DM}/messages`);
     expect(await t.site.tick()).toBe(1);
     expect(t.store.state().cursor).toBe(seq);
-    expect(t.store.state().posting?.[key]).toEqual({ at: expect.any(Number), env: envelopeDigest(env as any) });
+    expect(t.store.state().posting?.[key]).toEqual({ at: expect.any(Number), last: expect.any(Number), posts: 1, env: envelopeDigest(env as any) });
     expect(t.store.state().stuck?.[key]).toMatchObject({ seq, tries: 1 });
     t.r.failing.clear();
     t.r.later(12 * MIN);                                                // its clock check is behind it: it was taken already
@@ -319,7 +319,7 @@ describe("0.29.0: site.json's talk", () => {
       const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));
       const store = new SiteStore(dir);
       const q = worker(reads);
-      const site = new SiteAnswers({ link: { siteTap: async () => ({ state: "refused", why: null }) as any, siteNote: async () => true, enrollCard: async () => "1" },
+      const site = new SiteAnswers({ link: { siteTap: async () => ({ state: "refused", why: null }) as any, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { throw new Error("no"); }, siteSent: async () => null },
         load: () => r.state(), store, now: () => r.t.now, fetch: q.fetch as any,
         tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: () => {} });
       await site.tick();
@@ -343,7 +343,7 @@ describe("0.29.0: site.json's talk", () => {
     const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));
     const store = new SiteStore(dir);
     let reply: () => Response = () => Response.json([], { headers: { "x-surface-reads": "3,4,5,6,7" } });
-    const site = new SiteAnswers({ link: { siteTap: async () => ({ state: "refused", why: null }) as any, siteNote: async () => true, enrollCard: async () => "1" },
+    const site = new SiteAnswers({ link: { siteTap: async () => ({ state: "refused", why: null }) as any, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { throw new Error("no"); }, siteSent: async () => null },
       load: () => r.state(), store, now: () => r.t.now, fetch: (async () => reply()) as any,
       tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: () => {} });
     await site.tick();
@@ -363,7 +363,7 @@ describe("0.29.0: site.json's talk", () => {
     const r = rig();
     const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));
     const store = new SiteStore(dir);
-    const site = new SiteAnswers({ link: { siteTap: async () => ({ state: "refused", why: null }) as any, siteNote: async () => true, enrollCard: async () => "1" },
+    const site = new SiteAnswers({ link: { siteTap: async () => ({ state: "refused", why: null }) as any, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { throw new Error("no"); }, siteSent: async () => null },
       load: () => r.state(), store, now: () => r.t.now, fetch: (async () => new Response("", { status: 500 })) as any, tokens: () => null, log: () => {} });
     await site.talkRefresh();
     expect(store.site().talk).toBeNull();
@@ -865,11 +865,11 @@ describe("review round 1: one stuck message can't block the queue", () => {
     return on;
   };
 
-  test("a message that can't go waits apart: box notes and card answers go on, and his later messages after it", async () => {
+  test("a message that can't go waits apart: later messages, box notes and card answers go on", async () => {
     const t = await setup();
     const d = await device();
     t.pin(d);
-    const on = stuckOn(t, "Stuck");
+    stuckOn(t, "Stuck");
     const card = ((await t.r.link.ask({ text: "Book it?", options: ["Yes", "No"], item: "none" })) as any).message as string;
     const a = { v: 1, purpose: "heycain-answer", card, rev: revOf(t.store.key()!, t.r.state().messages[card].digest), choice: 0, label: "Yes",
       at: new Date(t.r.t.now).toISOString(), nonce: nonce(), device: d.id };
@@ -879,47 +879,32 @@ describe("review round 1: one stuck message can't block the queue", () => {
     const last = t.q.push({ kind: "answer", answer: a, sig: await signWithDevice(d.key, bytesOf(a as any)) });
     expect(await t.site.tick()).toBe(4);
     expect(t.store.state().cursor).toBe(last);
-    expect(t.thread()).toEqual([]);
+    expect(t.posts().map((c) => c.body.content)).toContain("From your site: Fine one.");
+    expect(t.thread().map((e) => e.text)).toEqual(["Fine one."]);
     expect(t.store.site().answers.map((x) => x.nonce)).toEqual([a.nonce]);   // the card answer was settled
-    expect(Object.keys(t.store.state().stuck ?? {}).length).toBe(2);
-    on.fail = false;
-    t.r.later(MIN);
-    await t.site.tick();
-    expect([t.thread().map((e) => e.text), t.store.state().stuck]).toEqual([["Stuck one.", "Fine one."], {}] as any);
+    expect(Object.keys(t.store.state().stuck ?? {}).length).toBe(1);
   });
-  test("Discord down, then back: Cain gets his messages in the order he typed them, each once", async () => {
-    const t = await setup(), d = await device(), on = stuckOn(t, "");
+  test("Discord down, then back: each of his messages goes once, in whatever order its next try comes", async () => {
+    const t = await setup(), d = await device(), on = stuckOn(t, ""), all = ["Do it.", "And this.", "And that."];
     t.pin(d);
-    t.q.push(await t.message(d, "Do it."));
-    await t.site.tick();
-    for (let i = 0; i < 3; i++) { t.r.later(3 * MIN); await t.site.tick(); }
-    t.q.push(await t.message(d, "No, don't."));         // tried far oftener than the first by now
-    await t.site.tick();
-    for (let i = 0; i < 2; i++) { t.r.later(MIN); await t.site.tick(); }
+    for (const x of all) { t.q.push(await t.message(d, x)); await t.site.tick(); t.r.later(3 * MIN); }
     on.fail = false;
-    for (let i = 0; i < 2; i++) { t.q.push(await t.message(d, `And ${i}.`)); await t.site.tick(); expect(t.thread().length).toBe(0); }
-    t.r.later(5 * MIN);
-    t.q.push(await t.message(d, "Last."));              // new in the queue as the first is due: it comes after all of them
-    await t.site.tick();
-    const all = ["Do it.", "No, don't.", "And 0.", "And 1.", "Last."];
-    expect([t.thread().map((e) => e.text), t.posts().map((c) => c.body.content), t.store.state().stuck]).toEqual([all, all.map((x) => `From your site: ${x}`), {}] as any);
+    for (let i = 0; i < 4; i++) { t.r.later(5 * MIN); await t.site.tick(); }
+    expect([t.thread().map((e) => e.text).sort(), t.posts().length, t.store.state().stuck]).toEqual([[...all].sort(), 3, {}] as any);
   });
-  test("a message that doesn't open any more, is in his DM or is past its last try holds nobody", async () => {
-    for (const how of ["shut", "posted", "last"]) {
-      const t = await setup(), d = await device(), on = stuckOn(t, "First");
+  test("a wait in which nothing was posted is no try: it still goes once it can", async () => {
+    for (const how of ["the thread can't be read", "the box key can't be kept"]) {
+      const t = await setup(), d = await device(), site = t.site as any, taken = site.taken.bind(site), keep = site.keepBox.bind(site);
       t.pin(d);
-      const first = await t.message(d, "First one."), key = talkKey(d.id, "message", first.message.nonce), site = t.site as any, opened = site.opened.bind(site);
-      t.q.push(first);
+      const fail = () => { throw Object.assign(new Error("no"), { code: "EIO" }); };
+      if (how.startsWith("the thread")) site.taken = fail; else site.keepBox = fail;
+      const m = await t.message(d, "Still to go."), key = talkKey(d.id, "message", m.message.nonce);
+      t.q.push(m);
+      for (let i = 0; i < 4 * TALK_TRIES_MAX; i++) { await t.site.tick(); t.r.later(60 * MIN); }
+      expect([how, t.store.state().stuck![key].tries > TALK_TRIES_MAX, t.store.state().posting?.[key], t.posts().length, t.store.site().answers]).toEqual([how, true, undefined, 0, []]);
+      site.taken = taken; site.keepBox = keep;
       await t.site.tick();
-      if (how === "shut") site.opened = async (b: any) => (b.message.nonce === first.message.nonce ? null : opened(b));
-      else {
-        const st = t.store.state();
-        if (how === "last") st.stuck![key].tries = TALK_TRIES_MAX; else st.posting![key].posted = { id: "1", chat_id: "2", user: "x", user_id: "3" };
-        t.store.saveState(st);
-      }
-      t.q.push(await t.message(d, "Second."));
-      await t.site.tick();
-      expect([how, on.fail, t.thread().map((e) => e.text), Object.keys(t.store.state().stuck ?? {})]).toEqual([how, true, ["Second."], [key]]);
+      expect([how, t.thread().map((e) => e.text), t.posts().length, t.store.state().stuck]).toEqual([how, ["Still to go."], 1, {}] as any);
     }
   });
 
@@ -996,7 +981,7 @@ describe("review round 1: one stuck message can't block the queue", () => {
       expect([t.thread().map((e) => e.text), t.store.site().answers.map((a) => a.why), t.store.state().stuck, t.store.state().posting ?? {}]).toEqual([there ? ["Unknown one."] : [], there ? [] : [SITE_WHYS.undelivered], {}, {}]);
     }
   });
-  test("given up on, and that can't be saved: nothing is said yet, and after a stop it ends one way only", async () => {
+  test("given up on, and that can't be saved: nothing is said yet, and after a stop it ends that one way, whatever comes from the queue again", async () => {
     const t = await setup(), d = await device();
     t.pin(d);
     const on = stuckOn(t, "Doomed"), env = await t.message(d, "Doomed one."), save = t.store.saveState.bind(t.store);
@@ -1012,7 +997,7 @@ describe("review round 1: one stuck message can't block the queue", () => {
     const site = new SiteAnswers({ ...(t.site as any).d });
     t.q.push({ ...env });
     for (let i = 0; i < 2; i++) { t.r.later(6 * MIN); await site.tick(); }
-    expect([t.thread(), t.store.site().answers, t.store.state().stuck, t.store.state().posting]).toEqual([[], [{ nonce: env.message.nonce, state: "refused", why: SITE_WHYS.undelivered }], {}, {}] as any);
+    expect([t.thread(), t.store.site().answers, t.store.state().stuck, t.store.state().posting]).toEqual([[], [expect.objectContaining({ nonce: env.message.nonce, why: SITE_WHYS.undelivered })], {}, {}] as any);
     expect(t.posts()).toEqual([]);
   });
 });
@@ -1744,6 +1729,20 @@ describe("his tap on his site", () => {
     for (let i = 0; i < 4; i++) { t.r.later(TALK_RETRY_MS * 2 ** i + 1000); await t.site.tick(); }
     expect(fails).toBeGreaterThan(1);
     expect([t.replies().length, t.thread()[0].got]).toEqual([1, true]);
+  });
+  // The reply's answer is lost, or that his tap is over can't be saved; and the App says it in other words when asked again.
+  test("why it wasn't taken is said once and in one wording, though the App would say it differently by then", async () => {
+    for (const how of ["reply lost", "end not saved"]) {
+      const t = await tapped([{ status: "refused", him: "That tap wasn't taken." }, { status: "refused", him: "That was moved since." }]);
+      const save = t.store.saveState.bind(t.store), deps = (t.site as any).d, reply = deps.link.siteReply;
+      let fails = 0;
+      if (how === "reply lost") deps.link.siteReply = (...a: unknown[]) => { if (!fails++) t.r.lose.posts = 1; return reply(...a); };
+      else t.store.saveState = (s: any) => { if (t.thread()[0]?.got && !Object.keys(s.posting ?? {}).length && fails++ < 2) throw new Error("ENOSPC"); return save(s); };
+      await t.send();
+      for (let i = 0; i < 4; i++) { t.r.later(TALK_RETRY_MS * 2 ** i + 1000); await t.site.tick(); }
+      const said = Object.values(t.r.posted).filter((m: any) => /wasn't taken|moved since/.test(m.content)).map((m: any) => m.content);
+      expect([how, fails > 0, said, t.asked.length, t.store.state().posting, t.store.state().stuck]).toEqual([how, true, ["That tap wasn't taken."], 1, {}, {}]);
+    }
   });
 
   test("a tap in his DM and his talk is never given up on as not delivered, however the asking fails; it ends when the App says", async () => {
