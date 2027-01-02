@@ -321,6 +321,69 @@ def test_an_undo_he_asked_for_there_waits_too_and_ends_by_what_the_message_says(
     assert bool(g.events()) == removed and any(site_guard.REMOVED in s for s in g.m.seen()) == removed
 
 
+def test_he_hears_once_after_an_hour_what_waits_and_only_then(g):  # noqa: F811
+    g.does(DENTIST)
+    taken(g, LUNCH)
+    hold = holds(g, g.dev)
+    lines = lambda: [m for m in g.d.sent if m["content"].startswith("For over an hour I haven't been able to read")]  # noqa: E731
+    for _ in range(5):
+        g.turn(600)
+    assert not lines()
+    for _ in range(4):
+        g.turn(600)
+    [line] = lines()
+    assert f"(ID {site_words.code(g.dev.id)})" in line["content"] and not g.events("Lunch")
+    assert [c["label"] for c in g.rows[line["id"]]] == ["Remove this device"]
+    hold.ends()
+    g.turn(5)
+    assert len(lines()) == 1 and not g.m.ledger.db.execute("SELECT 1 FROM meta WHERE key LIKE 'site_unread_told:%'").fetchone()
+
+
+def test_with_nothing_waiting_he_hears_nothing_of_it(g):  # noqa: F811
+    g.does(DENTIST)
+    holds(g, g.dev)
+    seen = len(g.m.seen())
+    for _ in range(9):
+        g.turn(600)
+    assert not any("haven't been able to read my message" in s for s in g.m.seen()[seen:])
+
+
+def test_a_mark_discord_keeps_refusing_is_told_once_after_an_hour(g):  # noqa: F811
+    g.does(DENTIST)
+    g.m.d.edit, real = fails(403), g.m.d.edit
+    lines = lambda: sum("haven't been able to write that over" in s for s in g.m.seen())       # noqa: E731
+    g.removes()
+    for _ in range(5):
+        g.turn(600)
+    assert not lines()
+    for _ in range(6):
+        g.turn(600)
+    g.m.c.outbox.flush()
+    assert lines() == 1
+    g.m.d.edit = real
+    for _ in range(3):
+        g.turn(600)
+    g.m.c.outbox.flush()
+    assert lines() == 1 and g.d.sent[0]["content"] == site_words.removed_text(g.dev.id)
+
+
+@pytest.mark.parametrize("another", [True, False])
+def test_older_records_found_by_his_remove_say_that_a_pause_may_be_gone(g, journal, another):  # noqa: F811
+    """Said only with another device that still changes his calendar: with none, no pause can be lost."""
+    if another:
+        g.lets_in(g.other)
+        g.does(*adds(1, 1), dev=g.other)
+    g.does(DENTIST)
+    older = Older(g, journal)
+    g.removes()
+    older.turns()
+    seen = len(g.m.seen())
+    older.back()
+    older.turns()
+    said = [s for s in g.m.seen()[seen:] if "already off" in s]
+    assert len(said) == 1 and ("it may not be any more" in said[0]) == another
+
+
 def test_his_remove_holds_also_in_records_from_when_his_site_no_longer_had_the_device(g, journal):  # noqa: F811
     """Those records wait to ask him anew. The message that asked says now that he removed it, so he is never asked."""
     g.does(DENTIST)
