@@ -12,15 +12,16 @@ const ID = "0123456789abcdef", NAMES = ["site.json", "site-state.json", "devices
 function rig() {
   const dir = mkdtempSync(join(tmpdir(), "cain-store-"));
   made.push(dir);
-  const h = { now: Date.UTC(2026, 11, 29, 15), logs: [] as string[], asks: 0, alarms: 0, entries: [] as { seq: number; received: string; body: unknown }[] };
+  // The end of the other warning is asked for once a run, standing or not: not counted here.
+  const h = { now: Date.UTC(2026, 11, 29, 15), logs: [] as string[], asks: 0, alarms: 0, said: [] as string[], entries: [] as { seq: number; received: string; body: unknown }[] };
   const store = new SiteStore(dir, (l) => h.logs.push(l));
-  const site = new SiteAnswers({
+  const begin = () => new SiteAnswers({
     link: { siteTap: async () => { throw new Error("no"); }, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { throw new Error("no"); } },
-    load: () => ({ cards: {}, messages: {} }) as any, store, now: () => h.now, log: (l) => h.logs.push(l), alarm: () => { h.alarms++; },
+    load: () => ({ cards: {}, messages: {} }) as any, store, now: () => h.now, log: (l) => h.logs.push(l), alarm: (c) => { h.alarms++; h.said.push(c); }, clearAlarm: (kind) => { if (kind === "site-kept") h.said.push(`${kind} over`); },
     tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), folder: () => {},
     fetch: (async (url: unknown) => { h.asks++; return Response.json(String(url).includes("/ack") ? {} : h.entries); }) as any,
   });
-  return { dir, h, store, site, at: (n: string) => join(dir, n) };
+  return { dir, h, store, begin, site: begin(), at: (n: string) => join(dir, n) };
 }
 // A folder where the file should be: there, and no read of it works.
 const block = (path: string) => { rmSync(path, { force: true }); mkdirSync(path); };
@@ -95,4 +96,20 @@ test("a file is whole on disk, name and all: its folder is synced once it has it
   expect(seen).toEqual([t.dir, "one", false]);
   writeSecret(at, "two", () => { throw new Error("EIO"); });   // it has its name, so it is never said as not saved
   expect(readFileSync(at, "utf8")).toBe("two");
+});
+
+test("when what was still on its way is lost with its file, he is told at once, and again after a restart (notice.sh says the same only once), and the alarm stands a day", async () => {
+  const t = rig(), bad = '{"cursor":5,"nonces":{},"stuck":{"k":{"se';
+  writeFileSync(t.at("site-state.json"), bad);
+  t.store.state();                                                       // set aside, and a stop before anything is said
+  const site = t.begin();
+  for (let i = 0; i < 3; i++) { await site.tick(); t.h.now += 60_000; }
+  expect([t.h.said.length, t.h.said[0].startsWith("an answer, a message or a new device from your site may not have gone in"), readFileSync(t.at("site-state.json.bad"), "utf8")]).toEqual([1, true, bad]);
+  await t.begin().tick();
+  expect([t.h.said.length, t.h.said[1]]).toEqual([2, t.h.said[0]]);
+  const last = t.begin();
+  t.h.now += 24 * 3600_000;
+  await last.tick();
+  await last.tick();
+  expect([t.h.said.slice(2), t.store.state().warned]).toEqual([["site-kept over"], {}]);
 });

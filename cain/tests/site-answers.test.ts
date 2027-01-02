@@ -573,6 +573,20 @@ describe("Cain 0.28.0: adding a device", () => {
     await t.site.tick();
     expect(t.r.posts()).toBe(posts + 1);
   });
+  test("a tap on a set-up card past its time: added by an earlier tap says so, and one never added stays off", async () => {
+    for (const first of [true, false]) {
+      const t = await setup();
+      t.q.push((await enroll(await device(), t.r.t.now)).body);
+      await t.site.tick();
+      const card = t.r.last(), add = t.r.ids(card.id)[0];
+      const on = t.r.state().messages[card.id].enroll!;
+      if (first) expect(t.site.enrollAnswer(on.id, true, on.nonce).ok).toBe(true);   // and its line was never saved
+      t.r.t.now += 31 * 60_000;
+      const out = await t.r.tap(snap(card), add);
+      expect([t.store.devices().length, out]).toEqual(first ? [1, "device added"] : [0, "device not added"]);
+      expect(t.r.last().content).toContain(first ? "Added: Safari on iPhone can answer from your site." : "Not added: it is no longer waiting.");
+    }
+  });
   test("an enrollment signed by another key is dropped", async () => {
     const t = await setup();
     const d = await device(), other = await device();

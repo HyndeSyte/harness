@@ -109,6 +109,7 @@ const SITE_RESTART_WHY = "Cain is restarting, so nothing was done: answer again 
 export const STOP = "k:stop";
 export const RESUME = "k:resume";
 export const EXPIRED_TAP = "This card expired; nothing was done.";
+export const ANSWERED_TAP = "You already answered this card.";
 // His tap on the review cap's decision card that couldn't be kept (0.16.0, round 2): to him alone, the card stays up.
 export const DECISION_UNSAVED = "Your answer couldn't be saved, so nothing was decided yet. The card is still up: tap your answer again.";
 // His grant tap that couldn't be kept (0.18.0): to him alone, the card stays up.
@@ -229,7 +230,7 @@ const TOGGLE_IDS = (id: unknown) => id === STOP || id === RESUME;
 export function siteChoices(s: State, msgId: string, now: number): SiteOffer | null {
   const m = s.messages[msgId];
   if (!m || m.buttons !== true || m.outcome || m.gone || (m.expires != null && m.expires <= now) || m.until - DAY <= now) return null;
-  if (m.sitePending && now - m.sitePending.at < SITE_PENDING_MS) return null;
+  if (m.sitePending && Math.abs(now - m.sitePending.at) < SITE_PENDING_MS) return null;
     // Up to five, each one line of at most 80 characters, no label twice (the snapshot's own rule for an offer).
   const ok = (labels: string[]) => labels.length > 0 && labels.length <= SITE_CHOICES_MAX && new Set(labels).size === labels.length
     && labels.every((l) => isLine(l, 80));
@@ -260,6 +261,12 @@ export interface SiteVerdict { state: "applied" | "refused" | "expired"; why: st
 export const SITE_HOLD_MS = 30_000;
 export const SITE_SHIP_LINE = "You tapped Ship on your site: it lands in 30 seconds unless you tap Stop.";
 const SITE_SHOW_TRIES = 3;                // a site Ship's card edit and its line to him, each tried this often before it is refused
+// The answers from his site that the record has as pressed. `said` is how one went: saved by whatever decided it, in that same
+// save, and never worked out from anything else here. Without it, it isn't known yet: a Ship of his still being shown, which
+// siteShipShown, a Stop or the sweep (retryLandings) ends, or a specialist's card, which its word ends or SITE_PENDING_MS.
+export type Pressed = { nonce: string; at: number; said?: Pick<SiteVerdict, "state" | "why"> };
+export const sitePressed = (s: State): Pressed[] => [...Object.values(s.sitePresses ?? {}),
+  ...Object.values(s.messages).flatMap((m) => m.sitePress ?? [])];
 export const siteLine = (label: string) => `Answered on your site: ${label}`;
 export const ENROLL_PREFIX = "k:site:";
 export const ENROLL_LIFE_MS = 30 * 60_000;
@@ -529,6 +536,7 @@ export interface Shown {
     site?: boolean; hold?: number;    // 0.28.0: tapped on his site, and it doesn't land before `hold` (a Stop meanwhile voids it)
     told?: boolean };                 // review round 2: a site Ship's own line to him went out (a new DM line, so it notifies);
                                       // a site Ship lands only once its card's edit (edited) and that line both went
+  sitePress?: Pressed;               // the answer from his site it took last, in one save with that it is answered (sitePressed)
   toggle?: string;                   // the link's own Stop notice: the button it carries (STOP or RESUME)
   values?: string[];                 // an ask: the values it quoted ("..."), as the link posted it, for owner reuse (0.12.0, askValues)
   rotation?: { id: string };        // the link's card for the keeper's old Healthchecks key (Keeper 0.1.9, rotation.ts)
@@ -594,7 +602,8 @@ export interface State {
   // 0.28.0 review round 2: answers from his site pressed on a specialist's card whose outcome the press's reply didn't
   // carry (the specialist busy past its wait, or no reply), by the press's site id: settled by the specialist's own
   // site:<id> note (followup). Kept a day.
-  sitePresses?: Record<string, { nonce: string; card: string; label: string; at: number }>;
+  // `said`: the specialist's word on it, kept with it so that no stop between here and his site can lose it (site.ts leftovers).
+  sitePresses?: Record<string, { nonce: string; card: string; label: string; at: number; said?: Pick<SiteVerdict, "state" | "why"> }>;
 }
 // last: the newest part of what he sent; asks: its last line asks something. Seeded ids
 // have neither, so they never hold the moving Stop.
@@ -4310,7 +4319,7 @@ export class Link {
     if (ok) { r.digest = digest(shown, []); r.off = this.d.now(); }
     if (!r.labels) r.labels = labelsOf(it.message?.components);
     this.d.save(s);
-    await this.ephemeral(it, say);
+    await this.ephemeral(it, say === EXPIRED_TAP && r.outcome === "answered" ? ANSWERED_TAP : say);
     this.log(`tap on a card that stopped mattering (${why}): answered in place`);
     return `dead: ${why}`;
   }
@@ -4414,18 +4423,22 @@ export class Link {
     let shown = already ? `Already answered: ${label}` : site ? siteLine(label) : `You answered: ${label}`, extra = "", landing = false;
     if (already) extra = " His first answer stands: it was kept before the link restarted, and a later tap of the other choice changed nothing.";
     const words = String(it.message.content ?? "");
+    let said: Pressed["said"] = { state: "applied", why: null };
     if (m.kind === "ship" && m.ship && label === "Ship") {
       if (this.stopped().stopped) {
+        said = { state: "refused", why: "everything is stopped" };
         shown = "You tapped Ship, but everything is stopped, so nothing shipped.";
         extra = " Everything is stopped, so nothing lands in main and there's no Ship token: after he taps Turn back on, ask again with a new Ship card.";
       } else if (!this.d.land) {
+        said = { state: "refused", why: "shipping is down" };
         shown = "You tapped Ship, but shipping is down right now, so nothing shipped.";
         extra = " The link has no deploy key, so nothing can land in main: tell him in one line that shipping is down, and log it as a Build item.";
       } else if (site) {
         // 0.28.0: Ship from his site. Its line goes on the card first; it lands only after a 30-second hold that a Stop
         // voids, and its time is the answer's own (signed on his device, never later than it reached the Pi), so a
         // Stop since then voids it too. Review round 2: the hold starts only once the card's edit and his own line
-        // went (siteShipShown); until then it can't land (landShip).
+        // went (siteShipShown); until then it can't land (landShip), and how his answer went isn't known.
+        said = undefined;
         shown = SITE_SHIP_LINE;
         m.shipping = { state: "landing", at: it.site.at, text: words, line: SITE_SHIP_LINE, edited: false, site: true, told: false };
         landing = true;
@@ -4437,11 +4450,13 @@ export class Link {
     }
     const content = withLine(words, shown);
     m.digest = digest(content, []);
+    if (site) m.sitePress = { nonce: it.site.nonce, at: this.d.now(), ...(said ? { said } : {}) };
+    if (!landing) m.owed = this.tapLine(m, label, msgId, site) + extra + heldNote;
     this.d.save(s);
     // Cain hears it the moment it's saved as answered: if the link stopped now, a tap
     // can't be marked answered and never reach him. A landing tells him when it settles
     // (the sweep settles one the link was cut off from).
-    if (!landing) this.d.relay(this.tapLine(m, label, msgId, site) + extra + heldNote);
+    this.payCain(msgId);
     if (landing && site) return this.siteShipShown(it, msgId, before, content);
     const ok = await this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } });
     if (ok) {
@@ -4475,12 +4490,20 @@ export class Link {
       for (let i = 0; i < SITE_SHOW_TRIES; i++) { if (i) await pause(); if (await fn()) return true; }
       return false;
     };
-    const putBack = () => { const s = this.d.load(); s.messages[msgId] = before; this.d.save(s); };
+    // The card as it was, with that this answer was refused and why, in one save. One a Stop ended meanwhile stays ended.
+    const putBack = (why: string): boolean => {
+      const s = this.d.load(), m = s.messages[msgId], open = m?.shipping?.state === "landing";
+      if (open) s.messages[msgId] = { ...before, sitePress: { ...m.sitePress!, said: { state: "refused", why } } };
+      else if (m?.shipping) m.shipping.edited = false;   // its line goes on the card again
+      this.d.save(s);
+      return open;
+    };
     const edited = await tries(() => this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } }));
     if (!edited) {
-      putBack();
+      const why = "home couldn't show your Ship tap on the card in Discord, so it didn't land";
+      if (!putBack(why)) return "to Cain";
       this.log("a Ship from his site couldn't be shown on its card, so it won't land; the card is as it was");
-      await this.ephemeral(it, "home couldn't show your Ship tap on the card in Discord, so it didn't land");
+      await this.ephemeral(it, why);
       return "refused: the Ship card couldn't be edited";
     }
     let s = this.d.load();
@@ -4491,6 +4514,8 @@ export class Link {
       catch (e) { this.log(`couldn't post the line about a Ship from his site: ${reason(e)}`); return false; }
     });
     if (!told) {
+      if (this.d.load().messages[msgId]?.shipping?.state !== "landing") return "to Cain";
+      const why = "home couldn't tell you in Discord about your Ship tap, so it didn't land";
       const { dm } = await this.identity();
       let back = false;
       try {
@@ -4499,12 +4524,12 @@ export class Link {
         back = true;
       } catch (e) { this.log(`couldn't put a Ship card back after its line didn't go: ${reason(e)}`); }
       if (back) {
-        putBack();
+        if (!putBack(why)) return "to Cain";
         this.log("a Ship from his site couldn't be told to him in Discord, so it won't land; the card is back as it was");
       } else {
         await this.settleLanding(msgId, { ok: false, why: "home couldn't tell you in Discord first", again: false });
       }
-      await this.ephemeral(it, "home couldn't tell you in Discord about your Ship tap, so it didn't land");
+      await this.ephemeral(it, why);
       return "refused: the line about the Ship tap couldn't go";
     }
     s = this.d.load();
@@ -4512,6 +4537,7 @@ export class Link {
     if (m?.shipping?.state !== "landing") return "to Cain";   // a Stop came meanwhile and settled it
     const hold = this.d.now() + (this.d.siteHoldMs ?? SITE_HOLD_MS);
     m.shipping = { ...m.shipping, told: true, hold, next: hold };
+    if (m.sitePress) m.sitePress.said = { state: "applied", why: null };
     this.d.save(s);
     this.landAfter.set(it, msgId);
     return "to Cain";
@@ -4547,7 +4573,7 @@ export class Link {
       if (!m?.ship || m.shipping?.state !== "landing") return;
       // Review round 2: a Ship from his site lands only once its card showed it and his own line went (siteShipShown);
       // one cut off before both (a restart) is not landed, said on the card.
-      if (m.shipping.site && (!m.shipping.edited || !m.shipping.told || !m.shipping.hold)) {
+      if (m.shipping.site && !m.shipping.told) {
         await this.settleLanding(msgId, { ok: false, why: "home couldn't show your Ship tap in Discord first", again: false });
         return;
       }
@@ -4629,9 +4655,12 @@ export class Link {
       line = `${tap} The link didn't land it: ${r.why}${waited}. Nothing changed in main, and there's no Ship token. Tell him in one line, as a reply to the card, what happens next.`;
       m.shipping = { state: "not landed", at: now, text: words, why: r.why, line: shown, edited: false };
     }
+    // Ended before his answer had a word: this is its word. One he was told of went in, whatever came of it after.
+    if (m.sitePress && !m.sitePress.said) m.sitePress.said = r.ok ? { state: "applied", why: null } : { state: "refused", why: r.why };
     m.digest = digest(withLine(words, shown), []);
+    m.owed = line;
     this.d.save(s);
-    this.d.relay(line);
+    this.payCain(msgId);
     this.log(r.ok ? `his Ship tap landed ${m.ship.pr} in main` : `his Ship tap didn't land ${m.ship.pr}: ${r.why}`);
     await this.showLanding(msgId);
   }
@@ -4761,7 +4790,7 @@ export class Link {
     let who = "";
     try { who = await this.who(it); } catch { who = "check failed"; }
     if (who) { this.log(`an answer from his site was refused: ${who}`); return { state: "refused", why: "home couldn't check it was you" }; }
-    const out = await this.underKey(`tap:${a.card}`, async (): Promise<SiteVerdict> => {
+    const go = () => this.underKey(`tap:${a.card}`, async (): Promise<SiteVerdict> => {
       const s = this.d.load();
       const now = this.d.now();
       const rec = s.messages[a.card];
@@ -4778,8 +4807,6 @@ export class Link {
       if (!c || c.label !== a.label) return { state: "refused", why: "that button isn't on the card", open: true };
       if (c.id !== STOP && c.id !== RESUME && this.greyedNow(a.card)) return { state: "refused", why: SITE_RESTART_WHY, open: true };
       if (c.strong && !a.strong) return { state: "refused", why: "that answer needs Face ID or Windows Hello", open: true };
-      const st = this.stopped();
-      if (st.at !== null && st.at > at) return { state: "refused", why: "you tapped Stop or Turn back on after you sent it", open: true };
       // The card as Discord has it now: its words, buttons and custom ids.
       let msg: any;
       try { msg = await this.rest("GET", `/channels/${ident.dm}/messages/${a.card}`); }
@@ -4797,11 +4824,26 @@ export class Link {
       if (!cid || cid === STOP || cid === RESUME) return { state: "refused", why: "that button isn't on the card", open: true };
       it.data.custom_id = cid;
       it.message = { ...msg, id: a.card };
+      const st = this.stopped();                   // last: a Stop can come while the card is read
+      if (st.at !== null && st.at > at) return { state: "refused", why: "you tapped Stop or Turn back on after you sent it", open: true };
+      if (offer.kind === "ship" && c.label === "Ship" && (st.stopped || !this.d.land)) return { state: "refused", why: "nothing can ship right now", open: true };
       const r = await this.tapLocked(it, cid, a.card);
       return this.siteVerdict(r, it.site.said, a.card);
     });
-    await this.afterTap(it);
-    if (out.state === "applied" && it.site.card) await this.siteNote(a.card, siteLine(a.label));
+    // After a throw the record alone says: no press in it, it wasn't pressed. Without a word, or not to be read: pending.
+    let out: SiteVerdict;
+    try { out = await go(); }
+    catch (e) {
+      let p: Pressed | null | undefined;
+      try { p = sitePressed(this.d.load()).find((x) => x.nonce === a.nonce) ?? null; } catch { /* it can't be read */ }
+      if (p === null) throw e;
+      this.log(`an answer from his site hit an error after it was pressed: ${reason(e)}`);
+      out = p?.said ?? { state: "refused", why: null, pending: true };
+    }
+    try {
+      await this.afterTap(it);
+      if (out.state === "applied" && it.site.card) await this.siteNote(a.card, siteLine(a.label));
+    } catch (e) { this.log(`an answer from his site hit an error after it was pressed: ${reason(e)}`); }
     return out;
   }
 
@@ -4809,7 +4851,7 @@ export class Link {
   private siteVerdict(r: string, said: string[], msgId: string): SiteVerdict {
     const rec = this.d.load().messages[msgId];
     const open = !!rec && !!rec.buttons && !rec.outcome && !rec.gone;
-    if (r === "to Cain") return { state: "applied", why: null };
+    if (r === "to Cain") return rec?.sitePress?.said ?? { state: "refused", why: null, pending: true };
     if (r === "to specialist") return { state: "applied", why: null };
     if (r === "site pending") return { state: "refused", why: null, pending: true, open };
     const plain: Record<string, string> = { answered: "it was already answered", expired: "that card expired", forgetting: "that card is too old",
@@ -4831,10 +4873,10 @@ export class Link {
     const card = this.cardOf(msgId);
     if (!this.d.press || card === null) return "refused: the calendar specialist can't take answers from your site yet";
     const id = String(it.site.id);
-    const mark = (on: boolean) => {
+    const mark = (said?: Pick<SiteVerdict, "state" | "why">) => {
       const s = this.d.load();
       const m = s.messages[msgId];
-      if (on) {
+      if (!said) {
         if (m) m.sitePending = { nonce: String(it.site.nonce), at: this.d.now() };
         const now = this.d.now();
         const presses = Object.fromEntries(Object.entries(s.sitePresses ?? {}).filter(([, p]) => now - p.at < DAY));
@@ -4842,15 +4884,16 @@ export class Link {
         s.sitePresses = presses;
       } else {
         if (m?.sitePending?.nonce === String(it.site.nonce)) delete m.sitePending;
-        if (s.sitePresses) delete s.sitePresses[id];
+        if (s.sitePresses?.[id]) s.sitePresses[id].said = said;
       }
       this.d.save(s);
     };
-    mark(true);
+    mark();
+    const settle = (said: Pick<SiteVerdict, "state" | "why">) => { try { mark(said); } catch (e) { this.log(`couldn't note that an answer from his site is settled: ${reason(e)}`); } };
     let r: { status: number; body: any } | null = null;
     try { r = await this.d.press({ id, token: "", app: "site", custom_id: cid, message_id: card }); }
     catch { r = null; }
-    if (r && r.status === 200 && r.body?.status === "ok" && r.body?.press === "ok") { mark(false); it.site.card = true; return "to specialist"; }
+    if (r && r.status === 200 && r.body?.status === "ok" && r.body?.press === "ok") { it.site.card = true; settle({ state: "applied", why: null }); return "to specialist"; }
     // Definite: its reply carries the press's own result (refused, with what the card would have said), or a refusal
     // it made before taking the press at all (400: not a site press; 403: not signed by the link).
     // A tap whose outcome the specialist itself can't tell (outcome "unknown": cut off after it began) is not one.
@@ -4861,10 +4904,10 @@ export class Link {
       this.log(`an answer from his site on card ${card} waits on the specialist's word (${r ? r.status : "no answer"}); it may still apply`);
       return "site pending";
     }
-    mark(false);
     const said = typeof r?.body?.said === "string" ? r.body.said.replace(/\s+/g, " ").trim().replace(/[.]+$/, "") : "";
     const why = said ? `the calendar specialist said: ${said.slice(0, 120)}` : "the calendar specialist didn't take it";
     this.log(`an answer from his site on card ${card} wasn't taken by the specialist (${r!.status})`);
+    settle({ state: "refused", why });
     return `refused: ${why}`;
   }
 
@@ -4873,18 +4916,17 @@ export class Link {
   private async siteSettle(id: string, press: string): Promise<void> {
     const s = this.d.load();
     const p = s.sitePresses?.[id];
-    if (!p) { this.log("the specialist's word came on a site answer the link no longer waits on; nothing recorded"); return; }
-    delete s.sitePresses![id];
+    if (!p || p.said) { this.log("the specialist's word came on a site answer the link no longer waits on; nothing recorded"); return; }
+    const applied = press === "ok", why = applied ? null : `the calendar specialist said: ${press.replace(/\s+/g, " ").slice(0, 120)}`;
+    p.said = { state: applied ? "applied" : "refused", why };
     const m = s.messages[p.card];
     if (m?.sitePending?.nonce === p.nonce) delete m.sitePending;
     this.d.save(s);
-    const applied = press === "ok";
     const open = !!m && !!m.buttons && !m.outcome && !m.gone;
     this.log(`the specialist's word on an answer from his site came after its press: ${applied ? "applied" : "refused"}`);
     if (applied) await this.siteNote(p.card, siteLine(p.label));
     try {
-      await this.d.siteSettled?.({ nonce: p.nonce, card: p.card, label: p.label, state: applied ? "applied" : "refused",
-        why: applied ? null : `the calendar specialist said: ${press.replace(/\s+/g, " ").slice(0, 120)}`, open });
+      await this.d.siteSettled?.({ nonce: p.nonce, card: p.card, label: p.label, ...p.said, open });
     } catch (e) { this.log(`couldn't record a site answer's outcome: ${reason(e)}`); }
   }
 
