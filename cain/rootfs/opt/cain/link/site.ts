@@ -93,7 +93,7 @@ export interface Device {
   setup?: string;                  // the set-up that added it, by its nonce
 }
 // code: the six digits the card and his set-up screen show (answer.ts enrollCode), kept so site.json can name it.
-interface Pending { id: string; label: string; device_key: string; passkey: { id: string; key: string }; nonce: string; expires: number; code?: string }
+interface Pending { id: string; label: string; device_key: string; passkey: { id: string; key: string }; nonce: string; expires: number; code?: string; msg?: string }
 // acked: the last seq the Worker took an ack for. Each good poll acks the cursor while it is ahead of that, so an
 // ack that didn't go is sent again at the next good poll, never left until the Worker drops the entry.
 // codes (review round 3): each set-up code a card showed, with its device and when, kept CODE_KEEP_MS. A new set-up
@@ -555,7 +555,7 @@ export class SiteAnswers {
     if (!on && p.expires > this.d.now()) return;
     delete st.enroll;
     if (on) st.gone = st.gone?.filter((x) => x !== p.id);
-    this.end([p.nonce], [{ nonce: p.nonce, state: on ? "applied" : "expired", why: on ? null : this.cardKnown(p.nonce) ? "the card in Discord wasn't answered in time" : SITE_WHYS.unasked }], st);
+    this.end([p.nonce], [{ nonce: p.nonce, state: on ? "applied" : "expired", why: on ? null : p.msg || this.cardKnown(p.nonce) ? "the card in Discord wasn't answered in time" : SITE_WHYS.unasked }], st);
   }
 
   // -- one entry ---------------------------------------------------------------
