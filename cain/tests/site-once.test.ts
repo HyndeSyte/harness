@@ -4,12 +4,13 @@
 // alone may be followed by one of the others. That it did not is said only where its press never began. A fake Worker queue, fake keys and the link rig; no real token or key is read.
 import { afterAll, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type Answer, bytesOf, DEVICE_LAPSE_MS, deviceIdOf, type Enroll, signWithDevice } from "../rootfs/opt/cain/surface/shared/answer";
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { boxBytes, makeBoxPair, messageBytes, rawOf, sealMessage } from "../rootfs/opt/cain/surface/shared/talk";
+import { clearAlarm, NOTICE, raiseAlarm } from "../rootfs/opt/cain/capfiles";
 import { writeAll } from "../rootfs/opt/cain/link/auth";
 import { ENROLL_PREFIX } from "../rootfs/opt/cain/link/core";
 import { LOST_HIM, revOf, SITE_WHYS, SiteAnswers, SiteStore, Unread } from "../rootfs/opt/cain/link/site";
@@ -33,22 +34,32 @@ async function device(): Promise<Dev> {
 // `fails(n, file, what)`: whether the nth write, of that file, fails; `what` is what it would hold.
 async function make(press?: (b: any) => Promise<any>) {
   const hold: { site: SiteAnswers } = { site: null as any };
-  const r = rig({ extra: { siteEnroll: (id: string, yes: boolean, nonce?: string) => hold.site!.enrollAnswer(id, yes, nonce), siteSettled: (x: any) => hold.site.settled(x),
+  // Home stopped: from there nothing of it is written, sent or said, the link's own file included, till the next start (begin).
+  const gone = () => { if (h.cut !== null) throw new Error("home has stopped"); };
+  const r = rig({ extra: { siteEnroll: (...a: Parameters<SiteAnswers["enrollAnswer"]>) => hold.site.enrollAnswer(...a), siteSettled: (x: any) => hold.site.settled(x),
     talkSent: (n: any) => hold.site.captured(n), siteSaid: (id: string) => hold.site.saidOnSite(id), siteRetryMs: 1, ...(press ? { press } : {}) } });
   const dir = mkdtempSync(join(tmpdir(), "cain-once-")), talkIn = join(dir, "site-talk", "in");
   made.push(dir);
   const store = new SiteStore(dir, () => {});
   const w = { entries: [] as any[], seq: 0, down: false };
-  const h = { n: 0, fails: (_n: number, _file: string, _what?: any): boolean => false, logs: [] as string[], alarms: [] as string[], kinds: [] as string[], over: [] as string[],
+  // `stop`: the write home stops right after; `cut`: all there was then, outside home and on its disk (all).
+  const h = { n: 0, stop: -1, cut: null as string | null, fails: (_n: number, _file: string, _what?: any): boolean => false, logs: [] as string[], alarms: [] as string[], kinds: [] as string[], over: [] as string[], up: new Set<string>(),
+    say: null as null | { alarm: (c: string, kind: string) => void; clear: (kind: string) => void },
     done: [] as string[],                   // the files written
     words: new Map<string, string[]>() };   // words: every end his site was ever told, by nonce
   // The copies his DM has of what he sent.
   const posts = () => (Object.values(r.posted) as any[]).filter((m) => String(m.content).startsWith("From your site"));
+  const all = () => JSON.stringify([readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => [f.name, readFileSync(join(f.parentPath, f.name), "base64")]),
+    r.state(), r.posted, w.entries, h.alarms, h.over]);
   const disk = (file: string, what: unknown, put: () => void) => {
-    if (h.fails(h.n++, file, what)) throw enospc();
+    gone();
+    const n = h.n++;
+    if (h.fails(n, file, what)) throw enospc();
     put();
     h.done.push(file);
+    if (n === h.stop) { h.cut = all(); gone(); }
   };
+  r.spy.onCall = () => { if (h.cut !== null) r.calls.pop(); gone(); };   // what it would ask then never leaves
   // The link's own record, as it stands when it is read: a save that throws leaves what was there.
   const keep = (r.link as any).d.save;
   (r.link as any).d.save = (s: any) => disk("link", s, () => keep(s));
@@ -62,17 +73,19 @@ async function make(press?: (b: any) => Promise<any>) {
     }
   });
   store.talk.save = (s) => disk("talk", s, () => writeFileSync(store.talk.path, JSON.stringify(s)));
-  const begin = () => (hold.site = new SiteAnswers({
+  const begin = () => { if (h.cut !== null) expect(all()).toBe(h.cut); h.cut = null; h.stop = -1; return start(); };
+  const start = () => (hold.site = new SiteAnswers({
     link: { siteTap: (a) => r.link.siteTap(a), siteNote: (c, t) => r.link.siteNote(c, t), enrollCard: (e) => r.link.enrollCard(e),
       siteSent: (...a) => r.link.siteSent(...a), siteWords: (id) => r.link.siteWords(id),
       // Slow: it is given up on here, and gets there in a while (r.release).
       siteTalk: (text, n) => { const p = r.link.siteTalk(text, n); if (!r.gate.posts) return p; p.catch(() => {}); return Promise.reject(new Error("The operation timed out.")); } },
     load: () => r.state(), store, now: () => r.t.now, log: (l) => { h.logs.push(l); }, talkIn,
-    folder: (d) => { if (h.fails(h.n++, "drop")) throw enospc(); mkdirSync(d, { recursive: true }); },
+    folder: (d) => disk("drop", null, () => mkdirSync(d, { recursive: true })),
     tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }),
-    alarm: (c, kind) => { h.alarms.push(c); h.kinds.push(kind ?? "site-answers"); }, clearAlarm: (kind) => { h.over.push(kind ?? "site-answers"); }, relay: () => {},
+    alarm: (c, kind) => { gone(); h.alarms.push(c); h.kinds.push(kind ?? "site-answers"); h.up.add(kind ?? "site-answers"); h.say?.alarm(c, kind ?? "site-answers"); }, clearAlarm: (kind) => { gone(); h.over.push(kind ?? "site-answers"); h.up.delete(kind ?? "site-answers"); h.say?.clear(kind ?? "site-answers"); }, relay: () => {},
     fetch: (async (url: any, init: any) => {
       const u = new URL(String(url));
+      gone();
       if (w.down) throw new Error("offline");
       if (u.pathname === "/answers") return Response.json(w.entries.filter((e) => e.seq > Number(u.searchParams.get("after"))), { headers: { "x-surface-reads": "3,4,5,6,7" } });
       const { through } = JSON.parse(init.body);
@@ -115,11 +128,12 @@ async function make(press?: (b: any) => Promise<any>) {
 }
 type T = Awaited<ReturnType<typeof make>>;
 // What he does with the set-up's card, once it is up. Only ever once.
+const tapOn = (t: T, id: string, which: 0 | 1) => t.r.tap(JSON.parse(JSON.stringify(t.r.msg(id))), t.r.ids(id)[which]).catch((e: any) => { if (t.h.cut === null && e.code !== "ENOSPC") throw e; });   // main.ts logs it
 const tapOnce = (t: T, which: 0 | 1) => { let done = false; return async () => {
   const id = t.r.state() && Object.entries(t.r.state().messages).find(([, m]: any) => m.enroll && !m.outcome)?.[0];
   if (done || !id) return;
   done = true;
-  await t.r.tap(JSON.parse(JSON.stringify(t.r.msg(id))), t.r.ids(id)[which]).catch((e) => { if (e.code !== "ENOSPC") throw e; });   // main.ts logs it
+  await tapOn(t, id, which);
 }; };
 
 // Each kind: what is sent, what he does between polls, and what must hold at the end.
@@ -210,6 +224,25 @@ const KINDS: Record<string, Kind> = {
     return { holds: () => expect([one(t, a.nonce), answered(t, card), one(t, m.message.nonce), t.posts().length, t.store.site().devices]).toEqual(["expired", false, "expired", 0, []]) };
   } },
 };
+// The list of his devices was lost and one is added again; the others, not added yet, send on.
+KINDS["two answers and a message from devices of a lost list"] = { begin: async (t) => {
+  const d = await device(), x = await device(), cards = [await t.ask(), await t.ship()];
+  writeFileSync(`${t.store.devicesPath}.bad`, "{cut");
+  t.pin(await device());
+  const answers = cards.map((c) => t.ans(d, c)), batch = { v: 1, purpose: "heycain-answers", device: d.id, answers } as any;
+  t.push({ kind: "batch", batch, sig: await signWithDevice(d.key, bytesOf(batch)) });
+  const m = t.push(await t.message(x, "Hello.")), seqs = t.w.entries.map((e) => e.seq), early: string[] = [], save = t.store.saveState;
+  t.store.saveState = (s) => {
+    save(s);
+    if (s.cursor >= seqs[0] && !(t.h.kinds.includes("site-devices") && s.warned?.["site-devices"])) early.push(`let go at ${s.cursor}, and he wasn't warned`);
+  };
+  return { holds: () => {
+    expect([early, t.store.state().cursor, [...answers, m.message].map((a) => t.h.words.get(a.nonce)), t.posts().length, cards.map((c) => answered(t, c))])
+      .toEqual([[], seqs[1], [undefined, undefined, undefined], 0, [false, false]]);
+    // It stands, whatever was cleared before it went up, and its day runs from the last of them.
+    expect([t.h.up.has("site-devices"), t.store.state().warned?.["site-devices"]! >= t.r.t.now - AFTER.concat(LONG).reduce((a, b) => a + b)]).toEqual([true, true]);
+  } };
+} };
 for (const [how, which] of [["added", 0], ["answered No", 1], ["never answered", null]] as const) KINDS[`a set-up ${how}`] = { begin: async (t) => {
   const d = await device(), e = t.push(await t.enroll(d));
   return { each: which === null ? undefined : tapOnce(t, which), holds: (lost) => {
@@ -222,12 +255,13 @@ for (const [how, which] of [["added", 0], ["answered No", 1], ["never answered",
 // The waits between polls while the disk is bad, and after it works again.
 const SHORT = [0, 1000, 31_000], LONG = [0, 1000, 31_000, 6 * MIN, 6 * MIN, 20 * MIN, 20 * MIN, 20 * MIN], AFTER = [1000, 31_000, ...Array(4).fill(6 * MIN), 65 * MIN];
 async function through(kind: Kind, fails: (n: number, file: string) => boolean, o: { waits?: number[]; restart?: boolean; stop?: number } = {}) {
-  const t = await make(kind.press?.()), stop = o.stop ?? Infinity;
-  const k = await kind.begin(t);
-  t.h.n = 0; t.h.fails = (n, file) => n > stop || fails(n, file);
-  if (o.stop !== undefined) t.r.spy.onCall = () => { if (t.h.n > stop) { t.r.calls.pop(); throw new Error("the app has stopped"); } };   // what it would ask then never leaves
-  for (const ms of o.waits ?? SHORT) { await t.round(ms); if (t.h.n <= stop) await k.each?.(); }
-  t.h.fails = () => false; t.r.spy.onCall = undefined as any;
+  const t = await make(kind.press?.()), k = await kind.begin(t), waits = [...(o.waits ?? SHORT)];
+  t.h.n = 0; t.h.fails = fails; t.h.stop = o.stop ?? -1;
+  // The run ends at the write it stops after, wherever that is, and the next start goes on from just what there was then.
+  if (o.stop !== undefined) waits.push(...AFTER);
+  for (const ms of waits) { await t.round(ms); if (t.h.cut === null) await k.each?.(); if (t.h.cut !== null) break; }
+  if (o.stop !== undefined && t.h.cut === null) throw new Error("it never came to that write");
+  t.h.fails = () => false;
   if (o.restart) t.begin();
   for (const ms of AFTER) { await t.round(ms); await k.each?.(); }
   return { t, k };
@@ -242,12 +276,12 @@ describe("each write failing in turn: one end each, his site and home agree, one
     await through(kind, (n) => { wrote = n + 1; return false; });
     expect(wrote).toBeGreaterThan(1);
     const bad: string[] = [];
-    for (let i = 0; i < wrote + 2; i++) for (const [how, fails, waits, restart, stop] of [
+    for (let i = 0; i < wrote; i++) for (const [how, fails, waits, restart, stop] of [
       ["kept, and the app stopped right after it", () => false, SHORT, true, i],
       ["once", (n: number) => n === i, SHORT, false, undefined], ["once, with a restart after", (n: number) => n === i, [0], true, undefined], ["for a minute", (n: number) => n >= i, SHORT, false, undefined], ["for over an hour", (n: number) => n >= i, LONG, false, undefined]] as const) {
-      const { t, k } = await through(kind, fails, { restart, waits: [...waits], stop });
       try {
-        k.holds();
+        const { t, k } = await through(kind, fails, { restart, waits: [...waits], stop });
+        k.holds(restart);
         for (const [n, l] of t.h.words) if (l.length > 1 && (l.length > 2 || l[0] !== UNSURE)) throw new Error(`${n} ended as ${l}`);
         expect([t.w.entries.length, t.store.state().stuck ?? {}]).toEqual([0, {}]);
       } catch (e) { bad.push(`write ${i} ${how}: ${String((e as Error).message).replace(/\s+/g, " ").slice(0, 300)}`); }
@@ -358,7 +392,7 @@ const BAD = [0, 1000, 31_000, 6 * MIN, 20 * MIN, 20 * MIN, 20 * MIN], GOOD = [10
 describe("a set-up, stopped or failed at each write in turn: what he is told is never against the list of his devices", () => {
   for (const [what, which] of [["he taps Add it", 0], ["he taps No", 1], ["he never taps", null]] as const) test(what, async () => {
     // `cut`: home stops right after that write. Nothing later is written or reaches Discord, and the next start has its files alone.
-    const run = async (fails: (n: number, file: string) => boolean, stops: (round: number) => boolean, cut = Infinity) => {
+    const run = async (fails: (n: number, file: string) => boolean, stops: (round: number) => boolean, cut = -1) => {
       const t = await make(), d = await device(), e = t.push(await t.enroll(d));
       const on = () => t.store.devices().some((x) => x.id === d.id), lines = () => (Object.values(t.r.posted) as any[]).filter((m) => String(m.content).startsWith("Add Safari")).length;   // those that reached him
       const look = () => {
@@ -372,20 +406,23 @@ describe("a set-up, stopped or failed at each write in turn: what he is told is 
       };
       const tap = async () => {
         const id = Object.entries(t.r.state().messages).find(([, m]: any) => m.enroll && !m.outcome)?.[0];
-        // One the link can't note leaves the card up, so he taps again after the next poll.
-        if (id && which !== null) await t.r.tap(JSON.parse(JSON.stringify(t.r.msg(id))), t.r.ids(id)[which]).catch((e: any) => { if (e.code !== "ENOSPC") throw e; });
+        if (id && which !== null) await tapOn(t, id, which);
       };
-      t.h.n = 0; t.h.fails = (n, f) => fails(n, f) || n > cut;
-      const halt = () => { if (t.h.n > cut) { cut = Infinity; t.begin(); } };
-      t.r.spy.onCall = () => { if (t.h.n > cut) throw new Error("home has stopped"); };
+      t.h.n = 0; t.h.fails = fails; t.h.stop = cut;
+      let stopped = false;
+      const halt = () => { if (t.h.cut !== null) { stopped = true; t.begin(); } };
       let round = 0, wrote = 0;
       for (const ms of [...BAD, ...GOOD]) {
-        if (round === BAD.length) { wrote = t.h.n; t.h.fails = (n) => n > cut; }
-        await t.round(ms); halt(); look();
+        if (round === BAD.length) { wrote = t.h.n; t.h.fails = () => false; }
+        await t.round(ms);
+        const now = t.h.cut !== null;
+        halt(); look();
+        if (now) { round++; continue; }
         if (stops(round)) t.begin();                  // before his tap, and after it
         await tap(); halt(); look();
         if (stops(round++)) t.begin();
       }
+      if (cut >= 0 && !stopped) throw new Error("it never came to that write");
       const w = t.word(e.enroll.nonce);
       if (!w || t.store.state().enroll || t.store.site().pending || t.w.entries.length) throw new Error(`no end: ${JSON.stringify([w, t.store.state().enroll, t.store.site().pending, t.w.entries.length])}`);
       return { wrote, state: w.state };
@@ -393,7 +430,7 @@ describe("a set-up, stopped or failed at each write in turn: what he is told is 
     const clean = await run(() => false, () => false);
     expect(clean.state).toBe(which === 0 ? "applied" : which === 1 ? "refused" : "expired");
     const bad: string[] = [], first = (r: number) => r === 0, each = () => true, never = () => false;
-    for (let i = 0; i < clean.wrote + 1; i++) for (const [name, fails, stops, cut] of [
+    for (let i = 0; i < clean.wrote; i++) for (const [name, fails, stops, cut] of [
       ["is made, and it stops right there", never, never, i],
       ["fails", (n: number) => n === i, never], ["fails, and it stops", (n: number) => n === i, first], ["fails, and it stops at every poll", (n: number) => n === i, each],
       ["and all after fail", (n: number) => n >= i, never], ["and all after fail, and it stops", (n: number) => n >= i, first], ["and all after fail, and it stops at every poll", (n: number) => n >= i, each],
@@ -536,40 +573,37 @@ describe("what a failed write leaves", () => {
       expect(t.h.words.get(a.nonce)!.includes(UNSURE)).toBe(when.endsWith("waiting"));
     }
   });
-  test("a set-up card from before home kept its number: neither tap adds anything, its line is true, and a new set-up works", async () => {
+  test("a set-up card an older version posted, with no nonce on it: both its buttons work for its own set-up", async () => {
     for (const which of [0, 1] as const) {
       const { t, d, n } = await setUp();
       await t.round();
-      const id = cardOf(t), st = t.r.state() as any;
-      delete st.messages[id].enroll.nonce;
-      (t.r.link as any).d.save(st);
+      const id = cardOf(t), st = t.r.state() as any, kept = t.store.state();
+      delete st.messages[id].enroll.nonce; kept.enroll!.msg = id;
+      (t.r.link as any).d.save(st); t.store.saveState(kept);
       await press(t, id, which);
       await t.round(1000);
-      expect([t.store.devices(), t.store.state().enroll, t.word(n)?.state, t.r.state().messages[id].outcome]).toEqual([[], undefined, "refused", "answered"] as any);
-      expect(JSON.stringify(t.r.calls)).toContain("Home was updated since this card, so it adds nothing: start the set-up again on that device.");
-      const again = t.push(await t.enroll(d));
-      await t.round(1000);
-      await tapOnce(t, 0)();
-      await t.round(1000);
-      expect([t.cards().length, t.word(again.enroll.nonce)?.state, t.store.devices().map((x) => x.id)]).toEqual([2, "applied", [d.id]]);
+      expect([t.store.devices().map((x) => x.id), t.store.state().enroll, t.word(n)?.state, t.r.state().messages[id].outcome]).toEqual([which ? [] : [d.id], undefined, which ? "refused" : "applied", "answered"] as any);
+      expect(JSON.stringify(t.r.calls)).toContain(which ? "\\n\\nNot added." : "Added: Safari on iPhone can answer from your site.");
     }
   });
-  test("No on such a card while a newer set-up of that device waits: the newer one waits on, and its own card works", async () => {
-    const { t, d } = await setUp();
-    await t.round();
-    const old = cardOf(t), before = t.r.state() as any, kept = t.store.state();
-    delete before.messages[old].enroll.nonce; delete kept.enroll;         // that set-up is over, and its card still up
-    (t.r.link as any).d.save(before); t.store.saveState(kept);
-    const newer = t.push(await t.enroll(d));
-    await t.round(1000);
-    const st = t.r.state() as any;
-    const card = Object.keys(st.messages).find((id) => st.messages[id].enroll?.nonce === newer.enroll.nonce)!;
-    await press(t, old, 1);
-    await t.round(1000);
-    expect([t.cards().length, t.store.state().enroll?.nonce, t.word(newer.enroll.nonce)]).toEqual([2, newer.enroll.nonce, undefined]);
-    await press(t, card, 0);
-    await t.round(1000);
-    expect([t.word(newer.enroll.nonce)?.state, t.store.devices().map((x) => x.id)]).toEqual(["applied", [d.id]]);
+  test("either button of such a card while a newer set-up of that device waits: the newer one waits on, and its own card works", async () => {
+    for (const which of [0, 1] as const) {
+      const { t, d } = await setUp();
+      await t.round();
+      const old = cardOf(t), before = t.r.state() as any, kept = t.store.state();
+      delete before.messages[old].enroll.nonce; delete kept.enroll;         // that set-up is over, and its card still up
+      (t.r.link as any).d.save(before); t.store.saveState(kept);
+      const newer = t.push(await t.enroll(d));
+      await t.round(1000);
+      const st = t.r.state() as any;
+      const card = Object.keys(st.messages).find((id) => st.messages[id].enroll?.nonce === newer.enroll.nonce)!;
+      await press(t, old, which);
+      await t.round(1000);
+      expect([t.cards().length, t.store.state().enroll?.nonce, t.word(newer.enroll.nonce)]).toEqual([2, newer.enroll.nonce, undefined]);
+      await press(t, card, 0);
+      await t.round(1000);
+      expect([t.word(newer.enroll.nonce)?.state, t.store.devices().map((x) => x.id)]).toEqual(["applied", [d.id]]);
+    }
   });
   test("home's list of what was on its way lost after a press: what the link still has of it is said, or that it can't be told, and he is warned once", async () => {
     for (const [known, queued] of [[true, false], [false, false], [false, true]]) {   // queued: it stopped before the entry left the queue
@@ -589,41 +623,6 @@ describe("what a failed write leaves", () => {
       for (const ms of [3 * MIN, 1000]) await t.round(ms);
       expect([t.word(a.nonce)?.state, t.word(a.nonce)?.why === SITE_WHYS.unsure, t.h.kinds]).toEqual(known ? ["refused", false, ["site-kept"]] : ["expired", true, ["site-kept"]]);
     }
-  });
-  test("such a card tapped while the newer one's post is on its way: the newer set-up ends, and its words blame no update", async () => {
-    const { t, d } = await setUp();
-    await t.round();
-    const old = cardOf(t), before = t.r.state() as any, kept = t.store.state();
-    delete before.messages[old].enroll.nonce; delete kept.enroll;
-    (t.r.link as any).d.save(before); t.store.saveState(kept);
-    const real = t.r.link.enrollCard.bind(t.r.link);
-    (t.r.link as any).enrollCard = async () => { await press(t, old, 1); throw new Error("timed out"); };
-    const newer = t.push(await t.enroll(d));
-    await t.round(1000);
-    (t.r.link as any).enrollCard = real;
-    await t.round(1000);
-    expect([t.word(newer.enroll.nonce)?.why, t.store.state().enroll]).toEqual([SITE_WHYS.before, undefined]);
-    expect(SITE_WHYS.before).not.toContain("updated");
-  });
-  test("such a card whose device is on the list says that it is, and ends no newer set-up", async () => {
-    const { t, d } = await setUp();
-    await t.round();
-    const id = cardOf(t), st = t.r.state() as any;
-    delete st.messages[id].enroll.nonce;
-    (t.r.link as any).d.save(st);
-    t.pin(d);
-    await press(t, id, 0);
-    expect(JSON.stringify(t.r.calls)).toContain("Safari on iPhone can already answer from your site.");
-    expect(JSON.stringify(t.r.calls)).not.toContain("Not added");
-  });
-  test("a save of the devices that fails after it took its place: the device is on the list, and his card says so", async () => {
-    const { t, d, n } = await setUp(), save = t.store.saveDevices;
-    await t.round();
-    t.store.saveDevices = (x) => { save(x); throw enospc(); };
-    await press(t, cardOf(t), 0);
-    t.store.saveDevices = save;
-    await t.round(1000);
-    expect([t.store.devices().map((x) => x.id), t.word(n)?.state, JSON.stringify(t.r.calls).includes("Added: Safari on iPhone")]).toEqual([[d.id], "applied", true]);
   });
   test("a device removed before the end of its set-up could be saved: gone for good, and only a new yes adds it", async () => {
     const t = await make(), d = await device(), e = t.push(await t.enroll(d));
@@ -654,7 +653,7 @@ describe("what a failed write leaves", () => {
       const tap = (id: string, n: 0 | 1) => t.r.tap(JSON.parse(JSON.stringify(t.r.msg(id))), [`${ENROLL_PREFIX}add:${d.id}`, `${ENROLL_PREFIX}no:${d.id}`][n]);
       await tap(ids[0], which);
       expect([t.cards().length, t.store.devices().length, t.store.state().enroll?.nonce]).toEqual([2, 0, nonces[1]]);
-      expect(t.r.msg(ids[0]).content).toContain("Not added: this card is out of date.");
+      expect(t.r.msg(ids[0]).content).toContain("Not added: it is no longer waiting.");
       await tap(ids[1], 0);
       expect(t.store.devices().map((x) => [x.id, x.setup])).toEqual([[d.id, nonces[1]]]);
     }
@@ -875,6 +874,28 @@ describe("what a failed write leaves", () => {
     await t.round(25 * 60 * MIN);
     await t.round(31_000);
     expect([once, over(), t.w.entries.length, t.h.kinds, "site-devices" in t.store.state().warned!]).toEqual([false, 1, 0, ["site-devices", "site-devices"], true]);
+  });
+  test("two such messages nine minutes apart: the warning stands a day after the second", async () => {
+    const { t, x, over } = await warned();
+    t.push(await t.message(x, "Hello again."));
+    await t.round(9 * MIN);
+    await t.round(24 * 60 * MIN - 1000);
+    expect([t.w.entries.length, over(), t.h.kinds.length]).toEqual([0, 0, 1]);
+    await t.round(1000);
+    expect(over()).toBe(1);
+  });
+  // The App's own way to raise and clear one (capfiles.ts), which waits for notice.sh to end: here one that is slow to clear.
+  test("the warning's day is over in the very poll that finds another such message: it is cleared first, and stands at the end", async () => {
+    const { t, x } = await warned(), said = join(t.dir, "said"), notice = join(t.dir, "notice.sh");
+    writeFileSync(notice, `#!/bin/bash\n[ "$1" != clear ] || sleep 1\nprintf '%s %s\\n' "$1" "$2" >> "$(dirname "$0")/said"\n`, { mode: 0o755 });
+    const spawn = Bun.spawnSync;
+    (Bun as any).spawnSync = (c: string[], o: any) => spawn([...c.slice(0, 4), "bash", ...c.slice(4).map((w) => w === NOTICE ? notice : w)], o);
+    try {
+      t.h.say = { alarm: (c, kind) => raiseAlarm(c, () => {}, kind), clear: (kind) => clearAlarm(() => {}, kind.replace("-", "")) };
+      t.push(await t.message(x, "Hello again."));
+      await t.round(25 * 60 * MIN);
+    } finally { (Bun as any).spawnSync = spawn; }
+    expect([t.w.entries.length, readFileSync(said, "utf8").trim().split("\n")]).toEqual([0, ["clear sitedevices", "tell site-devices"]]);
   });
   test("what home kept is damaged while that warning stands: it is still cleared, after a day or at the next start", async () => {
     for (const restart of [false, true]) {

@@ -64,7 +64,7 @@ import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, offerOf
 import { type SignedTap, tapSettled, TAP_WORDS } from "../surface/shared/tap";
 import { syncFolder } from "./auth";
 import type { CalendarKept } from "./calendar";
-import { deviceTag, ENROLL_LIFE_MS, type EnrollSaid, SITE_PENDING_MS, siteChoices, type SiteVerdict, type State } from "./core";
+import { deviceTag, ENROLL_LIFE_MS, SITE_PENDING_MS, siteChoices, type SiteVerdict, type State } from "./core";
 import { atAfter, type Kept, KEPT_MAX, type Owed, pruneTalk, receiptGone, receiptsIn, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
 
 export const SITE_HOST = "ingest.heycain.com";      // the feed's PUT_HOST: the same Worker, its ingest hostname
@@ -93,7 +93,8 @@ export interface Device {
   setup?: string;                  // the set-up that added it, by its nonce
 }
 // code: the six digits the card and his set-up screen show (answer.ts enrollCode), kept so site.json can name it.
-interface Pending { id: string; label: string; device_key: string; passkey: { id: string; key: string }; nonce: string; expires: number; code?: string }
+interface Pending { id: string; label: string; device_key: string; passkey: { id: string; key: string }; nonce: string; expires: number; code?: string;
+  msg?: string }                   // its card, kept by an older version in place of the nonce on that card
 // acked: the last seq the Worker took an ack for. Each good poll acks the cursor while it is ahead of that, so an
 // ack that didn't go is sent again at the next good poll, never left until the Worker drops the entry.
 // codes (review round 3): each set-up code a card showed, with its device and when, kept CODE_KEEP_MS. A new set-up
@@ -296,7 +297,6 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 // goes only in its log and in the quiet line under a card still up in Discord.
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
   unread: "Couldn't be read at home", undelivered: "Couldn't be delivered",
-  before: "This one couldn't be added. Start set-up again.",
   unasked: "Its question may not have reached Discord. Start set-up again.",
   unsure: "Home can't tell if it went in. Check Discord before you answer again.", full: `${DEVICES_MAX} devices are already added` } as const;
 // His message as it stands in his DM.
@@ -471,7 +471,7 @@ export class SiteAnswers {
   private leftovers(): void {
     const st = this.d.store.state(), presses = Object.values(this.d.load().sitePresses ?? {}), on = this.d.store.site().answers;
     const open = new Set(Object.keys(st.pressing ?? {}));
-    if (st.warned?.["site-kept"] !== undefined) for (const { nonce } of presses) if (st.nonces[nonce] === undefined && ![...on, ...(st.says ?? [])].some((r) => r.nonce === nonce)) open.add(nonce);
+    for (const { nonce, at } of presses) if (this.d.now() - at < LOST_STANDS_MS && st.nonces[nonce] === undefined && ![...on, ...(st.says ?? [])].some((r) => r.nonce === nonce)) open.add(nonce);
     const says: AnswerResult[] = [];
     for (const nonce of new Set([...open, ...on.filter((a) => a.why === SITE_WHYS.unsure && !st.says?.some((r) => r.nonce === a.nonce && r.why !== SITE_WHYS.unsure)).map((a) => a.nonce)])) {
       const p = presses.find((x) => x.nonce === nonce);
@@ -546,34 +546,27 @@ export class SiteAnswers {
     return this.remove(id) ? { ok: true, label: dev.label } : { ok: false, why: "that device isn't added any more" };
   }
   // His Add it or No on the enrollment card (core.ts enrollTap, through Deps.siteEnroll). Only Add it pins a device.
-  // `nonce` is the set-up that card was for: it adds no other, since he saw only its code. One it added already, by a tap
-  // whose line couldn't be saved, is said as added. A card from before home kept that nonce neither adds nor refuses: his
-  // tap ends the set-up that waits only where no card that works is up for it, so that a new one gets a card of its own, and
-  // its line says whether the device is on the list.
-  enrollAnswer(id: string, yes: boolean, nonce?: string): EnrollSaid {
-    const st = this.d.store.state();
-    const p = st.enroll, on = this.d.store.devices().find((x) => x.id === id);
-    if (on && nonce && on.setup === nonce) return { ok: true, label: on.label, added: true };
-    if (!nonce) {
-      if (p?.id === id && !this.cardKnown(p.nonce)) { delete st.enroll; this.end([p.nonce], [{ nonce: p.nonce, state: "refused", why: SITE_WHYS.before }], st); }
-      return { ok: false, said: on ? `${on.label} can already answer from your site.` : "Home was updated since this card, so it adds nothing: start the set-up again on that device." };
-    }
-    if (!p || p.id !== id || p.expires <= this.d.now() || this.added(p)) return { ok: false, why: "it is no longer waiting" };
-    if (nonce && p.nonce !== nonce) return { ok: false, why: "this card is out of date" };
+  // `card` is the set-up that card is for, by its nonce, or by the card's own id where an older version posted it: no other is
+  // answered by it, since he saw only its code. A `label` says its device is on the list: so it is, too, where a tap before
+  // this one added it and that card's line couldn't be saved.
+  enrollAnswer(id: string, yes: boolean, card: string): { ok: boolean; label?: string; why?: string } {
+    const st = this.d.store.state(), p = st.enroll && [st.enroll.nonce, st.enroll.msg].includes(card) ? st.enroll : null;
+    const on = this.d.store.devices().find((x) => x.id === id && x.setup === (p?.nonce ?? card));
+    if (on) return { ok: true, label: on.label };
+    if (!p || p.expires <= this.d.now()) return { ok: false, why: "it is no longer waiting" };
     delete st.enroll;
     if (yes) {
       const now = this.d.now();
       const devices = this.d.store.devices().filter((x) => x.id !== id);
       if (devices.length >= DEVICES_MAX) { this.end([p.nonce], [{ nonce: p.nonce, state: "refused", why: SITE_WHYS.full }], st); return { ok: false, why: SITE_WHYS.full }; }
       devices.push({ id, label: p.label, device_key: p.device_key, passkey: p.passkey, count: 0, added: now, last_used: now, setup: p.nonce });
-      try { this.d.store.saveDevices(devices); } catch (e) { if (!this.added(p)) throw e; }   // one that failed after it took its place counts
-      // It is added, whatever fails after: a later poll does the rest then (endEnroll)
+      this.d.store.saveDevices(devices);             // it is added, whatever fails after: a later poll does the rest then (endEnroll)
       this.log("a device was added on his tap");
       try { this.endEnroll(); } catch (e) { this.log(`couldn't save that a set-up is over (${String(e).slice(0, 80)}); tried again at every poll`); }
       return { ok: true, label: p.label };
     }
     this.end([p.nonce], [{ nonce: p.nonce, state: "refused", why: "you said No in Discord" }], st);   // pending goes back to null with it
-    return { ok: true, label: p.label };
+    return { ok: true };
   }
   // This set-up put its device on the list: his Add it was taken.
   private added(p: Pending): boolean {
@@ -663,8 +656,8 @@ export class SiteAnswers {
   private warnedOf = new Set<Lost>();
   private warn(kind: Lost): void {
     this.sayLost(kind);
-    const st = this.d.store.state(), now = this.d.now();
-    if (!(Math.abs(now - (st.warned?.[kind] ?? 0)) < ALARM_AFTER_MS)) this.d.store.saveState({ ...st, warned: { ...st.warned, [kind]: now } });
+    const st = this.d.store.state();
+    this.d.store.saveState({ ...st, warned: { ...st.warned, [kind]: this.d.now() } });
   }
   private sayLost(kind: Lost): void {
     if (this.warnedOf.has(kind)) return;
