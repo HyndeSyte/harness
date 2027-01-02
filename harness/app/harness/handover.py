@@ -241,6 +241,7 @@ class Handover:
     journaled: bool = False              # /press: written to the tap journal (fourteenth round)
     told: bool = False                   # /press: he was told once that it waits (fourteenth round)
     intent: bool = False                 # /press: its execution intent is in the journal (seventeenth round)
+    held: tuple = ()                     # the device it came from, whose message isn't read yet, and since when it waits here
     again: bool = False                  # /press: taken before, and cut off or failed then (site_guard.Guard.press)
     # Cain 0.28.0 review round 2: a site press whose reply went before its outcome (202 after PRESS_WAIT_S) is "late";
     # once it finishes, its result goes to the link by itself (on_late, Inbox.site_late), so the link settles that

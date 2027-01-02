@@ -331,6 +331,12 @@ class DriveCards:
         if row is not None and (row["hold"] or row["bid"] or row["listed"] or row["approved_at"]):
             self._set(key, hold="", bid="", listed="", approved_at="")
 
+    def waits(self, key: str) -> bool:
+        """That tap came from a device that can't be looked at yet (site_guard.waits): it stays as it is."""
+        row = self._row(key)
+        return bool(row is not None and row["approved_at"]) and site_guard.waits(
+            self.ledger, button=("drive_remove", row["bid"]))
+
     def approved_at(self, key: str) -> datetime | None:
         """When he tapped Take them off for this appointment's drives, or None; also once the device he tapped on may
         not change his calendar any more: they are asked about again."""
