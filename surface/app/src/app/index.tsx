@@ -47,7 +47,7 @@ export default function Today() {
   const aloud = useAloud();
   const [all, setAll] = useState(false);
   const { board, now } = state;
-  const days = calendar.days && { ...calendar.days, events: calendar.days.events.map((e) => ({ ...e, t: noSum(e.t, "Something on your calendar") })) };
+  const days = calendar.days && { ...calendar.days, events: calendar.days.events.map((e) => ({ ...e, t: noSum(e.t, "Something on your calendar", true) })) };
   // With a thing to do among those it says where they open, and how many only when the heading above has more.
   const where = `${locked < count ? `${cap(word(locked))} to open` : `Open ${locked > 1 ? "them" : "it"}`} on Needs you`;
   const thingOf = (n: Need) => (n.from === "thing" ? clean?.find((t) => t.k === n.ref) : undefined);
@@ -196,7 +196,7 @@ export default function Today() {
       sub={waiting && !sky.day ? why : sky.sub}
       act={
         <View style={styles.acts}>
-          {sky.place ? <Button name="Directions" kind="sun" label={`Directions to ${noSum(sky.place, "it")}`} onPress={() => void Linking.openURL(directions(sky.place!)).catch(() => undefined)} testID="directions" /> : null}
+          {sky.place ? <Button name="Directions" kind="sun" label={`Directions to ${noSum(sky.place, "it", true)}`} onPress={() => void Linking.openURL(directions(sky.place!)).catch(() => undefined)} testID="directions" /> : null}
           {aloud && !waiting ? <Button name={aloud.on ? "Stop" : "Read out"} kind="sky" label={aloud.on ? "Stop reading" : "Read this page out"} onPress={() => aloud.toggle(words())} testID="read-out" /> : null}
         </View>
       }
