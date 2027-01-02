@@ -160,6 +160,25 @@ test("a locked job is only said to be in the way where it is, and once open it h
   // One with no hours is said in the headline only when it has no day either: with one it is that day's doubt alone.
   expect(["01-09", "06-09", undefined].map((day) => said([{ ...rounds, hours: undefined, day }]))).toEqual(["One place for three hours is clear of everything outside Health", "Two places for three hours are clear of everything outside Health", "No sure place for three hours this week"]);
 });
+// What it does today, not what was settled: whether a job's name should hide an event's is still to be decided.
+test("an event called what a job of Health is called loses its name, so that one is told from a page with no such job", async () => {
+  const days = mockDays.days!;
+  mockDays.days = { ...days, events: [...days.events, { ...days.events.find((e) => e.c === "me" && e.s.length > 10)!, k: "zebra", t: "Zebra walk", s: "2027-01-09T20:00:00Z", e: "2027-01-09T20:30:00Z" }] };
+  const page = (duties: Duty[]) => {
+    show(duties);
+    act(() => void fireEvent.click(screen.getByTestId("day-2027-01-09")));
+    const said = [text("finding"), text("day")];
+    cleanup();
+    return said;
+  };
+  try {
+    const none = page([]), job = page([{ a: "health", t: "Zebra walk", how: "daily" }]);
+    expect(none[1]).toContain("Zebra walk");
+    expect(job).toEqual([none[0], none[1].replace("Zebra walk", "Something private")]);
+  } finally {
+    mockDays.days = days;
+  }
+});
 test("a job of Health is never on Plan, locked or open, and nothing there is other than with none", async () => {
   const job: Duty = { a: "health", t: "Zebra walk", how: "daily" };
   const hours = [{ from: "09:20", to: "10:10" }];

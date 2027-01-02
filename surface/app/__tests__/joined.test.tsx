@@ -217,6 +217,7 @@ test.each(["shut", "open"] as const)("one list, seven pages, %s: each gives the 
       "Plan: Something about money",
       "Plan: Something about money, Friday",
       "Plan: Two places for three hours are clear of everything outside Health",
+      "Plan: clear of everything outside Health",
       "Today: Something private needs a look",
       "Today: Something private needs a look, Details locked",
     ]);

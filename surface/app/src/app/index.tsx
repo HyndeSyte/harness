@@ -56,12 +56,12 @@ export default function Today() {
     const t = thingOf(n), title = noSum(n.title, t?.t ?? "Something that needs you");
     // One with an amount, or an answer with one, is answered beside its own words, on Needs you.
     const ask = plain.find((r) => n.from === "ask" && askId(r) === n.ref);
-    const ref = [ask?.text, ...(ask?.offer?.choices ?? []).map((c) => c.label)].some((s) => noSum(s, "") !== s) ? LOCKED : n.ref;
-    return { ...n, ref, title, line: t ? needLine(t, today) : n.line, aloud: n.aloud.replace(n.title, () => title) };
+    const elsewhere = [ask?.text, ...(ask?.offer?.choices ?? []).map((c) => c.label)].some((s) => noSum(s, "") !== s);
+    return { ...n, elsewhere, title, line: t ? needLine(t, today) : n.line, aloud: n.aloud.replace(n.title, () => title) };
   });
   const few = firstNeeds(list);
   const shown = all ? list : few;
-  const seen = new Set(shown.map((n) => n.ref));
+  const seen = new Set(shown.filter((n) => !n.elsewhere).map((n) => n.ref));
   useSaw(plain.map(askId).filter((id) => seen.has(id)));
 
   const none = days ? null : homeRow(calendar, now, answering.phase, settable(answering));
@@ -73,7 +73,7 @@ export default function Today() {
 
   const shutHere = (n: Need) => n.from === "private" || n.ref === LOCKED || (!!thingOf(n) && isShut(thingOf(n)!));
   const open = (n: Need): (() => void) | undefined =>
-    n.ref !== LOCKED
+    n.ref !== LOCKED && !n.elsewhere
       ? goNeed(n)
       : () => {
           router.push("/needs-you");
@@ -92,6 +92,8 @@ export default function Today() {
   const large = shown.flatMap((n) => big.find((t) => n.from === "thing" && t.k === n.ref) ?? []).slice(0, 3);
   const tracks = fresh(told, big, 3 - large.length);
   const good = fresh(told, sky.empty && clean ? goodFor(clean, list, today) : []);
+  // Big ones drawn nowhere here, nor behind the line under the first few.
+  const beyond = big.filter((t) => !told.has(t.k) && !list.some((n) => n.from === "thing" && n.ref === t.k)).length;
   const left = fresh(on, sky.day ? sky.day.list.filter((e) => (two || whole(e, sky.day!)) && !over(e, now)) : []);
 
   const asking = (
@@ -105,7 +107,7 @@ export default function Today() {
       {/* The older list is read on Needs you, so a device set up here would open none of it. */}
       {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow locked={locked > old.length} /> : null}
       {shown.map((n, i) => (
-        <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} thing={thingOf(n)} big={large.find((t) => n.from === "thing" && t.k === n.ref)} today={today} last={i === shown.length - 1 && !rest.length} />
+        <NeedRow key={n.id} need={n} row={n.from === "ask" && !n.elsewhere ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} thing={thingOf(n)} big={large.find((t) => n.from === "thing" && t.k === n.ref)} today={today} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
       {risky.length ? <Head testID="risks">Someone could get hurt</Head> : null}
@@ -169,10 +171,10 @@ export default function Today() {
       <OpenRow name="Calendar" last onPress={() => router.push("/days")} testID="calendar" />
     </View>
   ) : null;
-  const projects = tracks.length ? (
+  const projects = tracks.length || beyond ? (
     <View testID="projects">
       <BigOnes things={tracks} today={today} onThing={goThing} />
-      <OpenRow name="Load" under="Every part of your life, and what is open in it" last onPress={() => router.push("/load")} testID="to-load" />
+      <OpenRow name={beyond ? `${cap(word(beyond))} more big ${beyond > 1 ? "projects are" : "project is"} on Load` : "Load"} under="Every part of your life, and what is open in it" last onPress={() => router.push("/load")} testID="to-load" />
     </View>
   ) : null;
   const gaps = sky.gaps.length ? (

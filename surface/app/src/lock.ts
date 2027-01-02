@@ -22,7 +22,14 @@ type Words = { title: string; area: string; move: string; status?: string; waits
 // A currency, or a number of hundreds or more. One like a year counts only near a word for paying, and "grand" always. In
 // doubt it counts. The number of a PR, an error or a "#" doesn't, unless it is written as a sum or a word for
 // paying is there. "Issue 1200" may be a verb, so it counts too.
-const CURRENCY = /\p{Sc}|(?:^|[^a-z])(?:usd|eur|gbp|dollars?|bucks?|euros?|cents?)(?![a-z])/iu;
+// The one list of words for money. Those in BESIDE mean something else too, so they are money only beside a number; "50 pounds of" is a weight.
+const MONEYS = "usd|eur|gbp|dollars?|bucks?|euros?|cents?|quid";
+const BESIDE = "cad|aud|nzd|chf|jpy|cny|inr|mxn|sek|nok|dkk|pounds(?!\\s+of\\b)|yen|pesos?|rupees?|francs?";
+// A number as a sum is written: "k" and "m" touch it ("20 K cups" are cups), a word may not.
+const NUM = "\\d[\\d,.]*(?:[km]|\\s?(?:grand|hundred|thousand|million|billion))?";
+const MARKED = `(?:(?:\\b[a-z]{1,2})?\\p{Sc}|\\b(?:${MONEYS}|${BESIDE}))\\s?${NUM}\\b`;
+const COUNTED = `\\b${NUM}\\s?(?:\\p{Sc}|(?:${MONEYS}|${BESIDE})\\b)`;
+const CURRENCY = new RegExp(`\\p{Sc}|(?:^|[^a-z])(?:${MONEYS})(?![a-z])|${MARKED}|${COUNTED}`, "iu");
 const NUMBERED = /(?:#|\b(?:prs?|errors?)\s?#?)\s?\d+(?![\da-z]|[,.]\d|[\s-]?(?:k|grand|hundred|thousand|million)\b)/giu;
 const SUM = /\d[,.]\d{3}(?!\d)|\d\s?k\b|\b(?!(?:19|20)\d\d\b)\d{3,}|\b(?:hundred|thousand|million)s?\b/iu;
 const GRAND = /(?:\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|half a|(?:few|couple)(?: of)?))[\s-]?grand\b/iu;
@@ -61,16 +68,25 @@ export const inWords = (words: string | null | undefined, none = "") => plain(wo
 // A big project as Today has it: no amount of money, lock open or not. One bare number of three digits is a name's ("Course 360"),
 // unless a word for paying is there.
 const LONE = /(?<![\d,.])\d{3}(?![,.]?\d|[\s-]?(?:k|grand|hundred|thousand|million)\b)/giu;
-const priced = (s?: string | null, lone = LONE) => quotes(s && !PAYING.test(s) ? s.replace(lone, " ") : s);
+const priced = (s?: string | null, lone = LONE) => !!s && (CURRENCY.test(s) || quotes(PAYING.test(s) ? s : s.replace(lone, " ")));
 // In an event or a place a bare number is a flight, a room or a street, up to five digits.
 const ROOM = new RegExp(LONE.source.replace("{3}", "{3,5}"), "giu");
-const AMOUNT = /(?:\b(?:for|of|at|to)\s+)?(?:(?:[a-z]{2})?\p{Sc}\s?\d[\d,.]*(?:\s?(?:k|m|grand|hundred|thousand|million|billion))?\b|\b\d[\d,.]*(?:\s?(?:k|m|grand|hundred|thousand|million|billion))?\s?(?:\p{Sc}|(?:usd|eur|gbp|dollars?|bucks?|euros?|cents?)\b))/giu;
-// Every word Today draws or says that isn't the site's own goes through here: what it says with no amount in it, or `bare`.
+// A whole amount, or a range of them, and the small word it hangs on. One that a bare number runs into ("$4 500", "$400-500",
+// "400 or 500 dollars") may be only part of it: it is left, and so is still an amount below.
+const ON = "for|of|at|to";
+const TO = "(?:[-\u2013\u2014/]|\\b(?:to|or|and)\\b)";
+const SUMS = `(?:(?<!\\d\\s*${TO}\\s*)${MARKED}(?:\\s?(?:${MONEYS}|${BESIDE})\\b)?|(?<!\\d\\s*(?:${TO}\\s*)?)${COUNTED})`;
+const AMOUNT = new RegExp(`(?:\\b(?:${ON})\\s+)?${SUMS}(?:\\s*${TO}\\s*(?:${MARKED}|${COUNTED}))*(?!\\s*(?:${TO}\\s*)?\\d)`, "giu");
+// Small words that say nothing without what came after them, or before.
+const HANGS = new RegExp(`\\b(?:an?|the|and|or|than|by|from|with|in|on|under|over|below|above|between|about|around|up|is|was|least|most|${ON})[^\\p{L}\\d]*(?:\0|$)|[\\p{L}\\d][^\\p{L}\\d]*\0[^\\p{L}\\d]*(?:of|per)\\b`, "iu");
+// Every word Today draws or says that isn't the site's own goes through here: what it says with no amount in it, or `bare`. A bare number
+// that is no amount stays.
 export function noSum<T extends string | null | undefined>(s: T, bare: string, calendar = false): T | string {
   const lone = calendar ? ROOM : LONE;
   if (!s || !priced(s, lone)) return s;
-  const left = s.replace(AMOUNT, " ").replace(/\s+/g, " ").replace(/^(?:[^\p{L}\d]|(?:for|of|at|to)\b)+|[^\p{L}\d]+$/giu, "");
-  return /\d/.test(left) || !/\p{L}{2}/u.test(left) || PAYING.test(left) || priced(left, lone) ? bare : left;
+  const whole = s.replace(AMOUNT, "\0"), cut = whole.replace(new RegExp(`^(?:[^\\p{L}\\d]|(?:${ON})\\b)+|[^\\p{L}\\d\0]+$`, "giu"), "");
+  const left = cut.replace(/\0/g, " ").replace(/\s+/g, " ").replace(/[^\p{L}\d]+$/u, "");
+  return HANGS.test(cut) || !/\p{L}{2}/u.test(left) || PAYING.test(whole) || priced(whole, lone) ? bare : left;
 }
 export const sumless = (t: One): One => {
   const less = (s: string) => noSum(s, SHORT);

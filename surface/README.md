@@ -1053,7 +1053,7 @@ and none is over a day old; otherwise the page names the ones that weren't. A co
 empty day is said only when every calendar was read. Read out uses only a voice kept on the device, has no button where there is none, and leaves out money, health
 and every event's name, since a name may be a doctor's. No amount of money is on the page, in an event's name either (`noSum`). Tomorrow's events are read as a count.
 "Coming up" is the next five events, his and Family's (`aheadOf`).
-Up to three big projects with his move or a day within two weeks have Load's steps, no amounts (`sumless`) and none of Money's. Nothing is drawn twice. The page that was here is now what Cain is doing, at `/cain`.
+Up to three big projects with his move or a day within two weeks have Load's steps, no amounts (`sumless`) and none of Money's. Nothing is drawn twice, and the row to Load says how many more there are. The page that was here is now what Cain is doing, at `/cain`.
 
 ### Load
 

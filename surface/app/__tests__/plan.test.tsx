@@ -105,6 +105,7 @@ test("once every regular job has hours and the lock is open, a place is sure, an
   show({}, { body: { ...life, duties: life.duties.map((d) => ({ ...d, hours: [{ from: "06:00", to: "09:00" }] })) } });
   expect(text("finding")).toBe("Two places for three hours are clear of everything outside Health");
   tap("day-2027-01-09");
+  expect(text("key")).toMatch(/^clear of everything outside Health/);
   expect(text("day")).toMatch(/, 6 AM to 9 AM.*9 AM to 6 PM: clear of everything outside Health/);
 });
 test("with no list here, whatever the reason, no place is called good or sure, and the headline says why", async () => {

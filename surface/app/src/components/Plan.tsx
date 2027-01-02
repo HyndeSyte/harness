@@ -5,7 +5,7 @@ import { Platform, StyleSheet, View } from "react-native";
 import Svg, { Path, Rect } from "react-native-svg";
 import { monthShort, weekday } from "../calendar";
 import { useLook } from "../look";
-import { CLOSE, DAWN, span, type PlanDay, type WeekAhead } from "../plan";
+import { CLEAR, CLOSE, DAWN, span, type PlanDay, type WeekAhead } from "../plan";
 import { Press } from "./Press";
 import { Say } from "./Say";
 
@@ -74,7 +74,7 @@ export function WeekPlaces({ week, loose, width, shown, onDay }: { week: readonl
         );
       })}
       <View style={styles.key} testID="key">
-        <Keyed name={loose ? "looks clear" : "clear"} fill={look.sun} edge={look.dark ? look.sun : look.area.home} />
+        <Keyed name={loose ? `looks ${CLEAR}` : CLEAR} fill={look.sun} edge={look.dark ? look.sun : look.area.home} />
         <Keyed name="might work" edge={look.dark ? look.sun : look.area.home} slant />
         <Keyed name="yours" fill={look.area.family} />
         <Keyed name="work calendar" fill={look.area.work} />
