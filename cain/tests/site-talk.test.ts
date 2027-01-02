@@ -884,6 +884,29 @@ describe("review round 1: one stuck message can't block the queue", () => {
     expect(t.store.site().answers.map((x) => x.nonce)).toEqual([a.nonce]);   // the card answer was settled
     expect(Object.keys(t.store.state().stuck ?? {}).length).toBe(1);
   });
+  test("Discord down, then back: each of his messages goes once, in whatever order its next try comes", async () => {
+    const t = await setup(), d = await device(), on = stuckOn(t, ""), all = ["Do it.", "And this.", "And that."];
+    t.pin(d);
+    for (const x of all) { t.q.push(await t.message(d, x)); await t.site.tick(); t.r.later(3 * MIN); }
+    on.fail = false;
+    for (let i = 0; i < 4; i++) { t.r.later(5 * MIN); await t.site.tick(); }
+    expect([t.thread().map((e) => e.text).sort(), t.posts().length, t.store.state().stuck]).toEqual([[...all].sort(), 3, {}] as any);
+  });
+  test("a wait in which nothing was posted is no try: it still goes once it can", async () => {
+    for (const how of ["the thread can't be read", "the box key can't be kept"]) {
+      const t = await setup(), d = await device(), site = t.site as any, taken = site.taken.bind(site), keep = site.keepBox.bind(site);
+      t.pin(d);
+      const fail = () => { throw Object.assign(new Error("no"), { code: "EIO" }); };
+      if (how.startsWith("the thread")) site.taken = fail; else site.keepBox = fail;
+      const m = await t.message(d, "Still to go."), key = talkKey(d.id, "message", m.message.nonce);
+      t.q.push(m);
+      for (let i = 0; i < 4 * TALK_TRIES_MAX; i++) { await t.site.tick(); t.r.later(60 * MIN); }
+      expect([how, t.store.state().stuck![key].tries > TALK_TRIES_MAX, t.store.state().posting?.[key], t.posts().length, t.store.site().answers]).toEqual([how, true, undefined, 0, []]);
+      site.taken = taken; site.keepBox = keep;
+      await t.site.tick();
+      expect([how, t.thread().map((e) => e.text), t.posts().length, t.store.state().stuck]).toEqual([how, ["Still to go."], 1, {}] as any);
+    }
+  });
 
   test("a transient failure is tried again and goes; no alarm", async () => {
     const t = await setup();
@@ -975,6 +998,7 @@ describe("review round 1: one stuck message can't block the queue", () => {
     t.q.push({ ...env });
     for (let i = 0; i < 2; i++) { t.r.later(6 * MIN); await site.tick(); }
     expect([t.thread(), t.store.site().answers, t.store.state().stuck, t.store.state().posting]).toEqual([[], [expect.objectContaining({ nonce: env.message.nonce, why: SITE_WHYS.undelivered })], {}, {}] as any);
+    expect(t.posts()).toEqual([]);
   });
 });
 

@@ -23,6 +23,7 @@ function rig() {
   });
   return { dir, h, store, begin, site: begin(), at: (n: string) => join(dir, n) };
 }
+const ANSWER = { v: 1, purpose: "heycain-answer", card: "100000000000000001", rev: "0123456789abcdef", choice: 0, label: "Yes", at: "2026-12-29T15:00:00.000Z", nonce: "0".repeat(32), device: ID };
 // A folder where the file should be: there, and no read of it works.
 const block = (path: string) => { rmSync(path, { force: true }); mkdirSync(path); };
 
@@ -47,7 +48,7 @@ test("a file that isn't there is only empty, and one that can't be read throws; 
   expect([t.store.key(), t.store.lifeFor(), t.store.devicesRead()]).toEqual([null, null, { list: [], known: false }]);
 });
 
-test("while one can't be read nothing is asked for or written, the alarm comes after 10 minutes, and it all goes on after", async () => {
+test("while one can't be read nothing is taken or written, the alarm comes after 10 minutes, and it all goes on after", async () => {
   for (const n of NAMES) {
     const t = rig();
     const kept = { "site.json": { v: 1, seq: 7, offers: {}, answers: [{ nonce: "n1", state: "applied", why: null }], devices: [], pending: null, talk: null },
@@ -61,7 +62,7 @@ test("while one can't be read nothing is asked for or written, the alarm comes a
     if (n !== "site.json") expect(JSON.parse(readFileSync(t.at("site.json"), "utf8"))).toEqual(kept["site.json"]);
     t.h.now += ALARM_AFTER_MS;
     await t.site.tick();
-    expect([n, t.h.asks, t.h.alarms]).toEqual([n, 0, 1]);
+    expect([n, t.h.asks, t.h.alarms]).toEqual([n, 2, 1]);                 // asked only to note what came, and when
     rmSync(t.at(n), { recursive: true });
     writeFileSync(t.at(n), JSON.stringify(kept[n]));
     expect([n, await t.site.tick(), t.store.state().cursor, t.store.state().nonces.n1 !== undefined, t.store.site().answers.length, t.store.devices().length]).toEqual([n, 1, 6, true, 1, 1]);
@@ -70,13 +71,13 @@ test("while one can't be read nothing is asked for or written, the alarm comes a
 
 test("one that can't be read in the middle of an entry keeps the entry in the queue", async () => {
   const t = rig();
-  t.h.entries = [{ seq: 6, received: "", body: {} }];
+  t.h.entries = [{ seq: 6, received: "", body: { kind: "answer", answer: ANSWER, sig: "AAAA" } }];
   const real = t.site.settle.bind(t.site);
   t.site.settle = async () => { throw new Unread("devices.json can't be read (EIO)"); };
   expect([await t.site.tick(), t.store.state().cursor, t.site.health().ok]).toEqual([0, 0, false]);
-  t.site.settle = async () => { throw new Error("odd"); };
-  expect([await t.site.tick(), t.store.state().cursor, t.site.health().ok]).toEqual([1, 6, true]);
   t.site.settle = real;
+  (t.site as any).settleAnswers = async () => { throw new Error("odd"); };   // an error that is nobody's file: it is dropped
+  expect([await t.site.tick(), t.store.state().cursor, t.site.health().ok]).toEqual([1, 6, true]);
 });
 
 test("a reply that comes before the state can be read waits, behind the ones already kept", async () => {
