@@ -7,13 +7,13 @@ import pytest
 from harness import choices, google_cal, render, site_guard
 from harness.engines import EngineResult
 from harness.ledger import iso
-from harness.mail_dates import (MAX_TO_ENGINE, WAITS, MailDates, Message, clean, parse_items, picked,
+from harness.mail_dates import (BUSY, HIS, MAX_TO_ENGINE, WAITS, MailDates, Message, clean, parse_items, picked,
                                 text_of, title, Found)
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from fakes import own, SyncExecutor, used
 from test_family_add import on, rig  # noqa: F401
 from test_family_copy import GMAIL, TZ
-from test_family_gmail import g  # noqa: F401
+from test_family_gmail import g, he_deletes  # noqa: F401
 
 SENT = datetime(2026, 10, 20, 12, tzinfo=timezone.utc)
 
@@ -1309,6 +1309,32 @@ def test_an_address_the_app_adds_while_a_move_card_waits_isnt_taken_for_his_chan
     assert appt_of(g)[1]["start"]["dateTime"][:10] == ("2026-11-13" if his else "2026-11-20")
 
 
+@pytest.mark.parametrize("his", ["", "since", "not landed"])
+def test_an_address_the_app_added_whose_answer_was_lost_is_the_apps_own(g, monkeypatch, his):
+    rig_mail(g, [msg(1, "Your service appointment", sender=DEALER)],
+             {"Your service appointment": [{**VAN[0], "address": ""}], "Service reminder": VAN,
+              "Appointment rescheduled": [{**VAN[0], "address": "", "date": "2026-11-20", "rescheduled": True}]})
+    read(g)
+    g.box.messages.append(msg(2, "Appointment rescheduled", sender=DEALER))
+    read(g)
+    key = g.ledger.db.execute("SELECT key FROM mail_dates WHERE state='ask_move'").fetchone()[0]
+    uid, real = appt_of(g)[0], g.client.change
+    monkeypatch.setattr(g.client, "change", lambda *a: (his == "not landed" or real(*a)) and google_cal.Outcome("unknown", ""))
+    g.box.messages.append(msg(3, "Service reminder", sender=DEALER))
+    read(g)
+    monkeypatch.setattr(g.client, "change", real)
+    if his == "since":
+        g.google.hand_edit(uid, description="bring the key")
+    elif his:
+        g.google.hand_edit(uid, location=PLACE)                         # he typed the same address himself
+    g.md.run(paused=False)
+    row = _by_event(g, uid)
+    assert (row["busy"], row["shown"]) == ((HIS, "") if his else (BUSY, PLACE))
+    g.md.on_choice(*used(g.ledger, "mail_dates_move", key))
+    g.md.run(paused=False)
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == ("2026-11-13" if his else "2026-11-20")
+
+
 def test_apply_after_the_note_changed_moves_nothing_picks_no_other_and_says_so(g, monkeypatch):
     notes, key, day = _asked_move(g, monkeypatch)
     first, second = notes["2026-11-13"], notes["2026-12-11"]
@@ -1442,13 +1468,44 @@ def test_an_event_he_moved_himself_after_a_lost_answer_is_his(g, monkeypatch, hi
     assert _move_now(g, key, day) is True
     g.c.outbox.flush()
     said, now = g.bot.sent[-1], _by_event(g, uid)
-    if not his:                                               # just as the move would leave it: that is what it is taken for
-        assert now["told"] == "moved"
-        return
     assert "changed on your calendar since the card, so I left it as it is now" in said[1] and not said[2]
     assert (now["day"], now["shown"], now["busy"]) == (before["day"], before["shown"], before["busy"])
     assert g.google.events[uid] == edited
     assert g.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()[0] == "skipped"
+
+
+@pytest.mark.parametrize("before_marks", [False, True])
+def test_a_landed_move_he_changed_after_is_left_and_said_so(g, monkeypatch, before_marks):
+    notes, key, day = _asked_move(g, monkeypatch)
+    uid, real = notes["2026-11-13"], g.client.change
+    monkeypatch.setattr(g.client, "change", lambda *a: real(*a) and google_cal.Outcome("unknown", ""))
+    assert _move_now(g, key, day) is None
+    if before_marks:                                          # sent by the version before: nothing says whose it is
+        g.ledger.db.execute("UPDATE meta SET value=replace(value, '\"mark\"', '\"none\"') WHERE key LIKE 'mail_move_asked:%'")
+    else:
+        assert g.google.events[uid]["extendedProperties"]["private"]["harness"] == "mail_dates"
+        g.google.hand_edit(uid, location="12 Side Street")
+    edited = dict(g.google.events[uid])
+    assert _move_now(g, key, day) is True
+    g.c.outbox.flush()
+    said = g.bot.sent[-1]
+    assert ("changed on your calendar since" if before_marks else "is at its new time. Something else") in said[1]
+    assert not said[2] and g.google.events[uid] == edited and _by_event(g, uid)["told"] != "moved"
+
+
+def test_a_first_sending_that_lands_during_the_second_is_ours(g, monkeypatch):
+    notes, key, day = _asked_move(g, monkeypatch)
+    real, sent = g.client.change, []
+
+    def late(*a):
+        sent.append(a)
+        if len(sent) == 1:
+            return google_cal.Outcome("unknown", "")
+        real(*sent[0])
+        return real(*a)
+    monkeypatch.setattr(g.client, "change", late)
+    assert [_move_now(g, key, day) for _ in range(3)] == [None, None, True]
+    assert _by_event(g, notes["2026-11-13"])["told"] == "moved" and len(sent) == 2
 
 
 def _by_event(g, uid):
@@ -1513,3 +1570,43 @@ def test_a_stopped_undo_too_long_for_one_message_has_buttons_only_for_the_dates_
         g.md.run(paused=False)
         went = [e["summary"] for uid, e in before.items() if uid not in g.google.live()]
         assert len(went) == len(shown) <= 2 and all(any(w[:5].lower() in e.lower() for e in went) for w in shown)
+
+
+@pytest.mark.parametrize("still_on", [True, False])
+def test_a_stopped_undo_that_stays_unread_is_said_once_with_no_button(g, monkeypatch, still_on):
+    n = _stopped_undos(g, "Water bill", "Power bill", one=True)
+    look, uids = g.client.look, list(g.google.live())
+    monkeypatch.setattr(g.client, "look", lambda address, uid: ("unknown", None) if uid == uids[0] else look(address, uid))
+    assert _undone(g, n) == []
+    g.clock.advance(hours=1)
+    [said] = _undone(g, n)
+    assert "Undo stopped:" in said[1] and not said[2] and len(g.google.live()) == 2
+    g.clock.advance(hours=1)
+    assert _undone(g, n + 1) == []
+    if not still_on:
+        for uid in uids:
+            he_deletes(g, uid)
+    monkeypatch.setattr(g.client, "look", look)
+    [said] = _undone(g, n + 1)
+    assert ("Still on" in said[1], "Taken off:" in said[1], bool(said[2])) == (still_on, not still_on, still_on)
+    assert "water" in said[1].lower() and "power" in said[1].lower()
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_an_undo_half_done_before_the_update_says_what_came_off_once(g, older):
+    n = _stopped_undos(g, "Water bill", "Power bill", one=True)
+    off, on = [_by_event(g, uid) for uid in g.google.live()]
+    he_deletes(g, off["event_id"])
+    with g.ledger.tx() as db:
+        db.execute("DELETE FROM meta WHERE key LIKE 'mail_undo_of:%'")
+        db.execute("UPDATE mail_dates SET state='undone' WHERE key=?", (off["key"],))
+        if older:
+            db.execute("UPDATE mail_dates SET told_batch='later' WHERE key=?", (on["key"],))
+    [said] = _undone(g, n)
+    stands, _, went = said[1].partition("Taken off:")
+    assert said[1].startswith("<b>Partly undone:</b>") and off["what"] in went and on["what"] in stands
+    g.ledger.pressing = "ab" * 8                   # his next Undo: not said again
+    g.md.on_choice("mail_dates_undo", _by_event(g, on["event_id"])["told_batch"])
+    g.ledger.pressing = None
+    [said] = _undone(g, n + 1)
+    assert said[1].startswith("<b>Not undone:</b>") and off["what"] not in said[1]
