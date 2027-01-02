@@ -106,6 +106,23 @@ def test_a_second_tap_turned_down_leaves_the_first_ones_hold(g):
     assert devices._row(g.dev.id)["state"] == "off" and not L.removing
 
 
+@pytest.mark.parametrize("second, falls", [("2", "queue"), ("2", "tapped")], ids=["another tap", "another with no hold"])
+def test_a_second_remove_that_isnt_queued_leaves_the_first_ones_hold(g, monkeypatch, second, falls):
+    g.does(DENTIST)
+    inbox, L, devices = g.m.c.handovers, g.m.c.ledger, g.m.c.site_taps.devices()
+    first, again = ({"custom_id": site_guard.OFF + g.dev.id, "app": "999", "id": n} for n in ("1", second))
+    inbox.submit(handover.Handover(kind="press", press=first))
+
+    def no(*a, **kw):
+        raise OSError("no room")
+    with monkeypatch.context() as m:
+        m.setattr(*((inbox.queue, "put") if falls == "queue" else (inbox, "tapped")), no)
+        with pytest.raises(OSError):
+            inbox.submit(handover.Handover(kind="press", press=again))
+    assert [x[0] for x in L.removing] == [g.dev.id]
+    assert devices.is_off(g.dev.id) and not devices.stands(g.dev.id, g.dev.key, changes=True)
+
+
 @pytest.mark.parametrize("why", ["not written down", "not queued", "turned down twice"])
 def test_a_remove_that_isnt_queued_holds_nothing(g, monkeypatch, why):
     """Each way a tap can end at the door, or be turned down after it, and come again."""

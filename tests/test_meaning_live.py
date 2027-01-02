@@ -2,6 +2,7 @@
 
 All names are invented. No network: Family, Google, Cain's link and the model are fakes.
 """
+import base64
 import dataclasses
 import hashlib
 import json
@@ -34,7 +35,7 @@ from test_family_add import Rig as FamilyRig, on, rig  # noqa: F401
 from test_family_copy import Feeds, GMAIL, NY, TZ, occ, seed, when
 from test_family_gmail import KEY, RULES, FakeGoogle, count, g, make_g  # noqa: F401
 from test_mail_dates import Box
-from harness import family_gmail, google_cal
+from harness import family_gmail, google_cal, site_guard, site_words
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNER_ID = 7
@@ -1672,6 +1673,41 @@ def test_an_undo_of_drives_stops_between_the_two_once_its_device_is_removed_and_
     assert blocks(drives) == []
     go(drives)
     assert blocks(drives) == [] and len([x for x in drives.bot.sent if "I stopped taking" in x[1]]) == 1
+
+
+def test_his_tap_on_remove_inside_the_first_delete_keeps_the_second_drive(drives, monkeypatch):
+    quiet_family(drives)
+    mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    assert drives.gm.send_drive_receipts() == 1
+    drives.tick()
+    L, its_key = drives.ledger, base64.b64encode(b"\x04" + b"k" * 64).decode()
+    device = hashlib.sha256(base64.b64decode(its_key)).hexdigest()[:16]
+    L.removing = set()
+    L.set_meta(f"site_device:{device}", json.dumps({"state": "listed", "gives": site_words.ASKS, "text": site_words.GIVES,
+                                                    "label": "Phone", "key": its_key}))
+    real, held = site_guard.undoing, []
+
+    def from_it(ledger, *rest):
+        ledger.pressing = device                                    # the Undo is tapped on that device
+        real(ledger, *rest)
+        ledger.pressing = None
+    monkeypatch.setattr(site_guard, "undoing", from_it)
+
+    def taps():
+        [key] = [x[0] for x in L.db.execute("SELECT key FROM drive_cards WHERE receipt='removing'")]
+        held.append(site_guard.undo_gone(L, key))                   # until now it was his
+        L.removing.add((device, "1|his tap"))
+        held.append(site_guard.undo_gone(L, key))
+    off = after_the_first_removal(drives, monkeypatch, taps)
+    drives.press(drives.with_button("Undo"), "Undo")
+    drives.tick()
+    drives.tick()
+    assert off == ["Busy (drive there)"] and [b[0] for b in blocks(drives)] == ["Busy (drive back)"]
+    assert [x[1].split("any more. ")[1] for x in drives.bot.sent if "I stopped taking" in x[1]] == [
+        "The drive there is off already, the drive back is still on. Undo takes it off."]
+    assert held == ["", site_guard.REMOVED]
 
 
 def test_an_undo_whose_device_goes_once_both_drives_are_off_offers_no_other_undo(drives, monkeypatch):
