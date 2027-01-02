@@ -425,8 +425,8 @@ class DriveCards:
             if row is None or row["receipt"] not in ("shown", "written", "new"):     # moved since: on all the same
                 return "Already done."
             with self.ledger.tx() as db:
-                took = db.execute("UPDATE drive_cards SET receipt='removing', updated_at=? WHERE key=? AND receipt='shown'"
-                                  " AND rid=?", (iso(self.ledger.now()), row["key"], target)).rowcount
+                took = db.execute("UPDATE drive_cards SET receipt='removing', updated_at=? WHERE key=? AND rid=?"
+                                  " AND receipt IN ('shown','written','new')", (iso(self.ledger.now()), row["key"], target)).rowcount
                 site_guard.undoing(self.ledger, row["key"], db, took)
             if not took:
                 return "Already done."
