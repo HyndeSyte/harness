@@ -110,7 +110,7 @@ interface SiteState { cursor: number; acked?: number; nonces: Record<string, num
   posting?: Record<string, Posting>; stuck?: Record<string, Stuck>; handoffs?: Handoff[]; says?: AnswerResult[];
   had?: true;                          // the list of his devices was there once (checkDevices)
   gone?: string[];                     // the devices removed: what one sends after is dropped
-  strange?: Record<string, string> }   // a device that isn't added, and the nonce of its one line on his site (stranger)
+  warned?: Partial<Record<Lost, number>> }   // what home lost of its own, and when the last went by that was lost with it (warn)
 // What the link knows of a message being posted: when its first try began, saved before it, and never changed by how a try
 // went; and `posted`, its copy, once Discord gave the id or home found it in his DM.
 // `tap`: it is his tap on a thing his site shows, as his device signed it, with the key and label it checked out under; here
@@ -153,7 +153,10 @@ export class Unread extends Error {}
 const HELD_MS = 3600_000;
 const GONE_MAX = 50;                            // the removed devices remembered
 const LOST = "the list of his devices is lost: each has to be added again";
-const LOST_HIM = "the list of your devices was lost; add each one again from your site, then send again only what your site says didn't go in";
+// What home lost of its own, each under an alarm of its own, and what he hears of it (warn).
+const LOST_HIM = { "site-devices": "the list of your devices was lost, and nothing sent from them since went in. Add each one again from your site, then send again what it doesn't show as done" };
+type Lost = keyof typeof LOST_HIM;
+const LOST_STANDS_MS = 24 * 3600_000;
 const HIT = "home hit an error on it";
 function bytesAt(path: string): Buffer | null {
   try { return readFileSync(path); }
@@ -289,7 +292,7 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 // holds would show as "Not applied" anyway, and "card" is one of its money words). The link's own fuller reason
 // goes only in its log and in the quiet line under a card still up in Discord.
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
-  unread: "Couldn't be read at home", undelivered: "Couldn't be delivered", again: "This device has to be added again",
+  unread: "Couldn't be read at home", undelivered: "Couldn't be delivered",
   unasked: "Its question may not have reached Discord. Start set-up again.",
   full: `${DEVICES_MAX} devices are already added` } as const;
 // His message as it stands in his DM.
@@ -339,8 +342,8 @@ export interface SiteDeps {
   log: (line: string) => void;
   // The poll failing ALARM_AFTER_MS: one alarm through the App's own path (main.ts: notice.sh, kind site-answers),
   // cleared once a poll works again. A poll that can't run for want of its tokens counts as failing.
-  alarm?: (cause: string) => void;
-  clearAlarm?: () => void;
+  alarm?: (cause: string, kind?: Lost) => void;
+  clearAlarm?: (kind?: Lost) => void;
   // 0.29.0: where his messages wait for the broker (talk.ts SITE_TALK_IN; absent: none are dropped), and the folder check
   // (probe/folder.ts checkFolder; the tests' own).
   talkIn?: string;
@@ -361,7 +364,7 @@ export class SiteAnswers {
   private failingSince: number | null = null;
   private failures = 0;
   private lastOk: number | null = null;
-  private alarmed = "";                           // the cause last said, while the poll's alarm is up
+  private alarmed = false;
   private stopped = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private soonTimer: ReturnType<typeof setTimeout> | null = null;
@@ -435,25 +438,23 @@ export class SiteAnswers {
   private tell(): void { try { this.say(); } catch (e) { this.log(`couldn't say on his site how it went (${String(e).slice(0, 80)}); tried again at every poll`); } }
   // What is still to be said, kept, and then put on his site. Throws while either fails.
   private say(): void {
-    const st = this.d.store.state(), says = [...(st.says ?? []), ...this.untold].filter((r, i, all) => !this.listed(r) && !all.slice(i + 1).some((x) => x.nonce === r.nonce)).slice(-ANSWERS_MAX);
+    const st = this.d.store.state(), says = [...(st.says ?? []), ...this.untold].filter((r, i, all) => !this.listed(r.nonce) && !all.slice(i + 1).some((x) => x.nonce === r.nonce)).slice(-ANSWERS_MAX);
     if (this.untold.length && says.length) this.d.store.saveState({ ...st, says });
     this.untold = [];
     if (!says.length) return;
-    const own = Object.values(st.strange ?? {});
-    this.write({ answers: [...says.toReversed(), ...this.d.store.site().answers.filter((a) => !says.some((r) => r.nonce === a.nonce) && (a.why !== SITE_WHYS.again || own.includes(a.nonce)))].slice(0, ANSWERS_MAX) });
-    if (!says.every((r) => this.listed(r))) throw new Error("site.json couldn't be written");
+    this.write({ answers: [...says.toReversed(), ...this.d.store.site().answers].slice(0, ANSWERS_MAX) });
+    if (!says.every((r) => this.listed(r.nonce))) throw new Error("site.json couldn't be written");
   }
   // The one way an entry ends, in one save: its keys spent, whatever was kept of it gone, and its words for his site. Throws
   // when that can't be saved: nothing has ended then, and nothing was said.
   private end(keys: string[], says: AnswerResult[], st: SiteState = this.d.store.state()): void {
     for (const k of keys) { st.nonces[k] = this.d.now(); delete st.posting?.[k]; delete st.stuck?.[k]; }
-    st.says = [...(st.says ?? []).filter((r) => !this.listed(r) && (r.why !== SITE_WHYS.again || Object.values(st.strange ?? {}).includes(r.nonce))), ...says.map((r) => this.word(r))].slice(-ANSWERS_MAX);
+    st.says = [...(st.says ?? []).filter((r) => !this.listed(r.nonce)), ...says.map((r) => this.word(r))].slice(-ANSWERS_MAX);
     this.d.store.saveState(st);
     this.tell();
   }
-  // His site has this word, or a surer one: a stranger's gives way to what the device that is added is told.
-  private listed(r: Pick<AnswerResult, "nonce" | "why">): boolean {
-    try { return this.d.store.site().answers.some((a) => a.nonce === r.nonce && (a.why !== SITE_WHYS.again || r.why === SITE_WHYS.again)); } catch { return false; }
+  private listed(nonce: string): boolean {
+    try { return this.d.store.site().answers.some((a) => a.nonce === nonce); } catch { return false; }
   }
 
   // An answer pressed on a specialist's card whose outcome came later than the press's reply (core.ts siteSettle):
@@ -462,7 +463,7 @@ export class SiteAnswers {
   async settled(x: { nonce: string; card: string; label: string; state: AnswerResult["state"]; why: string | null; open?: boolean }): Promise<void> {
     let says: AnswerResult[] = [];
     try { says = this.d.store.state().says ?? []; } catch { /* can't be read now: his word is kept (untold) till it can */ }
-    if (this.listed(x) || [...says, ...this.untold].some((r) => r.nonce === x.nonce && r.why !== SITE_WHYS.again)) return;
+    if (this.listed(x.nonce) || [...says, ...this.untold].some((r) => r.nonce === x.nonce)) return;
     this.record({ nonce: x.nonce, state: x.state, why: x.why });
     if (x.state !== "applied" && x.open) await this.note(x, x.why ?? "home refused it");
   }
@@ -613,15 +614,36 @@ export class SiteAnswers {
     const st = this.d.store.state(), left = nonces.filter((n) => st.nonces[n] === undefined);
     if (left.length) this.end(left, left.map((nonce) => ({ nonce, state, why })), st);
   }
-  // From a device that isn't added. Where the list of his devices was once lost it may be one of his, so his site says that it
-  // has to be added again, unless he removed it. Nobody checked who sent it, so its nonces aren't spent, and it has one line
-  // on his site, for the last it sent, with no more such devices than he can have: it can't push out what is told of others.
+  // From a device that isn't added. Where the list of his devices was once lost it may be one of his, unless he removed it.
+  // Nobody can check who sent it, so it gets no word of its own on his site and spends no nonce: one warning for all of them
+  // says that nothing they sent went in, kept before this one is let go.
   private stranger(seq: number, what: string, device: string, nonces: string[]): "done" {
-    const st = this.d.store.state(), own = st.strange ?? {}, nonce = nonces.filter((n) => st.nonces[n] === undefined).at(-1);
-    if (nonce === undefined || st.gone?.includes(device) || !this.d.store.devicesDamaged() || (!(device in own) && Object.keys(own).length >= DEVICES_MAX))
-      this.log(`entry ${seq} (${what}) came from a device that isn't added; dropped`);
-    else if (own[device] !== nonce) this.end([], [{ nonce, state: "refused", why: SITE_WHYS.again }], { ...st, strange: { ...own, [device]: nonce } });
+    const st = this.d.store.state();
+    if (nonces.some((n) => st.nonces[n] === undefined) && !st.gone?.includes(device) && this.d.store.devicesDamaged()) this.warn("site-devices");
+    this.log(`entry ${seq} (${what}) came from a device that isn't added; dropped`);
     return "done";
+  }
+  // What home lost of its own, and something went by with it: said at once, and kept, so a restart says it too and it stands
+  // a day after the last. Throws when that can't be kept.
+  private warnedOf = new Set<Lost>();
+  private warn(kind: Lost): void {
+    this.sayLost(kind);
+    const st = this.d.store.state(), now = this.d.now();
+    if (!(Math.abs(now - (st.warned?.[kind] ?? 0)) < ALARM_AFTER_MS)) this.d.store.saveState({ ...st, warned: { ...st.warned, [kind]: now } });
+  }
+  private sayLost(kind: Lost): void {
+    if (this.warnedOf.has(kind)) return;
+    try { this.d.alarm?.(LOST_HIM[kind], kind); this.warnedOf.add(kind); } catch (e) { this.log(`couldn't raise the alarm: ${String(e).slice(0, 80)}`); }
+  }
+  private standing(): void {
+    const st = this.d.store.state();
+    for (const [kind, at] of Object.entries(st.warned ?? {}) as [Lost, number][]) {
+      if (Math.abs(this.d.now() - at) < LOST_STANDS_MS || this.d.store.devicesLost()) { this.sayLost(kind); continue; }
+      this.d.clearAlarm?.(kind);
+      delete st.warned![kind];
+      this.d.store.saveState(st);
+      this.warnedOf.delete(kind);
+    }
   }
   // The device was used now; a passkey's sign count is kept once its answer was taken.
   private touch<T>(id: string, count: number | null, out: T): T {
@@ -1330,7 +1352,7 @@ export class SiteAnswers {
     try { this.d.store.readable(); this.d.store.checkDevices(); st0 = this.d.store.state(); } catch (e) { this.front = null; this.failed(String(e)); return 0; }
     // What was decided and isn't finished comes first. It holds up nothing else, but the poll counts as failed.
     let owed = "";
-    try { this.endEnroll(); this.say(); } catch (e) { owed = `what is decided can't be saved or said (${String(e)})`; }
+    try { this.endEnroll(); this.say(); this.standing(); } catch (e) { owed = `what is decided can't be saved or said (${String(e)})`; }
     try {
       const r = await this.d.fetch(`https://${SITE_HOST}/answers?after=${st0.cursor}`, { method: "GET", redirect: "manual",
         signal: AbortSignal.timeout(15_000), headers: this.headers(t) });
@@ -1393,7 +1415,7 @@ export class SiteAnswers {
       this.d.store.saveState(st);
       n++;
     }
-    if (held) { this.failed(LOST, LOST_HIM); return n; }
+    if (held) { this.failed(LOST, "site-devices"); return n; }
     const st = this.d.store.state();
     if (st.cursor > (st.acked ?? 0)) {
       if (!(await this.ack(t, st.cursor))) { this.failed("the ack wasn't taken"); return n; }
@@ -1408,15 +1430,16 @@ export class SiteAnswers {
   }
   private letGo: { seq: number; end: () => unknown } | null = null;   // how the last entry whose signature was good ends if home can't settle it
   private front: { seq: number; at: number } | null = null;   // the entry the queue waits on
-  private failed(why: string, cause = "for 10 minutes now"): void {
+  private failed(why: string, lost?: Lost): void {
     const now = this.d.now();
     this.failures++;
     if (this.failingSince === null) { this.failingSince = now; this.log(`the poll failed (${why.slice(0, 80)})`); }
-    // That his devices are lost is said though an alarm is up for something else: only he can put that right.
-    if ((!this.alarmed || (cause === LOST_HIM && this.alarmed !== cause)) && now - this.failingSince >= ALARM_AFTER_MS) {
-      this.alarmed = cause;
+    if (now - this.failingSince < ALARM_AFTER_MS) return;
+    if (lost) { try { this.warn(lost); } catch (e) { this.log(`couldn't keep that he was warned: ${String(e).slice(0, 80)}`); } }
+    else if (!this.alarmed) {
+      this.alarmed = true;
       this.log("the poll has failed for 10 minutes: alarm raised");
-      try { this.d.alarm?.(cause); }
+      try { this.d.alarm?.("for 10 minutes now"); }
       catch (e) { this.log(`couldn't raise the alarm: ${String(e).slice(0, 80)}`); }
     }
   }
@@ -1432,7 +1455,7 @@ export class SiteAnswers {
       }
       this.cleared = true;
     }
-    this.failingSince = null; this.failures = 0; this.alarmed = ""; this.lastOk = this.d.now();
+    this.failingSince = null; this.failures = 0; this.alarmed = false; this.lastOk = this.d.now();
   }
   // For the link's /health: whether the poll works, since when it fails, and its last good poll.
   health(): { ok: boolean; failing_since: number | null; last_ok: number | null } {
