@@ -298,11 +298,11 @@ def test_an_email_kept_here_for_a_private_word_is_said_with_the_days_of_its_cut_
     assert "a part that isn't sent" in more and "I read this" not in more and "Maple School news" in more and more.endswith("It writes Wed May 12.")
 
 
-def test_an_email_that_stays_and_may_be_about_today_is_logged_at_once_and_its_cut_part_said_in_the_days_message(s):
+def test_an_email_that_stays_and_may_be_about_today_is_said_at_once_and_its_cut_part_in_the_days_message(s):
     s.ledger.set_meta(school_dates._FOLDED, "2026-10-21")                 # the day's one message is out
     arrives(s, "Maple School news", "Dear families,\nWren has the picnic next Friday.\n\nThanks,\nThe conference is Dec 17", hello="")
-    [(said, _)] = kept(s)                                                  # 0.29.22: the named one only in the log, at once
-    assert "names one of your children" in said and "Dec 17" not in said and s.engine.asked == [] and told(s) == []
+    [(said, _)] = told(s)                                                  # 0.29.23: a day in words, the named one said at once
+    assert "names one of your children" in said and "Dec 17" not in said and s.engine.asked == [] and kept(s) == []
     tick(s, hours=24)
     [(more, _)] = told(s)                                                  # the school's day in the part not sent: said
     assert "It writes Thu Dec 17." in more and "names one" not in more and "Wren" not in more
@@ -777,8 +777,8 @@ def test_a_class_day_that_is_left_off_is_said_in_the_days_one_message(s):
     assert family(s) == [] and told_or_kept(s) == [(f"{LEFT}Pottery news\nFrom: Maple School &lt;{OFFICE}&gt;\nNot on a calendar: Thu Dec 10.", [])]
     classes(s, "Clay news", 11)                                            # the day's one message is out
     get(s, "Shoes", "Can we talk next Friday?", hello="Hi Dana,")
-    [(shoes, _)] = kept(s)                                                 # no day code can place: only in the log, at once
-    assert ":</b> Shoes\n" in shoes and told(s) == []
+    [(shoes, _)] = told(s)                                                 # 0.29.23: a day in words code can't place, said
+    assert ":</b> Shoes\n" in shoes and kept(s) == []
     tick(s, hours=24)
     [(said, buttons)] = told_or_kept(s)
     assert not buttons and said.startswith(f"{LEFT}Clay news\n") and "Shoes" not in said and "None of this" not in said
