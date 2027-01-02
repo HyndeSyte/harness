@@ -333,9 +333,11 @@ def test_while_taps_cant_be_read_nothing_that_writes_for_a_device_runs(tap, monk
         assert tap.off() == (tap.which != "Go on") and tap.said() and not c.handovers.journaled()
 
 
-def test_he_hears_once_a_day_that_his_taps_cant_be_read_and_only_when_it_lasts(tap, monkeypatch):
+@pytest.mark.parametrize("stopped", [False, True])
+def test_he_hears_once_a_day_that_his_taps_cant_be_read_and_only_when_it_lasts(tap, monkeypatch, stopped):
     """Nothing for the first 15 minutes; then once a day what waits; after two hours the health answer says stuck, so the
-    watch takes it up. Counted over a restart, and over once they can be read."""
+    watch takes it up. Counted over a restart, and over once they can be read, also when that is after a stop. The
+    mark is then not read again, turn after turn."""
     def unread(n, seconds):
         tap.turns(n, seconds)
         return tap.said(), tap.g.m.c.handovers.health()["status"]
@@ -355,8 +357,14 @@ def test_he_hears_once_a_day_that_his_taps_cant_be_read_and_only_when_it_lasts(t
         said, health = unread(1, 3 * 3600)
         assert len(said) == 2 and health == "stuck"
         tap.last += 2
+    if stopped:
+        tap.restart()
     tap.turns(1)
     assert tap.g.m.c.handovers.health()["status"] == "ok" and not tap.L.get_meta("taps_unread_since")
+    asked, get = [], tap.L.get_meta
+    monkeypatch.setattr(tap.L, "get_meta", lambda key, *a: (asked.append(key), get(key, *a))[1])
+    tap.turns(5)
+    assert asked and "taps_unread_since" not in asked
     assert not any("read your last taps" in s for s in tap.said())
 
 

@@ -149,6 +149,8 @@ def family_line(st: dict, tz: ZoneInfo) -> str:
 
 
 class Controller:
+    _unread = True       # whether UNREAD_SINCE may still be kept (_taps_unread)
+
     def __init__(self, *, ledger: Ledger, vault: Vault, api, engines: dict[str, Engine],
                  executor: Executor, base_config: Config,
                  sleep: Callable[[float], None] = time.sleep,
@@ -702,10 +704,11 @@ class Controller:
             self.outbox.flush()
             self._publish()
             return self._wait(3)
-        if self.handovers is not None and self.ledger.get_meta(UNREAD_SINCE):
-            self.handovers.unread_s = 0.0
-            with self.ledger.tx() as db:
-                db.execute("DELETE FROM meta WHERE key=?", (UNREAD_SINCE,))
+        if self.handovers is not None and self._unread:      # once after a start or such a turn, not each turn
+            if self.ledger.get_meta(UNREAD_SINCE):
+                with self.ledger.tx() as db:
+                    db.execute("DELETE FROM meta WHERE key=?", (UNREAD_SINCE,))
+            self._unread, self.handovers.unread_s = False, 0.0
         self._replay_taps()
         self._take_handovers()
         self._recheck_taps()
@@ -745,7 +748,7 @@ class Controller:
         """A turn on which his last taps can't be read, so nothing he taps or asks is taken. Mostly that ends by itself:
         he hears nothing for UNREAD_QUIET, then once a day. After two hours /health says stuck, and Cain's watch takes it
         up (handover.UNREAD_STUCK_S). Counted from the first such turn, also over a restart."""
-        now, led = self.ledger.now(), self.ledger
+        now, led, self._unread = self.ledger.now(), self.ledger, True
         since = datetime.fromisoformat(led.get_meta(UNREAD_SINCE) or iso(now))
         if since >= now:                             # the first one, or the clock was put back since
             since = now
