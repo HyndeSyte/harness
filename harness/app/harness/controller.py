@@ -853,8 +853,8 @@ class Controller:
                 self.handovers.give_back(waiting)
 
     def _waits(self, h, device: str | None) -> bool:
-        """Whether what came from his site waits in the queue: this App hasn't read its device's message since the start
-        (site_guard.Guard.believe). Its age counts up to when it began to wait, so it isn't too old for that."""
+        """Whether what came from his site waits in the queue: its device's message still has to be read (site_guard.holds).
+        Its age counts up to when it began to wait, so it isn't too old for that."""
         if not device or not site_guard.holds(self.ledger, device):
             return False
         h.held = h.held or (device, self.ledger.now())
