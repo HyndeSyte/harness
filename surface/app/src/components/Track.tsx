@@ -3,10 +3,9 @@
 // home has settled it by then (whoOf in surface/shared/life.ts). The step that is on may be someone else's while his own next step is another (stepTurn).
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import type { Step } from "../../../shared/life";
+import { saysSame, type Step } from "../../../shared/life";
 import { day, type Look, useLook } from "../look";
-import { saysSame } from "../../../shared/life";
-import { bigOnes, movedLine, nextSay, type One, placeSay, SHORT, stepNote, stepSay, turnLine, turnOf } from "../life";
+import { bigOnes, movedLine, nextSay, type One, placeSay, SHORT, stepNote, stepSay, stepTurn, type Turn as Whose, turnLine, turnOf } from "../life";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { Say } from "./Say";
@@ -40,12 +39,14 @@ export function BigOnes({ things, today, two, onThing, as }: { things: readonly 
   if (!big.length) return null;
   const half = two ? Math.ceil(big.length / 2) : big.length;
   const one = (t: One, i: number) => {
-    const next = nextSay(t, today);
+    const next = nextSay(t, today), of = stepTurn(t, today);
     // His own part, when nothing else here says it.
     const mine = t.mine && !t.choice && !saysSame(t.mine, next?.replace("Next: ", "")) ? (t.mine === SHORT ? SHORT : `Your part: ${t.mine}`) : null;
+    // Where his move is another than the step that is on, each is said beside its own words, in sight and heard.
+    const split = of !== turnOf(t, today), apart = split && next === `Next: ${t.next}`;
     const moved = turnOf(t, today) === "waits" ? movedLine(t, today) : null;
     return (
-      <Press key={t.k} onPress={() => onThing(t)} label={[as?.name ?? t.t, as?.under, stepSay(t, today), mine, next, moved].filter(Boolean).join(". ")} style={[styles.one, { borderColor: look.line, borderTopWidth: i ? 1 : 0, borderBottomWidth: as && !as.end ? 1 : 0 }]} testID={as?.id ?? `big-${t.k}`}>
+      <Press key={t.k} onPress={() => onThing(t)} label={[as?.name ?? t.t, as?.under, stepSay(t, today), split ? turnLine(t, today) : null, mine, next, moved].filter(Boolean).join(". ")} style={[styles.one, { borderColor: look.line, borderTopWidth: i ? 1 : 0, borderBottomWidth: as && !as.end ? 1 : 0 }]} testID={as?.id ?? `big-${t.k}`}>
         <View style={styles.name}>
           <Say as="ask" style={styles.title}>
             {as?.name ?? t.t}
@@ -69,7 +70,24 @@ export function BigOnes({ things, today, two, onThing, as }: { things: readonly 
             {as.under}
           </Say>
         ) : null}
-        {[mine, next, moved].map((l, n) => (l ? <Say key={n} as="quiet" color={look.mute}>{l}</Say> : null))}
+        {mine ? (
+          <Say as="quiet" color={look.mute}>
+            {mine}
+          </Say>
+        ) : null}
+        {next ? (
+          <View style={styles.name}>
+            <Say as="quiet" color={look.mute} style={styles.title}>
+              {next}
+            </Say>
+            {apart ? <Turn t={t} today={today} /> : null}
+          </View>
+        ) : null}
+        {moved ? (
+          <Say as="quiet" color={look.mute}>
+            {moved}
+          </Say>
+        ) : null}
       </Press>
     );
   };

@@ -2,14 +2,14 @@
 // how the last one stands. What each button does and says comes from src/act-say.ts, and the sending from src/acts.tsx.
 // No button is drawn for a thing that isn't whole on the page: its sheet has the way to open it, and then they are there.
 import { usePathname, useRouter } from "expo-router";
-import { createElement, useContext, useRef, useState, type ReactNode, type Ref } from "react";
-import { Platform, StyleSheet, View, type HostInstance } from "react-native";
+import { createElement, useContext, useRef, useState, type ComponentProps, type ReactNode, type Ref } from "react";
+import { Platform, StyleSheet, View, type HostInstance, type StyleProp, type ViewStyle } from "react-native";
 import { ACT_WHY, type ActOn } from "../../../shared/act";
-import { canUndo, type Kept } from "../act-keep";
-import { afterPick, ALL_DONE, dayNo, DID, FAILED, hasStep, isFresh, later, named, noLater, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
-import { type Acts, useActs } from "../acts";
+import { canUndo, isUnseen, type Kept, undone, UNSEEN_MAX } from "../act-keep";
+import { afterPick, ALL_DONE, can, dayNo, DID, FAILED, hasStep, isFresh, later, named, noLater, NO_UNDO, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
+import { type Acts, type Fail, useActs, useSeen } from "../acts";
 import { plusDays } from "../calendar";
-import { holder, onDay, type One } from "../life";
+import { CAIN_HAS, holder, moveLine, onDay, type One, stepTurn, turnOf } from "../life";
 import { useThings } from "../life-now";
 import { isLocked, useLock, type State } from "../lock";
 import { useLook } from "../look";
@@ -25,10 +25,11 @@ const DAY = 86_400_000;
 /** The taps that may be on a screen now: while the lock isn't open, none on a thing that is held back, not even that there is one. */
 export const inSight = (acts: Acts, lock: State): readonly Kept[] => (lock === "open" ? acts.all : acts.all.filter((r) => !acts.shut(r.thing)));
 // But for the last one, for two minutes, when it was made on a whole thing that is held back since, as a pick takes the mark
-// off: the thing goes dark under his finger, so how the tap stands is said, unnamed, in the same words whatever he tapped.
-const wentDark = (acts: Acts, lock: State, k?: string): Kept | null => {
-  const last = lock === "open" ? undefined : acts.all.find((r) => !k || r.thing.k === k);
-  return last && acts.now - (last.heard ?? last.at) < 2 * 60_000 && acts.went(last) ? last : null;
+// off: the thing goes dark under his finger, so how the tap stands is said, unnamed, in the same words whatever he tapped. A no
+// stays until it was seen by name, with the lock open.
+const wentDark = (acts: Acts, lock: State, k?: string, old = false): Kept | null => {
+  const of = lock === "open" ? [] : acts.all.filter((r) => (!k || r.thing.k === k) && (!old || r.state === "refused"));
+  return (old ? of : of.slice(0, 1)).find((r) => acts.now - (r.state === "refused" ? r.shown ?? acts.now : r.heard ?? r.at) < 2 * 60_000 && acts.went(r)) ?? null;
 };
 
 /** The words for how a tap stands. `of`: the one they are about: then a refusal is seen here (useSeen). Its name has to be in this box
@@ -86,8 +87,8 @@ export function ThingActs({ t, today, choose = false, led, under, around = (all,
   // An older no he hasn't seen is said too, whatever came after it.
   const older = acts.all.filter((r) => r.thing.k === t.k && r !== show && r.state === "refused" && isFresh(r, acts.now));
   const fail = acts.fail?.find((f) => f.thing.k === t.k);
-  const later = !!days && days === t.k && !blind && offered(t, today).first.includes("later");
-  if (days && !later) setDays(null);
+  const putOff = days === "later" && !blind && offered(t, today).first.includes("later");
+  if (days === "later" && !putOff) setDays(null);
   if (blind) {
     if (!dark && !fail) return <LockedSums of={[t]} />;
     return (
@@ -109,10 +110,10 @@ export function ThingActs({ t, today, choose = false, led, under, around = (all,
     void acts.tap(on, t.k);
   };
   const held = !acts.on || acts.held(t.k);
-  // Where the thing itself says here that it is with Cain, a pick's line doesn't say it again.
+  // Where the thing itself says here that Cain has it, a pick's line doesn't say it again.
   const said = (r: Kept) => {
-    const line = tapLine(r, acts.all, acts.now, today, t, open), end = ` ${ON_CAIN}.`;
-    return moveLine(t, today) === ON_CAIN && line.endsWith(end) ? line.slice(0, -end.length) : line;
+    const line = tapLine(r, acts.all, acts.now, today, t, open), end = ` ${CAIN_HAS}.`;
+    return moveLine(t, today) === CAIN_HAS && line.endsWith(end) ? line.slice(0, -end.length) : line;
   };
   const name = t.t;
   const first = holder(t) === "me" ? "go" : "soft";
@@ -130,8 +131,8 @@ export function ThingActs({ t, today, choose = false, led, under, around = (all,
   };
   return around(
     <View testID="thing-acts">
-      <Line boxRef={line} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
-        {fail ? FAILED[fail.kind] : show && show === led ? afterPick(show, today, t) : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
+      <Line boxRef={line} of={fail ? null : show} name={name} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
+        {fail ? FAILED[fail.kind] : show && show === led && show.state === "applied" && !undone(show, acts.all) ? afterPick(show, today, t) : show ? said(show) : null}
       </Line>
       {older.map((r) => (
         <Line key={r.id} of={r} name={name} testID="tap-older">
@@ -175,15 +176,7 @@ export function ThingActs({ t, today, choose = false, led, under, around = (all,
               {`What Cain can do: ${t.can}`}
             </Say>
           ) : null}
-          {days === "later" ? <Days t={t} today={today} on={later} go={go} /> : null}
-          {apart.length ? (
-            <View style={styles.apart} testID="apart">
-              <Say as="small" color={look.mute}>
-                The whole thing
-              </Say>
-              <View style={styles.acts}>{apart.map((o) => (o === "later" ? null : button(o, "quiet")))}</View>
-            </View>
-          ) : null}
+          {putOff ? <Days t={t} today={today} on={later} go={go} /> : null}
         </>
       )}
     </View>,
@@ -290,20 +283,35 @@ export function TapBar() {
   const router = useRouter();
   const { open } = useSheet();
   const { things } = useThings();
-  const dark = wentDark(acts, lock);
-  const last = dark ?? inSight(acts, lock).find((r) => isFresh(r, acts.now));
-  // A sheet, the question's own page and the list of taps each say it themselves; that list not that one failed.
-  const fail = acts.fail && (lock === "open" || !acts.shut(acts.fail.thing)) ? acts.fail : null;
-  const own = open || (path === "/taps" && !fail && !dark) || (!!last && path === `/decide/${last.thing.k}`);
-  const shown = !own && (last || fail);
-  const name = last ? named(last, lock === "open" ? "open" : "shut") : "", thing = things?.find((t) => t.k === last?.thing.k);
+  const fresh = inSight(acts, lock).find((r) => isFresh(r, acts.now));
+  // An older no on one that went dark is only counted behind a newer tap, but said on the list of taps, which leaves it out.
+  const dark = wentDark(acts, lock) ?? (fresh && path !== "/taps" ? null : wentDark(acts, lock, "", true));
+  const last = dark ?? fresh;
+  // A sheet lies over it. The question's own page says what is of its own thing.
+  const mine = (k: string) => open || (path === `/decide/${k}` && !!things?.some((t) => t.k === k && (lock === "open" || !isLocked(t.a))));
+  // The last tap's line is the last, with its Undo beside it, or what failed on its thing. What failed on another is over that, by its name.
+  // Past the two newest it is counted, and the list of taps says each.
+  const failed = acts.fail?.filter((f) => !mine(f.thing.k)) ?? [], fails = path === "/taps" ? failed : failed.slice(0, 2), own = fails.find((f) => f.thing.k === last?.thing.k);
+  const said = ({ kind, thing: { k } }: Fail) => {
+    const its = inSight(acts, lock).find((r) => r.thing.k === k), it = things?.find((t) => t.k === k) ?? (its && hidden(its.thing, lock === "open" ? "open" : "shut"));
+    const whose = it && it.t !== NO_NAME[it.a] && (lock === "open" || !isLocked(it.a)) ? it.t : "On something else";
+    return `${fails.length > 1 || (last && !own) ? `${whose}: ` : ""}${FAILED[kind]}`;
+  };
+  const line = last && !own && !mine(last.thing.k) && (path !== "/taps" || dark) ? last : null, here = things?.find((t) => t.k === last?.thing.k);
+  const name = last ? named(last, lock === "open" ? "open" : "shut") : "";
+  const says = own ? said(own) : !line ? "" : dark ? wentLine(dark, acts.all, acts.now, acts.today) : `${name}: ${tapLine(line, acts.all, acts.now, acts.today, here, false, lock !== "open" && !here)}`;
+  const lines = [...fails.filter((f) => f !== own).map(said), says].filter((s) => s || !fails.length), end = lines.length - 1;
+  const back = line ?? (own && own.kind !== "tap" && (own.kind !== "missed" || last?.state === "waiting") ? last : null);
+  const more = acts.all.filter((r) => r !== line && isUnseen(r, acts.now) && (lock === "open" || !acts.shut(r.thing) || acts.went(r))).length + failed.length - fails.length, count = `${more}${more < UNSEEN_MAX - 1 ? "" : "+"} more to see`;
   return (
-    <View style={shown ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }] : null} testID={shown ? "tap-bar" : undefined}>
-      <Say as="quiet" role="status" aria-live="polite" accessibilityLiveRegion="polite" style={shown ? styles.brief : null} testID="tap-bar-line">
-        {!shown ? "" : fail ? FAILED[fail.kind] : dark ? wentLine(dark, acts.all, acts.now, acts.today) : `${name}: ${tapLine(last!, acts.all, acts.now, acts.today, thing, false, lock !== "open" && !thing)}`}
-      </Say>
-      {shown && last && !acts.short(last) && (!fail || (fail.kind !== "tap" && fail.thing.k === last.thing.k)) ? undoOf(acts, last, name, "tap-bar-undo") : null}
-      {shown && !fail ? <Button name="Last taps" label="Your last taps" onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
+    <View style={lines[0] ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }, fails.length > 2 ? styles.many : null] : null} testID={lines[0] ? "tap-bar" : undefined}>
+      {lines.map((s, i) => (
+        <Told key={i} of={i < end || dark ? null : line} as="quiet" style={s ? [styles.brief, i < end ? styles.over : null] : null} testID={!i ? "tap-bar-line" : i < end ? "tap-bar-also" : "tap-bar-kept"}>
+          {s}
+        </Told>
+      ))}
+      {!back ? null : !acts.short(back) ? undoOf(acts, back, name, "tap-bar-undo") : !here && acts.on && canUndo(back, acts.all, acts.now) ? <Say as="quiet" testID="tap-bar-no-undo">{NO_UNDO}</Say> : null}
+      {line || fails.some((f) => more || f.kind !== "tap") ? <Button name={more ? count : "Last taps"} label={`Your last taps${more ? `, ${count}` : ""}`} onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
     </View>
   );
 }

@@ -86,7 +86,7 @@ export const dangerLine = (t: One): string | null => (t.danger && !t.end ? DANGE
 export const backLine = (t: One, today: string) => (!isAside(t, today) ? null : t.back ? `Back ${onDay(t.back, today)}` : "No date yet");
 // Right after his tap: he did his part, and Cain hasn't read it yet.
 const ON_CAIN = "Waiting on Cain";
-const CAIN_HAS = "Cain has it";
+export const CAIN_HAS = "Cain has it";
 // Whose move it is, with what the move is when the record has it.
 export function moveLine(t: One, today: string): string {
   if (t.end) return `${t.end === "done" ? "Done" : "Let go"}${t.ended ? ` ${onDay(t.ended, today)}` : ""}`;
@@ -106,10 +106,19 @@ export const nowStep = (t: One) => (t.cut ? undefined : t.steps?.find((s) => s.s
 // "still" is no one's: the thing is over, or put off.
 export type Turn = "his" | "cain" | "waits" | "still";
 export const turnOf = (t: One, today: string): Turn => (t.end || isAside(t, today) ? "still" : ({ wait: "waits", cain: "cain", me: "his" } as const)[holder(t)]);
-export const turnLine = (t: One, today: string) => ({ his: "Your move", cain: t.told || unwritten(t.next) ? ON_CAIN : CAIN_HAS, waits: `Waiting on ${t.whom ?? "someone else"}`, still: moveLine(t, today) })[turnOf(t, today)];
+export const turnLine = (t: One, today: string, turn = turnOf(t, today)) => ({ his: "Your move", cain: t.told || unwritten(t.next) ? ON_CAIN : CAIN_HAS, waits: `Waiting on ${t.whom ?? "someone else"}`, still: moveLine(t, today) })[turn];
+// Whose the step is that is on. The thing's, but where his move is another than that step and someone else has the step.
+export function stepTurn(t: One, today: string): Turn {
+  const turn = turnOf(t, today), on = nowStep(t);
+  return turn !== "his" || !on?.who || on.who === "me" || saysSame(t.next, on.t) ? turn : on.who === "wait" ? "waits" : "cain";
+}
 export const movedLine = (t: One, today: string) => (t.moved ? `Last moved ${onDay(t.moved, today)}` : null);
-// A day of a step that isn't done and has passed is said as passed, never as one to come.
-export const stepNote = (s: Step, today: string) => [s.on && (s.s !== "done" && s.on < today ? `Was due ${onDay(s.on, today)}` : Cap(onDay(s.on, today))), s.note].filter(Boolean).join(". ") || null;
+// How a step stands, its day and its note. Of the one that is on, its label says how (Turn in components/Track.tsx). A day
+// of a step that isn't done and has passed is said as passed, never as one to come.
+export const stepNote = (s: Step, over: boolean, today: string) => {
+  const day = s.on && onDay(s.on, today);
+  return [s.s === "done" ? ["Done", day].filter(Boolean).join(" ") : over ? "Not done" : s.s === "later" ? "Later" : null, s.s !== "done" && day && (s.on! < today ? `Was due ${day}` : Cap(day)), s.note].filter(Boolean).join(". ") || null;
+};
 // Where it stands in its steps, in words: seen beside the bar, and heard.
 export const placeSay = (t: One, i = (t.steps ?? []).findIndex((s) => s.s === "now")) => (!t.steps ? "Its steps didn't fit" : i < 0 ? "Every step is done" : `Step ${i + 1} of ${t.steps.length}`);
 // What comes next. When it is his, that is what his next step says; the step's own words may be about the whole of it.
@@ -118,7 +127,7 @@ export function nextSay(t: One, today: string): string | null {
   const next = turnOf(t, today) === "his" && t.next && !saysSame(t.next, on) ? t.next : on;
   return next === SHORT ? next : next ? `Next: ${next}` : null;
 }
-const low = (s: string) => s[0].toLowerCase() + s.slice(1);
+const low = (s: string) => s.startsWith("Cain") ? s : s[0].toLowerCase() + s.slice(1);
 // What a screen reader hears for the mark: where it is and whose move, which the eye has from the colour.
 export function stepSay(t: One, today: string, i = (t.steps ?? []).findIndex((s) => s.s === "now")): string {
   const turn = i < 0 ? turnOf(t, today) : stepTurn(t, today);
@@ -129,7 +138,7 @@ export function stepSay(t: One, today: string, i = (t.steps ?? []).findIndex((s)
 }
 const TURNS: readonly Turn[] = ["his", "cain", "waits", "still"];
 // The big ones, those that need him first. Never health, whose name isn't said on this page.
-const isBig = (t: One, today: string) => !t.cut && !!t.steps && t.a !== "health" && isOpen(t) && !isAside(t, today);
+const isBig = (t: One, today: string) => !t.cut && hasTrack(t) && t.a !== "health" && isOpen(t) && !isAside(t, today);
 export const bigOnes = (things: readonly One[], today: string) =>
   things
     .filter((t) => isBig(t, today))

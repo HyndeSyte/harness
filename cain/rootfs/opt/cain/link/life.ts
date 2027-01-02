@@ -17,6 +17,7 @@ import { readNoFollow } from "../feed/side";
 import { isMoment, momentOf } from "../surface/shared/calendar";
 import { unstaleAll } from "../record/marks";
 import { cleanLife, LIFE, LIFE_MORE_MAX, LIFE_V, type Life, type LifeParcel, type Moves, sealLife } from "../surface/shared/life";
+import { cleanLife, fitLife, LIFE, LIFE_MORE_MAX, LIFE_V, type Life, type LifeParcel, sealLife } from "../surface/shared/life";
 import { dayAt, uploadBytes } from "../surface/shared/sealed";
 import { AHEAD_MS, type Page, SealedSender, type SenderDeps } from "./calendar";
 import { MOVES_DIR } from "./moves";
@@ -155,7 +156,7 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       }
       this.over();
       if (less) this.d.tell?.(`The list of his open things on his site is much shorter now: ${things.length} things and ${duties.length} duties, from ${t} and ${d}. ${LIFE_FILE} in the record said so twice running. If that isn't meant, put back what is gone.`);
-      this.leftOut(left, c.odd);
+      this.leftOut(left, c.odd, fitLife(c.list).things.filter((t) => t.slim).length);
       this.text = text; this.days = c.list; this.moved = false;
       void this.send();
     } catch { this.wrong("an error of its own"); }
@@ -257,13 +258,14 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
   private leftOut(left: string[], odd: string[], slim: number): void {
     const few = (l: string[], how: string) => (l.length ? `${l.length} ${how}: ${l.slice(0, 5).join("; ")}${l.length > 5 ? "; and more" : ""}` : "");
     const gone = few(left, "left out"), rows = odd.filter((o) => o.includes("]: row: ")), two = few(odd.filter((o) => !rows.includes(o)), "at odds with its own step");
-    const same = few(rows, "on a row another has"), what = [gone, two, same].filter(Boolean).join(". ");
+    const same = few(rows, "on a row another has"), bare = slim ? `${slim} sent without their steps: the list is too long` : "", what = [gone, two, same, bare].filter(Boolean).join(". ");
     if (what === this.told) return;
     this.told = what;
     if (!what) return;
     this.log(what);
     this.d.tell?.([gone && `His site shows his open things without some parts that ${LIFE_FILE} in the record has wrong (${gone}).`,
       two && `Whose move it is goes by the step that is on, and ${LIFE_FILE} in the record says otherwise on the thing itself (${two}).`,
-      same && `Two things in ${LIFE_FILE} in the record say they are one row of the board, and the first one open stands for it (${same}).`, RIGHT].filter(Boolean).join(" "));
+      same && `Two things in ${LIFE_FILE} in the record say they are one row of the board, and the first one open stands for it (${same}).`,
+      bare && `His site has no room for all of his open things (${bare}). Shorten some, or end those that are over.`, RIGHT].filter(Boolean).join(" "));
   }
 }

@@ -10,7 +10,7 @@ import { toBoard } from "../src/snapshot";
 const mockPush = jest.fn();
 let mockN = "1";
 let mockSpot: string | undefined;
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: mockPush, back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "here" }), useLocalSearchParams: () => ({ n: mockN, spot: mockSpot }), usePathname: () => `/room/${mockN}` }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: mockPush, replace: mockPush, back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "here" }), useLocalSearchParams: () => ({ n: mockN, spot: mockSpot }), usePathname: () => `/room/${mockN}` }));
 const at = new Date(2027, 0, 5, 14, 7);
 let mockNow = at;
 const mockBoard = toBoard(makeFixture(at));

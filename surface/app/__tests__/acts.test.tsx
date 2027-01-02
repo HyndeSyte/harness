@@ -2,9 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useEffect } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Thing } from "../../shared/life";
-import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY } from "../../shared/act";
+import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHOLE, ACT_WHY, type ActOn, actSet } from "../../shared/act";
 import type { Kept } from "../src/act-keep";
-import { afterPick, dayNo, isFresh, named, noLater, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
+import { afterPick, dayNo, FAILED, isFresh, named, noLater, NO_UNDO, NOT_TAKEN, NOT_UNDONE, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
 
 // His taps as he sees them. The screens run on the sample list with the sample App (src/dev/acts.tsx), which opens the
 // same sealed message a real one gets, so a tap here goes the whole way. Against Cain's own code: cain/tests/site-page-acts.
@@ -275,7 +275,7 @@ describe("on the pages", () => {
     expect(screen.getByTestId("step").textContent).toContain(t.next);
     await said("tap-line", "You did that. Cain works out what comes next.");
     expect([screen.queryByTestId("act-step"), screen.queryByTestId("act-back"), screen.queryByTestId("step")]).toEqual([null, null, null]);
-    expect(screen.getByTestId("thing-move").textContent).toBe("With Cain");
+    expect(screen.getByTestId("thing-move").textContent).toBe("Waiting on Cain");
     click("tap-undo");
     await waitFor(() => expect(screen.getByTestId("act-step")).toBeTruthy(), { timeout: 5000 });
   }, 20_000);
@@ -287,7 +287,7 @@ describe("on the pages", () => {
     await ready();
     await act(() => unlock(async () => true));
     click("pick-1");
-    await said("tap-line", /^With Cain\.$/);
+    await said("tap-line", /^Cain has it\.$/);
     expect(screen.getByTestId("decide").textContent).toContain(`You picked: ${t.choice!.opts[1].t}${t.choice!.q}`);
     click("tap-undo");
     await waitFor(() => expect(screen.getByTestId("pick-1")).toBeTruthy(), { timeout: 5000 });
@@ -539,7 +539,7 @@ describe("on the pages", () => {
     mockPath = `/decide/${farm.k}`;
     for (const [thing, says] of [[other, `On something else: ${NOT_UNDONE}`], [farm, ""]] as const) {
       render(wrap(<ActsLine t={farm} />, { ...acts(rec(farm, { state: "applied", heard: Date.now() })), fail: [{ kind: "undo", thing }] }));
-      expect([thing.k, screen.getByTestId("tap-bar-line").textContent, screen.getByTestId("tap-line").textContent]).toEqual([thing.k, says, says ? "Done." : NOT_UNDONE]);
+      expect([thing.k, screen.getByTestId("tap-bar-line").textContent, screen.getByTestId("tap-line").textContent]).toEqual([thing.k, says, says ? "Done. It is yours to do now." : NOT_UNDONE]);
       cleanup();
     }
   });
@@ -563,15 +563,15 @@ describe("on the pages", () => {
       cleanup();
       return line;
     });
-    expect(says).toEqual(["With Cain.", ACT_TRYING, "Not done. That choice isn't there any more."]);
-    // On its own sheet the thing says it is with Cain, so the line doesn't say it again. With someone else's, or one set aside, it does.
+    expect(says).toEqual(["Cain has it.", ACT_TRYING, "Not done. That choice isn't there any more."]);
+    // On its own sheet the thing says it is with Cain, so the line doesn't say it again. With someone else's, or one set aside, it says where the thing is.
     const own = ([{}, { who: "wait" }, { when: "parked", by: undefined }] as const).map((is) => {
       render(wrap(<ThingActs t={{ ...t, ...is }} today={TODAY} />, acts(by({ at: Date.now(), heard: Date.now() }))));
       const line = screen.getByTestId("tap-line").textContent;
       cleanup();
       return line;
     });
-    expect(own).toEqual(["You picked: Steel.", "You picked: Steel. With Cain.", "You picked: Steel. With Cain."]);
+    expect(own).toEqual(["You picked: Steel.", "You picked: Steel. It waits on someone else.", "You picked: Steel. It is set aside, with no day to come back."]);
   });
   test("a button is another one once its words are, on a sheet and in a row: a finger on it does nothing to the new one", () => {
     const row = (last: boolean) => <span>{`${last}`}</span>;
@@ -666,8 +666,8 @@ describe("on the pages", () => {
     // Shut on the one he tapped last: nothing says there is one.
     for (const b of [health, held]) expect(at(farm, b)).toMatchObject({ says: no, kept: undefined, undo: undefined });
     await open();
-    // Lock open: one held back is named on its own page only, so two of a kind would read alike here.
-    for (const [a, whose] of [[health, health.t], [held, "On something else"]] as const) expect(at(a, shed)).toMatchObject({ says: `${whose}: ${no}`, ...beside });
+    // Lock open: one held back, as all of Health is, is named on its own page only, so two of a kind would read alike here.
+    for (const [a, whose] of [[health, "On something else"], [held, "On something else"]] as const) expect(at(a, shed)).toMatchObject({ says: `${whose}: ${no}`, ...beside });
   });
   test("with the failure said on its thing's own page, the bar there is the last tap's alone", () => {
     const shed = life.things.find((t) => t.shows === "all" && t.a !== "health" && t.k !== farm.k)!;
@@ -684,7 +684,7 @@ describe("on the pages", () => {
       render(wrap(page, { ...acts(no), drew }));
       act(() => void jest.advanceTimersByTime(600));
       jest.useRealTimers();
-      expect([screen.getByTestId(at).textContent, drew.mock.calls]).toEqual([expect.stringContaining("Not done. It is off the list."), [[no.id]]]);
+      expect([screen.getByTestId(at).textContent, drew.mock.calls]).toEqual([expect.stringContaining("Not done."), [[no.id]]]);
       cleanup();
     }
   });
@@ -818,7 +818,7 @@ describe("on the pages", () => {
       cleanup();
       return says;
     };
-    const told = ["Not done. It changed since. Open the lock to see it.", "Last taps", 0];
+    const told = ["Not done. Open the lock to see it.", "Last taps", 0];
     expect(bar("/load").slice(1)).toEqual(["1 more to see", 0]);
     expect([bar("/taps"), bar("/load", at + 3 * 60_000)]).toEqual([told, told]);
     // Never whole here: nothing says it is there.
@@ -880,7 +880,7 @@ describe("on the pages", () => {
           expect([given(), screen.queryByTestId("tap-bar")]).toEqual(["", null]);
           continue;
         }
-        expect([lock, screen.getByTestId("tap-bar-line").textContent, given().match(/zebra/i)]).toEqual([lock, `${name}: ${lock === "shut" ? "Your tap went in." : "Done."}`, null]); // shut, and no longer on the list: what it was isn't said
+        expect([lock, screen.getByTestId("tap-bar-line").textContent, given().match(/zebra/i)]).toEqual([lock, `${name}: Done. It is yours to do now.`, null]); // shut too: it is on the list, and whole
         expect(screen.queryByTestId("tap-bar-undo")?.getAttribute("aria-label")).toBe(shows === "all" ? `Undo: ${name}` : undefined);
       }
       act(shut);

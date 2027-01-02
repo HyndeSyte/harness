@@ -251,7 +251,11 @@ export function useActsLive(args: ActArgs): Acts {
     const thing = body?.things.find((t) => t.k === k);
     return !body || !thing || isOlder(thing, all, body);
   }, [all, body]);
-  const short = useCallback((r: Kept) => isShort(body?.things.find((t) => t.k === r.thing.k) ?? r.thing, all, body, lockNow() === "open" ? "open" : "shut"), [all, body]);
+  // `undo` would refuse it, by this same rule, or it is here, and its own page has the Undo.
+  const short = useCallback((r: Kept) => {
+    const t = body?.things.find((x) => x.k === r.thing.k);
+    return !whole(t ?? r.thing, all, body) || (!!t && isShort(t, all, body, lockNow() === "open" ? "open" : "shut"));
+  }, [all, body]);
   const shut = useCallback((was: Thing) => {
     const t = body?.things.find((x) => x.k === was.k) ?? was;
     return isLocked(was.a) || isLocked(t.a) || isBlind(hidden(was)) || isShort(t, all, body);

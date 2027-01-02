@@ -301,8 +301,8 @@ export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end"> & { mine?
   return mine != null ? "me" : "cain"; // his part is the only move written
 }
 const without = (t: unknown, gone: keyof Thing): unknown => pick(t, THING_FIELDS.filter((f) => f !== gone));
-/** A thing with less of its track, as a page may have it: without the notes (fitLife), and without the track, which an older page doesn't know. */
-export const lighter = ({ steps, ...rest }: Thing): Thing[] => (steps ? [{ ...rest, steps: steps.map(({ note: _, ...s }) => s) }, rest] : []);
+/** A thing with less of its track, as a page may have it: without the notes, without the track but told so (both fitLife), and without it, as an older page knows none. */
+export const lighter = ({ steps, ...rest }: Thing): Thing[] => (steps ? [{ ...rest, steps: steps.map(({ note: _, ...s }) => s) }, { ...rest, slim: true }, rest] : []);
 // A thing with only the places that are sound, and which weren't. Of more than three none is better than another, so all go.
 function plainWhere(t: unknown): [unknown, string | null] {
   if (!has(t, "where") || t.where === undefined || WHERE[0](t.where)) return [t, null];

@@ -2058,7 +2058,8 @@ its own. What always holds:
   unfinished.
 - A list too long leaves the least pressing home (`fitLife`), in this order: his oldest workouts, his tracks' notes, what has
   ended, whole tracks, then the rest. Of his things that is what has ended first, then put away, then the farthest off, and
-  those left out are counted. Before any of it goes, his money is left out whole.
+  those left out are counted. Before any of it goes, his money is left out whole. Home's log and Cain are told how many tracks
+  stayed home.
 - Text may hold money and days. A link, an email address or a hidden character is refused. A street address isn't
   something a check can tell from other words, so whoever writes a thing leaves it out.
 - `shows` is the writer's mark for what may be seen while the page is locked: `all` says no amount of money is anywhere in

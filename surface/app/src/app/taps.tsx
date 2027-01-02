@@ -48,8 +48,9 @@ export default function Taps() {
           return (
             <View key={r.id} style={[styles.row, { borderColor: look.line, borderBottomWidth: i === list.length - 1 ? 0 : 1 }]} role="group" aria-label={name} testID={`tap-${i}`}>
               <View style={styles.words}>
-                <Say as="ask">{name}</Say>
-                <Say role="status" aria-live="polite">{tapLine(r, acts.all, acts.now, today, thing, false, lock !== "open" && !thing)}</Say>
+                <Told of={r} name={name}>
+                  {tapLine(r, acts.all, acts.now, today, thing, false, lock !== "open" && !thing)}
+                </Told>
                 <Say as="quiet" color={look.mute}>
                   {`Tapped ${when(r.at)}`}
                 </Say>
