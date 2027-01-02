@@ -21,7 +21,7 @@ import { cleanLife, LIFE_V, type Life } from "../surface/shared/life.ts";
 import { dayAt } from "../surface/shared/sealed.ts";
 import { closeRow, headOf, inDone, openAnyCase, putBack, shortDate, type Commitments, type Holds, type Outcome } from "./core.ts";
 import { sameWords, SHOWS_OF, stamped, unstale } from "./marks.ts";
-import { laterRows, type readLife, thingHash, type ThingOp } from "./things.ts";
+import { laterRows, type readLife, siteFault, thingHash, type ThingOp } from "./things.ts";
 
 export const SITE = "site";
 export const SITE_ID = /^site-/i;                       // its request ids
@@ -77,6 +77,10 @@ export function siteChange(o: SiteOp, list: List, tapped: Tapped | undefined, at
   const shown = asShown(t, list.tz, at), r = shown && actSet(shown, o, dayAt(list.tz)!(at.toISOString()));
   return !r ? { rejected: `thing ${id}: his site can't show it as it is` } : "no" in r ? { rejected: `thing ${id}: ${ACT_WHY[r.no]}` } : op(r.set);
 }
+
+// What of a thing his site could show before his tap and can't after it. What was unsound before is none of the tap's doing.
+export const brokeBy = (was: Fields, now: Fields, tz: string, at: Date): string | null =>
+  siteFault(tz, [was], [], at) ? null : siteFault(tz, [now], [], at)?.replace(/^things\[0\]: /, "") ?? null;
 
 // What the record keeps of a tap. It may have changed nothing: none of the choices, or the day it had.
 export function tappedOf(was: Fields, now: Fields, row?: RowWas): Tapped {

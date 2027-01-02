@@ -159,16 +159,25 @@ const CHOICE = {
   lacks: [(v) => Array.isArray(v) && v.length <= 3 && v.every(line(120)[0]), "not at most 3 plain lines"],
 } satisfies Record<keyof Choice, Rule>;
 const STEP = { t: line(40), s: among(STEP_STATES), who: among(WHO), on: DAY, note: line(60) } satisfies Record<keyof Step, Rule>;
-// An address his step opens: https and a plain host, lower case. None with a name or a port in it, nor one spelled to look
-// like another (xn--), nor a sign that is money's or an address's ($, @). Kept out too, as what he reads on it is its host:
-// - one with a mail address in it, encoded: that is a name, and the other side would read it;
+// An address his step opens: https and a plain host, with no name or port in it, nor one spelled to look like another (xn--).
+// Kept out on purpose too, as what he reads on it is its host, and read with what is encoded in it undone:
+// - one with a mail address in it: that is a name, and the other side would read it;
 // - one that carries another address, or is a short link: it opens somewhere else than it says;
 // - a host of a network at home: it opens nowhere else, and names what stands there.
-const LINK = /^https:\/\/(?!.*xn--)(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}(?:[/?#][\w./?#!&()*+,;=:%~-]*)?$/;
+const LINK = /^https:\/\/([^/?#]+)((?:[/?#][\w./?#!&()*+,;=:%~@$'-]*)?)$/;
+const HOST = /^(?=.{1,253}$)(?:(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+const NO_HOST = /^(?:www\.)?(?:bit\.ly|t\.co|tinyurl\.com|goo\.gl|lnkd\.in)$|\.(?:local|localhost|internal|intranet|lan|home|arpa)$/i;
+const CARRIES = /[^\s/?#&=:@]@(?:[\w-]+\.)+[a-z]{2,}|https?:|\/\/|=www\./i;
+// What is encoded more than once is undone as often.
+const plainly = (s: string): string => { const t = s.replace(/%([0-7][\da-f])/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16))); return t === s ? s : plainly(t); };
 const NO_LINK = /%(?:25)*40|.https?(?::|%(?:25)*3a)|[^:]\/\/|%(?:25)*2f%(?:25)*2f|=www\.|^https:\/\/(?:(?:www\.)?(?:bit\.ly|t\.co|tinyurl\.com|goo\.gl|lnkd\.in)|[^/?#]+\.(?:local|localhost|internal|intranet|lan|home|arpa))(?:[/?#]|$)/i;
-export const isLink = (s: unknown): s is string => typeof s === "string" && s.length <= 300 && LINK.test(s) && !NO_LINK.test(s);
-const PLACE = line(60)[0];
-const WHERE: Rule = [(v) => Array.isArray(v) && v.length >= 1 && v.length <= 3 && v.every((x) => isLink(x) || PLACE(x)), "not one to three https addresses or plain lines"];
+export const isLink = (s: unknown): s is string => {
+  const [, host, path] = (typeof s === "string" && s.length <= 300 && LINK.exec(s)) || [];
+  return host !== undefined && HOST.test(host) && !NO_HOST.test(host) && !CARRIES.test(plainly(path!));
+};
+// Plain words are never the start of an address: one that isn't taken would stand there as words he can't open.
+const isPlace = (x: unknown) => isLink(x) || (line(60)[0](x) && !/^https?:/i.test(read(x as string)));
+const WHERE: Rule = [(v) => Array.isArray(v) && v.length >= 1 && v.length <= 3 && v.every(isPlace), "not one to three https addresses or plain lines"];
 const THING = {
   k: [(v) => typeof v === "string" && /^[A-Za-z0-9_-]{22}$/.test(v), "not a key minted at home"],
   t: line(28), a: among(AREAS), who: among(WHO), whom: line(60), when: among(WHEN),
@@ -260,14 +269,10 @@ const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/\p{P}/gu, (c
 /** Whether two lines say the same, word for word: only case, and punctuation that is no part of a number, may differ. Two with no word don't. */
 export const saysSame = (a: string | undefined, b: string | undefined): boolean => bare(a) !== "" && bare(a) === bare(b);
 const stepOn = (t: Pick<Thing, "steps" | "end">) => (t.end == null && Array.isArray(t.steps) ? t.steps.find((s) => s?.s === "now") : undefined);
-// A next step that is one of those already done, and none still to do, is an old one, and says nothing of whose move it is.
-function oldNext(t: Pick<Thing, "next" | "steps" | "end">): boolean {
-  const same = t.end == null && Array.isArray(t.steps) ? t.steps.filter((s) => saysSame(t.next ?? undefined, s?.t)) : [];
-  return same.length > 0 && same.every((s) => s.s === "done");
-}
-/** Whose move a thing is: the first of these that answers. A field left out and one that is null are the same. */
+/** Whose move a thing is: the first of these that answers. A field left out and one that is null are the same. What is written as
+ *  next is next, also in the words of a step that is done: it may be to do again, and only who writes the list knows. */
 export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end"> & { mine?: string }): Thing["who"] {
-  const on = stepOn(t), next = oldNext(t) ? undefined : t.next, move = next ?? on?.t, { mine } = t;
+  const on = stepOn(t), { next, mine } = t, move = next ?? on?.t;
   if (t.end != null) return t.who; // it has ended: whose it was
   if (on?.who && (next == null || saysSame(next, on.t))) return on.who; // the step on names him, and no other is next
   if (t.who !== "cain") return t.who; // said to be his, or to wait on somebody
@@ -277,7 +282,12 @@ export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end"> & { mine?
 const without = (t: unknown, gone: keyof Thing): unknown => pick(t, THING_FIELDS.filter((f) => f !== gone));
 /** A thing with less of its track, as a page may have it: without the notes (fitLife), and without the track, which an older page doesn't know. */
 export const lighter = ({ steps, ...rest }: Thing): Thing[] => (steps ? [{ ...rest, steps: steps.map(({ note: _, ...s }) => s) }, rest] : []);
-const whereProblem = (t: unknown) => (has(t, "where") && t.where !== undefined && !WHERE[0](t.where) ? `where: ${WHERE[1]}` : null);
+// A thing with only the places that are sound, and which weren't. Of more than three none is better than another, so all go.
+function plainWhere(t: unknown): [unknown, string | null] {
+  if (!has(t, "where") || t.where === undefined || WHERE[0](t.where)) return [t, null];
+  const all = Array.isArray(t.where) ? t.where : [], where = all.filter(isPlace);
+  return WHERE[0](where) ? [{ ...t, where }, all.flatMap((x, i) => (isPlace(x) ? [] : [`where[${i}]: no https address it takes, nor a plain line`])).join("; ")] : [without(t, "where"), `where: ${WHERE[1]}`];
+}
 /** The earliest day that binds a thing: its last day when the record is sure of it, or the last safe day of a choice still open
  *  in it, whichever is first. A guess never binds. What may be put off, to which day, and what every page sorts and says by
  *  ask here, so a day he is told is one that holds. `safe`: a page that holds the choice back has its day alone. */
@@ -387,10 +397,8 @@ function neatThing(v: unknown): unknown {
 // is counted in `more`. `left` says which and why, by place and field, for the sender's log. Nothing is ever cut short: half
 // a sum or half a sentence would say something the record doesn't.
 // A thing whose step says another has the move than it does goes with the step's word (whoOf), so no screen has two of them,
-// and `odd` names it for whoever writes the list. That is no fault: nothing is left out for it. So does a next step that is
-// one already done, which counts as none. Of things that claim one row of the board the first one open has it, the others
-// go without, and `odd` names those too. One in its own words is no step of the
-// track: the thing says whose that is.
+// and `odd` names it for whoever writes the list. That is no fault: nothing is left out for it. Of things
+// that claim one row of the board the first one open has it, the others go without, and `odd` names those too.
 // Where the move is his and no next step is written, the step that is on is it: without one he could only end the whole.
 export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] } {
   const left: string[] = [], odd: string[] = [];
@@ -406,15 +414,14 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
   const keys = new Set<string>();
   const things: Thing[] = [], at: number[] = [];
   for (const [i, raw] of d.things.entries()) {
-    const [neatly, opts] = plainOpts(neatThing(raw)), lost = whereProblem(neatly), whole = lost ? without(neatly, "where") : neatly, track = isPlainObject(whole) ? stepsProblem(whole.steps, last) : null;
+    const [neatly, opts] = plainOpts(neatThing(raw)), [whole, lost] = plainWhere(neatly), track = isPlainObject(whole) ? stepsProblem(whole.steps, last) : null;
     const [t, mark] = unmark((track ? without(whole, "steps") : whole) as Thing, THING.shows);
     const p = thingProblem(t, last) ?? (keys.has(t.k) ? "k: a key twice" : null);
     if (p) { left.push(`things[${i}]: ${p}`); continue; }
     for (const why of [opts, lost, track, mark]) if (why) left.push(`things[${i}]: ${why}`);
     keys.add(t.k);
-    const who = whoOf(t), old = oldNext(t), next = old || t.next === undefined ? (who === "me" ? stepOn(t)?.t : undefined) : t.next;
-    const says = [who !== t.who && `who: ${t.who}, and its next step says ${who}`, old && "next: a step already done"].filter(Boolean);
-    if (says.length) odd.push(`things[${i}]: ${says.join(", ")}`);
+    const who = whoOf(t), next = t.next ?? (who === "me" ? stepOn(t)?.t : undefined);
+    if (who !== t.who) odd.push(`things[${i}]: who: ${t.who}, and its next step says ${who}`);
     const { whom, next: _, ...rest } = t;
     things.push(who === t.who && next === t.next ? t : { ...rest, who, ...(next !== undefined && { next }), ...(who === t.who && whom !== undefined && { whom }) });
     at.push(i);
@@ -476,7 +483,7 @@ const newer = (o: unknown) => isPlainObject(o) && GROW.some(([f, list]) => typeo
 function readable(d: unknown): unknown {
   if (!isPlainObject(d) || !Array.isArray(d.things) || !Array.isArray(d.duties)) return d;
   const day = isMoment(d.made) ? dayAt(d.tz) : null, last = day?.(d.made as string);
-  const things = d.things.filter((t) => !newer(t)).map((t) => (last && has(t, "steps") && stepsProblem(t.steps, last) ? without(t, "steps") : t)).map((t) => plainOpts(whereProblem(t) ? without(t, "where") : t)[0]), duties = d.duties.filter((t) => !newer(t));
+  const things = d.things.filter((t) => !newer(t)).map((t) => (last && has(t, "steps") && stepsProblem(t.steps, last) ? without(t, "steps") : t)).map((t) => plainOpts(plainWhere(t)[0])[0]), duties = d.duties.filter((t) => !newer(t));
   return { ...d, things, duties, more: addMore(d.more as number, d.things.length - things.length + d.duties.length - duties.length) };
 }
 // Each opened thing, as home sent it: beside the list and never in it, so nothing here is shown or sealed.

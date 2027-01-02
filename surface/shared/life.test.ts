@@ -127,24 +127,14 @@ describe("his things", () => {
       expect(cleanLife(put("zebra", { who: "me" })).odd).toEqual([]);
       expect(lifeProblem(cleanLife(put(on("me"), { who: "wait", whom: "the maker", next: "Pick one" })).list)).toBeNull();
     });
-    test("a next step that is one already done counts as none, and is named, whoever has the one that is on", () => {
+    test("what is written as next is next, also in the words of a step that is done: nothing of it is dropped or named, and the move stays", () => {
       const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
-      const got = (step: Step["who"], over: object, next = "ask two builders.") => { const { list, left, odd } = cleanLife(put(on(step), { next, ...over })), t = list.things[0]!; expect([left, lifeProblem(list), cleanLife(list)]).toEqual([[], null, { list, left: [], odd: [] }]); return [t.who, t.whom, t.next, odd]; };
-      const old = "next: a step already done";
-      expect(got("wait", { who: "me" })).toEqual(["wait", undefined, undefined, [`things[0]: who: me, and its next step says wait, ${old}`]]);
-      expect(got("me", { who: "cain" })).toEqual(["me", undefined, "Pick one", [`things[0]: who: cain, and its next step says me, ${old}`]]);
-      for (const step of ["me", undefined] as const) expect(got(step, { who: "me" })).toEqual(["me", undefined, "Pick one", [`things[0]: ${old}`]]);
-      expect(got("wait", { who: "wait", whom: "the maker" })).toEqual(["wait", "the maker", undefined, [`things[0]: ${old}`]]);
-      for (const next of ["They build it", "Ask two builders again"]) expect(got("wait", { who: "me" }, next)).toEqual(["me", undefined, next, []]);   // another one, still to do
-      expect(whoOf({ who: "me", next: "Ask two builders", steps: on("wait") })).toBe("wait");
-      const ends = on("wait").slice(0, 2);
-      expect(whoOf({ who: "me", next: "Ask two builders", steps: ends })).toBe("me");
-      const all = track().map(({ on: _, ...s }) => ({ ...s, s: "done" as const })), last = (next: string, steps: unknown = all) => { const { list, left, odd } = cleanLife(put(steps, { who: "me", next })); expect(left).toEqual([]); return [list.things[0]!.who, list.things[0]!.next, odd]; };
-      expect(last("ask two builders.")).toEqual(["me", undefined, [`things[0]: ${old}`]]);   // every step done
-      expect(last("End it with them")).toEqual(["me", "End it with them", []]);
-      const twice = [...on("wait"), { t: "Ask two builders", s: "later" as const }];   // once more, and that time is still to come
-      expect(last("ask two builders.", twice)).toEqual(["me", "ask two builders.", []]);
-      expect(whoOf({ who: "me", next: "Ask two builders", steps: twice })).toBe("me");
+      const done = track().map(({ on: _, ...s }) => ({ ...s, s: "done" as const })), twice = [...on("wait"), { t: "Ask two builders", s: "later" as const }];
+      for (const steps of [on("me"), on("cain"), on("wait"), on(), done, twice]) for (const over of [{ who: "me" }, { who: "cain" }, { who: "wait", whom: "the maker" }] as const) for (const next of ["Ask two builders", "ask two builders.", "They build it"]) {
+        const was = put(steps, { ...over, next }), { list, left, odd } = cleanLife(was);
+        expect([list.things[0]!.who, list.things[0]!.whom, list.things[0]!.next, left, odd, lifeProblem(was)]).toEqual([over.who, "whom" in over ? over.whom : undefined, next, [], [], null]);
+        expect(whoOf({ ...over, next, steps })).toBe(over.who);
+      }
     });
     test("Cain's own whose only move written is his part in it is his, and one whose step that is on is another is Cain's", () => {
       const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
@@ -153,14 +143,14 @@ describe("his things", () => {
     });
     test("two lines are the same only word for word, and a number in them is never read as another", () => {
       for (const [a, b] of [["Pick one", " pick  ONE. "], ["Don't wait", "Don\u2019t wait!"], ["Pay 1.5 tons", "pay 1.5 tons."]] as const) expect(saysSame(a, b)).toBe(true);
-      for (const [a, b] of [["Pay 1.5 tons", "Pay 15 tons"], ["Set it to -5", "Set it to 5"], ["Take 5%", "Take 5"], ["", "."], [undefined, undefined], ["Pick one", "Pick"]] as const) expect(saysSame(a, b)).toBe(false);
+      for (const [a, b] of [["Pay 1.5 tons", "Pay 15 tons"], ["Set it to -5", "Set it to 5"], ["Take 5%", "Take 5"], ["Take .5 mg", "Take 5 mg"], ["", "."], [undefined, undefined], ["Pick one", "Pick"]] as const) expect(saysSame(a, b)).toBe(false);
     });
     // Every thing there can be by the fields that say whose move it is, each present, left out and null. The answer is reckoned
-    // a second way, from who is named where, so a slip in the one isn't in the other. "Look" is the step already done.
+    // a second way, from who is named where, so a slip in the one isn't in the other. "Look" is a step already done.
     test("whose move it is, over every thing there can be", () => {
       const WORDS = ["Ring them", "Pick one"], put = (f: string, v: unknown) => (v === undefined ? {} : { [f]: v });
       const reckoned = (who: string, end: unknown, on: { who?: string | null; t: string } | null, next: unknown, mine: unknown) => {
-        const live = end === "done" ? null : on, written = [live && next === "Look" ? null : next, live?.t].find((w) => typeof w === "string");
+        const live = end === "done" ? null : on, written = [next, live?.t].find((w) => typeof w === "string");
         const named = live?.who && written === live.t ? live.who : who;
         const only = end !== "done" && who === "cain" && typeof mine === "string" && (written === undefined || written === mine);
         return named === who && !(live?.who && written === live.t) && only ? "me" : named;
@@ -524,9 +514,10 @@ describe("his workouts, beside the list", () => {
 
 describe("where he finds what his step needs", () => {
   const put = (where: unknown): Life => ({ v: 1, made: "2026-11-11T15:00:00Z", tz: "America/New_York", things: [{ k: "A".repeat(22), t: "Order the feed", a: "farm", who: "me", when: "now", where } as Thing], duties: [], more: 0 });
-  const GOOD = ["https://shop.example", "https://a.shop.example/cart?a=1&b=2#top", "https://mail.example/mail/u/0/#drafts", "https://wiki.example/wiki/Help:Home?at=10:30", "https://t.co.example/a"];
-  const BAD = ["http://shop.example", "javascript:alert(1)", "https://me@shop.example", "https://shop.example:8080/", "https://SHOP.example", "https://xn--shp-example.example/", "https://10.0.0.1/", "https://shop", "https://shop.example/a b", "https://shop.example/$40", "https://shop.example/\"x", `https://shop.example/${"a".repeat(300)}`,
-    "https://shop.example/?who=me%40mail.example", "https://shop.example/?who=me%2540mail.example", // a mail address in it
+  const GOOD = ["https://shop.example", "https://a.shop.example/cart?a=1&b=2#top", "https://mail.example/mail/u/0/#drafts", "https://wiki.example/wiki/Help:Home?at=10:30", "https://t.co.example/a",
+    "https://SHOP.example/A", "https://maps.example/@40.1,-73.2,15z", "https://video.example/@zebra", "https://code.example/zebra@18.2.0/index.js", "https://shop.example/$40?who='me'", "https://shop.example/xn--a", "https://a-b.shop.example", `https://${"a".repeat(63)}.example`, `https://${"a.".repeat(123)}example`];
+  const BAD = ["http://shop.example", "javascript:alert(1)", "https://me@shop.example", "https://shop.example:8080/", "https://xn--shp-example.example/", "https://a.XN--shp.example/", "https://a.xn--shp", "https://-a.example", "https://a-.example", "https://a..example", `https://${"a".repeat(64)}.example`, `https://${"a.".repeat(124)}example`, "https://10.0.0.1/", "https://shop", "https://shop.example/a b", "https://shop.example/\"x", `https://shop.example/${"a".repeat(300)}`,
+    "https://shop.example/?who=me%40mail.example", "https://shop.example/?who=me%2540mail.example", "https://shop.example/u/me@mail.example", "https://shop.example/?who=m%65%40mail%2Eexample", // a mail address in it
     "https://go.example/?u=https://other.example", "https://go.example/?u=https%3A%2F%2Fother.example", "https://go.example/?u=//other.example", "https://go.example/?u=%2f%2fother.example", "https://go.example/?u=www.other.example", "https://bit.ly/abc", "https://t.co", // opens somewhere else
     "https://printer.local/", "https://box.home.arpa/a", "https://nas.lan"]; // on a network at home
   test("an https address with a plain host is one, and nothing else is", () => {
@@ -539,13 +530,17 @@ describe("where he finds what his step needs", () => {
     expect("where" in cleanLife(put([])).list.things[0]!).toBe(false);
   });
   test("an unsound one goes alone, at home and on a page whose home sent it: the thing stays, and a tap signs it as it came", () => {
-    for (const w of [...BAD.map((s) => [GOOD[0], s]), "in the shed", [...GOOD, "a"], [7], ["a".repeat(61)]]) {
+    const gone = (w: unknown, kept: string[] | undefined, says: RegExp) => {
       const { list, left } = cleanLife(put(w));
-      expect([list.things.length, list.things[0]!.where, list.more, left]).toEqual([1, undefined, 0, [expect.stringMatching(/^things\[0\]: where: /)]]);
+      expect([list.things.length, list.things[0]!.where, list.more, left, lifeProblem(list)]).toEqual([1, kept, 0, [expect.stringMatching(says)], null]);
       expect(LIFE.problem(put(w))).toBeNull();
       const got = LIFE.known(put(w)).things[0]!;
-      expect([got.t, got.where, asItCame(got).where]).toEqual(["Order the feed", undefined, w]);
-    }
+      expect([got.t, got.where, asItCame(got).where]).toEqual(["Order the feed", kept, w]);
+    };
+    // The sound ones stay, in their order, and each that isn't is named.
+    for (const s of BAD) gone([GOOD[0], s, "in the shed"], [GOOD[0]!, "in the shed"], /^things\[0\]: where\[1\]: /);
+    gone(["https:1", "https: in the shed", 7, GOOD[1]], [GOOD[1]!], /where\[0\].*where\[1\].*where\[2\]/);
+    for (const w of [...BAD.map((s) => [s]), "in the shed", GOOD.slice(0, 4), [7], ["a".repeat(61)]]) gone(w, undefined, /^things\[0\]: where: /);
   });
   test("so does an option's day or whose it is: the option stays with all else it says", () => {
     const choice = { q: "Which?", opts: [{ t: "Red", day: "2026-12-01", who: "cain", good: "Lasts" }, { t: "Blue", day: true, who: "me" }] };

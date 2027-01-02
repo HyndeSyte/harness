@@ -146,7 +146,7 @@ const MADE: Row[] = [
   ["both", "Monday", "Monday Sunday", "me", { by: "2027-01-11", ...pick("2027-01-03"), when: "later", back: "2027-01-20" }],
   ["guessed", "January 12", "January 12", "me", { by: "2027-01-12", guess: true }],
   ["stepped", "Sunday", "Sunday", "me", { who: "cain", by: "2027-01-10", steps: [{ t: "Dig", s: "now", who: "me" }, { t: "Fill", s: "later" }, { t: "Rake", s: "later" }] }],
-  ["old", "", "", "me", { who: "cain", next: "Dig", mine: "Fill", steps: [{ t: "Dig", s: "done" }, { t: "Rake", s: "done" }, { t: "Fill", s: "done" }] }],
+  ["old", "", "", "cain", { who: "cain", next: "Dig", mine: "Fill", steps: [{ t: "Dig", s: "done" }, { t: "Rake", s: "done" }, { t: "Fill", s: "done" }] }],
   ["cains", "Thursday", "Thursday", "cain", { who: "cain", by: "2027-01-07" }],
   ["asks", "January 15", "January 15", "cain", { who: "cain", ...pick("2027-01-15") }],
   ["hurts", "tomorrow", "tomorrow", "cain", { who: "cain", danger: true, by: "2027-01-06" }],
@@ -186,9 +186,9 @@ test.each(["shut", "open"] as const)("one list, seven pages, %s: each gives the 
   expect(odd).toEqual([]);
   // How many need him: one number, in one place on each page that says it, and Cain's corner shows or counts every one of them.
   const need = (["Today", "Load", "Needs you", "Cain"] as const).map((p) => number(pages[p].seen.map((s) => /^(\w+) things? needs? you$/.exec(s)?.[1]).find(Boolean)));
-  expect(need).toEqual([10, 10, 10, 10]); // seven at home, money, Health, and a question of Cain's
+  expect(need).toEqual([9, 9, 9, 9]); // six at home, money, Health, and a question of Cain's
   const rest = Number(heard("Cain").map((s) => /^(\d+) more that needs? you$/.exec(s)?.[1]).find(Boolean));
-  expect(rest + heard("Cain").filter((s) => /^(Something private needs|Money needs|Heron (his|chosen|late|both|guessed|stepped|old)\b|Needs you: |Open in Discord$)/.test(s)).length).toBe(10);
+  expect(rest + heard("Cain").filter((s) => /^(Something private needs|Money needs|Heron (his|chosen|late|both|guessed|stepped)\b|Needs you: |Open in Discord$)/.test(s)).length).toBe(9);
   // How many at home are his.
   const mine = MADE.filter(([, , , who]) => who === "me").map(([k]) => k);
   const shown = (p: keyof typeof pages) => mine.filter((k) => of(p, k).length).length;
@@ -197,7 +197,7 @@ test.each(["shut", "open"] as const)("one list, seven pages, %s: each gives the 
     Load: number(heard("Load").map((s) => /^Home\. (\w+) yours/.exec(s)?.[1]).find(Boolean)),
     Home: number(pages.Home.seen.map((s) => /^Home: (\w+) things are yours$/.exec(s)?.[1]).find(Boolean)),
     House: shown("House") + number(heard("House").map((s) => /^All of home, (\w+) more of yours/.exec(s)?.[1]).find(Boolean)),
-  }).toEqual({ Today: 7, "Needs you": 7, Load: 7, Home: 7, House: 7 });
+  }).toEqual({ Today: 6, "Needs you": 6, Load: 6, Home: 6, House: 6 });
   // Health is one row while it is shut, with no day, no name and no number; and money keeps its name.
   if (how === "shut") {
     const lines = Object.entries(pages).flatMap(([p, { seen, heard: h }]) => [...new Set([...seen, ...h])].filter((s) => /health|private|pill|bill|about money/i.test(s)).map((s) => `${p}: ${s}`)).sort();
