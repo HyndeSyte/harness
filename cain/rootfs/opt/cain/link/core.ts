@@ -4787,7 +4787,8 @@ export class Link {
     let out: SiteVerdict;
     try { out = await go(); }
     catch (e) {
-      if (!it.site.began) throw e;
+      // A save that failed half way can have kept the press all the same: what the record reads back as decides.
+      if (!it.site.began && this.d.load().messages[a.card]?.outcome !== "answered") throw e;
       this.log(`an answer from his site hit an error after it was pressed: ${reason(e)}`);
       out = it.site.went ? { state: "applied", why: null } : { state: "refused", why: null, pending: true };
     }
