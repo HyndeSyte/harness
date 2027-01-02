@@ -305,7 +305,7 @@ def test_taps_that_cant_be_read_at_the_start_hold_once_they_can_be_and_are_done_
     tap.ended_right("read later")
 
 
-WRITES = ("_replay_taps", "_take_handovers", "_recheck_taps", "_work", "_finish_handovers", "_finish_undos")
+WRITES = ("_replay_taps", "_take_handovers", "_recheck_taps", "_work", "_finish_handovers")
 
 
 @pytest.mark.parametrize("devices", [True, False])

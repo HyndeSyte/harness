@@ -1400,6 +1400,34 @@ def test_his_apply_before_the_app_read_its_own_lost_answer_asks_again_too(g, mon
     assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
 
 
+@pytest.mark.parametrize("turns", [1, 3])
+@pytest.mark.parametrize("his", [False, True])
+def test_while_google_cant_say_whose_change_it_was_he_is_told_nothing_and_it_is_looked_at_again(g, monkeypatch, his, turns):
+    """Three answers: the App's own, his, or none yet. None yet is never "Nothing moved": the next look says which."""
+    def lost(uid):
+        if his:
+            g.google.hand_edit(uid, description="bring the key")
+        raise OSError("the App stopped")
+    key, uid = _card_then_an_address(g, monkeypatch, then=lost, free=True)
+    told = len(g.bot.sent)
+    with monkeypatch.context() as mp:                                   # no look at that one event is answered
+        mp.setattr(g.client, "look", lambda *a: ("unknown", None))
+        _apply_again(g, key)
+        for _ in range(turns - 1):
+            g.md.run(paused=False)
+        g.c.outbox.flush()
+        assert not [x for x in g.bot.sent[told:] if "Nothing moved" in x[1] or "changed" in x[1]], g.bot.sent[told:]
+    for _ in range(3):
+        g.md.run(paused=False)
+    g.c.outbox.flush()
+    said = [x[1] for x in g.bot.sent[told:]]
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"
+    assert any("the event changed" in x for x in said) == his and any("so it needs a new tap" in x for x in said) != his, said
+    if not his:
+        _apply_again(g, key)
+        assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
+
+
 @pytest.mark.parametrize("second", ["answered", "lost"])
 @pytest.mark.parametrize("gone", [False, True])
 def test_a_second_change_by_the_app_after_a_lost_answer_is_still_not_his(g, monkeypatch, second, gone):
