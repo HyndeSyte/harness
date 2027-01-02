@@ -2068,6 +2068,35 @@ def test_a_stopped_undo_partly_unread_says_all_three_and_gives_back_what_stands(
     assert _undone(g, n + 3) == []
 
 
+@pytest.mark.parametrize("kind", ["appointment", "event"])
+@pytest.mark.parametrize("tap", ["Apply", "Leave it"])
+def test_a_date_he_is_being_asked_about_isnt_written_beside_its_card(g, kind, tap):
+    """The entry of Nov 13 may move to Nov 20, and his card is open: an ordinary email with Nov 20, whatever it calls the
+    thing, adds no second entry. Another thing that day is written."""
+    rig_mail(g, [])
+
+    def mail(day, what="Service appointment: 2024 Example Van", kind="appointment", **more):
+        uid = len(g.box.messages) + 1
+        g.box.messages.append(msg(uid, f"Your appointment, mail {uid}"))
+        g.engine.answers[f"Your appointment, mail {uid}"] = [{"what": what, "date": day, "kind": kind, **more}]
+        read(g)
+        g.c.outbox.flush()
+
+    def days():
+        return sorted(e["start"]["date"] for e in g.google.live().values())
+    mail("2026-11-13")
+    g.md._read_at = None
+    g.md.run(paused=False)
+    mail("2026-11-20", rescheduled=True)
+    c = _choice(g, tap)
+    mail("2026-11-20", kind=kind)
+    mail("2026-11-20", what="Water bill", kind="deadline")
+    assert days() == ["2026-11-13", "2026-11-20"] and sum("a new date:" in t for _, t, *_ in g.bot.sent) == 1
+    g.md.on_choice(*used(g.ledger, c["kind"], c["target"]))
+    g.md.run(paused=False)
+    assert days() == ["2026-11-20" if tap == "Apply" else "2026-11-13", "2026-11-20"]
+
+
 def test_dates_of_one_undo_read_on_separate_turns_are_each_said_once_and_the_end_counts_them_all(g, monkeypatch):
     """One came off, then another, the last still stands. Nothing is said twice, and only the last, once all of it is
     read, says how the whole Undo went: partly."""

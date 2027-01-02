@@ -263,7 +263,7 @@ _APPLY_REPLIES = frozenset({"apply", "apply it", "yes", "yep", "yeah", "ok", "ok
                             "add it", "add it to family", "add it to the family calendar", "put it on family",
                             "put it on the family calendar", "yes add it", "yes add it to family",
                             "yes put it on family", "please add it", "please apply"})
-UNCHECKED = "I couldn't check your calendars, so nothing was added yet; the card stays up."
+UNCHECKED = "I can't tell yet what is on your calendars, so nothing was added; the card stays up."
 # Review round 2: a date that can't be compared with his calendars still gets its card, with this line on its own.
 CANT_COMPARE = "I can't compare this one with your calendars."
 NOT_CURRENT = "That card isn't current any more, so nothing changed."
@@ -1074,6 +1074,7 @@ class MailDates:
         self._listed = False
         self._versions: dict[str, str] = {}   # review fix: a note _movable found, by its key: the version it read
         self._warned: tuple[str, datetime] | None = None   # the last failure logged: its kind, when
+        self._bad: set[str] = set()           # records of a send or a move that couldn't be read: each logged once a start
         self._read_at: float | None = None                  # the last read of what waits to be told
         # Puts one date on Family as a calendar change, at his tap (controller._mail_to_family):
         # True once it's handed over. None: Family can't be written from here.
@@ -1925,12 +1926,19 @@ class MailDates:
         return True
 
     def _asked(self, key: str, of: str = MOVE_ASKED) -> dict:
-        """What MOVE_ASKED keeps of that row's move, or SENT of that entry's last send."""
+        """What MOVE_ASKED keeps of that row's move, or SENT of that entry's last send. One that can't be read counts as
+        none, so it stops nothing else: its entry goes by what is on his calendar, and its next send replaces it."""
         try:
             asked = json.loads(self.ledger.get_meta(of + key) or "{}")
-        except ValueError:
+            if asked and of == SENT:
+                [asked[k] for k in ("by", "etag", "mark", "fields", "to", "log", "before", "want", "spots")]
+                asked["at"] and datetime.fromisoformat(asked["at"])
+            return {**asked}
+        except (ValueError, TypeError, KeyError, RecursionError):
+            if key not in self._bad:
+                self._bad.add(key)
+                log.warning("mail dates: what was kept of a change to an entry couldn't be read, so it's left out")
             return {}
-        return asked if isinstance(asked, dict) else {}
 
     def _line(self, said: str, db) -> None:
         if said and self.chat_id is not None:
@@ -1988,12 +1996,13 @@ class MailDates:
     def _already(self, row) -> bool:
         """The same thing from two emails (an order and its shipping notice, two insurers' notes
         on one renewal): once. Same day and kind, and a name in common: "Pay water bill" and
-        "Pay electric bill" are two. Compared with what's live or found before it."""
+        "Pay electric bill" are two. Compared with what's live or found before it, and with a move he is asked about,
+        whatever kind."""
         mine = _names(row["what"])
         for other in self.ledger.db.execute(
-                "SELECT * FROM mail_dates WHERE day=? AND kind=? AND key<>? AND (state='live'"
-                " OR (state='found' AND rowid<(SELECT rowid FROM mail_dates WHERE key=?)))",
-                (row["day"], row["kind"], row["key"], row["key"])):
+                "SELECT * FROM mail_dates WHERE day=? AND key<>? AND (state='ask_move' AND ? OR kind=? AND (state='live'"
+                " OR (state='found' AND rowid<(SELECT rowid FROM mail_dates WHERE key=?))))",
+                (row["day"], row["key"], row["batch"] not in (MOVE_OK, MOVED), row["kind"], row["key"])):
             if mine & _names(other["what"]) and not (row["cal"] == FAMILY_CAL and (    # two children's conferences
                     other["message_id"] == row["message_id"] or _at(row) and _at(other) and _at(row) != _at(other))):
                 return True
@@ -2011,8 +2020,8 @@ class MailDates:
     def _open(self) -> list[dict]:
         """All that may still change an entry: each send without an answer, and his Applies not sent yet (no "at")."""
         db = self.ledger.db
-        out = [o for r in db.execute("SELECT key, value FROM meta WHERE key LIKE ? AND value<>''", (SENT + "%",)).fetchall()
-               for o in [{**json.loads(r["value"]), "on": r["key"][len(SENT):]}] if o["at"]]
+        out = [{**o, "on": key} for r in db.execute("SELECT key FROM meta WHERE key LIKE ? AND value<>''", (SENT + "%",)).fetchall()
+               for key in [r["key"][len(SENT):]] for o in [self._asked(key, SENT)] if o.get("at")]
         sent = {o["by"] for o in out}
         for r in db.execute("SELECT * FROM mail_dates WHERE state='found' AND batch=?", (MOVE_OK,)).fetchall():
             old = self._row(self._asked(r["key"]).get("old"))
@@ -2076,12 +2085,14 @@ class MailDates:
         return state, e
 
     def _send(self, address: str, row, e: dict, fields: dict, to: dict, log: list, by: str = "") -> str:
-        """The one place an entry is written or changed: kept as it is sent, then sent, guarded by the version of `e`. One
-        the row `by` asked for goes again just as it went before, so whichever lands is the same. Google's answer's kind."""
+        """The one place an entry is written or changed: kept as it is sent, then sent, guarded by the version of `e`. The
+        same one goes again just as it went before, so whichever lands is the same; another keeps one before it, never
+        more. A refused one leaves what was kept before it. Google's answer's kind."""
         etag, sent = e.get("etag") or "", self._asked(row["key"], SENT)
-        if not by or sent.get("by") != by or sent["etag"] != etag:
+        last = sent
+        if sent.get("by") != by or sent["etag"] != etag or not by and sent["fields"] != fields:
             sent = {"by": by, "etag": etag, "at": "", "mark": secrets.token_hex(8), "fields": fields, "to": to, "log": log,
-                    "before": etag and sent.get("etag") == etag and sent, "want": google_cal.stands({**e, **fields}), "spots": [_spot(row), _spot({**dict(row), **to})]}
+                    "before": etag and sent.get("etag") == etag and {**sent, "before": ""}, "want": google_cal.stands({**e, **fields}), "spots": [_spot(row), _spot({**dict(row), **to})]}
         fields = sent["fields"]
         self.ledger.set_meta(SENT + row["key"], json.dumps({**sent, "at": iso(self.ledger.now())}))
         if etag:
@@ -2096,7 +2107,7 @@ class MailDates:
         elif out.kind == "ok":
             return "unknown"                       # the version it has now comes with the next read
         elif out.kind != "unknown":                # answered; the one before it may still land
-            self.ledger.set_meta(SENT + row["key"], json.dumps(sent))
+            self.ledger.set_meta(SENT + row["key"], json.dumps(last) if last else "")
         return out.kind
 
     def _took(self, row, sent: dict, etag: str | None, e: dict | None = None, his: bool = False) -> None:
@@ -2124,9 +2135,9 @@ class MailDates:
                     " is at its new time. Something else on it changed since"
                     if e["summary"] == named and google_cal.same_span(e, sent["fields"]) else
                     " moved, and was changed on your calendar after that") + ", so I left it as it is now.", db)
-            for m in [] if his else db.execute("SELECT key, value FROM meta WHERE key LIKE ?",
+            for m in [] if his else db.execute("SELECT key FROM meta WHERE key LIKE ?",
                                                      (MOVE_ASKED + "%",)).fetchall():
-                asked = json.loads(m["value"])
+                asked = self._asked(m["key"][len(MOVE_ASKED):])
                 if asked.get("old") == key and sent["etag"] in (asked.get("etag"), asked.get("stale")):
                     asked["stale" if e or by or asked["etag"] != sent["etag"] else "etag"] = etag
                     self.ledger.set_meta(m["key"], json.dumps(asked), db)
