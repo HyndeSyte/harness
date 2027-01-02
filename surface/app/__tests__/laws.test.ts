@@ -312,7 +312,7 @@ test("law d: once home did it, a fresh list agrees with what the line said", () 
   }, WORLDS / 3); // each of these is some forty taps, looked at from every page on several days
 });
 
-test("law f: a thing is out of sight until the day it comes back or the day that binds it, whichever is first, for every page and for home; and no answer of his hides it again", () => {
+test("law f: a thing is out of sight until the day it comes back or the day that binds it, whichever is first, for every page and for home; and no answer that leaves something for him to do is out of sight", () => {
   laws((w, bad) => {
     for (const { told: _, ...t } of w.things) { // that he said none would do is reckoned for the day it is, and here each day is one
       const days = [t.by, t.back, t.choice?.safe, w.today].filter((d): d is string => !!d).sort(), bind = bindDay(t);
@@ -320,9 +320,11 @@ test("law f: a thing is out of sight until the day it comes back or the day that
         const out = (t.back ? d < t.back : t.when === "parked") && (!bind || d < bind);
         const home = t.end || !("no" in actSet(t, { act: "back" }, d));
         if (![t, hidden(t, "shut"), hidden(t, "open")].every((x) => isAside(x, d) === out) || (!t.end && home !== out)) bad("in sight on one and not on another", d, t);
-        if (!out && !t.end) for (const on of TAPPED(d).filter((o) => o.act !== "later" && o.act !== "undo")) {
+        if (!t.end) for (const on of TAPPED(d).filter((o) => o.act !== "later" && o.act !== "undo")) {
           const got = actSet(t, on, d);
-          if (!("no" in got) && !got.set.end && isAside(after(t, got.set, d), d)) bad("an answer put it out of sight", d, on, t);
+          if ("no" in got || got.set.end) continue;
+          const then = after(t, got.set, d), his = on.act === "pick" && on.pick !== "none" && holder(then) === "me";
+          if ((!out || his) && isAside(then, d)) bad("an answer put it out of sight", d, on, t);
         }
       }
     }

@@ -171,7 +171,10 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (no) return { no };
   // The day he named is its last one, and nothing holds it back past that, or for good.
   const on = o.day ? { by: a.day, guess: null, ...(t.when === "parked" || (t.when === "later" && !t.back) || (t.back ?? "") > a.day! ? { when: "now", back: null } : null) } : null;
-  const back = !asideOn(t, today) && asideOn({ ...t, choice: undefined }, today) ? { when: "now", back: null } : null;
+  // What is left for him to do is in sight at once, however it was put off. What goes to Cain stays where he put it, unless the
+  // choice's own day had brought it back already.
+  const off = to === "me" ? t.back !== undefined || t.when === "later" || t.when === "parked" : !asideOn(t, today) && asideOn({ ...t, choice: undefined }, today);
+  const back = off ? { when: "now", back: null } : null;
   return { set: { ...CAINS, who: to, ...given(t, o.t, to), next: o.t, choice: null, mine: null, can: null, ...placeless(t), ...back, ...on } };
 }
 
