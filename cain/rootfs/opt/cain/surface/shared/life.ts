@@ -175,9 +175,9 @@ export const SHORTENERS: readonly string[] = [
 const LINK = /^https:\/\/([^/?#]+)((?:[/?#][\w./?#!&()*+,;=:%~@$'|[\]-]*)?)$/i;
 const HOST = /^(?=.{1,253}$)(?:(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const NO_HOST = new RegExp(`(?:^|\\.)(?:${SHORTENERS.join("|").replaceAll(".", "\\.")})$|\\.(?:local|localhost|internal|intranet|lan|home|arpa)$`, "i");
-const CARRIES = /[^\s/?#&=:@]@(?:[\w-]+\.)+[a-z]{2,}|https?:|\/\/(?:\[|localhost\b|[^\s/?#&=,+]*\.(?:[a-z]{2}|\d+\.\d+\.\d))|=www\./i;
-// Two slashes alone are a part left empty, as a map has it; only with a host after them do they carry an address.
-// What is encoded more than once is undone as often.
+const CARRIES = /[^\s/?#&=:@]@(?:(?:[\w-]+\.)+[a-z]{2,}|[\w.-]*%)|https?:|(?:^\/*|[?#&=].*)\/\/(?:\[|localhost\b|[^\s/?#&=,+]*\.(?:[a-z]{2}|\d+\.\d+\.\d))|=www\./i;
+// Two slashes carry an address only with a host after them, and where one is handed on: at the start of the path, or after
+// one of ? # & =. What is encoded more than once is undone as often; what then still is, is no plain letter.
 const plainly = (s: string): string => { const t = s.replace(/%([0-7][\da-f])/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16))); return t === s ? s : plainly(t); };
 export const isLink = (s: unknown): s is string => {
   const [, host, path] = (typeof s === "string" && s.length <= 300 && LINK.exec(s)) || [];
@@ -277,10 +277,14 @@ const bare = (s = "") => s.normalize("NFKC").toLowerCase().replace(/\p{P}/gu, (c
 /** Whether two lines say the same, word for word: only case, and punctuation that is no part of a number, may differ. Two with no word don't. */
 export const saysSame = (a: string | undefined, b: string | undefined): boolean => bare(a) !== "" && bare(a) === bare(b);
 const stepOn = (t: Pick<Thing, "steps" | "end">) => (t.end == null && Array.isArray(t.steps) ? t.steps.find((s) => s?.s === "now") : undefined);
-/** Whose move a thing is: the first of these that answers. A field left out and one that is null are the same. What is written as
- *  next is next, also in the words of a step that is done: it may be to do again, and only who writes the list knows. */
+// A next step that is one of those already done, and none still to do, is an old one, and says nothing of whose move it is.
+function oldNext(t: Pick<Thing, "next" | "steps" | "end">): boolean {
+  const same = t.end == null && Array.isArray(t.steps) ? t.steps.filter((s) => saysSame(t.next ?? undefined, s?.t)) : [];
+  return same.length > 0 && same.every((s) => s.s === "done");
+}
+/** Whose move a thing is: the first of these that answers. A field left out and one that is null are the same. */
 export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end"> & { mine?: string }): Thing["who"] {
-  const on = stepOn(t), { next, mine } = t, move = next ?? on?.t;
+  const on = stepOn(t), next = on && oldNext(t) ? undefined : t.next, move = next ?? on?.t, { mine } = t; // with no step on, an old one is all there is
   if (t.end != null) return t.who; // it has ended: whose it was
   if (on?.who && (next == null || saysSame(next, on.t))) return on.who; // the step on names him, and no other is next
   if (t.who !== "cain") return t.who; // said to be his, or to wait on somebody
@@ -407,7 +411,8 @@ function neatThing(v: unknown): unknown {
 // A thing whose step says another has the move than it does goes with the step's word (whoOf), so no screen has two of them,
 // and `odd` names it for whoever writes the list. That is no fault: nothing is left out for it. Of things
 // that claim one row of the board the first one open has it, the others go without, and `odd` names those too.
-// Where the move is his and no next step is written, the step that is on is it: without one he could only end the whole.
+// Where the move is his and no next step is written, or only one that repeats a step that is done (`odd` names it), the step
+// that is on is it: without one he could only end the whole. Anybody else's next stays as it is written.
 export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] } {
   const left: string[] = [], odd: string[] = [];
   const day = isPlainObject(d) && isMoment(d.made) ? dayAt(d.tz) : null;
@@ -428,8 +433,9 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
     if (p) { left.push(`things[${i}]: ${p}`); continue; }
     for (const why of [opts, lost, track, mark]) if (why) left.push(`things[${i}]: ${why}`);
     keys.add(t.k);
-    const who = whoOf(t), next = t.next ?? (who === "me" ? stepOn(t)?.t : undefined);
-    if (who !== t.who) odd.push(`things[${i}]: who: ${t.who}, and its next step says ${who}`);
+    const who = whoOf(t), old = oldNext(t), next = (old ? undefined : t.next) ?? (who === "me" ? stepOn(t)?.t : undefined) ?? t.next;
+    const says = [who !== t.who && `who: ${t.who}, and its next step says ${who}`, old && "next: a step already done"].filter(Boolean);
+    if (says.length) odd.push(`things[${i}]: ${says.join(", ")}`);
     const { whom, next: _, ...rest } = t;
     things.push(who === t.who && next === t.next ? t : { ...rest, who, ...(next !== undefined && { next }), ...(who === t.who && whom !== undefined && { whom }) });
     at.push(i);

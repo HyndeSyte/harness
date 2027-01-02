@@ -10,6 +10,8 @@ import { brokeBy, siteProblem, siteSummary } from "../rootfs/opt/cain/record/sit
 import { blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
 import { ACT_WHY, actSet, afterStep, STEP_NEXT } from "../rootfs/opt/cain/surface/shared/act.ts";
 import EXAMPLES from "../../tests/fixtures/site-acts.json";
+import { turns } from "../../tests/fixtures/site-turns.ts";
+import { cleanLife, whoOf } from "../rootfs/opt/cain/surface/shared/life.ts";
 import { PENDING, T0, cleanEnv, rig, sh } from "./rig.ts";
 // A mark set over what the file keeps: a field that is undefined here is none there.
 const stamped: typeof stampedOver = (t) => stampedOver(JSON.parse(JSON.stringify(t)));
@@ -97,6 +99,8 @@ describe("what may be sent as his site", () => {
   });
 });
 
+test("home and his page have one answer to whose move a thing is and what is next", () => expect(turns({ cleanLife, whoOf, actSet })).toEqual({ n: 75, wrong: [] }));
+
 describe("done and let go", () => {
   test("close the row with his tap as the evidence, and taking it back puts both as they were", () => {
     const out = tap("done", "P11"), now = after(FILES, out);
@@ -114,6 +118,9 @@ describe("done and let go", () => {
     const { head: _, ...old } = out.tapped.row;
     expect(after(now, undoOf("P11", out, now, old))[P]).toBe(back[P]!);
     expect(undoOf("P11", out, now, { ...old, line: `${old.line} one more |` }).writes.has(P)).toBe(false);
+    // Nor when two of the columns have changed places since: as many, and every cell would stand under another name.
+    const other = { ...now, [P]: now[P]!.replace("| Who | Next step |", "| Next step | Who |") }, kept = undoOf("P11", out, other, old);
+    expect([rows(after(other, kept)[P], "P11"), kept.tell]).toEqual([rows(other[P], "P11"), expect.stringContaining("so it was left: put it right")]);
   });
   test("one put off leaves that list, and comes back to it", () => {
     const out = tap("gone", "L001"), now = after(FILES, out);

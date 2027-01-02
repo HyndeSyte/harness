@@ -1,6 +1,8 @@
 // His open things and their sealed parcel (life.ts): the shape, what a bad thing costs, who can open it, and what the
 // site's host could learn. Made-up things only.
 import { describe, expect, test } from "bun:test";
+import { turns } from "../../tests/fixtures/site-turns";
+import { actSet } from "./act";
 import { CALENDAR } from "./calendar";
 import { fromBase64 } from "./canonical";
 import { asItCame, cleanLife, isLink, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, type Moves, movesProblem, NO_WORDS, onlyKnownLife, SHORTENERS, lighter, openLife, saysSame, sealLife, type Thing, type Step, THINGS_MAX, whoOf } from "./life";
@@ -127,15 +129,7 @@ describe("his things", () => {
       expect(cleanLife(put("zebra", { who: "me" })).odd).toEqual([]);
       expect(lifeProblem(cleanLife(put(on("me"), { who: "wait", whom: "the maker", next: "Pick one" })).list)).toBeNull();
     });
-    test("what is written as next is next, also in the words of a step that is done: nothing of it is dropped or named, and the move stays", () => {
-      const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
-      const done = track().map(({ on: _, ...s }) => ({ ...s, s: "done" as const })), twice = [...on("wait"), { t: "Ask two builders", s: "later" as const }];
-      for (const steps of [on("me"), on("cain"), on("wait"), on(), done, twice]) for (const over of [{ who: "me" }, { who: "cain" }, { who: "wait", whom: "the maker" }] as const) for (const next of ["Ask two builders", "ask two builders.", "They build it"]) {
-        const was = put(steps, { ...over, next }), { list, left, odd } = cleanLife(was);
-        expect([list.things[0]!.who, list.things[0]!.whom, list.things[0]!.next, left, odd, lifeProblem(was)]).toEqual([over.who, "whom" in over ? over.whom : undefined, next, [], [], null]);
-        expect(whoOf({ ...over, next, steps })).toBe(over.who);
-      }
-    });
+    test("whose move it is and what is next, over every pair, beside a next in the words of a step that is done", () => expect(turns({ cleanLife, whoOf, actSet })).toEqual({ n: 75, wrong: [] }));
     test("Cain's own whose only move written is his part in it is his, and one whose step that is on is another is Cain's", () => {
       const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
       const got = (over: Partial<Thing>) => whoOf({ who: "cain", mine: "Sign for it", ...over });
@@ -146,11 +140,11 @@ describe("his things", () => {
       for (const [a, b] of [["Pay 1.5 tons", "Pay 15 tons"], ["Set it to -5", "Set it to 5"], ["Take 5%", "Take 5"], ["Take .5 mg", "Take 5 mg"], ["", "."], [undefined, undefined], ["Pick one", "Pick"]] as const) expect(saysSame(a, b)).toBe(false);
     });
     // Every thing there can be by the fields that say whose move it is, each present, left out and null. The answer is reckoned
-    // a second way, from who is named where, so a slip in the one isn't in the other. "Look" is a step already done.
+    // a second way, from who is named where, so a slip in the one isn't in the other. "Look" is a step already done, and no answer beside one that is on.
     test("whose move it is, over every thing there can be", () => {
       const WORDS = ["Ring them", "Pick one"], put = (f: string, v: unknown) => (v === undefined ? {} : { [f]: v });
       const reckoned = (who: string, end: unknown, on: { who?: string | null; t: string } | null, next: unknown, mine: unknown) => {
-        const live = end === "done" ? null : on, written = [next, live?.t].find((w) => typeof w === "string");
+        const live = end === "done" ? null : on, written = [live && next === "Look" ? null : next, live?.t].find((w) => typeof w === "string");
         const named = live?.who && written === live.t ? live.who : who;
         const only = end !== "done" && who === "cain" && typeof mine === "string" && (written === undefined || written === mine);
         return named === who && !(live?.who && written === live.t) && only ? "me" : named;
@@ -515,10 +509,10 @@ describe("his workouts, beside the list", () => {
 describe("where he finds what his step needs", () => {
   const put = (where: unknown): Life => ({ v: 1, made: "2026-11-11T15:00:00Z", tz: "America/New_York", things: [{ k: "A".repeat(22), t: "Order the feed", a: "farm", who: "me", when: "now", where } as Thing], duties: [], more: 0 });
   const GOOD = ["https://shop.example", "https://a.shop.example/cart?a=1&b=2#top", "https://mail.example/mail/u/0/#drafts", "https://wiki.example/wiki/Help:Home?at=10:30", "https://t.co.example/a",
-    "https://SHOP.example/A", "https://maps.example/@40.1,-73.2,15z", "https://video.example/@zebra", "https://code.example/zebra@18.2.0/index.js", "https://shop.example/$40?who='me'", "https://shop.example/xn--a", "https://a-b.shop.example", "HTTPS://shop.example/A", "https://maps.example/maps/dir//Place+One/@40.1,-73.2", "https://maps.example/maps/dir//40.12,-73.45", "https://shop.example/a//", "https://shop.example/?f[0]=a|b", "https://notbit.ly/a", `https://${"a".repeat(63)}.example`, `https://${"a.".repeat(123)}example`];
+    "https://SHOP.example/A", "https://maps.example/@40.1,-73.2,15z", "https://video.example/@zebra", "https://code.example/zebra@18.2.0/index.js", "https://shop.example/$40?who='me'", "https://shop.example/xn--a", "https://a-b.shop.example", "HTTPS://shop.example/A", "https://maps.example/maps/dir//Place+One/@40.1,-73.2", "https://maps.example/maps/dir//40.12,-73.45", "https://shop.example/a//", "https://shop.example/docs//index.html", "https://shop.example/files/%2Freport.pdf", "https://shop.example/a///other.example/b", "https://shop.example/caf%C3%A9/a@1", "https://shop.example/?f[0]=a|b", "https://notbit.ly/a", `https://${"a".repeat(63)}.example`, `https://${"a.".repeat(123)}example`];
   const BAD = ["http://shop.example", "javascript:alert(1)", "https://me@shop.example", "https://shop.example:8080/", "https://xn--shp-example.example/", "https://a.XN--shp.example/", "https://a.xn--shp", "https://-a.example", "https://a-.example", "https://a..example", `https://${"a".repeat(64)}.example`, `https://${"a.".repeat(124)}example`, "https://10.0.0.1/", "https://shop", "https://shop.example/a b", "https://shop.example/\"x", `https://shop.example/${"a".repeat(300)}`,
-    "https://shop.example/?who=me%40mail.example", "https://shop.example/?who=me%2540mail.example", "https://shop.example/u/me@mail.example", "https://shop.example/?who=m%65%40mail%2Eexample", // a mail address in it
-    "https://go.example/?u=https://other.example", "https://go.example/?u=https%3A%2F%2Fother.example", "https://go.example/?u=//other.example", "https://go.example/?u=%2f%2fother.example", "https://go.example/?u=www.other.example", "https://go.example/a//other.example/b", "https://go.example/a///other.example", "https://go.example/?u=//me:pw@other.example", "https://go.example/?u=//10.0.0.1/", "https://go.example/?u=//[::1]/", "https://go.example/?u=//localhost/", "https://bit.ly/abc", "https://t.co", "HTTPS://BIT.LY/a", "https://go.bitly.com/a", ...SHORTENERS.flatMap((h) => [`https://${h}/a`, `https://www.${h}/a`]), // opens somewhere else
+    "https://shop.example/?who=me%40mail.example", "https://shop.example/?who=me%2540mail.example", "https://shop.example/u/me@mail.example", "https://shop.example/?who=m%65%40mail%2Eexample", "https://shop.example/?who=me%40m%C3%BCll.example", "https://shop.example/?who=me%2540m%25C3%25BCll.example", "https://shop.example/u/me@mail%E3%80%82example", // a mail address in it
+    "https://go.example/?u=https://other.example", "https://go.example/?u=https%3A%2F%2Fother.example", "https://go.example/?u=//other.example", "https://go.example/?u=%2f%2fother.example", "https://go.example/?u=www.other.example", "https://go.example//other.example/b", "https://go.example/%2F/other.example", "https://go.example/a?u=b#//other.example", "https://go.example/?u=//me:pw@other.example", "https://go.example/?u=//10.0.0.1/", "https://go.example/?u=//[::1]/", "https://go.example/?u=//localhost/", "https://bit.ly/abc", "https://t.co", "HTTPS://BIT.LY/a", "https://go.bitly.com/a", ...SHORTENERS.flatMap((h) => [`https://${h}/a`, `https://www.${h}/a`]), // opens somewhere else
     "https://printer.local/", "https://box.home.arpa/a", "https://nas.lan"]; // on a network at home
   test("an https address with a plain host is one, and nothing else is", () => {
     for (const s of GOOD) expect([s, isLink(s)]).toEqual([s, true]);
