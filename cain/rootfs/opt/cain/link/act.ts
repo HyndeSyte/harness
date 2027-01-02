@@ -27,7 +27,7 @@ import { join } from "node:path";
 import { type Outcome } from "../record/core";
 import { asShown, SITE, siteSummary, takenName } from "../record/site";
 import { readLife, thingHash } from "../record/things";
-import { type Act, ACT_ENDS, ACT_SAID, type ActSaid, actShown, UNDO_DAYS } from "../surface/shared/act";
+import { type Act, ACT_SAID, ACT_WHOLE, type ActSaid, actShown, UNDO_DAYS } from "../surface/shared/act";
 import { lighter } from "../surface/shared/life";
 import { canonical } from "../surface/shared/canonical";
 import { writeSynced } from "./auth";

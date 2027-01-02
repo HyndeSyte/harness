@@ -150,7 +150,7 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       if (less && which !== short) {
         if (!short) this.log("the record's list is much shorter: it goes if the next look finds the same");
         this.short = which;
-        if (left.length) this.leftOut(left, c.odd);
+        if (left.length) this.leftOut(left, c.odd, held ? fitLife(held).things.filter((t) => t.slim).length : 0); // of the one that stays
         return this.unusable(now);
       }
       this.over();
@@ -254,7 +254,7 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
     if (this.since !== null) this.d.tell?.(`His open things on his site stay as they were: no list can be made from ${LIFE_FILE} in the record (${what}). ${RIGHT}`);
   }
   // Said once for each set of them.
-  private leftOut(left: string[], odd: string[]): void {
+  private leftOut(left: string[], odd: string[], slim: number): void {
     const few = (l: string[], how: string) => (l.length ? `${l.length} ${how}: ${l.slice(0, 5).join("; ")}${l.length > 5 ? "; and more" : ""}` : "");
     const gone = few(left, "left out"), rows = odd.filter((o) => o.includes("]: row: ")), two = few(odd.filter((o) => !rows.includes(o)), "at odds with its own step");
     const same = few(rows, "on a row another has"), what = [gone, two, same].filter(Boolean).join(". ");

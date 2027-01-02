@@ -5,9 +5,10 @@ import { useMemo, useState, type ReactNode } from "react";
 import { actShown } from "../../shared/act";
 import { asItCame, type Life, openLife, sealLife } from "../../shared/life";
 import { makeBoxPair, rawOf } from "../../shared/talk";
-import { ACT_KEY, type ActDeps, forgetActs } from "../src/act-keep";
-import { FAILED } from "../src/act-say";
+import { ACT_KEY, type ActDeps, ActKeep, canUndo, forgetActs, type Kept, type Tapped } from "../src/act-keep";
+import { FAILED, NO_UNDO, NOT_BACK, NOT_TAKEN } from "../src/act-say";
 import { type Acts, ACTS_OFF, ActsContext, useActs, useActsLive } from "../src/acts";
+import { TapBar } from "../src/components/Acts";
 import { Button } from "../src/components/Page";
 import { TapTrouble } from "../src/components/TapTrouble";
 import { Clock } from "../src/data";
@@ -16,7 +17,7 @@ import { type Things, useHealthNames, useThings } from "../src/life-now";
 import { shut, unlock } from "../src/lock";
 import type { AnswerResult } from "../src/snapshot";
 
-jest.mock("expo-router", () => ({}));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: jest.fn() }), usePathname: () => "/load" }));
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 
 // How a tap joins the pages: useActsLive beside the list, and useThings, which every page reads. Home's word is made up
@@ -25,12 +26,12 @@ const K = "a".repeat(22);
 // The lock every browser he uses has, and this one hasn't: without it nothing is called back.
 Object.defineProperty(navigator, "locks", { configurable: true, value: { request: (_name: string, run: () => Promise<unknown>) => run() } });
 const list = (over: Partial<Life> = {}): Life => ({ made: new Date(Date.now() - 60_000).toISOString().replace(/\.\d+Z$/, "Z"), tz: "UTC", things: [{ k: K, t: "Fix the gate", a: "farm", who: "me", when: "week", shows: "all" }], duties: [], acts: true, ...over }) as Life;
-let acts: Acts, seen: Things, nonces: string[], answer: (a: AnswerResult) => void, asked = 0, drawn: number[], away = false;
+let acts: Acts, seen: Things, nonces: string[], answer: (a: AnswerResult) => void, asked = 0, drawn: number[], away = false, bar = false;
 function Spy() {
   acts = useActs();
   drawn.push(acts.all.length);
   seen = useThings(true);
-  return <>{seen.things?.map((t) => <Button key={t.k} name={t.t} onPress={() => void acts.tap(t.choice ? { act: "pick", pick: "1" } : { act: "done" }, t.k)} testID={`go-${t.k[0]}`} />)}</>;
+  return <>{seen.things?.map((t) => <Button key={t.k} name={t.t} onPress={() => void acts.tap(t.choice ? { act: "pick", pick: "1" } : { act: "done" }, t.k)} testID={`go-${t.k[0]}`} />)}{bar ? <TapBar /> : null}</>;
 }
 function Page({ life: body, sender, inbox, children }: { life: Life; sender: ActDeps["sender"]; inbox?: string; children: ReactNode }) {
   const life = useMemo(() => ({ ...LIFE_OFF, state: "open" as const, body, refresh: async () => void asked++ }), [body]);
@@ -59,19 +60,71 @@ const tapped = async () => {
   await waitFor(() => expect(nonces).toHaveLength(1), { timeout: 5000 });
 };
 const word = (state: "applied" | "refused", why: string | null = null) => act(async () => answer({ nonce: nonces.at(-1)!, state, why } as AnswerResult));
-beforeEach(() => ((nonces = []), (away = false), (drawn = []), localStorage.clear()));
+beforeEach(() => ((nonces = []), (away = false), (bar = false), (drawn = []), localStorage.clear()));
 afterEach(() => (jest.restoreAllMocks(), cleanup(), act(shut)));
 
-test("the list changes only at home's word, and an undo puts it back", async () => {
-  await open();
+// A refusal he hasn't seen is kept (act-keep.ts) until the page says he has (useSeen): neither does anything without the other.
+test("turned down while the page is hidden: a day and more later it is there when he looks, and ten minutes after that it goes", async () => {
+  bar = true;
+  const t = await open();
+  await tapped();
+  const look = jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden"), says = () => screen.getByTestId("tap-bar-line").textContent;
+  await word("refused", "It changed since you saw it");
+  await waitFor(() => expect(acts.all[0].state).toBe("refused"));
+  const from = Date.now() + 26 * 3_600_000, clock = jest.spyOn(Date, "now");
+  const at = async (min: number) => (clock.mockReturnValue(from + min * 60_000), await t.again(t.sender, new Date(from + min * 60_000)));
+  for (const min of [0, 11]) {
+    await at(min);
+    expect(acts.all.map((r) => r.shown)).toEqual([undefined]);
+  }
+  look.mockReturnValue("visible");
+  await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+  await waitFor(() => expect(acts.all[0].shown).toBe(from + 11 * 60_000));
+  expect(says()).toBe("Fix the gate: Not done. It changed, or you didn't have all of it here. Look again, or tell Cain.");
+  await at(20);
+  expect(says()).toMatch(/Not done/);
+  await at(22);
+  expect(says()).toBe("");
+}, 20_000);
+test("a button pressed after the lock shut says it wasn't taken, names nothing, and that goes in a minute", async () => {
+  bar = true;
+  const t = await open(list({ things: [thing("b")] } as Partial<Life>));
+  await waitFor(() => expect(acts.on).toBe(true));
+  await act(async () => void (await unlock(async () => true)));
+  const button = screen.getByTestId("go-b"), says = () => screen.getByTestId("tap-bar-line").textContent;
+  act(shut);
+  await act(async () => (fireEvent.click(button), await new Promise((f) => setTimeout(f, 50))));
+  expect([says(), acts.all, nonces, /fence/.test(document.body.textContent!)]).toEqual([NOT_TAKEN, [], [], false]);
+  const from = Date.now();
+  jest.spyOn(Date, "now").mockReturnValue(from + 61_000);
+  await t.again(t.sender, new Date(from + 61_000));
+  expect(says()).toBe("");
+}, 20_000);
+test("turned down on a thing that was held back and is whole since: nothing of the old words while the lock is shut", async () => {
+  bar = true;
+  const t = await open(list({ things: [thing("a", { t: "Zebrawood" })] } as Partial<Life>)), says = () => screen.getByTestId("tap-bar-line").textContent;
+  await waitFor(() => expect(acts.on).toBe(true));
+  await act(async () => void (await unlock(async () => true)));
+  await tapped();
+  await word("refused", "It changed since you saw it");
+  await waitFor(() => expect(says()).toMatch(/Not done/));
+  await t.again(t.sender, null, { life: list({ things: [thing("a", { shows: "all" })] } as Partial<Life>) });
+  act(shut);
+  expect([says(), /zebra/i.test(document.body.innerHTML)]).toEqual(["", false]);
+}, 20_000);
+test("the list changes only at home's word, and an undo puts it back, of one that left the list too", async () => {
+  const life = list(), t = await open(life);
   await waitFor(() => expect(acts.on).toBe(true));
   await act(async () => void expect(await acts.tap({ act: "done" }, K)).toBe("kept"));
   await waitFor(() => expect(nonces).toHaveLength(1), { timeout: 5000 });
   expect([acts.all[0].state, acts.held(K), seen.things![0].end]).toEqual(["waiting", true, undefined]);
   await word("applied");
   await waitFor(() => expect(seen.things![0].end).toBe("done"));
-  await act(async () => void (await acts.undo(acts.all[0])));
+  bar = true;
+  await t.again(t.sender, null, { life: { ...life, things: [] } });
+  await act(async () => void fireEvent.click(screen.getByTestId("tap-bar-undo")));
   await waitFor(() => expect(nonces).toHaveLength(2), { timeout: 5000 });
+  await t.again(t.sender, null, { life });
   expect(seen.things![0].end).toBe("done");
   await word("applied");
   await waitFor(() => expect(seen.things![0].end).toBeUndefined());
@@ -125,9 +178,9 @@ test("a refusal changes nothing on the list and keeps home's reason", async () =
   await waitFor(() => expect(acts.on).toBe(true));
   await act(async () => void (await acts.tap({ act: "done" }, K)));
   await waitFor(() => expect(nonces).toHaveLength(1), { timeout: 5000 });
-  await word("refused", "It changed since");
+  await word("refused", "It changed since you saw it");
   await waitFor(() => expect(acts.all[0].state).toBe("refused"));
-  expect([acts.all[0].why, seen.things![0].end, acts.held(K)]).toEqual(["It changed since", undefined, false]);
+  expect([acts.all[0].why, seen.things![0].end, acts.held(K)]).toEqual(["It changed since you saw it", undefined, false]);
 }, 20_000);
 test("with a list that doesn't say taps are taken, they are off and the list is as it came", async () => {
   await open(list({ acts: undefined }));
@@ -203,7 +256,7 @@ test("that a tap wasn't kept is said for ten minutes, as a refusal is", async ()
   for (const min of [0, 9, 11]) {
     jest.spyOn(Date, "now").mockReturnValue(from + min * 60_000);
     await t.again(t.sender, new Date(from + min * 60_000));
-    said.push(acts.fail?.kind);
+    said.push(acts.fail?.[0].kind);
   }
   expect(said).toEqual(["tap", "tap", undefined]);
 }, 20_000);
@@ -219,7 +272,7 @@ test("a store that throws: the tap isn't kept, he is told so, and nothing is lef
   await act(async () => new Promise((f) => setTimeout(f, 50)));
   broken.mockRestore();
   process.off("unhandledRejection", on);
-  expect([acts.fail?.kind, acts.fail?.thing.k, lost, nonces.length]).toEqual(["tap", K, [], 1]);
+  expect([acts.fail?.[0].kind, acts.fail?.[0].thing.k, lost, nonces.length]).toEqual(["tap", K, [], 1]);
 }, 20_000);
 test("what can't be read is said, and closes; what can't be saved is said while a tap waits on it", async () => {
   await act(async () => void (await unlock(async () => true)));
@@ -247,8 +300,14 @@ test("what can't be read is said, and closes; what can't be saved is said while 
   const all = [{ id: "x", state: "waiting", thing: thing("a") } as Acts["all"][number]];
   anew(say({ trouble: { unread: [], unsaved: ["y"] }, all }));
   expect(screen.queryByTestId("tap-trouble")).toBeNull();
-  anew(say({ trouble: { unread: [], unsaved: ["x"] }, all }));
-  expect(screen.getByTestId("tap-trouble").textContent).toContain("can't save right now");
+  // What failed on its own thing is said there. On another, it hides nothing.
+  const failed = (c: string) => [{ kind: "undo" as const, thing: thing(c) }];
+  anew(say({ trouble: { unread: [], unsaved: ["x"] }, all, fail: failed("a") }));
+  expect(screen.queryByTestId("tap-trouble")).toBeNull();
+  for (const fail of [failed("b"), null]) {
+    anew(say({ trouble: { unread: [], unsaved: ["x"] }, all, fail }));
+    expect(screen.getByTestId("tap-trouble").textContent).toContain("can't save right now");
+  }
   // While the lock is shut: nothing of one that is held back, and nothing where it isn't known whose it is.
   await act(shut);
   expect(screen.queryByTestId("tap-trouble")).toBeNull();
@@ -293,8 +352,90 @@ test("a first read that failed is tried again when he comes back to the page", a
   await waitFor(() => expect(acts.all.map((r) => r.state)).toEqual(["waiting"]));
   store.mockRestore();
 }, 20_000);
+test("what a press says that did nothing isn't cleared by an earlier press that took longer, a failed Undo included", async () => {
+  const [a, b] = [K, "b".repeat(22)];
+  await open(list({ things: [thing("a", { shows: "all" }), thing("b", { shows: "all" })] } as Partial<Life>));
+  await waitFor(() => expect(acts.on).toBe(true));
+  await act(async () => void (await acts.tap({ act: "done" }, b)));
+  await waitFor(() => expect(nonces).toHaveLength(1), { timeout: 5000 });
+  await word("applied");
+  await waitFor(() => expect(acts.all[0].state).toBe("applied"));
+  const was = acts.all[0];
+  // The first press waits for the store; the next one is over before it.
+  const slow = async (first: () => Promise<unknown>, next: () => Promise<unknown>) => {
+    let free = () => undefined as void;
+    const held = new Promise<void>((f) => (free = f));
+    jest.spyOn(navigator.locks, "request").mockImplementationOnce((async (_name: string, run: () => Promise<unknown>) => (await held, run())) as never);
+    let one: Promise<unknown>, two: unknown;
+    await act(async () => ((one = first()), (two = await next())));
+    const said = acts.fail?.[0].kind;
+    await act(async () => (free(), void expect(await one).toBe("kept")));
+    return [two, said, acts.fail?.[0].kind];
+  };
+  expect(await slow(() => acts.tap({ act: "done" }, a), () => acts.tap({ act: "done" }, "z".repeat(22)))).toEqual(["waits", "missed", "missed"]);
+  await waitFor(() => expect(nonces).toHaveLength(2), { timeout: 5000 }); // that one has gone, so it can't be taken back
+  expect(await slow(() => acts.undo(was), () => acts.undo(acts.all.find((r) => r.thing.k === a)!))).toEqual([false, "back", "back"]);
+  await waitFor(() => expect(nonces).toHaveLength(3), { timeout: 5000 }); // its post is over before the next test
+}, 20_000);
+test("what a press says that did nothing stays when a press on another thing is kept, and goes when one on its own is", async () => {
+  const [a, b] = [K, "b".repeat(22)];
+  await open(list({ things: [thing("a", { shows: "all" }), thing("b", { shows: "all" })] } as Partial<Life>));
+  await waitFor(() => expect(acts.on).toBe(true));
+  const write = Storage.prototype.setItem;
+  const full = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+    if (k.startsWith(ACT_KEY)) throw new Error("full");
+    write.call(this, k, v);
+  });
+  await act(async () => void expect(await acts.tap({ act: "done" }, a)).toBe("full"));
+  full.mockRestore();
+  const said = async (k: string) => (await act(async () => void expect(await acts.tap({ act: "done" }, k)).toBe("kept")), acts.fail?.map((f) => [f.kind, f.thing.k]));
+  expect([await said(b), await said(a)]).toEqual([[["tap", a]], undefined]);
+  await waitFor(() => expect(nonces).toHaveLength(2), { timeout: 5000 }); // their posts are over before the next test
+}, 20_000);
+// The walk: two and three presses on up to three things, a tap or an Undo each, that end well, fail or are blocked, at once or late, in every order.
+test("whatever failed is said, once and by its thing, or counted past the two newest, until he presses that thing again and that has ended", async () => {
+  bar = true;
+  const names = ["Gate", "Shed", "Pond"], things = names.map((t, i) => thing("abc"[i], { t, shows: "all" })), at = Date.now();
+  const all = things.map((t, i) => ({ id: `r${i}`, n: 9 - i, at, heard: at, state: "applied", done: `d${i}`, on: { act: "done" }, thing: t, sends: [] }) as never as Kept);
+  let end: Promise<Tapped>, walks = 0;
+  jest.spyOn(ActKeep.prototype, "read" as never).mockImplementation((async () => [...all]) as never);
+  for (const how of ["tap", "undo"] as const) jest.spyOn(ActKeep.prototype, how).mockImplementation(() => end);
+  await open(list({ things } as Partial<Life>));
+  await waitFor(() => expect([acts.on, acts.all.length]).toEqual([true, 3]));
+  const orders = (of: number[]): number[][] => (of.length ? of.flatMap((x) => orders(of.filter((y) => y !== x)).map((o) => [x, ...o])) : [[]]);
+  const ends = [["kept", false], ["kept", true], ["full", false], ["full", true], ["waits", false]] as const, wrong: unknown[] = [];
+  for (const on of [[0, 0], [0, 1], [1, 0], [0, 0, 1], [0, 1, 0], [0, 1, 2]])
+    for (let i = 0; i < 4 * 5 ** on.length; i++) {
+      const of = Math.floor(i / 4), go = on.map((k, n) => ({ k, n, how: (i >> n % 2) % 2 ? "undo" : "tap", way: Math.floor(of / 5 ** n) % 5 })).map((p) => ({ ...p, got: ends[p.way][0], late: ends[p.way][1] }));
+      // Of three, which are an Undo goes by turns, and one that is well at once is left to the pairs. A second Undo of one still being undone is the same press.
+      if (on.length > 2 && (i % 4 !== of % 4 || go.some((p) => !p.way))) continue;
+      if (go.some((a) => a.late && a.how === "undo" && go.some((b) => b.n > a.n && b.k === a.k && b.how === "undo"))) continue;
+      for (const order of orders(go.filter((p) => p.late).map((p) => p.n))) {
+        const over: typeof go = [], free: (() => void)[] = [];
+        const step = async (run: () => unknown) => {
+          await act(async () => void run());
+          const said = over.filter((p) => p.got !== "kept" && !over.some((q) => q.k === p.k && q.n > p.n)).sort((a, b) => b.n - a.n), rest = said.splice(2).length; // the two newest in words
+          const own = said.sort((a, b) => +!a.k - +!b.k).find((p) => !p.k); // the last tap's thing is the last
+          const want = said.map((p) => `${said.length === 1 && own ? "" : `${names[p.k]}: `}${p.got === "waits" ? NOT_TAKEN : FAILED[p.how as "tap"]}`);
+          const got = [...document.querySelectorAll('[data-testid^="tap-bar-"][role="status"]')].map((e) => e.textContent!), last = own ? "Gate: " : got.pop();
+          if (got.join() !== want.join() || !last?.startsWith("Gate: ") || !!screen.queryByTestId("tap-bar-undo") !== (!own || (own.how === "undo" && own.got === "full")) || (screen.queryByTestId("tap-bar-all")?.textContent === "1 more to see") !== !!rest) wrong.push({ go, order, over: over.length, want, got });
+        };
+        for (const p of go)
+          await step(() => {
+            end = p.late ? new Promise((f) => (free[p.n] = () => f(p.got))) : Promise.resolve(p.got);
+            void (p.how === "tap" ? acts.tap({ act: "done" }, things[p.k].k) : acts.undo(all[p.k]));
+            if (!p.late) over.push(p);
+          });
+        for (const n of order) await step(() => (free[n](), over.push(go[n])));
+        end = Promise.resolve("kept");
+        await act(async () => things.forEach((t) => void acts.tap({ act: "done" }, t.k)));
+        walks++;
+      }
+    }
+  expect([walks > 500, wrong.length, wrong[0]]).toEqual([true, 0, undefined]);
+}, 120_000);
 test("a take-back that failed isn't said as one that may have gone, and is over once its tap is", async () => {
-  await open();
+  const t = await open();
   await waitFor(() => expect(acts.on).toBe(true));
   // Held here: written down, and the page closed before it left.
   const write = Storage.prototype.setItem;
@@ -307,7 +448,7 @@ test("a take-back that failed isn't said as one that may have gone, and is over 
   await waitFor(() => expect(acts.trouble.unsaved).toEqual([acts.all[0].id]));
   const broken = jest.spyOn(Storage.prototype, "key").mockImplementation(() => { throw new Error("no store"); });
   await act(async () => void expect(await acts.undo(acts.all[0])).toBe("stays"));
-  expect([acts.fail?.kind, acts.all[0].state]).toEqual(["back", "waiting"]);
+  expect([acts.fail?.[0].kind, acts.all[0].state]).toEqual(["back", "waiting"]);
   broken.mockRestore();
   // Taken back in another tab.
   localStorage.clear();
@@ -315,14 +456,60 @@ test("a take-back that failed isn't said as one that may have gone, and is over 
   await waitFor(() => expect(acts.all).toEqual([]));
   expect([acts.fail, nonces]).toEqual([null, []]);
   held.mockRestore();
-  // An undo of one home has: a tap of its own, so nothing was sent.
+  // An undo of one home has: a tap of its own, so nothing was sent. Said for ten minutes, though it could still be undone.
   await tapped();
   await word("applied");
   await waitFor(() => expect(acts.all[0].state).toBe("applied"));
   const full = jest.spyOn(Storage.prototype, "key").mockImplementation(() => { throw new Error("no store"); });
   await act(async () => void expect(await acts.undo(acts.all[0])).toBe("unsaved"));
   full.mockRestore();
-  expect([acts.fail?.kind, FAILED[acts.fail!.kind], acts.all[0].state, nonces.length]).toEqual(["undo", "This device couldn't save the undo, so nothing changed.", "applied", 1]);
+  expect([acts.fail?.[0].kind, FAILED[acts.fail![0].kind], acts.all[0].state, nonces.length]).toEqual(["undo", "This device couldn't save the undo, so nothing changed.", "applied", 1]);
+  const from = Date.now(), said = [];
+  for (const min of [9, 11]) {
+    jest.spyOn(Date, "now").mockReturnValue(from + min * 60_000);
+    await t.again(t.sender, new Date(from + min * 60_000));
+    said.push(acts.fail?.[0].kind, canUndo(acts.all[0], acts.all, acts.now));
+  }
+  expect(said).toEqual(["undo", "undo", undefined, "undo"]);
+}, 20_000);
+
+test("an Undo of one that waits that did nothing says so, with the lock shut too, and what is true of it by then", async () => {
+  bar = true;
+  const t = await open(list({ things: [thing("b")] } as Partial<Life>)), says = () => screen.getByTestId("tap-bar-line").textContent;
+  await waitFor(() => expect(acts.on).toBe(true));
+  await act(async () => void (await unlock(async () => true)));
+  const undo = (r = acts.all[0]) => act(async () => void (await acts.undo(r)));
+  away = true;
+  await act(async () => void (await acts.tap({ act: "done" }, "b".repeat(22))));
+  await waitFor(() => expect(acts.all[0].failed).toBe("offline"));
+  const was = acts.all[0];
+  act(shut);
+  await undo();
+  expect([says(), acts.all[0].state]).toEqual([NOT_BACK, "waiting"]);
+  // Pressed as it went.
+  away = false;
+  await act(async () => void (await unlock(async () => true)));
+  await act(async () => void window.dispatchEvent(new Event("online")));
+  await waitFor(() => expect(nonces).toHaveLength(1));
+  await undo(was);
+  expect(says()).toBe(NOT_BACK);
+  await act(async () => void (await acts.tap({ act: "gone" }, "b".repeat(22)))); // another press than the one on its way
+  expect(says()).toBe(NOT_TAKEN);
+  await word("refused", "It changed since you saw it");
+  await waitFor(() => expect(acts.all[0].state).toBe("refused"));
+  await undo(was);
+  expect([says(), acts.fail?.[0].kind]).toEqual([NOT_TAKEN, "missed"]);
+  await t.again();
+  // Twice by one finger, on one written down and never sent: the first says how it went.
+  const write = Storage.prototype.setItem;
+  let wrote = 0;
+  jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+    if (k.startsWith(ACT_KEY) && ++wrote > 1) throw new Error("full");
+    write.call(this, k, v);
+  });
+  await act(async () => void (await acts.tap({ act: "done" }, "b".repeat(22))));
+  await act(async () => void (await Promise.all([acts.undo(acts.all[0]), acts.undo(acts.all[0])])));
+  expect([acts.fail, acts.all.map((r) => r.state)]).toEqual([null, ["refused"]]);
 }, 20_000);
 
 // The buttons here are of a page that never asks whether a thing is whole, as a new one might forget to.
@@ -390,7 +577,7 @@ test("one that waits here is taken back only where its thing may be seen whole",
   held.mockRestore();
 }, 20_000);
 test("a pick home has taken is other words, so its mark is off here as it is there, and only once open is it taken back", async () => {
-  await open(list({ things: [thing("a", { choice, shows: "all" })] } as Partial<Life>));
+  const t = await open(list({ things: [thing("a", { choice, shows: "all" })] } as Partial<Life>));
   await waitFor(() => expect(acts.on).toBe(true));
   expect(seen.things![0].choice).toEqual(choice);
   await act(async () => void (await acts.tap({ act: "pick", pick: "0" }, K)));
@@ -398,9 +585,18 @@ test("a pick home has taken is other words, so its mark is off here as it is the
   await word("applied");
   await waitFor(() => expect(acts.all[0].state).toBe("applied"));
   expect(seen.things![0]).toMatchObject({ cut: "shut", t: expect.not.stringContaining("fence") });
+  // Out of the list as well: the undo would be refused here, so there is none, and the bar says so.
+  bar = true;
+  await t.again(t.sender, null, { life: list({ things: [] }) });
+  expect([screen.queryByTestId("tap-bar-undo"), screen.getByTestId("tap-bar-no-undo").textContent]).toEqual([null, NO_UNDO]);
   await act(async () => void expect(await acts.undo(acts.all[0])).toBe("locked"));
+  // Open, home takes it though the list hasn't it, so it is offered, and the press goes. By then that the last wasn't taken is over.
+  const later = Date.now() + 61_000;
+  jest.spyOn(Date, "now").mockReturnValue(later);
+  await t.again(t.sender, new Date(later), { life: list({ things: [] }) });
   await act(async () => void (await unlock(async () => true)));
-  await act(async () => void expect(await acts.undo(acts.all[0])).toBe("kept"));
+  expect(screen.queryByTestId("tap-bar-no-undo")).toBeNull();
+  await act(async () => void fireEvent.click(screen.getByTestId("tap-bar-undo")));
   await waitFor(() => expect(nonces).toHaveLength(2), { timeout: 5000 });
 }, 20_000);
 test("nothing but acts.tsx makes or sends a tap, so there is no way round it", () => {

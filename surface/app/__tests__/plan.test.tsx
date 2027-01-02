@@ -9,7 +9,7 @@ import { hidden, NO_NAME } from "../src/sums";
 
 // The Plan page over a made-up week and list: the places first, no button that does nothing, and nothing of Health's.
 const mockPush = jest.fn();
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush, replace: mockPush, back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "k" }), usePathname: () => "/plan" }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: mockPush, replace: mockPush, back: jest.fn(), canGoBack: () => false }), useNavigation: () => ({ getState: () => ({ routes: [], index: -1 }) }), useRoute: () => ({ key: "k" }), usePathname: () => "/plan" }));
 const mockAt = new Date(2027, 0, 5, 14, 7); // a Tuesday
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useNow: () => mockAt }));
 let mockCalendar: Calendar;
@@ -205,6 +205,17 @@ test("a long list is three rows and one that says how many more, and each fold o
   show({}, { body: { ...life, things: things.slice(0, 3) } });
   expect(["fold-later", "fold-backs", "aside"].filter((id) => screen.queryByTestId(id))).toEqual([]);
   expect(text("plan")).toContain("Nothing here is set aside.");
+});
+test("whose a thing with a last day is: his, Cain's by the one name for it, or someone else's", () => {
+  const life = makeLife(mockAt);
+  const made = (i: number, over: Partial<Thing>): Thing => ({ k: `row-${i}`, t: `Row ${i}`, a: "farm", who: "me", when: "week", by: `2027-01-${20 + i}`, shows: "all", ...over });
+  const told = { ...made(3, {}), told: true };
+  const says = [made(0, {}), made(1, { who: "cain" }), made(2, { who: "wait" }), told].map((t) => {
+    cleanup();
+    show({}, { body: { ...life, things: [t] } });
+    return text("last-0").match(/Yours|With Cain|Cain has it|With someone else/g);
+  });
+  expect(says).toEqual([["Yours"], ["With Cain"], ["With someone else"], ["With Cain"]]);
 });
 test("a locked row is its name and its day, and one block under them counts the ones he can see", () => {
   const life = makeLife(mockAt);

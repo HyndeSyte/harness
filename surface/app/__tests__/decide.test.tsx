@@ -9,7 +9,7 @@ import { toBoard } from "../src/snapshot";
 
 // The decision page: Cain's pick or plainly none, options side by side, and no number or button nobody has.
 let mockK = "";
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({ k: mockK }), usePathname: () => `/decide/${mockK}`, Redirect: () => null }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ push: jest.fn() }), useNavigation: () => ({ getState: () => undefined }), useRoute: () => ({ key: "" }), useLocalSearchParams: () => ({ k: mockK }), usePathname: () => `/decide/${mockK}`, Redirect: () => null }));
 const mockNow = new Date(2027, 0, 5, 9, 0);
 const mockBoard = toBoard(makeFixture(mockNow));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));
@@ -111,7 +111,7 @@ test("a head is no button: Cain's pick has an outline and its words, in no colou
 });
 const YES = `rgb(${[1, 3, 5].map((i) => parseInt(look.day.act.slice(i, i + 2), 16)).join(", ")})`;
 const yellow = () => screen.queryAllByRole("button").filter((b) => [b, b.firstElementChild].some((e) => e && getComputedStyle(e).backgroundColor === YES)).map((b) => b.textContent);
-test("once he picked, the page leads with that and that Cain has it, with Undo, and no button there asks to be pressed", () => {
+test("once he picked, the page leads with that and that it is with Cain, said once, with Undo, and no button there asks to be pressed", () => {
   const { choice, ...rest } = of("Winter hay");
   const pick = { id: "1", n: 1, on: { act: "pick", pick: "1" }, thing: { ...rest, choice }, at: 1000, heard: 2000, state: "applied", sends: [], done: "p" } as object as Acts["all"][number];
   const undo = jest.fn(async () => "kept" as const);
@@ -121,7 +121,8 @@ test("once he picked, the page leads with that and that Cain has it, with Undo, 
     acts = { ...ACTS_OFF, on: true, held: () => false, all: [pick], now, undo };
     show(t);
     expect(screen.getByTestId("finding").textContent).toBe(`You picked: ${choice!.opts[1].t}`);
-    expect(screen.getByTestId("tap-line").textContent).toBe("Cain has it.");
+    expect(screen.getByTestId("tap-line").textContent).toBe("With Cain.");
+    expect(screen.getByTestId("decide").textContent!.match(/With Cain|Cain has it/g)).toHaveLength(1);
     expect(screen.queryByText(/no question open/)).toBeNull();
     expect(yellow()).toEqual([]);
     act(() => void fireEvent.click(screen.getByTestId("tap-undo")));
@@ -131,7 +132,7 @@ test("once he picked, the page leads with that and that Cain has it, with Undo, 
   // With no pick of his known here, Cain still has it.
   acts = { ...ACTS_OFF, on: true, held: () => false };
   show(t);
-  expect(screen.getByTestId("decide").textContent).toContain("Cain has it. There is no question open here.");
+  expect(screen.getByTestId("decide").textContent).toContain("With Cain. There is no question open here.");
   expect(yellow()).toEqual([]);
 });
 test("the colour for pressing is on what is his alone", () => {
@@ -151,7 +152,7 @@ test("the colour for pressing is on what is his alone", () => {
   // With a next step it is on that he did it, and not on what ends the whole thing.
   show({ ...plain, who: "me", next: "Ring the hay man" } as One);
   expect(yellow()).toEqual(["I did this"]);
-  expect(screen.getByTestId("thing-acts").textContent).toMatch(/Next stepRing the hay manI did this.*The whole thingAll finishedLet go/);
+  expect(["thing-acts", "apart"].map((id) => screen.getByTestId(id).textContent)).toEqual([expect.stringMatching(/^Next stepRing the hay manI did this/), "The whole thingAll finishedLet go"]);
 });
 test("two options that read the same are told apart by their place", () => {
   acts = { ...ACTS_OFF, on: true, held: () => false };

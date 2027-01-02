@@ -89,9 +89,13 @@ const OWN: readonly string[] = [NO_WORD, NOT_SENT, ACT_SAID.lost];
 const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
 // What this device couldn't write down (src/acts.tsx, Fail), said beside its thing.
 export const NOT_KEPT = "This device couldn't save a copy, so nothing was sent.";
-export const NOT_BACK = "This device couldn't take it back, so it may still go.";
+export const NOT_BACK = "Not taken back. It may still go.";
 export const NOT_UNDONE = "This device couldn't save the undo, so nothing changed.";
-export const FAILED = { tap: NOT_KEPT, back: NOT_BACK, undo: NOT_UNDONE };
+// Home can't say which it was: so what he can do.
+const NOT_ALL = "It changed, or you didn't have all of it here. Look again, or tell Cain.";
+export const NOT_TAKEN = "Not taken. See how it stands now.";
+export const NO_UNDO = "It can't be undone here until it's back in the list.";
+export const FAILED = { missed: NOT_TAKEN, tap: NOT_KEPT, back: NOT_BACK, undo: NOT_UNDONE };
 // A kept tap holds its thing as it came. Where its own page isn't, it is named only as far as its mark lets it be, open or
 // shut (cut), as on any page that stays short.
 export const named = (r: Kept, cut?: Cut): string => hidden(r.thing, cut).t;

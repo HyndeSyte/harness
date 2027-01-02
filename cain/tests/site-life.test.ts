@@ -7,7 +7,7 @@ import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LIFE, type LifeParcel, lifeProblem, openLife } from "../rootfs/opt/cain/surface/shared/life";
+import { fitLife, LIFE, type LifeParcel, lifeProblem, openLife } from "../rootfs/opt/cain/surface/shared/life";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
 import { UNREAD } from "../rootfs/opt/cain/link/calendar";
 import { AGAIN_MS, keyOf, LIFE_BROKEN, LIFE_FILE_MAX, LIFE_LATE, LIFE_REMOVED, LIFE_UNSURE, type LifeDeps, listOf, NONE, readLife, SiteLife } from "../rootfs/opt/cain/link/life";
@@ -667,6 +667,37 @@ test("two things on one row of the board go up with one of them on it, and Cain 
   expect(x.told).toEqual([expect.stringMatching(/^Two things in .*2 on a row another has: things\[0\]: row: the one things\[1\] has; things\[2\]: row: the one things\[1\] has\)\. Put that right/)]);
   expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l))).toEqual([]);
 });
+
+test("tracks that don't fit: their things say so, and the log and Cain hear how many, once for each number", async () => {
+  const steps = ["done", "now", "later"].map((s) => ({ t: "Zebra ".repeat(6).trim(), s, note: "Zebra paint ".repeat(4).trim() })), long = "\u{1F993}".repeat(80), o = { about: long, can: long };
+  const list = (n: number) => file([...Array.from({ length: 4 }, (_, i) => thing(i, "Zebra gate", { steps, when: "month" })), ...Array.from({ length: n }, (_, i) => thing(100 + i, "Zebra", { ...o, when: "now" }))]);
+  const full = (n: number) => fitLife(asSent(listOf(list(n), new Uint8Array(32), "2027-01-05T14:00:00Z") as any).list);
+  let n = 1; while (n < 290 && !full(n).things.some((t) => t.slim)) n++;
+  const x = await setup(list(n)), d = await x.add(A);
+  for (let i = 0; i < 3; i++) await x.look(x.life, 60 * MIN);
+  const got = await x.open(d), cut = got.things.filter((t) => t.slim);
+  expect([cut.length > 0, n < 290]).toEqual([true, true]);
+  expect([cut.length, cut.every((t) => !t.steps), got.things.length, got.more]).toEqual([full(n).things.filter((t) => t.slim).length, true, n + 4, 0]);
+  const said = `${cut.length} sent without their steps: the list is too long`;
+  expect([x.told, x.logs.filter((l) => l.includes("without their steps"))]).toEqual([[`His site has no room for all of his open things (${said}). Shorten some, or end those that are over. Put that right; the App reads it again every minute.`], [expect.stringContaining(said)]]);
+  x.s.text = list(n - 20); await x.look(x.life, MIN);
+  expect([(await x.open(d)).things.some((t) => t.slim), x.told.length]).toEqual([false, 1]);
+  x.s.text = list(n); await x.look(x.life, MIN); await x.look(x.life, MIN);
+  expect([x.told.length, [...x.logs, ...x.told].filter((l) => PRIVATE.test(l))]).toEqual([2, []]);
+  // A much shorter list isn't sent at its first look, so nothing is said to have gone without its steps until it is.
+  const y = await setup(file([thing(1)])), short = JSON.parse(list(n)) as { things: unknown[] };
+  await y.add(A); await y.look();
+  y.s.text = JSON.stringify({ ...short, duties: [], things: [thing(999, "ok", { a: "zebra" }), ...short.things] });
+  await y.look(y.life, MIN);
+  expect([y.logs.some((l) => l.includes("much shorter")), y.told]).toEqual([true, [expect.not.stringContaining("without their steps")]]);
+  await y.look(y.life, MIN);
+  expect(y.told.at(-1)).toContain("without their steps");
+  // One short read between two whole ones, with the same part wrong: nothing changed on his site, so nothing is said again.
+  const all = y.s.text, { length } = y.told;
+  y.s.text = JSON.stringify({ ...JSON.parse(all), things: JSON.parse(all).things.slice(0, 3) }); await y.look(y.life, MIN);
+  y.s.text = all; await y.look(y.life, MIN);
+  expect(y.told.length).toBe(length);
+}, 60_000);
 
 test("a mark goes up only over the words it was set over, a duty's too; any other is off, said once, and its hash stays home", async () => {
   const good = stamped(thing(1, "Zebra", { shows: "all" })), duty = stamped({ a: "farm", t: "Feeds the zebra", how: "daily", shows: "all" });

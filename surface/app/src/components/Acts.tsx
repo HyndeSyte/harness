@@ -11,13 +11,14 @@ import { type Acts, useActs } from "../acts";
 import { plusDays } from "../calendar";
 import { holder, onDay, type One } from "../life";
 import { useThings } from "../life-now";
-import { useLock, type State } from "../lock";
+import { isLocked, useLock, type State } from "../lock";
 import { useLook } from "../look";
 import { useSheet } from "../sheet";
-import { isBlind } from "../sums";
+import { hidden, isBlind, NO_NAME } from "../sums";
 import { LockedSums } from "./Lock";
 import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
+import { Turn } from "./Track";
 import { FontScale } from "./Text";
 
 const DAY = 86_400_000;
@@ -30,13 +31,22 @@ const wentDark = (acts: Acts, lock: State, k?: string): Kept | null => {
   return last && acts.now - (last.heard ?? last.at) < 2 * 60_000 && acts.went(last) ? last : null;
 };
 
+/** The words for how a tap stands. `of`: the one they are about: then a refusal is seen here (useSeen). Its name has to be in this box
+ *  with them: over them, as `name`, or in the words. */
+export const Told = ({ of, name, style, ...rest }: Omit<ComponentProps<typeof Say>, "style"> & { of?: Kept | null; name?: string; style?: StyleProp<ViewStyle> }) => (
+  <View ref={useSeen(of)} style={[styles.told, style]}>
+    {name ? <Say as="ask">{name}</Say> : null}
+    <Say role="status" aria-live="polite" accessibilityLiveRegion="polite" {...rest} />
+  </View>
+);
 // Kept on the page from the start, so a screen reader hears each change of it, and takes the focus of a button that went.
-function Line({ children, under, boxRef, testID }: { children?: string | null; under?: ReactNode; boxRef?: Ref<HostInstance>; testID: string }) {
+// A no is said with the name over it here too, as the page's title may have scrolled away.
+function Line({ children, of, name, under, boxRef, testID }: { children?: string | null; of?: Kept | null; name?: string; under?: ReactNode; boxRef?: Ref<HostInstance>; testID: string }) {
   return (
     <View ref={boxRef} tabIndex={-1} style={children ? styles.line : null}>
-      <Say as="strong" role="status" aria-live="polite" accessibilityLiveRegion="polite" style={children ? styles.words : null} testID={testID}>
+      <Told of={of} name={of?.state === "refused" ? name : undefined} as="strong" style={children ? styles.words : null} testID={testID}>
         {children ?? ""}
-      </Say>
+      </Told>
       {under}
     </View>
   );
@@ -57,8 +67,9 @@ const undoOf = (acts: Acts, r: Kept, name: string, testID: string, then?: () => 
 // The whole set, with how the last tap on it stands. Of a thing that isn't whole here: only the way to open it. `choose` is the question's own page: its options are buttons there,
 // and what else he may say to it follows them. `led`: the pick that page leads with, so it isn't said again here: only that Cain has it.
 // `under`: they stand under the step that is on, in the list of its steps, and it says the same as the next step, which isn't said again.
+// `around`: puts them in that list, and what ends the whole thing under it.
 // The button in the colour for pressing is on what is his to do, and on nothing that Cain or someone else has.
-export function ThingActs({ t, today, choose = false, led, under }: { t: One; today: string; choose?: boolean; led?: Kept; under?: boolean }) {
+export function ThingActs({ t, today, choose = false, led, under, around = (all, whole) => <>{all}{whole}</> }: { t: One; today: string; choose?: boolean; led?: Kept; under?: boolean; around?: (acts: ReactNode, whole: ReactNode) => ReactNode }) {
   const acts = useActs();
   const look = useLook();
   const line = useRef<HostInstance>(null);
@@ -69,22 +80,26 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   const setDays = (on: "later" | number | null) => setAsked(on === null ? null : { on, of });
   if (asked && asked.of !== of) setAsked(null);
   const lock = useLock(), open = lock === "open";
-  if (isBlind(t)) {
-    const dark = wentDark(acts, lock, t.k);
-    if (!dark) return <LockedSums of={[t]} />;
+  const blind = isBlind(t), dark = blind ? (wentDark(acts, lock, t.k) ?? wentDark(acts, lock, t.k, true)) : null;
+  const last = acts.all.find((r) => r.thing.k === t.k);
+  const show = last && (isFresh(last, acts.now) || (last.state === "applied" && acts.now - last.at < DAY && canUndo(last, acts.all, acts.now))) ? last : (led ?? null);
+  // An older no he hasn't seen is said too, whatever came after it.
+  const older = acts.all.filter((r) => r.thing.k === t.k && r !== show && r.state === "refused" && isFresh(r, acts.now));
+  const fail = acts.fail?.find((f) => f.thing.k === t.k);
+  const later = !!days && days === t.k && !blind && offered(t, today).first.includes("later");
+  if (days && !later) setDays(null);
+  if (blind) {
+    if (!dark && !fail) return <LockedSums of={[t]} />;
     return (
       <View>
         <Line boxRef={line} testID="tap-line">
-          {wentLine(dark, acts.all, acts.now, today)}
+          {fail ? FAILED[fail.kind] : wentLine(dark!, acts.all, acts.now, today)}
         </Line>
         <LockedSums of={[t]} />
       </View>
     );
   }
-  const last = acts.all.find((r) => r.thing.k === t.k);
-  const show = last && (isFresh(last, acts.now) || (last.state === "applied" && acts.now - last.at < DAY && canUndo(last, acts.all, acts.now))) ? last : (led ?? null);
-  const fail = acts.fail?.thing.k === t.k ? acts.fail : null;
-  if (!acts.on && !show && !fail) return null;
+  if (!acts.on && !show && !fail && !older.length) return around(null, null);
   const settle = () => {
     setDays(null);
     if (Platform.OS === "web") line.current?.focus();
@@ -94,6 +109,11 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
     void acts.tap(on, t.k);
   };
   const held = !acts.on || acts.held(t.k);
+  // Where the thing itself says here that it is with Cain, a pick's line doesn't say it again.
+  const said = (r: Kept) => {
+    const line = tapLine(r, acts.all, acts.now, today, t, open), end = ` ${ON_CAIN}.`;
+    return moveLine(t, today) === ON_CAIN && line.endsWith(end) ? line.slice(0, -end.length) : line;
+  };
   const name = t.t;
   const first = holder(t) === "me" ? "go" : "soft";
   // Two that read the same are told apart by their place in the row of them.
@@ -106,18 +126,21 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   const step = acts.on && hasStep(t, today) ? t.next : null;
   const button = (o: Exclude<Offer, "later">, kind: "go" | "soft" | "quiet") => {
     const says = o === "done" && apart.length ? ALL_DONE : OFFER[o];
-    return <Button key={o} name={says} label={`${says}: ${o === "step" ? t.next : name}`} kind={kind} onPress={() => go({ act: o })} testID={`act-${o}`} />;
+    return <Button key={`${o} ${o === "step" ? t.next : name}`} name={says} label={`${says}: ${o === "step" ? t.next : name}`} kind={kind} onPress={() => go({ act: o })} testID={`act-${o}`} />;
   };
-  return (
+  return around(
     <View testID="thing-acts">
       <Line boxRef={line} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
         {fail ? FAILED[fail.kind] : show && show === led ? afterPick(show, today, t) : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
       </Line>
+      {older.map((r) => (
+        <Line key={r.id} of={r} name={name} testID="tap-older">
+          {`An earlier tap: ${said(r)}`}
+        </Line>
+      ))}
       {step && !under ? (
         <View style={styles.step} testID="step">
-          <Say as="small" color={look.mute}>
-            Next step
-          </Say>
+          {stepTurn(t, today) === turnOf(t, today) ? <Say as="small" color={look.mute}>Next step</Say> : <View style={styles.acts}><Turn t={t} today={today} /></View>}
           <Say as="strong">{step}</Say>
         </View>
       ) : null}
@@ -163,7 +186,15 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
           ) : null}
         </>
       )}
-    </View>
+    </View>,
+    held || !apart.length ? null : (
+      <View style={styles.apart} testID="apart">
+        <Say as="small" color={look.mute}>
+          The whole thing
+        </Say>
+        <View style={styles.acts}>{apart.map((o) => (o === "later" ? null : button(o, "quiet")))}</View>
+      </View>
+    ),
   );
 }
 
@@ -231,7 +262,7 @@ export function ActRow({ t, today, last, gone = false, children }: { t: One; tod
     void acts.tap({ act }, t.k);
     if (Platform.OS === "web") spot.current?.focus();
   };
-  const button = (act: RowAct, id: string) => <Button name={act === "step" ? DID : OFFER[act]} label={act === "step" ? `${DID}: ${t.next}, ${t.t}` : `${OFFER[act]}: ${t.t}`} onPress={() => go(act)} testID={`${id}-${t.k}`} />;
+  const button = (act: RowAct, id: string) => <Button key={`${act} ${act === "step" ? t.next : t.t}`} name={act === "step" ? DID : OFFER[act]} label={act === "step" ? `${DID}: ${t.next}, ${t.t}` : `${OFFER[act]}: ${t.t}`} onPress={() => go(act)} testID={`${id}-${t.k}`} />;
   const under = !!waiting || !!o;
   return (
     <View style={under ? [styles.row, { borderColor: look.line, borderBottomWidth: last ? 0 : 1 }] : null} testID={under ? `acted-${t.k}` : undefined}>
@@ -243,7 +274,7 @@ export function ActRow({ t, today, last, gone = false, children }: { t: One; tod
           </Say>
         ) : null}
         {o ? button(o, "act") : null}
-        {gone && o === "back" ? button("gone", "gone") : null}
+        {gone && o === "back" && can(t, { act: "gone" }, today) ? button("gone", "gone") : null}
       </View>
     </View>
   );
@@ -289,7 +320,10 @@ export function TapsRow() {
 const styles = StyleSheet.create({
   line: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12, marginTop: 14 },
   words: { flexGrow: 1, flexShrink: 1, flexBasis: 160 },
+  told: { gap: 2 },
   brief: { flexGrow: 1, flexShrink: 1, flexBasis: 110 },
+  over: { flexBasis: "100%" },
+  many: { maxHeight: 240, overflow: "scroll" },
   acts: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 12 },
   picks: { gap: 10, marginTop: 16, maxWidth: 420 },
   can: { marginTop: 10 },

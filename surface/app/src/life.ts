@@ -18,7 +18,7 @@ export const AREA_NAMES: Record<AreaId, string> = { family: "Family", work: "Wor
 export const isPrivate = (a: AreaId) => a === "money" || a === "health";
 
 export interface One extends Thing {
-  told?: true; // he said none of its choices would do, and nothing has changed since: it is Cain's move (src/life-now.ts)
+  told?: true; // he said none of its choices would do, and nothing has changed since: it is Cain's move (src/life-now.ts). Set only from what home said it did
   cut?: Cut; // most of it was left out before a screen got it (src/sums.ts)
   bare?: true; // with cut "open" only: nothing more is held of it than is shown
   placed?: true; // it has places (where) that the lock holds back
@@ -100,6 +100,8 @@ export function moveLine(t: One, today: string): string {
 
 // --- A thing with steps ---------------------------------------------------------------------------------------
 // Only a thing that is whole here has them (src/sums.ts takes them off with the rest).
+/** It has steps, here or only at home (`slim`). */
+export const hasTrack = (t: One) => !!(t.steps || t.slim);
 export const nowStep = (t: One) => (t.cut ? undefined : t.steps?.find((s) => s.s === "now"));
 // "still" is no one's: the thing is over, or put off.
 export type Turn = "his" | "cain" | "waits" | "still";
@@ -109,18 +111,19 @@ export const movedLine = (t: One, today: string) => (t.moved ? `Last moved ${onD
 // A day of a step that isn't done and has passed is said as passed, never as one to come.
 export const stepNote = (s: Step, today: string) => [s.on && (s.s !== "done" && s.on < today ? `Was due ${onDay(s.on, today)}` : Cap(onDay(s.on, today))), s.note].filter(Boolean).join(". ") || null;
 // Where it stands in its steps, in words: seen beside the bar, and heard.
-export const placeSay = (t: One, i = (t.steps ?? []).findIndex((s) => s.s === "now")) => (i < 0 ? "Every step is done" : `Step ${i + 1} of ${t.steps!.length}`);
+export const placeSay = (t: One, i = (t.steps ?? []).findIndex((s) => s.s === "now")) => (!t.steps ? "Its steps didn't fit" : i < 0 ? "Every step is done" : `Step ${i + 1} of ${t.steps.length}`);
 // What comes next. When it is his, that is what his next step says; the step's own words may be about the whole of it.
 export function nextSay(t: One, today: string): string | null {
   const on = nowStep(t)?.t;
   const next = turnOf(t, today) === "his" && t.next && !saysSame(t.next, on) ? t.next : on;
   return next === SHORT ? next : next ? `Next: ${next}` : null;
 }
+const low = (s: string) => s[0].toLowerCase() + s.slice(1);
 // What a screen reader hears for the mark: where it is and whose move, which the eye has from the colour.
 export function stepSay(t: One, today: string, i = (t.steps ?? []).findIndex((s) => s.s === "now")): string {
-  const turn = turnOf(t, today);
-  const how = turn === "his" ? "needs you" : turn === "still" ? (t.end === "done" ? "the whole thing is done" : t.end ? "let go" : "set aside") : turnLine(t, today).replace("Waiting", "waiting");
-  if (i < 0) return `${placeSay(t)}, ${how}`;
+  const turn = i < 0 ? turnOf(t, today) : stepTurn(t, today);
+  const how = turn === "his" ? "needs you" : turn === "still" ? (!t.end ? "set aside" : i < 0 ? low(moveLine(t, today)) : "not done") : low(turnLine(t, today, turn));
+  if (i < 0) return t.end && !hasTrack(t) ? moveLine(t, today) : `${placeSay(t)}, ${how}`;
   const s = t.steps![i].s;
   return `${placeSay(t, i)}, ${s === "now" || (s === "later" && t.end) ? how : s}`;
 }
