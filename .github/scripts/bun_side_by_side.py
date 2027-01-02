@@ -9,10 +9,9 @@ The sibling of side_by_side.py, with the same promises:
 2. Each file is its own Bun process, with its own temp folder and log, AT_ONCE at a time, the largest file first. The
    files in ALONE hold limits of a few seconds on a real clock, or write into the checkout, so they come after, one at a
    time. A file in SHARDS runs as several processes, by its own splitting.
-3. Each log is printed whole when its file ends, and what its tests left running in its own
-   process group is ended with it.
-4. It passes only if every process passed, no report holds a failed test, and the tests that ran are exactly those listed. Skipped tests are named and
-   counted; they fail nothing.
+3. Each log is printed whole when its file ends, and what is left in its process group is ended with it.
+4. It passes only if every process and every test it reports passed, and exactly those listed ran. Skipped ones are named
+   and counted; they fail nothing.
 """
 from __future__ import annotations
 
@@ -30,8 +29,8 @@ from side_by_side import compare, show, stop
 
 AT_ONCE = 4                   # GitHub's runner has 4 processors
 LIMIT_S = 15 * 60             # all of it; a hang still gets its log printed
-# Bun stops a test that names no limit of its own after 5 seconds. With four files at once that is no sign of a hang, so
-# it is longer there. The files in ALONE keep Bun's own.
+# Bun stops a test that names no limit of its own after 5 seconds. With four files at once that is no sign of a hang.
+# The files in ALONE keep Bun's 5.
 HANG_MS = 20_000
 SHARDS = {"cain/tests/pcjobs.test.ts": ("PCJOBS_SHARD", 2)}
 ALONE = tuple(f"cain/tests/{name}.test.ts" for name in (
@@ -57,16 +56,15 @@ class Job(NamedTuple):
     env: dict[str, str]
 
 
-def read(path: Path) -> tuple[list[Test], list[Test], list[Test]]:
-    """Bun's own report: (every test in it, those it skipped, those that failed). None at all if the report isn't there or isn't whole."""
+def read(path: Path, mark: str = "skipped") -> tuple[list[Test], list[Test]]:
+    """Bun's own report: (every test in it, those marked so). None at all if it isn't there or isn't whole."""
     try:
         cases = list(ET.parse(path).iter("testcase"))
     except (OSError, ET.ParseError):
-        return [], [], []
-    every = [(c, Test(c.get("file", "").replace("\\", "/"), c.get("line", ""), c.get("classname", ""), c.get("name", "")))
-             for c in cases]
-    return ([t for _, t in every], [t for c, t in every if c.find("skipped") is not None],
-            [t for c, t in every if c.find("failure") is not None or c.find("error") is not None])
+        return [], []
+    every = [(Test(c.get("file", "").replace("\\", "/"), c.get("line", ""), c.get("classname", ""), c.get("name", "")),
+              c.find(mark) is not None) for c in cases]
+    return [t for t, _ in every], [t for t, marked in every if marked]
 
 
 def start(args: list[str], root: Path, at: Path, env: dict[str, str]) -> subprocess.Popen:
@@ -88,7 +86,7 @@ def listing(folders: list[str], root: Path, at: Path, limit_s: float) -> tuple[l
         return [], "stopped at the time limit"
     finally:
         stop(proc)
-    listed, skipped, _ = read(at / "xml")
+    listed, skipped = read(at / "xml")
     found = re.findall(r"(?:Searched|across) (\d+) files?\b", (at / "log").read_text(encoding="utf-8", errors="replace"))
     files = {t.file for t in listed}
     if not found or int(found[-1]) != len(files):
@@ -99,7 +97,7 @@ def listing(folders: list[str], root: Path, at: Path, limit_s: float) -> tuple[l
     return listed, f"no tests in {', '.join(empty)}" if empty else ""
 
 
-def run(jobs: list[Job], at_once: int, options: list[str], root: Path, tmp: Path, ends: float) -> tuple[list[str], list[Test], list[Test]]:
+def run(jobs: list[Job], at_once: int, root: Path, tmp: Path, ends: float) -> tuple[list[str], list[Test], list[Test]]:
     """Runs the jobs, `at_once` at a time: (what went wrong, the tests that finished, those skipped)."""
     wrong, ran, skips, going, waiting = [], [], [], {}, list(jobs)
     try:
@@ -112,7 +110,8 @@ def run(jobs: list[Job], at_once: int, options: list[str], root: Path, tmp: Path
                 job = waiting.pop(0)
                 at = Path(tempfile.mkdtemp(dir=tmp, prefix=""))
                 at.chmod(0o755)   # like /tmp: a test reads what others could
-                going[job.title] = start([*options, f"./{job.file}"], root, at, job.env), at, time.monotonic()
+                longer = [f"--timeout={HANG_MS}"] if at_once > 1 else []
+                going[job.title] = start([*longer, f"./{job.file}"], root, at, job.env), at, time.monotonic()
             for title, (proc, at, began) in list(going.items()):
                 if proc.poll() is None and not late:
                     continue
@@ -124,8 +123,8 @@ def run(jobs: list[Job], at_once: int, options: list[str], root: Path, tmp: Path
                     wrong.append(f"{title} was stopped at the time limit")
                 elif proc.returncode:
                     wrong.append(f"{title} failed (exit {proc.returncode})")
-                done, skipped, failed = read(at / "xml")
-                if failed:
+                done, skipped = read(at / "xml")
+                if failed := read(at / "xml", "failure")[1] + read(at / "xml", "error")[1]:
                     wrong.append(f"{title}: {len(failed)} failed tests in Bun's report, first: {failed[0]}")
                 ran, skips = ran + done, skips + skipped
             time.sleep(0.05)
@@ -157,8 +156,8 @@ def main(folders: list[str], root: Path, at_once: int = AT_ONCE, alone: tuple[st
         first = [j for f in files if f not in alone for j in jobs_for(f, shards)]
         last = [j for f in files if f in alone for j in jobs_for(f, shards)]
         print(f"{len(listed)} tests in {len(files)} files: {len(first)} processes, {at_once} at once, then {len(last)} alone")
-        wrong, ran, skips = run(first, at_once, [f"--timeout={HANG_MS}"], root, tmp, ends)
-        more, ran_last, skips_last = run(last, 1, [], root, tmp, ends)
+        wrong, ran, skips = run(first, at_once, root, tmp, ends)
+        more, ran_last, skips_last = run(last, 1, root, tmp, ends)
         wrong, ran, skips = wrong + more + compare(listed, ran + ran_last), ran + ran_last, skips + skips_last
     print()
     for t in sorted(skips):

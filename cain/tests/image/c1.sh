@@ -24,13 +24,15 @@ set -euo pipefail
 IMG="${1:?usage: c1.sh <image>}"
 T="$(cd "$(dirname "$0")" && pwd)"
 . "$T/at-once.sh"
-LABEL="cain-c1-run=$$"   # on every container, so a case that hangs can be ended with its own
+# This run's label, to end a hung case's containers.
+LABEL="cain-c1-run=$$"
+docker() { if [ "$1" = run ]; then set -- run --label "$LABEL" "${@:2}"; fi; command docker "$@"; }
 left_running() { local c; c="$(docker ps -aq --filter "label=$LABEL")"; [ -z "$c" ] || docker rm -f $c; }
 die() { echo "FAIL: $*" >&2; exit 1; }
 step() {   # step [VAR=value ...] -- <in.sh args...>: one new container on this case's /data
   local env=()
   while [ "$1" != -- ]; do env+=(-e "$1"); shift; done; shift
-  docker run --label "$LABEL" --rm --entrypoint /bin/bash -v "$d:/data" -v "$fp:/fp" -v "$T:/t:ro" ${env[@]+"${env[@]}"} "$IMG" /t/in.sh "$@"
+  docker run --rm --entrypoint /bin/bash -v "$d:/data" -v "$fp:/fp" -v "$T:/t:ro" ${env[@]+"${env[@]}"} "$IMG" /t/in.sh "$@"
 }
 fresh() { d="$(mktemp -d)"; fp="$(mktemp -d)"; chmod 0755 "$d" "$fp"; step -- template; }
 rc_of() { tail -n 1 | sed -n 's/^rc=//p'; }
@@ -213,12 +215,12 @@ health() {
   docker network create --subnet 172.30.32.0/23 "$hnet" >/dev/null
   docker network create --subnet 172.30.40.0/24 "$hout" >/dev/null
   hd="$(mktemp -d)"; chmod 0755 "$hd"
-  docker run --label "$LABEL" -d --name "$hc" --network "$hnet" --ip 172.30.33.10 --entrypoint /bin/bash -v "$hd:/data" -v "$T:/t:ro" "$IMG" /t/in.sh health-serve >/dev/null
+  docker run -d --name "$hc" --network "$hnet" --ip 172.30.33.10 --entrypoint /bin/bash -v "$hd:/data" -v "$T:/t:ro" "$IMG" /t/in.sh health-serve >/dev/null
   docker network connect --ip 172.30.40.10 "$hout" "$hc"
   ask() {   # ask <from address> <path>: the status code nginx answers
     local net="$hnet" to=172.30.33.10
     case "$1" in 172.30.40.*) net="$hout"; to=172.30.40.10 ;; esac
-    docker run --label "$LABEL" --rm --network "$net" --ip "$1" --entrypoint curl "$IMG" -s -o /dev/null -m 5 -w '%{http_code}' "http://$to:8098$2" || true
+    docker run --rm --network "$net" --ip "$1" --entrypoint curl "$IMG" -s -o /dev/null -m 5 -w '%{http_code}' "http://$to:8098$2" || true
   }
   # Cain 0.19.0 (first review fix): /health is liveness (200 with no link running here), and /ready, beside it, answers
   # 503 until the link's gateway mark is there, then 200 once it is, written as the link writes it
@@ -255,14 +257,14 @@ health() {
 # (Cain 0.35.8) Claude Code's renewal notice, through renewal-drop.sh with the image's own perl and the locale the run
 # script sets (renewal.sh): no sign-out in any shape, a wrap anywhere included, and a real sign-out kept.
 renewal() {
-  docker run --label "$LABEL" --rm --entrypoint /bin/bash -e LANG=C.UTF-8 -e LC_ALL=C.UTF-8 -v "$T:/t:ro" "$IMG" /t/renewal.sh /opt/cain \
+  docker run --rm --entrypoint /bin/bash -e LANG=C.UTF-8 -e LC_ALL=C.UTF-8 -v "$T:/t:ro" "$IMG" /t/renewal.sh /opt/cain \
     || die "renewal-drop.sh, in the image, read Claude Code's renewal notice wrong (above)"
   finished
 }
 
-points="$(docker run --label "$LABEL" --rm --entrypoint /bin/bash "$IMG" /opt/cain/c1/cutover.sh points)"
+points="$(docker run --rm --entrypoint /bin/bash "$IMG" /opt/cain/c1/cutover.sh points)"
 kills="$(grep -v '^abort-' <<< "$points")" || die "cutover.sh listed no kill points"
-mapfile -t cases <<< "$kills"; cases=("${cases[@]/#/kill_point }")   # bash alone: no program whose end goes unseen
+mapfile -t cases <<< "$kills"; cases=("${cases[@]/#/kill_point }")
 cases+=("undo_point abort-0" "undo_point abort-1" "undo_point abort-2" detached failed_validation failed_login bad_connector
   no_room unlisted three_failures alarms old_session health renewal)
 at_once "${C1_AT_ONCE:-$(nproc)}" "${cases[@]}"

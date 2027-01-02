@@ -71,11 +71,7 @@ def test_a_file_that_lists_nothing_is_red(tmp_path, capfdbinary, bad):
 @needs_bun
 def test_a_failed_test_in_buns_report_is_red_whatever_the_exit_code(tmp_path, capfdbinary, monkeypatch):
     real = bsbs.stop
-
-    def stop(proc):
-        real(proc)
-        proc.returncode = 0
-    monkeypatch.setattr(bsbs, "stop", stop)
+    monkeypatch.setattr(bsbs, "stop", lambda proc: (real(proc), setattr(proc, "returncode", 0)))
     code, out, last = go(repo(tmp_path, bad=TOP + 'test("x", () => expect(1).toBe(2));\n'), capfdbinary)
     assert code == 1 and last == "FAILED: t/bad.test.ts: 1 failed tests in Bun's report, first: t/bad.test.ts:2: x", out
 
