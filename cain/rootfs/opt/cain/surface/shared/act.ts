@@ -14,6 +14,7 @@
 // - A mark (`shows`) stands for the words it was set over. A step keeps those, with ours around them or ours alone, so a
 //   mark that can be true of the thing is set again with it, and so does giving Cain the step that is on. Every other act that changes words leaves it off.
 // - A thing put off or parked can be stepped, picked and taken, and stays put off: only `back` brings it back, or its day.
+//   One that its choice's last safe day brought back stays back once he picks: no answer of his puts a thing out of sight.
 // - Its shape is its own, never a calendar tap's (tap.ts): neither can be read as the other.
 // - The host may read only ACT_SAID of how it ended, which names neither. The fuller words (ACT_WHY) are the page's own.
 import { signWithDevice } from "./answer";
@@ -155,7 +156,7 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
     // The whole goes to Cain or none of it: never one with a part only he can do, be it a choice or a step that is still to come.
     const part = t.mine !== undefined || t.choice !== undefined || !!t.steps?.some((x) => x.s === "later" && x.who === "me");
     const track = given(t), no = who === "cain" ? "his" : t.can === undefined ? "cant" : part ? "part" : null;
-    return no ? { no } : { set: { ...CAINS, ...track, ...(track.steps && marked(t)) } };
+    return no ? { no } : { set: { ...CAINS, ...placeless(t), ...track, ...((track.steps || t.where) && marked(t)) } };
   }
   if (a.act === "later") {
     const day = a.day ?? "", bind = bindsOn(t), no = dayOut(day, today) ?? (!bind || day <= bind ? null : bind <= today ? "due" : bind === t.by && !t.guess ? "late" : "decide");
@@ -170,7 +171,11 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (no) return { no };
   // The day he named is its last one, and nothing holds it back past that, or for good.
   const on = o.day ? { by: a.day, guess: null, ...(t.when === "parked" || (t.when === "later" && !t.back) || (t.back ?? "") > a.day! ? { when: "now", back: null } : null) } : null;
-  return { set: { ...CAINS, who: to, ...given(t, o.t, to), next: o.t, choice: null, mine: null, can: null, ...placeless(t), ...on } };
+  // What is left for him to do is in sight at once, however it was put off. What goes to Cain stays where he put it, unless the
+  // choice's own day had brought it back already.
+  const off = to === "me" ? t.back !== undefined || t.when === "later" || t.when === "parked" : !asideOn(t, today) && asideOn({ ...t, choice: undefined }, today);
+  const back = off ? { when: "now", back: null } : null;
+  return { set: { ...CAINS, who: to, ...given(t, o.t, to), next: o.t, choice: null, mine: null, can: null, ...placeless(t), ...back, ...on } };
 }
 
 // How it ended, as the host may read it. A tap with no word yet is still on its way (ACT_SENDING, then ACT_TRYING).

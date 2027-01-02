@@ -1,9 +1,11 @@
 // His open things and their sealed parcel (life.ts): the shape, what a bad thing costs, who can open it, and what the
 // site's host could learn. Made-up things only.
 import { describe, expect, test } from "bun:test";
+import { turns } from "../../tests/fixtures/site-turns";
+import { actSet } from "./act";
 import { CALENDAR } from "./calendar";
 import { fromBase64 } from "./canonical";
-import { asItCame, cleanLife, isLink, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, type Moves, movesProblem, NO_WORDS, onlyKnownLife, lighter, openLife, saysSame, sealLife, type Thing, type Step, THINGS_MAX, whoOf } from "./life";
+import { asItCame, cleanLife, isLink, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, type Moves, movesProblem, NO_WORDS, onlyKnownLife, SHORTENERS, lighter, openLife, saysSame, sealLife, type Thing, type Step, THINGS_MAX, whoOf } from "./life";
 import { MAIL } from "./mail";
 import * as sealed from "./sealed";
 import { KEYS_MAX, makeBoxPair, rawOf } from "./talk";
@@ -127,25 +129,7 @@ describe("his things", () => {
       expect(cleanLife(put("zebra", { who: "me" })).odd).toEqual([]);
       expect(lifeProblem(cleanLife(put(on("me"), { who: "wait", whom: "the maker", next: "Pick one" })).list)).toBeNull();
     });
-    test("a next step that is one already done counts as none, and is named, whoever has the one that is on", () => {
-      const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
-      const got = (step: Step["who"], over: object, next = "ask two builders.") => { const { list, left, odd } = cleanLife(put(on(step), { next, ...over })), t = list.things[0]!; expect([left, lifeProblem(list), cleanLife(list)]).toEqual([[], null, { list, left: [], odd: [] }]); return [t.who, t.whom, t.next, odd]; };
-      const old = "next: a step already done";
-      expect(got("wait", { who: "me" })).toEqual(["wait", undefined, undefined, [`things[0]: who: me, and its next step says wait, ${old}`]]);
-      expect(got("me", { who: "cain" })).toEqual(["me", undefined, "Pick one", [`things[0]: who: cain, and its next step says me, ${old}`]]);
-      for (const step of ["me", undefined] as const) expect(got(step, { who: "me" })).toEqual(["me", undefined, "Pick one", [`things[0]: ${old}`]]);
-      expect(got("wait", { who: "wait", whom: "the maker" })).toEqual(["wait", "the maker", undefined, [`things[0]: ${old}`]]);
-      for (const next of ["They build it", "Ask two builders again"]) expect(got("wait", { who: "me" }, next)).toEqual(["me", undefined, next, []]);   // another one, still to do
-      expect(whoOf({ who: "me", next: "Ask two builders", steps: on("wait") })).toBe("wait");
-      const ends = on("wait").slice(0, 2);
-      expect(whoOf({ who: "me", next: "Ask two builders", steps: ends })).toBe("me");
-      const all = track().map(({ on: _, ...s }) => ({ ...s, s: "done" as const })), last = (next: string, steps: unknown = all) => { const { list, left, odd } = cleanLife(put(steps, { who: "me", next })); expect(left).toEqual([]); return [list.things[0]!.who, list.things[0]!.next, odd]; };
-      expect(last("ask two builders.")).toEqual(["me", undefined, [`things[0]: ${old}`]]);   // every step done
-      expect(last("End it with them")).toEqual(["me", "End it with them", []]);
-      const twice = [...on("wait"), { t: "Ask two builders", s: "later" as const }];   // once more, and that time is still to come
-      expect(last("ask two builders.", twice)).toEqual(["me", "ask two builders.", []]);
-      expect(whoOf({ who: "me", next: "Ask two builders", steps: twice })).toBe("me");
-    });
+    test("whose move it is and what is next, over every pair, beside a next in the words of a step that is done", () => expect(turns({ cleanLife, whoOf, actSet })).toEqual({ n: 75, wrong: [] }));
     test("Cain's own whose only move written is his part in it is his, and one whose step that is on is another is Cain's", () => {
       const on = (who?: Step["who"]) => track().map((s) => (s.s === "now" ? { ...s, who } : s));
       const got = (over: Partial<Thing>) => whoOf({ who: "cain", mine: "Sign for it", ...over });
@@ -153,10 +137,10 @@ describe("his things", () => {
     });
     test("two lines are the same only word for word, and a number in them is never read as another", () => {
       for (const [a, b] of [["Pick one", " pick  ONE. "], ["Don't wait", "Don\u2019t wait!"], ["Pay 1.5 tons", "pay 1.5 tons."]] as const) expect(saysSame(a, b)).toBe(true);
-      for (const [a, b] of [["Pay 1.5 tons", "Pay 15 tons"], ["Set it to -5", "Set it to 5"], ["Take 5%", "Take 5"], ["", "."], [undefined, undefined], ["Pick one", "Pick"]] as const) expect(saysSame(a, b)).toBe(false);
+      for (const [a, b] of [["Pay 1.5 tons", "Pay 15 tons"], ["Set it to -5", "Set it to 5"], ["Take 5%", "Take 5"], ["Take .5 mg", "Take 5 mg"], ["", "."], [undefined, undefined], ["Pick one", "Pick"]] as const) expect(saysSame(a, b)).toBe(false);
     });
     // Every thing there can be by the fields that say whose move it is, each present, left out and null. The answer is reckoned
-    // a second way, from who is named where, so a slip in the one isn't in the other. "Look" is the step already done.
+    // a second way, from who is named where, so a slip in the one isn't in the other. "Look" is a step already done, and no answer beside one that is on.
     test("whose move it is, over every thing there can be", () => {
       const WORDS = ["Ring them", "Pick one"], put = (f: string, v: unknown) => (v === undefined ? {} : { [f]: v });
       const reckoned = (who: string, end: unknown, on: { who?: string | null; t: string } | null, next: unknown, mine: unknown) => {
@@ -524,14 +508,39 @@ describe("his workouts, beside the list", () => {
 
 describe("where he finds what his step needs", () => {
   const put = (where: unknown): Life => ({ v: 1, made: "2026-11-11T15:00:00Z", tz: "America/New_York", things: [{ k: "A".repeat(22), t: "Order the feed", a: "farm", who: "me", when: "now", where } as Thing], duties: [], more: 0 });
-  const GOOD = ["https://shop.example", "https://a.shop.example/cart?a=1&b=2#top", "https://mail.example/mail/u/0/#drafts", "https://wiki.example/wiki/Help:Home?at=10:30", "https://t.co.example/a"];
-  const BAD = ["http://shop.example", "javascript:alert(1)", "https://me@shop.example", "https://shop.example:8080/", "https://SHOP.example", "https://xn--shp-example.example/", "https://10.0.0.1/", "https://shop", "https://shop.example/a b", "https://shop.example/$40", "https://shop.example/\"x", `https://shop.example/${"a".repeat(300)}`,
-    "https://shop.example/?who=me%40mail.example", "https://shop.example/?who=me%2540mail.example", // a mail address in it
-    "https://go.example/?u=https://other.example", "https://go.example/?u=https%3A%2F%2Fother.example", "https://go.example/?u=//other.example", "https://go.example/?u=%2f%2fother.example", "https://go.example/?u=www.other.example", "https://bit.ly/abc", "https://t.co", // opens somewhere else
+  const GOOD = ["https://shop.example", "https://a.shop.example/cart?a=1&b=2#top", "https://mail.example/mail/u/0/#drafts", "https://wiki.example/wiki/Help:Home?at=10:30", "https://t.co.example/a",
+    "https://SHOP.example/A", "https://maps.example/@40.1,-73.2,15z", "https://video.example/@zebra", "https://code.example/zebra@18.2.0/index.js", "https://shop.example/$40?who='me'", "https://shop.example/xn--a", "https://a-b.shop.example", "HTTPS://shop.example/A", "https://maps.example/maps/dir//Place+One/@40.1,-73.2", "https://maps.example/maps/dir//40.12,-73.45", "https://shop.example/a//", "https://shop.example/docs//index.html", "https://shop.example/files/%2Freport.pdf", "https://shop.example/a///other.example/b", "https://shop.example/caf%C3%A9/a@1", "https://shop.example//index.html", "https://files.example/pkg@1.2.3%C2%A0notes.pdf", "https://files.example/logo@2x%E2%80%93dark.png", "https://files.example/a%2Fb..c/.well-known/...", "https://shop.example/?q=50%&r=%E9", "https://shop.example/?p=../a", "https://shop.example/%D0%B5/?q=a//%D0%B5", "https://shop.example/?f[0]=a|b", "https://notbit.ly/a", `https://${"a".repeat(63)}.example`, `https://${"a.".repeat(123)}example`];
+  const BAD = ["http://shop.example", "javascript:alert(1)", "https://me@shop.example", "https://shop.example:8080/", "https://xn--shp-example.example/", "https://a.XN--shp.example/", "https://a.xn--shp", "https://-a.example", "https://a-.example", "https://a..example", `https://${"a".repeat(64)}.example`, `https://${"a.".repeat(124)}example`, "https://10.0.0.1/", "https://shop", "https://shop.example/a b", "https://shop.example/\"x", `https://shop.example/${"a".repeat(300)}`,
+    "https://shop.example/?who=me%40mail.example", "https://shop.example/?who=me%2540mail.example", "https://shop.example/u/me@mail.example", "https://shop.example/?who=m%65%40mail%2Eexample", "https://shop.example/?who=me%40m%C3%BCll.example", "https://shop.example/?who=me%2540m%25C3%25BCll.example", "https://shop.example/u/me@mail%E3%80%82example", // a mail address in it
+    "https://go.example/?u=https://other.example", "https://go.example/?u=https%3A%2F%2Fother.example", "https://go.example/?u=//other.example", "https://go.example/?u=%2f%2fother.example", "https://go.example/?u=www.other.example", "https://go.example//other.example/b", "https://go.example/%2F/other.example", "https://go.example/a?u=b#//other.example", "https://go.example/?u=//me:pw@other.example", "https://go.example/?u=//10.0.0.1/", "https://go.example/?u=//[::1]/", "https://go.example/?u=//localhost/", "https://go.example/?u=%0A//other.example", "https://go.example/a/ftp://other", "https://go.example/a/..//127.0.0.1/admin", "https://go.example/a/%2E%2E//127.0.0.1/admin", "https://go.example/.//other.example", "https://bit.ly/abc", "https://t.co", "HTTPS://BIT.LY/a", "https://go.bitly.com/a", ...SHORTENERS.flatMap((h) => [`https://${h}/a`, `https://www.${h}/a`]), // opens somewhere else
     "https://printer.local/", "https://box.home.arpa/a", "https://nas.lan"]; // on a network at home
   test("an https address with a plain host is one, and nothing else is", () => {
     for (const s of GOOD) expect([s, isLink(s)]).toEqual([s, true]);
     for (const s of BAD) expect([s, isLink(s)]).toEqual([s, false]);
+  });
+  // Every address one of these could carry, in every place it can stand, written in every way a browser or the other side undoes.
+  const once = (s: string) => [...new TextEncoder().encode(s)].map((b) => `%${b.toString(16).padStart(2, "0")}`).join("");
+  const again = (s: string) => s.replaceAll("%", "%25"), halves = (s: string) => s.replace(/%(.)/g, (_, c: string) => `%${once(c)}`);
+  test("a carried address is refused wherever it stands and however it is written, and an ordinary one isn't", () => {
+    const hosts = ["other.example", "OTHER.example:80", "me:pw@other.example", "a&b@other.example", "10.0.0.1", "127.1", "0", "2130706433", "0x7f000001", "[::1]", "localhost", "me:pw@localhost", "me@[::1]", "xn--a.xn--p1ai", "b\u00fccher.example", "other.\u0440\u0444", "other\u3002example", "\uff4fther\uff0eexample", "other.\u00adexample"];
+    const bad = [...hosts.flatMap((h) => [`//${h}`, `\\\\${h}`, `/\\${h}/a`, `https://${h}`, `ftp://${h}/a`]), "https:/other.example", "https:other.example", "ftp:other.example", "wss:/other.example"];
+    const passed: string[] = [];
+    let n = 0;
+    for (const b of bad) for (const at of ["", "/", "/go/", "/?u=", "/go?", "/go?a=1&u=", "/go#", "/go#a=", "?u="]) for (const before of ["", "/a/..", "/./", "x/../", "\n", "\t ", "\0", "\u0085", "\u2028", " "]) {
+      // Two slashes alone hand nothing on in the middle of a path. After a place that goes up they do, and that is refused.
+      if (at === "/go/" && !/^\w+:/.test(b) && (before === "" || before === " ")) continue;
+      for (const how of [(s: string) => s, once, (s: string) => again(once(s)), (s: string) => halves(once(s))]) {
+        const raw = how(before + b), s = `https://go.example${!at && !/^[/?#]/.test(raw) ? "/" : at}${raw}`;
+        n++;
+        if (isLink(s)) passed.push(s);
+      }
+    }
+    expect([n > 20_000, passed.length, passed.slice(0, 5)]).toEqual([true, 0, []]);
+  });
+  test("one a browser would read another way is refused: nothing but the case of its host and a first slash may differ", () => {
+    const [up, here] = [["..", "%2E%2e", ".%2e", "%252e%252e"], [".", "%2e", "%252E"]];
+    for (const dots of [...up, ...here]) for (const s of [`/a/${dots}//127.0.0.1/admin`, `/${dots}//other.example`, `/a/${dots}/b`, `/a/${dots}`, `/${dots}?a=1`]) expect([s, isLink(`https://shop.example${s}`)]).toEqual([s, false]);
+    for (const s of GOOD) expect(new URL(s).href.replaceAll("%27", "'").toLowerCase().replace(/^(https:\/\/[^/?#]+)\//, "$1")).toBe(s.toLowerCase().replace(/^(https:\/\/[^/?#]+)\//, "$1"));
   });
   test("one to three, of addresses and plain words; an empty one is none", () => {
     for (const w of [GOOD.slice(0, 3), ["in your Gmail drafts"]]) expect([cleanLife(put(w)).left, lifeProblem(put(w))]).toEqual([[], null]);
@@ -539,13 +548,17 @@ describe("where he finds what his step needs", () => {
     expect("where" in cleanLife(put([])).list.things[0]!).toBe(false);
   });
   test("an unsound one goes alone, at home and on a page whose home sent it: the thing stays, and a tap signs it as it came", () => {
-    for (const w of [...BAD.map((s) => [GOOD[0], s]), "in the shed", [...GOOD, "a"], [7], ["a".repeat(61)]]) {
+    const gone = (w: unknown, kept: string[] | undefined, says: RegExp) => {
       const { list, left } = cleanLife(put(w));
-      expect([list.things.length, list.things[0]!.where, list.more, left]).toEqual([1, undefined, 0, [expect.stringMatching(/^things\[0\]: where: /)]]);
+      expect([list.things.length, list.things[0]!.where, list.more, left, lifeProblem(list)]).toEqual([1, kept, 0, [expect.stringMatching(says)], null]);
       expect(LIFE.problem(put(w))).toBeNull();
       const got = LIFE.known(put(w)).things[0]!;
-      expect([got.t, got.where, asItCame(got).where]).toEqual(["Order the feed", undefined, w]);
-    }
+      expect([got.t, got.where, asItCame(got).where]).toEqual(["Order the feed", kept, w]);
+    };
+    // The sound ones stay, in their order, and each that isn't is named.
+    for (const s of BAD) gone([GOOD[0], s, "in the shed"], [GOOD[0]!, "in the shed"], /^things\[0\]: where\[1\]: /);
+    gone(["https:1", "https: in the shed", 7, GOOD[1]], [GOOD[1]!], /where\[0\].*where\[1\].*where\[2\]/);
+    for (const w of [...BAD.map((s) => [s]), "in the shed", GOOD.slice(0, 4), [7], ["a".repeat(61)]]) gone(w, undefined, /^things\[0\]: where: /);
   });
   test("so does an option's day or whose it is: the option stays with all else it says", () => {
     const choice = { q: "Which?", opts: [{ t: "Red", day: "2026-12-01", who: "cain", good: "Lasts" }, { t: "Blue", day: true, who: "me" }] };

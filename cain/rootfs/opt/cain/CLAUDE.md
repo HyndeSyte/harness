@@ -1139,7 +1139,9 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      A field with nothing behind it stays out.
      `can` only where you could do the whole of it: his site offers you the thing by it. `mine` only where he truly has a
      part. `where`: one to three places his step needs, each an https address or a few plain words ("in your Gmail drafts").
-     The address is the page's own: no short link, none that holds another address or a mail address, no home-network host.
+     The address is the page's own. Refused on purpose: a short link, one that holds another address or a mail address, coded
+     or not, one with `/./` or `/../` in its path or a line break coded in it, a host that starts a part with `xn--`, a home-network host. Plain words never start with http. One that is
+     refused goes alone and is named to you (`where[1]`, the second); the rest stay.
      `danger`: true while someone could be hurt by it; his page says so while locked. An option of a `choice` takes
      `"day": true` when it needs a day from him, and `"who": "me"` when it is then his own to do. Nothing he
      picks is taken while someone else owes an answer (`who` wait): a `choice` goes with `who` me.
