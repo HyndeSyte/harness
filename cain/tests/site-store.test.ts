@@ -12,11 +12,12 @@ const ID = "0123456789abcdef", NAMES = ["site.json", "site-state.json", "devices
 function rig() {
   const dir = mkdtempSync(join(tmpdir(), "cain-store-"));
   made.push(dir);
+  // The end of the other warning is asked for once a run, standing or not: not counted here.
   const h = { now: Date.UTC(2026, 11, 29, 15), logs: [] as string[], asks: 0, alarms: 0, said: [] as string[], entries: [] as { seq: number; received: string; body: unknown }[] };
   const store = new SiteStore(dir, (l) => h.logs.push(l));
   const begin = () => new SiteAnswers({
     link: { siteTap: async () => { throw new Error("no"); }, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { throw new Error("no"); }, siteSent: async () => null },
-    load: () => ({ cards: {}, messages: {} }) as any, store, now: () => h.now, log: (l) => h.logs.push(l), alarm: (c) => { h.alarms++; h.said.push(c); }, clearAlarm: (kind) => { if (kind) h.said.push(`${kind} over`); },
+    load: () => ({ cards: {}, messages: {} }) as any, store, now: () => h.now, log: (l) => h.logs.push(l), alarm: (c) => { h.alarms++; h.said.push(c); }, clearAlarm: (kind) => { if (kind === "site-kept") h.said.push(`${kind} over`); },
     tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), folder: () => {},
     fetch: (async (url: unknown) => { h.asks++; return Response.json(String(url).includes("/ack") ? {} : h.entries); }) as any,
   });
