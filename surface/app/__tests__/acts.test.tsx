@@ -117,7 +117,7 @@ describe("what is offered, and how it is said", () => {
   });
   test("a picked option is named only where the thing as it is now says it, whatever its mark was; on its own page, open, it is; the thing itself by its mark", () => {
     const choice = { q: "Which?", opts: [{ t: "The big barrel" }, { t: "Two" }] };
-    const NAMED = "You picked: The big barrel. Cain has it.", NOT = "You picked one. Cain has it.";
+    const NAMED = "You picked: The big barrel. With Cain.", NOT = "You picked one. With Cain.";
     const pick = (now?: One, open?: boolean) => [undefined, "all" as const].map((shows) => tapLine(kept({ state: "applied", on: { act: "pick", pick: "0" }, thing: thing({ choice, shows }) }), [], 2000, TODAY, now, open));
     const next = "The big barrel";
     expect([thing({ next }), thing({ choice })].map((t) => pick(t))).toEqual([[NAMED, NAMED], [NAMED, NAMED]]);
@@ -207,7 +207,7 @@ describe("on the pages", () => {
     expect(screen.getByTestId("step").textContent).toContain(t.next);
     await said("tap-line", "You did that. Cain works out what comes next.");
     expect([screen.queryByTestId("act-step"), screen.queryByTestId("act-back"), screen.queryByTestId("step")]).toEqual([null, null, null]);
-    expect(screen.getByTestId("thing-move").textContent).toBe("Waiting on Cain");
+    expect(screen.getByTestId("thing-move").textContent).toBe("With Cain");
     click("tap-undo");
     await waitFor(() => expect(screen.getByTestId("act-step")).toBeTruthy(), { timeout: 5000 });
   }, 20_000);
@@ -219,7 +219,7 @@ describe("on the pages", () => {
     await ready();
     await act(() => unlock(async () => true));
     click("pick-1");
-    await said("tap-line", /^Cain has it\.$/);
+    await said("tap-line", /^With Cain\.$/);
     expect(screen.getByTestId("decide").textContent).toContain(`You picked: ${t.choice!.opts[1].t}${t.choice!.q}`);
     click("tap-undo");
     await waitFor(() => expect(screen.getByTestId("pick-1")).toBeTruthy(), { timeout: 5000 });
@@ -411,7 +411,7 @@ describe("on the pages", () => {
     const seen = ["a", "b", "a"].map((k) => (rerender(page(k)), !!screen.queryByTestId("days")));
     expect(seen).toEqual([true, false, false]);
   });
-  test("the pick a page leads with: Cain has it only once home took it and while it stands", () => {
+  test("the pick a page leads with: with Cain only once home took it and while it stands", () => {
     const at = Date.now() - 3 * 86_400_000, t = { ...farm, who: "cain" as const, choice: undefined, next: "Steel" };
     const by = (o: Partial<Kept>) => rec({ ...farm, choice: { q: "Which?", opts: [{ t: "Steel" }] } }, { on: { act: "pick", pick: "0" }, at, heard: at, state: "applied", ...o });
     const says = [by({}), by({ state: "waiting", heard: undefined, sends: [{ m: "m", at, t: "t" }] }), by({ state: "refused", why: "It changed since" })].map((led) => {
@@ -420,7 +420,15 @@ describe("on the pages", () => {
       cleanup();
       return line;
     });
-    expect(says).toEqual(["Cain has it.", ACT_TRYING, "Not done. That choice isn't there any more."]);
+    expect(says).toEqual(["With Cain.", ACT_TRYING, "Not done. That choice isn't there any more."]);
+    // On its own sheet the thing says it is with Cain, so the line doesn't say it again. With someone else's, or one set aside, it does.
+    const own = ([{}, { who: "wait" }, { when: "parked", by: undefined }] as const).map((is) => {
+      render(wrap(<ThingActs t={{ ...t, ...is }} today={TODAY} />, acts(by({ at: Date.now(), heard: Date.now() }))));
+      const line = screen.getByTestId("tap-line").textContent;
+      cleanup();
+      return line;
+    });
+    expect(own).toEqual(["You picked: Steel.", "You picked: Steel. With Cain.", "You picked: Steel. With Cain."]);
   });
   test("a button is another one once its words are, on a sheet and in a row: a finger on it does nothing to the new one", () => {
     const row = (last: boolean) => <span>{`${last}`}</span>;
@@ -646,7 +654,7 @@ describe("on the pages", () => {
     for (const path of ["/load", "/taps"]) {
       mockPath = path;
       render(wrap(null, dark(r)));
-      expect([bar(), screen.queryByTestId("tap-bar-undo")]).toEqual(["You picked one. Cain has it. Open the lock to see it.", null]);
+      expect([bar(), screen.queryByTestId("tap-bar-undo")]).toEqual(["You picked one. With Cain. Open the lock to see it.", null]);
       cleanup();
     }
     for (const a of [dark(r, at + 3 * 60_000), dark({ ...r, state: "waiting", heard: undefined }, at + 3 * 60_000), dark({ ...r, thing: { ...all, shows: undefined } })]) (render(wrap(null, a)), expect(bar()).toBe(""), cleanup());

@@ -2035,6 +2035,7 @@ its own. What always holds:
   Its buttons are drawn under the step that is on, so what ends all of it always stands apart under "The whole thing", whoever has it, and no row says Done of it.
 - A list too long leaves the least pressing home, counted (`fitLife`): what has ended, then put away, then the farthest off. Its
   tracks' notes go before any thing does, then what has ended, then whole tracks, then the rest, each in that same order.
+  Home's log and Cain are told how many tracks stayed home.
 - Text may hold money and days. A link, an email address or a hidden character is refused. A street address isn't
   something a check can tell from other words, so whoever writes a thing leaves it out.
 - `shows` is the writer's mark for what may be seen while the page is locked: `all` says no amount of money is anywhere in

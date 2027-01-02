@@ -9,7 +9,7 @@ import { canUndo, isUnseen, type Kept, undone, UNSEEN_MAX } from "../act-keep";
 import { ALL_DONE, can, dayNo, DID, FAILED, hasStep, isFresh, named, NO_UNDO, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
 import { type Acts, type Fail, useActs, useSeen } from "../acts";
 import { plusDays } from "../calendar";
-import { onDay, type One } from "../life";
+import { moveLine, ON_CAIN, onDay, type One, stepTurn, turnOf } from "../life";
 import { useThings } from "../life-now";
 import { isLocked, useLock, type State } from "../lock";
 import { useLook } from "../look";
@@ -18,6 +18,7 @@ import { hidden, isBlind, NO_NAME } from "../sums";
 import { LockedSums } from "./Lock";
 import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
+import { Turn } from "./Track";
 import { FontScale } from "./Text";
 
 const DAY = 86_400_000;
@@ -67,8 +68,9 @@ const undoOf = (acts: Acts, r: Kept, name: string, testID: string, then?: () => 
 // The whole set, with how the last tap on it stands. Of a thing that isn't whole here: only the way to open it. `choose` is the question's own page: its options are buttons there,
 // and what else he may say to it follows them. `led`: the pick that page leads with, so it isn't said again here: only that Cain has it.
 // `under`: they stand under the step that is on, in the list of its steps, and it says the same as the next step, which isn't said again.
+// `around`: puts them in that list, and what ends the whole thing under it.
 // The button in the colour for pressing is on what is his to do, and on nothing that Cain or someone else has.
-export function ThingActs({ t, today, choose = false, led, under }: { t: One; today: string; choose?: boolean; led?: Kept; under?: boolean }) {
+export function ThingActs({ t, today, choose = false, led, under, around = (all, whole) => <>{all}{whole}</> }: { t: One; today: string; choose?: boolean; led?: Kept; under?: boolean; around?: (acts: ReactNode, whole: ReactNode) => ReactNode }) {
   const acts = useActs();
   const look = useLook();
   const line = useRef<HostInstance>(null);
@@ -93,7 +95,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
       </View>
     );
   }
-  if (!acts.on && !show && !fail && !older.length) return null;
+  if (!acts.on && !show && !fail && !older.length) return around(null, null);
   const settle = () => {
     setDays(null);
     if (Platform.OS === "web") line.current?.focus();
@@ -103,6 +105,11 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
     void acts.tap(on, t.k);
   };
   const held = !acts.on || acts.held(t.k);
+  // Where the thing itself says here that it is with Cain, a pick's line doesn't say it again.
+  const said = (r: Kept) => {
+    const line = tapLine(r, acts.all, acts.now, today, t, open), end = ` ${ON_CAIN}.`;
+    return moveLine(t, today) === ON_CAIN && line.endsWith(end) ? line.slice(0, -end.length) : line;
+  };
   const name = t.t;
   const first = t.who === "me" && !t.told ? "go" : "soft";
   // Two that read the same are told apart by their place in the row of them.
@@ -117,21 +124,19 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
     const says = o === "done" && apart.length ? ALL_DONE : OFFER[o];
     return <Button key={`${o} ${o === "step" ? t.next : name}`} name={says} label={`${says}: ${o === "step" ? t.next : name}`} kind={kind} onPress={() => go({ act: o })} testID={`act-${o}`} />;
   };
-  return (
+  return around(
     <View testID="thing-acts">
       <Line boxRef={line} of={fail ? null : show} name={name} testID="tap-line" under={show ? undoOf(acts, show, name, "tap-undo", settle) : null}>
-        {fail ? FAILED[fail.kind] : show && show === led && show.state === "applied" && !undone(show, acts.all) ? "Cain has it." : show ? tapLine(show, acts.all, acts.now, today, t, open) : null}
+        {fail ? FAILED[fail.kind] : show && show === led && show.state === "applied" && !undone(show, acts.all) ? `${ON_CAIN}.` : show ? said(show) : null}
       </Line>
       {older.map((r) => (
         <Line key={r.id} of={r} name={name} testID="tap-older">
-          {`An earlier tap: ${tapLine(r, acts.all, acts.now, today, t, open)}`}
+          {`An earlier tap: ${said(r)}`}
         </Line>
       ))}
       {step && !under ? (
         <View style={styles.step} testID="step">
-          <Say as="small" color={look.mute}>
-            Next step
-          </Say>
+          {stepTurn(t, today) === turnOf(t, today) ? <Say as="small" color={look.mute}>Next step</Say> : <View style={styles.acts}><Turn t={t} today={today} /></View>}
           <Say as="strong">{step}</Say>
         </View>
       ) : null}
@@ -161,17 +166,17 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
             </Say>
           ) : null}
           {later ? <Days t={t} today={today} onDay={(day) => go({ act: "later", day })} /> : null}
-          {apart.length ? (
-            <View style={styles.apart} testID="apart">
-              <Say as="small" color={look.mute}>
-                The whole thing
-              </Say>
-              <View style={styles.acts}>{apart.map((o) => (o === "later" ? null : button(o, "quiet")))}</View>
-            </View>
-          ) : null}
         </>
       )}
-    </View>
+    </View>,
+    held || !apart.length ? null : (
+      <View style={styles.apart} testID="apart">
+        <Say as="small" color={look.mute}>
+          The whole thing
+        </Say>
+        <View style={styles.acts}>{apart.map((o) => (o === "later" ? null : button(o, "quiet")))}</View>
+      </View>
+    ),
   );
 }
 
