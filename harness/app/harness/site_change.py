@@ -755,10 +755,9 @@ def end(ledger, row) -> dict | None:
     tied = ledger.get_meta(f"site_change_end:{row['id']}")
     if tied is not None:
         a = _yes(ledger, "a.nonce", tied) if tied else None
-    else:                        # about the request, not one change of it: sure only while it has had just the one
-        one = ledger.db.execute(
-            "SELECT COUNT(*) FROM proposals p WHERE p.job_id=? AND p.effect_type=? AND EXISTS(SELECT 1 FROM approvals a "
-            "WHERE a.proposal_id=p.id AND a.outcome='approve')", (row["job_id"], effects.CALENDAR_CHANGE)).fetchone()[0] == 1
+    else:                        # about the request, not one change of it: sure only while it has just the one, said yes to or not
+        one = ledger.db.execute("SELECT COUNT(*) FROM proposals WHERE job_id=? AND effect_type=?",
+                                (row["job_id"], effects.CALENDAR_CHANGE)).fetchone()[0] == 1
         a = _yes(ledger, "p.job_id", row["job_id"]) if one else None
     if a is None or row["created_at"] < a["consumed_at"]:
         return None

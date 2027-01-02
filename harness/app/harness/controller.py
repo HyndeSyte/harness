@@ -52,8 +52,8 @@ from .vault import LABELS, Vault
 log = logging.getLogger("harness.controller")
 SITE_TAP_HEALTH = "site|tap line"
 UNREAD_SINCE, UNREAD_SAID, UNREAD_QUIET = "taps_unread_since", "taps_unread_said", timedelta(minutes=15)
-UNREAD = ("Harness hasn't been able to read your last taps since {since}. Until it can, what you tap or ask for waits, here "
-          "in Discord and on your site. It keeps trying by itself. What can't wait, change in your calendar app.")
+UNREAD = ("Harness hasn't been able to read or save your last taps since {since}. Until it can, what you tap or ask for waits, "
+          "here in Discord and on your site. It keeps trying by itself. What can't wait, change in your calendar app.")
 UNWRITTEN = ("Harness hasn't been able to write to its own storage since {since}; it may be full. Until it can, what you "
              "tapped or asked for waits. A new tap it can't keep isn't taken, and you're told so then. It keeps trying by "
              "itself. What can't wait, change in your calendar app.")
@@ -703,16 +703,17 @@ class Controller:
             return
         if self.handovers is not None and not self.__dict__.get("_removals_read") and self.ledger.db.execute(
                 "SELECT 1 FROM meta WHERE key LIKE 'site_device:%'").fetchone():
-            self._taps_unread()
-            self.outbox.flush()
-            self._publish()
-            return self._wait(3)
+            return self._hold_turn()
         if self.handovers is not None and self._unread:      # once after a start or such a turn, not each turn
-            self.handovers.unread_s, self._held_since, self._unsaid = 0.0, None, None
-            if self.ledger.get_meta(UNREAD_SINCE):
-                with self.ledger.tx() as db:
-                    db.execute("DELETE FROM meta WHERE key=?", (UNREAD_SINCE,))
-            self._unread = False
+            try:                                             # one outage ends here: the next is told for itself
+                if self.ledger.get_meta(UNREAD_SINCE) or self.ledger.get_meta(UNREAD_SAID):
+                    with self.ledger.tx() as db:
+                        db.execute("DELETE FROM meta WHERE key IN (?, ?)", (UNREAD_SINCE, UNREAD_SAID))
+            except (sqlite3.Error, LedgerBusy):              # not over while nothing can be saved, and counted on
+                self._held = UNWRITTEN
+                return self._hold_turn()
+            self.handovers.unread_s, self._held_since, self._held_tick = 0.0, None, None
+            self._unread, self._unsaid = False, None
         self._replay_taps()
         self._take_handovers()
         self._recheck_taps()
@@ -736,41 +737,71 @@ class Controller:
         """Once per start, before anything is written: a device whose "Remove this device" the last run didn't finish
         counts as off from here on, not from when it is taken again (_replay_body). Until it can be read, no turn.
         After a restore each finished one is first written down as not done, and the restore counts as just done, at
-        this start or a later one, until all of them are (migrate.taps_again)."""
+        this start or a later one, until all of them are (migrate.taps_again). Then his other devices are written for
+        again, also while the restore's mark can't be removed: that is tried on, and a start that finds it does this over."""
         if self.__dict__.get("_removals_read"):
-            return
+            return self._mark_off() if self.__dict__.get("_mark_left") else None
         was, self._held = self.__dict__.get("_held"), UNREAD
-        why = ""
+        why, kept = "", True
         try:
             self.restored_at_start = migrate.taps_again(self.ledger.path) or bool(getattr(self, "restored_at_start", False))
             for row in self.handovers.journaled(fail=True):
                 if self.site_guard.repeats(row, self.restored_at_start):
                     self.site_guard.tapped(row["press"])
-                    if row["state"] == "committed" and not self.handovers.journal_intent(row["press"], {"again": True}):
-                        self._held = UNWRITTEN
-            if self._held == UNREAD and not migrate.taps_again(self.ledger.path, done=True):
-                self._removals_read, self._held = True, None
-                return
-            self._held = UNWRITTEN
+                    if row["state"] == "committed":
+                        self._held = UNWRITTEN               # also what an error in the line itself is
+                        kept = self.handovers.journal_intent(row["press"], {"again": True}) and kept
+            if kept:
+                self._removals_read, self._held, self._mark_left = True, None, True
+                return self._mark_off()
         except OSError as e:
             why = f" ({type(e).__name__})"
         if was != self._held:                                # once, not each turn
             log.error("his last taps can't be %s%s: nothing that writes for a device runs until they can",
                       "read" if self._held == UNREAD else "written down", why)
 
+    def _mark_off(self) -> None:
+        """The restore's mark is removed (_removals_hold): all it was kept for is in the tap journal."""
+        why = "it is still there"
+        try:
+            left = migrate.taps_again(self.ledger.path, done=True)
+        except OSError as e:
+            left, why = True, type(e).__name__
+        if left and self._mark_left is True:                 # once, not each turn
+            log.error("a restore's mark, %s, can't be removed (%s): tried again each turn. Every removed device is off",
+                      os.path.basename(self.ledger.path) + migrate.TAPS_AGAIN, why)
+        self._mark_left = "said" if left else None
+
+    def _hold_turn(self) -> None:
+        """A turn on which nothing is taken or written for a device: only what waits to be sent goes."""
+        self._taps_unread()
+        self.outbox.flush()
+        self._publish()
+        return self._wait(3)
+
     def _taps_unread(self) -> None:
         """A turn on which his last taps can't be read, so nothing he taps or asks is taken. Mostly that ends by itself:
         he hears nothing for UNREAD_QUIET, then once a day. After two hours /health says stuck, and Cain's watch takes it
-        up (handover.UNREAD_STUCK_S). Counted from the first such turn, also over a restart."""
+        up (handover.UNREAD_STUCK_S). Counted from the first such turn, also over a restart, and in this run also when the
+        database takes or gives nothing."""
         now, led, self._unread = self.ledger.now(), self.ledger, True
-        since = datetime.fromisoformat(led.get_meta(UNREAD_SINCE) or self.__dict__.get("_held_since") or iso(now))
-        since = min(since, now)                      # the clock was put back since
-        self._held_since, self.handovers.unread_s = iso(since), (now - since).total_seconds()
+        self._held_tick = self.__dict__.get("_held_tick") or time.monotonic()
+
+        def since_(kept):
+            since = datetime.fromisoformat(kept or self.__dict__.get("_held_since") or iso(now))
+            since = min(since, now)                          # the clock was put back
+            self._held_since = iso(since)
+            self.handovers.unread_s = max((now - since).total_seconds(), time.monotonic() - self._held_tick)
+            return since
+        since_(None)
         try:
-            if led.get_meta(UNREAD_SINCE) != iso(since):
+            kept = led.get_meta(UNREAD_SINCE)
+            since = since_(kept)
+            if kept != iso(since):
                 led.set_meta(UNREAD_SINCE, iso(since))
             said = led.get_meta(UNREAD_SAID)
-            if now - since < UNREAD_QUIET or said and timedelta(0) <= now - datetime.fromisoformat(said) < timedelta(days=1):
+            if self.handovers.unread_s < UNREAD_QUIET.total_seconds() or \
+                    said and timedelta(0) <= now - datetime.fromisoformat(said) < timedelta(days=1):
                 return
             with led.tx() as db:
                 self.site_guard._say(self._held.format(since=render.since_words(since, now, self.config.timezone)), "", db)
