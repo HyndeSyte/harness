@@ -19,7 +19,7 @@ const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
 const RUNS = 192;
 const nonce = () => randomBytes(16).toString("hex");
 const made: string[] = [];
-afterAll(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
+afterAll(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); }, 120_000);
 const UNSURE = "can't tell";
 const enospc = () => Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
 
