@@ -66,7 +66,7 @@ import re
 import ssl
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
@@ -219,6 +219,7 @@ _GENERIC = frozenset({"pay", "bill", "due", "payment", "renews", "renewal", "ren
 MOVED = "moved"                       # a found row's batch while it waits: the email reschedules it
 MOVE_OK = "move_ok"                   # 0.28.0: its move, after his Apply on the card that asked
 MOVE_ASKED = "mail_move_asked:"       # review fix: + the new row's key: {"old": the note the card named, "etag"}
+MOVED_FROM = "mail_moved_from:"       # + an entry's key: how it was before a new time the same day, for its Undo
 BUSY, HIS = 1, 2                      # mail_dates.busy: written busy; changed by him, so left alone
 RULES = "4"                           # what's found under older rules is found again under these
 AGAIN_EVERY = timedelta(hours=1)      # the look-up of emails behind appointments already written
@@ -288,7 +289,7 @@ for. Reply with exactly one JSON object matching the schema.
 Each item: what (a few plain words, like "Amazon return: PC parts" or "Pay water bill"), date \
 (YYYY-MM-DD), kind: deadline (something is due or must be done by then), window_closes (the \
 last day to return, cancel, claim or correct something), appointment (he has to be somewhere), \
-renewal (something renews or expires), event (something he signed up for). time: its start as HH:MM, 24-hour, in his time zone, when the email gives one, else empty. rescheduled: true only when the email says this was moved or rescheduled from another date, else false. address: for an appointment, the street address where it takes place, on one line with commas (street, town, state and ZIP), when the email gives it; not the sender's mailing, office or unsubscribe address; empty if unsure. Never a web address, a phone number or a name.
+renewal (something renews or expires), event (something he signed up for). time: its start as HH:MM, 24-hour, in his time zone, when the email gives one, else empty. rescheduled: true only when the email says this was moved or rescheduled from another date, or from another time the same day (never for when to arrive), else false. address: for an appointment, the street address where it takes place, on one line with commas (street, town, state and ZIP), when the email gives it; not the sender's mailing, office or unsubscribe address; empty if unsure. Never a web address, a phone number or a name.
 
 Only dates on or after today. Only what needs him: not delivery estimates, sales, marketing, \
 offers, promotional credits or points that expire, or dates already past. Leave out bills, \
@@ -1621,8 +1622,14 @@ class MailDates:
         for key_src, m, f in r.found:              # the log stays on the Pi: it's how a batch is checked
             key = _key(key_src or f"uid:{m.uid}", f)
             row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
-            if row is not None and row["state"] == "found" and self._already(row):
-                self._set(key, "skipped")
+            # Two new times for it in one email: which is the appointment's isn't plain, so nothing is asked.
+            two = f.moved and any(x is m and o.moved and o.day == f.day and o.at and o.at != f.at
+                                  and _names(o.what) & _names(f.what) for _, x, o in r.found)
+            if row is not None and row["state"] == "found" and (same := self._already(row, plain=not two)):
+                with self.ledger.tx() as db:
+                    db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (key,))
+                    if f.moved and same["state"] == "live" and _at(same) == f.at:
+                        self._one_card(key, same["key"], db)      # back at the time it has: an older card is over
                 log.info("mail date: %s %s (from %s), already found", f.day.isoformat(), title(f),
                          clean(m.subject))
                 continue
@@ -1722,6 +1729,9 @@ class MailDates:
                 got = self._movable(address, row, day)
                 if got is None:
                     break                          # Google is having trouble: next tick
+                if got == ():
+                    self._set(row["key"], "skipped")
+                    continue
                 if got and self.chat_id is not None:
                     self._ask_move(row, got[0], day)
                     continue
@@ -1798,13 +1808,14 @@ class MailDates:
 
     def _movable(self, address: str, row, day: date):
         """What a rescheduled email would move: (our earlier entry's row, its event), False when there's nothing of
-        ours to move (or he changed it, which makes it his), None when Google can't say."""
+        ours to move (or he changed it, which makes it his), None when Google can't say, () when his is that same day."""
         today = self.ledger.now().astimezone(ZoneInfo(self.tz)).date()
         mine = _names(row["what"])
         for old in self.ledger.db.execute(
-                "SELECT * FROM mail_dates WHERE state='live' AND kind=? AND day<>? AND day>=?"
-                " ORDER BY day", (row["kind"], row["day"], today.isoformat())).fetchall():
-            if not mine & _names(old["what"]):
+                "SELECT * FROM mail_dates WHERE state='live' AND kind=? AND day>=?"
+                " ORDER BY day<>?, day", (row["kind"], today.isoformat(), row["day"])).fetchall():
+            same = old["day"] == row["day"]
+            if not mine & _names(old["what"]) or same and not self._new_time(row, old):
                 continue
             state, e = self.google.look(address, old["event_id"])
             if state == "unknown":
@@ -1812,6 +1823,8 @@ class MailDates:
             was = Found(old["what"], date.fromisoformat(old["day"]), old["kind"])
             if state != "ok" or e.get("status") == "cancelled" or e.get("summary") != title(was) \
                     or not google_cal.note_placed(e, was.day, self._start_at(old, was.day)):
+                if same:
+                    return () if state == "ok" and e.get("status") != "cancelled" else False
                 continue                           # gone, or his now: leave it be
             self._versions[old["key"]] = e.get("etag") or ""
             return old, e
@@ -1826,10 +1839,12 @@ class MailDates:
             etag = self._versions.get(old["key"], "")
         was = Found(old["what"], date.fromisoformat(old["day"]), old["kind"], at=_at(old))
         now = Found(row["what"], day, row["kind"], at=_at(row))
-        text = (f"<b>From your mail, a new date:</b>\n{render.escape(title(was))}, {was.day:%a %b} {was.day.day}"
+        new = "time" if was.day == now.day else "date"
+        text = (f"<b>From your mail, a new {new}:</b>\n{render.escape(title(was))}, {was.day:%a %b} {was.day.day}"
                 f"{_clock(was.at)}, to {now.day:%a %b} {now.day.day}{_clock(now.at)}\nAn email says it was "
                 "rescheduled. Apply moves it on your Gmail calendar now; Leave it changes nothing.")
         with self.ledger.tx() as db:
+            self._one_card(row["key"], old["key"], db)
             buttons = []
             for label, kind in (("Apply", "mail_dates_move"), ("Leave it", "mail_dates_move_leave")):
                 nonce = choices.mint(self.ledger, kind=kind, target=row["key"], chat_id=self.chat_id,
@@ -1841,6 +1856,13 @@ class MailDates:
                                 buttons=[[(label, data) for label, data, _ in buttons]],
                                 binds=[{"type": "choice", "nonce": n} for _, _, n in buttons], db=db)
         log.info("mail date %s: rescheduled, asked", row["day"])
+
+    def _one_card(self, key: str, old: str, db) -> None:
+        """The newest email counts: an older card that would move the same entry is over, its buttons off."""
+        for r in db.execute("SELECT key FROM mail_dates WHERE state='ask_move' AND key<>?", (key,)).fetchall():
+            if json.loads(self.ledger.get_meta(MOVE_ASKED + r["key"]) or "{}").get("old") == old:
+                self._move_state(r["key"], "ask_move", "skipped", db)
+                self._retire_card(r["key"], db)
 
     def _move_chosen(self, kind: str, key: str) -> str:
         row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
@@ -1905,6 +1927,19 @@ class MailDates:
                   **google_cal.note_span(day, start), "reminders": {"useDefault": start is not None}}
         if busy:                               # the new email's time, and its place when it has one
             fields.update(transparency="opaque", **({"location": place} if place else {}))
+        before = ""
+        if old["day"] == row["day"]:           # a new time the same day: its length stays, and Undo puts it back
+            state, e = self.google.look(address, old["event_id"])
+            if state != "ok" or e.get("status") == "cancelled":
+                return "unknown" if state == "unknown" else "changed"
+            was, end = _start_of(e), _start_of({"start": e.get("end")})
+            back = {k: e.get(k) for k in ("summary", "transparency", "location", "reminders")}
+            for side in ("start", "end"):      # Google keeps a date beside a time unless it's cleared
+                fields[side]["date"] = None
+                back[side] = {k: e[side].get(k) for k in ("date", "dateTime", "timeZone")}
+            if was and end:
+                fields["end"]["dateTime"] = (start.astimezone(timezone.utc) + (end - was)).isoformat()
+            before = json.dumps({"fields": back, "row": {k: old[k] for k in ("what", "at", "busy", "shown", "place")}})
         out = self.google.change(address, old["event_id"], fields, etag)
         if out.kind != "ok":
             return out.kind
@@ -1915,23 +1950,40 @@ class MailDates:
                        (day.isoformat(), row["what"], _at(row), BUSY if busy else old["busy"],
                         place if busy else old["shown"], row["place"] or old["place"],
                         iso(self.ledger.now()), old["key"]))
+            self.ledger.set_meta(MOVED_FROM + old["key"], before, db)
             db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (row["key"],))
             self.ledger.event("mail_date_moved", {"from": old["day"], "to": row["day"]}, db=db)
         return "ok"
 
-    def _already(self, row) -> bool:
+    def _new_time(self, row, old) -> bool:
+        """An email that reschedules gives this entry another time on its own day, and not both are past. A date that
+        may be the family's has its own card."""
+        day = date.fromisoformat(row["day"])
+        start, was = self._start_at(row, day), self._start_at(old, day)
+        return (row["batch"] in (MOVED, MOVE_OK) and row["cal"] not in (FAMILY_CAL, UNCLEAR) and start is not None
+                and start != was and (row["batch"] == MOVE_OK or was is None or max(start, was) > self.ledger.now()))
+
+    def _already(self, row, plain: bool = True):
         """The same thing from two emails (an order and its shipping notice, two insurers' notes
-        on one renewal): once. Same day and kind, and a name in common: "Pay water bill" and
-        "Pay electric bill" are two. Compared with what's live or found before it."""
+        on one renewal): once, and the row it's the same as. Same day and kind, and a name in common: "Pay water bill"
+        and "Pay electric bill" are two. Compared with what's live or found before it. A new time for it (`plain`) isn't
+        the same, unless its card stands or a later email gives another."""
         mine = _names(row["what"])
         for other in self.ledger.db.execute(
-                "SELECT * FROM mail_dates WHERE day=? AND kind=? AND key<>? AND (state='live'"
-                " OR (state='found' AND rowid<(SELECT rowid FROM mail_dates WHERE key=?)))",
-                (row["day"], row["kind"], row["key"], row["key"])):
-            if mine & _names(other["what"]) and not (row["cal"] == FAMILY_CAL and (    # two children's conferences
+                "SELECT *, rowid<(SELECT rowid FROM mail_dates WHERE key=?) AS older FROM mail_dates WHERE day=?"
+                " AND kind=? AND key<>? AND state IN ('live','found','ask_move')",
+                (row["key"], row["day"], row["kind"], row["key"])).fetchall():
+            new = plain and self._new_time(row, other)
+            if other["state"] == "ask_move":
+                counts = row["batch"] == MOVED and _at(row) == _at(other)
+            elif other["state"] == "found":
+                counts = row["batch"] == other["batch"] == MOVED and not other["older"] if new else other["older"]
+            else:
+                counts = not new
+            if counts and mine & _names(other["what"]) and not (row["cal"] == FAMILY_CAL and (  # two children's conferences
                     other["message_id"] == row["message_id"] or _at(row) and _at(other) and _at(row) != _at(other))):
-                return True
-        return False
+                return other
+        return None
 
     # -- a timed appointment is a real one (Nov 11) ------------------------------------------
     @staticmethod
@@ -2111,10 +2163,10 @@ class MailDates:
         batch = hashlib.sha256(f"{iso(self.ledger.now())}|{'|'.join(keys)}".encode()).hexdigest()[:16]
         landed = [f for row, f in items if row["told"] == "added"]
         moved = [f for row, f in items if row["told"] == "moved"]
-        busy = [f for f in landed if f.kind == "appointment" and f.at]
+        busy = [f for f in landed + moved if f.kind == "appointment" and f.at]
         lines = [f"{f.day:%a %b} {f.day.day}{_clock(f.at)}: {render.escape(title(f))}"
                  + (f", at {render.escape(f.place)}" if f.place else "") for f in landed]
-        lines += [f"{f.day:%a %b} {f.day.day}: {render.escape(title(f))} (moved there, as the email says)"
+        lines += [f"{f.day:%a %b} {f.day.day}{_clock(f.at)}: {render.escape(title(f))} (moved there, as the email says)"
                   for f in moved]
         more = ""                              # every one, never "and N more"
         how = ("An appointment with a time is busy, so work and Family see it. " if busy else "") + \
@@ -2158,8 +2210,14 @@ class MailDates:
         if kind != "mail_dates_undo":
             return "Nothing changed."
         with self.ledger.tx() as db:
+            # The message that first told it takes it off; the one that told its new time puts the old one back.
+            db.execute("DELETE FROM meta WHERE key IN (SELECT ?||key FROM mail_dates WHERE batch=?)", (MOVED_FROM, target))
+            back = db.execute("SELECT COUNT(*) FROM mail_dates WHERE told_batch=? AND state='live' AND ?||key IN"
+                              " (SELECT key FROM meta WHERE value<>'')", (target, MOVED_FROM)).fetchone()[0]
             n = db.execute("UPDATE mail_dates SET state='undo' WHERE (batch=? OR told_batch=?) AND state='live'",
                            (target, target)).rowcount
+        if back:
+            return "Putting the old time back" + (" and taking the rest off your calendar." if n > back else ".")
         return "Taking those off your calendar." if n else "Those are already off."
 
     # -- the family's dates: on Family, never his Gmail (R-007) -------------------------------
@@ -2319,10 +2377,11 @@ class MailDates:
     def _retire_card(self, key: str, db) -> None:
         """A live Family card's buttons are used up and come off (a card not sent yet goes without them)."""
         now = iso(self.ledger.now())
-        marks = ",".join("?" * len(CARD_KINDS))
+        kinds = (*CARD_KINDS, "mail_dates_move", "mail_dates_move_leave")
+        marks = ",".join("?" * len(kinds))
         posted = set()
         for c in db.execute(f"SELECT * FROM choices WHERE target=? AND kind IN ({marks}) AND consumed_at IS NULL",
-                            (key, *CARD_KINDS)).fetchall():
+                            (key, *kinds)).fetchall():
             db.execute("UPDATE choices SET consumed_at=? WHERE nonce=? AND consumed_at IS NULL", (now, c["nonce"]))
             if c["message_id"]:
                 posted.add((c["chat_id"], c["message_id"]))
@@ -2536,6 +2595,10 @@ class MailDates:
             return
         for row in rows:
             f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"])
+            if before := self.ledger.get_meta(MOVED_FROM + row["key"]):
+                if not self._put_back(address, row, f, json.loads(before)):
+                    return
+                continue
             out = self.google.remove_note(address, row["event_id"], title(f), f.day,
                                           self._start_at(row, f.day), place=row["shown"],
                                           busy=row["busy"] == BUSY)
@@ -2545,6 +2608,34 @@ class MailDates:
                 self._set(row["key"], "hands_off")     # he edited it: his now
             else:
                 return
+
+    def _put_back(self, address: str, row, f: Found, before: dict) -> bool:
+        """His Undo of a new time the same day: as it was before, unless he changed it since. False: next tick."""
+        state, e = self.google.look(address, row["event_id"])
+        was = {**dict(row), **before["row"]}
+        if state == "unknown":
+            return False
+        if state == "gone" or e.get("status") == "cancelled":
+            kind = "gone"
+        elif google_cal.note_placed(e, f.day, self._start_at(was, f.day)):
+            kind = "ok"                        # there already: an answer that was lost
+        elif e.get("summary") != title(f) or not google_cal.note_placed(e, f.day, self._start_at(row, f.day)):
+            kind = "changed"
+        else:
+            kind = self.google.change(address, row["event_id"], before["fields"], e.get("etag")).kind
+        end = {"ok": "live", "gone": "undone", "changed": "hands_off"}.get(kind)
+        if end is None:
+            return False
+        now = was if kind == "ok" else row
+        with self.ledger.tx() as db:
+            db.execute("UPDATE mail_dates SET state=?, told_batch=batch, what=?, at=?, busy=?, shown=?, place=? WHERE key=?",
+                       (end, *(now[k] for k in ("what", "at", "busy", "shown", "place")), row["key"]))
+            self.ledger.set_meta(MOVED_FROM + row["key"], "", db)
+            if kind == "changed" and self.chat_id is not None:
+                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                    f"{render.escape(title(f))}, {f.day:%a %b} {f.day.day}, was changed on your calendar since I moved "
+                    "it, so I left it as it is."))
+        return True
 
     # -- what he sees --------------------------------------------------------------------------
     def skipped_status(self) -> dict:

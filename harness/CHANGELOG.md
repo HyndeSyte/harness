@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.24
+
+- **An email that gives an appointment a new time on the same day now asks you too.** You get the card you know from a new date, with the old and the new time. Before, the new time was dropped without a word.
+- Apply moves that one appointment and keeps its length, Leave it changes nothing, and Undo on the message after Apply puts the old time back.
+
 ## 0.29.23
 
 - **School mail kept on the Pi that gives a day in words is said.** One that names a child or isn't plainly to all families now gets its usual line also when its own text says "next Friday", "tomorrow", "this weekend" or "on the 12th", a day Harness can't place on the calendar. Before, it was only logged.
