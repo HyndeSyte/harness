@@ -52,6 +52,7 @@ export async function home(things: { id: string }[] = THINGS) {
     reading: (() => {}) as () => void,                // run at each look at the list
     site: true, up: [] as unknown[],                  // whether the site takes uploads, and the answers of the last it took
     heard: new Map<string, string>(),                 // every word it was ever given, by message
+    sync: ((_: string) => {}) as (dir: string) => void,   // run at each folder made lasting
     dead: false, turn: false,                         // home has stopped; it is the keeper's turn
   };
   const keeper = (at: number) => { r.at(new Date(at)); h.turn = true; try { cycle(r.cfg); } finally { h.turn = false; } };
@@ -60,7 +61,7 @@ export async function home(things: { id: string }[] = THINGS) {
     const acts = new SiteActs({ dir, queue: box, outcomes: r.cfg.outcomes, record: r.cfg.dir, holds: r.cfg.holds!,
       taken: () => h.up, read: () => { h.reading(); return h.hide ? null : file(); }, keep: () => store.key(), now: () => h.now,
       sleep: async () => { h.slept++; const p = h.pause; h.pause = () => {}; p(); if (h.dead) throw new Error("home has stopped"); if (h.keeper && queued().length) keeper(h.now); },
-      tell: (l) => { if (h.deaf) throw new Error("home stops here"); h.relays.push(l); }, sent: () => { h.lists++; }, log: (l) => h.logs.push(l) } as ActDeps);
+      tell: (l) => { if (h.deaf) throw new Error("home stops here"); h.relays.push(l); }, sent: () => { h.lists++; }, log: (l) => h.logs.push(l), sync: (d) => h.sync(d) } as ActDeps);
     return new SiteAnswers({
       link: { siteTap: async () => { throw new Error("no"); }, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { h.posts++; throw new Error("no post for a tap"); } },
       alarm: (why: string) => { h.alarms.push(why); }, load: () => ({ cards: {}, messages: {} }) as any, store, now: () => h.now, log: (l) => h.logs.push(l), acts,

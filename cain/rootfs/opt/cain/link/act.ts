@@ -50,6 +50,7 @@ export interface ActDeps {
   taken: () => unknown;                              // the answers in the last upload the site took (feed/main.ts)
   now: () => number;
   log: (line: string) => void;
+  sync?: (dir: string) => void;                      // syncFolder
 }
 
 const isRaw = (v: unknown): v is Raw => !!v && typeof v === "object" && !Array.isArray(v);
@@ -66,16 +67,26 @@ const wordOf = (k: Kept, m: string): Omit<AnswerResult, "nonce"> | null => {
 export class SiteActs {
   private begun: number;                             // when this run began
   since: number | null = null;                       // when the oldest tap with no end yet was taken up, as of the last round
-  constructor(private d: ActDeps) { this.begun = d.now(); }
+  private sync: (dir: string) => void;
+  private rooted = false;                            // acts/ is in its own folder for good, as of this run
+  constructor(private d: ActDeps) {
+    this.begun = d.now(); this.sync = d.sync ?? syncFolder;
+    // What a stop left half written, before its file took its place. Its tap is in the queue still, or its file is as it was.
+    try { const dir = join(d.dir, "acts"); for (const x of readdirSync(dir)) if (x.endsWith(".tmp")) rmSync(join(dir, x), { force: true }); } catch { /* none, or the next start */ }
+  }
 
   // -- the files ---------------------------------------------------------------
   private path(nonce: string, end = "json") { return join(this.d.dir, "acts", `${nonce}.${end}`); }
   private there(path: string): boolean { try { lstatSync(path); return true; } catch (e) { if (missing(e)) return false; throw e; } }
   private save(nonce: string, k: Kept): Kept {
-    const dir = join(this.d.dir, "acts");
-    if (!this.there(dir)) { mkdirSync(dir, { recursive: true, mode: 0o700 }); syncFolder(this.d.dir); }
-    writeSynced(this.path(nonce), JSON.stringify(k));
+    this.root();
+    writeSynced(this.path(nonce), JSON.stringify(k), this.sync);
     return k;
+  }
+  private root(): void {
+    if (this.rooted) return;
+    mkdirSync(join(this.d.dir, "acts"), { recursive: true, mode: 0o700 }); this.sync(this.d.dir);
+    this.rooted = true;
   }
   private load(nonce: string): Kept | null {
     let text: string, f: unknown;
@@ -105,7 +116,7 @@ export class SiteActs {
   // Throws while home can't keep any tap: a small file is written here, read back, and gone again.
   writable(): void {
     const at = this.path("try", "txt"), text = "x".repeat(4096);
-    writeSynced(at, text);
+    writeSynced(at, text, this.sync);
     if (readFileSync(at, "utf8") !== text) throw new Error("what home writes doesn't read back");
     unlinkSync(at);
   }
@@ -115,6 +126,8 @@ export class SiteActs {
   // copies so far only came too late, so this one is judged.
   again(t: Act, m: string): boolean {
     const k = this.load(t.nonce);
+    // Its file may be there from a try whose sync failed: the queue moves past it only once it would outlast a power cut.
+    if (k) { this.root(); this.sync(join(this.d.dir, "acts")); }
     if (!k || (!k.end && !isOpen(k))) return !!k && Object.hasOwn(k.on, m);
     if (Object.hasOwn(k.on, m)) return true;
     const own = k.what && k.what !== digest(t) ? "not" : "";

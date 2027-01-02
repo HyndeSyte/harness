@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { SiteActs } from "../rootfs/opt/cain/link/act";
 import { ACT_SAID, type ActOn, UNDO_DAYS } from "../rootfs/opt/cain/surface/shared/act";
 import { signWithDevice } from "../rootfs/opt/cain/surface/shared/answer";
 import { canonical } from "../rootfs/opt/cain/surface/shared/canonical";
@@ -20,7 +21,7 @@ describe("taken in before all else", () => {
   test("two hundred in one poll: each has its file before the queue moves, none is late however slow the keeper, and every one gets its word", async () => {
     const t = await home(), d = await t.pin(), all: { n: string; nonce: string }[] = [], act = t.store.saveState.bind(t.store), moved: number[] = [];
     for (let i = 0; i < 200; i++) all.push(await sent(t, d));
-    t.store.saveState = (s) => { moved.push(Object.keys(t.kept()).length); act(s); };
+    t.store.saveState = (s) => { if (s.cursor !== t.store.state().cursor) moved.push(Object.keys(t.kept()).length); act(s); };
     await t.tick();
     expect([t.h.entries.length, Object.keys(t.kept()).length, Math.min(...moved), t.h.heard.size]).toEqual([0, 200, 200, 0]);
     await later(t, 5);
@@ -42,7 +43,7 @@ describe("taken in before all else", () => {
   // One file that can't be read for good, or can't be saved: its own fault, so it holds the rest for an hour at most, and the
   // same tap sent again by his page holds them no more.
   for (const [what, call, code] of [["read", "readFileSync", "EIO"], ["saved", "openSync", "EACCES"], ["put in its place", "renameSync", "EPERM"]] as const)
-    test(`one tap's file can't be ${what} for good: an hour, and then it lets the rest past, each time it comes again`, async () => {
+    test(`one tap's file can't be ${what} for good: an hour, a restart or not, and then it lets the rest past; sent again, it has an hour of its own`, async () => {
       const t = await home(), d = await t.pin(), act = await t.sign(d, { act: "done" }, "P11");
       if (call === "readFileSync") { await t.send(d, act); await t.tick(); }
       errs(call, (p) => p.includes(act.t.nonce), code);
@@ -50,19 +51,67 @@ describe("taken in before all else", () => {
       const b = await sent(t, d);
       await t.tick();
       expect([t.h.entries.length, existsSync(t.own(b.nonce))]).toEqual([2, true]);
-      await later(t, 9);
-      expect(t.h.entries.length).toBe(2);
+      await later(t, 5);
+      if (call === "readFileSync") await t.send(d, { ...act });                 // one more of the same: it starts no new hour for the first
+      t.restart();
+      await later(t, 4);
+      expect(t.h.entries.length).toBe(call === "readFileSync" ? 3 : 2);
       await later(t, 2);
-      expect([t.h.entries.length, t.h.logs.filter((l) => /let past/.test(l)).length]).toEqual([0, 1]);
+      expect([t.h.entries.length, t.h.logs.filter((l) => /let past/.test(l)).length]).toEqual(call === "readFileSync" ? [3, 1] : [0, 1]);
+      expect(t.h.entries.filter((e) => e.seq > t.store.state().cursor).length).toBe(call === "readFileSync" ? 1 : 0);
+      t.h.entries = [];
       await t.send(d, act);
       const c = await sent(t, d);
       await later(t);
-      expect([t.h.entries.length, existsSync(t.own(c.nonce))]).toEqual([0, true]);
+      expect([t.h.entries.length, existsSync(t.own(c.nonce))]).toEqual([2, true]);
       mended();
       const n = await t.send(d, act);
       await t.tick();
       expect([t.h.entries.length, Object.hasOwn(t.kept()[act.t.nonce].on, n)]).toEqual([0, true]);
     }, 60_000);
+  test("its file took its place and the folder's sync failed: it stays in the queue until a sync that holds, and so does acts itself", async () => {
+    for (const which of [/acts$/, /cain-act-[^\\/]*$/]) {
+      const t = await home(), d = await t.pin(), a = await sent(t, d), at: string[] = [];
+      let bad = true;
+      t.h.sync = (dir) => { at.push(dir); if (bad && which.test(dir)) throw full(); };
+      await t.tick(); await t.tick();
+      expect(t.h.entries.length).toBe(1);
+      bad = false; at.length = 0;
+      await t.tick();
+      expect([t.h.entries.length, !!t.kept()[a.nonce].t, at.some((x) => which.test(x))]).toEqual([0, true, true]);
+    }
+  }, 60_000);
+  test("home stops just before a tap's file takes its place: nothing half written is left, and the tap is taken in", async () => {
+    const t = await home(), d = await t.pin(), a = await sent(t, d), left = () => readdirSync(join(t.dir, "acts")).filter((x) => x.endsWith(".tmp"));
+    await t.tick();
+    writeFileSync(`${t.own(a.nonce)}.tmp`, "{ half");
+    writeFileSync(`${t.own("0".repeat(32))}.tmp`, "{ half");
+    t.restart();
+    expect(left()).toEqual([]);
+    await t.tick();
+    expect(Object.keys(t.kept())).toEqual([a.nonce]);
+  }, 60_000);
+  test("one tap's file can't be saved: another refused as too late still reads so on his site", async () => {
+    const t = await home(), d = await t.pin(), a = await sent(t, d);
+    await t.tick();
+    ends(t, a.nonce);
+    errs("renameSync", (p) => p.includes(a.nonce), "EIO");
+    t.h.up = [{ nonce: a.n, state: "applied", why: null }];
+    const tick = t.tick, b = await sent(t, d);
+    t.h.now += 11 * MIN;
+    await tick().catch(() => {});
+    expect(t.said(b.n)).toBe(LATE);
+  }, 60_000);
+  test("a good tap whose device wasn't on the list at the first look is judged again, not refused as another's", async () => {
+    const t = await home(), d = await t.pin(), a = await sent(t, d), read = t.store.devices.bind(t.store);
+    let first = true;
+    const signer = SiteActs.prototype.signer;
+    SiteActs.prototype.signer = function (n) { if (first) { first = false; t.store.devices = () => { t.store.devices = read; return []; }; } return signer.call(this, n); };
+    try { await t.tick(); } finally { SiteActs.prototype.signer = signer; }
+    expect([first, t.said(a.n), t.h.entries.length]).toEqual([false, null, 1]);
+    await t.tick();
+    expect([t.h.entries.length, !!t.kept()[a.nonce].t]).toEqual([0, true]);
+  }, 60_000);
   test("what fails is home's own, not the tap's: none is let past, however long", async () => {
     const t = await home(), d = await t.pin(), act = await t.sign(d, { act: "done" }, "P11");
     await t.send(d, act); await sent(t, d);
