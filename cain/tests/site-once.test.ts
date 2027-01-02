@@ -38,7 +38,7 @@ async function make(press?: (b: any) => Promise<any>) {
   const dir = mkdtempSync(join(tmpdir(), "cain-once-")), talkIn = join(dir, "site-talk", "in");
   made.push(dir);
   const store = new SiteStore(dir, () => {});
-  const w = { entries: [] as any[], seq: 0, down: false };
+  const w = { entries: [] as any[], seq: 0, down: false, noAck: false };
   const h = { n: 0, fails: (_n: number, _file: string, _what?: any): boolean => false, logs: [] as string[], alarms: [] as string[], kinds: [] as string[], over: [] as string[],
     done: [] as string[],                   // the files written
     words: new Map<string, string[]>() };   // words: every end his site was ever told, by nonce
@@ -75,6 +75,7 @@ async function make(press?: (b: any) => Promise<any>) {
       const u = new URL(String(url));
       if (w.down) throw new Error("offline");
       if (u.pathname === "/answers") return Response.json(w.entries.filter((e) => e.seq > Number(u.searchParams.get("after"))), { headers: { "x-surface-reads": "3,4,5,6,7" } });
+      if (w.noAck) throw new Error("offline");
       const { through } = JSON.parse(init.body);
       w.entries = w.entries.filter((e) => e.seq > through);
       return Response.json({ ok: true });
@@ -430,6 +431,15 @@ describe("a card that can't be read while home is well", () => {
     well();
     await t.round(MIN);
     expect([t.word(a.nonce)?.state, t.word(later.nonce)?.why, went(), t.store.state().stuck]).toEqual(["applied", SITE_WHYS.discord, [true, true, false], {}] as any);
+  });
+  test("what waits apart is tried again though the site's own inbox can't be emptied", async () => {
+    const { t, d, cards, well, went } = await bad(), a = t.ans(d, cards[0]);
+    t.w.noAck = true;
+    t.push(await t.plain(d, a));
+    await t.round();
+    well();
+    await t.round(MIN);
+    expect([t.word(a.nonce)?.state, went()[0], t.w.entries.length]).toEqual(["applied", true, 1]);
   });
   test("of several sent together only what wasn't decided waits, and each goes in once", async () => {
     const { t, d, cards, tries, well, went } = await bad(), answers = [cards[1], cards[0], cards[2]].map((c) => t.ans(d, c)), batch = { v: 1, purpose: "heycain-answers", device: d.id, answers } as any;
@@ -1043,6 +1053,47 @@ describe("what a failed write leaves", () => {
       for (const ms of [6 * MIN, 6 * MIN]) await t.round(ms);
       expect([t.word(m.message.nonce)?.why, t.posts().length, t.store.talk.read().entries.length, t.store.state().stuck ?? {}]).toEqual([why, how === "no" ? 0 : 1, how === "no" ? 0 : 1, {}] as any);
     }
+  });
+  test("the list lost, and a set-up's card that can't be posted, or whose reply is lost: it is up within a minute, and ends it", async () => {
+    for (const how of ["no", "lost"]) {
+      const t = await make(), d = await device(), e = await device(), up = () => (Object.values(t.r.posted) as any[]).filter((m) => String(m.content).startsWith("Add Safari")).length;
+      t.pin(d);
+      writeFileSync(t.store.devicesPath, "{cut");
+      t.push(await t.enroll(e));
+      if (how === "lost") t.r.lose.posts = 1; else t.r.failing.add("POST /channels/");
+      await t.round(1000);
+      t.r.failing.clear();
+      for (let i = 0; i < 6; i++) await t.round(10_000);
+      expect([how, up(), t.store.devicesLost()]).toEqual([how, 1, true]);
+      await tapOnce(t, 0)();
+      await t.round(1000);
+      expect([how, up(), t.store.devices().map((x) => x.id), t.w.entries.length]).toEqual([how, 1, [e.id], 0]);
+    }
+  });
+  test("the list lost, what waits apart from a device on it stays as it is, and is settled once a device is added", async () => {
+    const t = await make(), d = await device(), e = await device();
+    t.pin(d);
+    t.r.failing.add("POST /channels/");
+    const m = t.push(await t.message(d, "Call the plumber."));
+    await t.round();
+    t.r.failing.clear();
+    writeFileSync(t.store.devicesPath, "{cut");
+    for (let i = 0; i < 4; i++) await t.round(MIN);
+    expect([t.word(m.message.nonce), Object.keys(t.store.state().stuck ?? {}).length]).toEqual([undefined, 1]);
+    await lose(t, e);
+    await t.round(6 * MIN);
+    expect([t.word(m.message.nonce)?.why, t.posts().length, t.store.state().stuck]).toEqual([SITE_WHYS.undelivered, 0, {}] as any);
+  });
+  test("a message that arrived while home couldn't save what its site reads isn't too old once it can", async () => {
+    const t = await make(), d = await device();
+    t.pin(d);
+    let bad = true;
+    t.store.overdueLive = () => { if (bad) throw enospc(); return false; };
+    const m = t.push(await t.message(d, "Call the plumber."));
+    for (const ms of [0, 5 * MIN, 5 * MIN, 5 * MIN]) await t.round(ms);
+    bad = false;
+    await t.round(1000);
+    expect([t.word(m.message.nonce), t.posts().length]).toEqual([undefined, 1]);
   });
   // Review of the list of devices.
   const lose = async (t: T, e: Dev) => { t.push(await t.enroll(e)); await t.round(1000); await tapOnce(t, 0)(); };
