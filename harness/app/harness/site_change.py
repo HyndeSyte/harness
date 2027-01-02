@@ -58,7 +58,8 @@ UNDO_LINE = "you tapped Undo on your site: "
 UNDO_GONE = "That Undo wasn't taken: it was already used, or it isn't open any more. Nothing more was changed."
 UNDO_NOT_DONE = "That Undo didn't go through and nothing changed. It is still open."
 UNDO_NOT_BEGUN = "That Undo didn't start, so nothing changed. Say \"undo that\" to Cain in Discord to ask for it again."
-UNDO_UNSURE = "It isn't certain whether that Undo went through. Look at your calendar before you ask for it again."
+UNDO_UNSURE = ("It isn't certain whether that Undo went through. Your calendar shows how it is now, and "
+               "nothing is undone again by itself.")
 UNDO_FAILED = ("That Undo didn't go through. What came of it is said under your message, and nothing is written again by "
                "itself.")
 UNDO_STOPPED = "Changes are stopped, so nothing was undone. Undo is still open for when they are turned back on."
