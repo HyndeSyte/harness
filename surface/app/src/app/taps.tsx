@@ -1,6 +1,6 @@
 import { StyleSheet, View } from "react-native";
 import { canUndo } from "../act-keep";
-import { named, tapLine } from "../act-say";
+import { NO_UNDO, named, tapLine } from "../act-say";
 import { useActs } from "../acts";
 import { todayAt } from "../calendar";
 import { inSight, Told } from "../components/Acts";
@@ -25,7 +25,12 @@ export default function Taps() {
   const lock = useLock();
   const now = useNow();
   const { live, things } = useThings();
-  if (!live.body || !things) return <NoList live={live} name="Your last taps" testID="taps-page" />;
+  if (!live.body || !things)
+    return (
+      <NoList live={live} name="Your last taps" testID="taps-page">
+        {live.state === "opening" || live.state === "off" ? null : <Say style={styles.list}>Your taps are kept. They show once the list is back.</Say>}
+      </NoList>
+    );
   const { tz } = live.body;
   const today = todayAt(live.body, now);
   // One that was undone says so in its own place, so the undo itself isn't a second row.
@@ -54,7 +59,9 @@ export default function Taps() {
                 <Button name="Undo" label={`Undo: ${name}`} onPress={() => void acts.undo(r)} testID={`tap-${i}-undo`} />
               ) : thing ? (
                 <Button name="Open it" label={`Open it: ${name}`} onPress={() => goThing(thing)} testID={`tap-${i}-open`} />
-              ) : null}
+              ) : (
+                <Say as="quiet" testID={`tap-${i}-no-undo`}>{NO_UNDO}</Say>
+              )}
             </View>
           );
         })}

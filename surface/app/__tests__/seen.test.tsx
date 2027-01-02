@@ -4,7 +4,7 @@ import type { ActOn } from "../../shared/act";
 import { type Life, LIFE_V, type Thing } from "../../shared/life";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { ACT_KEY, type ActDeps, ActKeep, type Kept, SHOWN_KEY, UNSEEN_MAX } from "../src/act-keep";
-import { FAILED, named as nameOf } from "../src/act-say";
+import { FAILED, named as nameOf, NOT_BACK } from "../src/act-say";
 import { type Acts, ActsContext, useActsLive } from "../src/acts";
 import Taps from "../src/app/taps";
 import { TapBar } from "../src/components/Acts";
@@ -18,7 +18,8 @@ jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({
 
 // What must hold in any order of things, over the real keep, page and bar, with a second tab on the same store:
 // - a no goes only once he saw it or as beyond the newest UNSEEN_MAX nobody saw, and it counts as seen only while its own line, by
-//   its own name, stands in view. Until then the page or the bar says it or counts it, and nothing of a held-back one while shut.
+//   its own name, stands in view. Until then the page or the bar says it or counts it, and nothing of a held-back one while shut;
+// - a press that did nothing says so, but for a second one of what is on its way, and "not taken back" is said only of one that waits.
 const turn = jest.requireActual<typeof import("timers")>("timers").setImmediate, MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, T0 = Date.UTC(2026, 9, 1, 12);
 const g = globalThis as { mockAway?: (e: Element) => boolean; mockOver?: (e: Element) => boolean };
 let busy = 0; // what the browser is at: its lock and its sealing
@@ -61,10 +62,12 @@ async function run(seed: number, steps: number, many = 0) {
   // What he knows, by this test's own count.
   const seen = new Set<string>(), back = new Set<string>(), was = new Map<string, Kept>(), log: string[] = [];
   const text = (id: string) => screen.queryByTestId(id)?.textContent ?? "", rows = () => screen.queryAllByRole("group");
+  // What failed, said alone or over the last tap's own line.
+  const failed = () => Object.values(FAILED).some((w) => text("tap-bar-line").endsWith(w)), ofLast = () => text(failed() ? "tap-bar-kept" : "tap-bar-line");
   const open = () => lockNow() === "open", hid = (r: Kept) => !open() && (r.thing.a === "health" || r.thing.shows !== "all");
   let drawnOpen = false; // as the page was last drawn: a lock that shuts as time goes on here is drawn after it
   const isOf = (r: Kept) => (s: string) => s.startsWith(r.thing.t) || ((open() || drawnOpen) && s.startsWith(nameOf(r)));
-  const says = (r: Kept) => [...rows().filter((e, i) => i >= from && i < from + ROWS).map((e) => e.textContent!), over ? "" : text("tap-bar-line")].some((s) => isOf(r)(s) && /Not (un)?done/.test(s));
+  const says = (r: Kept) => [...rows().filter((e, i) => i >= from && i < from + ROWS).map((e) => e.textContent!), over ? "" : ofLast()].some((s) => isOf(r)(s) && /Not (un)?done/.test(s));
   const fail = (why: string): never => { throw new Error(`seed ${seed}, step ${log.length}: ${why}\n${log.slice(-12).join("\n")}\nbar: ${text("tap-bar")}`); };
   const drew = (id: string) => {
     const r = live.all.find((x) => x.id === id);
@@ -92,20 +95,29 @@ async function run(seed: number, steps: number, many = 0) {
     for (const id of was.keys()) if (!now.has(id)) was.delete(id);
     const owed = unseen.filter((r) => !hid(r)), line = text("tap-bar-line"), more = Number(/(\d+)\+? more to see/.exec(text("tap-bar"))?.[1] ?? 0);
     const told = mockPath === "/taps" ? rows().map((e) => e.textContent!) : [];
-    const rest = owed.filter((r) => !told.some(isOf(r))), one = rest.length && !Object.values(FAILED).includes(line) && line ? 1 : 0;
+    const rest = owed.filter((r) => !told.some(isOf(r))), one = rest.length && ofLast() ? 1 : 0;
     if (rest.length > more + one) fail(`${rest.map((r) => r.thing.t)} neither said nor counted`);
     const all = document.body.textContent!;
     for (const r of now.values()) if (hid(r) && r.thing.shows !== "all" && all.includes(r.thing.t)) fail(`${r.thing.t} is named while shut`);
+    if (ofLast() && Object.values(FAILED).includes(line)) fail("what failed reads as the last tap's");
+    if (line.endsWith(NOT_BACK) && !live.all.some((r) => r.state === "waiting")) fail("said to go still, and nothing waits");
   };
-  const pressed = (got: unknown[]) => void log.push(`  -> ${got}`);
+  let held: readonly Kept[] = []; // as it stood before he pressed
+  const pressed = (got: unknown[], same: (r: Kept) => boolean) => {
+    log.push(`  -> ${got}`);
+    if (got.some((x) => x === "kept" || x === true) || live.all.some((r) => same(r) && (r.state === "waiting" || !held.some((h) => h.id === r.id && h.state !== "waiting")))) return;
+    if (!failed()) fail("a press did nothing and nobody said so");
+    said++;
+  };
   const tap = async (twice: boolean) => {
     const on: ActOn = { act: of(["done", "gone"] as const) }, { k } = of(life.things);
+    held = live.all;
     log.push(`  ${on.act} ${k[0]}`);
     let got: unknown[] = [];
     await go(async () => void (got = await Promise.all((twice ? [1, 2] : [1]).map(() => live.tap(on, k)))));
-    pressed(got);
+    pressed(got, (r) => r.thing.k === k && r.on.act === on.act);
   };
-  let pushed = 0;
+  let pushed = 0, said = 0;
   const kept: Kept[] = []; // as a button drawn earlier still has them
   const words = async (state: "applied" | "refused") => {
     const open = nonces.filter((n) => !answers.some((a) => a.nonce === n));
@@ -124,10 +136,11 @@ async function run(seed: number, steps: number, many = 0) {
       const r = of([...kept, ...live.all]);
       if (!r) return;
       kept.push(r);
-        let got: unknown[] = [];
+      held = live.all;
+      let got: unknown[] = [];
       await go(async () => void (got = await Promise.all((rnd(3) ? [1] : [1, 2]).map(() => live.undo(r)))));
       if (got.includes(true)) back.add(r.id);
-      pressed(got);
+      pressed(got, (o) => o.on.act === "undo" && o.on.undoes === r.done);
     },
     "other tab taps": () => go(() => two.tap({ act: "done" }, of(life.things))),
     "other tab sees": () => go(async () => {
@@ -166,7 +179,7 @@ async function run(seed: number, steps: number, many = 0) {
     check();
     for (const ms of [[], [300], [600], [3000, 3000]][rnd(4)]) await go(() => void jest.advanceTimersByTime(ms));
     check();
-    const owed = live!.all.find((r) => r.state === "refused" && !seen.has(r.id) && text("tap-bar-line").startsWith(r.thing.t));
+    const owed = live!.all.find((r) => r.state === "refused" && !seen.has(r.id) && ofLast().startsWith(r.thing.t));
     if (owed && !over && !away) {
       await go(() => void jest.advanceTimersByTime(600));
       if (!seen.has(owed.id)) fail(`${owed.thing.t} stood in view and doesn't count`);
@@ -175,7 +188,7 @@ async function run(seed: number, steps: number, many = 0) {
   }
   page.unmount();
   spies.forEach((s) => s.mockRestore());
-  return [seen.size, pushed];
+  return [seen.size, said, pushed];
 }
 const quiet = () => undefined;
 
@@ -191,5 +204,5 @@ beforeEach(() => {
 });
 afterEach(() => (cleanup(), act(shut), jest.useRealTimers(), jest.restoreAllMocks(), (g.mockAway = g.mockOver = undefined)));
 
-for (const seed of [1, 2, 3, 4, 5, 6]) test(`any order, ${seed}`, async () => void expect((await run(seed, 120))[0]).toBeGreaterThan(0), 240_000);
-test("any order, with more that nobody saw than are kept", async () => void expect((await run(7, 80, UNSEEN_MAX + 3))[1]).toBeGreaterThan(0), 240_000);
+for (const seed of [1, 2, 3, 4, 5, 6]) test(`any order, ${seed}`, async () => void expect(Math.min(...(await run(seed, 120)).slice(0, 2))).toBeGreaterThan(0), 240_000);
+test("any order, with more that nobody saw than are kept", async () => void expect((await run(7, 80, UNSEEN_MAX + 3))[2]).toBeGreaterThan(0), 240_000);

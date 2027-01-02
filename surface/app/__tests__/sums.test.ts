@@ -17,7 +17,7 @@ const thing = (over: object = {}) => like<Thing>({ ...PLAIN, ...WORDS, ...over }
 const kept = (o: object) => Object.entries(o).flatMap(([k, v]) => (v === undefined ? [] : [k])).sort();
 
 test("every field there is stands in one of the two lists, so a new one has to be put in one", () => {
-  expect([...Object.keys(PLAIN), ...Object.keys(WORDS), "shows"].sort()).toEqual([...THING_FIELDS].sort());
+  expect([...Object.keys(PLAIN), ...Object.keys(WORDS), "shows", "slim"].sort()).toEqual([...THING_FIELDS].sort());
   expect(Object.keys(CHOICE).sort()).toEqual([...CHOICE_FIELDS].sort());
   expect(DUTY_FIELDS.length).toBe(5);
 });

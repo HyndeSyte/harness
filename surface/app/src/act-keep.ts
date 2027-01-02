@@ -108,7 +108,7 @@ const isKept = (o: unknown): o is Kept =>
 export class ActKeep {
   private seen = new Map<string, { raw: string; rec: Kept; old?: number }>(); // old: when it was seen, in a record that still held that itself
   private all: readonly Kept[] = [];
-  private busy = new Set<string>(); // things with a tap being written, this instant
+  private busy = new Map<string, ActOn>(); // things with a tap being written, this instant, and what it does
   private turn: Promise<unknown> = Promise.resolve();
   private keyed: Promise<CryptoKey> | null = null;
   private hearing = new Set<() => void>();
@@ -243,7 +243,7 @@ export class ActKeep {
   /** His tap. `thing` is the one on his list, untouched: what home checks is a digest of the whole of it, as it came. */
   async tap(on: ActOn, thing: Thing): Promise<Tapped> {
     if (this.busy.has(thing.k)) return "waits";
-    this.busy.add(thing.k);
+    this.busy.set(thing.k, on);
     try {
       const got = await this.locked(async (all): Promise<Tapped> => {
         if (this.blocks(all, on, thing)) return "waits";
@@ -260,6 +260,8 @@ export class ActKeep {
       this.busy.delete(thing.k);
     }
   }
+  /** Whether this very tap is on its way, or is being written down: a second press of the same button is no press that did nothing. */
+  taking = (on: ActOn, k: string): boolean => same(this.busy.get(k) ?? null, on) || this.all.some((r) => r.thing.k === k && r.state === "waiting" && same(r.on, on));
   private blocks(all: readonly Kept[], on: ActOn, thing: Thing): boolean {
     const of = all.filter((r) => r.thing.k === thing.k);
     if (of.some((r) => r.state === "waiting")) return true;

@@ -130,7 +130,7 @@ export function thingOpProblem(o: Fields): string | null {
   if (o.base !== undefined && !(typeof o.base === "string" && /^[0-9a-f]{40}$/.test(o.base))) return `${name}: base must be the thing's hash as read`;
   if (over !== undefined && (!isObject(over) || (set.shows === undefined && set.steps === undefined))) return `${name}: over is the thing's words as read, and goes with shows or steps in set`;
   for (const [f, of] of [[set, "it"], [over ?? {}, "over"]] as [Fields, string][]) for (const [i, k] of Object.keys(f).entries())
-    if (k === "k" || (k !== "proof" && !THING_FIELDS.includes(k))) return `${name}: field ${i + 1} of ${of} isn't one a thing has`;
+    if (k === "k" || k === "slim" || (k !== "proof" && !THING_FIELDS.includes(k))) return `${name}: field ${i + 1} of ${of} isn't one a thing has`;
   return null;
 }
 

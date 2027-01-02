@@ -24,15 +24,15 @@ const POLL_MS = 5_000; // the board while a tap waits on home's word
 const LIST_MS = 15_000; // the list while it is older than what home just did
 const HURRY_MS = 10 * 60_000;
 
-/** What this device couldn't write down, and of which thing. tap: so it wasn't sent. back: taking one back, so that one still
- *  waits and may go. undo: the undo of one home has, so nothing changed. */
-export interface Fail { kind: "tap" | "back" | "undo"; thing: Thing }
+/** A press that did nothing, and on which thing. tap: not written down here, so not sent. back: one that waits, and may still go. undo: of
+ *  one home has, not written down. missed: any other, as the lock had shut or the thing had moved on. */
+export interface Fail { kind: "tap" | "back" | "undo" | "missed"; thing: { k: string } }
 export interface Acts {
   on: boolean; // taps are taken: whether a button may be drawn, and whether anything goes
   all: readonly Kept[]; // newest first
   now: number;
   today: string; // by home's clock, as the list is
-  fail: Fail | null;
+  fail: readonly Fail[] | null; // one a thing, newest first
   trouble: Trouble; // what can't be read or saved here (src/components/TapTrouble.tsx says it)
   /** Whether a new tap on it has to wait: one is on its way, or the list here is older than the last. */
   held: (k: string) => boolean;
@@ -122,10 +122,19 @@ export function useActsLive(args: ActArgs): Acts {
   const trouble = useSyncExternalStore(keep?.hear ?? nothing, () => keep?.trouble() ?? FINE, () => FINE);
   const [now, setNow] = useState(() => Date.now());
   const clock = useNow(); // each minute, and when the page is looked at again
-  const [unkept, setUnkept] = useState<{ of: ActKeep; id?: string; at: number; fail: Fail } | null>(null);
-  // One of taking a tap back is said only while that tap still waits, or still stands. A tap that wasn't kept: as long as a refusal.
-  const stands = (r: Kept) => r.id === unkept?.id && r.state === (unkept.fail.kind === "back" ? "waiting" : "applied") && !undone(r, all);
-  const fail = unkept && unkept.of === keep && (unkept.id ? all.some(stands) : now - unkept.at < HURRY_MS) ? unkept.fail : null;
+  // How the last press on each thing ended. By its number, an older one changes nothing a newer one said. No kind: it went well.
+  const [ends, setEnds] = useState<Record<string, { n: number; of: ActKeep | null; id?: string; at: number; kind: Fail["kind"] | null }>>({});
+  const press = useRef(0);
+  const note = useCallback((n: number, k: string, kind: Fail["kind"] | null, id?: string) => setEnds((was) => (was[k]?.n > n ? was : { ...was, [k]: { n, of: keep, id, at: Date.now(), kind } })), [keep]);
+  // One of taking a tap back is said only while that tap still waits, or still stands. What wasn't kept: as long as a refusal.
+  // One that wasn't taken: a minute.
+  const fail = useMemo(() => {
+    const said = Object.entries(ends).sort(([, a], [, b]) => b.n - a.n).flatMap(([k, { of, id, at, kind }]) => {
+      const stands = (r: Kept) => r.id === id && r.state === (kind === "back" ? "waiting" : "applied") && !undone(r, all);
+      return kind && of === keep && (!id || all.some(stands)) && (kind === "back" || now - at < (kind === "missed" ? 60_000 : HURRY_MS)) ? { kind, thing: { k } } : [];
+    });
+    return said.length ? said : null;
+  }, [ends, keep, all, now]);
   const on = !!keep && !!inbox && life.body?.acts === true;
   may.current = on;
 
@@ -136,7 +145,7 @@ export function useActsLive(args: ActArgs): Acts {
   useEffect(() => {
     if (read.current !== keep) look();
   }, [keep, look, clock]);
-  useEffect(() => setNow(Date.now()), [all, clock]);
+  useEffect(() => setNow(Date.now()), [all, clock, ends]);
 
   // What is due goes, now or at its time. A page opened again picks up what the last one left. With taps off nothing goes,
   // but one that waited too long still ends.
@@ -193,34 +202,53 @@ export function useActsLive(args: ActArgs): Acts {
 
   // The thing as it was drawn with the button he pressed, not as a list that came in that moment has it: an option is known by its
   // place alone. Home says so if it has changed. What may be seen is asked of the newest too.
+  const undoing = useRef(new Set<string>());
   const drew = useCallback((id: string) => void keep?.drew(id).catch(quiet), [keep]);
   const tap = useCallback(async (act: ActOn, k: string): Promise<Tapped | "locked"> => {
-    const of = (b: typeof body) => b?.things.find((t) => t.k === k);
+    const n = ++press.current, of = (b: typeof body) => b?.things.find((t) => t.k === k);
     const thing = of(body), newest = last.current.life.body;
-    if (!keep || !thing || !may.current) return "waits";
-    if (!whole(thing, keep.list(), body) || !whole(of(newest) ?? thing, keep.list(), newest)) return "locked";
-    const got = await keep.tap(act, thing).catch((): Tapped => "full"); // a store that can't even be read
-    setUnkept(got === "full" ? { of: keep, at: Date.now(), fail: { kind: "tap", thing } } : null);
+    if (!keep) return "waits";
+    const seen = thing && whole(thing, keep.list(), body) && whole(of(newest) ?? thing, keep.list(), newest);
+    const got = !thing || !may.current ? "waits" : !seen ? "locked" : await keep.tap(act, thing).catch((): Tapped => "full"); // a store that can't even be read
+    if (got === "waits" && keep.taking(act, k)) return got;
+    note(n, k, got === "kept" ? null : got === "full" ? "tap" : "missed");
     return got;
-  }, [keep, body]);
+  }, [keep, note, body]);
   const undo = useCallback(async (r: Kept): Promise<Exclude<Tapped, "full"> | boolean | "stays" | "unsaved" | "locked"> => {
-    if (!keep || !may.current) return false;
-    const how = canUndo(r, keep.list(), Date.now());
-    if (!how) return false;
-    const { k } = r.thing, thing = last.current.life.body?.things.find((t) => t.k === k);
-    if (!whole(thing ?? r.thing, keep.list(), last.current.life.body)) return "locked";
-    const got = how === "back" ? await keep.back(r.id).catch(() => "stays" as const) : await keep.undo(r.id, thing).catch((): Tapped => "full");
-    const kind = got === "stays" ? "back" : got === "full" ? "undo" : null;
-    setUnkept(kind && { of: keep, id: r.id, at: Date.now(), fail: { kind, thing: thing ?? r.thing } });
-    return got === "full" ? "unsaved" : got;
-  }, [keep]);
+    if (!keep) return false;
+    if (undoing.current.has(r.id)) return "waits";
+    undoing.current.add(r.id);
+    const n = ++press.current, { k } = r.thing, thing = last.current.life.body?.things.find((t) => t.k === k);
+    // Asked now: it may have gone, or ended, since the button was drawn.
+    const missed = () => {
+      const is = keep.list().find((x) => x.id === r.id);
+      if (is?.state === "waiting") note(n, k, "back", r.id);
+      else if (!is?.done || !keep.taking({ act: "undo", undoes: is.done }, k)) note(n, k, "missed");
+    };
+    try {
+      const how = may.current && canUndo(r, keep.list(), Date.now());
+      if (!how) return missed(), false;
+      if (!whole(thing ?? r.thing, keep.list(), last.current.life.body)) return missed(), "locked";
+      const got = how === "back" ? await keep.back(r.id).catch(() => "stays" as const) : await keep.undo(r.id, thing).catch((): Tapped => "full");
+      if (got === "full") return note(n, k, "undo", r.id), "unsaved";
+      if (got === true || got === "kept") note(n, k, null);
+      else missed();
+      return got;
+    } finally {
+      undoing.current.delete(r.id);
+    }
+  }, [keep, note]);
   const today = body ? todayAt(body, clock) : "";
   const held = useCallback((k: string) => {
     if (all.some((r) => r.thing.k === k && r.state === "waiting")) return true;
     const thing = body?.things.find((t) => t.k === k);
     return !body || !thing || isOlder(thing, all, body);
   }, [all, body]);
-  const short = useCallback((r: Kept) => isShort(body?.things.find((t) => t.k === r.thing.k) ?? r.thing, all, body), [all, body]);
+  // `undo` would refuse it, by this same rule, or it is here, and its own page has the Undo.
+  const short = useCallback((r: Kept) => {
+    const t = body?.things.find((x) => x.k === r.thing.k);
+    return !whole(t ?? r.thing, all, body) || (!!t && isShort(t, all, body));
+  }, [all, body]);
   const shut = useCallback((was: Thing) => {
     const t = body?.things.find((x) => x.k === was.k) ?? was;
     return isLocked(was.a) || isLocked(t.a) || isBlind(hidden(was)) || isShort(t, all, body);

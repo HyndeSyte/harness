@@ -327,6 +327,8 @@ describe("the size", () => {
     expect(how(fill(0))).toEqual(want(0, 0, 0));
     // The one that has ended goes before the track of any that hasn't.
     for (const [over, bare, none, gone] of [[1, 1, 0, 0], [notes, 1, 0, 0], [notes + 1, 2, 0, 0], [5 * notes, 5, 0, 0], [5 * notes + 1, 5, 0, 1], [all, 5, 0, 1], [all + 1, 5, 2, 1], [all + rest + 1, 5, 3, 1], [all + 4 * rest, 5, 5, 1], [all + 4 * rest + 1, 5, 5, 2]] as const) expect(how(fill(-over))).toEqual(want(bare, none, gone));
+    const short = fitLife(fill(-all - 4 * rest)), slim = short.things.filter((t) => t.slim);   // each one without its track says so, and an older page, which can't tell, is no worse off
+    expect([slim.map((t) => t.k).sort(), lifeProblem({ ...short, things: [{ ...short.things[0]!, slim: false }] })]).toEqual([tracks(0).slice(0, 4).map((t) => t.k).sort(), "things[0]: slim: not true or left out"]);
     const many = life({ duties: [], things: [...tracks(0), ...Array.from({ length: THINGS_MAX - 4 }, (_, i): Thing => ({ k: key(100 + i), t: "zebra", a: "home", who: "me", when: "now", by: "2027-01-07" }))] }), out = fitLife(many);
     expect([out.things.length, out.things.slice(0, 4)]).toEqual([THINGS_MAX, many.things.slice(0, 4)]);   // one too many costs no track
   });

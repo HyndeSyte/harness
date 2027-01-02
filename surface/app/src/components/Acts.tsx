@@ -6,15 +6,15 @@ import { createElement, useContext, useRef, useState, type ComponentProps, type 
 import { Platform, StyleSheet, View, type HostInstance, type StyleProp, type ViewStyle } from "react-native";
 import type { ActOn } from "../../../shared/act";
 import { canUndo, isUnseen, type Kept, undone, UNSEEN_MAX } from "../act-keep";
-import { ALL_DONE, dayNo, DID, FAILED, hasStep, isFresh, named, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
-import { type Acts, useActs, useSeen } from "../acts";
+import { ALL_DONE, can, dayNo, DID, FAILED, hasStep, isFresh, named, NO_UNDO, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
+import { type Acts, type Fail, useActs, useSeen } from "../acts";
 import { plusDays } from "../calendar";
 import { onDay, type One } from "../life";
 import { useThings } from "../life-now";
 import { isLocked, useLock, type State } from "../lock";
 import { useLook } from "../look";
 import { useSheet } from "../sheet";
-import { isBlind } from "../sums";
+import { hidden, isBlind, NO_NAME } from "../sums";
 import { LockedSums } from "./Lock";
 import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
@@ -72,28 +72,30 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   const acts = useActs();
   const look = useLook();
   const line = useRef<HostInstance>(null);
-  const [days, setDays] = useState(false);
+  const [days, setDays] = useState<string | null>(null); // the thing its days are open for
   const lock = useLock(), open = lock === "open";
   const blind = isBlind(t), dark = blind ? (wentDark(acts, lock, t.k) ?? wentDark(acts, lock, t.k, true)) : null;
   const last = acts.all.find((r) => r.thing.k === t.k);
   const show = last && (isFresh(last, acts.now) || (last.state === "applied" && acts.now - last.at < DAY && canUndo(last, acts.all, acts.now))) ? last : (led ?? null);
   // An older no he hasn't seen is said too, whatever came after it.
   const older = acts.all.filter((r) => r.thing.k === t.k && r !== show && r.state === "refused" && isFresh(r, acts.now));
+  const fail = acts.fail?.find((f) => f.thing.k === t.k);
+  const later = !!days && days === t.k && !blind && offered(t, today).first.includes("later");
+  if (days && !later) setDays(null);
   if (blind) {
-    if (!dark) return <LockedSums of={[t]} />;
+    if (!dark && !fail) return <LockedSums of={[t]} />;
     return (
       <View>
         <Line boxRef={line} testID="tap-line">
-          {wentLine(dark, acts.all, acts.now, today)}
+          {fail ? FAILED[fail.kind] : wentLine(dark!, acts.all, acts.now, today)}
         </Line>
         <LockedSums of={[t]} />
       </View>
     );
   }
-  const fail = acts.fail?.thing.k === t.k ? acts.fail : null;
   if (!acts.on && !show && !fail && !older.length) return null;
   const settle = () => {
-    setDays(false);
+    setDays(null);
     if (Platform.OS === "web") line.current?.focus();
   };
   const go = (on: ActOn) => {
@@ -113,7 +115,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
   const step = acts.on && hasStep(t, today) ? t.next : null;
   const button = (o: Exclude<Offer, "later">, kind: "go" | "soft" | "quiet") => {
     const says = o === "done" && apart.length ? ALL_DONE : OFFER[o];
-    return <Button key={o} name={says} label={`${says}: ${o === "step" ? t.next : name}`} kind={kind} onPress={() => go({ act: o })} testID={`act-${o}`} />;
+    return <Button key={`${o} ${o === "step" ? t.next : name}`} name={says} label={`${says}: ${o === "step" ? t.next : name}`} kind={kind} onPress={() => go({ act: o })} testID={`act-${o}`} />;
   };
   return (
     <View testID="thing-acts">
@@ -147,7 +149,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
           <View style={styles.acts}>
             {rest.map((o, i) =>
               o === "later" ? (
-                <Button key={o} name={picks.length ? "Ask me on a day" : OFFER.later} label={`${picks.length ? "Ask me on a day" : OFFER.later}: ${name}`} expanded={days} onPress={() => setDays(!days)} testID="act-later" />
+                <Button key={o} name={picks.length ? "Ask me on a day" : OFFER.later} label={`${picks.length ? "Ask me on a day" : OFFER.later}: ${name}`} expanded={later} onPress={() => setDays(later ? null : t.k)} testID="act-later" />
               ) : (
                 button(o, i === 0 && !picks.length && o !== "take" ? first : "soft")
               ),
@@ -158,7 +160,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
               {`What Cain can do: ${t.can}`}
             </Say>
           ) : null}
-          {days ? <Days t={t} today={today} onDay={(day) => go({ act: "later", day })} /> : null}
+          {later ? <Days t={t} today={today} onDay={(day) => go({ act: "later", day })} /> : null}
           {apart.length ? (
             <View style={styles.apart} testID="apart">
               <Say as="small" color={look.mute}>
@@ -236,7 +238,7 @@ export function ActRow({ t, today, last, gone = false, children }: { t: One; tod
     void acts.tap({ act }, t.k);
     if (Platform.OS === "web") spot.current?.focus();
   };
-  const button = (act: RowAct, id: string) => <Button name={act === "step" ? DID : OFFER[act]} label={act === "step" ? `${DID}: ${t.next}, ${t.t}` : `${OFFER[act]}: ${t.t}`} onPress={() => go(act)} testID={`${id}-${t.k}`} />;
+  const button = (act: RowAct, id: string) => <Button key={`${act} ${act === "step" ? t.next : t.t}`} name={act === "step" ? DID : OFFER[act]} label={act === "step" ? `${DID}: ${t.next}, ${t.t}` : `${OFFER[act]}: ${t.t}`} onPress={() => go(act)} testID={`${id}-${t.k}`} />;
   const under = !!waiting || !!o;
   return (
     <View style={under ? [styles.row, { borderColor: look.line, borderBottomWidth: last ? 0 : 1 }] : null} testID={under ? `acted-${t.k}` : undefined}>
@@ -248,7 +250,7 @@ export function ActRow({ t, today, last, gone = false, children }: { t: One; tod
           </Say>
         ) : null}
         {o ? button(o, "act") : null}
-        {gone && o === "back" ? button("gone", "gone") : null}
+        {gone && o === "back" && can(t, { act: "gone" }, today) ? button("gone", "gone") : null}
       </View>
     </View>
   );
@@ -268,20 +270,31 @@ export function TapBar() {
   // An older no on one that went dark is only counted behind a newer tap, but said on the list of taps, which leaves it out.
   const dark = wentDark(acts, lock) ?? (fresh && path !== "/taps" ? null : wentDark(acts, lock, "", true));
   const last = dark ?? fresh;
-  // A sheet lies over it. The question's own page says what is of its own thing, and the list of taps all but one that failed.
-  const fail = acts.fail && (lock === "open" || !acts.shut(acts.fail.thing)) ? acts.fail : null;
-  const of = (fail ?? last)?.thing.k, here = things?.find((t) => t.k === last?.thing.k);
-  const own = open || (path === "/taps" && !fail && !dark) || (path === `/decide/${of}` && !!things?.some((t) => t.k === of && (lock === "open" || !isLocked(t.a))));
-  const shown = !own && (last || fail);
+  // A sheet lies over it. The question's own page says what is of its own thing.
+  const mine = (k: string) => open || (path === `/decide/${k}` && !!things?.some((t) => t.k === k && (lock === "open" || !isLocked(t.a))));
+  // The last tap's line is the last, with its Undo beside it, or what failed on its thing. What failed on another is over that, by its name.
+  // Past the two newest it is counted, and the list of taps says each.
+  const failed = acts.fail?.filter((f) => !mine(f.thing.k)) ?? [], fails = path === "/taps" ? failed : failed.slice(0, 2), own = fails.find((f) => f.thing.k === last?.thing.k);
+  const said = ({ kind, thing: { k } }: Fail) => {
+    const its = inSight(acts, lock).find((r) => r.thing.k === k), it = things?.find((t) => t.k === k) ?? (its && hidden(its.thing));
+    const whose = it && it.t !== NO_NAME[it.a] && (lock === "open" || !isLocked(it.a)) ? it.t : "On something else";
+    return `${fails.length > 1 || (last && !own) ? `${whose}: ` : ""}${FAILED[kind]}`;
+  };
+  const line = last && !own && !mine(last.thing.k) && (path !== "/taps" || dark) ? last : null, here = things?.find((t) => t.k === last?.thing.k);
   const name = last ? named(last) : "";
-  const more = acts.all.filter((r) => (fail || r !== last) && isUnseen(r, acts.now) && (lock === "open" || !acts.shut(r.thing) || acts.went(r))).length, count = `${more}${more < UNSEEN_MAX - 1 ? "" : "+"} more to see`;
+  const says = own ? said(own) : !line ? "" : dark ? wentLine(dark, acts.all, acts.now, acts.today) : `${name}: ${tapLine(line, acts.all, acts.now, acts.today, here)}`;
+  const lines = [...fails.filter((f) => f !== own).map(said), says].filter((s) => s || !fails.length), end = lines.length - 1;
+  const back = line ?? (own && own.kind !== "tap" && (own.kind !== "missed" || last?.state === "waiting") ? last : null);
+  const more = acts.all.filter((r) => r !== line && isUnseen(r, acts.now) && (lock === "open" || !acts.shut(r.thing) || acts.went(r))).length + failed.length - fails.length, count = `${more}${more < UNSEEN_MAX - 1 ? "" : "+"} more to see`;
   return (
-    <View style={shown ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }] : null} testID={shown ? "tap-bar" : undefined}>
-      <Told of={shown && !fail && !dark ? last : null} as="quiet" style={shown ? styles.brief : null} testID="tap-bar-line">
-        {!shown ? "" : fail ? FAILED[fail.kind] : dark ? wentLine(dark, acts.all, acts.now, acts.today) : `${name}: ${tapLine(last!, acts.all, acts.now, acts.today, here)}`}
-      </Told>
-      {shown && last && !acts.short(last) && (!fail || (fail.kind !== "tap" && fail.thing.k === last.thing.k)) ? undoOf(acts, last, name, "tap-bar-undo") : null}
-      {shown && (!fail || more) ? <Button name={more ? count : "Last taps"} label={`Your last taps${more ? `, ${count}` : ""}`} onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
+    <View style={lines[0] ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }, fails.length > 2 ? styles.many : null] : null} testID={lines[0] ? "tap-bar" : undefined}>
+      {lines.map((s, i) => (
+        <Told key={i} of={i < end || dark ? null : line} as="quiet" style={s ? [styles.brief, i < end ? styles.over : null] : null} testID={!i ? "tap-bar-line" : i < end ? "tap-bar-also" : "tap-bar-kept"}>
+          {s}
+        </Told>
+      ))}
+      {!back ? null : !acts.short(back) ? undoOf(acts, back, name, "tap-bar-undo") : !here && acts.on && canUndo(back, acts.all, acts.now) ? <Say as="quiet" testID="tap-bar-no-undo">{NO_UNDO}</Say> : null}
+      {line || fails.some((f) => more || f.kind !== "tap") ? <Button name={more ? count : "Last taps"} label={`Your last taps${more ? `, ${count}` : ""}`} onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
     </View>
   );
 }
@@ -300,6 +313,8 @@ const styles = StyleSheet.create({
   words: { flexGrow: 1, flexShrink: 1, flexBasis: 160 },
   told: { gap: 2 },
   brief: { flexGrow: 1, flexShrink: 1, flexBasis: 110 },
+  over: { flexBasis: "100%" },
+  many: { maxHeight: 240, overflow: "scroll" },
   acts: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 12 },
   picks: { gap: 10, marginTop: 16, maxWidth: 420 },
   can: { marginTop: 10 },
