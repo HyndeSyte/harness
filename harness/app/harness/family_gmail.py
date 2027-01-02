@@ -1818,7 +1818,7 @@ class FamilyGmail:
         holds = {k: cards.hold(ck(k)) for k in gone}
         expired: set[str] = set()
         for k in gone:
-            if holds[k] != "approved":
+            if holds[k] != "approved" or cards.waits(ck(k)):
                 continue
             at = cards.approved_at(ck(k))
             if at is None or now - at > APPROVAL_LASTS:
@@ -2639,6 +2639,8 @@ class FamilyGmail:
         if address is None or not self.google.configured():
             return
         for key in waiting:
+            if site_guard.waits(self.ledger, undo=key):
+                continue
             no = [""]                          # the last answer, asked right before each write
             gone = lambda: no.append(site_guard.undo_gone(self.ledger, key)) or no[-1]   # noqa: B023, E731
             if self._drop_legs(address, key, gone):     # nothing is on any more, also when its device went since
@@ -2987,7 +2989,7 @@ class FamilyGmail:
             if row["key"] in undoing:
                 continue                   # his Undo takes it off, and looks at its device first (_drive_undo)
             card = getattr(self, "_approved_by", {}).get(row["key"])
-            if card and self.live.drive_cards.approved_at(card) is None:
+            if card and (self.live.drive_cards.waits(card) or self.live.drive_cards.approved_at(card) is None):
                 continue                   # the device he said yes on was removed meanwhile: the next read asks again
             out = self.google.remove(address, block)
             if out.kind in ("ok", "gone"):

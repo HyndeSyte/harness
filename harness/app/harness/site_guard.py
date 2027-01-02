@@ -10,11 +10,15 @@ Always true:
   can read which device's. Only an approval used up outside the range of his site's ids is his tap in Discord.
 - A removal holds from the moment his tap is in (Guard.tapped), is never undone by anything else (site_words.Devices._move),
   and is finished after a stop ("closing"). One cut off before that is carried out again by the App (repeats), and holds
-  from the start on. He hears of each tap on these buttons once, however often it is taken.
+  from the start on. It holds too when older records are put back: Discord says it then (site_words.Devices, believed).
+  He hears of each tap on these buttons once, however often it is taken.
 - A change that began is never stopped by a pause. A removal between two of its writes puts the first back, and he is told.
 - A pause never stops an Undo, and his tap in Discord always undoes. One asked for on a device he has removed since stops
   before its next write (undo_gone), and he hears what was put back and gets its Undo button again.
 - A button whose tap can't be found is never taken for his tap in Discord.
+- After a start, until a listed device's message in Discord was read once (believe, ledger.unread), nothing that came from
+  that device is written or refused: it waits where it is (waits, holds), and everything else goes on.
+- He is asked anew for a device only after the message that asked before was read, marked over, or is gone.
 
 In the ledger's meta, so a restart forgets nothing:
 - site_change_by:<proposal> = {"device", "press", "label", "counts"}: the site tap that took a card, kept in the write
@@ -42,6 +46,7 @@ log = logging.getLogger(__name__)
 # may hold is 12 (effects.MAX_CHANGES), so a season's whole list and eight more in one sitting stay under it.
 LIMIT, WITHIN = 20, timedelta(hours=1)
 AGAIN = timedelta(minutes=1)               # before a message Discord didn't take is tried again
+SOON = timedelta(seconds=15)               # until a device's message is tried again
 REMIND = timedelta(days=1)                 # a paused device that tries again after this long: he is asked again
 OFF, ON = "k:dev:off:", "k:dev:on:"
 REMOVE_LABEL, GO_ON_LABEL = "Remove this device", "Go on"
@@ -58,6 +63,7 @@ RECENT = f"(value>? OR value NOT GLOB '2{_N * 3}-{_N * 2}-{_N * 2}T{_N * 2}:{_N 
 REMOVED = "it came from a device that may not change your calendar any more"
 PAUSED = (f"it came from a device that is paused: it made {LIMIT} changes or answers within an hour. Tap Go on in my "
           "message about it, then say the change once more")
+NOT_READ = "I can't read my message about the device it came from in Discord yet, so I can't tell whether you removed it"
 # On a card that comes back, when what he tapped can't go on from that device any more.
 BACK = "Not done yet: the device you tapped on was removed or paused. Tap Apply in Discord to do it."
 # Said on his site, under his tap: what he tapped stays open there.
@@ -185,7 +191,30 @@ def _why(ledger, by: dict, paused: bool = True) -> str:
         return ""
     if not _devices(ledger)._held(str(by.get("device")), changes=True):
         return REMOVED
+    if by["device"] in _unread(ledger):        # what writes asks `waits` first; this is for one that didn't
+        return NOT_READ
     return PAUSED if paused and ledger.get_meta(f"site_pause:{by['device']}") is not None else ""
+
+
+def _unread(ledger) -> dict:
+    return getattr(ledger, "unread", None) or {}
+
+
+def holds(ledger, device) -> bool:
+    """Whether what came from this device waits: its message still has to be read. From when is kept."""
+    unread = _unread(ledger)
+    if device not in unread:
+        return False
+    unread[device] = unread[device] or ledger.now()
+    return True
+
+
+def waits(ledger, change: str = "", undo: str = "", button: tuple = ()) -> bool:
+    """The same for a change, an Undo asked for, or what a button (kind, target) set going: its row stays as it is."""
+    if not _unread(ledger):
+        return False
+    return holds(ledger, _by(ledger, change).get("device") if change else ledger.get_meta(f"site_undo:{undo}") if undo else
+                 _press(ledger, _pressed(ledger, *button)).get("device"))
 
 
 def undoing(ledger, what: str, db, took: int) -> None:
@@ -314,11 +343,14 @@ def _long_ago(ledger, told) -> bool:
 
 class Guard:
     """The Discord side: the button under each line, the message about a pause, and what a tap on either does.
-    `send(text, rows)` posts in his DM; `strip(message)` takes the buttons off a card."""
+    `send(text, rows)` posts in his DM; `strip(message)` takes the buttons off a card; `devices()` can ask Discord."""
 
-    def __init__(self, ledger, owner: Callable[[], int], send: Callable[..., object], strip: Callable[[int], object]):
-        self.ledger, self.owner, self.send, self.strip = ledger, owner, send, strip
+    def __init__(self, ledger, owner: Callable[[], int], send: Callable[..., object], strip: Callable[[int], object],
+                 devices: Callable[[], site_words.Devices]):
+        self.ledger, self.owner, self.send, self.strip, self.devices = ledger, owner, send, strip, devices
         self._next: datetime | None = None
+        self._reread: datetime | None = None
+        ledger.unread = None                                 # device -> since when something of it waits, if anything does
         ledger.removing = set()                              # (device, tap): a Remove that came in and isn't taken yet
 
     def tapped(self, p: dict | None) -> bool:
@@ -363,6 +395,27 @@ class Guard:
         own = self.ledger.get_meta(f"site_from:{job}")
         return device_id(own if own is not None else self.ledger.get_meta(
             f"site_from:{self.ledger.get_meta(f'job_parent:{job}') or job}"))
+
+    def believe(self) -> None:
+        """Each turn, until each device listed at the start was read once in Discord: the records may be older than his Remove
+        (a backup put back), and only its message says so then. One that can't be read stays as it is."""
+        led, now = self.ledger, self.ledger.now()
+        if led.unread is None:
+            led.unread = {key.split(":", 1)[1]: None for (key,) in led.db.execute(
+                "SELECT key FROM meta WHERE key>='site_device:' AND key<'site_device;' AND value LIKE '%\"listed\"%'").fetchall()}
+        if not led.unread or self._reread and timedelta(0) < self._reread - now <= SOON:
+            return
+        self._reread, devices = now + SOON, self.devices()
+        for device in tuple(led.unread):
+            try:
+                devices.stands(device, None)
+                led.unread.pop(device, None)
+            except Exception as e:                           # noqa: BLE001: whatever it is, it wasn't read
+                led.unread[device] = led.unread.pop(device, None)          # the last one next time, so none keeps the others
+                log.warning("a device's message can't be read yet (%s): what came from it waits",
+                            scrub.scrub(getattr(e, "code", type(e).__name__)))
+                if getattr(e, "code", 0) in (0, 401, 429):                   # Discord itself: the others can't be read either
+                    return
 
     def _mark_off(self) -> None:
         """Once per start: a device he removed before the mark beside its row was kept gets that mark now."""
@@ -479,6 +532,10 @@ class Guard:
         with self.ledger.tx() as db:
             db.execute("DELETE FROM meta WHERE key=?", (f"site_pause:{device}",))
         left = self._close(device)
+        try:
+            self.devices().mark(device, site_words.removed_text(device))     # it holds also when older records are put back
+        except DiscordError as e:
+            left = left or e
         row = devices._row(device)
         closing = row.pop("closing")
         n, tap = closing["n"], closing.get("tap") or secrets.token_hex(8)
@@ -491,7 +548,7 @@ class Guard:
         cards = "" if not n else (" The change still waiting for your tap is closed too." if n == 1 else
                                   f" The {n} changes still waiting for your tap are closed too.")
         with self.ledger.tx() as db:
-            # A card that couldn't be closed is tried again (_finished). What he hears doesn't wait for it, and comes once.
+            # A card not closed yet, or a message not marked, is tried again (_finished). What he hears doesn't wait, and comes once.
             self.ledger.set_meta(f"site_device:{device}", json.dumps(
                 {**row, "closing": {**closing, "n": 0, "cards": [], "tap": tap}} if left else row), db)
             if n and self._said(tap):           # he was told before these could be closed; once, by this same write

@@ -74,6 +74,14 @@ def ask_text(s: Signed) -> str:
             "characters. A different ID, or not you: leave this alone.")
 
 
+# Put over a message that asked, once it may never count again. No backup reaches it there (Devices._thumbed).
+REPLACED = "This message doesn't count any more. I ask about this device in a newer one."
+
+
+def removed_text(device: str) -> str:
+    return f"You removed this device. Its ID was {code(device)}. A thumbs up here doesn't count any more."
+
+
 def told_text(mark: dict, what: str) -> str:
     """This App's own line in his DM for a change made from his site, so he hears of it whatever the link does."""
     # `undo` is set by this App alone, on the line about an undo itself (controller._site_tell) or a tap those
@@ -96,6 +104,8 @@ class Devices:
 
     "off" is the end: every other change of a row goes through _move, which looks again and never leaves it. "closing" in
     such a row is what is left to do for it. One whose Remove has come in counts as off already (ledger.removing).
+    That also holds when older records are put back: at most one message about a device can count, the one its newest row
+    names (mark). His Remove ends that one too, and older records that find it so turn the device off.
 
     `changes`: it is to change his calendar, not only to answer an invitation. A thumbs up on a message that didn't say
     so (ASKS and GIVES) isn't one for that: he is asked once more, in the words of now."""
@@ -166,10 +176,11 @@ class Devices:
         row = self._row(device)
         if not self._held(device, key, changes):
             return False
-        if not self._thumbed(device, row):
+        up = self._thumbed(device, row)
+        if not up:
             self.drop(device)
-            return False
-        return True
+        (getattr(self.ledger, "unread", None) or {}).pop(device, None)       # read since the start (site_guard.Guard.believe)
+        return up
 
     def _thumbed(self, device: str, row: dict) -> bool:
         """His thumbs up on the very message this App posted for this key, read from Discord just now."""
@@ -183,8 +194,14 @@ class Devices:
                 raise
             self.drop(device, ask="")      # the message is gone: a new one is asked for
             return False
-        if not isinstance(m, dict) or m.get("edited_timestamp") or m.get("content") != row.get("text") \
-                or str((m.get("author") or {}).get("id")) != str(self.api.bot_id()):
+        if not isinstance(m, dict) or str((m.get("author") or {}).get("id")) != str(self.api.bot_id()):
+            return False
+        if m.get("content") == removed_text(device):       # he removed it, and these records are from before that
+            self.turn_off(device, closing={"had": False, "label": row.get("label"), "n": 0, "cards": []})
+            self.ledger.pauses_told = False                # Guard.tick does the rest, and says so
+        elif m.get("content") == REPLACED:
+            self.drop(device, ask="")
+        if m.get("edited_timestamp") or m.get("content") != row.get("text"):
             return False
         for r in m.get("reactions") or []:
             name = str((r.get("emoji") or {}).get("name") or "")
@@ -192,6 +209,16 @@ class Devices:
                     str(u.get("id")) == str(self.owner()) for u in self.api.reactors(channel, row["ask"], name)):
                 return True
         return False
+
+    def mark(self, device: str, text: str) -> None:
+        """Puts `text` over the message that asked about this device, so it never counts again. Raises when it isn't there yet."""
+        ask = self._row(device).get("ask")
+        try:
+            if ask:
+                self.api.edit(self.dm(), ask, text=text)
+        except DiscordError as e:
+            if e.code != 404:                              # gone: it can't count either
+                raise
 
     def cleared(self, s: Signed, changes: bool = False) -> bool:
         """Whether this device may change his calendar. One not listed is asked for his thumbs up (one message
@@ -207,6 +234,8 @@ class Devices:
                            **{f"site_known:{s.device}": s.key})
                 if self._held(s.device, s.key, changes):
                     return True
+        elif row.get("state") == "removed" and row.get("ask"):
+            self._thumbed(s.device, row)   # his thumbs up there counts no more, but his Remove does, if these records are older
         # One such message at most every ASK_AGAIN for a device (its own row's time), and one every ASK_AGAIN for
         # all devices this App has never listed, together: nothing can fill his DM with them, and keys a stolen
         # link makes up can't use up the turn of a device he gave his thumbs up before. (A device's very first ask
@@ -216,6 +245,8 @@ class Devices:
             return False
         quiet = {"quiet": (now + ASK_REMOVED).isoformat()} if known or "quiet" in self._row(s.device) else {}
         text = ask_text(s)
+        self.mark(s.device, REPLACED)                      # first: never two that count
+        self._move(s.device, "site_device_replaced", lambda row: {**row, "ask": ""} if row.get("ask") else None)
         sent = self.api.send(self.dm(), text)
         self._move(s.device, "site_device_asked", lambda row: {
             "key": s.key, "state": "asked", "ask": str(sent["id"]), "text": text, "gives": ASKS, "at": now.isoformat(),

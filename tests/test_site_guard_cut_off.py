@@ -104,6 +104,7 @@ class Tap:
         self.button = [b for b in g.buttons(which) if g.dev.id in b[1]][-1]
         self.start = sqlite3.connect(":memory:")
         self.L.db.backup(self.start)
+        self.sent, self.at = [dict(s) for s in g.d.sent], g.m.clock()
         self.last = self.L.db.execute("SELECT MAX(id) FROM outbox").fetchone()[0]
 
     def again(self, files, n=None, what=Stop):
@@ -118,6 +119,9 @@ class Tap:
     def fresh(self):
         Path(self.journal).unlink(missing_ok=True)
         self.back()
+        self.g.m.clock.t = self.at                           # or the card runs out after some sixty rounds
+        for now, then in zip(self.g.d.sent, self.sent):      # and his message about the device as it was
+            now.update(then)
         self.restart()
         self.turns(1)
         c, self.notes = self.g.m.c, []

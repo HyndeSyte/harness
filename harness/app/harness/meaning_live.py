@@ -382,9 +382,10 @@ class MeaningLive:
 
     # -- what Gmail should hold (family_gmail.py, live mode) -----------------------------------
     def _answers(self) -> dict[str, tuple[str, str]]:
+        # Without one _taken left: its device can't be looked at yet, so it counts for nothing until then.
         return {r["occurrence"]: (r["ask"], r["answer"]) for r in self.ledger.db.execute(
             "SELECT occurrence, ask, answer FROM meaning_questions WHERE state='answered'"
-            " ORDER BY updated_at")}
+            " AND NOT EXISTS (SELECT 1 FROM meta WHERE key=?||id) ORDER BY updated_at", (TAKEN,))}
 
     def _event_answers(self) -> dict[tuple[str, str], tuple[str, str]]:
         """His dated answers from Cain's record: (words, day) -> (ask, code). Exactly that
@@ -630,6 +631,8 @@ class MeaningLive:
         learned in the write that says it was used, and only while the question still holds that very answer."""
         for m in self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE ?", (TAKEN + "%",)).fetchall():
             qid, code = m["key"][len(TAKEN):], m["value"]
+            if site_guard.waits(self.ledger, button=("meaning_answer", f"{qid}:{code}")):
+                continue                   # not used yet (_answers)
             with self.ledger.tx() as db:
                 q = db.execute("SELECT * FROM meaning_questions WHERE id=? AND state='answered' AND answer=?",
                                (qid, code)).fetchone()

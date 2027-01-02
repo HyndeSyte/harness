@@ -804,7 +804,8 @@ class SchoolDates:
 
     def _work(self, row: dict) -> None:
         key, state, now = row["key"], row["state"], self.ledger.now()
-        if now - self.tried.get(key, now - timedelta(days=1)) < timedelta(minutes=1):
+        if now - self.tried.get(key, now - timedelta(days=1)) < timedelta(minutes=1) or site_guard.waits(
+                self.ledger, **({"undo": key} if state == "fam_undo" else {"button": ("mail_dates_family", row["told_batch"])})):
             return
         self.tried[key] = now
         if state == "fam_add" and row["day"] < self.today:      # never a past event: told what a read finds

@@ -4391,7 +4391,8 @@ class CalendarChange:
             self.release_held()
             self.remind_held()
         for p in self._approved():
-            self._execute(p, paused)
+            if paused or not site_guard.waits(self.ledger, change=p["id"]):
+                self._execute(p, paused)
         if not paused:
             self._settle_pending()
             self._recheck_unverified()
@@ -4402,7 +4403,8 @@ class CalendarChange:
             row = self.ledger.db.execute("SELECT * FROM calendar_changes WHERE proposal_id=?", (pid,)).fetchone()
             if row["undo_state"] == "settling" and (paused or not self._due(_plan(row).get("undo", {}), now)):
                 continue                             # read again a minute after the last read
-            self._undo(row, paused)
+            if paused or not site_guard.waits(self.ledger, undo=pid):
+                self._undo(row, paused)
         if not paused and self.on():
             self._check_returned()
 
@@ -9195,7 +9197,7 @@ class CalendarChange:
         for row in self.ledger.db.execute(
                 "SELECT * FROM calendar_changes WHERE state='settling' ORDER BY rowid").fetchall():
             plan = _plan(row)
-            if plan.get("parts") and self._due(plan, now):
+            if plan.get("parts") and self._due(plan, now) and not site_guard.waits(self.ledger, change=row["proposal_id"]):
                 self._settle(row, plan)
 
     def _settle(self, row, plan: dict) -> None:

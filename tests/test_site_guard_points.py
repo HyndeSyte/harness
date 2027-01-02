@@ -397,7 +397,7 @@ def test_a_device_removed_before_the_mark_was_kept_gets_it_at_the_start(g, row):
     was = L.get_meta(key)
     g.removes()
     L.db.execute("DELETE FROM meta WHERE key=?", (off,))                        # as the version before left it
-    site_guard.Guard(L, lambda: OWNER, lambda *a: None, lambda m: None).tick()
+    site_guard.Guard(L, lambda: OWNER, lambda *a: None, lambda m: None, g.m.c.site_taps.devices).tick()
     assert L.get_meta(off) and L.get_meta(f"site_device_off:{g.other.id}") is None
     if row is None:
         L.db.execute("DELETE FROM meta WHERE key=?", (key,))

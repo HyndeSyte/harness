@@ -75,6 +75,10 @@ class Discord:
                           "edited_timestamp": None})
         return self.sent[-1]
 
+    def edit(self, channel, message_id, *, text=None, rows=None):
+        self.message(channel, message_id)
+        next(x for x in self.sent if x["id"] == str(message_id)).update(content=text, edited_timestamp="2026-11-11T14:59:00+00:00")
+
     def message(self, channel, message_id):
         if self.down:
             raise DiscordError(0, "down")
@@ -290,6 +294,33 @@ def test_a_deleted_message_is_asked_for_anew_and_never_said_to_be_there(rig):
     ledger.at += timedelta(hours=1)
     d.sent.clear()
     assert not devices.cleared(s) and d.sent == [] and devices.no_ask(s) == timedelta(hours=23)
+
+
+def test_of_all_messages_about_a_device_only_the_newest_ever_counts(rig):
+    """Each record of an earlier message, put back later, finds that one ended in Discord: he is asked anew."""
+    ledger, d, devices = rig
+    dev = Device(0x1D0C5)
+    s, key = dev.signed(), f"site_device:{dev.id}"
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s)
+    was = ledger.get_meta(key)                                          # listed, on the first message
+    devices.removed(dev.id)
+    edit, d.edit = d.edit, lambda *a, **kw: (_ for _ in ()).throw(DiscordError(503, "down"))
+    with pytest.raises(DiscordError):                                   # never a second one while the first may count
+        devices.cleared(s)
+    assert len(d.sent) == 1
+    d.edit, send, d.send = edit, d.send, d.edit
+    d.send = lambda *a, **kw: (_ for _ in ()).throw(DiscordError(503, "down"))
+    with pytest.raises(DiscordError):
+        devices.cleared(s)
+    d.send = send
+    assert not devices.cleared(s) and len(d.sent) == 2                  # at once, no day's wait for that
+    d.thumbs_up()
+    assert devices.cleared(s) and d.sent[0]["content"] == site_words.REPLACED
+    ledger.set_meta(key, was)
+    assert not devices.stands(dev.id, dev.key) and not devices.is_off(dev.id)
+    assert not devices.cleared(s) and len(d.sent) == 3 and d.sent[2]["content"] == site_words.ask_text(s)
 
 
 def test_another_key_under_an_id_that_has_a_row_is_refused(rig):
