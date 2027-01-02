@@ -15,7 +15,7 @@ RUN apt-get update \
     && bun --version
 
 # The keeper's version, bound into its armed record: the same as config.yaml's (keeper/tests check it).
-ENV KEEPER_VERSION=0.3.0
+ENV KEEPER_VERSION=0.4.0
 
 COPY rootfs /
 RUN chmod a+x /etc/services.d/keeper/run /etc/services.d/keeper/finish \
@@ -23,6 +23,6 @@ RUN chmod a+x /etc/services.d/keeper/run /etc/services.d/keeper/finish \
 
 LABEL \
     io.hass.type="addon" \
-    io.hass.version="0.3.0" \
+    io.hass.version="0.4.0" \
     org.opencontainers.image.title="Keeper" \
     org.opencontainers.image.description="Tells the owner when a new App version does not come up working"

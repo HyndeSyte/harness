@@ -52,11 +52,11 @@ export function supervisor(token: string, base = "http://supervisor", http: Http
     // (0.1.3) The keeper's own backup of one App: partial, that App alone, no Home Assistant, no folders,
     // and background false, so the call answers once the backup is complete, with its slug. 0.1.12: protected with password
     // when one is given (every backup of a watched App, its key kept by Keeper alone); none only for the backup check's test backup.
-    async makeBackup(app: string, name: string, password?: string): Promise<{ slug: string } | { why: string }> {
+    async makeBackup(app: string, name: string, password?: string): Promise<{ slug: string } | { why: string; none?: boolean }> {   // (0.4.0) none: a 4xx, nothing made
       try {
         const r = await call("POST", "/backups/new/partial", { name, addons: [app], homeassistant: false, folders: [], background: false, ...(password ? { password } : {}) }, BACKUP_CALL_MS);
         if (r.ok && typeof r.data?.slug === "string" && r.data.slug) return { slug: r.data.slug };
-        return { why: `${r.status}${r.message ? ` ${r.message}` : ""}` };
+        return { why: `${r.status}${r.message ? ` ${r.message}` : ""}`, ...(r.status >= 400 && r.status < 500 ? { none: true } : {}) };
       } catch (e) {
         return { why: String((e as Error)?.name ?? e).slice(0, 80) };
       }
@@ -200,6 +200,16 @@ export function supervisor(token: string, base = "http://supervisor", http: Http
       if (!hit) return { found: false };
       return { found: true, uuid: String(hit.uuid), done: hit.done === true, errors: Array.isArray(hit.errors) ? hit.errors.length : 0,
         ...(typeof hit.name === "string" ? { name: hit.name.slice(0, 120) } : {}), ...(typeof hit.reference === "string" ? { reference: hit.reference.slice(0, 120) } : {}) };
+    },
+    // (0.4.0) The jobs that must not run when Keeper backs up or restores by itself. Null: unreadable.
+    async busy(app: string): Promise<string[] | null> {
+      const r = await call("GET", "/jobs/info").catch(() => null), out: string[] = [];
+      if (!r?.ok || !Array.isArray(r.data?.jobs)) return null;
+      const walk = (xs: any[]) => { for (const x of xs) { if (!x || typeof x !== "object") continue;
+        if (x.done !== true && (x.reference === app || typeof x.name !== "string" || /backup|restore|install|update|rebuild|repair|restart|reboot|shutdown/i.test(x.name))) out.push(String(x.name).slice(0, 60));
+        if (Array.isArray(x.child_jobs)) walk(x.child_jobs); } };
+      walk(r.data.jobs);
+      return out;
     },
   };
 }

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0
+
+- **A new Harness version that never ran is now put back by itself, once.** When Cain asks at the start of a Ship run, Keeper makes its own backup of Harness. If the new version then never ran, Keeper has Home Assistant restore that backup.
+- **Never ran means both:** Home Assistant never showed it started (it is in error, or still starting, at every look), and it never answered Keeper once since the install. If Home Assistant ever showed it started, or it ever answered, Keeper only tells you and never puts it back: a version that ran may have sent messages or changed the calendar, and a restore would wipe that and have the old version do it again.
+- **What a restore means:** the old version comes back with Harness's data and settings as they were at the backup, minutes before the install. Anything Harness wrote after that is lost. The message says so.
+- **Two messages now.** The first says the new version isn't working, as before. Once that has gone out, Keeper decides and adds one line: that it asked for the restore, or that it didn't and why. Healthchecks doesn't alert a second time for a check that is already down, so that line shows in Healthchecks, not on your phone.
+- It only tells you whenever it can't be sure: no backup was asked for, a second Ship run asked while the backup was being made, the backup was made over 5 minutes before the install or is over an hour old, another version was installed after it, a version has worked since, Harness had anything waiting to go out at the backup or a count of its outward work moved or couldn't be read after it, the version was stopped, anything changed at the last moment before the ask, the backup or its key is missing or not whole, Keeper or Home Assistant was restarted or away in between, something else is installing, updating, backing up or restarting, less than 1 GB is free, or its checks took over 5 minutes. The line gives the reason.
+- Never twice: one restore per bad version, remembered for good. If the old version doesn't come back working, or not as the same build, Keeper adds one line and does nothing more; a later rebuild of that version is then judged on its own.
+- Keeper keeps its two newest backups of Harness and deletes only older ones it made itself. Home Assistant's own backups are never touched.
+- Nothing happens until Cain asks for the backup, which comes in a Cain update, and `harness_alert` must be set. Nothing for you to do.
+
 ## 0.3.0
 
 - **Keeper now notices by itself when a new Harness version doesn't come up working**, and tells you once on your phone, without Cain or Discord. It says once more when Harness has worked again for 15 minutes.

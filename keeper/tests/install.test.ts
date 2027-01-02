@@ -247,12 +247,19 @@ describe("0.3.0: Harness's alert check stands apart from Cain's", () => {
     expect(parseInstalls({ [H]: { ...good, to: URL_H, out: [n, { ...n, to: URL_H }, { ...n, ok: 1 }] } })[H]).toEqual({ version: "0.29.1", since: T0, watched: 60_000, watching: true, out: [n] });
     expect("installs" in loadState({ format: 1 })).toBe(false);
   });
-  test("it ships off, is handed nothing that acts, and no line of config.yaml promises a rollback", () => {
+  test("it ships off, is handed nothing that acts (the undo is set apart, 0.4.0), and config.yaml promises only that", () => {
     const dir = join(import.meta.dir, ".."), text = (p: string) => readFileSync(join(dir, p), "utf8").replace(/\r/g, "");
     const cfg = text("config.yaml"), src = text("rootfs/opt/keeper/install.ts"), made = /new InstallWatch\(\{.*\}\);/.exec(text("rootfs/opt/keeper/main.ts"))![0];
     expect(cfg).toContain('\n  harness_alert: ""\n'); expect(cfg).toContain("\n  harness_alert: password?\n");
-    expect(/^description:[\s\S]*?(?=^arch:)/m.exec(cfg)![0]).not.toMatch(/roll|restore|(?<!puts no install )back/);
+    expect(/^description:[\s\S]*?(?=^arch:)/m.exec(cfg)![0]).toBe("description: >-\n  Covers only the first 15 minutes after each App install: tells you on your phone when a\n  new version of Harness does not come up working, once you give it an alert check. It\n  puts back a new Harness version that never ran, once, from a backup made before it.\n");
     expect([...src.matchAll(/^import .* from "(.*)";$/gm)].map((m) => m[1])).toEqual(["node:crypto", "./report.ts"]); expect(src).not.toMatch(/fetch\(/);
+    expect([...src.matchAll(/import\(.*/g)].map((m) => m[0])).toEqual(['import("./undo.ts").Undo;']);   // a type only: the undo is handed in
     expect([...made.matchAll(/\b(?:sup|k)\.(\w+)/g)].map((m) => m[1]).sort()).toEqual(["appInfo", "installAlert", "save", "st"]);
+    // (0.4.0) the undo is handed exactly these Supervisor calls, and nothing else of the Supervisor's
+    const main = text("rootfs/opt/keeper/main.ts"), undo = /new Undo\(\{[\s\S]*?\}\);/.exec(main)![0];
+    expect(/sup: \{ ([\w, ]+) \}/.exec(undo)![1]).toBe("appInfo, makeBackup, backupInfo, backups, deleteBackup, restore, diskFree, busy"); expect(undo.match(/\bsup\b/g)!.length).toBe(1);
+    expect(/const \{ ([\w, ]+) \} = sup;/.exec(main)![1]).toBe("appInfo, makeBackup, backupInfo, backups, deleteBackup, restore, diskFree, busy");
+    // (0.4.0, round 2) the one thing main.ts sets on the install watch is the undo
+    expect([...main.matchAll(/\binstalls\s*(?:\.\s*(\w+)|\[[^\]]*\])\s*(?:[-+*\/|&?]{0,3})=(?!=)/g)].map((m) => m[1])).toEqual(["undo"]);
   });
 });
