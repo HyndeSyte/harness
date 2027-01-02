@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from . import (approvals, choices, commands, effects, mail_dates, policy, prompts, provenance, render, rules, schema,
+from . import (approvals, choices, commands, effects, policy, prompts, provenance, render, rules, schema,
                site_guard)
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
 from .config import Config
@@ -770,6 +770,9 @@ class Runner:
             return
         except _CardTooLong:
             pass
+        if job is None:
+            with self.ledger.tx() as db:
+                job = kw["made"](db)
         from .calendar_change import ask_groups
         groups = ask_groups(params["changes"], self.config.timezone) if may_split is not None else []
         if len(groups) > 1:
@@ -783,30 +786,35 @@ class Runner:
 
     def _offer_card(self, job, d, params, receipt, warnings, lines, *, seen=None, head=(),
                     replaced: bool | None = None, keep_versions: bool = True, new_family: bool = False,
-                    keys: list[str] | None = None, decide: tuple[str, str] | None = None) -> None:
-        """The proposal, and the card that tells him about it, or its run with no tap. Only his
+                    keys: list[str] | None = None, decide: tuple[str, str] | None = None, made=None) -> None:
+        """The proposal, and the card that tells him about it, or its run with no tap. `made(db)` makes its request in
+        the same save (None: there is nothing to offer). Only his
         own newest message, under 2 minutes old, with nothing of Cain's and not split, runs with
         no tap: anything else carries a flag (_provenance) and comes on a card."""
         family = d.name == effects.FAMILY_ADD
         change = d.name == effects.CALENDAR_CHANGE
         if receipt.get("source") == "mail" and not receipt.get("tapped") and not warnings:
             warnings = ["it comes from your mail, and mail never changes a calendar without your tap."]
-        # 0.28.0: a change he asked for (Cain built it and handed it over, or he chose it on a mail card) runs with no
-        # card; only `decide`, a choice that is his alone, comes on one card with those two buttons.
-        asked = change and self.calendar_change.asked(job["id"])
-        from . import site_change
-        if change and decide is None and site_change.typed_on_site(self.ledger, job["id"]):
-            # Typed on his site: never without his tap, a fresh card after a refused write included.
-            decide = ("Do it", "Not now")
-        if change and not asked:
-            # 0.24.7: its field-by-field lines no longer go on the card; whether any field is Cain's still
-            # makes it a card.
-            _, cains = self._origin(job, params)
-            if cains and not warnings:
-                warnings = ["a detail on this card is from Cain or isn't in your own words."]
         # One transaction: the proposal and the card that tells him about it
         # are written together, so a crash can't leave a job with no words.
         with self.ledger.tx() as db:
+            if made is not None:
+                job = made(db)
+                if job is None:
+                    return
+            # 0.28.0: a change he asked for (Cain built it and handed it over, or he chose it on a mail card) runs with no
+            # card; only `decide`, a choice that is his alone, comes on one card with those two buttons.
+            asked = change and self.calendar_change.asked(job["id"])
+            from . import site_change
+            if change and decide is None and site_change.typed_on_site(self.ledger, job["id"]):
+                # Typed on his site: never without his tap, a fresh card after a refused write included.
+                decide = ("Do it", "Not now")
+            if change and not asked:
+                # 0.24.7: its field-by-field lines no longer go on the card; whether any field is Cain's still
+                # makes it a card.
+                _, cains = self._origin(job, params)
+                if cains and not warnings:
+                    warnings = ["a detail on this card is from Cain or isn't in your own words."]
             # A rerun's card replaces any card still open for this request: its buttons come off,
             # so a tap binds only to the proposal it shows.
             gone = approvals.supersede_open(self.ledger, [job["id"]], db=db)
@@ -1520,8 +1528,6 @@ class Runner:
                 if reason == "deadline":
                     self._reply(db, job, f"That didn't finish ({reason_text(reason, engine)}), "
                                          "so I'm running it once more.", kind="notice")
-            elif reason == "interrupted" and mail_dates.on_its_way(self.ledger, job["id"]):
-                pass                                   # his Apply on a mail card: the date goes on, and that is what he hears
             else:
                 self._reply(db, job, f"I couldn't finish that: {reason_text(reason, engine)}. "
                                      f"Nothing was done. {self._next_after_fail(job, reason)}")

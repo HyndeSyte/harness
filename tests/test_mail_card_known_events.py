@@ -15,7 +15,9 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
+import itertools
 import json
+from contextlib import contextmanager
 
 from harness import caldav, family_gmail, family_rules, google_cal, ical, mail_dates, site_guard
 from harness.handover import Handover
@@ -519,8 +521,8 @@ def test_mine_after_a_tap_in_discord_is_told_the_card_is_settled_as_ever(m):
 
 
 @pytest.mark.parametrize("fails", ["before", "after"])
-def test_mine_once_his_site_tap_was_handed_on_says_it_goes_on_family(m, fails, monkeypatch):
-    """The save right after the hand-over fails: it goes on Family, so that's what he reads. The hand-over itself does:
+def test_mine_once_his_site_tap_was_handed_on_says_it_is_on_family(m, fails, monkeypatch):
+    """The App stops right after the hand-over: it is on Family by the time he says it. The hand-over itself does:
     nothing went on, so his word leaves it off."""
     key = found(m, what="Bake sale")
     card_out(m)
@@ -541,14 +543,14 @@ def test_mine_once_his_site_tap_was_handed_on_says_it_goes_on_family(m, fails, m
     with pytest.raises(OSError):
         m.md._send_to_family()
     m.md.to_family = real
-    assert state(m, key) == "to_family"
+    assert state(m, key) == ("family" if fails == "after" else "to_family")           # its request and its move are one save
     said = he_replies(m, mail_cards(m)[-1], "it's mine")["said"]
     for _ in range(3):
         m.c.tick()
     if fails == "before":
         assert said == LEFT_OFF and not family_titles(m).count("Appt: Bake sale") and state(m, key) == "skipped"
         return
-    assert said == "It's going on Family now."
+    assert said == "It's already on Family."
     assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) == "family" and requests(m) == [1]
 
 
@@ -559,60 +561,75 @@ def requests(m):
 
 
 @pytest.mark.parametrize("site", [False, True])
-@pytest.mark.parametrize("stop", ["before its card", "before its card, and a restart", "after it"])
-def test_one_apply_is_one_request_wherever_the_app_stopped(m, monkeypatch, stop, site):
-    """The request and the mark that it was made are one save. Made but not offered yet, that one goes on; offered, it is
-    never made again; and his device removed since is then that request's to check, never a second card from here."""
-    key = found(m, what="Bake sale")
-    card_out(m)
+@pytest.mark.parametrize("restart", [False, True])
+def test_one_apply_is_one_request_at_whichever_save_the_app_stopped(m, monkeypatch, restart, site):
+    """A walk over every save from his Apply until the date is on its way, each cut off right before it and right after.
+    The request, its offer and the date's own move are one save: all of it or nothing, and never a second request."""
+    real, walked = m.ledger.tx, 0
     if site:
-        with m.ledger.tx() as db:
-            db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE kind='mail_dates_family'",
-                       (iso(m.ledger.now()), 2 ** 52 + 5))
-            db.execute("UPDATE mail_dates SET state='to_family' WHERE key=?", (key,))
         for name in ("why_button", "before", "gone"):
             monkeypatch.setattr(site_guard, name, lambda *a: "")
-    else:
+    for stop_at, kept in ((n, after) for n in itertools.count() for after in (False, True)):
+        with real() as db:
+            for table in ("mail_dates", "choices"):
+                db.execute(f"DELETE FROM {table}")
+        key, before = found(m, what=f"Bake {'cake pie bun roll tart scone loaf'.split()[stop_at]} sale "
+                                    f"{'outside' if kept else 'inside'}"), len(requests(m))
+        m.md.run(paused=False)
         m.md.on_choice(*used(m.ledger, "mail_dates_family", key))
-    where, name = (m.md, "to_family") if stop == "after it" else (m.c.runner, "_offer")
-    real = getattr(where, name)
+        if site:
+            with real() as db:
+                db.execute("UPDATE choices SET consumed_update_id=? WHERE kind='mail_dates_family'", (2 ** 52 + 5,))
+        n = itertools.count()
 
-    def stops(*a, **k):
-        if stop == "after it":
-            real(*a, **k)
-        raise OSError("disk full")
-    setattr(where, name, stops)
-    with pytest.raises(OSError):
+        @contextmanager
+        def stops():
+            here = next(n) == stop_at
+            with real() as db:
+                yield db
+                if here and not kept:
+                    raise OSError("disk full")
+            if here:
+                raise OSError("disk full")
+        cut = False
+        with monkeypatch.context() as mp:
+            mp.setattr(m.ledger, "tx", stops)
+            try:
+                m.md._send_to_family()
+            except OSError:
+                cut = True
+        made = requests(m)[before:]
+        assert made == ([1] if state(m, key) == "family" else []), (stop_at, kept, made)
+        if restart:
+            m.c.runner.reconcile_after_restart()
         m.md._send_to_family()
-    setattr(where, name, real)
-    if "restart" in stop:
-        m.c.runner.reconcile_after_restart()
-        assert m.ledger.db.execute("SELECT state FROM jobs WHERE kind='mail_family'").fetchone()[0] == "failed"
-    if stop == "after it":
-        monkeypatch.setattr(site_guard, "why_button", lambda *a: site_guard.BACK)
-    m.md._send_to_family()
-    assert requests(m) == ([0, 1] if "restart" in stop else [1]) and state(m, key) == "family"
+        assert requests(m)[before:] == [1] and state(m, key) == "family", (stop_at, kept)
+        told = [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox")]
+        assert not [t for t in told if "Nothing was done" in t or "couldn't finish" in t], told
+        walked += cut
+        if not cut:
+            break
+    assert walked >= 2                                                          # before and after the one save, at least
     for _ in range(3):
         m.c.tick()
-    assert family_titles(m).count("Appt: Bake sale") == 1
-    told = [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox")]      # the date went on, so never that it ended
-    assert not [t for t in told if "Nothing was done" in t or "couldn't finish" in t], told
+    assert len([x for x in family_titles(m) if x.startswith("Appt: Bake")]) == walked + 1
 
 
-def test_a_request_from_a_mail_card_that_a_restart_ends_for_good_is_told(m):
-    """Only while its date still waits to go on is nothing said: once it doesn't, he hears that the request was cut off."""
-    key = found(m, what="Bake sale")
+def test_an_event_he_added_while_a_cut_off_apply_waited_is_seen_and_nothing_is_added(m, tmp_path):
+    """Cut off before anything was offered, the date is looked up again: he may have put it on Family himself."""
+    key = found(m)
     card_out(m)
     m.md.on_choice(*used(m.ledger, "mail_dates_family", key))
-    real, m.c.runner._offer = m.c.runner._offer, lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))
+    real, m.c.runner._offer_card = m.c.runner._offer_card, lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))
     with pytest.raises(OSError):
         m.md._send_to_family()
-    m.c.runner._offer = real
-    with m.ledger.tx() as db:
-        db.execute("UPDATE mail_dates SET state='gone' WHERE key=?", (key,))
-    m.c.runner.reconcile_after_restart()
-    assert [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox") if "Nothing was done" in t]
-
+    m.c.runner._offer_card = real
+    his_name(tmp_path)
+    his_family_copy(m, title="Dane - Patel telehealth")
+    family = family_titles(m)
+    for _ in range(3):
+        m.c.tick()
+    assert family_titles(m) == family and state(m, key) == "known" and requests(m) == []
 
 
 # -- 4. checked again when it's applied ----------------------------------------------------------------

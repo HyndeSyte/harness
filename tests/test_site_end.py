@@ -317,7 +317,8 @@ def test_an_undo_written_and_not_read_back_says_it_is_still_checking_once_howeve
     assert again("<b>Partly undone:</b> one of two is back.") == 1
     with s.m.c.ledger.tx() as db:
         db.execute("UPDATE calendar_changes SET undo_state='open'")
-    s.m.cc.undo_by_words("last")                                                   # a new Undo hears it again
+    pid, = s.m.c.ledger.db.execute("SELECT proposal_id FROM calendar_changes").fetchone()
+    s.m.cc.on_choice("calendar_change_undo", pid)                                  # a new Undo hears it again
     assert again("<b>Partly undone:</b> one of two is back.") == 2
 
 
@@ -350,7 +351,7 @@ def test_an_undo_half_done_says_what_is_left_and_what_to_type_where_no_button_is
     later(s)
     text, offer = ends(s, id)[-1]
     assert text.startswith("Not fully undone:") and "Undo tries" not in text and offer is None, text
-    assert 'What\'s left is on Gmail. Say "undo that" to Cain in Discord, and it tries what\'s left again.' in text, text
+    assert 'What\'s left is on Gmail. Say "undo that" to Cain in Discord, and you get a button that tries what\'s left again.' in text, text
     monkeypatch.setattr(s.m.gmail, "change", write)
     s.m.undo()                                                                     # and that is so
     later(s)

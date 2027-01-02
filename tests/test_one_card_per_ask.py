@@ -437,7 +437,7 @@ def test_an_undo_half_done_names_only_a_way_on_that_is_there(m, monkeypatch, cai
     said = m.seen()[-1]
     assert said.startswith("Not fully undone:") and m.gmail_times(PT_ID) == ("11:30", "12:30"), said
     if cain:
-        assert said.endswith('What\'s left is on Gmail. Say "undo that" to Cain in Discord, and it tries what\'s left again.')
+        assert said.endswith('What\'s left is on Gmail. Say "undo that" to Cain in Discord, and you get a button that tries what\'s left again.')
     else:
         assert said.endswith("Undo tries what's left again.") and "Undo" in m.labels(), said
     monkeypatch.setattr(m.gmail, "change", write)
