@@ -270,9 +270,9 @@ test("a way back: the page he came from by name, and opened cold the page above,
   seedBack();
   expect(push).not.toHaveBeenCalled();
   window.history.replaceState(null, "", "/aside/farm");
-  const had = window.history.length;
   seedBack();
-  expect([window.location.pathname, window.history.length]).toEqual(["/aside/farm", had + 2]);
+  // Counted by its own pushes: a step back from a test before this one may still be on its way, and changes the length.
+  expect([window.location.pathname, push.mock.calls.map((c) => c[2])]).toEqual(["/aside/farm", ["/part/farm", "/aside/farm"]]);
   push.mockRestore();
 });
 test("one set aside with its last day near says so on its part, and every part's page never claims there is none anywhere", () => {
