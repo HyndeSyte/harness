@@ -580,7 +580,7 @@ export class SiteAnswers {
     if (!on && p.expires > this.d.now()) return;
     delete st.enroll;
     if (on) st.gone = st.gone?.filter((x) => x !== p.id);
-    this.end([p.nonce], [{ nonce: p.nonce, state: on ? "applied" : "expired", why: on ? null : this.cardKnown(p.nonce) ? "the card in Discord wasn't answered in time" : SITE_WHYS.unasked }], st);
+    this.end([p.nonce], [{ nonce: p.nonce, state: on ? "applied" : "expired", why: on ? null : p.msg || this.cardKnown(p.nonce) ? "the card in Discord wasn't answered in time" : SITE_WHYS.unasked }], st);
   }
 
   // -- one entry ---------------------------------------------------------------
