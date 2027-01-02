@@ -327,7 +327,7 @@ test("a track that had no room says so where it would stand, on its sheet and am
     const t = thing({ steps: undefined, slim: true, next: undefined }), sick = thing({ a: "health", steps: undefined, slim: true, shows: "all" });
     // Home takes these four only from all of it (ACT_WHOLE), so they aren't offered here. The others are.
     const all = (o: Partial<Thing>) => { const { first, apart } = offered({ ...t, ...o }, TODAY); return [...first, ...apart]; };
-    expect([all({}), all({ next: "Call" }), all({ when: "parked" }), all({ slim: undefined })]).toEqual([["later"], ["later"], ["back", "later"], ["done", "later", "gone"]]);
+    expect([all({}), all({ next: "Call" }), all({ when: "parked" }), all({ slim: undefined })]).toEqual([["later"], ["later"], ["later", "back"], ["done", "later", "gone"]]);
     expect([rowOffer(t, TODAY), rowOffer({ ...t, next: "Call" }, TODAY), hidden({ ...t, shows: undefined }).slim, hidden(sick).slim]).toEqual([null, null, undefined, undefined]);
     expect([all(hidden(sick)), all(hidden({ ...sick, slim: undefined }))]).toEqual([[], []]);
     cleanup();

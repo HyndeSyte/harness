@@ -50,7 +50,7 @@ test("the first picture is where three hours could go, and only the sure ones ar
   const life = makeLife(mockAt);
   show();
   // Regular jobs with no hours here: no day of the week is free for sure.
-  expect([text("finding"), text("finding-sub")]).toEqual(["No sure place for three hours this week", expect.stringMatching(/^Three regular jobs have no hours yet\. \w+ might work\.$/)]);
+  expect([text("finding"), text("finding-sub")]).toEqual(["No sure place for three hours this week", expect.stringMatching(/^Three regular jobs have no hours yet\. \w+ places might work\.$/)]);
   tap("day-2027-01-09");
   expect(text("day")).toMatch(/8 AM to 6 PM: might work\. Nothing is on the calendar then, but three regular jobs have no hours here\./);
   cleanup();

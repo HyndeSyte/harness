@@ -5,6 +5,7 @@ import { todayAt } from "../../calendar";
 import { Dot, Row } from "../../components/Lane";
 import { LockedPage, LockedSums } from "../../components/Lock";
 import { NoList, OldList } from "../../components/NoList";
+import { Arrow } from "../../components/Arrow";
 import { Head, OpenRow, Page, useContent } from "../../components/Page";
 import { Press } from "../../components/Press";
 import { Say } from "../../components/Say";
@@ -82,6 +83,7 @@ export default function AsidePage() {
                         <Say as="quiet" color={look.mute}>
                           {shown === l.a ? "Hide" : "Show"}
                         </Say>
+                        <Arrow open={shown === l.a} gap={10} />
                       </Press>
                       {shown === l.a ? <View style={styles.inner}>{rows(list)}</View> : null}
                     </View>

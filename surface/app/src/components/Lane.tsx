@@ -9,6 +9,7 @@ import { isLocked, useLock } from "../lock";
 import type { Mark } from "../part";
 import type { Job } from "../sums";
 import { ActRow } from "./Acts";
+import { Arrow } from "./Arrow";
 import { Icon } from "./Icon";
 import { OpenRow } from "./Page";
 import { Press } from "./Press";
@@ -57,6 +58,7 @@ function ShutRow({ a, name, onPart }: { a: AreaId; name: string; onPart: () => v
           <View style={styles.shut}>
             <Icon name="lock" size={20} color={look.mute} />
           </View>
+          <Arrow gap={10} />
         </View>
       </Press>
     </View>
@@ -80,6 +82,7 @@ function FullRow({ lane, today, onThing, onPart }: RowOf) {
         <Say as="quiet" color={look.mute} style={styles.near}>
           {near ? `${lane.near!.t}, ${inLine(near)}` : blocks.length ? "" : lane.aside.length ? `${lane.aside.length} set aside` : "Nothing open"}
         </Say>
+        <Arrow open={!!open} gap={10} />
       </View>
       {strip ? (
         <View style={[styles.strip, { backgroundColor: thin(color, look.bg) }]}>
@@ -115,7 +118,7 @@ function FullRow({ lane, today, onThing, onPart }: RowOf) {
           {peek.map((t) => (
             <Row key={t.k} t={t} today={today} onThing={onThing} />
           ))}
-          {more ? <OpenRow name={`${more} more of yours`} label={`${more} more of yours in ${lane.name}`} last onPress={() => setOpen(true)} testID={`more-${lane.a}`} /> : null}
+          {more ? <OpenRow name={`${more} more of yours`} label={`${more} more of yours in ${lane.name}`} last fold={false} onPress={() => setOpen(true)} testID={`more-${lane.a}`} /> : null}
         </View>
       ) : null}
     </View>

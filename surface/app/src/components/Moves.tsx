@@ -5,6 +5,7 @@ import type { DaysAhead } from "../../../shared/calendar";
 import type { Moves } from "../../../shared/life";
 import { useLook } from "../look";
 import { dayAlone, didDay, didLine, fits, MOVE_NAMES, nextLine, onIphone, toldOf, trainLink } from "../moves";
+import { Arrow } from "./Arrow";
 import { Button, Head, OpenRow, useContent } from "./Page";
 import { Press } from "./Press";
 import { Say } from "./Say";
@@ -70,12 +71,15 @@ export function MoveRow({ moves, days, today, now, onPress }: { moves?: Moves; d
   return (
     <View style={styles.row} testID="move">
       <Press onPress={onPress} label={["Workout", under].filter(Boolean).join(", ")} testID="move-open" containerStyle={styles.words} style={styles.tall}>
-        <Say as="strong">Workout</Say>
-        {under ? (
-          <Say as="quiet" color={look.mute}>
-            {under}
-          </Say>
-        ) : null}
+        <View style={{ flex: 1 }}>
+          <Say as="strong">Workout</Say>
+          {under ? (
+            <Say as="quiet" color={look.mute}>
+              {under}
+            </Say>
+          ) : null}
+        </View>
+        <Arrow />
       </Press>
       <MoveButtons />
     </View>
@@ -126,7 +130,7 @@ export function MoveLog({ moves, gone, today }: { moves?: Moves; gone: boolean; 
           {`${ahead} dated after ${dayAlone(asOf ?? today, today)} ${ahead === 1 ? "isn't" : "aren't"} shown`}
         </Say>
       ) : null}
-      {shown.length < did.length ? <OpenRow name={`${did.length - shown.length} earlier`} last onPress={() => setAll(true)} testID="move-more" /> : null}
+      {shown.length < did.length ? <OpenRow name={`${did.length - shown.length} earlier`} last fold={false} onPress={() => setAll(true)} testID="move-more" /> : null}
     </View>
   );
 }
@@ -137,7 +141,7 @@ const styles = StyleSheet.create({
   shut: { marginTop: 6, width: 0, minWidth: "100%" }, // as wide as the buttons and no wider, so they stay where they are
   row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 14, rowGap: 6, marginTop: 16 },
   words: { flexGrow: 1, flexShrink: 1, flexBasis: 150 },
-  tall: { minHeight: 46, justifyContent: "center" },
+  tall: { flexDirection: "row", alignItems: "center", minHeight: 46 },
   none: { marginTop: 20 },
   log: { maxWidth: 640 },
   week: { marginTop: 20 },

@@ -11,6 +11,7 @@ import type { AnswerResult, Ask, Board, Item, LaterRow, Move, Row } from "../sna
 import { RADII, SPACE, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
 import { useDiscord } from "./Discord";
+import { Arrow } from "./Arrow";
 import { Icon } from "./Icon";
 import { Button } from "./Page";
 import { Press } from "./Press";
@@ -137,6 +138,7 @@ export function ItemRow({ item, board, onOpen, late }: { item: Item; board: Boar
           ) : null}
         </View>
       </View>
+      <Arrow gap={SPACE.md} />
     </Press>
   );
 }
@@ -159,7 +161,7 @@ export function PlanRow({ title, waits = null, age, onOpen, testID }: { title: s
     </View>
   );
   if (!onOpen) return <View style={style} testID={testID}>{text}</View>;
-  return <Press onPress={onOpen} label={sentences(title, waits, age)} hint="Opens where it stands" testID={testID} style={style}>{text}</Press>;
+  return <Press onPress={onOpen} label={sentences(title, waits, age)} hint="Opens where it stands" testID={testID} style={style}>{text}<Arrow gap={SPACE.md} /></Press>;
 }
 export function IdeaRow({ row }: { row: LaterRow }) {
   const now = useNow();
@@ -188,7 +190,7 @@ export function LinkRow({ title, strong, line, onPress, label, testID }: { title
           </T>
         ) : null}
       </View>
-      <Icon name="chev" size={20} color={theme.muted} />
+      <Arrow gap={SPACE.md} />
     </Press>
   );
 }
@@ -229,7 +231,8 @@ export function NeedCard({
   const question = item.waits?.trim() || null;
   return (
     <View role="group" aria-label={named(under, `Needs you: ${heading}`)} testID={`need-${item.id}`} style={useNeedRow()}>
-      <Press onPress={() => onOpen(item)} label={sentences(under, heading, question)} hint="Opens where it stands" testID={`need-${item.id}-open`} style={{ gap: 4 }}>
+      <Press onPress={() => onOpen(item)} label={sentences(under, heading, question)} hint="Opens where it stands" testID={`need-${item.id}-open`} style={{ flexDirection: "row" }}>
+        <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
         {under ? <Say testID={`need-${item.id}-under`}>{under}</Say> : null}
         <Say as="ask" testID={`need-${item.id}-heading`}>
           {heading}
@@ -238,6 +241,8 @@ export function NeedCard({
         <Say as="quiet" color={useLook().mute} testID={`need-${item.id}-line`}>
           {toDoLine(item, now)}
         </Say>
+        </View>
+        <Arrow />
       </Press>
       {ask ? (
         <View style={styles.acts} testID={`need-${item.id}-acts`}>

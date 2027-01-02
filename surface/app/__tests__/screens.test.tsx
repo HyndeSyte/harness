@@ -44,6 +44,7 @@ import InMotion from "../src/app/in-motion";
 import NeedsYou from "../src/app/needs-you";
 import Overdue from "../src/app/overdue";
 import { ItemRow } from "../src/components/Parts";
+import { elsewhereLine, WORDS } from "../src/components/Alerts";
 import { TalkBar } from "../src/components/TalkBar";
 import { OUT_MS, SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -78,6 +79,13 @@ test.each([["/", Opening], ["/cain", Home]] as const)("%s opens a page with its 
   set(fixture());
   show(<Page />);
   expect(screen.getAllByRole("heading").length).toBeGreaterThan(0);
+});
+
+test("the button for alerts is at the end of Cain's page, where the words about stopped ones send him", () => {
+  show(<Home />);
+  const block = screen.getByTestId("alerts"), after = [...screen.getByTestId("home").querySelectorAll("[data-testid]")].filter((e) => block.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING && !block.contains(e));
+  expect([!!screen.getByTestId("sec-alerts"), after]).toEqual([true, []]);
+  for (const s of [WORDS.stopped, elsewhereLine(["iPhone"])]) expect(s).toMatch(/urn them on again at the end of Cain's page\. Until then no alert comes (here|there), for a question or a calendar reminder\.$/);
 });
 
 describe("Home", () => {
