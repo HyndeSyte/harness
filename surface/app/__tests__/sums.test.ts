@@ -30,7 +30,11 @@ test("a thing with no mark is its part of life, its days and who has it; one mar
   const made = Object.fromEntries([...THING_FIELDS, "later"].map((f) => [f, f === "a" ? "home" : both]));
   expect(kept(hidden(like<Thing>({ ...made, shows: undefined })))).toEqual([...Object.keys(PLAIN), "t", "cut"].sort());
   const whole = thing({ shows: "all" });
-  expect(hidden(whole)).toBe(whole);
+  expect(hidden(whole, "open")).toBe(whole);
+  // While it is shut no page is handed where he finds it, only that it has a place.
+  const { where: _, ...rest } = whole;
+  expect(hidden(whole)).toEqual({ ...rest, placed: true });
+  expect(hidden(like<Thing>(rest))).toEqual(rest);
   expect([none, hidden(thing({ shows: "name" })), whole].map(isBlind)).toEqual([true, true, false]);
   // Money's while it is shut, and Health's wherever it is short, are theirs whatever the mark: no name, and no other word.
   for (const shows of ["name", "all"] as const) {

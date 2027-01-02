@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useEffect } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Thing } from "../../shared/life";
-import { ACT_SENDING, ACT_TRYING, ACT_WHY } from "../../shared/act";
+import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY } from "../../shared/act";
 import type { Kept } from "../src/act-keep";
 import { afterPick, dayNo, isFresh, named, noLater, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
 
@@ -190,7 +190,14 @@ describe("what is offered, and how it is said", () => {
   test("why home said no is worked out from the whole thing, never from a short one", () => {
     const no = kept({ state: "refused", why: "That can't be done now", on: { act: "take" } });
     expect(tapLine(no, [], 2000, TODAY, thing())).toBe("Not done. There is no part of this Cain can do.");
-    expect(tapLine(no, [], 2000, TODAY, hidden(thing()))).toBe("Not done. That can't be done now.");
+    // Locked, the no is all there is to say: in one set of words for each reason and each tap.
+    const says = (open?: boolean) => new Set([...Object.values(ACT_WHY), ...Object.values(ACT_SAID).filter((w) => w !== ACT_SAID.lost), "Words of another day"].flatMap((why) => (["done", "step", "gone", "take", "back"] as const).map((act) => tapLine({ ...no, why, on: { act } }, [], 2000, TODAY, open ? thing() : hidden(thing())))));
+    expect([...says()]).toEqual(["Not done."]);
+    expect(says(true).size).toBeGreaterThan(9);
+  });
+  test("nothing is offered on a thing that is short here: what would turn it down may be the part that is held back", () => {
+    const due = { ...hidden(thing({ shows: "name", when: "week" })), decideBy: TODAY };
+    expect([offered(due, TODAY), soon(due, TODAY), noLater(due, TODAY)]).toEqual([{ first: [], apart: [] }, [], null]);
   });
 });
 
@@ -302,6 +309,15 @@ describe("on the pages", () => {
     expect([live.all.length, live.all[0].on.act]).toEqual([before + 1, "pick"]);
     click("tap-undo");
     await waitFor(() => expect(screen.getByTestId("pick-0")).toBeTruthy(), { timeout: 5000 });
+  }, 20_000);
+  test("the days open for an option close when it comes to wait on someone else, whose answer comes first", async () => {
+    const t: One = { ...of("Winter hay"), choice: { q: "Which?", opts: [{ t: "The barn", day: true }, { t: "The shed" }] } }, page = (now: One) => wrap(<ThingActs t={now} today={TODAY} choose />);
+    const { rerender } = render(page(t));
+    await ready();
+    click("pick-0");
+    expect(screen.getByTestId("days")).toBeTruthy();
+    rerender(page({ ...t, who: "wait", whom: "the yard" }));
+    expect(screen.queryByTestId("days")).toBeNull();
   }, 20_000);
   test("the days open for one option close when the choice is another one, and never send the option that took its place", async () => {
     const t = of("Winter hay"), opts = [{ t: "The barn", day: true as const }, { t: "The shed", day: true as const }], one: One = { ...t, choice: { ...t.choice!, opts } };

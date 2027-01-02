@@ -295,9 +295,9 @@ test("where all there is to read is in sight and no tap is taken yet, the way to
   const pages = [["/", <Today key="t" />], ["/plan", <Plan key="p" />], ["/house", <House key="h" />], ["/cain", <Cain key="c" />]] as const;
   mockBoard = boardOf([]);
   for (const [path, page] of pages) for (const [things, said] of [
-    [[bare("1")], /^To act on this, open the lock/],
-    [[bare("1"), bare("2")], /^To act on these, open the lock/],
-    [[bare("1"), bare("2", { about: "More" })], /^One of these is locked/],
+    [[bare("1")], /^One of these is locked/],
+    [[bare("1"), bare("2")], /^Two of these are locked/],
+    [[bare("1"), bare("2", { about: "More" })], /^Two of these are locked/], // the same: that one holds more is not told
     [[bare("1", { shows: "all" })], null],
   ] as const) {
     act(shut);
