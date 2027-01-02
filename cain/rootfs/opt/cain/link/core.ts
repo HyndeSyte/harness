@@ -1590,10 +1590,25 @@ export class Link {
     const msg = await this.post(text, [], { nonce: stableNonce("site-talk", nonce), quiet: true });
     return { id: String(msg.id), chat_id: dm, user: await this.ownerName(owner), user_id: owner };
   }
+  // The copy of that message in his DM, from a post begun at `since` whose end isn't known, or null when it surely isn't
+  // there; throws when that can't be told. `taken`: the copies already known for another message's. Of several it is the
+  // oldest, or the one that carries this message's nonce, should Discord give that back.
+  async siteSent(text: string, nonce: string, since: number, taken: (id: string) => boolean): Promise<{ id: string; chat_id: string; user: string; user_id: string } | null> {
+    const { owner, dm } = await this.identity(), words = fit(text).trim(), own = stableNonce("site-talk", nonce);
+    let id = "";
+    await this.findPost(since, (m, x, t) => {
+      if (t !== words || taken(x)) return false;
+      id = x;
+      return m.nonce === own;
+    });
+    return id ? { id, chat_id: dm, user: await this.ownerName(owner), user_id: owner } : null;
+  }
   // The calendar App's words on a tap of his it didn't take (site.ts handTap), as a reply to that tap's copy, so they join
-  // his talk like any answer; the same nonce again comes back as the message already made.
+  // his talk like any answer. It is looked for first, for a try before may have got there: once is enough.
   async siteReply(text: string, replyTo: string, nonce: string): Promise<void> {
-    const msg = await this.post(text, [], { replyTo, nonce: stableNonce("site-tap", nonce) });
+    const words = fit(text).trim();
+    const msg = (await this.findPost(snowflakeTime(replyTo), (m, _, t) => t === words && m.message_reference?.message_id === replyTo))
+      ?? await this.post(text, [], { replyTo, nonce: stableNonce("site-tap", nonce) });
     const id = String(msg.id);
     await this.sent({ tool: "reply", ids: [id], question: false, call: `site-tap-${id}`, reply_to: replyTo }, { background: true });
   }
@@ -2023,24 +2038,26 @@ export class Link {
   // further than the link looks.
   private async findPosted(card: Card): Promise<any> {
     const mark = card.posting!;
-    const { dm, bot } = await this.identity();
     const known = this.d.load().messages;
     const words = fit(card.text).trim();
     const exact = digest(words, card.rows);
     const wordsAlone = digest("", card.rows) !== mark.rows;
-    const from = mark.at - 60_000;
+    return this.findPost(mark.at, (m, id, text) => !known[id] && (digest(text, m.components) === exact || (wordsAlone && text === words)));
+  }
+  // The newest of the bot's messages in his DM that `is` says is the one, from a minute before `since`; null when none is.
+  private async findPost(since: number, is: (m: any, id: string, text: string) => boolean): Promise<any> {
+    const { dm, bot } = await this.identity(), from = since - 60_000;
     let before = "";
     for (let page = 0; page < HISTORY_PAGES; page++) {
       const batch = await this.rest("GET", `/channels/${dm}/messages?limit=100${before ? `&before=${before}` : ""}`);
-      if (!Array.isArray(batch) || !batch.length) return null;
+      if (!Array.isArray(batch)) throw new Error("his DM couldn't be read");
       for (const m of batch) {
         const id = String(m?.id ?? "");
-        if (String(m?.author?.id ?? "") !== bot || known[id] || snowflakeTime(id) < from) continue;
-        const text = String(m.content ?? "").trim();
-        if (digest(text, m.components) === exact || (wordsAlone && text === words)) return m;
+        if (String(m?.author?.id ?? "") === bot && snowflakeTime(id) >= from && is(m, id, String(m.content ?? "").trim())) return m;
       }
+      if (batch.length < 100) return null;
       before = String(batch[batch.length - 1].id);
-      if (batch.length < 100 || snowflakeTime(before) < from) return null;
+      if (snowflakeTime(before) < from) return null;
     }
     throw new Error("his DM goes back further than the link looks");
   }

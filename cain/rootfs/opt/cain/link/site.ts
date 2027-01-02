@@ -14,8 +14,18 @@
 // first, in one write; what is said or posted comes after it; and a retry only finishes it. The steps, in order:
 //   a refusal   in one save: the nonce spent and the words for his site kept (end); then they are said (say).
 //   an answer   its nonce spent; pressed; how it went kept, and said; the quiet line under the card.
-//   a message   its posting marked; posted; each step after that on the mark (step); then the nonce spent and the mark
-//               gone, in one save.
+//   a message   that its post begins (posting); posted, and which copy in his DM is his; in the thread; with Cain's
+//               session; then the nonce spent and the mark gone, in one save.
+// What always holds of a message. How a try to post it ended is never noted unless Discord gave its id: every other end is
+// "not known", and every later try, and giving up, first looks in his DM (core.ts siteSent).
+//   1. Once its post has begun, it is posted again only when that look, just before, says it surely isn't there.
+//   2. "Couldn't be delivered" is said only after such a look, or when no post ever began; that home can't tell, only when
+//      the look itself can't; no word at all, only for one whose copy is known, and that one goes on to his thread and to
+//      Cain's session, whatever became of its device.
+//   3. One copy is one message's: never one that the thread or another posting has.
+// What stays uncertain: two messages with the same words look alike, so each gets one of the copies, not always its own; a
+// post still on its way when home looks (the next look is 30 seconds after the try or later, and Discord's nonce keeps a
+// second post within minutes the same message); a copy he deleted himself; a clock here over a minute ahead of Discord's.
 // The checks, in order: the envelope's shape; the device is enrolled and not lapsed; its signature (or its passkey's
 // assertion, with the sign count stored); the answer's time within CLOCK_SKEW_MS; its nonce unused; then, in the
 // link under the card's tap key: the card open, rev, the choice and its label, a strong choice with the passkey, and
@@ -46,7 +56,7 @@ import {
 import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
 import { isMoment } from "../surface/shared/calendar";
-import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, offerOf, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
+import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, offerOf, newContentKey, openMessage, type Said, type Talk } from "../surface/shared/talk";
 import { type SignedTap, tapSettled, TAP_WORDS } from "../surface/shared/tap";
 import type { CalendarKept } from "./calendar";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
@@ -83,22 +93,21 @@ interface Pending { id: string; label: string; device_key: string; passkey: { id
 // codes (review round 3): each set-up code a card showed, with its device and when, kept CODE_KEEP_MS. A new set-up
 // whose code one of them showed for another device is refused: an old snapshot served again can't vouch for it.
 // posting (0.29.0): a message of his whose copy is being posted in his DM, by its talkKey (device, purpose, nonce), with
-// the digest of its signed envelope: a retry of that very envelope after a crash posts it again (Discord's enforce_nonce
-// gives back the message already made) without its clock check. Review round 1: any other envelope gets no such pass.
+// the digest of its signed envelope: that very envelope is taken again without its clock check, and no other is.
 // stuck (review round 1): the messages that couldn't be delivered, waiting apart so the queue goes on (SiteAnswers.park).
 type TalkEnvelope = { kind: "message"; message: Message; sig: string } | { kind: "box"; box: BoxNote; sig: string };
-interface Stuck { seq: number; env: TalkEnvelope; tries: number; first: number; next: number; why: string; settled?: true }   // settled: given up (giveUp)
+interface Stuck { seq: number; env: TalkEnvelope; tries: number; first: number; next: number; why: string; settled?: true }   // settled: given up, by an App before this one
 // A reply of Cain's that couldn't be noted in the thread, kept and tried again (handOff).
 interface Reply { tool: string; ids: string[]; reply_to?: string }
 interface Handoff extends Reply { since: number }
 interface SiteState { cursor: number; acked?: number; nonces: Record<string, number>; enroll?: Pending; codes?: Record<string, { id: string; at: number }>;
   posting?: Record<string, Posting>; stuck?: Record<string, Stuck>; handoffs?: Handoff[]; says?: AnswerResult[] }
-// Review round 2: what the link knows of a message being posted. `posted` is Discord's answer to the post, kept before the
-// thread save and the drop: a retry takes it from here and never posts again. `kept` and `dropped` say those steps ended.
+// What the link knows of a message being posted: when its first try began, saved before it, and never changed by how a try
+// went; and `posted`, its copy, once Discord gave the id or home found it in his DM.
 // `tap`: it is his tap on a thing his site shows, as his device signed it, with the key and label it checked out under; here
-// only until the calendar App has settled it. `replied`: why it wasn't taken is in his talk.
+// only until the calendar App has settled it.
 export interface Posted { id: string; chat_id: string; user: string; user_id: string }
-interface Posting { at: number; env: string; posted?: Posted; kept?: boolean; dropped?: boolean; tap?: SignedTap & { key: string; label: string }; replied?: boolean; no?: boolean }   // no: Discord said no to every try
+interface Posting { at: number; env: string; posted?: Posted; tap?: SignedTap & { key: string; label: string } }
 const isPosted = (p: any): p is Posted =>
   !!p && typeof p === "object" && ["id", "chat_id", "user", "user_id"].every((k) => typeof p[k] === "string" && p[k].length > 0);
 // A tap whose copy his DM has: it waits for the calendar App's word however long that takes (retryStuck, stuckAlarm).
@@ -238,13 +247,7 @@ export class SiteStore {
       talk: obj(t) && typeof t.inbox === "string" && Array.isArray(t.thread) ? { inbox: t.inbox, thread: t.thread } : null };
   }
   saveSite(f: SiteFile): void { writeSecret(this.sitePath, JSON.stringify(f)); }
-  // The steps done of each message being posted, saved or not: every read of the state has them on its mark.
-  did = new Map<string, Partial<Posting>>();
-  state(): SiteState {
-    const s = this.kept<SiteState>(this.statePath, (s) => typeof s?.cursor === "number" && !!s.nonces && typeof s.nonces === "object") ?? { cursor: 0, nonces: {} };
-    for (const [k, x] of this.did) if (s.posting?.[k]) s.posting[k] = { ...s.posting[k], ...x };
-    return s;
-  }
+  state(): SiteState { return this.kept<SiteState>(this.statePath, (s) => typeof s?.cursor === "number" && !!s.nonces && typeof s.nonces === "object") ?? { cursor: 0, nonces: {} }; }
   saveState(s: SiteState): void { writeSecret(this.statePath, JSON.stringify(s)); }
 }
 
@@ -264,14 +267,16 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 // goes only in its log and in the quiet line under a card still up in Discord.
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
   unread: "Couldn't be read at home", undelivered: "Couldn't be delivered",
-  unsure: "Home can't tell if it went in. Check Discord before you answer again.", full: `${DEVICES_MAX} devices are already added` } as const;
+  resend: "Home can't tell if it went in. Look in Discord before you send it again.", full: `${DEVICES_MAX} devices are already added` } as const;
+// His message as it stands in his DM.
+const copyText = (s: Said): string => s.tap ? `Tapped on your site: ${s.text}` : s.about ? `From your site, about ${s.about}: ${s.text}` : `From your site: ${s.text}`;
 export const UNREAD = "it couldn't be read at home";   // 0.29.0: a message that doesn't open with the Pi's inbox key
 export const UNDELIVERED = "it couldn't be delivered to Cain";   // review round 1: a message past its last try
 export function siteWhy(state: AnswerResult["state"], detail: string | null): string | null {
   if (state === "applied") return null;
   if (detail === UNREAD) return SITE_WHYS.unread;
   if (detail === UNDELIVERED) return SITE_WHYS.undelivered;
-  if (detail === SITE_WHYS.full || detail === SITE_WHYS.unsure) return detail;
+  if (detail === SITE_WHYS.full || detail === SITE_WHYS.resend) return detail;
   if (detail === "it was already answered") return SITE_WHYS.discord;
   if (detail === "the card changed after your site showed it" || detail === "that button isn't on the card") return SITE_WHYS.changed;
   return (state === "expired" ? SITE_WHYS.late : SITE_WHYS.no).slice(0, WHY_MAX);
@@ -285,6 +290,9 @@ export interface LinkSide {
   enrollCard: (e: { id: string; label: string; code: string; nonce: string }) => Promise<string>;
   // 0.29.0: a message from his site, posted in his DM as given, silent, under a nonce from his message's (core.ts siteTalk).
   siteTalk?: (text: string, nonce: string) => Promise<{ id: string; chat_id: string; user: string; user_id: string }>;
+  // That message's copy in his DM, posted since `since`, whose post ended home doesn't know how (core.ts siteSent): null when
+  // it surely isn't there; throws when that can't be told.
+  siteSent?: (text: string, nonce: string, since: number, taken: (id: string) => boolean) => Promise<Posted | null>;
   // A message of Cain's as Discord shows it now (core.ts siteWords); null once it is deleted there. Throws when Discord
   // doesn't say.
   siteWords?: (id: string) => Promise<string | null>;
@@ -335,7 +343,7 @@ export class SiteAnswers {
   private soonTimer: ReturnType<typeof setTimeout> | null = null;
   private running: Promise<void> | null = null;
   private notYet = false;
-  constructor(private d: SiteDeps) { this.unreadAt = d.now(); d.store.did = new Map(); }
+  constructor(private d: SiteDeps) { this.unreadAt = d.now(); }
   private log(line: string) { this.d.log(`[cain] link: site answers: ${line}`); }
 
   // -- site.json ---------------------------------------------------------------
@@ -416,7 +424,6 @@ export class SiteAnswers {
     for (const k of keys) { st.nonces[k] = this.d.now(); delete st.posting?.[k]; delete st.stuck?.[k]; }
     st.says = [...(st.says ?? []).filter((r) => !this.listed(r.nonce)), ...says.map((r) => this.word(r))].slice(-ANSWERS_MAX);
     this.d.store.saveState(st);
-    for (const k of keys) this.d.store.did.delete(k);
     this.tell();
   }
   private listed(nonce: string): boolean {
@@ -431,7 +438,7 @@ export class SiteAnswers {
     try { says = this.d.store.state().says ?? []; } catch { /* can't be read now: his word is kept (untold) till it can */ }
     if (this.listed(x.nonce) || [...says, ...this.untold].some((r) => r.nonce === x.nonce)) return;
     this.record({ nonce: x.nonce, state: x.state, why: x.why });
-    if (x.state !== "applied" && x.open) await this.note({ card: x.card, label: x.label }, x.why ?? "home refused it");
+    if (x.state !== "applied" && x.open) await this.note(x, x.why ?? "home refused it");
   }
 
   // The tap his device signed behind the copy `id` in his DM, for the calendar App to check itself, or null: with the key
@@ -619,10 +626,12 @@ export class SiteAnswers {
     if (v.state !== "applied" && v.open) await this.note(a, v.why ?? "home refused it");
     return "done";
   }
+  private noted = new Set<string>();             // whose line went, for while what is saved can't be read
   // One quiet line under a card still up, saying his site's answer wasn't used, and why.
-  private async note(a: Pick<Answer, "card" | "label">, why: string): Promise<void> {
+  private async note(a: Pick<Answer, "nonce" | "card" | "label">, why: string): Promise<void> {
     const s = this.d.load().messages[a.card];
-    if (!s || !s.buttons || s.outcome || s.gone) return;
+    if (!s || !s.buttons || s.outcome || s.gone || this.noted.has(a.nonce)) return;
+    this.noted.add(a.nonce);
     await this.d.link.siteNote(a.card, `Your answer from your site, "${a.label}", wasn't used: ${why}. The card is still up.`);
   }
   private prune(st: SiteState, now: number): void {
@@ -681,13 +690,6 @@ export class SiteAnswers {
     return run;
   }
   private drops(): string | null { return this.d.talkIn ?? null; }
-  // How a message that goes no further ends. One Discord took is only written off. One whose post began may be there too
-  // (a stop, or its reply or the save of it lost), unless Discord said no to each: his site says it can't tell.
-  private off(key: string, e: TalkEnvelope, state: "refused" | "expired", why: string): void {
-    const m = this.d.store.state().posting?.[key];
-    if (m && !m.no) { state = "expired"; why = SITE_WHYS.unsure; }
-    this.end([key], e.kind === "box" || isPosted(m?.posted) ? [] : [{ nonce: e.message.nonce, state, why }]);
-  }
   private failWhy = "";                                 // why the last delivery of a message from his site didn't go
   private damaged = false;                              // the thread file couldn't be read: the alarm went, once
   private unreadAt: number;                             // when it last couldn't be, or this run began (stuckAlarm)
@@ -738,169 +740,186 @@ export class SiteAnswers {
 
   // A message from his site or a device's box note: the device added and not lapsed, its signature, its time, its
   // nonce (scoped by device and purpose, talkKey); a message must open too. "retry" when it couldn't be delivered now
-  // (settle parks it apart, so the queue goes on).
-  private async settleTalk(seq: number, b: TalkEnvelope): Promise<"done" | "retry"> {
+  // (settle parks it apart, so the queue goes on). `last`: it is not posted any more, only looked for.
+  private async settleTalk(seq: number, b: TalkEnvelope, last = false): Promise<"done" | "retry"> {
     const body: Message | BoxNote = b.kind === "message" ? b.message : b.box;
     const what = b.kind === "message" ? "a message" : "a box note";
-    const dev = this.d.store.devices().find((x) => x.id === body.device);
-    if (!dev) { this.log(`entry ${seq} (${what}) came from a device that isn't added; dropped`); return "done"; }
-    const signer = dev.device_key;
-    const bytes = b.kind === "message" ? messageBytes(b.message) : boxBytes(b.box);
-    if (!(await verifyDeviceSig(fromBase64(signer), bytes, b.sig))) { this.log(`entry ${seq} (${what}): its signature doesn't verify; dropped`); return "done"; }
-    const key = talkKey(body.device, b.kind, body.nonce);
-    const digest = envelopeDigest(b);
-    const now = this.d.now();
-    const st = this.d.store.state();
-    this.prune(st, now);
-    const mark = st.posting?.[key];
-    // Review round 1: only the very envelope whose copy was being posted is taken again past its clock check.
-    const resumed = mark !== undefined && mark.env === digest;
-    if ((st.nonces[key] !== undefined && !resumed) || st.stuck?.[key]?.settled) return "done";
-    if (mark !== undefined && !resumed) { this.log(`entry ${seq} (${what}) reuses the nonce of a message being posted; dropped`); return "done"; }
+    const key = talkKey(body.device, b.kind, body.nonce), digest = envelopeDigest(b), at = Date.parse(body.at);
     const refuse = (state: "refused" | "expired", why: string): "done" => {
       if (b.kind === "box") this.log(`a box note was ${state} (${why})`);          // a box note is settled quietly
-      this.off(key, b, state, why);
+      this.end([key], b.kind === "box" ? [] : [{ nonce: body.nonce, state, why }]);
       return "done";
     };
-    this.letGo = { seq, end: () => refuse("refused", HIT) };
-    // Called only straight after a recheck said "lapsed", with no wait between; removeLapsed checks the row once more.
-    const lapse = (): "done" => {
-      refuse("expired", "this device wasn't used for 120 days: set it up again");
-      if (this.removeLapsed(dev.id, signer)) this.log(`entry ${seq} came from a device unused for 120 days; it lapsed and was removed`);
-      return "done";
-    };
-    const gone = (): "done" => { this.log(`entry ${seq} (${what}): its device was removed or its key changed while it was checked; dropped`); return "done"; };
-    // Review round 2: a message whose post Discord already took (its answer kept on the posting marker) resumes from the
-    // step that didn't end, with that answer: it is never posted again. The post was the commit, so the device isn't
-    // read again for it. Anything else: the device as it is now, after the signature check waited, not the row read
-    // before it.
-    const done: Posted | null = b.kind === "message" && resumed && isPosted(mark?.posted) ? mark!.posted! : null;
-    if (!done) {
-      const r0 = this.recheck(dev.id, signer);
-      if (r0 !== "ok") return r0 === "lapsed" ? lapse() : gone();
+    // How it ends when home can't settle it for an hour: as after a last try.
+    const held = { seq, end: () => this.settleTalk(seq, b, true) };
+    const st = this.d.store.state(), mark = st.posting?.[key], begun = mark?.env === digest;
+    if (st.stuck?.[key]?.settled ? !last : !begun && st.nonces[key] !== undefined) return "done";
+    if (mark && !begun) { this.log(`entry ${seq} (${what}) reuses the nonce of a message being posted; dropped`); return "done"; }
+    // Its post began, and it was checked before that: what became of it comes first, whatever became of its device since.
+    let p: Posted | null = begun && isPosted(mark!.posted) ? mark!.posted : null, said: Said | null = null;
+    if (begun) {
+      this.letGo = held;
+      try {
+        said = await this.opened(b);
+        if (!said) throw new Error("it can't be read now");
+        if (!p && (p = await this.d.link.siteSent!(copyText(said), key, mark!.at, this.taken(key)))) this.posted(key, p);
+        // Not there yet may be still on its way: nothing is said or posted on it until a wait after the last try.
+        if (!p && Math.abs(this.d.now() - Math.max(mark!.at, this.tried.get(key) ?? 0)) < TALK_RETRY_MS) { this.failWhy = "its post may still be on its way"; return "retry"; }
+      } catch (e) {
+        if (last && !p) return refuse("expired", SITE_WHYS.resend);
+        this.failWhy = `whether his DM has it isn't known (${String(e).slice(0, 80)})`;
+        this.log(`couldn't tell whether his DM has a message from his site (${String(e).slice(0, 80)}); looked for again later`);
+        return "retry";
+      }
     }
-    const at = Date.parse(body.at);
-    if (!resumed && (!Number.isFinite(at) || Math.abs(now - at) > CLOCK_SKEW_MS)) {
-      const past = Number.isFinite(at) && at < now;
-      return refuse(past ? "expired" : "refused", past ? "it took more than 10 minutes to reach home" : "this device's clock is more than 10 minutes off");
-    }
-    if (b.kind === "box") {
-      const r = this.recheck(dev.id, signer);
-      if (r !== "ok") return r === "lapsed" ? lapse() : gone();
-      this.keepBox(dev.id, b.box.key, at);
-      this.end([key], []);
-      this.touch(dev.id, null, null);
-      this.log("a device's box key was noted");
-      await this.talkRefresh();
-      return "done";
-    }
-    const m = b.message;
-    const k = await this.d.store.talk.key(false);
-    const said = k ? await openMessage(k.priv, m) : null;
-    if (!said) { this.log(`entry ${seq}: a message didn't open with the inbox key`); return refuse("refused", UNREAD); }
-    if (said.act) { this.log(`entry ${seq}: a tap on his list, which this App can't act on yet; refused`); return refuse("refused", "home can't act on his list yet"); }
-    // A tap is the sender's own: one that names another device is no tap of this message, whoever signed it.
-    if (!done && said.tap && said.tap.t.device !== dev.id) { this.log(`entry ${seq}: a tap that names another device than its sender; refused`); return refuse("refused", TAP_NOT_SENDER); }
-    if (!done && !this.d.link.siteTalk) return refuse("refused", "home can't take messages right now");
-    // Review round 1: the device and its key read again, then, with no wait between, the box key kept and the message
-    // marked as posting (with its envelope's digest): a crash before Discord answers posts it again, under the same
-    // Discord nonce. The post is the commit: a device removed after this point was removed after his message went.
-    if (!done) {
-      const r = this.recheck(dev.id, signer);
-      if (r !== "ok") return r === "lapsed" ? lapse() : gone();
-      const s1 = this.d.store.state();
-      s1.posting = { ...(s1.posting ?? {}), [key]: { at: mark?.at ?? this.d.now(), env: digest, ...(said.tap ? { tap: { ...said.tap, key: signer, label: dev.label } } : {}) } };
-      this.d.store.saveState(s1);
-      this.keepBox(dev.id, m.box, at);
-    }
-    const text = said.tap ? `Tapped on your site: ${said.text}` : said.about ? `From your site, about ${said.about}: ${said.text}` : `From your site: ${said.text}`;
-    // The thread must read before the post: a message is never posted without room for its entry.
-    try { this.thread(); } catch { this.failWhy = "the thread for his site can't be read"; return "retry"; }
-    // Each step after the post marks itself done on the posting marker, so a retry does only what is left.
-    const step = (x: Partial<Posting>): void => {
-      this.d.store.did.set(key, { ...this.d.store.did.get(key), ...x });
-      const s = this.d.store.state();
-      if (s.posting?.[key]) this.d.store.saveState(s);
-    };
-    let p: Posted;
-    if (done) p = done;
-    else {
-      this.d.store.did.delete(key);   // this try's mark is newer
-      try { p = await this.d.link.siteTalk!(text, key); }
-      catch (e) {
-        this.failWhy = `his DM didn't take it (${String(e).slice(0, 80)})`;
+    if (last && !p) return refuse("refused", UNDELIVERED);
+    if (!p) {
+      const dev = this.d.store.devices().find((x) => x.id === body.device);
+      if (!dev && this.d.store.devicesLost()) throw new Unread(LOST);
+      const gone = (how: string): "done" => { if (begun) return refuse("refused", UNDELIVERED); this.log(`entry ${seq} (${what}) ${how}; dropped`); return "done"; };
+      if (!dev) return gone("came from a device that isn't added");
+      const signer = dev.device_key;
+      const bytes = b.kind === "message" ? messageBytes(b.message) : boxBytes(b.box);
+      if (!(await verifyDeviceSig(fromBase64(signer), bytes, b.sig))) return gone("is one whose signature doesn't verify");
+      this.letGo = held;
+      // The device as it is now, after every wait, not the row read before it: null while it is still his. Nothing waits
+      // between a recheck and what it allows; removeLapsed checks the row once more.
+      const off = (): "done" | null => {
+        const r = this.recheck(dev.id, signer);
+        if (r === "gone") return gone("had its device removed or its key changed while it was checked");
+        if (r === "ok") return null;
+        refuse("expired", "this device wasn't used for 120 days: set it up again");
+        if (this.removeLapsed(dev.id, signer)) this.log(`entry ${seq} came from a device unused for 120 days; it lapsed and was removed`);
+        return "done";
+      };
+      const r0 = off();
+      if (r0) return r0;
+      const now = this.d.now();
+      if (!begun && (!Number.isFinite(at) || Math.abs(now - at) > CLOCK_SKEW_MS)) {
+        const past = Number.isFinite(at) && at < now;
+        return refuse(past ? "expired" : "refused", past ? "it took more than 10 minutes to reach home" : "this device's clock is more than 10 minutes off");
+      }
+      if (b.kind === "box") {
+        this.keepBox(dev.id, b.box.key, at);
+        this.end([key], []);
+        this.touch(dev.id, null, null);
+        this.log("a device's box key was noted");
+        await this.talkRefresh();
+        return "done";
+      }
+      said ??= await this.opened(b);
+      if (!said) { this.log(`entry ${seq}: a message didn't open with the inbox key`); return refuse("refused", UNREAD); }
+      if (said.act) { this.log(`entry ${seq}: a tap on his list, which this App can't act on yet; refused`); return refuse("refused", "home can't act on his list yet"); }
+      // A tap is the sender's own: one that names another device is no tap of this message, whoever signed it.
+      if (said.tap && said.tap.t.device !== dev.id) { this.log(`entry ${seq}: a tap that names another device than its sender; refused`); return refuse("refused", TAP_NOT_SENDER); }
+      if (!this.d.link.siteTalk) return refuse("refused", "home can't take messages right now");
+      // The thread must read before the post: a message is never posted without room for its entry.
+      let taken: (id: string) => boolean;
+      try { taken = this.taken(key); } catch { this.failWhy = "the thread for his site can't be read"; return "retry"; }
+      const r1 = off();
+      if (r1) return r1;
+      // That its post begins, kept before it does, with the envelope's digest. The post is the commit: a device removed
+      // after this point was removed after his message went.
+      if (!begun) {
+        const s1 = this.d.store.state();
+        this.prune(s1, now);
+        s1.posting = { ...(s1.posting ?? {}), [key]: { at: this.d.now(), env: digest, ...(said.tap ? { tap: { ...said.tap, key: signer, label: dev.label } } : {}) } };
+        this.d.store.saveState(s1);
+      }
+      this.keepBox(dev.id, b.message.box, at);
+      try {
+        // Discord gives a nonce it knows its first copy. When that one was taken for a message with the same words, this one
+        // still needs its own.
+        for (let n = 0; !p || taken(p.id); n++) {
+          if (n > 9) throw new Error("every copy is another message's");
+          this.tried.set(key, this.d.now());
+          p = await this.d.link.siteTalk(copyText(said), n ? `${key}:${n}` : key);
+        }
+        this.posted(key, p);
+      } catch (e) {
+        this.failWhy = `his DM didn't take it, or home couldn't note that it did (${String(e).slice(0, 80)})`;
         this.log(`couldn't post a message from his site in his DM (${String(e).slice(0, 80)}); tried again later`);
-        try { step({ no: (!mark || !!mark.no) && /^Error: discord 4/.test(String(e)) }); } catch { /* kept in did */ }
-        return "retry";
-      }
-      // Discord's answer kept before anything else: a save that fails after this is retried without a second post.
-      try { step({ posted: { id: p.id, chat_id: p.chat_id, user: p.user, user_id: p.user_id } }); }
-      catch (e) {
-        this.failWhy = "its post couldn't be noted";
-        this.log(`couldn't note that a message from his site was posted (${String(e).slice(0, 80)}); tried again later`);
         return "retry";
       }
     }
-    const tag = talkTag(body.device, "message", m.nonce);
+    // Its copy is in his DM: from here it is only finished, each step safe to do again.
+    const m = body as Message, c = p, s = said!;
+    const tag = talkTag(m.device, "message", m.nonce);
     // His entry first, so a reply of Cain's that comes fast finds it in the thread.
-    if (!(done && mark?.kept)) {
+    try {
+      await this.talkSerial(async () => {
+        const t = this.d.now(), f = this.thread();
+        if (f.said[c.id] !== undefined) return;
+        pruneTalk(f, t);
+        f.entries.push({ id: c.id, from: "you", at: atAfter(f, Math.min(at, t)), about: s.about, text: s.text, nonce: m.nonce,
+          key: newContentKey(), posted: t, answered: false, ...(s.tap ? {} : { drop: tag }) });
+        f.said[c.id] = t;
+        pruneTalk(f, t);
+        this.d.store.talk.save(f);
+      });
+    } catch (e) { this.failWhy = "its entry couldn't be kept in the thread"; this.log(`couldn't keep a message from his site in the thread (${String(e).slice(0, 80)}); tried again later`); return "retry"; }
+    if (s.tap) {
+      if (!(await this.handTap(c, key, mark?.at ?? at))) return "retry";
       try {
         await this.talkSerial(async () => {
-          const t = this.d.now();
-          const f = this.thread();
-          pruneTalk(f, t);
-          if (!f.entries.some((e) => e.id === p.id))
-            f.entries.push({ id: p.id, from: "you", at: atAfter(f, Math.min(at, t)), about: said.about, text: said.text, nonce: m.nonce,
-              key: newContentKey(), posted: t, answered: false, ...(said.tap ? {} : { drop: tag }) });
-          f.said[p.id] = t;
-          pruneTalk(f, t);
-          this.d.store.talk.save(f);
-        });
-        step({ kept: true });
-      } catch (e) { this.failWhy = "its entry couldn't be kept in the thread"; this.log(`couldn't keep a message from his site in the thread (${String(e).slice(0, 80)}); tried again later`); return "retry"; }
-    }
-    if (said.tap && !(done && mark?.dropped)) {
-      if (!mark?.replied && !(await this.handTap(p, key, mark?.at ?? at, () => step({ replied: true })))) return "retry";
-      try {
-        await this.talkSerial(async () => {
-          const f = this.thread(), e = f.entries.find((x) => x.id === p.id);
+          const f = this.thread(), e = f.entries.find((x) => x.id === c.id);
           if (e && !e.got) { e.got = true; this.d.store.talk.save(f); }
         });
       } catch (e) { this.failWhy = "that it went couldn't be noted"; this.log(`couldn't note that his tap is done (${String(e).slice(0, 80)}); tried again later`); return "retry"; }
-      step({ dropped: true });
     }
-    const dir = said.tap ? null : this.drops();
+    const dir = s.tap ? null : this.drops();
     // One his session has already (its receipt is in, or its entry says so) is never handed again, whatever was noted.
-    if (dir && !(done && (mark?.dropped || receiptsIn(dir).includes(tag) || this.thread().entries.some((e) => e.drop === tag && e.got)))) {
+    if (dir && !this.handed.has(tag) && !receiptsIn(dir).includes(tag) && !this.thread().entries.some((e) => e.drop === tag && e.got)) {
       try {
-        writeDrop(dir, tag, { chat_id: p.chat_id, message_id: p.id, user: p.user, user_id: p.user_id, ts: new Date(at).toISOString(),
-          text: said.text, about: said.about }, this.d.folder);
+        writeDrop(dir, tag, { chat_id: c.chat_id, message_id: c.id, user: c.user, user_id: c.user_id, ts: new Date(at).toISOString(),
+          text: s.text, about: s.about }, this.d.folder);
       } catch (e) {
         this.failWhy = "it couldn't be handed to Cain's session";
         this.log(`couldn't hand a message from his site to Cain's session (${String(e).slice(0, 120)}); tried again later`);
         return "retry";
       }
-      // Once writeDrop returns, the message is the broker's: a checkpoint that can't be saved is never a reason to write
-      // the drop again. It is logged, raises the alarm, and the entry settles below.
-      try { step({ dropped: true }); }
-      catch (e) {
+    }
+    try { this.end([key], []); }
+    catch (e) {
+      // Once writeDrop returns, the message is the broker's: an end that can't be saved is never a reason to hand it again.
+      if (dir && !this.handed.has(tag)) {
+        this.handed.add(tag);
         this.log(`a message from his site was handed to Cain's session, but that couldn't be noted (${String(e).slice(0, 80)}); it is not handed again`);
         try { this.d.alarm?.("a message you sent from your site reached Cain, but the App couldn't note that it did"); }
         catch (x) { this.log(`couldn't raise the alarm: ${String(x).slice(0, 80)}`); }
       }
+      throw e;
     }
-    this.end([key], []);
-    this.touch(dev.id, null, null);
+    this.handed.delete(tag); this.tried.delete(key);
+    // It has ended as posted, so nothing after that may have it tried again.
+    try { this.touch(m.device, null, null); } catch (e) { this.log(`couldn't note that a device was used (${String(e).slice(0, 80)})`); }
     this.talkAt = this.d.now();
-    this.log(said.tap ? "his tap on his site was settled by the calendar App" : "a message from his site was posted in his DM and waits for Cain's session");
+    this.log(s.tap ? "his tap on his site was settled by the calendar App" : "a message from his site was posted in his DM and waits for Cain's session");
     await this.talkRefresh();
     return "done";
+  }
+  private tried = new Map<string, number>();            // when each message's last try to post began, in this run
+  private handed = new Set<string>();                   // the drops written whose end couldn't be saved yet
+  private async opened(b: TalkEnvelope): Promise<Said | null> {
+    const k = b.kind === "message" ? await this.d.store.talk.key(false) : null;
+    return k && b.kind === "message" ? openMessage(k.priv, b.message) : null;
+  }
+  // The copies in his DM that are another message's. Throws when the thread can't be read.
+  private taken(key: string): (id: string) => boolean {
+    const said = this.thread().said, others = Object.entries(this.d.store.state().posting ?? {}).flatMap(([k, x]) => (k !== key && x.posted ? [x.posted.id] : []));
+    return (id) => said[id] !== undefined || others.includes(id);
+  }
+  private posted(key: string, p: Posted): void {
+    const s = this.d.store.state(), mark = s.posting?.[key];
+    if (!mark) return;
+    mark.posted = { id: p.id, chat_id: p.chat_id, user: p.user, user_id: p.user_id };
+    this.d.store.saveState(s);
   }
 
   // His tap goes to the calendar App and nowhere else. One it took needs no words here: the page shows how it goes. Anything
   // else comes back into his talk in the App's words, so a tap never just disappears. false: the App hasn't said yet, and may
-  // have acted; it says the same of a tap it knows, so asking again never acts twice. `replied` notes that the words are out.
-  private async handTap(p: Posted, key: string, since: number, replied: () => void): Promise<boolean> {
+  // have acted; it says the same of a tap it knows, so asking again never acts twice. The words are in his DM once (core.ts siteReply).
+  private async handTap(p: Posted, key: string, since: number): Promise<boolean> {
     this.failWhy = "the calendar App hasn't said what became of it";
     // The card is answered on every device from here: its offer leaves his talk, and is back only if the tap isn't taken.
     const t = this.d.store.state().posting?.[key]?.tap?.t, card = t ? `${t.kind}:${t.id}` : "";
@@ -915,7 +934,6 @@ export class SiteAnswers {
     this.failWhy = "why it wasn't taken couldn't be posted";
     try { await this.d.link.siteReply!(said ? r!.him : TAP_UNKNOWN, p.id, key); }
     catch (e) { this.log(`couldn't say what became of his tap (${String(e).slice(0, 80)}); tried again later`); return false; }
-    replied();
     this.answered.delete(card);
     return true;
   }
@@ -935,32 +953,23 @@ export class SiteAnswers {
   }
   private async retryStuck(): Promise<void> {
     for (const [key, s] of Object.entries(this.d.store.state().stuck ?? {})) try {
-      const giveUp = () => this.off(key, s.env, "refused", UNDELIVERED);
-      if (s.settled) { giveUp(); continue; }
-      if (s.next > this.d.now()) continue;
+      if (!s.settled && s.next > this.d.now()) continue;
+      // After its last try it only looks once more, a wait later, for a post that was still on its way: then it goes on as
+      // posted, or ends in words.
+      const last = !!s.settled || (s.tries >= TALK_TRIES_MAX && !isPosted(this.d.store.state().posting?.[key]?.posted));
       this.failWhy = "an error";
       let r: "done" | "retry";
-      try { r = await this.settleTalk(s.seq, s.env); }
+      try { r = await this.settleTalk(s.seq, s.env, last); }
       catch (e) { this.failWhy = `an error (${String(e).slice(0, 80)})`; r = "retry"; }
       const now = this.d.now();
       const st = this.d.store.state();
       const stuck = { ...(st.stuck ?? {}) };
       delete stuck[key];
-      if (r === "done") { if (st.stuck?.[key]) { st.stuck = stuck; this.d.store.saveState(st); } continue; }
-      const tries = s.tries + 1;
-      // One already in his DM and his thread only still has to reach Cain's session: it is never given up on (his site
-      // says it waits, and the alarm stands).
-      const wait = (): void => {
-        st.stuck = { ...stuck, [key]: { ...s, tries, next: now + retryWait(tries), why: this.failWhy.slice(0, 200) } };
-        this.d.store.saveState(st);
-      };
-      // A tap whose copy is in his DM is exempt in its own right, kept in his talk yet or not: it is never said as not
-      // delivered, since the calendar App may act on it or have acted. Only the App's word, or TAP_KEEP_MS, ends it (handTap).
-      if (tapWaits(st.posting?.[key])) { wait(); continue; }
-      if (tries < TALK_TRIES_MAX || isPosted(st.posting?.[key]?.posted)) { wait(); continue; }
-      // Settled for good on disk before his site says it, so a start in between never delivers it.
-      this.log(`a message from his site couldn't be delivered after ${tries} tries (${this.failWhy.slice(0, 80)}); settled as not delivered`);
-      giveUp();
+      if (r === "done") { if (last) this.log(`entry ${s.seq} (a message from his site) ended after ${s.tries} tries`); if (st.stuck?.[key]) { st.stuck = stuck; this.d.store.saveState(st); } continue; }
+      // One whose copy is in his DM is never given up on: it only still has to reach Cain's session, or the calendar App,
+      // which may have acted on it (his site says it waits, and the alarm stands).
+      st.stuck = { ...stuck, [key]: { ...s, tries: s.tries + 1, next: now + retryWait(s.tries + 1), why: this.failWhy.slice(0, 200) } };
+      this.d.store.saveState(st);
     } catch (e) { this.log(`couldn't save how a waiting message went (${String(e).slice(0, 80)}); tried again at the next poll`); }
     this.stuckAlarm();
   }
@@ -1320,7 +1329,8 @@ export class SiteAnswers {
         if (this.front?.seq !== entry.seq) this.front = { seq: entry.seq, at: this.d.now() };
         if (/^E[A-Z0-9]+$/.test(String((e as { code?: unknown })?.code)) && this.d.now() - this.front.at < HELD_MS) { this.failed(String(e)); return n; }
         // Let go in words where it has any. While nothing at all can be saved this throws too, and it stays.
-        if (this.letGo?.seq === entry.seq) this.letGo.end(); else this.d.store.saveState(this.d.store.state());
+        if (this.letGo?.seq === entry.seq) { if ((await this.letGo.end()) === "retry") { this.failed(String(e)); return n; } }
+        else this.d.store.saveState(this.d.store.state());
         this.log(`entry ${entry.seq} hit an error (${String(e).slice(0, 80)}); dropped`); r = "done";
       }
       if (r === "retry") break;
@@ -1353,7 +1363,7 @@ export class SiteAnswers {
       this.record({ nonce: p.nonce, state: "expired", why: "the card in Discord wasn't answered in time" });
     }
   }
-  private letGo: { seq: number; end: () => void } | null = null;   // how the last entry whose signature was good ends if home can't settle it
+  private letGo: { seq: number; end: () => unknown } | null = null;   // how the last entry whose signature was good ends if home can't settle it
   private front: { seq: number; at: number } | null = null;   // the entry the queue waits on
   private failed(why: string): void {
     const now = this.d.now();
