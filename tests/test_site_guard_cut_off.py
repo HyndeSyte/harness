@@ -150,7 +150,9 @@ class Tap:
 
     def ended_right(self, at, lines=1):
         said = self.said()
-        assert len(said) == lines, (at, said)
+        late = [s for s in said if " is removed. The change still waiting for your tap is closed too." in s]
+        assert len(said) - len(late) == lines, (at, said)    # a card closed after he was told has a line of its own
+        assert sum("closed too" in s for s in said) == (self.which != "Go on"), (at, said)
         assert said[0].startswith("Removed. ") if self.which != "Go on" else "answer invitations again." in said[0], at
         assert self.off() == (self.which != "Go on") and not self.L.removing, at
         assert not site_guard._json(self.L, f"site_pause:{self.g.dev.id}"), at
@@ -366,9 +368,12 @@ def test_tapped_twice_the_first_one_cut_off_says_nothing_after_the_second(tap):
     for n in places(tap.again(SAVES), 0, False)[::4]:
         tap.again(SAVES, n, Broken)
         had = len(tap.said())                                # cut off after its word: then each tap has one of its own
+        row = tap.L.get_meta(f"site_device:{tap.g.dev.id}") or ""
+        begun = not had and '"closing"' in row               # and so has each when the first had begun: its word, then this
         tap.comes("1300000000000000556")
         tap.turns(8, 61)
-        tap.ended_right(n, had + 1)
+        tap.ended_right(n, had + begun + 1)
+        assert not (had or begun) or tap.which == "Go on" or "was already off" in tap.said()[-1], (n, tap.said())
 
 
 def test_a_removal_that_kept_no_list_of_what_was_open_still_closes_the_devices_own_cards(tap, monkeypatch):
