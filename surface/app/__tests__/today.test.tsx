@@ -443,7 +443,7 @@ describe.each([375, 1280])("what is ahead, at %i wide", (width) => {
       ...["Roof between $450 and $600", "Roof under $450", "Roof under $450 this week", "Order $450 of gravel", "Roof $400-500", "Roof 400 or 500 dollars", "400-$500 roof", "$500", "Pay $500", "Roof $4 500", "Roof 4 500 €", "Roof 4,200", "Roof four hundred dollars"].map((t) => [t, "Plain"]),
     ]) expect([name, noSum(name, "Plain")]).toEqual([name, left]);
     // In an event or a place a bare number is its own, unless a word for paying or a mark makes it money.
-    for (const name of ["Flight 1234 to Zebra", "Room 2210", "12045 Zebra Road", "Zebra run 360"]) expect(noSum(name, "Plain", true)).toBe(name);
+    for (const name of ["Flight 1234 to Zebra", "Room 2210", "12045 Zebra Road", "Zebra run 360", "Zebra feed, 50 pounds"]) expect(noSum(name, "Plain", true)).toBe(name);
     for (const [name, left] of [["Flight 1234 to Zebra, $450", "Flight 1234 to Zebra"], ["12045 Zebra Road, 450 CAD", "12045 Zebra Road"], ["Flight $4 500", "Plain"]]) expect(noSum(name, "Plain", true)).toBe(left);
     for (const name of ["Pay the zebra man 1500", "Zebra barn $1500", "1,500 dollars for the barn", "Deposit 12000"]) expect(noSum(name, "Plain", true)).not.toMatch(/\d/);
   });
