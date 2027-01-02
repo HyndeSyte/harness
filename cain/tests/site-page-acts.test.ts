@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { ACT_KEY, ActKeep, canUndo, type Kept, NO_WORD, overlaid, toldNone } from "../../surface/app/src/act-keep";
 import { tapLine } from "../../surface/app/src/act-say";
 import { ACT_SAID, type ActOn, actSet, actShown } from "../../surface/shared/act";
+import { hidden } from "../../surface/app/src/sums";
 import { type Envelope, envelopeProblem } from "../../surface/shared/answer";
 import { type Life, type LifeParcel, openLife, type Thing } from "../../surface/shared/life";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
@@ -328,6 +329,19 @@ describe("from the page's own code to Cain's, and back", () => {
     }, 60_000);
 
   // The page and home are put out on their own days, so for a while one knows more than the other.
+  // The page's half, from the button he presses to what is signed, is in surface/app/__tests__/acts-live.
+  test("locked, one with a place is drawn without it: his tap, signed over the thing as it came, is done at home; over what was drawn it isn't", async () => {
+    const it = stamped({ id: "N13", t: "Order the hay", a: "farm", who: "me", when: "week", next: "Call them", where: ["https://shop.example/hay", "in the shed"], steps: [{ t: "Call them", s: "done" }, { t: "Pay them", s: "now", who: "me" }, { t: "Use it", s: "later" }], shows: "all" });
+    const t = await world([it, ...THINGS]), page = t.open(), drawn = hidden(t.thing("N13"));
+    expect([drawn.where, drawn.placed, drawn.next]).toEqual([undefined, true, "Pay them"]);
+    expect(await page.tap({ act: "step" }, drawn as Thing)).toBe("kept");
+    await t.sent(page);
+    await t.round(page);
+    expect([page.list()[0].state, t.kept("N13").steps]).toEqual(["refused", it.steps]);
+    expect(await t.tap(page, { act: "step" }, "N13")).toMatchObject({ state: "applied" });
+    expect(t.kept("N13").steps[1]).toMatchObject({ t: "Pay them", s: "done" });
+    expect(t.kept("N13").where).toBeUndefined(); // the place was for the step he did
+  });
   test("a page older than home, that hasn't all of a thing, and a newer one, that asks what home can't read: each hears that it wasn't done", async () => {
     const t = await world(), page = t.open(), file = t.kept("N8"), { mine: _, ...less } = t.thing("N8");
     const no = async (on: ActOn, thing: Thing) => {

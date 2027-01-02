@@ -23,9 +23,10 @@ import Today from "../src/app/index";
 import Load from "../src/app/load";
 import NeedsYou from "../src/app/needs-you";
 import Question from "../src/app/question";
+import { NeedCard } from "../src/components/Parts";
 import { shut, unlock } from "../src/lock";
 import { SheetProvider } from "../src/sheet";
-import { toBoard } from "../src/snapshot";
+import { type Ask, type Item, toBoard } from "../src/snapshot";
 import { ToastProvider } from "../src/toast";
 
 const now = new Date("2027-01-05T15:00:00.000Z");
@@ -198,6 +199,13 @@ test("a question of Cain's about something that could hurt someone is the first,
   draw(<NeedsYou />);
   expect(all()).toMatch(/Someone could get hurt.*Question 2\?.*Question 1\?/);
   expect(all()).not.toMatch(/Question 2\?.*Someone could get hurt/);
+  // By ear too: a row of its own is named by the danger before anything else, one about nothing of the kind as it was.
+  const named = () => screen.getAllByRole("group").map((g) => g.getAttribute("aria-label")).filter((l) => /on your tap|Needs you/.test(l!));
+  expect(named()).toEqual(["Someone could get hurt. Waiting on your tap: Question 2?", "Waiting on your tap: Question 1?"]);
+  cleanup();
+  const now = new Date("2027-01-05T12:00:00Z"), card = (under: string | null) => <NeedCard under={under} item={{ id: "X1", title: "The stove" } as Item} ask={{ question: "Shall I call?", reply: "Yes" } as Ask} now={now} onOpen={jest.fn()} onTalk={jest.fn()} />;
+  draw(<>{card("Someone could get hurt. Was due yesterday")}{card(null)}</>);
+  expect(named()).toEqual(["Someone could get hurt. Was due yesterday. Needs you: Shall I call?", "Needs you: Shall I call?"]);
 });
 test("the phone's Back closes an open sheet, and the page under it stays", async () => {
   draw(<NeedsYou />);

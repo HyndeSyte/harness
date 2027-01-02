@@ -204,6 +204,9 @@ const sentences = (...lines: (string | null)[]) =>
     .map((l) => (/[.?!]$/.test(l.trim()) ? l.trim() : `${l.trim()}.`))
     .join(" ");
 
+// A card's name by ear: what it says of danger and its day first, as it is drawn.
+const named = (under: string | null | undefined, name: string) => (under ? `${sentences(under)} ${name}` : name);
+
 // A thing that needs him: its title (or Cain's question) and what it needs from him. The row opens the item's sheet, where the rest is said and he can talk to Cain about it. Only a question has answers here; they open the message to Cain.
 export function NeedCard({
   item,
@@ -225,7 +228,7 @@ export function NeedCard({
   // snapshot doesn't carry.
   const question = item.waits?.trim() || null;
   return (
-    <View role="group" aria-label={`Needs you: ${heading}`} testID={`need-${item.id}`} style={useNeedRow()}>
+    <View role="group" aria-label={named(under, `Needs you: ${heading}`)} testID={`need-${item.id}`} style={useNeedRow()}>
       <Press onPress={() => onOpen(item)} label={sentences(under, heading, question)} hint="Opens where it stands" testID={`need-${item.id}-open`} style={{ gap: 4 }}>
         {under ? <Say testID={`need-${item.id}-under`}>{under}</Say> : null}
         <Say as="ask" testID={`need-${item.id}-heading`}>
@@ -267,7 +270,7 @@ export function WaitCard({
   const answerable = useAnswerable(wait, results, now);
   const { go, oops } = useDiscord(wait.link, `wait-${id}-failed`, open);
   return (
-    <View role="group" aria-label={`Waiting on your tap: ${wait.text}`} testID={`wait-${id}`} style={useNeedRow()}>
+    <View role="group" aria-label={named(under, `Waiting on your tap: ${wait.text}`)} testID={`wait-${id}`} style={useNeedRow()}>
       {under ? <Say testID={`wait-${id}-under`}>{under}</Say> : null}
       <Say as="ask">{wait.text}</Say>
       <Say as="quiet" color={useLook().mute} testID={`wait-${id}-line`}>
