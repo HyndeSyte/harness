@@ -19,7 +19,7 @@ import itertools
 import json
 from contextlib import contextmanager
 
-from harness import caldav, family_gmail, family_rules, google_cal, ical, mail_dates, runner, site_guard
+from harness import caldav, effects, family_gmail, family_rules, google_cal, ical, mail_dates, runner, site_guard
 from harness.handover import Handover
 from harness.ledger import iso
 from harness.mail_dates import (CANT_COMPARE, CLARIFY, LEFT_OFF, NOT_CURRENT, UNCHECKED, MailDates, says_apply,
@@ -942,3 +942,35 @@ def test_a_family_event_added_another_way_still_gets_its_busy_block():
                           "Family", False, "added-another-way", "", (), "", "")
     wants = family_gmail.plan([caldav.Item(occ, "h", "e")], (), (family_rules.Rule("Patel", "me"),))
     assert [w.title for w in wants.values()] == ["Busy (family)"]
+
+
+def test_a_date_that_can_never_be_a_family_change_says_nothing_was_added(m, monkeypatch):
+    """His Apply was answered "Putting ... now": when the change itself is turned down as no change at all, he hears it."""
+    key = found(m, what="Bake sale")
+    card_out(m)
+
+    def no(self, params):
+        raise effects.ParamError("a change has the wrong shape")
+    monkeypatch.setattr(type(effects.REGISTRY[effects.CALENDAR_CHANGE]), "validate", no)
+    before = len(m.seen())
+    m.tap("Apply")
+    for _ in range(3):
+        m.c.tick()
+        m.c.outbox.flush()
+    assert sum("can't go on the Family calendar as the email has it, so nothing was added." in x for x in m.seen()[before:]) == 1, (m.seen()[before:], state(m, key))
+    assert state(m, key) == "skipped" and not family_titles(m).count("Appt: Bake sale")
+
+
+def test_a_card_too_long_with_no_request_yet_is_refused_in_words_never_split(m, monkeypatch):
+    """Splitting needs the request's id: with two different changes and no request made yet, it's refused in words."""
+    monkeypatch.setattr(runner.Runner, "_offer_card", too_long)
+    changes = [{"calendar": "family", "op": "add", "title": t, "dates": "", "start": "2026-11-13", "end": "2026-11-13",
+                "days": "", "until": "", "location": "", "kind": "", "every": ""} for t in ("Bake sale", "Book fair")]
+    d = effects.REGISTRY[effects.CALENDAR_CHANGE]
+
+    def made(db):
+        return m.ledger.job(m.ledger.made_job(OWNER, "From his mail", kind="mail_family", db=db))
+    m.c.runner._offer(None, d, d.validate({"changes": changes}), {"source": "mail", "tapped": True}, [], None,
+                      may_split=set(), made=made)
+    m.c.outbox.flush()
+    assert TOO_LONG in m.seen()[-1]

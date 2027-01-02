@@ -771,7 +771,7 @@ class Runner:
         except _CardTooLong:
             pass
         from .calendar_change import ask_groups
-        groups = ask_groups(params["changes"], self.config.timezone) if may_split is not None else []
+        groups = ask_groups(params["changes"], self.config.timezone) if may_split is not None and job is not None else []
         if len(groups) > 1:
             log.info("job %s: its card is over Discord's limit, so each change comes on its own card", job["id"])
             self._split(job, d, params, receipt, kw.get("head", ()), replaced=may_split, groups=groups)
