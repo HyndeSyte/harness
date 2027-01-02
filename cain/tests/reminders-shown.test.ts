@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OWN_LINE, Reminders, TICK_MS, reminderState } from "../rootfs/opt/cain/link/reminders";
-import { ANEW_LINE, lostLine } from "../rootfs/opt/cain/link/shown";
+import { ANEW_LINE, HUSH, lostLine } from "../rootfs/opt/cain/link/shown";
 import type { DayEvent } from "../rootfs/opt/cain/surface/shared/calendar";
 import type { State } from "../rootfs/opt/cain/surface/shared/moments";
 import { setDevice } from "../../surface/worker/src/alerts";
@@ -41,7 +41,7 @@ async function setup(state: State | null = "on", at = "15:30") {
     const read = await readMoments(JSON.parse(init.body!), [{ id: "k1", raw, retired: false } as any], "refused"); if (!("list" in read)) throw new Error(read.error);
     const a = await takeList(store, read.list, true, now); if (w.lost) throw new Error("no answer"); return Response.json({ v: 1, ...a.answer }, { status: a.status });
   };
-  const make = () => new Reminders({ host: "ingest.example.com", dir, old: false, now, steady: () => t.now - T("00:00"), fetch: fetch as unknown as typeof globalThis.fetch, state: () => reminderState({ site_reminders: w.state }), log: (l) => void logs.push(l), health: (l) => void health.push(l),
+  const make = () => new Reminders({ host: "ingest.example.com", dir, old: false, now, steady: () => t.now - T("00:00"), fetch: fetch as unknown as typeof globalThis.fetch, state: () => reminderState({ site_reminders: w.state }), log: (l) => void logs.push(l), health: (l) => void health.push(l.replace(` ${HUSH}`, "")),
     up: async () => "up", alert: async (what) => { if (x.lose) return false; if (what !== null && what !== x.up) { x.up = what; x.him.push(`${what || "end"} ${clock()}`); } return true; },
     missed: async (words) => { x.told.push(`${clock()} ${words}`); if (x.took === "throws") throw new Error("x"); if (x.took === "waits") await new Promise<void>((ok) => { x.go = ok; }); return !!x.took; },
     tokens: () => ({ id: "fake-id", secret: "fake-secret", token: "fake-publisher" }), signer: () => ({ key_id: "k1", sign: (b) => sign(null, b, pair.privateKey).toString("base64") }) });
@@ -92,7 +92,7 @@ test("one called off or moved is not told; nor any with off or in a dry run, whe
   // His choice can't be read: it goes on asking.
   const u = await setup(); await u.give([ev("a", "16:20", 30)]); u.w.state = null; await u.run("15:55"); expect(u.x.told).toEqual(["15:54 for 4:20 PM"]);
   // The site took his on and each answer was lost: it may be on, so it is asked.
-  const q = await setup("off"); await q.give([ev("a", "16:20", 30)]); q.w.lost = true; q.w.state = "on"; await q.run("15:55"); expect(q.x.told).toEqual(["15:54 for 4:20 PM"]);
+  const q = await setup("off"); await q.give([ev("a", "16:20", 30)]); q.w.lost = true; q.w.state = "on"; await q.run("15:55"); expect([q.x.told, q.x.him.map((h) => h.slice(0, 5))]).toEqual([["15:54 for 4:20 PM"], ["stuck"]]);   // the message before its time takes nothing from the one after
   const k = await setup(); await k.give([]); await k.run("15:40"); const { asked } = k.w; expect([asked.length >= 9, asked.length <= 11]).toEqual([true, true]);
   // A question that never comes back: no second one beside it, and his list goes on.
   const h = await setup(); await h.give([]); h.w.hang = true; h.w.waits = true; await h.run("15:33"); const n2 = h.w.asked.length; await h.give([ev("a", "16:20", 30)]); await h.run("15:40"); expect([h.w.asked.length - n2, (await remindAt(h.store, h.t.now)) !== null]).toEqual([0, true]);
@@ -101,8 +101,8 @@ test("one called off or moved is not told; nor any with off or in a dry run, whe
 test("neither took it: tried each minute while it is open; one that throws is an error of its own; one that comes back late counts for nothing", async () => {
   const s = await setup(); s.x.took = false; await s.give([ev("a", "16:20", 30)]); await s.run("15:58"); const n = s.x.told.length; expect([n >= 3, n <= 5]).toEqual([true, true]);
   s.x.took = true; await s.run("16:30"); expect([s.x.told.length, s.health]).toEqual([n + 1, [lostLine(1)]]);
-  const f = await setup(); f.x.took = false; await f.give([ev("a", "16:20", 30)]); await f.run("16:30"); expect(f.health).toEqual([lostLine(1)]);
-  const e = await setup(); e.x.took = "throws"; await e.give([ev("a", "16:20", 30)]); await e.run("15:58"); expect(e.health).toEqual([OWN_LINE("telling him of one")]);
+  const f = await setup(); f.x.took = false; await f.give([ev("a", "16:20", 30)]); await f.run("16:30"); expect(f.health).toEqual([lostLine(1)]);   // neither took it, so he wasn't told
+  const e = await setup(); e.x.took = "throws"; await e.give([ev("a", "16:20", 30)]); await e.run("15:58"); expect(e.health).toEqual([`${OWN_LINE("telling him of one")} He hasn't been told of a reminder that may not reach him. Tell him to look at his calendar for 4:20 PM.`]);
   // While notice.sh is at work no second one starts, and the list goes on.
   const w = await setup(); w.x.took = "waits"; await w.give([ev("a", "15:58", 18), ev("b", "16:20", 30)]); await w.run("16:01"); expect(w.x.told).toEqual(["15:44 for 3:58 PM"]);   // that one is over
   w.x.took = true; w.x.go(); await w.run("16:03"); expect([w.x.told.slice(1), w.health]).toEqual([[expect.stringContaining("for 4:20 PM")], [lostLine(1)]]);

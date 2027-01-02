@@ -431,25 +431,25 @@ At a site that keeps no list nothing would remind you while the App starts, so o
 with no minute in the question. No list goes as on until the site has said that it keeps one; after a no it goes as a dry run. A site
 that says yes and then no isn't tried with on again for an hour. With reminders on, a list also goes each minute while one that is due
 hasn't been said sent, from half a minute after its time.
-Two alerts come to your phone. "Reminders may still be on": you turned them off, the word above says they were on at your site, and it hasn't
-said otherwise in 2 minutes; another says when it's done. "Your reminders can't be relied on right now": they are on, and the word above
-can't be read or written, so no list goes (after 2 minutes); or for 10 minutes no list was taken and a reminder came due meanwhile, a
-calendar of yours wasn't read whole, an event is new and your reminder times can't be read, or its own aren't read and your usual ones never were, or its own aren't read for 20 minutes
-(the script that reads them may have stopped), or, at once, one that starts within the hour has no minutes at all to go by (or, 15 minutes after a start, none were read since
-and those on disk are missing, or those read last are over a day old: that stands until they are read again), your choice in the options can't be read, or the site keeps no list. Another says when your site has them again. If the script that sends them fails, it is run again, within minutes and then each hour.
-An error in this part of the App, or a try that hangs, for 10 minutes gets you the same alert, and Cain a line, that one with any choice.
-You get it too after 7 minutes in which your site hasn't said what your phone showed, if a reminder came due in them. A restart of the App
-doesn't start these minutes again: with reminders on it keeps the time all was last well, to 5 minutes, and whether one came due that nobody confirmed, in `/data/link/reminders-well`.
-That counts only if the App was running until 10 minutes before the start. If the script fails 3 times in a row, Cain gets a line.
+Your phone hears of a reminder's own trouble only when one you count on won't come, or may not have: "Some of your calendar reminders may
+not come", with the time from when on to look at your calendar, until you hear that they are set again. One message covers the whole outage. Another comes
+only for an event before that time, or once on each new day, by day, at the first event at stake. However often your site comes and goes, a day has at most two of these and two lines that all is set again: the second counts for the rest of the day, and its end waits until all was well for 3 hours, or 9 PM, with no more reminder due that day. One that came due unheard all the same is told once things work, at any time.
+Each stays open until a fact ends it: your calendar was read, the site has the reminder, or its time passed. Once none is open, one line says that your site answers again and your calendar is read, if you were told of any. It comes when
+something has been wrong for 10 minutes and your site hasn't got a reminder that came due since or does within the hour; within the hour before an event
+starts that has no minutes to go by; after 7 minutes in which your site hasn't said what your phone showed, if a reminder came due in them;
+and from 7 AM to 10 PM once your calendar hasn't been read for 3 hours, or for one hour after 9 PM, as what is new in it has no reminder. A message about another reminder names that too, at any hour, once your calendar hasn't been read for an hour. So by day an event added and begun within 3 hours can pass with no word. Everything else is repaired or tried again with no
+word to you: your site still has its list and goes by it. Right after a start the App doesn't know what list your site has, so it then speaks only of one that already came due.
+A restart of the App doesn't start these minutes again: with reminders on it keeps the time all was last well, to 5 minutes, and whether one came due that nobody confirmed, in `/data/link/reminders-well`, with what is open and whether you were told. If that file is lost you can hear of one twice.
+That counts only if the App was running until 10 minutes before the start. If the script that sends these fails, it is run again, within minutes and then each hour; after 3 times in a row Cain gets a line.
 The word can be lost with the App's folder, or be an old one from a backup. So with no word there, or the word off, the site is still sent
-an off after each start, once, and then each hour until it has said so. You hear nothing of that unless the site says they are on; Cain
+an off after each start, once, and then each hour until it has said so. You hear nothing of that; Cain
 gets one line after an hour without it saying off, whatever came instead. One answer is no fault: a site that has no part for
 reminders yet, while `/data/link/reminders-ever` says that no list ever went as on. It is asked each hour too. If that file is lost
 with the folder, reminders may have been on, and Cain gets his line. A backup from before they were first on brings the file back
 as it was then: after one is put back, such a site is no fault either, though reminders were on since. With no tokens for a site set up, nothing is asked. After a start no list with minutes goes until your calendar has come with your reminder times, so the site keeps the list it has.
 
 With reminders on, the App asks your site each minute which of them none of your devices has confirmed. One still open 4 minutes after it
-went is told you by Home Assistant and your bot: "None of your devices confirmed a reminder", with the time to look at in your calendar, or without it if the App doesn't know it. A device that couldn't read your calendar showed an alert with no event's name, which confirms none, so the message says that one may have been this. It is
+went is told you by Home Assistant and your bot: "A calendar reminder may not have reached you", with the time to look at in your calendar, or without it if the App doesn't know it. It comes even if the message above named the same time, for that one may not have reached you. A device that couldn't read your calendar showed an alert with no event's name, which confirms none, so the message says that one may have been this. It is
 tried each minute until one of the two takes it or the site closes the reminder, and comes once, but after a restart of the App
 it can come again. It can also come for one you did see, when a device's word didn't reach the site. The log has no times of these, and Cain hears only how many ended unconfirmed.
 

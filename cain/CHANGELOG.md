@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.54
+
+- Your phone hears about the calendar reminders themselves only when one you count on may not come, or may not have reached you. One message covers the whole trouble: it gives the time from when on to look at your calendar. On each new day there can be one more.
+- If your site keeps coming and going, you get at most two of these a day. The second holds for the rest of the day.
+- Everything else about them is repaired or tried again without a word to you.
+- One line says so when your site answers again and your calendar is read, if you were told.
+
 ## 0.35.53
 
 - An outside review is lost less often. When Gemini's answer is cut off, it is asked again with less thinking, so that an answer fits.
