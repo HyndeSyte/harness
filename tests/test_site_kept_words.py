@@ -3,6 +3,7 @@ device that may not change his calendar. And a change of his from Discord that r
 every device he typed it on must be allowed too. Cain's link, Discord, his calendar and his devices are fakes. All names, keys
 and ids are invented."""
 import json
+import sqlite3
 import urllib.request
 
 import pytest
@@ -99,6 +100,37 @@ def test_the_same_handed_over_again_is_done_once(g):  # noqa: F811
     turns(g)
     assert same()["status"] == "already" and len(lunch_card(g)) == 1 and not kept(g)
     assert len(jobs(g)) == 2
+
+
+class NoKeptReads:
+    """The ledger's connection, with the read of what was kept failing as a database error."""
+
+    def __init__(self, real):
+        self.real = real
+
+    def execute(self, sql, *a, **kw):
+        if "'site_held:'" in sql:
+            raise sqlite3.OperationalError("database disk image is malformed")
+        return self.real.execute(sql, *a, **kw)
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+def test_a_database_error_on_what_was_kept_stops_no_turn_and_loses_nothing(g, monkeypatch):  # noqa: F811
+    hold = waits(g)
+    copy = g.m.d.hist[0]["id"]
+    restart(g)
+    L = g.m.ledger
+    with monkeypatch.context() as mp:
+        mp.setattr(L, "db", NoKeptReads(L.db))
+        same = Handover(message=copy, paired=OWNER, change={"changes": [LUNCH]})       # the same comes again in that turn
+        g.m.c.handovers.submit(same)
+        g.turn(1)
+        assert len(kept(g)) == 1 and not lunch_card(g) and not same.done.is_set()
+    hold.ends()
+    turns(g)
+    assert not kept(g) and len(lunch_card(g)) == 1 and same.result["status"] == "already" and not missed(g)
 
 
 @pytest.mark.parametrize("tear", ["half", "other", "no device", "no time", "", "{}", "5"])

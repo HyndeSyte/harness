@@ -849,7 +849,11 @@ class Controller:
         once that it waits: never dropped. One the fence refuses gets the fence's plain reason. Any other failure
         is told, never silent. Fifteenth round: a tap's refusal here is its one terminal outcome, told to him by
         this loop (_refuse_tap, once), whatever the HTTP waiter already answered Cain's link."""
-        items, waiting = self._kept() + self.handovers.take() if self.handovers is not None else [], []
+        try:                                   # what was kept can't be read now: this turn takes nothing, and the next one looks again
+            items, waiting = self._kept() + self.handovers.take() if self.handovers is not None else [], []
+        except (sqlite3.Error, LedgerBusy, LedgerFenced) as e:
+            log.warning("what waited at the last stop couldn't be read: %s", type(e).__name__)
+            return
         try:
             self._take_each(items, waiting)
         finally:
@@ -883,7 +887,7 @@ class Controller:
         if self._kept_read or self.ledger.fenced:
             return []
         out = []
-        for key, raw in self.ledger.db.execute("SELECT key, value FROM meta WHERE key>='site_held:' AND key<'site_held;'").fetchall():
+        for key, raw in self.ledger.db.execute("SELECT key, CAST(value AS BLOB) FROM meta WHERE key>='site_held:' AND key<'site_held;'").fetchall():
             try:
                 *said, device, since = json.loads(raw)
                 if key[10:] != hashlib.sha256(json.dumps(said, sort_keys=True).encode()).hexdigest() or not device_id(device):
