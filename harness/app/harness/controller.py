@@ -54,6 +54,9 @@ SITE_TAP_HEALTH = "site|tap line"
 UNREAD_SINCE, UNREAD_SAID, UNREAD_QUIET = "taps_unread_since", "taps_unread_said", timedelta(minutes=15)
 UNREAD = ("Harness hasn't been able to read your last taps since {since}. Until it can, what you tap or ask for waits, here "
           "in Discord and on your site. It keeps trying by itself. What can't wait, change in your calendar app.")
+UNWRITTEN = ("Harness hasn't been able to write to its own storage since {since}; it may be full. Until it can, what you "
+             "tapped or asked for waits. A new tap it can't keep isn't taken, and you're told so then. It keeps trying by "
+             "itself. What can't wait, change in your calendar app.")
 
 SETTINGS_TTL_S = 15 * 60
 FRESH_S = 120              # a handed-over message must be this new, or the handover itself
@@ -706,8 +709,9 @@ class Controller:
             self.outbox.flush()
             self._publish()
             return self._wait(3)
+        if self.handovers is not None:
+            self.handovers.unread_s, self._held_since, self._unsaid = 0.0, None, None
         if self.handovers is not None and self.ledger.get_meta(UNREAD_SINCE):
-            self.handovers.unread_s = 0.0
             with self.ledger.tx() as db:
                 db.execute("DELETE FROM meta WHERE key=?", (UNREAD_SINCE,))
         self._replay_taps()
@@ -732,36 +736,51 @@ class Controller:
 
     def _removals_hold(self) -> None:
         """Once per start, before anything is written: a device whose "Remove this device" the last run didn't finish
-        counts as off from here on, not from when it is taken again (_replay_body). Until it can be read, no turn."""
+        counts as off from here on, not from when it is taken again (_replay_body). Until it can be read, no turn.
+        After a restore each finished one is first written down as not done, and the restore counts as just done, at
+        this start or a later one, until all of them are (migrate.taps_again)."""
         if self.__dict__.get("_removals_read"):
             return
+        was, self._held = self.__dict__.get("_held"), UNREAD
+        why = ""
         try:
-            rows = self.handovers.journaled(fail=True)
-        except OSError:
-            return
-        for row in rows:
-            if self.site_guard.repeats(row, bool(getattr(self, "restored_at_start", False))):
-                self.site_guard.tapped(row["press"])
-                if row["state"] == "committed" and not self.handovers.journal_intent(row["press"], {"again": True}):
-                    return                                   # its records were put back: first that it isn't done
-        self._removals_read = True
+            self.restored_at_start = migrate.taps_again(self.ledger.path) or bool(getattr(self, "restored_at_start", False))
+            for row in self.handovers.journaled(fail=True):
+                if self.site_guard.repeats(row, self.restored_at_start):
+                    self.site_guard.tapped(row["press"])
+                    if row["state"] == "committed" and not self.handovers.journal_intent(row["press"], {"again": True}):
+                        self._held = UNWRITTEN
+            if self._held == UNREAD and not migrate.taps_again(self.ledger.path, done=True):
+                self._removals_read, self._held = True, None
+                return
+            self._held = UNWRITTEN
+        except OSError as e:
+            why = f" ({type(e).__name__})"
+        if was != self._held:                                # once, not each turn
+            log.error("his last taps can't be %s%s: nothing that writes for a device runs until they can",
+                      "read" if self._held == UNREAD else "written down", why)
 
     def _taps_unread(self) -> None:
         """A turn on which his last taps can't be read, so nothing he taps or asks is taken. Mostly that ends by itself:
         he hears nothing for UNREAD_QUIET, then once a day. After two hours /health says stuck, and Cain's watch takes it
         up (handover.UNREAD_STUCK_S). Counted from the first such turn, also over a restart."""
         now, led = self.ledger.now(), self.ledger
-        since = datetime.fromisoformat(led.get_meta(UNREAD_SINCE) or iso(now))
-        if since >= now:                             # the first one, or the clock was put back since
-            since = now
-            led.set_meta(UNREAD_SINCE, iso(now))
-        self.handovers.unread_s = (now - since).total_seconds()
-        said = led.get_meta(UNREAD_SAID)
-        if now - since < UNREAD_QUIET or said and timedelta(0) <= now - datetime.fromisoformat(said) < timedelta(days=1):
-            return
-        with led.tx() as db:
-            self.site_guard._say(UNREAD.format(since=render.since_words(since, now, self.config.timezone)), "", db)
-            led.set_meta(UNREAD_SAID, iso(now), db)
+        since = datetime.fromisoformat(led.get_meta(UNREAD_SINCE) or self.__dict__.get("_held_since") or iso(now))
+        since = min(since, now)                      # the clock was put back since
+        self._held_since, self.handovers.unread_s = iso(since), (now - since).total_seconds()
+        try:
+            if led.get_meta(UNREAD_SINCE) != iso(since):
+                led.set_meta(UNREAD_SINCE, iso(since))
+            said = led.get_meta(UNREAD_SAID)
+            if now - since < UNREAD_QUIET or said and timedelta(0) <= now - datetime.fromisoformat(said) < timedelta(days=1):
+                return
+            with led.tx() as db:
+                self.site_guard._say(self._held.format(since=render.since_words(since, now, self.config.timezone)), "", db)
+                led.set_meta(UNREAD_SAID, iso(now), db)
+        except (sqlite3.Error, LedgerBusy) as e:     # a full disk takes neither: /health says it, and the next turn tries
+            if self.__dict__.get("_unsaid") != type(e).__name__:
+                self._unsaid = type(e).__name__
+                log.error("that his last taps wait couldn't be written down for him: %s", self._unsaid)
 
     def _fence(self) -> None:
         """Fourteenth round: a staged restore fences the ledger (a mode flag: every write but the outbox's
