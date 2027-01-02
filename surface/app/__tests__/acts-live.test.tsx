@@ -2,7 +2,8 @@ import { readdirSync, readFileSync } from "fs";
 import { join } from "path";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useMemo, useState, type ReactNode } from "react";
-import type { Life } from "../../shared/life";
+import { actShown } from "../../shared/act";
+import { asItCame, type Life, openLife, sealLife } from "../../shared/life";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { ACT_KEY, type ActDeps, forgetActs } from "../src/act-keep";
 import { FAILED } from "../src/act-say";
@@ -352,6 +353,21 @@ test("a tap goes only on a thing that may be seen whole, whatever page pressed i
   await again(undefined, null, { life: list({ things: things.map((t) => ({ ...t, shows: undefined })) } as Partial<Life>) });
   expect(acts.all.filter(acts.went).map((r) => r.thing.k[0]).sort()).toEqual(["f", "g"]);
 }, 30_000);
+test("locked, a tap on one with a place is signed over the thing as it came, not as it is drawn", async () => {
+  const raw = list({ v: 1, more: 0, things: [thing("f", { shows: "all", next: "Call them", where: ["in the shed"], steps: [{ t: "Call them", s: "done" }, { t: "Pay them", s: "now", who: "me" }, { t: "Use it", s: "later" }] })] } as Partial<Life>);
+  const home = await makeBoxPair(), own = await device(), inbox = await rawOf(home.publicKey);
+  const got = (await openLife(own.box.privateKey, inbox, own.id, await sealLife(home.privateKey, raw, { [own.id]: await rawOf(own.box.publicKey) }))) as Life;
+  await open(got, own);
+  await waitFor(() => expect(acts.on).toBe(true));
+  const drawn = seen.things![0];
+  expect([drawn.where, drawn.placed, drawn.next]).toEqual([undefined, true, "Pay them"]);
+  await press("f");
+  await waitFor(() => expect(nonces).toHaveLength(1), { timeout: 5000 });
+  const shown = acts.all[0].act.t.shown;
+  expect(shown).toBe(await actShown(asItCame(got.things[0])));
+  expect(shown).not.toBe(await actShown(drawn as never));
+}, 30_000);
+
 test("one that waits here is taken back only where its thing may be seen whole", async () => {
   await open(list({ things: [thing("b"), thing("f", { shows: "all" })] } as Partial<Life>));
   await waitFor(() => expect(acts.on).toBe(true));

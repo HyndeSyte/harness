@@ -11,13 +11,13 @@ import { isBlind } from "../sums";
 import { LockedRest } from "./Lock";
 import { Say } from "./Say";
 
-const host = (at: string) => at.split("/")[2]!.split(/[?#]/)[0]!.replace(/^www\./, "");
+const host = (at: string) => at.split("/")[2]!.split(/[?#]/)[0]!.toLowerCase();
 
 export function Where({ t }: { t: One }) {
   const look = useLook();
   const lock = useLock();
-  if (!t.where || t.end || isBlind(t) || holder(t) !== "me") return null;
-  if (lock !== "open") return <LockedRest name="Where to find it is locked" />;
+  if (!(t.where || t.placed) || t.end || isBlind(t) || holder(t) !== "me") return null;
+  if (lock !== "open" || !t.where) return <LockedRest name="Where to find it is locked" />;
   const hosts = t.where.filter(isLink).map(host);
   return (
     <View style={styles.gap} testID="where">

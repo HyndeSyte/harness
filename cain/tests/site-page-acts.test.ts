@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { ACT_KEY, ActKeep, canUndo, type Kept, NO_WORD, overlaid, toldNone } from "../../surface/app/src/act-keep";
 import { tapLine } from "../../surface/app/src/act-say";
 import { ACT_SAID, type ActOn, actSet, actShown } from "../../surface/shared/act";
+import { hidden } from "../../surface/app/src/sums";
 import { type Envelope, envelopeProblem } from "../../surface/shared/answer";
 import { type Life, type LifeParcel, openLife, type Thing } from "../../surface/shared/life";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
@@ -221,6 +222,12 @@ describe("from the page's own code to Cain's, and back", () => {
   test("a tap on a thing whose row of the board another thing has goes in like any other", async () => {
     const t = await world([stamped({ ...THINGS[0], row: "P7" }), THINGS[1], stamped({ ...THINGS[2], row: "P7" }), THINGS[3]]), page = t.open(), did = await t.tap(page, { act: "step" }, "N8");
     expect([t.thing("N8").row, t.kept("N8").row, did.state, t.thing("N8").who]).toEqual([undefined, "P7", "applied", "cain"]);
+    // Alone on its row it is sent with it, so a copy without it is an old one. One too long to be sent has no row there.
+    const one = await world([stamped({ ...THINGS[0], t: "a".repeat(29), row: "P7" }), THINGS[1], stamped({ ...THINGS[2], row: "P7" }), THINGS[3]]), alone = one.open(), { row, ...bare } = one.thing("N8"), was = one.kept("N8");
+    expect([row, await alone.tap({ act: "step" }, bare)]).toEqual(["P7", "kept"]);
+    await one.sent(alone);
+    await one.round(alone);
+    expect([alone.list()[0].state, alone.list()[0].why, one.kept("N8")]).toEqual(["refused", ACT_SAID.changed, was]);
   }, 60_000);
 
   test("a step he gives Cain is Cain's, page and home alike, and so is the list sent after it; undo makes it his again", async () => {
@@ -322,6 +329,19 @@ describe("from the page's own code to Cain's, and back", () => {
     }, 60_000);
 
   // The page and home are put out on their own days, so for a while one knows more than the other.
+  // The page's half, from the button he presses to what is signed, is in surface/app/__tests__/acts-live.
+  test("locked, one with a place is drawn without it: his tap, signed over the thing as it came, is done at home; over what was drawn it isn't", async () => {
+    const it = stamped({ id: "N13", t: "Order the hay", a: "farm", who: "me", when: "week", next: "Call them", where: ["https://shop.example/hay", "in the shed"], steps: [{ t: "Call them", s: "done" }, { t: "Pay them", s: "now", who: "me" }, { t: "Use it", s: "later" }], shows: "all" });
+    const t = await world([it, ...THINGS]), page = t.open(), drawn = hidden(t.thing("N13"));
+    expect([drawn.where, drawn.placed, drawn.next]).toEqual([undefined, true, "Pay them"]);
+    expect(await page.tap({ act: "step" }, drawn as Thing)).toBe("kept");
+    await t.sent(page);
+    await t.round(page);
+    expect([page.list()[0].state, t.kept("N13").steps]).toEqual(["refused", it.steps]);
+    expect(await t.tap(page, { act: "step" }, "N13")).toMatchObject({ state: "applied" });
+    expect(t.kept("N13").steps[1]).toMatchObject({ t: "Pay them", s: "done" });
+    expect(t.kept("N13").where).toBeUndefined(); // the place was for the step he did
+  });
   test("a page older than home, that hasn't all of a thing, and a newer one, that asks what home can't read: each hears that it wasn't done", async () => {
     const t = await world(), page = t.open(), file = t.kept("N8"), { mine: _, ...less } = t.thing("N8");
     const no = async (on: ActOn, thing: Thing) => {

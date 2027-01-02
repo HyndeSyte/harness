@@ -242,7 +242,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   const around = guesses(list, today);
   const more = lasts.length - some.length;
   const all = comesBack(list, today);
-  const backs = all.slice(0, NEXT);
+  const backs = firstFew(all, NEXT, dangerLine);
   const still = noDayBack(list, today);
   const [nBack, nStill] = words(all.length, still);
   const odd = misfits(list, held, today, now, dayHere, own);
@@ -250,7 +250,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
   // One that is locked is its name and its day. That it is locked is said once, under them all, with the button.
   const who = (t: One) => (t.cut === "shut" ? null : turnLine(t, today));
   const lastRow = (l: LastDay, i: number) =>
-    row(`last-${i}`, l.t, onDay(l.day, today), l.choose ? `${holder(l.t) === "cain" ? "Cain is to ask you by then" : "To decide by then"}${l.end ? `, and done by ${onDay(l.end, today)}` : ""}` : who(l.t));
+    row(`last-${i}`, l.t, onDay(l.day, today), l.choose && l.t.cut !== "shut" ? `${holder(l.t) === "cain" ? "Cain is to ask you by then" : "To decide by then"}${l.end ? `, and done by ${onDay(l.end, today)}` : ""}` : who(l.t));
   const seen: One[] = [...odd.list.flatMap((m) => m.t ?? []), ...some.map((l) => l.t), ...(open.includes("later") ? later.map((l) => l.t) : []), ...(open.includes("around") ? around : []), ...(open.includes("backs") ? backs : [])];
   const unknown = odd.unknown ? (
     <Say as="quiet" color={look.mute} style={styles.gap} testID="unknown">
@@ -292,7 +292,7 @@ function Dates({ mine, now, held = [], own }: { mine: Things; now: Date; held?: 
           ) : null}
           {still ? <OpenRow name={`${Cap(nStill)} set aside with no date`} under={hurtsIn(list.filter((t) => isAside(t, today) && !t.back))} last onPress={() => router.push("/aside/all")} testID="aside" /> : null}
           {all.length || still ? null : <Say color={look.mute}>Nothing here is set aside.</Say>}
-          <LockedRows n={new Set(seen.filter(isShut).map((t) => t.k)).size} acts={new Set(seen.filter(isHeld).map((t) => t.k)).size} />
+          <LockedRows n={new Set(seen.filter(isShut).map((t) => t.k)).size} />
         </>
       ) : live.state === "opening" ? null : (
         <Say as="quiet" color={look.mute} style={styles.gap} testID="no-list">

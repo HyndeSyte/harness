@@ -23,9 +23,10 @@ import Today from "../src/app/index";
 import Load from "../src/app/load";
 import NeedsYou from "../src/app/needs-you";
 import Question from "../src/app/question";
+import { NeedCard } from "../src/components/Parts";
 import { shut, unlock } from "../src/lock";
 import { SheetProvider } from "../src/sheet";
-import { toBoard } from "../src/snapshot";
+import { type Ask, type Item, toBoard } from "../src/snapshot";
 import { ToastProvider } from "../src/toast";
 
 const now = new Date("2027-01-05T15:00:00.000Z");
@@ -135,13 +136,20 @@ describe("Cain's corner, what the board says he is on", () => {
       expect(text("list-cain")).toContain("Job W1");
       cleanup();
     }
-    // Health's is never named here, and isn't nothing either.
-    corner([item("W1", MOVED)], [thing("w", { a: "health", who: "cain", row: "W1" })]);
-    expect(text("list-cain")).toMatch(/Only something in Health\.$/);
-    expect(all()).not.toMatch(/Job W1|Thing w/);
-    cleanup();
-    corner([], []);
-    expect(text("list-cain")).toMatch(/Nothing just now\.$/);
+    // Health's is never named here, and that there is any is not told: the same words with it and without.
+    const said = ([[[item("W1", MOVED)], [thing("w", { a: "health", who: "cain", row: "W1" })]], [[], [thing("w", { a: "health", who: "wait" })]], [[], []]] as [object[], Thing[]][]).map((of) => {
+      corner(...of);
+      const words = [text("list-cain"), screen.queryByTestId("list-waits")];
+      cleanup();
+      return words;
+    });
+    expect(said[0][0]).toMatch(/Nothing outside Health just now\.$/);
+    expect(said).toEqual(Array(3).fill(said[2]));
+  });
+  test("a danger is never behind its count", () => {
+    corner([], ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"].map((k) => thing(k, { who: "cain", danger: k === "j" || undefined })));
+    expect(text("list-cain")).toContain("Thing j");
+    expect(text("list-cain")).not.toContain("Thing i");
   });
   test("one the board can't date is counted, and with no board his list is still there", () => {
     corner([item("U1", { move: "cain", last_moved: null })], []);
@@ -182,6 +190,22 @@ test("Today says a danger first, shut and open; one that isn't his move is under
     expect(screen.getByTestId("thing-sheet")).toBeTruthy();
     cleanup();
   }
+});
+test("a question of Cain's about something that could hurt someone is the first, and says so before it asks", async () => {
+  await act(() => unlock(async () => true));
+  const ask = (n: number, item: string) => ({ ...row, text: `Question ${n}?`, link: `${row.link}${n}`, item });
+  mockState = { ...mockState, board: { ...mockState.board!, waiting: [ask(1, "F1"), ask(2, "X1")] } };
+  mockLive.body!.things = [thing("b", { a: "home", row: "F1" }), thing("g", { row: "X1", danger: true })];
+  draw(<NeedsYou />);
+  expect(all()).toMatch(/Someone could get hurt.*Question 2\?.*Question 1\?/);
+  expect(all()).not.toMatch(/Question 2\?.*Someone could get hurt/);
+  // By ear too: a row of its own is named by the danger before anything else, one about nothing of the kind as it was.
+  const named = () => screen.getAllByRole("group").map((g) => g.getAttribute("aria-label")).filter((l) => /on your tap|Needs you/.test(l!));
+  expect(named()).toEqual(["Someone could get hurt. Waiting on your tap: Question 2?", "Waiting on your tap: Question 1?"]);
+  cleanup();
+  const now = new Date("2027-01-05T12:00:00Z"), card = (under: string | null) => <NeedCard under={under} item={{ id: "X1", title: "The stove" } as Item} ask={{ question: "Shall I call?", reply: "Yes" } as Ask} now={now} onOpen={jest.fn()} onTalk={jest.fn()} />;
+  draw(<>{card("Someone could get hurt. Was due yesterday")}{card(null)}</>);
+  expect(named()).toEqual(["Someone could get hurt. Was due yesterday. Needs you: Shall I call?", "Needs you: Shall I call?"]);
 });
 test("the phone's Back closes an open sheet, and the page under it stays", async () => {
   draw(<NeedsYou />);

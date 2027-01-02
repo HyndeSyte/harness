@@ -138,9 +138,10 @@ describe("Load", () => {
       expect(at([other, soon]).map((n) => n.id)).toEqual(["ask-1", "thing-b"]);
       expect(said(at([other, far]))[1]).toEqual(["ask-1", "Due April 20", "2027-04-20", false]);
     });
-    test("with two of his on the row each is itself, and so is the question; one that is Cain's or over is none of them", () => {
+    test("with two open ones on the row each is itself, and so is the question, whoever has the other; one that is over is none of them", () => {
       expect(said(at([late, thing("b", { row: "R7", when: "now" })]))).toEqual([["thing-a", "Was due Monday. Still open.", "2027-03-08", true], ["ask-1", null, null, false], ["thing-b", "No day yet", null, false]]);
-      expect(at([late, thing("b", { row: "R7", who: "cain" }), thing("c", { row: "R7", end: "done" })]).map((n) => n.id)).toEqual(["ask-1"]);
+      expect(at([late, thing("b", { row: "R7", who: "cain" })]).map((n) => n.id)).toEqual(["thing-a", "ask-1"]);
+      expect(at([late, thing("c", { row: "R7", end: "done" })]).map((n) => n.id)).toEqual(["ask-1"]);
       expect(at([thing("a", { row: "R7", who: "cain", by: "2027-03-08" })])).toMatchObject([{ id: "ask-1", line: null, due: null }]);
     });
     test("someone who could get hurt is said on it, comes first, and is nobody's second row", () => {
@@ -148,8 +149,23 @@ describe("Load", () => {
       expect(list.map((n) => [n.id, n.line, n.hurts])).toEqual([["ask-1", "Someone could get hurt. Due April 20", ["a"]], ["thing-b", "Due today", undefined]]);
       expect(list[0].aloud).toBe("A question from Cain, Someone could get hurt. Due April 20");
     });
-    test("two questions about one thing: it is the first one's", () =>
-      expect(said(at([late], [{ id: "1", title: "Q", rows: ["R7"] }, { id: "2", title: "R", rows: ["R7"] }]))).toEqual([["ask-1", "Was due Monday. Still open.", "2027-03-08", true], ["ask-2", null, null, false]]));
+    test("two questions about one thing: nobody can say whose it is, so it is itself, whichever was asked first", () => {
+      for (const ids of [["1", "2"], ["2", "1"]]) expect(said(at([late], ids.map((id) => ({ id, title: id, rows: ["R7"] }))))).toEqual([["thing-a", "Was due Monday. Still open.", "2027-03-08", true], ...ids.map((id) => [`ask-${id}`, null, null, false])]);
+    });
+    test("several things under one line: its day is the soonest that binds, in any order, and one he set aside is none of them", () => {
+      const days = [undefined, "2027-03-08", TODAY, "2027-03-12", "2027-04-20"], rows = ["R7", "R8", "R9"];
+      const line = (things: Thing[]) => at(things, [{ id: "locked", title: "Three", bare: true, many: 3, rows }])[0];
+      for (const a of days) for (const b of days) for (const c of days) {
+        const n = line([a, b, c].map((by, i) => thing("abc"[i], { row: rows[i], by, danger: i === 2 || undefined })));
+        expect([a, b, c, n.due, !!n.late]).toEqual([a, b, c, [a, b, c].filter(Boolean).sort()[0] ?? null, [a, b, c].some((d) => d && d <= TODAY)]);
+      }
+      expect(line([soon, thing("b", { row: "R8", when: "later", back: "2027-04-01" })]).with).toEqual(["a"]);
+    });
+    test("that someone could get hurt is heard on a private row, and nothing else of it is", () => {
+      const aloud = (danger?: true) => at([thing("h", { a: "health", when: "now", by: TODAY, danger })], []).map((n) => n.aloud ?? "");
+      expect(aloud(true)).toEqual([expect.stringMatching(/, Someone could get hurt$/)]);
+      expect(aloud()[0]).not.toMatch(/hurt|due|Blood|Thing/i);
+    });
     test("one line for several questions says the nearest day, and of money and health none", () => {
       const line = (...things: Thing[]) => at(things, [{ id: "locked", title: "Three", bare: true, many: 3, rows: ["R7", "R8", "R9"] }]).map((n) => [n.line, n.due, !!n.late, n.aloud, n.with]);
       expect(line(soon, thing("b", { row: "R8", by: "2027-04-20" }))).toEqual([["One is due by Friday", "2027-03-12", false, "Three. One is due by Friday", ["a", "b"]]]);
