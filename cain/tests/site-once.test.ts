@@ -281,7 +281,7 @@ describe("each write failing in turn: one end each, his site and home agree, one
       ["once", (n: number) => n === i, SHORT, false, undefined], ["once, with a restart after", (n: number) => n === i, [0], true, undefined], ["for a minute", (n: number) => n >= i, SHORT, false, undefined], ["for over an hour", (n: number) => n >= i, LONG, false, undefined]] as const) {
       try {
         const { t, k } = await through(kind, fails, { restart, waits: [...waits], stop });
-        k.holds(restart);
+        k.holds();
         for (const [n, l] of t.h.words) if (l.length > 1 && (l.length > 2 || l[0] !== UNSURE)) throw new Error(`${n} ended as ${l}`);
         expect([t.w.entries.length, t.store.state().stuck ?? {}]).toEqual([0, {}]);
       } catch (e) { bad.push(`write ${i} ${how}: ${String((e as Error).message).replace(/\s+/g, " ").slice(0, 300)}`); }
