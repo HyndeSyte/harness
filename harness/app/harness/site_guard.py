@@ -16,9 +16,10 @@ Always true:
 - A pause never stops an Undo, and his tap in Discord always undoes. One asked for on a device he has removed since stops
   before its next write (undo_gone), and he hears what was put back and gets its Undo button again.
 - A button whose tap can't be found is never taken for his tap in Discord.
-- After a start nothing of a listed device is written, and nothing of it refused, until its message in Discord was read
-  once: the records may be older than his Remove, and only the message says so then (believe). It waits where it is
-  (waits, holds), and everything that isn't from such a device goes on. One read since the start isn't read for it again.
+- While a device's message in Discord still has to be read (ledger.unread), nothing that came from that device is written,
+  and nothing of it refused. It waits where it is (waits, holds), and everything that isn't from such a device goes on.
+- After a start that is so for each listed device until it was read once: the records may be older than his Remove, and only
+  the message says so then (believe). One read since the start isn't read for it again.
 - He is asked anew for a device only after the message that asked before was read, marked over, or is gone. One that can't
   be read, whatever Discord answers, changes nothing about the device.
 
@@ -203,7 +204,7 @@ def _unread(ledger) -> dict:
 
 
 def holds(ledger, device) -> bool:
-    """Whether what came from this device waits: its message wasn't read since the start. From when is kept (believe)."""
+    """Whether what came from this device waits: its message still has to be read. From when is kept."""
     unread = _unread(ledger)
     if device not in unread:
         return False
