@@ -9764,11 +9764,13 @@ class CalendarChange:
                 if said.count(line) > 1 else line for row, line in zip(rows, said)]
         said = [line + f", number {said[i:].count(line)} of {said.count(line)}" if said.count(line) > 1 else line
                 for i, line in enumerate(said)]
-        nonces = [choices.mint(self.ledger, target=row["proposal_id"], chat_id=self.chat_id, ttl_s=UNDO_TTL_S, db=db,
-                               kind="family_add_undo" if row["effect_type"] == effects.FAMILY_ADD
-                               else "calendar_change_undo") for row in rows]
-        one = len(can) == 1
-        buttons = [("Undo" if one else f"Undo {n}", choices.callback_data(nonce)) for n, nonce in enumerate(nonces, 1)]
+        one, buttons, binds = len(can) == 1, [], []
+        for n, row in enumerate(rows, 1):                          # each label and kind spelled out: test_card_role reads them
+            nonce = choices.mint(self.ledger, kind="family_add_undo" if row["effect_type"] == effects.FAMILY_ADD
+                                 else "calendar_change_undo", target=row["proposal_id"], chat_id=self.chat_id,
+                                 ttl_s=UNDO_TTL_S, db=db)
+            buttons.append(("Undo" if one else f"Undo {n}", choices.callback_data(nonce)))
+            binds.append({"type": "choice", "nonce": nonce})
         self._say(db, self.chat_id, None, f"<b>{'Undo this?' if one else 'Undo which?'}</b> {under_way}"
                   "Nothing is undone until you tap.\n"
                   + "\n".join(line if one else f"{n}. {line}" for n, line in enumerate(said, 1))
@@ -9776,7 +9778,7 @@ class CalendarChange:
                   + ("\nThere are older ones too. Name the message you asked for one in, and it gets its own button."
                      if len(can) > len(rows) else ""),
                   buttons=[buttons[i:i + 5] for i in range(0, len(buttons), 5)],
-                  binds=[{"type": "choice", "nonce": nonce} for nonce in nonces])
+                  binds=binds)
 
     def _undo_covers(self, row) -> str:
         """After its line: how much of the request was written, and so what its button undoes."""
