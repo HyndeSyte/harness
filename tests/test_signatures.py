@@ -14,7 +14,7 @@ from harness.signatures import KEEP, MAX_LINES, MAX_SENDERS, META, Signatures, s
 from test_family_add import on, rig  # noqa: F401
 from test_family_gmail import g  # noqa: F401
 from test_mail_gate import NOTICE, arrives, reads, spy
-from test_school_dates import TEACHER, family, item, no_network, options, s, told  # noqa: F401
+from test_school_dates import TEACHER, family, item, no_network, options, s, told, told_or_kept  # noqa: F401
 
 SIGN = "-- \nMs. Lane\nRoom 4"
 FROM = '"Dana Lane" <office@maple.example>'
@@ -143,7 +143,7 @@ def test_other_reasons_to_ask_stay_with_a_signature_he_has_had_before(s):
 
 
 def cut_off(s):
-    """The lines on a day in a part that wasn't sent, since the last email came."""
+    """The lines on a day in a part that wasn't sent, since the last email came: from school, still said (0.29.22)."""
     return [x[1] for x in s.last if "a part that isn't sent to be read gives a day too" in x[1]]
 
 

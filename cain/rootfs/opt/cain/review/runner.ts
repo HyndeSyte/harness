@@ -349,7 +349,7 @@ export class Runner {
     const { list, live } = modelsNow(modelsFile, modelsState), spent = this.ledgerOr()?.[this.month()];   // unread: capCheck refuses
     r.not_connected = list?.entries.filter((e) => e.status === "not connected").map((e) => e.name);
     const { picks, short } = chooseRound(list, r.seats.map((s) => ({ seat: s.seat, job, needsFacts: out.needs_facts || s.role === "facts-stand-in",
-      input: inputTokens(out), output: maxOutFor(this.cfg, s.seat), day: this.day(), skip: s.skip,
+      input: inputTokens(out), output: maxOutFor(this.cfg, s.seat), day: this.day(), skip: s.skip, less: s.ask_less,
       live: own ? [pick(s.seat, out).model, ...(list?.entries.flatMap((e) => e.id ?? []) ?? [])] : live[s.seat],
       usdLeft: s.seat === "openai" ? Infinity : Math.min(own ? Infinity : this.cfg.caps[s.seat] - (spent?.[s.seat]?.usd ?? 0), this.cfg.reviewLimit - r.cost_usd),
       outside: s.counts && JUDGES.includes(s.seat), done: s.state === "done" })), r.consequential);
@@ -392,7 +392,7 @@ export class Runner {
     if (s.seat === "openai" || (modelsFile && existsSync(modelsFile) && !readModels(modelsFile))) return false;
     const c = this.picks(r, out, true).by.get(s)!;
     if (c.stop) return c.stop === "cost";
-    return r.cost_usd + estimate(s.seat, c.model, out, maxOutFor(this.cfg, s.seat), this.day(), c) > this.cfg.reviewLimit;
+    return r.cost_usd + estimate(s.seat, c.model, out, c.output ?? maxOutFor(this.cfg, s.seat), this.day(), c) > this.cfg.reviewLimit;
   }
   // A seat this review may do without: never for "other" work while it is below the reserve floor (../guard.ts seatSpare).
   private spare(r: Review, seat: "gemini" | "router"): boolean {
@@ -992,7 +992,7 @@ export class Runner {
       const held = new Map<string, string>(), out = this.outFor(r), { by } = this.picks(r, out);
       for (const s of r.seats) {
         if (s.state === "done" || this.unavailable(s.seat)) continue;
-        const c = this.capCheck(s.seat, out, r.cost_usd, false, maxOutFor(this.cfg, s.seat), by.get(s));
+        const c = this.capCheck(s.seat, out, r.cost_usd, false, by.get(s)?.output ?? maxOutFor(this.cfg, s.seat), by.get(s));
         if (c) held.set(s.key, fixFor(s.seat, "cap", c.detail));
       }
       return held;
@@ -1007,8 +1007,8 @@ export class Runner {
     const hourly = s.state !== "queued";
     const fn = this.fnFor(s.seat);
     const out = this.outFor(r);                          // throws on a wrong kind: nothing is sent
-    const maxOut = maxOutFor(this.cfg, s.seat);
     const use = this.picks(r, out).by.get(s)!, stop = use.stop && use.stop !== "cost";
+    const maxOut = use.output ?? maxOutFor(this.cfg, s.seat);
     const down = this.unavailable(s.seat) ?? (stop ? { kind: "no_model" as const, detail: use.reason } : this.capCheck(s.seat, out, r.cost_usd, false, maxOut, use))
       ?? (use.stop ? { kind: "cap" as const, detail: use.reason } : null);     // no stopped pick goes past here
     if (down?.kind === "cap" && this.overReview(r, s, out)) {
@@ -1018,17 +1018,26 @@ export class Runner {
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
     // It fits, but not beside the calls that are out: it stays as it is, and the next pass asks again.
     if (this.capCheck(s.seat, out, r.cost_usd, false, maxOut, use, this.aside(s.seat))) return;
-    const send = asUse(use);
+    const send = asUse(use), was = { ...s };
     s.started_at = this.now().toISOString();
     s.attempts++;
     s.model = use.model; s.effort = use.effort; s.picked = use.reason; s.route = ROUTES[s.seat].route;   // kept on a failure too; an answer names the one that answered
     const prev = s.state;
     s.state = "running";
-    saveReview(this.cfg.queueDir, r);
+    // The one ask after a cut-off answer is spent here, in the same write that says its call is out, and before it goes: a
+    // stop from here on never gives a second one. When that write fails nothing was sent: the seat is as it was before, also
+    // for a later write of this review by another seat.
+    delete s.ask_less; delete s.less_thinking;
+    if (use.output) s.less_thinking = true;
+    try { saveReview(this.cfg.queueDir, r); } catch (e) {
+      for (const k of Object.keys(s) as (keyof SeatRun)[]) delete s[k];
+      Object.assign(s, was);
+      throw e;
+    }
     const ms = seatTimeoutS(this.cfg, s.seat, out, out.consequential || use.listed) * 1000;
-    const tried = (why: string) => {
+    const tried = (why: string, cut = false) => {
       const at = s.started_at!, took = Math.round((this.now().getTime() - Date.parse(at)) / 1000);
-      (s.tries ??= []).push({ at, s: took, why: why.slice(0, 160) });
+      (s.tries ??= []).push({ at, s: took, why: why.slice(0, 160), ...(cut ? { cut_off: use.effort ?? "default" } : {}) });
       return took;
     };
     const ctl = new AbortController();
@@ -1060,8 +1069,9 @@ export class Runner {
       else if (s.seat === "openai") this.addSpend("openai", 0, 0);   // a Codex run counts against the run cap either way
       if (r.status === BLOCKED) { s.state = "blocked"; saveReview(this.cfg.queueDir, r); return; }
       if (err.model) s.model = err.model;
+      if (err.cut_off && s.seat === "gemini") s.ask_less = use.model;
       s.state = prev;
-      const took = tried(`${err.kind}: ${err.message}`);
+      const took = tried(`${err.kind}: ${err.message}`, err.cut_off);
       if (mayCost(err, took)) s.paid_tries = (s.paid_tries ?? 0) + 1;
       this.log(`review ${shownId(r)}: ${LABEL[s.seat]} try ${s.attempts} failed after ${took} s (${err.kind})`);
       // Cain 0.35.37: a picked model that is refused or gone: the next in rank answers the next try, which counts as one.
@@ -1072,6 +1082,9 @@ export class Runner {
         if (next) this.switched(r, s.seat, err.kind);
       }
       this.fail(r, s, err.kind, err.message, hourly, s.attempts, err.auth_version, next);
+      // Kept now, with its cost and its paid try in the same write: a restart while another seat's call is out would forget
+      // it. When it fails it is written again after the pass; a restart before that counts the try and asks as always.
+      if (err.cut_off) try { saveReview(this.cfg.queueDir, r); } catch (e) { this.log(`review ${shownId(r)}: a cut-off answer of ${LABEL[s.seat]} wasn't saved yet: ${(e as Error).message}`); }
     } finally { clearTimeout(timer); this.out.delete(s); }
   }
 
