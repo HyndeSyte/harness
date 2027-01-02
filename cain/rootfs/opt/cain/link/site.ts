@@ -525,7 +525,10 @@ export class SiteAnswers {
   enrollAnswer(id: string, yes: boolean): { ok: boolean; label?: string; why?: string } {
     const st = this.d.store.state();
     const p = st.enroll;
-    if (!p || p.id !== id || p.expires <= this.d.now() || this.added(p)) return { ok: false, why: "it is no longer waiting" };
+    if (!p || p.id !== id || p.expires <= this.d.now() || this.added(p)) {
+      const on = yes && this.d.store.devices().find((x) => x.id === id);   // his tap before this one added it, and home stopped before its card said so
+      return on ? { ok: true, label: on.label } : { ok: false, why: "it is no longer waiting" };
+    }
     delete st.enroll;
     if (yes) {
       const now = this.d.now();
@@ -628,8 +631,8 @@ export class SiteAnswers {
   private warnedOf = new Set<Lost>();
   private warn(kind: Lost): void {
     this.sayLost(kind);
-    const st = this.d.store.state(), now = this.d.now();
-    if (!(Math.abs(now - (st.warned?.[kind] ?? 0)) < ALARM_AFTER_MS)) this.d.store.saveState({ ...st, warned: { ...st.warned, [kind]: now } });
+    const st = this.d.store.state();
+    this.d.store.saveState({ ...st, warned: { ...st.warned, [kind]: this.d.now() } });
   }
   private sayLost(kind: Lost): void {
     if (this.warnedOf.has(kind)) return;
