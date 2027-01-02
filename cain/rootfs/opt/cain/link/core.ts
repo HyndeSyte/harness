@@ -461,7 +461,6 @@ export interface Card {
   site?: Offer;
   yes?: string;                      // the id its yes carries (its button k:a:<id>), kept once its buttons are off
   end?: { id: string; n: number; text: string };   // what came of the change he said yes to on that card (endOf)
-  under?: string;                    // the message that outcome is shown under, kept for when that message's card is not
   text: string; rows: any[]; kind: string; created: number; shown: string | null; expires?: number | null;
   due?: number | null;               // when it goes out by itself if Cain hasn't shown it (cards with buttons, from 0.7.2)
   outcome?: "expired";               // its own expiry passed before it went out: it never goes out
@@ -1873,8 +1872,7 @@ export class Link {
     if (forSite) s.cards[String(id)].site = forSite;
     const yes = buttonIds(comps).find((x) => x.startsWith("k:a:"))?.slice(4), end = endOf(c.end);
     if (c.end != null && !end) this.log("what a card says came of his change isn't whole; the card goes without it");
-    const under = end && this.endUnder(s, end.id);
-    Object.assign(s.cards[String(id)], yes ? { yes } : {}, end ? { end } : {}, under ? { under } : {});
+    Object.assign(s.cards[String(id)], yes ? { yes } : {}, end ? { end } : {});
     for (const [k, v] of Object.entries(s.cards)) if (v.created + REMEMBER_MS <= now) delete s.cards[k];
     this.d.save(s);
     if (DIRECT_KINDS.has(kind)) await this.deliverDirect(id, kind);
@@ -1945,12 +1943,6 @@ export class Link {
     return !!m && m.buttons === true && !m.outcome && !m.gone && !(m.expires != null && m.expires <= now);
   }
 
-  // Where the outcome of a change is shown: the card he said yes on, else where its other outcomes are.
-  private endUnder(s: State, id: string): string | undefined {
-    const all = Object.values(s.cards), ends = all.filter((c) => c.end?.id === id).sort((a, b) => a.end!.n - b.end!.n);
-    return all.find((c) => (c.yes ?? cardOf(c.site?.id)) === id && c.shown)?.shown ?? ends.find((c) => c.under)?.under ?? ends.find((c) => c.shown)?.shown ?? undefined;
-  }
-
   // What came of each change he typed on his site, the newest word of it: under the message of the card he said yes on,
   // with Undo while it can be tapped. Worked out from the kept cards alone, so a restart or a card out of turn changes nothing.
   siteEnds(): { message: string; at: number; text: string; offer?: Offer }[] {
@@ -1958,7 +1950,8 @@ export class Link {
     for (const c of Object.values(s.cards)) if (c.end) of.set(c.end.id, [...(of.get(c.end.id) ?? []), c]);
     return [...of].flatMap(([id, all]) => {
       all.sort((a, b) => a.end!.n - b.end!.n);
-      const message = this.endUnder(s, id), last = all[all.length - 1];
+      const asked = Object.values(s.cards).find((c) => (c.yes ?? cardOf(c.site?.id)) === id && c.shown), last = all[all.length - 1];
+      const message = asked?.shown ?? all.find((c) => c.shown)?.shown;
       return message ? [{ message, at: last.created, text: last.end!.text, ...(last.site && this.takes(s, last, now) ? { offer: last.site } : {}) }] : [];
     });
   }

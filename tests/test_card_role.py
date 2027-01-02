@@ -198,7 +198,7 @@ CLASSIFIED = {
 }
 # Every builder that puts a receipt kind or a fallback label on a button, by module, with the labels it can carry.
 RECEIPT_BUILDERS = {
-    "calendar_change.py": {"Undo", "Undo both", "Undo all 3"},
+    "calendar_change.py": {"Undo", "Undo both", "Undo all 3", "Undo 3"},
     "callbacks.py": {"Undo"},
     "drive_cards.py": {"Undo"},
     "family_add.py": {"Undo"},

@@ -58,6 +58,7 @@ UNDO_LINE = "you tapped Undo on your site: "
 UNDO_GONE = "That Undo wasn't taken: it was already used, or it isn't open any more. Nothing more was changed."
 UNDO_NOT_DONE = "That Undo didn't go through and nothing changed. It is still open."
 UNDO_NOT_BEGUN = "That Undo didn't start, so nothing changed. Say \"undo that\" to Cain in Discord to ask for it again."
+UNDO_UNSURE = "It isn't certain whether that Undo went through. Look at your calendar before you ask for it again."
 UNDO_FAILED = ("That Undo didn't go through. What came of it is said under your message, and nothing is written again by "
                "itself.")
 UNDO_STOPPED = "Changes are stopped, so nothing was undone. Undo is still open for when they are turned back on."
@@ -65,12 +66,11 @@ UNDO_UNSIGNED = ("Not taken: on his site Undo works only under what came of his 
                  "Discord works as ever. Nothing changed.")
 UNDO_FOR = ("If all of it goes through and can be put back, you can undo it from the receipt for 7 days, unless the event "
             "has changed since.")
-CAIN_UNDOES = "Say \"undo that\" to Cain in Discord to take back what was written."
+CAIN_UNDOES = ("Say \"undo that\" to Cain in Discord to take back what was written. If more than one change can be undone, "
+               "you're asked which.")
 NO_UNDO = ("It can't be undone on your site: only one change to one event, written just as its card showed, can be. "
            + CAIN_UNDOES)
 NO_UNDO_PART = "It can't be undone on your site: not all of it went through. " + CAIN_UNDOES
-END_LONG = "What came of this change is too long to show here. It is on the App's message in Discord."
-END_UNSAID = "What came of this change can't be shown here. It is on the App's message in Discord."
 IN_DISCORD = "Its buttons are on this message in Discord."
 END_MAX = 3000                    # characters of one entry his page takes (surface/shared/talk.ts ENTRY_TEXT_MAX)
 
@@ -616,8 +616,8 @@ def offer(ledger, text: str, buttons, tz) -> dict | str | None:
 
 
 def _yes(ledger, column: str, value: str, db=None):
-    """The approval his yes to a change typed on his site was given with, by its proposal ("p.id"), its request
-    ("p.job_id") or itself ("a.nonce"): the newest, or None."""
+    """The approval his yes to a change typed on his site was given with, by its proposal ("p.id") or its request
+    ("p.job_id"): the newest, or None."""
     a = (db or ledger.db).execute(
         "SELECT a.nonce, a.consumed_at, p.id, p.params_json, p.job_id FROM approvals a JOIN proposals p ON "
         f"p.id=a.proposal_id WHERE {column}=? AND p.effect_type=? AND a.outcome='approve' ORDER BY a.consumed_at DESC, "
@@ -713,33 +713,16 @@ def _undo_offer(ledger, text: str, label: str, nonce: str, tz) -> dict | None:
     return {"kind": UNDO, "id": f"{nonce}-{_mark(changes, kept)}", "strings": strings, "answers": [UNDO]}
 
 
-def tie(ledger, oid: int, pid: str, db) -> None:
-    """Keeps with one of this App's messages, as it is queued, the yes it says the outcome of: that change's own, whatever
-    he says yes to before it goes out. "" when he gave none."""
-    p = db.execute("SELECT job_id FROM proposals WHERE id=?", (pid,)).fetchone()
-    if p is not None and typed_on_site(ledger, p["job_id"]):
-        a = _yes(ledger, "p.id", pid, db)
-        ledger.set_meta(f"site_change_end:{oid}", a["nonce"] if a is not None else "", db)
-
-
 def end(ledger, row) -> dict | None:
     """For one of this App's own messages as it goes out: the change typed on his site it says the outcome of ("id", the
     card he said yes on), its place ("n", later is newer), and the change in words when it isn't the first (`again`)."""
     if row["kind"] != "reply" or not row["job_id"]:
         return None
-    tied = ledger.get_meta(f"site_change_end:{row['id']}")
-    if tied is not None:
-        a = _yes(ledger, "a.nonce", tied) if tied else None
-    else:                        # about the request, not one change of it: sure only while it has had just the one
-        one = ledger.db.execute("SELECT COUNT(*) FROM proposals WHERE job_id=? AND effect_type=?",
-                                (row["job_id"], effects.CALENDAR_CHANGE)).fetchone()[0] == 1
-        a = _yes(ledger, "p.job_id", row["job_id"]) if one else None
+    a = _yes(ledger, "p.job_id", row["job_id"])
     if a is None or row["created_at"] < a["consumed_at"]:
         return None
-    again = ledger.db.execute(
-        "SELECT 1 FROM outbox o LEFT JOIN meta m ON m.key='site_change_end:' || o.id WHERE o.job_id=? AND o.kind='reply' "
-        "AND o.id<? AND o.created_at>=? AND COALESCE(m.value, ?)=? LIMIT 1",
-        (row["job_id"], row["id"], a["consumed_at"], a["nonce"], a["nonce"])).fetchone() is not None
+    again = ledger.db.execute("SELECT 1 FROM outbox WHERE job_id=? AND kind='reply' AND id<? AND created_at>=? LIMIT 1",
+                              (row["job_id"], row["id"], a["consumed_at"])).fetchone() is not None
     return {"id": a["nonce"], "n": row["id"], "again": again}
 
 
@@ -754,7 +737,8 @@ def end_said(ledger, got: dict, text: str, buttons, site, tz) -> dict:
     if buttons and not site:
         lines.append(IN_DISCORD)
     said_ = "\n".join(lines)
-    return {"id": got["id"], "n": got["n"], "text": said_ if len(said_) <= END_MAX else END_LONG}
+    return {"id": got["id"], "n": got["n"], "text": said_ if len(said_) <= END_MAX else
+            "What came of this change is too long to show here. It is on the App's message in Discord."}
 
 
 def refusal(ledger, press: dict, signed: bool = False) -> str:
@@ -967,11 +951,15 @@ class Undo(Change):
             return Word("undone" if a["undo_state"] == "undone" else "sending")
         if a["consumed_at"] is None:
             return None
-        return Word("error", UNDO_FAILED if self._began(a) else UNDO_NOT_BEGUN)
+        return Word("error", UNDO_FAILED if self._began(a) else self._not_begun(a))
 
-    def _began(self, a) -> bool:
-        """Whether this very button asked for the undo: kept in the write that used it up (calendar_change.undo_chosen)."""
-        return self.ledger.get_meta(f"{UNDO_BY}{a['nonce']}") is not None
+    def _began(self, a) -> str | None:
+        """What this very button asked the undo of: kept in the write that used it up (calendar_change.undo_chosen)."""
+        return self.ledger.get_meta(f"{UNDO_BY}{a['nonce']}")
+
+    def _not_begun(self, a) -> str:
+        """Nothing was asked for. Used up with no mark at all, before there were any: nobody can say."""
+        return UNDO_UNSURE if self._began(a) is None else UNDO_NOT_BEGUN
 
     def _button(self, tap: Tap) -> str:
         return f"k:{choices.callback_data(_parts(tap.id)[0])}"
@@ -981,7 +969,7 @@ class Undo(Change):
         left to undo): he hears that instead of waiting for an outcome."""
         if a is None or a["consumed_at"] is None or a["consumed_update_id"] != self._press_id(tap):
             return None
-        return Word("sending") if a["undo_state"] != "open" or self._began(a) else Word("error", UNDO_NOT_BEGUN)
+        return Word("sending") if a["undo_state"] != "open" or self._began(a) else Word("error", self._not_begun(a))
 
     def act(self, tap: Tap, stands: Callable[[], str]) -> Word:
         if commands.is_paused(self.ledger):          # before the button is used up: it is there afterward
