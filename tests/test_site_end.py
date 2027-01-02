@@ -2,6 +2,7 @@
 the card he said yes on. Cain's link, Discord, his calendar and his device are fakes. All names and ids are invented."""
 import json
 import sqlite3
+import sys
 
 import pytest
 
@@ -101,9 +102,11 @@ def test_an_error_in_the_words_for_his_site_never_holds_the_message(s, monkeypat
         with monkeypatch.context() as mp:
             mp.setattr(site_change, name, broken)
             id = done(s, DENTIST if name == "end" else LUNCH)
-        assert [c["text"].startswith("**Done.**") for c in s.m.link.cards.values()][-1]
-        # Which change it is of is known: his site says where its outcome is. Not known: nothing is said there.
-        assert [text for text, _ in ends(s, id)] == ([] if name == "end" else [site_change.END_UNSAID])
+        later(s, 2)
+        assert [c["text"].startswith("**Done.**") for c in s.m.link.cards.values()][-1 if name == "end_said" else -2]
+        # Its words can't be made: his site says where its outcome is. Nor can what it is of: then a line of its own does.
+        (text, _), = ends(s, id)
+        assert site_change.END_LATE in text if name == "end" else text == site_change.END_UNSAID, text
 
 
 def no_answer(mp, name):
@@ -145,7 +148,7 @@ def test_an_outcome_sent_with_no_word_for_his_site_is_pointed_to_once_the_databa
     with monkeypatch.context() as mp:
         no_answer(mp, "end")
         id = done(s, DENTIST)
-        assert s.m.c.outbox._unanswered
+        assert owes(s)
         for _ in range(outbox.END_TRIES):
             s.turn(600)
             s.m.c.outbox.flush()
@@ -159,7 +162,7 @@ def test_an_outcome_sent_with_no_word_for_his_site_is_pointed_to_once_the_databa
     assert text.count("The change was:") == 1, text
     late, = [c["text"] for c in s.m.link.cards.values() if site_change.END_LATE in c["text"]]
     assert "The change was: " in late and "Dentist" in late, late                  # in Discord too he reads which one
-    assert not s.m.c.outbox._unanswered                                            # nothing kept for what has gone
+    assert not owes(s)                                                             # nothing kept for what has gone
     led = s.m.c.ledger
     done_, late = led.db.execute("SELECT * FROM outbox WHERE id IN (SELECT substr(key, 17) FROM meta WHERE key LIKE "
                                  "'site_change_end:%') ORDER BY id").fetchall()
@@ -167,6 +170,225 @@ def test_an_outcome_sent_with_no_word_for_his_site_is_pointed_to_once_the_databa
         site_change.owed(led, late, db, s.m.c.outbox.tz)                                            # never a pointer to a pointer,
         site_change.owed(led, done_, db, s.m.c.outbox.tz)                                           # nor over a newer word of it
     assert led.db.execute("SELECT MAX(id) FROM outbox").fetchone()[0] == late["id"]
+
+
+def owes(s):
+    return [r["key"] for r in s.m.c.ledger.db.execute("SELECT key FROM meta WHERE key LIKE 'site_change_owed%'")]
+
+
+def sent(s, words):
+    return sum(words in c["text"] for c in s.m.link.cards.values())
+
+
+class Stopped(BaseException):
+    """The App is gone there."""
+
+
+def new_run(s):
+    """A restart with nothing left of the last run's sending but what it kept."""
+    c, old = s.m.c, s.m.c.outbox
+    c.outbox = outbox.Outbox(old.ledger, old.api, sleep=old.sleep, tz=str(old.tz))
+    restart(s.m)
+
+
+@pytest.mark.parametrize("how", ["the save fails", "the save fails, then a restart", "the App stops there"])
+def test_a_pointer_his_site_is_owed_outlives_a_failed_save_and_a_stop(s, monkeypatch, caplog, how):
+    def fails(ledger, row, *a, real=site_change.owed):
+        if "Done." not in row["text"]:
+            return real(ledger, row, *a)
+        if how == "the App stops there":
+            raise Stopped()
+        raise sqlite3.OperationalError("database is locked")
+    with monkeypatch.context() as mp:
+        no_answer(mp, "end")
+        mp.setattr(site_change, "owed", fails)
+        id = done(s, DENTIST)
+        try:
+            for _ in range(outbox.END_TRIES + 3):
+                s.turn(600)
+                s.m.c.outbox.flush()
+        except Stopped:
+            pass
+    assert sent(s, "**Done.**") == 1 and not ends(s, id)
+    assert how == "the App stops there" or len([r for r in caplog.records if "couldn't point his site" in r.message]) == 1
+    if how != "the save fails":
+        new_run(s)
+    for _ in range(4):
+        s.turn(600)
+        s.m.c.outbox.flush()
+    (text, _), = ends(s, id)
+    assert site_change.END_LATE in text and "Dentist" in text and sent(s, "**Done.**") == 1, text
+    assert not owes(s)
+
+
+@pytest.mark.parametrize("name", ["end", "end_said"])
+def test_restarts_between_its_tries_keep_no_outcome_from_discord(s, monkeypatch, name):
+    no_answer(monkeypatch, name)
+    done(s, DENTIST)
+    for _ in range(outbox.END_TRIES + 1):
+        new_run(s)
+        s.turn(600)
+        s.m.c.outbox.flush()
+    assert sent(s, "**Done.**") == 1
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.parametrize("how", ["arrived", "lost", "turned away"])
+def test_an_outcome_with_no_answer_to_its_send_is_always_followed_by_a_pointer(s, monkeypatch, how, stopped):
+    """Its send went with the outcome and no answer came back; after that the database gives none. Nothing tells a send
+    that arrived from one that didn't, so his site is pointed to it each time: with the outcome there, one word too many."""
+    card = s.m.link.card
+
+    def lost(text, *a, **kw):
+        if "**Done.**" not in text:
+            return card(text, *a, **kw)
+        if how == "arrived":
+            card(text, *a, **kw)
+        raise LinkError(0, "ConnectionRefusedError" if how == "turned away" else "TimeoutError")
+    with monkeypatch.context() as mp:
+        mp.setattr(s.m.link, "card", lost)
+        id = done(s, DENTIST)
+    if stopped:
+        new_run(s)
+    with monkeypatch.context() as mp:
+        no_answer(mp, "end")
+        for _ in range(outbox.END_TRIES + 2):
+            s.turn(600)
+            s.m.c.outbox.flush()
+    for _ in range(3):
+        s.turn(600)
+        s.m.c.outbox.flush()
+    assert not s.m.c.ledger.db.execute("SELECT 1 FROM outbox WHERE state='queued'").fetchone() and not owes(s)
+    texts = [text for text, _ in ends(s, id)]
+    assert texts[0].startswith("Done.") == (how == "arrived") and site_change.END_LATE in texts[-1], texts
+
+
+@pytest.mark.parametrize("how", ["stopped", "not saved"])
+def test_a_stop_after_a_send_without_his_sites_part_still_points_to_it(s, monkeypatch, how):
+    """It went for Discord alone; before that was saved the App stopped, or the save failed. With the database back it's
+    sent again, and the link answers with the first one it got: his site is pointed to it all the same."""
+    box = s.m.c.outbox
+    with monkeypatch.context() as mp:
+        no_answer(mp, "end")
+        id = done(s, DENTIST)
+        deliver, card, ops = box._deliver, s.m.link.card, {}
+
+        def once(*a, op=None, **kw):                                               # as Cain's link: the first it got
+            ops[op] = ops.get(op) or card(*a, op=op, **kw)
+            return ops[op]
+        s.m.link.card = once
+
+        def gone(chat, text, *a, **kw):
+            got = deliver(chat, text, *a, **kw)
+            if "Done." in text:
+                raise Stopped() if how == "stopped" else sqlite3.OperationalError("database is locked")
+            return got
+        mp.setattr(box, "_deliver", gone)
+        with pytest.raises((Stopped, sqlite3.Error)):
+            for _ in range(outbox.END_TRIES + 2):
+                s.turn(600)
+                box.flush()
+    assert sent(s, "**Done.**") == 1
+    new_run(s)
+    for _ in range(4):
+        s.turn(600)
+        s.m.c.outbox.flush()
+    assert sent(s, "**Done.**") == 1 and not owes(s)
+    assert site_change.END_LATE in ends(s, id)[-1][0]
+
+
+@pytest.mark.parametrize("error", [sqlite3.OperationalError, RuntimeError])
+def test_a_pointer_waits_as_long_as_it_takes_and_reaches_his_site(s, monkeypatch, error):
+    """The trouble lasts longer than the outcome's own tries: the pointer to it isn't spent in the same trouble."""
+    with monkeypatch.context() as mp:
+        id = typed_then_no_answer(s, mp, error)
+        for _ in range(outbox.END_TRIES * 3):
+            s.turn(600)
+            s.m.c.outbox.flush()
+        assert sent(s, "**Done.**") == 1 and not ends(s, id)
+    for _ in range(8):
+        s.turn(3600)
+        s.m.c.outbox.flush()
+    (text, _), = ends(s, id)
+    assert site_change.END_LATE in text and sent(s, "**Done.**") == 1 and not owes(s), text
+
+
+def typed_then_no_answer(s, mp, error):
+    """A change typed on his site is done, and which one a message is of can't be read, but for a pointer's own making."""
+    real = site_change.end
+
+    def end(ledger, row):
+        if row["kind"] == "reply" and sys._getframe(1).f_code.co_name != "owed":
+            raise error("broken")
+        return real(ledger, row)
+    mp.setattr(site_change, "end", end)
+    return done(s, DENTIST)
+
+
+def test_a_message_about_the_request_itself_is_pointed_to_as_well(s, monkeypatch):
+    """One with no change written beside it is still tied to the only one its request had."""
+    led = s.m.c.ledger
+    with monkeypatch.context() as mp:
+        no_answer(mp, "end")
+        id = done(s, DENTIST)
+        row = led.db.execute("SELECT id FROM outbox WHERE text LIKE '<b>Done.%'").fetchone()
+        with led.tx() as db:
+            db.execute("DELETE FROM meta WHERE key=?", (f"site_change_end:{row['id']}",))
+        for _ in range(outbox.END_TRIES + 2):
+            s.turn(600)
+            s.m.c.outbox.flush()
+    for _ in range(4):
+        s.turn(600)
+        s.m.c.outbox.flush()
+    (text, _), = ends(s, id)
+    assert site_change.END_LATE in text and sent(s, "**Done.**") == 1, text
+
+
+def test_a_message_goes_without_his_sites_part_only_once_that_is_saved(s, monkeypatch):
+    real = type(s.m.c.ledger).set_meta
+
+    def full(self, key, value, *a, **kw):
+        if key.startswith("site_change_owed") and value == str(outbox.END_TRIES + 1):
+            raise sqlite3.OperationalError("database or disk is full")
+        return real(self, key, value, *a, **kw)
+    with monkeypatch.context() as mp:
+        no_answer(mp, "end")
+        mp.setattr(type(s.m.c.ledger), "set_meta", full)
+        id = done(s, DENTIST)
+        for _ in range(outbox.END_TRIES + 2):
+            s.turn(600)
+            s.m.c.outbox.flush()
+        assert not sent(s, "**Done.**")
+    for _ in range(4):
+        s.turn(600)
+        s.m.c.outbox.flush()
+    (text, _), = ends(s, id)
+    assert sent(s, "**Done.**") == 1 and "Done." in text and site_change.END_LATE not in text, text             # it waited, and lost nothing
+
+
+def test_a_failed_read_after_its_claim_puts_the_message_off_and_leaves_no_claim(s, monkeypatch):
+    """What is kept of it can't be read once: it is queued again at once, not left as on its way."""
+    led = s.m.c.ledger
+    with monkeypatch.context() as mp:
+        no_answer(mp, "end")
+        id = done(s, DENTIST)
+    real = type(led).get_meta
+
+    def locked(self, key, *a, **kw):
+        if key.startswith(("site_change_owed", "outbox_unanswered")):
+            raise sqlite3.OperationalError("database is locked")
+        return real(self, key, *a, **kw)
+    with monkeypatch.context() as mp:
+        mp.setattr(type(led), "get_meta", locked)
+        new_run(s)
+        s.turn(600)
+        s.m.c.outbox.flush()
+    assert led.db.execute("SELECT state FROM outbox WHERE text LIKE '<b>Done.%'").fetchone()[0] == "queued"
+    for _ in range(3):
+        s.turn(600)
+        s.m.c.outbox.flush()
+    (text, _), = ends(s, id)
+    assert "Done." in text and site_change.END_LATE not in text and not owes(s), text
 
 
 @pytest.mark.parametrize("name", ["end", "end_said"])
@@ -220,9 +442,27 @@ def test_an_outcome_shows_only_under_its_own_change_whatever_he_says_yes_to_afte
     with led.tx() as db:                                   # kept with no change of its own: two it could be of
         db.execute("DELETE FROM meta WHERE key=?", (f"site_change_end:{row['id']}",))
     assert site_change.end(led, row) is None
-    with led.tx() as db:                                                           # only one he said yes to
+    with led.tx() as db:                                                           # only one he said yes to: still two
         db.execute("UPDATE approvals SET outcome='decline' WHERE proposal_id='later-change'")
+    assert site_change.end(led, row) is None
+    with led.tx() as db:                                                           # the only one there is
+        db.execute("UPDATE proposals SET effect_type='another' WHERE id='later-change'")
     assert site_change.end(led, row)["id"] == first
+
+
+@pytest.mark.parametrize("other", [None, "decline"])
+def test_what_names_no_change_of_its_own_shows_under_none_while_the_message_had_two(s, other):
+    """One of the two has his yes, the other waits or has his no: words about the request could be of either."""
+    seed_haircut(s.m)
+    first = done(s, MOVE_HAIRCUT)
+    another_yes(s)
+    led, said = s.m.c.ledger, len(ends(s, first))
+    with led.tx() as db:
+        db.execute("UPDATE approvals SET outcome=?, consumed_at=NULL WHERE proposal_id='later-change'", (other,))
+        job = db.execute("SELECT * FROM proposals WHERE id='later-change'").fetchone()["job_id"]
+        led.enqueue(chat_id=s.m.c.calendar_change.chat_id, kind="reply", job_id=job, text="That offer ran out.", db=db)
+    later(s)
+    assert len(ends(s, first)) == said and any("That offer ran out" in c["text"] for c in s.m.link.cards.values())
 
 
 def test_what_is_said_of_a_change_he_gave_no_yes_to_is_not_under_another(s):

@@ -4,9 +4,13 @@ device counts as off all the while. Cain's link, Discord, his calendar and his d
 import copy
 import gc
 import os
+import re
 import sqlite3
 import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -365,7 +369,7 @@ def test_he_hears_once_a_day_that_his_taps_cant_be_read_and_only_when_it_lasts(t
     monkeypatch.setattr(tap.L, "get_meta", lambda key, *a: (asked.append(key), get(key, *a))[1])
     tap.turns(5)
     assert asked and "taps_unread_since" not in asked
-    assert not any("read your last taps" in s for s in tap.said())
+    assert not any("read or save your last taps" in s for s in tap.said())
 
 
 def put_back(tap, monkeypatch, *ids):
@@ -402,7 +406,8 @@ def test_a_start_after_the_one_that_put_the_records_back_still_knows_it(tap, mon
             monkeypatch.setattr(handover.Inbox, "journal_intent",
                                 lambda self, *a, **kw: next(n, False) and real(self, *a, **kw))
         tap.turns(3)
-        assert not ran and mark.exists() and tap.off() == (not on)
+        # The mark holds nobody once the journal has it all: the removed device is off, the others are written for.
+        assert bool(ran) == (stop == "the mark stays") and mark.exists() and tap.off() == (not on)
         monkeypatch.undo()
     tap.restart()
     g = tap.g                                                # the first thing it finds in its queue: "Undo" from that device
@@ -419,6 +424,180 @@ def test_a_start_after_the_one_that_put_the_records_back_still_knows_it(tap, mon
     assert not getattr(tap.g.m.c, "restored_at_start", False)
 
 
+@pytest.mark.parametrize("how", ["denied", "its folder can't be saved"])
+def test_a_mark_that_cant_be_removed_holds_only_the_removed_device_over_turns_and_restarts(tap, monkeypatch, caplog, how):
+    mark, on = put_back(tap, monkeypatch), tap.which == "Go on"
+    real, folder = os.remove, migrate._fsync_dir
+
+    def denied(p, *a, **kw):
+        if str(p) == str(mark):
+            raise PermissionError("denied")
+        return real(p, *a, **kw)
+
+    def unsaved(path):
+        mark.write_text("{}")                                # as a power cut would leave it
+        raise OSError("full")
+    with monkeypatch.context() as m:
+        m.setattr(*((os, "remove", denied) if how == "denied" else (migrate, "_fsync_dir", unsaved)))
+        for _ in range(3):
+            caplog.clear()
+            tap.turns(3, 3600)
+            c, lines = tap.g.m.c, [r.message for r in caplog.records]
+            assert c.handovers.health()["status"] == "ok" and mark.exists()
+            assert tap.off() == (not on) and not c.handovers.journaled()          # done again, and struck off
+            (line,) = [x for x in lines if mark.name in x]                         # once a start, with its name
+            assert ("OSError" in line) == (how != "denied") and not any("last taps can't be" in x for x in lines), lines
+            tap.last = max(tap.last, tap.L.db.execute("SELECT MAX(id) FROM outbox").fetchone()[0])
+            tap.restart()
+            m.setattr(*((os, "remove", denied) if how == "denied" else (migrate, "_fsync_dir", unsaved)))
+    assert tap.said() == []                                  # said once, at the first, and never that his taps wait
+    monkeypatch.setattr(migrate, "_fsync_dir", folder)
+    tap.turns(2)
+    assert not mark.exists() and tap.off() == (not on)
+
+
+def test_taps_that_were_read_are_never_said_to_be_unread_when_one_cant_be_written_down(tap, monkeypatch, caplog):
+    put_back(tap, monkeypatch)
+    c = tap.g.m.c
+
+    def full(*a, **kw):
+        raise OSError("no space")
+    with monkeypatch.context() as m:
+        m.setattr(c.handovers, "journal_intent", full)
+        tap.turns(17, 60)
+    (text,) = tap.said()
+    assert "been able to write to its own storage since " in text, text
+    (line,) = [r.message for r in caplog.records if "last taps can't be" in r.message]
+    assert "can't be written down (OSError)" in line
+
+
+def test_a_second_outage_the_same_day_is_told_for_itself(tap, monkeypatch):
+    def out(minutes):
+        with monkeypatch.context() as m:
+            m.setattr(handover, "open", wont_open(open, tap.journal), raising=False)
+            tap.restart()                                    # what can't be read is looked for at a start
+            tap.turns(minutes, 60)
+        return len([s for s in tap.said() if "read or save your last taps" in s])
+    tap.fresh()
+    assert out(18) == 1
+    tap.turns(1)
+    assert not tap.L.get_meta("taps_unread_since") and not tap.L.get_meta("taps_unread_said")
+    assert out(14) == 1 and out(5) == 2                      # nothing for its own first 15 minutes, then once
+    assert out(60) == 2
+
+
+@pytest.mark.parametrize("then", ["it lasts", "a restart"])
+def test_while_the_end_of_an_outage_cant_be_saved_nothing_is_written_and_health_counts_on(tap, monkeypatch, then):
+    tap.fresh()
+    tap.restart()
+    with monkeypatch.context() as m:
+        m.setattr(handover, "open", wont_open(open, tap.journal), raising=False)
+        tap.turns(2, 3000)
+    ran, real = [], tap.L.tx
+    full_disk = ["taps_unread_since"]
+
+    def wont_end(sql, *a):
+        if full_disk and sql.startswith("DELETE FROM meta") and "taps_unread_since" in str(a):
+            raise sqlite3.OperationalError("database or disk is full")
+    class Db:
+        def __init__(self, db):
+            self.db = db
+
+        def execute(self, sql, *a):
+            wont_end(sql, *a)
+            return self.db.execute(sql, *a)
+
+        def __getattr__(self, name):
+            return getattr(self.db, name)
+
+    @contextmanager
+    def tx():
+        with real() as db:
+            yield Db(db)
+    monkeypatch.setattr(tap.L, "tx", tx)
+    if then == "a restart":
+        tap.restart()
+        monkeypatch.setattr(tap.L, "tx", tx)
+    c = tap.g.m.c
+    monkeypatch.setattr(c, "_replay_taps", lambda: ran.append(1))
+    tap.turns(1, 1)
+    assert c.handovers.health()["status"] == "ok" and c.handovers.unread_s >= 3000 and not ran
+    tap.turns(1, 7200)
+    assert c.handovers.health()["status"] == "stuck" and not ran
+    full_disk.clear()
+    tap.turns(1)
+    assert c.handovers.health()["status"] == "ok" and ran and not tap.L.get_meta("taps_unread_since")
+
+
+def one_cause_then_the_other(tap, monkeypatch, *minutes):
+    """An outage on which his taps can't be read, then can be, but can't be written down; and so on, `minutes` of each."""
+    c, can = tap.g.m.c, {"read": True}
+    real = handover.Inbox.journaled
+
+    def journaled(*a, **kw):
+        if not can["read"]:
+            raise OSError("denied")
+        return real(c.handovers, *a, **kw)
+    monkeypatch.setattr(c.handovers, "journaled", journaled)
+    monkeypatch.setattr(c.handovers, "_append_locked", lambda data: False)
+    for i, n in enumerate(minutes):
+        can["read"] = bool(i % 2)
+        if n:
+            tap.turns(n, 60)
+
+
+def test_a_moments_lock_after_a_long_outage_says_nothing_of_his_storage(tap, monkeypatch):
+    """Each reason has its own quiet quarter of an hour and its own time of day; /health counts the whole of it."""
+    put_back(tap, monkeypatch)
+    one_cause_then_the_other(tap, monkeypatch, 60, 1)
+    (text,) = tap.said()
+    assert "read or save your last taps" in text and tap.g.m.c.handovers.unread_s >= 60 * 60, text
+
+
+def test_each_reason_that_lasts_is_told_with_its_own_time(tap, monkeypatch):
+    put_back(tap, monkeypatch)
+    one_cause_then_the_other(tap, monkeypatch, 60, 20, 5, 20)
+    unread, storage = tap.said()
+    times = [re.search(r"since (.*?)[.;]", text)[1] for text in (unread, storage)]
+    assert "read or save your last taps" in unread and "its own storage" in storage and times[0] != times[1], times
+
+
+def test_a_clock_put_back_again_and_again_does_not_repeat_it(tap, monkeypatch):
+    put_back(tap, monkeypatch)
+    own = [1000.0]
+    monkeypatch.setattr(controller, "time", SimpleNamespace(**{**vars(time), "monotonic": lambda: own[0]}))
+    monkeypatch.setattr(tap.g.m.c.handovers, "_append_locked", lambda data: False)
+    for _ in range(8):
+        own[0] += 1000
+        tap.turns(1, -3600)
+
+    def told():                                              # the clock itself has a card of its own
+        return [t for t in tap.said() if "its own storage" in t]
+    assert len(told()) == 1
+    own[0] += 86400
+    tap.turns(1, 0)
+    assert len(told()) == 2                                  # a day on its own clock, whatever the other says
+
+
+def test_a_start_that_can_keep_nothing_counts_by_its_own_clock_and_still_sends(tap, monkeypatch):
+    """No line of it can be kept or read, and the machine's clock is put back at each turn: only the run's own clock is left."""
+    put_back(tap, monkeypatch)
+    c, own, sent = tap.g.m.c, [1000.0], []
+    for name in ("get_meta", "set_meta"):
+        def broken(self, key, *a, real=getattr(type(tap.L), name), **kw):
+            if key.startswith("taps_un"):
+                raise sqlite3.OperationalError("database or disk is full")
+            return real(self, key, *a, **kw)
+        monkeypatch.setattr(type(tap.L), name, broken)
+    monkeypatch.setattr(c.handovers, "_append_locked", lambda data: False)
+    monkeypatch.setattr(controller, "time", SimpleNamespace(**{**vars(time), "monotonic": lambda: own[0]}))
+    monkeypatch.setattr(c.outbox, "flush", lambda *a, **kw: sent.append(1))
+    for _ in range(4):
+        tap.turns(1, -60)
+        own[0] += 2500
+    assert c.handovers.health()["status"] == "stuck" and len(sent) == 4
+
+
 def test_a_full_disk_has_words_of_its_own_and_is_logged_once(tap, monkeypatch, caplog):
     put_back(tap, monkeypatch)
     c = tap.g.m.c
@@ -426,7 +605,7 @@ def test_a_full_disk_has_words_of_its_own_and_is_logged_once(tap, monkeypatch, c
         m.setattr(c.handovers, "_append_locked", lambda data: False)
         tap.turns(17, 60)
         (text,) = tap.said()
-        assert "been able to write to its own storage since " in text and "read your last taps" not in text, text
+        assert "been able to write to its own storage since " in text and "your last taps since" not in text, text
         assert "A new tap it can't keep isn't taken" in text and "M today; it may be full" in text, text
         assert len([r for r in caplog.records if "can't be written down" in r.message]) == 1
         m.setattr(handover, "open", wont_open(open, tap.journal), raising=False)
@@ -443,7 +622,7 @@ def test_when_his_line_cant_be_kept_either_the_health_answer_still_says_stuck(ta
     c, real = tap.g.m.c, type(tap.L).set_meta
 
     def full_disk(self, key, *a, **kw):
-        if key.startswith("taps_unread"):
+        if key.startswith("taps_un"):
             raise sqlite3.OperationalError("database or disk is full")
         return real(self, key, *a, **kw)
     with monkeypatch.context() as m:

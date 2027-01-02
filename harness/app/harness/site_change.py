@@ -731,10 +731,10 @@ def owed(ledger, row, db, tz) -> None:
     """A message went out with no word for his site, the database not saying which change it is of (outbox.END_TRIES): one
     more follows that points to it and names the change, under the same yes. Once, and not when his site has a newer
     word coming."""
-    tied = ledger.get_meta(f"site_change_end:{row['id']}")
-    if not tied or row["text"].startswith(END_LATE) or db.execute(
+    got = end(ledger, row)
+    if got is None or row["text"].startswith(END_LATE) or db.execute(
             "SELECT 1 FROM outbox o JOIN meta m ON m.key='site_change_end:' || o.id WHERE o.job_id=? AND o.id>? AND m.value=?",
-            (row["job_id"], row["id"], tied)).fetchone():
+            (row["job_id"], row["id"], tied := got["id"])).fetchone():
         return
     text = END_LATE
     try:
@@ -755,10 +755,9 @@ def end(ledger, row) -> dict | None:
     tied = ledger.get_meta(f"site_change_end:{row['id']}")
     if tied is not None:
         a = _yes(ledger, "a.nonce", tied) if tied else None
-    else:                        # about the request, not one change of it: sure only while it has had just the one
-        one = ledger.db.execute(
-            "SELECT COUNT(*) FROM proposals p WHERE p.job_id=? AND p.effect_type=? AND EXISTS(SELECT 1 FROM approvals a "
-            "WHERE a.proposal_id=p.id AND a.outcome='approve')", (row["job_id"], effects.CALENDAR_CHANGE)).fetchone()[0] == 1
+    else:                        # about the request, not one change of it: sure only while it has just the one, said yes to or not
+        one = ledger.db.execute("SELECT COUNT(*) FROM proposals WHERE job_id=? AND effect_type=?",
+                                (row["job_id"], effects.CALENDAR_CHANGE)).fetchone()[0] == 1
         a = _yes(ledger, "p.job_id", row["job_id"]) if one else None
     if a is None or row["created_at"] < a["consumed_at"]:
         return None
