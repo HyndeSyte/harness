@@ -1010,7 +1010,8 @@ class Runner:
         (never from his DM), owned by the run (`own`, in the same transaction), on a card for his Approve.
         Its request's id."""
         with self.ledger.tx() as db:
-            new = self.ledger.made_job(chat_id, text, kind="smoke_step", db=db)
+            # Its card says whose it is. With no card it is nobody's.
+            new = self.ledger.made_job(chat_id, text, kind="smoke_step", db=db, origin=None)
             own(new, db)
         job = self.ledger.job(new)
         seen = self.calendar_change.preview_quiet(job, params)
@@ -1019,7 +1020,7 @@ class Runner:
                     keep_versions=False, new_family=True)
         return new
 
-    def start_again(self, p, changes: list, why: str, press: str = "") -> str:
+    def start_again(self, p, changes: list, why: str, press: str | None = None) -> str:
         """His Try again or Start again from now (eighth round): the change on a new card for the same
         message, read anew and bound to the event as it is now, as a new change family: it inherits no
         fixed ids or versions, so it has its own one fresh card. Its request's id, or ""."""
@@ -1100,7 +1101,6 @@ class Runner:
         if n < 1:
             return []
         root = self.ledger.get_meta(f"job_parent:{job['id']}") or job["id"]
-        press = self.ledger.get_meta(f"site_press_job:{job['id']}") or ""
         known = json.loads(self.ledger.get_meta(f"job_parts:{root}") or "[]")
         # Parts it already has and that are open again (a rerun) are used before new ones.
         # A part still on an open card isn't reused: that card stands (_address_open).
@@ -1117,7 +1117,7 @@ class Runner:
                     others.append(jid)
                 else:
                     others.append(self.ledger.part_job(job["id"], db=db))
-                self.ledger.set_meta(f"site_press_job:{others[-1]}", press, db)
+                self.ledger.set_origin(others[-1], self.ledger.origin(job["id"]), db)
             self.ledger.set_meta(f"job_parts:{root}", json.dumps(list(dict.fromkeys(known + others))), db)
         return [self.ledger.job(jid) for jid in others]
 
@@ -1423,7 +1423,7 @@ class Runner:
         self._offer_new(job, params, why, replaced=won, press=press)
         return "The correction is on a new card." + (" That card is off." if won else "")
 
-    def _offer_new(self, src, params: dict, why: str, *, press: str, replaced: bool, keep_versions: bool = True,
+    def _offer_new(self, src, params: dict, why: str, *, press: str | None, replaced: bool, keep_versions: bool = True,
                    new_family: bool = False, keys: list[str] | None = None,
                    decide: tuple[str, str] | None = None) -> str:
         """A change for the same message as `src` (its quote, flags and fixed ids kept), as a new
@@ -1432,9 +1432,8 @@ class Runner:
         root = self.ledger.get_meta(f"job_parent:{src['id']}") or src["id"]
         with self.ledger.tx() as db:
             new = self.ledger.made_job(src["chat_id"], self.ledger.job_text(src["id"]), kind="message_again",
-                                       db=db, reply_to=src["reply_to_message_id"], created_at=src["created_at"])
+                                       db=db, origin=press, reply_to=src["reply_to_message_id"], created_at=src["created_at"])
             self.ledger.set_meta(f"job_parent:{new}", root, db)
-            self.ledger.set_meta(f"site_press_job:{new}", press, db)
             flags = self.ledger.get_meta(f"job_flags:{src['id']}") or self.ledger.get_meta(f"job_flags:{root}")
             if flags:
                 self.ledger.set_meta(f"job_flags:{new}", flags, db)

@@ -461,6 +461,11 @@ CREATE TABLE IF NOT EXISTS sync_health(
 
 # Job states and the only transitions allowed between them. Anything else
 # is a bug, refused loudly rather than written quietly.
+# Where a job came from (site_guard.py reads it, origin and set_origin keep it): "" for his own words or his tap in Discord,
+# TYPED for words typed on his site, the press that set it going, or "of:<proposal>" for whoever took that one. Written with
+# the job itself. None kept: nobody knows, and then it is never taken for his words.
+ORIGIN, TYPED = "site_press_job:", "site"
+
 TERMINAL = frozenset({"answered", "no_action", "needs_clarification",
                       "failed", "rejected", "declined", "expired",
                       "executed", "cancelled"})
@@ -960,12 +965,12 @@ class Ledger:
             self.event("bot_changed", {"from": old, "to": bot_id}, db=db)
         return True
 
-    def ingest(self, batch: Iterable) -> list[str]:
+    def ingest(self, batch: Iterable, origin: str = "") -> list[str]:
         """Record a batch of chat.Decision in ONE transaction. Returns new
         job ids.
 
         Rejected input is recorded minimally -- ids and the reason -- and
-        its text is never stored. Accepted messages become jobs. An empty
+        its text is never stored. Accepted messages become jobs, his own words unless `origin` says otherwise. An empty
         batch proves the path to him is up (last_poll_success)."""
         batch = list(batch)
         now = iso(self.now())
@@ -1002,6 +1007,7 @@ class Ledger:
                          now, now))
                     db.execute("INSERT INTO job_text(job_id, text) VALUES(?, ?)",
                                (job_id, inc.text or ""))
+                    self.set_origin(job_id, origin, db)
                     new_jobs.append(job_id)
             self.set_meta("last_poll_success", now, db)
         return new_jobs
@@ -1062,12 +1068,21 @@ class Ledger:
     def job(self, job_id: str) -> sqlite3.Row | None:
         return self.db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
 
-    def made_job(self, chat_id: int, text: str, *, kind: str, db, reply_to: int | None = None,
+    def origin(self, job_id: str) -> str | None:
+        return self.get_meta(f"{ORIGIN}{job_id}")
+
+    def set_origin(self, job_id: str, origin: str | None, db) -> None:
+        if origin is None:
+            db.execute("DELETE FROM meta WHERE key=?", (f"{ORIGIN}{job_id}",))
+        else:
+            self.set_meta(f"{ORIGIN}{job_id}", origin, db)
+
+    def made_job(self, chat_id: int, text: str, *, kind: str, db, origin: str | None = None, reply_to: int | None = None,
                  created_at: str | None = None, engine: str | None = None,
                  started_at: str | None = None, state: str = "running") -> str:
         """A request the harness makes itself, under an id no Discord message can have: one part of
         a message (part_job), or a date from his mail he sent to Family (controller). Born running,
-        so it goes on to proposed like any request; never run on a model."""
+        so it goes on to proposed like any request; never run on a model. `origin`: see ORIGIN."""
         n = db.execute("SELECT COUNT(*) FROM jobs WHERE chat_id=? AND message_id<0", (chat_id,)).fetchone()[0]
         new = str(uuid.uuid4())
         now = iso(self.now())
@@ -1077,13 +1092,15 @@ class Ledger:
                    (new, self.bot_id(), chat_id, -(n + 1), kind, state, canonical_hash(text),
                     reply_to, created_at or now, now, engine, started_at))
         db.execute("INSERT INTO job_text(job_id, text) VALUES(?, ?)", (new, text))
+        self.set_origin(new, origin, db)
         return new
 
     def part_job(self, job_id: str, *, db) -> str:
         """Another request for one part of a message (runner._split): its own proposal, card and
-        receipt, with his words and their flags."""
+        receipt, with his words, their flags and where they came from."""
         job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         new = self.made_job(job["chat_id"], self.job_text(job_id), kind="message_part", db=db,
+                            origin=self.origin(job_id),
                             reply_to=job["reply_to_message_id"], created_at=job["created_at"],
                             engine=job["engine"], started_at=job["started_at"])
         flags = self.get_meta(f"job_flags:{job_id}")

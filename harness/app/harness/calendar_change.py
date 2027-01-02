@@ -9646,7 +9646,7 @@ class CalendarChange:
         params = {"changes": changes}
         with self.ledger.tx() as db:
             job = self.ledger.made_job(self.chat_id, "Add anyway: " + "; ".join(c["title"] for c in changes),
-                                       kind="add_anyway", db=db)
+                                       kind="add_anyway", db=db, origin=None)
             parent = self.ledger.get_meta(f"job_parent:{p['job_id']}") or p["job_id"]
             self.ledger.set_meta(f"job_parent:{job}", parent, db)
             site_guard.carry(self.ledger, job, "calendar_change_add_anyway", proposal_id, db)

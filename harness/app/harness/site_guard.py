@@ -22,7 +22,9 @@ In the ledger's meta, so a restart forgets nothing:
   that claims it. It holds only when that very tap used the card up: a card answered in Discord is nobody's device.
 - site_pause:<device> = {"id", "n", "label", "told"}. No time ends it, so no clock does. An unreadable one is a pause.
 - site_undo:<change, or other row's key> = the device its Undo was asked for on; none for his tap or words in Discord.
-- site_from:<job> = the device a request was typed on, "" when Cain's link couldn't say."""
+- site_from:<job> = the device a request was typed on, "" when Cain's link couldn't say.
+- site_press_job:<job> = where a job came from, written with the job (ledger.ORIGIN). None kept: no one's, never his words.
+  A job from before that was so gets one at the start, where its own rows say it is his (fill_origins)."""
 from __future__ import annotations
 
 import json
@@ -35,7 +37,7 @@ from datetime import datetime, timedelta
 from . import effects, handover, scrub, site_words
 from .cain_relay import LinkError, device_id
 from .discord_api import DiscordError, components
-from .ledger import LedgerError, iso
+from .ledger import ORIGIN, TYPED, LedgerError, iso
 
 log = logging.getLogger(__name__)
 
@@ -113,13 +115,17 @@ def _by(ledger, proposal: str, over=()) -> dict:
         return NOBODY if len(here) > 1 else _press(ledger, here.pop()) if here else {}
     if by is not None:
         return NOBODY
-    # No card of its own: a button elsewhere set it going (carry). With nothing kept at all, no button did: his words, or
-    # a rule he approved.
+    # No card of its own: where its job came from says it. Nothing kept is no one's, never his words.
     row = ledger.db.execute("SELECT job_id FROM proposals WHERE id=?", (proposal,)).fetchone()
     if row is None:
         return NOBODY
-    press = ledger.get_meta(f"site_press_job:{row[0]}")
-    if press and press.startswith("of:"):      # the App put an earlier change forward again (runner.recard)
+    press = ledger.origin(row[0])
+    if press is None:
+        log.warning("a job's origin is not kept: it counts as no device's")
+        return NOBODY
+    if press == TYPED:                         # words typed on his site: that device's, whether or not a card came between
+        return {"device": typed_on(ledger, row[0]), "label": None}
+    if press.startswith("of:"):      # the App put an earlier change forward again (runner.recard)
         return NOBODY if press[3:] in over else _by(ledger, press[3:], (*over, proposal))
     return _press(ledger, press)
 
@@ -158,7 +164,29 @@ def button(ledger, kind: str, target: str) -> str:
 
 def carry(ledger, job: str, kind: str, target: str, db) -> None:
     """This job writes on his tap on that button, with no card of its own: whose press it was goes along."""
-    ledger.set_meta(f"site_press_job:{job}", button(ledger, kind, target), db)
+    ledger.set_origin(job, button(ledger, kind, target), db)
+
+
+def typed_on(ledger, job: str) -> str:
+    """The device a request was typed on. Its own row goes first, also when that says it isn't known."""
+    own = ledger.get_meta(f"site_from:{job}")
+    return device_id(own if own is not None else ledger.get_meta(
+        f"site_from:{ledger.get_meta(f'job_parent:{job}') or job}"))
+
+
+def fill_origins(ledger) -> None:
+    """At each start: a job from before origins were kept (an update, or older records put back) is his own words when its
+    rows show it: a message of his whose handover was kept in full, not typed on his site, or a part of or a note to one,
+    and no button for it used from his site. Any other stays unknown, so nothing more is written for it without his tap."""
+    kept = "EXISTS(SELECT 1 FROM meta WHERE key=? || j.id)"
+    plain = (f"INSERT INTO meta(key, value) SELECT ? || j.id, '' FROM jobs j WHERE NOT {kept} AND NOT EXISTS(SELECT 1 FROM "
+             "meta WHERE key='job_flags:' || j.id AND value LIKE '%\"site\"%') AND NOT EXISTS(SELECT 1 FROM choices WHERE "
+             "target=j.id AND consumed_update_id>=? AND consumed_update_id<?) AND ")
+    site = (ORIGIN, ORIGIN, handover.SITE_ID_MIN, handover.SITE_ID_MAX)
+    with ledger.tx() as db:
+        db.execute(f"{plain} j.message_id>0 AND {kept}", (*site, "job_origin:"))
+        db.execute(plain + "j.message_id<0 AND j.kind IN ('message', 'message_part') AND EXISTS(SELECT 1 FROM meta p JOIN "
+                   "meta o ON o.key=? || p.value WHERE p.key='job_parent:' || j.id AND o.value='')", (*site, ORIGIN))
 
 
 def from_site(ledger, kind: str, target: str) -> bool:
@@ -361,10 +389,7 @@ class Guard:
         self.ledger.set_meta(f"site_from:{job}", device_id(device))
 
     def _from(self, job: str) -> str:
-        """The device it was typed on. Its own row goes first, also when that says it isn't known."""
-        own = self.ledger.get_meta(f"site_from:{job}")
-        return device_id(own if own is not None else self.ledger.get_meta(
-            f"site_from:{self.ledger.get_meta(f'job_parent:{job}') or job}"))
+        return typed_on(self.ledger, job)
 
     def believed(self) -> bool:
         """Once per start, before anything is taken or written for a device: each listed one's message is read in Discord.
