@@ -217,6 +217,10 @@ def why_device(ledger, device: str) -> str:
     return _why(ledger, {"device": device})
 
 
+def never(ledger, device: str) -> bool:
+    return _devices(ledger).never(device)
+
+
 def gone(ledger, proposal: str) -> str:
     """The same right before each write of one that began. A pause doesn't stop it there: it would be left half done."""
     return _why(ledger, _by(ledger, proposal), paused=False)

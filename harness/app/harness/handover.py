@@ -243,6 +243,7 @@ class Handover:
     intent: bool = False                 # /press: its execution intent is in the journal (seventeenth round)
     held: tuple = ()                     # the device it came from, whose message isn't read yet, and since when it waits here
     kept: str = ""                       # the row it waits under over a restart (Controller._keep)
+    words: str = ""                      # his message, for the screen before it waits (Controller._keep): never written down
     device: str = ""                     # the one device its words were typed on, or "" when that isn't known (_whose)
     again: bool = False                  # /press: taken before, and cut off or failed then (site_guard.Guard.press)
     # Cain 0.28.0 review round 2: a site press whose reply went before its outcome (202 after PRESS_WAIT_S) is "late";

@@ -114,6 +114,8 @@ PROVENANCE = {
     "repaired": "my first reading of your message needed tidying before it fit.",
     "not_newest": "it acts on an earlier message of yours, not your newest.",
     "split": "it's one of several changes in one message, each on its own card.",
+    "site_since": "you typed on your site after asking for this, so it waits for your tap on the exact change.",
+    "site_unsure": "I can't tell whether you typed something on your site since, so it waits for your tap on the exact change.",
     "correction": "you sent it while the change just before it was being made, so it's read as a correction of that change.",
 }
 
@@ -383,6 +385,7 @@ class Runner:
             seen = None
         from . import site_change
         site = site_change.typed_on_site(self.ledger, job["id"])
+        since = [PROVENANCE[f] for f in ("site_since", "site_unsure") if f in self._flags(job)]
         if site and run:
             # Typed on his site: the words prove nothing, so every change waits for his tap.
             decide, run = run + decide, []
@@ -428,7 +431,7 @@ class Runner:
             why = (match_why if match_why else held[0] if held else
                    "an event like it is already at that time, so it's your choice whether to add a second one."
                    if loose_labels else
-                   "you typed this on your site, so it waits for your tap on the exact change." if site else
+                   since[0] if since else "you typed this on your site, so it waits for your tap on the exact change." if site else
                    "this reaches past the day you named, and your message didn't say so in words like \u201cevery "
                    "week\u201d or \u201cfrom now on\u201d, so it's your choice.")
             self._offer(on, d, sub, dict(receipt, decide=True), [why], shown.lines if shown else None,

@@ -5,6 +5,7 @@ and ids are invented."""
 import json
 import sqlite3
 import urllib.request
+from datetime import timedelta
 
 import pytest
 
@@ -133,13 +134,14 @@ def test_a_database_error_on_what_was_kept_stops_no_turn_and_loses_nothing(g, mo
     assert not kept(g) and len(lunch_card(g)) == 1 and same.result["status"] == "already" and not missed(g)
 
 
-@pytest.mark.parametrize("tear", ["half", "other", "no device", "no time", "", "{}", "5"])
+@pytest.mark.parametrize("tear", ["half", "other", "other device", "no device", "no time", "older", "", "{}", "5"])
 def test_what_was_kept_and_doesnt_read_whole_isnt_done_and_he_hears_it_once(g, tear):  # noqa: F811
     hold = waits(g)
     [(key, raw)] = kept(g)
     row = json.loads(raw)
-    torn = {"half": raw[:len(raw) // 2], "other": raw.replace("Lunch", "Brunch"), "no device": json.dumps([*row[:4], "", row[5]]),
-            "no time": json.dumps([*row[:5], "soon"])}.get(tear, tear)
+    torn = {"half": raw[:len(raw) // 2], "other": raw.replace("Lunch", "Brunch"), "no device": json.dumps([*row[:4], "", *row[5:]]),
+            "no time": json.dumps([*row[:5], "soon", row[6]]), "older": raw.replace(row[5][:4], "2020"),
+            "other device": raw.replace(g.dev.id, g.other.id)}.get(tear, tear)
     g.m.ledger.db.execute("UPDATE meta SET value=? WHERE key=?", (torn, key))
     restart(g)
     hold.ends()
@@ -270,7 +272,7 @@ def test_an_answer_on_an_approved_device_is_done_on_his_tap_as_typed_there(g, wi
 
 
 @pytest.mark.parametrize("wider", [False, True])
-@pytest.mark.parametrize("who", ["removed", "paused", "never", "gone at the link", "one of two"])
+@pytest.mark.parametrize("who", ["removed", "paused", "gone at the link", "one of two"])
 def test_an_answer_on_a_device_that_may_not_stops_it(g, monkeypatch, who, wider):  # noqa: F811
     if who == "paused":
         pauses(g, monkeypatch)
@@ -284,7 +286,7 @@ def test_an_answer_on_a_device_that_may_not_stops_it(g, monkeypatch, who, wider)
     before = len(g.events())
     if who == "one of two":
         typed(g, g.other, "yes")
-    typed(g, {"never": g.other, "gone at the link": ""}.get(who, g.dev))
+    typed(g, "" if who == "gone at the link" else g.dev)
     if who == "one of two":
         typed(g, g.other, "thanks")
     out = answers(g, message, LUNCH, *(adds(1, 1) if wider else ()))
@@ -313,10 +315,14 @@ def test_two_approved_devices_make_it_nobodys_without_his_tap(g):  # noqa: F811
 def test_a_first_request_with_words_from_his_site_since_is_theirs_too(g):  # noqa: F811
     """No question before it: the same rule, for a request the App has not seen yet."""
     g.does(DENTIST)
+    g.lets_in(g.other)
+    g.does(*adds(1, 1), dev=g.other)
+    g.removes(g.other)
     message = g.m.he_says("lunch at noon")
+    had = len(jobs(g))
     typed(g, g.other)
     assert answers(g, message)["status"] == "refused"
-    assert len(jobs(g)) == 1
+    assert len(jobs(g)) == had
     g.froms.clear()
     typed(g, g.dev)
     answers(g, message)
@@ -350,6 +356,111 @@ def test_an_answer_on_a_device_not_read_yet_waits_over_a_restart(g, removed, gon
     assert any("that was on a device that may not" in s for s in g.m.seen()) == removed
 
 
+UNSURE = "I can't tell whether you typed something on your site since"
+
+
+@pytest.mark.parametrize("asked_first", [False, True])
+@pytest.mark.parametrize("who", ["never", "asked about", "never, and a good one", "no answer"])
+def test_with_the_option_off_nothing_changes_for_what_he_asks_in_discord(g, who, asked_first):  # noqa: F811
+    """Whatever was typed on his site since: done at once, with no card, and Cain's link isn't even asked."""
+    message, job = asked(g) if asked_first else (g.m.he_says("lunch at noon"), None)
+    g.m.cc.from_site = lambda: False
+    typed_since(g, who)
+    g.m.link.typed_after = lambda m: pytest.fail("asked")
+    answers(g, message)
+    assert g.events("Lunch") and not lunch_card(g)
+    job = job or jobs(g)[-1]
+    assert g.m.ledger.origin(job) == "" and "site" not in str(g.m.ledger.get_meta(f"job_flags:{job}"))
+
+
+def typed_since(g, who):  # noqa: F811
+    if who == "asked about":
+        g.m.ledger.set_meta(f"site_device:{g.other.id}", json.dumps({"state": "asked", "ask": "5"}))
+    if who.endswith("a good one"):
+        typed(g, g.dev, "hello")
+    typed(g, g.other, "what is for dinner")
+    if who == "no answer":
+        g.m.link.typed_after = no_answer
+
+
+@pytest.mark.parametrize("asked_first", [False, True])
+@pytest.mark.parametrize("who", ["never", "asked about", "never, and a good one"])
+def test_words_on_a_device_he_never_let_in_make_it_a_card_and_refuse_nothing(g, who, asked_first):  # noqa: F811
+    """With the option on. It is nobody's until his tap in Discord, and the card says why it waits."""
+    g.does(DENTIST)
+    message, job = asked(g) if asked_first else (g.m.he_says("lunch at noon"), None)
+    typed_since(g, who)
+    answers(g, message)
+    assert not g.events("Lunch") and "you typed on your site after asking for this" in str(lunch_card(g))
+    assert g.m.ledger.get_meta(f"site_from:{job or jobs(g)[-1]}") == ""
+    assert g.taps()["status"] == "sending"
+    g.turn(5)
+    assert len(g.events("Lunch")) == 1
+
+
+@pytest.mark.parametrize("row, never", [
+    (None, True), ({"state": "asked", "ask": "5"}, True), ({"state": "asked", "quiet": "x"}, False), ({"state": "removed"}, False),
+    ({"state": "off"}, False), ({"state": "listed"}, False), ("{", False), ("known", False), ("mark", False)])
+def test_only_a_device_he_never_let_in_counts_as_never_let_in(g, row, never):  # noqa: F811
+    """One whose thumbs up he took off, one he removed here or there, and a row that can't be read are not that."""
+    L, d = g.m.ledger, g.other.id
+    if row in ("known", "mark"):
+        L.set_meta({"known": f"site_known:{d}", "mark": f"site_device_off:{d}"}[row], "x")
+    elif row is not None:
+        L.set_meta(f"site_device:{d}", row if isinstance(row, str) else json.dumps(row))
+    assert site_guard.never(L, d) is never and not site_guard.never(L, "")
+
+
+@pytest.mark.parametrize("error", [LedgerBusy("x"), sqlite3.OperationalError("x"), ValueError("x")])
+def test_a_request_that_was_saved_is_never_called_not_taken(g, monkeypatch, error):  # noqa: F811
+    """The save after it, which only ends the wait, fails once."""
+    hold, c, ends, said_to_cain = waits(g), g.m.c, [], []
+    real, finish = c._settled, Handover.finish
+
+    def fails_once(key, said=""):
+        ends.append(said)
+        if len(ends) == 1:
+            raise error
+        return real(key, said)
+    monkeypatch.setattr(c, "_settled", fails_once)
+    monkeypatch.setattr(Handover, "finish", lambda h, status, *a, **kw: (said_to_cain.append(status), finish(h, status, *a, **kw))[1])
+    hold.ends()
+    turns(g)
+    assert ends == ["", ""] and not c._ended and not kept(g) and not missed(g) and len(lunch_card(g)) == 1
+    assert len(jobs(g)) == 2 and "error" not in said_to_cain
+    assert g.taps()["status"] == "sending"
+    g.turn(5)
+    assert len(g.events("Lunch")) == 1
+
+
+def test_what_looks_like_work_is_never_written_down_to_wait(g, monkeypatch):  # noqa: F811
+    g.does(DENTIST)
+    holds(g, g.dev)
+    monkeypatch.setattr(Controller, "_screen_text", lambda self, text: "work content (marker)" if "secretplan" in text else None)
+    assert "wasn't kept" in g.types("add secretplan lunch 12 to 1 today", LUNCH)["said"] and not kept(g)
+    message = g.m.he_says("secretplan lunch")
+    typed(g, g.dev)
+    assert "wasn't kept" in g.m.handover(paired=OWNER, message=message, change={"changes": [LUNCH]})["said"] and not kept(g)
+
+
+@pytest.mark.parametrize("stops", [False, True])
+def test_what_waits_ends_after_seven_days_and_he_hears_it_once(g, stops):  # noqa: F811
+    hold, L = waits(g), g.m.ledger
+    [(key, raw)] = kept(g)
+    now = L.now()
+    g.m.c.KEPT_FOR = now - now                                   # as if the seven days were over
+    if stops:
+        row = json.loads(raw)
+        row[5] = (now - timedelta(days=7, minutes=1)).isoformat()
+        L.set_meta(key, json.dumps([*row[:6], Controller._sum(row[:6])]))
+        restart(g)
+    turns(g)
+    hold.ends()
+    turns(g)
+    assert [s for s in g.m.seen() if s == Controller.HELD_LONG] == [Controller.HELD_LONG] and not missed(g)
+    assert not kept(g) and not lunch_card(g) and not g.events("Lunch")
+
+
 def no_answer(message):
     raise LinkError(404, "not found")
 
@@ -360,6 +471,7 @@ def test_when_the_link_cant_say_it_comes_on_a_card_only_if_something_stands_betw
     posts(g, "Which event?", BOT)
     answers(g, message)
     assert not g.events() and lunch_card(g)
+    assert UNSURE in str(lunch_card(g)) and "you typed this" not in str(lunch_card(g))
     answers(g, posts(g, "the dentist at 3"), DENTIST)
     assert len(lunch_card(g)) == 1
 
@@ -384,6 +496,9 @@ def test_a_note_is_his_own_words_again_or_those_of_the_device_he_typed_on(g, ope
 
 def test_a_request_open_at_the_update_is_judged_by_the_same_rule(g):  # noqa: F811
     g.does(DENTIST)
+    g.lets_in(g.other)
+    g.does(*adds(1, 1), dev=g.other)
+    g.removes(g.other)
     message, job = asked(g)
     g.m.ledger.db.execute("DELETE FROM meta WHERE key LIKE 'site_press_job:%'")
     restart(g)

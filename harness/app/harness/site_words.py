@@ -166,6 +166,16 @@ class Devices:
     def is_removed(self, device: str) -> bool:
         return self._row(device).get("state") == "removed"
 
+    def never(self, device: str) -> bool:
+        """He never let it change his calendar, and nobody removed it: no row, one he was only asked about, or a thumbs up that
+        doesn't count for changes. Anything that can't be read is not that."""
+        raw, row = self.ledger.get_meta(f"site_device:{device}"), self._row(device)
+        if not device or self.is_off(device):
+            return False
+        return raw is None and self.ledger.get_meta(f"site_known:{device}") is None \
+            or row.get("state") == "asked" and "quiet" not in row \
+            or self._held(device) and not self._held(device, changes=True)
+
     def drop(self, device: str, **over) -> None:
         now = self.ledger.now().isoformat()
         self._move(device, "site_device_dropped", lambda row: {"quiet": now, **row, "state": "asked", "at": now, **over})
