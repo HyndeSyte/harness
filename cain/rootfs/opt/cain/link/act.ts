@@ -4,8 +4,8 @@
 //
 // What must always be true:
 // - Each tap has one file, acts/<its nonce>.json, from its first moment to its end, and nothing of it is kept anywhere else.
-//   It is written whole before the queue moves past the tap. What can't be written stays in the queue: however long while
-//   home can write nothing, an hour when it is that one alone. Then it lets the rest past, and his page sends it again.
+//   It is written whole before the queue moves past the tap. One that can't be waits: in the queue while home can write
+//   nothing, and apart when it is that one alone, with only what depends on it behind it (site.ts takeTap).
 // - A copy of a tap gets the end it has, or is waited for, whatever the clock says by then.
 // - Its end is written in that file with who has still to hear it: his site, by each message it came in (due), and Cain
 //   (tell). A mark goes only once the site has taken that very word, or Cain has his line. Uploads are made from the files.
@@ -112,14 +112,6 @@ export class SiteActs {
   }
 
   // -- taking in (site.ts takeTap) ---------------------------------------------
-  has(nonce: string): boolean { return this.there(this.path(nonce)); }
-  // Throws while home can't keep any tap: a small file is written here, read back, and gone again.
-  writable(): void {
-    const at = this.path("try", "txt"), text = "x".repeat(4096);
-    writeSynced(at, text, this.sync);
-    if (readFileSync(at, "utf8") !== text) throw new Error("what home writes doesn't read back");
-    unlinkSync(at);
-  }
   // The key that signed the tap home has under this nonce; undefined for none.
   signer(nonce: string): string | undefined { return this.load(nonce)?.by; }
   // A copy of a tap that is here, in message m: it gets the end that tap has, or is waited for. False: there is none, or its
