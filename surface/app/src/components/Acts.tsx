@@ -299,6 +299,9 @@ export function TapBar() {
   const lines = [...fails.filter((f) => f !== own).map(said), says].filter((s) => s || !fails.length), end = lines.length - 1;
   const back = line ?? (own && own.kind !== "tap" && (own.kind !== "missed" || last?.state === "waiting") ? last : null);
   const more = acts.all.filter((r) => r !== line && isUnseen(r, acts.now) && (lock === "open" || !acts.shut(r.thing) || acts.went(r))).length + failed.length - fails.length, count = `${more}${more < UNSEEN_MAX - 1 ? "" : "+"} more to see`;
+  const undo = back && !acts.short(back) ? undoOf(acts, back, name, "tap-bar-undo") : null, shut = !!back && acts.short(back) && acts.on && canUndo(back, acts.all, acts.now);
+  // The way to the list takes room from the words, so it stands here only where the list says more than they do: others he hasn't seen, or, with no Undo here, why not, or the way to open it.
+  const way = more || (!undo && (line ? dark || (shut && here) || line.state === "refused" : fails.some((f) => f.kind !== "tap")));
   return (
     <View style={lines[0] ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }, fails.length > 2 ? styles.many : null] : null} testID={lines[0] ? "tap-bar" : undefined}>
       {lines.map((s, i) => (
@@ -306,8 +309,9 @@ export function TapBar() {
           {s}
         </Told>
       ))}
-      {!back ? null : !acts.short(back) ? undoOf(acts, back, name, "tap-bar-undo") : !here && acts.on && canUndo(back, acts.all, acts.now) ? <Say as="quiet" testID="tap-bar-no-undo">{NO_UNDO}</Say> : null}
-      {line || fails.some((f) => more || f.kind !== "tap") ? <Button name={more ? count : "Last taps"} label={`Your last taps${more ? `, ${count}` : ""}`} onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
+      {undo}
+      {shut && !here ? <Say as="quiet" testID="tap-bar-no-undo">{NO_UNDO}</Say> : null}
+      {lines[0] && way ? <Button name={more ? count : "Last taps"} label={`Your last taps${more ? `, ${count}` : ""}`} onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
     </View>
   );
 }

@@ -649,7 +649,7 @@ describe("on the pages", () => {
     };
     expect([fail.length, said("/load"), said("/taps")]).toEqual([5, [2, "3 more to see"], [5, undefined]]);
   });
-  test("a press that wasn't taken leaves the Undo of a tap that still waits, and the way to the list", () => {
+  test("a press that wasn't taken leaves the Undo of a tap that still waits, and with no Undo the way to the list", () => {
     const at = (r: Kept, k: string) => {
       render(wrap(null, { ...acts(r), fail: [{ kind: "missed", thing: { k } }] }));
       const all = ["tap-bar-undo", "tap-bar-all"].map((id) => !!screen.queryByTestId(id));
@@ -657,7 +657,7 @@ describe("on the pages", () => {
       return all;
     };
     const waits = rec(farm), done = rec(farm, { state: "applied", heard: Date.now(), done: "x" });
-    expect([at(waits, farm.k), at(waits, "z".repeat(22)), at(done, farm.k)]).toEqual([[true, true], [true, true], [false, true]]);
+    expect([at(waits, farm.k), at(waits, "z".repeat(22)), at(done, farm.k)]).toEqual([[true, false], [true, false], [false, true]]);
   });
   test("a press that failed is never said as if of the last tap on another thing: each has its own line, by its own name, and that tap its Undo", async () => {
     const shed = life.things.find((t) => t.shows === "all" && t.a !== "health" && t.k !== farm.k)!, held = life.things.find((t) => t.shows !== "all" && t.shows !== "name" && t.a !== "health")!;
@@ -718,6 +718,21 @@ describe("on the pages", () => {
       return says;
     };
     expect([more(1), more(3), more(3, { a: "health" }), more(50)]).toEqual(["Last taps", "2 more to see", "Last taps", "49+ more to see"]);
+  });
+  test("the words in the bar have its width: the way to the list stands there only where the list says more than they do", () => {
+    const at = Date.now(), ok = { state: "applied" as const, heard: at, done: "x" }, shed = { ...farm, k: "z".repeat(22), t: "Shed" }, off = rec(shed, { state: "refused", why: "It changed since" });
+    const bar = (over: Partial<Acts>, ...all: Kept[]) => {
+      mockPath = "/load";
+      render(wrap(null, { ...acts(...all), ...over }));
+      const has = ["tap-bar-undo", "tap-bar-all"].map((id) => screen.queryByTestId(id)?.textContent);
+      cleanup();
+      return has;
+    };
+    expect(bar({}, rec(farm))).toEqual(["Undo", undefined]); // an Undo and nothing more
+    expect(bar({}, rec(farm), off)).toEqual(["Undo", "1 more to see"]);
+    expect(bar({}, rec(farm, { state: "refused", why: "It changed since" }))).toEqual([undefined, "Last taps"]); // it failed
+    expect(bar({ short: () => true }, rec(farm))).toEqual([undefined, "Last taps"]); // locked: the list has the way to open it
+    expect(bar({}, rec(farm, { ...ok, on: { act: "undo", undoes: "x" } }))).toEqual([undefined, undefined]); // undone: it is as said
   });
   test("of things whose steps were left out, every button on every page is one home would take", async () => {
     await open();
@@ -843,7 +858,7 @@ describe("on the pages", () => {
     expect(bar("/load").slice(1)).toEqual(["1 more to see", 0]);
     expect([bar("/taps"), bar("/load", at + 3 * 60_000)]).toEqual([told, told]);
     // Never whole here: nothing says it is there.
-    expect([bar("/load", at, { ...no, thing: { ...gate, shows: undefined } })[1], bar("/taps", at, { ...no, thing: { ...gate, shows: undefined } })[0]]).toEqual(["Last taps", ""]);
+    expect([bar("/load", at, { ...no, thing: { ...gate, shows: undefined } })[1], bar("/taps", at, { ...no, thing: { ...gate, shows: undefined } })[0]]).toEqual([undefined, ""]);
     jest.useRealTimers();
   });
   test("a step home would turn down says why in his words, from the thing as it is now", () => {

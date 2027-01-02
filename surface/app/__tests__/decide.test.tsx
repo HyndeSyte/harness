@@ -71,7 +71,10 @@ test("what is Cain's to prepare is still his to choose, with what Cain is findin
 });
 test("whose move it is comes from the step it is at, and from what he just answered", () => {
   const t = { ...of("Winter hay"), who: "me" as const }, steps = [{ t: "Ask the sellers", s: "now" as const, who: "cain" as const }];
-  expect([t, { ...t, steps }, { ...t, told: true as const }].map((x) => whoseLine(x))).toEqual([null, ...Array(2).fill("The choice is yours. Cain is getting it ready.")]);
+  expect([t, { ...t, steps }, { ...t, told: true as const }].map((x) => whoseLine(x))).toEqual([null, "The choice is yours. Cain is getting it ready.", null]);
+  // None of these: the head says that Cain has been told, and nothing under it says whose move it is again.
+  show({ ...t, who: "cain", told: true });
+  expect([screen.getByTestId("finding-sub").textContent, screen.queryByTestId("whose")]).toEqual([expect.stringContaining("Cain has been told."), null]);
 });
 test("each option is a button, then none of these and another day, in the words on the page", () => {
   const did = jest.fn(async () => "kept" as const);
