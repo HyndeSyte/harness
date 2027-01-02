@@ -109,6 +109,7 @@ const SITE_RESTART_WHY = "Cain is restarting, so nothing was done: answer again 
 export const STOP = "k:stop";
 export const RESUME = "k:resume";
 export const EXPIRED_TAP = "This card expired; nothing was done.";
+export const ANSWERED_TAP = "You already answered this card.";
 // His tap on the review cap's decision card that couldn't be kept (0.16.0, round 2): to him alone, the card stays up.
 export const DECISION_UNSAVED = "Your answer couldn't be saved, so nothing was decided yet. The card is still up: tap your answer again.";
 // His grant tap that couldn't be kept (0.18.0): to him alone, the card stays up.
@@ -260,6 +261,11 @@ export interface SiteVerdict { state: "applied" | "refused" | "expired"; why: st
 export const SITE_HOLD_MS = 30_000;
 export const SITE_SHIP_LINE = "You tapped Ship on your site: it lands in 30 seconds unless you tap Stop.";
 const SITE_SHOW_TRIES = 3;                // a site Ship's card edit and its line to him, each tried this often before it is refused
+// The answers from his site the record has as pressed, and how each went where it has that too. On a card of the link's own
+// that it is answered is how: it went in, a Ship once it was shown and told to him (siteShipShown).
+export type Pressed = { nonce: string; at: number; said?: Pick<SiteVerdict, "state" | "why"> };
+export const sitePressed = (s: State): Pressed[] => [...Object.values(s.sitePresses ?? {}),
+  ...Object.values(s.messages).flatMap((m) => !m.sitePress ? [] : [m.shipping?.site && !m.shipping.told ? m.sitePress : { ...m.sitePress, said: { state: "applied" as const, why: null } }])];
 export const siteLine = (label: string) => `Answered on your site: ${label}`;
 export const ENROLL_PREFIX = "k:site:";
 export const ENROLL_LIFE_MS = 30 * 60_000;
@@ -524,6 +530,7 @@ export interface Shown {
     site?: boolean; hold?: number;    // 0.28.0: tapped on his site, and it doesn't land before `hold` (a Stop meanwhile voids it)
     told?: boolean };                 // review round 2: a site Ship's own line to him went out (a new DM line, so it notifies);
                                       // a site Ship lands only once its card's edit (edited) and that line both went
+  sitePress?: { nonce: string; at: number };   // the answer from his site it took, in one save with that it is answered (sitePressed)
   toggle?: string;                   // the link's own Stop notice: the button it carries (STOP or RESUME)
   values?: string[];                 // an ask: the values it quoted ("..."), as the link posted it, for owner reuse (0.12.0, askValues)
   rotation?: { id: string };        // the link's card for the keeper's old Healthchecks key (Keeper 0.1.9, rotation.ts)
@@ -999,7 +1006,7 @@ export interface Deps {
   // the HTTP status and body; null when it didn't answer). Absent: such an answer is refused, never pressed blind.
   press?: (body: unknown) => Promise<{ status: number; body: any } | null>;
   // 0.28.0: his Add it or No on the card asking whether a device may answer from his site (site.ts enrollAnswer).
-  siteEnroll?: (id: string, yes: boolean, card: string) => { ok: boolean; label?: string; why?: string };
+  siteEnroll?: (id: string, yes: boolean, nonce: string | undefined, msg: string) => { ok: boolean; label?: string; why?: string; say?: string };
   // Review round 4: his Remove it on the card asking whether to remove a device (site.ts forgetAnswer).
   siteForget?: (id: string) => { ok: boolean; label?: string; why?: string };
   siteHoldMs?: number;                                             // a Ship from his site waits this long before it lands (tests)
@@ -2315,7 +2322,7 @@ export class Link {
   // the feed is waiting on now (root's pending file, read by enableFeed). Anything else is a dead tap: nothing written.
   private async feedTap(it: any, msgId: string): Promise<string> {
     const rec = this.d.load().messages[msgId];
-    if (!rec?.feedDry || rec.outcome) return this.deadTap(it, msgId, rec?.why ?? "answered", rec?.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : EXPIRED_TAP);
+    if (!rec?.feedDry || rec.outcome) return this.deadTap(it, msgId, rec?.why ?? "answered", rec?.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : undefined);
     const id = rec.feedDry.id;
     let who = "";
     try { who = await this.who(it); } catch { who = "check failed"; }
@@ -3742,11 +3749,9 @@ export class Link {
     // Component taps only ever come for the app's own messages, so one the link doesn't
     // know is an old card of ours: take its buttons off.
     if (!rec) return this.deadTap(it, msgId, "not a card the link knows");
-    // A set-up card past its time still goes to its own handler: the device may be on the list, put there by a tap whose
-    // line couldn't be saved, and the site, which adds nothing late, says which.
-    const late = (why?: string) => why === "expired" && !!rec.enroll;
-    if (rec.outcome && !late(rec.outcome)) return this.deadTap(it, msgId, rec.why ?? rec.outcome, rec.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : EXPIRED_TAP);
-    if (digest(it.message.content ?? "", it.message.components) !== rec.digest) {
+    // A set-up's card that is over goes to its own handler: the list of his devices says how it went.
+    if (rec.outcome && !rec.enroll) return this.deadTap(it, msgId, rec.why ?? rec.outcome, rec.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : undefined);
+    if (!rec.outcome && digest(it.message.content ?? "", it.message.components) !== rec.digest) {
       await this.answer(it, ACK);
       this.log("tap refused: card was changed after it was posted");
       return "refused: card was changed after it was posted";
@@ -3767,7 +3772,7 @@ export class Link {
     if (rec.retry && cid === `${RETRY_PREFIX}${rec.retry.attempt}`) return this.underKey(`retry:${rec.retry.attempt}`, () => this.retryTap(it, msgId));
     if (cid !== RESUME) {
       const why = this.deadReason(rec, now);
-      if (why && !late(why)) {
+      if (why && !rec.enroll) {
         rec.outcome = why === "answered" ? "answered" : "expired"; rec.why = why;
         this.d.save(s);
         return this.deadTap(it, msgId, why);
@@ -4269,8 +4274,8 @@ export class Link {
   }
 
   // A tap on a card that stopped mattering: the card shows what happened, loses its
-  // buttons in place, and he's told, to him alone, that nothing was done.
-  private async deadTap(it: any, msgId: string, why: string, say: string = EXPIRED_TAP): Promise<string> {
+  // buttons in place, and he's told, to him alone, that nothing was done, or that he answered it already.
+  private async deadTap(it: any, msgId: string, why: string, say?: string): Promise<string> {
     const rec = this.d.load().messages[msgId];
     const line = outcomeLine(rec);
     const content = String(it.message?.content ?? "");
@@ -4285,7 +4290,7 @@ export class Link {
     if (ok) { r.digest = digest(shown, []); r.off = this.d.now(); }
     if (!r.labels) r.labels = labelsOf(it.message?.components);
     this.d.save(s);
-    await this.ephemeral(it, say);
+    await this.ephemeral(it, say ?? (r.outcome === "answered" ? ANSWERED_TAP : EXPIRED_TAP));
     this.log(`tap on a card that stopped mattering (${why}): answered in place`);
     return `dead: ${why}`;
   }
@@ -4412,13 +4417,12 @@ export class Link {
     }
     const content = withLine(words, shown);
     m.digest = digest(content, []);
+    if (site) m.sitePress = { nonce: it.site.nonce, at: this.d.now() };
     this.d.save(s);
-    if (site) it.site.began = true;
     // Cain hears it the moment it's saved as answered: if the link stopped now, a tap
     // can't be marked answered and never reach him. A landing tells him when it settles
     // (the sweep settles one the link was cut off from).
     if (!landing) this.d.relay(this.tapLine(m, label, msgId, site) + extra + heldNote);
-    if (site && !landing) it.site.went = true;
     if (landing && site) return this.siteShipShown(it, msgId, before, content);
     const ok = await this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } });
     if (ok) {
@@ -4757,6 +4761,7 @@ export class Link {
       if (c.strong && !a.strong) return { state: "refused", why: "that answer needs Face ID or Windows Hello", open: true };
       const st = this.stopped();
       if (st.at !== null && st.at > at) return { state: "refused", why: "you tapped Stop or Turn back on after you sent it", open: true };
+      if (offer.kind === "ship" && c.label === "Ship" && (st.stopped || !this.d.land)) return { state: "refused", why: "nothing can ship right now", open: true };
       // The card as Discord has it now: its words, buttons and custom ids.
       let msg: any;
       try { msg = await this.rest("GET", `/channels/${ident.dm}/messages/${a.card}`); }
@@ -4777,15 +4782,16 @@ export class Link {
       const r = await this.tapLocked(it, cid, a.card);
       return this.siteVerdict(r, it.site.said, a.card);
     });
-    // Once the press began (it.site.began) a throw is never a refusal: it went in where that is known (it.site.went), and
-    // else it can't be told yet (pending), and the App's later word, or none, settles it (site.ts leftovers).
+    // After a throw the record alone says how it went, for a save that failed half way can have kept the press all the same:
+    // not in it, it wasn't pressed. In it without an end, or not to be read, it can't be told yet (pending; site.ts leftovers).
     let out: SiteVerdict;
     try { out = await go(); }
     catch (e) {
-      // A save that failed half way can have kept the press all the same: what the record reads back as decides.
-      if (!it.site.began && this.d.load().messages[a.card]?.outcome !== "answered") throw e;
+      let p: Pressed | null | undefined;
+      try { p = sitePressed(this.d.load()).find((x) => x.nonce === a.nonce) ?? null; } catch { /* it can't be read */ }
+      if (p === null) throw e;
       this.log(`an answer from his site hit an error after it was pressed: ${reason(e)}`);
-      out = it.site.went ? { state: "applied", why: null } : { state: "refused", why: null, pending: true };
+      out = p?.said ?? { state: "refused", why: null, pending: true };
     }
     try {
       await this.afterTap(it);
@@ -4836,13 +4842,12 @@ export class Link {
       this.d.save(s);
     };
     mark();
-    it.site.began = true;
     // What the specialist said stands, whether or not the mark can be taken off: it runs out by itself.
     const settle = (said: Pick<SiteVerdict, "state" | "why">) => { try { mark(said); } catch (e) { this.log(`couldn't note that an answer from his site is settled: ${reason(e)}`); } };
     let r: { status: number; body: any } | null = null;
     try { r = await this.d.press({ id, token: "", app: "site", custom_id: cid, message_id: card }); }
     catch { r = null; }
-    if (r && r.status === 200 && r.body?.status === "ok" && r.body?.press === "ok") { it.site.went = it.site.card = true; settle({ state: "applied", why: null }); return "to specialist"; }
+    if (r && r.status === 200 && r.body?.status === "ok" && r.body?.press === "ok") { it.site.card = true; settle({ state: "applied", why: null }); return "to specialist"; }
     // Definite: its reply carries the press's own result (refused, with what the card would have said), or a refusal
     // it made before taking the press at all (400: not a site press; 403: not signed by the link).
     // A tap whose outcome the specialist itself can't tell (outcome "unknown": cut off after it began) is not one.
@@ -4896,14 +4901,14 @@ export class Link {
   // Review round 2: it says in plain words to tap Add it only if his site shows this same code (his site reads the
   // waiting device's id and code from the signed snapshot, site.json pending). `since`: a try begun then may have put it up,
   // so his DM is looked in first (findPost), and it is posted only where it surely isn't there: one set-up, one card.
-  async enrollCard(e: { id: string; label: string; code: string; nonce?: string; since?: number }): Promise<string> {
+  async enrollCard(e: { id: string; label: string; code: string; nonce?: string; expires: number; since?: number }): Promise<string> {
     const text = `Add ${e.label} so you can answer from your site? Tap Add it only if your site shows code ${e.code}.`;
     const msg = (e.since === undefined ? null : await this.findPost(e.since, (_m, _id, t) => t === text))
       ?? await this.post(text, rows([[["Add it", `${ENROLL_PREFIX}add:${e.id}`], ["No", `${ENROLL_PREFIX}no:${e.id}`]]], `${ENROLL_PREFIX}add:`),
         { nonce: stableNonce("enroll", e.id, e.code, e.nonce ?? "") });
     const s = this.d.load();
     this.remember(s, msg, { kind: "notice", item: "none", question: `enroll:${e.id}`, posted: this.d.now(),
-      expires: this.d.now() + ENROLL_LIFE_MS, buttons: true, labels: ["Add it", "No"], enroll: { id: e.id, nonce: e.nonce } });
+      expires: e.expires, buttons: true, labels: ["Add it", "No"], enroll: { id: e.id, nonce: e.nonce } });
     this.d.save(s);
     this.log("a card asking to add a device for his site went to him");
     return String(msg.id);
@@ -4915,19 +4920,19 @@ export class Link {
     const id = rec?.enroll?.id ?? "";
     const yes = cid === `${ENROLL_PREFIX}add:${id}`;
     if (it?.site || !rec || (!yes && cid !== `${ENROLL_PREFIX}no:${id}`)) { await this.answer(it, ACK); return "refused: not this card's button"; }
-    let r: { ok: boolean; label?: string; why?: string };
-    try { r = this.d.siteEnroll ? this.d.siteEnroll(id, yes, rec.enroll?.nonce ?? msgId) : { ok: false, why: "home can't keep devices right now" }; }
+    let r: ReturnType<NonNullable<Deps["siteEnroll"]>>;
+    try { r = this.d.siteEnroll ? this.d.siteEnroll(id, yes, rec.enroll?.nonce, msgId) : { ok: false, why: "home can't keep devices right now" }; }
     catch (e) {                                      // nothing was decided, so the card stays up while the set-up waits
       this.log(`couldn't keep his answer on a device for his site: ${reason(e)}`);
       await this.answer(it, ACK);
       await this.ephemeral(it, DECISION_UNSAVED);
       return "unsaved";
     }
-    const line = !r.ok ? `Not added: ${r.why ?? "it is no longer waiting"}.` : r.label ? `Added: ${r.label} can answer from your site.` : "Not added.";
+    const line = r.say ?? (!r.ok ? `Not added: ${r.why ?? "it is no longer waiting"}.` : r.label ? `Added: ${r.label} can answer from your site.` : "Not added.");
     const content = withLine(String(it.message?.content ?? ""), line);
     const s2 = this.d.load();
     const m = s2.messages[msgId];
-    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = r.label ? "Add it" : "No"; m.digest = digest(content, []); }
+    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = r.label ? "Add it" : r.ok ? "No" : m.label; m.digest = digest(content, []); }
     this.d.save(s2);
     const ok = await this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } });
     const s3 = this.d.load();
