@@ -770,19 +770,20 @@ class Runner:
             return
         except _CardTooLong:
             pass
-        if job is None:
-            with self.ledger.tx() as db:
-                job = kw["made"](db)
         from .calendar_change import ask_groups
         groups = ask_groups(params["changes"], self.config.timezone) if may_split is not None else []
         if len(groups) > 1:
             log.info("job %s: its card is over Discord's limit, so each change comes on its own card", job["id"])
             self._split(job, d, params, receipt, kw.get("head", ()), replaced=may_split, groups=groups)
             return
+        with self.ledger.tx() as db:            # with `made`: the request, its end and the words for it are one save
+            job = job if job is not None else kw["made"](db)
+            if job is None:
+                return
+            self.calendar_change.refuse_in_words(
+                job, receipt, "the card for this is longer than Discord shows in one message, and I never post a cut "
+                              "card with an Approve. Fewer dates or changes in a message will do it", db)
         log.info("job %s: its card is over Discord's limit, so it's refused", job["id"])
-        self.calendar_change.refuse_in_words(
-            job, receipt, "the card for this is longer than Discord shows in one message, and I never post a cut "
-                          "card with an Approve. Fewer dates or changes in a message will do it")
 
     def _offer_card(self, job, d, params, receipt, warnings, lines, *, seen=None, head=(),
                     replaced: bool | None = None, keep_versions: bool = True, new_family: bool = False,

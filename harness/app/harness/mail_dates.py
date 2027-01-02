@@ -1882,7 +1882,9 @@ class MailDates:
             if ours and self._landed(e, row, day, old):
                 self._moved(row, day, old)
                 return True
-            if state != "ok" or e.get("etag") != asked["etag"]:      # gone, or changed by him: it stays his
+            if state == "ok" and self._own_since(e, old, asked["etag"]):
+                asked["stale"] = e["etag"]
+            elif state != "ok" or e.get("etag") != asked["etag"]:      # gone, or changed by him: it stays his
                 want, old = self._move_fields(row, day, old), None
                 said = f"{named} changed on your calendar since the card, so I left it as it is now."
                 if ours and e.get("summary") == want["summary"] and google_cal.same_span(e, want):
@@ -1901,9 +1903,19 @@ class MailDates:
         kind = self._write_move(address, row, day, old, asked["etag"], mark) if old is not None else "changed"
         if kind == "unknown" or kind == "changed" and old is not None and asked.get("tried"):
             return None                        # changed: maybe by the first sending, so it's read again
-        if kind == "changed" and old is not None and self._own_since(address, old, asked["etag"]) is not False:
-            self.ledger.set_meta(f"{MOVE_ASKED}{row['key']}", json.dumps(asked))       # refused, so nothing of it landed
-            return None                        # the App's own change, or Google can't say: looked at again
+        if kind == "changed" and old is not None and old["busy"] != HIS:      # HIS: read already, and his
+            state, e = self.google.look(address, old["event_id"])
+            now, own = self.ledger.now(), state == "ok" and self._own_since(e, old, asked["etag"])
+            if own:
+                asked["stale"] = e["etag"]     # the App's own change: the next turn asks him again
+            elif state == "unknown":
+                since = datetime.fromisoformat(asked.setdefault("unsure", iso(now)))
+                if now - since >= CHECK_WAIT and old["day"] < now.astimezone(ZoneInfo(self.tz)).date().isoformat():
+                    said = (f"Nothing moved for {named}: the day it was on has passed and I couldn't confirm the "
+                            "event's latest version.")
+            if own or state == "unknown" and not said:
+                self.ledger.set_meta(f"{MOVE_ASKED}{row['key']}", json.dumps(asked))   # refused, so nothing of it landed
+                return None                    # Google can't say: looked at again
         if kind != "ok":
             with self.ledger.tx() as db:
                 db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (row["key"],))
@@ -1913,15 +1925,14 @@ class MailDates:
                         said or f"Nothing moved for {named}: the event changed since the card, so I left it as it is."))
         return True
 
-    def _own_since(self, address: str, old, etag: str) -> bool | None:
-        """Whether the App's own change is what followed that version, its answer lost: _real_appointments reads it first.
-        Read already and found his, or its day is over and it isn't read any more: no. None: Google can't say."""
-        if old["busy"] == HIS or old["day"] < self.ledger.now().astimezone(ZoneInfo(self.tz)).date().isoformat():
-            return False
-        state, e = self.google.look(address, old["event_id"])
-        if state == "unknown":
-            return None
-        return (((e or {}).get("extendedProperties") or {}).get("private") or {}).get(REAL_MARK) == etag
+    def _own_since(self, e: dict, old, etag: str) -> bool:
+        """Whether the App's own change is all that followed that version of the note, its answer lost. Read here too, not
+        only by _real_appointments: that one reads no day that has passed."""
+        day = date.fromisoformat(old["day"])
+        return e.get("status") != "cancelled" and google_cal.note_as_written(
+            e, title(Found(old["what"], day, old["kind"])), day, self._start_at(old, day),
+            place=self._place_for(old) or old["shown"], busy=True) and (
+                (e.get("extendedProperties") or {}).get("private") or {}).get(REAL_MARK) == etag
 
     def _landed(self, e: dict, row, day: date, old) -> bool:
         """Whether that move is all that happened to the note: what it writes, and the rest as it was written before."""

@@ -19,7 +19,7 @@ import itertools
 import json
 from contextlib import contextmanager
 
-from harness import caldav, family_gmail, family_rules, google_cal, ical, mail_dates, site_guard
+from harness import caldav, family_gmail, family_rules, google_cal, ical, mail_dates, runner, site_guard
 from harness.handover import Handover
 from harness.ledger import iso
 from harness.mail_dates import (CANT_COMPARE, CLARIFY, LEFT_OFF, NOT_CURRENT, UNCHECKED, MailDates, says_apply,
@@ -560,12 +560,22 @@ def requests(m):
                                               " WHERE kind='mail_family' ORDER BY rowid")]
 
 
-@pytest.mark.parametrize("site", [False, True])
+TOO_LONG = "longer than Discord shows in one message"
+
+
+def too_long(*a, **k):
+    raise runner._CardTooLong
+
+
+@pytest.mark.parametrize("site,long", [(False, False), (True, False), (False, True)])
 @pytest.mark.parametrize("restart", [False, True])
-def test_one_apply_is_one_request_at_whichever_save_the_app_stopped(m, monkeypatch, restart, site):
+def test_one_apply_is_one_request_at_whichever_save_the_app_stopped(m, monkeypatch, restart, site, long):
     """A walk over every save from his Apply until the date is on its way, each cut off right before it and right after.
-    The request, its offer and the date's own move are one save: all of it or nothing, and never a second request."""
-    real, walked = m.ledger.tx, 0
+    The request, its offer and the date's own move are one save: all of it or nothing, and never a second request. With
+    its card too `long` for a message, the request, its end and the words for it are that one save."""
+    real, walked, cards = m.ledger.tx, 0, [int(not long)]
+    if long:
+        monkeypatch.setattr(m.c.runner, "_offer_card", too_long)
     if site:
         for name in ("why_button", "before", "gone"):
             monkeypatch.setattr(site_guard, name, lambda *a: "")
@@ -599,11 +609,14 @@ def test_one_apply_is_one_request_at_whichever_save_the_app_stopped(m, monkeypat
             except OSError:
                 cut = True
         made = requests(m)[before:]
-        assert made == ([1] if state(m, key) == "family" else []), (stop_at, kept, made)
+        assert made == (cards if state(m, key) == "family" else []), (stop_at, kept, made)
+        ended = m.ledger.db.execute("SELECT COUNT(*) FROM jobs WHERE kind='mail_family' AND state='no_action'").fetchone()[0]
+        told = [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox") if TOO_LONG in t]
+        assert ended == len(told) == (len(requests(m)) if long else 0), (stop_at, kept, told)
         if restart:
             m.c.runner.reconcile_after_restart()
         m.md._send_to_family()
-        assert requests(m)[before:] == [1] and state(m, key) == "family", (stop_at, kept)
+        assert requests(m)[before:] == cards and state(m, key) == "family", (stop_at, kept)
         told = [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox")]
         assert not [t for t in told if "Nothing was done" in t or "couldn't finish" in t], told
         walked += cut
@@ -612,7 +625,24 @@ def test_one_apply_is_one_request_at_whichever_save_the_app_stopped(m, monkeypat
     assert walked >= 2                                                          # before and after the one save, at least
     for _ in range(3):
         m.c.tick()
-    assert len([x for x in family_titles(m) if x.startswith("Appt: Bake")]) == walked + 1
+    assert len([x for x in family_titles(m) if x.startswith("Appt: Bake")]) == (0 if long else walked + 1)
+    assert len([t for (t,) in m.ledger.db.execute("SELECT text FROM outbox") if TOO_LONG in t]) == (walked + 1 if long else 0)
+
+
+def test_a_date_he_took_back_while_its_card_was_too_long_gets_no_request_and_no_words(m, monkeypatch):
+    """His "it's mine" came in after the card was found too long and before that was saved: his word stands."""
+    key = found(m, what="Bake sale")
+    m.md.run(paused=False)
+    m.md.on_choice(*used(m.ledger, "mail_dates_family", key))
+
+    def his(*a, **k):
+        with m.ledger.tx() as db:
+            db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (key,))
+        too_long()
+    monkeypatch.setattr(m.c.runner, "_offer_card", his)
+    m.md._send_to_family()
+    assert requests(m) == [] and state(m, key) == "skipped"
+    assert not [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox") if TOO_LONG in t]
 
 
 def test_an_event_he_added_while_a_cut_off_apply_waited_is_seen_and_nothing_is_added(m, tmp_path):
