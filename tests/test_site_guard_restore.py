@@ -123,36 +123,50 @@ def test_a_change_half_written_in_the_older_records_is_put_back_not_finished(g, 
 
 
 
-def test_nothing_is_written_for_a_device_until_its_message_is_read(g, journal):  # noqa: F811
+def test_only_what_came_from_a_device_waits_until_its_message_is_read(g, journal):  # noqa: F811
+    """This pinned a start that stopped everything of his while one message couldn't be read: his own words, his rules and
+    each other device waited for it too. Only what came from that device waits now, and the rest of the turn runs."""
     g.does(DENTIST)
+    g.types("add lunch 12 to 1 today", LUNCH)
     older = Older(g, journal)
     older.start()                                                # an ordinary start, with Discord not to be read yet
     ran, c = [], g.m.c
     for name in ("_replay_taps", "_take_handovers", "_work"):
         setattr(c, name, lambda f=getattr(c, name), n=name: ran.append(n) or f())
     g.m.d.message, real = fails(0), g.m.d.message
+    seen = len(g.m.seen())
+    g.taps()
     older.turns()
-    assert not ran and older.state() == "listed"
+    assert len(ran) >= 9 and older.state() == "listed"
+    assert not g.events("Lunch") and len(g.m.seen()) == seen     # his tap waits, and isn't refused
     g.m.d.message = real
+    g.turn(20)
     older.turns()
-    assert len(ran) >= 9 and older.state() == "listed"           # his good device goes on by itself
+    assert len(g.events("Lunch")) == 1                           # his good device goes on by itself
     reads, g.m.d.message = [], lambda *a: reads.append(a) or real(*a)
+    g.turn(20)
     older.turns()
     assert not reads                                             # once per start, not each turn
 
 
-def test_a_message_that_can_never_be_read_counts_for_nothing_and_holds_up_no_one(g, journal):  # noqa: F811
+def test_a_message_that_cant_be_read_never_has_him_asked_anew(g, journal):  # noqa: F811
+    """This pinned the opposite: one 403 dropped the device and he was asked in a new message. The old one, with his thumbs
+    up still on it, was forgotten, so a later Remove marked only the new one and an older backup let the device in again."""
     g.does(DENTIST)
     older = Older(g, journal)
     older.start()
     g.m.d.message, real = fails(403), g.m.d.message
-    older.turns(1)
-    g.m.d.message = real
-    assert older.state() == "asked"
     asked = len(g.asked())
+    older.turns()
+    assert older.state() == "listed"
     g.types("add lunch 12 to 1 today", LUNCH)
+    assert len(g.asked()) == asked and "Lunch" not in g.card()["text"]      # his words wait too
+    g.m.d.message = real
+    g.turn(20)
+    older.turns()
     g.taps()
-    assert len(g.asked()) == asked + 1 and not g.events("Lunch")
+    older.turns()
+    assert older.state() == "listed" and len(g.asked()) == asked and len(g.events("Lunch")) == 1
 
 
 def test_the_mark_in_discord_is_tried_until_it_is_there_and_he_hears_once(g, journal):  # noqa: F811

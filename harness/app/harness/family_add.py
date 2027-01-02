@@ -826,7 +826,8 @@ class FamilyAdd:
         self._expire_offers()
         self._fail_orphans()
         for p in self._approved():
-            self._execute(p, paused)
+            if paused or not site_guard.waits(self.ledger, change=p["id"]):
+                self._execute(p, paused)
         if not paused:
             # Each read is a request to iCloud on this thread, so a pass reads at most
             # MAX_READS_PER_PASS rows (rows, not requests: settling one can also write it once
@@ -846,12 +847,14 @@ class FamilyAdd:
                                               " OR undo_state='settling' ORDER BY updated_at, rowid").fetchall():
                 if reads >= MAX_READS_PER_PASS:
                     break
-                if _due(_settling(row), now):
+                if _due(_settling(row), now) and not site_guard.waits(self.ledger, **{
+                        "change" if row["state"] == "settling" else "undo": row["proposal_id"]}):
                     (self._settle if row["state"] == "settling" else self._settle_undo)(row)
                     reads += 1
         for row in self.ledger.db.execute(
                 "SELECT * FROM family_adds WHERE undo_state='requested'").fetchall():
-            self._undo(row, paused)
+            if paused or not site_guard.waits(self.ledger, undo=row["proposal_id"]):
+                self._undo(row, paused)
         if not paused:
             self._maybe_ask(held=held)
 

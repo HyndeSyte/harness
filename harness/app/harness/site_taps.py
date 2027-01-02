@@ -162,10 +162,10 @@ class Taps:
         self._next, self._ill, self._deaf = EVER, None, None # `_deaf`: since when Cain's link can't be asked
         self._asked, self._sent = {}, set()                  # when `found` was last asked, by tap; the lines Discord took
 
-    def handle(self, copy: str, proof_of: Callable[[str], dict | None]) -> Word | None:
+    def handle(self, copy: str, proof_of: Callable[[str], dict | None], since: datetime | None = None) -> Word | None:
         """The tap behind the link's copy: what came of it. None: no tap that could be read."""
         try:
-            return self._handle(copy, proof_of)
+            return self._handle(copy, proof_of, since)
         except Exception as e:                               # noqa: BLE001: a kind's fault settles nothing
             log.error("a tap on his site couldn't be looked at: %s", type(e).__name__)
             return Word("unread")
@@ -174,7 +174,7 @@ class Taps:
         """Whether this copy is of a tap looked at before, however far back in his DM."""
         return self.ledger.get_meta(f"site_tap_copy:{copy}") is not None
 
-    def _handle(self, copy: str, proof_of: Callable[[str], dict | None]) -> Word | None:
+    def _handle(self, copy: str, proof_of: Callable[[str], dict | None], since: datetime | None) -> Word | None:
         named = self.ledger.get_meta(f"site_tap_copy:{copy}")
         had = self._now(named.split(" ", 1)[1]) if named else None
         if had:
@@ -209,7 +209,7 @@ class Taps:
             return Word("unread")
         if came:
             return self._no(tap, copy, came)
-        age = self.ledger.now() - tap.at
+        age = (since or self.ledger.now()) - tap.at          # one that had to wait here came in time (Controller._waits)
         if not -AHEAD <= age <= FRESH:
             log.warning("a tap on his site wasn't taken: its send time is over 5 minutes old, or ahead")
             return Word("error", TOO_OLD) if age >= KEEP - AHEAD else self._no(tap, copy, Word("refused", NOT_NOW))

@@ -178,10 +178,11 @@ class Devices:
         row = self._row(device)
         if not self._held(device, key, changes):
             return False
-        if not self._thumbed(device, row):
+        up = self._thumbed(device, row)
+        if not up:
             self.drop(device)
-            return False
-        return True
+        (getattr(self.ledger, "unread", None) or {}).pop(device, None)       # read since the start (site_guard.Guard.believe)
+        return up
 
     def _thumbed(self, device: str, row: dict) -> bool:
         """His thumbs up on the very message this App posted for this key, read from Discord just now."""
@@ -198,7 +199,7 @@ class Devices:
         if not isinstance(m, dict) or str((m.get("author") or {}).get("id")) != str(self.api.bot_id()):
             return False
         if m.get("content") == removed_text(device):       # he removed it, and these records are from before that
-            self.turn_off(device, closing={"had": False, "label": row.get("label"), "n": 0, "cards": []})
+            self.turn_off(device, closing={"had": False, "label": row.get("label"), "n": 0, "cards": [], "older": True})
             self.ledger.pauses_told = False                # Guard.tick does the rest, and says so
         elif m.get("content") == REPLACED:
             self.drop(device, ask="")
@@ -235,6 +236,8 @@ class Devices:
                            **{f"site_known:{s.device}": s.key})
                 if self._held(s.device, s.key, changes):
                     return True
+        elif row.get("state") == "removed" and row.get("ask"):
+            self._thumbed(s.device, row)   # his thumbs up there counts no more, but his Remove does, if these records are older
         # One such message at most every ASK_AGAIN for a device (its own row's time), and one every ASK_AGAIN for
         # all devices this App has never listed, together: nothing can fill his DM with them, and keys a stolen
         # link makes up can't use up the turn of a device he gave his thumbs up before. (A device's very first ask

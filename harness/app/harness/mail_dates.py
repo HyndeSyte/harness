@@ -1717,7 +1717,7 @@ class MailDates:
                 if got:
                     continue                       # no one to ask yet
             if row["batch"] == MOVE_OK:
-                if self._move_asked(address, row, day):
+                if not site_guard.waits(self.ledger, button=("mail_dates_move", row["key"])) and self._move_asked(address, row, day):
                     moved.append(Found(row["what"], day, row["kind"]))
                     room -= 1
                 continue                           # not settled: looked at again next tick
@@ -2602,6 +2602,8 @@ class MailDates:
         for row in self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='to_family'").fetchall():
             f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"], at=_at(row))
             key = row["key"]
+            if site_guard.waits(self.ledger, button=("mail_dates_family", key)):
+                continue
             seen = self._on_calendars(row)
             if seen is None:
                 self._unchecked(row, f)
@@ -2659,6 +2661,8 @@ class MailDates:
             return
         stopped = []
         for row in rows:
+            if site_guard.waits(self.ledger, undo=row["key"]):
+                continue
             if site_guard.undo_gone(self.ledger, row["key"]):      # asked right before each: a removal can land midway
                 stopped.append(row)
                 continue
