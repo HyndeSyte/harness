@@ -767,21 +767,21 @@ class Runner:
         (review round 1 of #115); anything else is refused with one plain line. `made(db)` makes the
         job in the same save as its card or its end (None: nothing to offer)."""
         try:
-            with self.ledger.tx() if made is not None else nullcontext() as db:
-                asked = made(db) if made is not None else job
+            with self.ledger.tx() if made else nullcontext() as db:
+                asked = made(db) if made else job
                 if asked is not None:
                     self._offer_card(asked, d, params, receipt, warnings, lines, db=db, **kw)
             return
         except _CardTooLong:
             pass
         from .calendar_change import ask_groups
-        groups = ask_groups(params["changes"], self.config.timezone) if may_split is not None and job is not None else []
+        groups = ask_groups(params["changes"], self.config.timezone) if may_split is not None and not made else []
         if len(groups) > 1:
             log.info("job %s: its card is over Discord's limit, so each change comes on its own card", job["id"])
             self._split(job, d, params, receipt, kw.get("head", ()), replaced=may_split, groups=groups)
             return
         with self.ledger.tx() as db:
-            job = job if job is not None else made(db)
+            job = made(db) if made else job
             if job is None:
                 return
             self.calendar_change.refuse_in_words(
@@ -814,7 +814,7 @@ class Runner:
                 warnings = ["a detail on this card is from Cain or isn't in your own words."]
         # One transaction: the proposal and the card that tells him about it
         # are written together, so a crash can't leave a job with no words.
-        with nullcontext(db) if db is not None else self.ledger.tx() as db:
+        with nullcontext(db) if db else self.ledger.tx() as db:
             # A rerun's card replaces any card still open for this request: its buttons come off,
             # so a tap binds only to the proposal it shows.
             gone = approvals.supersede_open(self.ledger, [job["id"]], db=db)
