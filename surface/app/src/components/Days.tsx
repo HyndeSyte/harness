@@ -3,6 +3,7 @@ import { Fragment, useContext, useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, View, type HostInstance, type LayoutChangeEvent } from "react-native";
 import { bandsOf, cap, clash, dayCount, dayName, emptyDay, eventsOf, leaveLine, mark, monthShort, nameAt, opens, over, spoken, things, times, weekday, whole, workLine, type Band, type Cell, type Day, type Entry } from "../calendar";
 import { RADII, SPACE, TAP, elevate, useTheme } from "../theme";
+import { Arrow } from "./Arrow";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { FontScale, T } from "./Text";
@@ -111,6 +112,7 @@ function Row({ e, day, next, now, onOpen }: { e: Entry; day: Day; next: Entry | 
       ) : (
         <Press onPress={() => onOpen(e)} label={said} testID={`event-${e.k}`} style={look}>
           {drawn}
+          {tall ? null : <Arrow gap={SPACE.md} />}
         </Press>
       )}
     </View>
@@ -130,9 +132,7 @@ export function DayList({ day, now, next, onOpen }: { day: Day; now: Date | null
       {done.length ? (
         <Press onPress={() => setOpen(!open)} expanded={open} label={`${done.length} earlier`} testID="done" style={styles.done}>
           <T variant="subhead" color={theme.muted}>{`${done.length} earlier`}</T>
-          <View style={{ transform: [{ rotate: open ? "-90deg" : "90deg" }] }}>
-            <Icon name="chev" size={18} color={theme.muted} />
-          </View>
+          <Arrow open={open} gap={6} />
         </Press>
       ) : null}
       <View role="list">
@@ -205,7 +205,7 @@ function WeekDay({ day, today, name, empty, column, focus, onDay }: { day: Day; 
           </T>
         ) : null}
       </View>
-      {column ? null : <Icon name="chev" size={20} color={theme.muted} />}
+      {column ? null : <Arrow gap={SPACE.md} />}
     </Press>
   );
 }

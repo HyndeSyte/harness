@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { useEffect } from "react";
+import { type ComponentProps, useEffect } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Thing } from "../../shared/life";
 import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHOLE, ACT_WHY, type ActOn, actSet } from "../../shared/act";
@@ -36,6 +36,8 @@ import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
 const TODAY = "2027-03-10"; // a Wednesday
+// As the page draws them: each option with its button, and the days an option asks for.
+const options: NonNullable<ComponentProps<typeof ThingActs>["choose"]> = (pick, days) => <>{[0, 1, 2].map((i) => <div key={i}>{pick(i)}</div>)}{days?.list}</>;
 const thing = (over: Partial<Thing> = {}): Thing => ({ k: "a", t: "Fix the gate", a: "farm", who: "me", when: "none", ...over });
 const kept = (over: Partial<Kept> = {}): Kept => ({ id: "1", thing: thing(), on: { act: "done" }, at: 1000, state: "waiting", sends: [], ...over }) as Kept;
 
@@ -44,7 +46,7 @@ describe("what is offered, and how it is said", () => {
     const all = (over: Partial<Thing>) => offered(thing(over), TODAY);
     expect(all({})).toEqual({ first: ["done", "later", "gone"], apart: [] });
     expect(all({ can: "Book it" })).toEqual({ first: ["done", "later", "take", "gone"], apart: [] });
-    expect(all({ when: "parked" }).first.slice(0, 2)).toEqual(["back", "gone"]);
+    expect(all({ when: "parked" }).first.slice(0, 3)).toEqual(["later", "back", "gone"]);
     expect(all({ end: "done", ended: TODAY, next: "Call" })).toEqual({ first: ["back"], apart: [] });
     // On its last day there is no later day to put it to.
     expect(all({ by: TODAY }).first).not.toContain("later");
@@ -52,7 +54,7 @@ describe("what is offered, and how it is said", () => {
   test("with a next step, that he did it comes first, and what ends the whole thing stands apart", () => {
     const all = (over: Partial<Thing>) => offered(thing({ next: "Call a builder", ...over }), TODAY);
     expect(all({ can: "Book it" })).toEqual({ first: ["step", "later", "take"], apart: ["done", "gone"] });
-    expect(all({ when: "parked" })).toEqual({ first: ["back", "step", "later"], apart: ["done", "gone"] });
+    expect(all({ when: "parked" })).toEqual({ first: ["later", "back", "step"], apart: ["done", "gone"] });
     // Cain's, another's or a question's next step isn't his to have done.
     const none = [{ who: "cain" }, { who: "wait" }, { choice: { q: "Which?", opts: [{ t: "One" }, { t: "Two" }] } }] as Partial<Thing>[];
     expect(none.map((o) => all(o)).every((o) => !o.first.includes("step") && !o.apart.length)).toBe(true);
@@ -67,8 +69,8 @@ describe("what is offered, and how it is said", () => {
     expect(all({ who: "cain", next })).toEqual([["later"], end]);
     expect(all({ who: "wait", next, can: "Book it" })).toEqual([["later", "take"], end]);
     expect(all({ choice, next })).toEqual([["later"], end]);
-    expect(all({ when: "parked" })).toEqual([["back", "later"], end]);
-    expect(all({ who: "cain", when: "parked", next })).toEqual([["back", "later"], end]);
+    expect(all({ when: "parked" })).toEqual([["later", "back"], end]);
+    expect(all({ who: "cain", when: "parked", next })).toEqual([["later", "back"], end]);
     expect(all({ steps: steps.map((s) => ({ ...s, s: "done" })) })).toEqual([["later"], end]);
     expect(all({ by: TODAY, who: "cain" })).toEqual([[], end]);
     expect(all({ end: "done", ended: TODAY })).toEqual([["back"], []]);
@@ -307,9 +309,9 @@ describe("on the pages", () => {
     await waitFor(() => expect(screen.getByTestId("pick-1")).toBeTruthy(), { timeout: 5000 });
   }, 20_000);
   test("while someone owes an answer no option is there to tap, and it says why", async () => {
-    render(wrap(<ThingActs t={{ ...of("Winter hay"), who: "wait", whom: "The maker" }} today={TODAY} choose />));
+    render(wrap(<ThingActs t={{ ...of("Winter hay"), who: "wait", whom: "The maker" }} today={TODAY} choose={options} />));
     await ready();
-    expect(screen.getByTestId("picks").textContent).toBe("Someone still owes an answer on this. Pick once it is in.None of these");
+    expect([screen.getByTestId("picks-wait").textContent, !!screen.getByTestId("pick-none")]).toEqual(["Someone still owes an answer on this. Pick once it is in.", true]);
     expect(screen.queryByTestId("pick-0")).toBeNull();
   }, 20_000);
   test("an option that needs a day asks for it, sends nothing before, and says the day after", async () => {
@@ -332,7 +334,7 @@ describe("on the pages", () => {
     await waitFor(() => expect(screen.getByTestId("pick-0")).toBeTruthy(), { timeout: 5000 });
   }, 20_000);
   test("the days open for an option close when it comes to wait on someone else, whose answer comes first", async () => {
-    const t: One = { ...of("Winter hay"), choice: { q: "Which?", opts: [{ t: "The barn", day: true }, { t: "The shed" }] } }, page = (now: One) => wrap(<ThingActs t={now} today={TODAY} choose />);
+    const t: One = { ...of("Winter hay"), choice: { q: "Which?", opts: [{ t: "The barn", day: true }, { t: "The shed" }] } }, page = (now: One) => wrap(<ThingActs t={now} today={TODAY} choose={options} />);
     const { rerender } = render(page(t));
     await ready();
     click("pick-0");
@@ -342,14 +344,14 @@ describe("on the pages", () => {
   }, 20_000);
   test.each([["shut", false], ["open", true]])("a choice that waits on someone else has no day to name and nothing to pick, lock %s", async (_, isOpen) => {
     const t: One = { ...of("Winter hay"), shows: "all", who: "wait", whom: "the yard", choice: { q: "Which?", opts: [{ t: "The barn", day: true }, { t: "The shed" }] } };
-    render(wrap(<ThingActs t={t} today={TODAY} choose />));
+    render(wrap(<ThingActs t={t} today={TODAY} choose={options} />));
     await ready();
     if (isOpen) await act(() => unlock(async () => true));
-    expect([screen.getByTestId("picks").textContent, ...["pick-0", "pick-1", "days"].map((id) => screen.queryByTestId(id))]).toEqual([expect.stringContaining(ACT_WHY.waits), null, null, null]);
+    expect([screen.getByTestId("picks-wait").textContent, ...["pick-0", "pick-1", "days"].map((id) => screen.queryByTestId(id))]).toEqual([expect.stringContaining(ACT_WHY.waits), null, null, null]);
   }, 20_000);
   test("the days open for one option close when the choice is another one, and never send the option that took its place", async () => {
     const t = of("Winter hay"), opts = [{ t: "The barn", day: true as const }, { t: "The shed", day: true as const }], one: One = { ...t, choice: { ...t.choice!, opts } };
-    const page = (now: One) => wrap(<ThingActs t={now} today={TODAY} choose />);
+    const page = (now: One) => wrap(<ThingActs t={now} today={TODAY} choose={options} />);
     const { rerender } = render(page(one));
     await ready();
     const days = () => screen.queryByTestId("days")?.textContent ?? null, before = live.all.length;
@@ -465,7 +467,7 @@ describe("on the pages", () => {
   const acts = (...all: Kept[]): Acts => ({ ...ACTS_OFF, on: true, all, now: Date.now(), today: new Date().toISOString().slice(0, 10), held: () => false, short: (r) => isBlind(hidden(r.thing)), shut: (t) => t.a === "health" || isBlind(hidden(t)) });
   const open = () => act(() => unlock(async () => true));
   test("a pick's button is another one once its words are: a finger on it as a new list comes picks nothing", () => {
-    const page = (...opts: string[]) => wrap(<ThingActs t={{ ...farm, end: undefined, choice: { q: "Which?", opts: opts.map((t) => ({ t })) } } as Thing} today={TODAY} choose />, acts());
+    const page = (...opts: string[]) => wrap(<ThingActs t={{ ...farm, end: undefined, choice: { q: "Which?", opts: opts.map((t) => ({ t })) } } as Thing} today={TODAY} choose={options} />, acts());
     const { rerender } = render(page("Small", "Big")), at = () => screen.getByTestId("pick-1"), was = at();
     rerender(page("Small", "Big"));
     expect(at()).toBe(was);
@@ -579,7 +581,7 @@ describe("on the pages", () => {
     const at = Date.now() - 3 * 86_400_000, t = { ...farm, who: "cain" as const, choice: undefined, next: "Steel" };
     const by = (o: Partial<Kept>) => rec({ ...farm, choice: { q: "Which?", opts: [{ t: "Steel" }] } }, { on: { act: "pick", pick: "0" }, at, heard: at, state: "applied", ...o });
     const says = [by({}), by({ state: "waiting", heard: undefined, sends: [{ m: "m", at, t: "t" }] }), by({ state: "refused", why: "It changed since" })].map((led) => {
-      render(wrap(<ThingActs t={t} today={TODAY} choose led={led} />, acts(led)));
+      render(wrap(<ThingActs t={t} today={TODAY} choose={options} led={led} />, acts(led)));
       const line = screen.getByTestId("tap-line").textContent;
       cleanup();
       return line;

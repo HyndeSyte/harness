@@ -5,6 +5,7 @@ import { ScrollView, StyleSheet, View, type HostInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { PAGE, Rail, usePageWidth } from "../frame";
 import { useLook } from "../look";
+import { Arrow } from "./Arrow";
 import { BackLink } from "./Back";
 import { CornerMark } from "./Frame";
 import { Press } from "./Press";
@@ -85,12 +86,14 @@ export function LineRow({ name, words, time, label, onPress, pressRef, testID }:
           {time}
         </Say>
       ) : null}
+      <Arrow gap={14} />
     </Press>
   );
 }
 
-// A row that opens something: its name, and one quiet line on the right or under it.
-export function OpenRow({ name, line, under, mark, onPress, label, last, expanded, testID }: { name: string; line?: string | null; under?: string | null; mark?: ReactNode; onPress: () => void; label?: string; last?: boolean; expanded?: boolean; testID?: string }) {
+// A row that opens something: its name, one quiet line on the right or under it, and the arrow.
+// fold: it opens in its place, and whether it is open, where that isn't said to a reader (expanded) as the row goes once tapped.
+export function OpenRow({ name, line, under, mark, onPress, label, last, expanded, fold = expanded, testID }: { name: string; line?: string | null; under?: string | null; mark?: ReactNode; onPress: () => void; label?: string; last?: boolean; expanded?: boolean; fold?: boolean; testID?: string }) {
   const look = useLook();
   return (
     <Press onPress={onPress} label={label ?? [name, line, under].filter(Boolean).join(", ")} expanded={expanded} testID={testID} style={[styles.row, { borderColor: look.line, borderBottomWidth: last ? 0 : 1 }]}>
@@ -108,6 +111,7 @@ export function OpenRow({ name, line, under, mark, onPress, label, last, expande
           {line}
         </Say>
       ) : null}
+      <Arrow open={fold} gap={14} />
     </Press>
   );
 }

@@ -76,12 +76,17 @@ test("whose move it is comes from the step it is at, and from what he just answe
   show({ ...t, who: "cain", told: true });
   expect([screen.getByTestId("finding-sub").textContent, screen.queryByTestId("whose")]).toEqual([expect.stringContaining("Cain has been told."), null]);
 });
-test("each option is a button, then none of these and another day, in the words on the page", () => {
+test("each option has its Pick under its name, called by that name; none of these and another day stand under them all", () => {
   const did = jest.fn(async () => "kept" as const);
   acts = { ...ACTS_OFF, on: true, held: () => false, tap: did };
   const t = of("Winter hay");
   show(t);
-  expect(within(screen.getByTestId("picks")).getAllByRole("button").map((b) => b.textContent)).toEqual([...t.choice!.opts.map((o) => o.t), "None of these"]);
+  const picks = within(screen.getByTestId("picks")).getAllByRole("button");
+  expect(picks.map((b) => [b.textContent, b.getAttribute("aria-label")])).toEqual(t.choice!.opts.map((o) => ["Pick", `Pick: ${o.t}`]));
+  // In the table, right under the names and over what is compared; the two others after it.
+  const at = ["opt-0", "pick-0", "cost-0", "pick-none", "act-later"].map((id) => screen.getByTestId(id));
+  at.slice(1).forEach((e, i) => expect(at[i].compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy());
+  expect([screen.getByTestId("options").contains(at[1]), screen.getByTestId("options").contains(at[3]), screen.getByTestId("opt-0").contains(at[1])]).toEqual([true, false, false]);
   expect(screen.queryByTestId("act-done")).toBeNull();
   act(() => void fireEvent.click(screen.getByTestId("pick-1")));
   act(() => void fireEvent.click(screen.getByTestId("pick-none")));
@@ -89,6 +94,12 @@ test("each option is a button, then none of these and another day, in the words 
   act(() => void fireEvent.click(screen.getByTestId("act-later")));
   act(() => void fireEvent.click(within(screen.getByTestId("days")).getByText("Tomorrow")));
   expect(did.mock.calls).toEqual([[{ act: "pick", pick: "1" }, t.k], [{ act: "pick", pick: "none" }, t.k], [{ act: "later", day: "2027-01-06" }, t.k]]);
+});
+test("on a question he set aside, another day comes first, then bringing it back, then letting it go", () => {
+  acts = { ...ACTS_OFF, on: true, held: () => false };
+  show({ ...of("Winter hay"), when: "parked" } as One);
+  const said = screen.getAllByTestId(/^act-/).map((b) => b.textContent);
+  expect(said.slice(0, 3)).toEqual(["Ask me on a day", "Bring back", "Let go"]);
 });
 test("a choice in a thing with steps: to let all of it go stands apart, and Done isn't offered beside the options", () => {
   acts = { ...ACTS_OFF, on: true, held: () => false };
@@ -163,7 +174,7 @@ test("two options that read the same are told apart by their place", () => {
   acts = { ...ACTS_OFF, on: true, held: () => false };
   const t = of("Winter hay");
   show({ ...t, choice: { ...t.choice!, opts: [{ t: "Plan" }, { t: "Plan" }] } });
-  expect([0, 1].map((i) => screen.getByTestId(`pick-${i}`).textContent)).toEqual(["Choice 1: Plan", "Choice 2: Plan"]);
+  expect([0, 1].map((i) => screen.getByTestId(`pick-${i}`).getAttribute("aria-label"))).toEqual(["Pick: Choice 1: Plan", "Pick: Choice 2: Plan"]);
 });
 test("one that ended, or has no question, asks nothing", () => {
   const over: One = { ...of("Winter hay"), end: "done", ended: today };

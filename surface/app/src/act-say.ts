@@ -12,7 +12,7 @@ const MIN = 60_000;
 // track, any of the four home takes only from all of it.
 export const can = (t: One, on: ActOn, today: string): boolean => on.act !== "undo" && !isBlind(t) && !(t.slim && ACT_WHOLE.includes(on.act)) && !("no" in actSet(t, on, today));
 
-// His whole set, the likeliest first. `later` is one button that opens the days. `apart`: what ends the whole thing, where he
+// His whole set, the likeliest first; of what is set aside, another day for it comes first. `later` is one button that opens the days. `apart`: what ends the whole thing, where he
 // may have done only its next step: that comes first then, and these stand by themselves. So they do on anything with steps,
 // whoever has it: they are drawn under the step that is on, and "Done" there would read as that step's.
 export type Offer = "back" | "step" | "done" | "later" | "take" | "gone";
@@ -23,8 +23,8 @@ export const hasStep = (t: One, today: string): boolean => can(t, { act: "step" 
 export function offered(t: One, today: string): { first: Offer[]; apart: Offer[] } {
   const fits = (o: Offer) => (o === "later" ? soon(t, today).length > 0 : can(t, { act: o }, today));
   const aside = isAside(t, today);
-  if (!t.end && (t.steps || hasStep(t, today))) return { first: (aside ? (["back", "step", "later", "take"] as const) : (["step", "later", "take"] as const)).filter(fits), apart: (["done", "gone"] as const).filter(fits) };
-  const order: Offer[] = t.end ? ["back"] : aside ? ["back", "gone", "done", "later", "take"] : ["done", "later", "take", "gone"];
+  if (!t.end && (t.steps || hasStep(t, today))) return { first: (aside ? (["later", "back", "step", "take"] as const) : (["step", "later", "take"] as const)).filter(fits), apart: (["done", "gone"] as const).filter(fits) };
+  const order: Offer[] = t.end ? ["back"] : aside ? ["later", "back", "gone", "done", "take"] : ["done", "later", "take", "gone"];
   return { first: order.filter(fits), apart: [] };
 }
 // A row's one button, or none: on what is his to do, Did it for its next step, or Done where it has none and is no thing of steps; Bring back on what he set aside. A question is answered where its

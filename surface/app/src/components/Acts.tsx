@@ -16,6 +16,7 @@ import { useLook } from "../look";
 import { useSheet } from "../sheet";
 import { hidden, isBlind, NO_NAME } from "../sums";
 import { LockedSums } from "./Lock";
+import { ARROW } from "./Arrow";
 import { Button, OpenRow } from "./Page";
 import { Say } from "./Say";
 import { Turn } from "./Track";
@@ -65,12 +66,12 @@ const undoOf = (acts: Acts, r: Kept, name: string, testID: string, then?: () => 
     />
   ) : null;
 
-// The whole set, with how the last tap on it stands. Of a thing that isn't whole here: only the way to open it. `choose` is the question's own page: its options are buttons there,
-// and what else he may say to it follows them. `led`: the pick that page leads with, so it isn't said again here: only that Cain has it.
+// The whole set, with how the last tap on it stands. Of a thing that isn't whole here: only the way to open it. `choose` is the question's own page: it draws the options, each with the button
+// it is given for it and, under the one that asks for a day, the days. How his tap stands is over them, and what else he may say to it follows them. `led`: the pick that page leads with, so it isn't said again here: only that Cain has it.
 // `under`: they stand under the step that is on, in the list of its steps, and it says the same as the next step, which isn't said again.
 // `around`: puts them in that list, and what ends the whole thing under it.
 // The button in the colour for pressing is on what is his to do, and on nothing that Cain or someone else has.
-export function ThingActs({ t, today, choose = false, led, under, around = (all, whole) => <>{all}{whole}</> }: { t: One; today: string; choose?: boolean; led?: Kept; under?: boolean; around?: (acts: ReactNode, whole: ReactNode) => ReactNode }) {
+export function ThingActs({ t, today, choose, led, under, around = (all, whole) => <>{all}{whole}</> }: { t: One; today: string; choose?: (pick: (i: number) => ReactNode, days: { of: number; list: ReactNode } | null) => ReactNode; led?: Kept; under?: boolean; around?: (acts: ReactNode, whole: ReactNode) => ReactNode }) {
   const acts = useActs();
   const look = useLook();
   const line = useRef<HostInstance>(null);
@@ -89,10 +90,13 @@ export function ThingActs({ t, today, choose = false, led, under, around = (all,
   const fail = acts.fail?.find((f) => f.thing.k === t.k);
   const putOff = days === "later" && !blind && offered(t, today).first.includes("later");
   if (days === "later" && !putOff) setDays(null);
+  // With nothing to press, the options are there to read.
+  const bare = choose?.(() => null, null);
   if (blind) {
-    if (!dark && !fail) return <LockedSums of={[t]} />;
+    if (!dark && !fail) return <>{bare}<LockedSums of={[t]} /></>;
     return (
       <View>
+        {bare}
         <Line boxRef={line} testID="tap-line">
           {fail ? FAILED[fail.kind] : wentLine(dark!, acts.all, acts.now, today)}
         </Line>
@@ -100,7 +104,7 @@ export function ThingActs({ t, today, choose = false, led, under, around = (all,
       </View>
     );
   }
-  if (!acts.on && !show && !fail && !older.length) return around(null, null);
+  if (!acts.on && !show && !fail && !older.length) return <>{bare}{around(null, null)}</>;
   const settle = () => {
     setDays(null);
     if (Platform.OS === "web") line.current?.focus();
@@ -121,6 +125,15 @@ export function ThingActs({ t, today, choose = false, led, under, around = (all,
   const [rest, apart] = [set.first, set.apart].map((some) => some.filter((o) => !picks.length || o !== "done"));
   // The words "I did this" is about, right over it. They stay while a tap waits, so nothing moves.
   const step = acts.on && hasStep(t, today) ? t.next : null;
+  // Of what is set aside, its first button is another day, and the colour is on the one that brings it back.
+  const lead = rest[0] === "later" && rest[1] === "back" ? "back" : rest[0];
+  const choices = !held && holder(t) !== "wait" ? picks : [], asks = typeof days === "number" && choices[days]?.day ? days : null;
+  // By its words too: a finger on one as a new list comes must not come up on another. It reads Pick under its option's name, and is called by that name.
+  const pick = (i: number) => {
+    const o = choices[i];
+    return o ? <Button key={`${i} ${o.t}`} name="Pick" label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? first : "soft"} expanded={o.day && days === i} onPress={() => (o.day ? setDays(days === i ? null : i) : go({ act: "pick", pick: String(i) }))} testID={`pick-${i}`} /> : null;
+  };
+  const list = asks === null ? null : { of: asks, list: <Days key={asks} ask={`${called(asks)}: which day?`} t={t} today={today} on={(day) => ({ act: "pick", pick: String(asks), day })} go={go} /> };
   const button = (o: Exclude<Offer, "later">, kind: "go" | "soft" | "quiet") => {
     const says = o === "done" && apart.length ? ALL_DONE : OFFER[o];
     return <Button key={`${o} ${o === "step" ? t.next : name}`} name={says} label={`${says}: ${o === "step" ? t.next : name}`} kind={kind} onPress={() => go({ act: o })} testID={`act-${o}`} />;
@@ -135,6 +148,7 @@ export function ThingActs({ t, today, choose = false, led, under, around = (all,
           {`An earlier tap: ${said(r)}`}
         </Line>
       ))}
+      {choose?.(pick, list)}
       {step && !under ? (
         <View style={styles.step} testID="step">
           {stepTurn(t, today) === turnOf(t, today) ? <Say as="small" color={look.mute}>Next step</Say> : <View style={styles.acts}><Turn t={t} today={today} /></View>}
@@ -143,28 +157,20 @@ export function ThingActs({ t, today, choose = false, led, under, around = (all,
       ) : null}
       {held ? null : (
         <>
-          {picks.length ? (
-            <View style={styles.picks} testID="picks">
-              {/* By its words too: a finger on one as a new list comes must not come up on another. */}
-              {holder(t) === "wait" ? <Say as="quiet">{ACT_WHY.waits}</Say> : picks.map((o, i) => (
-                <Button key={`${i} ${o.t}`} name={called(i)} label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? first : "soft"} expanded={o.day && days === i} onPress={() => (o.day ? setDays(days === i ? null : i) : go({ act: "pick", pick: String(i) }))} testID={`pick-${i}`} />
-              ))}
-              <Button name="None of these" label="None of these: Cain looks again" onPress={() => go({ act: "pick", pick: "none" })} testID="pick-none" />
-              {typeof days === "number" && picks[days]?.day && holder(t) !== "wait" ? <Days key={days} ask={`${called(days)}: which day?`} t={t} today={today} on={(day) => ({ act: "pick", pick: String(days), day })} go={go} /> : null}
-            </View>
-          ) : null}
+          {picks.length && holder(t) === "wait" ? <Say as="quiet" style={styles.can} testID="picks-wait">{ACT_WHY.waits}</Say> : null}
           <View style={styles.acts}>
-            {rest.map((o, i) =>
+            {picks.length ? <Button name="None of these" label="None of these: Cain looks again" onPress={() => go({ act: "pick", pick: "none" })} testID="pick-none" /> : null}
+            {rest.map((o) =>
               o === "later" ? (
                 <Button key={o} name={picks.length ? "Ask me on a day" : OFFER.later} label={`${picks.length ? "Ask me on a day" : OFFER.later}: ${name}`} expanded={days === "later"} onPress={() => setDays(days === "later" ? null : "later")} testID="act-later" />
               ) : (
-                button(o, i === 0 && !picks.length && o !== "take" ? first : "soft")
+                button(o, o === lead && !picks.length && o !== "take" ? first : "soft")
               ),
             )}
           </View>
-          {noLater(t, today, choose) ? (
+          {noLater(t, today, !!choose) ? (
             <Say as="quiet" color={look.mute} style={styles.can} testID="no-later">
-              {noLater(t, today, choose)}
+              {noLater(t, today, !!choose)}
             </Say>
           ) : null}
           {rest.includes("take") && t.can ? (
@@ -234,8 +240,8 @@ function Days({ t, today, on, go, ask }: { ask?: string; t: One; today: string; 
 }
 
 type RowAct = "step" | "done" | "back" | "gone";
-// The least its words are left with beside a button, at the page's own text size. With less, the button goes under them.
-export const WORDS = 150;
+// The least its words and their arrow are left with beside a button, at the page's own text size. With less, the button goes under them.
+export const WORDS = 150 + ARROW;
 // A row with its one button at its right, level with its name, and none when it is short: the row opens the sheet. While its tap is on the way, the word for that stands there instead.
 // gone: the page of what is set aside, where a row has its other way out as well. children: the row, told whether it is the last,
 // and whether its button is for its next step: it has to say that step then.
@@ -333,7 +339,6 @@ const styles = StyleSheet.create({
   over: { flexBasis: "100%" },
   many: { maxHeight: 240, overflow: "scroll" },
   acts: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 12 },
-  picks: { gap: 10, marginTop: 16, maxWidth: 420 },
   can: { marginTop: 10 },
   step: { marginTop: 14 },
   apart: { marginTop: 26 },

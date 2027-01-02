@@ -109,7 +109,7 @@ export default function Today() {
       {shown.map((n, i) => (
         <NeedRow key={n.id} need={n} row={n.from === "ask" && !n.elsewhere ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} thing={thingOf(n)} big={large.find((t) => n.from === "thing" && t.k === n.ref)} today={today} last={i === shown.length - 1 && !rest.length} />
       ))}
-      {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
+      {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last fold={all} onPress={() => setAll(!all)} testID="more" /> : null}
       {risky.length ? <Head testID="risks">Someone could get hurt</Head> : null}
       {risky.map((r, i) => (
         <OpenRow key={r.t?.k ?? "health"} name={r.title} under={r.line} last={i === risky.length - 1} onPress={() => (r.t ? goThing(r.t) : router.push("/part/health"))} testID={`risk-${r.t?.k ?? "health"}`} />

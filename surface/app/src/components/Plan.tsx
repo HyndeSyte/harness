@@ -6,6 +6,7 @@ import Svg, { Path, Rect } from "react-native-svg";
 import { monthShort, weekday } from "../calendar";
 import { useLook } from "../look";
 import { CLEAR, CLOSE, DAWN, span, type PlanDay, type WeekAhead } from "../plan";
+import { Arrow, ARROW } from "./Arrow";
 import { Press } from "./Press";
 import { Say } from "./Say";
 
@@ -27,7 +28,7 @@ const hours = (n: number) => (n === 1 ? "1 hour" : `${n} hours`);
 // loose: something that may be in the way isn't known, so a place only looks clear.
 export function WeekPlaces({ week, loose, width, shown, onDay }: { week: readonly PlanDay[]; loose: boolean; width: number; shown: string | null; onDay: (day: string) => void }) {
   const look = useLook();
-  const w = width - NAME;
+  const w = width - NAME - ARROW;
   return (
     <View testID="week">
       <View {...quiet} style={styles.hours}>
@@ -70,6 +71,7 @@ export function WeekPlaces({ week, loose, width, shown, onDay }: { week: readonl
                 ),
               )}
             </View>
+            <Arrow open={on} />
           </Press>
         );
       })}
