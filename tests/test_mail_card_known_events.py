@@ -550,7 +550,7 @@ def test_mine_once_his_site_tap_was_handed_on_says_it_is_on_family(m, fails, mon
     if fails == "before":
         assert said == LEFT_OFF and not family_titles(m).count("Appt: Bake sale") and state(m, key) == "skipped"
         return
-    assert said == "It's already on Family."
+    assert said == "It's already on its way to Family."
     assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) == "family" and requests(m) == [1]
 
 

@@ -1807,7 +1807,7 @@ class CalendarChange:
         return True
 
     def refuse_in_words(self, job, receipt: dict, why: str, db=None) -> None:
-        with nullcontext(db) if db is not None else self.ledger.tx() as db:
+        with nullcontext(db) if db else self.ledger.tx() as db:
             self.ledger.transition(job["id"], "no_action", db=db, receipt=json.dumps(
                 {**receipt, "reason": "calendar_change_impossible"}))
             self._say(db, job["chat_id"], job["id"], f"Nothing changed: {render.escape(why)}.")
