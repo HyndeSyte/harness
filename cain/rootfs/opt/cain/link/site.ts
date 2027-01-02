@@ -864,7 +864,7 @@ export class SiteAnswers {
   // A message from his site or a device's box note: the device added and not lapsed, its signature, its time, its
   // nonce (scoped by device and purpose, talkKey); a message must open too. "retry" when it couldn't be delivered now
   // (settle parks it apart, so the queue goes on). Posted TALK_TRIES_MAX times, it is only looked for.
-  private async settleTalk(seq: number, b: TalkEnvelope): Promise<"done" | "retry"> {
+  private async settleTalk(seq: number, b: TalkEnvelope, signed = false): Promise<"done" | "retry"> {
     const body: Message | BoxNote = b.kind === "message" ? b.message : b.box;
     const what = b.kind === "message" ? "a message" : "a box note";
     const key = talkKey(body.device, b.kind, body.nonce), digest = envelopeDigest(b), at = Date.parse(body.at);
@@ -877,7 +877,7 @@ export class SiteAnswers {
     if (!begun && st.nonces[key] !== undefined) return "done";
     if (mark && !begun) { this.log(`entry ${seq} (${what}) reuses the nonce of a message being posted; dropped`); return "done"; }
     // Once it is surely from his device: how it ends if home can save nothing of it for an hour (tick).
-    const ours = () => { this.letGo = { seq, end: () => this.end([key], b.kind === "box" ? [] : [{ nonce: body.nonce, state: "expired", why: SITE_WHYS.unsure }]) }; };
+    const ours = () => { signed = true; this.letGo = { seq, end: () => this.end([key], b.kind === "box" ? [] : [{ nonce: body.nonce, state: "expired", why: SITE_WHYS.unsure }]) }; };
     if (begun) ours();
     // Its post began, and it was checked before that: what became of it comes first, whatever became of its device since.
     let p: Posted | null = begun && isPosted(mark!.posted) ? mark!.posted : null, said: Said | null = null;
@@ -899,8 +899,8 @@ export class SiteAnswers {
     if (!p) {
       const dev = this.d.store.devices().find((x) => x.id === body.device);
       if (!dev && this.d.store.devicesLost()) throw new Unread(LOST);
-      const gone = (how: string): "done" => { if (begun) return refuse("refused", UNDELIVERED); this.log(`entry ${seq} (${what}) ${how}; dropped`); return "done"; };
-      if (!dev) return begun ? refuse("refused", UNDELIVERED) : this.stranger(seq, what, body.device, b.kind === "message" ? [body.nonce] : []);
+      const gone = (how: string): "done" => { this.log(`entry ${seq} (${what}) ${how}; dropped`); return signed ? refuse("refused", UNDELIVERED) : "done"; };
+      if (!dev) return signed ? refuse("refused", UNDELIVERED) : this.stranger(seq, what, body.device, b.kind === "message" ? [body.nonce] : []);
       const signer = dev.device_key;
       const bytes = b.kind === "message" ? messageBytes(b.message) : boxBytes(b.box);
       if (!(await verifyDeviceSig(fromBase64(signer), bytes, b.sig))) return gone("is one whose signature doesn't verify");
@@ -1087,7 +1087,7 @@ export class SiteAnswers {
       if (s.next > this.d.now()) continue;
       this.failWhy = "an error";
       let r: "done" | "retry";
-      try { r = await this.settleTalk(s.seq, s.env); }
+      try { r = await this.settleTalk(s.seq, s.env, true); }
       catch (e) { this.failWhy = `an error (${String(e).slice(0, 80)})`; r = "retry"; }
       const now = this.d.now();
       const st = this.d.store.state();
