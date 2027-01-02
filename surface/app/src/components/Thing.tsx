@@ -9,7 +9,7 @@ import { todayAt } from "../calendar";
 import { useNow } from "../data";
 import { hasStep } from "../act-say";
 import { useActs } from "../acts";
-import { AREA_NAMES, dayLines, facts, holder, isUp, movedLine, moveLine, nowStep, turnLine, turnOf } from "../life";
+import { AREA_NAMES, dayLines, facts, holder, isUp, movedLine, moveLine, nowStep, placeSay, stepTurn, turnLine, turnOf } from "../life";
 import { useThings } from "../life-now";
 import { isLocked, useLock } from "../lock";
 import { useLook } from "../look";
@@ -56,6 +56,8 @@ export function ThingSheet({ k }: { k: string }) {
   const line = moveLine(t, today);
   const inSteps = (says?: string) => saysSame(says, on) || (steps && holder(t) === "cain" && unwritten(t.next) && t.steps!.some((s) => s.s === "done" && saysSame(says, afterStep(s.t))));
   const move = steps && turnOf(t, today) === "his" && (on || !(t.mine ?? t.next)) ? turnLine(t, today) : line;
+  // The label beside the step that is on says it then, or the one over his own step. What he told Cain is more than it says.
+  const inList = steps && !!on && !t.told && turnOf(t, today) !== "still" && (step || stepTurn(t, today) === turnOf(t, today));
   // Said in sight where he would ask it: of a thing with steps, and of one that waits on someone else.
   const moved = !isBlind(t) && !t.end && (steps || holder(t) === "wait") ? movedLine(t, today) : null;
   const known = facts(t, today, move).filter(([label, text]) => !inSteps(text) && (!label.endsWith("ext step") || !step) && (label !== "Your part" || !saysSame(text, t.next)) && (label !== "Last moved" || !moved));
@@ -80,7 +82,7 @@ export function ThingSheet({ k }: { k: string }) {
           {AREA_NAMES[t.a]}
         </Say>
       </View>
-      {step && move === t.next ? null : (
+      {(step && move === t.next) || inList ? null : (
         <Say as="strong" style={styles.gap} testID="thing-move">
           {move}
         </Say>
@@ -89,10 +91,9 @@ export function ThingSheet({ k }: { k: string }) {
       {moved ? <Say color={look.mute}>{moved}</Say> : null}
       {(t.end ? [] : dayLines(t, today)).map((l) => <Say key={l}>{l}</Say>)}
       {t.about ? <Say style={styles.gap}>{t.about}</Say> : null}
+      {t.slim ? <Say as="quiet" color={look.mute} testID="slim">{`${placeSay(t)}.${t.end ? "" : " Tell Cain what you did, or what you want done."}`}</Say> : null}
       {steps ? (
-        <Steps t={t} today={today}>
-          <ThingActs t={t} today={today} under={inSteps(t.next)} />
-        </Steps>
+        <ThingActs t={t} today={today} under={inSteps(t.next)} around={(acts, whole) => <Steps t={t} today={today} after={whole}>{acts}</Steps>} />
       ) : (
         <ThingActs t={t} today={today} />
       )}

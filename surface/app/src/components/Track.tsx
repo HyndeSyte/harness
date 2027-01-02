@@ -1,12 +1,11 @@
 // A big thing's steps: as one bar in a list, and one under the other on its own sheet. Filled is done, yellow is his move,
 // dotted is someone else's, and an outline is still to come, or no one's now. Whose move it is comes from the thing, so no two places differ;
-// home has settled it by then (whoOf in surface/shared/life.ts).
+// home has settled it by then (whoOf in surface/shared/life.ts). The step that is on may be someone else's while his own next step is another (stepTurn).
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import type { Step } from "../../../shared/life";
+import { saysSame, type Step } from "../../../shared/life";
 import { day, type Look, useLook } from "../look";
-import { saysSame } from "../../../shared/life";
-import { bigOnes, movedLine, nextSay, type One, placeSay, SHORT, stepNote, stepSay, turnLine, turnOf } from "../life";
+import { bigOnes, movedLine, nextSay, type One, placeSay, SHORT, stepNote, stepSay, stepTurn, type Turn as Whose, turnLine, turnOf } from "../life";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { Say } from "./Say";
@@ -16,19 +15,18 @@ const tone = (t: One, look: Look) => (t.a === "home" ? day.area.home : look.area
 // The yellow alone is too pale on white, so it has the outline of a control there.
 const his = (look: Look) => ({ backgroundColor: look.sun, borderColor: look.dark ? look.sun : look.edge });
 const paint = (t: One, s: Step, look: Look, today: string) => {
-  const color = tone(t, look), turn = turnOf(t, today);
+  const color = tone(t, look), turn = stepTurn(t, today);
   if (s.s === "done") return { backgroundColor: color, borderColor: color };
   if (s.s === "later" || turn === "still") return { borderColor: look.edge };
   return turn === "his" ? his(look) : { borderColor: color, borderWidth: 2, borderStyle: turn === "waits" ? ("dotted" as const) : ("solid" as const) };
 };
 
-function Turn({ t, today }: { t: One; today: string }) {
+export function Turn({ t, today, turn = turnOf(t, today), mute }: { t: One; today: string; turn?: Whose; mute?: boolean }) {
   const look = useLook();
-  const turn = turnOf(t, today);
   return (
-    <View style={[styles.pill, turn === "his" ? his(look) : { borderColor: look.edge, borderStyle: turn === "waits" ? "dotted" : "solid" }]} testID="turn">
+    <View style={[styles.pill, turn === "his" ? his(look) : { borderColor: look.edge, borderStyle: turn === "waits" ? "dotted" : "solid" }]} aria-hidden={mute} testID="turn">
       <Say as="small" color={turn === "his" ? look.onSun : look.ink}>
-        {turnLine(t, today)}
+        {turnLine(t, today, turn)}
       </Say>
     </View>
   );
@@ -41,26 +39,30 @@ export function BigOnes({ things, today, two, onThing, as }: { things: readonly 
   if (!big.length) return null;
   const half = two ? Math.ceil(big.length / 2) : big.length;
   const one = (t: One, i: number) => {
-    const next = nextSay(t, today);
+    const next = nextSay(t, today), of = stepTurn(t, today);
     // His own part, when nothing else here says it.
     const mine = t.mine && !t.choice && !saysSame(t.mine, next?.replace("Next: ", "")) ? (t.mine === SHORT ? SHORT : `Your part: ${t.mine}`) : null;
+    // Where his move is another than the step that is on, each is said beside its own words, in sight and heard.
+    const split = of !== turnOf(t, today), apart = split && next === `Next: ${t.next}`;
     const moved = turnOf(t, today) === "waits" ? movedLine(t, today) : null;
     return (
-      <Press key={t.k} onPress={() => onThing(t)} label={[as?.name ?? t.t, as?.under, stepSay(t, today), mine, next, moved].filter(Boolean).join(". ")} style={[styles.one, { borderColor: look.line, borderTopWidth: i ? 1 : 0, borderBottomWidth: as && !as.end ? 1 : 0 }]} testID={as?.id ?? `big-${t.k}`}>
+      <Press key={t.k} onPress={() => onThing(t)} label={[as?.name ?? t.t, as?.under, stepSay(t, today), split ? turnLine(t, today) : null, mine, next, moved].filter(Boolean).join(". ")} style={[styles.one, { borderColor: look.line, borderTopWidth: i ? 1 : 0, borderBottomWidth: as && !as.end ? 1 : 0 }]} testID={as?.id ?? `big-${t.k}`}>
         <View style={styles.name}>
           <Say as="ask" style={styles.title}>
             {as?.name ?? t.t}
           </Say>
-          <Turn t={t} today={today} />
+          {apart ? null : <Turn t={t} today={today} />}
         </View>
         <View style={styles.where}>
-          <View style={styles.bar} testID="bar">
-            {t.steps!.map((s, n) => (
-              <View key={n} style={[styles.part, paint(t, s, look, today)]} testID={`part-${s.s}`} />
-            ))}
-          </View>
-          <Say as="small" color={look.mute} testID="place">
-            {placeSay(t)}
+          {t.steps ? (
+            <View style={styles.bar} testID="bar">
+              {t.steps.map((s, n) => (
+                <View key={n} style={[styles.part, paint(t, s, look, today)]} testID={`part-${s.s}`} />
+              ))}
+            </View>
+          ) : null}
+          <Say as="small" color={look.mute} style={styles.shrink} testID="place">
+            {split ? `${placeSay(t)}. ${turnLine(t, today, of)}` : placeSay(t)}
           </Say>
         </View>
         {as?.under ? (
@@ -68,7 +70,24 @@ export function BigOnes({ things, today, two, onThing, as }: { things: readonly 
             {as.under}
           </Say>
         ) : null}
-        {[mine, next, moved].map((l, n) => (l ? <Say key={n} as="quiet" color={look.mute}>{l}</Say> : null))}
+        {mine ? (
+          <Say as="quiet" color={look.mute}>
+            {mine}
+          </Say>
+        ) : null}
+        {next ? (
+          <View style={styles.name}>
+            <Say as="quiet" color={look.mute} style={styles.title}>
+              {next}
+            </Say>
+            {apart ? <Turn t={t} today={today} /> : null}
+          </View>
+        ) : null}
+        {moved ? (
+          <Say as="quiet" color={look.mute}>
+            {moved}
+          </Say>
+        ) : null}
       </Press>
     );
   };
@@ -85,29 +104,32 @@ export function BigOnes({ things, today, two, onThing, as }: { things: readonly 
   );
 }
 
-// His buttons (`children`) stand under the step that is on. They keep their own place while the steps move round them, so the
+// His buttons (`children`) stand under the step that is on, and what ends the whole thing (`after`) under them all. They keep their own place while the steps move round them, so the
 // focus and what they say of his last tap aren't lost.
-export function Steps({ t, today, children }: { t: One; today: string; children?: ReactNode }) {
+export function Steps({ t, today, children, after }: { t: One; today: string; children?: ReactNode; after?: ReactNode }) {
   const look = useLook();
-  const steps = t.steps!;
+  const steps = t.steps!, turn = stepTurn(t, today);
   const on = steps.findIndex((s) => s.s === "now");
   const cut = on < 0 ? steps.length : on + 1;
   const row = (s: Step, i: number) => {
-    const note = stepNote(s, today);
+    const note = stepNote(s, !!t.end, today);
     const mark = paint(t, s, look, today);
     const last = i === steps.length - 1;
     return (
       <View key={i} style={styles.row} testID={`step-${i + 1}`}>
         <View style={styles.rail}>
           <View role="img" aria-label={stepSay(t, today, i)} style={[styles.ring, mark]}>
-            {s.s === "done" ? <Icon name="tick" size={14} color={look.bg} /> : s.s === "now" && turnOf(t, today) === "his" ? <Say as="small" color={look.onSun} aria-hidden style={styles.bang}>!</Say> : null}
+            {s.s === "done" ? <Icon name="tick" size={14} color={look.bg} /> : s.s === "now" && turn === "his" ? <Say as="small" color={look.onSun} aria-hidden style={styles.bang}>!</Say> : null}
           </View>
           {last ? null : <View style={[styles.join, { backgroundColor: look.edge }]} testID="join" />}
         </View>
         <View style={[styles.words, last || i === on ? null : styles.apart]}>
-          <Say as={s.s === "now" && !t.end ? "strong" : "read"} color={s.s === "later" ? look.mute : look.ink}>
-            {s.t}
-          </Say>
+          <View style={styles.name}>
+            <Say as={s.s === "now" && !t.end ? "strong" : "read"} color={s.s === "later" ? look.mute : look.ink} style={styles.title}>
+              {s.t}
+            </Say>
+            {s.s === "now" && turn !== "still" ? <Turn t={t} today={today} turn={turn} mute /> : null}
+          </View>
           {note ? (
             <Say as="quiet" color={look.mute}>
               {note}
@@ -118,13 +140,19 @@ export function Steps({ t, today, children }: { t: One; today: string; children?
     );
   };
   return (
-    <View style={styles.steps} testID="steps">
-      {steps.slice(0, cut).map(row)}
-      <View key="acts" style={styles.row}>
-        <View style={on < 0 ? null : styles.rail}>{on < 0 || on === steps.length - 1 ? null : <View style={[styles.join, { backgroundColor: look.edge }]} testID="join" />}</View>
-        <View style={[styles.words, styles.acts]}>{children}</View>
+    <View style={styles.steps}>
+      <Say as="small" color={look.mute} style={styles.place} testID="steps-place">
+        {placeSay(t)}
+      </Say>
+      <View testID="steps">
+        {steps.slice(0, cut).map(row)}
+        <View key="acts" style={styles.row}>
+          <View style={on < 0 ? null : styles.rail}>{on < 0 || on === steps.length - 1 ? null : <View style={[styles.join, { backgroundColor: look.edge }]} testID="join" />}</View>
+          <View style={[styles.words, styles.acts]}>{children}</View>
+        </View>
+        {steps.slice(cut).map((s, i) => row(s, cut + i))}
       </View>
-      {steps.slice(cut).map((s, i) => row(s, cut + i))}
+      {after}
     </View>
   );
 }
@@ -138,10 +166,12 @@ const styles = StyleSheet.create({
   title: { flexGrow: 1, flexShrink: 1 }, // the label goes under a name it doesn't fit beside
   words: { flex: 1, minWidth: 0 },
   pill: { borderWidth: 1.5, borderRadius: 10, paddingHorizontal: 9, paddingVertical: 1, maxWidth: "100%" },
-  where: { flexDirection: "row", alignItems: "center", gap: 12 },
-  bar: { flex: 1, flexDirection: "row", gap: 4 },
+  where: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 12, rowGap: 6 },
+  bar: { flexGrow: 1, flexShrink: 1, flexBasis: 120, flexDirection: "row", gap: 4 }, // words too long to stand beside it go under it
+  shrink: { flexShrink: 1 },
   part: { flex: 1, height: 9, borderRadius: 5, borderWidth: 1.5 },
   steps: { marginTop: 18 },
+  place: { marginBottom: 10 },
   row: { flexDirection: "row", gap: 12 },
   rail: { width: 24, alignItems: "center" },
   ring: { width: 24, height: 24, borderRadius: 12, borderWidth: 1.5, alignItems: "center", justifyContent: "center" },

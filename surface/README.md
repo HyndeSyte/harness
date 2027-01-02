@@ -2046,7 +2046,8 @@ its own. What always holds:
   left out there and counted in `more`.
 - A big thing may carry its track (`steps`): three to seven in order, those done, the one now, those later. A track that
   isn't sound, at home or by the page's own rules, is left out alone and its thing stays. What a page left out of a thing it
-  still has as it came (`asItCame`), to sign his taps over. Whose move the thing is, the step that is on says, unless the thing's next step is another one,
+  still has as it came (`asItCame`), to sign his taps over. Home takes `done`, `gone`, `step` and `take` only from a copy with its track (`ACT_WHOLE`); `later`, `back` and `pick`
+  count also without. No act goes by a track's notes, so any counts from a copy that has none of them. A thing whose track stayed home says so (`slim`), and the page offers none of the four on it. Whose move the thing is, the step that is on says, unless the thing's next step is another one,
   still to do (`whoOf`): home sends it that way, and names one that says otherwise to whoever writes the list. When it is his and no
   next step is written, home sends that step's words as `next`, so he can say he did it, and it does so whoever has the move where the
   next step written is one already done. The record itself stays as it was.
@@ -2057,7 +2058,8 @@ its own. What always holds:
   unfinished.
 - A list too long leaves the least pressing home (`fitLife`), in this order: his oldest workouts, his tracks' notes, what has
   ended, whole tracks, then the rest. Of his things that is what has ended first, then put away, then the farthest off, and
-  those left out are counted. Before any of it goes, his money is left out whole.
+  those left out are counted. Before any of it goes, his money is left out whole. Home's log and Cain are told how many tracks
+  stayed home.
 - Text may hold money and days. A link, an email address or a hidden character is refused. A street address isn't
   something a check can tell from other words, so whoever writes a thing leaves it out.
 - `shows` is the writer's mark for what may be seen while the page is locked: `all` says no amount of money is anywhere in

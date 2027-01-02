@@ -30,7 +30,7 @@ export function TapTrouble() {
   const [told, setTold] = useState(toldOf);
   const unread = trouble.unread.filter((n) => !told.includes(n)).length;
   // A tap that couldn't be written at all is said beside its thing. One held back by the lock isn't said while it is shut.
-  const unsaved = !fail && inSight(acts, open ? "open" : "shut").some((r) => r.state === "waiting" && trouble.unsaved.includes(r.id));
+  const unsaved = inSight(acts, open ? "open" : "shut").some((r) => r.state === "waiting" && trouble.unsaved.includes(r.id) && !fail?.some((f) => f.thing.k === r.thing.k));
   // Whose the unread ones are isn't known, so they are said only while it is open.
   if (!unsaved && !(unread && open)) return null;
   const close = () => {

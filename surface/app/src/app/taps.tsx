@@ -1,9 +1,9 @@
 import { StyleSheet, View } from "react-native";
 import { canUndo } from "../act-keep";
-import { named, tapLine } from "../act-say";
+import { NO_UNDO, named, tapLine } from "../act-say";
 import { useActs } from "../acts";
 import { todayAt } from "../calendar";
-import { inSight } from "../components/Acts";
+import { inSight, Told } from "../components/Acts";
 import { LockedRest } from "../components/Lock";
 import { NoList } from "../components/NoList";
 import { Button, Page } from "../components/Page";
@@ -25,7 +25,12 @@ export default function Taps() {
   const lock = useLock();
   const now = useNow();
   const { live, things } = useThings();
-  if (!live.body || !things) return <NoList live={live} name="Your last taps" testID="taps-page" />;
+  if (!live.body || !things)
+    return (
+      <NoList live={live} name="Your last taps" testID="taps-page">
+        {live.state === "opening" || live.state === "off" ? null : <Say style={styles.list}>Your taps are kept. They show once the list is back.</Say>}
+      </NoList>
+    );
   const { tz } = live.body;
   const today = todayAt(live.body, now);
   // One that was undone says so in its own place, so the undo itself isn't a second row.
@@ -43,8 +48,9 @@ export default function Taps() {
           return (
             <View key={r.id} style={[styles.row, { borderColor: look.line, borderBottomWidth: i === list.length - 1 ? 0 : 1 }]} role="group" aria-label={name} testID={`tap-${i}`}>
               <View style={styles.words}>
-                <Say as="ask">{name}</Say>
-                <Say role="status" aria-live="polite">{tapLine(r, acts.all, acts.now, today, thing, false, lock !== "open" && !thing)}</Say>
+                <Told of={r} name={name}>
+                  {tapLine(r, acts.all, acts.now, today, thing, false, lock !== "open" && !thing)}
+                </Told>
                 <Say as="quiet" color={look.mute}>
                   {`Tapped ${when(r.at)}`}
                 </Say>
@@ -53,7 +59,9 @@ export default function Taps() {
                 <Button name="Undo" label={`Undo: ${name}`} onPress={() => void acts.undo(r)} testID={`tap-${i}-undo`} />
               ) : thing ? (
                 <Button name="Open it" label={`Open it: ${name}`} onPress={() => goThing(thing)} testID={`tap-${i}-open`} />
-              ) : null}
+              ) : (
+                <Say as="quiet" testID={`tap-${i}-no-undo`}>{NO_UNDO}</Say>
+              )}
             </View>
           );
         })}
