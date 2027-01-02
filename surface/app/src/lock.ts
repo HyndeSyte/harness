@@ -57,13 +57,16 @@ export const inWords = (words: string | null | undefined, none = "") => plain(wo
 // A big project as Today has it: no amount of money, lock open or not. One bare number of three digits is a name's ("Course 360"),
 // unless a word for paying is there.
 const LONE = /(?<![\d,.])\d{3}(?![,.]?\d|[\s-]?(?:k|grand|hundred|thousand|million)\b)/giu;
-const priced = (s?: string | null) => quotes(s && !PAYING.test(s) ? s.replace(LONE, " ") : s);
+const priced = (s?: string | null, lone = LONE) => quotes(s && !PAYING.test(s) ? s.replace(lone, " ") : s);
+// In an event or a place a bare number is a flight, a room or a street, up to five digits.
+const ROOM = new RegExp(LONE.source.replace("{3}", "{3,5}"), "giu");
 const AMOUNT = /(?:\b(?:for|of|at|to)\s+)?(?:(?:[a-z]{2})?\p{Sc}\s?\d[\d,.]*(?:\s?(?:k|m|grand|hundred|thousand|million|billion))?\b|\b\d[\d,.]*(?:\s?(?:k|m|grand|hundred|thousand|million|billion))?\s?(?:\p{Sc}|(?:usd|eur|gbp|dollars?|bucks?|euros?|cents?)\b))/giu;
 // Every word Today draws or says that isn't the site's own goes through here: what it says with no amount in it, or `bare`.
-export function noSum<T extends string | null | undefined>(s: T, bare: string): T | string {
-  if (!s || !priced(s)) return s;
+export function noSum<T extends string | null | undefined>(s: T, bare: string, calendar = false): T | string {
+  const lone = calendar ? ROOM : LONE;
+  if (!s || !priced(s, lone)) return s;
   const left = s.replace(AMOUNT, " ").replace(/\s+/g, " ").replace(/^(?:[^\p{L}\d]|(?:for|of|at|to)\b)+|[^\p{L}\d]+$/giu, "");
-  return /\d/.test(left) || !/\p{L}{2}/u.test(left) || PAYING.test(left) || priced(left) ? bare : left;
+  return /\d/.test(left) || !/\p{L}{2}/u.test(left) || PAYING.test(left) || priced(left, lone) ? bare : left;
 }
 export const sumless = (t: One): One => {
   const less = (s: string) => noSum(s, SHORT);
