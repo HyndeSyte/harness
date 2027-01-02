@@ -573,7 +573,7 @@ def test_one_apply_is_one_request_at_whichever_save_the_app_stopped(m, monkeypat
     """A walk over every save from his Apply until the date is on its way, each cut off right before it and right after.
     The request, its offer and the date's own move are one save: all of it or nothing, and never a second request. With
     its card too `long` for a message, the request, its end and the words for it are that one save."""
-    real, walked, cards = m.ledger.tx, 0, [int(not long)]
+    real, walked, rounds, cards = m.ledger.tx, 0, 0, [int(not long)]
     if long:
         monkeypatch.setattr(m.c.runner, "_offer_card", too_long)
     if site:
@@ -619,14 +619,14 @@ def test_one_apply_is_one_request_at_whichever_save_the_app_stopped(m, monkeypat
         assert requests(m)[before:] == cards and state(m, key) == "family", (stop_at, kept)
         told = [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox")]
         assert not [t for t in told if "Nothing was done" in t or "couldn't finish" in t], told
-        walked += cut
-        if not cut:
+        walked, rounds = walked + cut, rounds + 1
+        if not cut and next(n) <= stop_at:                                     # there is no such save: all are walked
             break
     assert walked >= 2                                                          # before and after the one save, at least
     for _ in range(3):
         m.c.tick()
-    assert len([x for x in family_titles(m) if x.startswith("Appt: Bake")]) == (0 if long else walked + 1)
-    assert len([t for (t,) in m.ledger.db.execute("SELECT text FROM outbox") if TOO_LONG in t]) == (walked + 1 if long else 0)
+    assert len([x for x in family_titles(m) if x.startswith("Appt: Bake")]) == (0 if long else rounds)
+    assert len([t for (t,) in m.ledger.db.execute("SELECT text FROM outbox") if TOO_LONG in t]) == (rounds if long else 0)
 
 
 def test_a_date_he_took_back_while_its_card_was_too_long_gets_no_request_and_no_words(m, monkeypatch):
@@ -635,13 +635,22 @@ def test_a_date_he_took_back_while_its_card_was_too_long_gets_no_request_and_no_
     m.md.run(paused=False)
     m.md.on_choice(*used(m.ledger, "mail_dates_family", key))
 
-    def his(*a, **k):
-        with m.ledger.tx() as db:
-            db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (key,))
+    real, long = m.ledger.tx, []
+
+    def tx():
+        if long == [True]:
+            long.append("said")
+            with real() as db:
+                db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (key,))
+        return real()
+
+    def card(*a, **k):
+        long.append(True)
         too_long()
-    monkeypatch.setattr(m.c.runner, "_offer_card", his)
+    monkeypatch.setattr(m.ledger, "tx", tx)
+    monkeypatch.setattr(m.c.runner, "_offer_card", card)
     m.md._send_to_family()
-    assert requests(m) == [] and state(m, key) == "skipped"
+    assert long == [True, "said"] and requests(m) == [] and state(m, key) == "skipped"
     assert not [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox") if TOO_LONG in t]
 
 

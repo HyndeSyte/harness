@@ -344,7 +344,7 @@ class Controller:
         owner = self.config.owner_user_id
 
         def made(db):
-            """One Apply is one request: saved with its offer and the date's own move, so a stop leaves all or nothing."""
+            """One Apply, one request: saved with its offer and the date's own move, all or nothing."""
             if button and not gone_on(button[1], db):
                 return None                    # he said it's his since
             job_id = self.ledger.made_job(owner, f"From his mail, for the Family calendar: {title}, "
