@@ -63,6 +63,8 @@ async function make(press?: (b: any) => Promise<any>) {
   // The link's own record, as it stands when it is read: a save that throws leaves what was there.
   const keep = (r.link as any).d.save;
   (r.link as any).d.save = (s: any) => disk("link", s, () => keep(s));
+  const queue = (r.link as any).d.relay;             // Cain's queue
+  (r.link as any).d.relay = (x: string) => disk("cain", x, () => queue(x));
   store.saveState = (s) => disk("state", s, () => writeFileSync(store.statePath, JSON.stringify(s)));
   store.saveDevices = (s) => disk("devices", s, () => writeFileSync(store.devicesPath, JSON.stringify(s)));
   store.saveSite = (s) => disk("site", s, () => {
@@ -127,6 +129,18 @@ async function make(press?: (b: any) => Promise<any>) {
   return t;
 }
 type T = Awaited<ReturnType<typeof make>>;
+// What Cain has of his answers on the link's own cards, and of a device he added, is what the record and the list have: each
+// once, and any more of it says that it may be a repeat.
+const hears = async (t: T, lost = false) => {
+  for (let i = 0; i < 2; i++) await t.r.link.sweep();
+  const has = (what: string, those: string[], is: boolean) => {
+    if (is ? !those.length || those.slice(1).some((x) => !x.startsWith("(This may be a repeat.) ")) : those.length) throw new Error(`${what}: ${is ? "so" : "not so"}, and Cain has ${JSON.stringify(those).slice(0, 200)}`);
+  };
+  for (const [id, m] of Object.entries(t.r.state().messages) as any[]) if (m.kind === "ask" || m.kind === "ship")
+    has("answered", t.r.relayed.filter((x: string) => x.includes(id) && /Dane (answered|tapped) "/.test(x)), m.outcome === "answered");
+  const cards = Object.values(t.r.state().messages).filter((m: any) => m.enroll);
+  if (cards.length && !lost) has("added", t.r.relayed.filter((x: string) => x.includes("Dane added")), cards.some((m: any) => m.label === "Add it") && t.store.devices().length > 0);
+};
 // What he does with the set-up's card, once it is up. Only ever once.
 const tapOn = (t: T, id: string, which: 0 | 1) => t.r.tap(JSON.parse(JSON.stringify(t.r.msg(id))), t.r.ids(id)[which]).catch((e: any) => { if (t.h.cut === null && e.code !== "ENOSPC") throw e; });   // main.ts logs it
 const tapOnce = (t: T, which: 0 | 1) => { let done = false; return async () => {
@@ -291,6 +305,7 @@ describe("each write failing in turn: one end each, his site and home agree, one
         const { t, k } = await through(kind, fails, { restart, waits: [...waits], stop, hurt });
         k.holds(false, hurt !== undefined);
         for (const [n, l] of t.h.words) if (l.length > 1 && (l.length > 2 || l[0] !== UNSURE)) throw new Error(`${n} ended as ${l}`);
+        await hears(t);
         expect([t.w.entries.length, t.store.state().stuck ?? {}]).toEqual([0, {}]);
       } catch (e) { bad.push(`write ${i} ${how}: ${String((e as Error).message).replace(/\s+/g, " ").slice(0, 300)}`); }
     }
@@ -319,6 +334,7 @@ describe("it began, and then something else goes wrong", () => {
         // One whose device is gone before it began only has to leave the queue.
         if (!lost || begun(t) && t.h.done.length) k.holds(lost);
         for (const [n, l] of t.h.words) if (l.length > 1 && (l.length > 2 || l[0] !== UNSURE)) throw new Error(`${n} ended as ${l}`);
+        await hears(t, lost);
         expect([t.w.entries.length, t.store.state().stuck ?? {}]).toEqual([0, {}]);
       } catch (e) { bad.push(`${how}: ${String((e as Error).message).replace(/\s+/g, " ").slice(0, 300)}`); }
     }
@@ -443,6 +459,7 @@ describe("a set-up, stopped or failed at each write in turn: what he is told is 
       const w = t.word(e.enroll.nonce);
       // Damaged once its entry has left the queue, only the list and the card say how it went: nothing waits then.
       if ((!w && !hurt) || t.store.state().enroll || t.store.site().pending || t.w.entries.length) throw new Error(`no end: ${JSON.stringify([w, t.store.state().enroll, t.store.site().pending, t.w.entries.length])}`);
+      await hears(t);
       return { wrote, state: w?.state };
     };
     const clean = await run(() => false, () => false);
