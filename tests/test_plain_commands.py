@@ -197,9 +197,22 @@ class Morning:
         return self.send(Handover(**kw))
 
     def undo(self, ref="last", text="undo that"):
-        """He says "undo that" to Cain, who hands the undo over with his message (part 7's fix: an undo needs it)."""
-        mid = self.he_says(text)
-        return self.send(Handover(paired=OWNER, undo=ref, message=mid))
+        """He says "undo that" to Cain, who hands it over with his message, and taps the first button he then gets."""
+        out = self.asks_undo(ref, text)
+        if out["status"] != "which":
+            return out
+        led, sent = self.ledger, len(self.seen())
+        self.tap("Undo" if "a button for it" in out["said"] else "Undo 1")
+        pid, = led.db.execute("SELECT target FROM choices WHERE consumed_at IS NOT NULL ORDER BY consumed_at DESC, rowid"
+                              " DESC").fetchone()
+        for _ in range(3):
+            self.c.tick()
+        state, = led.db.execute("SELECT undo_state FROM calendar_changes WHERE proposal_id=?", (pid,)).fetchone()
+        return {"status": state if state == "undone" else "undo " + state, "said": "\n\n".join(self.seen()[sent:])}
+
+    def asks_undo(self, ref="last", text="undo that"):
+        """The words alone."""
+        return self.send(Handover(paired=OWNER, undo=ref, message=self.he_says(text)))
 
     def tells(self, text, *outputs, **kw):
         """He says it to Cain; Cain hands it over; the model answers as scripted."""
@@ -964,11 +977,11 @@ def test_two_undo_that_in_a_row_undo_one_change(m):
     assert m.tells("PT moved to 11:30 today", ask(MOVE_PT))["status"] == "executed"
     assert m.gmail_times(PT_ID) == ("11:30", "12:30")
     first = m.cc.undo_by_words("last")
-    assert first[0] == "which" and first[2] is None                 # two it could be: he is asked
+    assert first[0] == "which"
     newest, = m.ledger.db.execute("SELECT proposal_id FROM calendar_changes ORDER BY rowid DESC").fetchone()
     assert m.cc.on_choice("calendar_change_undo", newest) == "Undoing it now."
     second = m.cc.undo_by_words("last")                     # while the first is still requested
-    assert second[0] == "which" and second[2] is None       # told it is under way, and asked about the other
+    assert second[0] == "which"                             # told it is under way, and offered the other
     for _ in range(4):
         m.c.tick()
     assert m.gmail_times(PT_ID) == ("12:00", "13:00")
