@@ -51,7 +51,8 @@ NOTHING_LANDED = frozenset(("refused", "failed", "not_landed", "stale", "changed
                             "whole_series", "rule_changed", "auth", "mismatch", "no_credentials", "no_key", "denied"))
 UNDER_WAY = ("sending", "settling", "unverified")      # these count however old they are
 # One whose time isn't there whole, its zone included, counts.
-RECENT = f"(value>? OR value NOT GLOB '{'2000-00-00T00:00:00*+00:00 *'.replace('0', '[0-9]')}')"
+_N = "[0-9]"
+RECENT = f"(value>? OR value NOT GLOB '2{_N * 3}-{_N * 2}-{_N * 2}T{_N * 2}:{_N * 2}:{_N * 2}*+{_N * 2}:{_N * 2} *')"
 
 # Each follows "because", and a full stop follows it.
 REMOVED = "it came from a device that may not change your calendar any more"
