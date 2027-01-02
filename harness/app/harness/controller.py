@@ -36,6 +36,7 @@ from zoneinfo import ZoneInfo
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
                handover, policy, provenance, render, rules, scrub, site_change, site_guard, site_press, site_taps, site_words, vault,
                waiting, watch, words_match)
+from .cain_relay import LinkError
 from .calendar_change import NOTE_STALE, SITE_OFF, CalendarChange
 from .sync_model import Issue
 from .chat import Decision, Incoming
@@ -51,6 +52,7 @@ from .vault import LABELS, Vault
 
 log = logging.getLogger("harness.controller")
 SITE_TAP_HEALTH = "site|tap line"
+WAIT = object()                # _handover: not taken yet, it goes back to the queue (Controller._waits)
 UNREAD_QUIET = timedelta(minutes=15)
 UNREAD = ("Harness hasn't been able to read or save your last taps since {since}. Until it can, what you tap or ask for waits, "
           "here in Discord and on your site. It keeps trying by itself. What can't wait, change in your calendar app.")
@@ -839,16 +841,52 @@ class Controller:
         once that it waits: never dropped. One the fence refuses gets the fence's plain reason. Any other failure
         is told, never silent. Fifteenth round: a tap's refusal here is its one terminal outcome, told to him by
         this loop (_refuse_tap, once), whatever the HTTP waiter already answered Cain's link."""
-        items = self.handovers.take() if self.handovers is not None else []
+        items, waiting = self.handovers.take() if self.handovers is not None else [], []
+        try:
+            self._take_each(items, waiting)
+        finally:
+            if waiting:
+                self.handovers.give_back(waiting)
+
+    def _waits(self, h, device: str | None) -> bool:
+        """Whether what came from his site waits in the queue: its device's message still has to be read (site_guard.holds).
+        Its age counts up to when it began to wait, so it isn't too old for that."""
+        if not device or not site_guard.holds(self.ledger, device):
+            return False
+        h.held = h.held or (device, self.ledger.now())
+        return True
+
+    def _came_from(self, message: str) -> str | None:
+        """The device behind a copy Cain's link posted: a signed tap's, or the one his words were typed on."""
+        link = getattr(self.discord_chat, "link", None)
+        try:
+            tap = (link.site_proof(message) or {}).get("tap")
+            return tap.get("device") if isinstance(tap, dict) else link.site_from(message)
+        except (AttributeError, LinkError):                  # can't say: taken as before, and its own checks refuse it
+            return None
+
+    HELD_NOT = ("What you typed or tapped on your site earlier had to wait, and then I couldn't take it. Nothing changed. "
+                "If you still want it, do it once more.")
+
+    def _take_each(self, items: list, waiting: list) -> None:
         for i, h in enumerate(items):
             if self.ledger.fenced:             # his Put them back tap just staged one: the rest are refused
                 self.handovers.give_back(items[i:])
                 return
+            site = h.kind == "press" and h.press.get("app") == handover.SITE_APP
+            if self._waits(h, h.held[0] if h.held else site and site_press.device_of(h.press.get("device")).get("id")):
+                waiting.append(h)
+                continue
             try:
-                {"press": self._press, "digest": self._cain_digest,
+                took = {"press": self._press, "digest": self._cain_digest,
                  "morning-posted": self._morning_posted,
                  "meanings": self._meanings, "places": self._places,
                  "fastpath": self._fastpath, "waiting": self._waiting}.get(h.kind, self._handover)(h)
+                if took is WAIT:
+                    waiting.append(h)
+                elif h.held and h.kind == "handover" and h.result.get("status") in ("refused", "nothing", "stale", "error"):
+                    with self.ledger.tx() as db:             # Cain's own reply went long ago: he hears it here
+                        self.site_guard._say(h.result.get("him") or self.HELD_NOT, "", db)
             except LedgerBusy:
                 if h.kind == "press" and h.intent and self._tap_ingested(h.press):
                     # Seventeenth round: acted on in part (its intent written and the tap taken into the records),
@@ -3551,22 +3589,27 @@ class Controller:
             log.info("a handover named the smoke run; it cites his own message, so it's an ordinary request")
             with self.ledger.tx() as db:
                 self.ledger.event("calendar_smoke_handover_ordinary", {"run": h.smoke_run}, db=db)
-        if time.monotonic() - h.arrived > FRESH_S:      # the window runs from the handover
+        if not h.held and time.monotonic() - h.arrived > FRESH_S:      # the window runs from the handover
             h.finish("stale", "That handover waited here over 2 minutes before it could be read, "
                               "so nothing was done with it. Nothing changed. Hand it over again.")
             return
         try:
             msgs = self.discord.api.history(self.discord.dm(), 50 if h.message else 20)
         except DiscordError as e:
+            if h.held and e.retryable:
+                return WAIT
             h.finish("error", f"The specialist couldn't read the DM ({scrub.scrub(e.code)}). Nothing changed.")
             return
         mine = [m for m in msgs if str((m.get("author") or {}).get("id")) == str(owner)]
         if h.message:
             m = next((x for x in msgs if str(x.get("id")) == h.message), None)
+            if self.ledger.unread and not h.undo and (m is not None and m not in mine or self.site_taps.knows(h.message)) \
+                    and self._waits(h, self._came_from(h.message)):
+                return WAIT
             if not (h.change or h.undo) and (m is not None and m not in mine or self.site_taps.knows(h.message)):
                 # A copy the link posted of his signed tap on his site: checked and settled there, never as his words.
                 link = getattr(self.discord_chat, "link", None)
-                got = self.site_taps.handle(h.message, link.site_proof) if hasattr(link, "site_proof") else None
+                got = self.site_taps.handle(h.message, link.site_proof, *h.held[1:]) if hasattr(link, "site_proof") else None
                 if got is not None:
                     h.finish(got.word, got.him or "Not known yet.", **({"him": got.him} if got.him else {}))
                     return
@@ -3589,7 +3632,7 @@ class Controller:
             age = NAMED_FRESH_S + 1
         h.age = max(0.0, age)
         limit = NAMED_FRESH_S if (h.message or h.suggestion) else FRESH_S
-        if age > limit:
+        if age - ((self.ledger.now() - h.held[1]).total_seconds() if h.held else 0) > limit:
             h.finish("stale", (
                 "The message you named is over 30 minutes old" if h.message else
                 "His newest message is over 30 minutes old" if h.suggestion else

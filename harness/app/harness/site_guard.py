@@ -15,6 +15,8 @@ Always true:
 - A pause never stops an Undo, and his tap in Discord always undoes. One asked for on a device he has removed since stops
   before its next write (undo_gone), and he hears what was put back and gets its Undo button again.
 - A button whose tap can't be found is never taken for his tap in Discord.
+- While a device's message in Discord still has to be read (ledger.unread), nothing that came from that device is written,
+  and nothing of it refused. It waits where it is (waits, holds), and everything that isn't from such a device goes on.
 
 In the ledger's meta, so a restart forgets nothing:
 - site_change_by:<proposal> = {"device", "press", "label", "counts"}: the site tap that took a card, kept in the write
@@ -58,6 +60,7 @@ RECENT = f"(value>? OR value NOT GLOB '2{_N * 3}-{_N * 2}-{_N * 2}T{_N * 2}:{_N 
 REMOVED = "it came from a device that may not change your calendar any more"
 PAUSED = (f"it came from a device that is paused: it made {LIMIT} changes or answers within an hour. Tap Go on in my "
           "message about it, then say the change once more")
+NOT_READ = "I can't read my message about the device it came from in Discord yet, so I can't tell whether you removed it"
 # On a card that comes back, when what he tapped can't go on from that device any more.
 BACK = "Not done yet: the device you tapped on was removed or paused. Tap Apply in Discord to do it."
 # Said on his site, under his tap: what he tapped stays open there.
@@ -185,7 +188,30 @@ def _why(ledger, by: dict, paused: bool = True) -> str:
         return ""
     if not _devices(ledger)._held(str(by.get("device")), changes=True):
         return REMOVED
+    if by["device"] in _unread(ledger):        # what writes asks `waits` first; this is for one that didn't
+        return NOT_READ
     return PAUSED if paused and ledger.get_meta(f"site_pause:{by['device']}") is not None else ""
+
+
+def _unread(ledger) -> dict:
+    return getattr(ledger, "unread", None) or {}
+
+
+def holds(ledger, device) -> bool:
+    """Whether what came from this device waits: its message still has to be read. From when is kept."""
+    unread = _unread(ledger)
+    if device not in unread:
+        return False
+    unread[device] = unread[device] or ledger.now()
+    return True
+
+
+def waits(ledger, change: str = "", undo: str = "", button: tuple = ()) -> bool:
+    """The same for a change, an Undo asked for, or what a button (kind, target) set going: its row stays as it is."""
+    if not _unread(ledger):
+        return False
+    return holds(ledger, _by(ledger, change).get("device") if change else ledger.get_meta(f"site_undo:{undo}") if undo else
+                 _press(ledger, _pressed(ledger, *button)).get("device"))
 
 
 def undoing(ledger, what: str, db, took: int) -> None:
@@ -319,6 +345,7 @@ class Guard:
     def __init__(self, ledger, owner: Callable[[], int], send: Callable[..., object], strip: Callable[[int], object]):
         self.ledger, self.owner, self.send, self.strip = ledger, owner, send, strip
         self._next: datetime | None = None
+        ledger.unread = None                                 # device -> since when something of it waits, if anything does
         ledger.removing = set()                              # (device, tap): a Remove that came in and isn't taken yet
 
     def tapped(self, p: dict | None) -> bool:
