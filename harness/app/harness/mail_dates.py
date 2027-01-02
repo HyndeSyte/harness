@@ -220,11 +220,9 @@ _GENERIC = frozenset({"pay", "bill", "due", "payment", "renews", "renewal", "ren
 MOVED = "moved"                       # a found row's batch while it waits: the email reschedules it
 UNDO_OF = "mail_undo_of:"             # + a row's key: the message whose Undo asked it off
 MOVE_OK = "move_ok"                   # 0.28.0: its move, after his Apply on the card that asked
-MOVE_ASKED = "mail_move_asked:"       # review fix: + the new row's key: {"old": the note the card named, "etag"}, and
-#                                       before it is sent "tried" and its "mark"; "unsure": since when; "told"
+MOVE_ASKED = "mail_move_asked:"       # review fix: + the new row's key: {"old": the note the card named, "etag", "stale"},
+#                                       "unsure": since when; "told"
 STALE = "It changed on your calendar since the last card, so it needs a new tap."
-REAL_MARK = "real"                    # on a note the App made busy or gave an address: the version it was before
-MOVE_MARK = "move"                    # that mark, on the event itself
 SENT = "mail_sent:"                   # + a row's key: the last change sent to its entry, till it's known to be there: {"by":
 #                                       the row that asked, "" the App; "etag": its version, "" a first write; "at", "" once
 #                                       it can't land; "mark", "fields", "want": what went and how it then stands; "spots":
@@ -1075,6 +1073,7 @@ class MailDates:
         self._versions: dict[str, str] = {}   # review fix: a note _movable found, by its key: the version it read
         self._warned: tuple[str, datetime] | None = None   # the last failure logged: its kind, when
         self._bad: set[str] = set()           # records of a send or a move that couldn't be read: each logged once a start
+        self._refused: dict[str, datetime] = {}   # when Google refused an entry's address or "busy": again after AGAIN_EVERY
         self._read_at: float | None = None                  # the last read of what waits to be told
         # Puts one date on Family as a calendar change, at his tap (controller._mail_to_family):
         # True once it's handed over. None: Family can't be written from here.
@@ -1095,6 +1094,7 @@ class MailDates:
             if not paused and self.configured():
                 self._rules()
             self._list_found()
+            self._settle()
             self._collect()
             self._undo_requested()
             if not paused and self.configured() and self._future is None and self.writes_on() and self._due():
@@ -1619,8 +1619,7 @@ class MailDates:
         for key_src, m, f in r.found:              # the log stays on the Pi: it's how a batch is checked
             key = _key(key_src or f"uid:{m.uid}", f)
             row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
-            if row is not None and row["state"] == "found" and self._already(row):
-                self._set(key, "skipped")
+            if row is not None and row["state"] == "found" and row["batch"] != MOVE_OK and self._take_up(row) is False:
                 log.info("mail date: %s %s (from %s), already found", f.day.isoformat(), title(f),
                          clean(m.subject))
                 continue
@@ -1665,11 +1664,12 @@ class MailDates:
 
     def _rules(self) -> None:
         """Rules changed since these were found: find them again, from the start of the window.
-        What's on his calendar stays; what's only found is let go and read afresh."""
+        What's on his calendar stays, and his Apply; what's only found is let go and read afresh."""
         if self.ledger.get_meta("mail_rules") == RULES or self._future is not None:
             return
         with self.ledger.tx() as db:
-            db.execute("DELETE FROM mail_dates WHERE state IN ('found','skipped')")
+            db.execute("DELETE FROM mail_dates WHERE state='skipped' OR (state='found' AND batch IS NOT ? AND NOT EXISTS"
+                       " (SELECT 1 FROM meta WHERE meta.key=? || mail_dates.key AND value<>''))", (MOVE_OK, SENT))
             for k in ("mail_last_uid", "mail_more", "mail_stuck_uid", "mail_stuck_tries", "mail_read_at"):
                 self.ledger.set_meta(k, "", db)
             self.ledger.set_meta("mail_rules", RULES, db)
@@ -1680,7 +1680,8 @@ class MailDates:
         if self._listed:
             return
         self._listed = True
-        for r in self.ledger.db.execute("SELECT key, what FROM mail_dates WHERE state='found'").fetchall():
+        for r in self.ledger.db.execute("SELECT key, what FROM mail_dates WHERE state='found' AND batch IS NOT ?",
+                                        (MOVE_OK,)).fetchall():
             if non_event(r["what"]):               # found before that rule: let go
                 self._set(r["key"], "skipped")
         for r in self.ledger.db.execute("SELECT what, day, kind FROM mail_dates WHERE state='found'"
@@ -1701,7 +1702,7 @@ class MailDates:
             return
         today = self.ledger.now().astimezone(ZoneInfo(self.tz)).date()
         rows = self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='found' AND cal NOT IN (?,?)"
-                                      " ORDER BY day", (FAMILY_CAL, UNCLEAR)).fetchall()
+                                      " ORDER BY batch IS NOT ?, day", (FAMILY_CAL, UNCLEAR, MOVE_OK)).fetchall()
         if not rows:
             return
         room = MAX_WRITES_PER_DAY - self._writes_today()
@@ -1710,47 +1711,39 @@ class MailDates:
         days: dict[date, list[dict] | None] = {}
         for row in rows:
             day = date.fromisoformat(row["day"])
-            if row["batch"] != MOVE_OK and (day < today or self._already(row) or non_event(row["what"])):
-                self._set(row["key"], "skipped")
+            own = self._own(row)                   # one with a send that may still land needs no room
+            if row["batch"] == MOVE_OK:
+                if (room > 0 or own) and self._move_asked(address, row, day):
+                    moved.append(row)
+                    room -= 1
+                continue                           # not settled: looked at again next tick
+            if not self._take_up(row, day < today) or room <= 0 and not own:
                 continue
-            if room <= 0:
-                break
-            if row["batch"] == MOVED:
+            if not own:
                 # 0.28.0: prose mail never moves his calendar by itself: one card, Apply or Leave it.
                 got = self._movable(address, row, day)
                 if got is None:
-                    break                          # Google is having trouble: next tick
-                if got and self.chat_id is not None:
-                    self._ask_move(row, got[0], day)
-                    continue
+                    continue                       # not known yet: next tick
                 if got:
-                    continue                       # no one to ask yet
-            if row["batch"] == MOVE_OK:
-                if self._move_asked(address, row, day):
-                    moved.append(Found(row["what"], day, row["kind"]))
-                    room -= 1
-                continue                           # not settled: looked at again next tick
-            if day not in days:
-                days[day] = self._on_day(address, day)
-            if days[day] is None:
-                break                              # his calendar can't be read: next tick
-            if self._there(row, days[day]):
-                self._set(row["key"], "skipped")   # already on his calendar, from him or a copy
-                continue
-            start = self._start_at(row, day)
-            busy = self._real(row) and start is not None
-            place = self._place_for(row) if busy else ""
-            f = Found(row["what"], day, row["kind"], at=f"{start:%H:%M}" if start else "", place=place)
-            out = self.google.add_note(address, row["event_id"], title(f), day, start, place=place, busy=busy)
-            if out.kind == "ok":
-                with self.ledger.tx() as db:     # told once a read finds it (_read_back)
-                    db.execute("UPDATE mail_dates SET state='live', batch=?, busy=?, shown=?, told='added',"
-                               " reads=0, wrote_at=? WHERE key=?",
-                               (batch, BUSY if busy else 0, place, iso(self.ledger.now()), row["key"]))
-                    self.ledger.event("mail_date_added", {"day": row["day"]}, db=db)
-                landed.append(f)
+                    if self.chat_id is not None:   # else no one to ask yet
+                        self._ask_move(row, got[0], day)
+                    continue
+                if day not in days:
+                    days[day] = self._on_day(address, day)
+                if days[day] is None:
+                    break                          # his calendar can't be read: next tick
+                if self._there(row, days[day]):
+                    self._set(row["key"], "skipped")   # already on his calendar, from him or a copy
+                    continue
+            want = self._move_fields(row, day, {"shown": ""})
+            kind = self._send(address, row, {}, want, {        # told once a read finds it (_read_back)
+                "state": "live", "batch": batch, "busy": BUSY if "transparency" in want else 0,
+                "shown": want.get("location", ""), "told": "added", "reads": 0},
+                ["mail_date_added", {"day": row["day"]}], row["key"])
+            if kind == "ok":
+                landed.append(row)
                 room -= 1
-            elif out.kind in ("exists", "changed"):
+            elif kind in ("exists", "changed"):
                 self._set(row["key"], "skipped")
             else:
                 break                              # Google is having trouble: next tick
@@ -1793,16 +1786,18 @@ class MailDates:
 
     def _movable(self, address: str, row, day: date):
         """What a rescheduled email would move: (our earlier entry's row, its event), False when there's nothing of
-        ours to move (or he changed it, which makes it his), None when Google can't say."""
+        ours to move (or he changed it, which makes it his), None when Google can't say. One that only gives the day an
+        entry was moved from, whatever kind it calls it, would move it back."""
         today = self.ledger.now().astimezone(ZoneInfo(self.tz)).date()
         mine = _names(row["what"])
         for old in self.ledger.db.execute(
-                "SELECT * FROM mail_dates WHERE state='live' AND kind=? AND day<>? AND day>=?"
-                " ORDER BY day", (row["kind"], row["day"], today.isoformat())).fetchall():
-            if not mine & _names(old["what"]):
+                "SELECT * FROM mail_dates WHERE state='live' AND day<>? AND day>=? ORDER BY day",
+                (row["day"], today.isoformat())).fetchall():
+            if not mine & _names(old["what"]) or not (
+                    row["batch"] == MOVED and old["kind"] == row["kind"] or self._back(row, old)):
                 continue
-            state, e = self.google.look(address, old["event_id"])
-            if state == "unknown":
+            state, e = self._look(address, old)
+            if state in ("unknown", "landed"):
                 return None
             was = Found(old["what"], date.fromisoformat(old["day"]), old["kind"])
             if state != "ok" or e.get("status") == "cancelled" or e.get("summary") != title(was) \
@@ -1812,6 +1807,9 @@ class MailDates:
             return old, e
         return False
 
+    def _back(self, row, old) -> bool:
+        return self.ledger.get_meta(LEFT + old["key"]) == row["day"]
+
     def _ask_move(self, row, old, day: date, etag: str | None = None, why: str = "") -> None:
         """0.28.0: an email that says something was rescheduled is prose, so it never moves anything on his calendar
         by itself: one card names the move, with Apply (it moves at once) and Leave it (nothing moves). Review fix:
@@ -1820,17 +1818,18 @@ class MailDates:
         if etag is None:
             etag = self._versions.get(old["key"], "")
         was = Found(old["what"], date.fromisoformat(old["day"]), old["kind"], at=_at(old))
-        now = Found(row["what"], day, row["kind"], at=_at(row))
+        now = Found(row["what"], day, old["kind"], at=_at(row))
+        says = "An email gives the day it was moved from." if self._back(row, old) else "An email says it was rescheduled."
         text = (f"<b>From your mail, a new date:</b>\n{render.escape(title(was))}, {was.day:%a %b} {was.day.day}"
-                f"{_clock(was.at)}, to {now.day:%a %b} {now.day.day}{_clock(now.at)}\nAn email says it was "
-                "rescheduled. Apply moves it on your Gmail calendar now; Leave it changes nothing." + why)
+                f"{_clock(was.at)}, to {now.day:%a %b} {now.day.day}{_clock(now.at)}\n{says} "
+                "Apply moves it on your Gmail calendar now; Leave it changes nothing." + why)
         with self.ledger.tx() as db:
             buttons = []
             for label, kind in (("Apply", "mail_dates_move"), ("Leave it", "mail_dates_move_leave")):
                 nonce = choices.mint(self.ledger, kind=kind, target=row["key"], chat_id=self.chat_id,
                                      ttl_s=ASK_TTL_S, db=db)
                 buttons.append((label, choices.callback_data(nonce), nonce))
-            db.execute("UPDATE mail_dates SET state='ask_move' WHERE key=? AND state='found'", (row["key"],))
+            db.execute("UPDATE mail_dates SET state='ask_move', kind=? WHERE key=? AND state='found'", (old["kind"], row["key"]))
             self.ledger.set_meta(f"{MOVE_ASKED}{row['key']}", json.dumps({"old": old["key"], "etag": etag}), db)
             self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text),
                                 buttons=[[(label, data) for label, data, _ in buttons]],
@@ -1839,86 +1838,91 @@ class MailDates:
 
     def _move_chosen(self, kind: str, key: str) -> str:
         row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
+        named = row and title(Found(row["what"], date.fromisoformat(row["day"]), row["kind"]))
+        if row is not None and row["state"] == "found" and row["batch"] == MOVE_OK:
+            return f"I'm already moving {named}."
         if row is None or row["state"] != "ask_move":
             return "That one's already settled."
-        named = f"{title(Found(row['what'], date.fromisoformat(row['day']), row['kind']))}"
         if kind == "mail_dates_move_leave":
             self._set(key, "skipped")
-            return f"Left it: nothing moved for {named}."
+            return f"Left it: I won't move {named}."
         with self.ledger.tx() as db:             # his Apply: moved on this tick (_write_found), no second card
             db.execute("UPDATE mail_dates SET state='found', batch=? WHERE key=? AND state='ask_move'",
                        (MOVE_OK, key))
         return f"Moving {named} now."
 
     def _move_asked(self, address: str, row, day: date) -> bool:
-        """His Apply, one turn: the note its card named is read, then one thing happens. It has our mark: it moved. It isn't
+        """His Apply, one turn: the entry its card named is read, then one thing happens. It landed: it moved. It isn't
         the version on the card: nothing is written, and he is told, or asked again if only the App changed it. It is: the
-        move is sent, guarded by that version, and anything but a yes is read again next turn. True: settled or asked."""
-        try:
-            asked = json.loads(self.ledger.get_meta(f"{MOVE_ASKED}{row['key']}") or "{}")
-        except ValueError:
-            asked = {}
-        old = None
-        if isinstance(asked, dict) and asked.get("old") and asked.get("etag"):
-            old = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=? AND state='live'",
-                                         (asked["old"],)).fetchone()
+        move is sent, and anything but a yes is read again next turn. True: settled or asked."""
+        asked, end = self._asked(row["key"]), ""
+        old = self._row(asked["old"]) if asked.get("old") and asked.get("etag") else None
         named = render.escape(title(Found(row["what"], day, row["kind"])))
-        if old is None:                            # he undid it since
-            return self._not_moved(row, f"I left {named} alone: the event on its card isn't mine to move any more.")
-        state, e = self.google.look(address, old["event_id"])
+        if self._waits(row):
+            return self._unsettled(row, old, asked, named, waits=True)
+        if old is None or old["state"] != "live":  # he undid it since
+            end = f"I left {named} alone: the event on its card isn't mine to move any more."
+            if old is None or not self._own(row):
+                return self._not_moved(row, end)
+        state, e = self._look(address, old)
+        if state == "landed":
+            return e["by"] == row["key"]
         if state == "gone" or (e or {}).get("status") == "cancelled":
             return self._not_moved(row, f"The event for {named} is no longer on your calendar, so there's nothing to move.")
-        if state != "ok" or not e.get("etag"):
-            return self._unsettled(row, old, asked, named)
-        ours = asked.get("mark") and asked["mark"] == (
-            (e.get("extendedProperties") or {}).get("private") or {}).get(MOVE_MARK)
-        if ours and self._landed(e, row, day, old):
-            self._moved(row, day, old)
-            return True
-        if e["etag"] not in (asked["etag"], asked.get("stale")):
-            if not self._own_since(e, old, asked.get("stale") or asked["etag"]):      # changed by him: it stays his
-                want = self._move_fields(row, day, old)
-                at = ours and e.get("summary") == want["summary"] and google_cal.same_span(e, want)
-                how = "is at its new time. Something else on it changed since" if at else "changed on your calendar since the card"
-                return self._not_moved(row, f"{named} {how}, so I left it as it is now.")
-            asked["stale"] = e["etag"]
-        past = day < self.ledger.now().astimezone(ZoneInfo(self.tz)).date()
-        if past or self._already(row):
-            return self._not_moved(row, f"Nothing moved for {named}: " + (
-                "its new date has passed." if past else "another email gave me that date already, so the old entry stays."))
+        sent = self._own(row)
+        if state != "ok":
+            return self._unsettled(row, old, asked, named, sent)
+        want, stale = self._move_fields(row, day, old), e["etag"] != asked["etag"]
+        at = stale and old["day"] == row["day"] and e.get("summary") == want["summary"] and google_cal.same_span(e, want)
+        if at or stale and e["etag"] != asked.get("stale"):
+            end = (f"{named} {'is already at its new time' if at else 'changed on your calendar since the card'}"   # by his
+                   ", so I left it as it is now.")                                                     # other Apply
+        elif not end and day < self.ledger.now().astimezone(ZoneInfo(self.tz)).date():
+            end = f"Nothing moved for {named}: its new date has passed."
+        elif not end and self._already(row):
+            end = f"Nothing moved for {named}: another email gave me that date already, so the old entry stays."
         gone = site_guard.why_button(self.ledger, "mail_dates_move", row["key"])     # its device removed or paused since
-        if gone or asked.get("stale"):
+        if sent and (end or gone):
+            return self._unsettled(row, old, asked, named, sent)
+        if end:
+            return self._not_moved(row, end)
+        if gone or stale:
             if self.chat_id is None:
                 return False                       # no chat to ask him in
-            self._ask_move(row, old, day, e["etag"],
-                           "\n" + " ".join([STALE] * bool(asked.get("stale")) + [site_guard.BACK] * bool(gone)))
+            self._ask_move(row, old, day, e["etag"], "\n" + " ".join([STALE] * stale + [site_guard.BACK] * bool(gone)))
             return True
-        asked.setdefault("mark", secrets.token_hex(8))
-        self.ledger.set_meta(f"{MOVE_ASKED}{row['key']}", json.dumps({**asked, "tried": True}))
-        kind = self._write_move(address, row, day, old, asked["etag"], asked["mark"])
-        if kind in ("denied", "failed"):
-            return self._not_moved(row, f"Google refused to move {named}, so I stopped. Your calendar shows where it is.")
-        asked["tried"] = asked.get("tried") or kind == "unknown"       # it may have landed
-        return kind == "ok" or self._unsettled(row, old, asked, named)
+        busy = "transparency" in want
+        # Its batch stays, so the Undo on the message that first told it still takes it off.
+        kind = self._send(address, old, e, want, {
+            "day": row["day"], "what": row["what"], "at": _at(row), "busy": BUSY if busy else old["busy"],
+            "shown": want.get("location", "") if busy else old["shown"], "place": row["place"] or old["place"],
+            "told": "moved", "reads": 0}, ["mail_date_moved", {"from": old["day"], "to": row["day"]}], row["key"])
+        if kind in ("denied", "failed") and not sent and self._not_moved(
+                row, f"Google refused to move {named}, so I stopped. Your calendar shows where it is."):
+            return True
+        return kind == "ok" or self._unsettled(row, old, asked, named, self._own(row))
 
-    def _unsettled(self, row, old, asked: dict, named: str) -> bool:
-        """Google didn't say: it is looked at again. After CHECK_WAIT of that he is told, once. With either date past it
-        ends, in words that say no more than is known."""
+    def _unsettled(self, row, old, asked: dict, named: str, sent: str = "", waits: bool = False) -> bool:
+        """Google didn't say, of this one or (`waits`) one before it: looked at again. After CHECK_WAIT he is told, once.
+        With nothing sent and a date past, it ends."""
         now, said = self.ledger.now(), ""
         if now - datetime.fromisoformat(asked.setdefault("unsure", iso(now))) >= CHECK_WAIT:
-            if min(old["day"], row["day"]) < now.astimezone(ZoneInfo(self.tz)).date().isoformat():
-                return self._not_moved(row, (f"I couldn't confirm whether {named} moved" if asked.get("tried") else
-                    f"Nothing moved for {named}") + ": one of its dates has passed, and Google gave no clear "
-                    "answer. Your calendar shows where it is.")
-            if self.chat_id and not asked.get("told"):
-                asked["told"] = said = f"I couldn't move {named} yet: Google gives no clear answer. I keep trying."
+            if not (sent or waits) and min(old["day"], row["day"]) < now.astimezone(ZoneInfo(self.tz)).date().isoformat():
+                return self._not_moved(row, f"Nothing moved for {named}: one of its dates has passed, and Google gave no "
+                                            "clear answer. Your calendar shows where it is.")
+            told = "told" if sent else "told_unsent"
+            if self.chat_id and not asked.get(told):
+                asked[told] = said = (f"I can't confirm yet whether {named} moved" if sent else f"I couldn't move {named} yet"
+                                      ) + ": Google gives no clear answer. I" + ("'ll keep checking." if sent else " keep trying.")
         with self.ledger.tx() as db:
             self.ledger.set_meta(f"{MOVE_ASKED}{row['key']}", json.dumps(asked), db)
             self._line(said, db)
         return False
 
     def _not_moved(self, row, said: str) -> bool:
-        """His Apply ends with no move: the row and the words for it are one save."""
+        """His Apply ends with no move: the row and the words for it are one save. With no chat to say them, it stays open."""
+        if self.chat_id is None:
+            return False
         with self.ledger.tx() as db:
             db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (row["key"],))
             self.ledger.event("mail_date_move_refused", {"to": row["day"]}, db=db)
@@ -1944,23 +1948,6 @@ class MailDates:
         if said and self.chat_id is not None:
             self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(said))
 
-    def _own_since(self, e: dict, old, etag: str) -> bool:
-        """Whether only the App's own change followed that version, its answer lost (_real_appointments skips past days)."""
-        day = date.fromisoformat(old["day"])
-        return google_cal.note_as_written(
-            e, title(Found(old["what"], day, old["kind"])), day, self._start_at(old, day),
-            place=self._place_for(old) or old["shown"], busy=True) and (
-                (e.get("extendedProperties") or {}).get("private") or {}).get(REAL_MARK) == etag
-
-    def _landed(self, e: dict, row, day: date, old) -> bool:
-        """Whether that move is all that happened to the note: what it writes, and the rest as it was written before."""
-        want, start = self._move_fields(row, day, old), self._start_at(row, day)
-        busy, rings = "transparency" in want, e.get("reminders") or {}
-        return google_cal.note_as_written(
-            e, want["summary"], day, start, place=want.get("location", "") if busy else old["shown"],
-            busy=busy or old["busy"] == BUSY) and google_cal.same_span(e, want) \
-            and bool(rings.get("useDefault")) == want["reminders"]["useDefault"] and not rings.get("overrides")
-
     def _move_fields(self, row, day: date, old) -> dict:
         start = self._start_at(row, day)
         busy = self._real(row) and start is not None
@@ -1971,38 +1958,26 @@ class MailDates:
             fields.update(transparency="opaque", **({"location": place} if place else {}))
         return fields
 
-    def _write_move(self, address: str, row, day: date, old, etag: str | None, mark: str = "") -> str:
-        """The note `old` moved to `day` as this email says, guarded by `etag`. Google's answer's kind."""
-        out = self.google.change(address, old["event_id"], {**self._move_fields(row, day, old), "extendedProperties": {
-            "private": {**google_cal.NOTE_MARK, MOVE_MARK: mark}}}, etag)
-        if out.kind == "ok":
-            self._moved(row, day, old)
-        return out.kind
-
-    def _moved(self, row, day: date, old) -> None:
-        """The note `old` is on `day` now: the rows say so, and its next message has the Undo."""
-        busy = self._real(row) and self._start_at(row, day) is not None
-        place = (self._place_for(row) or old["shown"]) if busy else ""
-        with self.ledger.tx() as db:
-            # Its batch stays, so the Undo on the message that first told it still takes it off.
-            db.execute("UPDATE mail_dates SET day=?, what=?, at=?, busy=?, shown=?, place=?, told='moved',"
-                       " reads=0, wrote_at=? WHERE key=?",
-                       (day.isoformat(), row["what"], _at(row), BUSY if busy else old["busy"],
-                        place if busy else old["shown"], row["place"] or old["place"],
-                        iso(self.ledger.now()), old["key"]))
-            db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (row["key"],))
-            self.ledger.event("mail_date_moved", {"from": old["day"], "to": row["day"]}, db=db)
+    def _take_up(self, row, past: bool = False) -> bool | None:
+        """The one place an email's date is taken up: None, it waits as it is (_waits); False, dropped; True, go on."""
+        if self._waits(row) or past and self._own(row):
+            return None
+        if past or self._already(row) or non_event(row["what"]):
+            self._set(row["key"], "skipped")
+            return False
+        return True
 
     def _already(self, row) -> bool:
         """The same thing from two emails (an order and its shipping notice, two insurers' notes
         on one renewal): once. Same day and kind, and a name in common: "Pay water bill" and
         "Pay electric bill" are two. Compared with what's live or found before it, and with a move he is asked about,
-        whatever kind."""
+        whatever kind; for a move he asked for, only with what is on his calendar."""
         mine = _names(row["what"])
         for other in self.ledger.db.execute(
-                "SELECT * FROM mail_dates WHERE day=? AND key<>? AND (state='ask_move' AND ? OR kind=? AND (state='live'"
-                " OR (state='found' AND rowid<(SELECT rowid FROM mail_dates WHERE key=?))))",
-                (row["day"], row["key"], row["batch"] not in (MOVE_OK, MOVED), row["kind"], row["key"])):
+                "SELECT * FROM mail_dates WHERE day=? AND key<>? AND (state='ask_move' AND ? OR kind=? AND (state='live' OR"
+                " (state='found' AND batch IS NOT ? AND ? AND rowid<(SELECT rowid FROM mail_dates WHERE key=?))))",
+                (row["day"], row["key"], row["batch"] not in (MOVE_OK, MOVED), row["kind"], MOVE_OK,
+                 row["batch"] != MOVE_OK, row["key"])):
             if mine & _names(other["what"]) and not (row["cal"] == FAMILY_CAL and (    # two children's conferences
                     other["message_id"] == row["message_id"] or _at(row) and _at(other) and _at(row) != _at(other))):
                 return True
@@ -2175,48 +2150,30 @@ class MailDates:
             day = date.fromisoformat(row["day"])
             start = self._start_at(row, day)
             place = self._place_for(row)
-            if start is None or (row["busy"] == BUSY and (row["shown"] or not place)):
+            if start is None or (row["busy"] == BUSY and (row["shown"] or not place)) or self._waits(row):
                 continue                           # as it should be, or no address for it yet
-            state, e = self.google.look(address, row["event_id"])
+            if self._refused.get(row["key"], self.ledger.now() - AGAIN_EVERY) > self.ledger.now() - AGAIN_EVERY:
+                continue
+            state, e = self._look(address, row)
             if state == "unknown":
                 return                             # next tick
-            f = Found(row["what"], day, row["kind"])
-            was = (((e or {}).get("extendedProperties") or {}).get("private") or {}).get(REAL_MARK)
-            if was and e.get("status") != "cancelled" and google_cal.note_as_written(
-                    e, title(f), day, start, place=place or row["shown"], busy=True):
-                self._made_real(row, f, place, was, {"stale": e.get("etag"), "tried": False})    # only its answer was lost
+            if state == "landed":
                 continue
+            f = Found(row["what"], day, row["kind"])
             if state != "ok" or e.get("status") == "cancelled" or not google_cal.note_as_written(
                     e, title(f), day, start, place=row["shown"], busy=row["busy"] == BUSY):
                 self._mark(row["key"], HIS, row["shown"])      # gone, or his now
                 continue
-            out = self.google.change(address, row["event_id"],
-                                     {"transparency": "opaque", **({"location": place} if place else {}),
-                                      "extendedProperties": {"private": {**google_cal.NOTE_MARK, REAL_MARK: e.get("etag")}}},
-                                     e.get("etag"))
-            if out.kind == "unknown":
-                return
-            if out.kind == "ok" and out.etag:
-                self._made_real(row, f, place, e.get("etag"), {"etag": out.etag})
-            elif out.kind == "changed":
+            kind = self._send(address, row, e, {"transparency": "opaque", **({"location": place} if place else {})},
+                              {"busy": BUSY, "shown": place}, [] if row["busy"] else [     # written free before: the next
+                                  "mail_date_real", {"title": title(f), "day": row["day"], "at": _at(row),   # digest names it
+                                                     "place": place}])
+            if kind == "changed":
                 self._mark(row["key"], HIS, row["shown"])
-            else:
+            elif kind != "ok":
+                if kind != "unknown":
+                    self._refused[row["key"]] = self.ledger.now()
                 return                             # Google is having trouble: next tick
-
-    def _made_real(self, row, f: Found, place: str, was: str | None, now: dict) -> None:
-        """That change is on his calendar, saved at once. A move card that showed `was`, the version before it, goes by the
-        one Google's answer named; `stale`, only read since (that answer was lost): the card asks him again (_move_asked)."""
-        with self.ledger.tx() as db:
-            for m in db.execute("SELECT key, value FROM meta WHERE key LIKE ?", (MOVE_ASKED + "%",)).fetchall():
-                asked = json.loads(m["value"])
-                if was and asked.get("old") == row["key"] and asked.get("etag") == was:
-                    self.ledger.set_meta(m["key"], json.dumps({**asked, **now}), db)
-                elif was and asked.get("old") == row["key"] and asked.get("stale") == was:
-                    self.ledger.set_meta(m["key"], json.dumps({**asked, "stale": now.get("stale") or now["etag"]}), db)
-            db.execute("UPDATE mail_dates SET busy=?, shown=? WHERE key=?", (BUSY, place, row["key"]))
-            if row["busy"] == 0:                   # written free before: the next digest names it
-                self.ledger.event("mail_date_real", {"title": title(f), "day": row["day"], "at": _at(row),
-                                                     "place": place}, db=db)
 
     def _mark(self, key: str, busy: int, shown: str) -> None:
         with self.ledger.tx() as db:
@@ -2246,20 +2203,19 @@ class MailDates:
             start = self._start_at(row, day)
             if start is None:
                 continue
-            state, e = self.google.look(address, row["event_id"])
-            if state == "unknown":
+            if self._waits(row):
+                return
+            state, e = self._look(address, row)
+            if state in ("unknown", "landed"):
                 return                             # next tick
             f = Found(row["what"], day, row["kind"])
             if state != "ok" or e.get("status") == "cancelled" or e.get("summary") != title(f) \
                     or any(e.get(k) for k in ("description", "location", "attendees")) \
                     or not google_cal.note_placed(e, day):
                 continue                           # gone, or his now
-            out = self.google.change(address, row["event_id"], {
-                **google_cal.note_span(day, start), "reminders": {"useDefault": True}}, e.get("etag"))
-            if out.kind == "unknown":
+            if self._send(address, row, e, {**google_cal.note_span(day, start), "reminders": {"useDefault": True}}, {},
+                          ["mail_date_retimed", {"day": row["day"]}]) == "unknown":
                 return
-            if out.kind == "ok":
-                self.ledger.event("mail_date_retimed", {"day": row["day"]})
         with self.ledger.tx() as db:
             self.ledger.set_meta("mail_retimed", "1", db)
 
@@ -2291,6 +2247,8 @@ class MailDates:
         found, unsure = [], []
         left, down = MAX_READS_PER_PASS, False
         for row in rows:
+            if self._waits(row):
+                continue
             day = date.fromisoformat(row["day"])
             start = self._start_at(row, day)
             if row["busy"] == HIS:             # his now: nothing of ours to tell
@@ -2408,8 +2366,7 @@ class MailDates:
         for row in self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='found' AND cal IN (?,?)"
                                           " ORDER BY day", (FAMILY_CAL, UNCLEAR)).fetchall():
             day = date.fromisoformat(row["day"])
-            if day < today or non_event(row["what"]) or self._already(row):
-                self._set(row["key"], "skipped")
+            if not self._take_up(row, day < today):
                 continue
             f = Found(row["what"], day, row["kind"], at=_at(row))
             # 0.28.10: already on his calendars (his own Gmail event, his Family copy): no card.
@@ -2480,6 +2437,8 @@ class MailDates:
         mine = _slot_names(row["what"], owner)
         if not mine:
             return NO_COMPARE
+        if self._waits(row):
+            return None
         tz = ZoneInfo(self.tz)
         day = date.fromisoformat(row["day"])
         at = _at(row)
@@ -2800,13 +2759,19 @@ class MailDates:
                 stopped.append(row)
                 continue
             f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"])
-            out = self.google.remove_note(address, row["event_id"], title(f), f.day,
-                                          self._start_at(row, f.day), place=row["shown"],
-                                          busy=row["busy"] == BUSY)
+            sent = self._asked(row["key"], SENT)
+            start = None if not sent.get("by") and "start" in sent.get("fields", ()) else self._start_at(row, f.day)
+            out = self.google.remove_note(address, row["event_id"], title(f), f.day,    # not at its time yet (_retime)
+                                          start, place=row["shown"], busy=row["busy"] == BUSY)
             if out.kind in ("ok", "gone"):
                 self._set(row["key"], "undone")
-            elif out.kind == "changed":
-                self._set(row["key"], "hands_off")     # he edited it: his now
+            elif out.kind == "changed":            # it may be the App's own change of it that landed: looked at first
+                if self.chat_id is None or sent and (sent["at"] or self._look(address, row)[0] in ("unknown", "landed")):
+                    continue
+                with self.ledger.tx() as db:           # he edited it: his now
+                    db.execute("UPDATE mail_dates SET state='hands_off' WHERE key=?", (row["key"],))
+                    self._line(f"{render.escape(title(f))}, {f.day:%a %b} {f.day.day}, was changed on your calendar since I "
+                               "wrote it, so I left it there.", db)
             else:
                 break
         self._undo_late([r["key"] for r in stopped])
