@@ -175,13 +175,20 @@ export const SHORTENERS: readonly string[] = [
 const LINK = /^https:\/\/([^/?#]+)((?:[/?#][\w./?#!&()*+,;=:%~@$'|[\]-]*)?)$/i;
 const HOST = /^(?=.{1,253}$)(?:(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const NO_HOST = new RegExp(`(?:^|\\.)(?:${SHORTENERS.join("|").replaceAll(".", "\\.")})$|\\.(?:local|localhost|internal|intranet|lan|home|arpa)$`, "i");
-const CARRIES = /[^\s/?#&=:@]@(?:(?:[\w-]+\.)+[a-z]{2,}|[\w.-]*%)|https?:|(?:^\/*|[?#&=].*)\/\/(?:\[|localhost\b|[^\s/?#&=,+]*\.(?:[a-z]{2}|\d+\.\d+\.\d))|=www\./i;
-// Two slashes carry an address only with a host after them, and where one is handed on: at the start of the path, or after
-// one of ? # & =. What is encoded more than once is undone as often; what then still is, is no plain letter.
-const plainly = (s: string): string => { const t = s.replace(/%([0-7][\da-f])/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16))); return t === s ? s : plainly(t); };
+// A path is judged as a browser settles it, and as the other side may read it: all that is encoded undone, however often, and
+// what a browser takes for a letter, a dot or a slash made one. One that goes up or stays in its folder (/../), or holds a line
+// break or the like, is refused. So two slashes carry an address where one is handed on, at the start of the path or after one
+// of ? # & =, and anywhere with a scheme before them. Taken: two slashes further on in a path, and a bare name after =.
+const CHARS = /%[0-7][\da-f]|%(?:[cd][\da-f]|(?:e[\da-f]|f[0-7]%[89ab][\da-f])%[89ab][\da-f])%[89ab][\da-f]/gi;
+const said = (c: string): string => { try { return decodeURIComponent(c); } catch { return c; } };
+const settled = (s: string): string => { const t = s.replace(CHARS, said).normalize("NFKC").replace(/\p{DI}/gu, "").replace(/\\/g, "/").replace(/\u3002/g, "."); return t === s ? s : settled(t); };
+const UNSETTLED = /[\p{Cc}\u2028\u2029]/u, UP = /(?:^|\/)\.\.?(?:[/?#]|$)/;
+const CARRIES = /[^\s/?#&=:@]@(?:[\p{L}\p{M}\p{N}_-]+\.)+\p{L}[\p{L}\p{M}]|https?:|\b(?:ftp|wss?):|:\/\/|(?:^[/ ]*|[?#&=].*)\/\/(?:[^\s/?#]*@)?(?:\[|localhost\b|0x[\da-f]|0(?:[:/?#&]|$)|\d{8}|\d+\.\d|[^\s/?#&=,+]*\.(?!html?\b)\p{L}[\p{L}\p{M}])|=www\./iu;
 export const isLink = (s: unknown): s is string => {
   const [, host, path] = (typeof s === "string" && s.length <= 300 && LINK.exec(s)) || [];
-  return host !== undefined && HOST.test(host) && !NO_HOST.test(host) && !CARRIES.test(plainly(path!));
+  if (host === undefined || !HOST.test(host) || NO_HOST.test(host)) return false;
+  const all = settled(path!), at = path!.split(/[?#]/)[0]!;
+  return new URL(s as string).pathname === (at || "/") && !UP.test(settled(at)) && !UNSETTLED.test(all) && !CARRIES.test(all);
 };
 // Plain words are never the start of an address: one that isn't taken would stand there as words he can't open.
 const isPlace = (x: unknown) => isLink(x) || (line(60)[0](x) && !/^https?:/i.test(read(x as string)));
@@ -411,8 +418,8 @@ function neatThing(v: unknown): unknown {
 // A thing whose step says another has the move than it does goes with the step's word (whoOf), so no screen has two of them,
 // and `odd` names it for whoever writes the list. That is no fault: nothing is left out for it. Of things
 // that claim one row of the board the first one open has it, the others go without, and `odd` names those too.
-// Where the move is his and no next step is written, or only one that repeats a step that is done (`odd` names it), the step
-// that is on is it: without one he could only end the whole. Anybody else's next stays as it is written.
+// A next step that only repeats one that is done (`odd` names it) gives way to the step that is on, whoever has the move. So does
+// none at all where the move is his: without one he could only end the whole. Every other stays as it is written.
 export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] } {
   const left: string[] = [], odd: string[] = [];
   const day = isPlainObject(d) && isMoment(d.made) ? dayAt(d.tz) : null;
@@ -433,7 +440,7 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
     if (p) { left.push(`things[${i}]: ${p}`); continue; }
     for (const why of [opts, lost, track, mark]) if (why) left.push(`things[${i}]: ${why}`);
     keys.add(t.k);
-    const who = whoOf(t), old = oldNext(t), next = (old ? undefined : t.next) ?? (who === "me" ? stepOn(t)?.t : undefined) ?? t.next;
+    const who = whoOf(t), old = oldNext(t), next = (old || (who === "me" && t.next == null) ? stepOn(t)?.t : undefined) ?? t.next;
     const says = [who !== t.who && `who: ${t.who}, and its next step says ${who}`, old && "next: a step already done"].filter(Boolean);
     if (says.length) odd.push(`things[${i}]: ${says.join(", ")}`);
     const { whom, next: _, ...rest } = t;

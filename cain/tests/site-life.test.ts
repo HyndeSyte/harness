@@ -654,8 +654,8 @@ test("a thing whose step says another has the move goes up with the step's word,
   for (let i = 0; i < 3; i++) await x.look(x.life, 60 * MIN);
   const got = await x.open(d);
   expect([got.things.map((t) => t.who), got.more]).toEqual([["me", "wait", "me", "wait"], 0]);
-  // A next that only repeats a step that is done stays as it is written, and is named; whose move it is goes by the step that is on.
-  expect(got.things[3]!.next).toBe("Ask the maker");
+  // A next that only repeats a step that is done gives way to the step that is on, and is named; whose move it is goes by that step.
+  expect(got.things[3]!.next).toBe("Await zebra paint");
   expect(x.told).toEqual([expect.stringMatching(/^Whose move it is goes by .*2 at odds with its own step: things\[1\]: who: me, and its next step says wait; things\[3\]: who: me, and its next step says wait, next: a step already done\)\. Put that right/)]);
   expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l))).toEqual([]);
 });

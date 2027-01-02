@@ -509,14 +509,38 @@ describe("his workouts, beside the list", () => {
 describe("where he finds what his step needs", () => {
   const put = (where: unknown): Life => ({ v: 1, made: "2026-11-11T15:00:00Z", tz: "America/New_York", things: [{ k: "A".repeat(22), t: "Order the feed", a: "farm", who: "me", when: "now", where } as Thing], duties: [], more: 0 });
   const GOOD = ["https://shop.example", "https://a.shop.example/cart?a=1&b=2#top", "https://mail.example/mail/u/0/#drafts", "https://wiki.example/wiki/Help:Home?at=10:30", "https://t.co.example/a",
-    "https://SHOP.example/A", "https://maps.example/@40.1,-73.2,15z", "https://video.example/@zebra", "https://code.example/zebra@18.2.0/index.js", "https://shop.example/$40?who='me'", "https://shop.example/xn--a", "https://a-b.shop.example", "HTTPS://shop.example/A", "https://maps.example/maps/dir//Place+One/@40.1,-73.2", "https://maps.example/maps/dir//40.12,-73.45", "https://shop.example/a//", "https://shop.example/docs//index.html", "https://shop.example/files/%2Freport.pdf", "https://shop.example/a///other.example/b", "https://shop.example/caf%C3%A9/a@1", "https://shop.example/?f[0]=a|b", "https://notbit.ly/a", `https://${"a".repeat(63)}.example`, `https://${"a.".repeat(123)}example`];
+    "https://SHOP.example/A", "https://maps.example/@40.1,-73.2,15z", "https://video.example/@zebra", "https://code.example/zebra@18.2.0/index.js", "https://shop.example/$40?who='me'", "https://shop.example/xn--a", "https://a-b.shop.example", "HTTPS://shop.example/A", "https://maps.example/maps/dir//Place+One/@40.1,-73.2", "https://maps.example/maps/dir//40.12,-73.45", "https://shop.example/a//", "https://shop.example/docs//index.html", "https://shop.example/files/%2Freport.pdf", "https://shop.example/a///other.example/b", "https://shop.example/caf%C3%A9/a@1", "https://shop.example//index.html", "https://files.example/pkg@1.2.3%C2%A0notes.pdf", "https://files.example/logo@2x%E2%80%93dark.png", "https://files.example/a%2Fb..c/.well-known/...", "https://shop.example/?q=50%&r=%E9", "https://shop.example/?p=../a", "https://shop.example/%D0%B5/?q=a//%D0%B5", "https://shop.example/?f[0]=a|b", "https://notbit.ly/a", `https://${"a".repeat(63)}.example`, `https://${"a.".repeat(123)}example`];
   const BAD = ["http://shop.example", "javascript:alert(1)", "https://me@shop.example", "https://shop.example:8080/", "https://xn--shp-example.example/", "https://a.XN--shp.example/", "https://a.xn--shp", "https://-a.example", "https://a-.example", "https://a..example", `https://${"a".repeat(64)}.example`, `https://${"a.".repeat(124)}example`, "https://10.0.0.1/", "https://shop", "https://shop.example/a b", "https://shop.example/\"x", `https://shop.example/${"a".repeat(300)}`,
     "https://shop.example/?who=me%40mail.example", "https://shop.example/?who=me%2540mail.example", "https://shop.example/u/me@mail.example", "https://shop.example/?who=m%65%40mail%2Eexample", "https://shop.example/?who=me%40m%C3%BCll.example", "https://shop.example/?who=me%2540m%25C3%25BCll.example", "https://shop.example/u/me@mail%E3%80%82example", // a mail address in it
-    "https://go.example/?u=https://other.example", "https://go.example/?u=https%3A%2F%2Fother.example", "https://go.example/?u=//other.example", "https://go.example/?u=%2f%2fother.example", "https://go.example/?u=www.other.example", "https://go.example//other.example/b", "https://go.example/%2F/other.example", "https://go.example/a?u=b#//other.example", "https://go.example/?u=//me:pw@other.example", "https://go.example/?u=//10.0.0.1/", "https://go.example/?u=//[::1]/", "https://go.example/?u=//localhost/", "https://bit.ly/abc", "https://t.co", "HTTPS://BIT.LY/a", "https://go.bitly.com/a", ...SHORTENERS.flatMap((h) => [`https://${h}/a`, `https://www.${h}/a`]), // opens somewhere else
+    "https://go.example/?u=https://other.example", "https://go.example/?u=https%3A%2F%2Fother.example", "https://go.example/?u=//other.example", "https://go.example/?u=%2f%2fother.example", "https://go.example/?u=www.other.example", "https://go.example//other.example/b", "https://go.example/%2F/other.example", "https://go.example/a?u=b#//other.example", "https://go.example/?u=//me:pw@other.example", "https://go.example/?u=//10.0.0.1/", "https://go.example/?u=//[::1]/", "https://go.example/?u=//localhost/", "https://go.example/?u=%0A//other.example", "https://go.example/a/ftp://other", "https://go.example/a/..//127.0.0.1/admin", "https://go.example/a/%2E%2E//127.0.0.1/admin", "https://go.example/.//other.example", "https://bit.ly/abc", "https://t.co", "HTTPS://BIT.LY/a", "https://go.bitly.com/a", ...SHORTENERS.flatMap((h) => [`https://${h}/a`, `https://www.${h}/a`]), // opens somewhere else
     "https://printer.local/", "https://box.home.arpa/a", "https://nas.lan"]; // on a network at home
   test("an https address with a plain host is one, and nothing else is", () => {
     for (const s of GOOD) expect([s, isLink(s)]).toEqual([s, true]);
     for (const s of BAD) expect([s, isLink(s)]).toEqual([s, false]);
+  });
+  // Every address one of these could carry, in every place it can stand, written in every way a browser or the other side undoes.
+  const once = (s: string) => [...new TextEncoder().encode(s)].map((b) => `%${b.toString(16).padStart(2, "0")}`).join("");
+  const again = (s: string) => s.replaceAll("%", "%25"), halves = (s: string) => s.replace(/%(.)/g, (_, c: string) => `%${once(c)}`);
+  test("a carried address is refused wherever it stands and however it is written, and an ordinary one isn't", () => {
+    const hosts = ["other.example", "OTHER.example:80", "me:pw@other.example", "a&b@other.example", "10.0.0.1", "127.1", "0", "2130706433", "0x7f000001", "[::1]", "localhost", "me:pw@localhost", "me@[::1]", "xn--a.xn--p1ai", "b\u00fccher.example", "other.\u0440\u0444", "other\u3002example", "\uff4fther\uff0eexample", "other.\u00adexample"];
+    const bad = [...hosts.flatMap((h) => [`//${h}`, `\\\\${h}`, `/\\${h}/a`, `https://${h}`, `ftp://${h}/a`]), "https:/other.example", "https:other.example", "ftp:other.example", "wss:/other.example"];
+    const passed: string[] = [];
+    let n = 0;
+    for (const b of bad) for (const at of ["", "/", "/go/", "/?u=", "/go?", "/go?a=1&u=", "/go#", "/go#a=", "?u="]) for (const before of ["", "/a/..", "/./", "x/../", "\n", "\t ", "\0", "\u0085", "\u2028", " "]) {
+      // Two slashes alone hand nothing on in the middle of a path. After a place that goes up they do, and that is refused.
+      if (at === "/go/" && !/^\w+:/.test(b) && (before === "" || before === " ")) continue;
+      for (const how of [(s: string) => s, once, (s: string) => again(once(s)), (s: string) => halves(once(s))]) {
+        const raw = how(before + b), s = `https://go.example${!at && !/^[/?#]/.test(raw) ? "/" : at}${raw}`;
+        n++;
+        if (isLink(s)) passed.push(s);
+      }
+    }
+    expect([n > 20_000, passed.length, passed.slice(0, 5)]).toEqual([true, 0, []]);
+  });
+  test("one a browser would read another way is refused: nothing but the case of its host and a first slash may differ", () => {
+    const [up, here] = [["..", "%2E%2e", ".%2e", "%252e%252e"], [".", "%2e", "%252E"]];
+    for (const dots of [...up, ...here]) for (const s of [`/a/${dots}//127.0.0.1/admin`, `/${dots}//other.example`, `/a/${dots}/b`, `/a/${dots}`, `/${dots}?a=1`]) expect([s, isLink(`https://shop.example${s}`)]).toEqual([s, false]);
+    for (const s of GOOD) expect(new URL(s).href.replaceAll("%27", "'").toLowerCase().replace(/^(https:\/\/[^/?#]+)\//, "$1")).toBe(s.toLowerCase().replace(/^(https:\/\/[^/?#]+)\//, "$1"));
   });
   test("one to three, of addresses and plain words; an empty one is none", () => {
     for (const w of [GOOD.slice(0, 3), ["in your Gmail drafts"]]) expect([cleanLife(put(w)).left, lifeProblem(put(w))]).toEqual([[], null]);

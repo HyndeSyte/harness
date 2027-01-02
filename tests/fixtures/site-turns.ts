@@ -20,8 +20,9 @@ export function turns(own: { cleanLife: typeof cleanLife; whoOf: typeof whoOf; a
     const t: Thing = { k: "A".repeat(22), t: "The bed", a: "farm", who, when: "now", steps, ...(next && { next }), ...(who === "wait" && { whom: "the mill" }) };
     const { list, left, odd } = own.cleanLife({ v: 1, made: "2027-01-07T14:00:00Z", tz: "America/New_York", things: [t], duties: [], more: 0 } as Life), got = list.things[0]!;
     const turn = { m: "me", c: "cain", w: "wait" }[TURNS[who][i]![j]!]!, old = next === "Dig" || (on === null && next !== undefined && next !== "Ring them");
-    // His next is never words that are done while a step is on; every other next is as it was written, and Cain hears of an old one.
-    const says = turn === "me" && on !== null && (old || !next) ? "Fill" : next;
+    // Next is never words that are done while a step is on, whoever has the move, and Cain hears of an old one. His own is that step's
+    // words too where none is written. Every other is as it was written.
+    const says = on !== null && (old || (!next && turn === "me")) ? "Fill" : next;
     const names = [turn !== who && `who: ${who}, and its next step says ${turn}`, old && "next: a step already done"].filter(Boolean).join(", ");
     // His tap on it is on the step that is on, when that is what it says.
     const r = own.actSet(got, { act: "step" }, "2027-01-07"), set: ActSet | null = "set" in r ? r.set : null;
