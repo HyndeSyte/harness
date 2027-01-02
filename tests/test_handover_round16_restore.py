@@ -170,7 +170,7 @@ def test_the_degraded_note_backs_off_and_the_page_says_when_it_never_went(tmp_pa
     status, sent = run_degraded_failing_note(monkeypatch, tmp_path, tries=4)
     assert len(sent) == 4                                                     # ten in the App; four here
     gaps = [b - a for a, b in zip(sent, sent[1:])]
-    assert gaps[0] >= 0.01 and gaps[1] >= 0.02 and gaps[2] >= 0.04           # each wait doubles, to the cap
+    assert gaps[0] >= 0.009 and gaps[1] >= 0.019 and gaps[2] >= 0.039        # each wait doubles, to the cap (1 ms for the clock)
     assert status["migration"]["note"] == "not delivered"
     page = render_page(SetupApp(Vault(str(tmp_path / "s.json")), status, queue.Queue()), "u1", "Owner")
     assert "Note not delivered" in page and "after 4 tries" in page
