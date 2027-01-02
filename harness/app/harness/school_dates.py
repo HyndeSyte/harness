@@ -38,10 +38,44 @@ _WHY = {"private": "Not read, as it has something private in it", "failed": "I c
                  "signature or a video call's details",
         "rest": "In this email, a part that isn't sent to be read gives a day too, such as a quoted email, what's under "
                 "a closing or a video call's details",
+        "cut_off": "A part of this email that wasn't read says something is called off or moved, such as a quoted email, what's "
+                   "under a closing or a video call's details",       # a "rest" or "below" entry marked off (_said_why)
         "off": "This school email says something is called off or moved, and I couldn't tell which of its days that's about, so "
                "none goes on Family without your tap",
         "class": "Left off as an ordinary class"}       # read, and no event or card: said, so it's never lost (judged)
 _READ = ("rest", "off", "class")      # of these the rest of the email was read, and may be on a calendar
+# Not said to him, only written to the App's log and the events (0.29.22). His words: "this is noise". He hears of an email only
+# when it may change his plans: a card, a question naming the days, "off" (something called off or moved), the class line, and
+# for mail from school or about a child (the entry's "school"; one kept before 0.29.22 has none and counts as such) these three:
+# "undated" when its words say something is called off or moved ("off" on the entry, from the whole text the App holds),
+# "rest" and "below" when the part not sent gives a day to come ("days"; from anyone else, one no card, question or event has)
+# or the email says something is called off or moved (for "rest", its part not sent alone: 0.29.22), and "failed"; and "one" and "named" when they
+# give a day, or one in words code can't place ("soon", 0.29.23: "next Friday"), or say something is called off or moved. See quiet().
+# "private" (kept here for a private word) is always said, as before, so a cancellation in it reaches him; its subject
+# still stays out of the log (_WITHHELD).
+_QUIET = ("failed", "one", "named", "undated", "below", "rest")
+_WITHHELD = ("private", "named")      # their subject may name a child or say something private: never in the log
+
+
+def _said_why(u: dict) -> str:
+    """The line's reason. A "rest" or "below" entry marked off says so, as its part not read may give no day (0.29.22)."""
+    return _WHY["cut_off" if u["why"] in ("rest", "below") and u.get("off") else u["why"]]
+
+
+def quiet(u: dict) -> bool:
+    """Whether this kept entry goes only to the log (_QUIET), never to him. Whatever is unknown counts toward saying it."""
+    why, school = u["why"], u.get("school", True)
+    if why == "undated":                       # only from school or about a child: said when called off or moved
+        return not u.get("off", True)
+    if why == "failed":
+        return not school
+    if why in ("rest", "below"):               # a day to come, or called off or moved where code can't place the day
+        return not (school and (u["days"] or u.get("off", True)))
+    if why in ("one", "named"):                # in their own words, with a day or called off or moved; kept before 0.29.22 (no "off"): said
+        return not (u["days"] or u.get("off", True) or u.get("soon", False))   # or a day code can't place (0.29.23; none before)
+    return why in _QUIET                       # private, off, class, unset: said
+
+
 _LEFT = "mail_class_said"             # which email's days were kept to be said for a _READ reason: a hash each, the last 500
 _UNSET = ("What are your children's first names? They go in this App's option <b>children</b>. Until then email with a school word or "
           "a private word stays on the Pi, unread, and nothing from it goes on a calendar. One with neither can still be sent.")
@@ -719,6 +753,12 @@ def judged(m, f, a: dict | None, found=()):
     return replace(f, at=at, whole_day=not at and bool(f.at or start or a.get("starts")))
 
 
+def _domain(u: dict) -> str:
+    """The sender's domain, for the log; "-" when the address has no "@"."""
+    addr = mail_dates.sender_of(u.get("sender", ""))
+    return addr.rpartition("@")[2] or "-" if "@" in addr else "-"
+
+
 def _batch(row: dict) -> str:
     """One email from one sender."""
     return GROUP + hashlib.sha256(f"{row['message_id']}|{row['sender']}".encode()).hexdigest()[:16]
@@ -815,9 +855,19 @@ class SchoolDates:
         self.ledger.set_meta(_LEFT, json.dumps(left[-500:]), db)
 
     def _unread(self) -> None:
-        """Says each email no model read, and the class days left off, once: at once when its day may be today or tomorrow,
+        """Says each email quiet() doesn't keep to the log, and the class days left off, once: at once when its day may be today or tomorrow,
         else in the day's one message. While the children's names aren't in the option, he's asked for them once a week instead."""
         kept = json.loads(self.ledger.get_meta(UNREAD) or "[]")
+        if logged := [u for u in kept if quiet(u)]:          # also those kept before 0.29.22 the rule doesn't say: logged once, dropped
+            hidden = {u["id"] for u in kept if u.get("withheld") or u["why"] in _WITHHELD}   # one email's every entry
+            logged = [{**u, "withheld": True} if u["id"] in hidden else u for u in logged]
+            kept = [u for u in kept if not quiet(u)]
+            with self.ledger.tx() as db:
+                for u in logged:
+                    self.ledger.event("mail_unread_quiet", {"why": u["why"], "from": _domain(u), "id": u["id"]}, db=db)   # which email, if the line is lost
+                self.ledger.set_meta(UNREAD, json.dumps(kept), db)
+            for u in logged:                                  # after the commit: a rollback writes no line twice
+                self._log_quiet(u)
         if not kept or self.local.hour >= 22 or self.local.hour < 7:
             return
         rest, due = [u for u in kept if u["why"] != "unset"], self.ledger.get_meta(_FOLDED) != self.today
@@ -828,7 +878,7 @@ class SchoolDates:
                 self.ledger.set_meta(_ASKED, iso(self.ledger.now()), db)
                 self._say(_UNSET, db)
             for some in (now[i:i + 4] for i in range(0, len(now), 4)):        # as many as fit in one message
-                say = [(u["why"] in _READ, f"<b>{_WHY[u['why']]}:</b> {render.escape(u['subject'])}\nFrom: {render.escape(u['sender'])}"
+                say = [(u["why"] in _READ, f"<b>{_said_why(u)}:</b> {render.escape(u['subject'])}\nFrom: {render.escape(u['sender'])}"
                         + (f"\nNot on a calendar: {', '.join(map(_day, u['days']))}." if u["why"] == "class" else
                            f"\nIt writes {', '.join(map(_day, u['days'][:10]))}." if u["days"] else "")) for u in some]
                 none = [x for read, x in say if not read]              # the closing words stand right under these
@@ -836,6 +886,12 @@ class SchoolDates:
             if now and due:
                 self.ledger.set_meta(_FOLDED, self.today, db)
             self.ledger.set_meta(UNREAD, json.dumps([u for u in rest if u not in now]), db)
+
+    def _log_quiet(self, u: dict) -> None:
+        """One line for the operator, never for him: the reason, the sender's domain and the subject cut to 80, withheld for
+        private or named mail, on every entry of it (a child's name can be in it)."""
+        subject = "(subject withheld)" if u.get("withheld") or u["why"] in _WITHHELD else " ".join(str(u.get("subject", "")).split())[:80]
+        log.info("mail not said to him: %s, from %s: %s", u["why"], _domain(u), subject)
 
     def _names(self, text: str) -> frozenset[str]:
         """The words that say which thing, and any number (Grade 2 isn't Grade 3)."""

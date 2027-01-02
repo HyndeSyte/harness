@@ -86,8 +86,10 @@ _SPOKEN = re.compile(
     r"(?-i:Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun))(?P<many>s)?(?!,? \d|,? (?:jan|feb|ma[ry]|apr|ju[nl]|aug|sep|oct|nov|dec)\w*\.? \d))\b")
 # Words on when that give no day at all: he's told, since no model reads it, and so when something is off or moved (_OFF).
 # "This week's newsletter" and "have a great weekend" say nothing on when.
-_VAGUE = re.compile(r"(?i)\btoday\b(?!['\u2019]s)|\b(?:next|this|the coming) (?:coming )?(?:week(?:end)?|month)\b(?!['\u2019]s)|"
-                    r"\b(?:halloween|thanksgiving|christmas|new year|election day)\b")
+_WEEKS = (r"\b(?:next|this|the coming) (?:coming )?(?:week(?:end)?|month)\b(?!['\u2019]s)|"
+          r"\b(?:halloween|thanksgiving|christmas|new year|election day)\b")
+_VAGUE = re.compile(r"(?i)\btoday\b(?!['\u2019]s)|" + _WEEKS)
+_SOON = re.compile("(?i)" + _WEEKS)       # _VAGUE without a bare "today": soon() takes today from spoken(), with a time to come
 
 # Any day in a line under a signature, also one gone by, or a month's name with a number. And what _OFF leaves to the readers.
 _DAY = re.compile(rf"(?i)\b(?:{dates._WEEKDAY}|{dates._MONTH}[ .-]{{0,3}}\d{{1,2}}\b|\d{{1,2}}(?:st|nd|rd|th)?[ .-]{{0,3}}{dates._MONTH}|"
@@ -169,6 +171,14 @@ def said(text: str, sent: datetime, day: date) -> bool:
 def off(subject: str, text: str) -> bool:
     """Whether an email says something is off or moved."""
     return bool(_OFF.search(" ".join(f"{subject}\n{text}".split())))
+
+
+def soon(subject: str, text: str, sent: datetime) -> bool:
+    """Whether an email gives a day in words that no date writes, such as "next Friday", "tomorrow", "this weekend" or "on the
+    12th" (0.29.23): it may change his plans though code can't place the day. The text is the email's own words, never the
+    part under its closing; a day gone by ("last Friday", a "today" with no time to come) doesn't count."""
+    words = _undotted(f"{subject}\n{text}")
+    return bool(spoken(words, sent) or _SOON.search(words))
 
 
 def undated(subject: str, text: str, sent: datetime) -> bool:

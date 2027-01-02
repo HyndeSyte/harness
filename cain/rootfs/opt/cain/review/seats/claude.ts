@@ -46,7 +46,7 @@ export function claudeSeat(o: ClaudeOptions): SeatFn {
     const cost = tokenCost(model, input.day, inT, outT, input.use?.price) + searches * CLAUDE_SEARCH_USD;
     const label = modelLabel(model, answered);
     if (stop === "refusal") throw new SeatError("refused", "Claude declined the brief", cost, label);
-    if (stop === "max_tokens") throw new SeatError("bad_output", "the answer ran out of room before it finished", cost, label);
+    if (stop === "max_tokens") throw new SeatError("bad_output", "the answer ran out of room before it finished", cost, label, true);
     if (!text.trim()) throw new SeatError("bad_output", "an empty answer", cost, label);
     const v = validateAnswer(text, search);
     if (!v.answer) throw new SeatError("bad_output", v.error!, cost, label);
