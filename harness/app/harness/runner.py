@@ -765,7 +765,7 @@ class Runner:
         comes as one card per change instead (`may_split`: the main path, with the keys of the cards it
         replaces), where the same change to several dates stays one change on one card, never a card per date
         (review round 1 of #115); anything else is refused with one plain line. `made(db)` makes the
-        job in the same save as its card or its end (None: nothing to offer)."""
+        job in the same save as its card, `made(db, "skipped")` as its end (None: nothing to offer)."""
         try:
             with self.ledger.tx() if made else nullcontext() as db:
                 asked = made(db) if made else job
@@ -781,7 +781,7 @@ class Runner:
             self._split(job, d, params, receipt, kw.get("head", ()), replaced=may_split, groups=groups)
             return
         with self.ledger.tx() as db:
-            job = made(db) if made else job
+            job = made(db, "skipped") if made else job
             if job is None:
                 return
             self.calendar_change.refuse_in_words(
