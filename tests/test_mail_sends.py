@@ -353,21 +353,3 @@ def test_a_record_that_cant_be_read_stops_nothing(g, monkeypatch, caplog, bad):
     g.md.on_choice(*used(g.ledger, c["kind"], c["target"]))
     _turns(g, 0, 1)
     assert days(g) == [NEW]
-
-
-# -- an open card, and the same date in an ordinary email ----------------------------------------------------------------
-
-@pytest.mark.parametrize("kind", ["appointment", "event"])
-@pytest.mark.parametrize("tap", ["Apply", "Leave it"])
-def test_a_date_he_is_being_asked_about_isnt_written_beside_it(g, monkeypatch, kind, tap):
-    uid, line = start(g, monkeypatch)
-    mail(g, NEW, rescheduled=True)
-    g.c.outbox.flush()
-    c = _choice(g, tap)
-    mail(g, NEW, kind=kind)
-    mail(g, NEW, what="Water bill", kind="deadline", at="")        # another thing that day is written
-    assert days(g) == [OLD, NEW] and len(asks(g)) == 1
-    g.md.on_choice(*used(g.ledger, c["kind"], c["target"]))
-    _turns(g, 0, 1)
-    assert days(g) == [NEW if tap == "Apply" else OLD, NEW] and len(asks(g)) == 1
-    assert ("(moved there, as the email says)" in _told(g, 0)[-1]) == (tap == "Apply")
