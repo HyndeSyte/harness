@@ -3062,7 +3062,7 @@ def test_a_stopped_undo_says_only_that_it_wasnt_done(on):
 
 def test_an_approve_from_a_device_taken_off_his_site_since_adds_nothing_and_says_so(on, monkeypatch):
     on.ask()
-    monkeypatch.setattr(site_guard, "_by", lambda ledger, proposal: site_guard.NOBODY)
+    monkeypatch.setattr(site_guard, "_by", lambda ledger, proposal: {"device": "ab" * 8})     # not listed
     on.press(on.last(), "Approve")
     assert on.icloud.log == [] and not on.icloud.family()
     assert on.texts()[-1] == f"Nothing changed, because {site_guard.REMOVED}."

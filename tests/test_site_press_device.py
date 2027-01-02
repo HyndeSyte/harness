@@ -321,7 +321,7 @@ def test_a_change_put_forward_again_keeps_its_press_until_his_own_words_take_its
     assert run.recard(p, [DENTIST], "the event changed")              # by the App itself
     g.turn(5)
     g.turn(5)
-    assert not any("Dentist" in str(e) for e in g.events()) and any(site_guard.REMOVED in x for x in g.m.seen())
+    assert not any("Dentist" in str(e) for e in g.events()) and any(site_guard.UNKNOWN in x for x in g.m.seen())
     with led.tx() as db:
         db.execute("UPDATE jobs SET state='failed' WHERE id=?", (job,))
     assert g.m.c._change_again(job, {"changes": [DENTIST]}) and led.get_meta(f"site_press_job:{job}") == ""

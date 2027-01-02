@@ -197,7 +197,7 @@ class Devices:
         if not isinstance(m, dict) or str((m.get("author") or {}).get("id")) != str(self.api.bot_id()):
             return False
         if m.get("content") == removed_text(device):       # he removed it, and these records are from before that
-            self.turn_off(device, closing={"had": False, "label": row.get("label"), "n": 0, "cards": []})
+            self.turn_off(device, closing={"had": False, "label": row.get("label"), "n": 0, "cards": [], "older": True})
             self.ledger.pauses_told = False                # Guard.tick does the rest, and says so
         elif m.get("content") == REPLACED:
             self.drop(device, ask="")

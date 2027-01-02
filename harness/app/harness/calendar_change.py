@@ -1341,7 +1341,7 @@ class Stopped(Exception):
         super().__init__(kind)
         self.kind, self.status, self.words, self.undo = kind, status, words, undo
         self.unsent = False              # eighth round: stale before any write went out (_card_etag)
-        self.removed = False             # put back because its device was removed between two writes
+        self.removed = ""                # put back between two writes: why (site_guard.ENDS)
 
 
 NOTE_HEAD = "\n\n[A suggestion from Cain"        # how a note of Cain's is fenced in a request's text (controller)
@@ -4959,8 +4959,8 @@ class CalendarChange:
                 unsure = unsure or outcome == "unsure"
                 break                                # the rest of this part needs this step; other parts go on
             results.append((part, landed, stopped, at))
-            # Its device was removed between two writes of one part: what landed of it goes back (_put_back_half).
-            unsure = unsure or bool(landed and stopped is not None and stopped.words == site_guard.REMOVED)
+            # Its device was removed or got lost between two writes of one part: what landed of it goes back (_put_back_half).
+            unsure = unsure or bool(landed and stopped is not None and stopped.words in site_guard.ENDS)
         self.touched = self.touched or bool(undo) or unsure
         self._late_probe = False
         notes = list(plan["notes"])                  # 0.26.3: the plan's notes are the receipt's, each said once
@@ -6197,11 +6197,11 @@ class CalendarChange:
                         + f", and {why}, so I've stopped reading it.")
                 elif s.kind == "put_back" and s.words == at.what:    # part of it landed, and was put back
                     lines.append(f"Not done: {part.will}. Only part of it went through on {at.what}"
-                                 + (f", because {site_guard.REMOVED}" if s.removed else "")
+                                 + (f", because {s.removed}" if s.removed else "")
                                  + ", so I put that part back as it was.")
                 elif s.kind == "put_back":
                     lines.append(f"Not done: {part.will}. It went through on {s.words}, not on {at.what}"
-                                 + (f", because {site_guard.REMOVED}" if s.removed else "")
+                                 + (f", because {s.removed}" if s.removed else "")
                                  + f", so I put it back as it was on {s.words}.")
                 elif landed and went == at.what:
                     lines.append(f"Partly done: {part.will}. Only part of it went through on {at.what}, "
@@ -9402,7 +9402,7 @@ class CalendarChange:
             i = next(n for n, r in enumerate(recs) if r["status"] not in ("landed", "undone"))
             if part.get("put_back"):
                 stopped = Stopped("put_back", words=part["put_back"])
-                stopped.removed = recs[i]["words"] == site_guard.REMOVED     # why the rest never went out
+                stopped.removed = recs[i]["words"] if recs[i]["words"] in site_guard.ENDS else ""     # why the rest never went out
             else:
                 stopped = Stopped(recs[i]["kind"] or "not_landed", words=recs[i]["words"])
             results.append((whole, landed, stopped, steps[i]))
@@ -9648,7 +9648,7 @@ class CalendarChange:
         params = {"changes": changes}
         with self.ledger.tx() as db:
             job = self.ledger.made_job(self.chat_id, "Add anyway: " + "; ".join(c["title"] for c in changes),
-                                       kind="add_anyway", db=db)
+                                       kind="add_anyway", db=db, origin=None)
             parent = self.ledger.get_meta(f"job_parent:{p['job_id']}") or p["job_id"]
             self.ledger.set_meta(f"job_parent:{job}", parent, db)
             site_guard.carry(self.ledger, job, "calendar_change_add_anyway", proposal_id, db)

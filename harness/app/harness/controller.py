@@ -44,7 +44,7 @@ from .config import Config
 from .discord_api import DiscordError, escape
 from .discord_chat import PREFIX as DISCORD_PREFIX, RESUME, STOP
 from .engines import Engine
-from .ledger import TERMINAL, Ledger, LedgerBusy, LedgerFenced, TransactionAborted, iso
+from .ledger import TERMINAL, TYPED, Ledger, LedgerBusy, LedgerFenced, TransactionAborted, iso
 from .mail_dates import FAMILY_JOB, gone_on
 from .outbox import Outbox
 from .runner import CLARIFY_WAIT_S, Runner
@@ -361,7 +361,7 @@ class Controller:
             if button and not gone_on(button[1], db, to):
                 return None                    # he said it's his since
             job_id = self.ledger.made_job(owner, f"From his mail, for the Family calendar: {title}, "
-                                                 f"{day:%a %b} {day.day}", kind="mail_family", db=db)
+                                                 f"{day:%a %b} {day.day}", kind="mail_family", db=db, origin=None)
             # 0.28.0: his Apply on the mail card was his choice: it runs at once, never a second card.
             self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
             if button:
@@ -472,6 +472,10 @@ class Controller:
             migrate.after_restore(self.ledger, self.config.owner_user_id, self.config.timezone)
         except Exception as e:                 # noqa: BLE001: never stops the start
             log.warning("the held requests of the records set aside couldn't be posted back: %s", type(e).__name__)
+        try:
+            site_guard.fill_origins(self.ledger)
+        except Exception as e:                 # noqa: BLE001: never stops the start, and what isn't filled asks for his tap
+            log.warning("whose words the older requests are couldn't be filled in: %s", type(e).__name__)
         self.runner.reconcile_after_restart()
         if self.family_add is not None:
             self.family_add.reconcile_after_restart()
@@ -3370,7 +3374,7 @@ class Controller:
         status = self.discord_chat.link.status(timeout=PROBE_S)
         self.cain_status = status
         if status is not None:
-            self.ledger.ingest([])                # proves the path to him, for the digest
+            self.ledger.ingest([], None)          # proves the path to him, for the digest
             self.notes.pop("cain_link", None)
         else:
             self.notes["cain_link"] = ("Cain isn't answering, so cards wait. Calendar "
@@ -3521,7 +3525,7 @@ class Controller:
             no = site_press.check(self.ledger, self.site_taps.devices(), p)
             if no:
                 return no
-        self.ledger.ingest([Decision(inc, True, None, None)])
+        self.ledger.ingest([Decision(inc, True, None, None)], None)
         self._site_press = inc.update_id if plain else None
         if site:                               # for an Undo it asks for (site_guard.undoing)
             self.ledger.pressing = str(p.get("by") or "") if signed else site_press.device_of(p.get("device")).get("id", "")
@@ -3697,7 +3701,7 @@ class Controller:
         inc = Incoming(update_id=int(m["id"]), kind="message", user_id=owner,
                        chat_id=owner, chat_type="private", message_id=int(m["id"]),
                        text=text, reply_to_message_id=reply_to)
-        jobs = self.ledger.ingest([Decision(inc, True, None, "message")])
+        jobs = self.ledger.ingest([Decision(inc, True, None, "message")], TYPED if "site" in flags else "")
         if jobs:
             job_id = jobs[0]
             fixed = self.ledger.get_meta(f"correction_of:{m['id']}") if params is None else None
@@ -3727,8 +3731,11 @@ class Controller:
                 h.finish("error", "That couldn't be recorded. Nothing changed.")
                 return
             job_id = row["id"]
+            if self.ledger.origin(job_id) is None:           # taken before that was kept: the message, just read, says it
+                with self.ledger.tx() as db:
+                    self.ledger.set_origin(job_id, TYPED if "site" in flags else "", db)
             self.ledger.set_meta(f"job_origin:{job_id}", json.dumps(origin))   # how many after it, now
-            if params is not None and not self._change_again(job_id, params, note):
+            if params is not None and not self._change_again(job_id, params, note, TYPED if "site" in flags else ""):
                 st = (self.ledger.job(job_id) or {"state": ""})["state"]
                 h.finish("already", "That message's request was already taken ("
                          + {"proposed": "its card is waiting for his choice", "approved": "it's being done",
@@ -3747,7 +3754,7 @@ class Controller:
         elif self.sync is not None:
             self.sync.store.clear_health(key)
 
-    def _change_again(self, job_id: str, params: dict, note: str = "") -> bool:
+    def _change_again(self, job_id: str, params: dict, note: str = "", origin: str = "") -> bool:
         """0.28.0: a second handover for the same message with a change Cain built anew (say, the day once he named it,
         after he was asked which event): it runs in place when the request is waiting on a question, was answered or
         refused in words, or failed. Never beside a card or a change being done. Whether it was taken.
@@ -3768,7 +3775,7 @@ class Controller:
             else:
                 self.ledger.set_meta(f"{NOTE_STALE}{job_id}", "1", db)
             self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
-            self.ledger.set_meta(f"site_press_job:{job_id}", "", db)     # his words now, no earlier device's press
+            self.ledger.set_origin(job_id, origin, db)           # his words now, no earlier device's press
             self.ledger.transition(job_id, "received", db=db)
             db.execute("DELETE FROM meta WHERE key IN (?, ?, ?)", (f"clarify_due:{job_id}", f"job_scope_note:{job_id}",
                                                                  f"job_series_from:{job_id}"))
@@ -3833,6 +3840,7 @@ class Controller:
                 db.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"job_rerun:{job_id}", f"clarify_due:{target}"))
             else:
                 target = self.ledger.made_job(job["chat_id"], text + note, kind="message", db=db,
+                                              origin=self.ledger.origin(job_id),
                                               reply_to=job["reply_to_message_id"], created_at=job["created_at"],
                                               state="received")
                 self.ledger.set_meta(f"job_flags:{target}", json.dumps(sorted(set(flagged + flags))), db)

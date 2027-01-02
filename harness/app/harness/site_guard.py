@@ -25,7 +25,9 @@ In the ledger's meta, so a restart forgets nothing:
   that claims it. It holds only when that very tap used the card up: a card answered in Discord is nobody's device.
 - site_pause:<device> = {"id", "n", "label", "told"}. No time ends it, so no clock does. An unreadable one is a pause.
 - site_undo:<change, or other row's key> = the device its Undo was asked for on; none for his tap or words in Discord.
-- site_from:<job> = the device a request was typed on, "" when Cain's link couldn't say."""
+- site_from:<job> = the device a request was typed on, "" when Cain's link couldn't say.
+- site_press_job:<job> = where a job came from, written with the job (ledger.ORIGIN). None kept: no one's, never his words.
+  A job from before that was so gets one at the start, where its own rows say it is his (fill_origins)."""
 from __future__ import annotations
 
 import json
@@ -38,7 +40,7 @@ from datetime import datetime, timedelta
 from . import effects, handover, scrub, site_words
 from .cain_relay import LinkError, device_id
 from .discord_api import DiscordError, components
-from .ledger import LedgerError, iso
+from .ledger import ORIGIN, TYPED, LedgerError, iso
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +48,7 @@ log = logging.getLogger(__name__)
 # may hold is 12 (effects.MAX_CHANGES), so a season's whole list and eight more in one sitting stay under it.
 LIMIT, WITHIN = 20, timedelta(hours=1)
 AGAIN = timedelta(minutes=1)               # before a message Discord didn't take is tried again
-SOON = timedelta(seconds=15)               # until a device's message is tried again
+SOON, LONG = timedelta(seconds=15), timedelta(hours=1)      # until a device's message is tried again; until he hears of it
 REMIND = timedelta(days=1)                 # a paused device that tries again after this long: he is asked again
 OFF, ON = "k:dev:off:", "k:dev:on:"
 REMOVE_LABEL, GO_ON_LABEL = "Remove this device", "Go on"
@@ -63,6 +65,8 @@ RECENT = f"(value>? OR value NOT GLOB '2{_N * 3}-{_N * 2}-{_N * 2}T{_N * 2}:{_N 
 REMOVED = "it came from a device that may not change your calendar any more"
 PAUSED = (f"it came from a device that is paused: it made {LIMIT} changes or answers within an hour. Tap Go on in my "
           "message about it, then say the change once more")
+UNKNOWN = "I can't tell where this came from. Say it once more"
+ENDS = (REMOVED, UNKNOWN)                  # these also end a change between two of its writes: what landed goes back
 NOT_READ = "I can't read my message about the device it came from in Discord yet, so I can't tell whether you removed it"
 # On a card that comes back, when what he tapped can't go on from that device any more.
 BACK = "Not done yet: the device you tapped on was removed or paused. Tap Apply in Discord to do it."
@@ -118,13 +122,17 @@ def _by(ledger, proposal: str, over=()) -> dict:
         return NOBODY if len(here) > 1 else _press(ledger, here.pop()) if here else {}
     if by is not None:
         return NOBODY
-    # No card of its own: a button elsewhere set it going (carry). With nothing kept at all, no button did: his words, or
-    # a rule he approved.
+    # No card of its own: where its job came from says it. Nothing kept is no one's, never his words.
     row = ledger.db.execute("SELECT job_id FROM proposals WHERE id=?", (proposal,)).fetchone()
     if row is None:
         return NOBODY
-    press = ledger.get_meta(f"site_press_job:{row[0]}")
-    if press and press.startswith("of:"):      # the App put an earlier change forward again (runner.recard)
+    press = ledger.origin(row[0])
+    if press is None:
+        log.warning("a job's origin is not kept: it counts as no device's")
+        return NOBODY
+    if press == TYPED:                         # words typed on his site: that device's, whether or not a card came between
+        return {"device": typed_on(ledger, row[0]), "label": None}
+    if press.startswith("of:"):      # the App put an earlier change forward again (runner.recard)
         return NOBODY if press[3:] in over else _by(ledger, press[3:], (*over, proposal))
     return _press(ledger, press)
 
@@ -163,7 +171,30 @@ def button(ledger, kind: str, target: str) -> str:
 
 def carry(ledger, job: str, kind: str, target: str, db) -> None:
     """This job writes on his tap on that button, with no card of its own: whose press it was goes along."""
-    ledger.set_meta(f"site_press_job:{job}", button(ledger, kind, target), db)
+    ledger.set_origin(job, button(ledger, kind, target), db)
+
+
+def typed_on(ledger, job: str) -> str:
+    """The device a request was typed on. Its own row goes first, also when that says it isn't known."""
+    own = ledger.get_meta(f"site_from:{job}")
+    return device_id(own if own is not None else ledger.get_meta(
+        f"site_from:{ledger.get_meta(f'job_parent:{job}') or job}"))
+
+
+def fill_origins(ledger) -> None:
+    """At each start: a job from before origins were kept (an update, or older records put back) is his own words when its
+    rows show it: a message of his whose handover was kept in full, not typed on his site, or one the App made from such a
+    one, and no button used from his site since that message. Any other stays unknown, so nothing more is written for it
+    without his tap, or until his message is read in Discord again (Controller._handover)."""
+    kept = "EXISTS(SELECT 1 FROM meta WHERE key=? || j.id)"
+    plain = (f"INSERT INTO meta(key, value) SELECT ? || j.id, '' FROM jobs j WHERE NOT {kept} AND NOT EXISTS(SELECT 1 FROM "
+             "meta WHERE key='job_flags:' || j.id AND value LIKE '%\"site\"%') AND NOT EXISTS(SELECT 1 FROM choices WHERE "
+             "consumed_at>=j.created_at AND consumed_update_id>=? AND consumed_update_id<?) AND ")
+    site = (ORIGIN, ORIGIN, handover.SITE_ID_MIN, handover.SITE_ID_MAX)
+    with ledger.tx() as db:
+        db.execute(f"{plain} j.message_id>0 AND {kept}", (*site, "job_origin:"))
+        db.execute(plain + "j.message_id<0 AND j.kind IN ('message', 'message_part', 'message_again') AND EXISTS(SELECT 1 FROM "
+                   "meta p JOIN meta o ON o.key=? || p.value WHERE p.key='job_parent:' || j.id AND o.value='')", (*site, ORIGIN))
 
 
 def from_site(ledger, kind: str, target: str) -> bool:
@@ -189,6 +220,8 @@ def gone(ledger, proposal: str) -> str:
 def _why(ledger, by: dict, paused: bool = True) -> str:
     if not by:
         return ""
+    if not by.get("device"):
+        return UNKNOWN
     if not _devices(ledger)._held(str(by.get("device")), changes=True):
         return REMOVED
     if by["device"] in _unread(ledger):        # what writes asks `waits` first; this is for one that didn't
@@ -391,14 +424,12 @@ class Guard:
         self.ledger.set_meta(f"site_from:{job}", device_id(device))
 
     def _from(self, job: str) -> str:
-        """The device it was typed on. Its own row goes first, also when that says it isn't known."""
-        own = self.ledger.get_meta(f"site_from:{job}")
-        return device_id(own if own is not None else self.ledger.get_meta(
-            f"site_from:{self.ledger.get_meta(f'job_parent:{job}') or job}"))
+        return typed_on(self.ledger, job)
 
     def believe(self) -> None:
         """Each turn, until each device listed at the start was read once in Discord: the records may be older than his Remove
-        (a backup put back), and only its message says so then. One that can't be read stays as it is."""
+        (a backup put back), and only its message says so then. One that can't be read stays as it is.
+        After LONG he hears once what waits."""
         led, now = self.ledger, self.ledger.now()
         if led.unread is None:
             led.unread = {key.split(":", 1)[1]: None for (key,) in led.db.execute(
@@ -407,15 +438,30 @@ class Guard:
             return
         self._reread, devices = now + SOON, self.devices()
         for device in tuple(led.unread):
+            told = f"site_unread_told:{device}"
             try:
                 devices.stands(device, None)
                 led.unread.pop(device, None)
+                if led.get_meta(told) is not None:
+                    with led.tx() as db:
+                        db.execute("DELETE FROM meta WHERE key=?", (told,))
+                continue
             except Exception as e:                           # noqa: BLE001: whatever it is, it wasn't read
-                led.unread[device] = led.unread.pop(device, None)          # the last one next time, so none keeps the others
+                since = led.unread[device] = led.unread.pop(device, None)          # the last one next time, so none keeps the others
                 log.warning("a device's message can't be read yet (%s): what came from it waits",
                             scrub.scrub(getattr(e, "code", type(e).__name__)))
-                if getattr(e, "code", 0) in (0, 401, 429):                   # Discord itself: the others can't be read either
-                    return
+                away = getattr(e, "code", 0) in (0, 401, 429)                # Discord itself: the others can't be read either
+            if since and now - since >= LONG and led.get_meta(told) is None:
+                try:
+                    name = _name(device, devices._row(device).get("label"))
+                    self.send(f"For over an hour I haven't been able to read my message here about {name}. Until I can, what you "
+                              "tapped, typed or undid on that device waits. Everything else works. It goes on by itself once I "
+                              "can read it. To end that instead, tap Remove this device.", self.button(device))
+                    led.set_meta(told, now.isoformat())
+                except DiscordError as e:
+                    log.warning("the line about a device that can't be read isn't out yet (%s)", scrub.scrub(e.code))
+            if away:
+                return
 
     def _mark_off(self) -> None:
         """Once per start: a device he removed before the mark beside its row was kept gets that mark now."""
@@ -534,10 +580,14 @@ class Guard:
         left = self._close(device)
         try:
             self.devices().mark(device, site_words.removed_text(device))     # it holds also when older records are put back
+            unmarked = False
         except DiscordError as e:
-            left = left or e
-        row = devices._row(device)
+            left, unmarked = left or e, True
+        row, now = devices._row(device), self.ledger.now()
         closing = row.pop("closing")
+        since = closing.setdefault("unmarked", now.isoformat()) if unmarked else ""
+        long = bool(since) and not closing.get("told") and now - datetime.fromisoformat(since) >= LONG
+        closing["told"] = long or closing.get("told", False)
         n, tap = closing["n"], closing.get("tap") or secrets.token_hex(8)
         for card in closing["cards"]:
             try:
@@ -551,9 +601,17 @@ class Guard:
             # A card not closed yet, or a message not marked, is tried again (_finished). What he hears doesn't wait, and comes once.
             self.ledger.set_meta(f"site_device:{device}", json.dumps(
                 {**row, "closing": {**closing, "n": 0, "cards": [], "tap": tap}} if left else row), db)
+            if long:
+                self._say(f"{name} is off, but for over an hour I haven't been able to write that over my message about it here. "
+                          "I keep trying. Until it's there, putting back an older backup could let that device in again: if "
+                          "you do that, tap Remove this device once more.", "", db)
             if n and self._said(tap):           # he was told before these could be closed; once, by this same write
                 self._say(f"{name} is removed.{cards}", "", db)
-            self._say(f"{name} was already off: it can't change your calendar.{cards}" if not closing["had"] else
+            older = closing.get("older") and db.execute(     # its message said so, these records didn't (site_words._thumbed)
+                "SELECT 1 FROM meta WHERE key>='site_device:' AND key<'site_device;' AND value LIKE '%\"listed\"%'").fetchone()
+            self._say(f"{name} was already off: it can't change your calendar.{cards}" + (
+                " My records are from before you removed it. If another device was paused since then, it may not be any more."
+                if older else "") if not closing["had"] else
                       f"Removed. {name} can't change your calendar or answer invitations any more.{cards} Your other devices "
                       "work as before. It can't ask for your thumbs up again. It can still open your site: to end that too, ask "
                       "me here to forget it. After that you can add it again, as a new device.", tap, db)

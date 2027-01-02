@@ -20,7 +20,7 @@ from harness.provenance import date_in, detail_line, time_in
 from fakes import result
 from test_discord_keeper import OWNER
 from test_plain_commands import (DROP_OFF, MOVE_PT, NY, PT_ID, Morning, at, ask, change,
-                                 nothing_he_shouldnt_see, plain_prompt)  # noqa: F401  (autouse)
+                                 nothing_he_shouldnt_see, plain_prompt, sends_to_family)  # noqa: F401  (autouse)
 from fake_caldav import no_network  # noqa: F401  (autouse)
 
 
@@ -364,7 +364,11 @@ def test_mail_never_reaches_a_calendar_without_his_tap(m):
     m.c.tick()
     assert "it comes from your mail" in m.seen()[-1] and "Approve" in m.labels()
     assert not any("Due: Form" in ics for _, ics in m.icloud.events.values())
+    # Handed over with no tap to show for it: nothing is written.
+    assert m.c._mail_to_family("Due: Permission slip", date(2026, 11, 13), None)
+    m.c.tick()
+    assert not any("Permission slip" in ics for _, ics in m.icloud.events.values())
     # His tap on the mail card: that runs, with its receipt.
-    assert m.c._mail_to_family("Due: Field trip form", date(2026, 11, 13), None)
+    assert sends_to_family(m)
     m.c.tick()
     assert m.seen()[-1].startswith("Done.")
