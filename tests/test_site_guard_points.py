@@ -355,6 +355,31 @@ def test_a_removal_while_the_question_goes_out_stands(rig):
     assert not devices.cleared(s) and devices.is_off(s.device) and len(d.sent) == 1
 
 
+@pytest.mark.parametrize("row", [None, "{torn", "asked"])
+def test_a_device_removed_before_the_mark_was_kept_gets_it_at_the_start(g, row):
+    L, pid, _ = tapped(g)
+    devices, key, off = g.m.c.site_taps.devices(), f"site_device:{g.dev.id}", f"site_device_off:{g.dev.id}"
+    was = L.get_meta(key)
+    g.removes()
+    L.db.execute("DELETE FROM meta WHERE key=?", (off,))                        # as the version before left it
+    site_guard.Guard(L, lambda: OWNER, lambda *a: None, lambda m: None).tick()
+    assert L.get_meta(off) and L.get_meta(f"site_device_off:{g.other.id}") is None
+    if row is None:
+        L.db.execute("DELETE FROM meta WHERE key=?", (key,))
+    else:
+        L.set_meta(key, was if row == "asked" else row)
+    assert devices.is_off(g.dev.id) and site_guard.why(L, pid) == site_guard.REMOVED
+
+
+@pytest.mark.parametrize("press", [[], {}, [1], None, "1"])
+@pytest.mark.parametrize("field", ["press", "device"])
+def test_a_torn_record_of_who_tapped_a_change_stops_it_and_raises_nothing(g, field, press):
+    L, pid, _ = tapped(g)
+    key = f"site_change_by:{pid}"
+    L.set_meta(key, json.dumps({**json.loads(L.get_meta(key)), field: press}))
+    assert site_guard.why(L, pid) and site_guard.before(L, pid)
+
+
 @pytest.mark.parametrize("row", [None, "{torn", "null", "{}", "as it was"])
 @pytest.mark.parametrize("mark", ["as it was", "", "null", "{torn"])
 def test_a_device_he_removed_stays_off_when_its_row_is_lost_or_set_back(g, row, mark):
@@ -518,10 +543,12 @@ def test_a_torn_answer_at_the_limit_doesnt_let_one_more_through(g, monkeypatch):
     assert g.does(DENTIST)["status"] == "refused" and g.buttons("Go on")
 
 
-@pytest.mark.parametrize("what", ["a tap with no time", "a press with no time", "a press with half a device"])
+@pytest.mark.parametrize("what", ["a tap with no time", "a press with no time", "a press with half a device",
+                                  "2026-", "2026-0", "2026-01-01", "2026-01-01T10:00:00.0000"])
 def test_a_row_with_no_time_or_no_whole_device_counts(g, what):
     L, now = g.m.c.ledger, g.m.c.ledger.now().isoformat()
-    L.set_meta(*{"a tap with no time": (f"site_tap:{g.dev.id}:n1", "null"),
+    L.set_meta(*{what: (f"site_tap:{g.dev.id}:n1", what),                      # its time is cut short
+                 "a tap with no time": (f"site_tap:{g.dev.id}:n1", "null"),
                  "a press with no time": (f"site_press:{SITE_ID + 1}", "{torn"),
                  "a press with half a device": (f"site_press:{SITE_ID + 1}",
                                                 f"{now} " + json.dumps({"device": g.dev.id[:8], "counts": True}))}[what])
