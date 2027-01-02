@@ -1710,6 +1710,38 @@ def test_his_tap_on_remove_inside_the_first_delete_keeps_the_second_drive(drives
     assert held == ["", site_guard.REMOVED]
 
 
+def test_a_drive_whose_delete_lost_its_answer_is_read_back_before_he_is_told_which_stays(drives, monkeypatch):
+    quiet_family(drives)
+    mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    assert drives.gm.send_drive_receipts() == 1
+    drives.tick()
+    [key] = [x[0] for x in drives.ledger.db.execute("SELECT key FROM drive_cards WHERE receipt='shown'")]
+    google, asked = drives.gm.google, []
+    remove, read = google.remove, google.list_ours
+
+    def lost(address, block):
+        asked.append(block.title)
+        assert remove(address, block).kind == "ok"                  # Google took it off, and its answer didn't come
+        drives.ledger.set_meta(f"site_undo:{key}", "ab" * 8)        # its device is removed just then
+        return google_cal.Outcome("unknown")
+
+    def said():
+        return [x[1].split("any more. ")[1] for x in drives.bot.sent if "I stopped taking" in x[1]]
+    monkeypatch.setattr(google, "remove", lost)
+    drives.press(drives.with_button("Undo"), "Undo")
+    monkeypatch.setattr(google, "list_ours", lambda *a, **kw: read(*a, **kw) if not asked else (None, google_cal.Outcome("unknown")))
+    drives.tick()
+    drives.tick()
+    assert said() == [] and asked == ["Busy (drive there)"]         # not known yet: nothing said, nothing more comes off
+    monkeypatch.setattr(google, "list_ours", read)
+    drives.tick()
+    drives.tick()
+    assert said() == ["The drive there is off already, the drive back is still on. Undo takes it off."]
+    assert asked == ["Busy (drive there)"] and [b[0] for b in blocks(drives)] == ["Busy (drive back)"]
+
+
 def test_an_undo_whose_device_goes_once_both_drives_are_off_offers_no_other_undo(drives, monkeypatch):
     quiet_family(drives)
     mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)

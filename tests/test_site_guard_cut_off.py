@@ -295,11 +295,71 @@ def test_taps_that_cant_be_read_at_the_start_hold_once_they_can_be_and_are_done_
     monkeypatch.setattr(handover, "open", how(open, tap.journal), raising=False)
     tap.turns(2)
     monkeypatch.undo()
+    assert tap.said() == [WAITS]                             # once, and nothing of it is taken before it can be read
+    tap.last += 1
     tap.turns(1)
     assert tap.off() == (tap.which != "Go on")
     tap.restart()
     tap.turns()
     tap.ended_right("read later")
+
+
+WAITS = ("Harness can't read your last taps just now, so taps and calendar changes wait. It tries again by itself. "
+         "Nothing to do.")
+WRITES = ("_replay_taps", "_take_handovers", "_recheck_taps", "_work", "_finish_handovers", "_finish_undos")
+
+
+@pytest.mark.parametrize("devices", [True, False])
+def test_while_taps_cant_be_read_nothing_that_writes_for_a_device_runs(tap, monkeypatch, devices):
+    tap.fresh()                                              # his tap waits in the journal when the App stops
+    tap.restart()
+    if not devices:                                          # never let in: no removal can be among them, all as before
+        tap.L.db.execute("DELETE FROM meta WHERE key LIKE 'site_device:%'")
+    c, ran = tap.g.m.c, []
+    for name in WRITES:
+        monkeypatch.setattr(c, name, lambda real=getattr(c, name), name=name: (ran.append(name), real())[1])
+    with monkeypatch.context() as m:
+        m.setattr(handover, "open", wont_open(open, tap.journal), raising=False)
+        tap.turns(1)
+        if devices:
+            tap.comes("1300000000000000556")                 # and one comes in now
+        tap.turns(2)
+        assert ran == ([] if devices else list(WRITES) * 3)
+        assert tap.said() == [WAITS] * devices
+        assert not devices or c.handovers.pending() == 1     # it isn't lost
+    tap.turns(1)
+    assert set(ran) == set(WRITES)
+    if devices:
+        tap.last += 1
+        tap.turns()
+        assert tap.off() == (tap.which != "Go on") and tap.said() and not c.handovers.journaled()
+
+
+@pytest.mark.parametrize("journal", ["takes the line", "turns it down first"])
+def test_one_done_before_the_records_were_put_back_holds_until_it_is_done_again(tap, monkeypatch, journal):
+    tap.fresh()
+    monkeypatch.setattr(handover.Inbox, "journal_done", lambda *a, **kw: None)   # the App stops before its strike
+    tap.turns(1)
+    monkeypatch.undo()
+    assert [r["state"] for r in tap.g.m.c.handovers.journaled()] == ["committed"]
+    tap.back()
+    tap.restart()
+    c = tap.g.m.c
+    c.restored_at_start = True
+    monkeypatch.setattr(c.site_guard, "press", lambda *a: 1 / 0)     # and that start can't do it
+    if journal != "takes the line":
+        fails_next(tap, "journal_intent")
+        tap.turns(1)
+        assert tap.said() == [WAITS] and tap.off() == (tap.which != "Go on")
+        tap.last += 1
+    tap.turns(2)
+    assert tap.off() == (tap.which != "Go on") and tap.said() == []
+    tap.restart()                                            # an ordinary start
+    held, replay = [], tap.g.m.c._replay_taps
+    tap.g.m.c._replay_taps = lambda: (held.append(tap.off()), replay())
+    tap.turns()
+    assert held[0] == (tap.which != "Go on")
+    tap.ended_right(journal)
 
 
 def test_tapped_twice_the_first_one_cut_off_says_nothing_after_the_second(tap):
