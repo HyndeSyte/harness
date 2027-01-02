@@ -2632,8 +2632,8 @@ class MailDates:
     def _undo_stopped(self, address: str, rows: list) -> None:
         """An Undo asked for on a device he has removed since: nothing more comes off. What a read still finds is live
         again, named in a message with its own Undo and with what did come off; unread, or with no chat to say it in, it
-        waits. Each Undo he asked for has a message of its own, once all of its dates are read; after CHECK_WAIT, one first
-        with no button."""
+        waits. Each Undo he asked for has a message of its own, once all of its dates are read. After CHECK_WAIT it comes
+        without: it names the unread ones too, and only those go on waiting."""
         waiting = self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='undo' ORDER BY day").fetchall()
         for ask in {self._undo_of(r): 1 for r in rows}:
             self._one_undo_stopped(address, ask, [r for r in waiting if self._undo_of(r) == ask])
@@ -2643,26 +2643,33 @@ class MailDates:
         return self.ledger.get_meta(UNDO_OF + row["key"]) or row["told_batch"]
 
     def _came_off(self, ask: str, rows: list) -> list:
-        """What that Undo took off, not said yet. Asked before UNDO_OF was kept: by a message it shares with one waiting."""
-        old = {b for r in rows if not self.ledger.get_meta(UNDO_OF + r["key"]) for b in (r["batch"], r["told_batch"]) if b}
+        """What that Undo took off, not said yet. Asked before UNDO_OF was kept: by a message it shares with one waiting,
+        and only the one that told that last, if it was that one's Undo he tapped."""
+        old: set = set()
+        for r in rows:
+            if not self.ledger.get_meta(UNDO_OF + r["key"]):
+                last = self.ledger.db.execute("SELECT 1 FROM choices WHERE kind='mail_dates_undo' AND target=? AND "
+                                              "consumed_at IS NOT NULL", (r["told_batch"],)).fetchone()
+                old |= {b for b in (r["told_batch"], "" if last else r["batch"]) if b}
         return [r for r in self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='undone' ORDER BY day").fetchall()
                 for of in [self.ledger.get_meta(UNDO_OF + r["key"])]
                 if (of == ask if of else old & {r["batch"], r["told_batch"]}) and site_guard.undo_gone(self.ledger, r["key"])]
 
     def _one_undo_stopped(self, address: str, ask: str, rows: list) -> None:
-        left, unread, wait = [], [], self.ledger.get_meta(UNDO_WAIT + ask)
+        left, unread, gone, wait = [], [], [], self.ledger.get_meta(UNDO_WAIT + ask)
         for row in rows:
             kind, cur = self.google.look(address, row["event_id"])
             if kind == "gone" or (kind != "unknown" and (cur or {}).get("status") == "cancelled"):
-                self._set(row["key"], "undone")            # an answer lost before the removal: it did come off
+                gone.append(row)                           # an answer lost before the removal: it did come off
             elif kind == "unknown":
                 unread.append(row)
             else:
                 left.append(row)
-        if bool(unread) != bool(wait) and wait != "told":
+        told = wait == "told"
+        if bool(unread) != bool(wait) and not told:
             self.ledger.set_meta(UNDO_WAIT + ask, iso(self.ledger.now()) if unread else "")
-        late = unread and wait and wait != "told" and self.ledger.now() - datetime.fromisoformat(wait) >= CHECK_WAIT
-        if self.chat_id is None or (not late if unread else not left and wait != "told"):
+        late = bool(unread and wait and not told) and self.ledger.now() - datetime.fromisoformat(wait) >= CHECK_WAIT
+        if self.chat_id is None or unread and not late and not (told and (left or gone)):
             return
 
         def named(those) -> str:
@@ -2679,18 +2686,24 @@ class MailDates:
                     out.append([r])
             return [(head + named(some), some) for some in out]
 
-        off = [] if late else self._came_off(ask, rows)
-        head = f"<b>{'Partly' if off else 'Not'} undone:</b> {site_guard.REMOVED}. Still on your Gmail calendar:"
-        stay = parts(head, left) if not late else []
-        went = parts(f"<b>Undo stopped:</b> {site_guard.REMOVED}. I can't read these on your calendar yet, and "
-                     "will say once I can:", unread) if late else parts("Taken off:", off)
-        if stay and len(went) == 1 and render.fits_card(f"{stay[-1][0]}\n{went[0][0]}"):
-            stay[-1], went = (f"{stay[-1][0]}\n{went[0][0]}", stay[-1][1]), []
+        off = [*self._came_off(ask, rows), *gone] if left or late or told else []     # all of it came off, as he asked: no word
+        head = f"<b>{'Undo stopped' if late else 'Partly undone' if off else 'Not undone'}:</b> {site_guard.REMOVED}."
+        cant = "I can't read these on your calendar yet, and will say once I can:"
+        went = parts("Taken off:", sorted(off, key=lambda r: r["day"]))
+        dark = parts(cant if left else f"{head} {cant}", unread) if late else []
+        said = parts(f"{head} Still on your Gmail calendar:", left)
+        for text, _ in [*went, *dark] if left else [*dark, *went]:
+            if said and render.fits_card(f"{said[-1][0]}\n{text}"):
+                said[-1] = (f"{said[-1][0]}\n{text}", said[-1][1])
+            else:
+                said.append((text, []))
         with self.ledger.tx() as db:
-            self.ledger.set_meta(UNDO_WAIT + ask, "told" if late else "", db)
-            for text, _ in went:
-                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(text))
-            for text, those in stay:
+            self.ledger.set_meta(UNDO_WAIT + ask, "told" if unread else "", db)
+            db.executemany("UPDATE mail_dates SET state='undone' WHERE key=?", [(r["key"],) for r in gone])
+            for text, those in said:
+                if not those:
+                    self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(text))
+                    continue
                 batch = secrets.token_hex(8)
                 db.executemany("UPDATE mail_dates SET state='live', told_batch=? WHERE key=?", [(batch, r["key"]) for r in those])
                 nonce = choices.mint(self.ledger, kind="mail_dates_undo", target=batch, chat_id=self.chat_id,

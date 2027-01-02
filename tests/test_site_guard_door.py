@@ -106,7 +106,8 @@ def test_a_second_tap_turned_down_leaves_the_first_ones_hold(g):
     assert devices._row(g.dev.id)["state"] == "off" and not L.removing
 
 
-@pytest.mark.parametrize("second, falls", [("2", "queue"), ("2", "tapped")], ids=["another tap", "another with no hold"])
+@pytest.mark.parametrize("second, falls", [("2", "queue"), ("1", "queue"), ("2", "tapped"), ("1", "tapped")], ids=[
+    "another tap", "the same tap again", "another with no hold", "the same with no hold"])
 def test_a_second_remove_that_isnt_queued_leaves_the_first_ones_hold(g, monkeypatch, second, falls):
     g.does(DENTIST)
     inbox, L, devices = g.m.c.handovers, g.m.c.ledger, g.m.c.site_taps.devices()

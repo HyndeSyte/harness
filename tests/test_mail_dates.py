@@ -1572,24 +1572,78 @@ def test_a_stopped_undo_too_long_for_one_message_has_buttons_only_for_the_dates_
         assert len(went) == len(shown) <= 2 and all(any(w[:5].lower() in e.lower() for e in went) for w in shown)
 
 
-@pytest.mark.parametrize("still_on", [True, False])
-def test_a_stopped_undo_that_stays_unread_is_said_once_with_no_button(g, monkeypatch, still_on):
+@pytest.mark.parametrize("still_on, stopped", [(True, False), (False, False), (False, True)])
+def test_a_stopped_undo_that_stays_unread_is_said_once_with_no_button(g, monkeypatch, still_on, stopped):
     n = _stopped_undos(g, "Water bill", "Power bill", one=True)
     look, uids = g.client.look, list(g.google.live())
-    monkeypatch.setattr(g.client, "look", lambda address, uid: ("unknown", None) if uid == uids[0] else look(address, uid))
+    monkeypatch.setattr(g.client, "look", lambda address, uid: ("unknown", None))
     assert _undone(g, n) == []
     g.clock.advance(hours=1)
     [said] = _undone(g, n)
     assert "Undo stopped:" in said[1] and not said[2] and len(g.google.live()) == 2
+    assert "water" in said[1].lower() and "power" in said[1].lower()
     g.clock.advance(hours=1)
     assert _undone(g, n + 1) == []
     if not still_on:
         for uid in uids:
             he_deletes(g, uid)
     monkeypatch.setattr(g.client, "look", look)
+    if stopped:                                     # as it is being written down that it is said
+        class Stop(BaseException):
+            pass
+
+        def stop(*a, **kw):
+            raise Stop
+        with monkeypatch.context() as m:
+            m.setattr(g.ledger, "enqueue", stop)
+            with pytest.raises(Stop):
+                g.md.run(paused=False)
     [said] = _undone(g, n + 1)
     assert ("Still on" in said[1], "Taken off:" in said[1], bool(said[2])) == (still_on, not still_on, still_on)
     assert "water" in said[1].lower() and "power" in said[1].lower()
+    assert _undone(g, n + 2) == []
+
+
+def test_a_stopped_undo_partly_unread_says_all_three_and_gives_back_what_stands(g, monkeypatch):
+    n = _stopped_undos(g, "Water bill", "Power bill", "Phone bill", "Rent bill", one=True)
+    off, on, *dark = [_by_event(g, uid) for uid in g.google.live()]
+    he_deletes(g, off["event_id"])
+    look, blind = g.client.look, {r["event_id"] for r in dark}
+    monkeypatch.setattr(g.client, "look", lambda address, uid: ("unknown", None) if uid in blind else look(address, uid))
+    assert _undone(g, n) == []
+    g.clock.advance(hours=1)
+    [said] = _undone(g, n)
+    stands, _, rest = said[1].partition("Taken off:")
+    went, _, cant = rest.partition("I can't read these")
+    assert stands.startswith("<b>Undo stopped:</b>") and "Still on your Gmail calendar:" in stands and on["what"] in stands
+    assert off["what"] in went and all(r["what"] in cant for r in dark) and said[1].count("due") == 4
+    assert said[2][0][0][0] == "Undo" and [_by_event(g, r["event_id"])["state"] for r in (on, *dark)] == ["live", "undo", "undo"]
+    g.md.on_choice("mail_dates_undo", _by_event(g, on["event_id"])["told_batch"])      # its own Undo works, and only for it
+    assert _undone(g, n + 1) == [] and len(g.google.live()) == 2
+    blind.discard(dark[0]["event_id"])              # the others don't wait for each other any more
+    [said] = _undone(g, n + 1)
+    assert said[1].startswith("<b>Not undone:</b>") and dark[0]["what"] in said[1] and said[1].count("due") == 1 and said[2]
+    blind.clear()
+    he_deletes(g, dark[1]["event_id"])
+    [said] = _undone(g, n + 2)
+    assert said[1].startswith("Taken off:") and dark[1]["what"] in said[1] and said[1].count("due") == 1 and not said[2]
+    assert _undone(g, n + 3) == []
+
+
+def test_two_undos_in_a_row_from_before_the_update_say_only_what_the_second_took_off(g):
+    n = _stopped_undos(g, "Water bill", "Power bill", one=True)
+    off, on = [_by_event(g, uid) for uid in g.google.live()]
+    he_deletes(g, off["event_id"])
+    [first] = _undone(g, n)
+    g.ledger.pressing = "ab" * 8
+    g.md.on_choice("mail_dates_undo", _by_event(g, on["event_id"])["told_batch"])
+    g.ledger.pressing = None
+    with g.ledger.tx() as db:                       # as it was left by the version before
+        db.execute("DELETE FROM meta WHERE key LIKE 'mail_undo_of:%'")
+        db.execute("INSERT INTO meta SELECT 'site_undo:' || ?, value FROM meta WHERE key='site_undo:' || ?", (off["key"], on["key"]))
+        db.execute("UPDATE choices SET consumed_at='2026-11-01T00:00:00+00:00' WHERE kind='mail_dates_undo'")
+    [said] = _undone(g, n + 1)
+    assert said[1].startswith("<b>Not undone:</b>") and on["what"] in said[1] and off["what"] not in said[1]
 
 
 @pytest.mark.parametrize("older", [False, True])

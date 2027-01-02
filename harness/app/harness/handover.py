@@ -501,7 +501,7 @@ class Inbox:
         # Cain 0.28.0 review round 2: a late site press's result to the link, (callback, press) (the link's /answer
         # with "press"); see site_late.
         self.site_result = site_result
-        self.tapped: Callable[[dict], None] | None = None   # hears of a tap as it comes in (site_guard.Guard.tapped)
+        self.tapped: Callable[[dict], bool] | None = None   # hears of a tap as it comes in (site_guard.Guard.tapped)
         self.untapped: Callable[[dict], None] | None = None   # and of one that wasn't queued after all
         # Fifteenth round: the no-ledger degraded start: every tap is refused at once with DEGRADED_TAP, and he
         # hears it through the link's answer route; never queued.
@@ -553,13 +553,14 @@ class Inbox:
         return bool(token) and bool(presented) and hmac.compare_digest(key_for(token), presented)
 
     def submit(self, h: Handover) -> None:
+        held = False
         try:
             if h.kind == "press" and self.tapped is not None:
-                self.tapped(h.press)               # a Remove holds from here
+                held = self.tapped(h.press)        # a Remove holds from here
             self.queue.put(h)
         except BaseException:
-            if h.kind == "press" and self.untapped is not None:
-                self.untapped(h.press)             # no one will take it, so it holds nothing
+            if held and self.untapped is not None:
+                self.untapped(h.press)             # no one will take it, so its own hold ends; the same tap's first stays
             raise
         if self.wake is not None:
             self.wake.set()
