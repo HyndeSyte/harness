@@ -27,8 +27,9 @@ permissions:
 jobs:
   pytest:
     runs-on: ubuntu-latest
-    # Twice its usual 9 to 13 minutes: a test that never ends stops here, and pytest.ini has named it by then.
-    timeout-minutes: 25
+    # side_by_side.py stops its own run at 15 minutes and prints the logs, where pytest.ini has named a hanging test
+    # by then; this limit is for the rest.
+    timeout-minutes: 20
     concurrency:
       group: tests-pytest-${{ github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
@@ -40,7 +41,8 @@ jobs:
       # pytest, and PyYAML for tests/test_check_pr.py (the pr check parses YAML); the Apps
       # don't use either. Pinned in .github/ci/requirements.txt (Dependabot and the audit read it).
       - run: pip install -r .github/ci/requirements.txt
-      - run: python -m pytest -q -p no:cacheprovider
+      # Every test `python -m pytest` finds, in 4 processes at once. Red unless each passed and every test listed ran.
+      - run: python .github/scripts/side_by_side.py
 
   # Cain's tests. Same Bun as Cain's image (cain/Dockerfile BUN_VERSION).
   bun:
