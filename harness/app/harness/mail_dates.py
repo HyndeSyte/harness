@@ -1995,6 +1995,7 @@ class MailDates:
                 return
             if out.kind == "ok":
                 self._mark(row["key"], BUSY, place)
+                self._card_follows(address, row, day, start, place or row["shown"], e.get("etag"))
                 if row["busy"] == 0:               # written free before: the next digest names it
                     self.ledger.event("mail_date_real", {"title": title(f), "day": row["day"],
                                                          "at": _at(row), "place": place})
@@ -2002,6 +2003,16 @@ class MailDates:
                 self._mark(row["key"], HIS, row["shown"])
             else:
                 return                             # Google is having trouble: next tick
+
+    def _card_follows(self, address: str, row, day: date, start: datetime, place: str, was: str | None) -> None:
+        """The App's own change to a note isn't his: a move card that showed the version just before it goes by this one."""
+        for m in self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE ?", (MOVE_ASKED + "%",)).fetchall():
+            asked = json.loads(m["value"])
+            if was and asked.get("old") == row["key"] and asked.get("etag") == was:
+                state, e = self.google.look(address, row["event_id"])
+                if state == "ok" and google_cal.note_as_written(
+                        e, title(Found(row["what"], day, row["kind"])), day, start, place=place, busy=True):
+                    self.ledger.set_meta(m["key"], json.dumps({**asked, "etag": e.get("etag")}))
 
     def _mark(self, key: str, busy: int, shown: str) -> None:
         with self.ledger.tx() as db:

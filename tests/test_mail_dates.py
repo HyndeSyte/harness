@@ -1289,6 +1289,26 @@ def test_apply_moves_the_note_its_card_named(g, monkeypatch):
     assert g.google.events[notes["2026-12-11"]]["start"] == {"date": "2026-12-11"}
 
 
+@pytest.mark.parametrize("his", [False, True])
+def test_an_address_the_app_adds_while_a_move_card_waits_isnt_taken_for_his_change(g, his):
+    rig_mail(g, [msg(1, "Your service appointment", sender=DEALER)],
+             {"Your service appointment": [{**VAN[0], "address": ""}], "Service reminder": VAN,
+              "Appointment rescheduled": [{**VAN[0], "address": "", "date": "2026-11-20", "rescheduled": True}]})
+    read(g)
+    g.box.messages.append(msg(2, "Appointment rescheduled", sender=DEALER))
+    read(g)
+    key = g.ledger.db.execute("SELECT key FROM mail_dates WHERE state='ask_move'").fetchone()[0]
+    uid, _ = appt_of(g)
+    if his:
+        g.google.hand_edit(uid, colorId="5")                            # his, before the App's own
+    g.box.messages.append(msg(3, "Service reminder", sender=DEALER))
+    read(g)
+    assert appt_of(g)[1]["location"] == PLACE
+    assert g.md.on_choice(*used(g.ledger, "mail_dates_move", key)).startswith("Moving ")
+    g.md.run(paused=False)
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == ("2026-11-13" if his else "2026-11-20")
+
+
 def test_apply_after_the_note_changed_moves_nothing_picks_no_other_and_says_so(g, monkeypatch):
     notes, key, day = _asked_move(g, monkeypatch)
     first, second = notes["2026-11-13"], notes["2026-12-11"]
