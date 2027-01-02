@@ -210,7 +210,7 @@ def test_an_outcome_shows_only_under_its_own_change_whatever_he_says_yes_to_afte
     first = done(s, MOVE_HAIRCUT)
     s.m.clock.advance(seconds=5)
     newer = another_yes(s)
-    s.m.undo()
+    assert s.m.tap("Undo")["press"] == "ok"   # its own button: "undo that" would ask, for there is a newer one
     later(s)
     assert start(s) == "10:00" and ends(s, first)[-1][0].startswith("Undone."), ends(s, first)
     assert not ends(s, newer)
