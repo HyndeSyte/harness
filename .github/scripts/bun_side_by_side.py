@@ -108,6 +108,7 @@ def run(jobs: list[Job], at_once: int, root: Path, tmp: Path, ends: float) -> tu
             while waiting and len(going) < at_once:
                 job = waiting.pop(0)
                 at = Path(tempfile.mkdtemp(dir=tmp, prefix=""))
+                at.chmod(0o755)   # like /tmp: a test reads what others could
                 going[job.title] = start([f"--timeout={HANG_MS}", f"./{job.file}"], root, at, job.env), at, time.monotonic()
             for title, (proc, at, began) in list(going.items()):
                 if proc.poll() is None and not late:
@@ -140,6 +141,7 @@ def main(folders: list[str], root: Path, at_once: int = AT_ONCE, alone: tuple[st
          shards: dict[str, tuple[str, int]] = SHARDS, limit_s: float = LIMIT_S) -> int:
     ends = time.monotonic() + limit_s
     with tempfile.TemporaryDirectory(prefix="b", ignore_cleanup_errors=True) as folder:
+        os.chmod(folder, 0o755)
         tmp = Path(folder)
         listed, problem = listing(folders, root, tmp / "list", limit_s)
         if problem:
