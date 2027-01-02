@@ -544,7 +544,7 @@ export interface Shown {
   // refuses it. Review round 2: one whose press may still apply (202, or no reply) keeps it until the specialist's
   // note settles it, or SITE_PENDING_MS passes (then nothing is recorded: it can't be told whether it applied).
   sitePending?: { nonce: string; at: number };
-  enroll?: { id: string };           // 0.28.0: the link's card asking whether a new device may answer from his site
+  enroll?: { id: string; nonce?: string };   // 0.28.0: the link's card asking whether a new device may answer from his site
   forget?: { id: string; tag?: string }; // review round 4: the link's card asking whether to remove a device (forgetCard)
 }
 // The values an ask quotes, in straight double quotes, as the link posts it: what a "Use it"
@@ -1590,10 +1590,25 @@ export class Link {
     const msg = await this.post(text, [], { nonce: stableNonce("site-talk", nonce), quiet: true });
     return { id: String(msg.id), chat_id: dm, user: await this.ownerName(owner), user_id: owner };
   }
+  // The copy of that message in his DM, from a post begun at `since` whose end isn't known, or null when it surely isn't
+  // there; throws when that can't be told. `taken`: the copies already known for another message's. Of several it is the
+  // oldest, or the one that carries this message's nonce, should Discord give that back.
+  async siteSent(text: string, nonce: string, since: number, taken: (id: string) => boolean): Promise<{ id: string; chat_id: string; user: string; user_id: string } | null> {
+    const { owner, dm } = await this.identity(), words = fit(text).trim(), own = stableNonce("site-talk", nonce);
+    let id = "";
+    await this.findPost(since, (m, x, t) => {
+      if (t !== words || taken(x)) return false;
+      id = x;
+      return m.nonce === own;
+    });
+    return id ? { id, chat_id: dm, user: await this.ownerName(owner), user_id: owner } : null;
+  }
   // The calendar App's words on a tap of his it didn't take (site.ts handTap), as a reply to that tap's copy, so they join
-  // his talk like any answer; the same nonce again comes back as the message already made.
+  // his talk like any answer. It is looked for first, for a try before may have got there: once is enough.
   async siteReply(text: string, replyTo: string, nonce: string): Promise<void> {
-    const msg = await this.post(text, [], { replyTo, nonce: stableNonce("site-tap", nonce) });
+    const words = fit(text).trim();
+    const msg = (await this.findPost(snowflakeTime(replyTo), (m, _, t) => t === words && m.message_reference?.message_id === replyTo))
+      ?? await this.post(text, [], { replyTo, nonce: stableNonce("site-tap", nonce) });
     const id = String(msg.id);
     await this.sent({ tool: "reply", ids: [id], question: false, call: `site-tap-${id}`, reply_to: replyTo }, { background: true });
   }
@@ -2023,24 +2038,26 @@ export class Link {
   // further than the link looks.
   private async findPosted(card: Card): Promise<any> {
     const mark = card.posting!;
-    const { dm, bot } = await this.identity();
     const known = this.d.load().messages;
     const words = fit(card.text).trim();
     const exact = digest(words, card.rows);
     const wordsAlone = digest("", card.rows) !== mark.rows;
-    const from = mark.at - 60_000;
+    return this.findPost(mark.at, (m, id, text) => !known[id] && (digest(text, m.components) === exact || (wordsAlone && text === words)));
+  }
+  // The newest of the bot's messages in his DM that `is` says is the one, from a minute before `since`; null when none is.
+  private async findPost(since: number, is: (m: any, id: string, text: string) => boolean): Promise<any> {
+    const { dm, bot } = await this.identity(), from = since - 60_000;
     let before = "";
     for (let page = 0; page < HISTORY_PAGES; page++) {
       const batch = await this.rest("GET", `/channels/${dm}/messages?limit=100${before ? `&before=${before}` : ""}`);
-      if (!Array.isArray(batch) || !batch.length) return null;
+      if (!Array.isArray(batch)) throw new Error("his DM couldn't be read");
       for (const m of batch) {
         const id = String(m?.id ?? "");
-        if (String(m?.author?.id ?? "") !== bot || known[id] || snowflakeTime(id) < from) continue;
-        const text = String(m.content ?? "").trim();
-        if (digest(text, m.components) === exact || (wordsAlone && text === words)) return m;
+        if (String(m?.author?.id ?? "") === bot && snowflakeTime(id) >= from && is(m, id, String(m.content ?? "").trim())) return m;
       }
+      if (batch.length < 100) return null;
       before = String(batch[batch.length - 1].id);
-      if (batch.length < 100 || snowflakeTime(before) < from) return null;
+      if (snowflakeTime(before) < from) return null;
     }
     throw new Error("his DM goes back further than the link looks");
   }
@@ -4855,17 +4872,16 @@ export class Link {
   // 0.28.0: the card asking whether a new device may answer from his site. The label is built from fixed words and the
   // code is the one his site's set-up screen shows, so he can see they match. Only his Add it tap pins the device.
   // Review round 2: it says in plain words to tap Add it only if his site shows this same code (his site reads the
-  // waiting device's id and code from the signed snapshot, site.json pending). A card that is up and whose line in the
-  // link's record couldn't be saved is only written down the next time: one set-up, one card.
-  private enrollUp: { nonce: string; msg: any } | null = null;
-  async enrollCard(e: { id: string; label: string; code: string; nonce?: string }): Promise<string> {
+  // waiting device's id and code from the signed snapshot, site.json pending). `since`: a try begun then may have put it up,
+  // so his DM is looked in first (findPost), and it is posted only where it surely isn't there: one set-up, one card.
+  async enrollCard(e: { id: string; label: string; code: string; nonce?: string; since?: number }): Promise<string> {
     const text = `Add ${e.label} so you can answer from your site? Tap Add it only if your site shows code ${e.code}.`;
-    const msg = e.nonce && this.enrollUp?.nonce === e.nonce ? this.enrollUp.msg : await this.post(text, rows([[["Add it", `${ENROLL_PREFIX}add:${e.id}`], ["No", `${ENROLL_PREFIX}no:${e.id}`]]], `${ENROLL_PREFIX}add:`),
-      { nonce: stableNonce("enroll", e.id, e.code, e.nonce ?? "") });
-    if (e.nonce) this.enrollUp = { nonce: e.nonce, msg };
+    const msg = (e.since === undefined ? null : await this.findPost(e.since, (_m, _id, t) => t === text))
+      ?? await this.post(text, rows([[["Add it", `${ENROLL_PREFIX}add:${e.id}`], ["No", `${ENROLL_PREFIX}no:${e.id}`]]], `${ENROLL_PREFIX}add:`),
+        { nonce: stableNonce("enroll", e.id, e.code, e.nonce ?? "") });
     const s = this.d.load();
     this.remember(s, msg, { kind: "notice", item: "none", question: `enroll:${e.id}`, posted: this.d.now(),
-      expires: this.d.now() + ENROLL_LIFE_MS, buttons: true, labels: ["Add it", "No"], enroll: { id: e.id } });
+      expires: this.d.now() + ENROLL_LIFE_MS, buttons: true, labels: ["Add it", "No"], enroll: { id: e.id, nonce: e.nonce } });
     this.d.save(s);
     this.log("a card asking to add a device for his site went to him");
     return String(msg.id);
