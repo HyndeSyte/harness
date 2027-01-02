@@ -1428,6 +1428,73 @@ def test_while_google_cant_say_whose_change_it_was_he_is_told_nothing_and_it_is_
         assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
 
 
+@pytest.mark.parametrize("reads,his,hours", [(True, False, 0), (True, True, 0), (False, False, 0), (False, True, 0),
+                                             (False, False, 2), (False, True, 2)])
+def test_an_apply_once_its_old_day_has_passed_says_only_what_was_read(g, monkeypatch, reads, his, hours):
+    """That day isn't read any more, so the one event is read here. The App's own change: asked again, and it moves. His:
+    "the event changed". Not read for an hour: that, and never that the event changed. Nothing else waits behind it."""
+    def lost(uid):
+        if his:
+            g.google.hand_edit(uid, description="bring the key")
+        raise OSError("the App stopped")
+    key, uid = _card_then_an_address(g, monkeypatch, then=lost, free=True)
+    while g.ledger.now().astimezone(ZoneInfo(TZ)).date() < date(2026, 11, 14):
+        g.clock.advance(hours=6)
+    told = len(g.bot.sent)
+
+    def said():
+        g.c.outbox.flush()
+        return [x[1] for x in g.bot.sent[told:] if "Nothing moved" in x[1] or "changed" in x[1]]
+    if not reads:
+        with monkeypatch.context() as mp:
+            mp.setattr(g.client, "look", lambda *a: ("unknown", None))
+            _apply_again(g, key)
+            g.clock.advance(minutes=50)
+            g.md.run(paused=False)
+            assert said() == [], "nothing is known yet, so nothing is said"
+            g.clock.advance(hours=hours)
+            g.md.run(paused=False)
+        if hours:
+            assert [NOT_READ in x and "the event changed" not in x for x in said()] == [True], said()
+            assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"
+            assert g.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()[0] == "skipped"
+            return
+        g.md.run(paused=False)
+    else:
+        _apply_again(g, key)
+    g.md.run(paused=False)
+    assert ["the event changed" in x for x in said()] == [his] and ("so it needs a new tap" in said()[0]) != his, said()
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"
+    if not his:
+        _apply_again(g, key)
+        assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
+
+
+NOT_READ = "the day it was on has passed and I couldn't confirm the event's latest version"
+
+
+def test_the_apps_own_lost_change_is_not_called_his_once_the_move_had_no_answer_either(g, monkeypatch):
+    key, uid = _card_then_an_address(g, monkeypatch, then=_stopped, free=True)
+    with monkeypatch.context() as mp:
+        mp.setattr(g.client, "change", lambda *a: google_cal.Outcome("unknown", ""))
+        mp.setattr(g.md, "_real_appointments", lambda *a: None)
+        _apply_again(g, key)
+    told = len(g.bot.sent)
+    with monkeypatch.context() as mp:
+        mp.setattr(g.md, "_real_appointments", lambda *a: None)
+        g.md.run(paused=False)
+    g.c.outbox.flush()
+    said = [x[1] for x in g.bot.sent[told:]]
+    assert any("so it needs a new tap" in x for x in said) and not any("changed on your calendar since the card" in x
+                                                                       for x in said), said
+    _apply_again(g, key)
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
+
+
+def _stopped(uid):
+    raise OSError("the App stopped")
+
+
 @pytest.mark.parametrize("second", ["answered", "lost"])
 @pytest.mark.parametrize("gone", [False, True])
 def test_a_second_change_by_the_app_after_a_lost_answer_is_still_not_his(g, monkeypatch, second, gone):
