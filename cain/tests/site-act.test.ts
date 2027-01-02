@@ -925,6 +925,8 @@ describe("one file for each tap", () => {
     expect([t.h.entries.length, t.h.alarms.length > 0]).toEqual([0, true]);
     await resent(t, d, act);
     await again(t);
+    expect(t.h.entries.length).toBe(1);      // sent again, it has an hour of its own
+    for (let i = 0; i < 11; i++) await again(t);
     expect(t.h.entries.length).toBe(0);
     mended();
     const n = await resent(t, d, act);
