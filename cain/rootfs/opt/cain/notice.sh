@@ -461,7 +461,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
       [ "$kind" != reminders-stuck ] || { CT="Your site has your reminders again"; CM="Your site has your reminders again."; }
       [ "$cause" != changed ] || { CT="Ignore the last reminders alert"; CM="It no longer applies."; } ;;
     siteanswers) CT="Answers from your site reach home again"; CM="Cain's App fetches the answers you send from your site again." ;;
-    sitedevices) CT="The alert about your site's devices is over"; CM="Nothing more has come from a device your site doesn't know." ;;
+    sitedevices) CT="The alert about your site's devices is over"; CM="Nothing from a device your site doesn't know is waiting now." ;;
     sitekept) CT="The alert about what you sent from your site is over"; CM="Home's list of what you send from your site works again." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
 }
