@@ -597,11 +597,12 @@ export class SiteAnswers {
     // 0.29.0: a message or a box note, before the line below takes any other kind for an answer. Review round 1: one
     // that can't be delivered now waits apart (park), and the queue goes on.
     if (b.kind === "message" || b.kind === "box") {
-      // One that hit an error is not dropped: it waits apart too. When not even that can be written, it stays in the queue.
+      // One that hit an error is not dropped: it waits apart too. When not even that can be written, or its signature wasn't
+      // checked yet, it stays in the queue: what waits apart is surely from his device (retryStuck).
       let r: "done" | "retry";
       this.signed = false;
       try { r = await this.settleTalk(entry.seq, b); }
-      catch (e) { if (e instanceof Unread) throw e; this.failWhy = `an error (${String(e).slice(0, 80)})`; r = "retry"; }
+      catch (e) { if (e instanceof Unread || !this.signed) throw e; this.failWhy = `an error (${String(e).slice(0, 80)})`; r = "retry"; }
       if (r === "retry") this.park(entry.seq, b);
       return "done";
     }
