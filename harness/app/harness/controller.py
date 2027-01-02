@@ -206,7 +206,7 @@ class Controller:
         self._discord_seen: str | None = None    # fingerprint of the token it identified with
         self._reconciled = False
         self._handover_jobs: dict[str, list] = {}
-        self._ended: list[tuple[str, str]] = []              # waits that are over, and what he hears of it (_end_waits)
+        self._ended: list[tuple] = []                        # waits that are over, and what he hears of it (_end_waits)
         # 0.28.0: undos he asked Cain for in words: (the change's proposal, its request, the outbox row before it, h).
         # His signed taps on his site (site_taps.py): a kind of thing he can answer there registers in its `kinds`.
         def devices():
@@ -923,8 +923,9 @@ class Controller:
         """Its own save, after what was decided, so its failing says nothing about that: it is tried again each turn. A stop before
         it went through: the next start takes it up again, and finds the request there if there is one."""
         for end in list(self._ended):
-            try:
-                self._settled(*end)
+            h, said = end
+            try:                               # no row any more: a later request took the same up (_whose), so there is nothing to say
+                self._settled(h.kept, said if not h.kept or self.ledger.get_meta(h.kept) is not None else "")
             except Exception as e:             # noqa: BLE001
                 log.warning("the end of a wait couldn't be written yet: %s", type(e).__name__)
             else:
@@ -944,15 +945,20 @@ class Controller:
     KEPT_FOR = timedelta(days=7)
     HELD_LONG = "Something you asked for earlier had to wait for 7 days, so I let it go, and nothing changed."
 
+    def _typing_on(self) -> bool:
+        return self.calendar_change is not None and self.calendar_change.from_site() is True
+
     def _take_each(self, items: list, waiting: list) -> None:
         for i, h in enumerate(items):
             if self.ledger.fenced:             # his Put them back tap just staged one: the rest are refused
                 self.handovers.give_back(items[i:])
                 return
             site = h.kind == "press" and h.press.get("app") == handover.SITE_APP
+            # The option went off since: his own request in Discord waits for no device, and _handover sees what this one is.
+            held = h.held and (h.kind != "handover" or self._typing_on() or self.site_taps.knows(h.message))
             try:
                 took = h.finish("stale", self.HELD_LONG, him=self.HELD_LONG) if h.kept and \
-                    self.ledger.now() - h.held[1] > self.KEPT_FOR else WAIT if self._waits(h, h.held[0] if h.held else site and site_press.device_of(
+                    self.ledger.now() - h.held[1] > self.KEPT_FOR else WAIT if self._waits(h, h.held[0] if held else site and site_press.device_of(
                     h.press.get("device")).get("id")) else {"press": self._press, "digest": self._cain_digest,
                  "morning-posted": self._morning_posted,
                  "meanings": self._meanings, "places": self._places,
@@ -961,7 +967,7 @@ class Controller:
                     if self._keep(h):
                         waiting.append(h)
                 elif h.held and h.kind == "handover":
-                    self._ended.append((h.kept, (h.result.get("him") or self.HELD_NOT) if not h.job and h.result.get(
+                    self._ended.append((h, (h.result.get("him") or self.HELD_NOT) if not h.job and h.result.get(
                         "status") in ("refused", "nothing", "stale", "error") else ""))
             except LedgerBusy:
                 if h.kind == "press" and h.intent and self._tap_ingested(h.press):
@@ -991,7 +997,7 @@ class Controller:
                 else:
                     h.finish("error", "That couldn't be taken (an error in Harness, logged). Nothing changed.")
                     if h.held:
-                        self._ended.append((h.kept, self.HELD_NOT))
+                        self._ended.append((h, self.HELD_NOT))
             if h.kind == "press" and migrate.restore_staged(self.ledger.path):
                 self._fence()                  # fenced once the tap that staged it has its reply recorded
 
@@ -3734,26 +3740,27 @@ class Controller:
         later = mine.index(m) if m in mine else 0            # his messages after it, newest first
         # What he typed on his site since may be what Cain built this from, as the answer to a question: each of those devices
         # must not be removed or paused, and it is done on his tap only. One he never let in, or the link can't say: nobody's until
-        # that tap. With the option off nothing typed there changes anything, so his own words in Discord are done as ever.
-        on = self.calendar_change is not None and self.calendar_change.from_site() is True
+        # that tap. With the option off his own words in Discord are done as ever, and only a removed or paused device stops them.
+        on = self._typing_on()
         link, since = getattr(self.discord_chat, "link", None), []
         waited = [h.held[0]] if h.held and m in mine else []     # the link may have dropped those words since
-        if on and link is not None and any(x not in mine for x in msgs[:msgs.index(m)]):
+        if link is not None and any(x not in mine for x in msgs[:msgs.index(m)]):
             try:
                 since = link.typed_after(str(m["id"]))
             except (LinkError, AttributeError):
-                since = None
+                since = None if on else []
         froms = {""} if since is None else set()
         for device in [*(since or ()), *waited]:
-            if self._waits(h, device):
+            if on and self._waits(h, device):
                 h.message, h.words = str(m["id"]), text
                 return WAIT
             never = site_guard.never(self.ledger, device)
-            froms.add("" if never else device)
             why = "" if never else site_guard.why_device(self.ledger, device)
-            if why or not on:
+            if on:
+                froms.add("" if never else device)
+            if why and (on or why in (site_guard.REMOVED, site_guard.PAUSED)):
                 why = (f"Not done, nothing changed: you typed on your site after asking for this, and {why}.".replace(
-                    "it came from", "that was on").replace(" any more.", ". Ask for it again in Discord.") if why else SITE_OFF)
+                    "it came from", "that was on").replace(" any more.", ". Ask for it again in Discord."))
                 h.finish("refused", why, him=why)
                 return
         if m in mine and froms:
@@ -3860,14 +3867,15 @@ class Controller:
 
     def _whose(self, h, job_id: str, flags, db) -> None:
         """Whose words this job now rests on, in the save that takes them up: no earlier device's press. What was kept of them
-        while they waited goes in the same save."""
+        while they waited goes in the same save, and so does an earlier wait for the same that is over (_end_waits)."""
         self.ledger.set_origin(job_id, TYPED if "site" in flags else "", db)
         if "site" in flags:
             had = json.loads(self.ledger.get_meta(f"job_flags:{job_id}") or "[]")
             self.ledger.set_meta(f"job_flags:{job_id}", json.dumps(sorted(
                 {f for f in had if not f.startswith("site")} | {f for f in flags if f.startswith("site")})), db)
             self.ledger.set_meta(f"site_from:{job_id}", h.device, db)
-        db.execute("DELETE FROM meta WHERE key=?", (h.kept,))
+        for x in [h, *(x for x, _ in self._ended if x.message == h.message or (x.change or x.words) == (h.change or h.words))]:
+            db.execute("DELETE FROM meta WHERE key=?", (x.kept,))
 
     def _change_again(self, h, job_id: str, params: dict, note: str, flags: list[str]) -> bool:
         """0.28.0: a second handover for the same message with a change Cain built anew (say, the day once he named it,

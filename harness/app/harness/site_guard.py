@@ -213,7 +213,9 @@ def why(ledger, proposal: str) -> str:
 
 
 def why_device(ledger, device: str) -> str:
-    """The same for words typed on that device."""
+    """The same for words typed on that device. A pause counts whatever he let it do."""
+    if ledger.get_meta(f"site_pause:{device}") is not None and _devices(ledger)._held(device):
+        return PAUSED
     return _why(ledger, {"device": device})
 
 

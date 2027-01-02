@@ -272,8 +272,10 @@ def test_an_answer_on_an_approved_device_is_done_on_his_tap_as_typed_there(g, wi
 
 
 @pytest.mark.parametrize("wider", [False, True])
-@pytest.mark.parametrize("who", ["removed", "paused", "gone at the link", "one of two"])
-def test_an_answer_on_a_device_that_may_not_stops_it(g, monkeypatch, who, wider):  # noqa: F811
+@pytest.mark.parametrize("who, on", [("removed", True), ("paused", True), ("gone at the link", True), ("one of two", True),
+                                     ("removed", False), ("paused", False), ("one of two", False)])
+def test_an_answer_on_a_device_that_may_not_stops_it(g, monkeypatch, who, on, wider):  # noqa: F811
+    """With the option for changes typed on his site off too: he was told that this device can't change his calendar any more."""
     if who == "paused":
         pauses(g, monkeypatch)
     elif who in ("removed", "one of two"):
@@ -282,6 +284,7 @@ def test_an_answer_on_a_device_that_may_not_stops_it(g, monkeypatch, who, wider)
             g.lets_in(g.other)
             g.does(*adds(5, 1), dev=g.other)
         g.removes()
+    g.m.cc.from_site = lambda: on
     message, job = asked(g)
     before = len(g.events())
     if who == "one of two":
@@ -360,13 +363,15 @@ UNSURE = "I can't tell whether you typed something on your site since"
 
 
 @pytest.mark.parametrize("asked_first", [False, True])
-@pytest.mark.parametrize("who", ["never", "asked about", "never, and a good one", "no answer"])
+@pytest.mark.parametrize("who", ["never", "asked about", "never, and a good one", "no answer", "gone at the link", "not read yet"])
 def test_with_the_option_off_nothing_changes_for_what_he_asks_in_discord(g, who, asked_first):  # noqa: F811
-    """Whatever was typed on his site since: done at once, with no card, and Cain's link isn't even asked."""
+    """What was typed on his site since was on no device he removed or that is paused: done at once, with no card."""
     message, job = asked(g) if asked_first else (g.m.he_says("lunch at noon"), None)
-    g.m.cc.from_site = lambda: False
+    if who == "not read yet":
+        g.does(DENTIST)
+        holds(g, g.dev)
     typed_since(g, who)
-    g.m.link.typed_after = lambda m: pytest.fail("asked")
+    g.m.cc.from_site = lambda: False
     answers(g, message)
     assert g.events("Lunch") and not lunch_card(g)
     job = job or jobs(g)[-1]
@@ -378,7 +383,7 @@ def typed_since(g, who):  # noqa: F811
         g.m.ledger.set_meta(f"site_device:{g.other.id}", json.dumps({"state": "asked", "ask": "5"}))
     if who.endswith("a good one"):
         typed(g, g.dev, "hello")
-    typed(g, g.other, "what is for dinner")
+    typed(g, {"gone at the link": "", "not read yet": g.dev}.get(who, g.other), "what is for dinner")
     if who == "no answer":
         g.m.link.typed_after = no_answer
 
@@ -459,6 +464,64 @@ def test_what_waits_ends_after_seven_days_and_he_hears_it_once(g, stops):  # noq
     turns(g)
     assert [s for s in g.m.seen() if s == Controller.HELD_LONG] == [Controller.HELD_LONG] and not missed(g)
     assert not kept(g) and not lunch_card(g) and not g.events("Lunch")
+
+
+@pytest.mark.parametrize("stops", [False, True])
+@pytest.mark.parametrize("then", ["", "paused"])
+def test_a_request_from_discord_that_waits_goes_on_when_the_option_goes_off(g, then, stops):  # noqa: F811
+    """By the rule for the option off, whether or not the device's message can be read by then."""
+    g.does(DENTIST)
+    message, job = asked(g)
+    hold = holds(g, g.dev)
+    typed(g, g.dev)
+    assert not g.m.handover(paired=OWNER, message=message, change={"changes": [LUNCH]}) and len(kept(g)) == 1
+    if then:
+        g.m.ledger.set_meta(f"site_pause:{g.dev.id}", json.dumps({"id": "1"}))
+    if stops:
+        restart(g)
+    g.m.cc.from_site = lambda: False
+    turns(g)
+    hold.ends()
+    turns(g)
+    assert not kept(g) and not missed(g) and not lunch_card(g) and len(g.events("Lunch")) == (0 if then else 1)
+    assert not any("say this one in Discord" in s for s in g.m.seen())
+    assert any("that was on a device that is paused" in s for s in g.m.seen()) == bool(then)
+
+
+def test_a_device_let_in_for_less_and_then_paused_is_paused(g, monkeypatch):  # noqa: F811
+    pauses(g, monkeypatch)
+    L, key = g.m.ledger, f"site_device:{g.dev.id}"
+    L.set_meta(key, json.dumps({k: v for k, v in json.loads(L.get_meta(key)).items() if k != "gives"}))
+    assert not site_guard.never(L, g.dev.id) and site_guard.why_device(L, g.dev.id) == site_guard.PAUSED
+    L.db.execute("DELETE FROM meta WHERE key=?", (f"site_pause:{g.dev.id}",))
+    assert site_guard.never(L, g.dev.id)
+
+
+@pytest.mark.parametrize("same", ["typed again", "handed over again", "something else"])
+def test_the_end_of_a_wait_is_silent_once_a_later_request_took_the_same_up(g, monkeypatch, same):  # noqa: F811
+    """Saying how it ended keeps failing meanwhile."""
+    hold, c, copy = waits(g), g.m.c, g.m.d.hist[0]["id"]
+    real, words = c._settled, Controller._discord_words
+    monkeypatch.setattr(c, "_settled", fails_to_save)
+    monkeypatch.setattr(Controller, "_discord_words", fails(0))
+    hold.ends()
+    turns(g)
+    assert len(kept(g)) == len(c._ended) == 1
+    monkeypatch.setattr(Controller, "_discord_words", words)
+    if same == "handed over again":
+        g.m.handover(paired=OWNER, message=copy, change={"changes": [LUNCH]})
+    else:
+        g.types("add it 12 to 1 today", *([LUNCH] if same == "typed again" else adds(3, 1)))
+    turns(g)
+    assert len(c._ended) == 1 and bool(kept(g)) == (same == "something else")
+    monkeypatch.setattr(c, "_settled", real)
+    turns(g)
+    assert not c._ended and not kept(g) and len(missed(g)) == (same == "something else")
+    assert len(lunch_card(g)) == (same != "something else")
+
+
+def fails_to_save(key, said=""):
+    raise LedgerBusy("as if it couldn't be saved")
 
 
 def no_answer(message):

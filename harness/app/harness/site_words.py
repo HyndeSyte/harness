@@ -167,10 +167,10 @@ class Devices:
         return self._row(device).get("state") == "removed"
 
     def never(self, device: str) -> bool:
-        """He never let it change his calendar, and nobody removed it: no row, one he was only asked about, or a thumbs up that
+        """He never let it change his calendar, and it isn't removed or paused: no row, one he was only asked about, or a thumbs up that
         doesn't count for changes. Anything that can't be read is not that."""
         raw, row = self.ledger.get_meta(f"site_device:{device}"), self._row(device)
-        if not device or self.is_off(device):
+        if not device or self.is_off(device) or self.ledger.get_meta(f"site_pause:{device}") is not None:
             return False
         return raw is None and self.ledger.get_meta(f"site_known:{device}") is None \
             or row.get("state") == "asked" and "quiet" not in row \
