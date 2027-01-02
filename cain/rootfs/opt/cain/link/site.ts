@@ -198,6 +198,7 @@ const parsed = (b: Buffer | null): unknown => { try { return b && JSON.parse(b.t
 // The Worker's x-surface-reads header (surface/worker/src/worker.ts READS_HEADER): the snapshot versions it reads.
 export const READS_HEADER = "x-surface-reads";
 export const readsVersion = (h: string | null, n: number): boolean => typeof h === "string" && h.split(",").some((v) => v.trim() === String(n));
+const times = (v: unknown): boolean => !!v && typeof v === "object" && !Array.isArray(v) && Object.values(v).every(Number.isFinite);
 export const readsSeven = (h: string | null): boolean => readsVersion(h, 7);
 
 export class SiteStore {
@@ -304,7 +305,7 @@ export class SiteStore {
       talk: obj(t) && typeof t.inbox === "string" && Array.isArray(t.thread) ? { inbox: t.inbox, thread: t.thread } : null };
   }
   saveSite(f: SiteFile): void { writeSecret(this.sitePath, JSON.stringify(f)); }
-  state(): SiteState { return this.kept<SiteState>(this.statePath, (s) => typeof s?.cursor === "number" && !!s.nonces && typeof s.nonces === "object")
+  state(): SiteState { return this.kept<SiteState>(this.statePath, (s) => typeof s?.cursor === "number" && times(s.nonces) && (s.pressing === undefined || times(s.pressing)))
     ?? { cursor: 0, nonces: {}, ...(existsSync(`${this.statePath}.bad`) ? { warned: { "site-kept": 0 } } : {}) }; }   // 0: not said yet (standing)
   saveState(s: SiteState): void { writeSecret(this.statePath, JSON.stringify(s)); }
 }
@@ -369,6 +370,7 @@ export const TAP_UNKNOWN = "Your calendar App never said whether that tap went t
 export interface SiteDeps {
   link: LinkSide;
   load: () => State;                                 // the link's records, for the offers
+  lost?: () => boolean;                              // those were damaged and begun again in the last days (publish.ts)
   store: SiteStore;
   now: () => number;
   fetch: typeof fetch;
@@ -502,17 +504,21 @@ export class SiteAnswers {
   }
   // His site says how it ended: it is never judged again, whatever was lost here since.
   private ended(nonce: string): boolean { return this.listed({ nonce, why: null }); }
-  // An answer went in, or it did not, or it can't be told. What a stop or an error left without a word gets what the link's
-  // record says, and else the last, once the link no longer waits for the calendar App; its later word takes that one's place
-  // (settled). Where home's list of them was lost, the link's record stands in for it.
+  // An answer went in, or it did not, or it can't be told. What a stop or an error left without a word gets the one the link's
+  // record has for it. A record that is whole and has no press of it says that it never got there. Else the last, once the
+  // link no longer waits for the calendar App; its later word takes that one's place (settled).
+  // A press of the last day that `pressing` doesn't have is looked at too. Its word may have left his site's list since, as one
+  // of the oldest: with the list full, only one pressed after the last on it was is, so each goes up again at most a few times.
   private leftovers(): void {
     const st = this.d.store.state(), presses = sitePressed(this.d.load()), on = this.d.store.site().answers;
     const open = new Set(Object.keys(st.pressing ?? {}));
-    for (const { nonce, at } of presses) if (this.d.now() - at < LOST_STANDS_MS && st.nonces[nonce] === undefined && ![...on, ...(st.says ?? [])].some((r) => r.nonce === nonce)) open.add(nonce);
+    const last = on.length < ANSWERS_MAX ? -Infinity : st.nonces[on.at(-1)!.nonce] ?? Infinity, recent = (at: number) => this.d.now() - at < LOST_STANDS_MS;
+    for (const { nonce, at } of presses) if (recent(at) && (st.nonces[nonce] === undefined || at > last) && ![...on, ...(st.says ?? [])].some((r) => r.nonce === nonce)) open.add(nonce);
     const says: AnswerResult[] = [];
     for (const nonce of new Set([...open, ...on.filter((a) => a.why === SITE_WHYS.unsure && !st.says?.some((r) => r.nonce === a.nonce && r.why !== SITE_WHYS.unsure)).map((a) => a.nonce)])) {
       const p = presses.find((x) => x.nonce === nonce);
       if (p?.said) says.push({ nonce, ...p.said });
+      else if (!p && recent(st.pressing?.[nonce] ?? -Infinity) && this.d.lost?.() === false) says.push({ nonce, state: "refused", why: HIT });
       else if (open.has(nonce) && !(p && Math.abs(this.d.now() - p.at) < SITE_PENDING_MS)) says.push({ nonce, state: "expired", why: SITE_WHYS.unsure });
     }
     if (says.length) this.end(says.map((r) => r.nonce), says, st);
@@ -708,9 +714,11 @@ export class SiteAnswers {
     }
     return this.touch(dev.id, count, "done");
   }
-  // Answers never decided end alike; one already spent keeps its end.
+  // Answers never decided end alike; one already spent keeps its end, and one the link has as pressed gets its own (leftovers).
   private endNew(nonces: string[], state: "refused" | "expired", why: string): void {
-    const st = this.d.store.state(), left = nonces.filter((n) => st.nonces[n] === undefined && !this.ended(n));
+    const st = this.d.store.state(), presses = sitePressed(this.d.load()).filter((p) => nonces.includes(p.nonce) && st.nonces[p.nonce] === undefined && !this.ended(p.nonce));
+    const left = nonces.filter((n) => st.nonces[n] === undefined && !this.ended(n) && !presses.some((p) => p.nonce === n));
+    if (presses.length) this.d.store.saveState(Object.assign(st, { pressing: { ...st.pressing, ...Object.fromEntries(presses.map((p) => [p.nonce, p.at])) } }));
     if (left.length) this.end(left, left.map((nonce) => ({ nonce, state, why })), st);
   }
   // From a device that isn't added. Where the list of his devices was once lost it may be one of his, unless he removed it.

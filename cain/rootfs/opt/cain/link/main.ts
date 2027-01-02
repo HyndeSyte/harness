@@ -448,7 +448,7 @@ const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.no
   clearAlarm: () => clearAlarm(capLog, "sitehouse") }),
   () => capLog("his home's readings couldn't be set up, so none are taken; the rest of the link goes on"),
   () => raiseAlarm(HOUSE_BROKEN, capLog, "site-house"), () => link.relayLine(houseLine(HOUSE_BROKEN)));
-const site: SiteAnswers = new SiteAnswers({ link, handTap, acts: siteActs, load, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,
+const site: SiteAnswers = new SiteAnswers({ link, handTap, acts: siteActs, load, lost: () => stateStore.lost() > 0, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause, kind) => raiseAlarm(cause, capLog, kind ?? "site-answers"),
   clearAlarm: (kind) => clearAlarm(capLog, (kind ?? "site-answers").replace("-", "")) });
