@@ -243,7 +243,8 @@ group_of() {
     surface-dryrun) echo surfacedry ;;
     surface-stopped) echo surfacewd ;;
     site-answers) echo siteanswers ;;
-    site-devices|site-kept) echo "${1/-/}" ;;
+    site-devices) echo sitedevices ;;
+    site-kept) echo sitekept ;;
     site-calendar) echo sitecalendar ;;
     site-list) echo sitelist ;;
     site-house) echo sitehouse ;;
