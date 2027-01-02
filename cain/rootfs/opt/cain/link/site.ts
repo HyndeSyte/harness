@@ -311,6 +311,7 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
   unread: "Couldn't be read at home", undelivered: "Couldn't be delivered",
   unasked: "Its question may not have reached Discord. Start set-up again.",
+  waiting: "Another set-up is still waiting. Answer it in Discord first.",
   unsure: "Home can't tell if it went in. Check Discord before you answer again.", full: `${DEVICES_MAX} devices are already added` } as const;
 // His message as it stands in his DM.
 const copyText = (s: Said): string => s.tap ? `Tapped on your site: ${s.text}` : s.about ? `From your site, about ${s.about}: ${s.text}` : `From your site: ${s.text}`;
@@ -490,7 +491,7 @@ export class SiteAnswers {
     for (const nonce of new Set([...open, ...on.filter((a) => a.why === SITE_WHYS.unsure && !st.says?.some((r) => r.nonce === a.nonce && r.why !== SITE_WHYS.unsure)).map((a) => a.nonce)])) {
       const p = presses.find((x) => x.nonce === nonce);
       if (p?.said) says.push({ nonce, ...p.said });
-      else if (open.has(nonce) && !(p && this.d.now() - p.at < SITE_PENDING_MS)) says.push({ nonce, state: "expired", why: SITE_WHYS.unsure });
+      else if (open.has(nonce) && !(p && Math.abs(this.d.now() - p.at) < SITE_PENDING_MS)) says.push({ nonce, state: "expired", why: SITE_WHYS.unsure });
     }
     if (says.length) this.end(says.map((r) => r.nonce), says, st);
   }
@@ -796,10 +797,7 @@ export class SiteAnswers {
     if (card && ends <= now) return refuse("refused", "it isn't on your list of devices: start set-up again on that device");   // his No too
     if (!card && (!Number.isFinite(at) || Math.abs(now - at) > CLOCK_SKEW_MS))
       return refuse(at < now ? "expired" : "refused", at < now ? "it took more than 10 minutes to reach home" : "this device's clock is more than 10 minutes off");
-    if (st.enroll && st.enroll.expires > now) {
-      if (st.enroll.id === id) return "done";                  // the same device asking again: its card is up
-      return refuse("refused", "another device is waiting to be added: answer that card in Discord first");
-    }
+    if (st.enroll && st.enroll.expires > now) return refuse("refused", SITE_WHYS.waiting);   // this device's own earlier one too
     if (this.d.store.devices().filter((x) => x.id !== id).length >= DEVICES_MAX) return refuse("refused", SITE_WHYS.full);
     const codes = Object.fromEntries(Object.entries(st.codes ?? {}).filter(([, c]) => now - c.at < CODE_KEEP_MS));
     if (codes[code] && codes[code].id !== id) {
@@ -1516,7 +1514,11 @@ export class SiteAnswers {
         else this.d.store.saveState(this.d.store.state());
         this.log(`entry ${entry.seq} hit an error (${String(e).slice(0, 80)}); dropped`); r = "done";
       }
-      if (r === "retry") { whole = false; break; }
+      if (r === "retry") {
+        whole = false;
+        if (entry.body.kind === "enroll") owed ||= "the card to add a device can't be posted";   // what waits behind it is held up
+        break;
+      }
       if ((held ||= lost())) continue;
       const st = this.d.store.state();
       st.cursor = entry.seq;
