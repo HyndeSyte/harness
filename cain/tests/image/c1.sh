@@ -24,11 +24,13 @@ set -euo pipefail
 IMG="${1:?usage: c1.sh <image>}"
 T="$(cd "$(dirname "$0")" && pwd)"
 . "$T/at-once.sh"
+LABEL="cain-c1-run=$$"   # on every container, so a case that hangs can be ended with its own
+left_running() { local c; c="$(docker ps -aq --filter "label=$LABEL")"; [ -z "$c" ] || docker rm -f $c; }
 die() { echo "FAIL: $*" >&2; exit 1; }
 step() {   # step [VAR=value ...] -- <in.sh args...>: one new container on this case's /data
   local env=()
   while [ "$1" != -- ]; do env+=(-e "$1"); shift; done; shift
-  docker run --rm --entrypoint /bin/bash -v "$d:/data" -v "$fp:/fp" -v "$T:/t:ro" ${env[@]+"${env[@]}"} "$IMG" /t/in.sh "$@"
+  docker run --label "$LABEL" --rm --entrypoint /bin/bash -v "$d:/data" -v "$fp:/fp" -v "$T:/t:ro" ${env[@]+"${env[@]}"} "$IMG" /t/in.sh "$@"
 }
 fresh() { d="$(mktemp -d)"; fp="$(mktemp -d)"; chmod 0755 "$d" "$fp"; step -- template; }
 rc_of() { tail -n 1 | sed -n 's/^rc=//p'; }
@@ -76,6 +78,7 @@ kill_point() {   # kill_point <point>
   rc="$(step -- switch "$1" | rc_of)"
   settle; finish
   echo "killed at $1 (rc=$rc): recovered, nothing secret readable at any point"
+  finished
 }
 
 # Kills inside the undo: a failing smoke test makes the switch undo itself.
@@ -84,6 +87,7 @@ undo_point() {   # undo_point <point>
   rc="$(step SMOKE_FAIL=1 -- switch "$1" | rc_of)"
   settle; finish
   echo "killed in the undo at $1 (rc=$rc): recovered"
+  finished
 }
 
 # A process of his that detaches (double-forked, its parent gone): ended before "validated".
@@ -92,6 +96,7 @@ detached() {
   rc="$(step SMOKE_DETACH=1 -- switch quiesce-1 | rc_of)"
   settle; finish
   echo "a detached process of his was ended before the journal moved on"
+  finished
 }
 
 # The same with the smoke test failing: undone, and nothing of Cain's runs in that container
@@ -102,6 +107,7 @@ failed_validation() {
   [ "$rc" = 4 ] || die "a failed validation after his processes ran gave rc=$rc, not 4"
   settle; finish
   echo "a failed validation waited for a new container"
+  finished
 }
 
 # The plugin's login fails: undone (the old tree checked whole in in.sh), then switches.
@@ -111,6 +117,7 @@ failed_login() {
   [ "$rc" = 4 ] || die "a failed Discord login gave rc=$rc, not 4"
   settle; finish
   echo "a failed Discord login undid the switch"
+  finished
 }
 
 # A claude.ai connector of his that wouldn't load under his new rules: undone (rc 4), so he never
@@ -124,6 +131,7 @@ bad_connector() {
   step -- unplant-connector
   settle; finish
   echo "a connector that wouldn't load undid the switch"
+  finished
 }
 
 # Not enough free space for the switch's copies: it waits (rc 1) and begins nothing.
@@ -135,6 +143,7 @@ no_room() {
   grep -q "not enough free space" "$fp/switch.log" || die "the wait didn't say it was the space"
   settle; finish
   echo "the switch waits for room for its copies"
+  finished
 }
 
 # His connectors not listed the old way yet (the listing failed, or hasn't run): the switch
@@ -149,6 +158,7 @@ unlisted() {
   step -- unplant-connector
   settle; finish
   echo "the switch waits for his connectors to be listed"
+  finished
 }
 
 # Three failures in a row: the next start doesn't try (6 hours), and nothing is begun.
@@ -163,6 +173,7 @@ three_failures() {
   [ "$(step -- journal-there)" = no ] || die "a fourth try began a journal"
   sudo rm -rf "$d" "$fp"
   echo "three failures wait 6 hours"
+  finished
 }
 
 # The App's alarms with Discord down (C1 second review): a check of his own user that can't
@@ -174,6 +185,7 @@ alarms() {
   step -- alarm
   finish
   echo "a check that can't finish holds him, and the alarms reach Home Assistant with Discord down"
+  finished
 }
 
 # The old root session ran in this container: the switch doesn't begin (exit 3).
@@ -183,6 +195,7 @@ old_session() {
   [ "$rc" = 3 ] || die "a switch in the old session's container gave rc=$rc, not 3"
   settle; finish
   echo "the old session's container never switches"
+  finished
 }
 
 # The Supervisor's health check (Cain 0.15.0, second round): the shipped terminal service starts the
@@ -200,12 +213,12 @@ health() {
   docker network create --subnet 172.30.32.0/23 "$hnet" >/dev/null
   docker network create --subnet 172.30.40.0/24 "$hout" >/dev/null
   hd="$(mktemp -d)"; chmod 0755 "$hd"
-  docker run -d --name "$hc" --network "$hnet" --ip 172.30.33.10 --entrypoint /bin/bash -v "$hd:/data" -v "$T:/t:ro" "$IMG" /t/in.sh health-serve >/dev/null
+  docker run --label "$LABEL" -d --name "$hc" --network "$hnet" --ip 172.30.33.10 --entrypoint /bin/bash -v "$hd:/data" -v "$T:/t:ro" "$IMG" /t/in.sh health-serve >/dev/null
   docker network connect --ip 172.30.40.10 "$hout" "$hc"
   ask() {   # ask <from address> <path>: the status code nginx answers
     local net="$hnet" to=172.30.33.10
     case "$1" in 172.30.40.*) net="$hout"; to=172.30.40.10 ;; esac
-    docker run --rm --network "$net" --ip "$1" --entrypoint curl "$IMG" -s -o /dev/null -m 5 -w '%{http_code}' "http://$to:8098$2" || true
+    docker run --label "$LABEL" --rm --network "$net" --ip "$1" --entrypoint curl "$IMG" -s -o /dev/null -m 5 -w '%{http_code}' "http://$to:8098$2" || true
   }
   # Cain 0.19.0 (first review fix): /health is liveness (200 with no link running here), and /ready, beside it, answers
   # 503 until the link's gateway mark is there, then 200 once it is, written as the link writes it
@@ -236,19 +249,21 @@ health() {
     || die "nginx didn't note the address of the refused /health in health-miss.log"
   cleanup_health; trap - EXIT
   echo "the Supervisor's health check: /health 200 to the hassio network, 503 with the self-restart mark; /ready 503 without the gateway mark, 200 with it; 404 outside it and on any other path, each 404 noted"
+  finished
 }
 
 # (Cain 0.35.8) Claude Code's renewal notice, through renewal-drop.sh with the image's own perl and the locale the run
 # script sets (renewal.sh): no sign-out in any shape, a wrap anywhere included, and a real sign-out kept.
 renewal() {
-  docker run --rm --entrypoint /bin/bash -e LANG=C.UTF-8 -e LC_ALL=C.UTF-8 -v "$T:/t:ro" "$IMG" /t/renewal.sh /opt/cain \
+  docker run --label "$LABEL" --rm --entrypoint /bin/bash -e LANG=C.UTF-8 -e LC_ALL=C.UTF-8 -v "$T:/t:ro" "$IMG" /t/renewal.sh /opt/cain \
     || die "renewal-drop.sh, in the image, read Claude Code's renewal notice wrong (above)"
+  finished
 }
 
-points="$(docker run --rm --entrypoint /bin/bash "$IMG" /opt/cain/c1/cutover.sh points)"
+points="$(docker run --label "$LABEL" --rm --entrypoint /bin/bash "$IMG" /opt/cain/c1/cutover.sh points)"
 kills="$(grep -v '^abort-' <<< "$points")" || die "cutover.sh listed no kill points"
-mapfile -t cases < <(sed 's/^/kill_point /' <<< "$kills")
+mapfile -t cases <<< "$kills"; cases=("${cases[@]/#/kill_point }")   # bash alone: no program whose end goes unseen
 cases+=("undo_point abort-0" "undo_point abort-1" "undo_point abort-2" detached failed_validation failed_login bad_connector
   no_room unlisted three_failures alarms old_session health renewal)
 at_once "${C1_AT_ONCE:-$(nproc)}" "${cases[@]}"
-echo "C1 image test: $((scenarios + ${#cases[@]})) cases passed"
+echo "C1 image test: $((scenarios + at_once_passed)) cases passed"

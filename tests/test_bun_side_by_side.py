@@ -69,6 +69,25 @@ def test_a_file_that_lists_nothing_is_red(tmp_path, capfdbinary, bad):
 
 
 @needs_bun
+def test_a_failed_test_in_buns_report_is_red_whatever_the_exit_code(tmp_path, capfdbinary, monkeypatch):
+    real = bsbs.stop
+
+    def stop(proc):
+        real(proc)
+        proc.returncode = 0
+    monkeypatch.setattr(bsbs, "stop", stop)
+    code, out, last = go(repo(tmp_path, bad=TOP + 'test("x", () => expect(1).toBe(2));\n'), capfdbinary)
+    assert code == 1 and last == "FAILED: t/bad.test.ts: 1 failed tests in Bun's report, first: t/bad.test.ts:2: x", out
+
+
+@needs_bun
+def test_only_the_files_at_once_get_the_longer_limit(tmp_path, capfdbinary):
+    slow = TOP + 'test("x", async () => { await Bun.sleep(5600); });\n'
+    code, out, last = go(repo(tmp_path, lane=slow, clock=slow), capfdbinary, alone=("t/clock.test.ts",))
+    assert code == 1 and "t/clock.test.ts failed (exit 1)" in last and "t/lane" not in last, out
+
+
+@needs_bun
 def test_a_folder_without_tests_is_red(tmp_path, capfdbinary):
     root = repo(tmp_path, good=GOOD)
     (root / "empty").mkdir()
