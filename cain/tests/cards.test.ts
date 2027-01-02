@@ -416,13 +416,13 @@ describe("cards replace each other only for the same item and question", () => {
 });
 
 describe("taps on dead cards", () => {
-  const dead = async (r: ReturnType<typeof rig>, msg: any, cid: string, line: string) => {
+  const dead = async (r: ReturnType<typeof rig>, msg: any, cid: string, line: string, say = EXPIRED_TAP) => {
     const before = r.relayed.length;
     expect(await r.tap(msg, cid)).toStartWith("dead:");
     expect(r.answers().at(-1)).toBe(7);                               // updated in place, never a silent ack
     expect(r.updates().at(-1).components).toEqual([]);
     expect(r.updates().at(-1).content.endsWith(line)).toBe(true);
-    expect(r.ephemerals().at(-1)).toEqual({ content: EXPIRED_TAP, flags: 64 | 4, allowed_mentions: { parse: [] } });   // previews off too (0.13.0)
+    expect(r.ephemerals().at(-1)).toEqual({ content: say, flags: 64 | 4, allowed_mentions: { parse: [] } });   // previews off too (0.13.0)
     expect(r.relayed.length).toBe(before);                            // nothing reached Cain
     expect(r.harness).toEqual([]);                                    // or the specialist
   };
@@ -459,7 +459,7 @@ describe("taps on dead cards", () => {
     const m = snap(r.msg(id));
     await r.tap(m, m.components[0].components[2].custom_id);
     r.relayed.length = 0;
-    await dead(r, m, m.components[0].components[0].custom_id, "\n\nYou answered: Not sure");
+    await dead(r, m, m.components[0].components[0].custom_id, "\n\nYou answered: Not sure", "You already answered this card.");
   });
 
   test("Cain's question whose item moved to another holder", async () => {
