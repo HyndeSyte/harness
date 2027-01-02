@@ -170,7 +170,7 @@ export class Unread extends Error {}
 const GONE_MAX = 50;                            // the removed devices remembered
 const LOST = "the list of his devices is lost: each has to be added again";
 // What home lost of its own, each under an alarm of its own, and what he hears of it (warn).
-const LOST_HIM = { "site-devices": "the list of your devices was lost, and nothing sent from them since went in. Add each one again from your site, then send again what it doesn't show as done",
+export const LOST_HIM = { "site-devices": "the list of your devices was lost. Nothing sent from one you haven't added again goes in: add it from your site, then send again what isn't shown as done",
   "site-kept": "an answer, a message or a new device from your site may not have gone in: home's list of them was damaged. Check Discord, then send again what's missing" };
 type Lost = keyof typeof LOST_HIM;
 const SEEN_MS = 7 * 24 * 3600_000;
@@ -312,7 +312,7 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 // goes only in its log and in the quiet line under a card still up in Discord.
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
   unread: "Couldn't be read at home", undelivered: "Couldn't be delivered",
-  before: "Home was updated since set-up began. Start it again.",
+  before: "The card you answered couldn't add it. Start set-up again.",
   unasked: "Its question may not have reached Discord. Start set-up again.",
   unsure: "Home can't tell if it went in. Check Discord before you answer again.", full: `${DEVICES_MAX} devices are already added` } as const;
 // His message as it stands in his DM.
@@ -730,15 +730,20 @@ export class SiteAnswers {
     if (this.warnedOf.has(kind)) return;
     try { this.d.alarm?.(LOST_HIM[kind], kind); this.warnedOf.add(kind); } catch (e) { this.log(`couldn't raise the alarm: ${String(e).slice(0, 80)}`); }
   }
+  private looked = new Set<Lost>();
   private standing(): void {
-    const st = this.d.store.state();
-    for (const [kind, at] of Object.entries(st.warned ?? {}) as [Lost, number][]) {
-      if (!at) { this.warn(kind); continue; }
-      if (Math.abs(this.d.now() - at) < LOST_STANDS_MS || this.d.store.devicesLost()) { this.sayLost(kind); continue; }
+    for (const kind of Object.keys(LOST_HIM) as Lost[]) {
+      const st = this.d.store.state(), at = st.warned?.[kind];
+      // 0: still to be said. None kept: its file was damaged since. One said in this run is kept again; one from before it is cleared, once a run.
+      if (at === 0 || (at === undefined && this.warnedOf.has(kind))) { this.warn(kind); continue; }
+      if (this.d.store.devicesLost() || (at !== undefined && Math.abs(this.d.now() - at) < LOST_STANDS_MS)) { if (at !== undefined) this.sayLost(kind); continue; }
+      if (at === undefined && this.looked.has(kind)) continue;
+      this.looked.add(kind);
+      this.warnedOf.delete(kind);                      // first: with its save failed, whatever comes next says it anew
       this.d.clearAlarm?.(kind);
+      if (at === undefined) continue;
       delete st.warned![kind];
       this.d.store.saveState(st);
-      this.warnedOf.delete(kind);
     }
   }
   // The device was used now; a passkey's sign count is kept once its answer was taken. What the entry did stands without it.
@@ -759,6 +764,8 @@ export class SiteAnswers {
     // pressed and waiting on the specialist's word (review round 3). The site makes a new nonce for every tap, so
     // nothing is recorded: a refusal here would overwrite the specialist's later word with "Not applied".
     if (st.nonces[a.nonce] !== undefined) return "done";
+    // Pressed, and home's list of what is spent was lost since: the link still has the press, and leftovers says how it went.
+    if (Object.values(this.d.load().sitePresses ?? {}).some((p) => p.nonce === a.nonce)) return "done";
     if (!Number.isFinite(at) || Math.abs(since - at) > CLOCK_SKEW_MS) {
       const past = Number.isFinite(at) && at < since;
       const why = past ? "it took more than 10 minutes to reach home" : "this device's clock is more than 10 minutes off";
@@ -950,8 +957,8 @@ export class SiteAnswers {
     if (!p) {
       const dev = this.d.store.devices().find((x) => x.id === body.device);
       if (!dev && this.d.store.devicesLost()) throw new Unread(LOST);
-      const gone = (how: string): "done" => { if (begun) return refuse("refused", UNDELIVERED); this.log(`entry ${seq} (${what}) ${how}; dropped`); return "done"; };
-      if (!dev) return begun ? refuse("refused", UNDELIVERED) : this.stranger(seq, what, body.device, b.kind === "message" ? [body.nonce] : []);
+      const gone = (how: string): "done" => { this.log(`entry ${seq} (${what}) ${how}; dropped`); return this.signed ? refuse("refused", UNDELIVERED) : "done"; };
+      if (!dev) return this.signed ? refuse("refused", UNDELIVERED) : this.stranger(seq, what, body.device, b.kind === "message" ? [body.nonce] : []);
       const signer = dev.device_key;
       const bytes = b.kind === "message" ? messageBytes(b.message) : boxBytes(b.box);
       if (!(await verifyDeviceSig(fromBase64(signer), bytes, b.sig))) return gone("is one whose signature doesn't verify");
