@@ -2049,7 +2049,8 @@ its own. What always holds:
   isn't sound, at home or by the page's own rules, is left out alone and its thing stays. What a page left out of a thing it
   still has as it came (`asItCame`), to sign his taps over. Whose move the thing is, the step that is on says, unless the thing's next step is another one,
   still to do (`whoOf`): home sends it that way, and names one that says otherwise to whoever writes the list. When it is his and no
-  next step is written, home sends that step's words as `next`, so he can say he did it. The record itself stays as it was.
+  next step is written, home sends that step's words as `next`, so he can say he did it, and it does so whoever has the move where the
+  next step written is one already done. The record itself stays as it was.
   Its buttons are drawn under the step that is on, so what ends all of it always stands apart under "The whole thing", whoever has it, and no row says Done of it.
 - Beside the list go his workouts (`Moves`), and of them only this: the day the training log was copied (`whole`), which the
   history shows; which one that log says is next (`next`), which his page says beside Start on the day of the copy alone, as

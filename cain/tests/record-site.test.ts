@@ -6,10 +6,12 @@ import { join } from "node:path";
 import { MAX_BYTES, owedThings, parseRequest, plan, type Hold, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { thingHash } from "../rootfs/opt/cain/record/things.ts";
 import { sameWords, stamped as stampedOver, unstale } from "../rootfs/opt/cain/record/marks.ts";
-import { siteProblem, siteSummary } from "../rootfs/opt/cain/record/site.ts";
+import { brokeBy, siteProblem, siteSummary } from "../rootfs/opt/cain/record/site.ts";
 import { blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
 import { ACT_WHY, actSet, afterStep, STEP_NEXT } from "../rootfs/opt/cain/surface/shared/act.ts";
 import EXAMPLES from "../../tests/fixtures/site-acts.json";
+import { turns } from "../../tests/fixtures/site-turns.ts";
+import { cleanLife, whoOf } from "../rootfs/opt/cain/surface/shared/life.ts";
 import { PENDING, T0, cleanEnv, rig, sh } from "./rig.ts";
 // A mark set over what the file keeps: a field that is undefined here is none there.
 const stamped: typeof stampedOver = (t) => stampedOver(JSON.parse(JSON.stringify(t)));
@@ -97,6 +99,8 @@ describe("what may be sent as his site", () => {
   });
 });
 
+test("home and his page have one answer to whose move a thing is and what is next", () => expect(turns({ cleanLife, whoOf, actSet })).toEqual({ n: 75, wrong: [] }));
+
 describe("done and let go", () => {
   test("close the row with his tap as the evidence, and taking it back puts both as they were", () => {
     const out = tap("done", "P11"), now = after(FILES, out);
@@ -110,6 +114,13 @@ describe("done and let go", () => {
     expect(thingOf(back, "P11")).toEqual(THINGS[0]);
     expect(back[P]!.split("\n").sort()).toEqual(PENDING.split("\n").sort());
     expect(rows(back[P], "P11")).toEqual(rows(PENDING, "P11"));
+    // A tap from before the columns were kept with the row comes back too, unless the row no longer fits under them.
+    const { head: _, ...old } = out.tapped.row;
+    expect(after(now, undoOf("P11", out, now, old))[P]).toBe(back[P]!);
+    expect(undoOf("P11", out, now, { ...old, line: `${old.line} one more |` }).writes.has(P)).toBe(false);
+    // Nor when two of the columns have changed places since: as many, and every cell would stand under another name.
+    const other = { ...now, [P]: now[P]!.replace("| Who | Next step |", "| Next step | Who |") }, kept = undoOf("P11", out, other, old);
+    expect([rows(after(other, kept)[P], "P11"), kept.tell]).toEqual([rows(other[P], "P11"), expect.stringContaining("so it was left: put it right")]);
   });
   test("one put off leaves that list, and comes back to it", () => {
     const out = tap("gone", "L001"), now = after(FILES, out);
@@ -361,6 +372,17 @@ describe("the step he did", () => {
         same(after(now, undoOf("P11", out, now)), f);
       }
     }
+  });
+  test("a sound track stays sound whatever he taps on it, and were a tap ever to break one, Cain would hear which part", () => {
+    for (const done of [0, 1, 3]) for (const left of [0, 1, 2]) for (const who of ["me", "cain", "wait", undefined]) for (const [act, more] of [["step"], ["take"], ["pick", { pick: "0" }]] as const) {
+      const steps = [...Array(done).fill(0).map((_, i) => ({ t: `Part ${i}`, s: "done" })), { t: "Call the maker", s: "now", who }, ...Array(left).fill(0).map((_, i) => ({ t: `Rest ${i}`, s: "later" }))];
+      if (steps.length < 3) continue;
+      const f = marked({ steps, shows: "all", can: "Call them", mine: undefined, ...(act === "pick" && { choice: CHOICE.choice }) }), out = tap(act, "P11", f, more);
+      if (out.state !== "ok") continue;
+      expect([brokeBy(thingOf(f, "P11"), thingOf(after(f, out), "P11"), "America/New_York", T0), out.tell.includes("can't show all")]).toEqual([null, false]);
+    }
+    const sound = thingOf(marked({ steps: [{ t: "Measure it", s: "done" }, { t: "Call the maker", s: "now" }, { t: "Hang it", s: "later" }] }), "P11"), bad = { ...sound, steps: [] };
+    expect([brokeBy(sound, bad, "America/New_York", T0), brokeBy(bad, bad, "America/New_York", T0)]).toEqual([expect.stringMatching(/^steps: /), null]);
   });
   test("once Cain changed its track, a tap isn't taken back over it, and a change he made to the track from before the tap doesn't land over the tap", () => {
     const steps = [{ t: "Call the maker", s: "now", who: "me" }, { t: "Hang it", s: "later", who: "cain" }, { t: "Paint it", s: "later" }], f = marked({ steps, shows: "all" }), out = tap("step", "P11", f), now = after(f, out), [did, on, last] = thingOf(now, "P11").steps;
