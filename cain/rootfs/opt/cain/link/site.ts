@@ -36,7 +36,7 @@
 // A reply with no reply_to still never joins.
 import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   type Answer, bytesOf, CLOCK_SKEW_MS, DEVICE_LAPSE_MS, deviceIdOf, deviceLabel, type Enroll, enrollCode, envelopeProblem,
   NONCE_KEEP_MS, type QueueEntry, verifyAssertion, verifyDeviceSig,
@@ -46,6 +46,7 @@ import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId
 import { isMoment } from "../surface/shared/calendar";
 import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, offerOf, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
 import { type SignedTap, tapSettled, TAP_WORDS } from "../surface/shared/tap";
+import { syncFolder } from "./auth";
 import type { CalendarKept } from "./calendar";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
 import { atAfter, type Kept, KEPT_MAX, type Owed, pruneTalk, receiptGone, receiptsIn, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
@@ -119,13 +120,14 @@ export const SEQ_AHEAD_MS = 24 * 3600_000;
 export interface Tokens { id: string; secret: string; token: string }
 
 // -- files ---------------------------------------------------------------------------------------------------
-export function writeSecret(path: string, text: string | Uint8Array): void {
+export function writeSecret(path: string, text: string | Uint8Array, sync: (dir: string) => void = syncFolder): void {
   const tmp = `${path}.tmp`;
   rmSync(tmp, { force: true });
   const fd = openSync(tmp, "wx", 0o600);
   try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }   // whole on disk before it takes the name
   chmodSync(tmp, 0o600);
   renameSync(tmp, path);
+  sync(dirname(path));   // and so is the name: a power cut doesn't bring the file before it back
 }
 // A file of the link's that is there and can't be read now: nothing is saved over it, and what needs it is tried again.
 export class Unread extends Error {}
