@@ -4,7 +4,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ALARM_AFTER_MS, SiteAnswers, SiteStore, STATE_LOST, Unread, writeSecret } from "../rootfs/opt/cain/link/site";
+import { ALARM_AFTER_MS, SiteAnswers, SiteStore, Unread, writeSecret } from "../rootfs/opt/cain/link/site";
 
 const made: string[] = [];
 afterAll(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
@@ -16,7 +16,7 @@ function rig() {
   const store = new SiteStore(dir, (l) => h.logs.push(l));
   const begin = () => new SiteAnswers({
     link: { siteTap: async () => { throw new Error("no"); }, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { throw new Error("no"); } },
-    load: () => ({ cards: {}, messages: {} }) as any, store, now: () => h.now, log: (l) => h.logs.push(l), alarm: (c) => { h.alarms++; h.said.push(c); }, clearAlarm: () => { h.said.push("over"); },
+    load: () => ({ cards: {}, messages: {} }) as any, store, now: () => h.now, log: (l) => h.logs.push(l), alarm: (c) => { h.alarms++; h.said.push(c); }, clearAlarm: (kind) => { if (kind) h.said.push(`${kind} over`); },
     tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), folder: () => {},
     fetch: (async (url: unknown) => { h.asks++; return Response.json(String(url).includes("/ack") ? {} : h.entries); }) as any,
   });
@@ -97,17 +97,18 @@ test("a file is whole on disk, name and all: its folder is synced once it has it
   expect(readFileSync(at, "utf8")).toBe("two");
 });
 
-test("when what was still on its way is lost with its file, he is told once, through a restart, and the alarm stands a day", async () => {
+test("when what was still on its way is lost with its file, he is told at once, and again after a restart (notice.sh says the same only once), and the alarm stands a day", async () => {
   const t = rig(), bad = '{"cursor":5,"nonces":{},"stuck":{"k":{"se';
   writeFileSync(t.at("site-state.json"), bad);
   t.store.state();                                                       // set aside, and a stop before anything is said
   const site = t.begin();
   for (let i = 0; i < 3; i++) { await site.tick(); t.h.now += 60_000; }
+  expect([t.h.said.length, t.h.said[0].startsWith("an answer, a message or a new device from your site may not have gone in"), readFileSync(t.at("site-state.json.bad"), "utf8")]).toEqual([1, true, bad]);
   await t.begin().tick();
-  expect([t.h.said, readFileSync(t.at("site-state.json.bad"), "utf8")]).toEqual([[STATE_LOST], bad]);
+  expect([t.h.said.length, t.h.said[1]]).toEqual([2, t.h.said[0]]);
   const last = t.begin();
   t.h.now += 24 * 3600_000;
   await last.tick();
   await last.tick();
-  expect([t.h.said, t.store.state().lost]).toEqual([[STATE_LOST, "over"], undefined]);
+  expect([t.h.said.slice(2), t.store.state().warned]).toEqual([["site-kept over"], {}]);
 });
