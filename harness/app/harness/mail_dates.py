@@ -382,13 +382,14 @@ def _unread(why: str, m: "Message", days) -> dict:
     """An email, or some days of one, for school_dates.hold to keep and _unread to say. "school": from school or about a child
     (unknown counts as so); "off", for one that may be said for it: the whole text the App holds, the part not sent included,
     says something is called off or moved, for "rest" the part not sent alone, as the rest was read and may be on a card (0.29.22);
-    "withheld": its subject never goes in the log (school_dates.quiet, _log_quiet); "soon", for "one" and "named": the same text
-    gives a day in words that no date writes, such as "next Friday" (0.29.23)."""
+    "withheld": its subject never goes in the log (school_dates.quiet, _log_quiet); "soon", for "one" and "named": the subject or
+    the email's own words (never the part under the closing) give a day in words that no date writes and that isn't gone by, such
+    as "next Friday" (0.29.23)."""
     school = getattr(m, "school", None)
     text = getattr(m, "rest", "") if why == "rest" else f"{getattr(m, 'own', '')}\n{getattr(m, 'rest', '')}"
     subject = "" if why == "rest" else m.subject
     off = mail_gate.off(subject, text) if why in _OFF_SAID else None
-    soon = mail_gate.soon(subject, text) if why in _SOON_SAID else None
+    soon = mail_gate.soon(subject, getattr(m, "own", ""), m.sent) if why in _SOON_SAID else None
     return {"why": why, "id": m.message_id or f"uid:{m.uid}", "sender": m.sender[:80], "subject": m.subject[:100],
             "days": sorted(d.isoformat() for d in days), "school": school is not False,
             "withheld": bool(getattr(m, "withheld", False)) or why in ("private", "named"), **({"off": off} if off is not None else {}),

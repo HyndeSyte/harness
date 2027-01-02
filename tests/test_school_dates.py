@@ -1083,8 +1083,8 @@ def test_lines_kept_before_the_switch_are_sorted_once_by_the_new_rule(s, caplog)
 
 # -- 0.29.23: a day in words code can't place is said for "one" and "named" ----------------------------------------------
 
-def kept_from(why, subject, own):
-    m = mail_dates.Message(1, "<1@store.example>", SCHOOL, subject, None, own=own, school=True)
+def kept_from(why, subject, own, rest=""):
+    m = mail_dates.Message(1, "<1@store.example>", SCHOOL, subject, datetime(2026, 10, 21, 8, 0), own=own, rest=rest, school=True)
     return mail_dates._unread(why, m, ())
 
 
@@ -1108,6 +1108,16 @@ def test_a_one_or_named_entry_kept_before_the_soon_mark_is_judged_as_today():
         assert not school_dates.quiet(unread(why, days=(), school=True, off=True))
         assert not school_dates.quiet(unread(why, school=True, off=False))
         assert not school_dates.quiet(unread(why, days=(), school=True, off=False, soon=True))
+
+
+@pytest.mark.parametrize("rest", ["Thanks,\nMs. Ferrow\nOffice open Monday to Friday", "Thanks,\nMs. Ferrow\n> See you tomorrow!"])
+def test_a_named_email_whose_day_words_are_only_under_the_closing_stays_quiet(s, caplog, rest):
+    caplog.set_level("INFO", logger="harness.school_dates")
+    u = kept_from("named", "Class party", "Hi, Pim's class party was lovely. Thank you for the snacks.", rest)
+    assert u["soon"] is False and school_dates.quiet(u)
+    keep(s, u)
+    tick(s)
+    assert told(s) == [] and quiet_lines(caplog)
 
 
 def test_only_one_and_named_entries_carry_the_soon_mark():

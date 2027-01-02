@@ -1558,13 +1558,14 @@ is why it's said and the email says something is cancelled or moved, its line sa
 part gives after it, not that the part gives a day. One that stays here because
 it names a child or isn't plainly to all families is said, in its usual line, when it gives a day to come or says something
 is cancelled or moved (a day, since 0.29.22), or, since 0.29.23, a day in words Harness can't place, like "next Friday",
-"tomorrow", "this weekend" or "on the 12th". One kept by a build before 0.29.22 carries no mark for cancelled or moved, so it
+"tomorrow", "this weekend" or "on the 12th", in its subject or its own text (not in a signature or a quote under its closing).
+A day gone by, like "last Friday" or a "today" with no time still to come, doesn't count. One kept by a build before 0.29.22 carries no mark for cancelled or moved, so it
 is said once after the update, by design.
 One that stays here for a private word is always said, as before, so a cancellation in it reaches you.
 Those lines come at once when a day may be today or tomorrow, else in one message a day, never at night. While `children` is empty, you're asked for the names once a week.
 
 **What you're not told.** An email that stays here because it names a child or isn't plainly to all families, gives no
-day, not even in words, and says nothing is cancelled or moved, and, from any other sender, one whose only day is in a part that's taken
+day, not even in words (or only one gone by, or only under its closing), and says nothing is cancelled or moved, and, from any other sender, one whose only day is in a part that's taken
 out below, one that was read while a part that wasn't sent also gives a day, or one the model couldn't read; and from school,
 one that gives no day to come and says nothing is cancelled or moved. None of these sends you a message. An email that stays
 here puts nothing on a calendar; the part of one that was read may still get a card or an event as usual. A store card statement, an advertisement or a receipt was mostly
