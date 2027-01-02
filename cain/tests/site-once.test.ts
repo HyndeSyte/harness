@@ -99,7 +99,7 @@ async function make(press?: (b: any) => Promise<any>) {
     }) as any,
     });
     const one = site.one.bind(site);
-    site.one = (a: Answer, strong: boolean) => one(a, strong || h.strong);
+    site.one = (a: Answer, strong: boolean, ...rest: unknown[]) => one(a, strong || h.strong, ...rest);
     return hold.site;
   };
   begin();
