@@ -609,6 +609,8 @@ export function digest(content: string, components: any[] | undefined): string {
   return createHash("sha256").update(JSON.stringify({ t: content ?? "", b })).digest("hex");
 }
 
+// Discord may keep other line breaks and spaces than were sent: words are the same when only those differ.
+const flat = (s: string): string => s.replace(/\s+/g, " ").trim();
 export function fit(text: string): string {
   return text.length <= LIMIT ? text : text.slice(0, LIMIT - 2).trimEnd() + " …";
 }
@@ -1599,10 +1601,10 @@ export class Link {
   // there; throws when that can't be told. `taken`: the copies already known for another message's. Of several it is the
   // oldest, or the one that carries this message's nonce, should Discord give that back.
   async siteSent(text: string, nonce: string, since: number, taken: (id: string) => boolean): Promise<{ id: string; chat_id: string; user: string; user_id: string } | null> {
-    const { owner, dm } = await this.identity(), words = fit(text).trim(), own = stableNonce("site-talk", nonce);
+    const { owner, dm } = await this.identity(), words = flat(fit(text)), own = stableNonce("site-talk", nonce);
     let id = "";
     await this.findPost(since, (m, x, t) => {
-      if (t !== words || taken(x)) return false;
+      if (flat(t) !== words || taken(x)) return false;
       if (!id || m.nonce === own) id = x;
       return m.nonce === own;
     });
@@ -1611,8 +1613,8 @@ export class Link {
   // The calendar App's words on a tap of his it didn't take (site.ts handTap), as a reply to that tap's copy, so they join
   // his talk like any answer. It is looked for first, for a try before may have got there: once is enough.
   async siteReply(text: string, replyTo: string, nonce: string): Promise<void> {
-    const words = fit(text).trim();
-    const msg = (await this.findPost(snowflakeTime(replyTo), (m, _, t) => t === words && m.message_reference?.message_id === replyTo))
+    const words = flat(fit(text));
+    const msg = (await this.findPost(snowflakeTime(replyTo), (m, _, t) => flat(t) === words && m.message_reference?.message_id === replyTo))
       ?? await this.post(text, [], { replyTo, nonce: stableNonce("site-tap", nonce) });
     const id = String(msg.id);
     await this.sent({ tool: "reply", ids: [id], question: false, call: `site-tap-${id}`, reply_to: replyTo }, { background: true });
