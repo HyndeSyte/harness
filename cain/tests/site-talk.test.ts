@@ -17,7 +17,7 @@ import { waitingOf } from "../rootfs/opt/cain/feed/core";
 import { bytesOf } from "../rootfs/opt/cain/surface/shared/answer";
 import { revOf } from "../rootfs/opt/cain/link/site";
 import { TalkStore, talkFileProblem } from "../rootfs/opt/cain/link/talk";
-import { ANSWER_WAIT_MS, envelopeDigest, TALK_RETRY_MS, TAP_KEEP_MS, TAP_NOT_SENDER, TAP_UNKNOWN, POLL_BACKOFF_MAX_MS, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
+import { ANSWER_WAIT_MS, envelopeDigest, TALK_RETRY_MS, TAP_KEEP_MS, TAP_NOT_SENDER, TAP_UNKNOWN, POLL_BACKOFF_MAX_MS, POLL_IDLE_MS, POLL_OPEN_MS, SITE_WHYS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
 import { shownOf, signTap, TAP_WORDS } from "../rootfs/opt/cain/surface/shared/tap";
 import { TALK_BYTES_MAX, talkKey, talkTag } from "../rootfs/opt/cain/link/talk";
 import { BOT, DM, MIN, OWNER, rig } from "./link-rig";
@@ -72,7 +72,7 @@ async function setup() {
   const relays: string[] = [];                                                // lines the link relayed to Cain's session
   const site = new SiteAnswers({
     link: { siteTap: (a) => r.link.siteTap(a), siteNote: (c, t) => r.link.siteNote(c, t), enrollCard: (e) => r.link.enrollCard(e),
-      siteTalk: (text, n) => r.link.siteTalk(text, n), siteWords: (id) => r.link.siteWords(id) },
+      siteTalk: (text, n) => r.link.siteTalk(text, n), siteSent: (...a) => r.link.siteSent(...a), siteWords: (id) => r.link.siteWords(id) },
     load: () => r.state(), store, now: () => r.t.now, fetch: q.fetch as any,
     tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: (l) => { logs.push(l); },
     talkIn, folder: (d) => { folders.push(d); mkdirSync(d, { recursive: true }); },
@@ -928,15 +928,53 @@ describe("review round 1: one stuck message can't block the queue", () => {
     const env = await t.message(d, "Doomed one.");
     t.q.push(env);
     await t.site.tick();
-    for (let i = 1; i < TALK_TRIES_MAX; i++) { t.r.later(6 * MIN); await t.site.tick(); }
+    for (let i = 0; i < TALK_TRIES_MAX; i++) { t.r.later(6 * MIN); await t.site.tick(); }
     expect(t.store.state().stuck).toEqual({});
-    expect(t.store.site().answers).toEqual([{ nonce: env.message.nonce, state: "refused", why: "Couldn't be delivered" }]);
+    expect(t.store.site().answers).toEqual([{ nonce: env.message.nonce, state: "refused", why: SITE_WHYS.undelivered }]);
     expect(t.store.state().posting ?? {}).toEqual({});
     expect(t.logs.some((l) => l.includes(`after ${TALK_TRIES_MAX} tries`))).toBe(true);
     // The same envelope again settles nothing more.
     t.q.push(env);
     await t.site.tick();
     expect(t.store.site().answers.length).toBe(1);
+  });
+  // One whose post began waits for a look that works, for hours if need be, over a restart and with its device removed.
+  test("its post began and his DM can't be read for hours: it stays, unsaid, and ends by what the first good look finds", async () => {
+    for (const there of [true, false]) {
+      const t = await setup(), d = await device();
+      t.pin(d);
+      const env = await t.message(d, "Unknown one.");
+      if (there) t.r.lose.posts = 1; else t.r.failing.add(`POST /channels/${DM}/messages`);
+      t.r.failing.add(`GET /channels/${DM}/messages?`);
+      t.q.push(env);
+      await t.site.tick();
+      const site = new SiteAnswers({ ...(t.site as any).d });
+      t.store.saveDevices([]);
+      for (let i = 0; i < 3 * TALK_TRIES_MAX; i++) { t.r.later(6 * MIN); await site.tick(); }
+      expect([t.store.site().answers, Object.keys(t.store.state().stuck ?? {}).length, Object.keys(t.store.state().posting ?? {}).length]).toEqual([[], 1, 1]);
+      expect(t.alarms.raised.filter((x) => x.includes("hasn't reached Cain for 10 minutes"))).toHaveLength(1);
+      t.r.failing.clear();
+      for (let i = 0; i < 2; i++) { t.r.later(6 * MIN); await site.tick(); }
+      expect([t.thread().map((e) => e.text), t.store.site().answers.map((a) => a.why), t.store.state().stuck, t.store.state().posting ?? {}]).toEqual([there ? ["Unknown one."] : [], there ? [] : [SITE_WHYS.undelivered], {}, {}]);
+    }
+  });
+  test("given up on, and that can't be saved: nothing is said yet, and after a stop it ends one way only", async () => {
+    const t = await setup(), d = await device();
+    t.pin(d);
+    const on = stuckOn(t, "Doomed"), env = await t.message(d, "Doomed one."), save = t.store.saveState.bind(t.store);
+    t.q.push(env);
+    await t.site.tick();
+    for (let i = 1; i < TALK_TRIES_MAX; i++) { t.r.later(6 * MIN); await t.site.tick(); }
+    t.store.saveState = (s) => { if (!Object.keys(s.stuck ?? {}).length) throw new Error("home stops here"); save(s); };
+    t.r.later(6 * MIN);
+    await t.site.tick();
+    expect(t.store.site().answers).toEqual([]);
+    t.store.saveState = save;
+    on.fail = false;
+    const site = new SiteAnswers({ ...(t.site as any).d });
+    t.q.push({ ...env });
+    for (let i = 0; i < 2; i++) { t.r.later(6 * MIN); await site.tick(); }
+    expect([t.thread(), t.store.site().answers, t.store.state().stuck, t.store.state().posting]).toEqual([[expect.objectContaining({ text: "Doomed one." })], [], {}, {}] as any);
   });
 });
 
@@ -1039,7 +1077,6 @@ describe("review round 2: no second post after Discord took one", () => {
     expect(t.posts().length).toBe(1);
     const mark = t.store.state().posting?.[key];
     expect(mark?.posted?.id).toMatch(/^\d+$/);                       // Discord's answer kept before the thread save
-    expect(mark?.kept).toBeUndefined();
     expect(t.drops()).toEqual([]);
     fail = false;
     t.r.later(MIN);
@@ -1061,7 +1098,7 @@ describe("review round 2: no second post after Discord took one", () => {
     (t.site as any).d.folder = (dir: string) => { if (refuse) throw new Error("the folder isn't the App's alone"); mkdirSync(dir, { recursive: true }); };
     t.q.push(env);
     await t.site.tick();
-    expect(t.store.state().posting?.[key]).toMatchObject({ posted: { id: expect.any(String) }, kept: true });
+    expect(t.store.state().posting?.[key]).toMatchObject({ posted: { id: expect.any(String) } });
     refuse = false;
     // A new SiteAnswers over the same files, as after a restart of the link.
     const again = new SiteAnswers({ ...(t.site as any).d });
@@ -1084,7 +1121,7 @@ describe("review round 2: no second post after Discord took one", () => {
       await t.site.tick();
       const { id } = t.thread()[0], s = t.store.state();
       delete s.nonces[key];
-      s.posting = { [key]: { at: t.r.t.now, env: envelopeDigest(env as any), posted: { id, chat_id: DM, user: OWNER, user_id: OWNER }, kept: true } };
+      s.posting = { [key]: { at: t.r.t.now, env: envelopeDigest(env as any), posted: { id, chat_id: DM, user: OWNER, user_id: OWNER } } };
       t.store.saveState(s);
       renameSync(join(t.talkIn, `${tag}.json`), join(t.talkIn, `${tag}.got`));
       if (marked) await t.site.talkTick();
@@ -1103,7 +1140,8 @@ describe("review round 2: no second post after Discord took one", () => {
     const env = await t.message(d, "Hand me once.");
     const key = talkKey(d.id, "message", env.message.nonce);
     const real = t.store.saveState.bind(t.store);
-    t.store.saveState = (s) => { if (s.posting?.[key]?.dropped) throw new Error("disk full"); real(s); };
+    let once = true;
+    t.store.saveState = (s) => { if (s.nonces[key] && once && !(once = false)) throw new Error("disk full"); real(s); };
     let writes = 0;
     const folder = (t.site as any).d.folder;
     (t.site as any).d.folder = (dir: string) => { if (dir === t.talkIn) writes++; folder(dir); };
@@ -1113,8 +1151,6 @@ describe("review round 2: no second post after Discord took one", () => {
     expect(t.drops().length).toBe(1);
     expect(t.alarms.raised.filter((x) => x.includes("couldn't note that it did"))).toHaveLength(1);
     expect(t.logs.some((l) => l.includes("it is not handed again"))).toBe(true);
-    expect(t.store.state().posting?.[key]).toBeUndefined();         // settled, not left to a retry
-    expect(t.store.state().stuck ?? {}).toEqual({});
     // The broker takes the drop; the same envelope again, a stuck retry and a fresh link recreate nothing.
     renameSync(join(t.talkIn, `${talkTag(d.id, "message", env.message.nonce)}.json`), join(t.talkIn, `${talkTag(d.id, "message", env.message.nonce)}.got`));
     await t.site.talkTick();
@@ -1127,6 +1163,7 @@ describe("review round 2: no second post after Discord took one", () => {
     const again = new SiteAnswers({ ...(t.site as any).d });
     await (again as any).retryStuck();
     await again.tick();
+    expect([t.store.state().posting, t.store.state().stuck]).toEqual([{}, {}]);
     expect(writes).toBe(1);
     expect(t.drops()).toEqual([]);
     expect(t.posts().length).toBe(1);
@@ -1667,7 +1704,7 @@ describe("his tap on his site", () => {
     await t.send();
     for (let i = 0; i < 4; i++) { t.r.later(TALK_RETRY_MS * 2 ** i + 1000); await t.site.tick(); }
     expect(fails).toBeGreaterThan(1);
-    expect([t.asked.length, t.replies().length, t.thread()[0].got]).toEqual([1, 1, true]);
+    expect([t.replies().length, t.thread()[0].got]).toEqual([1, true]);
   });
 
   test("a tap in his DM and his talk is never given up on as not delivered, however the asking fails; it ends when the App says", async () => {
@@ -1680,7 +1717,7 @@ describe("his tap on his site", () => {
     for (let i = 0; i < 2 * TALK_TRIES_MAX; i++) { t.r.later(2 * ANSWER_WAIT_MS + 1000); await t.site.tick(); }
     const st = t.store.state();
     expect(st.stuck![key].tries).toBeGreaterThan(TALK_TRIES_MAX);          // past the last try of a message, and still waiting
-    expect([!!st.posting![key].tap, st.posting![key].kept, st.nonces[key]]).toEqual([true, true, undefined]);
+    expect([!!st.posting![key].tap, !!st.posting![key].posted, st.nonces[key]]).toEqual([true, true, undefined]);
     expect([t.store.site().answers, t.replies(), t.thread()[0].got]).toEqual([[], [], undefined]);
     broken = false;
     (t.site as any).d.handTap = async () => ({ status: "sending", him: "" });
@@ -1689,7 +1726,7 @@ describe("his tap on his site", () => {
     expect([t.store.state().stuck?.[key], t.thread()[0].got, t.store.site().answers, t.replies()]).toEqual([undefined, true, [], []]);
   });
 
-  test("the tap's own rule: with its copy in his DM but no entry kept in his talk, a message is given up on after its last try and a tap never is", async () => {
+  test("the tap's own rule: with its copy in his DM but no entry kept in his talk, neither a message nor a tap is ever given up on", async () => {
     for (const isTap of [false, true]) {
       const t = await tapped([{ status: "sending", him: "" }]);
       const save = t.store.talk.save.bind(t.store.talk);
@@ -1699,8 +1736,8 @@ describe("his tap on his site", () => {
       const key = talkKey(t.d.id, "message", m.nonce);
       for (let i = 0; i < 2 * TALK_TRIES_MAX; i++) { t.r.later(2 * ANSWER_WAIT_MS + 1000); await t.site.tick(); }
       const st = t.store.state();
-      expect([isTap, !!st.stuck?.[key], !!st.posting?.[key]?.kept, t.store.site().answers.map((a: any) => a.why), t.asked.length])
-        .toEqual([isTap, isTap, false, isTap ? [] : ["Couldn't be delivered"], 0]);
+      expect([isTap, !!st.stuck?.[key], !!st.posting?.[key]?.posted, t.store.site().answers.map((a: any) => a.why), t.asked.length])
+        .toEqual([isTap, true, true, [], 0]);
       if (!isTap) continue;
       broken = false;
       t.r.later(2 * ANSWER_WAIT_MS + 1000);
