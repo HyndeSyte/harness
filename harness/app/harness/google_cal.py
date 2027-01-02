@@ -288,6 +288,17 @@ def same_span(event: dict, want: dict) -> bool:
         return False
 
 
+def stands(event: dict) -> str:
+    """How an event stands, as one short value: all that he would see on it, however Google writes it."""
+    when = [_when(event[k]) for k in ("start", "end")]
+    rings = event.get("reminders") or {}
+    return hashlib.sha256(json.dumps([
+        event.get("summary"), [(w.astimezone(timezone.utc) if isinstance(w, datetime) else w).isoformat() for w in when],
+        event.get("location") or "", event.get("transparency") != "transparent", bool(rings.get("useDefault")),
+        rings.get("overrides") or [], event.get("description") or "", event.get("attendees") or []
+        ]).encode()).hexdigest()
+
+
 def _a_note(event: dict) -> bool:
     private = (event.get("extendedProperties") or {}).get("private") or {}
     return bool(_ID_RE.fullmatch(str(event.get("id", "")))) and private.get("harness") == NOTE_MARK["harness"]
