@@ -96,7 +96,8 @@ const bad = (said: [string, string][], no: RegExp[]) => said.filter(([, s]) => n
 
 test.each(AREAS)("a locked job of %s has no day and no hours on any page", (areas) => {
   const said = fresh({ duties: areas.flatMap((a) => secrets(a).duties) });
-  const plan = said.filter(([p, s]) => p === "Plan" && !PLACE.test(s));
+  // The key names Health whether or not it has jobs, and "looks" counts only jobs of other parts.
+  const plan = said.filter(([p, s]) => p === "Plan" && !PLACE.test(s) && !/^(looks )?clear of everything outside Health$/.test(s));
   expect(bad(said.filter(([p]) => p !== "Plan"), [/Zebra/, DAY, HOURS])).toEqual([]);
   expect(bad(plan, [/Zebra|Something (?!of yours|on |may be in the way)/, new RegExp(areas.join("|"), "i"), DAY, HOURS])).toEqual([]);
   if (areas.includes("health")) return;
