@@ -273,7 +273,7 @@ export class SiteActs {
     const still = () => { const is = t ? row(t.device, k.by!) : "ok"; return is === "gone" ? "removed" as const : is; };
     if (!k.sent) {
       const m = t ? await this.make(t) : { end: "lost" as const }, is = still();
-      const over = "unread" in m && this.d.now() - this.blind! >= ACT_READ_MS || !("wait" in m) && this.d.now() - k.at >= ACT_KEEP_MS;
+      const over = "unread" in m && this.d.now() - Math.max(this.blind!, k.at) >= ACT_READ_MS || !("wait" in m) && this.d.now() - k.at >= ACT_KEEP_MS;
       const end = is !== "ok" ? is : "end" in m ? m.end : over ? "home" : null;
       if (end) {
         const was = this.earlier(nonce, k.n);
