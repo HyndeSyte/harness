@@ -1256,3 +1256,246 @@ def test_the_mail_connection_checks_gmails_certificate_and_name(monkeypatch):
     assert mail_dates.Mailbox("someone@example.org", "x").connect() == "the session"
     ctx = seen["ssl_context"]
     assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname is True
+
+
+# -- the same day at another time ------------------------------------------------------------------------------------
+DENTIST = {"what": "Dentist checkup", "date": "2026-11-13", "kind": "appointment", "time": "09:00"}
+
+
+def mail(g, uid, *items, **kw):
+    """One more email, read: an item is the booking with what this email says differently."""
+    g.clock.advance(minutes=5)
+    g.box.messages.append(msg(uid, f"Appointment {uid}"))
+    g.engine.answers[f"Appointment {uid}"] = [{**DENTIST, **i} for i in items or [kw]]
+
+
+def moved(g, uid, at, **kw):
+    mail(g, uid, time=at, rescheduled=True, **kw)
+
+
+def booked(g, *items, **kw):
+    rig_mail(g, [])
+    g.google._local = lambda e, was=g.google._local: {       # Google drops what is cleared
+        k: {a: b for a, b in v.items() if b is not None} if k in ("start", "end") else v for k, v in was(e).items()}
+    mail(g, 1, *items, **kw)
+    read(g)
+    g.c.outbox.flush()
+    return next(iter(g.google.live()))
+
+
+def sent(g):
+    """What he was sent since the last look."""
+    n = len(g.bot.sent)
+    g.c.outbox.flush()
+    return g.bot.sent[n:]
+
+
+def tap(g, message, label):
+    nonce = choices.parse(next(d for r in message[2] for lab, d in r if lab == label))
+    c = g.ledger.db.execute("SELECT kind, target, consumed_at FROM choices WHERE nonce=?", (nonce,)).fetchone()
+    if c["consumed_at"]:
+        return "used"
+    said = g.md.on_choice(c["kind"], c["target"])
+    g.md.run(paused=False)
+    return said
+
+
+def times(g):
+    """Each entry's start and end on his clock."""
+    def at(v):
+        return v.get("date") or f"{datetime.fromisoformat(v['dateTime']).astimezone(ZoneInfo(TZ)):%m-%d %H:%M}"
+    return [(at(e["start"]), at(e["end"])) for e in g.google.live().values()]
+
+
+NINE, HALF_TWO = [("11-13 09:00", "11-13 10:00")], [("11-13 14:30", "11-13 15:30")]
+
+
+def test_a_new_time_the_same_day_is_one_card_and_apply_moves_that_event_once_and_undo_puts_it_back(g):
+    uid = booked(g)
+    moved(g, 2, "14:30")
+    read(g)
+    [card] = sent(g)
+    assert card[1] == ("<b>From your mail, a new time:</b>\nAppt: Dentist checkup, Fri Nov 13 at 9:00 AM, to Fri Nov 13 "
+                       "at 2:30 PM\nAn email says it was rescheduled. Apply moves it on your Gmail calendar now; Leave it "
+                       "changes nothing.")
+    assert times(g) == NINE                                         # never without his tap
+    g.google.hand_edit(uid, end={"dateTime": "2026-11-13T10:45:00-05:00"})    # he made it longer: the length stays
+    g.ledger.db.execute("UPDATE meta SET value=json_set(value, '$.etag', ?) WHERE key LIKE 'mail_move_asked:%'",
+                        (g.google.events[uid]["etag"],))
+    assert tap(g, card, "Apply") == "Moving Appt: Dentist checkup now."
+    assert times(g) == [("11-13 14:30", "11-13 16:15")] and list(g.google.live()) == [uid]
+    [told_] = sent(g)
+    assert told_[1] == ("<b>From your mail, on your Gmail calendar:</b>\nFri Nov 13 at 2:30 PM: Appt: Dentist checkup (moved "
+                        "there, as the email says)\nAn appointment with a time is busy, so work and Family see it. One with "
+                        "a time has your usual reminder; the rest have none.")
+    read(g)
+    assert sent(g) == [] and tap(g, told_, "Undo these") == "Putting the old time back."
+    assert times(g) == [("11-13 09:00", "11-13 10:45")] and list(g.google.live()) == [uid]
+    read(g)
+    assert sent(g) == [] and len(g.google.live()) == 1
+
+
+def test_undo_on_the_first_message_still_takes_it_off_after_a_new_time(g):
+    rig_mail(g, [])
+    mail(g, 1)
+    read(g)
+    [first] = sent(g)
+    moved(g, 2, "14:30")
+    read(g)
+    tap(g, sent(g)[0], "Apply")
+    assert times(g) == HALF_TWO and tap(g, first, "Undo these") == "Taking those off your calendar."
+    assert times(g) == []
+
+
+def test_leave_it_leaves_the_time(g):
+    booked(g)
+    moved(g, 2, "14:30")
+    read(g)
+    assert tap(g, sent(g)[0], "Leave it") == "Left it: nothing moved for Appt: Dentist checkup."
+    read(g)
+    assert times(g) == NINE and sent(g) == []
+
+
+@pytest.mark.parametrize("says", [
+    [{"rescheduled": True}],                                        # the time it has
+    [{"time": "08:45"}],                                            # when to arrive: a reminder, nothing rescheduled
+    [{"time": "", "rescheduled": True}],                            # the reader couldn't say the time
+    [{"time": "2:30", "rescheduled": True}],
+    [{"time": "14:15", "rescheduled": True, "what": "Arrive for dentist checkup"}, {"time": "14:30", "rescheduled": True}],
+    [{"time": "14:15", "rescheduled": True}, {"time": "14:30", "rescheduled": True}]])
+def test_when_it_isnt_plain_that_the_appointment_moved_there_is_no_card(g, says):
+    booked(g)
+    mail(g, 2, *says)
+    read(g)
+    read(g)
+    assert sent(g) == [] and times(g) == NINE
+
+
+def test_the_old_time_beside_the_new_one_or_when_to_arrive_doesnt_hide_the_card(g):
+    booked(g)
+    mail(g, 2, {"time": "14:15", "what": "Arrive for dentist checkup"}, {"time": "14:30", "rescheduled": True})
+    read(g)
+    [card] = sent(g)
+    assert "at 9:00 AM, to Fri Nov 13 at 2:30 PM" in card[1]
+
+
+def test_an_all_day_entry_gets_its_time_once_and_undo_makes_it_all_day_again(g):
+    booked(g, time="")
+    moved(g, 2, "14:30")
+    read(g)
+    [card] = sent(g)
+    assert "Fri Nov 13, to Fri Nov 13 at 2:30 PM" in card[1]
+    tap(g, card, "Apply")
+    [told_] = sent(g)
+    g.ledger.db.execute("DELETE FROM meta WHERE key='mail_retimed'")
+    read(g)
+    assert times(g) == HALF_TWO and sent(g) == []
+    tap(g, told_, "Undo these")
+    assert times(g) == [("2026-11-13", "2026-11-14")]
+
+
+@pytest.mark.parametrize("edit, after", [
+    ({"summary": "Teeth"}, NINE),                                   # his now, and nothing goes beside it
+    ({"start": {"dateTime": "2026-11-13T11:00:00-05:00"}, "end": {"dateTime": "2026-11-13T12:00:00-05:00"}},
+     [("11-13 11:00", "11-13 12:00")]),
+    ({"status": "cancelled"}, HALF_TWO)])                           # deleted: new to his calendar, as for another day
+def test_one_he_changed_before_the_email_is_his(g, edit, after):
+    uid = booked(g)
+    g.google.hand_edit(uid, **edit)
+    moved(g, 2, "14:30")
+    read(g)
+    assert times(g) == after and not any("a new time" in m[1] for m in sent(g))
+
+
+@pytest.mark.parametrize("edit", [{"summary": "Teeth"}, {"status": "cancelled"}])
+def test_one_he_changed_after_the_card_or_the_move_stays_as_he_has_it(g, edit):
+    uid = booked(g)
+    moved(g, 2, "14:30")
+    read(g)
+    [card] = sent(g)
+    g.google.hand_edit(uid, **edit)
+    was = times(g)
+    tap(g, card, "Apply")
+    assert times(g) == was and "Nothing moved" in sent(g)[0][1]
+    g.google.hand_edit(uid, summary="Appt: Dentist checkup", status="confirmed")
+    moved(g, 3, "15:30")
+    read(g)
+    tap(g, sent(g)[0], "Apply")
+    [told_] = sent(g)
+    g.google.hand_edit(uid, **edit)
+    was = times(g)
+    tap(g, told_, "Undo these")
+    assert times(g) == was and [("I left it as it is" in m[1]) for m in sent(g)] == ([True] if was else [])
+
+
+@pytest.mark.parametrize("together", [True, False])
+def test_of_two_new_times_the_newest_counts_and_one_card_stands(g, together):
+    booked(g)
+    moved(g, 2, "14:30")
+    if not together:
+        read(g)
+        [old] = sent(g)
+    moved(g, 3, "15:30")
+    moved(g, 4, "15:30")                                            # the same news again: no second card
+    read(g)
+    [card] = [m for m in sent(g) if m[2]]
+    assert "to Fri Nov 13 at 3:30 PM" in card[1]
+    assert together or tap(g, old, "Apply") == "used"
+    tap(g, card, "Apply")
+    assert times(g) == [("11-13 15:30", "11-13 16:30")]
+
+
+def test_moved_back_to_the_time_it_has_ends_the_card(g):
+    booked(g)
+    moved(g, 2, "14:30")
+    read(g)
+    [card] = sent(g)
+    moved(g, 3, "09:00")
+    read(g)
+    assert tap(g, card, "Apply") == "used" and times(g) == NINE
+
+
+def test_the_booking_and_its_new_time_in_one_read_end_as_one_entry_and_a_card(g):
+    rig_mail(g, [])
+    mail(g, 1)
+    moved(g, 2, "14:30")
+    read(g)
+    assert times(g) == NINE and [("a new time" in m[1]) for m in sent(g)].count(True) == 1
+
+
+def test_a_new_day_and_time_is_one_card_and_the_same_days_entry_comes_first(g):
+    booked(g, {}, {"date": "2026-11-20"})
+    moved(g, 2, "14:30", date="2026-11-20")
+    read(g)
+    [card] = sent(g)
+    assert "Fri Nov 20 at 9:00 AM, to Fri Nov 20 at 2:30 PM" in card[1]
+    moved(g, 3, "14:30", date="2026-11-17")
+    read(g)
+    [card] = sent(g)
+    assert "a new date" in card[1] and "Fri Nov 13 at 9:00 AM, to Tue Nov 17 at 2:30 PM" in card[1]
+
+
+def test_the_day_the_clocks_change_keeps_the_length_and_the_time(g):
+    g.clock.t = datetime(2026, 10, 30, 12, tzinfo=timezone.utc)
+    booked(g, date="2026-11-01", time="00:30")
+    moved(g, 2, "14:30", date="2026-11-01")
+    read(g)
+    tap(g, sent(g)[0], "Apply")
+    assert times(g) == [("11-01 14:30", "11-01 15:30")]
+    [told_] = sent(g)
+    tap(g, told_, "Undo these")
+    assert times(g) == [("11-01 00:30", "11-01 01:30")]
+
+
+@pytest.mark.parametrize("hour, new, asks", [(12, "14:30", True), (8, "07:00", True), (12, "10:00", False)])
+def test_today_it_asks_unless_both_times_are_past(g, hour, new, asks):
+    booked(g)
+    g.clock.t = datetime(2026, 11, 13, hour, tzinfo=ZoneInfo(TZ)).astimezone(timezone.utc)
+    moved(g, 2, new)
+    read(g)
+    assert [("a new time" in m[1]) for m in sent(g)] == [True] * asks and times(g) == NINE
+
+
+def test_the_reader_is_told_a_new_time_is_a_reschedule_and_an_arrival_isnt():
+    from harness.mail_dates import SYSTEM
+    assert "from another time the same day (never for when to arrive)" in SYSTEM

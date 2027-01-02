@@ -1514,7 +1514,9 @@ rescheduling email moves the entry, with its own address. An entry you've change
 left alone. What lands or moves is told in one message with *Undo these* once a read of each entry
 finds it as written. If three reads don't find one, or half an hour passes without one that does,
 the message says it was written but not confirmed, still with *Undo these*, and the next digest
-names it. An entry that moves is told again, and *Undo these* on either message takes it off.
+names it. An entry that moves is told again, and *Undo these* on either message takes it off. Since
+0.29.24 a new time on the same day asks and moves the same way, with its length kept; there, *Undo
+these* on the second message puts the old time back.
 
 **What leaves the Pi.** An email that may carry a date goes to the model only when its own words, or
 its subject, give a day that may be still to come. The Pi looks for that itself, first. A day with a month counts. With no
