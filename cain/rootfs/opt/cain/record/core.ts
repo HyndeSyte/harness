@@ -505,9 +505,10 @@ export const headOf = (text: string, list: RowWas["list"]) => text.split("\n")[t
 export function putBack(text: string | null, id: string, row: RowWas): string | null {
   if (text === null || row.line.includes(ESCAPED_PIPE)) return null;
   const d = parsePending(text), lines = d.lines, table = tableOf(text, row.list);
-  // A tap from before the columns were kept names none: how many there are and where the id stands still have to fit.
-  if (!table || (row.head !== undefined && headOf(text, row.list) !== row.head)) return null;
+  if (!table) return null;
   const cols = cells(lines[table.head]).map((c) => c.toLowerCase()), cs = cells(row.line);
+  // A tap from before the columns were kept is of the ones each list had then.
+  if (row.head === undefined ? cols.join() !== (row.list === "open" ? "id,item,who,next step,waits for,done when,since" : LATER_COLUMNS.join()) : headOf(text, row.list) !== row.head) return null;
   if (cs.length !== cols.length || cs[cols.indexOf("id")]?.toUpperCase() !== id) return null;
   lines.splice(table.end, 0, row.line.trimEnd() + (lines[table.end - 1].endsWith("\r") ? "\r" : ""));
   if (row.list === "open") {

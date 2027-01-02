@@ -121,7 +121,8 @@ test("the made-up lists are ones home could send, and hold every kind", () => {
 
 // Whose move a thing is, reckoned a second way: the words of the move that is on, and who is named beside those same words.
 const whose = (t: One): Thing["who"] => {
-  const on = t.end ? undefined : t.steps?.find((s) => s.s === "now"), move = t.next ?? on?.t;
+  const on = t.end ? undefined : t.steps?.find((s) => s.s === "now"), old = on ? t.steps!.filter((s) => s.s === "done" && !t.steps!.some((x) => x.t === s.t && x.s !== "done")).map((s) => s.t) : [];
+  const move = [t.next, on?.t].find((m) => m && !old.includes(m));
   if (on?.who && move === on.t) return on.who;
   return t.who === "cain" && !t.end && t.mine && !move ? "me" : t.who;
 };
