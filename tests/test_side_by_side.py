@@ -49,6 +49,24 @@ def test_each_skip_is_named_with_its_reason_and_fails_nothing(tmp_path, capfdbin
                                      "skipped: tests/test_some.py::test_y: Skipped: busy", "3 passed, 2 skipped"]
 
 
+def test_a_file_that_skips_itself_whole_is_named_and_counted_apart(tmp_path, capfdbinary):
+    tool = "import pytest\npytest.importorskip('no_such_tool_here')\n" + GOOD
+    here = "import pytest\npytest.skip('not on this machine', allow_module_level=True)\n"
+    code, out = go(repo(tmp_path, good=GOOD, tool=tool, here=here), capfdbinary)
+    assert code == 0, out
+    assert "skipped file: tests/test_here.py: Skipped: not on this machine" in out
+    assert "skipped file: tests/test_tool.py: Skipped: could not import 'no_such_tool_here'" in out
+    assert out.splitlines()[-1] == "2 passed, 0 skipped, 2 files skipped whole"
+
+
+def test_a_part_that_says_0_before_its_end_is_red_though_every_test_ran(tmp_path, capfdbinary):
+    root = repo(tmp_path, bad="def test_x():\n    assert 0\n")
+    (root / "conftest.py").write_text("import os\ndef pytest_sessionfinish(session):\n"
+                                      "    if not session.config.option.collectonly:\n        os._exit(0)\n")
+    code, out = go(root, capfdbinary)
+    assert code == 1 and out.splitlines()[-1] == "FAILED: part-1: exit 0, but it did not finish", out
+
+
 @pytest.mark.skipif(os.name != "posix", reason="process groups are Linux's")
 def test_what_a_part_leaves_running_is_ended_before_the_files_that_run_alone(tmp_path, capfdbinary):
     pid = tmp_path / "pid"

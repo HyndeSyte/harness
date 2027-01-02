@@ -32,5 +32,5 @@ def test_the_image_compared_must_carry_this_runs_stamp():
 
 def test_the_required_jobs_are_untouched():
     assert "- run: python .github/scripts/side_by_side.py\n" in job("pytest")
-    assert "- run: bun test cain/tests\n" in job("bun") and "--no-cache" not in job("pytest") + job("bun")
+    assert "- run: python3 .github/scripts/bun_side_by_side.py cain/tests keeper/tests\n" in job("bun") and "--no-cache" not in job("pytest") + job("bun")
     assert "if:" not in job("pytest") + job("bun") and "continue-on-error" not in WF

@@ -41,6 +41,10 @@ jobs:
       # pytest, and PyYAML for tests/test_check_pr.py (the pr check parses YAML); the Apps
       # don't use either. Pinned in .github/ci/requirements.txt (Dependabot and the audit read it).
       - run: pip install -r .github/ci/requirements.txt
+      # For tests/test_bun_side_by_side.py, the bun job's runner: without Bun its tests would be skipped.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
       # Every test `python -m pytest` finds, in 4 processes at once. Red unless each passed and every test listed ran.
       - run: python .github/scripts/side_by_side.py
 
@@ -55,9 +59,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.4"
-      - run: bun test cain/tests
-      # The keeper App's tests (Keeper 0.1.0): the same Bun.
-      - run: bun test keeper/tests
+      # Every test file of Cain and of the keeper App (Keeper 0.1.0), several at once; red unless every test listed ran.
+      - run: python3 .github/scripts/bun_side_by_side.py cain/tests keeper/tests
       # The surface exporter's two mandatory gates (surface/README.md, Tests), in this required job so
       # no merge passes without them: sanitise idempotent on its own output for every field and policy,
       # and the strict-mode regression corpus (every fixture row as strict-corpus.json says).
@@ -111,6 +114,7 @@ jobs:
       # switch to his own user run on a fake /data and interrupted at every point.
       # It runs after the tests again (Dec 7): run beside them in the background, its containers took the
       # CPU the tests' timed checks need, and the surface feed's loop tests ran past their 5 second limit.
+      # Its own cases run as many at once as there are processors (cain/tests/image/at-once.sh).
       - name: Build Cain's image
         timeout-minutes: 20
         run: >-
