@@ -1,0 +1,193 @@
+"""Every job says where it came from: his words or his tap in Discord, words typed on his site, or a button pressed there. One
+with nothing kept is nobody's, never his words. Cain's link, Discord, his calendar and his devices are fakes. All names, keys
+and ids are invented."""
+import ast
+from pathlib import Path
+
+import pytest
+
+from harness import choices, ledger as ledger_mod, runner, site_guard
+from fake_caldav import no_network  # noqa: F401  (autouse)
+from test_discord_keeper import OWNER
+from test_site_change import DENTIST, LUNCH
+from test_site_guard import g  # noqa: F401
+from test_site_guard_points import newest
+from test_site_guard_restore import Older, journal  # noqa: F401
+from test_site_press import SITE_ID
+from test_site_press_device import restart
+
+pytestmark = pytest.mark.cain_builds
+KEY = "site_press_job:"
+
+
+def says(g, *changes, text="lunch at noon"):  # noqa: F811
+    """His words in Discord, with the change Cain built from them. Its job."""
+    g.m.he_says(text)
+    g.m.handover(paired=OWNER, change={"changes": list(changes)})
+    return g.m.ledger.db.execute("SELECT id FROM jobs ORDER BY rowid DESC").fetchone()[0]
+
+
+def held(g):  # noqa: F811
+    """Nothing is written for now, as when the App stops before its next turn."""
+    cc = g.m.c.calendar_change
+    run, cc.run_pending = cc.run_pending, lambda **kw: None
+    return lambda: setattr(cc, "run_pending", run)
+
+
+def turns(g):  # noqa: F811
+    for _ in range(3):
+        g.turn(5)
+    g.m.c.outbox.flush()
+
+
+def before(L, *also):
+    """The records as the version before left them: no job says where it came from."""
+    L.db.execute("DELETE FROM meta WHERE key LIKE ?", (KEY + "%",))
+    for key in also:
+        L.db.execute("DELETE FROM meta WHERE key LIKE ?", (key + "%",))
+
+
+def no_card(L, pid):
+    L.db.execute("UPDATE approvals SET consumed_update_id=NULL WHERE proposal_id=?", (pid,))
+    L.db.execute("DELETE FROM meta WHERE key=?", (f"site_change_by:{pid}",))
+
+
+def test_every_job_the_app_makes_names_where_it_came_from():
+    """And what is kept about it is written in one place."""
+    made = 0
+    for path in Path(runner.__file__).parent.rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        for call in ast.walk(ast.parse(source)):
+            if isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "made_job":
+                made += 1
+                assert "origin" in [k.arg for k in call.keywords], f"{path.name}:{call.lineno}"
+        assert path.name == "ledger.py" or f'"{KEY}' not in source, path.name
+    assert made >= 6
+
+
+def test_his_words_in_discord_are_written_and_a_job_nobody_knows_is_not(g):  # noqa: F811
+    job, L = says(g, LUNCH), g.m.ledger
+    assert L.origin(job) == ""
+    turns(g)
+    assert len(g.events("Lunch")) == 1
+    goes = held(g)
+    job = says(g, DENTIST, text="the dentist at 3")
+    L.db.execute("DELETE FROM meta WHERE key=?", (KEY + job,))
+    goes()
+    turns(g)
+    assert not g.events("Dentist") and any(site_guard.REMOVED in x for x in g.m.seen())
+
+
+def test_words_typed_on_his_site_follow_their_device_when_no_card_came_between(g):  # noqa: F811
+    g.does(DENTIST)
+    g.types("add lunch 12 to 1 today", LUNCH)
+    L, p = g.m.ledger, newest(g)
+    no_card(L, p["id"])
+    assert L.origin(p["job_id"]) == ledger_mod.TYPED and site_guard.why(L, p["id"]) == ""
+    L.set_meta(f"site_pause:{g.dev.id}", "1")
+    assert site_guard.why(L, p["id"]) == site_guard.PAUSED and site_guard.gone(L, p["id"]) == ""
+    g.m.c.site_guard._remove(g.dev.id)
+    assert site_guard.why(L, p["id"]) == site_guard.gone(L, p["id"]) == site_guard.REMOVED
+
+
+def test_a_stop_right_after_the_words_were_taken_leaves_them_the_sites(g, monkeypatch):  # noqa: F811
+    """Before which device they were typed on is kept: they are no device's then, and never his words in Discord."""
+    L, real = g.m.ledger, g.m.ledger.set_meta
+
+    def stops(key, *a, **kw):
+        if key.startswith("job_flags:"):
+            raise OSError("disk full")
+        return real(key, *a, **kw)
+    monkeypatch.setattr(L, "set_meta", stops)
+    try:
+        g.types("add lunch 12 to 1 today", LUNCH)
+    except OSError:
+        pass
+    monkeypatch.setattr(L, "set_meta", real)
+    [job] = [r[0] for r in L.db.execute("SELECT id FROM jobs")]
+    assert L.origin(job) == ledger_mod.TYPED
+    restart(g)
+    turns(g)
+    assert L.origin(job) == ledger_mod.TYPED and not g.events("Lunch")
+
+
+@pytest.mark.parametrize("origin", ["", "site", str(SITE_ID + 5), None])
+def test_what_is_made_from_a_job_keeps_where_that_came_from(g, origin):  # noqa: F811
+    goes = held(g)
+    job, L = says(g, LUNCH), g.m.ledger
+    with L.tx() as db:
+        L.set_origin(job, origin, db)
+        part = L.part_job(job, db=db)
+    assert L.origin(part) == origin
+    [other] = g.m.c.runner._part_jobs(L.job(job), 1)
+    assert L.origin(other["id"]) == origin
+    pid = newest(g)["id"]
+    assert g.m.c.runner.recard(L.db.execute("SELECT * FROM proposals WHERE id=?", (pid,)).fetchone(), [DENTIST], "it changed")
+    assert newest(g)["id"] != pid and L.origin(newest(g)["job_id"]) == f"of:{pid}"
+    goes()
+    turns(g)
+    assert bool(g.events("Dentist")) == (origin == "")
+
+
+def site_button(L, clock_iso, kind="calendar_change_try_again"):
+    nonce = choices.mint(L, kind=kind, target="some change", chat_id=OWNER, ttl_s=3600)
+    L.db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE nonce=?", (clock_iso, SITE_ID + 9, nonce))
+
+
+@pytest.mark.parametrize("case,goes_on", [
+    ("his words", True), ("a part of his words", True), ("his words, a button on his site before", True),
+    ("his words, a button on his site since", False), ("a part, a button on his site since", False),
+    ("typed on his site", False), ("handover not kept in full", False), ("made by the app", False)])
+def test_an_open_job_from_before_the_update_is_his_words_only_when_its_rows_say_so(g, case, goes_on):  # noqa: F811
+    L = g.m.ledger
+    if case.endswith("before"):
+        site_button(L, ledger_mod.iso(L.now()))
+        g.m.clock.advance(minutes=5)
+    held(g)
+    if "typed" in case:
+        g.types("add lunch 12 to 1 today", LUNCH)
+        job = newest(g)["job_id"]
+        no_card(L, newest(g)["id"])
+    else:
+        job = says(g, LUNCH)
+    if "part" in case:
+        with L.tx() as db:
+            part = L.part_job(job, db=db)
+            db.execute("UPDATE proposals SET job_id=? WHERE job_id=?", (part, job))
+            db.execute("UPDATE jobs SET state=(SELECT state FROM jobs WHERE id=?) WHERE id=?", (job, part))
+            db.execute("UPDATE jobs SET state='answered' WHERE id=?", (job,))
+        job = part
+    elif case == "made by the app":
+        L.db.execute("UPDATE jobs SET message_id=-message_id, kind='message_again' WHERE id=?", (job,))
+    if case.endswith("since"):
+        g.m.clock.advance(minutes=1)
+        site_button(L, ledger_mod.iso(L.now()))
+    before(L, *(["job_origin:"] if "in full" in case else []))
+    pid = newest(g)["id"]
+    assert site_guard.why(L, pid) == site_guard.REMOVED           # until the start has looked
+    restart(g)
+    turns(g)                                                      # the start looks before anything is written
+    assert L.origin(job) == ("" if goes_on else None)
+    assert bool(g.events("Lunch")) == (goes_on and "part" not in case)     # a start asks him again for a part it cut short
+    assert (site_guard.why(L, pid) == "") == goes_on
+    site_guard.fill_origins(L)                                    # and a second start changes nothing
+    assert L.origin(job) == ("" if goes_on else None)
+
+
+def test_a_removed_devices_typed_words_stay_stopped_over_restarts_and_older_records(g, journal):  # noqa: F811
+    """From both halves: what he typed there, the device taken off, the App started again, and older records put back."""
+    g.does(DENTIST)
+    goes = held(g)
+    g.types("add lunch 12 to 1 today", LUNCH)
+    L, pid = g.m.ledger, newest(g)["id"]
+    no_card(L, pid)
+    L.db.execute("UPDATE proposals SET state='approved' WHERE id=?", (pid,))
+    L.db.execute("UPDATE jobs SET state='approved' WHERE id=(SELECT job_id FROM proposals WHERE id=?)", (pid,))
+    older = Older(g, journal)
+    goes()
+    g.removes()
+    older.turns()
+    for again in (older.start, older.back, older.start):
+        again()
+        older.turns()
+        assert site_guard.why(L, pid) == site_guard.REMOVED and not g.events("Lunch")

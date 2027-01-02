@@ -970,7 +970,8 @@ class Ledger:
         job ids.
 
         Rejected input is recorded minimally -- ids and the reason -- and
-        its text is never stored. Accepted messages become jobs, his own words unless `origin` says otherwise. An empty
+        its text is never stored. Accepted messages become jobs, his own words
+        unless `origin` says otherwise. An empty
         batch proves the path to him is up (last_poll_success)."""
         batch = list(batch)
         now = iso(self.now())

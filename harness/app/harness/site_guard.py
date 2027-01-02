@@ -177,11 +177,11 @@ def typed_on(ledger, job: str) -> str:
 def fill_origins(ledger) -> None:
     """At each start: a job from before origins were kept (an update, or older records put back) is his own words when its
     rows show it: a message of his whose handover was kept in full, not typed on his site, or a part of or a note to one,
-    and no button for it used from his site. Any other stays unknown, so nothing more is written for it without his tap."""
+    and no button used from his site since it was made. Any other stays unknown, so nothing more is written for it without his tap."""
     kept = "EXISTS(SELECT 1 FROM meta WHERE key=? || j.id)"
     plain = (f"INSERT INTO meta(key, value) SELECT ? || j.id, '' FROM jobs j WHERE NOT {kept} AND NOT EXISTS(SELECT 1 FROM "
              "meta WHERE key='job_flags:' || j.id AND value LIKE '%\"site\"%') AND NOT EXISTS(SELECT 1 FROM choices WHERE "
-             "target=j.id AND consumed_update_id>=? AND consumed_update_id<?) AND ")
+             "consumed_at>=j.created_at AND consumed_update_id>=? AND consumed_update_id<?) AND ")
     site = (ORIGIN, ORIGIN, handover.SITE_ID_MIN, handover.SITE_ID_MAX)
     with ledger.tx() as db:
         db.execute(f"{plain} j.message_id>0 AND {kept}", (*site, "job_origin:"))
