@@ -41,7 +41,7 @@ async function home() {
   };
   const site = new SiteAnswers({
     link: { siteTap: (a) => r.link.siteTap(a), siteNote: (c, t) => r.link.siteNote(c, t), enrollCard: (e) => r.link.enrollCard(e),
-      siteTalk: (text, n) => r.link.siteTalk(text, n), siteSent: (...a) => r.link.siteSent(...a), siteWords: (id) => r.link.siteWords(id) },
+      siteTalk: (text, n) => r.link.siteTalk(text, n), siteWords: (id) => r.link.siteWords(id) },
     load: () => r.state(), store, now: () => r.t.now, fetch: fetch as any,
     tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: () => {},
     talkIn: join(dir, "site-talk", "in"), folder: (d) => { mkdirSync(d, { recursive: true }); },
