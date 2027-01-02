@@ -1900,7 +1900,8 @@ class MailDates:
         if gone or old is not None and asked.get("stale"):
             if self.chat_id is None:
                 return WAITS
-            self._ask_move(row, old, day, asked.get("stale") or asked["etag"], "\n" + (site_guard.BACK if gone else STALE))
+            self._ask_move(row, old, day, asked.get("stale") or asked["etag"],
+                           "\n" + " ".join([STALE] * bool(asked.get("stale")) + [site_guard.BACK] * bool(gone)))
             return True
         if old is not None:
             mark = asked.get("mark") or secrets.token_hex(8)
@@ -2043,12 +2044,15 @@ class MailDates:
 
     def _made_real(self, row, f: Found, place: str, was: str | None, now: dict) -> None:
         """That change is on his calendar, saved at once. A move card that showed `was`, the version before it, goes by the
-        one Google's answer named; `stale`, only read since (that answer was lost): the card asks him again (_move_asked)."""
+        one Google's answer named; `stale`, only read since (that answer was lost): the card asks him again (_move_asked), by the newest of
+        them."""
         with self.ledger.tx() as db:
             for m in db.execute("SELECT key, value FROM meta WHERE key LIKE ?", (MOVE_ASKED + "%",)).fetchall():
                 asked = json.loads(m["value"])
                 if was and asked.get("old") == row["key"] and asked.get("etag") == was:
                     self.ledger.set_meta(m["key"], json.dumps({**asked, **now}), db)
+                elif was and asked.get("old") == row["key"] and asked.get("stale") == was:   # still not what it showed
+                    self.ledger.set_meta(m["key"], json.dumps({**asked, "stale": now.get("stale") or now["etag"]}), db)
             db.execute("UPDATE mail_dates SET busy=?, shown=? WHERE key=?", (BUSY, place, row["key"]))
             if row["busy"] == 0:                   # written free before: the next digest names it
                 self.ledger.event("mail_date_real", {"title": title(f), "day": row["day"], "at": _at(row),
