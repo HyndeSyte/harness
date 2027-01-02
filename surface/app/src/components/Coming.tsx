@@ -37,7 +37,7 @@ export function Soon({ name, list, note, testID }: { name: string; list: readonl
           </View>
         );
       })}
-      {more ? <OpenRow name={`${more} more`} last onPress={() => setAll(true)} testID={`${testID}-more`} /> : null}
+      {more ? <OpenRow name={`${more} more`} last fold={false} onPress={() => setAll(true)} testID={`${testID}-more`} /> : null}
     </View>
   );
 }

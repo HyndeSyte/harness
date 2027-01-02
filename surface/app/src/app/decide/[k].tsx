@@ -1,5 +1,5 @@
 import { useLocalSearchParams } from "expo-router";
-import { useContext } from "react";
+import { type ReactNode, useContext } from "react";
 import { StyleSheet, View } from "react-native";
 import { picked } from "../../act-say";
 import { useActs } from "../../acts";
@@ -62,8 +62,7 @@ export default function Decide() {
       <View style={two ? styles.split : null}>
         {c ? (
           <View style={two ? styles.wide : null}>
-            <Options t={t} />
-            <ThingActs t={t} today={today} choose />
+            <ThingActs t={t} today={today} choose={(pick, days) => <Options t={t} pick={pick} days={days} />} />
           </View>
         ) : null}
         <View style={two ? styles.side : null}>
@@ -96,7 +95,8 @@ export default function Decide() {
 
 const GAP = 10;
 const NARROW = 100; // under this a column can't hold a long word, so the options stand two by two and none is out of sight
-function Options({ t }: { t: One }) {
+// pick: the button for an option, or none. days: the days to choose from, and for which option.
+function Options({ t, pick, days }: { t: One; pick: (i: number) => ReactNode; days: { of: number; list: ReactNode } | null }) {
   const look = useLook();
   const { width, two } = useContent();
   const c = t.choice!;
@@ -107,7 +107,7 @@ function Options({ t }: { t: One }) {
   const places = c.opts.map((_, i) => i);
   const sets = places.filter((i) => i % per === 0).map((i) => places.slice(i, i + per));
   const picked = thin(look.ink, look.bg, 0.06);
-  // A head is read, not pressed: Cain's pick has an outline and its words, and the colour for pressing is on the buttons below.
+  // A head is read, not pressed: Cain's pick has an outline and its words, and the colour for pressing is on its button under it.
   const cell = (r: Row, i: number) => {
     const bar = r.bars?.[i];
     return (
@@ -139,6 +139,20 @@ function Options({ t }: { t: One }) {
           </View>
         ))}
       </View>
+      {set.some(pick) ? (
+        <View role="row" style={[styles.row, styles.picks]} testID="picks">
+          {set.map((i) => (
+            <View key={i} role="cell" style={{ width: col }}>
+              {pick(i)}
+            </View>
+          ))}
+        </View>
+      ) : null}
+      {days && set.includes(days.of) ? (
+        <View role="row">
+          <View role="cell">{days.list}</View>
+        </View>
+      ) : null}
       {rows.map((r) => (
         <View key={r.id} role="rowgroup">
           <View role="row">
@@ -167,6 +181,7 @@ const styles = StyleSheet.create({
   grid: { marginTop: 18 },
   row: { flexDirection: "row", gap: GAP },
   name: { borderWidth: 1.5, borderRadius: 12, padding: 10, gap: 2 },
+  picks: { marginTop: 8 },
   label: { borderTopWidth: 1, marginTop: 10, paddingTop: 8, paddingBottom: 4 },
   cell: { paddingHorizontal: 10, paddingVertical: 8, gap: 7, borderRadius: 8 },
   track: { height: 8, borderRadius: 4, overflow: "hidden" },

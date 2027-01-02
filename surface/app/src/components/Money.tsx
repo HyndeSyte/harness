@@ -9,6 +9,7 @@ import { AHEAD, type Charge, comingOf, dayless, type Group, groupsOf, type Owe, 
 import { longDay, plusDays, weekday } from "../calendar";
 import { thin, useLook, type Look } from "../look";
 import { LockedRest } from "./Lock";
+import { Arrow } from "./Arrow";
 import { Head, OpenRow, useContent } from "./Page";
 import { Press } from "./Press";
 import { Say } from "./Say";
@@ -102,6 +103,7 @@ function Kind({ g, on, onPress }: { g: Group; on: boolean; onPress: () => void }
             {g.name}
           </Say>
           <Say as="quiet" style={g.v ? null : styles.words}>{line}</Say>
+          <Arrow open={on} gap={10} />
         </View>
         <View {...quiet} style={[styles.bar, { width: `${Math.max(2, g.share * 100)}%` }]}>
           {seen ? <View style={[styles.part, { flexGrow: seen, backgroundColor: color }]} /> : null}

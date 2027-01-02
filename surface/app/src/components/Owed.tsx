@@ -5,7 +5,7 @@ import { Linking, Platform, StyleSheet, View } from "react-native";
 import type { Matter } from "../../../shared/mail";
 import { OPEN_MAIL, byLine, findLine, leftLine, spoken, whoLine } from "../owed";
 import { RADII, SPACE, TAP, TAP_MAIN, elevate, useTheme } from "../theme";
-import { Icon } from "./Icon";
+import { Arrow } from "./Arrow";
 import { Press } from "./Press";
 import { T } from "./Text";
 
@@ -17,8 +17,8 @@ function Row({ m, today, first, open }: { m: Matter; today: string; first: boole
   const by = byLine(m, today);
   return (
     <View role="listitem" style={first ? [styles.first, elevate(theme, 2)] : [styles.row, { borderColor: theme.line }]}>
-      <Press onPress={() => setShown(!shown)} expanded={shown} label={spoken(m, today, first)} testID={`matter-${m.k}`} style={styles.what}>
-        <View {...unread} style={styles.what}>
+      <Press onPress={() => setShown(!shown)} expanded={shown} label={spoken(m, today, first)} testID={`matter-${m.k}`} style={styles.opens}>
+        <View {...unread} style={[styles.what, { flex: 1 }]}>
           {first ? (
             <T variant="footnote" color={theme.accent} style={{ fontWeight: "700" }}>
               First
@@ -30,6 +30,7 @@ function Row({ m, today, first, open }: { m: Matter; today: string; first: boole
             {whoLine(m, today)}
           </T>
         </View>
+        <Arrow open={shown} />
       </Press>
       {shown ? (
         <View style={styles.found}>
@@ -69,9 +70,7 @@ export function Fold({ list, today, open, onPress }: { list: Matter[]; today: st
         <T variant="subhead" color={theme.muted}>
           {says}
         </T>
-        <View style={{ transform: [{ rotate: open ? "-90deg" : "90deg" }] }}>
-          <Icon name="chev" size={18} color={theme.muted} />
-        </View>
+        <Arrow open={open} gap={6} />
       </Press>
       {open ? <Matters list={list} today={today} /> : null}
     </>
@@ -97,6 +96,7 @@ const styles = StyleSheet.create({
   row: { minHeight: 60, paddingVertical: SPACE.md, borderBottomWidth: 1 },
   first: { padding: SPACE.lg, marginVertical: SPACE.sm, borderWidth: 1, borderRadius: RADII.row },
   what: { gap: 3 },
+  opens: { flexDirection: "row" },
   found: { marginTop: SPACE.sm, gap: SPACE.md },
   wide: { minHeight: TAP_MAIN, borderRadius: 14, paddingVertical: SPACE.md, paddingHorizontal: SPACE.lg, alignItems: "center", justifyContent: "center" },
   fold: { minHeight: TAP, flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", paddingRight: SPACE.sm },

@@ -1,7 +1,7 @@
 import { useRouter } from "expo-router";
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import { Icon } from "../components/Icon";
+import { Arrow } from "../components/Arrow";
 import { Empty, IdeaRow, LinkRow, List, NextRow, Section, styles as parts, surface } from "../components/Parts";
 import { Press } from "../components/Press";
 import { Screen } from "../components/Screen";
@@ -105,9 +105,7 @@ function Fold({ id, name, count, what, children }: { id: string; name: string; c
         <T variant="subhead" color={theme.muted} style={{ fontVariant: ["tabular-nums"] }}>
           {count}
         </T>
-        <View style={{ transform: [{ rotate: open ? "-90deg" : "90deg" }] }}>
-          <Icon name="chev" size={20} color={theme.muted} />
-        </View>
+        <Arrow open={open} gap={SPACE.md} />
       </Press>
       {open ? <View style={[parts.list, styles.inside]}>{children}</View> : null}
     </View>

@@ -58,6 +58,25 @@ const text = (id: string) => screen.getByTestId(id).textContent!;
 beforeEach(() => void (mockPush.mockClear(), mockReplace.mockClear()));
 afterEach(() => (cleanup(), shut(), (mockDays = null), (mockState = "none"), (taken = false)));
 
+// Found by what is pressed, so a row drawn without the shared arrow is caught too. Buttons in a row, and the way back, open nothing.
+test("every row that opens something ends in the arrow, out of its name, and a row that is only read has none", () => {
+  taken = true;
+  for (const [page, id] of [["part", "farm"], ["part", "home"], ["part", "family"], ["aside", "all"], ["aside", "farm"]] as const) {
+    show(page, id);
+    const main = screen.getByTestId(page === "part" ? "part" : "aside-page");
+    const opens = within(main).getAllByRole("button").filter((b) => !/^(back|corner|act-|gone-|chip-|unlock)/.test(b.getAttribute("data-testid")!));
+    expect(opens.length).toBeGreaterThan(1);
+    for (const b of opens) {
+      const [arrow, ...more] = within(b).queryAllByTestId(/^arrow-/);
+      expect([b.getAttribute("data-testid"), !!arrow, more.length, b.getAttribute("aria-label")]).toEqual([expect.any(String), true, 0, expect.any(String)]);
+      const shown = b.getAttribute("aria-expanded");
+      if (shown) expect(arrow.getAttribute("data-testid")).toBe(shown === "true" ? "arrow-up" : "arrow-down");
+    }
+    expect(within(main).getAllByTestId(/^arrow-/).every((a) => a.closest("[role=button]"))).toBe(true);
+    cleanup();
+  }
+});
+
 test("a part has what is coming up in date order, from its own calendar and the list, with nothing said twice", () => {
   const on = (day: number, h: number) => new Date(2027, 0, day, h).toISOString();
   const ev = (k: string, t: string, s: string, e: string, c: "family" | "me" | "drive" = "family") => ({ k, t, s, e, c });

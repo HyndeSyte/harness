@@ -6,6 +6,7 @@ import { StyleSheet, View } from "react-native";
 import { saysSame, type Step } from "../../../shared/life";
 import { day, type Look, useLook } from "../look";
 import { bigOnes, movedLine, nextOwn, nextSay, type One, placeSay, SHORT, stepNote, stepSay, stepTurn, type Turn as Whose, turnLine, turnOf } from "../life";
+import { Arrow } from "./Arrow";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { Say } from "./Say";
@@ -47,6 +48,7 @@ export function BigOnes({ things, today, two, onThing, as }: { things: readonly 
     const moved = turnOf(t, today) === "waits" ? movedLine(t, today) : null;
     return (
       <Press key={t.k} onPress={() => onThing(t)} label={[as?.name ?? t.t, as?.under, stepSay(t, today), split ? turnLine(t, today) : null, mine, next, moved].filter(Boolean).join(". ")} style={[styles.one, { borderColor: look.line, borderTopWidth: i ? 1 : 0, borderBottomWidth: as && !as.end ? 1 : 0 }]} testID={as?.id ?? `big-${t.k}`}>
+        <View style={styles.says}>
         <View style={styles.name}>
           <Say as="ask" style={styles.title}>
             {as?.name ?? t.t}
@@ -88,6 +90,8 @@ export function BigOnes({ things, today, two, onThing, as }: { things: readonly 
             {moved}
           </Say>
         ) : null}
+        </View>
+        <Arrow />
       </Press>
     );
   };
@@ -161,7 +165,8 @@ const styles = StyleSheet.create({
   big: { paddingTop: 18 },
   cols: { flexDirection: "row", alignItems: "flex-start", gap: 56 },
   col: { flex: 1, minWidth: 0 },
-  one: { paddingVertical: 14, gap: 8 },
+  one: { flexDirection: "row", paddingVertical: 14 },
+  says: { flex: 1, minWidth: 0, gap: 8 },
   name: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 10, rowGap: 6 },
   title: { flexGrow: 1, flexShrink: 1 }, // the label goes under a name it doesn't fit beside
   words: { flex: 1, minWidth: 0 },

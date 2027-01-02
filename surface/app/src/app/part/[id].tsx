@@ -143,7 +143,7 @@ function Whole({ lane, money, short, today }: { lane: Lane; money: Money | null;
         <View testID="also">
           <Head>Also yours</Head>
           {rows(some, some.length < rest.length)}
-          {some.length < rest.length ? <OpenRow name={`${rest.length - some.length} more of yours`} last onPress={() => setAll(true)} testID="more" /> : null}
+          {some.length < rest.length ? <OpenRow name={`${rest.length - some.length} more of yours`} last fold={false} onPress={() => setAll(true)} testID="more" /> : null}
         </View>
       ) : null}
       {waits.length ? (
