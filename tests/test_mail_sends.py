@@ -290,3 +290,84 @@ def one(g, monkeypatch, kind, come, land, when):
         assert state(g, NEW if moves and land == "before" else OLD)[:1] == ["undone"]
     if come == "address" and not midnight:
         assert [e.get("location") for e in g.google.live().values()] == [PLACE]
+
+
+# -- a send that is refused, or kept in a way that can't be read --------------------------------------------------------
+
+FAR = "2027-03-12"
+
+
+def kept(g):
+    return [r[0] for r in g.ledger.db.execute("SELECT value FROM meta WHERE key LIKE ? AND value<>''", (mail_dates.SENT + "%",))]
+
+
+@pytest.mark.parametrize("answer", ["denied", "failed", "unknown", "unknown, another address each time"])
+def test_an_address_google_never_takes_leaves_one_small_record_and_stops_nothing(g, monkeypatch, answer):
+    rig_mail(g, [])
+    mail(g, FAR)
+    _turns(g)
+    [uid] = g.google.live()
+    real, sent = g.client.change, []
+    monkeypatch.setattr(g.client, "change", lambda *a: sent.append(a) or google_cal.Outcome(answer.split(",")[0], ""))
+    mail(g, FAR, address=PLACE)
+    _turns(g, *[0] * 20)
+    assert len(sent) == 1                                      # not every turn
+    for i in range(200):
+        if "another" in answer:
+            g.ledger.db.execute("UPDATE mail_dates SET place=? WHERE place<>''", (f"{i} Example Rd, Springfield, VA 24401",))
+        _turns(g, 61)
+    assert len(sent) > 190 and sum(map(len, kept(g))) < 4000
+    monkeypatch.setattr(g.client, "change", real)
+    mail(g, "2027-03-19", what="Water bill", kind="deadline", at="")
+    _turns(g, 61)
+    assert days(g) == [FAR, "2027-03-19"] and g.google.events[uid]["location"] and kept(g) == []
+
+
+def test_a_send_that_lands_after_the_next_was_refused_is_still_the_apps_own(g, monkeypatch):
+    uid, line = start(g, monkeypatch)
+    line.bad = "change"
+    mail(g, OLD, address=PLACE)
+    line.bad = ""
+    through = g.client.change
+    monkeypatch.setattr(g.client, "change", lambda *a: google_cal.Outcome("denied", ""))
+    _turns(g, 11)
+    monkeypatch.setattr(g.client, "change", through)
+    line.lands()
+    _turns(g, 61)
+    row = _by_event(g, uid)
+    assert (row["busy"], row["shown"]) == (mail_dates.BUSY, PLACE) and kept(g) == []
+
+
+@pytest.mark.parametrize("bad", ['{"before": ' * 20000, "no record", "[1]", '{"at": "2026-11-09T12:00:00+00:00"}'])
+def test_a_record_that_cant_be_read_stops_nothing(g, monkeypatch, caplog, bad):
+    """It counts as none: its entry goes by what is on his calendar, another email is written the same turn, and his Undo
+    of that very entry works."""
+    uid, line = start(g, monkeypatch)
+    key = _by_event(g, uid)["key"]
+    g.ledger.set_meta(mail_dates.SENT + key, bad)
+    mail(g, NEW, what="Water bill", kind="deadline", at="")
+    assert days(g) == [OLD, NEW]
+    logged = [r.getMessage() for r in caplog.records if "couldn't be read" in r.getMessage()]
+    assert len(logged) == 1 and key not in logged[0] and "Example" not in logged[0]
+    c = next(c for c in g.ledger.db.execute("SELECT kind, target, nonce FROM choices WHERE kind='mail_dates_undo'"))
+    g.md.on_choice(*used(g.ledger, c["kind"], c["target"]))
+    _turns(g, 0, 1)
+    assert days(g) == [NEW]
+
+
+# -- an open card, and the same date in an ordinary email ----------------------------------------------------------------
+
+@pytest.mark.parametrize("kind", ["appointment", "event"])
+@pytest.mark.parametrize("tap", ["Apply", "Leave it"])
+def test_a_date_he_is_being_asked_about_isnt_written_beside_it(g, monkeypatch, kind, tap):
+    uid, line = start(g, monkeypatch)
+    mail(g, NEW, rescheduled=True)
+    g.c.outbox.flush()
+    c = _choice(g, tap)
+    mail(g, NEW, kind=kind)
+    mail(g, NEW, what="Water bill", kind="deadline", at="")        # another thing that day is written
+    assert days(g) == [OLD, NEW] and len(asks(g)) == 1
+    g.md.on_choice(*used(g.ledger, c["kind"], c["target"]))
+    _turns(g, 0, 1)
+    assert days(g) == [NEW if tap == "Apply" else OLD, NEW] and len(asks(g)) == 1
+    assert ("(moved there, as the email says)" in _told(g, 0)[-1]) == (tap == "Apply")
