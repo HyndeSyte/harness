@@ -73,7 +73,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   const calls: any[] = [], relayed: string[] = [], harness: any[] = [], logs: string[] = [];
   const reports: any[] = [], replays: any[] = [];          // the gate's report log, and the replay's reports
   const sent = { ids: new Set<string>(), texts: new Set<string>() };   // what Cain's transcripts say he sent
-  const discord = { marksButtonEdits: false };      // whether an edit of buttons alone marks a message edited
+  const discord = { marksButtonEdits: false, givesNonce: false };   // whether an edit of buttons alone marks a message edited, and a message carries its nonce
   const posted: Record<string, any> = {};
   const nonces: Record<string, { id: string; at: number }> = {};
   const failing = new Set<string>();             // path prefixes that fail, like "/interactions/" or "PATCH" (a 5xx)
@@ -127,7 +127,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
       if (seen && t.now - seen.at < 5 * MIN && posted[seen.id]) return copy(posted[seen.id]);
       const msg = { id: snowflake(), content: body.content, components: body.components ?? [], author: { id: BOT },
         ...(body.message_reference ? { message_reference: body.message_reference } : {}),
-        ...(typeof body.flags === "number" ? { flags: body.flags } : {}) };
+        ...(typeof body.flags === "number" ? { flags: body.flags } : {}), ...(discord.givesNonce && body.nonce ? { nonce: body.nonce } : {}) };
       posted[msg.id] = msg;
       lastId = msg.id;
       if (body.nonce) nonces[body.nonce] = { id: msg.id, at: t.now };

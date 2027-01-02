@@ -510,7 +510,8 @@ devices you added, with their public keys), `site.json` (what goes to your site:
 outcomes, each device's name, never a key, and the device waiting to be added with its code) and
 `site-state.json` (where the reading is, and how far your site has been told it was read). One of the last three
 that is damaged is set aside as `.bad` and begun again; while one can't be read, nothing is written over it, your
-answers wait in your site's queue, and the same alarm comes after 10 minutes. The link's `/health`
+answers wait in your site's queue, and the same alarm comes after 10 minutes. With `devices.json` lost, nothing that a
+device sent since goes in: one alarm says to add each device again, and to send again what your site doesn't show as done. The link's `/health`
 shows whether the reading works (`site`).
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the

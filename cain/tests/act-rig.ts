@@ -63,7 +63,7 @@ export async function home(things: { id: string }[] = THINGS) {
       sleep: async () => { h.slept++; const p = h.pause; h.pause = () => {}; p(); if (h.dead) throw new Error("home has stopped"); if (h.keeper && queued().length) keeper(h.now); },
       tell: (l) => { if (h.deaf) throw new Error("home stops here"); h.relays.push(l); }, sent: () => { h.lists++; }, log: (l) => h.logs.push(l), sync: (d) => h.sync(d) } as ActDeps);
     return new SiteAnswers({
-      link: { siteTap: async () => { throw new Error("no"); }, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { h.posts++; throw new Error("no post for a tap"); } },
+      link: { siteTap: async () => { throw new Error("no"); }, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { h.posts++; throw new Error("no post for a tap"); }, siteSent: async () => null },
       alarm: (why: string) => { h.alarms.push(why); }, load: () => ({ cards: {}, messages: {} }) as any, store, now: () => h.now, log: (l) => h.logs.push(l), acts,
       tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), folder: () => {},
       fetch: (async (url: unknown, init: { body: string }) => {
@@ -109,9 +109,9 @@ export async function home(things: { id: string }[] = THINGS) {
     return o.things.find((x) => x.k === keyOf(key, id))!;
   };
   const sign = (d: Dev, on: ActOn, id: string, thing = seen(id)) => signAct(d.key, d.id, on, thing, new Date(h.now));
-  const send = async (d: Dev, act: SignedAct | string) => {   // a tap, or words he typed
+  const send = async (d: Dev, act: SignedAct) => {
     const n = randomBytes(16).toString("hex");
-    const m = await sealMessage(d.box, d.id, inbox, typeof act === "string" ? { about: null, text: act } : { about: null, text: ACT_TEXT, act }, new Date(h.now).toISOString(), n);
+    const m = await sealMessage(d.box, d.id, inbox, { about: null, text: ACT_TEXT, act }, new Date(h.now).toISOString(), n);
     h.entries.push({ seq: ++h.seq, received: new Date().toISOString(), body: { kind: "message", message: m, sig: await signWithDevice(d.key, messageBytes(m)) } });
     return n;
   };

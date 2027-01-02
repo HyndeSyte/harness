@@ -837,6 +837,9 @@ function noMachineText(...texts: string[]): void {
 
 // The same words always carry the same nonce, so a post retried after a lost answer
 // comes back as the message already made, never a second one (Discord enforce_nonce).
+// His message from his site may need more than one nonce: Discord gives one it knows its first copy, which may be taken.
+export const SITE_COPIES = 10;
+export const copyNonce = (nonce: string, n: number): string => n ? `${nonce}:${n}` : nonce;
 export const stableNonce = (...parts: string[]) =>
   createHash("sha256").update(parts.join("\u0000")).digest("hex").slice(0, 25);
 function keyFor(m: Shown): string | null {
@@ -1598,24 +1601,19 @@ export class Link {
     return { id: String(msg.id), chat_id: dm, user: await this.ownerName(owner), user_id: owner };
   }
   // The copy of that message in his DM, from a post begun at `since` whose end isn't known, or null when it surely isn't
-  // there; throws when that can't be told. `taken`: the copies already known for another message's. Of several it is the
-  // oldest, or the one that carries this message's nonce, should Discord give that back.
+  // there; throws when that can't be told. `taken`: the copies already known for another message's.
   async siteSent(text: string, nonce: string, since: number, taken: (id: string) => boolean): Promise<{ id: string; chat_id: string; user: string; user_id: string } | null> {
-    const { owner, dm } = await this.identity(), words = flat(fit(text)), own = stableNonce("site-talk", nonce);
-    let id = "";
-    await this.findPost(since, (m, x, t) => {
-      if (flat(t) !== words || taken(x)) return false;
-      if (!id || m.nonce === own) id = x;
-      return m.nonce === own;
-    });
-    return id ? { id, chat_id: dm, user: await this.ownerName(owner), user_id: owner } : null;
+    const { owner, dm } = await this.identity(), words = flat(fit(text)), known = this.d.load().messages;
+    const own = Array.from({ length: SITE_COPIES }, (_, n) => stableNonce("site-talk", copyNonce(nonce, n)));
+    const msg = await this.findPost(since, own, (m) => taken(String(m.id)) || !!known[String(m.id)], (_, t) => flat(t) === words);
+    return msg ? { id: String(msg.id), chat_id: dm, user: await this.ownerName(owner), user_id: owner } : null;
   }
   // The calendar App's words on a tap of his it didn't take (site.ts handTap), as a reply to that tap's copy, so they join
   // his talk like any answer. It is looked for first, for a try before may have got there: once is enough.
   async siteReply(text: string, replyTo: string, nonce: string): Promise<void> {
-    const words = flat(fit(text));
-    const msg = (await this.findPost(snowflakeTime(replyTo), (m, _, t) => flat(t) === words && m.message_reference?.message_id === replyTo))
-      ?? await this.post(text, [], { replyTo, nonce: stableNonce("site-tap", nonce) });
+    const words = flat(fit(text)), own = stableNonce("site-tap", nonce);
+    const msg = (await this.findPost(snowflakeTime(replyTo), [own], (m) => m.message_reference?.message_id !== replyTo, (_, t) => flat(t) === words))
+      ?? await this.post(text, [], { replyTo, nonce: own });
     const id = String(msg.id);
     await this.sent({ tool: "reply", ids: [id], question: false, call: `site-tap-${id}`, reply_to: replyTo }, { background: true });
   }
@@ -1993,7 +1991,7 @@ export class Link {
     const mark = before.posting;
     let found: any = null;
     if (mark) {
-      try { found = await this.findPosted(before); }
+      try { found = await this.findPosted(id, before); }
       catch (e) { throw new Unsure(reason(e)); }
     }
     let msg = found;
@@ -2041,28 +2039,34 @@ export class Link {
   // The bot's message in his DM that is this card, from its post whose answer never came:
   // one the link doesn't know yet, posted since that post began. When the card's buttons
   // have changed since, its words alone are enough. Throws when his DM can't be read.
-  private async findPosted(card: Card): Promise<any> {
+  private async findPosted(id: number, card: Card): Promise<any> {
     const mark = card.posting!;
     const known = this.d.load().messages;
     const words = fit(card.text).trim();
     const exact = digest(words, card.rows);
     const wordsAlone = digest("", card.rows) !== mark.rows;
-    return this.findPost(mark.at, (m, id, text) => !known[id] && (digest(text, m.components) === exact || (wordsAlone && text === words)));
+    return this.findPost(mark.at, [stableNonce("card", String(id))], (m) => !!known[String(m.id)],
+      (m, text) => digest(text, m.components) === exact || (wordsAlone && text === words));
   }
-  // The oldest of the bot's messages in his DM that `is` says is the one, from a minute (for the clocks) before `since` on;
-  // null when none is. It walks forward to the newest, so however much was said since, a read that fails is all that throws.
-  private async findPost(since: number, is: (m: any, id: string, text: string) => boolean): Promise<any> {
+  // The one rule for finding a post of ours whose answer never came. `tied`: a message that is another post's already is
+  // never it. One that carries this post's own nonce (`own`) is it, and one that carries any other never is. Only where
+  // Discord gave no nonce do its words count: the oldest `like` it. From a minute (for the clocks) before `since` on, and
+  // forward to the newest, so however much was said since, a read that fails is all that throws. null: it isn't there.
+  private async findPost(since: number, own: string[], tied: (m: any) => boolean, like: (m: any, text: string) => boolean): Promise<any> {
     const { dm, bot } = await this.identity();
     let after = (BigInt(Math.max(0, Math.floor(since) - 60_000 - DISCORD_EPOCH)) << 22n) - 1n;
     if (after < 0n) after = 0n;
+    let alike: any = null;
     for (;;) {
       const batch = await this.rest("GET", `/channels/${dm}/messages?limit=100&after=${after}`);
       if (!Array.isArray(batch)) throw new Error("his DM couldn't be read");
       const page = batch.map((m) => ({ m, n: BigInt(m.id) })).sort((a, b) => (a.n < b.n ? -1 : 1));
       for (const { m } of page) {
-        if (String(m?.author?.id ?? "") === bot && is(m, String(m.id), String(m.content ?? "").trim())) return m;
+        if (String(m?.author?.id ?? "") !== bot || tied(m)) continue;
+        if (m.nonce != null) { if (own.includes(String(m.nonce))) return m; }
+        else if (!alike && like(m, String(m.content ?? "").trim())) alike = m;
       }
-      if (page.length < 100) return null;
+      if (page.length < 100) return alike;
       if (page[page.length - 1].n <= after) throw new Error("his DM couldn't be read on");
       after = page[page.length - 1].n;
     }
@@ -4900,9 +4904,11 @@ export class Link {
   // so his DM is looked in first (findPost), and it is posted only where it surely isn't there: one set-up, one card.
   async enrollCard(e: { id: string; label: string; code: string; nonce?: string; since?: number }): Promise<string> {
     const text = `Add ${e.label} so you can answer from your site? Tap Add it only if your site shows code ${e.code}.`;
-    const msg = (e.since === undefined ? null : await this.findPost(e.since, (_m, _id, t) => t === text))
+    const own = stableNonce("enroll", e.id, e.code, e.nonce ?? ""), known = this.d.load().messages;
+    const other = (m: any) => !!known[String(m.id)] && known[String(m.id)].enroll?.nonce !== e.nonce;
+    const msg = (e.since === undefined ? null : await this.findPost(e.since, [own], other, (_, t) => t === text))
       ?? await this.post(text, rows([[["Add it", `${ENROLL_PREFIX}add:${e.id}`], ["No", `${ENROLL_PREFIX}no:${e.id}`]]], `${ENROLL_PREFIX}add:`),
-        { nonce: stableNonce("enroll", e.id, e.code, e.nonce ?? "") });
+        { nonce: own });
     const s = this.d.load();
     this.remember(s, msg, { kind: "notice", item: "none", question: `enroll:${e.id}`, posted: this.d.now(),
       expires: this.d.now() + ENROLL_LIFE_MS, buttons: true, labels: ["Add it", "No"], enroll: { id: e.id, nonce: e.nonce } });
