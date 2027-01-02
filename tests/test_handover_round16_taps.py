@@ -389,6 +389,30 @@ def test_the_app_builds_its_inbox_with_the_journal_and_marks_a_start_that_swappe
     c.ledger.close()
 
 
+@pytest.mark.parametrize("stop", ["renamed", "its own marker gone", None])
+def test_a_swap_leaves_word_that_the_records_were_put_back_wherever_it_stops(tmp_path, clock, monkeypatch, stop):
+    from test_handover_round13 import restorable
+    path, led = restorable(tmp_path, clock, build="bflag16")
+    assert migrate.stage_restore(str(path), 1, "bflag16")["ok"] and not migrate.taps_again(str(path))
+    led.close()
+    remove = migrate._remove_file
+
+    def stops(at):
+        if at == stop or stop and at == str(path) + migrate.SWAP_MARKER and stop != "renamed":
+            remove(at) if at != stop else None
+            raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(migrate, "_swap_step", stops)
+        m.setattr(migrate, "_remove_file", lambda p: (stops(p), remove(p)))
+        try:
+            assert migrate.apply_staged_restore(str(path))["ok"] and not stop
+        except KeyboardInterrupt:
+            assert stop and migrate.taps_again(str(path)) == (stop != "renamed")
+    migrate.apply_staged_restore(str(path))                                   # the next start
+    assert migrate.taps_again(str(path)) and any("taps-again" in n for n in migrate.swap_files(str(path)))
+    assert not migrate.taps_again(str(path), done=True) and not migrate.taps_again(str(path))
+
+
 def test_the_degraded_start_refuses_a_tap_through_the_links_answer_route(loopback, tmp_path, monkeypatch):
     """degraded() as main runs it, with its handover service listening for real: a tap is refused at once and the
     refusal goes through the link's answer route."""

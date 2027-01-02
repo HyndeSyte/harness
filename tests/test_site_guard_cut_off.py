@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from harness import controller, drive_cards, family_gmail, handover, ledger, site_guard, site_words
+from harness import controller, drive_cards, family_gmail, handover, ledger, migrate, site_change, site_guard, site_words
 from harness.handover import Handover
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_meaning_live import CLINIC, blocks, drives_rig, go, mine, quiet_family, when
@@ -366,6 +366,96 @@ def test_he_hears_once_a_day_that_his_taps_cant_be_read_and_only_when_it_lasts(t
     tap.turns(5)
     assert asked and "taps_unread_since" not in asked
     assert not any("read your last taps" in s for s in tap.said())
+
+
+def put_back(tap, monkeypatch, *ids):
+    """His taps are carried out, the App stops before it strikes them off, and his records are put back to before them."""
+    tap.fresh()
+    for id in ids:
+        tap.comes(id)
+    monkeypatch.setattr(handover.Inbox, "journal_done", lambda *a, **kw: None)
+    tap.turns(1)
+    monkeypatch.undo()
+    assert {r["state"] for r in tap.g.m.c.handovers.journaled()} == {"committed"}
+    tap.back()
+    mark = Path(tap.L.path + migrate.TAPS_AGAIN)
+    mark.write_text("{}")                                    # as the start that swaps them in leaves it
+    tap.restart()
+    return mark
+
+
+@pytest.mark.parametrize("stop", ["its line turned down", "before its first turn", "the mark stays", "a second one turned down"])
+def test_a_start_after_the_one_that_put_the_records_back_still_knows_it(tap, monkeypatch, stop):
+    """The start that swapped his records in stops before the journal says what that undid. The next one is an ordinary
+    start: the removed device is off in it all the same, and its own "Undo" does nothing."""
+    two = ["1300000000000000556"] if stop.startswith("a second") else []
+    mark, on = put_back(tap, monkeypatch, *two), tap.which == "Go on"
+    c = tap.g.m.c
+    if stop != "before its first turn":
+        c.restored_at_start = True                           # that start, and no other
+        ran, real = [], handover.Inbox.journal_intent
+        monkeypatch.setattr(c, "_replay_taps", lambda: ran.append(1))
+        if stop == "the mark stays":
+            monkeypatch.setattr(os, "remove", lambda p, *a, r=os.remove, **kw: str(p) != str(mark) and r(p, *a, **kw))
+        else:
+            n = iter([True, False] if two else [False])
+            monkeypatch.setattr(handover.Inbox, "journal_intent",
+                                lambda self, *a, **kw: next(n, False) and real(self, *a, **kw))
+        tap.turns(3)
+        assert not ran and mark.exists() and tap.off() == (not on)
+        monkeypatch.undo()
+    tap.restart()
+    g = tap.g                                                # the first thing it finds in its queue: "Undo" from that device
+    ends = [c["end"]["offer"] for c in g.m.link.cards.values() if (c.get("end") or {}).get("offer")] or \
+        [c["site"] for c in g.m.link.cards.values() if (c.get("site") or {}).get("kind") == site_change.UNDO]
+    before = len(g.events("Game 2")) + len(g.events("Game 3"))
+    out = g.hands(g.tap(kind="undo", id=ends[-1]["id"], answer="undo", strings=ends[-1]["strings"]))
+    assert (out["status"] == "sending") == on and not mark.exists(), out
+    tap.turns()
+    assert before and (len(g.events("Game 2")) + len(g.events("Game 3")) == before) == (not on)
+    assert tap.off() == (not on) and not g.m.c.handovers.journaled()
+    tap.restart()
+    tap.turns(1)
+    assert not getattr(tap.g.m.c, "restored_at_start", False)
+
+
+def test_a_full_disk_has_words_of_its_own_and_is_logged_once(tap, monkeypatch, caplog):
+    put_back(tap, monkeypatch)
+    c = tap.g.m.c
+    with monkeypatch.context() as m:
+        m.setattr(c.handovers, "_append_locked", lambda data: False)
+        tap.turns(17, 60)
+        (text,) = tap.said()
+        assert "been able to write to its own storage since " in text and "read your last taps" not in text, text
+        assert "A new tap it can't keep isn't taken" in text and "M today; it may be full" in text, text
+        assert len([r for r in caplog.records if "can't be written down" in r.message]) == 1
+        m.setattr(handover, "open", wont_open(open, tap.journal), raising=False)
+        tap.turns(2)
+        (why,) = [r.message for r in caplog.records if "last taps can't be read" in r.message]
+        assert "(OSError)" in why
+        tap.last += 1
+    tap.turns(1)
+    assert c.handovers.health()["status"] == "ok"
+
+
+def test_when_his_line_cant_be_kept_either_the_health_answer_still_says_stuck(tap, monkeypatch, caplog):
+    put_back(tap, monkeypatch)
+    c, real = tap.g.m.c, type(tap.L).set_meta
+
+    def full_disk(self, key, *a, **kw):
+        if key.startswith("taps_unread"):
+            raise sqlite3.OperationalError("database or disk is full")
+        return real(self, key, *a, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(c.handovers, "_append_locked", lambda data: False)
+        m.setattr(type(tap.L), "set_meta", full_disk)
+        tap.turns(2, 60)
+        assert c.handovers.health()["status"] == "ok"
+        tap.turns(3, 3600)
+        assert c.handovers.health()["status"] == "stuck" and tap.said() == []
+        assert len([r for r in caplog.records if "couldn't be written down for him" in r.message]) == 1
+    tap.turns(1)
+    assert c.handovers.health()["status"] == "ok"
 
 
 @pytest.mark.parametrize("journal", ["takes the line", "turns it down first"])

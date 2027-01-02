@@ -67,6 +67,7 @@ RESTORE_SUFFIX = ".restore"        # a staged restore beside the ledger, swapped
 # Thirteenth round: the restore swap, the process lock, free space, an interrupted move and the clock.
 STAGE_MARKER = RESTORE_SUFFIX + ".json"   # written last when a restore is staged: the staged file is whole
 SWAP_MARKER = ".swap.json"         # beside the ledger while a swap is under way: the next start finishes it
+TAPS_AGAIN = ".taps-again.json"    # beside the ledger from a swap until the tap journal says what it undid (taps_again)
 RESTORED = ".restored.json"        # beside the ledger after a swap, until the kept ledger's held requests are posted
 MIGRATING = ".migrating"           # beside the ledger while the migration's transaction is open
 LOCK_NAME = "harness.lock"         # the specialist holds it (flock) for as long as it runs
@@ -1497,6 +1498,21 @@ def _stage_locked(ledger_path: str, n: int, build: str) -> dict:
                     "it replaces are kept beside them, and the restored ones move to this build again."}
 
 
+def taps_again(ledger_path: str, done: bool = False) -> bool:
+    """Whether a restore was swapped in and the tap journal doesn't say yet which finished removals it undid: the start
+    that swapped may have stopped before (Controller._removals_hold). `done`: now it does. OSError: can't be told."""
+    if not ledger_path or ledger_path == ":memory:":
+        return False
+    path = os.path.abspath(ledger_path) + TAPS_AGAIN
+    if done:
+        _remove_file(path)
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 class SwapRefused(RuntimeError):
     """Fourteenth round: the swap found files at the live name it doesn't own, or both ends of a move present. The
     App then starts degraded with this reason instead of opening the records beside a log that isn't theirs.
@@ -1523,7 +1539,7 @@ def swap_files(ledger_path: str) -> list[str]:
     base = os.path.abspath(ledger_path)
     folder = os.path.dirname(base)
     names = [base + x for x in SIDECARS] + [base + RESTORE_SUFFIX, base + STAGE_MARKER, base + SWAP_MARKER,
-                                            base + RESTORED, base + RESTORE_SUFFIX + ".refused"]
+                                            base + RESTORED, base + TAPS_AGAIN, base + RESTORE_SUFFIX + ".refused"]
     names += sorted(glob.glob(os.path.join(folder, "harness-replaced-*")))
     out = []
     for n in names:
@@ -1713,6 +1729,7 @@ def _finish_swap(base: str, plan: dict) -> dict:
         # isn't its own: never opened together.
         raise _refused(base, plan, f"{', '.join(left)} beside the restored records isn't theirs",
                        [os.path.join(folder, n) for n in left])
+    _write_json(base + TAPS_AGAIN, {"at": plan.get("at")})      # before the swap's own marker goes: never neither
     _write_json(base + RESTORED, {"from": plan.get("from", ""), "kept": os.path.basename(kept), "at": plan.get("at")})
     _remove_file(base + MIGRATING)              # a move interrupted on the old ledger isn't this one's
     _remove_file(marker)
@@ -1786,7 +1803,7 @@ def _protected_why(base: str, name: str) -> str:
         return "it's the records' own file"
     if name in (b + "-wal", b + "-shm"):
         return "it's the records' own log, and the swap's state doesn't say it's foreign"
-    if name.startswith(b + RESTORE_SUFFIX) or name in (b + STAGE_MARKER, b + SWAP_MARKER, b + RESTORED):
+    if name.startswith(b + RESTORE_SUFFIX) or name in (b + STAGE_MARKER, b + SWAP_MARKER, b + RESTORED, b + TAPS_AGAIN):
         return "it's the staged restore or one of the swap's markers"
     if name.startswith("harness-replaced-"):
         return "it's part of a kept set"
