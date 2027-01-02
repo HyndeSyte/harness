@@ -397,7 +397,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     site-answers) T="Answers from your site are waiting"
       M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS"
       # link/site.ts's other causes are said as they are.
-      case "${2:-}" in "a message you"*|"an answer from"*|"the conversation"*) T="A message on your site may be stuck"; M="${2^}." ;; esac ;;
+      case "${2:-}" in "a message you"*|"something you"*|"a tap on"*|"an answer from"*|"the conversation"*) T="A message on your site may be stuck"; M="${2^}." ;; esac ;;
     site-devices) T="Your site no longer knows your devices"; M="${2^}." ;;
     site-kept) T="Something from your site may be lost"; M="${2^}." ;;
     surface-stopped) T="Your site isn't being updated"

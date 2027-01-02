@@ -546,22 +546,29 @@ describe("Cain 0.28.0: adding a device", () => {
     expect([t.store.devices().length, t.store.state().cursor > 0]).toEqual([1, true]);
   });
   const full = () => { throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }); };
-  test("an entry whose write fails alone holds the queue for an hour, with the alarm, and then lets the ones behind it past", async () => {
-    const t = await setup();
-    const d = await device(), s = await t.ask();
+  const other = async (t: any) => t.r.link.show(await t.r.link.addCard({ text: "Remove the dentist?", kind: "card", ordinary: ["k:c:a1"],
+    rows: [{ type: 1, components: [{ type: 2, style: 3, label: "Approve", custom_id: "k:c:a1" }] }] }), { item: "none" });
+  test("that a device was used can't be saved: its answer stands, and the queue goes on", async () => {
+    const t = await setup({ extra: { press: async () => ({ status: 200, body: { status: "ok", press: "ok" } }) } }), d = await device(), cards = [await t.ask(), await other(t)];
     t.pin(d);
-    t.q.push(await t.plain(d, t.ans(d, s, 1, "Not yet")));
     t.store.saveDevices = full;
+    for (const s of cards) t.q.push(await t.plain(d, t.ans(d, s, 0, s === cards[0] ? "Yes" : "Approve")));
     await t.site.tick();
-    t.r.t.now += 59 * 60_000;
+    expect([t.answers().map((a: any) => a.state), t.q.w.entries.length, t.site.health().ok]).toEqual([["applied", "applied"], 0, true]);
+  });
+  test("a passkey answer set apart goes in after a later one of the same passkey, once", async () => {
+    const t = await setup({ extra: { press: async () => ({ status: 200, body: { status: "ok", press: "ok" } }) } }), d = await device(), cards = [await t.ask(), await other(t)], real = t.r.link.siteTap.bind(t.r.link);
+    t.pin(d);
+    let off = true;
+    t.r.link.siteTap = async (x: any) => off && x.card === cards[0] ? { state: "refused", why: null, retry: true } : real(x);
+    const sent = [];
+    for (const s of cards) sent.push(t.q.push(await t.strong(d, t.ans(d, s, 0, s === cards[0] ? "Yes" : "Approve"))));
     await t.site.tick();
-    expect([t.store.state().cursor, t.alarms.raised.length]).toEqual([0, 1]);
-    t.r.t.now += 60_000;
-    const e = await enroll(await device(), t.r.t.now);
-    t.q.push(e.body);
+    expect([t.answers().length, t.store.devices()[0].count]).toEqual([1, 2]);
+    off = false;
+    t.r.later(MIN);
     await t.site.tick();
-    expect(t.r.last().content).toContain(await enrollCode(e.e));
-    expect(t.store.state().cursor > 1).toBe(true);
+    expect([t.answers().map((a: any) => a.state), t.store.devices()[0].count]).toEqual([["applied", "applied"], 2]);
   });
   test("a set-up that can't be noted on a full disk posts no card, and one when there is room again", async () => {
     const t = await setup(), posts = t.r.posts(), real = t.store.saveState;
