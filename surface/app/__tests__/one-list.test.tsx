@@ -125,9 +125,9 @@ describe("Cain's corner, what the board says he is on", () => {
     expect(text("list-cain")).toContain("Job W2");
     expect(all()).not.toContain("Nothing just now");
     cleanup();
-    // The list names no row for it: the same name is the same thing, and what the list says of it is the one answer.
-    corner([item("W1", MOVED)], [thing("w", { t: "Job W1", who: "wait" })]);
-    expect([times("Job W1"), text("list-waits").includes("Job W1")]).toEqual([1, true]);
+    // Two with one name, one of them on the list: the other is still here.
+    corner([item("W1", MOVED), { ...item("W2", MOVED), title: "Job W1" }], [thing("w", { t: "Job W1", row: "W1", who: "wait" })]);
+    expect(times("Job W1")).toBe(2);
     cleanup();
     // The thing has ended, or is said to be his, and Cain is still on it.
     for (const over of [{ end: "done" }, { who: "me" }] as Partial<Thing>[]) {

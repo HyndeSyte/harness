@@ -17,7 +17,7 @@ import { SPACE, useTheme } from "../theme";
 // The rest fold under these, so Later is never a long scroll away.
 const NEXT_SHOWN = 8;
 const PARTS = Object.entries(AREA_NAMES);
-const MOVED = "Cain's own projects with a step in the three days before this update.";
+const MOVED = "Moved in the three days before this update.";
 
 // One tap from Home: how many are in motion (their rows are on In motion's page), then Next, then Later by area.
 export default function Roadmap() {

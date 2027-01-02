@@ -641,13 +641,15 @@ describe("Cain's questions while it is shut", () => {
   test("open, each is read and answered, the same on Today", async () => {
     await open();
     for (const [path, page] of PAGES_OF) {
-      [mockBoard, mockIds] = [boardOf([bad[0]]), [askId(bad[0])]];
+      // One with an amount has no answers on Today: it leads to Needs you.
+      const ask = path === "/" ? good : bad[0];
+      [mockBoard, mockIds] = [boardOf([ask]), [askId(ask)]];
       mockChoose.mockClear();
       await show(page, path);
       unfold();
-      expect([path, given().includes(bad[0].text)]).toEqual([path, true]);
+      expect([path, given().includes(ask.text)]).toEqual([path, true]);
       fireEvent.click(screen.getAllByRole("button").filter((b) => /-choice-0$/.test(b.dataset.testid ?? ""))[0]);
-      expect([path, mockChoose.mock.calls]).toEqual([path, [[bad[0], 0]]]);
+      expect([path, mockChoose.mock.calls]).toEqual([path, [[ask, 0]]]);
     }
   });
   test("a thing and a question in the same words are two rows, shut and open: neither takes the other's place", async () => {
@@ -693,9 +695,10 @@ describe("Cain's questions while it is shut", () => {
     expect(has("more")).toBe(true);
   });
   test("a button left from while it was open does nothing, and no line clears one that can't be read", async () => {
-    [mockLife, mockBoard] = [marked, boardOf(bad)];
-    mockIds = bad.map(askId);
+    mockLife = marked;
     for (const [path, page] of PAGES_OF) {
+      const asks = path === "/" ? [good, ...bad] : bad;
+      [mockBoard, mockIds] = [boardOf(asks), asks.map(askId)];
       await open();
       await show(page, path);
       unfold();

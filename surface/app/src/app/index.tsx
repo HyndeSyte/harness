@@ -17,7 +17,7 @@ import { DayStrip } from "../components/Strip";
 import { BigOnes } from "../components/Track";
 import { useGoNeed, useGoThing } from "../go";
 import { firstNeeds, goodFor, moreLine, nearOnes, restful, needLine, type Need } from "../life";
-import { sumless } from "../lock";
+import { noSum, sumless } from "../lock";
 import { isHeld, isShut, risks } from "../sums";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
@@ -34,6 +34,8 @@ export default function Today() {
   const look = useLook();
   const router = useRouter();
   const { state, calendar, live, things, unlocked, today, rows, plain, more, old, todo, joined, locked, afar, listed, count, unchecked, known } = useNeeds();
+  // What isn't the site's own words has its amounts taken out first, once.
+  const clean = things && things.map(sumless);
   const answering = useAnswering();
   const { openEvent } = useSheet();
   const { start } = useDoor();
@@ -45,10 +47,18 @@ export default function Today() {
   const aloud = useAloud();
   const [all, setAll] = useState(false);
   const { board, now } = state;
-  const days = calendar.days;
+  const days = calendar.days && { ...calendar.days, events: calendar.days.events.map((e) => ({ ...e, t: noSum(e.t, "Something on your calendar") })) };
   // With a thing to do among those it says where they open, and how many only when the heading above has more.
   const where = `${locked < count ? `${cap(word(locked))} to open` : `Open ${locked > 1 ? "them" : "it"}`} on Needs you`;
-  const list = todo ? listed.map((n) => (n.ref === LOCKED ? { ...n, title: where } : n)) : listed;
+  const thingOf = (n: Need) => (n.from === "thing" ? clean?.find((t) => t.k === n.ref) : undefined);
+  const list = listed.map((n) => {
+    if (n.ref === LOCKED) return todo ? { ...n, title: where } : n;
+    const t = thingOf(n), title = noSum(n.title, t?.t ?? "Something that needs you");
+    // One with an amount, or an answer with one, is answered beside its own words, on Needs you.
+    const ask = plain.find((r) => n.from === "ask" && askId(r) === n.ref);
+    const ref = [ask?.text, ...(ask?.offer?.choices ?? []).map((c) => c.label)].some((s) => noSum(s, "") !== s) ? LOCKED : n.ref;
+    return { ...n, ref, title, line: t ? needLine(t, today) : n.line, aloud: n.aloud.replace(n.title, () => title) };
+  });
   const few = firstNeeds(list);
   const shown = all ? list : few;
   const seen = new Set(shown.map((n) => n.ref));
@@ -61,17 +71,16 @@ export default function Today() {
   const again = () => void Promise.all([state.refresh(), calendar.refresh()]).catch(() => undefined);
   const waiting = state.condition === "loading" && !board;
 
-  const thingOf = (n: Need) => (n.from === "thing" ? things?.find((t) => t.k === n.ref) : undefined);
   const shutHere = (n: Need) => n.from === "private" || n.ref === LOCKED || (!!thingOf(n) && isShut(thingOf(n)!));
   const open = (n: Need): (() => void) | undefined =>
     n.ref !== LOCKED
       ? goNeed(n)
       : () => {
           router.push("/needs-you");
-          if (!afar) start();
+          if (!afar && !unlocked) start();
         };
   const rest = list.filter((n) => !few.includes(n));
-  const risky = things ? risks(things, shown, today) : [];
+  const risky = clean ? risks(clean, shown, today) : [];
   // What is on the page already, events and things: each part adds its own, and none draws one again.
   const on = new Set(sky.named);
   const told = new Set([...shown.flatMap((n) => [...(n.from === "thing" ? [n.ref] : []), ...(n.with ?? [])]), ...risky.flatMap((r) => r.t?.k ?? [])]);
@@ -81,7 +90,7 @@ export default function Today() {
     return mine;
   };
   const tracks = fresh(told, big, 3 - big.filter((t) => told.has(t.k)).length);
-  const good = fresh(told, sky.empty && things ? goodFor(things, list, today) : []);
+  const good = fresh(told, sky.empty && clean ? goodFor(clean, list, today) : []);
   const left = fresh(on, sky.day ? sky.day.list.filter((e) => (two || whole(e, sky.day!)) && !over(e, now)) : []);
 
   const asking = (
@@ -186,7 +195,7 @@ export default function Today() {
       sub={waiting && !sky.day ? why : sky.sub}
       act={
         <View style={styles.acts}>
-          {sky.place ? <Button name="Directions" kind="sun" label={`Directions to ${sky.place}`} onPress={() => void Linking.openURL(directions(sky.place!)).catch(() => undefined)} testID="directions" /> : null}
+          {sky.place ? <Button name="Directions" kind="sun" label={`Directions to ${noSum(sky.place, "it")}`} onPress={() => void Linking.openURL(directions(sky.place!)).catch(() => undefined)} testID="directions" /> : null}
           {aloud && !waiting ? <Button name={aloud.on ? "Stop" : "Read out"} kind="sky" label={aloud.on ? "Stop reading" : "Read this page out"} onPress={() => aloud.toggle(words())} testID="read-out" /> : null}
         </View>
       }

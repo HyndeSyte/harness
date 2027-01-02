@@ -15,7 +15,6 @@ import { CARDS_ON_HOME, agoOf, idleFor, motionAsOf, movedLine, overdueKnown, ove
 import { AWAY, homeRow } from "../owed";
 import { useOwed } from "../owed-live";
 import { useSheet } from "../sheet";
-import { saysSame } from "../../../shared/life";
 import type { Board, Item } from "../snapshot";
 import { word } from "../time";
 
@@ -98,7 +97,7 @@ function FromList({ things, today, board, now }: { things: readonly One[]; today
   const on = board ? workingOn(board) : { working: [], waiting: [], unknown: [] };
   // A row being worked on is told by Cain's own thing; one that isn't, by any thing still open.
   const here = new Set(every.flatMap((l) => [...l.cain, ...l.waits]));
-  const loose = (items: Item[], by: (t: One) => boolean) => items.filter((i) => !things.some((t) => (t.row === i.id || saysSame(t.t, i.title)) && (t.a === "health" || by(t))));
+  const loose = (items: Item[], by: (t: One) => boolean) => items.filter((i) => !things.some((t) => t.row === i.id && (t.a === "health" || by(t))));
   const working = loose(on.working, (t) => here.has(t));
   const unknown = loose(on.unknown, isOpen).length;
   const at = board && motionAsOf(board, now);

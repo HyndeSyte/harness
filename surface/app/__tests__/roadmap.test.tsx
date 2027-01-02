@@ -99,7 +99,7 @@ test("each row says what it waits on and its age, and opens its sheet; Later sta
 test("In motion is one row with its count, which opens In motion; with the other parts it still counts every item once", () => {
   const b = board([item("M1", "cain", 9, 1), item("M2", "queued", 9, 2), item("N1", "cain", 9, 5), item("L1", "parked", 9, 5), item("Y1", "you", 9, 1)]);
   show(<Roadmap />, b);
-  expect(text("moving-row")).toBe("2 in motionCain's own projects with a step in the three days before this update.");
+  expect(text("moving-row")).toBe("2 in motionMoved in the three days before this update.");
   expect(rows()).toEqual(["N1"]);
   fireEvent.click(screen.getByTestId("fold-else"));
   expect(2 + rows().length).toBe(b.items.filter((i) => i.move !== "you").length);
