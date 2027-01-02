@@ -81,19 +81,19 @@ def test_an_expired_change_cannot_be_approved_even_unread(tmp_path):
 
 
 def test_empty_polls_are_recorded_at_most_once_a_minute(ledger, clock):
-    ledger.ingest([])
+    ledger.ingest([], None)
     first = ledger.get_meta("last_poll_success")
     clock.advance(seconds=30)
-    ledger.ingest([])
+    ledger.ingest([], None)
     assert ledger.get_meta("last_poll_success") == first
     clock.advance(seconds=31)
-    ledger.ingest([])
+    ledger.ingest([], None)
     assert ledger.get_meta("last_poll_success") != first
 
 
 def test_digest_says_what_it_does_not_know(ledger, clock):
     cfg = Config(owner_user_id=OWNER, stage="S1")
-    ledger.ingest([])
+    ledger.ingest([], None)
     with ledger.tx() as db:
         ledger.set_meta("integrity_since", ledger.get_meta("last_poll_success"), db)
         ledger.set_meta("paused_at", ledger.get_meta("last_poll_success"), db)

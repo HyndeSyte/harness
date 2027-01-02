@@ -244,7 +244,7 @@ class TestController(_controller.Controller):
         updates = take() if take else []
         decisions = [decide(parse(u), self.config.owner_user_id, self._screen_text)
                      for u in updates]
-        self.ledger.ingest(decisions)
+        self.ledger.ingest(decisions, "")
         for d in decisions:
             inc = d.incoming
             if d.accepted and inc.kind == "callback":
@@ -261,7 +261,7 @@ def receive(ledger, updates, owner=424242, screen=None):
     """Record his input straight into the ledger, as the controller does. Returns
     (decisions, new job ids)."""
     decisions = [decide(parse(u), owner, screen) for u in updates]
-    return decisions, ledger.ingest(decisions)
+    return decisions, ledger.ingest(decisions, "")
 
 
 def used(ledger, kind, target):

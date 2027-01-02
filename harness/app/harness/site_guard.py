@@ -67,6 +67,8 @@ RECENT = f"(value>? OR value NOT GLOB '2{_N * 3}-{_N * 2}-{_N * 2}T{_N * 2}:{_N 
 REMOVED = "it came from a device that may not change your calendar any more"
 PAUSED = (f"it came from a device that is paused: it made {LIMIT} changes or answers within an hour. Tap Go on in my "
           "message about it, then say the change once more")
+UNKNOWN = "I can't tell where this came from. Say it once more"
+ENDS = (REMOVED, UNKNOWN)                  # these also end a change between two of its writes: what landed goes back
 NOT_READ = "I can't read my message about the device it came from in Discord yet, so I can't tell whether you removed it"
 # On a card that comes back, when what he tapped can't go on from that device any more.
 BACK = "Not done yet: the device you tapped on was removed or paused. Tap Apply in Discord to do it."
@@ -183,8 +185,9 @@ def typed_on(ledger, job: str) -> str:
 
 def fill_origins(ledger) -> None:
     """At each start: a job from before origins were kept (an update, or older records put back) is his own words when its
-    rows show it: a message of his whose handover was kept in full, not typed on his site, or a part of or a note to one,
-    and no button used from his site since it was made. Any other stays unknown, so nothing more is written for it without his tap."""
+    rows show it: a message of his whose handover was kept in full, not typed on his site, or one the App made from such a
+    one, and no button used from his site since that message. Any other stays unknown, so nothing more is written for it
+    without his tap, or until his message is read in Discord again (Controller._handover)."""
     kept = "EXISTS(SELECT 1 FROM meta WHERE key=? || j.id)"
     plain = (f"INSERT INTO meta(key, value) SELECT ? || j.id, '' FROM jobs j WHERE NOT {kept} AND NOT EXISTS(SELECT 1 FROM "
              "meta WHERE key='job_flags:' || j.id AND value LIKE '%\"site\"%') AND NOT EXISTS(SELECT 1 FROM choices WHERE "
@@ -192,8 +195,8 @@ def fill_origins(ledger) -> None:
     site = (ORIGIN, ORIGIN, handover.SITE_ID_MIN, handover.SITE_ID_MAX)
     with ledger.tx() as db:
         db.execute(f"{plain} j.message_id>0 AND {kept}", (*site, "job_origin:"))
-        db.execute(plain + "j.message_id<0 AND j.kind IN ('message', 'message_part') AND EXISTS(SELECT 1 FROM meta p JOIN "
-                   "meta o ON o.key=? || p.value WHERE p.key='job_parent:' || j.id AND o.value='')", (*site, ORIGIN))
+        db.execute(plain + "j.message_id<0 AND j.kind IN ('message', 'message_part', 'message_again') AND EXISTS(SELECT 1 FROM "
+                   "meta p JOIN meta o ON o.key=? || p.value WHERE p.key='job_parent:' || j.id AND o.value='')", (*site, ORIGIN))
 
 
 def from_site(ledger, kind: str, target: str) -> bool:
@@ -219,6 +222,8 @@ def gone(ledger, proposal: str) -> str:
 def _why(ledger, by: dict, paused: bool = True) -> str:
     if not by:
         return ""
+    if not by.get("device"):
+        return UNKNOWN
     if not _devices(ledger)._held(str(by.get("device")), changes=True):
         return REMOVED
     if by["device"] in _unread(ledger):        # what writes asks `waits` first; this is for one that didn't

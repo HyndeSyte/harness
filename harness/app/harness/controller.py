@@ -3371,7 +3371,7 @@ class Controller:
         status = self.discord_chat.link.status(timeout=PROBE_S)
         self.cain_status = status
         if status is not None:
-            self.ledger.ingest([])                # proves the path to him, for the digest
+            self.ledger.ingest([], None)          # proves the path to him, for the digest
             self.notes.pop("cain_link", None)
         else:
             self.notes["cain_link"] = ("Cain isn't answering, so cards wait. Calendar "
@@ -3522,7 +3522,7 @@ class Controller:
             no = site_press.check(self.ledger, self.site_taps.devices(), p)
             if no:
                 return no
-        self.ledger.ingest([Decision(inc, True, None, None)])
+        self.ledger.ingest([Decision(inc, True, None, None)], None)
         self._site_press = inc.update_id if plain else None
         if site:                               # for an Undo it asks for (site_guard.undoing)
             self.ledger.pressing = str(p.get("by") or "") if signed else site_press.device_of(p.get("device")).get("id", "")
@@ -3728,9 +3728,9 @@ class Controller:
                 h.finish("error", "That couldn't be recorded. Nothing changed.")
                 return
             job_id = row["id"]
-            if "site" in flags and self.ledger.origin(job_id) is None:     # taken before its origin was kept
+            if self.ledger.origin(job_id) is None:           # taken before that was kept: the message, just read, says it
                 with self.ledger.tx() as db:
-                    self.ledger.set_origin(job_id, TYPED, db)
+                    self.ledger.set_origin(job_id, TYPED if "site" in flags else "", db)
             self.ledger.set_meta(f"job_origin:{job_id}", json.dumps(origin))   # how many after it, now
             if params is not None and not self._change_again(job_id, params, note, TYPED if "site" in flags else ""):
                 st = (self.ledger.job(job_id) or {"state": ""})["state"]

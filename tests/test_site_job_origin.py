@@ -2,11 +2,12 @@
 with nothing kept is nobody's, never his words. Cain's link, Discord, his calendar and his devices are fakes. All names, keys
 and ids are invented."""
 import ast
+import json
 from pathlib import Path
 
 import pytest
 
-from harness import choices, ledger as ledger_mod, runner, site_guard
+from harness import choices, controller, effects, ledger as ledger_mod, runner, site_guard
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
 from test_site_change import DENTIST, LUNCH
@@ -15,6 +16,7 @@ from test_site_guard_points import newest
 from test_site_guard_restore import Older, journal  # noqa: F401
 from test_site_press import SITE_ID
 from test_site_press_device import restart
+from test_plain_commands import ask, at, change, gmail_event
 
 pytestmark = pytest.mark.cain_builds
 KEY = "site_press_job:"
@@ -75,7 +77,8 @@ def test_his_words_in_discord_are_written_and_a_job_nobody_knows_is_not(g):  # n
     L.db.execute("DELETE FROM meta WHERE key=?", (KEY + job,))
     goes()
     turns(g)
-    assert not g.events("Dentist") and any(site_guard.REMOVED in x for x in g.m.seen())
+    assert not g.events("Dentist") and any(site_guard.UNKNOWN in x for x in g.m.seen())
+    assert not any(site_guard.REMOVED in x for x in g.m.seen())   # no device of his was removed, so he isn't told so
 
 
 def test_words_typed_on_his_site_follow_their_device_when_no_card_came_between(g):  # noqa: F811
@@ -137,7 +140,8 @@ def site_button(L, clock_iso, kind="calendar_change_try_again"):
 @pytest.mark.parametrize("case,goes_on", [
     ("his words", True), ("a part of his words", True), ("his words, a button on his site before", True),
     ("his words, a button on his site since", False), ("a part, a button on his site since", False),
-    ("typed on his site", False), ("handover not kept in full", False), ("made by the app", False)])
+    ("typed on his site", False), ("handover not kept in full", False), ("made by the app", False),
+    ("offered again", True), ("offered again, a button on his site since", False)])
 def test_an_open_job_from_before_the_update_is_his_words_only_when_its_rows_say_so(g, case, goes_on):  # noqa: F811
     L = g.m.ledger
     if case.endswith("before"):
@@ -157,6 +161,11 @@ def test_an_open_job_from_before_the_update_is_his_words_only_when_its_rows_say_
             db.execute("UPDATE jobs SET state=(SELECT state FROM jobs WHERE id=?) WHERE id=?", (job, part))
             db.execute("UPDATE jobs SET state='answered' WHERE id=?", (job,))
         job = part
+    elif "offered again" in case:
+        old = L.db.execute("SELECT * FROM proposals WHERE job_id=?", (job,)).fetchone()
+        L.db.execute("UPDATE jobs SET state='failed' WHERE id=?", (job,))
+        L.db.execute("UPDATE proposals SET state='expired' WHERE id=?", (old["id"],))
+        job = g.m.c.runner.start_again(old, [LUNCH], "it changed", press="")
     elif case == "made by the app":
         L.db.execute("UPDATE jobs SET message_id=-message_id, kind='message_again' WHERE id=?", (job,))
     if case.endswith("since"):
@@ -164,11 +173,11 @@ def test_an_open_job_from_before_the_update_is_his_words_only_when_its_rows_say_
         site_button(L, ledger_mod.iso(L.now()))
     before(L, *(["job_origin:"] if "in full" in case else []))
     pid = newest(g)["id"]
-    assert site_guard.why(L, pid) == site_guard.REMOVED           # until the start has looked
+    assert site_guard.why(L, pid) == site_guard.UNKNOWN           # until the start has looked
     restart(g)
     turns(g)                                                      # the start looks before anything is written
     assert L.origin(job) == ("" if goes_on else None)
-    assert bool(g.events("Lunch")) == (goes_on and "part" not in case)     # a part a start cut short is not run again by itself
+    assert bool(g.events("Lunch")) == (goes_on and case[:6] not in ("a part", "offere"))     # those a start cut short aren't run by itself
     assert (site_guard.why(L, pid) == "") == goes_on
     site_guard.fill_origins(L)                                    # and a second start changes nothing
     assert L.origin(job) == ("" if goes_on else None)
@@ -191,3 +200,86 @@ def test_a_removed_devices_typed_words_stay_stopped_over_restarts_and_older_reco
         again()
         older.turns()
         assert site_guard.why(L, pid) == site_guard.REMOVED and not g.events("Lunch")
+
+
+def last_job(L, kind):
+    return L.db.execute("SELECT id FROM jobs WHERE kind=? ORDER BY rowid DESC", (kind,)).fetchone()[0]
+
+
+@pytest.mark.parametrize("press", [77, SITE_ID + 9])
+def test_what_a_button_makes_is_kept_as_that_buttons_press(g, press, monkeypatch):  # noqa: F811
+    """A date from his mail, Add anyway and a change put forward again: in Discord and on his site."""
+    L, c, cc = g.m.ledger, g.m.c, g.m.c.calendar_change
+    goes = held(g)
+
+    def pressed(kind, target):
+        nonce = choices.mint(L, kind=kind, target=target, chat_id=OWNER, ttl_s=3600)
+        L.db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE nonce=?",
+                     (ledger_mod.iso(L.now()), press, nonce))
+    monkeypatch.setattr(controller, "gone_on", lambda *a: True)       # that date's own row, which isn't what this is about
+    pressed("mail_dates_family", "some-date")
+    c._mail_to_family("Dentist", at(15).date(), at(15), ("mail_dates_family", "some-date"))
+    made = [r[0] for r in L.db.execute("SELECT id FROM jobs WHERE kind='mail_family'")]
+    says(g, LUNCH)
+    p = L.db.execute("SELECT * FROM proposals WHERE id=?", (newest(g)["id"],)).fetchone()
+    L.db.execute("INSERT INTO calendar_changes(proposal_id, job_id, state, undo_state, undo_json, created_at, updated_at, "
+                 "settle_json) VALUES (?, ?, 'done', 'none', '[]', ?, ?, ?)", (
+                     p["id"], p["job_id"], ledger_mod.iso(L.now()), ledger_mod.iso(L.now()),
+                     json.dumps({"parts": [{"already": True, "change": LUNCH}]})))
+    pressed("calendar_change_add_anyway", p["id"])
+    cc.add_anyway(p["id"])
+    made.append(last_job(L, "add_anyway"))
+    made.append(c.runner.start_again(p, [LUNCH], "it changed", press=str(press)))
+    made.append(c.runner._again(p, "it changed", str(press)))
+    assert len(made) == 4 and [L.origin(j) for j in made] == [str(press)] * 4
+    goes()
+
+
+def test_a_step_of_the_apps_own_check_is_nobodys(g):  # noqa: F811
+    L = g.m.ledger
+    job = g.m.c.runner.script_card(OWNER, "a step", effects.REGISTRY[effects.CALENDAR_CHANGE].validate({"changes": [LUNCH]}),
+                                   lambda *a: None)
+    assert L.origin(job) is None and site_guard.why(L, newest(g)["id"]) == site_guard.UNKNOWN
+
+
+@pytest.mark.parametrize("how", ["the missing fact", "a change built anew"])
+def test_an_open_request_from_before_gets_its_origin_when_his_message_is_read_again(g, how):  # noqa: F811
+    """He asked in Discord, it waits on a question, he used a button on his site, and then the update went in. The start
+    can't tell whose it is then; his message, read again in Discord with what was missing, can."""
+    m, L = g.m, g.m.ledger
+    gmail_event(m, "ptone1111", "Evening PT session", at(18), at(19))
+    gmail_event(m, "pttwo1111", "PT stretch", at(20), at(21))
+    remove = change("gmail", "remove", "PT")
+    m.claude.script = [ask(remove)]
+    mid = m.he_says("PT is off")
+    assert m.handover(paired=OWNER, message=mid)["status"] == "needs_clarification"
+    job = L.db.execute("SELECT id FROM jobs ORDER BY rowid DESC").fetchone()[0]
+    g.m.clock.advance(minutes=1)
+    site_button(L, ledger_mod.iso(L.now()))
+    before(L)
+    restart(g)
+    assert L.origin(job) is None                                  # that button could have been for it
+    if "anew" in how:
+        out = m.handover(paired=OWNER, message=mid, change={"changes": [dict(remove, title="Evening PT session")]})
+    else:
+        m.claude.script = [ask(remove)]
+        out = m.handover(paired=OWNER, message=mid, suggestion="He means event ptone1111.")
+    assert L.origin(job) == "" and site_guard.UNKNOWN not in " ".join(m.seen()), out
+    if m.ledger.db.execute("SELECT 1 FROM proposals WHERE state='proposed'").fetchone():
+        m.tap("Approve")
+    turns(g)
+    assert m.gmail.events["ptone1111"]["status"] == "cancelled" and m.gmail.events["pttwo1111"]["status"] == "confirmed"
+
+
+def test_one_that_gets_lost_between_two_writes_goes_back_and_he_hears_why(g, monkeypatch):  # noqa: F811
+    """The same as for a device removed midway, with its own sentence."""
+    real, asked = site_guard.gone, []
+
+    def gone(ledger, proposal):
+        asked.append(proposal)
+        return site_guard.UNKNOWN if len(asked) > 1 else real(ledger, proposal)
+    monkeypatch.setattr(site_guard, "gone", gone)
+    says(g, LUNCH, DENTIST)
+    turns(g)
+    said = " ".join(g.m.seen())
+    assert len(asked) > 1 and site_guard.UNKNOWN in said and site_guard.REMOVED not in said
