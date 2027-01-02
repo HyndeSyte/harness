@@ -19,8 +19,9 @@ export function decideHead(t: One, today: string): { finding: string; sub: strin
   const n = c.lacks?.length ?? 0;
   return { finding: `No pick yet${n ? `. ${Cap(word(n))} ${n === 1 ? "thing isn't" : "things aren't"} known` : ""}`, sub: c.q };
 }
-// Whose move it is, where it isn't his yet. The choice is always his.
+// Whose move it is, where it isn't his yet and the head doesn't say so already. The choice is always his.
 export function whoseLine(t: One): string | null {
+  if (t.told) return null; // the head says that Cain has been told
   if (holder(t) === "cain") return "The choice is yours. Cain is getting it ready.";
   return holder(t) === "wait" ? `The choice is yours. It waits on ${t.whom ?? "someone else"} first.` : null;
 }

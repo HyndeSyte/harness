@@ -1,4 +1,4 @@
-// Alerts on this device, at the end of Home: whether they are on, in words, and the one button that changes it.
+// Alerts on this device, at the end of Cain's page: whether they are on, in words, and the one button that changes it.
 // Where they can't be on, it says why and shows no button.
 import { usePathname, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -17,7 +17,7 @@ export const WORDS: Record<State, string> = {
   failing: "On for this device, but alerts aren't getting through: the last one wasn't delivered. New questions still show here and in Discord.",
   back: "Alerts are on for this device again. They had stopped here, so a question may have come with no alert.",
   off: "Off for this device. Turn them on to hear when Cain has a new question.",
-  stopped: "Alerts stopped on this device. Turn them on again to hear when Cain has a new question.",
+  stopped: "Alerts stopped on this device. Turn them on again at the end of Cain's page. Until then no alert comes here, for a question or a calendar reminder.",
   ended: "Alerts stopped on this device, and can't be turned on again right now. New questions still show here and in Discord.",
   notsetup: "Alerts aren't set up yet.",
   homescreen: "On iPhone and iPad, alerts only work in the Home Screen app. In Safari, tap Share, then Add to Home Screen, and open Cain from there.",
@@ -30,7 +30,7 @@ const FAILED = "That didn't go through. Try again in a moment.";
 export const FULL = "Too many devices have alerts on. Turn one off on another device first, then turn them on here.";
 export const OVER = "That question is already answered or no longer waiting, so there's nothing to do for it.";
 
-export const elsewhereLine = (names: string[]) => `Alerts stopped on another of your devices: ${names.join(", ")}. Open Cain there to turn them on again.`;
+export const elsewhereLine = (names: string[]) => `Alerts stopped on another of your devices: ${names.join(", ")}. Open Cain there and turn them on again at the end of Cain's page. Until then no alert comes there, for a question or a calendar reminder.`;
 
 const isOn = (s?: State) => s === "on" || s === "back" || s === "failing";
 

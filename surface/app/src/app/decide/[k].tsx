@@ -46,7 +46,7 @@ export default function Decide() {
       <View style={styles.part}>
         <Dot a={t.a} />
         <Say as="quiet" color={look.mute}>
-          {`${AREA_NAMES[t.a]}. ${t.t}`}
+          {head.finding === t.t ? AREA_NAMES[t.a] : `${AREA_NAMES[t.a]}. ${t.t}`}
         </Say>
       </View>
       {whose.length ? (

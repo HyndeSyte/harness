@@ -170,7 +170,7 @@ test("everything set aside says what it is and has the same buttons, whoever has
 test("a part says how much is his, draws when it is for, and puts the next thing first", () => {
   show("part", "farm");
   expect(text("finding")).toBe("Farm: four things are yours");
-  expect(text("finding-sub")).toBe("Two need you now. One waits on someone. Cain is moving one. One set aside.");
+  expect(text("finding-sub")).toBe("Two need you. One waits on someone. Cain is moving one. One set aside.");
   expect(within(screen.getByTestId("when")).getAllByTestId(/^when-/).map((c) => c.textContent)).toEqual(["Now", "Week", "Month", "Later", "No day"]);
   expect(within(screen.getByTestId("when-week")).getAllByTestId(/^block-/).map((b) => b.getAttribute("data-testid"))).toEqual(["block-his", "block-waits"]);
   expect(text("next")).toContain("Fence by the gate");
@@ -207,7 +207,7 @@ test("all eight have the page, and one with nothing of his opens on what Cain ha
 test("a thing a question of Cain's stands for needs him now on its part's page, as Load never has it among what can wait", () => {
   const row = mockBoard.items[0].id, waiting = mockBoard.waiting, two = (tied?: string) => [0, 1].map((n) => ({ k: `${n}`.repeat(22), t: `Look at ${n}`, a: "home" as const, who: "me" as const, when: "month" as const, ...(n === 0 && tied ? { row: tied } : {}) }));
   mockBoard.waiting = [{ text: "May I book it?", link: "https://discord.com/channels/@me/1/900000000000000001", posted: mockBoard.madeAt, item: row }];
-  for (const [tied, sub] of [[undefined, "Nothing else is open here."], [row, "One needs you now."]] as const) {
+  for (const [tied, sub] of [[undefined, "Nothing else is open here."], [row, "One needs you."]] as const) {
     show("part", "home", { body: { ...life, things: two(tied) } });
     expect(text("finding-sub")).toBe(sub);
     cleanup();
@@ -270,9 +270,9 @@ test("a way back: the page he came from by name, and opened cold the page above,
   seedBack();
   expect(push).not.toHaveBeenCalled();
   window.history.replaceState(null, "", "/aside/farm");
-  const had = window.history.length;
   seedBack();
-  expect([window.location.pathname, window.history.length]).toEqual(["/aside/farm", had + 2]);
+  // Counted by its own pushes: a step back from a test before this one may still be on its way, and changes the length.
+  expect([window.location.pathname, push.mock.calls.map((c) => c[2])]).toEqual(["/aside/farm", ["/part/farm", "/aside/farm"]]);
   push.mockRestore();
 });
 test("one set aside with its last day near says so on its part, and every part's page never claims there is none anywhere", () => {

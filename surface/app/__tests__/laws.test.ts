@@ -21,6 +21,7 @@ import { toBoard, type Board } from "../src/snapshot";
 import { hidden, isShut, risks } from "../src/sums";
 import { word, words } from "../src/time";
 
+jest.mock("expo-router", () => ({ useIsFocused: () => true }));
 const WORLDS = 3000, MADE = "2027-03-10T12:00:00Z";
 const HURT = "Someone could get hurt";
 // mulberry32: the same lists each time, so a failure can be looked at again by its number.
@@ -147,7 +148,7 @@ test("law a: every page counts the same things as his, locked and open", () => {
       // A part's own page and Load say the same of how many can wait, those that stand in a question of Cain's among them.
       for (const l of rows.filter((l) => l.a !== "health")) {
         const n = l.his.length, sub = partHead(l, today, g.joined).sub, can = canWait([l], today, g.joined)?.split(" more can wait")[0].toLowerCase() ?? null;
-        const needs = Array.from({ length: n }, (_, i) => i + 1).find((m) => new RegExp(`^${word(m)} needs? you now`, "i").test(sub));
+        const needs = Array.from({ length: n }, (_, i) => i + 1).find((m) => new RegExp(`^${word(m)} needs? you\\.`, "i").test(sub));
         if (needs ? can !== word(n - needs) : can !== null && can !== word(n)) bad("a part's page and Load say another rest", view, l.a, sub, can);
       }
       // The count is its parts: each thing of his that presses, money and health as one each, and what Cain's board adds.

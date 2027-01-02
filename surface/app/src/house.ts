@@ -102,6 +102,7 @@ export function unitLine(h: House, r: HouseRead, now: Date): string {
   if (silent) return silent;
   const doing = r.state ? DOING[r.state] : "On, doing something this page has no word for";
   if (r.val === null || r.state === "off") return doing;
+  if (r.state === "heat" || r.state === "cool") return `${doing} at ${say("temp", r.val)}`;
   return r.state === "heating" || r.state === "cooling" ? `${doing} to ${say("temp", r.val)}` : `${doing}, set at ${say("temp", r.val)}`;
 }
 

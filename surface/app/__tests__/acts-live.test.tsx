@@ -392,6 +392,20 @@ test("what a press says that did nothing stays when a press on another thing is 
   expect([await said(b), await said(a)]).toEqual([[["tap", a]], undefined]);
   await waitFor(() => expect(nonces).toHaveLength(2), { timeout: 5000 }); // their posts are over before the next test
 }, 20_000);
+test("what wasn't saved is said though a later press on the same thing was only not taken, and not once a later one went well", async () => {
+  await open();
+  await waitFor(() => expect(acts.on).toBe(true));
+  const free: ((how: Tapped) => void)[] = [];
+  jest.spyOn(ActKeep.prototype, "tap").mockImplementation(() => new Promise((f) => void free.push(f)));
+  // Each press ends as said, the newest first.
+  const run = async (...got: Tapped[]) => {
+    free.length = 0;
+    for (const _ of got) await act(async () => void acts.tap({ act: "done" }, K));
+    for (let i = got.length; i--; ) await act(async () => free[i](got[i]));
+    return acts.fail?.map((f) => f.kind);
+  };
+  expect([await run("full", "waits"), await run("kept", "waits"), await run("full", "kept", "waits"), await run("full", "full", "waits"), await run("full", "waits", "kept")]).toEqual([["tap"], ["missed"], ["missed"], ["tap"], undefined]);
+}, 20_000);
 // The walk: two and three presses on up to three things, a tap or an Undo each, that end well, fail or are blocked, at once or late, in every order.
 test("whatever failed is said, once and by its thing, or counted past the two newest, until he presses that thing again and that has ended", async () => {
   bar = true;
@@ -414,7 +428,9 @@ test("whatever failed is said, once and by its thing, or counted past the two ne
         const over: typeof go = [], free: (() => void)[] = [];
         const step = async (run: () => unknown) => {
           await act(async () => void run());
-          const said = over.filter((p) => p.got !== "kept" && !over.some((q) => q.k === p.k && q.n > p.n)).sort((a, b) => b.n - a.n), rest = said.splice(2).length; // the two newest in words
+          const hides = (q: (typeof go)[0], p: (typeof go)[0]) => q.k === p.k && (late(p, q) || (q.n > p.n && !late(q, p))); // what wasn't saved, heard of after a newer press that was only not taken, stands in its place
+          const late = (a: (typeof go)[0], b: (typeof go)[0]) => a.n > b.n && a.got === "waits" && b.got === "full" && over.indexOf(b) > over.indexOf(a);
+          const said = over.filter((p) => p.got !== "kept" && !over.some((q) => q !== p && hides(q, p))).sort((a, b) => b.n - a.n), rest = said.splice(2).length; // the two newest in words
           const own = said.sort((a, b) => +!a.k - +!b.k).find((p) => !p.k); // the last tap's thing is the last
           const want = said.map((p) => `${said.length === 1 && own ? "" : `${names[p.k]}: `}${p.got === "waits" ? NOT_TAKEN : FAILED[p.how as "tap"]}`);
           const got = [...document.querySelectorAll('[data-testid^="tap-bar-"][role="status"]')].map((e) => e.textContent!), last = own ? "Gate: " : got.pop();

@@ -105,12 +105,12 @@ export function movedLine(b: Board, i: Item, now?: Date): string {
 }
 // Moving: doesn't need him and moved in the last three days, in the order shown.
 export const inMotion = (b: Board) => b.items.filter((i) => isMoving(b, i));
-// The same in few words, for a row of one line: when it last moved, and only for one that has stood still for three days.
+// The same in few words, for a row of one line: when it last moved, and (idleFor) only for one that has stood still for three days.
 export const agoOf = (b: Board, i: Item) => {
   const ms = movedAgoMs(b, i);
-  return ms === null ? null : elapsedAgo(ms);
+  return ms === null ? null : `Moved ${elapsedAgo(ms)}`;
 };
-export const idleFor = (b: Board, i: Item) => (proofOf(b, i) === "idle" ? (agoOf(b, i)?.replace(/ ago$/, "") ?? null) : null);
+export const idleFor = (b: Board, i: Item) => (proofOf(b, i) === "idle" ? agoOf(b, i) : null);
 // Whether an item's last step can't be told: none, unreadable, or dated past the allowance.
 const unproven = (b: Board, i: Item) => ["future", "unknown"].includes(proofOf(b, i));
 // Doesn't need him and its last step can't be told, parked ones included (a parked one keeps its Parked chip). In motion

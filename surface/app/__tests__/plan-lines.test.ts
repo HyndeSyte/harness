@@ -148,10 +148,10 @@ describe("where hours could go", () => {
   test("while a regular job has no hours no place is called good or sure, and the headline says what isn't counted", () => {
     const week = places(cal());
     expect(head(week, 3, { loose: 21 })).toEqual({ finding: "Two places for three hours look clear of everything outside Health, but 21 regular jobs have no hours yet", sub: expect.stringMatching(/^\w+ more might work\.$/) });
-    expect(head(places(cal(), 3, null), 3, { loose: 1 })).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^One regular job has no hours yet\. \w+ might work\.$/) });
+    expect(head(places(cal(), 3, null), 3, { loose: 1 })).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^One regular job has no hours yet\. \w+ places? might work\.$/) });
     // Without his list it is never more than that either.
     expect(head(week, 3, { loose: null }).finding).toBe("Two places for three hours look clear of everything outside Health, but your regular jobs aren't known yet");
-    expect(head(places(cal(), 3, null), 3, { late: true })).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^This copy of your calendar is old\. \w+ might work\.$/) });
+    expect(head(places(cal(), 3, null), 3, { late: true })).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^This copy of your calendar is old\. \w+ places? might work\.$/) });
   });
   test("a day with regular jobs that have no hours is no free day: every place on it says so, and the number is one shut and open", () => {
     const feed = { a: "farm" as const, t: "Feed", how: "daily" };
@@ -161,7 +161,7 @@ describe("where hours could go", () => {
     // Both told of, and one of them locked.
     for (const w of [week([feed, { ...feed, t: "Eggs" }], 2), week([feed, { ...feed, cut: "shut" }], 2)]) {
       expect(whys(w)).toEqual([TWO, TWO]);
-      expect(head(w, 3, { loose: 2 })).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^Two regular jobs have no hours yet\. \w+ might work\.$/) });
+      expect(head(w, 3, { loose: 2 })).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^Two regular jobs have no hours yet\. \w+ places? might work\.$/) });
     }
     expect(whys(week([{ ...feed, hours: [{ from: "06:00", to: "07:00" }] }], 0))).toEqual([null, null]);
   });
