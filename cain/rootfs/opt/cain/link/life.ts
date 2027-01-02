@@ -93,6 +93,9 @@ export interface LifeDeps extends SenderDeps {
   acts?: () => boolean;               // whether his taps on these are taken (site.ts takesActs): the list says so
 }
 
+// How many have steps that the list had no room for. One that came without them, since they can't be read, is in `left` by name.
+const unfit = (l: Life) => { const had = new Set(l.things.filter((t) => t.steps).map((t) => t.k)); return fitLife(l).things.filter((t) => t.slim && had.has(t.k)).length; };
+
 export class SiteLife extends SealedSender<Life, LifeDeps> {
   private text = "";      // the file as it was last read whole
   private fault = "";     // what was wrong at the last look
@@ -150,12 +153,12 @@ export class SiteLife extends SealedSender<Life, LifeDeps> {
       if (less && which !== short) {
         if (!short) this.log("the record's list is much shorter: it goes if the next look finds the same");
         this.short = which;
-        if (left.length) this.leftOut(left, c.odd, held ? fitLife(held).things.filter((t) => t.slim).length : 0); // of the one that stays
+        if (left.length) this.leftOut(left, c.odd, held ? unfit(held) : 0); // of the one that stays
         return this.unusable(now);
       }
       this.over();
       if (less) this.d.tell?.(`The list of his open things on his site is much shorter now: ${things.length} things and ${duties.length} duties, from ${t} and ${d}. ${LIFE_FILE} in the record said so twice running. If that isn't meant, put back what is gone.`);
-      this.leftOut(left, c.odd, fitLife(c.list).things.filter((t) => t.slim).length);
+      this.leftOut(left, c.odd, unfit(c.list));
       this.text = text; this.days = c.list; this.moved = false;
       void this.send();
     } catch { this.wrong("an error of its own"); }

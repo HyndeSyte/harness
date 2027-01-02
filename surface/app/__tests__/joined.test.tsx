@@ -148,6 +148,7 @@ const MADE: Row[] = [
   ["stepped", "Sunday", "Sunday", "me", { who: "cain", by: "2027-01-10", steps: [{ t: "Dig", s: "now", who: "me" }, { t: "Fill", s: "later" }, { t: "Rake", s: "later" }] }],
   ["old", "", "", "cain", { who: "cain", next: "Dig", mine: "Fill", steps: [{ t: "Dig", s: "done" }, { t: "Rake", s: "done" }, { t: "Fill", s: "done" }] }],
   ["cains", "Thursday", "Thursday", "cain", { who: "cain", by: "2027-01-07" }],
+  ["next", "January 20", "January 20", "cain", { who: "cain", by: "2027-01-20", next: "Cain works out what comes after: Dig" }],
   ["asks", "January 15", "January 15", "cain", { who: "cain", ...pick("2027-01-15") }],
   ["hurts", "tomorrow", "tomorrow", "cain", { who: "cain", danger: true, by: "2027-01-06" }],
   ["waits", "January 14", "January 14", "wait", { who: "wait", whom: "Otter", by: "2027-01-14" }],
@@ -158,7 +159,7 @@ const SENT = cleanLife({ ...body, things: [
 ].map((t) => ({ ...t, k: t.k.padStart(22, "k"), shows: "name" as const })) });
 const LIST = SENT.list.things; // as home sends it
 const DAYS = /\b(today|tomorrow|yesterday|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|January \d+)\b/g;
-const MOVES: [RegExp, string][] = [[/Your move|Your answer|Yours|needs you/, "me"], [/Cain has it/, "cain"], [/Waiting on/, "wait"]];
+const MOVES: [RegExp, string][] = [[/Your move|Your answer|Yours|needs you/, "me"], [/Cain has it|Waiting on Cain/, "cain"], [/Waiting on (?!Cain)/, "wait"]];
 const COUNT = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 const number = (s: string | undefined) => (s === undefined ? -1 : /^\d/.test(s) ? Number(s) : COUNT.indexOf(s.toLowerCase()));
 
@@ -180,9 +181,12 @@ test.each(["shut", "open"] as const)("one list, seven pages, %s: each gives the 
       const days = [...new Set(said.flatMap((s) => s.match(DAYS) ?? []))].sort().join(" ");
       if (days && days !== (how === "shut" ? one : every)) odd.push([page, k, "another day", said]);
       for (const s of of(page, k)) for (const [words, mover] of MOVES) if (words.test(s) && mover !== who) odd.push([page, k, "another has the move", s]);
+      // What only Cain can write next waits on him: no page with the lock open says he has it. Shut, no page tells the two apart.
+      for (const s of of(page, k)) if (k === "next" && (how === "open" ? /Cain has it/ : /Waiting on Cain|works out/).test(s)) odd.push([page, k, "said two ways", s]);
       if (k === "asks") for (const s of said) if (/(decide|choose) by|Your answer/i.test(s)) odd.push([page, k, "his to decide, before Cain has asked", s]);
     }
   }
+  if (how === "open" && !of("Plan", "next").some((s) => s.includes("Waiting on Cain"))) odd.push(["Plan", "next", "doesn't say whose", of("Plan", "next")]);
   expect(odd).toEqual([]);
   // How many need him: one number, in one place on each page that says it, and Cain's corner shows or counts every one of them.
   const need = (["Today", "Load", "Needs you", "Cain"] as const).map((p) => number(pages[p].seen.map((s) => /^(\w+) things? needs? you$/.exec(s)?.[1]).find(Boolean)));

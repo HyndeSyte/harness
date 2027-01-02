@@ -65,6 +65,15 @@ test("locked, its one day is the one that binds, and nothing tells a choice, its
   expect(cains.slice(2)).toEqual(["By Friday", "By Friday", "Cain has it", "Cain has it"]);
   for (const over of [{ who: "me", told: true, ...safe("2027-01-06") }, { who: "cain", mine: undefined, next: STEP_NEXT }]) expect(page({ by: "2027-01-08", ...over })).toEqual(cains);
 });
+test("that a next step isn't written yet is said where the lock is open alone, and shut nothing tells it: not of the home, money or Health", () => {
+  const made = { who: "cain", mine: undefined, choice: undefined, told: undefined, steps: undefined, end: undefined, back: undefined, when: "week" };
+  for (const a of ["home", "money", "health"] as const) for (const next of [STEP_NEXT, `Cain works out what comes after: ${both}`]) {
+    const t = (over: object) => hidden(like<One>({ ...thing(made), a, ...over }), "shut", "2027-01-05");
+    expect(JSON.stringify(t({ next }))).toBe(JSON.stringify(t({ next: both })));
+    const open = hidden(like<One>({ ...thing(made), a, next }), "open", "2027-01-05");
+    expect([moveLine(open, "2027-01-05"), turnLine(open, "2027-01-05"), "next" in open]).toEqual(["Waiting on Cain", "Waiting on Cain", false]);
+  }
+});
 test("once he said none of them fits, a short one asks nothing more of him, near as its day is", () => {
   const near = { who: "me", when: "now", by: "2027-01-05", guess: undefined, back: undefined, end: undefined, choice: { ...CHOICE, safe: "2027-01-05" } };
   const asked = (over: object) => needs({ things: [hidden(like<One>({ ...thing(near), ...over }))], today: "2027-01-05" }).length;

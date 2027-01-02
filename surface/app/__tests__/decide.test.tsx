@@ -26,10 +26,10 @@ import { ToastProvider } from "../src/toast";
 const today = "2027-01-05";
 const life = makeLife(mockNow);
 const of = (t: string): One => life.things.find((x) => x.t === t)!;
-const show = (t: One) => {
+const page = (t: One) => {
   mockK = t.k;
   mockLife = { ...life, things: life.things.map((x) => (x.k === t.k ? t : x)) };
-  render(
+  return (
     <SafeAreaProvider>
       <ToastProvider>
         <SheetProvider>
@@ -38,8 +38,13 @@ const show = (t: One) => {
           </ActsContext.Provider>
         </SheetProvider>
       </ToastProvider>
-    </SafeAreaProvider>,
+    </SafeAreaProvider>
   );
+};
+let again: (t: One) => void;
+const show = (t: One) => {
+  const { rerender } = render(page(t));
+  again = (now) => rerender(page(now));
 };
 beforeEach(() => void (acts = ACTS_OFF));
 afterEach(() => (cleanup(), act(shut)));
@@ -150,6 +155,29 @@ test("once he picked, the page leads with that and that it is with Cain, said on
   // Its name is the title, so the line under it has only the part it is in.
   expect(screen.getByTestId("decide").textContent!.match(/Winter hay/g)).toHaveLength(1);
   expect(yellow()).toEqual([]);
+});
+test("where Cain has still to write what comes next, the head says it the way the thing's own page does", () => {
+  const { choice: _, ...plain } = of("Winter hay"), t: One = { ...plain, who: "cain", next: "Cain works out what comes after: Ring the hay man" };
+  expect(decideHead(t, today).sub).toBe("Waiting on Cain. There is no question open here.");
+});
+test("a finger down on one option as a new list comes never comes up on another, nor on none of a choice that changed", () => {
+  const tap = jest.fn(async () => "kept" as const), two = [{ t: "Plan", cost: "$40" }, { t: "Plan", cost: "$90" }];
+  acts = { ...ACTS_OFF, on: true, held: () => false, tap };
+  const w = of("Winter hay"), made = (opts: typeof two): One => ({ ...w, choice: { q: w.choice!.q, opts } });
+  const press = (id: string, was: One, now: One) => {
+    show(was);
+    const down = screen.getByTestId(id);
+    fireEvent.mouseDown(down);
+    again(now);
+    // A browser gives the click to what the finger went down on, and only while that is still there.
+    const up = screen.getByTestId(id);
+    act(() => { fireEvent.mouseUp(up); if (up === down) fireEvent.click(up); });
+    cleanup();
+    return tap.mock.calls.splice(0).length;
+  };
+  const was = made(two), swapped = made([two[1]!, two[0]!]);
+  expect([press("pick-0", was, made([...two])), press("pick-none", was, made([...two]))]).toEqual([1, 1]);
+  expect([press("pick-0", was, swapped), press("pick-1", was, swapped), press("pick-none", was, swapped)]).toEqual([0, 0, 0]);
 });
 test("the colour for pressing is on what is his alone", () => {
   acts = { ...ACTS_OFF, on: true, held: () => false };
