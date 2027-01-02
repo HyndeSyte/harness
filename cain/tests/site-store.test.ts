@@ -27,13 +27,15 @@ const block = (path: string) => { rmSync(path, { force: true }); mkdirSync(path)
 
 test("a damaged file is set aside whole, said once, and begun again", () => {
   const t = rig(), read = { "site.json": () => t.store.site(), "site-state.json": () => t.store.state(), "devices.json": () => t.store.devices() };
-  for (const n of NAMES) for (const bad of ['{"v":1,"seq":4,"answ', '{"other":true}', "", "null"]) {
+  // Each damaged one keeps its own copy: a second never goes over the first.
+  for (const n of NAMES) for (const [i, bad] of ['{"v":1,"seq":4,"answ', '{"other":true}', "", "null"].entries()) {
     writeFileSync(t.at(n), bad);
     t.h.logs.length = 0;
     read[n](); read[n]();
-    expect([n, readFileSync(t.at(`${n}.bad`), "utf8"), existsSync(t.at(n)), t.h.logs.length]).toEqual([n, bad, false, 1]);
+    expect([n, readFileSync(t.at(`${n}.bad${i ? i + 1 : ""}`), "utf8"), existsSync(t.at(n)), t.h.logs.length]).toEqual([n, bad, false, 1]);
   }
-  expect([t.store.site().seq, t.store.state().cursor, t.store.devices()]).toEqual([0, 0, []]);
+  expect([t.store.site().seq, t.store.state().cursor, t.store.devices(), t.store.devicesLost()]).toEqual([0, 0, [], true]);
+  for (const n of NAMES) expect(readFileSync(t.at(`${n}.bad`), "utf8")).toBe('{"v":1,"seq":4,"answ');
 });
 
 test("a file that isn't there is only empty, and one that can't be read throws; the key is never made again over it", () => {
@@ -91,5 +93,6 @@ test("a file is whole on disk, name and all: its folder is synced once it has it
   const t = rig(), at = t.at("x"), seen: unknown[] = [];
   writeSecret(at, "one", (dir) => { seen.push(dir, readFileSync(at, "utf8"), existsSync(`${at}.tmp`)); });
   expect(seen).toEqual([t.dir, "one", false]);
-  expect(() => writeSecret(at, "two", () => { throw new Error("EIO"); })).toThrow("EIO");   // not known to be kept: what needs it is tried again
+  writeSecret(at, "two", () => { throw new Error("EIO"); });   // it has its name, so it is never said as not saved
+  expect(readFileSync(at, "utf8")).toBe("two");
 });

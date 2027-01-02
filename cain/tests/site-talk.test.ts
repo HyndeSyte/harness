@@ -77,7 +77,7 @@ async function setup() {
     tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: (l) => { logs.push(l); },
     talkIn, folder: (d) => { folders.push(d); mkdirSync(d, { recursive: true }); },
     alarm: (cause) => { alarms.raised.push(cause); alarms.at.push(existsSync(store.talk.path) ? readFileSync(store.talk.path, "utf8") : ""); },
-    clearAlarm: () => { alarms.cleared++; },
+    clearAlarm: (kind) => { if (!kind) alarms.cleared++; },
     relay: (text) => { relays.push(text); },
   });
   hold.site = site;
@@ -749,7 +749,7 @@ describe("review round 1: no stale authorization", () => {
   function whilePending(t: Awaited<ReturnType<typeof setup>>, change: () => void) {
     const real = t.store.devices.bind(t.store);
     let first = true;
-    t.store.devices = () => { const out = real(); if (first) { first = false; queueMicrotask(change); } return out; };
+    t.store.devices = () => { const out = real(); if (first && new Error().stack!.includes("settleTalk")) { first = false; queueMicrotask(change); } return out; };
   }
 
   test("a device removed while its message's checks are pending: no delivery", async () => {
@@ -1023,7 +1023,7 @@ describe("review round 2: lapse decided on the device as it is now", () => {
   function whilePending(t: Awaited<ReturnType<typeof setup>>, change: () => void) {
     const real = t.store.devices.bind(t.store);
     let first = true;
-    t.store.devices = () => { const out = real(); if (first) { first = false; queueMicrotask(change); } return out; };
+    t.store.devices = () => { const out = real(); if (first && new Error().stack!.includes("settleTalk")) { first = false; queueMicrotask(change); } return out; };
   }
 
   test("a lapsed device used again while its message's signature check is pending: not removed, and the message goes", async () => {

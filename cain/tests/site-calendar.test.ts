@@ -361,7 +361,7 @@ test("a device past what a parcel can hold is refused on its card, in plain word
   const s = await setup();
   for (let i = 0; i < DEVICES_MAX; i++) await s.add(i.toString(16).padStart(16, "0"));
   s.store.saveState({ ...s.store.state(), enroll: { id: A, label: "Safari a", device_key: "k", passkey: { id: "c", key: "k" }, nonce: "0".repeat(32), msg: "1", expires: s.t.now + 60_000, code: "123456" } });
-  expect(s.site.enrollAnswer(A, true)).toEqual({ ok: false, why: "10 devices are already added" });
+  expect(s.site.enrollAnswer(A, true, "0".repeat(32), "1")).toEqual({ ok: false, why: "10 devices are already added" });
   s.take(days()); await idle(s.calendar);
   expect([Object.keys(s.w.held!.keys).length, s.store.devices().some((x) => x.id === A), s.alarms.raised]).toEqual([DEVICES_MAX, false, []]);
 });

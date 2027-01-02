@@ -359,7 +359,7 @@ const link = new Link({
       return { status: r.status, body: await r.json().catch(() => null) };
     } catch { return null; }
   },
-  siteEnroll: (id, yes) => site ? site.enrollAnswer(id, yes) : { ok: false, why: "home can't keep devices right now" },
+  siteEnroll: (...a) => site ? site.enrollAnswer(...a) : { ok: false, why: "home can't keep devices right now" },
   siteForget: (id) => site ? site.forgetAnswer(id) : { ok: false, why: "home can't change its devices right now" },
   // Review round 2: a site answer pressed earlier, settled by the specialist's own word on it (site.ts settled).
   siteSettled: (x) => site?.settled(x),
@@ -440,8 +440,8 @@ const siteHouse = startHouse(() => new SiteHouse({ host: SITE_HOST, now: Date.no
   () => raiseAlarm(HOUSE_BROKEN, capLog, "site-house"), () => link.relayLine(houseLine(HOUSE_BROKEN)));
 const site: SiteAnswers = new SiteAnswers({ link, handTap, load, store: siteStore, calendar: siteCalendar, life: siteLife, house: siteHouse, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
-  alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
-  clearAlarm: () => clearAlarm(capLog, "siteanswers") });
+  alarm: (cause, kind) => raiseAlarm(cause, capLog, kind ?? "site-answers"),
+  clearAlarm: (kind) => clearAlarm(capLog, (kind ?? "site-answers").replace("-", "")) });
 siteWrite = () => site.soon();
 site.start();
 siteLife.look();

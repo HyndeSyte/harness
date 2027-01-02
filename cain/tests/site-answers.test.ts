@@ -12,7 +12,7 @@ import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { DEVICES_MAX } from "../rootfs/opt/cain/surface/shared/v6";
 import { deviceTag, ENROLL_PREFIX, FORGET_LIFE_MS, FORGET_PREFIX, KEEP_PREFIX, SITE_PENDING_MS, SITE_SHIP_LINE, STOP } from "../rootfs/opt/cain/link/core";
 import { linkRoutes } from "../rootfs/opt/cain/link/http";
-import { CODE_KEEP_MS, offersOf, revOf, SITE_ID_MAX, SITE_ID_MIN, SiteAnswers, siteIdOf, SiteStore } from "../rootfs/opt/cain/link/site";
+import { CODE_KEEP_MS, offersOf, revOf, SITE_ID_MAX, SITE_ID_MIN, SITE_WHYS, SiteAnswers, siteIdOf, SiteStore } from "../rootfs/opt/cain/link/site";
 import { DM, MIN, PR, rig, SHA1 } from "./link-rig";
 
 const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
@@ -88,7 +88,7 @@ function worker() {
 
 async function setup(o: { extra?: Record<string, unknown>; facts?: boolean; noTokens?: boolean } = {}) {
   const hold: { site: SiteAnswers | null } = { site: null };
-  const r = rig({ extra: { siteEnroll: (id: string, yes: boolean) => hold.site!.enrollAnswer(id, yes),
+  const r = rig({ extra: { siteEnroll: (...a: [string, boolean, string | undefined, string]) => hold.site!.enrollAnswer(...a),
     siteForget: (id: string) => hold.site!.forgetAnswer(id),
     siteSettled: (x: any) => hold.site!.settled(x), siteRetryMs: 1, ...(o.extra ?? {}) } });
   const dir = mkdtempSync(join(tmpdir(), "cain-site-"));
@@ -100,7 +100,7 @@ async function setup(o: { extra?: Record<string, unknown>; facts?: boolean; noTo
     link: { siteTap: (a) => r.link.siteTap(a), siteNote: (c, t) => r.link.siteNote(c, t), enrollCard: (e) => r.link.enrollCard(e) },
     load: () => r.state(), store, now: () => r.t.now, fetch: q.fetch as any,
     tokens: () => (o.noTokens ? null : { id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: (l) => { logs.push(l); },
-    alarm: (cause) => { alarms.raised.push(cause); }, clearAlarm: () => { alarms.cleared++; },
+    alarm: (cause) => { alarms.raised.push(cause); }, clearAlarm: (kind) => { if (!kind) alarms.cleared++; },
   });
   hold.site = site;
   const pin = (d: Dev, over: Record<string, unknown> = {}) => {
@@ -507,7 +507,7 @@ describe("Cain 0.28.0: adding a device", () => {
     const second = await enroll(other, t.r.t.now);
     t.q.push(second.body);
     await t.site.tick();
-    expect(t.answers()[0]).toEqual({ nonce: second.e.nonce, state: "refused", why: "Not applied" });
+    expect(t.answers()[0]).toEqual({ nonce: second.e.nonce, state: "refused", why: SITE_WHYS.waiting });
     // No.
     await t.r.tap(snap(card), t.r.ids(card.id)[1]);
     expect(t.store.devices()).toEqual([]);
