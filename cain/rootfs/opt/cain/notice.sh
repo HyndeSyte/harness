@@ -385,7 +385,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     site-quiet) T="Your home's readings have stopped coming"
       M="Your site has had none ${2:-for over an hour}. Only the readings stop: the rest of your site goes on, and the earlier ones stay on it. You hear when they are back." ;;
     reminder-missed) T="A calendar reminder may not have reached you"
-      M="Look at your calendar${2:+ $2}. An alert that named no event may have been this one. If none came, open Cain on your phone and see at the end of Home that alerts are on. Until they are, others may not come either." ;;
+      M="Look at your calendar${2:+ $2}. An alert that named no event may have been this one. If none came, open your site on your phone and see at the end of Home that alerts are on. Until they are, others may not come either." ;;
     reminders-stuck) T="Some of your calendar reminders may not come"
       M="Look at your calendar${2:+ $2}. Until you hear that they work again, others may not come either." ;;
     site-answers) T="Answers from your site are waiting"

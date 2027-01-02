@@ -693,7 +693,7 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
 
 const stuck = (where = "") => `push|**Some of your calendar reminders may not come** Look at your calendar${where}. Until you hear that they work again, others may not come either.`, STUCK = stuck();
 const WORKS = "quiet|Your calendar reminders work again.", CHANGED = "quiet|The last alert about your calendar reminders no longer applies.";
-const missed = (where = "") => `push|**A calendar reminder may not have reached you** Look at your calendar${where}. An alert that named no event may have been this one. If none came, open Cain on your phone and see at the end of Home that alerts are on. Until they are, others may not come either.`;
+const missed = (where = "") => `push|**A calendar reminder may not have reached you** Look at your calendar${where}. An alert that named no event may have been this one. If none came, open your site on your phone and see at the end of Home that alerts are on. Until they are, others may not come either.`;
 // link/reminders.ts says these again and again while they stand.
 test("reminders that may not come: said once, at night too, tried again when missed, and its end said once", () => {
   const w = world({ bot: "none" }); w.env.NOTICE_HOUR = "23";
