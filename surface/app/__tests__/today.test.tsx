@@ -400,7 +400,8 @@ describe.each([375, 1280])("what is ahead, at %i wide", (width) => {
   test("the next five by day, his own and the family's, each opening as on Calendar; work isn't in it", () => {
     const six = [ev("b", at(8, 0, 6), at(9, 0, 6)), ev("f", at(17, 0, 6), at(18, 0, 6), { c: "family" }), ...[9, 10, 11, 12].map((d) => ev(`n${d}`, at(8, 0, d), at(9, 0, d)))];
     show(daysOf([...withDrive, ...six], { work: [[at(9, 0, 7), at(17, 0, 7)]] }));
-    expect(text("ahead")).toBe("Coming upTomorrowThing b8:00 AM to 9:00Thing f5:00 PM to 6:00SaturdayThing n98:00 AM to 9:00SundayThing n108:00 AM to 9:00MondayThing n118:00 AM to 9:00Calendar");
+    expect(text("ahead")).toContain("Thing b8:00\u00a0AM to\u00a09:00"); // on a narrow page a time breaks before "to" and nowhere else
+    expect(text("ahead")!.replace(/\u00a0/g, " ")).toBe("Coming upTomorrowThing b8:00 AM to 9:00Thing f5:00 PM to 6:00SaturdayThing n98:00 AM to 9:00SundayThing n108:00 AM to 9:00MondayThing n118:00 AM to 9:00Calendar");
     expect(before("needs", "ahead")).toBe(true);
     fireEvent.click(screen.getByTestId("ahead-b"));
     expect(text("event-when")).toMatch(/8:00 AM/);

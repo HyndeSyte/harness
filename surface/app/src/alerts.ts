@@ -77,7 +77,7 @@ export async function look(): Promise<Look> {
 }
 
 // What this device has already told him at the top of Home, so each stop is news once, though the Alerts line at the
-// end of Home goes on saying it.
+// end of Cain's page goes on saying it.
 const SAID = "cain-alerts-said";
 export async function news({ state, elsewhere }: Look): Promise<{ here: boolean; elsewhere: string[] }> {
   if (!elsewhere) return { here: false, elsewhere: [] };

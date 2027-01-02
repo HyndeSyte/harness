@@ -129,10 +129,15 @@ export function useActsLive(args: ActArgs): Acts {
   const trouble = useSyncExternalStore(keep?.hear ?? nothing, () => keep?.trouble() ?? FINE, () => FINE);
   const [now, setNow] = useState(() => Date.now());
   const clock = useNow(); // each minute, and when the page is looked at again
-  // How the last press on each thing ended. By its number, an older one changes nothing a newer one said. No kind: it went well.
-  const [ends, setEnds] = useState<Record<string, { n: number; of: ActKeep | null; id?: string; at: number; kind: Fail["kind"] | null }>>({});
+  // How the last press on each thing ended. By its number, an older one changes nothing a newer one said,
+  // but what wasn't saved is said in place of a newer one that was only not taken, unless one between them went well (`ok`). No kind: it went well.
+  const [ends, setEnds] = useState<Record<string, { n: number; of: ActKeep | null; id?: string; at: number; kind: Fail["kind"] | null; ok: number }>>({});
   const press = useRef(0);
-  const note = useCallback((n: number, k: string, kind: Fail["kind"] | null, id?: string) => setEnds((was) => (was[k]?.n > n ? was : { ...was, [k]: { n, of: keep, id, at: Date.now(), kind } })), [keep]);
+  const note = useCallback((n: number, k: string, kind: Fail["kind"] | null, id?: string) => setEnds((was) => {
+    const had = was[k], ok = Math.max(had?.ok ?? 0, kind ? 0 : n), end = { n, of: keep, id, at: Date.now(), kind, ok };
+    if (!had || had.n <= n) return { ...was, [k]: end };
+    return had.kind !== "missed" ? was : { ...was, [k]: kind && kind !== "missed" && n > ok ? end : { ...had, ok } };
+  }), [keep]);
   // One of taking a tap back is said only while that tap still waits, or still stands. What wasn't kept: as long as a refusal.
   // One that wasn't taken: a minute.
   const fail = useMemo(() => {

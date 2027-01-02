@@ -6,10 +6,10 @@ import { createElement, useContext, useRef, useState, type ComponentProps, type 
 import { Platform, StyleSheet, View, type HostInstance, type StyleProp, type ViewStyle } from "react-native";
 import { ACT_WHY, type ActOn } from "../../../shared/act";
 import { canUndo, isUnseen, type Kept, undone, UNSEEN_MAX } from "../act-keep";
-import { afterPick, ALL_DONE, can, dayNo, DID, FAILED, hasStep, isFresh, later, named, noLater, NO_UNDO, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
+import { afterPick, ALL_DONE, can, dayNo, DID, FAILED, hasStep, isFresh, later, named, noLater, NO_UNDO, OFFER, type Offer, offered, rowOffer, soon, tapLine, underLine, wentLine } from "../act-say";
 import { type Acts, type Fail, useActs, useSeen } from "../acts";
 import { plusDays } from "../calendar";
-import { CAIN_HAS, holder, moveLine, onDay, type One, stepTurn, turnOf } from "../life";
+import { holder, onDay, type One, stepTurn, turnOf } from "../life";
 import { useThings } from "../life-now";
 import { isLocked, useLock, type State } from "../lock";
 import { useLook } from "../look";
@@ -110,11 +110,7 @@ export function ThingActs({ t, today, choose = false, led, under, around = (all,
     void acts.tap(on, t.k);
   };
   const held = !acts.on || acts.held(t.k);
-  // Where the thing itself says here that Cain has it, a pick's line doesn't say it again.
-  const said = (r: Kept) => {
-    const line = tapLine(r, acts.all, acts.now, today, t, open), end = ` ${CAIN_HAS}.`;
-    return moveLine(t, today) === CAIN_HAS && line.endsWith(end) ? line.slice(0, -end.length) : line;
-  };
+  const said = (r: Kept) => underLine(tapLine(r, acts.all, acts.now, today, t, open), t, today);
   const name = t.t;
   const first = holder(t) === "me" ? "go" : "soft";
   // Two that read the same are told apart by their place in the row of them.
@@ -260,7 +256,7 @@ export function ActRow({ t, today, last, gone = false, children }: { t: One; tod
   return (
     <View style={under ? [styles.row, { borderColor: look.line, borderBottomWidth: last ? 0 : 1 }] : null} testID={under ? `acted-${t.k}` : undefined}>
       <View style={under ? { flexGrow: 1, flexShrink: 1, flexBasis: WORDS * scale } : null}>{children(last || under, fits === "step")}</View>
-      <View ref={spot} tabIndex={-1} style={under ? styles.side : null}>
+      <View ref={spot} tabIndex={-1} style={under ? [styles.side, gone ? styles.both : null] : null}>
         {waiting ? (
           <Say as="quiet" color={look.mute} style={{ flexShrink: 1 }} testID={`act-${t.k}-line`}>
             {tapLine(waiting, acts.all, acts.now, today, t)}
@@ -303,6 +299,9 @@ export function TapBar() {
   const lines = [...fails.filter((f) => f !== own).map(said), says].filter((s) => s || !fails.length), end = lines.length - 1;
   const back = line ?? (own && own.kind !== "tap" && (own.kind !== "missed" || last?.state === "waiting") ? last : null);
   const more = acts.all.filter((r) => r !== line && isUnseen(r, acts.now) && (lock === "open" || !acts.shut(r.thing) || acts.went(r))).length + failed.length - fails.length, count = `${more}${more < UNSEEN_MAX - 1 ? "" : "+"} more to see`;
+  const undo = back && !acts.short(back) ? undoOf(acts, back, name, "tap-bar-undo") : null, shut = !!back && acts.short(back) && acts.on && canUndo(back, acts.all, acts.now);
+  // The way to the list takes room from the words, so it stands here only where the list says more than they do: others he hasn't seen, or, with no Undo here, why not, or the way to open it.
+  const way = more || (!undo && (line ? dark || (shut && here) || line.state === "refused" : fails.some((f) => f.kind !== "tap")));
   return (
     <View style={lines[0] ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }, fails.length > 2 ? styles.many : null] : null} testID={lines[0] ? "tap-bar" : undefined}>
       {lines.map((s, i) => (
@@ -310,8 +309,9 @@ export function TapBar() {
           {s}
         </Told>
       ))}
-      {!back ? null : !acts.short(back) ? undoOf(acts, back, name, "tap-bar-undo") : !here && acts.on && canUndo(back, acts.all, acts.now) ? <Say as="quiet" testID="tap-bar-no-undo">{NO_UNDO}</Say> : null}
-      {line || fails.some((f) => more || f.kind !== "tap") ? <Button name={more ? count : "Last taps"} label={`Your last taps${more ? `, ${count}` : ""}`} onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
+      {undo}
+      {shut && !here ? <Say as="quiet" testID="tap-bar-no-undo">{NO_UNDO}</Say> : null}
+      {lines[0] && way ? <Button name={more ? count : "Last taps"} label={`Your last taps${more ? `, ${count}` : ""}`} onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
     </View>
   );
 }
@@ -341,5 +341,6 @@ const styles = StyleSheet.create({
   other: { marginTop: 14 },
   row: { flexDirection: "row", flexWrap: "wrap", columnGap: 10, minHeight: 56 },
   side: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, alignSelf: "center", maxWidth: "100%", paddingVertical: 5 },
+  both: { paddingVertical: 10 }, // two buttons go under the words on a phone: as far from them as from the line
   bar: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, paddingHorizontal: 18, paddingVertical: 8, borderTopWidth: 1 },
 });

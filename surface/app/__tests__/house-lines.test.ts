@@ -34,8 +34,8 @@ test("a silent reading is named with since when and shows no number", () => {
 
 test("a unit says what it is doing and what it is set to", () => {
   const at = (state: HouseRead["state"], val: number | null) => unitLine(house, { ...read("r3"), state, val }, now);
-  expect([at("heating", 70), at("idle", 66), at("off", 60), at("heat", null), at("auto", 68), at(undefined, 68)]).toEqual([
-    "Heating to 70\u00b0", "Resting, set at 66\u00b0", "Off", "Set to heat", "Set to run by itself, set at 68\u00b0", "On, doing something this page has no word for, set at 68\u00b0",
+  expect([at("heating", 70), at("idle", 66), at("off", 60), at("heat", null), at("heat", 71), at("auto", 68), at(undefined, 68)]).toEqual([
+    "Heating to 70\u00b0", "Resting, set at 66\u00b0", "Off", "Set to heat", "Set to heat at 71\u00b0", "Set to run by itself, set at 68\u00b0", "On, doing something this page has no word for, set at 68\u00b0",
   ]);
 });
 

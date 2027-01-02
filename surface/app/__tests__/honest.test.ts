@@ -89,7 +89,7 @@ test("a choice's page says whose the day to choose by is, before it and after, a
   expect([said(to, {}), said(was, {})]).toEqual([[null, "Decide by Friday", "Decide by Friday"], [null, "Your answer was due Monday", "Your answer was due Monday"]]);
   expect([said(to, { who: "cain" }), said(was, { who: "cain" })]).toEqual([[cains, "Cain is to ask you by Friday", "Cain is to ask you by Friday"], [cains, "Cain was to ask you by Monday", "Cain was to ask you by Monday"]]);
   expect([said(to, sam), said(was, sam)]).toEqual([[sams, "Decide by Friday", "Decide by Friday"], [sams, "An answer from Sam was due Monday", "An answer from Sam was due Monday"]]);
-  for (const day of [to, was]) expect(said(day, { told: true }).slice(1)).toEqual([null, null]);
+  for (const day of [to, was]) for (const who of [{}, { who: "cain" } as const, sam]) expect(said(day, { ...who, told: true })).toEqual([null, null, null]);
 });
 test("a danger is read out beside the question of a choice too", () => {
   expect(needs({ things: [of({ choice, danger: true })], today })[0].aloud).toBe("Which gate?, Someone could get hurt");

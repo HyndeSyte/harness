@@ -3,7 +3,7 @@
 import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHOLE, ACT_WHY, actSet, type ActOn, unwritten } from "../../shared/act";
 import { atCap, isUnseen, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
 import { plusDays } from "./calendar";
-import { backLine, holder, isAside, isHis, onDay, type Cut, type One } from "./life";
+import { backLine, CAIN_HAS, holder, isAside, isHis, moveLine, ON_CAIN, onDay, type Cut, type One } from "./life";
 import { hidden, isBlind } from "./sums";
 import type { Thing } from "../../shared/life";
 
@@ -76,11 +76,12 @@ export function picked(t: One, all: readonly Kept[], open = false): { by: Kept; 
 }
 
 /** Where a thing is now, asked of the thing itself: what he tapped is older than it. Nothing of one that isn't whole here. */
+const HAS = `${CAIN_HAS}.`, NEXT = "Cain works out what comes next.", TOLD = "Cain has been told.";
 function nowLine(t: One | undefined, today: string): string {
   if (!t || t.end || isBlind(t)) return "";
   const back = backLine(t, today), who = holder(t);
   if (back) return t.back ? `It is set aside and comes back ${onDay(t.back, today)}.` : "It is set aside, with no day to come back.";
-  return who === "me" ? "It is yours to do now." : who === "cain" ? "Cain has it." : `It waits on ${t.whom ?? "someone else"}.`;
+  return who === "me" ? "It is yours to do now." : who === "cain" ? (unwritten(t.next) ? "It waits on Cain." : HAS) : `It waits on ${t.whom ?? "someone else"}.`;
 }
 /** The day he named with a pick of his, and where the thing is now. */
 export const afterPick = (r: Kept, today: string, t?: One): string =>
@@ -95,12 +96,13 @@ export const NOT_UNDONE = "This device couldn't save the undo, so nothing change
 // Home can't say which it was: so what he can do.
 const NOT_ALL = "It changed, or you didn't have all of it here. Look again, or tell Cain.";
 export const NOT_TAKEN = "Not taken. See how it stands now.";
-export const NO_UNDO = "It can't be undone here until it's back in the list.";
+// Its thing isn't whole while the lock is shut, and that alone is in the way.
+export const NO_UNDO = "Open the lock to undo it.";
 export const FAILED = { missed: NOT_TAKEN, tap: NOT_KEPT, back: NOT_BACK, undo: NOT_UNDONE };
 // A kept tap holds its thing as it came. Where its own page isn't, it is named only as far as its mark lets it be, open or
 // shut (cut), as on any page that stays short.
 export const named = (r: Kept, cut?: Cut): string => hidden(r.thing, cut).t;
-const WENT = "Your tap went in.";
+const WENT = "Your tap went in.", GAVE = "You gave it to Cain.";
 /** Where a tap stands, in words. Nothing is said to be done until home has said so. `t`: the thing as it is now, as
  *  far as this page may show it: what he picked is named only where that still says it. `open`: this is its own page with the
  *  lock open, so it is named anyway. `gone`: the lock is shut and the thing isn't on the list, so whether it is held back isn't known.
@@ -128,13 +130,13 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
   switch (on.act) {
     case "step":
       // Said until Cain has written what comes next, or the thing is over or another's.
-      return !t || (!t.end && holder(t) === "cain" && (isBlind(t) || unwritten(t.next))) ? "You did that. Cain works out what comes next." : `You did that. ${at}`.trim();
+      return !t || (!t.end && holder(t) === "cain" && (isBlind(t) || unwritten(t.next))) ? `You did that. ${NEXT}` : `You did that. ${at}`.trim();
     case "done":
       return `${(open ? r.thing : hidden(r.thing)).steps ? ALL_DONE : "Done"}. ${at}`.trim();
     case "gone":
       return `Let go. ${at}`.trim(); // one that is over is nowhere else, so this is only said of one that came back
     case "take":
-      return at === "Cain has it." ? at : `You gave it to Cain. ${at}`.trim();
+      return at === HAS ? at : `${GAVE} ${at}`.trim();
     case "back":
       return t && isHis(t, today) ? "Back on your list." : `Brought back. ${t && isAside(t, today) ? "" : at}`.trim();
     case "later":
@@ -145,7 +147,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     case "pick": {
       // That it was a pick is a word of what isn't shown here.
       if (!open && (!t || isBlind(t))) return WENT;
-      if (on.pick === "none") return "You said none of these. Cain has been told.";
+      if (on.pick === "none") return `You said none of these. ${TOLD}`;
       const was = r.thing.choice?.opts[Number(on.pick)]?.t;
       const o = open || (was && (t?.next === was || t?.choice?.opts.some((x) => x.t === was))) ? was : undefined;
       return `${o ? `You picked: ${stop(o)}` : "You picked one."} ${afterPick(r, today, t)}`.trim();
@@ -155,6 +157,13 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
 /** The same where its thing is held back since that tap and the lock is shut: how the tap stands, and nothing of it is named. */
 export const wentLine = (r: Kept, all: readonly Kept[], now: number, today: string): string =>
   `${tapLine(r, all, now, today, undefined, false, true)}${r.state === "waiting" ? "" : " Open the lock to see it."}`;
+/** The same line under the thing itself, which says whose move it is now: so here it is only what his tap did. */
+export function underLine(line: string, t: One, today: string): string {
+  const move = moveLine(t, today);
+  if (move === CAIN_HAS && line === HAS) return GAVE;
+  const end = t.told ? TOLD : move === CAIN_HAS ? HAS : move === ON_CAIN ? NEXT : null;
+  return end && line.endsWith(` ${end}`) ? line.slice(0, -end.length - 1) : line;
+}
 // How long a tap's line stays in sight: while it waits, two minutes once it went through. When it didn't, until he
 // has seen it (ActKeep.drew), and ten minutes from then.
 export const isFresh = (r: Kept, now: number): boolean => r.state === "waiting" || (r.state === "refused" ? isUnseen(r, now) || now - r.shown! < 10 * MIN : now - (r.heard ?? r.at) < 2 * MIN);

@@ -80,7 +80,7 @@ export function AsksPage({ first, beside, testID }: { first?: number; beside?: (
   const his = (
     <View testID="his">
       {things && unchecked && condition !== "loading" ? (
-        <Say as="quiet" color={look.mute} testID="unchecked">
+        <Say as="quiet" color={look.mute} style={{ marginTop: 14 }} testID="unchecked">
           {unchecked}
         </Say>
       ) : null}

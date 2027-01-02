@@ -9,7 +9,7 @@
 // for the questions on them (src/asks.ts), and what is opened or said of an item (told).
 import { useSyncExternalStore } from "react";
 import { fromBase64url, RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
-import { HELD, SHORT, type One } from "./life";
+import { HELD, holder as whoHas, sameStep, SHORT, type One } from "./life";
 import { NO_NAME } from "./sums";
 
 export const isLocked = (area: string | null | undefined) => area === "health";
@@ -77,8 +77,9 @@ export const noSum = <T extends string | null | undefined>(s: T, bare: string, c
 export const sumless = (t: One): One => {
   const less = (s: string) => noSum(s, SHORT);
   const name = noSum(t.t, NO_NAME[t.a]);
+  const settled = { who: whoHas(t), same: sameStep(t) }; // two texts with an amount in them read the same after this
   if (t.mine) t = { ...t, mine: less(t.mine) };
-  return { ...t, t: name, choice: t.choice && { ...t.choice, q: priced(t.choice.q) ? name : t.choice.q }, next: t.next && less(t.next), whom: priced(t.whom) ? undefined : t.whom, steps: t.steps?.map((s) => ({ ...s, t: less(s.t) })) };
+  return { ...t, settled, t: name, choice: t.choice && { ...t.choice, q: priced(t.choice.q) ? name : t.choice.q }, next: t.next && less(t.next), whom: priced(t.whom) ? undefined : t.whom, steps: t.steps?.map((s) => ({ ...s, t: less(s.t) })) };
 };
 export function told(i: Words, open: boolean): { title: string; status: string | null; waits: string | null; held: boolean } {
   if (open || !isHeld(i)) return { title: i.title, status: plain(i.status), waits: inWords(i.waits) || null, held: false };
