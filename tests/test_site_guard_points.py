@@ -59,13 +59,13 @@ def test_a_tap_on_his_site_whose_mark_isnt_whole_counts_as_not_allowed(g, how):
             "press in words": {**by, "press": str(by["press"])}, "no device": {k: v for k, v in by.items() if k != "device"},
             "half a device": {**by, "device": by["device"][:8]}, "a device in capitals": {**by, "device": by["device"].upper()},
             "not a device": {**by, "device": "x" * 16}}[how]))
-    assert site_guard.why(L, pid) == site_guard.REMOVED
+    assert site_guard.why(L, pid) == site_guard.UNKNOWN
 
 
 def test_a_tap_on_his_site_with_no_card_taken_for_it_counts_as_not_allowed(g):
     L, pid, _ = tapped(g)
     L.db.execute("UPDATE approvals SET consumed_update_id=NULL WHERE proposal_id=?", (pid,))
-    assert site_guard.why(L, pid) == site_guard.REMOVED
+    assert site_guard.why(L, pid) == site_guard.UNKNOWN
 
 
 @pytest.mark.parametrize("mark", [None, "null", "{torn", "{}"])
@@ -96,11 +96,11 @@ def test_a_press_whose_device_cant_be_read_counts_as_not_allowed(g):
     assert site_guard.why(L, p["id"]) == ""
     for bad in (f"{at} null", f"{at} [1]", at, f"{at} {json.dumps({**good, 'device': 'x' * 16})}", f"{at} {{}}"):
         L.set_meta(key, bad)
-        assert site_guard.why(L, p["id"]) == site_guard.REMOVED, bad
+        assert site_guard.why(L, p["id"]) == site_guard.UNKNOWN, bad
     # And what a job keeps instead of a card of its own.
     for bad in ("garbled", "of:", "of:no such change"):
         L.set_meta(f"site_press_job:{p['job_id']}", bad)
-        assert site_guard.why(L, p["id"]) == site_guard.REMOVED, bad
+        assert site_guard.why(L, p["id"]) == site_guard.UNKNOWN, bad
     L.set_meta(f"site_press_job:{p['job_id']}", "")               # his tap in Discord, as before
     assert site_guard.why(L, p["id"]) == ""
 
@@ -477,14 +477,14 @@ def test_both_parts_of_a_change_go_back_once_the_device_is_removed(g):
 
 def test_a_button_whose_tap_is_not_found_counts_as_no_devices_and_is_logged(g, caplog):
     L = g.m.c.ledger
-    assert site_guard.why_button(L, "drive_remove", "nobody tapped this") == site_guard.REMOVED
+    assert site_guard.why_button(L, "drive_remove", "nobody tapped this") == site_guard.UNKNOWN
     assert "no tap is found" in caplog.text
     nonce = choices.mint(L, kind="drive_remove", target="t", chat_id=int(OWNER), ttl_s=60)
     L.db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=5 WHERE nonce=?", (iso(L.now()), nonce))
     assert site_guard.why_button(L, "drive_remove", "t") == ""     # his tap in Discord
     caplog.clear()
     L.db.execute("UPDATE choices SET consumed_update_id=? WHERE nonce=?", (SITE_ID + 9, nonce))
-    assert site_guard.why_button(L, "drive_remove", "t") == site_guard.REMOVED and "is not found" in caplog.text
+    assert site_guard.why_button(L, "drive_remove", "t") == site_guard.UNKNOWN and "is not found" in caplog.text
 
 
 # -- what counts toward a pause -----------------------------------------------------------------
