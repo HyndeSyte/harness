@@ -230,7 +230,7 @@ const TOGGLE_IDS = (id: unknown) => id === STOP || id === RESUME;
 export function siteChoices(s: State, msgId: string, now: number): SiteOffer | null {
   const m = s.messages[msgId];
   if (!m || m.buttons !== true || m.outcome || m.gone || (m.expires != null && m.expires <= now) || m.until - DAY <= now) return null;
-  if (m.sitePending && Math.abs(now - m.sitePending.at) < SITE_PENDING_MS) return null;   // either way: a clock can be set back
+  if (m.sitePending && Math.abs(now - m.sitePending.at) < SITE_PENDING_MS) return null;
     // Up to five, each one line of at most 80 characters, no label twice (the snapshot's own rule for an offer).
   const ok = (labels: string[]) => labels.length > 0 && labels.length <= SITE_CHOICES_MAX && new Set(labels).size === labels.length
     && labels.every((l) => isLine(l, 80));
@@ -2328,7 +2328,7 @@ export class Link {
   // the feed is waiting on now (root's pending file, read by enableFeed). Anything else is a dead tap: nothing written.
   private async feedTap(it: any, msgId: string): Promise<string> {
     const rec = this.d.load().messages[msgId];
-    if (!rec?.feedDry || rec.outcome) return this.deadTap(it, msgId, rec?.why ?? "answered", rec?.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : undefined);
+    if (!rec?.feedDry || rec.outcome) return this.deadTap(it, msgId, rec?.why ?? "answered", rec?.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : EXPIRED_TAP);
     const id = rec.feedDry.id;
     let who = "";
     try { who = await this.who(it); } catch { who = "check failed"; }
@@ -3778,7 +3778,7 @@ export class Link {
     }
     if (!rec) return this.deadTap(it, msgId, "not a card the link knows");
     // A set-up's card that is over goes to its own handler: the list of his devices says how it went.
-    if (rec.outcome && !rec.enroll) return this.deadTap(it, msgId, rec.why ?? rec.outcome, rec.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : undefined);
+    if (rec.outcome && !rec.enroll) return this.deadTap(it, msgId, rec.why ?? rec.outcome, rec.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : EXPIRED_TAP);
     if (!rec.outcome && digest(it.message.content ?? "", it.message.components) !== rec.digest) {
       await this.answer(it, ACK);
       this.log("tap refused: card was changed after it was posted");
@@ -4302,8 +4302,8 @@ export class Link {
   }
 
   // A tap on a card that stopped mattering: the card shows what happened, loses its
-  // buttons in place, and he's told, to him alone, that nothing was done, or that he answered it already.
-  private async deadTap(it: any, msgId: string, why: string, say?: string): Promise<string> {
+  // buttons in place, and he's told, to him alone, that nothing was done.
+  private async deadTap(it: any, msgId: string, why: string, say: string = EXPIRED_TAP): Promise<string> {
     const rec = this.d.load().messages[msgId];
     const line = outcomeLine(rec);
     const content = String(it.message?.content ?? "");
@@ -4318,7 +4318,7 @@ export class Link {
     if (ok) { r.digest = digest(shown, []); r.off = this.d.now(); }
     if (!r.labels) r.labels = labelsOf(it.message?.components);
     this.d.save(s);
-    await this.ephemeral(it, say ?? (r.outcome === "answered" ? ANSWERED_TAP : EXPIRED_TAP));
+    await this.ephemeral(it, say === EXPIRED_TAP && r.outcome === "answered" ? ANSWERED_TAP : say);
     this.log(`tap on a card that stopped mattering (${why}): answered in place`);
     return `dead: ${why}`;
   }
@@ -4789,13 +4789,6 @@ export class Link {
       if (!c || c.label !== a.label) return { state: "refused", why: "that button isn't on the card", open: true };
       if (c.id !== STOP && c.id !== RESUME && this.greyedNow(a.card)) return { state: "refused", why: SITE_RESTART_WHY, open: true };
       if (c.strong && !a.strong) return { state: "refused", why: "that answer needs Face ID or Windows Hello", open: true };
-      const halted = (): SiteVerdict | null => {
-        const st = this.stopped();
-        if (st.at !== null && st.at > at) return { state: "refused", why: "you tapped Stop or Turn back on after you sent it", open: true };
-        return offer.kind === "ship" && c.label === "Ship" && (st.stopped || !this.d.land) ? { state: "refused", why: "nothing can ship right now", open: true } : null;
-      };
-      const no = halted();
-      if (no) return no;
       // The card as Discord has it now: its words, buttons and custom ids.
       let msg: any;
       try { msg = await this.rest("GET", `/channels/${ident.dm}/messages/${a.card}`); }
@@ -4813,8 +4806,9 @@ export class Link {
       if (!cid || cid === STOP || cid === RESUME) return { state: "refused", why: "that button isn't on the card", open: true };
       it.data.custom_id = cid;
       it.message = { ...msg, id: a.card };
-      const late = halted();                       // a Stop while the card was read
-      if (late) return late;
+      const st = this.stopped();                   // last: a Stop can come while the card is read
+      if (st.at !== null && st.at > at) return { state: "refused", why: "you tapped Stop or Turn back on after you sent it", open: true };
+      if (offer.kind === "ship" && c.label === "Ship" && (st.stopped || !this.d.land)) return { state: "refused", why: "nothing can ship right now", open: true };
       const r = await this.tapLocked(it, cid, a.card);
       return this.siteVerdict(r, it.site.said, a.card);
     });
