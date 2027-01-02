@@ -83,9 +83,10 @@
 # cleared by the next upload the site takes, "clear sitecalendar"). While it stands it is said once in each place, whatever
 # its later causes; only a removed device that is still let in is said again over another cause, and at night.
 # "sitehouse" (kind "site-house", link/house.ts) is the same for his home's readings.
-# "remindersoff" (kind "reminders-stuck": one he counts on is at risk, whatever the reason; its cause says where to look;
-# link/reminders.ts): once in each place, at night too, however often it is raised; cleared by "clear remindersoff".
-# "clear remindersset" with on, off or dry at its end ends it only if that isn't on: it says it no longer applies.
+# "remindersoff" (kind "reminders-stuck": one he counts on is at risk; its cause says where to look; link/reminders.ts):
+# once in each place for each such time, at night too; cleared by "clear remindersoff". What no place took has no end. Its
+# ref says where he had an earlier one: a Home Assistant, b his bot.
+# "clear remindersset" with on, off or dry at its end ends only one that isn't of that switch: it says he changed it.
 # "remindermissed" (kind "reminder-missed": no device of his confirmed a reminder; link/shown.ts) keeps no state: once to
 # both, and its caller says when again. The tick knows nothing of it.
 # Within a group a newer
@@ -386,7 +387,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     reminder-missed) T="A calendar reminder may not have reached you"
       M="Look at your calendar${2:+ $2}. An alert that named no event may have been this one. If none came, open Cain on your phone and see at the end of Home that alerts are on. Until they are, others may not come either." ;;
     reminders-stuck) T="Some of your calendar reminders may not come"
-      M="Look at your calendar${2:+ $2}. Until you hear that they work again, others may not come either. Home keeps trying to repair it." ;;
+      M="Look at your calendar${2:+ $2}. Until you hear that they work again, others may not come either." ;;
     site-answers) T="Answers from your site are waiting"
       M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS"
       # link/site.ts's other causes are said as they are.
@@ -718,6 +719,10 @@ finish_clear() {   # a group's cleared alarm: its notification comes down, then 
     owed) ease; return ;;
     unsure) [ $(( $(date +%s) - overat )) -ge "$UNSURE_S" ] || { ease; return; }
       echo "[cain] alarm '$kind': its end, maybe never said by his bot, is let go after a day" ;; esac; fi
+  if [ "$G" = remindersoff ]; then
+    [[ "$ref" != *a* ]] || shown=1
+    if [[ "$ref" = *b* ]]; then discord=1; elif [ "$told" = 0 ] && [ "$shown" != 1 ]; then discord=0; fi
+  fi
   # His bot's end of a reminders' alert: owed until it went. Kept as under way first: found so, it may have been said.
   # What is kept says changed: he may turn the switch before a later try, so that one says only that the alert is over.
   if [ "$G:$discord" = remindersoff:1 ] && [ "$over" != sending ]; then
@@ -733,14 +738,23 @@ finish_clear() {   # a group's cleared alarm: its notification comes down, then 
 }
 # His reminders' alert, settled in one call: what should stand (stuck, with where to look; none; keep: what does) and the switch as it is.
 # One that isn't of the switch ends; while that isn't known, what stands stays. An end he is owed goes first, and nothing
-# follows until his bot and Home Assistant have it (the tick tries too). 0: it is so.
+# follows until his bot and Home Assistant have it (the tick tries too). 0: it is so, and for stuck one of the two took it.
+# 3: this one names no time, and he had one in the last six hours. 5: neither took it.
 reminders() {   # tell reminders stuck|none|keep on|off|dry|unknown [where to look]
   case "$1:$2" in stuck:on|stuck:unknown|none:on|none:off|none:dry|keep:on|keep:off|keep:dry|keep:unknown) ;; *) echo "notice: no reminders '$1' '$2'" >&2; return 2 ;; esac
   if [ "$2" != unknown ]; then clear_groups "remindersset$2" || return 1
   elif load remindersoff && [ "$clear" = 1 ]; then finish_clear || return 1; fi
   case "$1" in none) clear_groups remindersoff; return ;; keep) return 0 ;; esac
-  if load remindersoff; then return 0; fi
-  kind=reminders-stuck; cause="$3"; deliver
+  local heard=""
+  if load remindersoff; then [ "$shown" != 1 ] || heard=a; [ "$told" = 0 ] || heard="${heard}b"; fi
+  if [ -n "$heard" ]; then
+    case "$3" in "$cause") return 0 ;; "for anything"*) [[ "$cause" != "for anything"* ]] || return 0 ;; esac
+    case "$3" in ""|"for anything"*) [ $(( $(date +%s) - (told > sent ? told : sent) )) -ge 21600 ] || return 3 ;; esac
+    [[ "$ref" = *"$heard"* ]] || ref="$ref$heard"
+    told=0; sent=0; fp=""; discord=0; shown=0
+  fi
+  kind=reminders-stuck; cause="$3"; overat="$(date +%s)"; deliver || return 1
+  [ "$told" != 0 ] || [ "$shown" = 1 ] || return 5
 }
 missed() {   # tell reminder-missed [where to look]: 0 once his bot or Home Assistant took it, 5 when neither did
   local took=5
@@ -991,6 +1005,8 @@ tick() {
         discord=1; if [ "$sent" = 0 ]; then sent="$now"; if h="$(hook)"; then fp="$(hash16 "$h")"; fi; fi
         save || rc=1
       fi
+    # Another day its time would be wrong: link/reminders.ts says it again, with the day, until it is taken.
+    elif [ "$g" = remindersoff ] && [ "$overat" != 0 ] && [ "$(date -d "@$overat" +%F)" != "$(date +%F)" ]; then :
     elif ! waits "$kind" "$cause" && ! { [[ "$cause" = behind* ]] && stands surfaceoff surfacelock surfacesetup; }; then deliver || rc=1; fi
   done
   return "$rc"

@@ -691,7 +691,7 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
   });
 });
 
-const stuck = (where = "") => `push|**Some of your calendar reminders may not come** Look at your calendar${where}. Until you hear that they work again, others may not come either. Home keeps trying to repair it.`, STUCK = stuck();
+const stuck = (where = "") => `push|**Some of your calendar reminders may not come** Look at your calendar${where}. Until you hear that they work again, others may not come either.`, STUCK = stuck();
 const WORKS = "quiet|Your calendar reminders work again.", CHANGED = "quiet|The last alert about your calendar reminders no longer applies.";
 const missed = (where = "") => `push|**A calendar reminder may not have reached you** Look at your calendar${where}. An alert that named no event may have been this one. If none came, open Cain on your phone and see at the end of Home that alerts are on. Until they are, others may not come either.`;
 // link/reminders.ts says these again and again while they stand.
@@ -699,7 +699,7 @@ test("reminders that may not come: said once, at night too, tried again when mis
   const w = world({ bot: "none" }); w.env.NOTICE_HOUR = "23";
   expect(w.run("tell", "reminders", "stuck", "on", "for 4:20 PM").exitCode).toBe(0);
   writeFileSync(join(w.d, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s|%s\\n' "\${2:-push}" "\${1//$'\\n'/ }" >> "${w.d}/bot"\n`, { mode: 0o755 });
-  w.run("tick"); w.run("tick"); for (const where of ["for 4:20 PM", "for 5:20 PM"]) { w.run("tell", "reminders", "stuck", "on", where); w.run("tick"); }
+  w.run("tick"); w.run("tick"); for (const where of ["for 4:20 PM", "for 4:20 PM"]) { w.run("tell", "reminders", "stuck", "on", where); w.run("tick"); }
   expect(w.lines("bot")).toEqual([stuck(" for 4:20 PM")]);
   expect(w.run("clear", "remindersoff").exitCode).toBe(0); w.run("clear", "remindersoff");
   expect(w.lines("bot").slice(1)).toEqual([WORKS]);
@@ -732,6 +732,21 @@ test("reminders, by one call: what isn't of the switch ends first; while the swi
 
 const bot = (w: ReturnType<typeof world>, then: string) => writeFileSync(join(w.d, "opt", "alert.sh"), `#!/bin/bash\n${then}\nprintf '%s|%s\\n' "\${2:-push}" "\${1//$'\\n'/ }" >> "${w.d}/bot"\n`, { mode: 0o755 });
 const code = (w: ReturnType<typeof world>, ...a: string[]) => w.run("tell", "reminders", ...a).exitCode;
+test("reminders: what stands says another time, and another cause six hours after; what nothing took counts as not said", () => {
+  const w = world(), file = join(w.d, "c1", "notice.d", "remindersoff"), set = (k: string, v: number) => writeFileSync(file, readFileSync(file, "utf8").replace(new RegExp(`^${k} .*$`, "m"), `${k} ${v}`)), now = () => Math.floor(Date.now() / 1000); w.env.NOTICE_HOUR = "14"; bot(w, "");
+  expect(["for 4:20 PM", "for 4:20 PM", "", "for anything added or moved since 1:00 PM", "for 5:20 PM", "from 6:20 PM on"].map((where) => code(w, "stuck", "on", where))).toEqual([0, 0, 3, 3, 0, 0]);
+  expect(w.lines("bot")).toEqual([" for 4:20 PM", " for 5:20 PM", " from 6:20 PM on"].map(stuck));
+  for (const k of ["told", "sent"]) set(k, now() - 6 * 3600 - 5);
+  expect([code(w, "stuck", "on", "for anything added or moved since 1:00 PM"), code(w, "stuck", "on", "for anything added or moved since 2:00 PM"), w.lines("bot").length]).toEqual([0, 0, 4]);
+  // The next reaches nothing: no yes, and the end is said all the same, for he had the first.
+  const n = world({ ha: false }); n.env.NOTICE_HOUR = "14"; bot(n, ""); code(n, "stuck", "on", "for 4:20 PM"); bot(n, "exit 1"); expect([code(n, "stuck", "on", "for 5:20 PM"), code(n, "stuck", "on", "for 5:20 PM")]).toEqual([5, 5]); bot(n, ""); expect([code(n, "none", "on"), n.lines("bot")]).toEqual([0, [stuck(" for 4:20 PM"), WORKS]]);
+  // None reached anything: no yes and no end. Tried again it says what is so then, and never from another day by the tick.
+  const o = world({ ha: false }), kept = join(o.d, "c1", "notice.d", "remindersoff"); o.env.NOTICE_HOUR = "14"; bot(o, "exit 1"); expect(code(o, "stuck", "on", "for 4:20 PM")).toBe(5); bot(o, "");
+  writeFileSync(kept, readFileSync(kept, "utf8").replace(/^overat .*$/m, `overat ${now() - 86400}`)); o.run("tick"); expect(o.lines("bot")).toEqual([]);
+  expect([code(o, "stuck", "on", "for 4:20 PM on Tuesday, January 5"), o.lines("bot")]).toEqual([0, [stuck(" for 4:20 PM on Tuesday, January 5")]]);
+  const e = world({ ha: false }); bot(e, "exit 1"); code(e, "stuck", "on", "for 4:20 PM"); bot(e, ""); expect([code(e, "none", "on"), e.lines("bot")]).toEqual([0, []]);
+}, 180_000);
+
 test("reminders: an end said later than it was so says nothing of the switch, which may have moved since, once or back again", () => {
   for (const [start, end, moved, alert] of [["stuck on", "none on", ["none off"], STUCK], ["stuck on", "none on", ["none dry", "none on"], STUCK], ["stuck on", "keep off", ["none on"], STUCK]] as const) {
     const w = world(); bot(w, ""); code(w, ...start.split(" ")); bot(w, "exit 1"); expect(code(w, ...end.split(" "))).toBe(1);

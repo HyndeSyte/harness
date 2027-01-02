@@ -69,14 +69,16 @@ test("what comes to him says what to do, where, and what happens until then", ()
     if (where) for (const s of says) expect(message).toMatch(s); else expect(message).toMatch(/^Look at your calendar\. /);
   }
   for (const m of body(NOTICE, /^cleared_text\(\)/m).split("remindersoff)")[1].split(";;")[0].matchAll(/C[TM]="([^"]+)"/g)) plain(m[1]);
-  const words = (k: string) => PAGE.match(new RegExp(`^  ${k}: "([^"]+)"`, "m"))![1], other = PAGE.match(/elsewhereLine = .*?`([^`]+)`/)![1];
-  for (const s of [words("stopped"), other]) { plain(s); expect(s).toMatch(/urn them on again at the end of Home\. Until then no alert comes (here|there), for a question or a calendar reminder\.$/); }
 });
 
-test("what stays with Cain tells him there is nothing to pass on", () => {
+test("what stays with Cain tells him there is nothing to pass on, but of a reminder he wasn't told of", () => {
   const all: Record<string, unknown> = { ...R, ...S };
   for (const name of CAINS) {
-    const l = all[name], line = typeof l === "function" ? String(l(name === "lostLine" ? 2 : "no answer")) : String(l);
+    if (name === "lostLine" || name === "ANEW_LINE") continue;
+    const l = all[name], line = typeof l === "function" ? String(l("no answer")) : String(l);
     if (name === "STEP_LINE") expect(line).toBe("His reminders and his site are in step again."); else expect([name, line.endsWith(S.HUSH)]).toEqual([name, true]);
   }
+  const it = "As far as home knows, he wasn't told of", ends = (line: string) => line.slice(line.indexOf(". ") + 2);
+  expect([[1, 1], [2, 2], [1, 0], [2, 0], [3, 2]].map(([n, told]) => ends(S.lostLine(n, told)))).toEqual([S.HUSH, S.HUSH, `${it} it.`, `${it} them.`, `${it} 1 of them.`]);
+  expect(S.ANEW_LINE).toMatch(/as far as home knows he wasn't told of it\.$/);
 });

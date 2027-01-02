@@ -29,13 +29,17 @@ function setup(state: string | null = "dry", holds = true) {
   const alarm = () => { if (!w.last) return; const f = fire(w.list, t.now, w.last); w.last = f.held; push(f.due); };
   const arrive = (list: Moments) => { const a = takes(list, t.now, w.holds, w.last); if (a.status === 200) w.puts.push(list); w.last = a.held; w.list = a.keep ?? w.list; push(a.due); return a; };
   // What reaches him, by notice.sh's own rules: one that isn't of the switch ends as changed, one that stands is said once, an
-  // end only of one that stands. lose: how many it doesn't take from here; stall: it never answers.
-  const x = { him: [] as string[], said: [] as string[], up: "", lose: 0, calls: 0, stall: false, broken: false };
+  // end only of one that stands; one that stands says another time at once, and another cause six hours after. lose: how many it doesn't take from here; stall: it never answers.
+  const x = { him: [] as string[], said: [] as string[], lost: [] as string[], up: "", where: "", at: 0, lose: 0, calls: 0, stall: false, broken: false };
   const alert = async (what: string | null, state: State | null, where = "") => {
     x.calls++; if (x.broken) throw new Error("broken"); if (x.stall) await new Promise(() => {}); if (x.lose > 0) { x.lose--; return false; }
     if (!state && x.up) return true;
     if (x.up && state && state !== "on") { x.up = ""; x.him.push("changed"); }
-    if (what !== null && what !== x.up) { x.up = what; x.him.push(what || "end"); if (what) x.said.push(`${what} ${where}`); }
+    if (what !== null && what !== x.up) { x.up = what; x.him.push(what || "end"); if (what) { x.said.push(`${what} ${where}`); x.where = where; x.at = t.now; } }
+    else if (what && where !== x.where && !(where.startsWith("for any") && x.where.startsWith("for any"))) {
+      if (!/^(for \d|from)/.test(where) && t.now - x.at < 6 * 60 * MIN) return null;
+      x.said.push(`${what} ${where}`); x.where = where; x.at = t.now;
+    }
     return true;
   };
   const logs: string[] = [], health: string[] = [];
@@ -58,7 +62,7 @@ function setup(state: string | null = "dry", holds = true) {
   };
   const make = () => new Reminders({ host: "ingest.example.com", dir, old: w.old, now: () => t.now + t.ahead, steady: () => t.now - T("14:00") + 777.25, fetch: fetch as unknown as typeof globalThis.fetch, state: () => reminderState(w.state === null ? null : { site_reminders: w.state }), log: (l) => void logs.push(l), health: (x) => { if (w.deaf) throw new Error("deaf"); health.push(x); if (w.torn) throw new Error("torn"); },
     alert, up: async () => "up",
-    missed: async () => true,
+    missed: async (words: string) => { x.lost.push(words); return true; },
     tokens: () => (w.tokens ? { id: "fake-id", secret: "fake-secret", token: "fake-publisher" } : null), signer: () => { t.tried = t.now; if (w.key === null) throw new Error("key"); return w.key ? { key_id: "k1", sign: (b) => sign(null, b, pair.privateKey).toString("base64") } : null; } });
   let r = make();
   // His days come again each 15 minutes, read anew, as the calendar App sends them; fed: false: none do.
@@ -944,4 +948,37 @@ test("the App hands it the days as they are taken and ticks it; the option offer
   // A line that can't be written down throws at once, so it is tried again.
   expect(main).toContain("relay: (text) => appendSynced(QUEUE,"); expect(read("rootfs/opt/cain/link/core.ts")).toContain("relayLine(text: string): void { this.d.relay(text); }"); expect(() => appendSynced(join(tmpdir(), "no-such-folder", "q"), "x")).toThrow();
   expect(read("config.yaml").match(/^  site_reminders: .*$/gm)).toEqual(['  site_reminders: "off"', "  site_reminders: list(off|dry|on)?"]);
+});
+
+test("a second event at risk is said too, once; after the end all is new again", async () => {
+  const s = setup("on"), list = [ev("a", "15:25", "16:00"), ev("b", "17:30", "18:00")]; await s.give([]); s.w.silent = true; await s.give(list); await s.run("14:40", MIN);
+  expect(s.x.said).toEqual(["stuck for 10:25 AM"]); await s.run("17:20", MIN); expect(s.x.said).toEqual(["stuck for 10:25 AM", "stuck for 12:30 PM"]);
+  s.w.silent = false; await s.run("17:40", MIN); expect([s.x.him, s.x.lost]).toEqual([["stuck", "end"], []]);
+  s.w.silent = true; await s.give([...list, ev("c", "19:00", "19:30")]); await s.run("18:20", MIN); expect([s.x.said.slice(2), s.x.him.length]).toEqual([["stuck for 2:00 PM"], 3]);
+  // Another cause after a first message waits for its six hours, and is no failure.
+  const o = setup("on"); await o.give([]); o.w.silent = true; await o.give([RISK]); await o.run("14:30", MIN); o.w.fed = false; await o.run("20:20", MIN); expect(o.x.said).toEqual(["stuck for 10:25 AM"]);
+  await o.run("21:50", MIN); expect([o.x.said.length, o.x.said[1]?.slice(0, 27), o.health.includes(MUTE_LINE)]).toEqual([2, "stuck for anything added or", false]);
+});
+
+test("nothing took the alert and its time went by: once it works again he hears that one may not have reached him, and no end", async () => {
+  const s = setup("on"); await s.give([]); s.w.silent = true; s.x.lose = 1e9; await s.give([RISK]); await s.run("16:30", MIN); expect([s.x.him, s.x.lost]).toEqual([[], []]);
+  s.w.silent = false; s.x.lose = 0; await s.give([]); await s.run("17:30", MIN); expect([s.x.said, s.x.lost]).toEqual([[], ["for 10:25 AM"]]);
+});
+
+test("his calendar unread: after 3 hours from 7 AM on, after one in the hour before 10 PM, and never at night", async () => {
+  const at = (h: number, m = 0, day = 5) => Date.UTC(2027, 0, day, h + 5, m), to = async (s: ReturnType<typeof setup>, ms: number) => { while (s.t.now < ms) { s.t.now += MIN; await s.tick(); } };
+  for (const [read, quiet, said] of [[at(20, 40), at(21, 38), at(21, 42)], [at(17, 30), at(20, 28), at(20, 32)], [at(21, 20), at(6, 58, 6), at(7, 2, 6)], [at(3), at(6, 58), at(7, 2)]]) {
+    const s = setup("on"); s.w.fed = false; s.t.now = read; await s.give([]); await to(s, quiet); expect([iso(read), s.x.said]).toEqual([iso(read), []]); await to(s, said); expect([iso(read), s.x.said.length]).toEqual([iso(read), 1]);
+  }
+  // Just restarted, with one calendar missing: the hours are his calendar's own.
+  const r = setup("on"); await r.give([]); r.t.now = at(20, 10); r.restart(); r.w.fed = false; r.take(r.days([], undefined, { me: null })); await to(r, at(21, 8)); expect(r.x.said).toEqual([]); await to(r, at(21, 14)); expect(r.x.said).toEqual(["stuck for anything added or moved lately"]);
+});
+
+test("just restarted, with one calendar missing: what the site has isn't known, so its list isn't said to lack one", async () => {
+  const s = setup("on"); await s.give([RISK]); await s.run("14:20"); s.restart(); s.w.fed = false; s.take(s.days([RISK], undefined, { family: null })); await s.run("15:30"); expect([s.w.fires, s.x.said]).toEqual([["14:55 at 14:55"], []]);
+});
+
+test("an event with no minutes that begins ends nothing: only minutes that are read do", async () => {
+  const s = setup("on"), a = ev("a", "19:30", "20:00"); s.w.usual = undefined; await s.give([a]); await s.give([a, ev("b", "15:20", "15:40", { a: undefined })], null); await s.run("14:30"); expect(s.x.said).toEqual(["stuck for 10:20 AM"]);
+  await s.run("16:10", MIN); expect(s.x.him).toEqual(["stuck"]); s.w.usual = 20; await s.give([a]); await s.run("16:15"); expect(s.x.him).toEqual(["stuck", "end"]);
 });

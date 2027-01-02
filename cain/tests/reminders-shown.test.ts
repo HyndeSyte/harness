@@ -59,7 +59,7 @@ test("from an empty store: one his phone showed is never told; one it didn't is 
   const s = await setup(); await s.give([ev("a", "16:20", 30), ev("b", "16:40", 30)]); await s.run("15:50:20");
   expect(await s.word("15:50", "16:20")).toEqual({ result: "noted" });
   await s.run("16:13:55"); expect(s.x.told).toEqual([]); await s.run("16:39"); expect(s.x.told).toEqual(["16:14 for 4:40 PM"]);
-  await s.run("17:30"); expect([s.x.told.length, s.x.him, s.health]).toEqual([1, [], [lostLine(1)]]);
+  await s.run("17:30"); expect([s.x.told.length, s.x.him, s.health]).toEqual([1, [], [lostLine(1, 1)]]);
   expect([readFileSync(join(s.dir, "reminders-ended"), "utf8"), /Zebra/.test(s.logs.join() + s.health.join())]).toEqual(["1", false]);
   // The site's alarm was 3 minutes late, with no list taken meanwhile: his phone has its 4 minutes from then.
   const z = await setup(); await z.give([ev("b", "16:20", 30), ev("c", "16:20", 29)]); z.w.asleep = true; await z.run("15:53"); z.w.asleep = false; await z.run("15:56:50"); expect(z.x.told).toEqual([]); await z.run("15:59"); expect(z.x.told).toEqual([expect.stringMatching(/^\S+ for 4:20 PM$/)]);
@@ -92,7 +92,7 @@ test("one called off or moved is not told; nor any with off or in a dry run, whe
   // His choice can't be read: it goes on asking.
   const u = await setup(); await u.give([ev("a", "16:20", 30)]); u.w.state = null; await u.run("15:55"); expect(u.x.told).toEqual(["15:54 for 4:20 PM"]);
   // The site took his on and each answer was lost: it may be on, so it is asked.
-  const q = await setup("off"); await q.give([ev("a", "16:20", 30)]); q.w.lost = true; q.w.state = "on"; await q.run("15:55"); expect([q.x.told, q.x.him.map((h) => h.slice(0, 5))]).toEqual([[], ["stuck"]]);   // it was in no list known to be taken: he heard by the other message, and only by that
+  const q = await setup("off"); await q.give([ev("a", "16:20", 30)]); q.w.lost = true; q.w.state = "on"; await q.run("15:55"); expect([q.x.told, q.x.him.map((h) => h.slice(0, 5))]).toEqual([["15:54 for 4:20 PM"], ["stuck"]]);   // the message before its time takes nothing from the one after
   const k = await setup(); await k.give([]); await k.run("15:40"); const { asked } = k.w; expect([asked.length >= 9, asked.length <= 11]).toEqual([true, true]);
   // A question that never comes back: no second one beside it, and his list goes on.
   const h = await setup(); await h.give([]); h.w.hang = true; h.w.waits = true; await h.run("15:33"); const n2 = h.w.asked.length; await h.give([ev("a", "16:20", 30)]); await h.run("15:40"); expect([h.w.asked.length - n2, (await remindAt(h.store, h.t.now)) !== null]).toEqual([0, true]);
@@ -100,12 +100,12 @@ test("one called off or moved is not told; nor any with off or in a dry run, whe
 
 test("neither took it: tried each minute while it is open; one that throws is an error of its own; one that comes back late counts for nothing", async () => {
   const s = await setup(); s.x.took = false; await s.give([ev("a", "16:20", 30)]); await s.run("15:58"); const n = s.x.told.length; expect([n >= 3, n <= 5]).toEqual([true, true]);
-  s.x.took = true; await s.run("16:30"); expect([s.x.told.length, s.health]).toEqual([n + 1, [lostLine(1)]]);
-  const f = await setup(); f.x.took = false; await f.give([ev("a", "16:20", 30)]); await f.run("16:30"); expect(f.health).toEqual([lostLine(1)]);
+  s.x.took = true; await s.run("16:30"); expect([s.x.told.length, s.health]).toEqual([n + 1, [lostLine(1, 1)]]);
+  const f = await setup(); f.x.took = false; await f.give([ev("a", "16:20", 30)]); await f.run("16:30"); expect(f.health).toEqual([lostLine(1, 0)]);   // neither took it, so he wasn't told
   const e = await setup(); e.x.took = "throws"; await e.give([ev("a", "16:20", 30)]); await e.run("15:58"); expect(e.health).toEqual([OWN_LINE("telling him of one")]);
   // While notice.sh is at work no second one starts, and the list goes on.
   const w = await setup(); w.x.took = "waits"; await w.give([ev("a", "15:58", 18), ev("b", "16:20", 30)]); await w.run("16:01"); expect(w.x.told).toEqual(["15:44 for 3:58 PM"]);   // that one is over
-  w.x.took = true; w.x.go(); await w.run("16:03"); expect([w.x.told.slice(1), w.health]).toEqual([[expect.stringContaining("for 4:20 PM")], [lostLine(1)]]);
+  w.x.took = true; w.x.go(); await w.run("16:03"); expect([w.x.told.slice(1), w.health]).toEqual([[expect.stringContaining("for 4:20 PM")], [lostLine(1, 1)]]);
 });
 
 test("one whose time can't be said is told with no time, beside the others; just after a start it waits 2 minutes for his days; many fit in one line", async () => {
@@ -137,11 +137,11 @@ test("one the site called overdue is told though it then says nothing more: held
 });
 
 test("how many ended unconfirmed: each said once to Cain, over a restart, with a disk that fails, and at a store begun again", async () => {
-  const s = await setup(); await s.give([ev("a", "15:45", 10), ev("b", "15:46", 10), ev("c", "16:20", 20)]); await s.run("15:50"); expect(s.health).toEqual([lostLine(1), lostLine(1)]);
+  const s = await setup(); await s.give([ev("a", "15:45", 10), ev("b", "15:46", 10), ev("c", "16:20", 20)]); await s.run("15:50"); expect(s.health).toEqual([lostLine(1, 1), lostLine(1, 1)]);
   // Restarted while one is open: it can be told twice, and what was counted isn't said again.
   await s.run("16:05"); s.restart(); await s.give(); await s.run("16:21"); expect([s.x.told.slice(-2), s.health.length]).toEqual([["16:04 for 4:20 PM", "16:05 for 4:20 PM"], 3]);
   await s.empty(); s.restart(); await s.give([]); await s.run("16:30"); expect(s.health.slice(3)).toEqual([ANEW_LINE]);
-  const d = await setup(); mkdirSync(join(d.dir, "reminders-ended")); await d.give([ev("a", "15:45", 10)]); await d.run("16:00"); expect(d.health).toEqual([lostLine(1), OWN_LINE("what his phone showed")]);
+  const d = await setup(); mkdirSync(join(d.dir, "reminders-ended")); await d.give([ev("a", "15:45", 10)]); await d.run("16:00"); expect(d.health).toEqual([lostLine(1, 1), OWN_LINE("what his phone showed")]);
 });
 
 test("7 minutes with no answer that counts, and one of his came due: his one alert, over restarts too, until the site says it again", async () => {

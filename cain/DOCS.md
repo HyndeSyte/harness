@@ -432,10 +432,10 @@ with no minute in the question. No list goes as on until the site has said that 
 that says yes and then no isn't tried with on again for an hour. With reminders on, a list also goes each minute while one that is due
 hasn't been said sent, from half a minute after its time.
 Your phone hears of a reminder's own trouble only when one you count on won't come, or may not have: "Some of your calendar reminders may
-not come", with the time to look at in your calendar. It comes once for all causes, and one line says so when they work again. It comes when
+not come", with the time to look at in your calendar. It comes once for all causes, and one line says so when they work again. Another reminder at stake is named too, once; what has no time to name waits until 6 hours after the last message. It comes when
 something has been wrong for 10 minutes and your site hasn't got a reminder that came due since or does within the hour; within the hour before an event
 starts that has no minutes to go by; after 7 minutes in which your site hasn't said what your phone showed, if a reminder came due in them;
-and from 7 AM to 10 PM once your calendar hasn't been read for 3 hours, as what is new in it has no reminder. Everything else is repaired or tried again with no
+and from 7 AM to 10 PM once your calendar hasn't been read for 3 hours, or for one hour after 9 PM, as what is new in it has no reminder. So by day an event added and begun within 3 hours can pass with no word. Everything else is repaired or tried again with no
 word to you: your site still has its list and goes by it. Right after a start the App doesn't know what list your site has, so it then speaks only of one that already came due.
 A restart of the App doesn't start these minutes again: with reminders on it keeps the time all was last well, to 5 minutes, and whether one came due that nobody confirmed, in `/data/link/reminders-well`.
 That counts only if the App was running until 10 minutes before the start. If the script that sends these fails, it is run again, within minutes and then each hour; after 3 times in a row Cain gets a line.
@@ -447,7 +447,7 @@ with the folder, reminders may have been on, and Cain gets his line. A backup fr
 as it was then: after one is put back, such a site is no fault either, though reminders were on since. With no tokens for a site set up, nothing is asked. After a start no list with minutes goes until your calendar has come with your reminder times, so the site keeps the list it has.
 
 With reminders on, the App asks your site each minute which of them none of your devices has confirmed. One still open 4 minutes after it
-went is told you by Home Assistant and your bot: "A calendar reminder may not have reached you", with the time to look at in your calendar, or without it if the App doesn't know it. A device that couldn't read your calendar showed an alert with no event's name, which confirms none, so the message says that one may have been this. It is
+went is told you by Home Assistant and your bot: "A calendar reminder may not have reached you", with the time to look at in your calendar, or without it if the App doesn't know it. It comes even if the message above named the same time, for that one may not have reached you. A device that couldn't read your calendar showed an alert with no event's name, which confirms none, so the message says that one may have been this. It is
 tried each minute until one of the two takes it or the site closes the reminder, and comes once, but after a restart of the App
 it can come again. It can also come for one you did see, when a device's word didn't reach the site. The log has no times of these, and Cain hears only how many ended unconfirmed.
 
