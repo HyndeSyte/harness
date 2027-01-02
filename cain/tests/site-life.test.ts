@@ -653,9 +653,10 @@ test("a thing whose step says another has the move goes up with the step's word,
   const x = await setup(file([thing(1), thing(2, "Zebra gate", { steps, next: "Await zebra paint" }), thing(3, "Zebra barn", { steps, next: "Ring them" }), thing(4, "Zebra shed", { steps, next: "Ask the maker" })])), d = await x.add(A);
   for (let i = 0; i < 3; i++) await x.look(x.life, 60 * MIN);
   const got = await x.open(d);
-  expect([got.things.map((t) => t.who), got.more]).toEqual([["me", "wait", "me", "wait"], 0]);
-  expect(got.things[3]!.next).toBeUndefined();
-  expect(x.told).toEqual([expect.stringMatching(/^Whose move it is goes by .*2 at odds with its own step: things\[1\]: who: me, and its next step says wait; things\[3\]: who: me, and its next step says wait, next: a step already done\)\. Put that right/)]);
+  expect([got.things.map((t) => t.who), got.more]).toEqual([["me", "wait", "me", "me"], 0]);
+  // What is written as next is next, also in the words of a step that is done: it may be to do again.
+  expect(got.things[3]!.next).toBe("Ask the maker");
+  expect(x.told).toEqual([expect.stringMatching(/^Whose move it is goes by .*1 at odds with its own step: things\[1\]: who: me, and its next step says wait\)\. Put that right/)]);
   expect([...x.logs, ...x.told].filter((l) => PRIVATE.test(l))).toEqual([]);
 });
 
