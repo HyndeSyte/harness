@@ -155,7 +155,8 @@ const KINDS: Record<string, Kind> = {
     t.pin(d);
     const answers = cards.map((c, i) => t.ans(d, c, i ? { label: "Ship" } : {})), batch = { v: 1, purpose: "heycain-answers", device: d.id, answers } as any;
     t.push({ kind: "batch", batch, sig: await signWithDevice(d.key, bytesOf(batch)) });
-    return { holds: () => answers.forEach((a, i) => same(t, a.nonce, cards[i])) };
+    // One that hadn't gone in when the list of devices was lost has no line: the alarm says it for all of them.
+    return { holds: (lost) => answers.forEach((a, i) => { if (lost && !t.h.words.has(a.nonce)) expect([answered(t, cards[i]), t.h.kinds]).toEqual([false, ["site-devices"]]); else same(t, a.nonce, cards[i]); }) };
   } },
   "an answer from a device clock ahead": { begin: async (t) => {
     const d = await device(), card = await t.ask();
@@ -224,7 +225,7 @@ async function through(kind: Kind, fails: (n: number, file: string) => boolean, 
   const t = await make(kind.press?.()), stop = o.stop ?? Infinity;
   const k = await kind.begin(t);
   t.h.n = 0; t.h.fails = (n, file) => n > stop || fails(n, file);
-  if (o.stop !== undefined) t.r.spy.onCall = () => { if (t.h.n > stop) throw new Error("the app has stopped"); };
+  if (o.stop !== undefined) t.r.spy.onCall = () => { if (t.h.n > stop) { t.r.calls.pop(); throw new Error("the app has stopped"); } };   // what it would ask then never leaves
   for (const ms of o.waits ?? SHORT) { await t.round(ms); if (t.h.n <= stop) await k.each?.(); }
   t.h.fails = () => false; t.r.spy.onCall = undefined as any;
   if (o.restart) t.begin();
