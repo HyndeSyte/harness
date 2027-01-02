@@ -247,7 +247,7 @@ def test_an_open_request_from_before_gets_its_origin_when_his_message_is_read_ag
     """He asked in Discord, it waits on a question, he used a button on his site, and then the update went in. The start
     can't tell whose it is then; his message, read again in Discord with what was missing, can."""
     m, L = g.m, g.m.ledger
-    gmail_event(m, "ptone1111", "Evening PT session", at(18), at(19))
+    gmail_event(m, "ptone1111", "Indoor PT session", at(18), at(19))
     gmail_event(m, "pttwo1111", "PT stretch", at(20), at(21))
     remove = change("gmail", "remove", "PT")
     m.claude.script = [ask(remove)]
@@ -260,7 +260,7 @@ def test_an_open_request_from_before_gets_its_origin_when_his_message_is_read_ag
     restart(g)
     assert L.origin(job) is None                                  # that button could have been for it
     if "anew" in how:
-        out = m.handover(paired=OWNER, message=mid, change={"changes": [dict(remove, title="Evening PT session")]})
+        out = m.handover(paired=OWNER, message=mid, change={"changes": [dict(remove, title="Indoor PT session")]})
     else:
         m.claude.script = [ask(remove)]
         out = m.handover(paired=OWNER, message=mid, suggestion="He means event ptone1111.")
