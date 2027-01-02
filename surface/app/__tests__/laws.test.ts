@@ -1,9 +1,10 @@
 // The rules of his list read against each other. Each page, and home, has a rule of its own for what is his and what a tap does;
-// here thousands of small made-up lists and boards go through all of them, and five laws hold:
+// here thousands of small made-up lists and boards go through all of them, and six laws hold:
 // (a) every page counts the same things as his, locked and open; (b) each open thing of his, each open row of his and each
 // danger is said on Today, or is in what Today and Load say is left; (c) what is offered is what home takes, both ways;
 // (d) once home did it, a fresh list agrees with what the line said, on that day and on those after it;
-// (e) two things that differ only in what the lock holds back are the same thing to every page while it is shut.
+// (e) two things that differ only in what the lock holds back are the same thing to every page while it is shut;
+// (f) a thing set aside is in sight again on the first of the day it comes back and the day that binds it.
 import { ACT_SAID, actSet, type ActOn, type ActSet } from "../../shared/act";
 import { AREAS, lifeProblem, type Option, type Step, type Thing } from "../../shared/life";
 import { NO_WORD, NOT_SENT, toldNone, type Kept } from "../src/act-keep";
@@ -120,7 +121,7 @@ test("the made-up lists are ones home could send, and hold every kind", () => {
 
 // Whose move a thing is, reckoned a second way: the words of the move that is on, and who is named beside those same words.
 const whose = (t: One): Thing["who"] => {
-  const on = t.end ? undefined : t.steps?.find((s) => s.s === "now"), old = t.end ? [] : (t.steps ?? []).filter((s) => s.s === "done" && !t.steps!.some((x) => x.t === s.t && x.s !== "done")).map((s) => s.t);
+  const on = t.end ? undefined : t.steps?.find((s) => s.s === "now"), old = on ? t.steps!.filter((s) => s.s === "done" && !t.steps!.some((x) => x.t === s.t && x.s !== "done")).map((s) => s.t) : [];
   const move = [t.next, on?.t].find((m) => m && !old.includes(m));
   if (on?.who && move === on.t) return on.who;
   return t.who === "cain" && !t.end && t.mine && !move ? "me" : t.who;
@@ -310,6 +311,25 @@ test("law d: once home did it, a fresh list agrees with what the line said", () 
     const p = lifeProblem({ v: 1, made: `${today}T12:00:00Z`, tz: "UTC", things: sent, duties: [], more: 0 });
     if (p) bad("home would hold a thing it can't send", p, sent);
   }, WORLDS / 3); // each of these is some forty taps, looked at from every page on several days
+});
+
+test("law f: a thing is out of sight until the day it comes back or the day that binds it, whichever is first, for every page and for home; and no answer that leaves something for him to do is out of sight", () => {
+  laws((w, bad) => {
+    for (const { told: _, ...t } of w.things) { // that he said none would do is reckoned for the day it is, and here each day is one
+      const days = [t.by, t.back, t.choice?.safe, w.today].filter((d): d is string => !!d).sort(), bind = bindDay(t);
+      for (let d = plusDays(days[0], -2); d <= plusDays(days[days.length - 1], 2); d = plusDays(d, 1)) {
+        const out = (t.back ? d < t.back : t.when === "parked") && (!bind || d < bind);
+        const home = t.end || !("no" in actSet(t, { act: "back" }, d));
+        if (![t, hidden(t, "shut"), hidden(t, "open")].every((x) => isAside(x, d) === out) || (!t.end && home !== out)) bad("in sight on one and not on another", d, t);
+        if (!t.end) for (const on of TAPPED(d).filter((o) => o.act !== "later" && o.act !== "undo")) {
+          const got = actSet(t, on, d);
+          if ("no" in got || got.set.end) continue;
+          const then = after(t, got.set, d), his = on.act === "pick" && on.pick !== "none" && holder(then) === "me";
+          if ((!out || his) && isAside(then, d)) bad("an answer put it out of sight", d, on, t);
+        }
+      }
+    }
+  }, WORLDS / 30);
 });
 
 // Another thing that only the lock tells from this one: the same day, as a last day and not a choice's or a guess beside one,
