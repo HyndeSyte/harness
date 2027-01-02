@@ -270,11 +270,11 @@ export function TapBar() {
   // An older no on one that went dark is only counted behind a newer tap, but said on the list of taps, which leaves it out.
   const dark = wentDark(acts, lock) ?? (fresh && path !== "/taps" ? null : wentDark(acts, lock, "", true));
   const last = dark ?? fresh;
-  // A sheet lies over it. The question's own page says what is of its own thing, and the list of taps all but what failed.
+  // A sheet lies over it. The question's own page says what is of its own thing.
   const mine = (k: string) => open || (path === `/decide/${k}` && !!things?.some((t) => t.k === k && (lock === "open" || !isLocked(t.a))));
-  // The last tap's line is the last, with its Undo beside it, or what failed on its thing. What failed on any other has one of its own over
-  // that, and says which: that one's words and Undo are never taken for it.
-  const fails = acts.fail?.filter((f) => !mine(f.thing.k)) ?? [], own = fails.find((f) => f.thing.k === last?.thing.k);
+  // The last tap's line is the last, with its Undo beside it, or what failed on its thing. What failed on another is over that, by its name.
+  // Past the two newest it is counted, and the list of taps says each.
+  const failed = acts.fail?.filter((f) => !mine(f.thing.k)) ?? [], fails = path === "/taps" ? failed : failed.slice(0, 2), own = fails.find((f) => f.thing.k === last?.thing.k);
   const said = ({ kind, thing: { k } }: Fail) => {
     const its = inSight(acts, lock).find((r) => r.thing.k === k), it = things?.find((t) => t.k === k) ?? (its && hidden(its.thing));
     const whose = it && it.t !== NO_NAME[it.a] && (lock === "open" || !isLocked(it.a)) ? it.t : "On something else";
@@ -285,16 +285,16 @@ export function TapBar() {
   const says = own ? said(own) : !line ? "" : dark ? wentLine(dark, acts.all, acts.now, acts.today) : `${name}: ${tapLine(line, acts.all, acts.now, acts.today, here)}`;
   const lines = [...fails.filter((f) => f !== own).map(said), says].filter((s) => s || !fails.length), end = lines.length - 1;
   const back = line ?? (own && own.kind !== "tap" && (own.kind !== "missed" || last?.state === "waiting") ? last : null);
-  const more = acts.all.filter((r) => r !== line && isUnseen(r, acts.now) && (lock === "open" || !acts.shut(r.thing) || acts.went(r))).length, count = `${more}${more < UNSEEN_MAX - 1 ? "" : "+"} more to see`;
+  const more = acts.all.filter((r) => r !== line && isUnseen(r, acts.now) && (lock === "open" || !acts.shut(r.thing) || acts.went(r))).length + failed.length - fails.length, count = `${more}${more < UNSEEN_MAX - 1 ? "" : "+"} more to see`;
   return (
-    <View style={lines[0] ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }] : null} testID={lines[0] ? "tap-bar" : undefined}>
+    <View style={lines[0] ? [styles.bar, { backgroundColor: look.bg, borderColor: look.line }, fails.length > 2 ? styles.many : null] : null} testID={lines[0] ? "tap-bar" : undefined}>
       {lines.map((s, i) => (
         <Told key={i} of={i < end || dark ? null : line} as="quiet" style={s ? [styles.brief, i < end ? styles.over : null] : null} testID={!i ? "tap-bar-line" : i < end ? "tap-bar-also" : "tap-bar-kept"}>
           {s}
         </Told>
       ))}
       {!back ? null : !acts.short(back) ? undoOf(acts, back, name, "tap-bar-undo") : !here && acts.on && canUndo(back, acts.all, acts.now) ? <Say as="quiet" testID="tap-bar-no-undo">{NO_UNDO}</Say> : null}
-      {line || fails.some((f) => more || f.kind === "missed") ? <Button name={more ? count : "Last taps"} label={`Your last taps${more ? `, ${count}` : ""}`} onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
+      {line || fails.some((f) => more || f.kind !== "tap") ? <Button name={more ? count : "Last taps"} label={`Your last taps${more ? `, ${count}` : ""}`} onPress={() => router.push("/taps")} testID="tap-bar-all" /> : null}
     </View>
   );
 }
@@ -314,6 +314,7 @@ const styles = StyleSheet.create({
   told: { gap: 2 },
   brief: { flexGrow: 1, flexShrink: 1, flexBasis: 110 },
   over: { flexBasis: "100%" },
+  many: { maxHeight: 240, overflow: "scroll" },
   acts: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 12 },
   picks: { gap: 10, marginTop: 16, maxWidth: 420 },
   can: { marginTop: 10 },

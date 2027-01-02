@@ -29,7 +29,7 @@ import { makeLife } from "../src/dev/fixture";
 import { needLine, type One } from "../src/life";
 import { LIFE_OFF } from "../src/life-live";
 import * as lifeNow from "../src/life-now";
-import { shut, unlock } from "../src/lock";
+import { lockNow, shut, unlock } from "../src/lock";
 import { hidden, isBlind } from "../src/sums";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -454,15 +454,28 @@ describe("on the pages", () => {
       cleanup();
     }
   });
-  test("one that is short and isn't in this list has no Undo in either place, and words in place of it", async () => {
-    await open();
-    const gone = rec({ ...farm, k: "z".repeat(22), shows: "name" }, { state: "applied", heard: Date.now(), done: "x" });
-    for (const [path, page, at] of [["/load", null, "tap-bar"], ["/taps", <Taps />, "tap-0"]] as const) {
-      mockPath = path;
-      render(wrap(page, acts(gone)));
-      expect([screen.queryByTestId(`${at}-undo`), screen.getByTestId(`${at}-no-undo`).textContent]).toEqual([null, NO_UNDO]);
-      cleanup();
+  test("one that is short and isn't in this list has words in place of its Undo in either place, and the Undo once open", async () => {
+    const gone = rec({ ...farm, k: "z".repeat(22) }, { state: "applied", heard: Date.now(), done: "x" });
+    for (const isOpen of [false, true]) {
+      if (isOpen) await open();
+      for (const [path, page, at] of [["/load", null, "tap-bar"], ["/taps", <Taps />, "tap-0"]] as const) {
+        mockPath = path;
+        render(wrap(page, { ...acts(gone), short: () => lockNow() !== "open" })); // short since he tapped it
+        expect([isOpen, !!screen.queryByTestId(`${at}-undo`), screen.queryByTestId(`${at}-no-undo`)?.textContent]).toEqual([isOpen, isOpen, isOpen ? undefined : NO_UNDO]);
+        cleanup();
+      }
     }
+  });
+  test("of many that failed the bar says the two newest and counts the rest, and the list of taps says each", () => {
+    const fail = life.things.filter((t) => t.shows === "all" && t.a !== "health").slice(0, 5).map((t) => ({ kind: "tap" as const, thing: { k: t.k } }));
+    const said = (path: string) => {
+      mockPath = path;
+      render(wrap(path === "/taps" ? <Taps /> : null, { ...acts(), fail }));
+      const all = [screen.getByTestId("tap-bar").textContent!.split(FAILED.tap).length - 1, screen.queryByTestId("tap-bar-all")?.textContent];
+      cleanup();
+      return all;
+    };
+    expect([fail.length, said("/load"), said("/taps")]).toEqual([5, [2, "3 more to see"], [5, undefined]]);
   });
   test("a press that wasn't taken leaves the Undo of a tap that still waits, and the way to the list", () => {
     const at = (r: Kept, k: string) => {

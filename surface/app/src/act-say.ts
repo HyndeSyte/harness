@@ -68,7 +68,7 @@ const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
 export const NOT_KEPT = "This device couldn't save a copy, so nothing was sent.";
 export const NOT_BACK = "Not taken back. It may still go.";
 export const NOT_UNDONE = "This device couldn't save the undo, so nothing changed.";
-// These count only from all of the thing (link/act.ts), and home can't say which it was: so what he can do.
+// Home can't say which it was: so what he can do.
 const NOT_ALL = "It changed, or you didn't have all of it here. Look again, or tell Cain.";
 export const NOT_TAKEN = "Not taken. See how it stands now.";
 export const NO_UNDO = "It can't be undone here until it's back in the list.";

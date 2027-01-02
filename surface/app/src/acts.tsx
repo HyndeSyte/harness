@@ -11,7 +11,6 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { HostInstance } from "react-native";
 import type { ActOn } from "../../shared/act";
 import type { Life, Thing } from "../../shared/life";
-import { FAILED } from "./act-say";
 import { todayAt } from "./calendar";
 import { ActKeep, type ActDeps, canUndo, type Kept, isOlder, isUnseen, overlaid, type Tapped, type Trouble, undone, webLocks } from "./act-keep";
 import { useNow } from "./data";
@@ -25,10 +24,9 @@ const POLL_MS = 5_000; // the board while a tap waits on home's word
 const LIST_MS = 15_000; // the list while it is older than what home just did
 const HURRY_MS = 10 * 60_000;
 
-/** A press that did nothing, and on which thing: it is always said, with no name the lock hides. tap: this device couldn't write it down, so
- *  it wasn't sent. back: one that waits wasn't taken back, so it may still go. undo: the undo of one home has wasn't written down,
- *  so nothing changed. missed: any other, as the lock had shut or the thing had moved on. */
-export interface Fail { kind: keyof typeof FAILED; thing: { k: string } }
+/** A press that did nothing, and on which thing. tap: not written down here, so not sent. back: one that waits, and may still go. undo: of
+ *  one home has, not written down. missed: any other, as the lock had shut or the thing had moved on. */
+export interface Fail { kind: "tap" | "back" | "undo" | "missed"; thing: { k: string } }
 export interface Acts {
   on: boolean; // taps are taken: whether a button may be drawn, and whether anything goes
   all: readonly Kept[]; // newest first
@@ -124,17 +122,16 @@ export function useActsLive(args: ActArgs): Acts {
   const trouble = useSyncExternalStore(keep?.hear ?? nothing, () => keep?.trouble() ?? FINE, () => FINE);
   const [now, setNow] = useState(() => Date.now());
   const clock = useNow(); // each minute, and when the page is looked at again
-  // How the last press on each thing ended, by the thing. Each has its number: one that took longer changes nothing a newer one on the
-  // same thing said. No kind: it went well.
+  // How the last press on each thing ended. By its number, an older one changes nothing a newer one said. No kind: it went well.
   const [ends, setEnds] = useState<Record<string, { n: number; of: ActKeep | null; id?: string; at: number; kind: Fail["kind"] | null }>>({});
   const press = useRef(0);
   const note = useCallback((n: number, k: string, kind: Fail["kind"] | null, id?: string) => setEnds((was) => (was[k]?.n > n ? was : { ...was, [k]: { n, of: keep, id, at: Date.now(), kind } })), [keep]);
-  // One of taking a tap back is said only while that tap still waits, or still stands. A tap that wasn't kept: as long as a refusal.
-  // One that wasn't taken: for a minute, as he can press again.
+  // One of taking a tap back is said only while that tap still waits, or still stands. What wasn't kept: as long as a refusal.
+  // One that wasn't taken: a minute.
   const fail = useMemo(() => {
     const said = Object.entries(ends).sort(([, a], [, b]) => b.n - a.n).flatMap(([k, { of, id, at, kind }]) => {
       const stands = (r: Kept) => r.id === id && r.state === (kind === "back" ? "waiting" : "applied") && !undone(r, all);
-      return kind && of === keep && (id ? all.some(stands) : now - at < (kind === "missed" ? 60_000 : HURRY_MS)) ? { kind, thing: { k } } : [];
+      return kind && of === keep && (!id || all.some(stands)) && (kind === "back" || now - at < (kind === "missed" ? 60_000 : HURRY_MS)) ? { kind, thing: { k } } : [];
     });
     return said.length ? said : null;
   }, [ends, keep, all, now]);
@@ -219,10 +216,10 @@ export function useActsLive(args: ActArgs): Acts {
   }, [keep, note, body]);
   const undo = useCallback(async (r: Kept): Promise<Exclude<Tapped, "full"> | boolean | "stays" | "unsaved" | "locked"> => {
     if (!keep) return false;
-    if (undoing.current.has(r.id)) return "waits"; // the first press says how it went
+    if (undoing.current.has(r.id)) return "waits";
     undoing.current.add(r.id);
     const n = ++press.current, { k } = r.thing, thing = last.current.life.body?.things.find((t) => t.k === k);
-    // Nothing was undone. What is true of it is asked now: it may have gone, or ended, since the button was drawn.
+    // Asked now: it may have gone, or ended, since the button was drawn.
     const missed = () => {
       const is = keep.list().find((x) => x.id === r.id);
       if (is?.state === "waiting") note(n, k, "back", r.id);
@@ -247,7 +244,11 @@ export function useActsLive(args: ActArgs): Acts {
     const thing = body?.things.find((t) => t.k === k);
     return !body || !thing || isOlder(thing, all, body);
   }, [all, body]);
-  const short = useCallback((r: Kept) => isShort(body?.things.find((t) => t.k === r.thing.k) ?? r.thing, all, body), [all, body]);
+  // `undo` would refuse it, by this same rule, or it is here, and its own page has the Undo.
+  const short = useCallback((r: Kept) => {
+    const t = body?.things.find((x) => x.k === r.thing.k);
+    return !whole(t ?? r.thing, all, body) || (!!t && isShort(t, all, body));
+  }, [all, body]);
   const shut = useCallback((was: Thing) => {
     const t = body?.things.find((x) => x.k === was.k) ?? was;
     return isLocked(was.a) || isLocked(t.a) || isBlind(hidden(was)) || isShort(t, all, body);
