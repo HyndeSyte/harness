@@ -100,9 +100,9 @@ interface Pending { id: string; label: string; device_key: string; passkey: { id
 // whose code one of them showed for another device is refused: an old snapshot served again can't vouch for it.
 // posting (0.29.0): a message of his whose copy is being posted in his DM, by its talkKey (device, purpose, nonce), with
 // the digest of its signed envelope: that very envelope is taken again without its clock check, and no other is.
-// stuck (review round 1): what couldn't be finished, a message, an answer or a set-up, waiting apart so the queue goes on (SiteAnswers.park).
+// stuck (review round 1): what couldn't be finished, waiting apart so the queue goes on (SiteAnswers.park).
 type TalkEnvelope = { kind: "message"; message: Message; sig: string } | { kind: "box"; box: BoxNote; sig: string };
-// What an entry is kept apart under. An answer's own nonce is not it: that one is spent by itself (one), and a batch has several.
+// What an entry is kept apart under: an answer's by all its nonces, for each of a batch is spent by itself (one).
 const answersOf = (b: Envelope): Answer[] => b.kind === "batch" ? b.batch.answers : b.kind === "answer" || b.kind === "strong" ? [b.answer] : [];
 const isTalk = (b: Envelope): b is TalkEnvelope => b.kind === "message" || b.kind === "box";
 const entryKey = (b: Envelope): string => b.kind === "message" ? talkKey(b.message.device, b.kind, b.message.nonce) : b.kind === "box" ? talkKey(b.box.device, b.kind, b.box.nonce)
@@ -168,6 +168,8 @@ const GONE_MAX = 50;                            // the removed devices remembere
 const LOST = "the list of his devices is lost: each has to be added again";
 const LOST_HIM = "the list of your devices was lost; add each one again from your site, then send again only what your site says didn't go in";
 const HIT = "home hit an error on it";
+const BEHIND = "an earlier message of his waits";
+const SEEN_MS = 7 * 24 * 3600_000;
 const NO_THREAD = "the thread for his site can't be read";
 export const STATE_LOST = "a message you sent from your site may not have reached Cain: home's own list of what was still on its way was damaged. Look in Discord, and send again what isn't there";
 const LOST_STANDS_MS = 24 * 3600_000;
@@ -629,12 +631,19 @@ export class SiteAnswers {
   }
   private letGo: (() => void) | null = null;      // how the entry being tried ends if home hits an error on it, once its signature was good
   // When an entry reached home: what its age is judged by, and the latest an answer counts as given. Waiting here, set apart or
-  // behind a home that can't read or save its files, makes nothing too old. Only home's own clock says it, and only for that
-  // very signed envelope, shown by the Worker at every poll since (see): the Worker's own times could let an old one in.
+  // behind home's own trouble, makes nothing too old. Only home's own clock says it, and only for that
+  // very signed envelope, shown by the Worker at every poll since (see): the Worker's own times could let an old one in. Polls
+  // that fail for ALARM_AFTER_MS end it, and so does SEEN_MS: its nonce goes after that (NONCE_KEEP_MS).
   private seen = new Map<string, number>();
-  private since(b: Envelope): number { return this.d.store.state().stuck?.[entryKey(b)]?.first ?? this.seen.get(envelopeDigest(b)) ?? this.d.now(); }
+  private missed: number | null = null;           // the first of the looks failing now
+  private since(b: Envelope): number {
+    const now = this.d.now(), at = this.seen.get(envelopeDigest(b)) ?? now;
+    return this.d.store.state().stuck?.[entryKey(b)]?.first ?? (now - at > SEEN_MS ? now : at);
+  }
   private see(entries: QueueEntry[]): void {
     const now = this.d.now();
+    if (now - (this.missed ?? now) > ALARM_AFTER_MS) this.seen.clear();
+    this.missed = null;
     this.seen = new Map(entries.filter((e) => e.seq <= now + SEQ_AHEAD_MS && !envelopeProblem(e.body)).map((e) => envelopeDigest(e.body as Envelope)).map((k) => [k, this.seen.get(k) ?? now]));
   }
   private async settleAnswers(seq: number, b: Extract<Envelope, { kind: "answer" | "strong" | "batch" }>): Promise<"done" | "retry"> {
@@ -643,6 +652,14 @@ export class SiteAnswers {
     const devices = this.d.store.devices();
     const dev = devices.find((x) => x.id === deviceId);
     const answers = answersOf(b);
+    // One set apart had a good signature, so his site says that it didn't go in.
+    const gone = (): "done" => {
+      if (this.d.store.devicesLost()) throw new Unread(LOST);
+      if (key in stuck) this.endNew(answers.map((a) => a.nonce), "refused", "its device was removed");
+      this.log(`entry ${seq}: its device was removed or its key changed; dropped`);
+      return "done";
+    };
+    if (!dev && key in stuck) return gone();
     if (!dev) return this.stranger(seq, "an answer", deviceId, answers.map((a) => a.nonce));
     let count: number | null = null;
     const raw = fromBase64(dev.device_key);
@@ -660,7 +677,7 @@ export class SiteAnswers {
     // the row read before them: a device used or set up again meanwhile is not removed.
     const signer = { device_key: dev.device_key, passkey: b.kind === "strong" ? dev.passkey.key : undefined };
     const now2 = this.recheck(dev.id, signer);
-    if (now2 === "gone") { this.log(`entry ${seq}: its device was removed or its key changed while it was checked; dropped`); return "done"; }
+    if (now2 === "gone") return gone();
     if (now2 === "lapsed") {
       // Review round 3: signed by it, so said back on his site (it would otherwise wait there for good): too late,
       // and the device goes; its next set-up asks him again in Discord.
@@ -668,7 +685,8 @@ export class SiteAnswers {
       if (this.removeLapsed(dev.id, signer)) this.log(`entry ${seq} came from a device unused for 120 days; it lapsed and was removed`);
       return "done";
     }
-    // His answers on one card go in as he gave them: one behind an earlier one that waits, waits too. Nothing else does.
+    // His answers on one card go in as he gave them: one behind an earlier one that waits, waits too, and
+    // so does all he sent together with it.
     const { stuck: apart = {}, nonces } = this.d.store.state();
     const before = Object.entries(apart).filter(([k, s]) => k !== key && s.seq < seq).flatMap(([, s]) => answersOf(s.env)).filter((a) => nonces[a.nonce] === undefined);
     if (answers.some((a) => before.some((x) => x.card === a.card))) { this.failWhy = "an earlier answer on that card waits"; return "retry"; }
@@ -760,8 +778,9 @@ export class SiteAnswers {
     await this.d.link.siteNote(a.card, `Your answer from your site, "${a.label}", wasn't used: ${why}. The card is still up.`);
   }
   private prune(st: SiteState, now: number): void {
-    if (Object.keys(st.stuck ?? {}).length) return;   // what waits may be part done: a batch
-    for (const [n, t] of Object.entries(st.nonces)) if (now - t > NONCE_KEEP_MS) delete st.nonces[n];
+    // What waits keeps its own (entryKey names them): it may be part done, a batch.
+    const kept = new Set(Object.keys(st.stuck ?? {}).flatMap((k) => [k, ...k.split(" ")]));
+    for (const [n, t] of Object.entries(st.nonces)) if (now - t > NONCE_KEEP_MS && !kept.has(n)) delete st.nonces[n];
   }
 
   private async settleEnroll(e: Enroll, sig: string): Promise<"done" | "retry"> {
@@ -934,9 +953,11 @@ export class SiteAnswers {
       // A tap is the sender's own: one that names another device is no tap of this message, whoever signed it.
       if (said.tap && said.tap.t.device !== dev.id) { this.log(`entry ${seq}: a tap that names another device than its sender; refused`); return refuse("refused", TAP_NOT_SENDER); }
       if (!this.d.link.siteTalk) return refuse("refused", "home can't take messages right now");
+      const behind = !begun && await this.behindOne(seq, key);
       // The thread must read before the post: a message is never posted without room for its entry.
       let taken: (id: string) => boolean;
       try { taken = this.taken(key); } catch { this.failWhy = NO_THREAD; return "retry"; }
+      if (behind) { this.failWhy = BEHIND; return "retry"; }
       const r1 = off();
       if (r1) return r1;
       // That its post begins, kept before it does, with the envelope's digest. The post is the commit: a device removed
@@ -1027,6 +1048,14 @@ export class SiteAnswers {
     const k = b.kind === "message" ? await this.d.store.talk.key(false) : null;
     return k && b.kind === "message" ? openMessage(k.priv, b.message) : null;
   }
+  // His messages go in the order he typed them: whether an earlier one waits that opens and can still be posted.
+  private async behindOne(seq: number, key: string): Promise<boolean> {
+    const st = this.d.store.state();
+    for (const [k, s] of Object.entries(st.stuck ?? {}))
+      if (k !== key && s.seq < seq && s.env.kind === "message" && s.tries < TALK_TRIES_MAX && st.nonces[k] === undefined && !isPosted(st.posting?.[k]?.posted)
+        && await this.opened(s.env).catch(() => null)) return true;
+    return false;
+  }
   // The copies in his DM that are another message's. Throws when the thread can't be read.
   private taken(key: string): (id: string) => boolean {
     const said = this.thread().said, others = Object.entries(this.d.store.state().posting ?? {}).flatMap(([k, x]) => (k !== key && x.posted ? [x.posted.id] : []));
@@ -1062,8 +1091,8 @@ export class SiteAnswers {
   }
 
   // Review round 1: what couldn't be finished while home is well waits apart (site-state.json stuck), so the queue goes on. Only
-  // what depends on it waits with it: a later answer on the same card (settleAnswers). Saving it apart is also what shows
-  // that home is well: where that fails nothing moves (settle).
+  // what depends on it waits too: a later answer on that card (settleAnswers), a later message (behindOne). Saving it apart is
+  // also what shows that home is well: where that fails nothing moves (settle).
   // A message is tried again after TALK_RETRY_MS, doubling, TALK_TRIES_MAX times in all; past its last try, and surely not in
   // his DM, it is settled for good as couldn't be delivered, on his site too. An answer and a set-up are tried every
   // TALK_RETRY_MS until they go in or what they are for is over: the card answered, closed or run out. ALARM_AFTER_MS raises the alarm.
@@ -1075,12 +1104,14 @@ export class SiteAnswers {
   }
   private again(b: Envelope, tries: number): number { return this.d.now() + retryWait(isTalk(b) ? tries : 1); }
   private async retryStuck(): Promise<void> {
+    let went = false;   // a message did: those behind it follow at once
     for (const [key, s] of Object.entries(this.d.store.state().stuck ?? {}).sort(([, x], [, y]) => x.seq - y.seq)) try {
-      if (s.next > this.d.now()) continue;
+      if (s.next > this.d.now() && !(went && s.why === BEHIND)) continue;
       // After its last try a message is only looked for: then it goes on as posted, or ends in words.
       const last = isTalk(s.env) && s.tries >= TALK_TRIES_MAX && !isPosted(this.d.store.state().posting?.[key]?.posted);
       const r = await this.attempt(s.seq, s.env, last);
       const st = this.d.store.state();
+      went ||= s.env.kind === "message" && (r === "done" || isPosted(st.posting?.[key]?.posted));
       const stuck = { ...(st.stuck ?? {}) };
       delete stuck[key];
       if (r === "done") { if (last) this.log(`entry ${s.seq} (a message from his site) ended after ${s.tries} tries`); if (st.stuck?.[key]) { st.stuck = stuck; this.d.store.saveState(st); } continue; }
@@ -1405,7 +1436,7 @@ export class SiteAnswers {
     // Any of its three files unreadable: nothing is asked for, the queue keeps it all, and the alarm follows.
     try { this.d.store.readable(); this.d.store.checkDevices(); st0 = this.d.store.state(); } catch (e) {
       // What waits at the Worker is still noted as come (since), and nothing of it is taken.
-      try { this.see(await entriesOf(await this.ask(t, 0))); } catch { this.seen.clear(); }
+      try { this.see(await entriesOf(await this.ask(t, 0))); } catch { this.missed ??= this.d.now(); }
       this.failed(String(e)); return 0;
     }
     try { this.tellLost(st0); } catch (e) { this.failed(String(e)); return 0; }
@@ -1437,7 +1468,7 @@ export class SiteAnswers {
         this.log(`his site ${eight ? "reads" : "no longer reads"} the overdue promises and what is put off: they ${eight ? "go up from now" : "stay home until it does"}`);
       }
       this.see(entries = list);
-    } catch (e) { this.seen.clear(); this.failed(String(e)); return 0; }
+    } catch (e) { this.missed ??= this.d.now(); this.failed(String(e)); return 0; }
     let n = 0;
     const far = this.d.now() + SEQ_AHEAD_MS;
     // While the list of his devices is lost, every entry stays in the queue and the poll counts as failed. Only a set-up is
@@ -1452,7 +1483,7 @@ export class SiteAnswers {
       if (entry.seq > far) { this.log(`entry ${entry.seq} is numbered far past the clock; skipped`); continue; }
       if (held && (entry.body as { kind?: unknown } | null)?.kind !== "enroll") continue;
       // What it throws is home's own trouble, never the entry's: it stays, the rest wait behind it, and the poll counts as failed.
-      try { await this.settle(entry); } catch (e) { this.failed(String(e)); return n; }
+      try { if ((entry.body as { kind?: unknown } | null)?.kind === "message") await this.retryStuck(); await this.settle(entry); } catch (e) { this.failed(String(e)); return n; }
       if ((held ||= lost())) continue;
       const st = this.d.store.state();
       st.cursor = entry.seq;

@@ -437,6 +437,27 @@ describe("a card that can't be read while home is well", () => {
     await t.round(MIN);
     expect([went(), answers.map((a) => t.word(a.nonce)?.state), tries.filter((c) => c !== cards[0])]).toEqual([[true, true, true], ["applied", "applied", "applied"], [cards[1], cards[2]]] as any);
   });
+  test("of several set apart, what is kept of each stays for as long as they wait, and no one else's does", async () => {
+    const { t, d, cards } = await bad(), answers = [cards[1], cards[0]].map((c) => t.ans(d, c)), batch = { v: 1, purpose: "heycain-answers", device: d.id, answers } as any;
+    t.push({ kind: "batch", batch, sig: await signWithDevice(d.key, bytesOf(batch)) });
+    await t.round();
+    const st = t.store.state(), now = t.r.t.now + 9 * 24 * 60 * MIN;
+    st.nonces.other = t.r.t.now;
+    expect(Object.keys(st.stuck ?? {}).length).toBe(1);
+    (t.site as any).prune(st, now);
+    expect(Object.keys(st.nonces)).toEqual([answers[0].nonce]);
+  });
+  test("its device removed while it waits: his site says it didn't go in, and only of what hadn't", async () => {
+    const { t, d, cards, well, went } = await bad(), other = await device(), answers = [cards[1], cards[0]].map((c) => t.ans(d, c)), batch = { v: 1, purpose: "heycain-answers", device: d.id, answers } as any;
+    t.pin(other);
+    t.push({ kind: "batch", batch, sig: await signWithDevice(d.key, bytesOf(batch)) });
+    await t.round();
+    t.site.remove(d.id);
+    well();
+    await t.round(MIN);
+    expect([answers.map((a) => t.word(a.nonce)), went(), t.store.state().stuck]).toEqual([[{ nonce: answers[0].nonce, state: "applied", why: null },
+      { nonce: answers[1].nonce, state: "refused", why: SITE_WHYS.no }], [false, true, false], {}] as any);
+  });
   test("answered in Discord meanwhile, it ends by that", async () => {
     const { t, d, cards, well } = await bad(), a = t.ans(d, cards[0], { choice: 1, label: "Not now" });
     t.push(await t.plain(d, a));
@@ -683,6 +704,37 @@ describe("what a failed write leaves", () => {
     full(t, false);
     await t.round(1000);
     expect([t.word(a.nonce)?.why, answered(t, card)]).toEqual([SITE_WHYS.late, false]);
+  });
+  for (const [what, looks, state] of [["one look that fails", 1, "applied"], ["looks that fail for over 10 minutes", 4, "expired"]] as const)
+    test(`${what} while home can't read its files: what waits is ${state}`, async () => {
+      const t = await make(), d = await device(), card = await t.ask();
+      t.pin(d);
+      unread(t, true);
+      const a = t.ans(d, card);
+      t.push(await t.plain(d, a));
+      for (let i = 0; i < 3; i++) await t.round(5 * MIN);
+      t.w.down = true;
+      for (let i = 0; i < looks; i++) await t.round(5 * MIN);
+      t.w.down = false;
+      await t.round(5 * MIN);
+      unread(t, false);
+      // One more that fails just as home is well again.
+      t.w.down = true;
+      await t.round(1000);
+      t.w.down = false;
+      await t.round(1000);
+      expect([t.word(a.nonce)?.state, answered(t, card)]).toEqual([state, state === "applied"]);
+    });
+  test("a message that the Worker never stops listing goes to Cain once, however long that is", async () => {
+    const t = await make(), d = await device(), m = await t.message(d, "Call the plumber.");
+    t.pin(d);
+    for (let i = 0; i < 20; i++) {
+      t.push(m);
+      if (i > 16) t.push(await t.message(d, `Later ${i}.`));
+      await t.round();
+      t.r.later(12 * 60 * MIN);
+    }
+    expect(t.posts().filter((p) => p.content.includes("plumber")).length).toBe(1);
   });
   test("the specialist's word that comes while site-state.json can't be read is on his site once it reads, once", async () => {
     const t = await make(), read = t.store.state.bind(t.store), x = { nonce: nonce(), card: "1", label: "Yes", state: "applied" as const, why: null };
