@@ -12,7 +12,7 @@ import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { boxBytes, makeBoxPair, messageBytes, rawOf, sealMessage } from "../rootfs/opt/cain/surface/shared/talk";
 import { appendSynced, writeAll } from "../rootfs/opt/cain/link/auth";
 import { ENROLL_PREFIX } from "../rootfs/opt/cain/link/core";
-import { revOf, SITE_WHYS, SiteAnswers, SiteStore, TALK_TRIES_MAX, Unread } from "../rootfs/opt/cain/link/site";
+import { LOST_HIM, revOf, SITE_WHYS, SiteAnswers, SiteStore, TALK_TRIES_MAX, Unread } from "../rootfs/opt/cain/link/site";
 import { DM, MIN, PR, rig, SHA1 } from "./link-rig";
 
 const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
@@ -572,19 +572,38 @@ describe("what a failed write leaves", () => {
     expect([t.word(newer.enroll.nonce)?.state, t.store.devices().map((x) => x.id)]).toEqual(["applied", [d.id]]);
   });
   test("home's list of what was on its way lost after a press: what the link still has of it is said, or that it can't be told, and he is warned once", async () => {
-    for (const known of [true, false]) {
+    for (const [known, queued] of [[true, false], [false, false], [false, true]]) {   // queued: it stopped before the entry left the queue
       let id = "";
       const t = await make(async (b) => { id = b.id; throw new Error("timed out"); }), d = await device(), card = await t.calendar();
       t.pin(d);
       const a = t.ans(d, card);
       t.push(await t.plain(d, a));
+      const kept = [...t.w.entries];
       await t.round();
+      if (queued) { t.w.entries = kept; t.begin(); }
       if (known) await t.r.link.followup(`site:${id}`, "", "stale" as any);
       writeFileSync(t.store.statePath, "{cut");
       t.store.saveSite({ ...t.store.site(), answers: [] });            // and its word wasn't on his site yet
-      for (const ms of [1000, 3 * MIN, 1000]) await t.round(ms);
+      await t.round(1000);
+      expect([t.word(a.nonce)?.state, t.w.entries.length]).toEqual([known ? "refused" : undefined, 0] as any);
+      for (const ms of [3 * MIN, 1000]) await t.round(ms);
       expect([t.word(a.nonce)?.state, t.word(a.nonce)?.why === SITE_WHYS.unsure, t.h.kinds]).toEqual(known ? ["refused", false, ["site-kept"]] : ["expired", true, ["site-kept"]]);
     }
+  });
+  test("such a card tapped while the newer one's post is on its way: the newer set-up ends, and its words blame no update", async () => {
+    const { t, d } = await setUp();
+    await t.round();
+    const old = cardOf(t), before = t.r.state() as any, kept = t.store.state();
+    delete before.messages[old].enroll.nonce; delete kept.enroll;
+    (t.r.link as any).d.save(before); t.store.saveState(kept);
+    const real = t.r.link.enrollCard.bind(t.r.link);
+    (t.r.link as any).enrollCard = async () => { await press(t, old, 1); throw new Error("timed out"); };
+    const newer = t.push(await t.enroll(d));
+    await t.round(1000);
+    (t.r.link as any).enrollCard = real;
+    await t.round(1000);
+    expect([t.word(newer.enroll.nonce)?.why, t.store.state().enroll]).toEqual([SITE_WHYS.before, undefined]);
+    expect(SITE_WHYS.before).not.toContain("updated");
   });
   test("such a card whose device is on the list says that it is, and ends no newer set-up", async () => {
     const { t, d } = await setUp();
@@ -877,7 +896,7 @@ describe("what a failed write leaves", () => {
     expect([t.w.entries.length, t.word(a.nonce), t.h.alarms.length]).toEqual([2, undefined, 1]);
     const said = Bun.spawnSync(["bash", join(import.meta.dir, "../rootfs/opt/cain/notice.sh"), "text", t.h.kinds[0], t.h.alarms[0]]).stdout.toString();
     expect(said).toContain("Your site no longer knows your devices");
-    expect(said).toContain("nothing sent from them since went in. Add each one again from your site, then send again what it doesn't show as done.");
+    expect(said).toContain("Nothing sent from one you haven't added again goes in: add it from your site, then send again what isn't shown as done.");
     t.push(await t.enroll(e));
     await t.round(1000);
     await tapOnce(t, 0)();
@@ -958,13 +977,50 @@ describe("what a failed write leaves", () => {
     await t.round(31_000);
     const on = t.store.site().answers.map((a) => a.nonce);
     expect([t.w.entries.length, t.h.kinds.length, on.filter((n) => sent.includes(n)), told.filter((a) => on.includes(a.nonce)).length]).toEqual([0, 1, [], 49]);   // one made room for the set-up
+    t.h.over.length = 0;                             // what the run's first look cleared, in case it stood from before
     t.begin();                                       // after a restart it is said again: notice.sh says the same only once
     await t.round(1000);
     expect([t.h.kinds, t.h.over.filter((k) => k === "site-devices")]).toEqual([["site-devices", "site-devices"], []]);
     await t.round(25 * 60 * MIN);
-    t.begin();
-    await t.round(1000);
     expect([t.h.kinds.length, t.h.over.filter((k) => k === "site-devices"), t.store.state().warned]).toEqual([2, ["site-devices"], {}]);
+  });
+  // The warning about his devices up, a device that isn't added the cause of it.
+  const warned = async () => {
+    const t = await make(), e = await device(), x = await device();
+    t.pin(await device());
+    writeFileSync(t.store.devicesPath, "{cut");
+    await t.round();
+    await lose(t, e);
+    await t.round(1000);
+    t.push(await t.message(x, "Hello."));
+    await t.round(1000);
+    expect([t.w.entries.length, t.h.kinds]).toEqual([0, ["site-devices"]]);
+    t.h.over.length = 0;
+    return { t, x, over: () => t.h.over.filter((k) => k === "site-devices").length };
+  };
+  test("the warning's day is over and the save of that fails once, as another message from such a device comes: it is said again", async () => {
+    const { t, x, over } = await warned();
+    let once = true;
+    t.h.fails = (_n, file, what) => { const f = once && file === "state" && !!what.warned && !("site-devices" in what.warned); if (f) once = false; return f; };
+    t.push(await t.message(x, "Hello again."));
+    await t.round(25 * 60 * MIN);
+    await t.round(31_000);
+    expect([once, over(), t.w.entries.length, t.h.kinds, "site-devices" in t.store.state().warned!]).toEqual([false, 1, 0, ["site-devices", "site-devices"], true]);
+  });
+  test("what home kept is damaged while that warning stands: it is still cleared, after a day or at the next start", async () => {
+    for (const restart of [false, true]) {
+      const { t, over } = await warned();
+      writeFileSync(t.store.statePath, "{cut");
+      if (restart) t.begin();
+      await t.round(1000);
+      await t.round(1000);
+      expect(over()).toBe(restart ? 1 : 0);
+      await t.round(25 * 60 * MIN);
+      expect([over(), t.store.state().warned?.["site-devices"]]).toEqual([1, undefined]);
+    }
+  });
+  test("each warning fits what notice.sh shows of one", () => {
+    for (const s of Object.values(LOST_HIM)) expect(s.length).toBeLessThanOrEqual(160);
   });
   test("a list of devices that is gone, with nothing left beside it, is a lost one: what comes waits, he is told, and a start with no folder is not", async () => {
     const t = await make(), d = await device(), card = await t.ask();
