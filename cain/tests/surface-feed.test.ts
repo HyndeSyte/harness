@@ -28,8 +28,12 @@ const OPT = join(import.meta.dir, "..", "rootfs", "opt", "cain");
 const ME = { uid: process.getuid!(), gid: process.getgid!() };
 // Round 3, point 1: root's pending file, `<the run's token> <dry run id>`; the card carries the token.
 const pendOf = (feed: string) => readFileSync(join(feed, "pending"), "utf8").trim().split(" ");
+// git's own upkeep runs in the background and locks a repo while the feed copies it: off, in each repo made here (its config
+// holds for the far end of a push too), and for the feed's own git (gitExtra).
+const CALM = ["maintenance.auto=false", "gc.auto=0", "gc.autoDetach=false", "receive.autogc=false"].flatMap((c) => ["-c", c]);
+const calm = (repo: string) => { for (const c of CALM) if (c !== "-c") sh(repo, "config", ...c.split("=")); };
 const sh = (cwd: string, ...a: string[]) => {
-  const p = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", cwd, ...a], { stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawnSync(["git", ...CALM, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", cwd, ...a], { stdout: "pipe", stderr: "pipe" });
   if (p.exitCode !== 0) throw new Error(`git ${a.join(" ")}: ${p.stderr}`);
   return p.stdout.toString().trim();
 };
@@ -145,14 +149,14 @@ describe("the rules", () => {
 function rig() {
   const R = mkdtempSync(join(tmpdir(), "feed-rig-"));
   const remote = join(R, "org.git"), work = join(R, "work"), surface = join(R, "surface"), cain = join(R, "cain");
-  sh(R, "init", "-q", "--bare", "-b", "main", remote);
-  sh(R, "clone", "-q", remote, work);
+  sh(R, "init", "-q", "--bare", "-b", "main", remote); calm(remote);
+  sh(R, "clone", "-q", remote, work); calm(work);
   const commit = (f: string, text: string) => { mkdirSync(join(work, f, ".."), { recursive: true }); writeFileSync(join(work, f), text); sh(work, "add", "-A"); sh(work, "commit", "-qm", f); sh(work, "push", "-q", "origin", "HEAD:main"); };
   commit("state/PENDING.md", "| ID |\n|--|\n| P1 |\n");
   for (const d of ["export", "shared"]) { mkdirSync(join(surface, d), { recursive: true }); writeFileSync(join(surface, d, "x.ts"), d); }
   const old = pem(), oldId = keyIdOf(old);
   const keys = (text: string) => { writeFileSync(join(surface, "public-keys.txt"), text); sh(surface, "add", "-A"); sh(surface, "commit", "-qm", "k"); };
-  sh(R, "init", "-q", surface);
+  sh(R, "init", "-q", surface); calm(surface);
   keys(`${oldId}:b2xk\n`);
   mkdirSync(join(cain, "key"), { recursive: true });
   writeFileSync(join(cain, "key", "surface.key"), old);
@@ -215,7 +219,7 @@ if (a.includes("--keygen")) {
     card: (b) => (card.asked.push(b), card.answer),
     feed: join(R, "feed"), policy, options: opts, surface, exporter: join(R, "exporter.ts"), side: join(OPT, "feed", "side.ts"), askpass: join(OPT, "feed", "askpass"),
     remote, link: join(R, "link", "state.json"), oldKey: { path: join(cain, "key", "surface.key"), id: oldId }, pending: join(cain, "pending-terms.txt"), asSurface: [], asCain: [],
-    notice: [join(R, "notice")], rootUid: process.getuid!(), surfaceIds: [process.getuid!(), process.getgid!()], gitExtra: ["-c", "protocol.file.allow=always"],
+    notice: [join(R, "notice")], rootUid: process.getuid!(), surfaceIds: [process.getuid!(), process.getgid!()], gitExtra: ["-c", "protocol.file.allow=always", ...CALM],
     now: () => now, fetch: (async (_u: string, init: RequestInit) => answer(JSON.parse(String(init.body)).key_id)) as never,
     probeNew: async () => { const k = readFileSync(join(R, "feed", "key", "surface.pub.entry"), "utf8").split(":")[0]; return C.answerOf((await answer(k)).status, await answer(k).text()); },
   };

@@ -70,13 +70,12 @@ export interface RemindersDeps {
   up: () => Promise<Went>;                         // his phone's copy of his calendar goes up if it isn't as `told` says: whether the site has it so, once that was tried
   later?: (run: () => void, ms: number) => void;
   // What of his should stand in notice.sh: one he counts on is at risk, with where to look, or none (""). null: what stands.
-  // True once it has that, and his phone or his bot took it. `key`: which troubles it names.
-  alert: (what: Said | null, state: State | null, where: string, key: string) => Promise<boolean>;
+  // True once it has that, and his phone or his bot took it. null: later. `key`: which troubles it names.
+  alert: (what: Said | null, state: State | null, where: string, key: string) => Promise<boolean | null>;
   missed: (words: string) => Promise<boolean>;     // one his phone hasn't confirmed (shown.ts), by notice.sh: true once his phone or his bot took it
 }
 type Said = "stuck" | "";
-// What may cost him a reminder: an event (its key and start), his calendar unread, the site silent. Only a fact opens or
-// ends one; the hour says only when he hears.
+// What may cost him a reminder: an event (its key and start), his calendar unread, the site silent. Only a fact ends one.
 interface Trouble {
   at: number;                                      // the minute of its alert, or of the last good word
   start: number;                                   // where he looks
@@ -84,9 +83,11 @@ interface Trouble {
   dark?: boolean;                                  // due while the site was silent
   bare?: boolean;                                  // it has no minutes: only minutes read end that
 }
-const CALENDAR = "calendar", SITE = "site", STALE_MS = 60 * MIN; // his calendar unread for so long is open, said or not
+// The alert that stands until its end is said: he looks from then on. `at`: when he last heard, `said`: how often that day.
+const NONE = { from: Infinity, at: 0, said: 0 };
+const CALENDAR = "calendar", SITE = "site", STALE_MS = 60 * MIN; // his calendar unread for so long is open
 // `alert` by notice.sh, one call, which settles what stands. It isn't started for nothing.
-export const handTo = (notice: (...a: string[]) => Promise<boolean>, stands = () => Bun.file("/data/c1/notice.d/remindersoff").size > 0) => async (what: Said | null, state: State | null, where = "", key = "") =>
+export const handTo = (notice: (...a: string[]) => Promise<boolean | null>, stands = () => Bun.file("/data/c1/notice.d/remindersoff").size > 0) => async (what: Said | null, state: State | null, where = "", key = "") =>
   (!what && !stands()) || notice("tell", "reminders", what === null ? "keep" : what || "none", state ?? "unknown", ...(what ? [where, key] : []));
 const LOG = 'The Cain App\'s log has the lines ("reminders:"); log a Build item with what they say.'; // and then what he knows (him)
 export const STUCK = "the number is the highest there is, so only off gets through until the site's store is emptied";
@@ -155,8 +156,8 @@ export class Reminders {
   private sited: readonly Moment[] | null = null;  // the list the site goes by; null: not known in this run
   private extra: Due[] = [];                       // of days with a calendar missing: no list has them
   private ledger = new Map<string, Trouble>();
-  // The alert that stands, until its end is said: he looks from this minute on; when he was told.
-  private stand: [from: number, at: number] | null = null;
+  private stand = NONE;
+  private still: number | null = null;             // since when all is well
   private first = "";                              // the first day in his days
   private clear = false;                           // all else is well, by the last turn
   private asked = "";                              // last, of notice.sh
@@ -170,7 +171,7 @@ export class Reminders {
   private well: number | null = null;              // before the first good turn: when the run before had its last, by this one's steady clock
   private was: number | null = null;               // the last time that one is known to have been good, with nothing added
   private saves = 0;                               // when these are next written down
-  private saved = "";                              // the ledger with them: a restart forgets none
+  private saved = "";                              // the ledger with them
   private good: number;                            // the last good time; this run's start if there was none
   private fine = false;                            // the last turn was good
   private never = false;                           // no list has gone as on, and the folder can prove it
@@ -355,7 +356,7 @@ export class Reminders {
   private save(): void {
     const t = this.d.steady(), file = join(this.d.dir, "reminders-well"), gone = this.saves === Infinity;
     if (!this.on()) { if (this.choice && !gone) { rmSync(file, { force: true }); this.saves = Infinity; } return; }
-    const open = this.ledger.size || this.stand ? ` ${JSON.stringify([this.stand, ...this.ledger])}` : "";
+    const open = this.ledger.size || this.stand.at ? ` ${JSON.stringify([this.stand, ...this.ledger])}` : "";
     if (t < this.saves && !gone && open === this.saved) return;
     const now = Math.round(this.d.now()), fine = this.fine && !this.busy;
     writeSynced(file, `${fine ? now : Math.round(now - (t - this.good))} ${now} ${+fine} ${+this.dim}${open}`);
@@ -383,7 +384,7 @@ export class Reminders {
     const [, ...m] = /^(\d{13}) (\d{13}) ([01]) ([01])(?: (\[.*\]))?$/.exec(text) ?? [], [good, alive, fine, dim] = m.map(Number), now = this.d.now();
     const [stand, ...open] = JSON.parse(m[4] ?? "[null]");
     for (const [k, e] of open) if (e.at >= 0 && e.start >= 0) this.ledger.set(k, e);
-    this.stand = stand;
+    if (stand) this.stand = { ...stand, from: stand.from ?? Infinity };
     if (!(good <= alive && alive <= now && now - alive <= BACK_MS && alive - good <= WEEK_MS)) return;
     this.was = this.began - (now - good); this.well = fine ? Math.min(this.was + SAVE_MS, this.began) : this.was;
     this.unseen = this.dim = dim === 1;
@@ -408,15 +409,15 @@ export class Reminders {
   // What the site has isn't known after a start: then only one that came due counts.
   private look(ms: number, long: boolean): boolean {
     const { ledger, from } = this, dark = this.dark(), said = this.from !== null && this.from !== from; // first: it keeps count
-    if (!this.on()) { if (this.choice) { ledger.clear(); this.stand = null; } return false; }
+    if (!this.on()) { if (this.choice) { ledger.clear(); this.stand = NONE; } return false; }
     const t = this.d.steady(), now = this.time(this.run?.heard ?? null), since = (past: number) => now - Math.min(Math.max(past, this.gap()), KEPT_MS);
     const of = (d: Due) => `${d.key} ${d.start}`, held = (d: Due) => { const pair = pairOf(d); return !!this.sited?.some((p) => p[0] === pair[0] && p[1] === pair[1]); };
     const whole = this.had && !this.partial;
     for (const [k, e] of ledger) {
       if (k === CALENDAR) continue;
       const age = now - e.at * MIN;
-      if (Math.abs(age) > WEEK_MS) { if (this.run?.heard) ledger.delete(k); continue; } // the Pi's clock may be wrong
-      if (e.dark) { if (said && (e.told || (this.shown.grew ? (e.dark = false) : !this.shown.open.size))) ledger.delete(k); continue; }
+      if (Math.abs(age) > WEEK_MS) { if (this.run?.heard) ledger.delete(k); continue; } // a wrong clock
+      if (e.dark) { if (said && (e.told || (this.shown.grew || from === null ? (e.dark = false) : !this.shown.open.size))) ledger.delete(k); continue; }
       if (age > KEPT_MS) { if (!e.bare || !e.told) ledger.delete(k); continue; }
       if (!whole || e.bare || k === SITE || (e.told && age >= 0)) continue;
       // By his days as they are now. One of a day before them isn't gone, only over.
@@ -424,13 +425,13 @@ export class Reminders {
       if (!lacks.length && (its.length || this.date(e.start) >= this.first)) ledger.delete(k);
       else if (!e.told && lacks.length && !lacks.some((d) => d.at === e.at)) e.at = lacks[0].at;
     }
-    // What the standing alert covers counts as told. On a new day the first by day is said once more.
-    const { stand } = this, same = stand && (!this.byDay(now) || this.date(stand[1]) === this.date(minuteOf(now)));
-    const open = (k: string, e: Omit<Trouble, "told">) => { if (!ledger.has(k)) ledger.set(k, { ...e, told: !!same && e.start >= stand[0] }); return ledger.get(k)!; };
+    // What the alert covers counts as told. On a new day the first by day is said again.
+    const { stand } = this, same = stand.from < Infinity && (!this.byDay(now) || this.date(stand.at) === this.date(minuteOf(now)));
+    const open = (k: string, e: Omit<Trouble, "told">) => { if (!ledger.has(k)) ledger.set(k, { ...e, told: same && e.start >= stand.from }); return ledger.get(k)!; };
     const read = this.came ?? this.was ?? this.began, at = minuteOf(now - (t - read));
-    if (t - read >= STALE_MS && (this.came !== null || t - this.began >= DAYS_MS)) open(CALENDAR, { at, start: at }); else if (this.came !== null) ledger.delete(CALENDAR);
+    if (t - read >= STALE_MS && this.read()) open(CALENDAR, { at, start: at }); else if (this.came !== null) ledger.delete(CALENDAR);
     const calendar = ledger.get(CALENDAR);
-    if (calendar && stand && stand[0] * MIN <= now) calendar.told = true;
+    if (calendar && stand.from * MIN <= now) calendar.told = true;
     let named = false;
     for (const d of [...this.due, ...(this.sited ? this.extra : [])]) {
       const at = d.at * MIN, short = long && at > since(ms) && at <= now + (this.sited ? SOON_MS : 0) && !held(d), lit = dark && at > since(this.shown.silent()) && at <= now;
@@ -443,15 +444,16 @@ export class Reminders {
     for (const [k, [s]] of this.unread) if (s <= now + SOON_MS && unset.includes(s)) { const m = minuteOf(s); open(`${k} ${m}`, { at: m, start: m, bare: true }); }
     return this.untold().length > 0;
   }
-  // Those he is to hear of now. His calendar unread alone waits for the day and 3 hours, or one before bed.
+  // Those he is to hear of now. His calendar unread alone waits for the day.
   private untold(): [string, Trouble][] {
     const now = this.time(this.run?.heard ?? null), open = [...this.ledger].filter(([, e]) => !e.told);
-    return open.some(([k, e]) => k !== CALENDAR || (this.byDay(now) && (this.hour(now) === 21 || now - e.at * MIN >= BLIND_MS))) ? open : [];
+    return open.some(([k, e]) => k !== CALENDAR || (this.byDay(now) && this.read() && (this.hour(now) === 21 || now - e.at * MIN >= BLIND_MS))) ? open : [];
   }
-  private hour = (now: number) => Number(new Intl.DateTimeFormat("en-US", { timeZone: this.tz, hour: "numeric", hourCycle: "h23" }).format(now));
+  private read = () => this.came !== null || this.d.steady() - this.began >= DAYS_MS; // or had its time to be
+  private hour = (now: number) => parseInt(new Date(now).toLocaleTimeString("sv", { timeZone: this.tz }));
   private byDay = (now: number) => this.hour(now) >= 7 && this.hour(now) < 22;
-  private date = (m: number) => new Intl.DateTimeFormat("en-CA", { timeZone: this.tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(m * MIN);
-  // From when on he looks, so that one message covers all: the first start of these and of what is to come. 0: no time zone yet.
+  private date = (m: number) => new Date(m * MIN).toLocaleDateString("sv", { timeZone: this.tz });
+  // From when on he looks: the first start of these and of what is to come. 0: no time zone yet.
   private start(of: [string, Trouble][]): number {
     const now = this.time(this.run?.heard ?? null);
     return !this.first ? 0 : Math.min(...of.map(([k, e]) => (k === CALENDAR ? minuteOf(now) : e.start)), ...this.due.map((d) => d.start).filter((m) => m * MIN > now), ...this.unset(now).map(minuteOf));
@@ -508,35 +510,36 @@ export class Reminders {
     if (mute) return "He can't be told by himself now, so tell him of a reminder he would miss.";
     return [...this.ledger.values()].every((e) => e.told) ? HUSH : "He hasn't been told yet, and hears by himself by day if it goes on.";
   }
-  // What these words name is told in the ledger too.
   private async miss(words: string): Promise<boolean> {
     this.unheard = words || "for what is on it today";
     const ok = await this.d.missed(words);
-    if (ok) { this.unheard = ""; for (const e of this.ledger.values()) if (words.split(/^for | and |, /).includes(this.when(e.start)) && e.at * MIN <= this.time(this.run?.heard ?? null)) e.told = true; }
+    if (ok) { this.unheard = ""; for (const e of this.ledger.values()) if (words.replaceAll("for ", "").split(/ and |, /).includes(this.when(e.start)) && e.at * MIN <= this.time(this.run?.heard ?? null)) e.told = true; }
     return ok;
   }
-  // His own alerts, one at a time. What notice.sh, which can take 90 seconds, didn't take is tried again after 1, 2, 4
-  // minutes and so on, then each hour until it does, an end like a raise.
+  // His own alerts, one at a time. What notice.sh didn't take is tried again after 1, 2, 4 minutes and so on, then each hour.
   private hand(): void {
     const t = this.d.steady(), by = this.choice, now = this.time(this.run?.heard ?? null), set = this.untold(), clear = this.clear && (by !== "on" || (this.shown.hears() && !this.shown.owes())), past = clear && set.every(([, e]) => e.at * MIN <= now);
     const over = clear && ![...this.ledger].some(([k, e]) => !e.told || e.bare || e.dark || k === CALENDAR || e.at * MIN > now);
-    const what = set.length ? "stuck" : over ? "" : null, from = what ? this.start(set) : 0;
-    // What comes later and is covered doesn't make it another message.
-    const id = !what ? "" : set[0][0] === CALENDAR ? `${CALENDAR} ${set[0][1].at}` : `${this.start(set.filter(([k]) => k !== CALENDAR)) || set[0][0]}`;
-    const key = what ? Bun.hash(id).toString(16).padStart(16, "0") : "";
+    this.still = over ? this.still ?? t : null;
+    // At most two alerts and two ends a day: the second alert is from now on, and its end waits
+    // for 3 good hours or 9 PM, with none more due that day.
+    const { stand } = this, at = minuteOf(now), today = (set.length || stand.from < Infinity) && stand.said && this.date(at), said = today && this.date(stand.at) === today ? stand.said : 0;
+    const calm = stand.from === Infinity || said < 2 || (said < 4 && (this.hour(now) >= 21 || t - (this.still ?? t) >= BLIND_MS) && !this.due.some((d) => d.at > at && this.date(d.at - 60) === today));
+    const what = set.length ? "stuck" : over && calm ? "" : null, from = Math.min(this.start(set), said ? at : Infinity);
+    const key = what ? Bun.hash(set[0][0] === CALENDAR ? `${CALENDAR} ${set[0][1].at}` : `${this.start(set.filter(([k]) => k !== CALENDAR)) || set[0][0]}`).toString(16).padStart(16, "0") : "";
     const ask = `${by} ${what} ${key} ${past}`;
     if (ask !== this.asked) Object.assign(this, { asked: ask, took: false, tells: 0, next: t });
     if (this.telling || this.took || t < this.next) return;
     this.next = t + Math.min(2 ** this.tells++, AGAIN_MIN) * MIN;
     const words = !what ? "" : past ? this.passed(set) : this.onFrom(from);
-    if (what === "") this.stand = null;
-    // Well again but for those whose time passed untold: another message.
+    if (what === "" && stand.from < Infinity) this.stand = { from: Infinity, at, said: said + 1 };
+    // Well again, but for those whose time passed untold.
     this.telling = (async () => (what && past ? this.miss(words) : this.d.alert(what, by, words, key)))().catch(() => { this.is("his alerts", true, OWN_LINE("his alerts")); return false; }).then((ok) => {
       if (ok && what) {
-        if (!past) this.stand = [from, minuteOf(now)];
+        if (!past) this.stand = { from, at, said: said + 1 };
         for (const [k, e] of this.ledger) if (set.some(([n]) => n === k) || (!past && e.start >= from)) e.told = true;
       }
-      if (ask === this.asked) this.took = ok;
+      if (ask === this.asked) this.took = !!ok;
       this.slips = ok ? 0 : this.slips + 1;
       if (ok) { this.muted = false; this.is("his alerts", false); } else if (this.slips > 2 && !this.muted) { this.muted = true; this.log(MUTE_LINE); this.push("slips", MUTE_LINE); }
     }).catch(() => {}).finally(() => { this.telling = null; this.tell(); });
@@ -608,7 +611,7 @@ export class Reminders {
       }
       // This list, with what came due since; none once it has another store, keeps none, or isn't on.
       const at = this.time(this.run?.heard ?? null), past = (l: readonly Moment[]) => l.filter((p) => p[0] * MIN <= at && p[0] * MIN > at - KEPT_MS);
-      if (a && !a.error && a.state === "on" && a.holds) this.sited = sent ? [...sent.moments, ...past(this.sited ?? this.due.map(pairOf))] : null;
+      if (a && !a.error && a.state === "on" && a.holds) this.sited = sent ? [...sent.moments, ...past(this.sited ?? this.due.filter((d) => this.ledger.get(`${d.key} ${d.start}`)?.told !== false).map(pairOf))] : null;
       else if (a && (!a.holds || a.state !== "on" || (sent && sent.store && sent.store !== a.store))) this.sited = [];
       if (a && state === "on" && !this.keeps) return;   // it goes as dry, at the next tick
       if (a && !a.error && step.known.word === state) {

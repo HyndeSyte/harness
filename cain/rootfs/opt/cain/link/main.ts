@@ -396,7 +396,7 @@ const siteSigner = (): Signer | null => {
   try { return { key_id: keyIdOf(pem), sign: (bytes) => edSign(null, bytes, createPrivateKey(pem)).toString("base64") }; } catch { return null; }
 };
 // Reminders on his phone (reminders.ts), and his calendar for his site (calendar.ts).
-const notice = (...a: string[]) => Bun.spawn(["timeout", "-k", "2", "90", NOTICE, ...a], { stdout: "inherit", stderr: "inherit" }).exited.then((code) => code === 0);
+const notice = (...a: string[]) => Bun.spawn(["timeout", "-k", "2", "90", NOTICE, ...a], { stdout: "inherit", stderr: "inherit" }).exited.then((code) => (code === 3 ? null : code === 0));
 const { reminders, calendar: siteCalendar } = withCalendar({ host: SITE_HOST, dir: DIR, old: OLD_DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
   alert: handTo(notice),
   missed: (words) => notice("tell", "reminder-missed", words).then(Boolean),

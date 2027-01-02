@@ -72,7 +72,7 @@ function setup(state: string | null = "dry", holds = true) {
   const run = async (to: string, step = TICK_MS) => { while (t.now < T(to)) { t.now = Math.min(t.now + step, T(to)); alarm(); await settle(); } };
   const restart = (to: string | null = w.state) => { w.state = to; r = make(); held = null; };
   const word = () => readFileSync(told, "utf8"), lists = () => w.puts.map((p) => [p.state, p.moments] as const);
-  return { get r() { return r; }, x, arrive, dir, told, word, t, w, logs, health, cain, days, give, run, restart, lists, tick: settle, take: (d: DaysAhead) => r.take(d) };
+  return { get r() { return r; }, x, arrive, dir, told, word, t, w, logs, health, cain, days, give, run, restart, lists, tick: settle, alarm, take: (d: DaysAhead) => r.take(d) };
 }
 const drive = (s: string, e: string, o: string, t = DRIVE_THERE) => ev(`drive-${s.replace(":", "")}`, s, e, { c: "drive", o, t, a: undefined });
 // What is in its folder, but the file that every start makes.
@@ -769,7 +769,8 @@ test("on, and his list isn't taken for 10 minutes: Cain hears; he does only of o
   const c = setup("on"); await c.give([]); await c.give([ev("c", "15:30", "16:00")], undefined, { me: null }); await c.run("14:12"); expect(c.x.said).toEqual(["stuck from 10:30 AM on"]); expect(c.x.him).toEqual(["stuck"]); c.w.silent = true; await c.give([]); await c.run("14:20"); expect(c.x.him).toEqual(["stuck"]); c.w.silent = false; await c.run("14:26"); expect(c.x.him).toEqual(["stuck", "end"]);
   const f = setup("dry"); f.w.silent = true; await f.give([a]); await f.run("14:30"); expect(f.x.him).toEqual([]);
   // Again in the next outage; and not of one that the site had and that is over by then.
-  const w = setup("on"); await w.give([a]); for (const to of ["14:20", "14:40"]) { w.w.silent = true; await w.give([a]); await w.give([a, ev(`n${to.slice(3)}`, to.replace("14:", "15:").replace("0", "5"), "16:00")]); await w.run(to); w.w.silent = false; await w.run(iso(w.t.now + 6 * MIN).slice(11, 16)); expect(w.x.him.splice(0)).toEqual(["stuck", "end"]); }
+  const w = setup("on"); await w.give([a]); for (const to of ["14:20", "14:40"]) { w.w.silent = true; await w.give([a]); await w.give([a, ev(`n${to.slice(3)}`, to.replace("14:", "15:").replace("0", "5"), "16:00")]); await w.run(to); w.w.silent = false; await w.run(iso(w.t.now + 6 * MIN).slice(11, 16)); expect(w.x.him.splice(0)).toEqual(to === "14:20" ? ["stuck", "end"] : ["stuck"]); }
+  await w.run("17:30"); expect(w.x.him).toEqual([]); await w.run("18:00"); expect(w.x.him).toEqual(["end"]);  // the day's second end waits for 3 good hours
   const e = setup("on"); await e.give([ev("a", "14:06", "14:07", { a: 4 })]); e.w.silent = true; await e.give([ev("a", "14:06", "14:07", { a: 4 })]); await e.run("14:08"); await e.give([]); await e.run("14:12"); expect(e.x.him).toEqual([]);
 });
 
@@ -950,7 +951,7 @@ test("a second event at risk is covered by the first alert; after the end all is
   const s = setup("on"), list = [ev("a", "15:25", "16:00"), ev("b", "17:30", "18:00")]; await s.give([]); s.w.silent = true; await s.give(list); await s.run("14:40", MIN);
   expect(s.x.said).toEqual(["stuck from 10:25 AM on"]); await s.run("17:20", MIN); expect(s.x.said).toEqual(["stuck from 10:25 AM on"]);
   s.w.silent = false; await s.run("17:40", MIN); expect([s.x.him, s.x.lost]).toEqual([["stuck", "end"], []]);
-  s.w.silent = true; await s.give([...list, ev("c", "19:00", "19:30")]); await s.run("18:20", MIN); expect([s.x.said.slice(1), s.x.him.length]).toEqual([["stuck from 2:00 PM on"], 3]);
+  s.w.silent = true; await s.give([...list, ev("c", "19:00", "19:30")]); await s.run("18:20", MIN); expect([s.x.said.slice(1), s.x.him.length]).toEqual([["stuck from 12:50 PM on"], 3]);
   // So is another cause.
   const o = setup("on"); await o.give([]); o.w.silent = true; await o.give([RISK]); await o.run("14:30", MIN); o.w.fed = false; await o.run("17:20", MIN); expect(o.x.said).toEqual(["stuck from 10:25 AM on"]);
   await o.run("17:40", MIN); expect([o.x.said.slice(1), o.health.includes(MUTE_LINE)]).toEqual([[], false]);
@@ -1045,11 +1046,61 @@ test("one outage: how many messages he and Cain get, by its events, its days and
   }
 }, 240_000);
 
+// A site that comes and goes: never more than two alerts and two ends in a day, whatever the pattern, and each alert that the
+// site didn't give is one he was told of. Each event is put in 40 minutes before its alert, so the site lacks some.
+for (const days of [1, 3]) test(`a site that comes and goes, over ${days} day${days > 1 ? "s" : ""}: at most two alerts and two ends a day, and each alert missed is told`, async () => {
+  let seed = 7 * days, missed = 0; const roll = (n: number) => (seed = (seed * 48271) % 2147483647) % n, D = 24 * 60 * MIN, day = (at: number) => Math.floor((at - NY(24)) / D);
+  const name = (m: number) => new Date(m).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" }).replace(/\s/g, " ");
+  for (const every of [10, 30, 60, 120, 200]) for (const count of [1, 8, 20]) for (const shut of days === 1 ? [false, true] : [false]) {   // shut: from noon to 5 PM no alert gets through
+    const s = setup("on"), from = NY(24 + 7), again = from + roll(days * 16 * 60) * MIN, row = `each ${every}, ${count} a day, restart at ${iso(again)}${shut ? ", shut" : ""}`;
+    const all = Array.from({ length: count * days }, (_, i) => { const at = NY(24 + 9) + Math.floor(i / count) * D + Math.round(((i % count) * 14 * 60) / count) * MIN, a = i % 2 ? 60 : 10; return { at, due: at - a * MIN, e: { ...ev(`e${i}`, "15:00", "15:30"), s: iso(at), e: iso(at + 20 * MIN), a } as DayEvent }; });
+    const seen = () => all.filter((x) => x.due - 40 * MIN <= s.t.now).map((x) => x.e), alerts: { at: number; from: number; end: number }[] = [], ends: number[] = [], fired = new Set<number>(); let had = -1, was = false;
+    s.t.now = from; s.restart(); await s.give([]);
+    while (s.t.now < NY(48, 30) + (days - 1) * D) {
+      s.t.now += (days > 1 ? 5 : 2) * MIN; s.w.silent = s.w.mute = Math.floor((s.t.now - from) / (every * MIN / 2)) % 2 === 1; const back = !was && s.t.now >= again, fires = s.w.fires.length; if (back) { was = true; s.restart(); }
+      s.x.lose = shut && s.t.now >= NY(36) && s.t.now < NY(41) ? 1e9 : 0; s.alarm(); if (back || had !== seen().length || (s.t.now - from) % (60 * MIN) === 0) { had = seen().length; await s.give(seen()); } else await s.tick();
+      for (const f of s.w.fires.slice(fires)) for (const x of all) if (iso(x.due).slice(11, 16) === f.slice(0, 5) && Math.abs(x.due - s.t.now) < 2 * 60 * MIN) fired.add(x.due);
+      for (const l of s.x.said.slice(alerts.length)) alerts.push({ at: s.t.now, from: fromOf(l) + day(s.t.now) * D + D, end: Infinity });
+      if (s.x.him.filter((h) => h === "end").length > ends.length) { ends.push(s.t.now); for (const a of alerts) a.end = Math.min(a.end, s.t.now); }
+    }
+    const by = (of: number[]) => Array.from({ length: days + 1 }, (_, d) => of.filter((at) => day(at) === d).length), [a, e] = [by(alerts.map((x) => x.at)), by(ends)], gone = all.filter((x) => !fired.has(x.due)); missed += gone.length;
+    if (process.env.SHOW) console.log(row, "alerts", a.join(), "ends", e.join(), "missed", gone.length, "named after", s.x.lost.length);
+    expect([row, a, e]).toEqual([row, a.map((c) => Math.min(c, 2)), e.map((c) => Math.min(c, 2))]);
+    // Told while an alert stood that covers it, or by its time once all was well.
+    const told = (x: { at: number; due: number }) => alerts.some((l) => l.from <= x.at && l.at < x.at + D && l.end > x.due) || s.x.lost.some((l) => l.replaceAll("for ", "").split(/ and |, /).includes(name(x.at)) || (/^from/.test(l) && fromOf(`stuck ${l}`) + D <= x.at));
+    expect([row, gone.filter((x) => !told(x)).map((x) => iso(x.at))]).toEqual([row, []]); expect([row, s.x.up]).toEqual([row, ""]);
+  }
+  expect(missed).toBeGreaterThan(0);                    // or it proves nothing
+}, 480_000);
+
+test("added while the site is away, no notice gets through, its time goes by and the App restarts: he hears of it once all works", async () => {
+  for (const how of ["silent", "refuses"]) for (const back of ["15:10", "15:24", "15:40"]) for (const restart of ["before", "with", "after"]) for (const late of [false, true]) {
+    const s = setup("on"), row = [how, back, restart, late].join(), away = (v: boolean) => { if (how === "silent") s.w.silent = v; else s.w.gate = v ? [503, { error: "no" }] : null; }, wait = async (n: number) => { for (let i = 0; i < n; i++) { s.t.now += MIN; s.alarm(); await s.tick(); } };
+    const again = async () => { s.restart(); await s.give([RISK]); }, works = () => { away(false); if (!late) s.x.lose = 0; };
+    await s.give([]); away(true); s.x.lose = 1e9; await s.give([RISK]); await s.run(back, MIN);
+    if (restart === "before") { await again(); await wait(3); works(); } else { works(); if (restart === "after") await wait(3); await again(); }
+    await wait(9); s.x.lose = 0; await s.run("16:50", MIN);
+    // Back before the event, the site can still give it late.
+    const fired = s.w.fires.some((f) => f.startsWith("14:55")), told = [...s.x.said, ...s.x.lost].filter((l) => l.includes("10:25 AM")).length; expect([row, fired || told > 0, told <= 1]).toEqual([row, true, true]);
+  }
+}, 120_000);
+
+test("two that his phone didn't confirm are told in one message, and neither again", async () => {
+  const s = setup("on"), two = [RISK, { ...ev("b", "15:45", "16:10"), a: 50 } as DayEvent]; await s.give(two); await s.run("14:45"); s.x.lose = 1e9; s.w.mute = true; await s.run("15:20", MIN);
+  const row = (at: string, end: string) => ({ at: min(at), end: min(end), from: min("14:55") }); s.w.open = [row("14:55", "15:25"), row("14:55", "15:45")]; s.w.mute = false; await s.run("15:24", MIN);
+  s.w.open = []; s.w.ended = 2; s.x.lose = 0; await s.run("16:30", MIN); expect([s.x.said, s.x.lost]).toEqual([[], [expect.stringMatching(/10:25 AM and for 10:45 AM/)]]);
+});
+
+test("his calendar was unread before the power went: back, it has 15 minutes to be read before he hears of it", async () => {
+  const s = setup("on"); await s.give([]); s.w.fed = false; s.x.lose = 1e9; await s.run("17:40", MIN); expect(s.x.him).toEqual([]);
+  s.x.lose = 0; s.restart(); await s.tick(); s.t.now += MIN; await s.tick(); s.w.fed = true; await s.give([]); await s.run("18:10", MIN); expect([s.x.him, s.x.lost]).toEqual([[], []]);
+});
+
 test("while an alert stands only an event before its time, or the first by day of a new day, is said", async () => {
   const s = setup("on"), to = async (ms: number) => { while (s.t.now < ms) { s.t.now += MIN; await s.tick(); } }, at = (k: string, h: number, m = 0) => ({ ...ev(k, "15:00", "15:30"), s: iso(NY(h, m)), e: iso(NY(h, m) + 20 * MIN) } as DayEvent);
   const a = at("a", 15), list = [a, at("night", 24 + 3), at("c", 24 + 9), at("d", 24 + 11)]; await s.give([]); s.w.silent = true; await s.give([a]); await to(NY(14, 50)); expect(s.x.said).toEqual(["stuck from 3:00 PM on"]);
-  // Just put in, and sooner than that one.
-  s.t.now = NY(14, 50); const soon = at("soon", 14, 59); await s.give([...list, { ...soon, a: 5 }]); await to(NY(15)); expect(s.x.said.slice(1)).toEqual(["stuck from 2:59 PM on"]);
+  // Just put in, and sooner than that one. The second of a day is from now on, so that there is no third.
+  s.t.now = NY(14, 50); const soon = at("soon", 14, 59); await s.give([...list, { ...soon, a: 5 }]); await to(NY(15)); expect(s.x.said.slice(1)).toEqual(["stuck from 2:50 PM on"]);
   await to(NY(24 + 7, 20)); expect(s.x.said.length).toBe(2); s.restart(); await s.give(list); await to(NY(24 + 12)); expect(s.x.said.slice(2)).toEqual(["stuck from 9:00 AM on"]);
 }, 60_000);
 

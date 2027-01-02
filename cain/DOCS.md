@@ -433,7 +433,7 @@ that says yes and then no isn't tried with on again for an hour. With reminders 
 hasn't been said sent, from half a minute after its time.
 Your phone hears of a reminder's own trouble only when one you count on won't come, or may not have: "Some of your calendar reminders may
 not come", with the time from when on to look at your calendar, until you hear that they are set again. One message covers the whole outage. Another comes
-only for an event before that time, or once on each new day, by day, at the first event at stake.
+only for an event before that time, or once on each new day, by day, at the first event at stake. However often your site comes and goes, a day has at most two of these and two lines that all is set again: the second counts for the rest of the day, and its end waits until all was well for 3 hours, or 9 PM, with no more reminder due that day. One that came due unheard all the same is told once things work, at any time.
 Each stays open until a fact ends it: your calendar was read, the site has the reminder, or its time passed. Once none is open, one line says that your site answers again and your calendar is read, if you were told of any. It comes when
 something has been wrong for 10 minutes and your site hasn't got a reminder that came due since or does within the hour; within the hour before an event
 starts that has no minutes to go by; after 7 minutes in which your site hasn't said what your phone showed, if a reminder came due in them;
