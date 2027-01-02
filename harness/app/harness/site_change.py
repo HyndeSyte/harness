@@ -46,8 +46,7 @@ NOT_DONE = "That tap didn't go through and nothing changed. The card is still op
 FAILED = ("That change didn't go through as asked, or your calendar doesn't show it. What came of it is said under your "
           "message, and nothing is written again by itself.")
 NOT_FIRST = "That tap wasn't taken: another tap on this card was being looked at, and it didn't go through."
-ENDED = ("Nothing was written from that card: an earlier write or a newer card took its place. The newest word on it is in "
-         "Discord.")
+ENDED = "Nothing was written from that card. The newest word on it is in Discord."     # a newer card, or already as asked
 CHECKING = ("sending", "settling", "unverified", "lapsed")     # calendar_changes: written or being written, still read for
 HELD = "Not taken: that card is being answered from his site right now. Nothing more was done."
 UNSIGNED = ("Not taken: on his site this card is answered only with Do it or Not now under his message, which his "
@@ -854,8 +853,9 @@ class Change:
         """For a tap told "sending" because another one held the card: what it hears once that one left it unused. None
         while it is held, and when it was answered (came)."""
         nonce = _parts(tap.id)[0]
+        held = _held(self.ledger, nonce)     # read before the card: a tap answers the card first, then lets go of it
         a = self._row(nonce)
-        if a is None or a["consumed_at"] is not None or _held(self.ledger, nonce):
+        if held or a is None or a["consumed_at"] is not None:
             return None
         return Word("refused", f"{NOT_FIRST} {self.open_still}") if self._is_live(a) else Word("nothing", self.gone)
 

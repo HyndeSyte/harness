@@ -505,7 +505,7 @@ def test_his_words_after_his_site_tap_was_handed_on_leave_its_record_and_make_on
     assert tuple(m.ledger.db.execute(record, (key,)).fetchone()) == tapped
     for _ in range(3):
         m.c.tick()
-    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) in ("family", "known")
+    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) == "family" and requests(m) == [1]
 
 
 def test_mine_after_a_tap_in_discord_is_told_the_card_is_settled_as_ever(m):
@@ -520,7 +520,8 @@ def test_mine_after_a_tap_in_discord_is_told_the_card_is_settled_as_ever(m):
 
 @pytest.mark.parametrize("fails", ["before", "after"])
 def test_mine_once_his_site_tap_was_handed_on_says_it_goes_on_family(m, fails, monkeypatch):
-    """The save right after the hand-over fails (or the hand-over itself does): it goes on Family, so that's what he reads."""
+    """The save right after the hand-over fails: it goes on Family, so that's what he reads. The hand-over itself does:
+    nothing went on, so his word leaves it off."""
     key = found(m, what="Bake sale")
     card_out(m)
     with m.ledger.tx() as db:
@@ -541,10 +542,60 @@ def test_mine_once_his_site_tap_was_handed_on_says_it_goes_on_family(m, fails, m
         m.md._send_to_family()
     m.md.to_family = real
     assert state(m, key) == "to_family"
-    assert he_replies(m, mail_cards(m)[-1], "it's mine")["said"] == "It's going on Family now."
+    said = he_replies(m, mail_cards(m)[-1], "it's mine")["said"]
     for _ in range(3):
         m.c.tick()
-    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) in ("family", "known")
+    if fails == "before":
+        assert said == LEFT_OFF and not family_titles(m).count("Appt: Bake sale") and state(m, key) == "skipped"
+        return
+    assert said == "It's going on Family now."
+    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) == "family" and requests(m) == [1]
+
+
+def requests(m):
+    """How many cards each request for Family made from a mail card had (proposals), oldest first."""
+    return [n for (n,) in m.ledger.db.execute("SELECT (SELECT COUNT(*) FROM proposals WHERE job_id=jobs.id) FROM jobs"
+                                              " WHERE kind='mail_family' ORDER BY rowid")]
+
+
+@pytest.mark.parametrize("site", [False, True])
+@pytest.mark.parametrize("stop", ["before its card", "before its card, and a restart", "after it"])
+def test_one_apply_is_one_request_wherever_the_app_stopped(m, monkeypatch, stop, site):
+    """The request and the mark that it was made are one save. Made but not offered yet, that one goes on; offered, it is
+    never made again; and his device removed since is then that request's to check, never a second card from here."""
+    key = found(m, what="Bake sale")
+    card_out(m)
+    if site:
+        with m.ledger.tx() as db:
+            db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE kind='mail_dates_family'",
+                       (iso(m.ledger.now()), 2 ** 52 + 5))
+            db.execute("UPDATE mail_dates SET state='to_family' WHERE key=?", (key,))
+        for name in ("why_button", "before", "gone"):
+            monkeypatch.setattr(site_guard, name, lambda *a: "")
+    else:
+        m.md.on_choice(*used(m.ledger, "mail_dates_family", key))
+    where, name = (m.md, "to_family") if stop == "after it" else (m.c.runner, "_offer")
+    real = getattr(where, name)
+
+    def stops(*a, **k):
+        if stop == "after it":
+            real(*a, **k)
+        raise OSError("disk full")
+    setattr(where, name, stops)
+    with pytest.raises(OSError):
+        m.md._send_to_family()
+    setattr(where, name, real)
+    if "restart" in stop:
+        m.c.runner.reconcile_after_restart()
+    if stop == "after it":
+        monkeypatch.setattr(site_guard, "why_button", lambda *a: site_guard.BACK)
+    m.md._send_to_family()
+    assert requests(m) == ([0, 1] if "restart" in stop else [1]) and state(m, key) == "family"   # a cut one is told as failed
+    for _ in range(3):
+        m.c.tick()
+    assert family_titles(m).count("Appt: Bake sale") == 1
+
+
 
 
 # -- 4. checked again when it's applied ----------------------------------------------------------------

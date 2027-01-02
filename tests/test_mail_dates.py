@@ -1387,6 +1387,19 @@ def test_his_change_right_after_the_apps_own_is_never_taken_for_the_apps(g, monk
     assert "the event changed" in g.bot.sent[-1][1]
 
 
+def test_his_apply_before_the_app_read_its_own_lost_answer_asks_again_too(g, monkeypatch):
+    def lost(uid):
+        raise OSError("the App stopped")
+    key, uid = _card_then_an_address(g, monkeypatch, then=lost, free=True)
+    _apply_again(g, key)                                                # the same turn reads the lost answer, after this
+    g.md.run(paused=False)
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"
+    g.c.outbox.flush()
+    assert "so it needs a new tap" in g.bot.sent[-1][1] and not any("Nothing moved" in x[1] for x in g.bot.sent)
+    _apply_again(g, key)
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
+
+
 @pytest.mark.parametrize("his", [False, True])
 @pytest.mark.parametrize("stop", ["after the write", "at the card", "at the digest's line"])
 def test_a_stop_anywhere_in_the_apps_own_change_leaves_all_of_it_to_the_next_look(g, monkeypatch, stop, his):

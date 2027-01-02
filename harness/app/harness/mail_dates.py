@@ -247,7 +247,7 @@ STALE_EVERY = timedelta(minutes=10)   # how often a live Family card is checked 
 CARD_KINDS = ("mail_dates_family", "mail_dates_skip", "mail_dates_gmail")
 CHECK_WAIT = timedelta(hours=1)       # an Apply whose calendars can't be read this long goes back to its card
 ADDING = "mail_adding_at:"            # + a row's key: when his Apply moved it to to_family
-HANDED = "mail_handed:"               # + a row's key: his site's Apply was handed on, so it can't be left off any more
+HANDED = "mail_handed:"               # + a row's key: the request its Apply was handed on as (handed_on)
 # His whole reply, trimmed, saying the date is his own: his Leave it, never a write anywhere.
 _MINE_REPLIES = frozenset({"it's for me", "that's for me", "this is for me", "it's mine", "that's mine", "mine",
                            "it's my appointment", "that's my appointment", "my own"})
@@ -1021,6 +1021,13 @@ def _invite_from(p: dict) -> imip.Invite:
     """The invite of a record _invite_record kept."""
     return imip.Invite(str(p["method"]), str(p["uid"]), int(p["sequence"]), str(p["organizer"]), _when(p["start"]),
                        _when(p["end"]), str(p["summary"]), str(p["location"]))
+
+
+def handed_on(ledger, key: str) -> str | None:
+    """The request that date's Apply went on as. One that failed with nothing offered doesn't count: nothing went on."""
+    row = ledger.db.execute("SELECT id FROM jobs WHERE id=(SELECT value FROM meta WHERE key=?) AND (state='running' OR"
+                            " EXISTS(SELECT 1 FROM proposals WHERE job_id=jobs.id))", (HANDED + key,)).fetchone()
+    return row["id"] if row is not None else None
 
 
 class MailDates:
@@ -1892,7 +1899,8 @@ class MailDates:
             mark = asked.get("mark") or secrets.token_hex(8)
             self.ledger.set_meta(f"{MOVE_ASKED}{row['key']}", json.dumps({**asked, "tried": True, "mark": mark}))
         kind = self._write_move(address, row, day, old, asked["etag"], mark) if old is not None else "changed"
-        if kind == "unknown" or (kind == "changed" and old is not None and asked.get("tried")):
+        if kind == "unknown" or (kind == "changed" and old is not None and (
+                asked.get("tried") or self._own_since(address, old, asked["etag"]))):
             return None                        # changed: maybe by the first sending, so it's read again
         if kind != "ok":
             with self.ledger.tx() as db:
@@ -1902,6 +1910,11 @@ class MailDates:
                     self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
                         said or f"Nothing moved for {named}: the event changed since the card, so I left it as it is."))
         return True
+
+    def _own_since(self, address: str, old, etag: str) -> bool:
+        """Whether the App's own change is what followed that version, its answer lost: _real_appointments reads it first."""
+        _, e = self.google.look(address, old["event_id"])
+        return (((e or {}).get("extendedProperties") or {}).get("private") or {}).get(REAL_MARK) == etag
 
     def _landed(self, e: dict, row, day: date, old) -> bool:
         """Whether that move is all that happened to the note: what it writes, and the rest as it was written before."""
@@ -2480,7 +2493,7 @@ class MailDates:
             with self.ledger.tx() as db:
                 if not self._offers(db, row["key"], message_id, "mail_dates_skip"):
                     return "not a change", NOT_CURRENT
-                handed = self.ledger.get_meta(HANDED + row["key"]) is not None      # it goes on Family now, whatever he says
+                handed = handed_on(self.ledger, row["key"]) is not None      # it goes on Family now, whatever he says
                 if not any(self._move_state(row["key"], was, "skipped", db) for was in ("ask", "to_family")[:2 - handed]):
                     return "not a change", render.plain(self._outcome(row["key"]))
                 db.execute("DELETE FROM meta WHERE key=?", (ADDING + row["key"],))
@@ -2547,7 +2560,8 @@ class MailDates:
         for row in self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='to_family'").fetchall():
             f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"], at=_at(row))
             key = row["key"]
-            seen = self._on_calendars(row)
+            handed = handed_on(self.ledger, key) is not None     # only the save after it is missing
+            seen = False if handed else self._on_calendars(row)
             if seen is None:
                 self._unchecked(row, f)
                 continue
@@ -2562,16 +2576,10 @@ class MailDates:
                                             text=render.fit(self._known_line(row, seen)), db=db)
                 continue
             button = ("mail_dates_family", key)
-            if site_guard.why_button(self.ledger, *button):
+            if not handed and site_guard.why_button(self.ledger, *button):
                 self._back_to_ask(row, f, site_guard.BACK, "mail_date_device")
                 continue
             start = self._start_at(row, f.day) if f.at else None
-            if site_guard.from_site(self.ledger, *button):
-                with self.ledger.tx() as db:
-                    if not db.execute("SELECT 1 FROM mail_dates WHERE key=? AND state='to_family'",
-                                      (key,)).fetchone():
-                        continue                       # he said it's his since
-                    self.ledger.set_meta(HANDED + key, "1", db)
             if self.to_family(title(f), f.day, start, button):
                 with self.ledger.tx() as db:
                     self._move_state(key, "to_family", "family", db)
