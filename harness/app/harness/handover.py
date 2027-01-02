@@ -104,6 +104,7 @@ def site_press_problem(press: dict) -> str:
 ROUTES = ("/handover", "/digest", "/press", "/morning-posted", "/meanings", "/places", "/fastpath", "/waiting")
 BIG = ("/meanings", "/places")
 STUCK_S = 10 * 60
+UNREAD_STUCK_S = 2 * 3600       # his last taps unread this long (Controller._taps_unread): stuck too, though the loop turns
 
 
 def _message_id(value) -> str:
@@ -506,6 +507,7 @@ class Inbox:
         # Fifteenth round: the no-ledger degraded start: every tap is refused at once with DEGRADED_TAP, and he
         # hears it through the link's answer route; never queued.
         self.refusing = refusing
+        self.unread_s = 0.0                  # how long his last taps couldn't be read, so nothing he asks is taken
         self.beat_at: float | None = None    # the controller loop's last turn; None: not yet
         self.reporter = report.Reporter()    # 0.29.0: GET /report, for the Keeper App (report.py)
         self.migration: dict = {}            # twelfth round: the ledger waiting for its move (migrate.waiting_summary)
@@ -546,7 +548,7 @@ class Inbox:
         # Fifteenth round: while a staged restore fences the records the loop still turns and is judged by its own
         # beat, marked fenced beside it, so a stall or a dead loop never passes for a staged restore.
         fenced = {"fenced": True} if self.fenced else {}
-        return {"status": "ok" if age < STUCK_S else "stuck", "loop_age_s": int(age), **fenced, **extra}
+        return {"status": "ok" if age < STUCK_S and self.unread_s < UNREAD_STUCK_S else "stuck", "loop_age_s": int(age), **fenced, **extra}
 
     def key_ok(self, presented: str) -> bool:
         token = self._token_fn()

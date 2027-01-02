@@ -2101,6 +2101,23 @@ def test_undo_of_a_write_a_restart_cut_short_clears_what_it_recorded(r):
     assert "came back" not in r.cc.digest_line()
 
 
+def test_do_it_now_on_a_stopped_undo_starts_it_afresh(r):
+    """An earlier undo of it that used up its tries leaves nothing behind that could end the new one early."""
+    r.tell(change(dates="2026-11-23"))
+    receipt = r.with_button("Undo")
+    r.say("/stop")
+    r.press(receipt, "Undo")
+    r.say("/resume")
+    card = next(s for s in reversed(r.bot.sent) if s[2] and "you asked to undo" in s[1])
+    with r.ledger.tx() as db:
+        db.execute("UPDATE calendar_changes SET settle_json=?", (json.dumps({"undo": {"n": 99}, "kept": 1}),))
+    asked = []
+    r.cc._undo = lambda row, paused: asked.append(json.loads(row["settle_json"]))
+    r.press(card, "Do it now")
+    r.tick()
+    assert asked and asked[0] == {"kept": 1}
+
+
 def test_do_it_now_on_a_stopped_undo_is_kept_through_a_restart_right_then(r, monkeypatch):
     """His Do it now is taken, and the process dies before the Undo's own module runs: the Undo was
     asked for with the card's answer, so the next process carries it out."""

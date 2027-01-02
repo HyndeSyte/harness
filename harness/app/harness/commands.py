@@ -37,6 +37,9 @@ FEW_WORDS = 60                         # his request on its card, in about this 
 UNDO = "undo:"
 UNDO_WORDS = "stopped_undo_words:"
 _UNDO_TABLES = {"calendar_change": "calendar_changes", "family_add": "family_adds"}
+# An undo asked for, of a change still open to it. It starts afresh: what an earlier one kept of its tries is dropped.
+ASK_UNDO = ("SET undo_state='requested', updated_at=?, settle_json=CASE WHEN json_valid(settle_json) THEN "
+            "json_remove(settle_json, '$.undo') ELSE settle_json END WHERE proposal_id=? AND undo_state='open'")
 
 
 def is_paused(ledger: Ledger) -> bool:
@@ -132,8 +135,7 @@ def _on_stopped_undo(ledger: Ledger, kind: str, key: str, undo: Callable[[str, s
         ledger.event("stopped_redone", {"job": key}, db=db)
         db.execute("DELETE FROM meta WHERE key=?", (UNDO_WORDS + key,))
         for pid in target.split():
-            took = db.execute(f"UPDATE {_UNDO_TABLES[which]} SET undo_state='requested', updated_at=?"
-                              " WHERE proposal_id=? AND undo_state='open'", (iso(ledger.now()), pid)).rowcount
+            took = db.execute(f"UPDATE {_UNDO_TABLES[which]} {ASK_UNDO}", (iso(ledger.now()), pid)).rowcount
             site_guard.undoing(ledger, pid, db, took)
     return undo(which, target) if undo is not None else "Undoing it now."
 

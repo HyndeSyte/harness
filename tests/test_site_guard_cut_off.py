@@ -297,8 +297,7 @@ def test_taps_that_cant_be_read_at_the_start_hold_once_they_can_be_and_are_done_
     monkeypatch.setattr(handover, "open", how(open, tap.journal), raising=False)
     tap.turns(2)
     monkeypatch.undo()
-    assert tap.said() == [WAITS]                             # once, and nothing of it is taken before it can be read
-    tap.last += 1
+    assert tap.said() == []                                  # and nothing of it is taken before it can be read
     tap.turns(1)
     assert tap.off() == (tap.which != "Go on")
     tap.restart()
@@ -306,8 +305,6 @@ def test_taps_that_cant_be_read_at_the_start_hold_once_they_can_be_and_are_done_
     tap.ended_right("read later")
 
 
-WAITS = ("Harness can't read your last taps just now, so taps and calendar changes wait. It tries again by itself. "
-         "Nothing to do.")
 WRITES = ("_replay_taps", "_take_handovers", "_recheck_taps", "_work", "_finish_handovers", "_finish_undos")
 
 
@@ -327,14 +324,40 @@ def test_while_taps_cant_be_read_nothing_that_writes_for_a_device_runs(tap, monk
             tap.comes("1300000000000000556")                 # and one comes in now
         tap.turns(2)
         assert ran == ([] if devices else list(WRITES) * 3)
-        assert tap.said() == [WAITS] * devices
+        assert tap.said() == []
         assert not devices or c.handovers.pending() == 1     # it isn't lost
     tap.turns(1)
     assert set(ran) == set(WRITES)
     if devices:
-        tap.last += 1
         tap.turns()
         assert tap.off() == (tap.which != "Go on") and tap.said() and not c.handovers.journaled()
+
+
+def test_he_hears_once_a_day_that_his_taps_cant_be_read_and_only_when_it_lasts(tap, monkeypatch):
+    """Nothing for the first 15 minutes; then once a day what waits; after two hours the health answer says stuck, so the
+    watch takes it up. Counted over a restart, and over once they can be read."""
+    def unread(n, seconds):
+        tap.turns(n, seconds)
+        return tap.said(), tap.g.m.c.handovers.health()["status"]
+    tap.fresh()
+    tap.restart()
+    with monkeypatch.context() as m:
+        m.setattr(handover, "open", wont_open(open, tap.journal), raising=False)
+        assert unread(1, 1) == ([], "ok") and unread(14, 60) == ([], "ok")
+        (text,), health = unread(1, 61)
+        assert health == "ok" and "what you tap or ask for waits, here in Discord and on your site" in text, text
+        assert "M today. Until" in text and "Nothing to do" not in text, text
+        tap.restart()
+        assert unread(1, 100 * 60) == ([text], "ok")
+        assert unread(1, 5 * 60) == ([text], "stuck")
+        tap.restart()
+        assert unread(1, 1) == ([text], "stuck") and unread(4, 5 * 3600) == ([text], "stuck")
+        said, health = unread(1, 3 * 3600)
+        assert len(said) == 2 and health == "stuck"
+        tap.last += 2
+    tap.turns(1)
+    assert tap.g.m.c.handovers.health()["status"] == "ok" and not tap.L.get_meta("taps_unread_since")
+    assert not any("read your last taps" in s for s in tap.said())
 
 
 @pytest.mark.parametrize("journal", ["takes the line", "turns it down first"])

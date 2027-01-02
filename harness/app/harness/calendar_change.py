@@ -9704,9 +9704,7 @@ class CalendarChange:
 
     def _ask_undo(self, db, pid: str) -> int:
         """Ask for the undo of one change, if it is still open to it. A new Undo: what an earlier one said is forgotten."""
-        took = db.execute("UPDATE calendar_changes SET undo_state='requested', updated_at=?, settle_json=CASE WHEN "
-                          "json_valid(settle_json) THEN json_remove(settle_json, '$.undo') ELSE settle_json END"
-                          " WHERE proposal_id=? AND undo_state='open'", (iso(self.ledger.now()), pid)).rowcount
+        took = db.execute(f"UPDATE calendar_changes {commands.ASK_UNDO}", (iso(self.ledger.now()), pid)).rowcount
         site_guard.undoing(self.ledger, pid, db, took)
         return took
 

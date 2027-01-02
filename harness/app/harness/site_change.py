@@ -76,6 +76,7 @@ END_LONG = "What came of this change is too long to show here. It is on the App'
 END_UNSAID = "What came of this change can't be shown here. It is on the App's message in Discord."
 END_LATE = ("What came of the change you typed on your site is on the App's own message about it in Discord. It couldn't be "
             "given to your site then.")
+CHANGE_WAS = "The change was: "
 IN_DISCORD = "Its buttons are on this message in Discord."
 END_MAX = 3000                    # characters of one entry his page takes (surface/shared/talk.ts ENTRY_TEXT_MAX)
 
@@ -727,15 +728,23 @@ def tie(ledger, oid: int, pid: str, db) -> None:
         ledger.set_meta(f"site_change_end:{oid}", a["nonce"] if a is not None else "", db)
 
 
-def owed(ledger, row, db) -> None:
+def owed(ledger, row, db, tz) -> None:
     """A message went out with no word for his site, the database not saying which change it is of (outbox.END_TRIES): one
-    more follows that points to it, under the same yes. Once, and not when his site has a newer word coming."""
+    more follows that points to it and names the change, under the same yes. Once, and not when his site has a newer
+    word coming."""
     tied = ledger.get_meta(f"site_change_end:{row['id']}")
-    if not tied or row["text"] == END_LATE or db.execute(
+    if not tied or row["text"].startswith(END_LATE) or db.execute(
             "SELECT 1 FROM outbox o JOIN meta m ON m.key='site_change_end:' || o.id WHERE o.job_id=? AND o.id>? AND m.value=?",
             (row["job_id"], row["id"], tied)).fetchone():
         return
-    oid = ledger.enqueue(chat_id=row["chat_id"], kind="reply", job_id=row["job_id"], text=END_LATE, db=db)
+    text = END_LATE
+    try:
+        changes, kept = _kept(ledger, _yes(ledger, "a.nonce", tied, db))
+        text += f"\n{CHANGE_WAS}" + _named(lambda c, b: said(c, b, tz, ledger.now().astimezone(tz).date()), changes,
+                                           kept.get("bound") or [])
+    except (Unshown, ValueError, KeyError, TypeError, AttributeError):
+        pass                                 # it points to the message all the same
+    oid = ledger.enqueue(chat_id=row["chat_id"], kind="reply", job_id=row["job_id"], text=text, db=db)
     ledger.set_meta(f"site_change_end:{oid}", tied, db)
 
 
@@ -766,7 +775,8 @@ def end_said(ledger, got: dict, text: str, buttons, site, tz) -> dict:
     lines = [line.strip() for line in render.plain(text).splitlines() if line.strip()]
     if got["again"]:
         try:
-            lines += [f"The change was: {x}" for x in _exact(ledger, _open(ledger.db, got["id"], ledger.now()), tz)]
+            exact = _exact(ledger, _open(ledger.db, got["id"], ledger.now()), tz)
+            lines = [x for x in lines if not x.startswith(CHANGE_WAS)] + [CHANGE_WAS + x for x in exact]
         except Unshown:
             pass
     if buttons and not site:

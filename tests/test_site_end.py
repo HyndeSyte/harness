@@ -156,13 +156,16 @@ def test_an_outcome_sent_with_no_word_for_his_site_is_pointed_to_once_the_databa
     assert sum("**Done.**" in c["text"] for c in s.m.link.cards.values()) == 1
     (text, offer), = ends(s, id)
     assert site_change.END_LATE in text and "Dentist" in text and offer is None, text
+    assert text.count("The change was:") == 1, text
+    late, = [c["text"] for c in s.m.link.cards.values() if site_change.END_LATE in c["text"]]
+    assert "The change was: " in late and "Dentist" in late, late                  # in Discord too he reads which one
     assert not s.m.c.outbox._unanswered                                            # nothing kept for what has gone
     led = s.m.c.ledger
     done_, late = led.db.execute("SELECT * FROM outbox WHERE id IN (SELECT substr(key, 17) FROM meta WHERE key LIKE "
                                  "'site_change_end:%') ORDER BY id").fetchall()
     with led.tx() as db:
-        site_change.owed(led, late, db)                                            # never a pointer to a pointer,
-        site_change.owed(led, done_, db)                                           # nor over a newer word of it
+        site_change.owed(led, late, db, s.m.c.outbox.tz)                                            # never a pointer to a pointer,
+        site_change.owed(led, done_, db, s.m.c.outbox.tz)                                           # nor over a newer word of it
     assert led.db.execute("SELECT MAX(id) FROM outbox").fetchone()[0] == late["id"]
 
 

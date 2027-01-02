@@ -937,7 +937,7 @@ class Outbox:
             from . import site_change
             try:
                 with self.ledger.tx() as db:
-                    site_change.owed(self.ledger, row, db)
+                    site_change.owed(self.ledger, row, db, self.tz)
             except Exception as e:           # noqa: BLE001: it went; only his site isn't pointed to it
                 log.warning("couldn't point his site to a change's outcome: %s", type(e).__name__)
         for b in binds:
