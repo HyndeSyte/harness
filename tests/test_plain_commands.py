@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from harness import caldav, commands, family_copy, google_cal, render
+from harness import caldav, choices, commands, family_copy, google_cal, render
 from harness.calendar_change import EXACT, HEAD, PART, CalendarChange, fit, said
 from harness.config import Config
 from harness.controller import Controller
@@ -262,6 +262,16 @@ class Morning:
 @pytest.fixture
 def m(ledger, tmp_path, clock):
     return Morning(ledger, tmp_path, clock)
+
+
+def sends_to_family(m, title="Due: Field trip form", day=date(2026, 11, 13)):
+    """His Add to Family on a mail card, tapped in Discord, and the date handed over as the App does (mail_dates.py)."""
+    button = ("mail_dates_family", f"his {title}")
+    nonce = choices.mint(m.ledger, kind=button[0], target=button[1], chat_id=int(OWNER), ttl_s=3600)
+    m.ledger.db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=7 WHERE nonce=?", (iso(m.ledger.now()), nonce))
+    m.ledger.db.execute("INSERT INTO mail_dates(key, message_id, what, day, kind, state, event_id, created_at) VALUES(?, 'm', "
+                        "?, ?, 'due', 'to_family', '', ?)", (button[1], title, day.isoformat(), iso(m.ledger.now())))
+    return m.c._mail_to_family(title, day, None, button)
 
 
 def nothing_he_shouldnt_see(m, *answers):

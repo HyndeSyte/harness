@@ -21,7 +21,7 @@ from harness.mail_dates import FAMILY_CAL, UNCLEAR, whose
 from fakes import result
 from test_discord_keeper import OWNER
 from test_plain_commands import (DROP_OFF, MOVE_PT, PT_ID, Morning, ask, change, nothing_he_shouldnt_see,
-                                 plain_prompt)  # noqa: F401  (autouse)
+                                 plain_prompt, sends_to_family)  # noqa: F401  (autouse)
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 
 
@@ -290,7 +290,7 @@ def test_whose_date_it_is(sender, subject, what, expected):
 def test_a_date_from_mail_he_sends_to_family_lands_there_with_its_receipt(m):
     before = set(m.icloud.events)
     assert m.c.mail_dates is None                       # this rig wires only the hand-off itself
-    assert m.c._mail_to_family("Due: Field trip form", date(2026, 11, 13), None)
+    assert sends_to_family(m)
     m.c.tick()
     added = set(m.icloud.events) - before
     assert len(added) == 1 and all(p.startswith(FAMILY_PATH) for p in added)

@@ -168,7 +168,7 @@ def test_an_open_job_from_before_the_update_is_his_words_only_when_its_rows_say_
     restart(g)
     turns(g)                                                      # the start looks before anything is written
     assert L.origin(job) == ("" if goes_on else None)
-    assert bool(g.events("Lunch")) == (goes_on and "part" not in case)     # a start asks him again for a part it cut short
+    assert bool(g.events("Lunch")) == (goes_on and "part" not in case)     # a part a start cut short is not run again by itself
     assert (site_guard.why(L, pid) == "") == goes_on
     site_guard.fill_origins(L)                                    # and a second start changes nothing
     assert L.origin(job) == ("" if goes_on else None)
