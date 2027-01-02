@@ -578,7 +578,6 @@ def _named(lines: Callable[[list[dict], list[dict]], list[str]], changes: list[d
         text = " ".join(lines(changes, bound))
     return render.family_text(render.defang(render.no_dashes(text)))
 
-
 def offer(ledger, text: str, buttons, tz) -> dict | str | None:
     """For a card as it goes out: what his site shows for it, or None when it is no card of a change typed there: the
     card's lines as sent, all the write rests on that they don't already say to the letter (_exact), and the answers as
