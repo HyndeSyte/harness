@@ -104,7 +104,7 @@ class Kind(Protocol):
         - Ending in a word of "not", it gives up its claim of the thing first, so he can tap it again.
         - "same" and "declined" say that nothing was written: never after a claim that gave a line (`settle` refuses it)."""
 
-    # A kind whose taps "undo that" in Discord takes back says so with `by_words`: only then does this App's own line
+    # A kind whose taps "undo that" in Discord gives a button for says so with `by_words`: only then does this App's own line
     # offer it. An Undo has nothing left to undo, and an answer to an invitation isn't undone that way.
 
     # A kind may also have `came(tap)`: what came of a thing already answered, whichever tap or button did it, or None

@@ -54,10 +54,13 @@ UNSIGNED = ("Not taken: on his site this card is answered only with Do it or Not
             "device signs. The card in Discord works as ever. Nothing changed.")
 UNDO = "undo"
 UNDO_CHOICE = "calendar_change_undo"
+UNDO_BY = "site_change_undo_by:"          # + an Undo button's nonce: its tap asked for the undo
 UNDO_LINE = "you tapped Undo on your site: "
 UNDO_GONE = "That Undo wasn't taken: it was already used, or it isn't open any more. Nothing more was changed."
 UNDO_NOT_DONE = "That Undo didn't go through and nothing changed. It is still open."
-UNDO_NOT_BEGUN = "That Undo didn't start, so nothing changed. Say \"undo that\" to Cain in Discord to ask for it again."
+UNDO_NOT_BEGUN = "That Undo didn't start, so nothing changed. Say \"undo that\" to Cain in Discord and you get its button again."
+UNDO_UNSURE = ("It isn't certain whether that Undo went through. Your calendar shows how it is now, and "
+               "nothing is undone again by itself.")
 UNDO_FAILED = ("That Undo didn't go through. What came of it is said under your message, and nothing is written again by "
                "itself.")
 UNDO_STOPPED = "Changes are stopped, so nothing was undone. Undo is still open for when they are turned back on."
@@ -65,6 +68,10 @@ UNDO_UNSIGNED = ("Not taken: on his site Undo works only under what came of his 
                  "Discord works as ever. Nothing changed.")
 UNDO_FOR = ("If all of it goes through and can be put back, you can undo it from the receipt for 7 days, unless the event "
             "has changed since.")
+CAIN_UNDOES = "Say \"undo that\" to Cain in Discord and you get a message with a button to take back what was written."
+NO_UNDO = ("It can't be undone on your site: only one change to one event, written just as its card showed, can be. "
+           + CAIN_UNDOES)
+NO_UNDO_PART = "It can't be undone on your site: not all of it went through. " + CAIN_UNDOES
 IN_DISCORD = "Its buttons are on this message in Discord."
 END_MAX = 3000                    # characters of one entry his page takes (surface/shared/talk.ts ENTRY_TEXT_MAX)
 
@@ -609,10 +616,10 @@ def offer(ledger, text: str, buttons, tz) -> dict | str | None:
     return None
 
 
-def _yes(ledger, column: str, value: str):
+def _yes(ledger, column: str, value: str, db=None):
     """The approval his yes to a change typed on his site was given with, by its proposal ("p.id") or its request
     ("p.job_id"): the newest, or None."""
-    a = ledger.db.execute(
+    a = (db or ledger.db).execute(
         "SELECT a.nonce, a.consumed_at, p.id, p.params_json, p.job_id FROM approvals a JOIN proposals p ON "
         f"p.id=a.proposal_id WHERE {column}=? AND p.effect_type=? AND a.outcome='approve' ORDER BY a.consumed_at DESC, "
         "a.rowid DESC LIMIT 1", (value, effects.CALENDAR_CHANGE)).fetchone()
@@ -640,9 +647,32 @@ def undoable(ledger, pid: str, db=None) -> bool:
         return False
     if changes[0]["op"] == "add":
         return len(steps) == len(kept["plan"]) == 1 and steps[0].get("how") in ("drop", "delete") \
-            and steps[0].get("cal") == changes[0]["calendar"]
-    back = [(s.get("cal"), str(s.get("id") or s.get("href") or "").rsplit("/", 1)[-1], s.get("was") or None) for s in steps]
+            and steps[0].get("cal") == changes[0]["calendar"] and _event_of(steps[0]) == _added(ledger, pid, steps[0]["cal"])
+    back = [(s.get("cal"), _event_of(s), s.get("was") or None) for s in steps]
     return sorted(back, key=str) == sorted(((b["calendar"], b.get("id"), b.get("etag")) for b in bound), key=str)
+
+
+def _event_of(step: dict) -> str:
+    return str(step.get("id") or step.get("href") or "").rsplit("/", 1)[-1]
+
+
+def _added(ledger, pid: str, calendar: str) -> str:
+    """The event a signed add makes, by the id it is written under (calendar_change._uid, from the card's own key):
+    Undo takes off that one and no other."""
+    try:
+        keys = json.loads(ledger.get_meta(f"calendar_change_keys:{pid}") or "[]") or [f"{pid}:0"]
+    except ValueError:
+        return ""
+    uid = hashlib.sha256(f"calendar_change:{keys[0]}".encode()).hexdigest()[:32]
+    return f"hm-{uid}.ics" if calendar == "family" else f"cm{uid}"
+
+
+def no_undo(ledger, pid: str, whole: bool, db) -> str:
+    """Why a receipt with something written has no Undo on his site, for a change typed there, or ""."""
+    row = db.execute("SELECT undo_state, undo_json FROM calendar_changes WHERE proposal_id=?", (pid,)).fetchone()
+    if row is None or row["undo_state"] != "open" or (row["undo_json"] or "[]") == "[]" or _yes(ledger, "p.id", pid, db) is None:
+        return ""
+    return NO_UNDO if whole else NO_UNDO_PART
 
 
 def _put_back(c: dict, bound: list[dict], tz, today: date) -> list[str]:
@@ -752,7 +782,7 @@ class Change:
     `tz`: his home time, asked for at each tap."""
 
     answers, line, gone, not_done, open_still = ANSWERS, LINE, GONE, NOT_DONE, "The card is still open."
-    by_words = True                          # "undo that" in Discord takes it back (site_taps.Taps._take)
+    by_words = True                          # "undo that" in Discord gives a button for it (site_taps.Taps._take)
 
     def __init__(self, ledger, press: Callable[[dict], tuple[str, str]], tz: Callable):
         self.ledger, self.press, self.tz = ledger, press, tz
@@ -906,7 +936,7 @@ class Undo(Change):
 
     def _row(self, id: str, db=None):
         return (db or self.ledger.db).execute(
-            "SELECT c.message_id, c.expires_at, c.consumed_at, c.consumed_update_id, x.undo_state, x.updated_at, p.id, "
+            "SELECT c.nonce, c.message_id, c.expires_at, c.consumed_at, c.consumed_update_id, x.undo_state, p.id, "
             "p.params_json FROM choices c JOIN calendar_changes x ON x.proposal_id=c.target JOIN proposals p ON p.id=c.target "
             "WHERE c.nonce=? AND c.kind=?",
             (id, UNDO_CHOICE)).fetchone()
@@ -921,18 +951,25 @@ class Undo(Change):
             return Word("undone" if a["undo_state"] == "undone" else "sending")
         if a["consumed_at"] is None:
             return None
-        return Word("error", UNDO_FAILED if a["updated_at"] >= a["consumed_at"] else UNDO_NOT_BEGUN)
+        return Word("error", UNDO_FAILED if self._began(a) else self._not_begun(a))
+
+    def _began(self, a) -> str | None:
+        """What this very button asked the undo of: kept in the write that used it up (calendar_change.undo_chosen)."""
+        return self.ledger.get_meta(f"{UNDO_BY}{a['nonce']}")
+
+    def _not_begun(self, a) -> str:
+        """Nothing was asked for. Used up with no mark at all, before there were any: nobody can say."""
+        return UNDO_UNSURE if self._began(a) is None else UNDO_NOT_BEGUN
 
     def _button(self, tap: Tap) -> str:
         return f"k:{choices.callback_data(_parts(tap.id)[0])}"
 
     def _taken(self, a, tap: Tap) -> Word | None:
-        """The button is used up in one write and the undo asked for in the next: a stop between them left the change
-        as it stood when the button was used, and he hears that instead of waiting for an outcome."""
+        """The button is used up and the undo asked for in one write. Used with nothing asked for (stopped, or nothing
+        left to undo): he hears that instead of waiting for an outcome."""
         if a is None or a["consumed_at"] is None or a["consumed_update_id"] != self._press_id(tap):
             return None
-        began = a["undo_state"] != "open" or a["updated_at"] >= a["consumed_at"]
-        return Word("sending") if began else Word("error", UNDO_NOT_BEGUN)
+        return Word("sending") if a["undo_state"] != "open" or self._began(a) else Word("error", self._not_begun(a))
 
     def act(self, tap: Tap, stands: Callable[[], str]) -> Word:
         if commands.is_paused(self.ledger):          # before the button is used up: it is there afterward

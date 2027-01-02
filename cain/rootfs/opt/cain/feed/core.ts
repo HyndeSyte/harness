@@ -410,14 +410,14 @@ const ASKS_TAP = /^(rotation|drill|drill-page|retry):/;
 // back on its labels only when the link that wrote it kept no roles (posted and last edited before 0.27.5, no roled
 // mark), and then only on the exact labels tests/test_card_role.py proves from the specialist's own builders sit on a
 // receipt alone (RECEIPT_ONLY_LABELS) or are the toggle row (TOGGLE_LABELS); a record this link posted or edited with
-// no role counts. The "Undo all <n>" form (RECEIPT_PATTERNS) is read only on a card the specialist names a receipt.
+// no role counts. The "Undo all <n>" and "Undo <n>" forms (RECEIPT_PATTERNS) are read only on a card the specialist names a receipt.
 // Only feed/main.ts waiting() calls waitingOf, so these rows leave only: the site's Needs you list and its "more"
 // count (waiting_more), the dry run's count of what waits on his tap, the key that makes an upload due (waitingKey: a
 // receipt coming or going no longer makes one due) with its live counter, and root's report of held texts. Cain's
 // morning message, the specialist's digest waiting lines and keeper.sh waiting don't read it and are unchanged.
 export const TOGGLE_LABELS: readonly string[] = ["Stop", "Turn back on"];
 export const RECEIPT_ONLY_LABELS: readonly string[] = ["Undo", "Undo both", "Undo these"];
-export const RECEIPT_PATTERNS: readonly RegExp[] = [/^Undo all \d+$/];
+export const RECEIPT_PATTERNS: readonly RegExp[] = [/^Undo (?:all )?\d+$/];
 const STORED = "Stored: ";
 const toggle = (l: string) => TOGGLE_LABELS.includes(l);
 const receiptLabel = (l: string, named: boolean) => RECEIPT_ONLY_LABELS.includes(l) || (named && RECEIPT_PATTERNS.some((p) => p.test(l)));

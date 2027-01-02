@@ -72,11 +72,12 @@ class Callbacks:
                     "still works after you turn me back on."))
             return "stopped"
         if nonce is not None:
-            v = choices.verify_and_consume(self.ledger, inc, owner_user_id=self.owner)
+            v = choices.verify_and_consume(self.ledger, inc, owner_user_id=self.owner,
+                                           taking=getattr(self.calendar_change, "undo_chosen", None))
             if not v.ok:
                 self._answer(inc, REFUSALS.get(v.reason, "Not valid."))
                 return v.reason
-            message = self._apply_choice(v.kind, v.target)
+            message = v.said or self._apply_choice(v.kind, v.target)
             # 0.28.10: a mail card whose Apply couldn't be checked stays live with its buttons.
             kept = isinstance(message, KeepCard) and self.mail_dates is not None \
                 and self.mail_dates.keep_card(v.target, inc.chat_id, inc.message_id, inc.update_id)

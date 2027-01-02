@@ -1,5 +1,7 @@
 """What came of a calendar change typed on his site (site_change.py `end`): the App's word on it reaches the link tied to
 the card he said yes on. Cain's link, Discord, his calendar and his device are fakes. All names and ids are invented."""
+import json
+
 import pytest
 
 from harness import caldav, site_change
@@ -144,12 +146,44 @@ def test_an_undo_no_read_has_shown_is_kept_as_not_confirmed_and_said_undone_once
     s.turn(90)
     s.m.c.outbox.flush()
     assert undo_row(s)["undo_state"] == "settling" and len(ends(s, id)) == said    # no answer yet: not said twice
+    for _ in range(3):                                                             # read again each time, and still none
+        s.turn(90)
+        s.m.c.outbox.flush()
+    plan = json.loads(s.m.c.ledger.db.execute("SELECT settle_json FROM calendar_changes").fetchone()[0])
+    assert undo_row(s)["undo_state"] == "settling" and plan["undo"]["passes"] >= 3
+    assert len(ends(s, id)) == said and start(s) == "10:00"
     writes = len(down)
     down.clear()
-    s.turn(90)
-    s.m.c.outbox.flush()
+    for _ in range(3):
+        s.turn(90)
+        s.m.c.outbox.flush()
     assert undo_row(s)["undo_state"] == "undone" and ends(s, id)[-1][0].startswith("Undone."), ends(s, id)
     assert writes == 1 and not down                                                # read again, never written again
+
+
+def test_an_undo_written_and_not_read_back_says_it_is_still_checking_once_however_often_it_runs(s, monkeypatch):
+    seed_haircut(s.m)
+    id = done(s, MOVE_HAIRCUT)
+    silent_after(s, monkeypatch)
+    s.m.undo()
+    later(s)
+    said = len(ends(s, id))
+
+    def again(words):
+        row = s.m.c.ledger.db.execute("SELECT * FROM calendar_changes").fetchone()
+        s.m.c.calendar_change._undo_not_yet(row, words)
+        s.m.c.outbox.flush()
+        return len(ends(s, id)) - said
+    first, = s.m.c.ledger.db.execute("SELECT settle_json FROM calendar_changes").fetchone()
+    for _ in range(4):                                       # each run finds it written, and its read back says nothing
+        assert again(json.loads(first)["undo"]["said"]) == 0, ends(s, id)
+    assert again("<b>Partly undone:</b> one of two is back.") == 1                  # other words are news
+    assert again("<b>Partly undone:</b> one of two is back.") == 1
+    with s.m.c.ledger.tx() as db:
+        db.execute("UPDATE calendar_changes SET undo_state='open'")
+    pid, = s.m.c.ledger.db.execute("SELECT proposal_id FROM calendar_changes").fetchone()
+    s.m.cc.on_choice("calendar_change_undo", pid)                                  # a new Undo hears it again
+    assert again("<b>Partly undone:</b> one of two is back.") == 2
 
 
 def test_what_was_put_back_and_changed_before_a_read_showed_it_is_never_said_undone_or_unchanged(s, monkeypatch):
@@ -181,7 +215,7 @@ def test_an_undo_half_done_says_what_is_left_and_what_to_type_where_no_button_is
     later(s)
     text, offer = ends(s, id)[-1]
     assert text.startswith("Not fully undone:") and "Undo tries" not in text and offer is None, text
-    assert 'What\'s left is on Gmail. Say "undo that" to Cain in Discord, and it tries what\'s left again.' in text, text
+    assert 'What\'s left is on Gmail. Say "undo that" to Cain in Discord, and you get a button that tries what\'s left again.' in text, text
     monkeypatch.setattr(s.m.gmail, "change", write)
     s.m.undo()                                                                     # and that is so
     later(s)

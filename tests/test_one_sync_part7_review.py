@@ -49,13 +49,16 @@ def test_a_retried_undo_for_one_message_undoes_one_change(m):
     assert m.tells("add the dentist 3 to 4 today", ask(DENTIST))["status"] == "executed"
     assert m.tells("PT moved to 11:30 today", ask(MOVE_PT))["status"] == "executed"
     mid = m.he_says("undo that")
-    first = m.handover(paired=OWNER, message=mid, undo="last")
-    assert first["status"] in ("undone", "undoing"), first
+    for _ in range(2):                                               # said once, however often it is handed over
+        assert m.handover(paired=OWNER, message=mid, undo="last")["status"] == "which"
+        m.c.tick()
+    assert [r[0] for r in m.ledger.db.execute("SELECT undo_state FROM calendar_changes")] == ["open", "open"]
+    assert m.ledger.db.execute("SELECT COUNT(*) FROM outbox WHERE text LIKE '%Undo which%'").fetchone()[0] == 1
+    m.tap("Undo 1")
     for _ in range(3):
         m.c.tick()
     assert m.gmail_times(PT_ID) == ("12:00", "13:00")
-    again = m.handover(paired=OWNER, message=mid, undo="last")       # Cain's retry of the same message
-    assert "Nothing more was undone" in again["said"], again
+    assert m.handover(paired=OWNER, message=mid, undo="last")["status"] == "which"       # Cain's retry, after it
     for _ in range(3):
         m.c.tick()
     assert len(dentists(m)) == 1, "the older change stays"

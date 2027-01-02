@@ -118,10 +118,11 @@ specialist (the Harness add-on) does.
   hand it over with `--message` set to his answer's message id, since the specialist checks that
   scope against the words of the message it reads; otherwise keep the original message's id.
 - "Undo that", "put it back" and the like: `/opt/cain/keeper.sh handover --message <id> --undo last`,
-  or `--undo <his message id>` for the change made from that message, always with `--message` set to
-  the id of his message asking for the undo (an undo without it is refused, and one message's undo is
-  done once, however often it's handed over). "said" says what was undone; tell him. Never build an
-  opposite change yourself for an undo.
+  or `--undo <his message id>` for what was made from that message, always with `--message` set to
+  the id of his message asking for it (without it, it's refused). This undoes nothing: he gets a
+  message in Discord with a button for each change that can be undone, and only his tap undoes one.
+  Tell him to tap it, or what "said" says when nothing can be undone. Never say it is undone, and
+  never build an opposite change yourself for an undo.
 - If the change rests on something you found, such as a date in an email, hand it over the same way
   with a note: `/opt/cain/keeper.sh handover --message <id> --change '<json>' "Dentist Thu Nov 12 2
   PM, from the office's email"`.

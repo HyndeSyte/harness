@@ -80,7 +80,7 @@ def told_text(mark: dict, what: str) -> str:
     # words don't take back (site_taps.Taps._take).
     return (f"From your site on {mark.get('label') or 'a device'} (ID {code(str(mark.get('device') or ''))}): "
             f"{what}"
-            + ("" if mark.get("undo") else " If that wasn't you, say \"undo that\" here."))
+            + ("" if mark.get("undo") else " If that wasn't you, say \"undo that\" here and you get a button to undo it."))
 
 
 class Devices:
