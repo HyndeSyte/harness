@@ -155,7 +155,7 @@ const HELD_MS = 3600_000;
 const GONE_MAX = 50;                            // the removed devices remembered
 const LOST = "the list of his devices is lost: each has to be added again";
 // What home lost of its own, each under an alarm of its own, and what he hears of it (warn).
-const LOST_HIM = { "site-devices": "the list of your devices was lost, and nothing sent from them since went in. Add each one again from your site, then send again what it doesn't show as done",
+export const LOST_HIM = { "site-devices": "the list of your devices was lost. Nothing sent from one you haven't added again goes in: add it from your site, then send again what isn't shown as done",
   "site-kept": "an answer, a message or a new device from your site may not have gone in: home's list of them was damaged. Check Discord, then send again what's missing" };
 type Lost = keyof typeof LOST_HIM;
 const LOST_STANDS_MS = 24 * 3600_000;
@@ -670,15 +670,20 @@ export class SiteAnswers {
     if (this.warnedOf.has(kind)) return;
     try { this.d.alarm?.(LOST_HIM[kind], kind); this.warnedOf.add(kind); } catch (e) { this.log(`couldn't raise the alarm: ${String(e).slice(0, 80)}`); }
   }
+  private looked = new Set<Lost>();
   private standing(): void {
-    const st = this.d.store.state();
-    for (const [kind, at] of Object.entries(st.warned ?? {}) as [Lost, number][]) {
-      if (!at) { this.warn(kind); continue; }
-      if (Math.abs(this.d.now() - at) < LOST_STANDS_MS || this.d.store.devicesLost()) { this.sayLost(kind); continue; }
+    for (const kind of Object.keys(LOST_HIM) as Lost[]) {
+      const st = this.d.store.state(), at = st.warned?.[kind];
+      // 0: still to be said. None kept: its file was damaged since. One said in this run is kept again; one from before it is cleared, once a run.
+      if (at === 0 || (at === undefined && this.warnedOf.has(kind))) { this.warn(kind); continue; }
+      if (this.d.store.devicesLost() || (at !== undefined && Math.abs(this.d.now() - at) < LOST_STANDS_MS)) { if (at !== undefined) this.sayLost(kind); continue; }
+      if (at === undefined && this.looked.has(kind)) continue;
+      this.looked.add(kind);
+      this.warnedOf.delete(kind);                      // first: with its save failed, whatever comes next says it anew
       this.d.clearAlarm?.(kind);
+      if (at === undefined) continue;
       delete st.warned![kind];
       this.d.store.saveState(st);
-      this.warnedOf.delete(kind);
     }
   }
   // The device was used now; a passkey's sign count is kept once its answer was taken.

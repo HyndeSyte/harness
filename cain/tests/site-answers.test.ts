@@ -100,7 +100,7 @@ async function setup(o: { extra?: Record<string, unknown>; facts?: boolean; noTo
     link: { siteTap: (a) => r.link.siteTap(a), siteNote: (c, t) => r.link.siteNote(c, t), enrollCard: (e) => r.link.enrollCard(e) },
     load: () => r.state(), store, now: () => r.t.now, fetch: q.fetch as any,
     tokens: () => (o.noTokens ? null : { id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: (l) => { logs.push(l); },
-    alarm: (cause) => { alarms.raised.push(cause); }, clearAlarm: () => { alarms.cleared++; },
+    alarm: (cause) => { alarms.raised.push(cause); }, clearAlarm: (kind) => { if (!kind) alarms.cleared++; },
   });
   hold.site = site;
   const pin = (d: Dev, over: Record<string, unknown> = {}) => {
