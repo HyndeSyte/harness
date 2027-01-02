@@ -64,9 +64,11 @@ import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
 import { isMoment } from "../surface/shared/calendar";
 import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, offerOf, newContentKey, openMessage, type Said, type Talk } from "../surface/shared/talk";
+import { ACT_SAID, type SignedAct } from "../surface/shared/act";
 import { type SignedTap, tapSettled, TAP_WORDS } from "../surface/shared/tap";
 import { syncFolder } from "./auth";
 import type { CalendarKept } from "./calendar";
+import type { Ended, SiteActs } from "./act";
 import { deviceTag, ENROLL_LIFE_MS, SITE_PENDING_MS, siteChoices, sitePressed, type SiteVerdict, type State, copyNonce, SITE_COPIES } from "./core";
 import { atAfter, type Kept, KEPT_MAX, type Owed, pruneTalk, receiptGone, receiptsIn, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
 
@@ -105,7 +107,8 @@ interface Pending { id: string; label: string; device_key: string; passkey: { id
 // posting (0.29.0): a message of his whose copy is being posted in his DM, by its talkKey (device, purpose, nonce), with
 // the digest of its signed envelope: that very envelope is taken again without its clock check, and no other is.
 // stuck: what couldn't be finished, waiting apart so the queue goes on (SiteAnswers.park).
-type TalkEnvelope = { kind: "message"; message: Message; sig: string } | { kind: "box"; box: BoxNote; sig: string };
+type MessageEnvelope = { kind: "message"; message: Message; sig: string };
+type TalkEnvelope = MessageEnvelope | { kind: "box"; box: BoxNote; sig: string };
 // What an entry is kept apart under: an answer's by all its nonces.
 const answersOf = (b: Envelope): Answer[] => b.kind === "batch" ? b.batch.answers : b.kind === "answer" || b.kind === "strong" ? [b.answer] : [];
 const isTalk = (b: Envelope): b is TalkEnvelope => b.kind === "message" || b.kind === "box";
@@ -179,6 +182,7 @@ export const LOST_HIM = { "site-devices": "the list of your devices was lost. No
 export const LOST_HELD = "the list of your devices was lost. What you sent waits here, so don't send it again yet: add that device again from your site, and it then shows what went in";
 type Lost = keyof typeof LOST_HIM;
 const SEEN_MS = 7 * 24 * 3600_000;
+const LIST = "a tap on his list can't be taken in";
 const LOST_STANDS_MS = 24 * 3600_000;
 const HIT = "home hit an error on it";
 function bytesAt(path: string): Buffer | null {
@@ -334,6 +338,7 @@ export function siteWhy(state: AnswerResult["state"], detail: string | null): st
   if (detail === UNREAD) return SITE_WHYS.unread;
   if (detail === UNDELIVERED) return SITE_WHYS.undelivered;
   if ((Object.values(SITE_WHYS) as (string | null)[]).includes(detail)) return detail;
+  if (Object.values<string | null>(ACT_SAID).includes(detail)) return detail;   // the only words of a tap on his list the host sees
   if (detail === "it was already answered") return SITE_WHYS.discord;
   if (detail === "the card changed after your site showed it" || detail === "that button isn't on the card") return SITE_WHYS.changed;
   return (state === "expired" ? SITE_WHYS.late : SITE_WHYS.no).slice(0, WHY_MAX);
@@ -387,6 +392,7 @@ export interface SiteDeps {
   calendar?: { devices: (boxes: Record<string, string> | null, ids?: string[]) => void };
   life?: SiteDeps["calendar"];                     // his open things (life.ts), told the same
   house?: SiteDeps["calendar"];                    // his home's readings (house.ts), told the same
+  acts?: SiteActs;                                 // his taps on them (act.ts)
   // His tap, by its copy's id, to the calendar App; its answer, or null when none came (main.ts).
   handTap?: (id: string, user: string) => Promise<{ status: string; him: string } | null>;
 }
@@ -402,6 +408,7 @@ export class SiteAnswers {
   private running: Promise<void> | null = null;
   private notYet = false;
   constructor(private d: SiteDeps) { this.unreadAt = this.began = d.now(); }
+  get takesActs(): boolean { return !!this.d.acts; }   // what his list says of taps on it (life.ts)
   private log(line: string) { this.d.log(`[cain] link: site answers: ${line}`); }
 
   // -- site.json ---------------------------------------------------------------
@@ -414,8 +421,12 @@ export class SiteAnswers {
   }
   private put(change: Partial<Pick<SiteFile, "answers" | "devices">>): void {
     const old = this.d.store.site();
+    // The words of his taps on his list are made from their own files (act.ts), never from this one. Those the site hasn't
+    // taken go first, and leave the cards' answers half the room; what is left over goes to taps it has the word of.
+    const taps = this.d.acts?.words(), cards = (change.answers ?? old.answers).filter((a) => !taps?.mine.has(a.nonce));
+    const answers = [...(taps?.due.slice(0, ANSWERS_MAX - Math.min(cards.length, ANSWERS_MAX / 2)) ?? []), ...cards, ...(taps?.had ?? [])].slice(0, ANSWERS_MAX);
     const next: SiteFile = { v: 1, seq: old.seq, offers: offersOf(this.d.load(), this.d.store.key(), this.d.now()),
-      answers: change.answers ?? old.answers, devices: change.devices ?? this.rows(), pending: this.pendingRow(),
+      answers, devices: change.devices ?? this.rows(), pending: this.pendingRow(),
       talk: this.sealed === undefined ? old.talk : this.sealed };
     if (canonical({ ...next, seq: 0 }) === canonical({ ...old, seq: 0 })) return;
     next.seq = old.seq + 1;
@@ -476,7 +487,7 @@ export class SiteAnswers {
     }
     this.untold = [];
     if (!says.length) return;
-    this.write({ answers: [...says.toReversed(), ...this.d.store.site().answers.filter((a) => !says.some((r) => r.nonce === a.nonce))].slice(0, ANSWERS_MAX) });
+    this.write({ answers: [...says.toReversed(), ...this.d.store.site().answers.filter((a) => !says.some((r) => r.nonce === a.nonce))] });
     if (!says.every((r) => this.listed(r))) throw new Error("site.json couldn't be written");
   }
   // The one way an entry ends, in one save: its keys spent, whatever was kept of it gone, and its words for his site. Throws
@@ -939,6 +950,51 @@ export class SiteAnswers {
     return this.remove(id);
   }
 
+  // -- his taps on his list ----------------------------------------------------
+  // A tap is in its own file (act.ts) before the queue moves past it. One that can't be, home being well, waits apart like
+  // anything else, and with it only the later taps on the same thing, an undo of it and copies of it: a
+  // copy then finds the file of the first, and so has the first one's time. Null: it is no tap of his, and is refused below.
+  private async takeTap(acts: SiteActs, seq: number, b: MessageEnvelope): Promise<"done" | "retry" | null> {
+    const act = async (x: MessageEnvelope) => (await this.opened(x).catch((e) => { if (e instanceof Unread) throw e; return null; }))?.act;
+    const { message: m, sig } = b, a = await act(b);
+    if (!a) return null;
+    const { t } = a, row = this.d.store.devices().find((x) => x.id === m.device)?.device_key;
+    // The act is signed by the device itself, apart from the message it came in.
+    const own = async (by: string | undefined) => !!by && t.device === m.device && (await verifyDeviceSig(fromBase64(by), messageBytes(m), sig))
+      && (await verifyDeviceSig(fromBase64(by), new TextEncoder().encode(canonical(t)), a.sig));
+    const waits = (why: string) => { this.failWhy = `${LIST}: ${why}`; return "retry" as const; };
+    // One that home has already is its own device's for good, added still or not: it may have gone in. It is looked up before
+    // its clock or its device is judged. Nothing waits apart whose signature wasn't good.
+    let by = row, bad: unknown;
+    try { by = acts.signer(t.nonce) ?? row; } catch (e) { bad = e; }
+    if (!(await own(by))) return null;
+    for (const s of Object.values(this.d.store.state().stuck ?? {})) if (s.seq < seq && s.env.kind === "message") {
+      const o = (await act(s.env))?.t;
+      if (o && (o.k === t.k || o.nonce === t.undoes || o.nonce === t.nonce)) return waits("an earlier one waits");
+    }
+    try {
+      if (bad) throw bad;
+      if (acts.again(t, m.nonce)) return "done";
+      if (this.recheck(m.device, by!) !== "ok") return null;
+      const now = this.since(b), at = Date.parse(m.at), ahead = !(at - now <= CLOCK_SKEW_MS), late = !(now - at <= CLOCK_SKEW_MS && Math.abs(now - Date.parse(t.at)) <= CLOCK_SKEW_MS);
+      if (!ahead && !late) this.keepBox(m.device, m.box, at);
+      acts.take(t, m.nonce, by!, seq, ahead ? "clock" : late ? "late" : "");
+      return "done";
+    } catch (e) { if (e instanceof Unread) throw e; return waits(String(e).slice(0, 80)); }
+  }
+  // After every poll, a failed one too: each tap with no end yet goes on, and what became of them goes on his site.
+  private async taps(): Promise<void> {
+    const ended = async (list: Ended[]): Promise<void> => {
+      for (const { end, device, by } of list) if (device && by) {
+        if (end === "lapsed") this.removeLapsed(device, by);
+        if (end === "applied" && this.recheck(device, by) === "ok") this.touch(device, null, null);
+      }
+      if (list.some((x) => x.end === "applied")) await this.talkRefresh(); else this.write();
+    };
+    for (const step of [async () => { await this.d.acts?.round((device, by) => this.recheck(device, by), ended); }, async () => this.write(), async () => this.stuckAlarm()])
+      try { await step(); } catch (e) { this.log(`his taps on his list wait for the next round: ${String(e).slice(0, 80)}`); }
+  }
+
   private signed = false;                         // whether the signature of the entry being tried was good
   // A message from his site or a device's box note: the device added and not lapsed, its signature, its time, its
   // nonce (scoped by device and purpose, talkKey); a message must open too. "retry" when it couldn't be delivered now
@@ -956,6 +1012,7 @@ export class SiteAnswers {
     if (!begun && (st.nonces[key] !== undefined || (b.kind === "message" && this.ended(body.nonce)))) return "done";
     if (mark && !begun) { this.log(`entry ${seq} (${what}) reuses the nonce of a message being posted; dropped`); return "done"; }
     if (begun) this.signed = true;
+    if (b.kind === "message" && !begun && this.d.acts) { const r = await this.takeTap(this.d.acts, seq, b); if (r) return r; }
     // Its post began, and it was checked before that: what became of it comes first, whatever became of its device since.
     let p: Posted | null = begun && isPosted(mark!.posted) ? mark!.posted : null, said: Said | null = null;
     if (begun) {
@@ -1023,7 +1080,20 @@ export class SiteAnswers {
       }
       said ??= await this.opened(b);
       if (!said) { this.log(`entry ${seq}: a message didn't open with the inbox key`); return refuse("refused", UNREAD); }
-      if (said.act) { this.log(`entry ${seq}: a tap on his list, which this App can't act on yet; refused`); return refuse("refused", "home can't act on his list yet"); }
+      // A tap on his list gets here only when it isn't taken in (takeTap).
+      if (said.act) {
+        const { t, sig }: SignedAct = said.act;
+        if (!this.d.acts) return refuse("refused", ACT_SAID.home);
+        if (t.device !== dev.id || !(await verifyDeviceSig(fromBase64(signer), new TextEncoder().encode(canonical(t)), sig))) {
+          this.log(`entry ${seq}: a tap on his list that its sender didn't sign; refused`);
+          return refuse("refused", TAP_NOT_SENDER);
+        }
+        const r = off(), by = r ? undefined : this.d.acts.signer(t.nonce);
+        if (r) return r;
+        if (by && by !== signer) return refuse("refused", ACT_SAID.not);   // its nonce is another device's tap
+        this.failWhy = `${LIST}: it couldn't be judged yet`;               // nothing is wrong with it: judged again
+        return "retry";
+      }
       // A tap is the sender's own: one that names another device is no tap of this message, whoever signed it.
       if (said.tap && said.tap.t.device !== dev.id) { this.log(`entry ${seq}: a tap that names another device than its sender; refused`); return refuse("refused", TAP_NOT_SENDER); }
       // The thread must read before the post: a message is never posted without room for its entry.
@@ -1185,7 +1255,6 @@ export class SiteAnswers {
       st.stuck = { ...stuck, [key]: { ...s, tries, next: this.again(s.env, tries), why: this.failWhy.slice(0, 200) } };
       this.d.store.saveState(st);
     } catch (e) { this.log(`couldn't try what waits, or save how it went (${String(e).slice(0, 80)}); tried again at the next poll`); }
-    this.stuckAlarm();
   }
   private stuckAlarm(): void {
     const now = this.d.now();
@@ -1193,9 +1262,10 @@ export class SiteAnswers {
     // One his session hasn't taken: posted and dropped, but with no receipt from the broker.
     try { long = this.thread().entries.some((e) => !!e.drop && !e.got && now - (e.posted ?? now) >= ALARM_AFTER_MS); } catch { /* thread() raised its own */ }
     // A tap in his DM waits only for the calendar App's word, and may have been acted on: never said as not delivered.
-    let tap = false, press = false;
+    const since = this.d.acts?.since, list = since != null && now - since >= ALARM_AFTER_MS;   // a tap on his list, which waits for the record keeper
+    let tap = list, press = false;
     const st = this.d.store.state();
-    for (const [k, s] of Object.entries(st.stuck ?? {})) if (now - s.first >= ALARM_AFTER_MS) { if (!isTalk(s.env)) press = true; else if (tapWaits(st.posting?.[k])) tap = true; else long = true; }
+    for (const [k, s] of Object.entries(st.stuck ?? {})) if (now - s.first >= ALARM_AFTER_MS) { if (!isTalk(s.env) || s.why.startsWith(LIST)) press = true; else if (tapWaits(st.posting?.[k])) tap = true; else long = true; }
     // His messages and Cain's answers apart: the alarm goes once as each gets stuck, saying all that is stuck then, never
     // again because one of them recovered, and clears once none is. All together fit notice.sh's 160 characters.
     // An answer's wait counts only while the thread reads: until then nobody can tell that it is for his site, and
@@ -1204,6 +1274,7 @@ export class SiteAnswers {
     const due = [long && "message", tap && "tap", press && "press", answer && "answer"].filter((c): c is string => !!c);
     const why = [press || (long && tap) ? "something you sent from your site isn't confirmed after 10 minutes; it is tried again"
       : long ? "a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again"
+      : list ? "a tap on your site isn't confirmed yet; it is looked at again"
       : tap && "a tap on your site isn't confirmed yet; your calendar shows it once it's done",
       answer && "an answer from Cain couldn't be put on your site; look in Discord"].filter(Boolean).join("; ");
     const was = this.stuckAlarmed;
@@ -1496,7 +1567,7 @@ export class SiteAnswers {
   // the last ack the Worker took (site-state.json acked), so an ack that failed once is sent again at the next good
   // poll. Returns how many were settled. No tokens counts as a failing poll: answers sent from his site wait.
   // Whatever throws out of a poll (a full disk, mostly) makes it one that failed, so that the alarm follows.
-  async tick(): Promise<number> { try { return await this.poll(); } catch (e) { this.failed(String(e)); return 0; } }
+  async tick(): Promise<number> { try { return await this.poll(); } catch (e) { this.failed(String(e)); return 0; } finally { await this.taps(); } }
   private async poll(): Promise<number> {
     const t = this.d.tokens();
     if (!t) { this.missed ??= this.d.now(); this.failed("the site's tokens aren't set up in the App's options"); return 0; }

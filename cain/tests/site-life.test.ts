@@ -53,7 +53,7 @@ async function setup(text: string | null = file()) {
     read: () => (s.text === null ? s.no : Buffer.from(s.text)), keep: () => (s.key ? store.key() : null), tell: (l) => void told.push(l), hush: () => s.hush,
     alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: (run) => { timers.push(run); return () => { timers = timers.filter((x) => x !== run); }; } });
   const life = make();
-  const answers = (page: SiteLife, calendar?: any, house?: any) => new SiteAnswers({ ...base, link: r.link as any, load: () => r.state(), store, life: page, calendar, house });
+  const answers = (page: SiteLife, calendar?: any, house?: any, acts?: any) => new SiteAnswers({ ...base, acts, link: r.link as any, load: () => r.state(), store, life: page, calendar, house });
   const site = answers(life, { devices: () => { throw new Error("the other page's own fault"); } });
   store.markLive(s.now); store.markTalkLive(s.now);
   const add = async (id: string) => {
@@ -342,6 +342,14 @@ test("the list says taps are taken only while home takes them, the word alone se
   expect(JSON.stringify({ ...x.s.held, ct: "" })).not.toContain("acts");   // all but the sealed part, where chance can spell it
   on = false;
   expect(await had()).toEqual([undefined, puts + 2]);
+});
+test("home takes them only while the site's answers have somewhere to hand one on", async () => {
+  for (const acts of [undefined, { since: null, words: () => ({ due: [], had: [], mine: new Set() }), round: async () => {} }]) {
+    const x = await setup(), page: SiteLife = x.make({ acts: () => site.takesActs }), site: SiteAnswers = x.answers(page, undefined, undefined, acts), one = await x.add(A);
+    page.devices({ [A]: x.store.devices()[0]!.box! });
+    await x.look(page, MIN);
+    expect((await x.open(one)).acts).toBe(acts ? true : undefined);
+  }
 });
 test("a list that fills the room is trimmed with that word in it, and is still one the site opens", async () => {
   const x = await setup(file(Array.from({ length: 200 }, (_, i) => thing(`n${i}`, "\u00e9".repeat(28), { about: "\u00e9".repeat(160), can: "\u00e9".repeat(160), next: "\u00e9".repeat(90), mine: "\u00e9".repeat(90), cost: "\u00e9".repeat(120), time: "\u00e9".repeat(120) }))));
