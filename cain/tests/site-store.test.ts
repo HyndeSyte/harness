@@ -4,7 +4,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ALARM_AFTER_MS, SiteAnswers, SiteStore, Unread } from "../rootfs/opt/cain/link/site";
+import { ALARM_AFTER_MS, SiteAnswers, SiteStore, Unread, writeSecret } from "../rootfs/opt/cain/link/site";
 
 const made: string[] = [];
 afterAll(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
@@ -87,4 +87,12 @@ test("a reply that comes before the state can be read waits, behind the ones alr
   writeFileSync(t.at("site-state.json"), JSON.stringify({ cursor: 1, nonces: {}, handoffs: [old] }));
   await t.site.captured({ tool: "reply", ids: ["100000000000000005"], reply_to: "100000000000000004" });
   expect(t.store.state().handoffs!.map((x: any) => x.ids[0])).toEqual(["100000000000000001", "100000000000000003", "100000000000000005"]);
+});
+
+test("a file is whole on disk, name and all: its folder is synced once it has its name", () => {
+  const t = rig(), at = t.at("x"), seen: unknown[] = [];
+  writeSecret(at, "one", (dir) => { seen.push(dir, readFileSync(at, "utf8"), existsSync(`${at}.tmp`)); });
+  expect(seen).toEqual([t.dir, "one", false]);
+  writeSecret(at, "two", () => { throw new Error("EIO"); });   // it has its name, so it is never said as not saved
+  expect(readFileSync(at, "utf8")).toBe("two");
 });
