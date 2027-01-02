@@ -652,7 +652,7 @@ export class SiteAnswers {
     // One set apart had a good signature: his site says it didn't go in.
     const gone = (): "done" => {
       if (this.d.store.devicesLost()) throw new Unread(LOST);
-      if (key in stuck) this.endNew(answers.map((a) => a.nonce), "refused", "its device was removed");
+      if (key in stuck) this.endNew(answers.map((a) => a.nonce), "refused", "its device isn't on the list any more");
       this.log(`entry ${seq}: its device was removed or its key changed; dropped`);
       return "done";
     };
