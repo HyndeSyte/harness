@@ -263,9 +263,6 @@ const SITE_SHOW_TRIES = 3;                // a site Ship's card edit and its lin
 export const siteLine = (label: string) => `Answered on your site: ${label}`;
 export const ENROLL_PREFIX = "k:site:";
 export const ENROLL_LIFE_MS = 30 * 60_000;
-// What came of his tap on that card (site.ts enrollAnswer). `added`: by an earlier tap on it, whatever this one says. `said`:
-// the card's whole line, where neither "Added" nor "Not added" says it.
-export interface EnrollSaid { ok: boolean; label?: string; why?: string; added?: boolean; said?: string }
 // Review round 4: "forget my iPad" from Cain only asks. The card names the device, and only his Remove it tap, on that
 // card, for that device id, once, takes it off (site.ts forgetAnswer). Fix-only round 3: these two never start with
 // ENROLL_PREFIX (or it with them), so a removal or keep tap can never be read as an enrollment one.
@@ -1005,7 +1002,7 @@ export interface Deps {
   // the HTTP status and body; null when it didn't answer). Absent: such an answer is refused, never pressed blind.
   press?: (body: unknown) => Promise<{ status: number; body: any } | null>;
   // 0.28.0: his Add it or No on the card asking whether a device may answer from his site (site.ts enrollAnswer).
-  siteEnroll?: (id: string, yes: boolean, nonce?: string) => EnrollSaid;
+  siteEnroll?: (id: string, yes: boolean, card: string) => { ok: boolean; label?: string; why?: string };
   // Review round 4: his Remove it on the card asking whether to remove a device (site.ts forgetAnswer).
   siteForget?: (id: string) => { ok: boolean; label?: string; why?: string };
   siteHoldMs?: number;                                             // a Ship from his site waits this long before it lands (tests)
@@ -2050,8 +2047,9 @@ export class Link {
   }
   // The one rule for finding a post of ours whose answer never came. `tied`: a message that is another post's already is
   // never it. One that carries this post's own nonce (`own`) is it, and one that carries any other never is. Only where
-  // Discord gave no nonce do its words count: the oldest `like` it. From a minute (for the clocks) before `since` on, and
-  // forward to the newest, so however much was said since, a read that fails is all that throws. null: it isn't there.
+  // Discord gave no nonce do its words count: the oldest `like` it. It reads from a minute (for the clocks) before `since`
+  // on, and no further than the first page that has it: a post is near where it began, however much was said since.
+  // null: it isn't there, as far as the newest. A read that fails is all that throws.
   private async findPost(since: number, own: string[], tied: (m: any) => boolean, like: (m: any, text: string) => boolean): Promise<any> {
     const { dm, bot } = await this.identity();
     let after = (BigInt(Math.max(0, Math.floor(since) - 60_000 - DISCORD_EPOCH)) << 22n) - 1n;
@@ -2066,7 +2064,7 @@ export class Link {
         if (m.nonce != null) { if (own.includes(String(m.nonce))) return m; }
         else if (!alike && like(m, String(m.content ?? "").trim())) alike = m;
       }
-      if (page.length < 100) return alike;
+      if (alike || page.length < 100) return alike;
       if (page[page.length - 1].n <= after) throw new Error("his DM couldn't be read on");
       after = page[page.length - 1].n;
     }
@@ -4921,28 +4919,27 @@ export class Link {
     const s = this.d.load();
     const rec = s.messages[msgId];
     const id = rec?.enroll?.id ?? "";
-    let yes = cid === `${ENROLL_PREFIX}add:${id}`;
+    const yes = cid === `${ENROLL_PREFIX}add:${id}`;
     if (it?.site || !rec || (!yes && cid !== `${ENROLL_PREFIX}no:${id}`)) { await this.answer(it, ACK); return "refused: not this card's button"; }
-    let r: EnrollSaid;
-    try { r = this.d.siteEnroll ? this.d.siteEnroll(id, yes, rec.enroll?.nonce) : { ok: false, why: "home can't keep devices right now" }; }
+    let r: { ok: boolean; label?: string; why?: string };
+    try { r = this.d.siteEnroll ? this.d.siteEnroll(id, yes, rec.enroll?.nonce ?? msgId) : { ok: false, why: "home can't keep devices right now" }; }
     catch (e) {                                      // nothing was decided, so the card stays up while the set-up waits
       this.log(`couldn't keep his answer on a device for his site: ${reason(e)}`);
       await this.answer(it, ACK);
       await this.ephemeral(it, DECISION_UNSAVED);
       return "unsaved";
     }
-    yes ||= !!r.added;                               // added by an earlier tap on this card, whose line couldn't be saved
-    const line = r.said ? r.said : !r.ok ? `Not added: ${r.why ?? "it is no longer waiting"}.` : yes ? `Added: ${r.label ?? "that device"} can answer from your site.` : "Not added.";
+    const line = !r.ok ? `Not added: ${r.why ?? "it is no longer waiting"}.` : r.label ? `Added: ${r.label} can answer from your site.` : "Not added.";
     const content = withLine(String(it.message?.content ?? ""), line);
     const s2 = this.d.load();
     const m = s2.messages[msgId];
-    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = yes ? "Add it" : "No"; m.digest = digest(content, []); }
+    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = r.label ? "Add it" : "No"; m.digest = digest(content, []); }
     this.d.save(s2);
     const ok = await this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } });
     const s3 = this.d.load();
     if (s3.messages[msgId]) { s3.messages[msgId].buttons = !ok; if (ok) s3.messages[msgId].off = this.d.now(); this.d.save(s3); }
-    if (r.ok && yes) this.d.relay(`Dane added ${r.label ?? "a device"} as one that can answer his cards from his site. Nothing to tell him.`);
-    return yes && r.ok ? "device added" : "device not added";
+    if (r.label) this.d.relay(`Dane added ${r.label} as one that can answer his cards from his site. Nothing to tell him.`);
+    return r.label ? "device added" : "device not added";
   }
 
   // Review round 4: the card asking whether to remove a device from his site, posted when Cain asks (the link's
