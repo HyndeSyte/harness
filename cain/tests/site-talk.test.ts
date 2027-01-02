@@ -2,7 +2,7 @@
 // seam in link/core.ts, and the broker's hand-over in discord/broker.ts and discord/site-in.ts). A fake Worker queue, fake device keys and box keys, and the link rig; no real token or key is read.
 import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEVICE_LAPSE_MS, deviceIdOf, signWithDevice } from "../rootfs/opt/cain/surface/shared/answer";
@@ -77,7 +77,7 @@ async function setup() {
     tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: (l) => { logs.push(l); },
     talkIn, folder: (d) => { folders.push(d); mkdirSync(d, { recursive: true }); },
     alarm: (cause) => { alarms.raised.push(cause); alarms.at.push(existsSync(store.talk.path) ? readFileSync(store.talk.path, "utf8") : ""); },
-    clearAlarm: () => { alarms.cleared++; },
+    clearAlarm: (kind) => { if (!kind) alarms.cleared++; },
     relay: (text) => { relays.push(text); },
   });
   hold.site = site;
@@ -1041,6 +1041,14 @@ async function talkingDamaged() {
   await t.site.tick();
   return t;
 }
+
+test("set apart before its post began, and its device is removed before the conversation reads again: it ends in words", async () => {
+  const t = await talkingDamaged(), n = t.q.w.entries.length;
+  t.store.saveDevices([]);
+  rmSync(t.store.talk.path);
+  for (let i = 0; i < 2; i++) { t.r.later(6 * MIN); await t.site.tick(); }
+  expect([n, t.store.site().answers.map((a) => [a.state, a.why]), t.store.state().stuck ?? {}, t.posts()]).toEqual([0, [["refused", SITE_WHYS.undelivered]], {}, []]);
+});
 
 describe("review round 2: lapse decided on the device as it is now", () => {
   // The device list changes at the first wait after it was read: while the signature check is pending.
